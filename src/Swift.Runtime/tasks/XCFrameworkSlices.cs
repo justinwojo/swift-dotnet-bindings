@@ -7,7 +7,6 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
-using System.Text;
 using System.Xml.Linq;
 
 namespace SwiftBindings.Tasks;
@@ -29,18 +28,40 @@ public static class XCFrameworkSlices
     /// </summary>
     public static IReadOnlyDictionary<string, XCFrameworkSlice> Listed(byte[] plist) => Read.GetValue(plist, Parse);
 
+    /// <summary>
+    /// The library a build links from the slice directory <paramref name="slice"/> of an XCFramework
+    /// whose <c>Info.plist</c> is <paramref name="plist"/> (null when it has none): the
+    /// <c>LibraryPath</c> of the slice's entry. A build chooses a slice and its library from the plist
+    /// alone, so this is null, and the directory links nothing, when the plist is missing, lists no
+    /// slices, does not list the directory, or names no library for it.
+    /// </summary>
+    public static string? LinkedLibrary(byte[]? plist, string slice) =>
+        plist is not null && Listed(plist).TryGetValue(slice, out var entry) ? entry.LibraryPath : null;
+
+    /// <summary>
+    /// Every library a build can link from an XCFramework whose <c>Info.plist</c> is
+    /// <paramref name="plist"/> (null when it has none), as <c>&lt;slice&gt;/&lt;library&gt;</c> under the
+    /// XCFramework (<see cref="LinkedLibrary"/>): none without a plist that lists them.
+    /// </summary>
+    public static IEnumerable<string> LinkedLibraries(byte[]? plist) =>
+        plist is null ? [] : Listed(plist).Where(s => s.Value.LibraryPath is not null).Select(s => $"{s.Key}/{s.Value.LibraryPath}");
+
     // A plist is read once however many slice paths ask about it.
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<byte[], Dictionary<string, XCFrameworkSlice>> Read = new();
 
     private static Dictionary<string, XCFrameworkSlice> Parse(byte[] plist)
     {
         var slices = new Dictionary<string, XCFrameworkSlice>(StringComparer.Ordinal);
-        var xml = plist.AsSpan().StartsWith("bplist"u8) ? BinaryAsXml(plist) : Encoding.UTF8.GetString(plist);
-        if (xml is null)
+        var binary = plist.AsSpan().StartsWith("bplist"u8);
+        var xml = binary ? BinaryAsXml(plist) : null;
+        if (binary && xml is null)
             return slices;
         try
         {
-            var root = XDocument.Parse(xml, LoadOptions.None).Root?.Element("dict");
+            // An XML plist is read from its bytes, so a byte order mark or the encoding its declaration
+            // names is honoured as the workload's reader honours it.
+            var document = xml is not null ? XDocument.Parse(xml, LoadOptions.None) : XDocument.Load(new System.IO.MemoryStream(plist, writable: false), LoadOptions.None);
+            var root = document.Root?.Element("dict");
             if (root is null || !Entries(root).TryGetValue("AvailableLibraries", out var libraries))
                 return slices;
             foreach (var library in libraries.Elements("dict").Select(Entries))
@@ -71,18 +92,6 @@ public static class XCFrameworkSlices
                     entries[elements[i].Value] = elements[++i];
             return entries;
         }
-    }
-
-    /// <summary>
-    /// The platform and variant of an XCFramework slice directory as <c>xcodebuild -create-xcframework</c>
-    /// names it (<c>&lt;platform&gt;-&lt;architectures&gt;[-&lt;variant&gt;]</c>); null for any other name.
-    /// </summary>
-    public static string? KindFromName(string slice)
-    {
-        var segments = slice.Split('-');
-        return segments.Length is 2 or 3 && segments[0].Length > 0 && segments[1].Length > 0
-            ? segments.Length == 2 ? segments[0] : $"{segments[0]} {segments[2]}"
-            : null;
     }
 
     private static string? BinaryAsXml(byte[] plist)

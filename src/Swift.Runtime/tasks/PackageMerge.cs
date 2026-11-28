@@ -48,6 +48,9 @@ public static class SwiftBindingPackageMerge
     private const string PayloadNone = BindingsGeneration.PackageCopyDeclarationEmitter.NativePayloadNone;
     private const string PayloadResources = BindingsGeneration.PackageCopyDeclarationEmitter.NativePayloadResources;
 
+    /// <summary>The obligation key of a generic parameter that does not allow a ref struct argument.</summary>
+    private const string NoRefStruct = "DisallowsByRefLike";
+
     /// <summary>
     /// Merges <paramref name="contributions"/> into one package carrying exactly
     /// <paramref name="expectedTfms"/>, written to <paramref name="outputDirectory"/>. Each contribution
@@ -373,7 +376,7 @@ public static class SwiftBindingPackageMerge
         var payloads = ImmutableDictionary.CreateBuilder<string, string>(StringComparer.Ordinal);
         foreach (var tfm in lib)
         {
-            var declaration = $"buildTransitive/{tfm}/{id}.props";
+            var declaration = PackageCopyRules.ConsumerFile("buildTransitive", tfm, id, ".props");
             if (!files.TryGetValue(declaration, out var bytes))
             {
                 problems.Add($"{name} carries no copy declaration {declaration}.");
@@ -388,7 +391,7 @@ public static class SwiftBindingPackageMerge
             var declaresTargets = Declaration(bytes, "TargetsFile") is not { } t || t.Trim().Length > 0;
             foreach (var problem in PayloadProblems(name, files, tfm, payload, native.Contains(tfm)))
                 problems.Add(problem);
-            var targets = $"buildTransitive/{tfm}/{id}.targets";
+            var targets = PackageCopyRules.ConsumerFile("buildTransitive", tfm, id, ".targets");
             if (!files.TryGetValue(targets, out var targetsBytes))
             {
                 // Swift and mixed copies reach their natives only through their targets.
@@ -401,6 +404,12 @@ public static class SwiftBindingPackageMerge
                     problems.Add($"{name}: {declaration} declares that the copy ships no consumer targets, but it carries {targets}.");
                 foreach (var problem in PackageCopyRules.CheckTargetsReferences(tfm, Encoding.UTF8.GetString(targetsBytes), payload))
                     problems.Add($"{name}: {targets} {problem}; each copy's targets must reference only its own native/{tfm}/.");
+                // A project the targets import is read as part of them, so it is held to the same rule.
+                var imported = PackageCopyRules.ImportClosure([targets], f => files.Keys.Where(k => string.Equals(k, f, StringComparison.OrdinalIgnoreCase))
+                    .Order(StringComparer.Ordinal).FirstOrDefault() is { } key ? Encoding.UTF8.GetString(files[key]) : null);
+                foreach (var (helper, text) in imported.Skip(1))
+                    foreach (var problem in PackageCopyRules.CheckTargetsReferences(tfm, text, payload, PackageCopyRules.FileDirectory(helper)))
+                        problems.Add($"{name}: {targets} imports {helper}, whose targets {problem}; each copy's targets must reference only its own native/{tfm}/.");
             }
         }
         // native/ holds exactly the copies whose natives are there.
@@ -453,7 +462,7 @@ public static class SwiftBindingPackageMerge
         : resource.TrimEnd('/')[..^".resources".Length];
 
     private static string? DeclarationValue(Contribution c, string tfm, string metadata) =>
-        c.Files.TryGetValue($"buildTransitive/{tfm}/{c.Id}.props", out var bytes) ? Declaration(bytes, metadata) : null;
+        c.Files.TryGetValue(PackageCopyRules.ConsumerFile("buildTransitive", tfm, c.Id, ".props"), out var bytes) ? Declaration(bytes, metadata) : null;
 
     private static string? Declaration(byte[] props, string metadata)
     {
@@ -692,7 +701,9 @@ public static class SwiftBindingPackageMerge
 
         static string Added(string key) => key[0] == 'A'
             ? $"leaves {key[2..key.IndexOf(' ', 2)]} with the abstract method {key[(key.IndexOf(' ', 2) + 1)..]} to implement"
-            : $"adds the constraint {key[2..]}";
+            : key.EndsWith(" " + NoRefStruct, StringComparison.Ordinal)
+                ? $"drops 'allows ref struct' from {key[2..^(NoRefStruct.Length + 1)]}"
+                : $"adds the constraint {key[2..]}";
     }
 
     /// <summary>
@@ -1603,28 +1614,28 @@ public static class SwiftBindingPackageMerge
 
     /// <summary>
     /// The platform and variant of an XCFramework slice (<c>ios</c>, <c>ios simulator</c>, <c>ios
-    /// maccatalyst</c>): from the XCFramework's <c>Info.plist</c> when it has one that lists slices,
-    /// since that is what a build chooses the slice by; otherwise from the slice's directory name
-    /// (<see cref="XCFrameworkSlices.KindFromName"/>); null when neither says.
+    /// maccatalyst</c>), from the XCFramework's <c>Info.plist</c>, which is what a build chooses the
+    /// slice by; null when the plist does not list the slice with a library to link
+    /// (<see cref="XCFrameworkSlices.LinkedLibrary"/>), since a build then links nothing from it.
     /// </summary>
-    private static string? SliceKind(NativeFiles files, string root, string slice)
-    {
-        if (Listed(files, root) is { Count: > 0 } listed)
-            return listed.TryGetValue(slice, out var entry) ? entry.Kind : null;
-        return XCFrameworkSlices.KindFromName(slice);
-    }
+    private static string? SliceKind(NativeFiles files, string root, string slice) =>
+        XCFrameworkSlices.LinkedLibrary(Plist(files, root), slice) is not null && Listed(files, root).TryGetValue(slice, out var entry) ? entry.Kind : null;
 
     /// <summary>
     /// Whether <paramref name="path"/> lies in the library its XCFramework slice's <c>Info.plist</c> entry
-    /// names (<c>LibraryPath</c>), which is what a build links from the slice; true outside an
-    /// XCFramework slice or where the plist names none.
+    /// names (<c>LibraryPath</c>), which is what a build links from the slice: true outside an
+    /// XCFramework slice, false in a slice directory the plist does not list (or an XCFramework with no
+    /// plist that lists slices), which a build never links.
     /// </summary>
     private static bool LinkedBySlice(NativeFiles files, string path)
     {
-        if (SliceLibrary(files, path) is not { } library)
-            return true;
         var parts = path.Split('/');
-        var within = string.Join('/', parts.Skip(Array.FindIndex(parts, p => p.EndsWith(".xcframework", StringComparison.Ordinal)) + 2));
+        var index = Array.FindIndex(parts, p => p.EndsWith(".xcframework", StringComparison.Ordinal));
+        if (index < 0 || index + 2 >= parts.Length)
+            return true;
+        if (SliceLibrary(files, path) is not { } library)
+            return false;
+        var within = string.Join('/', parts.Skip(index + 2));
         return within == library || within.StartsWith(library.TrimEnd('/') + "/", StringComparison.Ordinal);
     }
 
@@ -1633,8 +1644,8 @@ public static class SwiftBindingPackageMerge
     {
         var parts = path.Split('/');
         var index = Array.FindIndex(parts, p => p.EndsWith(".xcframework", StringComparison.Ordinal));
-        return index >= 0 && index + 2 < parts.Length && Listed(files, string.Join('/', parts.Take(index + 1))).TryGetValue(parts[index + 1], out var slice)
-            ? slice.LibraryPath
+        return index >= 0 && index + 2 < parts.Length
+            ? XCFrameworkSlices.LinkedLibrary(Plist(files, string.Join('/', parts.Take(index + 1))), parts[index + 1])
             : null;
     }
 
@@ -1646,9 +1657,12 @@ public static class SwiftBindingPackageMerge
         return index < 0 || index + 1 >= parts.Length ? path : string.Join('/', parts.Take(index + 2));
     }
 
+    /// <summary>The <c>Info.plist</c> of the XCFramework at <paramref name="root"/>; null without one.</summary>
+    private static byte[]? Plist(NativeFiles files, string root) => files.Files.TryGetValue(root + "/Info.plist", out var plist) ? plist : null;
+
     /// <summary>The slices the <c>Info.plist</c> of the XCFramework at <paramref name="root"/> lists; empty without one.</summary>
     private static IReadOnlyDictionary<string, XCFrameworkSlice> Listed(NativeFiles files, string root) =>
-        files.Files.TryGetValue(root + "/Info.plist", out var plist) ? XCFrameworkSlices.Listed(plist) : new Dictionary<string, XCFrameworkSlice>();
+        Plist(files, root) is { } plist ? XCFrameworkSlices.Listed(plist) : new Dictionary<string, XCFrameworkSlice>();
 
     /// <summary>
     /// The architectures the older <c>Info.plist</c> declares for the slice of <paramref name="path"/>
@@ -2094,7 +2108,10 @@ public static class SwiftBindingPackageMerge
 
         // Each constraint of a generic parameter, by position: its special constraints (class, struct,
         // new()) and each type it must convert to. A caller or derived type that met the older
-        // constraints need not meet an added one, and fails to load where it does not.
+        // constraints need not meet an added one, and fails to load where it does not. `allows ref
+        // struct` is a permission rather than a constraint, so its absence is the obligation: a newer
+        // copy that drops it refuses the ref struct arguments the older one accepted, and one that
+        // adds it only widens.
         void Constraints(GenericParameterHandleCollection parameters, string owner)
         {
             foreach (var gh in parameters)
@@ -2105,6 +2122,8 @@ public static class SwiftBindingPackageMerge
                 foreach (var flag in new[] { GenericParameterAttributes.ReferenceTypeConstraint, GenericParameterAttributes.NotNullableValueTypeConstraint, GenericParameterAttributes.DefaultConstructorConstraint })
                     if ((special & flag) != 0)
                         obligations.Add($"G {owner} parameter {parameter.Index} {flag}");
+                if ((parameter.Attributes & GenericParameterAttributes.AllowByRefLike) == 0)
+                    obligations.Add($"G {owner} parameter {parameter.Index} {NoRefStruct}");
                 foreach (var ch in parameter.GetConstraints())
                     obligations.Add($"G {owner} parameter {parameter.Index} : {EntityName(provider, md.GetGenericParameterConstraint(ch).Type)}");
             }

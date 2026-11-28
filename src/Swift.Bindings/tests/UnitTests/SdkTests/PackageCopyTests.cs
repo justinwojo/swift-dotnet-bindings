@@ -1442,6 +1442,69 @@ public sealed class PackageCopyTests : IDisposable
     }
 
     [Fact]
+    public void Merge_AnXCFrameworkSliceItsInfoPlistDoesNotList_IsNotLinked()
+    {
+        if (!OperatingSystem.IsMacOS())
+            return;
+        const string root = "Kit.xcframework";
+        var kit = Dylib("listed", "int kit_a(void){return 1;}");
+        var leftover = Dylib("leftover", "int kit_b(void){return 2;}");
+        // The older XCFramework still holds a slice directory its plist no longer lists: no build
+        // chooses it, so the newer copy need not carry it.
+        var dropped = Merge([
+            Contribution("x26", ["net10.0-ios26.0"], extra: [($"native/net10.0-ios26.0/{root}/Info.plist", SlicePlist("ios-arm64", "Kit.framework", "ios", null, "arm64")),
+                ($"native/net10.0-ios26.0/{root}/ios-arm64/Kit.framework/Kit", kit),
+                ($"native/net10.0-ios26.0/{root}/ios-arm64_x86_64-simulator/Kit.framework/Kit", leftover)]),
+            Contribution("x27", ["net10.0-ios27.2"], extra: [($"native/net10.0-ios27.2/{root}/Info.plist", SlicePlist("ios-arm64", "Kit.framework", "ios", null, "arm64")),
+                ($"native/net10.0-ios27.2/{root}/ios-arm64/Kit.framework/Kit", kit)]),
+        ], "net10.0-ios26.0", "net10.0-ios27.2");
+        Assert.True(dropped.Problems.IsEmpty, string.Join("\n", dropped.Problems));
+
+        // Nor does a newer slice directory its plist does not list stand in for a slice the older one links.
+        var unlisted = Merge([
+            Contribution("x26", ["net10.0-ios26.0"], extra: [($"native/net10.0-ios26.0/{root}/ios-arm64/Kit.framework/Kit", kit)]),
+            Contribution("x27", ["net10.0-ios27.2"], extra: [($"native/net10.0-ios27.2/{root}/Info.plist", SlicePlist("ios-arm64-simulator", "Kit.framework", "ios", "simulator", "arm64")),
+                ($"native/net10.0-ios27.2/{root}/ios-arm64/Kit.framework/Kit", kit),
+                ($"native/net10.0-ios27.2/{root}/ios-arm64-simulator/Kit.framework/Kit", kit)]),
+        ], "net10.0-ios26.0", "net10.0-ios27.2");
+        Assert.Contains(unlisted.Problems, p => p.Contains($"{root}'s ios slice (ios-arm64 in the older copy)", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Merge_AnXCFrameworkWithoutAnInfoPlistListingItsSlices_LinksNothing()
+    {
+        // The workload resolves an XCFramework through its Info.plist alone, as the pack check does:
+        // a newer copy whose XCFramework has no plist that lists its slices supplies none of the older
+        // copy's, and an older one's links nothing a newer copy must keep.
+        if (!OperatingSystem.IsMacOS())
+            return;
+        const string binary = "Kit.xcframework/ios-arm64/Kit.framework/Kit";
+        var kit = Dylib("plistless", "int kit_a(void){return 1;}");
+        var other = Dylib("plistless-other", "int other_a(void){return 1;}");
+        var newerUnlisted = Merge([
+            Contribution("x26", ["net10.0-ios26.0"], extra: [($"native/net10.0-ios26.0/{binary}", kit)]),
+            Contribution("x27", ["net10.0-ios27.2"], extra: [($"native/net10.0-ios27.2/{binary}", kit)], listSlices: false),
+        ], "net10.0-ios26.0", "net10.0-ios27.2");
+        Assert.Contains(newerUnlisted.Problems, p => p.Contains("Kit.xcframework's ios slice (ios-arm64 in the older copy)", StringComparison.Ordinal));
+
+        var olderUnlisted = Merge([
+            Contribution("x26", ["net10.0-ios26.0"], extra: [($"native/net10.0-ios26.0/{binary}", kit)], listSlices: false),
+            Contribution("x27", ["net10.0-ios27.2"], extra: [($"native/net10.0-ios27.2/{binary}", other)]),
+        ], "net10.0-ios26.0", "net10.0-ios27.2");
+        Assert.DoesNotContain(olderUnlisted.Problems, p => p.Contains("kit_a", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void XCFrameworkSlices_AnXmlPlistWithAByteOrderMark_ListsItsSlices()
+    {
+        // xcodebuild writes no BOM, but the workload reads a plist that has one, so the checks must too.
+        var plist = Encoding.UTF8.GetPreamble().Concat(SlicePlist("ios-arm64", "Kit.framework", "ios", null, "arm64")).ToArray();
+        var slice = Assert.Single(XCFrameworkSlices.Listed(plist));
+        Assert.Equal("ios-arm64", slice.Key);
+        Assert.Equal("Kit.framework", XCFrameworkSlices.LinkedLibrary(plist, "ios-arm64"));
+    }
+
+    [Fact]
     public void Merge_ASliceWhoseLibraryPathIsNested_IsCompared()
     {
         if (!OperatingSystem.IsMacOS())
@@ -1573,6 +1636,17 @@ public sealed class PackageCopyTests : IDisposable
     {
         var result = Merge([Contribution("x26", ["net10.0-ios26.0"], targetsFor: _ => Targets("net10.0-ios27.2"))], "net10.0-ios26.0");
         Assert.Contains(result.Problems, p => p.Contains("another copy's natives", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Merge_AProjectTheConsumerTargetsImport_IsHeldToTheirReferenceRule()
+    {
+        // MSBuild reads an imported project as part of the targets, so another copy's natives reached through one are as wrong.
+        const string helper = "buildTransitive/net10.0-ios26.0/Kit.Native.targets";
+        var result = Merge([Contribution("x26", ["net10.0-ios26.0"],
+            targetsFor: tfm => Targets(tfm).Replace("</Project>", "<Import Project=\"$(MSBuildThisFileDirectory)Kit.Native.targets\" /></Project>", StringComparison.Ordinal),
+            extra: [(helper, Encoding.UTF8.GetBytes(Targets("net10.0-ios27.2")))])], "net10.0-ios26.0");
+        Assert.Contains(result.Problems, p => p.Contains(helper, StringComparison.Ordinal) && p.Contains("another copy's natives", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -1856,6 +1930,10 @@ public sealed class PackageCopyTests : IDisposable
         "adds the constraint method M static .Kit::A`1(!!0):Int32 parameter 0 DefaultConstructorConstraint")]
     [InlineData("public class Box<T> { }", "public class Box<T> where T : System.IDisposable { }", "adds the constraint type .Box`1 parameter 0 : ")]
     [InlineData("public class Box<T> where T : System.IDisposable { }", "public class Box<T> where T : System.IDisposable, System.IComparable { }", "adds the constraint type .Box`1 parameter 0 : ")]
+    // `allows ref struct` dropped: the ref struct arguments the older copy accepted no longer load.
+    [InlineData("public static class Kit { public static int A<T>() where T : allows ref struct => 1; }", "public static class Kit { public static int A<T>() => 1; }",
+        "drops 'allows ref struct' from method M static .Kit::A`1")]
+    [InlineData("public class Box<T> where T : allows ref struct { }", "public class Box<T> { }", "drops 'allows ref struct' from type .Box`1 parameter 0")]
     public void Merge_ANewerCopyThatNarrowsWhatALibraryMayDeriveOverrideOrPass_IsRefused(string olderApi, string newerApi, string narrowed)
     {
         var older = Contribution("x26", ["net10.0-ios26.0"], api: olderApi);
@@ -1872,6 +1950,9 @@ public sealed class PackageCopyTests : IDisposable
     [InlineData("public abstract class Kit { public abstract int A(); }", "public class Kit { public virtual int A() => 1; }")]
     [InlineData("public static class Kit { public static int A<T>(T t) where T : class => 1; }", "public static class Kit { public static int A<T>(T t) => 1; }")]
     [InlineData("public class Box<T> where T : System.IDisposable, System.IComparable { }", "public class Box<T> where T : System.IDisposable { }")]
+    // `allows ref struct` added: every argument the older copy accepted still loads.
+    [InlineData("public static class Kit { public static int A<T>() => 1; }", "public static class Kit { public static int A<T>() where T : allows ref struct => 1; }")]
+    [InlineData("public class Box<T> { }", "public class Box<T> where T : allows ref struct { }")]
     // A constraint loosened to a type the older constraint converts to.
     [InlineData("public interface IParent { } public interface IChild : IParent { } public class Box<T> where T : IChild { }",
         "public interface IParent { } public interface IChild : IParent { } public class Box<T> where T : IParent { }")]
@@ -2058,9 +2139,11 @@ public sealed class PackageCopyTests : IDisposable
         string api = "public static class Kit { public static int A() => 1; }", string description = "Kit",
         (string Path, byte[] Data)[]? extra = null, string? omit = null, Func<string, string>? targetsFor = null,
         Func<string, string>? declares = null, bool duplicateGroup = false, bool noDependencies = false,
-        string payload = PackageCopyDeclarationEmitter.NativePayloadNative, string? declaredPayload = null, bool? declaresTargets = null)
+        string payload = PackageCopyDeclarationEmitter.NativePayloadNative, string? declaredPayload = null, bool? declaresTargets = null,
+        bool listSlices = true)
     {
         var assembly = SwiftTransitionManifestTests.Compile("Acme.Kit", api);
+        var placeholder = Encoding.UTF8.GetBytes("<plist/>");
         var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         var groups = new StringBuilder();
         // A Swift or mixed copy: natives under native/<tfm>/, which its targets reference. A pure
@@ -2077,7 +2160,7 @@ public sealed class PackageCopyTests : IDisposable
                 PackageCopyDeclarationEmitter.Compose(id, declares?.Invoke(tfm) ?? tfm, $"toolchain of {name}", "26.2", generator,
                     declaredPayload ?? payload, declaresTargets ?? shipsTargets));
             if (payload == PackageCopyDeclarationEmitter.NativePayloadNative)
-                files[$"native/{tfm}/Kit.xcframework/Info.plist"] = Encoding.UTF8.GetBytes("<plist/>");
+                files[$"native/{tfm}/Kit.xcframework/Info.plist"] = placeholder;
             if (payload == PackageCopyDeclarationEmitter.NativePayloadResources && !(extra ?? []).Any(e => e.Path.StartsWith($"lib/{tfm}/Acme.Kit.resources", StringComparison.Ordinal)))
                 files[$"lib/{tfm}/Acme.Kit.resources.zip"] = Zip(("Kit.xcframework/Info.plist", Encoding.UTF8.GetBytes("<plist/>")));
             var group = $"<group targetFramework=\"{tfm}\"><dependency id=\"SwiftBindings.Runtime\" version=\"{generator}\" /></group>";
@@ -2087,6 +2170,11 @@ public sealed class PackageCopyTests : IDisposable
         }
         foreach (var (path, data) in extra ?? [])
             files[path] = data;
+        // A build links an XCFramework's slices as its Info.plist lists them: each one shipped here
+        // without a plist of its own gets the one xcodebuild writes, unless the test says otherwise.
+        if (listSlices)
+            foreach (var (path, data) in ListedSlices(files.Keys, path => files.TryGetValue(path, out var given) && !ReferenceEquals(given, placeholder)))
+                files[path] = data;
         if (omit is not null)
             foreach (var key in files.Keys.Where(k => k.StartsWith(omit, StringComparison.Ordinal)).ToList())
                 files.Remove(key);
@@ -2109,8 +2197,58 @@ public sealed class PackageCopyTests : IDisposable
     }
 
     /// <summary>A zip archive of <paramref name="entries"/>, as a binding project's resource package.</summary>
+    /// <summary>
+    /// The <c>Info.plist</c> <c>xcodebuild -create-xcframework</c> writes for each XCFramework among
+    /// <paramref name="paths"/> that has none (<paramref name="hasPlist"/>): every slice directory
+    /// listed with the library in it (the one named after the XCFramework when it holds several), its
+    /// platform, architectures and variant read from the directory's name
+    /// (<c>&lt;platform&gt;-&lt;architectures&gt;[-&lt;variant&gt;]</c>).
+    /// </summary>
+    private static List<(string Path, byte[] Data)> ListedSlices(IEnumerable<string> paths, Func<string, bool> hasPlist)
+    {
+        var roots = new SortedDictionary<string, SortedDictionary<string, SortedSet<string>>>(StringComparer.Ordinal);
+        foreach (var path in paths)
+        {
+            var parts = path.Split('/');
+            var index = Array.FindIndex(parts, p => p.EndsWith(".xcframework", StringComparison.Ordinal));
+            if (index < 0 || index + 2 >= parts.Length || parts[index + 2].Length == 0)
+                continue;
+            var root = string.Join('/', parts.Take(index + 1));
+            if (!roots.TryGetValue(root, out var slices))
+                roots[root] = slices = new(StringComparer.Ordinal);
+            if (!slices.TryGetValue(parts[index + 1], out var libraries))
+                slices[parts[index + 1]] = libraries = new(StringComparer.Ordinal);
+            libraries.Add(parts[index + 2]);
+        }
+        var plists = new List<(string Path, byte[] Data)>();
+        foreach (var (root, slices) in roots)
+        {
+            if (hasPlist(root + "/Info.plist"))
+                continue;
+            var name = Path.GetFileNameWithoutExtension(root.Split('/')[^1]);
+            var entries = new StringBuilder();
+            foreach (var (slice, libraries) in slices)
+            {
+                var library = libraries.FirstOrDefault(l => Path.GetFileNameWithoutExtension(l) is var stem && (stem == name || stem == "lib" + name)) ?? libraries.First();
+                var segments = slice.Split('-');
+                var architectures = segments.Length > 1 ? segments[1].Replace("x86_64", "x86-64", StringComparison.Ordinal).Split('_').Select(a => a.Replace("x86-64", "x86_64", StringComparison.Ordinal)) : [];
+                entries.Append("<dict>")
+                    .Append($"<key>LibraryIdentifier</key><string>{slice}</string><key>LibraryPath</key><string>{library}</string>")
+                    .Append("<key>SupportedArchitectures</key><array>").Append(string.Concat(architectures.Select(a => $"<string>{a}</string>"))).Append("</array>")
+                    .Append($"<key>SupportedPlatform</key><string>{segments[0]}</string>")
+                    .Append(segments.Length > 2 ? $"<key>SupportedPlatformVariant</key><string>{segments[2]}</string>" : "")
+                    .Append("</dict>");
+            }
+            plists.Add((root + "/Info.plist", Encoding.UTF8.GetBytes(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>AvailableLibraries</key><array>"
+                + entries + "</array><key>CFBundlePackageType</key><string>XFWK</string></dict></plist>")));
+        }
+        return plists;
+    }
+
     private static byte[] Zip(params (string Path, byte[] Data)[] entries)
     {
+        entries = [.. entries, .. ListedSlices(entries.Select(e => e.Path), path => entries.Any(e => e.Path == path))];
         using var buffer = new MemoryStream();
         using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
             foreach (var (path, data) in entries)
@@ -2206,7 +2344,7 @@ public sealed class PackageCopyTests : IDisposable
         Directory.CreateSymbolicLink(Path.Combine(framework, "Versions", "Current"), "A");
         File.CreateSymbolicLink(Path.Combine(framework, "Kit"), "Versions/Current/Kit");
         Directory.CreateSymbolicLink(Path.Combine(framework, "Resources"), "Versions/Current/Resources");
-        File.WriteAllText(Path.Combine(dir, "Kit.xcframework", "Info.plist"), "<plist/>");
+        File.WriteAllBytes(Path.Combine(dir, "Kit.xcframework", "Info.plist"), ListedSlices([CatalystFramework + "Kit"], _ => false).Single().Data);
         var zip = Path.Combine(dir, "Acme.Kit.resources.zip");
         var start = new ProcessStartInfo("zip", links ? ["-q", "-r", "-y", zip, "Kit.xcframework"] : ["-q", "-r", zip, "Kit.xcframework"])
         {
@@ -2230,6 +2368,7 @@ public sealed class PackageCopyTests : IDisposable
     /// </summary>
     private static byte[] ZipWithLinks(params (string Path, byte[]? Data, string? Link)[] entries)
     {
+        entries = [.. entries, .. ListedSlices(entries.Select(e => e.Path), path => entries.Any(e => e.Path == path)).Select(p => (p.Path, (byte[]?)p.Data, (string?)null))];
         using var buffer = new MemoryStream();
         using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
             foreach (var (path, data, link) in entries)

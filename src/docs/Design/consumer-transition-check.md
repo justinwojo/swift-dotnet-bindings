@@ -105,8 +105,11 @@ epoch from its module initializer's IL, and applies the load gate's rule: epoch 
 build) on either side is accepted. A generated binding (its initializer type is
 `__SwiftFrameworkResolver_<Module>` or the Apple supplement's `Swift.AppleSupplementRegistration`)
 that records no epoch was generated before the handshake and is refused too: the 11.0 floor rejects
-every 0.x binding. A library that only uses the runtime is not judged, nor is a build whose runtime
-records no window (a reference assembly). There is no opt-out.
+every 0.x binding. Only the initializer's type marks a generated binding: a library that only uses
+the runtime is not judged, even when its own initializer calls `RuntimeContract.AssertCompatible`,
+and neither is an initializer that passes it anything but a constant, whose epoch the IL does not
+show. Nor is a build whose runtime records no window (a reference assembly) or is a development
+build, which loads every epoch. There is no opt-out.
 
 ```
 error SWIFTBIND144: Kit.dll (package Acme.Kit 0.20.2) cannot load on this build's SwiftBindings.Runtime:

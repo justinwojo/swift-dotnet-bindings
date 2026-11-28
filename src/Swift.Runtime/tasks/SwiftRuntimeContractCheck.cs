@@ -5,7 +5,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using Microsoft.Build.Framework;
 using SwiftBindings.TransitionGate;
@@ -55,12 +54,18 @@ public sealed class SwiftRuntimeContractCheck : Microsoft.Build.Utilities.Task
             Log.LogMessage(MessageImportance.Low, "{0} records no runtime contract window, so the bindings' contract epochs are not checked.", runtime.GetMetadata("FullPath"));
             return true;
         }
+        if (window.Version == 0)
+        {
+            Log.LogMessage(MessageImportance.Low, "{0} is a development build ({1}), which loads bindings of every contract epoch, so the bindings' contract epochs are not checked.",
+                runtime.GetMetadata("FullPath"), window.PackageVersion);
+            return true;
+        }
         foreach (var item in byName.Values.OrderBy(i => i.GetMetadata("FullPath"), StringComparer.Ordinal))
         {
             var path = item.GetMetadata("FullPath");
-            if (ReferenceEquals(item, runtime) || !ReferencesRuntime(path))
+            if (ReferenceEquals(item, runtime))
                 continue;
-            var problem = RuntimeContractCheck.Problem(RuntimeContractCheck.ReadGenerated(File.ReadAllBytes(path)), window);
+            var problem = RuntimeContractCheck.Problem(Read(path), window);
             if (problem is null)
                 continue;
             var package = item.GetMetadata("NuGetPackageId");
@@ -77,24 +82,23 @@ public sealed class SwiftRuntimeContractCheck : Microsoft.Build.Utilities.Task
         return !Log.HasLoggedErrors;
     }
 
-    private static string Minor(RuntimeContractWindow window) =>
-        window.Version == 0 ? window.PackageVersion : $"{window.Version / 1000}.{window.Version % 1000}";
+    private static string Minor(RuntimeContractWindow window) => $"{window.Version / 1000}.{window.Version % 1000}";
 
-    /// <summary>Whether the assembly at <paramref name="path"/> references <c>Swift.Runtime</c>, from its metadata alone.</summary>
-    private static bool ReferencesRuntime(string path)
+    /// <summary>
+    /// What the assembly at <paramref name="path"/> records of its runtime contract, read in one pass
+    /// over the file: an assembly that does not reference <c>Swift.Runtime</c> stops at its metadata.
+    /// </summary>
+    private static GeneratedRuntimeContract Read(string path)
     {
         try
         {
             using var stream = File.OpenRead(path);
             using var pe = new PEReader(stream);
-            if (!pe.HasMetadata)
-                return false;
-            var md = pe.GetMetadataReader();
-            return md.AssemblyReferences.Any(h => md.GetString(md.GetAssemblyReference(h).Name) == "Swift.Runtime");
+            return RuntimeContractCheck.ReadGenerated(pe);
         }
         catch (BadImageFormatException)
         {
-            return false;
+            return new(false, []);
         }
     }
 }

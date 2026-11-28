@@ -79,7 +79,13 @@ public sealed class SwiftTransitionPackageCheck : Microsoft.Build.Utilities.Task
             var declaresCopies = DeclaresCopies(root);
             // What each copy's consumer targets reference: an app embeds a copy's native only through
             // them, so an image under native/<tfm>/ that none reaches is not one its consumers link.
-            var referenced = ReferencedNatives(root);
+            if (PackageId(root) is not { } id)
+            {
+                Log.LogError(null, Code, null, package, 0, 0, 0, 0, "{0}",
+                    $"{Path.GetFileName(package)} carries no nuspec that names its package id, so which of its consumer files NuGet imports cannot be told and its natives cannot be checked. The package was deleted.");
+                return;
+            }
+            var referenced = ReferencedNatives(root, id);
             var refused = new List<string>();
             var verified = 0;
             foreach (var path in assemblies)
@@ -100,7 +106,7 @@ public sealed class SwiftTransitionPackageCheck : Microsoft.Build.Utilities.Task
                     refused.Add(shown);
                     Log.LogError(null, Code, null, package, 0, 0, 0, 0, "{0}",
                         $"{Path.GetFileName(package)}: {shown} is packed with natives its copy's consumer targets do not reference: {string.Join("; ", unreached)}. "
-                        + $"An app embeds a copy's natives only through the NativeReference items of buildTransitive/{folder}/, so it would run without them. "
+                        + $"An app embeds a copy's natives only through the NativeReference items of the {id}.props and {id}.targets NuGet imports from build/{folder}/ and buildTransitive/{folder}/, so it would run without them. "
                         + "Pack each native where the copy's targets reference it (as SwiftBindings.Sdk lays the copy out), or reference it from the targets. The package was deleted.");
                     continue;
                 }
@@ -193,38 +199,75 @@ public sealed class SwiftTransitionPackageCheck : Microsoft.Build.Utilities.Task
     }
 
     /// <summary>
-    /// The package paths each copy's consumer targets reference (<see cref="PackageCopyRules.NativeReferencePaths"/>),
-    /// keyed by copy target framework, for each copy that ships consumer targets
-    /// (<c>buildTransitive/&lt;tfm&gt;/*.targets</c>). A copy without targets is absent: its natives are
-    /// judged by where they lie alone.
+    /// The package paths each copy's consumer files reference (<see cref="PackageCopyRules.NativeReferencePaths"/>),
+    /// keyed by copy target framework. Only the files NuGet imports are read
+    /// (<see cref="PackageCopyRules.ImportedConsumerFiles"/>: the package's own <c>.props</c> and
+    /// <c>.targets</c> under <c>buildTransitive/&lt;tfm&gt;/</c>, or <c>build/&lt;tfm&gt;/</c> where
+    /// <c>buildTransitive/</c> has no file of that name), with the projects they import from the
+    /// package; any other file there never reaches a consumer's build. A copy whose imported files are no targets and
+    /// declare no <c>NativeReference</c> is absent: its natives are judged by where they lie alone.
     /// </summary>
-    internal static Dictionary<string, List<string>> ReferencedNatives(string root)
+    internal static Dictionary<string, List<string>> ReferencedNatives(string root, string packageId)
     {
         var referenced = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-        var build = Path.Combine(root, "buildTransitive");
-        if (!Directory.Exists(build))
-            return referenced;
-        foreach (var directory in Directory.GetDirectories(build))
+        var tfms = new[] { "buildTransitive", "build" }.Select(f => Path.Combine(root, f)).Where(Directory.Exists)
+            .SelectMany(Directory.GetDirectories).Select(d => Path.GetFileName(d)!)
+            .Where(PackageCopyCheck.IsCopyTfm).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal);
+        foreach (var tfm in tfms)
         {
-            var tfm = Path.GetFileName(directory);
-            var targets = Directory.GetFiles(directory, "*.targets");
-            if (!PackageCopyCheck.IsCopyTfm(tfm) || targets.Length == 0)
+            var entries = PackageCopyRules.ImportedConsumerFiles(packageId, tfm, file => PackageFile(root, file) is not null).ToList();
+            var imported = PackageCopyRules.ImportClosure(entries, file => PackageFile(root, file));
+            if (!entries.Any(f => f.EndsWith(".targets", StringComparison.Ordinal)) && !imported.Any(f => PackageCopyRules.HasNativeReference(f.Text)))
                 continue;
-            referenced[tfm] = targets.Order(StringComparer.Ordinal)
-                .SelectMany(t => PackageCopyRules.NativeReferencePaths(tfm, File.ReadAllText(t)))
+            referenced[tfm] = imported
+                .SelectMany(f => PackageCopyRules.NativeReferencePaths(tfm, f.Text, PackageCopyRules.FileDirectory(f.File)))
                 .SelectMany(p => Slices(root, p)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         }
         return referenced;
 
         // A referenced XCFramework reaches only the library each slice its Info.plist lists names,
-        // which is what a build chooses and links; anything beside it is never embedded.
+        // which is what a build chooses and links; anything beside it, or in one whose plist is
+        // missing or lists nothing, is never embedded.
         static IEnumerable<string> Slices(string root, string path)
         {
-            var plist = Path.Combine(root, path, "Info.plist");
-            if (!path.EndsWith(".xcframework", StringComparison.OrdinalIgnoreCase) || !File.Exists(plist))
+            if (!path.EndsWith(".xcframework", StringComparison.OrdinalIgnoreCase))
                 return [path];
-            var listed = XCFrameworkSlices.Listed(File.ReadAllBytes(plist));
-            return listed.Count == 0 ? [path] : listed.Select(s => s.Value.LibraryPath is { } library ? $"{path}/{s.Key}/{library}" : $"{path}/{s.Key}");
+            var plist = Path.Combine(root, path, "Info.plist");
+            return XCFrameworkSlices.LinkedLibraries(File.Exists(plist) ? File.ReadAllBytes(plist) : null).Select(library => $"{path}/{library}").ToList();
+        }
+    }
+
+    /// <summary>
+    /// The text of the package file <paramref name="relative"/>, matched by name as NuGet matches a
+    /// consumer file to its package id (ignoring case); null when the package has none.
+    /// </summary>
+    private static string? PackageFile(string root, string relative)
+    {
+        var directory = Path.Combine(root, Path.GetDirectoryName(relative)!);
+        if (!Directory.Exists(directory))
+            return null;
+        var name = Path.GetFileName(relative);
+        var file = Directory.GetFiles(directory).Where(f => string.Equals(Path.GetFileName(f), name, StringComparison.OrdinalIgnoreCase))
+            .Order(StringComparer.Ordinal).FirstOrDefault();
+        return file is null ? null : File.ReadAllText(file);
+    }
+
+    /// <summary>The package id the nuspec at the package root names; null without exactly one nuspec that names one.</summary>
+    internal static string? PackageId(string root)
+    {
+        var nuspecs = Directory.GetFiles(root, "*.nuspec", SearchOption.TopDirectoryOnly);
+        if (nuspecs.Length != 1)
+            return null;
+        try
+        {
+            var metadata = System.Xml.Linq.XDocument.Parse(File.ReadAllText(nuspecs[0]).TrimStart('\uFEFF')).Root?
+                .Elements().FirstOrDefault(e => e.Name.LocalName == "metadata");
+            var id = metadata?.Elements().FirstOrDefault(e => e.Name.LocalName == "id")?.Value.Trim();
+            return string.IsNullOrEmpty(id) ? null : id;
+        }
+        catch (System.Xml.XmlException)
+        {
+            return null;
         }
     }
 

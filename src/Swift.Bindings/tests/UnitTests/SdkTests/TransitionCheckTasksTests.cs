@@ -229,6 +229,7 @@ public sealed class TransitionCheckTasksTests : IDisposable
             public static class RuntimeContract
             {
                 internal const string BuildVersion = "{{version}}";
+                public static readonly int Version = 11000;
                 public const int MinimumSupportedGeneratedVersion = {{floor}};
                 public static void AssertCompatible(int generatedAgainstVersion) { }
             }
@@ -236,8 +237,12 @@ public sealed class TransitionCheckTasksTests : IDisposable
         }
         """, "Swift.Runtime");
 
-    /// <summary>A binding whose module initializer is the generator's, passing <paramref name="epoch"/> (none: from before the handshake).</summary>
-    private static byte[] GeneratedBinding(byte[] runtime, int? epoch, string type = "__SwiftFrameworkResolver_Kit") => SwiftTransitionScannerTests.Compile($$"""
+    /// <summary>
+    /// A binding whose module initializer is the generator's, passing <paramref name="epoch"/> (none:
+    /// from before the handshake), or the expression <paramref name="argument"/> when given, with the
+    /// declarations <paramref name="beside"/> it.
+    /// </summary>
+    private static byte[] GeneratedBinding(byte[] runtime, int? epoch, string type = "__SwiftFrameworkResolver_Kit", string? argument = null, string beside = "") => SwiftTransitionScannerTests.Compile($$"""
         namespace Kit
         {
             internal static class {{type}}
@@ -245,13 +250,22 @@ public sealed class TransitionCheckTasksTests : IDisposable
                 [global::System.Runtime.CompilerServices.ModuleInitializer]
                 internal static void Initialize()
                 {
-                    {{(epoch is { } e ? $"global::Swift.Runtime.RuntimeContract.AssertCompatible({e});" : "")}}
+                    {{((argument ?? epoch?.ToString()) is { } a ? $"global::Swift.Runtime.RuntimeContract.AssertCompatible({a});" : "")}}
                     global::Swift.Runtime.SwiftFrameworkResolver.RegisterForAssembly(typeof({{type}}).Assembly);
                 }
             }
             public static class Api { public static int One() => 1; }
+            {{beside}}
         }
         """, "Kit", [runtime]);
+
+    private const string HandWrittenInitializer = """
+        internal static class Startup
+        {
+            [global::System.Runtime.CompilerServices.ModuleInitializer]
+            internal static void Initialize() => global::Swift.Runtime.RuntimeContract.AssertCompatible(global::Swift.Runtime.RuntimeContract.Version);
+        }
+        """;
 
     [Theory]
     // A 0.x binding on the 11.0 runtime: its initializer would throw at load, on every engine.
@@ -262,7 +276,9 @@ public sealed class TransitionCheckTasksTests : IDisposable
     [InlineData("11.0.0", 11001, "net10.0-ios", "generated against a newer runtime than this one")]
     // A binding generated before the handshake carries no epoch, and no runtime of the window loads it whole.
     [InlineData("11.0.0", null, "net10.0-maccatalyst", "records no runtime contract epoch")]
-    public void RuntimeContract_ABindingTheRuntimeWillNotLoad_IsRefused(string runtimeVersion, int? epoch, string tfm, string why)
+    // A hand-written initializer beside the generator's, whose epoch its IL does not show, says nothing of the generated one's.
+    [InlineData("11.0.0", 20, "net10.0-ios", "predates this runtime's dispatch contract", HandWrittenInitializer)]
+    public void RuntimeContract_ABindingTheRuntimeWillNotLoad_IsRefused(string runtimeVersion, int? epoch, string tfm, string why, string beside = "")
     {
         var runtime = ContractRuntime(runtimeVersion);
         var runtimePath = Path.Combine(tempDir, "runtime", "Swift.Runtime.dll");
@@ -270,7 +286,7 @@ public sealed class TransitionCheckTasksTests : IDisposable
         File.WriteAllBytes(runtimePath, runtime);
         var bindingPath = Path.Combine(tempDir, "binding", "Kit.dll");
         Directory.CreateDirectory(Path.GetDirectoryName(bindingPath)!);
-        File.WriteAllBytes(bindingPath, GeneratedBinding(runtime, epoch));
+        File.WriteAllBytes(bindingPath, GeneratedBinding(runtime, epoch, beside: beside));
         var references = References(compile: bindingPath, package: "Acme.Kit", version: "0.20.2")
                          + References(compile: runtimePath, package: "SwiftBindings.Runtime", version: runtimeVersion);
         // The transition check is off: this is the contract check alone, which runs whatever the engine.
@@ -291,9 +307,15 @@ public sealed class TransitionCheckTasksTests : IDisposable
     [InlineData("0.0.0-dev", 20, "__SwiftFrameworkResolver_Kit")]
     [InlineData("11.0.0", 0, "__SwiftFrameworkResolver_Kit")]
     [InlineData("0.0.0-dev", null, "__SwiftFrameworkResolver_Kit")]
-    // A library that uses the runtime but is no generated binding is not held to an epoch.
+    // A library that uses the runtime but is no generated binding is not held to an epoch, even when
+    // its own initializer runs the handshake.
     [InlineData("11.0.0", null, "Startup")]
-    public void RuntimeContract_ABindingTheRuntimeLoads_OrAnotherLibrary_IsAccepted(string runtimeVersion, int? epoch, string type)
+    [InlineData("11.0.0", null, "Startup", "global::Swift.Runtime.RuntimeContract.Version")]
+    [InlineData("11.0.0", 20, "Startup")]
+    // An initializer that asserts an epoch its IL does not show is not judged on a guess.
+    [InlineData("11.0.0", null, "__SwiftFrameworkResolver_Kit", "global::Swift.Runtime.RuntimeContract.Version")]
+    [InlineData("11.0.0", null, "__SwiftFrameworkResolver_Kit", "11000 + System.Environment.ProcessorCount * 0")]
+    public void RuntimeContract_ABindingTheRuntimeLoads_OrAnotherLibrary_IsAccepted(string runtimeVersion, int? epoch, string type, string? argument = null)
     {
         var runtime = ContractRuntime(runtimeVersion);
         var runtimePath = Path.Combine(tempDir, "runtime", "Swift.Runtime.dll");
@@ -301,12 +323,32 @@ public sealed class TransitionCheckTasksTests : IDisposable
         File.WriteAllBytes(runtimePath, runtime);
         var bindingPath = Path.Combine(tempDir, "binding", "Kit.dll");
         Directory.CreateDirectory(Path.GetDirectoryName(bindingPath)!);
-        File.WriteAllBytes(bindingPath, GeneratedBinding(runtime, epoch, type));
+        File.WriteAllBytes(bindingPath, GeneratedBinding(runtime, epoch, type, argument));
         var references = References(compile: bindingPath, package: "Acme.Kit")
                          + References(compile: runtimePath, package: "SwiftBindings.Runtime", version: runtimeVersion);
         var (exit, output) = Build("net10.0-macos", "Debug", references);
         Assert.True(exit == 0, output);
         Assert.DoesNotContain("SWIFTBIND144", output);
+    }
+
+    [Fact]
+    public void RuntimeContract_ADevelopmentRuntime_JudgesNoBinding()
+    {
+        // A development runtime loads every epoch, so no binding is read: one that predates the
+        // handshake passes, and the build says why it was not checked.
+        var runtime = ContractRuntime("0.0.0-dev");
+        var runtimePath = Path.Combine(tempDir, "runtime", "Swift.Runtime.dll");
+        Directory.CreateDirectory(Path.GetDirectoryName(runtimePath)!);
+        File.WriteAllBytes(runtimePath, runtime);
+        var bindingPath = Path.Combine(tempDir, "binding", "Kit.dll");
+        Directory.CreateDirectory(Path.GetDirectoryName(bindingPath)!);
+        File.WriteAllBytes(bindingPath, GeneratedBinding(runtime, null));
+        var references = References(compile: bindingPath, package: "Acme.Kit")
+                         + References(compile: runtimePath, package: "SwiftBindings.Runtime", version: "0.0.0-dev");
+        var (exit, output) = Build("net10.0-macos", "Debug", references, verbosity: "detailed");
+        Assert.True(exit == 0, output);
+        Assert.DoesNotContain("SWIFTBIND144", output);
+        Assert.Contains("is a development build (0.0.0-dev), which loads bindings of every contract epoch, so the bindings' contract epochs are not checked", output);
     }
 
     [Fact]
@@ -663,8 +705,11 @@ public sealed class TransitionCheckTasksTests : IDisposable
 
     [Theory]
     // Where SwiftBindings.Sdk packs the wrapper, which the copy's targets reference.
-    [InlineData("native/net10.0-ios26.0/Kit.xcframework/ios-arm64/Kit.framework/Kit", false, true)]
     [InlineData("native/net10.0-ios26.0/Kit.xcframework/ios-arm64/Kit.framework/Kit", true, true)]
+    // The same, in an XCFramework whose Info.plist is missing or lists no slice: the workload resolves
+    // no library from it, so an app never embeds the wrapper.
+    [InlineData("native/net10.0-ios26.0/Kit.xcframework/ios-arm64/Kit.framework/Kit", false, false)]
+    [InlineData("native/net10.0-ios26.0/Kit.xcframework/ios-arm64/Kit.framework/Kit", true, false, "")]
     // No wrapper at all: a binding whose wrapper did not compile packs without one (SWIFTBIND051).
     [InlineData(null, false, true)]
     // Moved inside the copy's native/<tfm>/, where no NativeReference reaches: an app never embeds it.
@@ -687,10 +732,7 @@ public sealed class TransitionCheckTasksTests : IDisposable
             ("buildTransitive/net10.0-ios26.0/Acme.Kit.targets", Encoding.UTF8.GetBytes(
                 $"<Project><ItemGroup><NativeReference Include=\"{reference}\" Condition=\"Exists('{reference}')\"><Kind>Framework</Kind></NativeReference></ItemGroup></Project>")),
             .. wrapperPath is null ? Array.Empty<(string, byte[])>() : [(wrapperPath, WrapperIdentityTests.StampedDylib(scratch, "wrapper", identity))],
-            .. plist ? [("native/net10.0-ios26.0/Kit.xcframework/Info.plist", Encoding.UTF8.GetBytes(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>AvailableLibraries</key><array><dict>"
-                + $"<key>LibraryIdentifier</key><string>ios-arm64</string><key>LibraryPath</key><string>{library}</string>"
-                + "<key>SupportedPlatform</key><string>ios</string></dict></array></dict></plist>"))] : Array.Empty<(string, byte[])>(),
+            .. plist ? [("native/net10.0-ios26.0/Kit.xcframework/Info.plist", library.Length == 0 ? Encoding.UTF8.GetBytes("<plist/>") : KitPlist(library))] : Array.Empty<(string, byte[])>(),
         ];
         var package = Package("Acme.Kit.1.0.0.nupkg", entries);
         var (exit, output) = Pack(package);
@@ -704,6 +746,83 @@ public sealed class TransitionCheckTasksTests : IDisposable
         Assert.Contains("error SWIFTBIND133", output);
         Assert.Contains("lib/net10.0-ios26.0/Kit.dll is packed with natives its copy's consumer targets do not reference", output);
         Assert.Contains($"Kit is at {wrapperPath}, which no NativeReference of buildTransitive/net10.0-ios26.0/ reaches", output);
+        Assert.False(File.Exists(package));
+    }
+
+    /// <summary>The Info.plist of a <c>Kit.xcframework</c> that lists its <c>ios-arm64</c> slice, whose library is <paramref name="library"/>.</summary>
+    private static byte[] KitPlist(string library = "Kit.framework") => Encoding.UTF8.GetBytes(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>AvailableLibraries</key><array><dict>"
+        + $"<key>LibraryIdentifier</key><string>ios-arm64</string><key>LibraryPath</key><string>{library}</string>"
+        + "<key>SupportedPlatform</key><string>ios</string></dict></array></dict></plist>");
+
+    private const string ImportsNative = "<Project><Import Project=\"$(MSBuildThisFileDirectory)Kit.Native.targets\" Condition=\"Exists('$(MSBuildThisFileDirectory)Kit.Native.targets')\" /></Project>";
+    private const string ImportsRootNative = "<Project><Import Project=\"$(MSBuildThisFileDirectory)../../Kit.Native.targets\" /></Project>";
+    private const string ImportsNativeWhenEnabled = "<Project><Import Project=\"$(MSBuildThisFileDirectory)Kit.Native.targets\" Condition=\"'$(EnableKitNative)' == 'true'\" /></Project>";
+
+    [Theory]
+    // The package's own targets: what NuGet imports.
+    [InlineData("buildTransitive/net10.0-ios26.0/Acme.Kit.targets", null, true)]
+    [InlineData("build/net10.0-ios26.0/Acme.Kit.targets", null, true)]
+    // Its own props, which NuGet imports as well.
+    [InlineData("buildTransitive/net10.0-ios26.0/Acme.Kit.props", null, true)]
+    [InlineData("buildTransitive/net10.0-ios26.0/Acme.Kit.props", "<Project />", true)]
+    // A project its targets import, which MSBuild reads as part of them.
+    [InlineData("buildTransitive/net10.0-ios26.0/Kit.Native.targets", ImportsNative, true)]
+    [InlineData("Kit.Native.targets", ImportsRootNative, true)]
+    // One imported under a condition a consumer's build need not meet.
+    [InlineData("buildTransitive/net10.0-ios26.0/Kit.Native.targets", ImportsNativeWhenEnabled, false)]
+    // Any other file beside them, which no consumer's build imports, while the imported targets reference nothing.
+    [InlineData("buildTransitive/net10.0-ios26.0/Unused.targets", "<Project />", false)]
+    [InlineData("buildTransitive/net10.0-ios26.0/Unused.props", "<Project />", false)]
+    // A build/ file that buildTransitive/ has one of the same name for: NuGet imports only the latter.
+    [InlineData("build/net10.0-ios26.0/Acme.Kit.targets", "<Project />", false)]
+    [InlineData("build/net10.0-ios26.0/Acme.Kit.props", "<Project />", false)]
+    public void Pack_ACopysWrapper_IsReachedOnlyThroughTheFilesNuGetImports(string referencedFrom, string? entryTargets, bool accepted)
+    {
+        var identity = WrapperIdentityTests.Identity("net10.0-ios26.0", "26.2");
+        var scratch = Directory.CreateDirectory(Path.Combine(tempDir, "natives")).FullName;
+        var up = string.Concat(Enumerable.Repeat("../", referencedFrom.Count(c => c == '/')));
+        var reference = $"$(MSBuildThisFileDirectory){up}native/net10.0-ios26.0/Kit.xcframework";
+        var items = $"<ItemGroup><NativeReference Include=\"{reference}\" Condition=\"Exists('{reference}')\"><Kind>Framework</Kind></NativeReference></ItemGroup>";
+        const string declarationPath = "buildTransitive/net10.0-ios26.0/Acme.Kit.props";
+        var declaration = PackageCopyDeclarationEmitter.Compose("Acme.Kit", "net10.0-ios26.0", ".NET 10 + Xcode 26.3", "26.2", "0.21.0");
+        var files = new System.Collections.Generic.Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [declarationPath] = declaration,
+        };
+        if (entryTargets is not null)
+            files["buildTransitive/net10.0-ios26.0/Acme.Kit.targets"] = entryTargets;
+        files[referencedFrom] = referencedFrom == declarationPath
+            ? declaration.Replace("</Project>", items + "</Project>", StringComparison.Ordinal)
+            : $"<Project>{items}</Project>";
+        var package = Package("Acme.Kit.1.0.0.nupkg",
+        [
+            ("lib/net10.0-ios26.0/Kit.dll", WrapperIdentityTests.StampedAssembly(identity)),
+            ("native/net10.0-ios26.0/Kit.xcframework/ios-arm64/Kit.framework/Kit", WrapperIdentityTests.StampedDylib(scratch, "wrapper", identity)),
+            ("native/net10.0-ios26.0/Kit.xcframework/Info.plist", KitPlist()),
+            .. files.Select(f => (f.Key, Encoding.UTF8.GetBytes(f.Value))),
+        ]);
+        var (exit, output) = Pack(package);
+        if (accepted)
+        {
+            Assert.True(exit == 0, output);
+            Assert.True(File.Exists(package));
+            return;
+        }
+        Assert.NotEqual(0, exit);
+        Assert.Contains("error SWIFTBIND133", output);
+        Assert.Contains("Kit is at native/net10.0-ios26.0/Kit.xcframework/ios-arm64/Kit.framework/Kit, which no NativeReference", output);
+        Assert.False(File.Exists(package));
+    }
+
+    [Fact]
+    public void Pack_APackageWithoutANuspec_IsRefused()
+    {
+        // Which consumer files NuGet imports follows from the package id its nuspec names.
+        var package = Package("Acme.Kit.1.0.0.nupkg", nuspec: false, ("lib/net10.0/Fixture.dll", File.ReadAllBytes(Fixture("lib", PrimitiveOnly))));
+        var (exit, output) = Pack(package);
+        Assert.NotEqual(0, exit);
+        Assert.Contains("carries no nuspec that names its package id", output);
         Assert.False(File.Exists(package));
     }
 
@@ -1118,11 +1237,23 @@ public sealed class TransitionCheckTasksTests : IDisposable
         return MSBuild(project, "CoreCompile", verbosity);
     }
 
-    private string Package(string name, params (string Path, byte[] Bytes)[] entries)
+    private string Package(string name, params (string Path, byte[] Bytes)[] entries) => Package(name, nuspec: true, entries);
+
+    /// <summary>
+    /// A package named <paramref name="name"/> (<c>&lt;id&gt;.&lt;version&gt;.nupkg</c>) of <paramref name="entries"/>,
+    /// with the nuspec <c>dotnet pack</c> writes naming its id unless <paramref name="nuspec"/> is false
+    /// or an entry is one.
+    /// </summary>
+    private string Package(string name, bool nuspec, params (string Path, byte[] Bytes)[] entries)
     {
         var path = Path.Combine(tempDir, "feed", name);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         using var zip = ZipFile.Open(path, ZipArchiveMode.Create);
+        var segments = Path.GetFileNameWithoutExtension(name).Split('.');
+        var id = string.Join(".", segments.TakeWhile(segment => !segment.All(char.IsAsciiDigit)));
+        if (nuspec && !entries.Any(e => !e.Path.Contains('/') && e.Path.EndsWith(".nuspec", StringComparison.OrdinalIgnoreCase)))
+            entries = [.. entries, ($"{id}.nuspec", Encoding.UTF8.GetBytes(
+                $"<?xml version=\"1.0\" encoding=\"utf-8\"?><package xmlns=\"http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd\"><metadata><id>{id}</id><version>1.0.0</version><authors>Acme</authors><description>{id}</description></metadata></package>"))];
         foreach (var (entry, bytes) in entries)
         {
             using var stream = zip.CreateEntry(entry).Open();

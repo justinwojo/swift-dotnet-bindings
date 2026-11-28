@@ -107,6 +107,115 @@ public static class PackageCopyRules
     }
 
     /// <summary>
+    /// The consumer file of <paramref name="packageId"/> that NuGet imports from
+    /// <c>&lt;folder&gt;/&lt;tfm&gt;/</c> (<c>build</c> or <c>buildTransitive</c>) with
+    /// <paramref name="extension"/> (<c>.props</c> or <c>.targets</c>): it imports only the file named
+    /// after the package, so any other file there is never read by a consumer's build.
+    /// </summary>
+    public static string ConsumerFile(string folder, string tfm, string packageId, string extension) => $"{folder}/{tfm}/{packageId}{extension}";
+
+    /// <summary>
+    /// The consumer files NuGet imports for the target framework folder <paramref name="tfm"/> of
+    /// <paramref name="packageId"/> (<see cref="ConsumerFile"/>), of those the package carries
+    /// (<paramref name="exists"/>): its <c>.props</c> and its <c>.targets</c>, each from
+    /// <c>buildTransitive/</c>, which every consumer imports, or else from <c>build/</c>, which a
+    /// direct reference imports only when <c>buildTransitive/</c> has no file of that name.
+    /// </summary>
+    public static IEnumerable<string> ImportedConsumerFiles(string packageId, string tfm, Func<string, bool> exists)
+    {
+        foreach (var extension in new[] { ".props", ".targets" })
+        {
+            var transitive = ConsumerFile("buildTransitive", tfm, packageId, extension);
+            var direct = ConsumerFile("build", tfm, packageId, extension);
+            if (exists(transitive))
+                yield return transitive;
+            else if (exists(direct))
+                yield return direct;
+        }
+    }
+
+    /// <summary>The folder of the package path <paramref name="file"/>; empty at the package root.</summary>
+    public static string FileDirectory(string file) => file.LastIndexOf('/') is var slash and >= 0 ? file[..slash] : "";
+
+    /// <summary>
+    /// The consumer files <paramref name="entries"/> that the package carries (<paramref name="read"/>),
+    /// each followed by the projects it imports from the package (<see cref="ImportedProjects"/>), once
+    /// each: everything MSBuild reads when it imports the entries.
+    /// </summary>
+    public static List<(string File, string Text)> ImportClosure(IEnumerable<string> entries, Func<string, string?> read)
+    {
+        var closure = new List<(string File, string Text)>();
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var pending = new Queue<string>(entries);
+        while (pending.TryDequeue(out var file))
+        {
+            if (!visited.Add(file) || read(file) is not { } text)
+                continue;
+            closure.Add((file, text));
+            foreach (var project in ImportedProjects(text, FileDirectory(file)))
+                pending.Enqueue(project);
+        }
+        return closure;
+    }
+
+    /// <summary>
+    /// The package paths of the projects the consumer file <paramref name="text"/>, at
+    /// <paramref name="directory"/> in the package, imports (<c>&lt;Import Project="$(MSBuildThisFileDirectory)…" /&gt;</c>),
+    /// which MSBuild reads as part of it. An import the package cannot resolve (through another
+    /// property, a wildcard, or out of the package) names nothing, and so does one under a condition
+    /// other than the file's own existence, which a consumer's build may not meet.
+    /// </summary>
+    public static IReadOnlyList<string> ImportedProjects(string text, string directory)
+    {
+        XDocument document;
+        try
+        {
+            document = XDocument.Parse(text);
+        }
+        catch (XmlException)
+        {
+            return [];
+        }
+        var imports = new List<string>();
+        foreach (var element in document.Descendants().Where(e => e.Name.LocalName == "Import"))
+        {
+            var project = ((string?)element.Attribute("Project") ?? "").Trim();
+            if (!ImportsUnconditionally(element, project))
+                continue;
+            var path = project.Replace('\\', '/');
+            if (!path.StartsWith(ThisFileDirectory, StringComparison.OrdinalIgnoreCase))
+                continue;
+            var rest = path[ThisFileDirectory.Length..];
+            if (rest.Contains("$(", StringComparison.Ordinal) || rest.Contains('*') || rest.Contains('?'))
+                continue;
+            if (Resolve($"{directory}/{Unescape(rest).Replace('\\', '/')}") is { Length: > 0 } resolved && !resolved.EndsWith('/'))
+                imports.Add(resolved);
+        }
+        return imports;
+
+        // MSBuild imports the project whenever it exists: no condition on the import or any group
+        // around it but Exists() of the project itself.
+        static bool ImportsUnconditionally(XElement import, string project)
+        {
+            if ((string?)import.Attribute("Condition") is { } condition && !IsOwnExistence(condition, project))
+                return false;
+            return !import.Ancestors().Any(a => a.Parent is not null && (a.Attribute("Condition") is not null || a.Name.LocalName is "When" or "Otherwise"));
+        }
+
+        static bool IsOwnExistence(string condition, string project)
+        {
+            var text = condition.Trim();
+            if (text.Length == 0)
+                return true;
+            if (!text.StartsWith("Exists(", StringComparison.OrdinalIgnoreCase) || !text.EndsWith(')'))
+                return false;
+            var argument = text["Exists(".Length..^1].Trim();
+            return argument.Length >= 2 && argument[0] == '\'' && argument[^1] == '\''
+                   && string.Equals(argument[1..^1].Trim(), project, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    /// <summary>
     /// SWIFTBIND138: what is wrong with the native references of a copy's consumer targets: each must
     /// point into <c>native/&lt;packTfm&gt;/</c>, and none into <c>runtimes/</c> or another copy. The
     /// text is scanned for package-relative paths (a property or a condition can name one too), and
@@ -115,7 +224,7 @@ public static class PackageCopyRules
     /// relative to the consuming project, or absolute) is refused as well.
     /// </summary>
     public static IEnumerable<string> CheckTargetsReferences(string packTfm, string targets,
-        string nativePayload = BindingsGeneration.PackageCopyDeclarationEmitter.NativePayloadNative)
+        string nativePayload = BindingsGeneration.PackageCopyDeclarationEmitter.NativePayloadNative, string? directory = null)
     {
         var scanned = ScanTargetsText(packTfm, targets).ToList();
         if (scanned.Count > 0)
@@ -125,7 +234,7 @@ public static class PackageCopyRules
             return NativeReferenceIncludes(targets, out var unreadable) is { Count: > 0 } includes
                 ? [$"reference {string.Join(", ", includes)}, but the copy declares its native payload '{nativePayload}', so it has no native/{packTfm}/ for them to reference"]
                 : unreadable is not null ? [unreadable] : [];
-        return ResolveNativeReferences(packTfm, targets);
+        return ResolveNativeReferences(packTfm, targets, directory);
     }
 
     /// <summary>Every <c>NativeReference</c> include of <paramref name="targets"/>; null with a reason when it does not read.</summary>
@@ -172,7 +281,7 @@ public static class PackageCopyRules
     private const string ThisFileDirectory = "$(MSBuildThisFileDirectory)";
 
     /// <summary>The problems of each <c>NativeReference</c> of <paramref name="targets"/>, resolved from <c>buildTransitive/&lt;packTfm&gt;/</c>.</summary>
-    private static IEnumerable<string> ResolveNativeReferences(string packTfm, string targets)
+    private static IEnumerable<string> ResolveNativeReferences(string packTfm, string targets, string? directory)
     {
         XDocument document;
         try
@@ -183,21 +292,22 @@ public static class PackageCopyRules
         {
             return [$"do not read as an MSBuild project ({ex.Message})"];
         }
-        return NativeReferences(packTfm, document).Where(r => r.Problem is not null).Select(r => r.Problem!).ToList();
+        return NativeReferences(packTfm, document, directory).Where(r => r.Problem is not null).Select(r => r.Problem!).ToList();
     }
 
     /// <summary>
-    /// The package paths the <c>NativeReference</c> items of a copy's consumer targets name, resolved
-    /// as NuGet lays the file out (from <c>buildTransitive/&lt;packTfm&gt;/</c>): what an app that
-    /// consumes the copy embeds, when the path exists. A reference that does not resolve into the
-    /// copy's <c>native/&lt;packTfm&gt;/</c> names nothing (<see cref="CheckTargetsReferences"/> refuses
-    /// it), and targets that do not read name nothing.
+    /// The package paths the <c>NativeReference</c> items of a copy's consumer file name, resolved as
+    /// NuGet lays the file out (from <paramref name="directory"/>, the file's folder in the package:
+    /// <c>buildTransitive/&lt;packTfm&gt;</c> unless given): what an app that consumes the copy embeds,
+    /// when the path exists. A reference that does not resolve into the copy's
+    /// <c>native/&lt;packTfm&gt;/</c> names nothing (<see cref="CheckTargetsReferences"/> refuses it), and
+    /// a file that does not read names nothing.
     /// </summary>
-    public static IReadOnlyList<string> NativeReferencePaths(string packTfm, string targets)
+    public static IReadOnlyList<string> NativeReferencePaths(string packTfm, string targets, string? directory = null)
     {
         try
         {
-            return NativeReferences(packTfm, XDocument.Parse(targets)).Where(r => r.Problem is null).Select(r => r.Resolved!.TrimEnd('/')).ToList();
+            return NativeReferences(packTfm, XDocument.Parse(targets), directory).Where(r => r.Problem is null).Select(r => r.Resolved!.TrimEnd('/')).ToList();
         }
         catch (XmlException)
         {
@@ -205,8 +315,12 @@ public static class PackageCopyRules
         }
     }
 
-    private static IEnumerable<(string? Resolved, string? Problem)> NativeReferences(string packTfm, XDocument document)
+    /// <summary>Whether the consumer file <paramref name="text"/> declares any <c>NativeReference</c> item.</summary>
+    public static bool HasNativeReference(string text) => NativeReferenceIncludes(text, out _).Count > 0;
+
+    private static IEnumerable<(string? Resolved, string? Problem)> NativeReferences(string packTfm, XDocument document, string? directory = null)
     {
+        directory ??= $"buildTransitive/{packTfm}";
         var own = $"native/{packTfm}/";
         foreach (var element in document.Descendants().Where(e => e.Name.LocalName == "NativeReference"))
         {
@@ -224,7 +338,7 @@ public static class PackageCopyRules
                     yield return (null, $"reference {include}, which goes through a property or an item the pack cannot resolve into the copy's {own}");
                     continue;
                 }
-                var resolved = Resolve($"buildTransitive/{packTfm}/{Unescape(rest).Replace('\\', '/')}");
+                var resolved = Resolve($"{directory}/{Unescape(rest).Replace('\\', '/')}");
                 yield return resolved is null || !resolved.StartsWith(own, StringComparison.OrdinalIgnoreCase) || resolved.Length == own.Length
                     ? (null, $"reference {include}, which resolves to {resolved ?? "a path outside the package"}, outside the copy's {own}")
                     : (resolved, null);

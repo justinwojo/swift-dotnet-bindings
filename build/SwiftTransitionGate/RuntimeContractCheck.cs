@@ -34,8 +34,9 @@ public sealed record RuntimeContractWindow(int Version, int MinimumSupported, st
 
 /// <summary>What a compiled assembly records of the runtime contract it was generated against.</summary>
 /// <param name="Generated">Whether the assembly is a generated binding (its module initializer is the generator's).</param>
-/// <param name="Epochs">The epochs its module initializers pass to <c>RuntimeContract.AssertCompatible</c>; empty for a binding generated before the handshake.</param>
-public sealed record GeneratedRuntimeContract(bool Generated, ImmutableArray<int> Epochs);
+/// <param name="Epochs">The constant epochs the generator's module initializers pass to <c>RuntimeContract.AssertCompatible</c>; empty for a binding generated before the handshake.</param>
+/// <param name="EpochUnknown">Whether the generator's module initializer passes <c>RuntimeContract.AssertCompatible</c> a value that is not a constant, so the epoch it asserts cannot be read.</param>
+public sealed record GeneratedRuntimeContract(bool Generated, ImmutableArray<int> Epochs, bool EpochUnknown = false);
 
 /// <summary>
 /// Reads, from metadata and IL alone, the runtime contract a generated binding was emitted against
@@ -47,6 +48,7 @@ public sealed record GeneratedRuntimeContract(bool Generated, ImmutableArray<int
 public static class RuntimeContractCheck
 {
     private const string RuntimeNamespace = "Swift.Runtime";
+    private const string RuntimeAssembly = "Swift.Runtime";
     private const string ContractType = "RuntimeContract";
     private const string AssertMethod = "AssertCompatible";
 
@@ -100,52 +102,83 @@ public static class RuntimeContractCheck
     /// <summary>
     /// What <paramref name="image"/> records of the contract it was generated against: the epoch
     /// each module initializer passes to <c>RuntimeContract.AssertCompatible</c>, and whether it is
-    /// a generated binding at all. A generated binding is known by its module initializer's type,
-    /// which every generator emits (<c>__SwiftFrameworkResolver_&lt;Module&gt;</c>, or the Apple
+    /// a generated binding at all. A generated binding is known by its module initializer's type
+    /// alone, which every generator emits (<c>__SwiftFrameworkResolver_&lt;Module&gt;</c>, or the Apple
     /// supplement's <c>Swift.AppleSupplementRegistration</c>), so one generated before the handshake
-    /// is told apart from a hand-written library that merely uses the runtime.
+    /// is told apart from a hand-written library that merely uses the runtime, and a hand-written
+    /// initializer that calls the handshake itself is not taken for a generated one.
     /// </summary>
     public static GeneratedRuntimeContract ReadGenerated(byte[] image)
     {
         try
         {
             using var pe = new PEReader(new MemoryStream(image, writable: false));
+            return ReadGenerated(pe);
+        }
+        catch (BadImageFormatException)
+        {
+            return new(false, []);
+        }
+    }
+
+    /// <summary>
+    /// <see cref="ReadGenerated(byte[])"/> of an assembly already open in <paramref name="pe"/>, read
+    /// once: an assembly that does not reference <c>Swift.Runtime</c> is no generated binding, and its
+    /// method bodies are not read.
+    /// </summary>
+    public static GeneratedRuntimeContract ReadGenerated(PEReader pe)
+    {
+        try
+        {
             if (!pe.HasMetadata)
                 return new(false, []);
             var md = pe.GetMetadataReader();
-            if (md.IsAssembly && md.GetString(md.GetAssemblyDefinition().Name) == "Swift.Runtime")
+            if (md.IsAssembly && md.GetString(md.GetAssemblyDefinition().Name) == RuntimeAssembly)
+                return new(false, []);
+            if (!md.AssemblyReferences.Any(h => md.GetString(md.GetAssemblyReference(h).Name) == RuntimeAssembly))
                 return new(false, []);
             var generated = false;
+            var unknown = false;
             var epochs = new SortedSet<int>();
             foreach (var th in md.TypeDefinitions)
             {
                 var type = md.GetTypeDefinition(th);
                 var name = md.GetString(type.Name);
-                var initializerType = name.StartsWith("__SwiftFrameworkResolver_", StringComparison.Ordinal)
-                                      || (name == "AppleSupplementRegistration" && md.GetString(type.Namespace) == "Swift");
+                // Only the generator's initializer is read: a hand-written one beside it, in the same
+                // assembly, asserts nothing about the epoch the generated code was emitted against.
+                if (!name.StartsWith("__SwiftFrameworkResolver_", StringComparison.Ordinal)
+                    && !(name == "AppleSupplementRegistration" && md.GetString(type.Namespace) == "Swift"))
+                    continue;
                 foreach (var mh in type.GetMethods())
                 {
                     var method = md.GetMethodDefinition(mh);
                     if (!IsModuleInitializer(md, method))
                         continue;
-                    generated |= initializerType;
+                    generated = true;
                     if (method.RelativeVirtualAddress == 0)
                         continue;
                     var decoded = IlDecoder.Decode(pe.GetMethodBody(method.RelativeVirtualAddress));
                     if (!decoded.Succeeded)
+                    {
+                        // A body that does not decode shows no epoch, which is not evidence of none.
+                        unknown = true;
                         continue;
+                    }
                     var instructions = decoded.Instructions;
-                    for (var i = 1; i < instructions.Length; i++)
+                    for (var i = 0; i < instructions.Length; i++)
                     {
                         if (instructions[i].OpCode is not (ILOpCode.Call or ILOpCode.Callvirt) || !IsAssertCompatible(md, instructions[i].Token))
                             continue;
-                        if (Constant(instructions[i - 1]) is { } epoch)
+                        // The generator passes a literal; anything else (RuntimeContract.Version, a
+                        // computed value) asserts an epoch this reader cannot know.
+                        if (i > 0 && Constant(instructions[i - 1]) is { } epoch)
                             epochs.Add(epoch);
-                        generated = true;
+                        else
+                            unknown = true;
                     }
                 }
             }
-            return new(generated, epochs.ToImmutableArray());
+            return new(generated, epochs.ToImmutableArray(), unknown);
         }
         catch (BadImageFormatException)
         {
@@ -155,17 +188,17 @@ public static class RuntimeContractCheck
 
     /// <summary>
     /// Why <paramref name="contract"/> does not load on a runtime of <paramref name="window"/>, or
-    /// null when it does (or is not a generated binding).
+    /// null when it does (or is not a generated binding, or asserts an epoch that cannot be read).
     /// </summary>
     public static string? Problem(GeneratedRuntimeContract contract, RuntimeContractWindow window)
     {
-        if (!contract.Generated)
+        // A runtime that records no epoch of its own (a development build) loads every binding, and
+        // an initializer whose asserted epoch cannot be read is not judged on a guess.
+        if (!contract.Generated || contract.EpochUnknown || window.Version == 0)
             return null;
         var accepted = $"the SwiftBindings.Runtime this build resolves ({window.PackageVersion}) loads bindings generated against contract epochs {Describe(window.MinimumSupported)} to {Describe(window.Version)}";
         if (contract.Epochs.IsEmpty)
-            return window.Version == 0
-                ? null
-                : $"it records no runtime contract epoch, so it was generated by a SwiftBindings.Sdk from before the load-time contract check, and {accepted}";
+            return $"it records no runtime contract epoch, so it was generated by a SwiftBindings.Sdk from before the load-time contract check, and {accepted}";
         var unsupported = contract.Epochs.Where(e => !window.Supports(e)).ToList();
         if (unsupported.Count == 0)
             return null;
