@@ -30,7 +30,11 @@ SDK-driven consumption path; it is not permission to widen direct generated-bind
 [RuntimeContract](../../Swift.Runtime/src/Swift/Runtime/RuntimeContract.cs) checks the epoch embedded
 in a generated binding's module initializer. The epoch derives from `major * 1000 + minor`. Normal
 packaged bindings are accepted only within `[MinimumSupportedGeneratedVersion, Version]`; epoch 0
-is the development/in-tree bypass and is not packaged compatibility evidence.
+is the development/in-tree bypass and is not packaged compatibility evidence. The Apple supplement
+asserts the epoch of the SDK version it is packed with (its generator run receives that version,
+and the pack fails on any other epoch), so a later floor can refuse it like any binding. A package
+that asserts epoch 0 against a release runtime fails the consumer's build (`SWIFTBIND144`), though
+the load gate itself still accepts it.
 
 The current floor is **11000** (11.0), a compatibility reset: 11.0 bindings register their Swift
 classes' `Hashable` witnesses at module init, carry object keys, elements and values as

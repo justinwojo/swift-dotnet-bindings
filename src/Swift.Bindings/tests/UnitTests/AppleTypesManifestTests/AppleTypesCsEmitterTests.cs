@@ -500,6 +500,32 @@ public class AppleTypesCsEmitterTests
         Assert.Contains("copy_destroy_handling", refused.Reason);
     }
 
+    [Theory]
+    [InlineData(11000)]
+    [InlineData(0)]
+    public void FrameworkResolver_Registration_AssertsThePassedEpoch(int epoch)
+    {
+        // The epoch is the runtime version the supplement is packed against, never the generator's
+        // own baked one: the generator runs unversioned under the supplement's build.
+        var manifest = MakeManifest("Foundation", MakeEntry(
+            "Foundation.Locale.Language", "Swift.Foundation", new[] { "Locale", "Language" },
+            "Foundation", "$s10Foundation6LocaleV8LanguageVMa"));
+        var dir = Path.Combine(Path.GetTempPath(), "apple-cs-epoch-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var emitter = new AppleTypesCsEmitter(SequentialLayoutWhitelist.Empty(), NullLogger.Instance, epoch);
+            emitter.Emit(manifest, dir);
+            var registration = File.ReadAllText(Assert.Single(emitter.EmittedFiles, f => f.EndsWith(RegistrationFileName, StringComparison.Ordinal)));
+            Assert.Contains($"RuntimeContract.AssertCompatible({epoch});", registration);
+            Assert.Single(registration.Split('\n'), l => l.Contains("RuntimeContract.AssertCompatible(", StringComparison.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
     [Fact]
     public void FrameworkResolver_RegistrationFile_IsEmittedAlongsideTypes()
     {

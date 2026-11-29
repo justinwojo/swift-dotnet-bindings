@@ -223,7 +223,7 @@ public sealed class TransitionCheckTasksTests : IDisposable
     // ---- the runtime contract check (SWIFTBIND144) ---------------------------------------------
 
     /// <summary>A stand-in <c>Swift.Runtime</c> recording the contract window of <paramref name="version"/>, as the real one does.</summary>
-    private static byte[] ContractRuntime(string version, int floor = 11000) => SwiftTransitionScannerTests.Compile($$"""
+    internal static byte[] ContractRuntime(string version, int floor = 11000) => SwiftTransitionScannerTests.Compile($$"""
         namespace Swift.Runtime
         {
             public static class RuntimeContract
@@ -242,8 +242,8 @@ public sealed class TransitionCheckTasksTests : IDisposable
     /// from before the handshake), or the expression <paramref name="argument"/> when given, with the
     /// declarations <paramref name="beside"/> it.
     /// </summary>
-    private static byte[] GeneratedBinding(byte[] runtime, int? epoch, string type = "__SwiftFrameworkResolver_Kit", string? argument = null, string beside = "") => SwiftTransitionScannerTests.Compile($$"""
-        namespace Kit
+    internal static byte[] GeneratedBinding(byte[] runtime, int? epoch, string type = "__SwiftFrameworkResolver_Kit", string? argument = null, string beside = "", string ns = "Kit") => SwiftTransitionScannerTests.Compile($$"""
+        namespace {{ns}}
         {
             internal static class {{type}}
             {
@@ -303,9 +303,10 @@ public sealed class TransitionCheckTasksTests : IDisposable
     [Theory]
     [InlineData("11.0.0", 11000, "__SwiftFrameworkResolver_Kit")]
     [InlineData("11.3.1", 11000, "__SwiftFrameworkResolver_Kit")]
-    // A development runtime or binding (epoch 0) loads with anything, as the load gate has it.
+    // A development runtime loads anything, as the load gate has it, a package asserting the
+    // development epoch included. (A package asserting it on a release runtime is refused: below.)
     [InlineData("0.0.0-dev", 20, "__SwiftFrameworkResolver_Kit")]
-    [InlineData("11.0.0", 0, "__SwiftFrameworkResolver_Kit")]
+    [InlineData("0.0.0-dev", 0, "__SwiftFrameworkResolver_Kit")]
     [InlineData("0.0.0-dev", null, "__SwiftFrameworkResolver_Kit")]
     // A library that uses the runtime but is no generated binding is not held to an epoch, even when
     // its own initializer runs the handshake.
@@ -326,6 +327,83 @@ public sealed class TransitionCheckTasksTests : IDisposable
         File.WriteAllBytes(bindingPath, GeneratedBinding(runtime, epoch, type, argument));
         var references = References(compile: bindingPath, package: "Acme.Kit")
                          + References(compile: runtimePath, package: "SwiftBindings.Runtime", version: runtimeVersion);
+        var (exit, output) = Build("net10.0-macos", "Debug", references);
+        Assert.True(exit == 0, output);
+        Assert.DoesNotContain("SWIFTBIND144", output);
+    }
+
+    [Theory]
+    // A binding package, and the Apple supplement as each one published before 11.0 with the handshake was packed.
+    [InlineData("__SwiftFrameworkResolver_Kit", "Kit", "Acme.Kit", "0.20.2", "net10.0-ios")]
+    [InlineData("AppleSupplementRegistration", "Swift", "SwiftBindings.Apple", "26.2.9", "net10.0-ios")]
+    [InlineData("AppleSupplementRegistration", "Swift", "SwiftBindings.Apple", "26.2.9", "net10.0-macos")]
+    public void RuntimeContract_APackageAssertingTheDevelopmentEpoch_IsRefusedOnAReleaseRuntime(string type, string ns, string package, string version, string tfm)
+    {
+        // The load gate accepts epoch 0 from anything, so such a package loads on every runtime
+        // unchecked; no published package legitimately carries it.
+        var runtime = ContractRuntime("11.0.0");
+        var runtimePath = Path.Combine(tempDir, "runtime", "Swift.Runtime.dll");
+        Directory.CreateDirectory(Path.GetDirectoryName(runtimePath)!);
+        File.WriteAllBytes(runtimePath, runtime);
+        var bindingPath = Path.Combine(tempDir, "binding", "Kit.dll");
+        Directory.CreateDirectory(Path.GetDirectoryName(bindingPath)!);
+        File.WriteAllBytes(bindingPath, GeneratedBinding(runtime, 0, type, ns: ns));
+        var references = References(compile: bindingPath, package: package, version: version)
+                         + References(compile: runtimePath, package: "SwiftBindings.Runtime", version: "11.0.0");
+        var (exit, output) = Build(tfm, "Release", references, extra: "<_UseNativeAot>true</_UseNativeAot>");
+        Assert.NotEqual(0, exit);
+        var error = Assert.Single(output.Split('\n').Where(l => l.Contains("error SWIFTBIND144", StringComparison.Ordinal)).Distinct());
+        foreach (var expected in new[]
+                 {
+                     $"Kit.dll (package {package} {version}) asserts runtime contract epoch 0 (a development build)",
+                     "which no published package should carry",
+                     "the SwiftBindings.Runtime this build resolves (11.0.0) loads bindings generated against contract epochs 11000 (11.0) to 11000 (11.0)",
+                     $"Use a version of {package} built with SwiftBindings.Sdk 11.0",
+                 })
+            Assert.Contains(expected, error);
+        Assert.DoesNotContain("cannot load on this build's SwiftBindings.Runtime", error);
+    }
+
+    [Fact]
+    public void RuntimeContract_APackagesDevelopmentEpoch_IsNotMaskedByAnUnreadableAssertionBesideIt()
+    {
+        const string unreadable = """
+            internal static class __SwiftFrameworkResolver_Other
+            {
+                [global::System.Runtime.CompilerServices.ModuleInitializer]
+                internal static void Initialize() => global::Swift.Runtime.RuntimeContract.AssertCompatible(global::Swift.Runtime.RuntimeContract.Version);
+            }
+            """;
+        var runtime = ContractRuntime("11.0.0");
+        var runtimePath = Path.Combine(tempDir, "runtime", "Swift.Runtime.dll");
+        Directory.CreateDirectory(Path.GetDirectoryName(runtimePath)!);
+        File.WriteAllBytes(runtimePath, runtime);
+        var bindingPath = Path.Combine(tempDir, "binding", "Kit.dll");
+        Directory.CreateDirectory(Path.GetDirectoryName(bindingPath)!);
+        File.WriteAllBytes(bindingPath, GeneratedBinding(runtime, 0, beside: unreadable));
+        var references = References(compile: bindingPath, package: "Acme.Kit", version: "0.20.2")
+                         + References(compile: runtimePath, package: "SwiftBindings.Runtime", version: "11.0.0");
+        var (exit, output) = Build("net10.0-macos", "Debug", references);
+        Assert.NotEqual(0, exit);
+        Assert.Contains("Kit.dll (package Acme.Kit 0.20.2) asserts runtime contract epoch 0 (a development build)", output);
+    }
+
+    [Theory]
+    // A binding built in the same tree, as a project or a plain reference to its assembly, is a
+    // development build and keeps the load gate's acceptance of epoch 0.
+    [InlineData("""MSBuildSourceProjectFile="/src/Kit/Kit.csproj" """)]
+    [InlineData("")]
+    public void RuntimeContract_AnInTreeBindingAssertingTheDevelopmentEpoch_IsAccepted(string metadata)
+    {
+        var runtime = ContractRuntime("11.0.0");
+        var runtimePath = Path.Combine(tempDir, "runtime", "Swift.Runtime.dll");
+        Directory.CreateDirectory(Path.GetDirectoryName(runtimePath)!);
+        File.WriteAllBytes(runtimePath, runtime);
+        var bindingPath = Path.Combine(tempDir, "binding", "Kit.dll");
+        Directory.CreateDirectory(Path.GetDirectoryName(bindingPath)!);
+        File.WriteAllBytes(bindingPath, GeneratedBinding(runtime, 0));
+        var references = $"""<ReferencePath Include="{SecurityElement.Escape(bindingPath)}" {metadata}/>"""
+                         + References(compile: runtimePath, package: "SwiftBindings.Runtime", version: "11.0.0");
         var (exit, output) = Build("net10.0-macos", "Debug", references);
         Assert.True(exit == 0, output);
         Assert.DoesNotContain("SWIFTBIND144", output);

@@ -14,7 +14,8 @@ namespace SwiftBindings.Tasks;
 /// <summary>
 /// Refuses to build against a generated binding that the resolved <c>SwiftBindings.Runtime</c> will
 /// not load (SWIFTBIND144): one whose module initializer passes <c>RuntimeContract.AssertCompatible</c>
-/// an epoch outside the runtime's window, or one generated before that handshake existed.
+/// an epoch outside the runtime's window, or one generated before that handshake existed. It also
+/// refuses a binding package that asserts the development epoch 0 against a release runtime.
 /// </summary>
 /// <remarks>
 /// NuGet keeps a binding package and the runtime it was packed against within one minor, but a
@@ -23,8 +24,16 @@ namespace SwiftBindings.Tasks;
 /// <c>SwiftRuntimeContractMismatchException</c> from the binding's module initializer when it loads,
 /// on every engine. The window is read from the runtime assembly the build resolves
 /// (<see cref="RuntimeContractCheck.ReadWindow"/>), and each binding's epoch from its module
-/// initializer's IL, so the check and the load gate decide alike. A runtime that records no window
-/// (a reference assembly, or one from before the handshake) is not judged.
+/// initializer's IL, so for every binding the load gate refuses, the check refuses it too. The check
+/// deliberately refuses one more case than the load gate: an assembly from a NuGet package
+/// (<c>NuGetPackageId</c>) asserting epoch 0 while the runtime is a release
+/// (<see cref="RuntimeContractCheck.PackagedDevelopmentEpochProblem"/>). The load gate accepts epoch 0
+/// from anything, since an in-tree development build has it, but no published package should carry
+/// it, and one that does (each Apple supplement before 11.0 that runs the handshake) opts out of
+/// the handshake for good.
+/// Project and plain references asserting epoch 0 are in-tree builds and are accepted. A runtime
+/// that records no window (a reference assembly, or one from before the handshake), or a
+/// development runtime, is not judged.
 /// </remarks>
 public sealed class SwiftRuntimeContractCheck : Microsoft.Build.Utilities.Task
 {
@@ -65,14 +74,23 @@ public sealed class SwiftRuntimeContractCheck : Microsoft.Build.Utilities.Task
             var path = item.GetMetadata("FullPath");
             if (ReferenceEquals(item, runtime))
                 continue;
-            var problem = RuntimeContractCheck.Problem(Read(path), window);
-            if (problem is null)
-                continue;
+            var contract = Read(path);
             var package = item.GetMetadata("NuGetPackageId");
             var project = item.GetMetadata("MSBuildSourceProjectFile");
             var origin = package.Length > 0 ? $"package {package} {item.GetMetadata("NuGetPackageVersion")}".TrimEnd()
                 : project.Length > 0 ? $"project {Path.GetFileName(project)}"
                 : $"reference {path}";
+            // A package asserting the development epoch loads on every runtime unchecked; only the
+            // build can refuse it. In-tree project and plain references keep the load gate's rule.
+            if (package.Length > 0 && RuntimeContractCheck.PackagedDevelopmentEpochProblem(contract, window) is { } unversioned)
+            {
+                Log.LogError(null, Code, null, null, 0, 0, 0, 0, "{0}",
+                    $"{Path.GetFileName(path)} ({origin}) {unversioned}. Use a version of {package} built with SwiftBindings.Sdk {Minor(window)}.");
+                continue;
+            }
+            var problem = RuntimeContractCheck.Problem(contract, window);
+            if (problem is null)
+                continue;
             var remedy = package.Length > 0
                 ? $"Use a version of {package} built with SwiftBindings.Sdk {Minor(window)}, or a SwiftBindings.Runtime of the version the package was built with."
                 : $"Regenerate the binding with SwiftBindings.Sdk {Minor(window)} (a clean build of the binding project), or reference the SwiftBindings.Runtime it was generated with.";

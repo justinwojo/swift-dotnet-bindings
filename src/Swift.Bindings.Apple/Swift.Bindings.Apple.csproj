@@ -171,7 +171,18 @@
     <PropertyGroup>
       <_AppleTypesGeneratedDir>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)\$(IntermediateOutputPath)AppleTypes'))</_AppleTypesGeneratedDir>
       <_AppleTypesStampFile>$(_AppleTypesGeneratedDir)\.stamp</_AppleTypesStampFile>
+      <!-- Outside the generated dir, which the emitter clears on every run. -->
+      <_AppleTypesRuntimeVersionFile>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)\$(IntermediateOutputPath)AppleTypes.runtime-version'))</_AppleTypesRuntimeVersionFile>
     </PropertyGroup>
+
+    <!-- The module initializer asserts the runtime contract epoch of $(SwiftBindingsSdkVersion): the
+         real version under a pack (VersionScope passes it as a global property, which the `dotnet run`
+         child below does not inherit, so it travels as the generator's swift-runtime-version option), 0.0.0-dev and so
+         epoch 0 in a plain build. The version is recorded in a file the stamp depends on, so a repack
+         of the same tree at another version regenerates instead of reusing code asserting the old
+         epoch. WriteOnlyWhenDifferent leaves an unchanged version's timestamp, and the stamp, alone. -->
+    <MakeDir Directories="$([System.IO.Path]::GetDirectoryName('$(_AppleTypesRuntimeVersionFile)'))" />
+    <WriteLinesToFile File="$(_AppleTypesRuntimeVersionFile)" Lines="$(SwiftBindingsSdkVersion)" Overwrite="true" WriteOnlyWhenDifferent="true" />
 
     <!-- Collect emitter source files + csproj so an emitter-only change invalidates the
          stamp and regeneration runs. Without this, changes to AppleTypesCsEmitter or its
@@ -186,10 +197,10 @@
   <Target Name="_GenerateAppleTypeSources"
           DependsOnTargets="_ComputeAppleTypePaths"
           BeforeTargets="CoreCompile"
-          Inputs="$(_AppleTypesManifestJson);$(_AppleTypesSequentialLayoutWhitelist);@(_AppleTypesEmitterInput)"
+          Inputs="$(_AppleTypesManifestJson);$(_AppleTypesSequentialLayoutWhitelist);$(_AppleTypesRuntimeVersionFile);@(_AppleTypesEmitterInput)"
           Outputs="$(_AppleTypesStampFile)">
     <MakeDir Directories="$(_AppleTypesGeneratedDir)" />
-    <Exec Command="dotnet run --project &quot;$(_AppleTypesGeneratorProject)&quot; --configuration $(Configuration) -- --emit-apple-types-cs --apple-types-manifest &quot;$(_AppleTypesManifestJson)&quot; --apple-types-sequential-layout-whitelist &quot;$(_AppleTypesSequentialLayoutWhitelist)&quot; -o &quot;$(_AppleTypesGeneratedDir)&quot;" />
+    <Exec Command="dotnet run --project &quot;$(_AppleTypesGeneratorProject)&quot; --configuration $(Configuration) -- --emit-apple-types-cs --apple-types-manifest &quot;$(_AppleTypesManifestJson)&quot; --apple-types-sequential-layout-whitelist &quot;$(_AppleTypesSequentialLayoutWhitelist)&quot; --swift-runtime-version &quot;$(SwiftBindingsSdkVersion)&quot; -o &quot;$(_AppleTypesGeneratedDir)&quot;" />
     <Touch Files="$(_AppleTypesStampFile)" AlwaysCreate="true" />
   </Target>
 
@@ -198,7 +209,7 @@
           BeforeTargets="CoreCompile">
     <ItemGroup>
       <Compile Include="$(_AppleTypesGeneratedDir)\**\*.cs" Exclude="@(Compile)" />
-      <FileWrites Include="$(_AppleTypesGeneratedDir)\**\*.cs;$(_AppleTypesGeneratedDir)\*.swift-transition-ledger.json;$(_AppleTypesGeneratedDir)\*.swift-call-plans.json;$(_AppleTypesGeneratedDir)\*.swift-transition-manifest.json;$(_AppleTypesStampFile)" />
+      <FileWrites Include="$(_AppleTypesGeneratedDir)\**\*.cs;$(_AppleTypesGeneratedDir)\*.swift-transition-ledger.json;$(_AppleTypesGeneratedDir)\*.swift-call-plans.json;$(_AppleTypesGeneratedDir)\*.swift-transition-manifest.json;$(_AppleTypesStampFile);$(_AppleTypesRuntimeVersionFile)" />
     </ItemGroup>
   </Target>
 

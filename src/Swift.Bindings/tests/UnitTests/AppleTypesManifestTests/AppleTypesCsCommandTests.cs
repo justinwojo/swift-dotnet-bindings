@@ -183,8 +183,57 @@ public class AppleTypesCsCommandTests
         Assert.Equal(0, exitCode);
     }
 
-    private static int RunWithManifest(string manifestJson)
+    // ---- the runtime contract epoch the supplement asserts ---------------------------------------
+
+    private const string MinimalManifest = """
+        { "schema_version": "1", "sdk_train": { "major": 26 }, "modules": {} }
+        """;
+
+    [Theory]
+    // The supplement's build passes the version it is packed at: its epoch is what loads are judged on.
+    [InlineData("11.0.0", 11000)]
+    [InlineData("11.2.1-rc.1", 11002)]
+    // A plain build passes the development sentinel, consistent with the in-tree runtime, and a
+    // gate's throwaway 0.0.0-* version is epoch 0 too, like the runtime packed beside it.
+    [InlineData("0.0.0-dev", 0)]
+    [InlineData("0.0.0-packgate", 0)]
+    public void Run_SwiftRuntimeVersion_IsTheEpochTheModuleInitializerAsserts(string version, int epoch)
     {
+        var exitCode = RunWithManifest(MinimalManifest, version, out var registration);
+        Assert.Equal(0, exitCode);
+        Assert.Contains($"RuntimeContract.AssertCompatible({epoch});", registration);
+    }
+
+    [Fact]
+    public void Run_NoSwiftRuntimeVersion_AssertsTheGeneratorsOwnEpoch()
+    {
+        var exitCode = RunWithManifest(MinimalManifest, null, out var registration);
+        Assert.Equal(0, exitCode);
+        Assert.Contains($"RuntimeContract.AssertCompatible({BindingsGeneration.ModuleHandler.EmittedRuntimeContractVersion});", registration);
+    }
+
+    [Fact]
+    public void SupplementProject_PassesThePackVersion_AndRegeneratesWhenItChanges()
+    {
+        // The generator runs in a `dotnet run` child, which does not inherit the pack's global
+        // SwiftBindingsSdkVersion, so the project must hand it over explicitly, and key the stamp on
+        // it so a same-tree repack at another version cannot reuse code asserting the old epoch.
+        var csproj = System.Xml.Linq.XDocument.Load(Path.Combine(SwiftCallPlanTests.RepoRoot, "src/Swift.Bindings.Apple/Swift.Bindings.Apple.csproj"));
+        var generate = csproj.Descendants("Target").Single(t => (string?)t.Attribute("Name") == "_GenerateAppleTypeSources");
+        var command = (string)generate.Descendants("Exec").Single().Attribute("Command")!;
+        Assert.Contains("--emit-apple-types-cs", command);
+        Assert.Contains("--swift-runtime-version \"$(SwiftBindingsSdkVersion)\"", command);
+        Assert.Contains("$(_AppleTypesRuntimeVersionFile)", (string)generate.Attribute("Inputs")!);
+        var record = csproj.Descendants("WriteLinesToFile").Single(w => (string?)w.Attribute("File") == "$(_AppleTypesRuntimeVersionFile)");
+        Assert.Equal("$(SwiftBindingsSdkVersion)", (string?)record.Attribute("Lines"));
+        Assert.Equal("true", (string?)record.Attribute("WriteOnlyWhenDifferent"));
+    }
+
+    private static int RunWithManifest(string manifestJson) => RunWithManifest(manifestJson, null, out _);
+
+    private static int RunWithManifest(string manifestJson, string? swiftRuntimeVersion, out string? registration)
+    {
+        registration = null;
         var tempDir = Path.Combine(Path.GetTempPath(), "apple-cs-cmd-test-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempDir);
         try
@@ -194,11 +243,16 @@ public class AppleTypesCsCommandTests
             Directory.CreateDirectory(outputDir);
             File.WriteAllText(manifestPath, manifestJson);
 
-            return AppleTypesCsCommand.Run(
+            var exitCode = AppleTypesCsCommand.Run(
                 manifestPath,
                 whitelistPath: null,
                 outputDir,
-                NullLogger.Instance);
+                NullLogger.Instance,
+                swiftRuntimeVersion);
+            var registrationPath = Path.Combine(outputDir, "_AppleSupplementRegistration.cs");
+            if (File.Exists(registrationPath))
+                registration = File.ReadAllText(registrationPath);
+            return exitCode;
         }
         finally
         {

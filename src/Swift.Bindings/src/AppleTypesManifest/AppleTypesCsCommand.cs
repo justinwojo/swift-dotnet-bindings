@@ -13,17 +13,31 @@ namespace BindingsGeneration.AppleTypesManifest;
 // in git.
 public static class AppleTypesCsCommand
 {
+    /// <param name="manifestPath">The manifest <c>--emit-apple-types-manifest</c> wrote.</param>
+    /// <param name="whitelistPath">The sequential-layout whitelist, if any.</param>
+    /// <param name="outputDir">Where the C# goes.</param>
+    /// <param name="logger">The logger.</param>
+    /// <param name="swiftRuntimeVersion">
+    /// The <c>SwiftBindings.Runtime</c> version the supplement is built against
+    /// (<c>--swift-runtime-version</c>); its contract epoch is what the module initializer asserts.
+    /// Omitted, the generator's own version is used (<c>0.0.0-dev</c>, epoch 0, in a source build).
+    /// </param>
     public static int Run(
         string manifestPath,
         string? whitelistPath,
         string outputDir,
-        ILogger logger)
+        ILogger logger,
+        string? swiftRuntimeVersion = null)
     {
         if (string.IsNullOrWhiteSpace(manifestPath))
         {
             logger.LogError("--emit-apple-types-cs requires --apple-types-manifest <path>.");
             return 1;
         }
+        // The epoch the supplement asserts at load, the runtime's own parse of the version. A 0.0.0-*
+        // throwaway version is epoch 0 like the development sentinel, which matches the runtime packed
+        // beside it; a release pack is held to its real epoch by the pack's own supplement check.
+        var runtimeContractEpoch = RuntimeVersionRange.Epoch(BindingProjectEmitter.ResolveSwiftRuntimeVersion(swiftRuntimeVersion));
         if (!File.Exists(manifestPath))
         {
             logger.LogError("Manifest file not found: '{Path}'.", manifestPath);
@@ -80,7 +94,7 @@ public static class AppleTypesCsCommand
                 File.Delete(file);
         }
 
-        var emitter = new AppleTypesCsEmitter(whitelist, logger);
+        var emitter = new AppleTypesCsEmitter(whitelist, logger, runtimeContractEpoch);
         emitter.Emit(manifest, outputDir);
 
         var emittedCount = emitter.EmittedFiles.Count;

@@ -102,7 +102,14 @@ build that resolves references: apps and libraries, on every engine (NativeAOT a
 since the load gate runs on all of them), not in design-time builds. It reads the window from the
 `Swift.Runtime.dll` the build resolves (the copy-local implementation first) and each binding's
 epoch from its module initializer's IL, and applies the load gate's rule: epoch 0 (a development
-build) on either side is accepted. A generated binding (its initializer type is
+build) on either side is accepted, with one deliberate exception. A binding that comes from a NuGet
+package and asserts epoch 0 is refused when the runtime is a release (its own epoch is not 0). No
+published package should carry the development epoch: it opts the binding out of the load gate on
+every runtime, so nothing at load would confirm that it speaks the runtime's dispatch contract. Every
+`SwiftBindings.Apple` supplement published before 11.0 that runs the handshake was packed that
+way. The load gate itself still accepts it, so this case fails the build but not the app. A
+project reference or a plain `Reference` asserting epoch 0 is an in-tree development build and is accepted, as the load gate
+accepts it. A generated binding (its initializer type is
 `__SwiftFrameworkResolver_<Module>` or the Apple supplement's `Swift.AppleSupplementRegistration`)
 that records no epoch was generated before the handshake and is refused too: the 11.0 floor rejects
 every 0.x binding. Only the initializer's type marks a generated binding: a library that only uses
@@ -116,7 +123,14 @@ error SWIFTBIND144: Kit.dll (package Acme.Kit 0.20.2) cannot load on this build'
 it was generated against runtime contract epoch 20 (0.20) and it predates this runtime's dispatch
 contract: the SwiftBindings.Runtime this build resolves (11.0.0) loads bindings generated against
 contract epochs 11000 (11.0) to 11000 (11.0). ...
+
+error SWIFTBIND144: SwiftBindings.Apple.dll (package SwiftBindings.Apple 26.2.9) asserts runtime
+contract epoch 0 (a development build), which no published package should carry: ...
 ```
+
+The pack is held to the same rule from the producer side: `nuke pack` fails unless every `lib/`
+copy of the packed `SwiftBindings.Apple` asserts the epoch of the version being packed
+(`SupplementContractEpoch`, run beside the pack's version truth gate).
 
 ## The producer side
 

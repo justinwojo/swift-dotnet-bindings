@@ -27,6 +27,7 @@ public sealed record RuntimeContractWindow(int Version, int MinimumSupported, st
     /// <summary>
     /// Whether a binding generated against <paramref name="epoch"/> loads on this runtime: the same
     /// test as <c>RuntimeContract.IsGeneratedVersionSupported</c>, which the module initializer runs.
+    /// (The build check refuses more: see <see cref="RuntimeContractCheck.PackagedDevelopmentEpochProblem"/>.)
     /// </summary>
     public bool Supports(int epoch) =>
         Version == 0 || epoch == 0 || (epoch <= Version && epoch >= MinimumSupported);
@@ -207,6 +208,27 @@ public static class RuntimeContractCheck
             : "it predates this runtime's dispatch contract";
         return $"it was generated against runtime contract epoch {string.Join(", ", unsupported.Select(Describe))} and {why}: {accepted}. "
                + "Its module initializer throws SwiftRuntimeContractMismatchException when the app loads it, on every engine";
+    }
+
+    /// <summary>
+    /// Why <paramref name="contract"/>, read from an assembly a NuGet package supplies, is refused on a
+    /// runtime of <paramref name="window"/> although the load gate accepts it, or null when it is not:
+    /// it asserts epoch 0, the development sentinel, against a release runtime. No published package
+    /// should carry that epoch, which opts the binding out of the load gate on every runtime, so the
+    /// build is the only place its compatibility can be refused. Only package-sourced assemblies are
+    /// judged this way: a project or plain reference asserting epoch 0 is an in-tree development
+    /// build, which the load gate's acceptance of epoch 0 exists for.
+    /// </summary>
+    public static string? PackagedDevelopmentEpochProblem(GeneratedRuntimeContract contract, RuntimeContractWindow window)
+    {
+        // A literal 0 the reader saw is asserted, whatever another, unreadable assertion beside it passes.
+        if (!contract.Generated || window.Version == 0 || !contract.Epochs.Contains(0))
+            return null;
+        // Phrased to follow "<assembly> (<origin>) ", as SwiftRuntimeContractCheck reports it.
+        return $"asserts runtime contract epoch {Describe(0)}, which no published package should carry: that epoch opts it out of "
+               + "the load-time contract check on every runtime, so nothing confirms it speaks this runtime's dispatch contract, and "
+               + $"the SwiftBindings.Runtime this build resolves ({window.PackageVersion}) loads bindings generated against contract epochs "
+               + $"{Describe(window.MinimumSupported)} to {Describe(window.Version)}. The package was packed from an unversioned build";
     }
 
     /// <summary>An epoch as the package version it stands for: <c>11000</c> is <c>11000 (11.0)</c>.</summary>

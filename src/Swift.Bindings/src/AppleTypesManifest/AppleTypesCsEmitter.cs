@@ -73,10 +73,21 @@ public sealed class AppleTypesCsEmitter
     public sealed record SkippedEntry(string SwiftIdentity, string Reason);
     public sealed record RefusedWhitelistEntry(string SwiftIdentity, string Reason);
 
-    public AppleTypesCsEmitter(SequentialLayoutWhitelist whitelist, ILogger logger)
+    // The runtime contract epoch the supplement's module initializer asserts.
+    private readonly int _runtimeContractEpoch;
+
+    /// <param name="whitelist">The sequential-layout opt-ins.</param>
+    /// <param name="logger">The logger.</param>
+    /// <param name="runtimeContractEpoch">
+    /// The runtime contract epoch the module initializer passes to <c>RuntimeContract.AssertCompatible</c>:
+    /// that of the runtime version the supplement is packed against. Omitted, it is this generator's
+    /// own baked epoch, which is 0 (a development build) in a source build.
+    /// </param>
+    public AppleTypesCsEmitter(SequentialLayoutWhitelist whitelist, ILogger logger, int? runtimeContractEpoch = null)
     {
         _whitelist = whitelist;
         _logger = logger;
+        _runtimeContractEpoch = runtimeContractEpoch ?? ModuleHandler.EmittedRuntimeContractVersion;
     }
 
     public void Emit(Manifest manifest, string outputDir)
@@ -158,7 +169,7 @@ public sealed class AppleTypesCsEmitter
         sb.AppendLine("    {");
         sb.AppendLine("        // Fail loudly before best-effort registrations if the loaded Runtime cannot");
         sb.AppendLine("        // speak the dispatch contract this supplement was generated against.");
-        sb.AppendLine($"        RuntimeContract.AssertCompatible({ModuleHandler.EmittedRuntimeContractVersion});");
+        sb.AppendLine($"        RuntimeContract.AssertCompatible({_runtimeContractEpoch});");
         sb.AppendLine("        SwiftFrameworkResolver.RegisterForAssembly(typeof(AppleSupplementRegistration).Assembly);");
 
         foreach (var registration in opaqueRegistrations

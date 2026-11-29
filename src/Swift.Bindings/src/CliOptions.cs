@@ -121,7 +121,9 @@ public class CliOptions
                      "Default: this generator's own version. '0.0.0-dev' (a source build's version) is a local-dev " +
                      "sentinel: it binds against the in-tree Swift.Runtime via SwiftBindingsRepoRoot and marks the " +
                      "project IsPackable=false. Any other version (e.g. '0.8.0') emits a normal PackageReference, " +
-                     "enables 'dotnet pack' and requires --platform-version.");
+                     "enables 'dotnet pack' and requires --platform-version. Its contract epoch is the one the " +
+                     "module initializer asserts at load. With --emit-apple-types-cs it sets only that epoch: the " +
+                     "Apple supplement's build passes the runtime version it is packed against.");
 
     public Option<string> WrapperArchitectures { get; } = new(
         aliases: new[] { "--wrapper-architectures" },

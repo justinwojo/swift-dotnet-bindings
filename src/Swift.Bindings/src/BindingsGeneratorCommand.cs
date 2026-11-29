@@ -295,7 +295,8 @@ public static class BindingsGeneratorCommand
                 appleTypesManifestPath ?? string.Empty,
                 appleTypesSequentialLayoutWhitelistPath,
                 outputDirectory!,
-                logger);
+                logger,
+                swiftRuntimeVersion);
             return;
         }
 
@@ -4180,7 +4181,7 @@ public static class BindingsGeneratorCommand
         Console.WriteLine($"  --namespace-pattern  Optional. Namespace pattern using {{Module}} and {{Framework}}. Default: {NamespacePatternResolver.DefaultPattern}");
         Console.WriteLine("  --sdk-mode           Optional. SDK mode: skips .csproj emission (used when the SDK IS the project system).");
         Console.WriteLine("  --package-id         Optional. Package ID for NuGet packaging. Default: '{Module}.Swift.{Platform}' (e.g. ImagePipeline.Swift.iOS, ImagePipeline.Swift.macOS).");
-        Console.WriteLine("  --swift-runtime-version  Optional. SwiftBindings.Runtime version for the emitted .csproj. Default: this generator's own version ('0.0.0-dev' in a source build, which is local-dev only: IsPackable=false). Pass a published version to enable 'dotnet pack'.");
+        Console.WriteLine("  --swift-runtime-version  Optional. SwiftBindings.Runtime version for the emitted .csproj. Default: this generator's own version ('0.0.0-dev' in a source build, which is local-dev only: IsPackable=false). Pass a published version to enable 'dotnet pack'. With --emit-apple-types-cs: the runtime version whose contract epoch the Apple supplement asserts.");
         Console.WriteLine("  --wrapper-architectures  Optional. Wrapper compilation scope: 'simulator' (default), 'device', or 'all'.");
         Console.WriteLine("  --framework-dependency   Optional. Repeatable. Path to dependency xcframework for -F search paths. Requires --xcframework.");
         Console.WriteLine("  --link-framework     Optional. Repeatable. Apple system framework to link into the wrapper (e.g. 'CoreVideo'). Emits '-framework <name>' so a force-loaded static-archive source can resolve system-framework deps that carry no autolink hints. Requires --xcframework.");

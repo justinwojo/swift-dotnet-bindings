@@ -297,10 +297,35 @@ partial class Build
                     throw new System.InvalidOperationException(
                         $"Packed Apple supplement nuspec ('{entryPath}') in '{appleNupkg}' still " +
                         "contains the 0.0.0-dev sentinel.");
+
+            AssertAppleSupplementAssertsPackEpoch(appleNupkg, version);
         }
 
         Log.Information("Version truth gate passed: produced nupkgs carry v{Version} (Apple v{AppleVersion}), no dev sentinel.",
             version, appleVersion);
+    }
+
+    // Apple supplement: every lib/ copy's module initializer must assert the runtime contract epoch of
+    // the SDK version being packed (SupplementContractEpoch). Epoch 0, the development sentinel, opts
+    // the supplement out of the load-time handshake on every runtime, which a published package can
+    // never take back. The supplement's Runtime dependency floors at this same version, so the epoch it
+    // asserts is the one its consumers' runtimes are measured against.
+    static void AssertAppleSupplementAssertsPackEpoch(AbsolutePath appleNupkg, string version)
+    {
+        if (!File.Exists(appleNupkg))
+            throw new System.InvalidOperationException($"Expected produced nupkg not found: '{appleNupkg}'.");
+        var assemblies = SwiftBindings.TransitionGate.PackedResidualCheck
+            .ReadLibEntries(appleNupkg, SupplementContractEpoch.AssemblyFileName)
+            .Select(e => (e.Entry, e.Image));
+        var violations = SupplementContractEpoch.Violations(assemblies, version);
+        if (violations.Count > 0)
+            throw new System.InvalidOperationException(
+                $"Apple supplement '{appleNupkg}' does not assert the runtime contract epoch of v{version} " +
+                $"({BindingsGeneration.RuntimeVersionRange.Epoch(version)}) from every lib/ copy, so its consumers' " +
+                "load-time contract check would judge it against the wrong epoch, or not at all:" + System.Environment.NewLine + "  " +
+                string.Join(System.Environment.NewLine + "  ", violations));
+        Log.Information("Supplement contract gate passed: every lib/ copy of '{Nupkg}' asserts runtime contract epoch {Epoch}.",
+            Path.GetFileName(appleNupkg), BindingsGeneration.RuntimeVersionRange.Epoch(version));
     }
 
     // The template engine scans the whole installed package for .template.config folders, so a
