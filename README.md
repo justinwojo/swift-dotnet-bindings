@@ -125,7 +125,7 @@ All generated C# — no manual wrapper code. These packages are published from [
 
 ## Getting Started
 
-**Requires**: macOS, Xcode, and the .NET SDK with the platform workload for your target (for example, `dotnet workload install ios`). These .NET and Xcode pairings are supported:
+**Requires**: macOS, Xcode 26.3 or 27.2, and the .NET 10 or .NET 11 SDK with the platform workload for your target (for example, `dotnet workload install ios`). These .NET and Xcode pairings are supported:
 
 | .NET | Xcode | Target frameworks |
 |------|-------|-------------------|
