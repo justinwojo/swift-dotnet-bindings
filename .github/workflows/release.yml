@@ -142,7 +142,7 @@ jobs:
     runs-on: ${{ fromJSON(needs.toolchains.outputs.profiles)['net10-xcode26'].runner }}
     # Measured 32-61 min on the hosted runner. The step limits (10 + 20 + 10 + 10 + 22) plus a
     # compile gate that has taken up to 26 min warm and needs about 10 more for a cold parser.
-    timeout-minutes: 120
+    timeout-minutes: 140
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -246,14 +246,15 @@ jobs:
         run: xcrun simctl bootstatus "$SIM_UDID" -b
 
       # Install and run only: each attempt gets --timeout plus a small non-build allowance, and
-      # the step budget leaves room for one retry of a launcher failure.
+      # the step budget leaves room for one retry of a launcher failure. The timeout catches a hung
+      # app, so it leaves about twice the suite's hosted-runner time (5 to 7.5 minutes per lane).
       - name: Run iOS Simulator tests
-        timeout-minutes: 22
+        timeout-minutes: 36
         run: >
           python3 build/scripts/ci/ci_ios_test.py
           --device-udid "$SIM_UDID" --skip-prepare --prebuilt-app
-          --timeout 420 --skip-regen
-          --step-timeout 1260
+          --timeout 900 --skip-regen
+          --step-timeout 2100
 
       - name: Upload simulator diagnostics
         if: failure()
@@ -601,7 +602,7 @@ jobs:
       # Install and run only; --skip-build checks each app is the build above. Every configuration
       # runs even when an earlier one fails, so one red run reports both; the step fails if any did.
       - name: Run iOS Simulator tests
-        timeout-minutes: 50
+        timeout-minutes: 75
         run: |
           failed=""
           for configuration in $SIM_CONFIGURATIONS; do
@@ -611,8 +612,8 @@ jobs:
               --dotnet-root "$SWIFT_BINDINGS_CI_DOTNET_ROOT" --developer-dir "$SWIFT_BINDINGS_CI_DEVELOPER_DIR" \
               --binding-test-configuration "$configuration" \
               --device-udid "$SIM_UDID" --skip-prepare --prebuilt-app \
-              --timeout 420 --skip-regen \
-              --step-timeout 1260 || failed="$failed $configuration"
+              --timeout 900 --skip-regen \
+              --step-timeout 2100 || failed="$failed $configuration"
             echo "::endgroup::"
           done
           if [ -n "$failed" ]; then
