@@ -3,7 +3,7 @@
 A tool that generates .NET bindings from Swift, Objective-C, or mixed Apple frameworks, starting from a compiled `.xcframework`.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![.NET](https://img.shields.io/badge/.NET-10-512BD4)](https://dotnet.microsoft.com/)
+[![.NET](https://img.shields.io/badge/.NET-10%20%7C%2011-512BD4)](https://dotnet.microsoft.com/)
 [![Platforms](https://img.shields.io/badge/Platforms-iOS%20%7C%20macOS%20%7C%20Mac%20Catalyst%20%7C%20tvOS-007ACC)](https://developer.apple.com/)
 
 > *This project is not affiliated with, endorsed by, or sponsored by Apple Inc. `SwiftBindings.*` is an independent Swift/.NET interoperability toolkit. See [`NOTICE`](src/legal/NOTICE.md).*
@@ -121,29 +121,22 @@ double progress = animationView.CurrentProgress;
 
 All generated C# — no manual wrapper code. These packages are published from [swift-dotnet-packages](https://github.com/justinwojo/swift-dotnet-packages).
 
-**Pre-built Apple framework bindings** (StoreKit 2, CryptoKit, MusicKit, WeatherKit, RoomPlan, WorkoutKit, TipKit, LiveCommunicationKit, FamilyControls, Translation, ProximityReader, ActivityKit, Matter, MatterSupport, RealityKit, RealityFoundation) ship from the same repo as `SwiftBindings.Apple.{Framework}` — see [Apple frameworks in swift-dotnet-packages](https://github.com/justinwojo/swift-dotnet-packages#apple-frameworks) for the full list and version cadence.
+**Pre-built Apple framework bindings** ship from the same repo as `SwiftBindings.Apple.{Framework}` (StoreKit 2, CryptoKit, MusicKit, WeatherKit, RoomPlan, WorkoutKit, TipKit, LiveCommunicationKit, FamilyControls, Translation, ProximityReader, ActivityKit, Matter, MatterSupport, RealityKit, RealityFoundation, VisionKit, MusicUnderstanding). See [Apple frameworks in swift-dotnet-packages](https://github.com/justinwojo/swift-dotnet-packages#apple-frameworks) for the full list and version cadence.
 
 ## Getting Started
 
-**Requires**: macOS, [Xcode 26](https://developer.apple.com/xcode/) or later, and [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) with the platform workload for your target (e.g., `dotnet workload install ios`). For stable use, binding projects should target .NET 10 — `net10.0-ios`, `net10.0-macos`, `net10.0-tvos`, or `net10.0-maccatalyst`. Earlier .NET versions are not supported: the generator defaults to `net10.0-*` projects, and the MSBuild SDK turns an older TFM away with `SWIFTBIND010`.
+**Requires**: macOS, Xcode, and the .NET SDK with the platform workload for your target (for example, `dotnet workload install ios`). These .NET and Xcode pairings are supported:
 
-**.NET 10/Xcode 27 NativeAOT limitation:** the current Apple workload has an
-[upstream explicit-interface-property trimming regression](https://github.com/dotnet/macios/issues/26969)
-that can block NativeAOT publishing for generated NSObject subclasses with IL2037.
-The full Mono AOT device suite passes; the .NET 10/Xcode 26.3 NativeAOT lane also
-passes. A servicing fix is merged upstream, but a released fixed workload has not
-yet been qualified. See the [maintenance qualification](build/toolchains/net10-maintenance-qualification-2026-10-22.md)
-for tested pairings and scope.
+| .NET | Xcode | Target frameworks |
+|------|-------|-------------------|
+| .NET 10 | 26.3 or 27.2 | `net10.0-ios`, `net10.0-macos`, `net10.0-tvos`, `net10.0-maccatalyst` |
+| .NET 11 | 27.2 | `net11.0-ios`, `net11.0-macos`, `net11.0-tvos`, `net11.0-maccatalyst` |
 
-**Experimental .NET 11 support:** the CLI, SDK and templates also accept `net11.0-*`
-targets for prerelease testing. The generator and Runtime packages retain their
-.NET 10 floor. CoreCLR Release has local qualification, but CoreCLR Debug has
-known Swift calling-convention interpreter defects and is not generally qualified.
-.NET 11 support remains experimental until the final SDK and matching Apple
-workloads pass release qualification. Keep a supported .NET/Xcode workload pair;
-installing a newer Xcode alone does not update the Apple workload.
+Earlier .NET versions aren't supported, and the MSBuild SDK rejects an older target framework with `SWIFTBIND010`. Installing a newer version of Xcode doesn't update the .NET Apple workloads, so pair each .NET SDK with an Xcode version it supports. See [Choosing .NET and Xcode](https://github.com/justinwojo/swift-dotnet-bindings/wiki/Choosing-a-Toolchain) for the tested versions.
 
-**Supported platforms**: iOS, macOS, Mac Catalyst, tvOS. The generator, MSBuild SDK, and runtime all support multi-platform targeting — generate bindings for any Apple platform with a single `--platform` flag or by changing the TFM to another `net10.0-*` Apple TFM.
+On .NET 10, iOS, tvOS, and Mac Catalyst apps run on Mono. On .NET 11, they run on CoreCLR, using the interpreter in Debug and ReadyToRun in Release. macOS apps run on CoreCLR with either version, and NativeAOT is available on both .NET versions with `PublishAot`.
+
+**Supported platforms**: iOS, macOS, Mac Catalyst, tvOS. The generator, MSBuild SDK, and runtime all support multi-platform targeting. Generate bindings for any Apple platform with a single `--platform` flag or by changing the target framework to another `net10.0-*` or `net11.0-*` Apple target.
 
 ```bash
 # 1. Install the project template and MSBuild SDK
@@ -249,13 +242,13 @@ Full documentation is available on the **[project wiki](https://github.com/justi
 
 ## Known Limitations
 
-Swift Bindings targets .NET 10 on Apple platforms — `net10.0-ios`, `net10.0-macos`, `net10.0-tvos`, and `net10.0-maccatalyst`. There is no .NET 9 lane: a binding project on an earlier TFM is rejected up front by the MSBuild SDK (`SWIFTBIND010`) rather than failing later in generation. The vast majority of generated P/Invokes (94-98% for representative libraries) use standard C calling conventions and work identically everywhere. A small number of methods use `CallConvSwift`: Mono JIT can reject some of those calls on iOS/tvOS Simulator, and direct calls carrying untyped `SwiftSelf` have a separate Mono full-AOT risk on devices. **Ordinary .NET iOS/tvOS device apps use Mono full-AOT; NativeAOT is opt-in and separately qualified, while macOS uses CoreCLR.**
+Swift Bindings targets .NET 10 and .NET 11 on Apple platforms, with no .NET 9 support. The MSBuild SDK rejects earlier target frameworks with `SWIFTBIND010`. Most generated P/Invokes (94-98% in representative libraries) use standard C calling conventions and work identically everywhere. A small number of methods rely on Swift's calling convention, which not every runtime handles safely. On Mono and .NET 11 CoreCLR (iOS, tvOS, and Mac Catalyst), app builds reject bindings with unverified Swift calls (`SWIFTBIND132`), and any unsupported member throws `SwiftTransitionUnsupportedException` at runtime instead of crashing.
 
 For full details, see [Known Limitations](https://github.com/justinwojo/swift-dotnet-bindings/wiki/Known-Limitations).
 
 ## Project Status
 
-Swift Bindings is under active development. The core generator, MSBuild SDK, and NuGet packaging are all functional — backed by **14,000+ unit tests** and **2,900+ runtime tests** passing on both iOS Simulator (Mono JIT) and physical device (NativeAOT).
+Swift Bindings is under active development. The core generator, MSBuild SDK, and NuGet packaging are functional, and every release is tested on each supported .NET and Xcode pairing across simulators, Macs, and a physical iPhone (Mono, CoreCLR, and NativeAOT).
 
 ## Contributing
 
