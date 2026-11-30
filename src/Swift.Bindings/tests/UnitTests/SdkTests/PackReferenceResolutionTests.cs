@@ -155,10 +155,21 @@ public sealed class PackReferenceResolutionTests : IDisposable
             File.WriteAllText(Path.Combine(root, "Carrier", "Carrier.cs"), "namespace Carrier { public struct Value { public int A; } }");
             var feed = Path.Combine(root, "feed");
             Run("pack", carrier, "-o", feed);
+            // Carrier comes from the local feed alone. Everything else may come from nuget.org: an SDK newer
+            // than the project's framework doesn't carry that framework's reference packs and downloads them
+            // into this fresh package folder.
             File.WriteAllText(Path.Combine(root, "nuget.config"), $"""
                 <configuration>
                   <config><add key="globalPackagesFolder" value="{SecurityElement.Escape(Path.Combine(root, "package-cache"))}" /></config>
-                  <packageSources><clear /><add key="local" value="{SecurityElement.Escape(feed)}" /></packageSources>
+                  <packageSources>
+                    <clear />
+                    <add key="local" value="{SecurityElement.Escape(feed)}" />
+                    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+                  </packageSources>
+                  <packageSourceMapping>
+                    <packageSource key="local"><package pattern="Carrier" /></packageSource>
+                    <packageSource key="nuget.org"><package pattern="*" /></packageSource>
+                  </packageSourceMapping>
                 </configuration>
                 """);
             foreach (var folder in new[] { "hinted", "pathed" })
