@@ -11,6 +11,7 @@ moves CI with it; test_toolchain_ci.py fails if a workflow hard-codes one.
     toolchain_ci.py provision --profile NAME --dotnet-root DIR
     toolchain_ci.py verify --profile NAME [--dotnet-root DIR]
     toolchain_ci.py simulator --platform iOS [--create NAME]  # runtime/device for the selected Xcode
+    toolchain_ci.py retry -- COMMAND ...           # a network install, retried with backoff
 
 `provision` installs an isolated .NET root for the profile launcher (build.sh
 --toolchain-profile), which validates the same pins again before it runs Nuke. `verify`
@@ -19,6 +20,7 @@ that global.json selects from the PATH `dotnet`, and the selected Xcode.
 """
 
 import argparse
+import http.client
 import json
 import os
 from pathlib import Path
@@ -26,6 +28,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 
 REPO = Path(__file__).resolve().parents[3]
@@ -34,8 +37,9 @@ PROFILES = REPO / "build" / "toolchains"
 UNPROFILED_PROFILE = "net10-xcode26"
 REQUIRED_WORKLOADS = ("ios", "tvos", "macos", "maccatalyst")
 # GitHub-hosted image label per Xcode major. The images install each Xcode at
-# /Applications/Xcode_<version>.app. xcode-27 is the actions/runner-images public preview
-# (https://github.com/actions/runner-images/issues/14404); move to its GA label when it ships.
+# /Applications/Xcode_<version>.app. xcode-27 kept its label when it went from public preview to
+# GA (https://github.com/actions/runner-images/issues/15397). Neither image's default Xcode is the
+# profile's, which is why every job selects the profile's Xcode explicitly.
 HOSTED_RUNNERS = {26: "macos-26", 27: "xcode-27"}
 # Microsoft's official install script, the one actions/setup-dotnet wraps. It installs into an
 # explicit directory, which setup-dotnet cannot do for a runtime-only install.
@@ -47,6 +51,11 @@ DOTNET_INSTALL_SCRIPT = "https://builds.dotnet.microsoft.com/dotnet/scripts/v1/d
 # Release is ReadyToRun (..._coreclr_release). Debug runs first: it is the lane a consumer meets.
 SIMULATOR_CONFIGURATIONS = {"net10.0": ("Debug",), "net11.0": ("Debug", "Release")}
 VERSION = re.compile(r"\d+(\.\d+){1,3}(-[0-9A-Za-z.]+)?")
+# Network installs (the install script, dotnet-install, workload install) run up to this many
+# times, waiting RETRY_DELAYS seconds before each retry: a hosted runner's feed or CDN fetch fails
+# transiently often enough to cost a release run otherwise.
+NETWORK_ATTEMPTS = 3
+RETRY_DELAYS = (15, 45)
 
 
 def available_profiles():
@@ -106,6 +115,34 @@ def global_json(profile):
 def run(args, **kwargs):
     print("+ " + " ".join(str(a) for a in args), flush=True)
     return subprocess.run([str(a) for a in args], check=True, **kwargs)
+
+
+def with_retries(action, describe, sleep=time.sleep):
+    """Runs action() until it returns, at most NETWORK_ATTEMPTS times; the last failure propagates."""
+    for attempt in range(1, NETWORK_ATTEMPTS + 1):
+        try:
+            return action()
+        except FileNotFoundError:
+            raise  # a missing executable is not a network failure
+        # URLError and socket timeouts are OSErrors; a body cut short raises http.client.IncompleteRead.
+        except (subprocess.CalledProcessError, OSError, http.client.HTTPException) as error:
+            if attempt == NETWORK_ATTEMPTS:
+                raise
+            delay = RETRY_DELAYS[attempt - 1]
+            print(f"::warning::{describe} failed (attempt {attempt}/{NETWORK_ATTEMPTS}: {error}); retrying in {delay} s",
+                  flush=True)
+            sleep(delay)
+
+
+def run_with_retries(args, **kwargs):
+    return with_retries(lambda: run(args, **kwargs), " ".join(str(a) for a in args))
+
+
+def download(url, target):
+    def fetch():
+        with urllib.request.urlopen(url, timeout=120) as response:
+            target.write_bytes(response.read())
+    with_retries(fetch, f"download of {url}")
 
 
 def capture(args, cwd=None, env=None):
@@ -174,12 +211,13 @@ def provision(name, dotnet_root, developer_dir=None):
     with tempfile.TemporaryDirectory(prefix="toolchain-ci-") as scratch:
         scratch = Path(scratch)
         script = scratch / "dotnet-install.sh"
-        with urllib.request.urlopen(DOTNET_INSTALL_SCRIPT, timeout=120) as response:
-            script.write_bytes(response.read())
+        download(DOTNET_INSTALL_SCRIPT, script)
+        # dotnet-install skips what is already installed, and a workload install resumes, so a
+        # retry after a partial install picks up where the failed attempt stopped.
         common = ["bash", script, "--install-dir", root, "--no-path"]
-        run([*common, "--version", profile["sdkVersion"]], env=env)
+        run_with_retries([*common, "--version", profile["sdkVersion"]], env=env)
         for runtime in host_runtimes(profile):
-            run([*common, "--runtime", "dotnet", "--version", runtime], env=env)
+            run_with_retries([*common, "--runtime", "dotnet", "--version", runtime], env=env)
         # Install from a directory pinned exactly like the launcher's, so neither the
         # repository global.json nor another SDK on the runner selects the workload band.
         # The pin's workloadVersion selects the workload set; the SDK rejects a --version
@@ -187,7 +225,7 @@ def provision(name, dotnet_root, developer_dir=None):
         pin = scratch / "pin"
         pin.mkdir()
         (pin / "global.json").write_text(json.dumps(global_json(profile), indent=2) + "\n")
-        run([root / "dotnet", "workload", "install", *REQUIRED_WORKLOADS], cwd=pin, env=env)
+        run_with_retries([root / "dotnet", "workload", "install", *REQUIRED_WORKLOADS], cwd=pin, env=env)
         check_installation(name, profile, root / "dotnet", pin, env, developer_dir)
     github_append("GITHUB_ENV", [f"SWIFT_BINDINGS_CI_DOTNET_ROOT={root}",
                                  f"SWIFT_BINDINGS_CI_DEVELOPER_DIR={developer_dir}",
@@ -293,6 +331,8 @@ def main(argv=None):
     simulator_cmd.add_argument("--create", metavar="NAME", help="create and boot a device, export SIM_UDID")
     simulator_cmd.add_argument("--download-missing", action="store_true",
                                help="xcodebuild -downloadPlatform when the runtime is not installed")
+    retry_cmd = commands.add_parser("retry", help=f"run a network install up to {NETWORK_ATTEMPTS} times with backoff")
+    retry_cmd.add_argument("argv", nargs=argparse.REMAINDER, metavar="-- COMMAND")
     options = parser.parse_args(argv)
 
     if options.command == "resolve":
@@ -306,6 +346,11 @@ def main(argv=None):
         provision(options.profile, options.dotnet_root, options.developer_dir)
     elif options.command == "verify":
         verify(options.profile, options.dotnet_root, options.developer_dir)
+    elif options.command == "retry":
+        command = options.argv[1:] if options.argv[:1] == ["--"] else options.argv
+        if not command:
+            parser.error("retry needs a command after --")
+        run_with_retries(command)
     else:
         simulator(options.platform, options.create, options.download_missing)
     return 0

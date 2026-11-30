@@ -90,6 +90,34 @@ public static class SandboxResultProbe
         return new ProbeOutcome { Rejected = rejected };
     }
 
+    /// <summary>
+    /// Runs <paramref name="fetch"/> (given the 1-based attempt number) until it returns results, at
+    /// most <paramref name="maxAttempts"/> times, calling <paramref name="waitBeforeRetry"/> with the
+    /// attempt that just came back empty before each retry.
+    ///
+    /// <para><b>Why.</b> On a loaded hosted runner the simulator has failed to hand back the results
+    /// of a run that completed and flushed them (the container query came back empty, the file was
+    /// not readable yet), and one empty fetch then failed a green run. Retrying the whole fetch,
+    /// lookup and probe both, gives a transient miss a few seconds to clear.</para>
+    ///
+    /// <para><b>Still fail-closed.</b> Each attempt is an ordinary <see cref="Probe"/>, so only a
+    /// file carrying this launch's run token is ever returned, and when every attempt comes back
+    /// empty the result is null, exactly as a single empty fetch was: a run that wrote no results
+    /// still fails.</para>
+    /// </summary>
+    public static string? FetchWithRetries(int maxAttempts, Func<int, string?> fetch, Action<int> waitBeforeRetry)
+    {
+        for (var attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            var content = fetch(attempt);
+            if (content != null)
+                return content;
+            if (attempt < maxAttempts)
+                waitBeforeRetry(attempt);
+        }
+        return null;
+    }
+
     /// <summary>The prefix the runtime test apps log their results path behind, once per launch.</summary>
     public const string AnnouncementMarker = "JSONL output: ";
 

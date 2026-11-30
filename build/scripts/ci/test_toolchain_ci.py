@@ -85,12 +85,46 @@ class WorkflowPinTests(unittest.TestCase):
         self.assertIn("fail-fast: false", gates)
         publish = job_block(text, "publish-release")
         needs = set(re.findall(r"^      - ([A-Za-z0-9_-]+)$", publish.split("steps:", 1)[0], re.M))
-        self.assertTrue({"profile-gates", "net11-tvos-debug", "build-and-test", "bindingtests", "release-pack"} <= needs,
-                        needs)
+        self.assertTrue({"profile-gates", "net11-tvos-debug", "bindingtests", "release-pack"} <= needs, needs)
         # The unprofiled lane's gates are the existing jobs; packing happens there, once.
-        for job in ("build-and-test", "bindingtests", "release-pack"):
+        for job in ("bindingtests", "release-pack"):
             self.assertIn(f"['{toolchain_ci.UNPROFILED_PROFILE}']", job_block(text, job))
         self.assertNotRegex(gates, r"--\s+pack\b|nuke pack|dotnet pack")
+        # net11-xcode27's unit tests run in net11-tvos-debug, off the net11 iOS leg; every other
+        # profile's run in its profile-gates leg.
+        unit = next(step for step in re.split(r"^      - name: ", gates, flags=re.M) if "-- test" in step)
+        self.assertIn("if: matrix.profile != 'net11-xcode27'", unit)
+        self.assertIn("-- test", job_block(text, "net11-tvos-debug"))
+
+    def test_every_unprofiled_release_gate_runs_and_gates_publish(self):
+        # The unprofiled lane's gates share two jobs so the release stays within the hosted macOS
+        # concurrency limit; each must still run in a job publish-release needs.
+        text = (GITHUB / "workflows" / "release.yml").read_text()
+        where = {"dotnet nuke test": "release-pack", "test_ci_ios_test.py": "release-pack",
+                 "dotnet nuke pack-gate": "release-pack", "dotnet nuke pack\n": "release-pack",
+                 "dotnet nuke validate-blast-radius": "bindingtests",
+                 "binding-tests --strict --compile-only --skip-surface": "bindingtests",
+                 "Category=RequiresGeneratedBindingsOutput": "bindingtests", "ci_ios_test.py\n": "bindingtests"}
+        for command, job in where.items():
+            with self.subTest(command=command):
+                self.assertIn(command, job_block(text, job))
+        release_pack = job_block(text, "release-pack")
+        # Unit tests read the checked-in SBApple.xcframework that Pack rebuilds, so they run first.
+        order = [release_pack.index(c) for c in ("dotnet nuke test", "dotnet nuke pack-gate", "dotnet nuke pack\n")]
+        self.assertEqual(order, sorted(order))
+        self.assertIn("name: release-packages", release_pack)
+
+    def test_macos_jobs_have_a_time_limit_and_publish_runs_on_linux(self):
+        for path in sorted((GITHUB / "workflows").glob("*.yml")):
+            text = path.read_text()
+            for job in re.findall(r"^  ([A-Za-z0-9_-]+):\n", text.split("\njobs:\n", 1)[1], re.M):
+                block = job_block(text, job)
+                if "runs-on: ubuntu" in block:
+                    continue
+                with self.subTest(file=path.name, job=job):
+                    self.assertRegex(block, re.compile(r"^    timeout-minutes: \d+$", re.M))
+        publish = job_block((GITHUB / "workflows" / "release.yml").read_text(), "publish-release")
+        self.assertIn("runs-on: ubuntu-latest", publish)
 
     def test_new_release_jobs_get_no_secrets_and_read_only_tokens(self):
         text = (GITHUB / "workflows" / "release.yml").read_text()
@@ -354,6 +388,56 @@ class SimulatorSelectionTests(unittest.TestCase):
     def test_a_runtime_without_a_matching_device_family_is_an_error(self):
         with self.assertRaises(SystemExit):
             toolchain_ci.select_simulator("iOS", "27.2", [self.runtime("27.2", devices=())])
+
+
+class RetryTests(unittest.TestCase):
+    def test_network_installs_retry_with_backoff_then_give_up(self):
+        import subprocess
+        calls, sleeps = [], []
+
+        def flaky(failures):
+            def action():
+                calls.append(len(calls))
+                if len(calls) <= failures:
+                    raise subprocess.CalledProcessError(1, ["dotnet", "workload", "install"])
+                return "done"
+            return action
+
+        self.assertEqual(toolchain_ci.with_retries(flaky(2), "install", sleep=sleeps.append), "done")
+        self.assertEqual((len(calls), sleeps), (3, list(toolchain_ci.RETRY_DELAYS)))
+        calls.clear(), sleeps.clear()
+        # Three failures exhaust the budget and the last one propagates: the step still fails.
+        with self.assertRaises(subprocess.CalledProcessError):
+            toolchain_ci.with_retries(flaky(3), "install", sleep=sleeps.append)
+        self.assertEqual((len(calls), len(sleeps)), (toolchain_ci.NETWORK_ATTEMPTS, toolchain_ci.NETWORK_ATTEMPTS - 1))
+
+    def test_a_truncated_download_is_retried(self):
+        import http.client
+        sleeps, calls = [], []
+
+        def truncated_once():
+            calls.append(1)
+            if len(calls) == 1:
+                raise http.client.IncompleteRead(b"partial", 100)
+            return "script"
+        self.assertEqual(toolchain_ci.with_retries(truncated_once, "download", sleep=sleeps.append), "script")
+        self.assertEqual(sleeps, [toolchain_ci.RETRY_DELAYS[0]])
+
+    def test_a_missing_executable_is_not_retried(self):
+        sleeps = []
+
+        def missing():
+            raise FileNotFoundError("dotnet")
+        with self.assertRaises(FileNotFoundError):
+            toolchain_ci.with_retries(missing, "install", sleep=sleeps.append)
+        self.assertEqual(sleeps, [])
+
+    def test_unprofiled_workload_restores_go_through_the_retry(self):
+        for path in workflow_files():
+            for line_number, line in enumerate(path.read_text().splitlines(), 1):
+                if re.search(r"\bdotnet workload (restore|install)\b", line):
+                    with self.subTest(file=path.name, line=line_number):
+                        self.assertIn("toolchain_ci.py retry --", line)
 
 
 if __name__ == "__main__":

@@ -131,78 +131,18 @@ jobs:
         run: python3 -B build/scripts/ci/toolchain_ci.py resolve --github-output profiles
 
   # --- Validation: net10-xcode26, the unprofiled workflow (global.json), as in ci.yml ---
-
-  build-and-test:
-    name: Build & Test
-    needs: [validate-branch, toolchains]
-    runs-on: ${{ fromJSON(needs.toolchains.outputs.profiles)['net10-xcode26'].runner }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Select Xcode
-        env:
-          XCODE_APP: ${{ fromJSON(needs.toolchains.outputs.profiles)['net10-xcode26'].xcode_app }}
-        run: sudo xcode-select -s "$XCODE_APP"
-
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: ${{ fromJSON(needs.toolchains.outputs.profiles)['net10-xcode26'].sdk_version }}
-
-      - name: Install workloads
-        run: dotnet workload restore
-
-      - name: Verify toolchain
-        run: python3 -B build/scripts/ci/toolchain_ci.py verify --profile net10-xcode26
-
-      - name: Restore Nuke tool
-        run: dotnet tool restore
-
-      - name: Cache NuGet packages
-        uses: actions/cache@v4
-        with:
-          path: ~/.nuget/packages
-          key: nuget-${{ hashFiles('**/*.csproj') }}
-          restore-keys: nuget-
-
-      # swift-syntax is compiled from source and, at two universal2 slices per job,
-      # dominates every job that runs the generator (25 min of the BindingTests job on
-      # the run that motivated this). Package.swift pins the swift-syntax tag, so the
-      # key holds until the parser sources, the pin, or the toolchain move. Caching
-      # .build (not just the staged binary) is what keeps `nuke compile`'s deliberate
-      # always-rebuild cheap — Pack/PackGate go through Compile. No restore-keys: a
-      # partial match would restore a STALE staged binary that the generator's
-      # existence guard then uses as-is, so a miss must rebuild.
-      - name: Resolve Swift toolchain key
-        run: echo "SWIFT_TOOLCHAIN_KEY=$(swiftc --version | shasum -a 256 | cut -c1-12)" >> "$GITHUB_ENV"
-
-      - name: Cache SwiftInterfaceParser
-        uses: actions/cache@v4
-        with:
-          path: |
-            tools/SwiftInterfaceParser/.build
-            src/Swift.Bindings.Sdk/tools/swift-interface-parser
-          key: sip-${{ runner.os }}-${{ runner.arch }}-${{ env.SWIFT_TOOLCHAIN_KEY }}-${{ hashFiles('tools/SwiftInterfaceParser/Package.swift', 'tools/SwiftInterfaceParser/Package.resolved', 'tools/SwiftInterfaceParser/Sources/**') }}
-
-      - name: Build and run tests
-        run: |
-          python3 -B build/scripts/ci/test_ci_ios_test.py -v
-          dotnet nuke test
-
-      - name: Upload test results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-results
-          path: |
-            **/TestResults/*.trx
-          retention-days: 7
+  # Two macOS jobs: bindingtests (compile gate, blast radius, simulator suite, the same steps as
+  # ci.yml's bindingtests) and release-pack (unit tests, PackGate, then the release packages).
+  # With the three profile legs that makes five, the hosted macOS concurrency limit, so every
+  # macOS job starts at once and none waits for a slot behind the critical path.
 
   bindingtests:
     name: BindingTests
     needs: [validate-branch, toolchains]
     runs-on: ${{ fromJSON(needs.toolchains.outputs.profiles)['net10-xcode26'].runner }}
+    # Measured 32-61 min on the hosted runner. The step limits (10 + 20 + 10 + 10 + 22) plus a
+    # compile gate that has taken up to 26 min warm and needs about 10 more for a cold parser.
+    timeout-minutes: 120
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -218,7 +158,7 @@ jobs:
           dotnet-version: ${{ fromJSON(needs.toolchains.outputs.profiles)['net10-xcode26'].sdk_version }}
 
       - name: Install workloads
-        run: dotnet workload restore
+        run: python3 -B build/scripts/ci/toolchain_ci.py retry -- dotnet workload restore
 
       - name: Verify toolchain
         run: python3 -B build/scripts/ci/toolchain_ci.py verify --profile net10-xcode26
@@ -279,6 +219,13 @@ jobs:
           --abi-json "$(find .build -path '*/SwiftBindingsTestLib.swiftmodule/*.abi.json' 2>/dev/null | head -1)"
           --binding-report output/binding-report.json
 
+      # Needs no simulator, so it runs before one boots (see below). It reads otool/nm/strings
+      # against locally built Swift.Runtime and Swift.Bindings.Apple, with no data dependency on
+      # the steps above; it was its own job until the macOS concurrency limit made it cheaper here.
+      - name: Validate blast radius
+        timeout-minutes: 10
+        run: dotnet nuke validate-blast-radius
+
       # Everything that builds runs before the simulator boots: a booted simulator keeps the
       # 3-core hosted runner busy for its whole life, which made the compile gate about twice as
       # slow and the app build two to three times slower. The app is built here and only
@@ -287,16 +234,12 @@ jobs:
         timeout-minutes: 20
         run: dotnet nuke binding-tests --sim --build-only --skip-regen
 
-      # Booted in the foreground: a boot still in flight when bootstatus -b runs makes it send a
-      # second boot request, which fails once the first lands.
+      # The same helper as the profiled jobs: the runtime the selected Xcode's simulator SDK
+      # targets and a device type it supports, rather than a fixed device name that a runtime may
+      # not carry. It boots in the foreground and exports SIM_UDID.
       - name: Create and boot iOS Simulator
         timeout-minutes: 10
-        run: |
-          UDID=$(xcrun simctl create ci-sim com.apple.CoreSimulator.SimDeviceType.iPhone-16 2>/dev/null || \
-                 xcrun simctl create ci-sim com.apple.CoreSimulator.SimDeviceType.iPhone-15 2>/dev/null)
-          echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
-          echo "Created simulator: $UDID"
-          xcrun simctl boot "$UDID"
+        run: python3 -B build/scripts/ci/toolchain_ci.py simulator --platform iOS --create ci-sim --download-missing
 
       - name: Wait for simulator boot
         timeout-minutes: 10
@@ -321,19 +264,35 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # --- Pack release packages (parallel to validation gates) ---
-  # Moved out of the publish job so packing runs alongside bindingtests
-  # instead of after it. Publishing still gates on bindingtests passing,
-  # but the 6+ minute pack no longer sits on the critical path tail.
+  # --- Unit tests, PackGate and the release packages (parallel to bindingtests) ---
+  # Three gates that were three jobs (Build & Test, PackGate, Pack release packages) and share one
+  # toolchain setup and parser build here. In this order (PackGate before Pack is also the order
+  # the Nuke graph declares):
+  #  - Unit tests first, on the untouched checkout: Pack rebuilds the checked-in
+  #    SBApple.xcframework that unit tests read, so they must not see a tree Pack has been through.
+  #  - PackGate next: it packs throwaway versions from the checked-in xcframework and restores the
+  #    version files it stamps, so the release pack after it starts from the files it would see alone.
+  #  - Pack last, for the nupkgs publish-release pushes.
   # Packs once, on net10-xcode26, the oldest supported toolchain: the packages
   # ship net10.0 assets that .NET 11 apps also consume, and native code built
   # with the older Xcode links into apps built with either supported Xcode,
   # where a build with the newer one would not serve the older lane.
+  #
+  # PackGate covers the wrapper-slice Info.plist checks, the source-built mixed (ObjC+Swift)
+  # fixture, the nupkg structure assertions and the AOT-injection descriptor flow, with no
+  # signing identity, simulator or device; the 0.17.0 RealityFoundation wrapper-slice regression
+  # was caught only by an owner-invoked local harness before it ran here. Its source-xcframework
+  # slicing legs are the only part gated on `nuke fetch` (Nuke is mode:source, a build-from-source
+  # step deliberately kept off the release critical path); PackGate logs and skips them when
+  # .libraries/Nuke is absent, without failing.
 
   release-pack:
-    name: Pack release packages
+    name: Unit tests, PackGate and release packages
     needs: [validate-branch, toolchains]
     runs-on: ${{ fromJSON(needs.toolchains.outputs.profiles)['net10-xcode26'].runner }}
+    # Measured as separate jobs: Build & Test 7-17 min, PackGate 24, Pack 15, each with its own
+    # setup and parser restore. The step limits (35 + 45 + 30) plus setup.
+    timeout-minutes: 120
     outputs:
       lane: ${{ steps.version.outputs.lane }}
       sdk_version: ${{ steps.version.outputs.sdk_version }}
@@ -357,7 +316,7 @@ jobs:
           dotnet-version: ${{ fromJSON(needs.toolchains.outputs.profiles)['net10-xcode26'].sdk_version }}
 
       - name: Install workloads
-        run: dotnet workload restore
+        run: python3 -B build/scripts/ci/toolchain_ci.py retry -- dotnet workload restore
 
       - name: Verify toolchain
         run: python3 -B build/scripts/ci/toolchain_ci.py verify --profile net10-xcode26
@@ -513,7 +472,33 @@ jobs:
             echo "All packages available for publishing."
           fi
 
+      # First in the job, so a cold parser cache builds swift-syntax inside this budget (about 10
+      # of ci.yml's measured 18-minute cold run, up to 25 on a slow runner).
+      - name: Build and run tests
+        timeout-minutes: 35
+        run: |
+          python3 -B build/scripts/ci/test_ci_ios_test.py -v
+          dotnet nuke test
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: |
+            **/TestResults/*.trx
+          retention-days: 7
+
+      # pack-gate runs through Compile. Alone in its job, a cold SwiftInterfaceParser cache put
+      # a swift-syntax build inside this budget — 14 minutes of the 30 on a slow runner, which is
+      # what tripped it. Here the unit tests' Compile normally takes that build; the headroom
+      # stays for the runs where it does not.
+      - name: Pack gate (nupkg packaging regression)
+        timeout-minutes: 45
+        run: dotnet nuke pack-gate
+
       - name: Build and pack NuGet packages
+        timeout-minutes: 30
         # combined/apple lanes pack all 4 nupkgs; sdk lane adds --skip-apple so
         # the supplement isn't rebuilt from the current source tree against the
         # already-published apple-v* version (which would produce a divergent
@@ -535,50 +520,6 @@ jobs:
           path: artifacts/*.nupkg
           retention-days: 30
 
-  # --- Blast-radius gate (parallel to bindingtests) ---
-  # The script reads otool/nm/strings against locally-built Swift.Runtime +
-  # Swift.Bindings.Apple, with no data dependency on the BindingTests
-  # generator pipeline. Moved out of bindingtests so its ~3m no longer
-  # extends the longest-running job.
-
-  blast-radius:
-    name: Validate blast radius
-    needs: [validate-branch, toolchains]
-    runs-on: ${{ fromJSON(needs.toolchains.outputs.profiles)['net10-xcode26'].runner }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Select Xcode
-        env:
-          XCODE_APP: ${{ fromJSON(needs.toolchains.outputs.profiles)['net10-xcode26'].xcode_app }}
-        run: sudo xcode-select -s "$XCODE_APP"
-
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: ${{ fromJSON(needs.toolchains.outputs.profiles)['net10-xcode26'].sdk_version }}
-
-      - name: Install workloads
-        run: dotnet workload restore
-
-      - name: Verify toolchain
-        run: python3 -B build/scripts/ci/toolchain_ci.py verify --profile net10-xcode26
-
-      - name: Restore Nuke tool
-        run: dotnet tool restore
-
-      - name: Cache NuGet packages
-        uses: actions/cache@v4
-        with:
-          path: ~/.nuget/packages
-          key: nuget-${{ hashFiles('**/*.csproj') }}
-          restore-keys: nuget-
-
-      - name: Validate blast radius
-        timeout-minutes: 10
-        run: dotnet nuke validate-blast-radius
-
   # --- Validation: the newer-Xcode profiles (net10-xcode27, net11-xcode27) ---
   # The same three gates per profile, run through the profile launcher, which pins the SDK,
   # workload set and Xcode exactly: unit tests, the strict compile gate and the full iOS
@@ -587,7 +528,9 @@ jobs:
   # CoreCLR interpreter a consumer's Debug build runs, and Release, ReadyToRun. Each is graded
   # against its own identity floor (..._coreclr_debug, ..._coreclr_release); the Debug run also
   # proves the interpreter ran every class and grades its negative controls. A release ships
-  # only if both pass. net11-tvos-debug adds the tvOS simulator's Debug suite.
+  # only if both pass. net11-tvos-debug adds the tvOS simulator's Debug suite, and runs net11's
+  # unit tests: the net11 iOS leg here, with two simulator configurations, is the pipeline's
+  # critical path, and the tvOS job has the same profile and room to spare.
   # Packaging and publish run once, on net10-xcode26, but publish needs every leg here.
 
   profile-gates:
@@ -616,7 +559,10 @@ jobs:
         with:
           profile: ${{ matrix.profile }}
 
+      # net11-xcode27's unit tests run in net11-tvos-debug (see above).
       - name: Unit tests
+        if: matrix.profile != 'net11-xcode27'
+        timeout-minutes: 30
         run: >
           bash build.sh --toolchain-profile "$TOOLCHAIN_PROFILE"
           --dotnet-root "$SWIFT_BINDINGS_CI_DOTNET_ROOT" --developer-dir "$SWIFT_BINDINGS_CI_DEVELOPER_DIR"
@@ -695,8 +641,8 @@ jobs:
   # net11-xcode27 on the tvOS simulator, Debug: the CoreCLR interpreter a consumer's Debug tvOS
   # build runs, graded against net11.0_tvos_simulator_tvossimulator-arm64_coreclr_debug with the
   # per-class lane proof and negative controls the iOS Debug run has. The same job as ci.yml's
-  # net11-tvos-debug; publish needs it. It generates its own tvOS bindings, so it shares
-  # nothing with profile-gates and runs beside it.
+  # net11-tvos-debug, plus net11-xcode27's unit tests; publish needs it. It generates its own
+  # tvOS bindings, so it shares nothing with profile-gates and runs beside it.
 
   net11-tvos-debug:
     name: Gates (net11-xcode27 tvOS Debug)
@@ -704,8 +650,8 @@ jobs:
     runs-on: ${{ fromJSON(needs.toolchains.outputs.profiles)['net11-xcode27'].runner }}
     permissions:
       contents: read
-    # The step limits (60 + 10 + 10 + 30) plus provisioning and a cold parser build.
-    timeout-minutes: 150
+    # The step limits (30 + 60 + 10 + 10 + 30) plus provisioning and a cold parser build.
+    timeout-minutes: 180
     env:
       # Not PROFILE: Nuke binds any environment variable named after one of its parameters.
       TOOLCHAIN_PROFILE: net11-xcode27
@@ -718,6 +664,15 @@ jobs:
         uses: ./.github/actions/toolchain-profile
         with:
           profile: net11-xcode27
+
+      # The profile's unit tests, moved here from profile-gates' net11 leg. Nothing boots a
+      # simulator before the build below, so they cost the tvOS lane no device time.
+      - name: Unit tests
+        timeout-minutes: 30
+        run: >
+          bash build.sh --toolchain-profile "$TOOLCHAIN_PROFILE"
+          --dotnet-root "$SWIFT_BINDINGS_CI_DOTNET_ROOT" --developer-dir "$SWIFT_BINDINGS_CI_DEVELOPER_DIR"
+          -- test
 
       # Generates the tvOS bindings (strict), compile-checks them, runs the transition
       # cross-check and builds the app, all before a simulator boots.
@@ -762,95 +717,23 @@ jobs:
           path: ${{ steps.toolchain.outputs.parser-cache-path }}
           key: ${{ steps.toolchain.outputs.parser-cache-key }}
 
-  # --- PackGate: nupkg packaging regression gate (hosted-CI-safe) ---
-  # Runs on the release lane (and dry-run branches, via publish-release's needs)
-  # so a green pipeline actually proves the nupkg packaging the gate catalog
-  # covers — the 0.17.0 RealityFoundation wrapper-slice regression was caught
-  # only by an owner-invoked local harness. macOS host only: no signing identity,
-  # no simulator, no device. Covers the wrapper-slice Info.plist checks, the
-  # source-built mixed (ObjC+Swift) fixture, the nupkg structure assertions, and
-  # AOT-injection descriptor flow. The source-xcframework slicing legs are the
-  # only part gated on `nuke fetch` (Nuke is mode:source — a build-from-source
-  # step we deliberately keep off the release critical path); PackGate logs and
-  # skips them when .libraries/Nuke is absent, without failing.
-
-  packgate:
-    name: PackGate
-    needs: [validate-branch, toolchains]
-    runs-on: ${{ fromJSON(needs.toolchains.outputs.profiles)['net10-xcode26'].runner }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Select Xcode
-        env:
-          XCODE_APP: ${{ fromJSON(needs.toolchains.outputs.profiles)['net10-xcode26'].xcode_app }}
-        run: sudo xcode-select -s "$XCODE_APP"
-
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: ${{ fromJSON(needs.toolchains.outputs.profiles)['net10-xcode26'].sdk_version }}
-
-      - name: Install workloads
-        run: dotnet workload restore
-
-      - name: Verify toolchain
-        run: python3 -B build/scripts/ci/toolchain_ci.py verify --profile net10-xcode26
-
-      - name: Restore Nuke tool
-        run: dotnet tool restore
-
-      - name: Cache NuGet packages
-        uses: actions/cache@v4
-        with:
-          path: ~/.nuget/packages
-          key: nuget-${{ hashFiles('**/*.csproj') }}
-          restore-keys: nuget-
-
-      # swift-syntax is compiled from source and, at two universal2 slices per job,
-      # dominates every job that runs the generator (25 min of the BindingTests job on
-      # the run that motivated this). Package.swift pins the swift-syntax tag, so the
-      # key holds until the parser sources, the pin, or the toolchain move. Caching
-      # .build (not just the staged binary) is what keeps `nuke compile`'s deliberate
-      # always-rebuild cheap — Pack/PackGate go through Compile. No restore-keys: a
-      # partial match would restore a STALE staged binary that the generator's
-      # existence guard then uses as-is, so a miss must rebuild.
-      - name: Resolve Swift toolchain key
-        run: echo "SWIFT_TOOLCHAIN_KEY=$(swiftc --version | shasum -a 256 | cut -c1-12)" >> "$GITHUB_ENV"
-
-      - name: Cache SwiftInterfaceParser
-        uses: actions/cache@v4
-        with:
-          path: |
-            tools/SwiftInterfaceParser/.build
-            src/Swift.Bindings.Sdk/tools/swift-interface-parser
-          key: sip-${{ runner.os }}-${{ runner.arch }}-${{ env.SWIFT_TOOLCHAIN_KEY }}-${{ hashFiles('tools/SwiftInterfaceParser/Package.swift', 'tools/SwiftInterfaceParser/Package.resolved', 'tools/SwiftInterfaceParser/Sources/**') }}
-
-      # pack-gate runs through Compile, so a cold SwiftInterfaceParser cache puts a
-      # swift-syntax build inside this budget — 14 minutes of the 30 on a slow runner,
-      # which is what tripped it. The cache normally absorbs that; the headroom is for
-      # the runs that legitimately miss it (a parser bump, a toolchain move).
-      - name: Pack gate (nupkg packaging regression)
-        timeout-minutes: 45
-        run: dotnet nuke pack-gate
-
   # --- Publish (gated by all validation jobs + pack) ---
 
+  # Linux: every step is dotnet nuget push, git, gh or python3, none of which needs macOS, so the
+  # publish job does not hold a macOS slot. bindingtests carries the blast-radius gate and
+  # release-pack the unit tests and PackGate, so this list still covers every gate.
   publish-release:
     name: Publish release
-    runs-on: ${{ fromJSON(needs.toolchains.outputs.profiles)['net10-xcode26'].runner }}
+    runs-on: ubuntu-latest
     needs:
       - validate-branch
       - toolchains
-      - build-and-test
       - bindingtests
       - profile-gates
       - net11-tvos-debug
-      - blast-radius
-      - packgate
       - release-pack
     environment: nuget-publish
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4

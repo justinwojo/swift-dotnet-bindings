@@ -36,6 +36,8 @@ jobs:
     name: Build & Test
     needs: toolchains
     runs-on: ${{ fromJSON(needs.toolchains.outputs.profiles)['net10-xcode26'].runner }}
+    # Measured 7-17 min; the test step's 25 plus setup.
+    timeout-minutes: 40
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -51,7 +53,7 @@ jobs:
           dotnet-version: ${{ fromJSON(needs.toolchains.outputs.profiles)['net10-xcode26'].sdk_version }}
 
       - name: Install workloads
-        run: dotnet workload restore
+        run: python3 -B build/scripts/ci/toolchain_ci.py retry -- dotnet workload restore
 
       # global.json rolls forward to the newest installed 10.0.1xx patch; fail if the image's
       # preinstalled SDKs would select anything but the profile's pin.
@@ -121,6 +123,9 @@ jobs:
     name: BindingTests
     needs: toolchains
     runs-on: ${{ fromJSON(needs.toolchains.outputs.profiles)['net10-xcode26'].runner }}
+    # Measured 38-61 min on the hosted runner. The step limits (10 + 20 + 10 + 10 + 22) plus a
+    # compile gate that has taken up to 26 min warm and needs about 10 more for a cold parser.
+    timeout-minutes: 120
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -136,7 +141,7 @@ jobs:
           dotnet-version: ${{ fromJSON(needs.toolchains.outputs.profiles)['net10-xcode26'].sdk_version }}
 
       - name: Install workloads
-        run: dotnet workload restore
+        run: python3 -B build/scripts/ci/toolchain_ci.py retry -- dotnet workload restore
 
       # global.json rolls forward to the newest installed 10.0.1xx patch; fail if the image's
       # preinstalled SDKs would select anything but the profile's pin.
@@ -213,16 +218,12 @@ jobs:
         timeout-minutes: 20
         run: dotnet nuke binding-tests --sim --build-only --skip-regen
 
-      # Booted in the foreground: a boot still in flight when bootstatus -b runs makes it send a
-      # second boot request, which fails once the first lands.
+      # The same helper as the profiled jobs: the runtime the selected Xcode's simulator SDK
+      # targets and a device type it supports, rather than a fixed device name that a runtime may
+      # not carry. It boots in the foreground and exports SIM_UDID.
       - name: Create and boot iOS Simulator
         timeout-minutes: 10
-        run: |
-          UDID=$(xcrun simctl create ci-sim com.apple.CoreSimulator.SimDeviceType.iPhone-16 2>/dev/null || \
-                 xcrun simctl create ci-sim com.apple.CoreSimulator.SimDeviceType.iPhone-15 2>/dev/null)
-          echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
-          echo "Created simulator: $UDID"
-          xcrun simctl boot "$UDID"
+        run: python3 -B build/scripts/ci/toolchain_ci.py simulator --platform iOS --create ci-sim --download-missing
 
       - name: Wait for simulator boot
         timeout-minutes: 10
@@ -437,6 +438,8 @@ jobs:
     name: Package Smoke Test
     runs-on: ${{ fromJSON(needs.toolchains.outputs.profiles)['net10-xcode26'].runner }}
     needs: [toolchains, build-and-test]
+    # Measured 6.5-12 min with a warm parser cache; the margin covers a cold one (about 10 min).
+    timeout-minutes: 40
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -470,7 +473,7 @@ jobs:
           dotnet-version: ${{ fromJSON(needs.toolchains.outputs.profiles)['net10-xcode26'].sdk_version }}
 
       - name: Install workloads
-        run: dotnet workload restore
+        run: python3 -B build/scripts/ci/toolchain_ci.py retry -- dotnet workload restore
 
       # global.json rolls forward to the newest installed 10.0.1xx patch; fail if the image's
       # preinstalled SDKs would select anything but the profile's pin.

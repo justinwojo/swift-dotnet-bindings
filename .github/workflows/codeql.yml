@@ -34,6 +34,8 @@ jobs:
     name: Analyze C#
     needs: toolchains
     runs-on: ${{ fromJSON(needs.toolchains.outputs.profiles)['net10-xcode26'].runner }}
+    # Measured 48-52 min.
+    timeout-minutes: 90
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -44,7 +46,7 @@ jobs:
           dotnet-version: ${{ fromJSON(needs.toolchains.outputs.profiles)['net10-xcode26'].sdk_version }}
 
       - name: Install workloads
-        run: dotnet workload restore
+        run: python3 -B build/scripts/ci/toolchain_ci.py retry -- dotnet workload restore
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v3

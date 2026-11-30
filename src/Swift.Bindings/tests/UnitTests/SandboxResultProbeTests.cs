@@ -271,4 +271,52 @@ public class SandboxResultProbeTests
     {
         Assert.Empty(SandboxResultProbe.SimulatorCandidates(null, null));
     }
+
+    // ===================================================================
+    //  Retried fetch: a transient miss clears, a real absence still fails
+    // ===================================================================
+
+    /// <summary>
+    /// The CI shape: the first fetch of a completed run comes back empty (the container query or the
+    /// read missed), a later one finds the file. The fetch stops at the first hit.
+    /// </summary>
+    [Fact]
+    public void ATransientMissIsRetriedUntilTheResultsArrive()
+    {
+        var waits = new List<int>();
+        var attempts = 0;
+        var content = SandboxResultProbe.FetchWithRetries(3,
+            attempt => { attempts = attempt; return attempt < 2 ? null : Jsonl(Token, "LiveThisRun"); },
+            waits.Add);
+
+        Assert.Contains("LiveThisRun", content);
+        Assert.Equal(2, attempts);
+        Assert.Equal([1], waits);
+    }
+
+    /// <summary>
+    /// Fail-closed: a run that wrote nothing this harness may score (no file, or only a stale one,
+    /// which the per-attempt probe rejects) recovers nothing after the last attempt, with no wait
+    /// after it.
+    /// </summary>
+    [Fact]
+    public void ARealAbsenceStillRecoversNothingAfterEveryAttempt()
+    {
+        var waits = new List<int>();
+        var attempts = 0;
+        var content = SandboxResultProbe.FetchWithRetries(3,
+            attempt =>
+            {
+                attempts = attempt;
+                return SandboxResultProbe.Probe(Candidates, Token, Sandbox(new()
+                {
+                    [IosPath] = Jsonl(StaleToken, "StaleFromAnEarlierRun"),
+                })).Content;
+            },
+            waits.Add);
+
+        Assert.Null(content);
+        Assert.Equal(3, attempts);
+        Assert.Equal([1, 2], waits);
+    }
 }

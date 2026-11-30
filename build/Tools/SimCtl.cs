@@ -307,14 +307,35 @@ public static class SimCtl
     /// </param>
     public static string? CopyResultsFromSandbox(string udid, string bundleId, string expectedRunToken, string? appOutput)
     {
+        var announcedPath = SandboxResultProbe.ParseAnnouncedResultsPath(appOutput, udid);
+        var content = SandboxResultProbe.FetchWithRetries(ResultsFetchAttempts,
+            attempt => TryCopyResultsFromSandbox(udid, bundleId, expectedRunToken, announcedPath, attempt),
+            attempt =>
+            {
+                var delay = TimeSpan.FromSeconds(2 * attempt);
+                Log.Warning("No simulator JSONL recovered for this launch (attempt {Attempt}/{Max}); retrying in {Delay} s.",
+                    attempt, ResultsFetchAttempts, delay.TotalSeconds);
+                Thread.Sleep(delay);
+            });
+        if (content == null)
+            Log.Warning("No simulator JSONL carrying this launch's run token after {Max} attempts.", ResultsFetchAttempts);
+        return content;
+    }
+
+    /// <summary>
+    /// The whole results fetch, lookup and probe, retried by <see cref="CopyResultsFromSandbox"/>:
+    /// on a loaded hosted runner either half has come back empty for a run that completed and
+    /// flushed its results.
+    /// </summary>
+    const int ResultsFetchAttempts = 3;
+
+    /// <summary>One attempt of <see cref="CopyResultsFromSandbox"/>: the file's contents, or null.</summary>
+    static string? TryCopyResultsFromSandbox(string udid, string bundleId, string expectedRunToken,
+        string? announcedPath, int attempt)
+    {
         try
         {
-            // Retry the container lookup only when the app announced no path: an announcement names
-            // the file this same launch wrote, in the same container, so a retried lookup could only
-            // delay its recovery.
-            var announcedPath = SandboxResultProbe.ParseAnnouncedResultsPath(appOutput, udid);
-            var containerPath = GetAppDataContainer(udid, bundleId,
-                maxAttempts: announcedPath == null ? ContainerLookupAttempts : 1);
+            var containerPath = GetAppDataContainer(udid, bundleId, attempt);
 
             if (string.IsNullOrEmpty(containerPath))
             {
@@ -397,56 +418,51 @@ public static class SimCtl
         }
     }
 
-    const int ContainerLookupAttempts = 3;
-
     /// <summary>
-    /// <c>simctl get_app_container … data</c>, retried a bounded number of times. Returns null when
-    /// every attempt failed, after logging each failure's exit code and stderr: on a loaded CI runner
-    /// this query has come back empty right after a completed run, and a silent null there lost a
-    /// green run's results with nothing in the log to say why.
+    /// <c>simctl get_app_container … data</c>, once; <see cref="CopyResultsFromSandbox"/> retries it
+    /// with the rest of the fetch. Returns null on failure, after logging its exit code and stderr:
+    /// on a loaded CI runner this query has come back empty right after a completed run, and a silent
+    /// null there lost a green run's results with nothing in the log to say why.
     /// </summary>
-    static string? GetAppDataContainer(string udid, string bundleId, int maxAttempts)
+    static string? GetAppDataContainer(string udid, string bundleId, int attempt)
     {
-        for (var attempt = 1; attempt <= maxAttempts; attempt++)
+        // Shortly after a boot, on a loaded CI runner, this query has taken over 10 s; a timeout here
+        // loses the run's results, so the first lookup gets the same bound as the boot itself. The
+        // retries get less, so three lookups (60 + 20 + 20 s plus the backoff) stay well inside the
+        // allowance the CI launcher gives an attempt beyond the app's own --timeout.
+        var timeoutSeconds = attempt == 1 ? 60 : 20;
+        string failure;
+        try
         {
-            string failure;
-            try
+            var process = ProcessTasks.StartProcess(
+                "xcrun", $"simctl get_app_container {udid} {bundleId} data",
+                logOutput: false, timeout: timeoutSeconds * 1000);
+            if (!process.WaitForExit())
             {
-                // Shortly after a boot, on a loaded CI runner, this query has taken over 10 s; a
-                // timeout here loses the run's results, so it gets the same bound as the boot itself.
-                var process = ProcessTasks.StartProcess(
-                    "xcrun", $"simctl get_app_container {udid} {bundleId} data",
-                    logOutput: false, timeout: 60_000);
-                if (!process.WaitForExit())
-                {
-                    failure = "timed out after 60 s";
-                }
-                else
-                {
-                    var stdout = process.Output.Where(o => o.Type == OutputType.Std)
-                        .Select(o => o.Text).LastOrDefault(t => !string.IsNullOrWhiteSpace(t))?.Trim();
-                    if (process.ExitCode == 0 && !string.IsNullOrEmpty(stdout))
-                        return stdout;
-
-                    var stderr = string.Join(" | ", process.Output
-                        .Where(o => o.Type == OutputType.Err && !string.IsNullOrWhiteSpace(o.Text))
-                        .Select(o => o.Text.Trim()));
-                    failure = $"exit code {process.ExitCode}, " +
-                        (string.IsNullOrEmpty(stdout) ? "no stdout" : $"stdout '{stdout}'") +
-                        $", stderr: {(stderr.Length > 0 ? stderr : "<empty>")}";
-                }
+                failure = $"timed out after {timeoutSeconds} s";
             }
-            catch (Exception ex)
+            else
             {
-                failure = $"{ex.GetType().Name}: {ex.Message}";
-            }
+                var stdout = process.Output.Where(o => o.Type == OutputType.Std)
+                    .Select(o => o.Text).LastOrDefault(t => !string.IsNullOrWhiteSpace(t))?.Trim();
+                if (process.ExitCode == 0 && !string.IsNullOrEmpty(stdout))
+                    return stdout;
 
-            Log.Warning("simctl get_app_container for {BundleId} failed (attempt {Attempt}/{Max}): {Failure}",
-                bundleId, attempt, maxAttempts, failure);
-            if (attempt < maxAttempts)
-                Thread.Sleep(TimeSpan.FromSeconds(2 * attempt));
+                var stderr = string.Join(" | ", process.Output
+                    .Where(o => o.Type == OutputType.Err && !string.IsNullOrWhiteSpace(o.Text))
+                    .Select(o => o.Text.Trim()));
+                failure = $"exit code {process.ExitCode}, " +
+                    (string.IsNullOrEmpty(stdout) ? "no stdout" : $"stdout '{stdout}'") +
+                    $", stderr: {(stderr.Length > 0 ? stderr : "<empty>")}";
+            }
+        }
+        catch (Exception ex)
+        {
+            failure = $"{ex.GetType().Name}: {ex.Message}";
         }
 
+        Log.Warning("simctl get_app_container for {BundleId} failed (attempt {Attempt}/{Max}): {Failure}",
+            bundleId, attempt, ResultsFetchAttempts, failure);
         return null;
     }
 
