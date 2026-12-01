@@ -345,6 +345,28 @@ public class XmlDocCommentEmitterTests
         var id = output.IndexOf("<param name=\"id\">", StringComparison.Ordinal);
         var ct = output.IndexOf("<param name=\"cancellationToken\">", StringComparison.Ordinal);
         Assert.True(id >= 0 && ct > id, output);
+        Assert.Contains(XmlDocCommentEmitter.CancellationTokenRemarksText, output);
+    }
+
+    [Fact]
+    public void EmitMethodDocComment_CancellationToken_RemarkWithoutSwiftDocs()
+    {
+        // A token-taking member says how a cancelled call settles even when Swift documents
+        // nothing; a member without a token stays undocumented.
+        var (csWriter, stringWriter) = CreateWriter();
+        var methodDecl = CreateMethodDecl(null!, ("id", "id", null));
+
+        XmlDocCommentEmitter.EmitMethodDocComment(
+            csWriter, methodDecl, new[] { "id" }, cancellationTokenName: "cancellationToken");
+
+        var output = stringWriter.ToString();
+        Assert.Contains("/// <remarks>", output);
+        Assert.Contains(XmlDocCommentEmitter.CancellationTokenRemarksText, output);
+        Assert.DoesNotContain("<param", output);
+
+        var (plainWriter, plainOutput) = CreateWriter();
+        XmlDocCommentEmitter.EmitMethodDocComment(plainWriter, methodDecl, new[] { "id" });
+        Assert.Equal(string.Empty, plainOutput.ToString());
     }
 
     [Fact]

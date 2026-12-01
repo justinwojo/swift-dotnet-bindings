@@ -1035,7 +1035,7 @@ public static partial class CrossModuleExtensionEmitter
     // token short-circuits without crossing the native boundary; a later cancel
     // task-cancels the suspended Swift producer through the shared per-module
     // cancel registry (a process-monotonic Int64 key, never the recyclable
-    // GCHandle cookie) and sets the TCS canceled first-writer-wins.
+    // GCHandle cookie); the Swift function's own outcome then settles the Task.
     //
     // Supported shapes in this drop:
     //  - Instance method on a pure Swift class OR an ObjC-rooted class.
@@ -1167,7 +1167,10 @@ public static partial class CrossModuleExtensionEmitter
         foreach (var p in parameters)
             publicParams.Add($"{p.PublicCSharpType} {p.Name}");
         if (isAsync)
+        {
             publicParams.Add($"global::System.Threading.CancellationToken {ctParamName} = default");
+            XmlDocCommentEmitter.EmitCancellationTokenRemarks(csWriter);
+        }
         csWriter.WriteLine($"public static unsafe {publicWrapperReturn} {publicMethodName}({string.Join(", ", publicParams)})");
         RecordExtensionMember(context?.GetEmissionContext(), classDecl, currentModule, publicMethodName, publicParams, method, typeDatabase);
         csWriter.WriteLine("{");
@@ -1197,9 +1200,11 @@ public static partial class CrossModuleExtensionEmitter
         {
             // Producer-cancel registry key (distinct from the GCHandle cookie — handles
             // recycle, the monotonic key never does). A cancellable token registers a
-            // callback that task-cancels the suspended Swift producer and sets the TCS
-            // canceled; first-writer-wins means a later terminal callback no-ops on the
-            // TCS but still frees the native resources.
+            // callback that only REQUESTS cancellation — it task-cancels the suspended Swift
+            // producer and never settles the TCS. The terminal callback settles it from the
+            // Swift function's own outcome (a value committed after the request still
+            // completes the Task; CancellationError cancels it), so a committed result is
+            // never dropped behind a Canceled Task.
             csWriter.WriteLine("long __sbwCancelKey = global::Swift.Runtime.SwiftAsyncCancellation.NextCancelKey();");
             csWriter.WriteLine("global::System.Threading.CancellationTokenRegistration __cancelRegistration = default;");
             csWriter.WriteLine($"if ({ctParamName}.CanBeCanceled)");
@@ -1207,19 +1212,12 @@ public static partial class CrossModuleExtensionEmitter
             csWriter.Indent++;
             csWriter.WriteLine($"__cancelRegistration = {ctParamName}.Register(");
             csWriter.Indent++;
-            csWriter.WriteLine("static state =>");
-            csWriter.WriteLine("{");
-            csWriter.Indent++;
-            csWriter.WriteLine($"var (__t, __tok, __id) = (({tcsType}, global::System.Threading.CancellationToken, long))state!;");
-            csWriter.WriteLine("NativeMethods.SBW_CancelTask(__id);");
-            csWriter.WriteLine("__t.TrySetCanceled(__tok);");
-            csWriter.Indent--;
-            csWriter.WriteLine("},");
-            csWriter.WriteLine($"(__tcs, {ctParamName}, __sbwCancelKey));");
+            csWriter.WriteLine("static state => NativeMethods.SBW_CancelTask((long)state!),");
+            csWriter.WriteLine("__sbwCancelKey);");
             csWriter.Indent--;
             csWriter.Indent--;
             csWriter.WriteLine("}");
-            csWriter.WriteLine("var __ctxHolder = new object[] { __tcs, __cancelRegistration };");
+            csWriter.WriteLine($"var __ctxHolder = new object[] {{ __tcs, __cancelRegistration, {ctParamName} }};");
         }
         else
         {
@@ -1353,9 +1351,11 @@ public static partial class CrossModuleExtensionEmitter
             csWriter.WriteLine("{");
             csWriter.Indent++;
             // Swift reported CancellationError: cancel (not fault) the Task, attaching the
-            // token this call registered (default when none was registered).
+            // caller's token. It is stored itself, not read back off the registration: a token
+            // that fires between the pre-cancel check and Register runs the callback inline and
+            // leaves a default registration whose Token is None.
             csWriter.WriteLine("global::System.Threading.CancellationToken __token = default;");
-            csWriter.WriteLine("if (__holder.Length > 1 && __holder[1] is global::System.Threading.CancellationTokenRegistration __regT) __token = __regT.Token;");
+            csWriter.WriteLine("if (__holder.Length > 2 && __holder[2] is global::System.Threading.CancellationToken __callerToken) __token = __callerToken;");
             csWriter.WriteLine("__tcs.TrySetCanceled(__token);");
             csWriter.Indent--;
             csWriter.WriteLine("}");
@@ -1425,8 +1425,8 @@ public static partial class CrossModuleExtensionEmitter
         csWriter.WriteLine("finally");
         csWriter.WriteLine("{");
         csWriter.Indent++;
-        // Dispose the cancel registration before freeing the handle — the token would
-        // otherwise keep a reference to the (already-completed) TCS alive.
+        // Dispose the cancel registration before freeing the handle: once the Task has
+        // settled, a later token cancel must not reach the registry for this key.
         if (isAsync)
             csWriter.WriteLine("if (__h.IsAllocated && __h.Target is object[] __holderR && __holderR.Length > 1 && __holderR[1] is global::System.Threading.CancellationTokenRegistration __reg) __reg.Dispose();");
         csWriter.WriteLine("if (__h.IsAllocated) __h.Free();");

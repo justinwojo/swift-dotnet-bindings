@@ -17,6 +17,7 @@ row with its reason, the engines it affects and one disposition:
 | withdrawn | Removed by a bridge withdrawal, a pinned-extension rule or the verify-recover loop. |
 | intended | A deliberate surface change (rename, reshaped API) with a replacement. |
 | regression | An unintended loss. Fixed in this release, or listed as a release blocker. |
+| behaviour change | The member keeps its signature but behaves differently at run time; the change and how to get the old behaviour are stated. |
 
 Engines are named as in `SwiftTransitionGuard`: NativeAOT, CoreCLR with JIT, Mono (JIT and full
 AOT), CoreCLR interpreter arm64, CoreCLR interpreter x64. The previous release supported .NET 10
@@ -391,6 +392,14 @@ branch's packages):
 
 The packaging blockers are closed. Each cause has a first-party BindingTests fixture or unit
 fixture of its shape; the downstream patches and logs are outside this repository.
+
+## Behaviour changes
+
+Signatures unchanged; what a call does at run time differs from `sdk-v0.20.2`.
+
+| Member | Change | Engines affected | Disposition |
+|---|---|---|---|
+| Every generated member that projects a Swift `async` function and takes a `CancellationToken` (methods, async getters, parent-only async specializations, cross-module async extensions). Not the `Task` overloads generated for Swift completion-handler methods: those cannot cancel Swift and their token still only abandons the wait, as their parameter documentation says. | At `sdk-v0.20.2` the token's callback cancelled the Swift task and set the returned `Task` to `Canceled` at once, so a value the Swift function committed after the request (a purchase, a write) was dropped and the caller was told nothing happened. The token now only requests cancellation of the Swift task, and the `Task` settles from the Swift function's own outcome: `CancellationError` gives `Canceled` with the caller's token, a returned value completes it, any other error faults it. A token that is already cancelled at the call still returns a `Canceled` task without calling Swift, and a call with no token, or whose token never fires, behaves as before. A caller who wants to stop waiting regardless uses `task.WaitAsync(token)`; each such member's XML documentation now says so. A Swift function that never checks for cancellation now runs to completion before its `Task` settles. | all | behaviour change |
 
 ## Totals
 

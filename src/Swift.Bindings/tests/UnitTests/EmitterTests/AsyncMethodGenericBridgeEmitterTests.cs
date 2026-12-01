@@ -476,6 +476,7 @@ public class AsyncMethodGenericBridgeEmitterTests
         Assert.Contains("GCHandle", csResult);
         Assert.Contains("SBW_CancelTask", csResult);
         Assert.Contains("CancellationToken cancellationToken", csResult);
+        Assert.Contains(XmlDocCommentEmitter.CancellationTokenRemarksText, csResult);
         // Generic argument is passed as ISwiftObject and routed through SwiftHandle
         Assert.Contains("global::Swift.Runtime.ISwiftObject", csResult);
         Assert.Contains(".SwiftHandle", csResult);
@@ -484,7 +485,9 @@ public class AsyncMethodGenericBridgeEmitterTests
         Assert.Contains("long taskId, long cancelKey", csResult);
         // The harness computes the monotonic key and cancels by it (not the GCHandle cookie).
         Assert.Contains("long _sbwCancelKey = SwiftAsyncCancellation.NextCancelKey();", csResult);
-        Assert.Contains("cancellationToken, _sbwCancelKey)", csResult);
+        // The token only requests cancellation (by that key); the Swift function's outcome settles the Task.
+        Assert.Contains("_sbwCancelKey", Assert.Single(
+            CancellationRegistrationAssert.RequestsCancellationOnly(csResult, "cancellationToken")));
         // The GCHandle cookie is still forwarded as the opaque callback context.
         Assert.Contains("(long)(IntPtr)handle", csResult);
 

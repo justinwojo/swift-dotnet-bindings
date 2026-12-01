@@ -1485,18 +1485,15 @@ public static class AsyncMethodGenericBridgeEmitter
             }
             """);
 
+        // The token only requests cancellation of the launched Swift task; the Swift function's
+        // own outcome settles the Task through the callbacks (see WrapperEmitter.Async).
         csWriter.WriteLines($$"""
             long _sbwCancelKey = SwiftAsyncCancellation.NextCancelKey();
             if ({{ctName}}.CanBeCanceled)
             {
                 var _cancelRegistration = {{ctName}}.Register(
-                    static state =>
-                    {
-                        var (tcs, token, id) = ((TaskCompletionSource{{tcsTypeParam}}, global::System.Threading.CancellationToken, long))state!;
-                        SBW_CancelTask(id);
-                        tcs.TrySetCanceled(token);
-                    },
-                    (_tcs, {{ctName}}, _sbwCancelKey));
+                    static state => SBW_CancelTask((long)state!),
+                    _sbwCancelKey);
                 _asyncCallHolder.CancellationRegistration = new CancellationRegistrationHolder(_cancelRegistration, {{ctName}});
             }
             """);

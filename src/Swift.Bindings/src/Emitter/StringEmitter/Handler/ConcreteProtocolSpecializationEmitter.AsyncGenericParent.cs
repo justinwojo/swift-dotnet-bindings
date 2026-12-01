@@ -790,7 +790,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
     {
         // Void shape: a non-generic TaskCompletionSource/Task, a context-only success
         // completion callback, and NO result buffer (no alloc, no marshal, no free). The
-        // holder keeps its stable 3-slot layout { tcs, resultPtrOrZero, cancelReg } — void
+        // holder keeps its stable 4-slot layout { tcs, resultPtrOrZero, cancelReg, token } — void
         // parks IntPtr.Zero in slot 1 so the cancel-registration dispose (slot 2) and the
         // error callback's conditional free stay byte-identical across void and value.
         var tcsType = isVoid
@@ -942,8 +942,8 @@ public static partial class ConcreteProtocolSpecializationEmitter
         // IsAllocated guard prevents a double-Free crash if a malformed Swift caller
         // were to invoke both success and error callbacks for the same context (Swift's
         // contract is exactly-one-callback, but defense-in-depth costs nothing here).
-        // Dispose the cancel registration (holder[2]) before freeing the handle — the
-        // token may still hold a reference to the (already-completed) TCS otherwise.
+        // Dispose the cancel registration (holder[2]) before freeing the handle: once the
+        // Task has settled, a later token cancel must not reach the registry for this key.
         csWriter.WriteLine(
             "if (handle.IsAllocated && handle.Target is object[] holderR && holderR.Length > 2 && holderR[2] is global::System.Threading.CancellationTokenRegistration regR) regR.Dispose();");
         csWriter.WriteLine("if (handle.IsAllocated) handle.Free();");
@@ -983,14 +983,16 @@ public static partial class ConcreteProtocolSpecializationEmitter
             csWriter.WriteLine("resultPtr = (IntPtr)(nint)holder[1]!;");
             // A nil error pointer is the cancellation sentinel: the Swift wrapper caught a
             // CancellationError. Surface it as a cancelled Task (not a fault), attaching the
-            // token registered by this call — matching the non-CSM async paths, which pull
-            // the same token from the holder; no token registered → default.
+            // caller's token from the holder — matching the non-CSM async paths. The token is
+            // stored itself, not read back off the registration: a token that fires between the
+            // pre-cancel check and Register runs the callback inline and leaves a default
+            // registration whose Token is None.
             csWriter.WriteLine("if (errorPtr == IntPtr.Zero)");
             csWriter.WriteLine("{");
             csWriter.Indent++;
             csWriter.WriteLine("global::System.Threading.CancellationToken cancelToken = default;");
             csWriter.WriteLine(
-                "if (holder.Length > 2 && holder[2] is global::System.Threading.CancellationTokenRegistration cancelReg) cancelToken = cancelReg.Token;");
+                "if (holder.Length > 3 && holder[3] is global::System.Threading.CancellationToken callerToken) cancelToken = callerToken;");
             csWriter.WriteLine("tcs.TrySetCanceled(cancelToken);");
             csWriter.Indent--;
             csWriter.WriteLine("}");
@@ -1125,6 +1127,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
         // closed generic, so it is escaped for the doc XML.
         csWriter.WriteLine(
             $"/// <summary>Parent-only async specialization: {XmlDocCommentEmitter.XmlEscape(parentCsName)}.{method.Name}.</summary>");
+        XmlDocCommentEmitter.EmitCancellationTokenRemarks(csWriter);
         AvailabilityAttributeEmitter.EmitSupportedOSPlatformsFromAnnotations(
             csWriter, mergedAvailability, parentTypeDecl.AvailabilityAnnotations);
         csWriter.WriteLine(
@@ -1182,9 +1185,12 @@ public static partial class ConcreteProtocolSpecializationEmitter
             }
         }
         // Producer-cancel registry key (distinct from the GCHandle context). A cancellable token
-        // registers a callback that task-cancels the suspended Swift producer (SBW_CancelTask) and
-        // sets the TCS canceled; first-writer-wins means a later success/error callback no-ops. The
-        // registration is carried in the holder so whichever callback fires disposes it (no leak).
+        // registers a callback that only REQUESTS cancellation — it task-cancels the suspended
+        // Swift producer (SBW_CancelTask) and never settles the TCS. The Swift function's own
+        // outcome settles it through the success/error callback (a value committed after the
+        // request still completes the Task; CancellationError cancels it), so a committed result
+        // is never dropped behind a Canceled Task. The registration is carried in the holder so
+        // whichever callback fires disposes it (no leak).
         csWriter.WriteLine(
             $"long {cancelKeyName} = global::Swift.Runtime.SwiftAsyncCancellation.NextCancelKey();");
         csWriter.WriteLine(
@@ -1194,28 +1200,21 @@ public static partial class ConcreteProtocolSpecializationEmitter
         csWriter.Indent++;
         csWriter.WriteLine($"{cancelRegName} = {ctName}.Register(");
         csWriter.Indent++;
-        csWriter.WriteLine("static state =>");
-        csWriter.WriteLine("{");
-        csWriter.Indent++;
-        csWriter.WriteLine(
-            $"var (__tcs, __tok, __id) = (({tcsType}, global::System.Threading.CancellationToken, long))state!;");
-        csWriter.WriteLine("SBW_CancelTask(__id);");
-        csWriter.WriteLine("__tcs.TrySetCanceled(__tok);");
-        csWriter.Indent--;
-        csWriter.WriteLine("},");
-        csWriter.WriteLine($"({tcsName}, {ctName}, {cancelKeyName}));");
+        csWriter.WriteLine("static state => SBW_CancelTask((long)state!),");
+        csWriter.WriteLine($"{cancelKeyName});");
         csWriter.Indent--;
         csWriter.Indent--;
         csWriter.WriteLine("}");
 
-        // Holder carries the TCS, the resultPtr, and the cancel registration to whichever callback
-        // fires so C# can free the buffer AND dispose the registration in both paths. Boxing IntPtr
+        // Holder carries the TCS, the resultPtr, the cancel registration and the caller's token to
+        // whichever callback fires so C# can free the buffer AND dispose the registration in both
+        // paths, and attach the token to a Swift-reported cancellation. Boxing IntPtr
         // (nint) into object[] is safe because the runtime preserves the pointer value verbatim;
         // CancellationTokenRegistration is a struct, boxed here and unboxed in the callbacks. Void
         // parks IntPtr.Zero in slot 1 (no result buffer) so the layout — and the cancel-registration
         // dispose at slot 2 in every callback — stays identical across void and value.
         var holderResultSlot = isVoid ? "(object)(nint)IntPtr.Zero" : $"(object)(nint){asyncResultPtrName}";
-        csWriter.WriteLine($"var {holderName} = new object[] {{ {tcsName}, {holderResultSlot}, {cancelRegName} }};");
+        csWriter.WriteLine($"var {holderName} = new object[] {{ {tcsName}, {holderResultSlot}, {cancelRegName}, {ctName} }};");
         csWriter.WriteLine(
             $"var {handleName} = global::System.Runtime.InteropServices.GCHandle.Alloc({holderName});");
         csWriter.WriteLine("try");

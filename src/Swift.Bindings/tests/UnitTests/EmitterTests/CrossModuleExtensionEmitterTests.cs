@@ -390,8 +390,15 @@ public class CrossModuleExtensionEmitterTests
         // crossing the native boundary, and can task-cancel the Swift producer.
         Assert.Contains("System.Threading.CancellationToken cancellationToken = default", result);
         Assert.Contains("Task.FromCanceled", result);
-        Assert.Contains("SBW_CancelTask", result);
+        // The token only requests cancellation of the Swift producer; the Swift function's
+        // own outcome settles the Task through the completion callback.
+        CancellationRegistrationAssert.RequestsCancellationOnly(result, "cancellationToken");
+        CancellationRegistrationAssert.CarriesCallerToken(result, "cancellationToken");
         Assert.Contains("TrySetCanceled", result);
+        int remark = result.IndexOf(XmlDocCommentEmitter.CancellationTokenRemarksText, StringComparison.Ordinal);
+        int signature = result.IndexOf("DoWorkAsync(this", StringComparison.Ordinal);
+        Assert.True(remark >= 0 && (signature < 0 || remark < signature),
+            "the token-taking extension documents how a cancelled call settles");
     }
 
     [Fact]

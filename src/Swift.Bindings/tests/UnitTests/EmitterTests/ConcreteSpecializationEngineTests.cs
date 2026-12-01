@@ -2157,6 +2157,11 @@ public class ConcreteSpecializationEngineTests
         Assert.Contains("cancellationToken.Register(", cs);
         Assert.Contains("SBW_CancelTask(", cs);
         Assert.Contains("SBW_UnregisterTask(", cs);
+        // The token only requests cancellation of the producer; the Swift function's own outcome
+        // settles the Task through the completion callbacks.
+        CancellationRegistrationAssert.RequestsCancellationOnly(cs, "cancellationToken");
+        CancellationRegistrationAssert.CarriesCallerToken(cs, "cancellationToken");
+        Assert.Contains(XmlDocCommentEmitter.CancellationTokenRemarksText, cs);
 
         // Swift: the @_cdecl wrapper takes the cancelKey and registers/assigns the launched Task.
         Assert.Contains("_ cancelKey: Swift.Int64", swift);
@@ -2206,7 +2211,7 @@ public class ConcreteSpecializationEngineTests
         // "No result buffer" ABI, pinned positively and negatively:
         //   - no result buffer is allocated on the void path (value path NativeMemory.Allocs one),
         Assert.DoesNotContain("NativeMemory.Alloc", cs);
-        //   - the holder's result slot is the IntPtr.Zero placeholder (stable 3-slot layout), and
+        //   - the holder's result slot is the IntPtr.Zero placeholder (stable 4-slot layout), and
         Assert.Contains("(object)(nint)IntPtr.Zero", cs);
         //   - the success callback / completion are the 1-arg (context-only) shape, never the
         //     2-arg (resultPtr, context) shape the value path uses.

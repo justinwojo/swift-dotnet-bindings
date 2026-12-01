@@ -106,16 +106,10 @@ public struct Donator<Item: DonationItem> {
         throw SyncCascadeTrackedClassError(code: Int32(name.count))
     }
 
-    /// async void, non-throwing, suspends on a cancellable sleep. Drives the void
-    /// CANCELLATION path end-to-end: a pre-canceled C# token cancels the launched
-    /// Task at birth via the producer-cancel registry (`SBW_CancelTask` lands
-    /// before `_sbwAssignTask`), `Task.sleep` returns immediately under
-    /// cooperative cancellation, and the `Task.isCancelled` guard suppresses the
-    /// record. The non-throwing void wrapper still calls `completion(context)`
-    /// afterwards, so the single success callback fires exactly once and frees the
-    /// GCHandle — while the C# side, whose cancel registration already called
-    /// `TrySetCanceled`, observes an `OperationCanceledException` (first-writer
-    /// wins on the TaskCompletionSource). The sink must stay empty.
+    /// async void, non-throwing, suspends on a cancellable sleep, and records only
+    /// when it was not cancelled. Drives the void CANCELLATION path: a pre-canceled
+    /// C# token returns a Canceled Task without launching this body, so the sink
+    /// must stay empty.
     public func donateAfterDelay() async {
         try? await Task.sleep(nanoseconds: 3_000_000_000)
         if Task.isCancelled { return }

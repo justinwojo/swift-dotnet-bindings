@@ -203,9 +203,10 @@ public class CancellationTokenEmitterTests
         Assert.Contains("Task.FromCanceled", csOutput);
 
         Assert.Contains("cancellationToken.CanBeCanceled", csOutput);
-        Assert.Contains("cancellationToken.Register(", csOutput);
-        Assert.Contains("SBW_CancelTask(id)", csOutput);
-        Assert.Contains("tcs.TrySetCanceled(token)", csOutput);
+        // The token only requests cancellation by the monotonic key; Swift's outcome settles the Task.
+        var registration = Assert.Single(
+            CancellationRegistrationAssert.RequestsCancellationOnly(csOutput, "cancellationToken"));
+        Assert.Contains("_sbwCancelKey", registration);
 
         Assert.Contains("[global::System.Runtime.InteropServices.LibraryImport(", csOutput);
         Assert.Contains("SBW_CancelTask_TestModule", csOutput);
@@ -251,9 +252,29 @@ public class CancellationTokenEmitterTests
         Assert.DoesNotContain("(long)(IntPtr)handle", csOutput);
         // The GCHandle is still passed as the opaque callback context.
         Assert.Contains("GCHandle.ToIntPtr(handle)", csOutput);
+    }
 
-        // The cancellation registration must cancel by the monotonic key.
-        Assert.Contains("cancellationToken, _sbwCancelKey)", csOutput);
+    [Fact]
+    public void AsyncMethod_SwiftOutcomeAloneSettlesACancelledCall()
+    {
+        // A token that fires after launch only requests cancellation; the Task then settles from
+        // what Swift did. So the only Canceled settle on a launched call is the error callback's
+        // Swift-reported-cancellation arm (CancellationError), and the success callback stays
+        // the sole writer of a committed value.
+        var (csOutput, _) = GenerateAsyncMethod();
+
+        CancellationRegistrationAssert.RequestsCancellationOnly(csOutput, "cancellationToken");
+
+        int arm = csOutput.IndexOf("if (isCancellation != 0)", StringComparison.Ordinal);
+        Assert.True(arm >= 0, "the error callback has a Swift-reported cancellation arm");
+        int canceled = 0;
+        for (int i = csOutput.IndexOf("TrySetCanceled(", StringComparison.Ordinal); i >= 0;
+             i = csOutput.IndexOf("TrySetCanceled(", i + 1, StringComparison.Ordinal))
+        {
+            canceled++;
+            Assert.True(i > arm, "every TrySetCanceled sits in the Swift-reported cancellation arm");
+        }
+        Assert.True(canceled > 0, "Swift-reported cancellation still cancels the Task");
     }
 
     [Fact]
@@ -261,6 +282,25 @@ public class CancellationTokenEmitterTests
     {
         var (csOutput, _) = GenerateAsyncVoidMethod();
         Assert.Contains("global::System.Threading.CancellationToken cancellationToken = default", csOutput);
+        CancellationRegistrationAssert.RequestsCancellationOnly(csOutput, "cancellationToken");
+    }
+
+    [Fact]
+    public void AsyncMethod_DocumentsThatTheTaskReportsSwiftsOutcome()
+    {
+        // Every token-taking member carries the remark, documented in Swift or not.
+        var (csOutput, _) = GenerateAsyncMethod();
+        var (staticOutput, _) = GenerateAsyncStaticMethod();
+        foreach (var output in new[] { csOutput, staticOutput })
+        {
+            int remark = output.IndexOf(XmlDocCommentEmitter.CancellationTokenRemarksText, StringComparison.Ordinal);
+            int signature = output.IndexOf("CancellationToken cancellationToken = default", StringComparison.Ordinal);
+            Assert.True(remark >= 0, "the token-taking member documents how a cancelled call settles");
+            Assert.True(remark < signature, "the remark is part of the member's doc comment");
+        }
+
+        var (syncOutput, _) = GenerateSyncMethod();
+        Assert.DoesNotContain(XmlDocCommentEmitter.CancellationTokenRemarksText, syncOutput);
     }
 
     [Fact]

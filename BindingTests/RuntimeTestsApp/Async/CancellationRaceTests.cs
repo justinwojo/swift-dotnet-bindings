@@ -8,12 +8,12 @@ namespace RuntimeTestsApp.Async;
 
 /// <summary>
 /// End-to-end coverage for async cancellation propagation across the C#↔Swift boundary
-/// (Finding 39). The generated C# token callback always completes the awaiter with an
-/// <see cref="OperationCanceledException"/> the instant the token fires, so the *only*
-/// observable symptom of a lost cancel is Swift-side: the launched Swift <c>Task</c> runs
-/// every slice to the end instead of bailing. <see cref="CancellationRaceProbe"/> tallies
-/// exactly that — a "completed without observing cancel" tick — so these tests can assert
-/// the durable invariant that a cancel is never lost.
+/// (Finding 39). The generated C# token callback only requests cancellation of the Swift task;
+/// the awaiter settles from what Swift then does. A lost cancel therefore shows on both sides:
+/// the launched Swift <c>Task</c> runs every slice to the end instead of bailing, and the awaiter
+/// completes with the slice count instead of an <see cref="OperationCanceledException"/>.
+/// <see cref="CancellationRaceProbe"/> tallies the Swift side — a "completed without observing
+/// cancel" tick — so these tests can assert the durable invariant that a cancel is never lost.
 ///
 /// The deterministic test pins the normal mid-flight path; the stress test drives the
 /// register/assign/cancel/unregister registry under genuine concurrency, racing the cancel
@@ -37,8 +37,8 @@ public class CancellationRaceTests : TestBase
     {
         // The async wrapper runs synchronously through the P/Invoke launch before returning its
         // Task, so by the time RaceableWorkAsync returns the Swift Task is registered and assigned.
-        // Cancelling shortly after is a clean mid-flight cancel: the C# awaiter observes OCE AND
-        // the cancel must propagate into the Swift Task so it bails rather than completing.
+        // Cancelling shortly after is a clean mid-flight cancel: the cancel must propagate into the
+        // Swift Task so it bails with CancellationError, which the awaiter observes as OCE.
         CancellationRaceProbe.Reset();
         using var probe = new CancellationRaceProbe();
         using var cts = new CancellationTokenSource();
@@ -56,11 +56,11 @@ public class CancellationRaceTests : TestBase
         }
         catch (OperationCanceledException)
         {
-            // Expected: the C# awaiter always observes cancellation when the token fires.
+            // Expected: Swift observed the cancel and threw CancellationError.
         }
 
-        // The C# OCE above is guaranteed regardless of Swift; wait for every started Swift body to
-        // resolve and assert it actually observed the cancel rather than running to completion.
+        // Wait for every started Swift body to resolve and assert it actually observed the cancel
+        // rather than running to completion.
         var (started, resolved) = await WaitForAllStartedSwiftTasksToResolve(maxMs: 3000);
         AssertEqual(1, started, "exactly one Swift work body should have started");
         AssertEqual(1, resolved, "the started Swift task must resolve");
@@ -96,8 +96,8 @@ public class CancellationRaceTests : TestBase
             tasks.Add(probe.RaceableWorkAsync((nint)WorkSlices, cts.Token));
         }
 
-        // Settle the C# awaiters. Each completes (OCE) the instant its token fires — well before the
-        // Swift task finishes bailing — so this only drains the managed side.
+        // Settle the C# awaiters. Each settles from its Swift outcome: OCE when the call was cancelled
+        // before launch or Swift observed the cancel, the slice count only if a cancel was lost.
         int observedOce = 0;
         int completedNormally = 0;
         foreach (var t in tasks)
@@ -151,6 +151,11 @@ public class CancellationRaceTests : TestBase
         // and completed is asserted zero above) — i.e. the registry replayed/honored every cancel.
         AssertEqual(CancellationRaceProbe.GetObservedCancelCount(), resolved,
             "every launched Swift task must resolve by observing its cancellation");
+
+        // The managed side agrees: every awaiter settled Canceled, none with a value.
+        AssertEqual(0, completedNormally,
+            "no concurrently-cancelled call may complete with a value (that would be a lost cancel)");
+        AssertEqual(iterations, observedOce, "every concurrently-cancelled call settles Canceled");
     }
 
     /// <summary>

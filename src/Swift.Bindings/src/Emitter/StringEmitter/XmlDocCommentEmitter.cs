@@ -67,7 +67,12 @@ namespace BindingsGeneration
             string? failableResultName = null)
         {
             if (methodDecl.Documentation == null || methodDecl.Documentation.IsEmpty)
+            {
+                // A token-taking member says what its token does even when Swift documents nothing.
+                if (cancellationTokenName != null)
+                    EmitCancellationTokenRemarks(csWriter);
                 return;
+            }
 
             var doc = methodDecl.Documentation;
             bool hasReturns = !string.IsNullOrWhiteSpace(doc.Returns);
@@ -112,6 +117,8 @@ namespace BindingsGeneration
                 csWriter.WriteLine($"/// <returns>{FormatDocText(doc.Returns!)}</returns>");
 
             EmitRemarks(csWriter, doc);
+            if (cancellationTokenName != null)
+                EmitCancellationTokenRemarks(csWriter);
         }
 
         /// <summary>
@@ -129,6 +136,26 @@ namespace BindingsGeneration
 
         /// <summary>The <c>&lt;param&gt;</c> text for an async projection's trailing token.</summary>
         internal const string CancellationTokenParamText = "Requests cancellation of the asynchronous Swift call.";
+
+        /// <summary>
+        /// The <c>&lt;remarks&gt;</c> text for an async projection that takes a token: Swift
+        /// cancellation is cooperative, so the returned task settles from what the Swift call did,
+        /// and <c>WaitAsync</c> is the way to stop waiting regardless.
+        /// </summary>
+        internal const string CancellationTokenRemarksText =
+            "Cancelling the token asks the Swift call to stop, but the returned task reports what the call actually did, which can still be a result; to stop waiting regardless, use <c>WaitAsync</c>.";
+
+        /// <summary>
+        /// Emits the remark every token-taking async projection carries (see
+        /// <see cref="CancellationTokenRemarksText"/>). A separate <c>&lt;remarks&gt;</c> element,
+        /// like the main-actor remark, so it composes with whatever remarks Swift supplied.
+        /// </summary>
+        internal static void EmitCancellationTokenRemarks(CSharpWriter csWriter)
+        {
+            csWriter.WriteLine("/// <remarks>");
+            csWriter.WriteLine($"/// {CancellationTokenRemarksText}");
+            csWriter.WriteLine("/// </remarks>");
+        }
 
         /// <summary>
         /// The <c>&lt;param&gt;</c> text for a failable factory's <c>out</c> result when the Swift

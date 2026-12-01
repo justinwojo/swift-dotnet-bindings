@@ -407,8 +407,8 @@ namespace BindingsGeneration
             // the last `do` statement, a @convention(c) callback cannot throw a Swift error into the `do`,
             // and cancellation is cooperative (task.cancel() sets a flag, it does not re-invoke a callback).
             // The GCHandle therefore has a SINGLE freer (this finally), so handle.Free() is intentionally
-            // NOT idempotent — unlike the TCS, which genuinely has two writers (the C# token registration's
-            // TrySetCanceled and this callback's TrySetResult) and so uses the Try* idempotent setters.
+            // NOT idempotent. The TCS keeps the Try* setters for the fault catch below; the token
+            // registration only requests cancellation and never writes the TCS.
             // Do not add speculative resume-once guarding to the free: it would mask a genuine future
             // double-callback regression instead of surfacing it through the fault catch.
             var text = $$"""

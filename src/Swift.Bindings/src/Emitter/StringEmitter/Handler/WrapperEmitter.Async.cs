@@ -377,7 +377,14 @@ namespace BindingsGeneration
                 csWriter.WriteLine($"GCHandle {AsyncHandleName} = GCHandle.Alloc(_asyncCallHolder, GCHandleType.Normal);");
             }
 
-            // Pre-cancel check: if token is already cancelled, clean up and return immediately
+            // Pre-cancel check: if token is already cancelled, clean up and return immediately —
+            // Swift is never called, so a Canceled Task is the truth.
+            // Once launched, the token only REQUESTS cancellation (SBW_CancelTask cancels the Swift
+            // task); it never settles the Task. Swift cancellation is cooperative, so the Swift
+            // function's own outcome settles it through the success/error callbacks: a value that
+            // Swift committed after the request still completes the Task, CancellationError cancels
+            // it, any other error faults it. That keeps the callbacks the TCS's only writer, so a
+            // committed result is always delivered, never dropped behind a Canceled Task.
             var tcsTypeParam = isEmptyTuple ? "" : $"<{_wrapperSignature.ReturnType}>";
             var cancelTaskPrefix = AsyncCallbackPrefix;
             var preCancelCleanup = BuildHolderCleanupCode("_asyncCallHolder", "    ");
@@ -395,13 +402,8 @@ namespace BindingsGeneration
             if ({{CancellationTokenName}}.CanBeCanceled)
             {
                 var _cancelRegistration = {{CancellationTokenName}}.Register(
-                    static state =>
-                    {
-                        var (tcs, token, id) = ((TaskCompletionSource{{tcsTypeParam}}, global::System.Threading.CancellationToken, long))state!;
-                        {{cancelTaskPrefix}}SBW_CancelTask(id);
-                        tcs.TrySetCanceled(token);
-                    },
-                    (_tcs, {{CancellationTokenName}}, _sbwCancelKey));
+                    static state => {{cancelTaskPrefix}}SBW_CancelTask((long)state!),
+                    _sbwCancelKey);
                 _asyncCallHolder.CancellationRegistration = new CancellationRegistrationHolder(_cancelRegistration, {{CancellationTokenName}});
             }
             """);

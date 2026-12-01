@@ -173,19 +173,12 @@ public class PatParentAsyncVoidMethodsTests : TestBase
 
     public async Task TestStringDonator_DonateAfterDelayAsync_VoidCancellationFaultsAndSkipsRecord()
     {
-        // Void CANCELLATION path. A pre-canceled token makes the extension's
-        // cancellation registration fire synchronously: it calls SBW_CancelTask
-        // (recording a pending cancel in the producer registry BEFORE the Swift
-        // Task is assigned) and TaskCompletionSource.TrySetCanceled. The launched
-        // Swift Task is cancelled at birth, Task.sleep returns immediately, and the
-        // Task.isCancelled guard suppresses the record. Two things must hold:
-        //   (1) the awaited (non-generic) Task faults with OperationCanceledException
-        //       — TrySetCanceled won the first-writer race against the success
-        //       completion that still fires afterwards;
-        //   (2) the shared sink stays empty — the void body never recorded.
-        // This is the void analogue of the value-returning parent-async cancel
-        // wiring, exercising SBW_CancelTask / _sbwAssignTask / the single-handle
-        // free under cancellation that the success completion performs.
+        // Void CANCELLATION path. A pre-canceled token short-circuits the extension
+        // before the Swift producer launches: it returns an already-Canceled Task and
+        // never calls Swift. Two things must hold:
+        //   (1) the awaited (non-generic) Task ends with OperationCanceledException;
+        //   (2) the shared sink stays empty — the void body never ran, so nothing
+        //       was recorded behind the Canceled Task.
         using var sink = Functions.MakeDonationSink();
         using var donator = Functions.MakeStringDonator(sink);
 
