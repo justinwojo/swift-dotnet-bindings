@@ -1,5 +1,5 @@
 {
-  "git_sha": "5671e1dd0",
+  "git_sha": "6767a5176",
   "entries": [
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
@@ -874,6 +874,12 @@
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
+      "reason": "method \u0027TuplePinnedReader.sum\u0027 \u2014 generic or protocol constraint the binding cannot express (Method is generic over a parameter constrained by a protocol that has no non-generic C# interface to constrain it by, so the witness table the Swift call needs has nothing to arrive through: S: SwiftBindingsTestLib.PairedSource (associated types make its C# interface generic over them).)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
       "reason": "method \u0027TypeFactory.init\u0027 \u2014 parameter or return type not yet supported (unsupported placeholder type in constructor)",
       "count": 1
     },
@@ -887,6 +893,12 @@
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
       "reason": "method \u0027VariadicHolder.init\u0027 \u2014 parameter or return type not yet supported (variadic parameter cannot be wrapped (Swift rejects Array for T...))",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027VendedRow.decode\u0027 \u2014 parameter or return type not yet supported (unsupported placeholder type)",
       "count": 1
     },
     {
@@ -1636,6 +1648,12 @@
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
+      "reason": "property \u0027TuplePairedSource.pair\u0027 \u2014 type not exported in the module\u0027s public ABI (Type resolution failed for property type \u0027(Swift.Int32, Swift.Int32)\u0027.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
       "reason": "property \u0027TypeFactory.storedType\u0027 \u2014 type could not be resolved to a concrete projection (Property type resolved to AnyType (Swift.AnyType).)",
       "count": 1
     },
@@ -2021,7 +2039,7 @@
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "UnsupportedSwiftType",
       "reason": "Existential type fallback",
-      "count": 37
+      "count": 41
     },
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
