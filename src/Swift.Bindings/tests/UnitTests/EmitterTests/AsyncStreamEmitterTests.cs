@@ -16,13 +16,19 @@ namespace BindingsGeneration.Tests;
 public class AsyncStreamEmitterTests
 {
     [Fact]
-    public void EmitSwiftWrapper_NonIsolatedParent_EmitsPlainTask()
+    public void NonThrowingUnisolatedStream_IsAcceptedAndRegistersCancellationWithoutAnErrorCallback()
     {
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("Sensor", moduleDecl);
 
         var property = CreateAsyncStreamProperty("readings", classDecl, moduleDecl);
-        var asyncStreamHandler = new AsyncStreamHandler(new MockTypeDatabase());
+        var typeDatabase = new MockTypeDatabase();
+        var skipReason = MemberEmissionValidator.CanEmitProperty(
+            property, typeDatabase, out _, out var projectedTypeName);
+        Assert.Null(skipReason);
+        Assert.Equal("nint", projectedTypeName);
+
+        var asyncStreamHandler = new AsyncStreamHandler(typeDatabase);
 
         var swiftOutput = new StringWriter();
         var swiftWriter = new SwiftWriter(swiftOutput);
@@ -31,85 +37,43 @@ public class AsyncStreamEmitterTests
             "Sensor_readings_AsyncStream", "TestModule.Sensor", isThrowing: false);
 
         var swift = swiftOutput.ToString();
+
         Assert.DoesNotContain("@MainActor", swift);
         Assert.Contains("Task {", swift);
         Assert.DoesNotContain("@MainActor in", swift);
+
+        Assert.DoesNotContain("errorCallback", swift);
+        Assert.DoesNotContain("catch is _Concurrency.CancellationError", swift);
+        Assert.Contains("for await element in", swift);
+
+        Assert.Contains("_ cancelKey: Swift.Int64", swift);
+        Assert.Contains("_sbwRegisterTask(cancelKey, _sbwEntry)", swift);
+        Assert.Contains("defer { _sbwUnregisterTask(cancelKey) }", swift);
+        Assert.Contains("if _sbwAssignTask(_sbwEntry, _sbwTask) { _sbwTask.cancel() }", swift);
     }
 
-    [Fact]
-    public void MemberEmissionValidator_AllowsMainActorIsolatedAsyncStream()
+    [Theory]
+    [InlineData("Camera", "sampleBuffer", true, false, false, false, false)]
+    [InlineData("DataStream", "events", false, false, true, false, false)]
+    [InlineData("DataProcessor", "results", false, true, false, false, false)]
+    [InlineData("DataProcessor", "results", false, true, false, true, false)]
+    [InlineData("Camera", "globalUpdates", true, false, false, false, true)]
+    [InlineData("Camera", "statusUpdates", true, false, false, true, false)]
+    public void MemberEmissionValidator_AllowsAsyncStreamAcrossActorContexts(
+        string className, string propertyName, bool mainActor, bool customActor,
+        bool memberActor, bool nonisolated, bool isStatic)
     {
-        // @MainActor AsyncStream properties are now allowed — under -strict-concurrency=minimal,
-        // nonisolated wrappers can access @MainActor members
-        var typeDatabase = new MockTypeDatabase();
-
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var classDecl = CreateClassDecl("Camera", moduleDecl);
-        classDecl.IsMainActorIsolated = true;
-
-        var property = CreateAsyncStreamProperty("sampleBuffer", classDecl, moduleDecl);
+        var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var parent = CreateClassDecl(className, module);
+        parent.IsMainActorIsolated = mainActor;
+        parent.IsActor = customActor;
+        var property = CreateAsyncStreamProperty(propertyName, parent, module);
+        property.IsActorIsolated = memberActor;
+        property.IsNonisolated = nonisolated;
+        property.IsStatic = isStatic;
 
         var skipReason = MemberEmissionValidator.CanEmitProperty(
-            property, typeDatabase, out var skipDetails, out var projectedTypeName);
-
-        Assert.Null(skipReason);
-        Assert.Equal("nint", projectedTypeName);
-    }
-
-    [Fact]
-    public void MemberEmissionValidator_AllowsPropertyLevelActorIsolatedAsyncStream()
-    {
-        // Per-member @MainActor on non-actor class is now allowed
-        var typeDatabase = new MockTypeDatabase();
-
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var classDecl = CreateClassDecl("DataStream", moduleDecl);
-
-        var property = CreateAsyncStreamProperty("events", classDecl, moduleDecl);
-        property.IsActorIsolated = true;
-
-        var skipReason = MemberEmissionValidator.CanEmitProperty(
-            property, typeDatabase, out var skipDetails, out var projectedTypeName);
-
-        Assert.Null(skipReason);
-        Assert.Equal("nint", projectedTypeName);
-    }
-
-    [Fact]
-    public void MemberEmissionValidator_AllowsCustomActorAsyncStream()
-    {
-        // Custom actor AsyncStream properties are now emitted; the Swift wrapper awaits the
-        // property across the actor's serial executor.
-        var typeDatabase = new MockTypeDatabase();
-
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var actorDecl = CreateClassDecl("DataProcessor", moduleDecl);
-        actorDecl.IsActor = true;
-
-        var property = CreateAsyncStreamProperty("results", actorDecl, moduleDecl);
-
-        var skipReason = MemberEmissionValidator.CanEmitProperty(
-            property, typeDatabase, out var skipDetails, out var projectedTypeName);
-
-        Assert.Null(skipReason);
-        Assert.Equal("nint", projectedTypeName);
-    }
-
-    [Fact]
-    public void MemberEmissionValidator_AllowsNonisolatedCustomActorAsyncStream()
-    {
-        // `nonisolated` actor property access is synchronous from any isolation; still allowed.
-        var typeDatabase = new MockTypeDatabase();
-
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var actorDecl = CreateClassDecl("DataProcessor", moduleDecl);
-        actorDecl.IsActor = true;
-
-        var property = CreateAsyncStreamProperty("results", actorDecl, moduleDecl);
-        property.IsNonisolated = true;
-
-        var skipReason = MemberEmissionValidator.CanEmitProperty(
-            property, typeDatabase, out var skipDetails, out var projectedTypeName);
+            property, new MockTypeDatabase(), out _, out var projectedTypeName);
 
         Assert.Null(skipReason);
         Assert.Equal("nint", projectedTypeName);
@@ -118,7 +82,7 @@ public class AsyncStreamEmitterTests
     [Fact]
     public void EmitSwiftWrapper_CustomActorIsolated_EmitsAwaitOnPropertyAccess()
     {
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var actorDecl = CreateClassDecl("DataProcessor", moduleDecl);
         actorDecl.IsActor = true;
 
@@ -141,7 +105,7 @@ public class AsyncStreamEmitterTests
     [Fact]
     public void EmitSwiftWrapper_CustomActorNonisolated_OmitsAwaitOnPropertyAccess()
     {
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var actorDecl = CreateClassDecl("DataProcessor", moduleDecl);
         actorDecl.IsActor = true;
 
@@ -163,49 +127,13 @@ public class AsyncStreamEmitterTests
     }
 
     [Fact]
-    public void MemberEmissionValidator_AllowsNonIsolatedAsyncStream()
-    {
-        var typeDatabase = new MockTypeDatabase();
-
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var classDecl = CreateClassDecl("Sensor", moduleDecl);
-
-        var property = CreateAsyncStreamProperty("readings", classDecl, moduleDecl);
-
-        var skipReason = MemberEmissionValidator.CanEmitProperty(
-            property, typeDatabase, out var skipDetails, out var projectedTypeName);
-
-        Assert.Null(skipReason);
-        Assert.Equal("nint", projectedTypeName);
-    }
-
-    [Fact]
-    public void MemberEmissionValidator_AllowsStaticMainActorAsyncStream()
-    {
-        var typeDatabase = new MockTypeDatabase();
-
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var classDecl = CreateClassDecl("Camera", moduleDecl);
-        classDecl.IsMainActorIsolated = true;
-
-        var property = CreateAsyncStreamProperty("globalUpdates", classDecl, moduleDecl);
-        property.IsStatic = true; // Static doesn't capture self
-
-        var skipReason = MemberEmissionValidator.CanEmitProperty(
-            property, typeDatabase, out var skipDetails, out var projectedTypeName);
-
-        Assert.Null(skipReason);
-        Assert.Equal("nint", projectedTypeName);
-    }
-
-    [Fact]
     public void EmitCompletionCallback_InvokesStreamComplete()
     {
         // Regression guard: the completion callback must resolve the stream from context and call
         // stream.Complete(). Complete() closes the channel writer (a no-op completion would leave it
         // open forever and hang any C# consumer iterating via `await foreach`) and frees the context
         // handle, since completion is the last Swift→C# callback for this context.
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("Sensor", moduleDecl);
         var property = CreateAsyncStreamProperty("readings", classDecl, moduleDecl);
         var asyncStreamHandler = new AsyncStreamHandler(new MockTypeDatabase());
@@ -232,7 +160,7 @@ public class AsyncStreamEmitterTests
         // wrapped in the StreamFault envelope so a marshalling failure faults the channel (the
         // consumer observes the exception) rather than unwinding across the Swift boundary or
         // silently truncating the stream. It returns a byte (1 continue / 0 stop).
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("Sensor", moduleDecl);
         var property = CreateAsyncStreamProperty("readings", classDecl, moduleDecl);
         var asyncStreamHandler = new AsyncStreamHandler(new MockTypeDatabase());
@@ -252,25 +180,6 @@ public class AsyncStreamEmitterTests
     }
 
     [Fact]
-    public void MemberEmissionValidator_AllowsNonisolatedAsyncStreamOnMainActorType()
-    {
-        var typeDatabase = new MockTypeDatabase();
-
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var classDecl = CreateClassDecl("Camera", moduleDecl);
-        classDecl.IsMainActorIsolated = true;
-
-        var property = CreateAsyncStreamProperty("statusUpdates", classDecl, moduleDecl);
-        property.IsNonisolated = true; // Explicitly opts out of parent's isolation
-
-        var skipReason = MemberEmissionValidator.CanEmitProperty(
-            property, typeDatabase, out var skipDetails, out var projectedTypeName);
-
-        Assert.Null(skipReason);
-        Assert.Equal("nint", projectedTypeName);
-    }
-
-    [Fact]
     public void MemberEmissionValidator_AllowsAsyncThrowingStream()
     {
         // Inverse of the Session-2 rejection: AsyncThrowingStream is now bound. It projects to
@@ -279,7 +188,7 @@ public class AsyncStreamEmitterTests
         // rethrows. The validator no longer fails it closed.
         var typeDatabase = new MockTypeDatabase();
 
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("Feed", moduleDecl);
 
         var property = CreateAsyncThrowingStreamProperty("events", classDecl, moduleDecl);
@@ -299,7 +208,7 @@ public class AsyncStreamEmitterTests
         // wrapped in the StreamFault envelope (constructing the bridge exception must not unwind
         // across the @convention(c) boundary, since the Swift wrapper invokes completionCallback —
         // which owns the GCHandle free — AFTER this returns).
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("Feed", moduleDecl);
         var property = CreateAsyncThrowingStreamProperty("events", classDecl, moduleDecl);
         var asyncStreamHandler = new AsyncStreamHandler(new MockTypeDatabase());
@@ -326,7 +235,7 @@ public class AsyncStreamEmitterTests
         // `for try await`, swallows a consumer-driven CancellationError (cancel is not a producer
         // fault), and on a genuine producer throw marshals the error string back through the error
         // callback. completionCallback still fires on every path so the C# channel always completes.
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("Feed", moduleDecl);
         var property = CreateAsyncThrowingStreamProperty("events", classDecl, moduleDecl);
         var asyncStreamHandler = new AsyncStreamHandler(new MockTypeDatabase());
@@ -346,52 +255,6 @@ public class AsyncStreamEmitterTests
         Assert.DoesNotContain("catch is _Concurrency.CancellationError {", swift);
         Assert.Contains("errorCallback(context, $0)", swift);
         Assert.Contains("completionCallback(context)", swift);
-    }
-
-    [Fact]
-    public void EmitSwiftWrapper_NonThrowingStream_OmitsErrorCallbackAndDoCatch()
-    {
-        // A non-throwing stream takes no producer-error callback and iterates with a plain
-        // `for await` (no do/catch, no `try`).
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var classDecl = CreateClassDecl("Sensor", moduleDecl);
-        var property = CreateAsyncStreamProperty("readings", classDecl, moduleDecl);
-        var asyncStreamHandler = new AsyncStreamHandler(new MockTypeDatabase());
-
-        var swiftOutput = new StringWriter();
-        var swiftWriter = new SwiftWriter(swiftOutput);
-
-        AsyncStreamEmitter.EmitSwiftWrapper(swiftWriter, property, asyncStreamHandler,
-            "Sensor_readings_AsyncStream", "TestModule.Sensor", isThrowing: false);
-
-        var swift = swiftOutput.ToString();
-        Assert.DoesNotContain("errorCallback", swift);
-        Assert.DoesNotContain("catch is _Concurrency.CancellationError", swift);
-        Assert.Contains("for await element in", swift);
-    }
-
-    [Fact]
-    public void EmitSwiftWrapper_AllStreams_RegisterProducerCancelTask()
-    {
-        // Every stream (throwing or not) registers its producer Task with the cancellation registry
-        // so a C# Cancel()/Dispose() can task-cancel a suspended `for await` producer, not merely
-        // complete the channel. Mirrors the live method emitters' registration block.
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var classDecl = CreateClassDecl("Sensor", moduleDecl);
-        var property = CreateAsyncStreamProperty("readings", classDecl, moduleDecl);
-        var asyncStreamHandler = new AsyncStreamHandler(new MockTypeDatabase());
-
-        var swiftOutput = new StringWriter();
-        var swiftWriter = new SwiftWriter(swiftOutput);
-
-        AsyncStreamEmitter.EmitSwiftWrapper(swiftWriter, property, asyncStreamHandler,
-            "Sensor_readings_AsyncStream", "TestModule.Sensor", isThrowing: false);
-
-        var swift = swiftOutput.ToString();
-        Assert.Contains("_ cancelKey: Swift.Int64", swift);
-        Assert.Contains("_sbwRegisterTask(cancelKey, _sbwEntry)", swift);
-        Assert.Contains("defer { _sbwUnregisterTask(cancelKey) }", swift);
-        Assert.Contains("if _sbwAssignTask(_sbwEntry, _sbwTask) { _sbwTask.cancel() }", swift);
     }
 
     [Fact]
@@ -426,7 +289,7 @@ public class AsyncStreamEmitterTests
     [Fact]
     public void EmitPropertyGetter_WiresProducerCancellationAndPassesCancelKey()
     {
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("Sensor", moduleDecl);
         var property = CreateAsyncStreamProperty("readings", classDecl, moduleDecl);
         var asyncStreamHandler = new AsyncStreamHandler(new MockTypeDatabase());
@@ -446,7 +309,7 @@ public class AsyncStreamEmitterTests
     [Fact]
     public void EmitPropertyGetter_ThrowingStream_PassesErrorCallback()
     {
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("Feed", moduleDecl);
         var property = CreateAsyncThrowingStreamProperty("events", classDecl, moduleDecl);
         var asyncStreamHandler = new AsyncStreamHandler(new MockTypeDatabase());
@@ -462,21 +325,6 @@ public class AsyncStreamEmitterTests
     }
 
     #region Helpers
-
-    private static ModuleDecl CreateModuleDecl(string name)
-    {
-        return new ModuleDecl
-        {
-            Name = name,
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>(),
-            Types = new List<TypeDecl>(),
-            Dependencies = new List<string>(),
-            Protocols = new List<ProtocolDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null
-        };
-    }
 
     private static ClassDecl CreateClassDecl(string name, ModuleDecl moduleDecl)
     {

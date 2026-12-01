@@ -62,7 +62,7 @@ public class AsyncSwiftWrapperTests
     #region BitwiseCopyable Avoidance Tests
 
     [Fact]
-    public void AsyncWrapper_ClassReturnType_UsesUnmanagedPassRetainedInsteadOfStoreBytes()
+    public void AsyncWrapper_ClassReturn_RetainsIntoAPointerSizedBuffer()
     {
         // Class types like UIImage are not BitwiseCopyable in Swift 6+.
         // The wrapper must use Unmanaged.passRetained().toOpaque() to get a raw pointer
@@ -81,10 +81,17 @@ public class AsyncSwiftWrapperTests
 
         // Should NOT use initializeMemory (that's for structs/enums)
         Assert.DoesNotContain("initializeMemory", swiftOutput);
+
+        // Should allocate using UnsafeMutableRawPointer size (pointer-sized)
+        Assert.Contains("Swift.MemoryLayout<Swift.UnsafeMutableRawPointer>.size", swiftOutput);
+        Assert.Contains("Swift.MemoryLayout<Swift.UnsafeMutableRawPointer>.alignment", swiftOutput);
+
+        // Should NOT allocate using the class type's size
+        Assert.DoesNotContain("MemoryLayout<TestModule.ImageResult>.size", swiftOutput);
     }
 
     [Fact]
-    public void AsyncWrapper_StructReturnType_UsesInitializeMemory()
+    public void AsyncWrapper_StructReturn_InitializesTheTypedResultBuffer()
     {
         // Non-primitive struct types may not be BitwiseCopyable (e.g., structs with String fields),
         // which rules out `storeBytes(of:as:)`. `copyMemory` is also unsafe — it produces raw bits
@@ -104,6 +111,18 @@ public class AsyncSwiftWrapperTests
         Assert.DoesNotContain("storeBytes(of:", swiftOutput);
         Assert.DoesNotContain("copyMemory(from: UnsafeRawPointer(_srcPtr)", swiftOutput);
         Assert.DoesNotContain("Unmanaged.passRetained", swiftOutput);
+
+        // Should allocate using the struct type's size
+        Assert.Contains("MemoryLayout<TestModule.DataResult>.size", swiftOutput);
+        Assert.Contains("MemoryLayout<TestModule.DataResult>.alignment", swiftOutput);
+
+        // Must use _sbwTask, not bare "task"
+        Assert.Contains("_sbwTask", swiftOutput);
+
+        // The old name "task" should not appear as a standalone parameter
+        // (it may appear as part of _sbwTask, so check for the exact old pattern)
+        Assert.DoesNotContain("_ task:", swiftOutput);
+        Assert.DoesNotContain("task: Int64", swiftOutput);
     }
 
     [Fact]
@@ -300,7 +319,7 @@ public class AsyncSwiftWrapperTests
     }
 
     [Fact]
-    public void AsyncWrapper_ClassReturnType_FreesSbwBuffer()
+    public void AsyncWrapper_ClassResultCallback_MarshalsTheValueAndFreesItsBuffer()
     {
         // Class types: Swift stores the retained object pointer in an 8-byte buffer.
         // C# must free the carrier buffer via SBW_Free, but NOT call Arc.Release
@@ -315,6 +334,15 @@ public class AsyncSwiftWrapperTests
         // (RetainedSelfPtr holder cleanup uses the isa-dispatching Arc.UnknownObjectRelease — a
         // different pattern, centralized in SwiftAsyncCallHolder.Cleanup)
         Assert.DoesNotContain("Arc.Release(_retainedObjPtr)", csOutput);
+
+        // C# callback should use SwiftMarshal.MarshalFromSwift for Swift types
+        Assert.Contains("MarshalFromSwift", csOutput);
+
+        // Should NOT use GetNSObject (that's for ObjC types only)
+        Assert.DoesNotContain("GetNSObject", csOutput);
+
+        // Non-ObjC class types: SwiftClassHandle takes ownership of the +1 retain from
+        // passRetained, so no explicit Arc.Release(_retainedObjPtr) in the callback (would double-release).
     }
 
     [Fact]
@@ -351,42 +379,12 @@ public class AsyncSwiftWrapperTests
         Assert.DoesNotContain("OpaquePointer", swiftOutput);
     }
 
-    [Fact]
-    public void AsyncWrapper_ClassReturnType_AllocatesPointerSizedBuffer()
-    {
-        // For class types, the buffer should be pointer-sized (UnsafeMutableRawPointer),
-        // not sized to the class type's metadata.
-        var (_, swiftOutput) = GenerateAsyncMethodWithComplexReturn(
-            returnTypeName: "TestModule.ImageResult",
-            returnKind: TypeRecordKind.Class);
-
-        // Should allocate using UnsafeMutableRawPointer size (pointer-sized)
-        Assert.Contains("Swift.MemoryLayout<Swift.UnsafeMutableRawPointer>.size", swiftOutput);
-        Assert.Contains("Swift.MemoryLayout<Swift.UnsafeMutableRawPointer>.alignment", swiftOutput);
-
-        // Should NOT allocate using the class type's size
-        Assert.DoesNotContain("MemoryLayout<TestModule.ImageResult>.size", swiftOutput);
-    }
-
-    [Fact]
-    public void AsyncWrapper_StructReturnType_AllocatesTypeSizedBuffer()
-    {
-        // For struct/enum types, the buffer should be sized to the type's metadata.
-        var (_, swiftOutput) = GenerateAsyncMethodWithComplexReturn(
-            returnTypeName: "TestModule.DataResult",
-            returnKind: TypeRecordKind.Struct);
-
-        // Should allocate using the struct type's size
-        Assert.Contains("MemoryLayout<TestModule.DataResult>.size", swiftOutput);
-        Assert.Contains("MemoryLayout<TestModule.DataResult>.alignment", swiftOutput);
-    }
-
     #endregion
 
     #region Optional Class Async Return Tests
 
     [Fact]
-    public void AsyncWrapper_OptionalClassReturnType_UsesConditionalRetainOnSwiftSide()
+    public void AsyncWrapper_OptionalClassResult_ConditionallyRetainsIntoPointerSizedBuffer()
     {
         // Optional<ClassType> must unwrap the optional and retain if .some, store zero if .none.
         // Previously, the emitter used copyMemory (struct/enum path) which doesn't retain,
@@ -406,6 +404,9 @@ public class AsyncSwiftWrapperTests
 
         // Should NOT use copyMemory (that's for struct/enum, no ARC retain)
         Assert.DoesNotContain("copyMemory", swiftOutput);
+
+        // Should NOT use Optional<T>.size (that's the wrong layout for nullable pointer ABI)
+        Assert.DoesNotContain("MemoryLayout<Swift.Optional<TestModule.ImageResult>>.size", swiftOutput);
     }
 
     [Fact]
@@ -427,20 +428,6 @@ public class AsyncSwiftWrapperTests
 
         // Should free the carrier buffer
         Assert.Contains("SBW_Free(resultPtr)", csOutput);
-    }
-
-    [Fact]
-    public void AsyncWrapper_OptionalClassReturnType_AllocatesPointerSizedBuffer()
-    {
-        // Optional class buffer holds a retained pointer (or zero for nil), not the Optional layout.
-        var (_, swiftOutput) = GenerateAsyncMethodWithOptionalClassReturn(
-            innerTypeName: "TestModule.ImageResult");
-
-        // Should use pointer-sized allocation
-        Assert.Contains("Swift.MemoryLayout<Swift.UnsafeMutableRawPointer>.size", swiftOutput);
-
-        // Should NOT use Optional<T>.size (that's the wrong layout for nullable pointer ABI)
-        Assert.DoesNotContain("MemoryLayout<Swift.Optional<TestModule.ImageResult>>.size", swiftOutput);
     }
 
     #endregion
@@ -476,26 +463,7 @@ public class AsyncSwiftWrapperTests
     }
 
     [Fact]
-    public void AsyncWrapper_NonObjCClassReturnType_UsesMarshalFromSwift()
-    {
-        // Non-ObjC class types (Swift classes) should use MarshalFromSwift, not GetNSObject.
-        var (csOutput, _) = GenerateAsyncMethodWithComplexReturn(
-            returnTypeName: "TestModule.ImageResult",
-            returnKind: TypeRecordKind.Class);
-
-        // C# callback should use SwiftMarshal.MarshalFromSwift for Swift types
-        Assert.Contains("MarshalFromSwift", csOutput);
-
-        // Should NOT use GetNSObject (that's for ObjC types only)
-        Assert.DoesNotContain("GetNSObject", csOutput);
-
-        // Non-ObjC class types: SwiftClassHandle takes ownership of the +1 retain from
-        // passRetained, so no explicit Arc.Release(_retainedObjPtr) in the callback (would double-release).
-        Assert.DoesNotContain("Arc.Release(_retainedObjPtr)", csOutput);
-    }
-
-    [Fact]
-    public void AsyncWrapper_ObjCBridgedReturnType_SwiftUsesUnmanagedRetain()
+    public void AsyncWrapper_SingletonInstance_UsesItsPassedReceiverAndOwnsTheObjCResult()
     {
         // The Swift side must use Unmanaged.passRetained for ObjC class types
         // (same as any class type).
@@ -506,6 +474,16 @@ public class AsyncSwiftWrapperTests
 
         // Should use Unmanaged.passRetained pattern (class type)
         Assert.Contains("Unmanaged.passRetained(", swiftOutput);
+
+        // The helper uses a singleton class (Pipeline with 'shared' property).
+        // The Swift wrapper must use __self (from _self parameter), not .shared
+        Assert.Contains("__self.", swiftOutput);
+        Assert.DoesNotContain(".shared.", swiftOutput);
+
+        Assert.Contains("_self: Swift.OpaquePointer", swiftOutput);
+
+        // @_silgen_name uses unsafeBitCast to convert OpaquePointer to class instance
+        Assert.Contains("unsafeBitCast(_self, to: TestModule.Pipeline.self)", swiftOutput);
     }
 
     [Fact]
@@ -812,7 +790,7 @@ public class AsyncSwiftWrapperTests
     #region Async DynamicSelf Return Type Tests
 
     [Fact]
-    public void AsyncWrapper_DynamicSelfReturn_UsesParentClassName()
+    public void AsyncWrapper_DynamicSelf_UsesTheParentClassAsItsReferenceResult()
     {
         // DynamicSelf (Self return type) in async wrappers is emitted as a free function,
         // where bare "Self" is invalid Swift. The wrapper must resolve Self to the fully
@@ -825,43 +803,10 @@ public class AsyncSwiftWrapperTests
         // Should use Unmanaged.passRetained (class type path, not struct copyMemory path)
         Assert.Contains("Unmanaged.passRetained(", swiftOutput);
         Assert.Contains("Swift.MemoryLayout<Swift.UnsafeMutableRawPointer>.size", swiftOutput);
-    }
-
-    [Fact]
-    public void AsyncWrapper_DynamicSelfReturn_TreatsAsClassType()
-    {
-        // DynamicSelf is only allowed for class parents (validated by WrapperValidation).
-        // The async wrapper must treat it as a class type, using Unmanaged.passRetained
-        // instead of the struct/enum copyMemory path.
-        var (_, swiftOutput) = GenerateAsyncMethodWithDynamicSelfReturn();
 
         // Should use class path (Unmanaged.passRetained), NOT struct path (copyMemory)
-        Assert.Contains("Unmanaged.passRetained(", swiftOutput);
         Assert.DoesNotContain("copyMemory(from:", swiftOutput);
         Assert.DoesNotContain("withUnsafePointer(to:", swiftOutput);
-    }
-
-    #endregion
-
-    #region Async _sbwTask Parameter Naming Tests
-
-    [Fact]
-    public void AsyncWrapper_TaskBaseParam_Uses_sbwTask_NotTask()
-    {
-        // A method with a parameter named "task" collides with the async wrapper's base
-        // parameter also named "task". Fix: renamed base parameter to "_sbwTask".
-        // Uses GenerateAsyncMethodWithComplexReturn (class return) which produces Swift output.
-        var (_, swiftOutput) = GenerateAsyncMethodWithComplexReturn(
-            returnTypeName: "TestModule.DataResult",
-            returnKind: TypeRecordKind.Struct);
-
-        // Must use _sbwTask, not bare "task"
-        Assert.Contains("_sbwTask", swiftOutput);
-
-        // The old name "task" should not appear as a standalone parameter
-        // (it may appear as part of _sbwTask, so check for the exact old pattern)
-        Assert.DoesNotContain("_ task:", swiftOutput);
-        Assert.DoesNotContain("task: Int64", swiftOutput);
     }
 
     #endregion
@@ -940,36 +885,7 @@ public class AsyncSwiftWrapperTests
     #region Async Singleton Self Parameter Tests
 
     [Fact]
-    public void AsyncWrapper_SingletonClass_UsesSelfNotShared()
-    {
-        // Singleton classes (with static 'shared' property) must still pass self
-        // explicitly so callers using non-shared instances get correct behavior.
-        var (_, swiftOutput) = GenerateAsyncMethodWithComplexReturn(
-            returnTypeName: "UIKit.UIImage",
-            returnKind: TypeRecordKind.Class,
-            isObjCBridged: true);
-
-        // The helper uses a singleton class (Pipeline with 'shared' property).
-        // The Swift wrapper must use __self (from _self parameter), not .shared
-        Assert.Contains("__self.", swiftOutput);
-        Assert.DoesNotContain(".shared.", swiftOutput);
-    }
-
-    [Fact]
-    public void AsyncWrapper_SingletonClass_SwiftWrapperHasSelfParam()
-    {
-        // Verify the Swift wrapper receives _self parameter.
-        // The helper generates @_silgen_name wrappers, which use OpaquePointer for self.
-        var (_, swiftOutput) = GenerateAsyncMethodWithComplexReturn(
-            returnTypeName: "UIKit.UIImage",
-            returnKind: TypeRecordKind.Class,
-            isObjCBridged: true);
-
-        Assert.Contains("_self: Swift.OpaquePointer", swiftOutput);
-    }
-
-    [Fact]
-    public void AsyncWrapper_SingletonClass_CSharpPInvokeHasSelfParam()
+    public void AsyncWrapper_InstanceImport_CarriesSelfWithoutLeakingItsHandle()
     {
         // Verify the C# P/Invoke signature includes the _selfClass parameter
         var (csOutput, _) = GenerateAsyncMethodWithComplexReturn(
@@ -978,35 +894,6 @@ public class AsyncSwiftWrapperTests
             isObjCBridged: true);
 
         Assert.Contains("_selfClass", csOutput);
-    }
-
-    [Fact]
-    public void AsyncWrapper_SingletonClass_SwiftReconstructsSelfFromPointer()
-    {
-        // Verify the Swift wrapper reconstructs the class instance from the opaque pointer.
-        // The helper generates @_silgen_name wrappers which use unsafeBitCast for classes.
-        var (_, swiftOutput) = GenerateAsyncMethodWithComplexReturn(
-            returnTypeName: "UIKit.UIImage",
-            returnKind: TypeRecordKind.Class,
-            isObjCBridged: true);
-
-        // @_silgen_name uses unsafeBitCast to convert OpaquePointer to class instance
-        Assert.Contains("unsafeBitCast(_self, to: TestModule.Pipeline.self)", swiftOutput);
-    }
-
-    [Fact]
-    public void AsyncWrapper_ClassInstanceMethod_NoDangerousAddRefLeak()
-    {
-        // For async class instance methods, EmitSafeHandleMarshalling must NOT emit
-        // DangerousAddRef on _handle because EmitSafeHandleRelease returns early for async
-        // methods (defers to callback). Without a matching DeferredSafeHandleRelease in the
-        // holder, the SafeHandle ref count leaks permanently — each call increments by 1
-        // with no decrement. The async holder already contains (object)this (preventing GC)
-        // and RetainedSelfPtr with Arc.UnknownObjectRetain (keeping the Swift object alive).
-        var (csOutput, _) = GenerateAsyncMethodWithComplexReturn(
-            returnTypeName: "UIKit.UIImage",
-            returnKind: TypeRecordKind.Class,
-            isObjCBridged: true);
 
         // The holder pattern should retain via Arc.UnknownObjectRetain, not DangerousAddRef.
         // UnknownObjectRetain isa-dispatches (swift_retain for this pure-Swift Pipeline self,
@@ -2222,7 +2109,7 @@ public class AsyncSwiftWrapperTests
     #region Frozen Blittable Struct Async Heap Allocation Tests
 
     [Fact]
-    public void AsyncWrapper_FrozenBlittableStructParam_UsesNativeMemoryAlloc()
+    public void AsyncWrapper_FrozenBlittableStructParam_AllocatesAndMarshalsAnOwnedTemporary()
     {
         // Frozen blittable struct params in async methods must use NativeMemory.Alloc
         // instead of stackalloc, because the stack buffer is invalidated across await.
@@ -2234,6 +2121,9 @@ public class AsyncSwiftWrapperTests
         Assert.Contains("CopyBufferWithType", csOutput);
         // Should NOT use stackalloc (unsafe across await boundary)
         Assert.DoesNotContain("stackalloc", csOutput);
+
+        Assert.Contains("SwiftMarshal.MarshalToSwift(data", csOutput);
+        Assert.Contains("HeapBuffer", csOutput);
     }
 
     [Fact]
@@ -2248,16 +2138,6 @@ public class AsyncSwiftWrapperTests
         Assert.DoesNotContain("HeapBuffer", csOutput);
         // Should NOT use CopyBufferWithType (no async holder needed)
         Assert.DoesNotContain("CopyBufferWithType", csOutput);
-    }
-
-    [Fact]
-    public void AsyncWrapper_FrozenBlittableStructParam_MarshalToSwiftCalled()
-    {
-        // The heap-allocated buffer must be populated via MarshalToSwift
-        var csOutput = GenerateAsyncMethodWithFrozenStructParam(isAsync: true);
-
-        Assert.Contains("SwiftMarshal.MarshalToSwift(data", csOutput);
-        Assert.Contains("HeapBuffer", csOutput);
     }
 
     [Fact]

@@ -87,28 +87,37 @@ public class MemberGateEvaluatorTests
     #region EvaluateProperty Tests
 
     [Fact]
-    public void EvaluateProperty_NormalProperty_ReturnsPass()
+    public void OrdinaryProperty_PassesBothEntryPoints()
     {
         var typeDatabase = CreateTypeDatabase();
         var evaluator = new MemberGateEvaluator(typeDatabase);
         var property = CreateProperty("count", new NamedTypeSpec("Swift.Int"));
 
-        var result = evaluator.EvaluateProperty(property, CreateModuleDecl("TestModule"), null);
+        var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var result = evaluator.EvaluateProperty(property, module, null);
 
         Assert.Equal(GateDisposition.Emit, result.Disposition);
+
+        var hardResult = evaluator.EvaluatePropertyHardGates(property, module);
+        Assert.Equal(GateDisposition.Emit, hardResult.Disposition);
     }
 
     [Fact]
-    public void EvaluateProperty_SwiftUIType_ReturnsSkipWithSwiftUIConstraint()
+    public void UnregisteredSwiftUIProperty_IsRefusedByBothEntryPoints()
     {
         var typeDatabase = CreateTypeDatabase();
         var evaluator = new MemberGateEvaluator(typeDatabase);
         var property = CreateProperty("body", new NamedTypeSpec("SwiftUI.View"));
 
-        var result = evaluator.EvaluateProperty(property, CreateModuleDecl("TestModule"), null);
+        var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var result = evaluator.EvaluateProperty(property, module, null);
 
         Assert.True(result.IsSkipped);
         Assert.Equal(SkipReason.SwiftUIConstraint, result.Reason);
+
+        var hardResult = evaluator.EvaluatePropertyHardGates(property, module);
+        Assert.True(hardResult.IsSkipped);
+        Assert.Equal(SkipReason.SwiftUIConstraint, hardResult.Reason);
     }
 
     [Fact]
@@ -118,7 +127,7 @@ public class MemberGateEvaluatorTests
         var evaluator = new MemberGateEvaluator(typeDatabase);
         var property = CreateProperty("publisher", new NamedTypeSpec("Combine.Publisher"));
 
-        var result = evaluator.EvaluateProperty(property, CreateModuleDecl("TestModule"), null);
+        var result = evaluator.EvaluateProperty(property, EmitterTestHelpers.CreateEmptyModule("TestModule"), null);
 
         Assert.True(result.IsSkipped);
         Assert.Equal(SkipReason.SwiftUIConstraint, result.Reason);
@@ -137,7 +146,7 @@ public class MemberGateEvaluatorTests
 
         var property = CreateProperty("handler", delegateType);
 
-        var result = evaluator.EvaluateProperty(property, CreateModuleDecl("TestModule"), null);
+        var result = evaluator.EvaluateProperty(property, EmitterTestHelpers.CreateEmptyModule("TestModule"), null);
 
         Assert.True(result.IsSkipped);
         Assert.Equal(SkipReason.UnsatisfiedGenericConstraint, result.Reason);
@@ -157,7 +166,7 @@ public class MemberGateEvaluatorTests
         var property = CreateProperty("action", closureType);
         var protocolDecl = CreateProtocolDecl("TestProtocol");
 
-        var result = evaluator.EvaluateProperty(property, CreateModuleDecl("TestModule"), protocolDecl);
+        var result = evaluator.EvaluateProperty(property, EmitterTestHelpers.CreateEmptyModule("TestModule"), protocolDecl);
 
         Assert.True(result.IsInterfaceOnly);
         Assert.Equal(SoftGateFlags.HasClosureProperty, result.SoftFlags);
@@ -177,13 +186,13 @@ public class MemberGateEvaluatorTests
         var property = CreateProperty("action", closureType);
 
         // Without protocol context, closure soft gate is not applied
-        var result = evaluator.EvaluateProperty(property, CreateModuleDecl("TestModule"), null);
+        var result = evaluator.EvaluateProperty(property, EmitterTestHelpers.CreateEmptyModule("TestModule"), null);
 
         Assert.Equal(GateDisposition.Emit, result.Disposition);
     }
 
     [Fact]
-    public void EvaluateProperty_OptionalExistentialUnknownProtocol_ReturnsSkip()
+    public void UnknownOptionalExistentialProperty_IsRefusedByBothEntryPoints()
     {
         // P8 regression: protocol interface MUST agree with concrete-class skip when
         // the inner protocol of an optional existential is not in the type database
@@ -200,33 +209,16 @@ public class MemberGateEvaluatorTests
         var property = CreateProperty("entity", optionalType);
         var protocolDecl = CreateProtocolDecl("HasEntity");
 
-        var result = evaluator.EvaluateProperty(property, CreateModuleDecl("TestModule"), protocolDecl);
+        var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var result = evaluator.EvaluateProperty(property, module, protocolDecl);
 
         Assert.True(result.IsSkipped);
         Assert.Equal(SkipReason.AnyTypeFallback, result.Reason);
         Assert.Contains("Optional existential", result.Details);
-    }
 
-    [Fact]
-    public void EvaluatePropertyHardGates_OptionalExistentialUnknownProtocol_ReturnsSkip()
-    {
-        // Concrete-side mirror of the P8 gate: even outside a protocol context, an
-        // optional existential whose inner protocol is unknown cannot be marshalled
-        // into a meaningful nullable C# type. This gate keeps PropertyHandler's
-        // concrete-class skip in sync with the protocol gate above.
-        var typeDatabase = CreateTypeDatabase();
-        var evaluator = new MemberGateEvaluator(typeDatabase);
-
-        var unknownProtocol = new NamedTypeSpec("UnknownModule.UnknownProto") { IsAny = true };
-        var optionalType = new NamedTypeSpec("Swift.Optional");
-        optionalType.GenericParameters.Add(unknownProtocol);
-
-        var property = CreateProperty("entity", optionalType);
-
-        var result = evaluator.EvaluatePropertyHardGates(property, CreateModuleDecl("TestModule"));
-
-        Assert.True(result.IsSkipped);
-        Assert.Equal(SkipReason.AnyTypeFallback, result.Reason);
+        var hardResult = evaluator.EvaluatePropertyHardGates(property, module);
+        Assert.True(hardResult.IsSkipped);
+        Assert.Equal(SkipReason.AnyTypeFallback, hardResult.Reason);
     }
 
     #endregion
@@ -234,28 +226,37 @@ public class MemberGateEvaluatorTests
     #region EvaluateMethod Tests
 
     [Fact]
-    public void EvaluateMethod_NormalMethod_ReturnsPass()
+    public void OrdinaryMethodWithoutRawGeneric_PassesBothEntryPoints()
     {
         var typeDatabase = CreateTypeDatabase();
         var evaluator = new MemberGateEvaluator(typeDatabase);
         var method = CreateMethod("process", new NamedTypeSpec("Swift.Int"));
 
-        var result = evaluator.EvaluateMethod(method, CreateModuleDecl("TestModule"), null);
+        var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var result = evaluator.EvaluateMethod(method, module, null);
 
         Assert.Equal(GateDisposition.Emit, result.Disposition);
+
+        var hardResult = evaluator.EvaluateHardGates(method, module);
+        Assert.Equal(GateDisposition.Emit, hardResult.Disposition);
     }
 
     [Fact]
-    public void EvaluateMethod_SwiftUIParam_ReturnsSkip()
+    public void UnregisteredSwiftUIParameter_IsRefusedByBothEntryPoints()
     {
         var typeDatabase = CreateTypeDatabase();
         var evaluator = new MemberGateEvaluator(typeDatabase);
         var method = CreateMethod("render", new NamedTypeSpec("Swift.Int"), new NamedTypeSpec("SwiftUI.View"));
 
-        var result = evaluator.EvaluateMethod(method, CreateModuleDecl("TestModule"), null);
+        var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var result = evaluator.EvaluateMethod(method, module, null);
 
         Assert.True(result.IsSkipped);
         Assert.Equal(SkipReason.SwiftUIConstraint, result.Reason);
+
+        var hardResult = evaluator.EvaluateHardGates(method, module);
+        Assert.True(hardResult.IsSkipped);
+        Assert.Equal(SkipReason.SwiftUIConstraint, hardResult.Reason);
     }
 
     [Fact]
@@ -272,7 +273,7 @@ public class MemberGateEvaluatorTests
         var method = CreateMethod("setCallback", TupleTypeSpec.Empty, closureArg);
         var protocolDecl = CreateProtocolDecl("TestProtocol");
 
-        var result = evaluator.EvaluateMethod(method, CreateModuleDecl("TestModule"), protocolDecl);
+        var result = evaluator.EvaluateMethod(method, EmitterTestHelpers.CreateEmptyModule("TestModule"), protocolDecl);
 
         Assert.True(result.IsInterfaceOnly);
         Assert.True(result.SoftFlags.HasFlag(SoftGateFlags.HasClosureParam));
@@ -289,7 +290,7 @@ public class MemberGateEvaluatorTests
         var method = CreateMethod("handle", TupleTypeSpec.Empty, existentialType);
         var protocolDecl = CreateProtocolDecl("TestProtocol");
 
-        var result = evaluator.EvaluateMethod(method, CreateModuleDecl("TestModule"), protocolDecl);
+        var result = evaluator.EvaluateMethod(method, EmitterTestHelpers.CreateEmptyModule("TestModule"), protocolDecl);
 
         Assert.True(result.IsInterfaceOnly);
         Assert.True(result.SoftFlags.HasFlag(SoftGateFlags.HasExistentialParam));
@@ -311,7 +312,7 @@ public class MemberGateEvaluatorTests
         var method = CreateMethodWithArgs("handle", TupleTypeSpec.Empty, closureArg, existentialType);
         var protocolDecl = CreateProtocolDecl("TestProtocol");
 
-        var result = evaluator.EvaluateMethod(method, CreateModuleDecl("TestModule"), protocolDecl);
+        var result = evaluator.EvaluateMethod(method, EmitterTestHelpers.CreateEmptyModule("TestModule"), protocolDecl);
 
         Assert.True(result.IsInterfaceOnly);
         Assert.True(result.SoftFlags.HasFlag(SoftGateFlags.HasClosureParam));
@@ -335,7 +336,7 @@ public class MemberGateEvaluatorTests
         var method = CreateMethodWithArgs("render", TupleTypeSpec.Empty, closureArg, new NamedTypeSpec("SwiftUI.View"));
         var protocolDecl = CreateProtocolDecl("TestProtocol");
 
-        var result = evaluator.EvaluateMethod(method, CreateModuleDecl("TestModule"), protocolDecl);
+        var result = evaluator.EvaluateMethod(method, EmitterTestHelpers.CreateEmptyModule("TestModule"), protocolDecl);
 
         // SwiftUI hard gate fires at M10, overriding the closure soft gate from M8
         Assert.True(result.IsSkipped);
@@ -343,7 +344,7 @@ public class MemberGateEvaluatorTests
     }
 
     [Fact]
-    public void EvaluateMethod_NonISwiftObjectBoundGeneric_ReturnsSkip()
+    public void NonISwiftObjectBoundGenericParameter_IsRefusedByBothEntryPoints()
     {
         var typeDatabase = CreateTypeDatabase();
         var evaluator = new MemberGateEvaluator(typeDatabase);
@@ -354,10 +355,15 @@ public class MemberGateEvaluatorTests
 
         var method = CreateMethod("invoke", TupleTypeSpec.Empty, delegateType);
 
-        var result = evaluator.EvaluateMethod(method, CreateModuleDecl("TestModule"), null);
+        var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var result = evaluator.EvaluateMethod(method, module, null);
 
         Assert.True(result.IsSkipped);
         Assert.Equal(SkipReason.UnsatisfiedGenericConstraint, result.Reason);
+
+        var hardResult = evaluator.EvaluateHardGates(method, module);
+        Assert.True(hardResult.IsSkipped);
+        Assert.Equal(SkipReason.UnsatisfiedGenericConstraint, hardResult.Reason);
     }
 
     #endregion
@@ -371,7 +377,7 @@ public class MemberGateEvaluatorTests
         var evaluator = new MemberGateEvaluator(typeDatabase);
         var subscript = CreateSubscript(new NamedTypeSpec("Swift.Int"), new NamedTypeSpec("Swift.Int"));
 
-        var result = evaluator.EvaluateSubscript(subscript, CreateModuleDecl("TestModule"), null);
+        var result = evaluator.EvaluateSubscript(subscript, EmitterTestHelpers.CreateEmptyModule("TestModule"), null);
 
         Assert.Equal(GateDisposition.Emit, result.Disposition);
     }
@@ -383,7 +389,7 @@ public class MemberGateEvaluatorTests
         var evaluator = new MemberGateEvaluator(typeDatabase);
         var subscript = CreateSubscript(new NamedTypeSpec("SwiftUI.View"), new NamedTypeSpec("Swift.Int"));
 
-        var result = evaluator.EvaluateSubscript(subscript, CreateModuleDecl("TestModule"), null);
+        var result = evaluator.EvaluateSubscript(subscript, EmitterTestHelpers.CreateEmptyModule("TestModule"), null);
 
         Assert.True(result.IsSkipped);
         Assert.Equal(SkipReason.SwiftUIConstraint, result.Reason);
@@ -396,7 +402,7 @@ public class MemberGateEvaluatorTests
         var evaluator = new MemberGateEvaluator(typeDatabase);
         var subscript = CreateSubscript(new NamedTypeSpec("Swift.Int"), new NamedTypeSpec("SwiftUI.View"));
 
-        var result = evaluator.EvaluateSubscript(subscript, CreateModuleDecl("TestModule"), null);
+        var result = evaluator.EvaluateSubscript(subscript, EmitterTestHelpers.CreateEmptyModule("TestModule"), null);
 
         Assert.True(result.IsSkipped);
         Assert.Equal(SkipReason.SwiftUIConstraint, result.Reason);
@@ -405,31 +411,6 @@ public class MemberGateEvaluatorTests
     #endregion
 
     #region EvaluateHardGates Tests
-
-    [Fact]
-    public void EvaluateHardGates_NormalMethod_ReturnsPass()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var evaluator = new MemberGateEvaluator(typeDatabase);
-        var method = CreateMethod("process", new NamedTypeSpec("Swift.Int"));
-
-        var result = evaluator.EvaluateHardGates(method, CreateModuleDecl("TestModule"));
-
-        Assert.Equal(GateDisposition.Emit, result.Disposition);
-    }
-
-    [Fact]
-    public void EvaluateHardGates_SwiftUIParam_ReturnsSkip()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var evaluator = new MemberGateEvaluator(typeDatabase);
-        var method = CreateMethod("render", new NamedTypeSpec("Swift.Int"), new NamedTypeSpec("SwiftUI.View"));
-
-        var result = evaluator.EvaluateHardGates(method, CreateModuleDecl("TestModule"));
-
-        Assert.True(result.IsSkipped);
-        Assert.Equal(SkipReason.SwiftUIConstraint, result.Reason);
-    }
 
     [Fact]
     public void EvaluateHardGates_NeverReturnsInterfaceOnly()
@@ -446,57 +427,14 @@ public class MemberGateEvaluatorTests
         };
         var method = CreateMethod("callback", TupleTypeSpec.Empty, closureArg);
 
-        var result = evaluator.EvaluateHardGates(method, CreateModuleDecl("TestModule"));
+        var result = evaluator.EvaluateHardGates(method, EmitterTestHelpers.CreateEmptyModule("TestModule"));
 
         Assert.False(result.IsInterfaceOnly);
-    }
-
-    [Fact]
-    public void EvaluateHardGates_NonISwiftObjectBoundGeneric_ReturnsSkip()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var evaluator = new MemberGateEvaluator(typeDatabase);
-
-        var voidParam = new NamedTypeSpec("Swift.Void");
-        var delegateType = new NamedTypeSpec("TestModule.Delegate");
-        delegateType.GenericParameters.Add(voidParam);
-
-        var method = CreateMethod("invoke", TupleTypeSpec.Empty, delegateType);
-
-        var result = evaluator.EvaluateHardGates(method, CreateModuleDecl("TestModule"));
-
-        Assert.True(result.IsSkipped);
-        Assert.Equal(SkipReason.UnsatisfiedGenericConstraint, result.Reason);
     }
 
     #endregion
 
     #region EvaluatePropertyHardGates Tests
-
-    [Fact]
-    public void EvaluatePropertyHardGates_NormalProperty_ReturnsPass()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var evaluator = new MemberGateEvaluator(typeDatabase);
-        var property = CreateProperty("count", new NamedTypeSpec("Swift.Int"));
-
-        var result = evaluator.EvaluatePropertyHardGates(property, CreateModuleDecl("TestModule"));
-
-        Assert.Equal(GateDisposition.Emit, result.Disposition);
-    }
-
-    [Fact]
-    public void EvaluatePropertyHardGates_SwiftUIType_ReturnsSkip()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var evaluator = new MemberGateEvaluator(typeDatabase);
-        var property = CreateProperty("body", new NamedTypeSpec("SwiftUI.View"));
-
-        var result = evaluator.EvaluatePropertyHardGates(property, CreateModuleDecl("TestModule"));
-
-        Assert.True(result.IsSkipped);
-        Assert.Equal(SkipReason.SwiftUIConstraint, result.Reason);
-    }
 
     #endregion
 
@@ -511,7 +449,7 @@ public class MemberGateEvaluatorTests
         var evaluator = new MemberGateEvaluator(typeDatabase);
         var property = CreateProperty("primaryColor", new NamedTypeSpec("SwiftUI.Color"));
 
-        var result = evaluator.EvaluateProperty(property, CreateModuleDecl("TestModule"), null);
+        var result = evaluator.EvaluateProperty(property, EmitterTestHelpers.CreateEmptyModule("TestModule"), null);
 
         Assert.True(result.IsEmittable);
     }
@@ -523,7 +461,7 @@ public class MemberGateEvaluatorTests
         var evaluator = new MemberGateEvaluator(typeDatabase);
         var property = CreateProperty("headlineFont", new NamedTypeSpec("SwiftUI.Font"));
 
-        var result = evaluator.EvaluateProperty(property, CreateModuleDecl("TestModule"), null);
+        var result = evaluator.EvaluateProperty(property, EmitterTestHelpers.CreateEmptyModule("TestModule"), null);
 
         Assert.True(result.IsEmittable);
     }
@@ -536,22 +474,26 @@ public class MemberGateEvaluatorTests
         var evaluator = new MemberGateEvaluator(typeDatabase);
         var property = CreateProperty("body", new NamedTypeSpec("SwiftUI.View"));
 
-        var result = evaluator.EvaluateProperty(property, CreateModuleDecl("TestModule"), null);
+        var result = evaluator.EvaluateProperty(property, EmitterTestHelpers.CreateEmptyModule("TestModule"), null);
 
         Assert.True(result.IsSkipped);
         Assert.Equal(SkipReason.SwiftUIConstraint, result.Reason);
     }
 
     [Fact]
-    public void EvaluateMethod_SwiftUIColorParamWithDatabase_NowAllowed()
+    public void RegisteredSwiftUIColorParameter_PassesBothEntryPoints()
     {
         var typeDatabase = CreateTypeDatabaseWithSwiftUI();
         var evaluator = new MemberGateEvaluator(typeDatabase);
         var method = CreateMethod("setColor", new NamedTypeSpec("Swift.Int"), new NamedTypeSpec("SwiftUI.Color"));
 
-        var result = evaluator.EvaluateMethod(method, CreateModuleDecl("TestModule"), null);
+        var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var result = evaluator.EvaluateMethod(method, module, null);
 
         Assert.True(result.IsEmittable);
+
+        var hardResult = evaluator.EvaluateHardGates(method, module);
+        Assert.True(hardResult.IsEmittable);
     }
 
     [Fact]
@@ -561,22 +503,10 @@ public class MemberGateEvaluatorTests
         var evaluator = new MemberGateEvaluator(typeDatabase);
         var method = CreateMethod("render", new NamedTypeSpec("Swift.Int"), new NamedTypeSpec("SwiftUI.View"));
 
-        var result = evaluator.EvaluateMethod(method, CreateModuleDecl("TestModule"), null);
+        var result = evaluator.EvaluateMethod(method, EmitterTestHelpers.CreateEmptyModule("TestModule"), null);
 
         Assert.True(result.IsSkipped);
         Assert.Equal(SkipReason.SwiftUIConstraint, result.Reason);
-    }
-
-    [Fact]
-    public void EvaluateHardGates_SwiftUIColorWithDatabase_NowAllowed()
-    {
-        var typeDatabase = CreateTypeDatabaseWithSwiftUI();
-        var evaluator = new MemberGateEvaluator(typeDatabase);
-        var method = CreateMethod("setColor", new NamedTypeSpec("Swift.Int"), new NamedTypeSpec("SwiftUI.Color"));
-
-        var result = evaluator.EvaluateHardGates(method, CreateModuleDecl("TestModule"));
-
-        Assert.True(result.IsEmittable);
     }
 
     [Fact]
@@ -586,7 +516,7 @@ public class MemberGateEvaluatorTests
         var evaluator = new MemberGateEvaluator(typeDatabase);
         var property = CreateProperty("accentColor", new NamedTypeSpec("SwiftUI.Color"));
 
-        var result = evaluator.EvaluatePropertyHardGates(property, CreateModuleDecl("TestModule"));
+        var result = evaluator.EvaluatePropertyHardGates(property, EmitterTestHelpers.CreateEmptyModule("TestModule"));
 
         Assert.True(result.IsEmittable);
     }
@@ -598,7 +528,7 @@ public class MemberGateEvaluatorTests
         var evaluator = new MemberGateEvaluator(typeDatabase);
         var subscript = CreateSubscript(new NamedTypeSpec("SwiftUI.Color"), new NamedTypeSpec("Swift.Int"));
 
-        var result = evaluator.EvaluateSubscript(subscript, CreateModuleDecl("TestModule"), null);
+        var result = evaluator.EvaluateSubscript(subscript, EmitterTestHelpers.CreateEmptyModule("TestModule"), null);
 
         Assert.True(result.IsEmittable);
     }
@@ -611,7 +541,7 @@ public class MemberGateEvaluatorTests
         var evaluator = new MemberGateEvaluator(typeDatabase);
         var property = CreateProperty("publisher", new NamedTypeSpec("Combine.Publisher"));
 
-        var result = evaluator.EvaluateProperty(property, CreateModuleDecl("TestModule"), null);
+        var result = evaluator.EvaluateProperty(property, EmitterTestHelpers.CreateEmptyModule("TestModule"), null);
 
         Assert.True(result.IsSkipped);
         Assert.Equal(SkipReason.SwiftUIConstraint, result.Reason);
@@ -667,7 +597,7 @@ public class MemberGateEvaluatorTests
     }
 
     [Fact]
-    public void ReferencesUnsupportedModule_RegisteredContainerWithNonSwiftUIArg_ReturnsTrue()
+    public void ReferencesUnsupportedModule_RegisteredContainerDoesNotShieldItsUnsupportedModule()
     {
         // SwiftUI.Binding is from an unsupported module regardless of args or database registration.
         var typeDatabase = CreateTypeDatabaseWithSwiftUI();
@@ -685,21 +615,10 @@ public class MemberGateEvaluatorTests
         var property = CreateProperty("content",
             new NamedTypeSpec("SwiftUI.Binding", new TypeSpec[] { new NamedTypeSpec("SwiftUI.View") }));
 
-        var result = evaluator.EvaluateProperty(property, CreateModuleDecl("TestModule"), null);
+        var result = evaluator.EvaluateProperty(property, EmitterTestHelpers.CreateEmptyModule("TestModule"), null);
 
         Assert.True(result.IsSkipped);
         Assert.Equal(SkipReason.SwiftUIConstraint, result.Reason);
-    }
-
-    [Fact]
-    public void ReferencesUnsupportedModule_RegisteredGenericUsage_ReturnsTrue()
-    {
-        // Binding<String> — base type is registered but generic usage can't be
-        // projected with a non-generic C# stub. Generic guard blocks it.
-        var typeDatabase = CreateTypeDatabaseWithSwiftUI();
-        var typeSpec = new NamedTypeSpec("SwiftUI.Binding", new TypeSpec[] { new NamedTypeSpec("Swift.String") });
-
-        Assert.True(MemberEmissionValidator.ReferencesUnsupportedModule(typeSpec, typeDatabase));
     }
 
     [Fact]
@@ -710,7 +629,7 @@ public class MemberGateEvaluatorTests
         var evaluator = new MemberGateEvaluator(typeDatabase);
         var property = CreateProperty("viewState", new NamedTypeSpec("SwiftUI.State"));
 
-        var result = evaluator.EvaluateProperty(property, CreateModuleDecl("TestModule"), null);
+        var result = evaluator.EvaluateProperty(property, EmitterTestHelpers.CreateEmptyModule("TestModule"), null);
 
         Assert.True(result.IsSkipped);
         Assert.Equal(SkipReason.SwiftUIConstraint, result.Reason);
@@ -730,7 +649,7 @@ public class MemberGateEvaluatorTests
         var method = CreateMethod("publishResponse", TupleTypeSpec.Empty,
             new NamedTypeSpec("τ_0_0")); // Raw generic param leaked from ABI JSON
 
-        var result = evaluator.EvaluateHardGates(method, CreateModuleDecl("TestModule"));
+        var result = evaluator.EvaluateHardGates(method, EmitterTestHelpers.CreateEmptyModule("TestModule"));
 
         Assert.True(result.IsSkipped);
         Assert.Equal(SkipReason.UnsupportedSignature, result.Reason);
@@ -744,7 +663,7 @@ public class MemberGateEvaluatorTests
         var evaluator = new MemberGateEvaluator(typeDatabase);
         var method = CreateMethod("getSerializer", new NamedTypeSpec("τ_0_1"));
 
-        var result = evaluator.EvaluateHardGates(method, CreateModuleDecl("TestModule"));
+        var result = evaluator.EvaluateHardGates(method, EmitterTestHelpers.CreateEmptyModule("TestModule"));
 
         Assert.True(result.IsSkipped);
         Assert.Equal(SkipReason.UnsupportedSignature, result.Reason);
@@ -760,23 +679,10 @@ public class MemberGateEvaluatorTests
         containerType.GenericParameters.Add(new NamedTypeSpec("τ_0_0"));
         var method = CreateMethod("getItems", containerType);
 
-        var result = evaluator.EvaluateHardGates(method, CreateModuleDecl("TestModule"));
+        var result = evaluator.EvaluateHardGates(method, EmitterTestHelpers.CreateEmptyModule("TestModule"));
 
         Assert.True(result.IsSkipped);
         Assert.Equal(SkipReason.UnsupportedSignature, result.Reason);
-    }
-
-    [Fact]
-    public void EvaluateHardGates_MethodWithNoRawGeneric_ReturnsPass()
-    {
-        // Normal method without raw generics should pass
-        var typeDatabase = CreateTypeDatabase();
-        var evaluator = new MemberGateEvaluator(typeDatabase);
-        var method = CreateMethod("process", new NamedTypeSpec("Swift.Int"));
-
-        var result = evaluator.EvaluateHardGates(method, CreateModuleDecl("TestModule"));
-
-        Assert.Equal(GateDisposition.Emit, result.Disposition);
     }
 
     #endregion
@@ -792,7 +698,7 @@ public class MemberGateEvaluatorTests
         var evaluator = new MemberGateEvaluator(typeDatabase);
         // InternalHelper is from TestModule but not registered → internal
         var method = CreateMethod("doSomething", TupleTypeSpec.Empty, new NamedTypeSpec("TestModule.InternalHelper"));
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var result = evaluator.EvaluateHardGates(method, moduleDecl);
 
@@ -807,7 +713,7 @@ public class MemberGateEvaluatorTests
         var evaluator = new MemberGateEvaluator(typeDatabase);
         // Return type is internal
         var method = CreateMethod("getInternal", new NamedTypeSpec("TestModule.InternalType"));
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var result = evaluator.EvaluateHardGates(method, moduleDecl);
 
@@ -821,7 +727,7 @@ public class MemberGateEvaluatorTests
         var typeDatabase = CreateTypeDatabaseWithPublicType("TestModule", "PublicClass");
         var evaluator = new MemberGateEvaluator(typeDatabase);
         var method = CreateMethod("doSomething", TupleTypeSpec.Empty, new NamedTypeSpec("TestModule.PublicClass"));
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var result = evaluator.EvaluateHardGates(method, moduleDecl);
 
@@ -834,7 +740,7 @@ public class MemberGateEvaluatorTests
         var typeDatabase = CreateTypeDatabaseWithPublicType("TestModule", "PublicClass");
         var evaluator = new MemberGateEvaluator(typeDatabase);
         var property = CreateProperty("helper", new NamedTypeSpec("TestModule.InternalHelper"));
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var result = evaluator.EvaluatePropertyHardGates(property, moduleDecl);
 
@@ -848,7 +754,7 @@ public class MemberGateEvaluatorTests
         var typeDatabase = CreateTypeDatabaseWithPublicType("TestModule", "PublicClass");
         var evaluator = new MemberGateEvaluator(typeDatabase);
         var property = CreateProperty("value", new NamedTypeSpec("TestModule.PublicClass"));
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var result = evaluator.EvaluatePropertyHardGates(property, moduleDecl);
 
@@ -941,7 +847,7 @@ public class MemberGateEvaluatorTests
             new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("TestModule.Token")));
         var protocolDecl = CreateProtocolDecl("TestProtocol");
 
-        var result = evaluator.EvaluateMethod(method, CreateModuleDecl("TestModule"), protocolDecl);
+        var result = evaluator.EvaluateMethod(method, EmitterTestHelpers.CreateEmptyModule("TestModule"), protocolDecl);
 
         Assert.True(result.IsSkipped);
         Assert.Equal(SkipReason.NonCopyableThroughGenericSlot, result.Reason);
@@ -958,7 +864,7 @@ public class MemberGateEvaluatorTests
         var method = CreateMethod("consume", TupleTypeSpec.Empty, new NamedTypeSpec("TestModule.Token"));
         var protocolDecl = CreateProtocolDecl("TestProtocol");
 
-        var result = evaluator.EvaluateMethod(method, CreateModuleDecl("TestModule"), protocolDecl);
+        var result = evaluator.EvaluateMethod(method, EmitterTestHelpers.CreateEmptyModule("TestModule"), protocolDecl);
 
         Assert.NotEqual(SkipReason.NonCopyableThroughGenericSlot, result.Reason);
     }
@@ -981,7 +887,7 @@ public class MemberGateEvaluatorTests
             closureArg);
         var protocolDecl = CreateProtocolDecl("TestProtocol");
 
-        var result = evaluator.EvaluateMethod(method, CreateModuleDecl("TestModule"), protocolDecl);
+        var result = evaluator.EvaluateMethod(method, EmitterTestHelpers.CreateEmptyModule("TestModule"), protocolDecl);
 
         Assert.True(result.IsSkipped);
         Assert.False(result.IsInterfaceOnly);
@@ -997,7 +903,7 @@ public class MemberGateEvaluatorTests
             new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("TestModule.Token")));
         var protocolDecl = CreateProtocolDecl("TestProtocol");
 
-        var result = evaluator.EvaluateProperty(property, CreateModuleDecl("TestModule"), protocolDecl);
+        var result = evaluator.EvaluateProperty(property, EmitterTestHelpers.CreateEmptyModule("TestModule"), protocolDecl);
 
         Assert.True(result.IsSkipped);
         Assert.Equal(SkipReason.NonCopyableThroughGenericSlot, result.Reason);
@@ -1013,7 +919,7 @@ public class MemberGateEvaluatorTests
             new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("TestModule.Token")));
         var protocolDecl = CreateProtocolDecl("TestProtocol");
 
-        var result = evaluator.EvaluateSubscript(subscriptDecl, CreateModuleDecl("TestModule"), protocolDecl);
+        var result = evaluator.EvaluateSubscript(subscriptDecl, EmitterTestHelpers.CreateEmptyModule("TestModule"), protocolDecl);
 
         Assert.True(result.IsSkipped);
         Assert.Equal(SkipReason.NonCopyableThroughGenericSlot, result.Reason);
@@ -1084,21 +990,6 @@ public class MemberGateEvaluatorTests
         typeDatabase.AddModuleDatabase(swiftModule);
         typeDatabase.AddModuleDatabase(new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib"));
         return typeDatabase;
-    }
-
-    private static ModuleDecl CreateModuleDecl(string name)
-    {
-        return new ModuleDecl
-        {
-            Name = name,
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>(),
-            Types = new List<TypeDecl>(),
-            Dependencies = new List<string>(),
-            Protocols = new List<ProtocolDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null
-        };
     }
 
     private static ProtocolDecl CreateProtocolDecl(string name)

@@ -147,31 +147,7 @@ public class ClassInheritanceEmissionTests
     #region Declaration Syntax Tests
 
     [Fact]
-    public void DerivedClass_StartsWithBaseClass()
-    {
-        var output = EmitClassHierarchy(
-            baseClass: CreateClassDecl("Animal"),
-            derived: CreateClassDecl("Dog"));
-
-        Assert.Contains("public partial class Dog : Animal", output);
-    }
-
-    [Fact]
-    public void DerivedClass_KeepsISwiftObject_OmitsIDisposable()
-    {
-        var output = EmitClassHierarchy(
-            baseClass: CreateClassDecl("Animal"),
-            derived: CreateClassDecl("Dog"));
-
-        // Derived keeps ISwiftObject (needed for explicit interface re-implementation)
-        // but omits IDisposable (Dispose inherited from base)
-        var derivedLine = GetClassDeclarationLine(output, "Dog");
-        Assert.Contains("ISwiftObject", derivedLine);
-        Assert.DoesNotContain("IDisposable", derivedLine);
-    }
-
-    [Fact]
-    public void DerivedClass_OmitsIDisposable()
+    public void Hierarchy_SharesPayloadAndLifetimeWhileDerivedClassKeepsItsOwnTypeHooks()
     {
         // IDisposable is inherited from base (Dispose is not re-emitted).
         // ISwiftObject is kept (needed for explicit interface re-implementation).
@@ -189,6 +165,27 @@ public class ClassInheritanceEmissionTests
         var derivedLine = GetClassDeclarationLine(output, "Dog");
         Assert.Contains("ISwiftObject", derivedLine);
         Assert.DoesNotContain("IDisposable", derivedLine);
+
+        Assert.Contains("public partial class Dog : Animal", derivedLine);
+
+        var baseBody = GetClassBody(output, "Animal");
+        Assert.Contains("protected SwiftClassHandle<Animal> _handle", baseBody);
+        // A class _payloadSize would resolve Swift metadata at class load time and can cause SIGABRT.
+        Assert.DoesNotContain("nuint _payloadSize", baseBody);
+
+        var derivedBody = GetClassBody(output, "Dog");
+        Assert.DoesNotContain("_payload = SwiftSafeHandle", derivedBody);
+        Assert.DoesNotContain("SwiftSafeHandle<Dog>.Zero", derivedBody);
+        Assert.DoesNotContain("nuint _payloadSize", derivedBody);
+        Assert.DoesNotContain("public void Dispose()", derivedBody);
+        Assert.DoesNotContain("~Dog()", derivedBody);
+        Assert.Contains("new SwiftClassHandle<Animal>(handle)", derivedBody);
+        Assert.Contains("static TypeMetadata ISwiftObject.GetTypeMetadata()", derivedBody);
+        Assert.Contains($"EntryPoint = \"{derived.MangledName}Ma\"", derivedBody);
+        Assert.Contains("ISwiftObject.NewFromPayload", derivedBody);
+        Assert.Contains("var obj = new Dog(new SwiftHandle(handle))", derivedBody);
+        Assert.Contains("Swift.Runtime.SwiftDisposeScope.TryRegister(obj)", derivedBody);
+        Assert.Contains("return obj", derivedBody);
     }
 
     [Fact]
@@ -217,105 +214,7 @@ public class ClassInheritanceEmissionTests
 
     #endregion
 
-    #region Payload Sharing Tests
-
-    [Fact]
-    public void RootClass_NoPayloadSizeField()
-    {
-        // Classes do NOT emit _payloadSize — only structs/enums use it for allocation.
-        // Class constructors use Unmanaged.passRetained().toOpaque(), not _payloadSize.
-        // Emitting _payloadSize triggers SwiftObjectHelper<T>.GetTypeMetadata().Size at
-        // class load time, which can cause SIGABRT.
-        var output = EmitClassHierarchy(
-            baseClass: CreateClassDecl("Animal"),
-            derived: CreateClassDecl("Dog"));
-
-        var baseBody = GetClassBody(output, "Animal");
-        Assert.DoesNotContain("nuint _payloadSize", baseBody);
-    }
-
-    [Fact]
-    public void DerivedClass_NoPayloadFieldDeclaration()
-    {
-        var output = EmitClassHierarchy(
-            baseClass: CreateClassDecl("Animal"),
-            derived: CreateClassDecl("Dog"));
-
-        // Extract only the derived class body
-        var derivedBody = GetClassBody(output, "Dog");
-        // Derived should not declare a _payload field (the `SwiftSafeHandle ... _payload = ...Zero` line).
-        // It WILL reference _payload in the constructor, which is fine (inherited from base).
-        // Classes do NOT emit _payloadSize — only structs/enums use it for allocation.
-        // Class constructors use Unmanaged.passRetained().toOpaque().
-        Assert.DoesNotContain("_payload = SwiftSafeHandle", derivedBody);
-        Assert.DoesNotContain("SwiftSafeHandle<Dog>.Zero", derivedBody);
-        Assert.DoesNotContain("nuint _payloadSize", derivedBody);
-    }
-
-    [Fact]
-    public void DerivedClass_NoDispose()
-    {
-        var output = EmitClassHierarchy(
-            baseClass: CreateClassDecl("Animal"),
-            derived: CreateClassDecl("Dog"));
-
-        var derivedBody = GetClassBody(output, "Dog");
-        Assert.DoesNotContain("public void Dispose()", derivedBody);
-    }
-
-    [Fact]
-    public void DerivedClass_NoFinalizer()
-    {
-        var output = EmitClassHierarchy(
-            baseClass: CreateClassDecl("Animal"),
-            derived: CreateClassDecl("Dog"));
-
-        var derivedBody = GetClassBody(output, "Dog");
-        Assert.DoesNotContain("~Dog()", derivedBody);
-    }
-
-    [Fact]
-    public void BaseClass_HasProtectedPayload()
-    {
-        var output = EmitClassHierarchy(
-            baseClass: CreateClassDecl("Animal"),
-            derived: CreateClassDecl("Dog"));
-
-        // Base class should have protected _handle
-        var baseBody = GetClassBody(output, "Animal");
-        Assert.Contains("protected SwiftClassHandle<Animal> _handle", baseBody);
-    }
-
-    #endregion
-
     #region ISwiftObject Tests
-
-    [Fact]
-    public void DerivedClass_HasOwnGetTypeMetadata()
-    {
-        var output = EmitClassHierarchy(
-            baseClass: CreateClassDecl("Animal"),
-            derived: CreateClassDecl("Dog"));
-
-        var derivedBody = GetClassBody(output, "Dog");
-        Assert.Contains("static TypeMetadata ISwiftObject.GetTypeMetadata()", derivedBody);
-        // Derived should use its own mangled name for metadata
-        Assert.Contains("Dog", derivedBody);
-    }
-
-    [Fact]
-    public void DerivedClass_HasOwnNewFromPayload()
-    {
-        var output = EmitClassHierarchy(
-            baseClass: CreateClassDecl("Animal"),
-            derived: CreateClassDecl("Dog"));
-
-        var derivedBody = GetClassBody(output, "Dog");
-        Assert.Contains("ISwiftObject.NewFromPayload", derivedBody);
-        Assert.Contains("var obj = new Dog(new SwiftHandle(handle))", derivedBody);
-        Assert.Contains("Swift.Runtime.SwiftDisposeScope.TryRegister(obj)", derivedBody);
-        Assert.Contains("return obj", derivedBody);
-    }
 
     [Fact]
     public void Class_DeclaresAdoptPayloadConstructionSemantics()
@@ -328,18 +227,6 @@ public class ClassInheritanceEmissionTests
         var body = GetClassBody(output, "Widget");
         Assert.Contains("ISwiftObject.PayloadConstructionSemantics", body);
         Assert.Contains("global::Swift.Runtime.PayloadConstructionSemantics.Adopt", body);
-    }
-
-    [Fact]
-    public void DerivedClass_ConstructorUsesBaseTypeForSafeHandle()
-    {
-        var output = EmitClassHierarchy(
-            baseClass: CreateClassDecl("Animal"),
-            derived: CreateClassDecl("Dog"));
-
-        var derivedBody = GetClassBody(output, "Dog");
-        // Derived constructor creates SwiftClassHandle using the ROOT base type
-        Assert.Contains("new SwiftClassHandle<Animal>(handle)", derivedBody);
     }
 
     [Fact]
@@ -364,23 +251,18 @@ public class ClassInheritanceEmissionTests
     // (SwiftHandle converts implicitly to every numeric type nint does, so it is the better
     // conversion target) and wraps the integer as an object pointer; against a Swift `Int`
     // initializer the call is ambiguous instead. Each case binds to the public initializer.
-    [Theory]
-    [InlineData("long")]
-    [InlineData("double")]
-    [InlineData("float")]
-    [InlineData("decimal")]
-    [InlineData("nint")]
-    public void HandleConstructor_DoesNotCaptureIntArgumentFromSiblingType(string publicParameterType)
+    [Fact]
+    public void HandleConstructor_DoesNotCaptureIntArgumentFromSiblingType()
     {
         var output = EmitClassHierarchy(
             baseClass: CreateClassDecl("Account"),
             derived: CreateClassDecl("SavingsAccount"));
 
-        foreach (var typeName in new[] { "Account", "SavingsAccount" })
-        {
-            Assert.Equal(publicParameterType,
-                HandleConstructorOverloadProbe.BindIntArgumentFromSiblingType(output, typeName, publicParameterType));
-        }
+        var parameterTypes = new[] { "long", "double", "float", "decimal", "nint" };
+        HandleConstructorOverloadProbe.AssertIntArgumentsBindToPublicInitializers(output,
+            from typeName in new[] { "Account", "SavingsAccount" }
+            from parameterType in parameterTypes
+            select (typeName, parameterType));
     }
 
     #endregion
@@ -573,7 +455,7 @@ public class ClassInheritanceEmissionTests
         derived.ResolvedSuperclass = baseClass;
         derived.SuperclassNames = new List<string> { "PrePassSkippedBase" };
 
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         baseClass.ModuleDecl = moduleDecl;
         ReportCollector.Start(moduleDecl);
         try
@@ -1198,7 +1080,7 @@ public class ClassInheritanceEmissionTests
         classDecl.Methods.Add(first);
         classDecl.Methods.Add(second);
 
-        var module = CreateModuleDecl("TestModule");
+        var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
         module.Types.Add(classDecl);
 
         var typeDatabase = new TypeDatabase();
@@ -1243,7 +1125,7 @@ public class ClassInheritanceEmissionTests
         method.ParentDecl = classDecl;
         classDecl.Methods.Add(method);
 
-        var module = CreateModuleDecl("TestModule");
+        var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
         module.Types.Add(classDecl);
 
         var typeDatabase = new TypeDatabase();
@@ -1466,7 +1348,7 @@ public class ClassInheritanceEmissionTests
     /// </summary>
     private static string EmitClassHierarchyMulti(ClassDecl[] classes, TypeDatabase typeDatabase = null)
     {
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var testModule = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
 
         foreach (var cls in classes)
@@ -1530,7 +1412,7 @@ public class ClassInheritanceEmissionTests
     /// </summary>
     private static string EmitSingleClass(ClassDecl classDecl)
     {
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var testModule = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
 
         classDecl.ModuleDecl = moduleDecl;
@@ -1728,21 +1610,6 @@ public class ClassInheritanceEmissionTests
         };
     }
 
-    private static ModuleDecl CreateModuleDecl(string name)
-    {
-        return new ModuleDecl
-        {
-            Name = name,
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>(),
-            Types = new List<TypeDecl>(),
-            Dependencies = new List<string>(),
-            Protocols = new List<ProtocolDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null
-        };
-    }
-
     /// <summary>
     /// Creates a void-returning, no-parameter method on a class and emits it via MethodHandler.
     /// Returns the C# and Swift output.
@@ -1756,7 +1623,7 @@ public class ClassInheritanceEmissionTests
         bool isAccessor = false,
         bool hasResolvedBase = false)
     {
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("TestClass");
         classDecl.IsFinal = classIsFinal;
         classDecl.ParentDecl = moduleDecl;
@@ -1817,7 +1684,7 @@ public class ClassInheritanceEmissionTests
     /// </summary>
     private static string EmitPropertyOnClass(PropertyDecl propertyDecl, ClassDecl classDecl)
     {
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         classDecl.ParentDecl = moduleDecl;
         classDecl.ModuleDecl = moduleDecl;
         propertyDecl.ModuleDecl = moduleDecl;

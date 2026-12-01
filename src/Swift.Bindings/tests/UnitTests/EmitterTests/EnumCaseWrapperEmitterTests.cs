@@ -174,197 +174,77 @@ public class EnumCaseWrapperEmitterTests
 
         var enumDecl = CreateEnumDecl("Action", moduleDecl);
         var closureSpec = new ClosureTypeSpec(new NamedTypeSpec("Swift.Int"), TupleTypeSpec.Empty);
-        var caseDecl = CreateCaseDecl("perform", new List<TypeSpec> { closureSpec }, moduleDecl);
+        var caseDecl = CreateCaseDecl("perform", [closureSpec], moduleDecl);
 
         Assert.False(EnumCaseWrapperEmitter.ShouldEmitCaseFactoryWrapper(enumDecl, caseDecl, typeDb));
     }
 
-    [Fact]
-    public void ShouldEmit_StringAssociatedValue_ReturnsTrue()
+    [Theory]
+    [InlineData("Message", "text", "Swift.String", null)]
+    [InlineData("Event", "userAction", "Swift.Int", "Swift.String")]
+    public void ShouldEmit_AdmitsOneOrMoreSupportedScalarPayloads(
+        string enumName, string caseName, string first, string? second)
     {
         var (moduleDecl, typeDb) = CreateTestEnvironment();
         typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
 
-        var enumDecl = CreateEnumDecl("Message", moduleDecl);
-        var caseDecl = CreateCaseDecl("text", new List<TypeSpec> { new NamedTypeSpec("Swift.String") }, moduleDecl);
+        var enumDecl = CreateEnumDecl(enumName, moduleDecl);
+        var payloads = new List<TypeSpec> { new NamedTypeSpec(first) };
+        if (second != null)
+            payloads.Add(new NamedTypeSpec(second));
+        var caseDecl = CreateCaseDecl(caseName, payloads, moduleDecl);
 
         Assert.True(EnumCaseWrapperEmitter.ShouldEmitCaseFactoryWrapper(enumDecl, caseDecl, typeDb));
     }
 
-    [Fact]
-    public void ShouldEmit_MultipleAssociatedValues_ReturnsTrue()
+    [Theory]
+    [InlineData("Config", "limit", "Swift.Int", true, true)]
+    // Bug 2: Optional<AnyClass.Type> collapses to AnyType and would produce invalid Swift and C# wrapper signatures.
+    [InlineData("Registration", "registered", "AnyClass.Type", true, false)]
+    [InlineData("Registration", "registered", "AnyClass.Type", false, false)]
+    public void ShouldEmit_RejectsMetatypesEvenWhenOptional(
+        string enumName, string caseName, string type, bool optional, bool expected)
     {
         var (moduleDecl, typeDb) = CreateTestEnvironment();
         typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
 
-        var enumDecl = CreateEnumDecl("Event", moduleDecl);
-        var caseDecl = CreateCaseDecl("userAction", new List<TypeSpec>
-        {
-            new NamedTypeSpec("Swift.Int"),
-            new NamedTypeSpec("Swift.String")
-        }, moduleDecl);
+        var enumDecl = CreateEnumDecl(enumName, moduleDecl);
+        var named = new NamedTypeSpec(type);
+        var payload = optional ? new NamedTypeSpec("Swift.Optional", named) : named;
+        var caseDecl = CreateCaseDecl(caseName, [payload], moduleDecl);
 
-        Assert.True(EnumCaseWrapperEmitter.ShouldEmitCaseFactoryWrapper(enumDecl, caseDecl, typeDb));
+        Assert.Equal(expected, EnumCaseWrapperEmitter.ShouldEmitCaseFactoryWrapper(enumDecl, caseDecl, typeDb));
     }
 
-    [Fact]
-    public void ShouldEmit_OptionalAssociatedValue_ReturnsTrue()
+    [Theory]
+    [InlineData("Coord", "point", "Swift.Int", "Swift.Bool", false, false, false, true)]
+    [InlineData("Message", "tagged", "Swift.String", "Swift.Int", false, false, false, false)]
+    [InlineData("Event", "failed", "TestModule.SomeProtocol", "Swift.Int", true, false, false, false)]
+    [InlineData("Config", "setting", "Swift.Int", "Swift.Bool", false, true, false, false)]
+    [InlineData("Wrapper", "tagged", "TestModule.MyClass", "Swift.Int", false, false, true, false)]
+    [InlineData("Container", "item", "TestModule.SimpleStatus", "Swift.Bool", false, false, true, false)]
+    public void ShouldEmit_RequiresTupleElementsWithCompatibleStorage(
+        string enumName, string caseName, string first, string second, bool existential,
+        bool optional, bool registerClassAndEnum, bool expected)
     {
-        var (moduleDecl, typeDb) = CreateTestEnvironment();
+        var (moduleDecl, typeDb) = registerClassAndEnum
+            ? CreateTestEnvironmentWithClassAndEnum()
+            : CreateTestEnvironment();
         typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
 
-        var enumDecl = CreateEnumDecl("Config", moduleDecl);
-        var optionalSpec = new NamedTypeSpec("Swift.Optional");
-        optionalSpec.GenericParameters.Add(new NamedTypeSpec("Swift.Int"));
-        var caseDecl = CreateCaseDecl("limit", new List<TypeSpec> { optionalSpec }, moduleDecl);
+        var enumDecl = CreateEnumDecl(enumName, moduleDecl);
+        var named = new NamedTypeSpec(first);
+        TypeSpec firstElement = named;
+        if (existential)
+            firstElement = new ProtocolListTypeSpec(new[] { named });
+        if (optional)
+            firstElement = new NamedTypeSpec("Swift.Optional", named);
 
-        Assert.True(EnumCaseWrapperEmitter.ShouldEmitCaseFactoryWrapper(enumDecl, caseDecl, typeDb));
-    }
+        // Tuple pointer transport uses the C# tuple's actual storage for every element.
+        var tuple = new TupleTypeSpec(new List<TypeSpec> { firstElement, new NamedTypeSpec(second) });
+        var caseDecl = CreateCaseDecl(caseName, [tuple], moduleDecl);
 
-    [Fact]
-    public void ShouldEmit_OptionalMetatypeAssociatedValue_ReturnsFalse()
-    {
-        // Bug-2 pin: Optional<AnyClass.Type> collapses to AnyType in MetatypeStrategy
-        // and has no @_cdecl-compatible representation. The associated value must be
-        // rejected here, otherwise CdeclParamMapper.Map renders an invalid Swift
-        // wrapper (bare "Type" / "(any AnyClass.Type).self") and a bare "Type"
-        // C# parameter that fails to compile.
-        var (moduleDecl, typeDb) = CreateTestEnvironment();
-        typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
-
-        var enumDecl = CreateEnumDecl("Registration", moduleDecl);
-        var optionalMetatype = new NamedTypeSpec("Swift.Optional");
-        optionalMetatype.GenericParameters.Add(new NamedTypeSpec("AnyClass.Type"));
-        var caseDecl = CreateCaseDecl("registered", new List<TypeSpec> { optionalMetatype }, moduleDecl);
-
-        Assert.False(EnumCaseWrapperEmitter.ShouldEmitCaseFactoryWrapper(enumDecl, caseDecl, typeDb));
-    }
-
-    [Fact]
-    public void ShouldEmit_BareMetatypeAssociatedValue_ReturnsFalse()
-    {
-        var (moduleDecl, typeDb) = CreateTestEnvironment();
-        typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
-
-        var enumDecl = CreateEnumDecl("Registration", moduleDecl);
-        var caseDecl = CreateCaseDecl("registered",
-            new List<TypeSpec> { new NamedTypeSpec("AnyClass.Type") }, moduleDecl);
-
-        Assert.False(EnumCaseWrapperEmitter.ShouldEmitCaseFactoryWrapper(enumDecl, caseDecl, typeDb));
-    }
-
-    [Fact]
-    public void ShouldEmit_PrimitiveTuple_ReturnsTrue()
-    {
-        // Tuple of primitives: C# ValueTuple<long, bool> has same memory layout as Swift (Int, Bool)
-        var (moduleDecl, typeDb) = CreateTestEnvironment();
-        typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
-
-        var enumDecl = CreateEnumDecl("Coord", moduleDecl);
-        var tupleSpec = new TupleTypeSpec(new List<TypeSpec>
-        {
-            new NamedTypeSpec("Swift.Int"),
-            new NamedTypeSpec("Swift.Bool")
-        });
-        var caseDecl = CreateCaseDecl("point", new List<TypeSpec> { tupleSpec }, moduleDecl);
-
-        Assert.True(EnumCaseWrapperEmitter.ShouldEmitCaseFactoryWrapper(enumDecl, caseDecl, typeDb));
-    }
-
-    [Fact]
-    public void ShouldEmit_TupleWithString_ReturnsFalse()
-    {
-        // Tuple with string: C# IntPtr (8 bytes) vs Swift String (16 bytes) — layout mismatch
-        var (moduleDecl, typeDb) = CreateTestEnvironment();
-        typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
-
-        var enumDecl = CreateEnumDecl("Message", moduleDecl);
-        var tupleSpec = new TupleTypeSpec(new List<TypeSpec>
-        {
-            new NamedTypeSpec("Swift.String"),
-            new NamedTypeSpec("Swift.Int")
-        });
-        var caseDecl = CreateCaseDecl("tagged", new List<TypeSpec> { tupleSpec }, moduleDecl);
-
-        Assert.False(EnumCaseWrapperEmitter.ShouldEmitCaseFactoryWrapper(enumDecl, caseDecl, typeDb));
-    }
-
-    [Fact]
-    public void ShouldEmit_TupleWithExistential_ReturnsFalse()
-    {
-        // Tuple with protocol existential: ExistentialContainer layout may not match tuple element
-        var (moduleDecl, typeDb) = CreateTestEnvironment();
-        typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
-
-        var enumDecl = CreateEnumDecl("Event", moduleDecl);
-        var tupleSpec = new TupleTypeSpec(new List<TypeSpec>
-        {
-            new ProtocolListTypeSpec(new[] { new NamedTypeSpec("TestModule.SomeProtocol") }),
-            new NamedTypeSpec("Swift.Int")
-        });
-        var caseDecl = CreateCaseDecl("failed", new List<TypeSpec> { tupleSpec }, moduleDecl);
-
-        Assert.False(EnumCaseWrapperEmitter.ShouldEmitCaseFactoryWrapper(enumDecl, caseDecl, typeDb));
-    }
-
-    [Fact]
-    public void ShouldEmit_TupleWithGenericContainer_ReturnsFalse()
-    {
-        // Tuple with Optional<T>: C# uses lowered IntPtr, layout mismatch
-        var (moduleDecl, typeDb) = CreateTestEnvironment();
-        typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
-
-        var enumDecl = CreateEnumDecl("Config", moduleDecl);
-        var optionalSpec = new NamedTypeSpec("Swift.Optional");
-        optionalSpec.GenericParameters.Add(new NamedTypeSpec("Swift.Int"));
-        var tupleSpec = new TupleTypeSpec(new List<TypeSpec>
-        {
-            optionalSpec,
-            new NamedTypeSpec("Swift.Bool")
-        });
-        var caseDecl = CreateCaseDecl("setting", new List<TypeSpec> { tupleSpec }, moduleDecl);
-
-        Assert.False(EnumCaseWrapperEmitter.ShouldEmitCaseFactoryWrapper(enumDecl, caseDecl, typeDb));
-    }
-
-    [Fact]
-    public void ShouldEmit_TupleWithClass_ReturnsFalse()
-    {
-        // Tuple with class: C# tuple stores managed object reference, but Swift expects
-        // a native pointer (Unmanaged.fromOpaque). Taking &valueTuple doesn't rewrite
-        // managed references into native handles.
-        var (moduleDecl, typeDb) = CreateTestEnvironmentWithClassAndEnum();
-        typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
-
-        var enumDecl = CreateEnumDecl("Wrapper", moduleDecl);
-        var tupleSpec = new TupleTypeSpec(new List<TypeSpec>
-        {
-            new NamedTypeSpec("TestModule.MyClass"),
-            new NamedTypeSpec("Swift.Int")
-        });
-        var caseDecl = CreateCaseDecl("tagged", new List<TypeSpec> { tupleSpec }, moduleDecl);
-
-        Assert.False(EnumCaseWrapperEmitter.ShouldEmitCaseFactoryWrapper(enumDecl, caseDecl, typeDb));
-    }
-
-    [Fact]
-    public void ShouldEmit_TupleWithEnum_ReturnsFalse()
-    {
-        // Tuple with enum: the non-tuple @_cdecl path reconstructs enums via init(rawValue:)
-        // or unsafe memory load. Tuple pointer transport skips that per-element reconstruction,
-        // so widened C# representation vs compact Swift storage would mismatch.
-        var (moduleDecl, typeDb) = CreateTestEnvironmentWithClassAndEnum();
-        typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
-
-        var enumDecl = CreateEnumDecl("Container", moduleDecl);
-        var tupleSpec = new TupleTypeSpec(new List<TypeSpec>
-        {
-            new NamedTypeSpec("TestModule.SimpleStatus"),
-            new NamedTypeSpec("Swift.Bool")
-        });
-        var caseDecl = CreateCaseDecl("item", new List<TypeSpec> { tupleSpec }, moduleDecl);
-
-        Assert.False(EnumCaseWrapperEmitter.ShouldEmitCaseFactoryWrapper(enumDecl, caseDecl, typeDb));
+        Assert.Equal(expected, EnumCaseWrapperEmitter.ShouldEmitCaseFactoryWrapper(enumDecl, caseDecl, typeDb));
     }
 
     #endregion
@@ -386,7 +266,7 @@ public class EnumCaseWrapperEmitterTests
     #region Emission Tests
 
     [Fact]
-    public void EmitWrapper_PrimitiveAssociatedValue_EmitsCorrectSwift()
+    public void EmitWrapper_PrimitiveAssociatedValue_EmitsCorrectSwiftOnce()
     {
         var (moduleDecl, typeDb) = CreateTestEnvironment();
         typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
@@ -400,11 +280,14 @@ public class EnumCaseWrapperEmitterTests
         var sw = new StringWriter();
         var swiftWriter = new SwiftWriter(sw);
 
+        const string symbol = "SBW_TestModule_Status_active_12345678";
         EnumCaseWrapperEmitter.EmitSwiftCaseFactoryWrapper(
-            swiftWriter, enumDecl, caseDecl, "SBW_TestModule_Status_active_12345678", env, ctx);
+            swiftWriter, enumDecl, caseDecl, symbol, env, ctx);
+        EnumCaseWrapperEmitter.EmitSwiftCaseFactoryWrapper(
+            swiftWriter, enumDecl, caseDecl, symbol, env, ctx);
 
         var output = sw.ToString();
-        Assert.Contains("@_cdecl(\"SBW_TestModule_Status_active_12345678\")", output);
+        Assert.Equal(1, CountOccurrences(output, "@_cdecl(\"SBW_TestModule_Status_active_12345678\")"));
         Assert.Contains("_ resultPtr: Swift.UnsafeMutableRawPointer", output);
         Assert.Contains("TestModule.Status.active(", output);
         Assert.Contains("resultPtr.initializeMemory(as: TestModule.Status.self", output);
@@ -434,29 +317,6 @@ public class EnumCaseWrapperEmitterTests
         Assert.Contains("Utf8Ptr: Swift.UnsafePointer<Swift.UInt8>", output);
         Assert.Contains("Utf8Len: Swift.Int", output);
         Assert.Contains("Swift.UnsafeBufferPointer", output);
-    }
-
-    [Fact]
-    public void EmitWrapper_DuplicateSymbol_OnlyEmitsOnce()
-    {
-        var (moduleDecl, typeDb) = CreateTestEnvironment();
-        typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
-
-        var enumDecl = CreateEnumDecl("Status", moduleDecl);
-        var caseDecl = CreateCaseDecl("active", new List<TypeSpec> { new NamedTypeSpec("Swift.Int") }, moduleDecl);
-
-        var dummyMethod = CreateDummyMethod("active", enumDecl, moduleDecl);
-        var env = new MethodEnvironment(dummyMethod, typeDb);
-        var ctx = new ModuleEmissionContext();
-        var sw = new StringWriter();
-        var swiftWriter = new SwiftWriter(sw);
-
-        var symbol = "SBW_TestModule_Status_active_dedup123";
-        EnumCaseWrapperEmitter.EmitSwiftCaseFactoryWrapper(swiftWriter, enumDecl, caseDecl, symbol, env, ctx);
-        EnumCaseWrapperEmitter.EmitSwiftCaseFactoryWrapper(swiftWriter, enumDecl, caseDecl, symbol, env, ctx);
-
-        var output = sw.ToString();
-        Assert.Equal(1, CountOccurrences(output, $"@_cdecl(\"{symbol}\")"));
     }
 
     [Fact]

@@ -65,7 +65,7 @@ public class ClassIdentityEmitterTests
     }
 
     [Fact]
-    public void NonEquatableRootClass_EmitsGuardedHandleIdentityEquals()
+    public void NonEquatableRootClass_UsesLiveHandleIdentityAndCachesItsHash()
     {
         var output = Emit(MakeClass("ImageBuffer"));
 
@@ -78,12 +78,6 @@ public class ClassIdentityEmitterTests
         Assert.Contains("return thisHandle == otherHandle;", output);
         // Fall back to reference identity when either operand has no live handle.
         Assert.Contains("return ReferenceEquals(this, other);", output);
-    }
-
-    [Fact]
-    public void NonEquatableRootClass_EmitsGuardedHandleIdentityHashCode()
-    {
-        var output = Emit(MakeClass("ImageBuffer"));
 
         Assert.Contains("public override int GetHashCode()", output);
         Assert.Contains("var handle = GetSwiftHandle();", output);
@@ -96,12 +90,6 @@ public class ClassIdentityEmitterTests
         Assert.Contains("if (_swiftIdentityHashCode is int cached)", output);
         Assert.Contains("return cached;", output);
         Assert.Contains("_swiftIdentityHashCode = hash;", output);
-    }
-
-    [Fact]
-    public void NonEquatableRootClass_DoesNotEmitEqualityOperatorOrTypedEquatable()
-    {
-        var output = Emit(MakeClass("ImageBuffer"));
 
         // Object-identity only — no operator == (a deliberate F34 decision) and no typed
         // IEquatable<T>.Equals(T?) (that is the value-equality surface).

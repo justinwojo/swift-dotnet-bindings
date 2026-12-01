@@ -22,65 +22,31 @@ public class GenericProtocolUnificationTests
 
     #region GenericProtocolEmitter.GetProtocolName
 
-    [Fact]
-    public void GetProtocolName_MethodPrefix_ProducesCorrectFormat()
+
+    [Theory]
+    [InlineData("P", "_SBW_P_")]
+    [InlineData("PG", "_SBW_PG_")]
+    [InlineData("CI", "_SBW_CI_")]
+    [InlineData("GSM", "_SBW_GSM_")]
+    [InlineData("GSF", "_SBW_GSF_")]
+    public void GetProtocolName_PrefixDeterminesItsFormat(string prefix, string expectedPrefix)
     {
-        var name = GenericProtocolEmitter.GetProtocolName("P", "$s_test_symbol");
-        Assert.StartsWith("_SBW_P_", name);
-        Assert.Equal(15, name.Length); // _SBW_P_ (7) + 8 hex chars
+        var name = GenericProtocolEmitter.GetProtocolName(prefix, "$s_test_symbol");
+        Assert.StartsWith(expectedPrefix, name);
+        Assert.Equal(expectedPrefix.Length + 8, name.Length);
     }
 
-    [Fact]
-    public void GetProtocolName_PropertyGetterPrefix_ProducesCorrectFormat()
-    {
-        var name = GenericProtocolEmitter.GetProtocolName("PG", "$s_test_symbol");
-        Assert.StartsWith("_SBW_PG_", name);
-        Assert.Equal(16, name.Length); // _SBW_PG_ (8) + 8 hex chars
-    }
 
     [Fact]
-    public void GetProtocolName_ConstructorInitPrefix_ProducesCorrectFormat()
+    public void GetProtocolName_IsStableAndSeparatesSymbolsAndPrefixes()
     {
-        var name = GenericProtocolEmitter.GetProtocolName("CI", "$s_test_symbol");
-        Assert.StartsWith("_SBW_CI_", name);
-    }
+        var methodName = GenericProtocolEmitter.GetProtocolName("P", "$s_symbol_A");
 
-    [Fact]
-    public void GetProtocolName_GenericStaticMethodPrefix_ProducesCorrectFormat()
-    {
-        var name = GenericProtocolEmitter.GetProtocolName("GSM", "$s_test_symbol");
-        Assert.StartsWith("_SBW_GSM_", name);
-    }
+        Assert.Equal(methodName, GenericProtocolEmitter.GetProtocolName("P", "$s_symbol_A"));
+        Assert.NotEqual(methodName, GenericProtocolEmitter.GetProtocolName("P", "$s_symbol_B"));
 
-    [Fact]
-    public void GetProtocolName_GenericStaticFactoryPrefix_ProducesCorrectFormat()
-    {
-        var name = GenericProtocolEmitter.GetProtocolName("GSF", "$s_test_symbol");
-        Assert.StartsWith("_SBW_GSF_", name);
-    }
-
-    [Fact]
-    public void GetProtocolName_SameSymbol_ProducesSameHash()
-    {
-        var name1 = GenericProtocolEmitter.GetProtocolName("P", "$s_same_symbol");
-        var name2 = GenericProtocolEmitter.GetProtocolName("P", "$s_same_symbol");
-        Assert.Equal(name1, name2);
-    }
-
-    [Fact]
-    public void GetProtocolName_DifferentSymbols_ProduceDifferentHashes()
-    {
-        var name1 = GenericProtocolEmitter.GetProtocolName("P", "$s_symbol_A");
-        var name2 = GenericProtocolEmitter.GetProtocolName("P", "$s_symbol_B");
-        Assert.NotEqual(name1, name2);
-    }
-
-    [Fact]
-    public void GetProtocolName_DifferentPrefixes_SameSymbol_ProduceDifferentNames()
-    {
-        var methodName = GenericProtocolEmitter.GetProtocolName("P", "$s_test");
-        var propertyName = GenericProtocolEmitter.GetProtocolName("PG", "$s_test");
-        var ctorName = GenericProtocolEmitter.GetProtocolName("CI", "$s_test");
+        var propertyName = GenericProtocolEmitter.GetProtocolName("PG", "$s_symbol_A");
+        var ctorName = GenericProtocolEmitter.GetProtocolName("CI", "$s_symbol_A");
         Assert.NotEqual(methodName, propertyName);
         Assert.NotEqual(propertyName, ctorName);
         Assert.NotEqual(methodName, ctorName);
@@ -242,7 +208,7 @@ public class GenericProtocolUnificationTests
     [Fact]
     public void BuildConstructorMemberDeclaration_NoParams_FormatsCorrectly()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var method = CreateMethodDecl("init", isConstructor: true, moduleDecl: moduleDecl);
         var decl = GenericProtocolEmitter.BuildConstructorMemberDeclaration(
             method, moduleDecl, isFailable: false, throws: false);
@@ -252,7 +218,7 @@ public class GenericProtocolUnificationTests
     [Fact]
     public void BuildConstructorMemberDeclaration_Failable_FormatsCorrectly()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var method = CreateMethodDecl("init", isConstructor: true, moduleDecl: moduleDecl);
         var decl = GenericProtocolEmitter.BuildConstructorMemberDeclaration(
             method, moduleDecl, isFailable: true, throws: false);
@@ -262,7 +228,7 @@ public class GenericProtocolUnificationTests
     [Fact]
     public void BuildConstructorMemberDeclaration_Throwing_FormatsCorrectly()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var method = CreateMethodDecl("init", isConstructor: true, moduleDecl: moduleDecl);
         var decl = GenericProtocolEmitter.BuildConstructorMemberDeclaration(
             method, moduleDecl, isFailable: false, throws: true);
@@ -272,7 +238,7 @@ public class GenericProtocolUnificationTests
     [Fact]
     public void BuildConstructorMemberDeclaration_FailableAndThrowing_FormatsCorrectly()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var method = CreateMethodDecl("init", isConstructor: true, moduleDecl: moduleDecl);
         var decl = GenericProtocolEmitter.BuildConstructorMemberDeclaration(
             method, moduleDecl, isFailable: true, throws: true);
@@ -282,7 +248,7 @@ public class GenericProtocolUnificationTests
     [Fact]
     public void BuildConstructorMemberDeclaration_WithParams_IncludesLabels()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var method = CreateMethodDeclWithParams("init", isConstructor: true, moduleDecl: moduleDecl,
             ("value", new NamedTypeSpec("Swift.Int")),
             ("name", new NamedTypeSpec("Swift.String")));
@@ -295,7 +261,7 @@ public class GenericProtocolUnificationTests
     [Fact]
     public void BuildConstructorMemberDeclaration_UnlabeledParam_UsesUnderscore()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var method = CreateMethodDeclWithParams("init", isConstructor: true, moduleDecl: moduleDecl,
             ("arg0", new NamedTypeSpec("Swift.Int")));
         var decl = GenericProtocolEmitter.BuildConstructorMemberDeclaration(
@@ -373,7 +339,7 @@ public class GenericProtocolUnificationTests
     [Fact]
     public void CanEmitGenericConstructorWrapper_FourMetadataSlots_RemainsBounded()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parent = CreateGenericStructDecl(
             "Quad",
             moduleDecl,
@@ -449,7 +415,7 @@ public class GenericProtocolUnificationTests
     public void NeedsGenericDispatch_ModuleParent_ReturnsFalse()
     {
         // Free functions on a module (not a type) are not generic
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var method = CreateMethodDecl("test", isConstructor: false, moduleDecl: moduleDecl);
         method.ParentDecl = moduleDecl;
         var env = new MethodEnvironment(method, CreateTypeDatabase());
@@ -467,7 +433,7 @@ public class GenericProtocolUnificationTests
     [Fact]
     public void IsInheritedGenericContext_TopLevelGenericType_ReturnsFalse()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var td = CreateGenericClassDecl("Container", moduleDecl,
             new[] { ("T", "\u03C4_0_0") }); // τ_0_0
         Assert.False(WrapperValidation.IsInheritedGenericContext(td));
@@ -476,7 +442,7 @@ public class GenericProtocolUnificationTests
     [Fact]
     public void IsInheritedGenericContext_NestedInNonGenericParent_ReturnsFalse()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var outer = CreateClassDecl("Outer", moduleDecl);
         var inner = CreateGenericClassDecl("Inner", moduleDecl,
             new[] { ("T", "\u03C4_0_0") }); // τ_0_0
@@ -487,7 +453,7 @@ public class GenericProtocolUnificationTests
     [Fact]
     public void IsInheritedGenericContext_NestedInGenericParent_SameParams_ReturnsTrue()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var outer = CreateGenericClassDecl("AuthInterceptor", moduleDecl,
             new[] { ("A", "\u03C4_0_0") });
         var inner = CreateGenericClassDecl("RefreshWindow", moduleDecl,
@@ -500,7 +466,7 @@ public class GenericProtocolUnificationTests
     [Fact]
     public void IsInheritedGenericContext_NestedInGenericParent_OwnParams_ReturnsFalse()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var outer = CreateGenericClassDecl("Outer", moduleDecl,
             new[] { ("T", "\u03C4_0_0") });
         var inner = CreateGenericClassDecl("Inner", moduleDecl,
@@ -518,7 +484,7 @@ public class GenericProtocolUnificationTests
     // property is: the direct route loads `self` into the register Mono's interop stub keeps its
     // own state in, and the method dispatch reaches the nested type through `Self`.
     [Fact]
-    public void MethodShouldEmitWrapper_InheritedGenericContext_ReturnsTrue()
+    public void Method_InheritedGenericContext_IsAdmittedWithoutARefusalReason()
     {
         var (moduleDecl, typeDb) = CreateTestEnvironment("TestType");
         typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
@@ -546,34 +512,7 @@ public class GenericProtocolUnificationTests
         var env = new MethodEnvironment(method, typeDb);
         Assert.True(MethodWrapperEmitter.ShouldEmitWrapper(env),
             "Method on nested type with inherited generic context should emit a wrapper");
-    }
-
-    [Fact]
-    public void MethodRejectionReason_InheritedGenericContext_IsNotRefused()
-    {
-        var (moduleDecl, typeDb) = CreateTestEnvironment("TestType");
-        typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
-
-        var outer = CreateGenericClassDecl("AuthInterceptor", moduleDecl,
-            new[] { ("A", "\u03C4_0_0") });
-        outer.ParentDecl = moduleDecl;
-
-        var inner = CreateClassDecl("RefreshWindow", moduleDecl);
-        inner.GenericParameters = new List<GenericArgumentDecl>
-        {
-            new GenericArgumentDecl("\u03C4_0_0", "A",
-                new List<GenericParameterConformance>(),
-                new List<GenericParameterConformance>())
-        };
-        inner.ParentDecl = outer;
-
-        var method = CreateMethodDecl("process", isConstructor: false, moduleDecl: moduleDecl);
-        method.ParentDecl = inner;
-        method.MethodType = MethodType.Instance;
-
-        var env = new MethodEnvironment(method, typeDb);
-        var reason = WrapperValidation.GetRejectionReason(env);
-        Assert.Null(reason);
+        Assert.Null(WrapperValidation.GetRejectionReason(env));
     }
 
     #endregion
@@ -584,7 +523,7 @@ public class GenericProtocolUnificationTests
     // would load `self` into the register Mono's interop stub also keeps its own state in, and
     // `extension Outer.Inner: P {}` compiles, so there is nothing the wrapper cannot express.
     [Fact]
-    public void PropertyShouldEmitWrapper_InheritedGenericContext_ReturnsTrue()
+    public void Property_InheritedGenericContext_IsAdmittedWithoutARefusalReason()
     {
         var (moduleDecl, typeDb) = CreateTestEnvironment("TestType");
         typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
@@ -620,45 +559,7 @@ public class GenericProtocolUnificationTests
         var env = new MethodEnvironment(getterMethod, typeDb);
         Assert.True(PropertyWrapperEmitter.ShouldEmitWrapper(propertyDecl, env),
             "Property on nested type with inherited generic context should emit a wrapper");
-    }
-
-    [Fact]
-    public void PropertyRejectionReason_InheritedGenericContext_IsNotRefused()
-    {
-        var (moduleDecl, typeDb) = CreateTestEnvironment("TestType");
-        typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
-
-        var outer = CreateGenericClassDecl("AuthInterceptor", moduleDecl,
-            new[] { ("A", "\u03C4_0_0") });
-        outer.ParentDecl = moduleDecl;
-
-        var inner = CreateClassDecl("RefreshWindow", moduleDecl);
-        inner.GenericParameters = new List<GenericArgumentDecl>
-        {
-            new GenericArgumentDecl("\u03C4_0_0", "A",
-                new List<GenericParameterConformance>(),
-                new List<GenericParameterConformance>())
-        };
-        inner.ParentDecl = outer;
-
-        var getterMethod = CreateAccessorMethod("getter:name", isGetter: true, inner, moduleDecl);
-        var propertyDecl = new PropertyDecl
-        {
-            Name = "name",
-            SwiftTypeSpec = new NamedTypeSpec("Swift.String"),
-            HasStorage = true,
-            IsStatic = false,
-            Accessors = new List<AccessorDecl>
-            {
-                new GetAccessorDecl { Method = getterMethod }
-            },
-            ParentDecl = inner,
-            ModuleDecl = moduleDecl
-        };
-
-        var env = new MethodEnvironment(getterMethod, typeDb);
-        var reason = PropertyWrapperEmitter.GetRejectionReason(propertyDecl, env);
-        Assert.Null(reason);
+        Assert.Null(PropertyWrapperEmitter.GetRejectionReason(propertyDecl, env));
     }
 
     [Theory]
@@ -829,21 +730,6 @@ public class GenericProtocolUnificationTests
         return typeDb;
     }
 
-    private static ModuleDecl CreateModuleDecl()
-    {
-        return new ModuleDecl
-        {
-            Name = "TestModule",
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>(),
-            Types = new List<TypeDecl>(),
-            Dependencies = new List<string>(),
-            Protocols = new List<ProtocolDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null
-        };
-    }
-
     private static ClassDecl CreateClassDecl(string name, ModuleDecl moduleDecl)
     {
         return new ClassDecl
@@ -1004,7 +890,7 @@ public class GenericProtocolUnificationTests
 
     private static (MethodEnvironment env, TypeDecl parent) CreateNonGenericMethodEnv()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parent = CreateClassDecl("NonGeneric", moduleDecl);
         var method = CreateMethodDecl("doWork", isConstructor: false, moduleDecl: moduleDecl);
         method.ParentDecl = parent;
@@ -1014,7 +900,7 @@ public class GenericProtocolUnificationTests
 
     private static (MethodEnvironment env, PropertyDecl propertyDecl) CreateNonGenericPropertyEnv()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parent = CreateClassDecl("NonGeneric", moduleDecl);
         var getterMethod = CreateAccessorMethod("getter:name", true, parent, moduleDecl);
         var propertyDecl = new PropertyDecl
@@ -1033,7 +919,7 @@ public class GenericProtocolUnificationTests
 
     private static (MethodEnvironment env, TypeDecl parent) CreateNonGenericConstructorEnv()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parent = CreateClassDecl("NonGeneric", moduleDecl);
         var ctor = CreateMethodDecl("init", isConstructor: true, moduleDecl: moduleDecl);
         ctor.ParentDecl = parent;
@@ -1043,7 +929,7 @@ public class GenericProtocolUnificationTests
 
     private static (MethodEnvironment env, TypeDecl parent) CreateGenericStructMethodEnv(bool hasGenericParam)
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parent = CreateGenericStructDecl("Wrapper", moduleDecl,
             new[] { ("T", "\u03C4_0_0") });
 
@@ -1065,7 +951,7 @@ public class GenericProtocolUnificationTests
 
     private static (MethodEnvironment env, PropertyDecl propertyDecl) CreateGenericStructPropertyEnv(bool propertyReferencesT)
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parent = CreateGenericStructDecl("Wrapper", moduleDecl,
             new[] { ("T", "\u03C4_0_0") });
 
@@ -1089,7 +975,7 @@ public class GenericProtocolUnificationTests
 
     private static (MethodEnvironment env, TypeDecl parent) CreateGenericStructConstructorEnv(bool hasGenericParam)
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parent = CreateGenericStructDecl("Wrapper", moduleDecl,
             new[] { ("T", "\u03C4_0_0") });
 
@@ -1110,7 +996,7 @@ public class GenericProtocolUnificationTests
 
     private static (MethodEnvironment env, TypeDecl parent) CreateGenericClassMethodEnv(bool hasGenericParam)
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parent = CreateGenericClassDecl("Container", moduleDecl,
             new[] { ("T", "\u03C4_0_0") });
 
@@ -1132,7 +1018,7 @@ public class GenericProtocolUnificationTests
 
     private static (MethodEnvironment env, PropertyDecl propertyDecl) CreateGenericClassPropertyEnv(bool propertyReferencesT)
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parent = CreateGenericClassDecl("Container", moduleDecl,
             new[] { ("T", "\u03C4_0_0") });
 
@@ -1156,7 +1042,7 @@ public class GenericProtocolUnificationTests
 
     private static (MethodEnvironment env, TypeDecl parent) CreateGenericClassConstructorEnv(bool hasGenericParam)
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parent = CreateGenericClassDecl("Container", moduleDecl,
             new[] { ("T", "\u03C4_0_0") });
 

@@ -54,8 +54,27 @@ public class EmitterFaultContainmentTests : IDisposable
     [Fact]
     public void FaultInAMethodEmitter_MatchesARunThatDeniedItUpFront()
     {
-        AssertContainedRunMatchesPreDeniedRun(
+        var (contained, _) = AssertContainedRunMatchesPreDeniedRun(
             module => DeclIdFactory.ForMethod(FindMethod(module, "Registry", "register", parameterName: "third")));
+        var fault = Assert.Single(contained.Poison.Faults);
+
+        // An emitter fault is always a generator defect discovered at emission — never something the
+        // library did, and never something an earlier stage could have predicted.
+        var attribution = SkipCauseClassifier.Classify(SkipReason.EmitterFault);
+        Assert.Equal(CauseOwner.Generator, attribution.Owner);
+        Assert.Equal(RecoveryStage.Emit, attribution.Stage);
+        Assert.Equal(AttributionConfidence.High, attribution.Confidence);
+
+        // The fingerprint is what makes the tombstone actionable — it names the exception type and the
+        // emitter frame that threw, so a maintainer can go straight to the defect.
+        Assert.Equal(nameof(InvalidOperationException), fault.ExceptionType);
+        Assert.Contains("injected", fault.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.False(string.IsNullOrWhiteSpace(fault.Fingerprint));
+
+        Assert.Contains(
+            SkipReason.EmitterFault.ToString(),
+            string.Concat(contained.Files.Where(f => f.Key.EndsWith(".cs", StringComparison.Ordinal)).Select(f => f.Value)),
+            StringComparison.Ordinal);
     }
 
     /// <summary>A property accessor: a different dispatch family, reached through the accessor group.</summary>
@@ -74,8 +93,13 @@ public class EmitterFaultContainmentTests : IDisposable
     [Fact]
     public void FaultInTypeInfrastructure_MatchesARunThatDeniedItUpFront()
     {
-        AssertContainedRunMatchesPreDeniedRun(
+        var (contained, reference) = AssertContainedRunMatchesPreDeniedRun(
             module => DeclIdFactory.ForType(FindType(module, "Box")));
+
+        // The discarded attempt must also leave the frozen database in the pre-denied state.
+        var containedFacts = DescribeEmissionFacts(contained.TypeDatabase, contained.Module);
+        Assert.NotEmpty(containedFacts);
+        Assert.Equal(DescribeEmissionFacts(reference.TypeDatabase, reference.Module), containedFacts);
     }
 
     /// <summary>
@@ -91,7 +115,8 @@ public class EmitterFaultContainmentTests : IDisposable
     /// containment. Holding the denylist identical is what isolates the property under test: that
     /// re-emitting after a fault adds nothing beyond the denial itself.
     /// </remarks>
-    private void AssertContainedRunMatchesPreDeniedRun(Func<ModuleDecl, DeclId> selectSubject)
+    private (EmissionOutcome Contained, EmissionOutcome Reference) AssertContainedRunMatchesPreDeniedRun(
+        Func<ModuleDecl, DeclId> selectSubject)
     {
         var contained = Emit(injectFaultOn: selectSubject);
         var reference = Emit(seedFaults: contained.Poison.Faults);
@@ -105,6 +130,8 @@ public class EmitterFaultContainmentTests : IDisposable
             "Unsupported",
             string.Concat(contained.Files.Where(f => f.Key.EndsWith(".cs", StringComparison.Ordinal)).Select(f => f.Value)),
             StringComparison.Ordinal);
+
+        return (contained, reference);
     }
 
     /// <summary>
@@ -138,73 +165,6 @@ public class EmitterFaultContainmentTests : IDisposable
         // The poisoned property is gone; the sibling that was waiting behind it on the same name is not.
         Assert.Single(contained.Poison.Faults);
         Assert.Equal(CountMembers(clean), CountMembers(contained));
-    }
-
-    // ── tombstone + report ─────────────────────────────────────────────────────────────────────
-
-    /// <summary>
-    /// The fault must reach the consumer-facing channels, not just be swallowed quietly. A contained
-    /// fault that leaves no trace is worse than a crash: the binding ships with a hole nobody knows
-    /// about.
-    /// </summary>
-    [Fact]
-    public void ContainedFault_RecordsTheSubjectWithTheCapturedExceptionFingerprint()
-    {
-        var result = Emit(injectFaultOn: module =>
-            DeclIdFactory.ForMethod(FindMethod(module, "Registry", "register", parameterName: "third")));
-
-        var fault = Assert.Single(result.Poison.Faults);
-
-        // An emitter fault is always a generator defect discovered at emission — never something the
-        // library did, and never something an earlier stage could have predicted.
-        var attribution = SkipCauseClassifier.Classify(SkipReason.EmitterFault);
-        Assert.Equal(CauseOwner.Generator, attribution.Owner);
-        Assert.Equal(RecoveryStage.Emit, attribution.Stage);
-        Assert.Equal(AttributionConfidence.High, attribution.Confidence);
-
-        // The fingerprint is what makes the tombstone actionable — it names the exception type and the
-        // emitter frame that threw, so a maintainer can go straight to the defect.
-        Assert.Equal(nameof(InvalidOperationException), fault.ExceptionType);
-        Assert.Contains("injected", fault.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.False(string.IsNullOrWhiteSpace(fault.Fingerprint));
-
-        Assert.Contains(
-            SkipReason.EmitterFault.ToString(),
-            string.Concat(result.Files.Where(f => f.Key.EndsWith(".cs", StringComparison.Ordinal)).Select(f => f.Value)),
-            StringComparison.Ordinal);
-    }
-
-    // ── the discarded attempt leaves nothing behind ────────────────────────────────────────────
-
-    /// <summary>
-    /// Emission stamps facts back onto the frozen type database, and those stamps are the one channel
-    /// through which a discarded attempt could leak into the attempt that replaces it. A denied run
-    /// and a contained run must leave the database in the same state — if the abandoned attempt's
-    /// stamps survived, the retry would emit against a database no clean run ever sees.
-    /// </summary>
-    [Fact]
-    public void DiscardedAttempt_LeavesNoEmissionFactResidueInTheTypeDatabase()
-    {
-        DeclId Subject(ModuleDecl module) => DeclIdFactory.ForType(FindType(module, "Box"));
-
-        var contained = Emit(injectFaultOn: Subject);
-        var reference = Emit(seedFaults: contained.Poison.Faults);
-
-        Assert.Equal(
-            DescribeEmissionFacts(reference.TypeDatabase, reference.Module),
-            DescribeEmissionFacts(contained.TypeDatabase, contained.Module));
-    }
-
-    /// <summary>
-    /// Guards the residue test above. If nothing ever stamped an emission fact, "no residue" would be
-    /// trivially true and the test would be inert.
-    /// </summary>
-    [Fact]
-    public void FixtureEmission_ActuallyStampsEmissionFacts()
-    {
-        var clean = Emit();
-
-        Assert.NotEmpty(DescribeEmissionFacts(clean.TypeDatabase, clean.Module));
     }
 
     // ── non-recoverable classes are never converted to skips ───────────────────────────────────
@@ -308,6 +268,7 @@ public class EmitterFaultContainmentTests : IDisposable
 
         AssertOutputSetsIdentical(contained.Files, plain);
         Assert.True(contained.Poison.IsEmpty);
+        Assert.NotEmpty(DescribeEmissionFacts(contained.TypeDatabase, contained.Module));
     }
 
     // ── contradicted call plans ────────────────────────────────────────────────────────────────
@@ -372,6 +333,7 @@ public class EmitterFaultContainmentTests : IDisposable
         });
 
         Assert.True(contained.Poison.IsEmpty);
+        Assert.NotEmpty(DescribeEmissionFacts(contained.TypeDatabase, contained.Module));
         AssertOutputSetsIdentical(Emit().Files, contained.Files);
     }
 

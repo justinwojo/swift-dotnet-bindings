@@ -448,36 +448,24 @@ public class GetCallArgumentStringTests
         Assert.Equal("responseHandle", result);
     }
 
-    [Fact]
-    public void GetCallArgumentString_BufferRef_ReturnsBufferRefDisposable()
+
+    [Theory]
+    [InlineData("ref", "ref pointDisposable.BufferRef")]
+    [InlineData("", "pointDisposable.Buffer")]
+    public void GetCallArgumentString_FrozenBuffer_UsesTheRequestedCarrier(string modifier, string expected)
     {
-        var param = new Parameter(new MarshalledType.FrozenBuffer("Point"), "point", "ref");
-        var result = Signature.GetCallArgumentString(param);
-        Assert.Equal("ref pointDisposable.BufferRef", result);
+        var param = new Parameter(new MarshalledType.FrozenBuffer("Point"), "point", modifier);
+        Assert.Equal(expected, Signature.GetCallArgumentString(param));
     }
 
-    [Fact]
-    public void GetCallArgumentString_BufferNonRef_ReturnsBuffer()
-    {
-        var param = new Parameter(new MarshalledType.FrozenBuffer("Point"), "point");
-        var result = Signature.GetCallArgumentString(param);
-        Assert.Equal("pointDisposable.Buffer", result);
-    }
 
-    [Fact]
-    public void GetCallArgumentString_OutModifier_ReturnsOutVar()
+    [Theory]
+    [InlineData("result", "out", "out var result")]
+    [InlineData("value", "ref", "ref value")]
+    public void GetCallArgumentString_ByReferenceScalar_PreservesTheModifier(string name, string modifier, string expected)
     {
-        var param = new Parameter(new MarshalledType.Simple("Int64"), "result", "out");
-        var result = Signature.GetCallArgumentString(param);
-        Assert.Equal("out var result", result);
-    }
-
-    [Fact]
-    public void GetCallArgumentString_RefModifier_ReturnsRef()
-    {
-        var param = new Parameter(new MarshalledType.Simple("Int64"), "value", "ref");
-        var result = Signature.GetCallArgumentString(param);
-        Assert.Equal("ref value", result);
+        var param = new Parameter(new MarshalledType.Simple("Int64"), name, modifier);
+        Assert.Equal(expected, Signature.GetCallArgumentString(param));
     }
 
     [Fact]
@@ -520,28 +508,22 @@ public class GetCallArgumentStringTests
         Assert.Equal("_payload.DangerousGetHandle()", result);
     }
 
-    [Fact]
-    public void GetCallArgumentString_PlainType_ReturnsName()
-    {
-        var param = new Parameter(new MarshalledType.Simple("Int64"), "count");
-        var result = Signature.GetCallArgumentString(param);
-        Assert.Equal("count", result);
-    }
 
-    [Fact]
-    public void GetCallArgumentString_AsyncCallback_ReturnsName()
+    [Theory]
+    [InlineData("scalar", "count")]
+    [InlineData("completion", "onComplete")]
+    [InlineData("error", "onError")]
+    public void GetCallArgumentString_ScalarAndAsyncCallbacks_PreserveTheName(string carrier, string name)
     {
-        var param = new Parameter(MarshalledType.AsyncCallback, "onComplete");
-        var result = Signature.GetCallArgumentString(param);
-        Assert.Equal("onComplete", result);
-    }
+        MarshalledType type = carrier switch
+        {
+            "scalar" => new MarshalledType.Simple("Int64"),
+            "completion" => MarshalledType.AsyncCallback,
+            "error" => MarshalledType.AsyncErrorCallback,
+            _ => throw new System.ArgumentOutOfRangeException(nameof(carrier)),
+        };
 
-    [Fact]
-    public void GetCallArgumentString_AsyncErrorCallback_ReturnsName()
-    {
-        var param = new Parameter(MarshalledType.AsyncErrorCallback, "onError");
-        var result = Signature.GetCallArgumentString(param);
-        Assert.Equal("onError", result);
+        Assert.Equal(name, Signature.GetCallArgumentString(new Parameter(type, name)));
     }
 
     [Fact]
@@ -597,27 +579,21 @@ public class GetCallArgumentStringTests
         Assert.Equal("s_onStart_Start", result);
     }
 
-    [Fact]
-    public void GetCallArgumentString_ObjCBridged_ReturnsHandle()
-    {
-        var param = new Parameter(new MarshalledType.ObjCBridged("UIImage"), "image");
-        var result = Signature.GetCallArgumentString(param);
-        Assert.Equal("imageHandle", result);
-    }
 
-    [Fact]
-    public void GetCallArgumentString_NativeRemappedSafeHandle_ReturnsSwiftPayload()
+    [Theory]
+    [InlineData("objc", "image", "imageHandle")]
+    [InlineData("nonfrozen", "url", "urlSwift.Payload")]
+    [InlineData("frozen", "url", "urlSwift")]
+    public void GetCallArgumentString_MappedType_UsesItsOwnCarrier(string carrier, string name, string expected)
     {
-        var param = new Parameter(MarshalledType.NativeRemappedNonFrozen, "url");
-        var result = Signature.GetCallArgumentString(param);
-        Assert.Equal("urlSwift.Payload", result);
-    }
+        MarshalledType type = carrier switch
+        {
+            "objc" => new MarshalledType.ObjCBridged("UIImage"),
+            "nonfrozen" => MarshalledType.NativeRemappedNonFrozen,
+            "frozen" => new MarshalledType.NativeRemappedFrozen("URL"),
+            _ => throw new System.ArgumentOutOfRangeException(nameof(carrier)),
+        };
 
-    [Fact]
-    public void GetCallArgumentString_NativeRemapped_ReturnsSwiftSuffix()
-    {
-        var param = new Parameter(new MarshalledType.NativeRemappedFrozen("URL"), "url");
-        var result = Signature.GetCallArgumentString(param);
-        Assert.Equal("urlSwift", result);
+        Assert.Equal(expected, Signature.GetCallArgumentString(new Parameter(type, name)));
     }
 }

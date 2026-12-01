@@ -20,10 +20,10 @@ public class ConsumerSafetyAttributeTests
     #region Deliverable 1: No Wrapper/Thunk Fallback [Obsolete]
 
     [Fact]
-    public void NoWrapperOrThunk_EmitsObsoleteWithSB0001()
+    public void NoWrapperOrThunk_EmitsSB0001AndHidesTheUnsupportedMember()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethod("handle", classDecl, moduleDecl);
         // A class-typed param (TestModule.Loader) projects to NonFrozenSafeHandle → SafeHandle
@@ -37,45 +37,8 @@ public class ConsumerSafetyAttributeTests
         Assert.Contains("No @_cdecl wrapper or native thunk available", csOutput);
         Assert.Contains("DiagnosticId = \"SB0001\"", csOutput);
         Assert.DoesNotContain(", true)]", csOutput);
-    }
 
-    [Fact]
-    public void NoWrapperOrThunk_SB0001_AlsoEmitsEditorBrowsableNever()
-    {
-        // An SB0001 stub throws on the JIT runtimes (the common inner loop) and is only
-        // reachable under NativeAOT + SwiftBindingsInteropMode=Direct. It carries
-        // [EditorBrowsable(Never)] beside its [Obsolete] so it doesn't clutter IntelliSense
-        // for the majority case — the member stays callable and the [Obsolete] message is the
-        // discovery path.
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
-        var classDecl = CreateClassDecl("Loader", moduleDecl);
-        var method = CreateMethod("handle", classDecl, moduleDecl);
-        method.CSSignature.Add(CreateArg("loader", new NamedTypeSpec("TestModule.Loader"), moduleDecl));
-
-        var (csOutput, _) = EmitMethod(method, typeDatabase);
-
-        Assert.Contains("DiagnosticId = \"SB0001\"", csOutput);
         Assert.Contains("EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)", csOutput);
-    }
-
-    [Fact]
-    public void MissingSymbol_SB0002_DoesNotEmitEditorBrowsableNever()
-    {
-        // SB0002 (missing symbol / silent-tombstone return) is NOT runtime-dependent — the
-        // member is broken on every runtime, so it keeps its [Obsolete] visible in IntelliSense.
-        // Only the JIT-suppressible SB0001 stubs are hidden. This locks the SB0001-only scope.
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
-        var classDecl = CreateClassDecl("Loader", moduleDecl);
-        var method = CreateMethod("doWork", classDecl, moduleDecl, isStatic: true);
-        method.UsesCdeclMethodWrapper = true; // has wrapper → only the missing-symbol (SB0002) warning fires
-        moduleDecl.ExportedSymbols = new HashSet<string> { "$sOtherSymbol" };
-
-        var (csOutput, _) = EmitMethod(method, typeDatabase);
-
-        Assert.Contains("DiagnosticId = \"SB0002\"", csOutput);
-        Assert.DoesNotContain("EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)", csOutput);
     }
 
     [Fact]
@@ -86,7 +49,7 @@ public class ConsumerSafetyAttributeTests
         // SB0001 must NOT fire — the direct CallConvSwift P/Invoke is correct without a wrapper.
         // Concrete site: a method with string and UIControlState parameters.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethod("handle", classDecl, moduleDecl);
         method.CSSignature.Add(CreateArg("name", new NamedTypeSpec("Swift.String"), moduleDecl));
@@ -102,7 +65,7 @@ public class ConsumerSafetyAttributeTests
         // A sync CallConvSwift P/Invoke with only blittable types is ABI-stable on both
         // Mono and NativeAOT, so the SB0001 gate must not fire even without a wrapper.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethod("handle", classDecl, moduleDecl);
 
@@ -115,7 +78,7 @@ public class ConsumerSafetyAttributeTests
     public void CdeclMethodWrapper_NoObsolete()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethod("handle", classDecl, moduleDecl);
         method.UsesCdeclMethodWrapper = true;
@@ -130,7 +93,7 @@ public class ConsumerSafetyAttributeTests
     public void CdeclConstructorWrapper_NoObsolete()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Loader", moduleDecl);
         var ctor = CreateConstructor(classDecl, moduleDecl);
         ctor.UsesCdeclConstructorWrapper = true;
@@ -145,7 +108,7 @@ public class ConsumerSafetyAttributeTests
     public void NoWrapperOrThunk_Constructor_EmitsObsoleteWithSB0001()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Loader", moduleDecl);
         var ctor = CreateConstructor(classDecl, moduleDecl);
         // Class-typed param (NonFrozenSafeHandle → SafeHandle in P/Invoke) keeps SB0001 in
@@ -169,7 +132,7 @@ public class ConsumerSafetyAttributeTests
         // recorded for the SWIFTBIND023 diagnostic). The ctor must now carry the consumer-facing flag
         // AND record the degradation onto the emission context.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Loader", moduleDecl);
         var ctor = CreateConstructor(classDecl, moduleDecl);
         ctor.CSSignature.Add(CreateArg("attr",
@@ -190,7 +153,7 @@ public class ConsumerSafetyAttributeTests
     [Fact]
     public void ComputeEntryPoint_BasicMethod_ReturnsMangledName()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethod("doWork", classDecl, moduleDecl, isStatic: true);
 
@@ -203,7 +166,7 @@ public class ConsumerSafetyAttributeTests
     [Fact]
     public void ComputeEntryPoint_NonFinalClassInstance_AppendsTj()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Loader", moduleDecl);
         classDecl.IsFinal = false;
         var method = CreateMethod("doWork", classDecl, moduleDecl);
@@ -218,7 +181,7 @@ public class ConsumerSafetyAttributeTests
     [Fact]
     public void ComputeEntryPoint_AsyncMethod_ReturnsNeedsWrapperTrue()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethod("fetch", classDecl, moduleDecl, isStatic: true);
         method.IsAsync = true;
@@ -232,7 +195,7 @@ public class ConsumerSafetyAttributeTests
     public void SymbolPresent_IsMissingExportedSymbol_StaysFalse()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethod("doWork", classDecl, moduleDecl, isStatic: true);
         // Add the method's mangled name to the exported symbols
@@ -245,10 +208,10 @@ public class ConsumerSafetyAttributeTests
     }
 
     [Fact]
-    public void SymbolMissing_IsMissingExportedSymbol_SetTrue_EmitsObsoleteWithSB0002()
+    public void SymbolMissing_EmitsSB0002AndKeepsTheMemberVisible()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethod("doWork", classDecl, moduleDecl, isStatic: true);
         method.UsesCdeclMethodWrapper = true; // Has wrapper, so only missing symbol warning fires
@@ -260,6 +223,9 @@ public class ConsumerSafetyAttributeTests
         Assert.Contains("[Obsolete(\"", csOutput);
         Assert.Contains("EntryPointNotFoundException", csOutput);
         Assert.Contains("DiagnosticId = \"SB0002\"", csOutput);
+
+        // SB0002 stays visible in completion because a missing symbol affects every runtime.
+        Assert.DoesNotContain("EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)", csOutput);
     }
 
     [Fact]
@@ -268,7 +234,7 @@ public class ConsumerSafetyAttributeTests
         // A method returning a type that was emitted with [OpaqueSwiftType] but has zero
         // usable members should be flagged SB0002 so audits grep them out.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethod("getBox", classDecl, moduleDecl, isStatic: true);
         method.UsesCdeclMethodWrapper = true; // no SB0001 — signature has a wrapper
@@ -291,7 +257,7 @@ public class ConsumerSafetyAttributeTests
     {
         // Optional<Tombstone> return should also be flagged — the inner type is what matters.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethod("getBoxIfAny", classDecl, moduleDecl, isStatic: true);
         method.UsesCdeclMethodWrapper = true;
@@ -315,7 +281,7 @@ public class ConsumerSafetyAttributeTests
         // A method returning a non-tombstoned type must not be flagged, even when the
         // emission context tracks other tombstones.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethod("getBox", classDecl, moduleDecl, isStatic: true);
         method.UsesCdeclMethodWrapper = true;
@@ -335,7 +301,7 @@ public class ConsumerSafetyAttributeTests
     public void ExportedSymbolsNull_NoCheck_NoFlag()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethod("doWork", classDecl, moduleDecl, isStatic: true);
         moduleDecl.ExportedSymbols = null;
@@ -350,7 +316,7 @@ public class ConsumerSafetyAttributeTests
     public void CombinedNoWrapperAndMissingSymbol_SingleObsoleteWithSB0001()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethod("crash", classDecl, moduleDecl, isStatic: true);
         // No @_cdecl wrapper + missing symbol → both warnings combined
@@ -376,7 +342,7 @@ public class ConsumerSafetyAttributeTests
         // Accessor methods (property getters/setters) must NOT get [Obsolete]
         // because property bodies call them directly — CS0619 would break generated code.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethod("name", classDecl, moduleDecl, isStatic: true);
         method.IsAccessor = true;
@@ -404,7 +370,7 @@ public class ConsumerSafetyAttributeTests
         // Use bound generic Box<unsupported_closure> — Box resolves to Box<object>
         // (passes ContainsPlaceholder) but TryFindFallbackInfo detects the nested closure
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethod("process", classDecl, moduleDecl);
         // Unsupported closure: generic parameter T can't be resolved
@@ -424,7 +390,7 @@ public class ConsumerSafetyAttributeTests
     public void Parameter_WithResolvedType_NoOriginalSwiftType()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethod("process", classDecl, moduleDecl);
         method.CSSignature.Add(CreateArg("value", new NamedTypeSpec("Swift.Int"), moduleDecl));
@@ -439,7 +405,7 @@ public class ConsumerSafetyAttributeTests
     {
         // Both params have unsupported nested types — attribute emitted for the first match
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethod("merge", classDecl, moduleDecl);
         var closureA = new ClosureTypeSpec(
@@ -474,7 +440,7 @@ public class ConsumerSafetyAttributeTests
     {
         // Use bound generic Box<unsupported_closure> as return type
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Loader", moduleDecl);
         var unsupportedClosure = new ClosureTypeSpec(
             new TupleTypeSpec(new NamedTypeSpec("T")),
@@ -495,7 +461,7 @@ public class ConsumerSafetyAttributeTests
     public void ReturnType_Resolved_NoReturnAttribute()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethod("getCount", classDecl, moduleDecl);
         method.CSSignature[0] = CreateArg("", new NamedTypeSpec("Swift.Int"), moduleDecl);
@@ -522,7 +488,7 @@ public class ConsumerSafetyAttributeTests
     [Fact]
     public void GetSafetyObsoleteAttribute_NoWrapperOrThunk_ReturnsSB0001()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var method = CreateMethod("present", CreateClassDecl("Foo", moduleDecl), moduleDecl);
         // Genuinely non-blittable Class param (SafeHandle in P/Invoke) so the narrowed
         // SB0001 gate fires. The propagated async-wrapper attribute mirrors the same gate.
@@ -541,7 +507,7 @@ public class ConsumerSafetyAttributeTests
     {
         // Swift.String → FrozenBuffer (blittable two-word struct). The propagated async-wrapper
         // attribute must NOT fire either, mirroring the EmitSafetyObsolete narrowing.
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var method = CreateMethod("present", CreateClassDecl("Foo", moduleDecl), moduleDecl);
         method.CSSignature.Add(CreateArg("name", new NamedTypeSpec("Swift.String"), moduleDecl));
         var env = new MethodEnvironment(method, CreateTypeDatabase());
@@ -556,7 +522,7 @@ public class ConsumerSafetyAttributeTests
     {
         // No wrapper, but the P/Invoke signature is fully blittable — SB0001 must not fire
         // for the propagated completion-handler overload either.
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var method = CreateMethod("present", CreateClassDecl("Foo", moduleDecl), moduleDecl);
         var env = new MethodEnvironment(method, CreateTypeDatabase());
 
@@ -568,7 +534,7 @@ public class ConsumerSafetyAttributeTests
     [Fact]
     public void GetSafetyObsoleteAttribute_MissingSymbol_ReturnsSB0002()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var method = CreateMethod("present", CreateClassDecl("Foo", moduleDecl), moduleDecl);
         method.UsesCdeclMethodWrapper = true; // Has wrapper, so no SB0001 warning
         method.IsMissingExportedSymbol = true;
@@ -584,7 +550,7 @@ public class ConsumerSafetyAttributeTests
     [Fact]
     public void GetSafetyObsoleteAttribute_CdeclWrapped_ReturnsNull()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var method = CreateMethod("present", CreateClassDecl("Foo", moduleDecl), moduleDecl);
         method.UsesCdeclMethodWrapper = true;
         var env = new MethodEnvironment(method, CreateTypeDatabase());
@@ -608,21 +574,6 @@ public class ConsumerSafetyAttributeTests
             index += pattern.Length;
         }
         return count;
-    }
-
-    private static ModuleDecl CreateModuleDecl()
-    {
-        return new ModuleDecl
-        {
-            Name = "TestModule",
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>(),
-            Types = new List<TypeDecl>(),
-            Dependencies = new List<string>(),
-            Protocols = new List<ProtocolDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null
-        };
     }
 
     private static ClassDecl CreateClassDecl(string name, ModuleDecl moduleDecl)

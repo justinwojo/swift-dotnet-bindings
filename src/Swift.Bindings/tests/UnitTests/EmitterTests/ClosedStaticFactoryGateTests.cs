@@ -17,194 +17,85 @@ public class ClosedStaticFactoryGateTests
 {
     private const string TestModule = "TestModule";
 
-    [Fact]
-    public void IsClosedStaticFactoryAccessor_HappyPath_ReturnsTrue()
+    [Theory]
+    [InlineData("closed generic getter", true)] // The parser copies the parent's generic parameters onto the closed accessor.
+    [InlineData("instance getter", false)] // An instance getter requires receiver handling.
+    [InlineData("nongeneric parent", false)] // An ordinary static getter uses the usual emission path.
+    [InlineData("value parameter", false)] // A setter can carry the open parent parameter in its value.
+    public void IsClosedStaticFactoryAccessor_RequiresAStaticGenericGetter(string shape, bool expected)
     {
-        var parent = CreateGenericStructDecl("Query", "T");
+        var parent = shape == "nongeneric parent"
+            ? CreateNonGenericStructDecl("Query")
+            : CreateGenericStructDecl("Query", "T");
         var returnSpec = MakeBoundReturn(TestModule, "Query", innerName: $"{TestModule}.StatA");
         var accessor = CreateStaticAccessor("presetA", parent, returnSpec);
+        if (shape == "instance getter")
+            accessor.MethodType = MethodType.Instance;
+        if (shape == "value parameter")
+            accessor.CSSignature.Add(CreateSetterValueParameter());
 
-        // SwiftABIParser copies the parent's GenericParameters onto an accessor
-        // that has no GenericSig of its own (the closed-static-factory shape).
-        // Confirm the gate admits the accessor even with MethodDecl.IsGeneric == true,
-        // which is the production state seen by downstream emission code.
-        Assert.True(accessor.IsGeneric);
-        Assert.True(ClosedStaticFactoryGate.IsClosedStaticFactoryAccessor(accessor));
+        if (expected)
+            Assert.True(accessor.IsGeneric);
+
+        Assert.Equal(expected, ClosedStaticFactoryGate.IsClosedStaticFactoryAccessor(accessor));
     }
 
-    [Fact]
-    public void IsClosedStaticFactoryAccessor_InstanceAccessor_ReturnsFalse()
+    [Theory]
+    [InlineData("bare parameter", false)] // Returning T directly exposes the open parent parameter.
+    [InlineData("different nominal", false)] // The factory must return the parent's nominal type.
+    [InlineData("open parameter", false)] // Query<T> still needs generic metadata.
+    [InlineData("nested open parameter", false)] // Query<Box<T>> still needs metadata for the nested T.
+    [InlineData("unqualified closed nominal", true)] // The parser can supply a short nominal name.
+    public void IsClosedStaticFactoryAccessor_RequiresTheParentsNominalTypeWithClosedArguments(
+        string shape, bool expected)
     {
-        // Condition #1: accessor must be Static.
         var parent = CreateGenericStructDecl("Query", "T");
-        var returnSpec = MakeBoundReturn(TestModule, "Query", innerName: $"{TestModule}.StatA");
-        var accessor = CreateStaticAccessor("presetA", parent, returnSpec);
-        accessor.MethodType = MethodType.Instance;
-
-        Assert.False(ClosedStaticFactoryGate.IsClosedStaticFactoryAccessor(accessor));
-    }
-
-    [Fact]
-    public void IsClosedStaticFactoryAccessor_NonGenericParent_ReturnsFalse()
-    {
-        // Condition #2: parent must be generic. Without the open T, this isn't
-        // the WeatherKit shape — it's a plain static accessor and goes through
-        // the normal emission path.
-        var parent = CreateNonGenericStructDecl("Query");
-        var returnSpec = MakeBoundReturn(TestModule, "Query", innerName: $"{TestModule}.StatA");
-        var accessor = CreateStaticAccessor("presetA", parent, returnSpec);
-
-        Assert.False(ClosedStaticFactoryGate.IsClosedStaticFactoryAccessor(accessor));
-    }
-
-    [Fact]
-    public void IsClosedStaticFactoryAccessor_HasValueParameters_ReturnsFalse()
-    {
-        // Condition #3: getter-only — CSSignature.Count must be 1 (return slot).
-        // Setters/multi-param accessors carry the parent T in their value param
-        // and need full metadata threading.
-        var parent = CreateGenericStructDecl("Query", "T");
-        var returnSpec = MakeBoundReturn(TestModule, "Query", innerName: $"{TestModule}.StatA");
-        var accessor = CreateStaticAccessor("presetA", parent, returnSpec);
-        accessor.CSSignature.Add(new ArgumentDecl
+        var returnSpec = shape switch
         {
-            Name = "newValue",
-            PrivateName = "newValue",
-            SwiftTypeSpec = new NamedTypeSpec($"{TestModule}.StatA"),
-            IsInOut = false,
-            IsGeneric = false,
-            ParentDecl = null,
-            ModuleDecl = null,
-        });
-
-        Assert.False(ClosedStaticFactoryGate.IsClosedStaticFactoryAccessor(accessor));
-    }
-
-    [Fact]
-    public void IsClosedStaticFactoryAccessor_ReturnTypeIsBareGenericParam_ReturnsFalse()
-    {
-        // Condition #4: return must be a bound generic — not a bare T, which
-        // leaks the parent's open parameter directly.
-        var parent = CreateGenericStructDecl("Query", "T");
-        var bareReturn = new NamedTypeSpec("τ_0_0");
-        var accessor = CreateStaticAccessor("preset", parent, bareReturn);
-
-        Assert.False(ClosedStaticFactoryGate.IsClosedStaticFactoryAccessor(accessor));
-    }
-
-    [Fact]
-    public void IsClosedStaticFactoryAccessor_ReturnTypeIsDifferentNominal_ReturnsFalse()
-    {
-        // Condition #4: return type must be the same nominal type as the parent.
-        // A static factory that returns some other type entirely is a different
-        // shape and is not covered by this admission.
-        var parent = CreateGenericStructDecl("Query", "T");
-        var returnSpec = MakeBoundReturn(TestModule, "OtherType", innerName: $"{TestModule}.StatA");
+            "bare parameter" => new NamedTypeSpec("τ_0_0"),
+            "different nominal" => MakeBoundReturn(TestModule, "OtherType", $"{TestModule}.StatA"),
+            "open parameter" => new NamedTypeSpec($"{TestModule}.Query", new NamedTypeSpec("τ_0_0")),
+            "nested open parameter" => new NamedTypeSpec($"{TestModule}.Query",
+                new NamedTypeSpec($"{TestModule}.Box", new NamedTypeSpec("τ_0_0"))),
+            "unqualified closed nominal" => new NamedTypeSpec("Query", new NamedTypeSpec("StatA")),
+            _ => throw new ArgumentOutOfRangeException(nameof(shape))
+        };
         var accessor = CreateStaticAccessor("preset", parent, returnSpec);
 
-        Assert.False(ClosedStaticFactoryGate.IsClosedStaticFactoryAccessor(accessor));
+        Assert.Equal(expected, ClosedStaticFactoryGate.IsClosedStaticFactoryAccessor(accessor));
     }
 
-    [Fact]
-    public void IsClosedStaticFactoryAccessor_ReturnReferencesOpenT_ReturnsFalse()
-    {
-        // Condition #5: return spec must NOT reference the parent's open generic
-        // parameter — `Query<T>.preset: Query<T>` is the open shape and would
-        // need full metadata threading.
-        var parent = CreateGenericStructDecl("Query", "T");
-        var openReturn = new NamedTypeSpec($"{TestModule}.Query");
-        openReturn.GenericParameters.Add(new NamedTypeSpec("τ_0_0"));
-        var accessor = CreateStaticAccessor("preset", parent, openReturn);
-
-        Assert.False(ClosedStaticFactoryGate.IsClosedStaticFactoryAccessor(accessor));
-    }
-
-    [Fact]
-    public void IsClosedStaticFactoryAccessor_ReturnReferencesOpenTNested_ReturnsFalse()
-    {
-        // Condition #5 (nested): the open T may be buried inside another bound
-        // generic argument (e.g. `Query<Box<T>>`). The recursive walk in
-        // WrapperValidation.TypeSpecReferencesGenericParam must catch it.
-        var parent = CreateGenericStructDecl("Query", "T");
-        var nestedReturn = new NamedTypeSpec($"{TestModule}.Query");
-        var box = new NamedTypeSpec($"{TestModule}.Box");
-        box.GenericParameters.Add(new NamedTypeSpec("τ_0_0"));
-        nestedReturn.GenericParameters.Add(box);
-        var accessor = CreateStaticAccessor("preset", parent, nestedReturn);
-
-        Assert.False(ClosedStaticFactoryGate.IsClosedStaticFactoryAccessor(accessor));
-    }
-
-    [Fact]
-    public void IsClosedStaticFactoryAccessor_PropertyOverload_NonStaticProperty_ReturnsFalse()
-    {
-        // PropertyDecl+MethodDecl overload: the property's IsStatic flag is
-        // checked first, so a non-static property must be rejected even if the
-        // accessor MethodDecl somehow carries MethodType.Static.
-        var parent = CreateGenericStructDecl("Query", "T");
-        var returnSpec = MakeBoundReturn(TestModule, "Query", innerName: $"{TestModule}.StatA");
-        var accessor = CreateStaticAccessor("presetA", parent, returnSpec);
-        var property = CreatePropertyDecl("presetA", isStatic: false, returnSpec);
-
-        Assert.False(ClosedStaticFactoryGate.IsClosedStaticFactoryAccessor(property, accessor));
-    }
-
-    [Fact]
-    public void IsClosedStaticFactoryAccessor_PropertyOverload_StaticProperty_ReturnsTrue()
+    [Theory]
+    [InlineData(false)] // A static MethodDecl cannot make an instance property eligible.
+    [InlineData(true)] // Both the property and the accessor are static.
+    public void IsClosedStaticFactoryAccessor_WithAccessor_ReadsThePropertyStaticFlag(bool isStatic)
     {
         var parent = CreateGenericStructDecl("Query", "T");
         var returnSpec = MakeBoundReturn(TestModule, "Query", innerName: $"{TestModule}.StatA");
         var accessor = CreateStaticAccessor("presetA", parent, returnSpec);
-        var property = CreatePropertyDecl("presetA", isStatic: true, returnSpec);
+        var property = CreatePropertyDecl("presetA", isStatic, returnSpec);
 
-        Assert.True(ClosedStaticFactoryGate.IsClosedStaticFactoryAccessor(property, accessor));
+        Assert.Equal(isStatic, ClosedStaticFactoryGate.IsClosedStaticFactoryAccessor(property, accessor));
     }
 
-    [Fact]
-    public void IsClosedStaticFactoryAccessor_PropertyOnlyOverload_WithSetter_ReturnsFalse()
+    [Theory]
+    [InlineData(true)] // A setter still needs the wrapper's generic eligibility gates.
+    [InlineData(false)] // A closed getter needs no setter value parameter.
+    public void IsClosedStaticFactoryAccessor_PropertyOnly_RequiresGetterWithoutSetter(bool withSetter)
     {
-        // PropertyDecl-only overload is consumed by wrapper eligibility paths in
-        // PropertyWrapperEmitter (ShouldEmitWrapper, CanEmitGenericClassPropertyWrapper).
-        // Settable static properties carry a value parameter on the setter accessor and
-        // do not satisfy the gate; admitting the property here would skip helper gates
-        // that the setter still depends on.
         var parent = CreateGenericStructDecl("Query", "T");
         var returnSpec = MakeBoundReturn(TestModule, "Query", innerName: $"{TestModule}.StatA");
         var getterMethod = CreateStaticAccessor("presetA", parent, returnSpec);
-        var setterMethod = CreateStaticAccessor("presetA", parent, returnSpec);
-        setterMethod.CSSignature.Add(new ArgumentDecl
+        var accessors = new List<AccessorDecl> { new GetAccessorDecl { Method = getterMethod } };
+        if (withSetter)
         {
-            Name = "newValue",
-            PrivateName = "newValue",
-            SwiftTypeSpec = new NamedTypeSpec($"{TestModule}.StatA"),
-            IsInOut = false,
-            IsGeneric = false,
-            ParentDecl = null,
-            ModuleDecl = null,
-        });
-        var property = CreatePropertyDeclWithAccessors("presetA", isStatic: true, returnSpec,
-            new List<AccessorDecl>
-            {
-                new GetAccessorDecl { Method = getterMethod },
-                new SetAccessorDecl { Method = setterMethod },
-            });
+            var setterMethod = CreateStaticAccessor("presetA", parent, returnSpec);
+            setterMethod.CSSignature.Add(CreateSetterValueParameter());
+            accessors.Add(new SetAccessorDecl { Method = setterMethod });
+        }
+        var property = CreatePropertyDeclWithAccessors("presetA", isStatic: true, returnSpec, accessors);
 
-        Assert.False(ClosedStaticFactoryGate.IsClosedStaticFactoryAccessor(property));
-    }
-
-    [Fact]
-    public void IsClosedStaticFactoryAccessor_PropertyOnlyOverload_GetterOnly_ReturnsTrue()
-    {
-        var parent = CreateGenericStructDecl("Query", "T");
-        var returnSpec = MakeBoundReturn(TestModule, "Query", innerName: $"{TestModule}.StatA");
-        var getterMethod = CreateStaticAccessor("presetA", parent, returnSpec);
-        var property = CreatePropertyDeclWithAccessors("presetA", isStatic: true, returnSpec,
-            new List<AccessorDecl>
-            {
-                new GetAccessorDecl { Method = getterMethod },
-            });
-
-        Assert.True(ClosedStaticFactoryGate.IsClosedStaticFactoryAccessor(property));
+        Assert.Equal(!withSetter, ClosedStaticFactoryGate.IsClosedStaticFactoryAccessor(property));
     }
 
     [Fact]
@@ -221,20 +112,6 @@ public class ClosedStaticFactoryGateTests
         var accessor = CreateStaticAccessor("presetA", parent, returnSpec);
 
         Assert.False(ClosedStaticFactoryGate.IsClosedStaticFactoryAccessor(accessor));
-    }
-
-    [Fact]
-    public void IsClosedStaticFactoryAccessor_ShortNameMatch_ReturnsTrue()
-    {
-        // Return TypeSpec may be parsed without a module prefix — only the
-        // last name component is present. The gate falls back to short-name
-        // match against the parent's nominal name.
-        var parent = CreateGenericStructDecl("Query", "T");
-        var unqualifiedReturn = new NamedTypeSpec("Query");
-        unqualifiedReturn.GenericParameters.Add(new NamedTypeSpec("StatA"));
-        var accessor = CreateStaticAccessor("preset", parent, unqualifiedReturn);
-
-        Assert.True(ClosedStaticFactoryGate.IsClosedStaticFactoryAccessor(accessor));
     }
 
     #region Helpers
@@ -348,6 +225,17 @@ public class ClosedStaticFactoryGateTests
         };
         return accessor;
     }
+
+    private static ArgumentDecl CreateSetterValueParameter() => new()
+    {
+        Name = "newValue",
+        PrivateName = "newValue",
+        SwiftTypeSpec = new NamedTypeSpec($"{TestModule}.StatA"),
+        IsInOut = false,
+        IsGeneric = false,
+        ParentDecl = null,
+        ModuleDecl = null,
+    };
 
     private static PropertyDecl CreatePropertyDecl(string name, bool isStatic, TypeSpec returnSpec)
     {

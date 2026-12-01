@@ -124,7 +124,7 @@ public class CompletionHandlerDetectorTests
     public void IsCompletionHandler_NonTrailingClosure_ReturnsFalse()
     {
         // Closure is first param, not last
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parentDecl = CreateParentDecl(moduleDecl);
         var closureSpec = new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty);
 
@@ -216,57 +216,32 @@ public class CompletionHandlerDetectorTests
     #region Task Overload Emission Tests
 
     [Fact]
-    public void CompletionHandler_EmitsAsyncOverload_WithAsyncSuffix()
+    public void CompletionHandler_SingleResult_EmitsInstanceTaskOverloadWithAsyncSuffix()
     {
         var csOutput = GenerateMethodWithCompletionHandler(
             new ClosureTypeSpec(new NamedTypeSpec("Swift.Int"), TupleTypeSpec.Empty));
 
         Assert.Contains("Async(", csOutput);
         Assert.Contains("async Task", csOutput);
+
+        Assert.Contains("Task<", csOutput);
+        Assert.Contains("tcs.TrySetResult(result)", csOutput);
+
+        Assert.Contains("async Task<", csOutput);
+        Assert.DoesNotContain("static async", csOutput);
     }
 
     [Fact]
-    public void CompletionHandler_EmitsCancellationTokenOnOverload()
+    public void CompletionHandler_VoidResult_EmitsCancellableTaskWithAsynchronousContinuations()
     {
         var csOutput = GenerateMethodWithCompletionHandler(
             new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty));
 
         Assert.Contains("global::System.Threading.CancellationToken cancellationToken = default", csOutput);
-    }
-
-    [Fact]
-    public void CompletionHandler_EmitsRunContinuationsAsynchronously()
-    {
-        var csOutput = GenerateMethodWithCompletionHandler(
-            new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty));
 
         Assert.Contains("TaskCreationOptions.RunContinuationsAsynchronously", csOutput);
-    }
-
-    [Fact]
-    public void CompletionHandler_EmitsCancellationDocComment()
-    {
-        var csOutput = GenerateMethodWithCompletionHandler(
-            new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty));
 
         Assert.Contains("Cancels the returned Task but does not cancel the underlying operation", csOutput);
-    }
-
-    [Fact]
-    public void CompletionHandler_SingleResult_EmitsTaskOfT()
-    {
-        var csOutput = GenerateMethodWithCompletionHandler(
-            new ClosureTypeSpec(new NamedTypeSpec("Swift.Int"), TupleTypeSpec.Empty));
-
-        Assert.Contains("Task<", csOutput);
-        Assert.Contains("tcs.TrySetResult(result)", csOutput);
-    }
-
-    [Fact]
-    public void CompletionHandler_VoidResult_EmitsTask()
-    {
-        var csOutput = GenerateMethodWithCompletionHandler(
-            new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty));
 
         Assert.Contains("async Task ", csOutput);
         Assert.Contains("tcs.TrySetResult(true)", csOutput);
@@ -281,16 +256,6 @@ public class CompletionHandlerDetectorTests
             new ClosureTypeSpec(new NamedTypeSpec("Swift.Int"), TupleTypeSpec.Empty), freeFunction: true);
 
         Assert.Contains("static async Task<", csOutput);
-    }
-
-    [Fact]
-    public void CompletionHandler_InstanceMethod_TaskOverloadIsNotStatic()
-    {
-        var csOutput = GenerateMethodWithCompletionHandler(
-            new ClosureTypeSpec(new NamedTypeSpec("Swift.Int"), TupleTypeSpec.Empty));
-
-        Assert.Contains("async Task<", csOutput);
-        Assert.DoesNotContain("static async", csOutput);
     }
 
     [Fact]
@@ -365,7 +330,7 @@ public class CompletionHandlerDetectorTests
         // in its key. So both keys match → overload is skipped → no CS0111.
         // Context-based tracking: tests use default context (no parallelism)
 
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parentDecl = CreateParentDecl(moduleDecl);
         var typeDatabase = CreateTypeDatabase(parentDecl);
 
@@ -469,7 +434,7 @@ public class CompletionHandlerDetectorTests
         // the completion handler overload should be emitted normally.
         // Context-based tracking: tests use default context (no parallelism)
 
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parentDecl = CreateParentDecl(moduleDecl);
         var typeDatabase = CreateTypeDatabase(parentDecl);
 
@@ -570,18 +535,6 @@ public class CompletionHandlerDetectorTests
         // Args: methodDecl, typeDatabase, logger, siblingPropertyNames, treatAsClosureTombstone, nameOverride.
         return (string)method!.Invoke(null, new object[] { methodDecl, typeDatabase, null!, null!, false, null! })!;
     }
-
-    private static ModuleDecl CreateModuleDecl() => new ModuleDecl
-    {
-        Name = "TestModule",
-        Dependencies = new List<string>(),
-        Types = new List<TypeDecl>(),
-        Methods = new List<MethodDecl>(),
-        Properties = new List<PropertyDecl>(),
-        Protocols = new List<ProtocolDecl>(),
-        ParentDecl = null,
-        ModuleDecl = null
-    };
 
     private static ClassDecl CreateParentDecl(ModuleDecl moduleDecl)
     {
@@ -685,7 +638,7 @@ public class CompletionHandlerDetectorTests
         if (isEscaping && !closureSpec.IsEscaping)
             closureSpec.Attributes.Add(new TypeSpecAttribute("escaping"));
 
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parentDecl = CreateParentDecl(moduleDecl);
 
         var closureParam = new ArgumentDecl
@@ -748,7 +701,7 @@ public class CompletionHandlerDetectorTests
 
         // Context-based tracking: tests use default context (no parallelism)
 
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parentDecl = CreateParentDecl(moduleDecl);
         // A free function's parent is the module itself; it still carries MethodType.Instance.
         BaseDecl owner = freeFunction ? moduleDecl : parentDecl;

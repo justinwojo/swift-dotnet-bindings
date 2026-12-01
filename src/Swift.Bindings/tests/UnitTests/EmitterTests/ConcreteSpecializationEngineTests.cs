@@ -739,22 +739,27 @@ public class ConcreteSpecializationEngineTests
             .ToList();
 
     [Fact]
-    public void LoadedHints_ContainsDataProtocol()
+    public void LoadedHints_IncludeDataByteAndCollectionProtocols()
     {
         var hints = ConcreteSpecializationEngine.LoadedHints;
+
         Assert.True(hints.ContainsKey("Foundation.DataProtocol"), "Should have DataProtocol hints");
         Assert.True(hints["Foundation.DataProtocol"].Count >= 2, "DataProtocol should have at least 2 conformers");
-    }
 
-    [Fact]
-    public void LoadedHints_ContainsContiguousBytes()
-    {
-        var hints = ConcreteSpecializationEngine.LoadedHints;
         Assert.True(hints.ContainsKey("Foundation.ContiguousBytes"), "Should have ContiguousBytes hints");
+
+        Assert.True(hints.ContainsKey("Swift.Collection"), "Should have Swift.Collection hints");
+
+        var stringArrayConformer = hints["Swift.Collection"]
+            .FirstOrDefault(c => c.SwiftLiteral == "[Swift.String]");
+        Assert.NotNull(stringArrayConformer);
+        Assert.Equal("Swift.SwiftArray<Swift.SwiftString>", stringArrayConformer!.CSharpType);
+        Assert.NotNull(stringArrayConformer.AssociatedTypes);
+        Assert.Equal("Swift.String", stringArrayConformer.AssociatedTypes!["Element"]);
     }
 
     [Fact]
-    public void GetConformers_HintProtocol_ReturnsConformers()
+    public void GetConformers_HintProtocol_ProvidesConformersEvenWithoutAbiDeclarations()
     {
         var engine = new ConcreteSpecializationEngine(CreateEmptyTypeDatabase());
 
@@ -847,19 +852,6 @@ public class ConcreteSpecializationEngineTests
             c => c.SwiftQualifiedName == "SwiftBindingsTestLib.SizeAttribute");
         Assert.Contains(conformers,
             c => c.SwiftQualifiedName == "SwiftBindingsTestLib.FlagAttribute");
-    }
-
-    [Fact]
-    public void GetConformers_HintConformerNotInABI_PassesThrough()
-    {
-        // Cross-module hints (conformer type from a module we didn't index) must
-        // bypass the ABI cross-check — we have no ground truth to verify them.
-        var engine = new ConcreteSpecializationEngine(CreateEmptyTypeDatabase());
-
-        var protocol = SwiftTypeName.FromModuleQualifiedName("Foundation.DataProtocol");
-        var conformers = engine.GetConformers(protocol);
-
-        Assert.Contains(conformers, c => c.CSharpType == "Data");
     }
 
     [Fact]
@@ -1243,20 +1235,6 @@ public class ConcreteSpecializationEngineTests
 
         Assert.NotNull(byteArrayConformer);
         Assert.Equal("[Swift.UInt8]", byteArrayConformer!.SwiftLiteral);
-    }
-
-    [Fact]
-    public void LoadedHints_ContainsSwiftCollection()
-    {
-        var hints = ConcreteSpecializationEngine.LoadedHints;
-        Assert.True(hints.ContainsKey("Swift.Collection"), "Should have Swift.Collection hints");
-
-        var stringArrayConformer = hints["Swift.Collection"]
-            .FirstOrDefault(c => c.SwiftLiteral == "[Swift.String]");
-        Assert.NotNull(stringArrayConformer);
-        Assert.Equal("Swift.SwiftArray<Swift.SwiftString>", stringArrayConformer!.CSharpType);
-        Assert.NotNull(stringArrayConformer.AssociatedTypes);
-        Assert.Equal("Swift.String", stringArrayConformer.AssociatedTypes!["Element"]);
     }
 
     [Fact]
@@ -2012,7 +1990,7 @@ public class ConcreteSpecializationEngineTests
     }
 
     [Fact]
-    public void EmitConcreteSpecializationsForGenericParent_ContainerProperty_ProjectsClosedGetterPerConformer()
+    public void EmitConcreteSpecializationsForGenericParent_ContainerProperty_ProjectsAndRecordsTheClosedGetterPerConformer()
     {
         // End-to-end unit witness: the container property projects to a closed extension getter
         // per conformer. The public C# getter is named `Items`, receives the CLOSED parent
@@ -2041,8 +2019,9 @@ public class ConcreteSpecializationEngineTests
         var csWriter = new CSharpWriter(csOutput);
         var swiftWriter = new SwiftWriter(swiftOutput);
 
+        var context = new ModuleEmissionContext();
         ConcreteProtocolSpecializationEmitter.EmitConcreteSpecializationsForGenericParent(
-            csWriter, swiftWriter, typeDecl, db, new ModuleEmissionContext(), engine, NullLogger.Instance);
+            csWriter, swiftWriter, typeDecl, db, context, engine, NullLogger.Instance);
 
         var cs = csOutput.ToString();
         var swift = swiftOutput.ToString();
@@ -2059,32 +2038,6 @@ public class ConcreteSpecializationEngineTests
         // Swift wrapper READS the property (no call parens) — the AnyTypeFallback getter is a read.
         Assert.Contains("__self.items", swift);
         Assert.DoesNotContain("__self.items()", swift);
-    }
-
-    [Fact]
-    public void EmitConcreteSpecializationsForGenericParent_ContainerProperty_RegistersItsGetterSymbolUnderTheProperty()
-    {
-        // The closed getter is the property's surface for one closed receiver: its fragments and
-        // denial use that specialization of the property, so its wrapper symbol must too, or a
-        // symbol-anchored swiftc error seeds a method unit the denial never reads and recovery
-        // cannot withdraw it.
-        var db = new ResolvingTypeDatabase { AsyncLibraryName = "SwiftBindings" };
-        db.Register(SwiftTypeName.FromModuleQualifiedName("TestLib.ConcreteItem"), "TestLib", "ConcreteItem");
-        db.Register(SwiftTypeName.FromModuleQualifiedName("TestLib.TypedBag"), "TestLib", "TypedBag");
-        db.Register(SwiftTypeName.FromModuleQualifiedName("TestLib.Bag"), "TestLib", "Bag",
-            flags: TypeRecordFlags.Frozen);
-
-        var engine = new ConcreteSpecializationEngine(db);
-        engine.IndexModuleConformances(CreateModuleWithConformer("TestLib", "TestLib.ConcreteItem", "TestLib.Processable"));
-
-        var typeDecl = CreateGenericStructWithContainerProperty(
-            "Bag", "items", "TestLib.Processable",
-            new NamedTypeSpec("TestLib.TypedBag", new NamedTypeSpec("τ_0_0")));
-        var context = new ModuleEmissionContext();
-
-        ConcreteProtocolSpecializationEmitter.EmitConcreteSpecializationsForGenericParent(
-            new CSharpWriter(new StringWriter()), new SwiftWriter(new StringWriter()),
-            typeDecl, db, context, engine, NullLogger.Instance);
 
         var getterSymbols = context.WrapperSymbolOwners.Where(e => e.Key.StartsWith("SBW_CSM_", StringComparison.Ordinal)).ToList();
         Assert.NotEmpty(getterSymbols);
@@ -2114,7 +2067,7 @@ public class ConcreteSpecializationEngineTests
     }
 
     [Fact]
-    public void EmitConcreteSpecializations_ParentOnlyAsyncMethod_TcsCarriesRunContinuationsAsynchronously()
+    public void EmitConcreteSpecializations_ParentOnlyAsyncMethod_LeasesSelfAndWiresCancellationAndContinuation()
     {
         // Finding 39: the parent-only async CSM specialization is the one async TCS site that
         // historically lacked TaskCreationOptions.RunContinuationsAsynchronously. Without it the
@@ -2146,6 +2099,8 @@ public class ConcreteSpecializationEngineTests
             csWriter, swiftWriter, typeDecl, db, new ModuleEmissionContext(), engine, NullLogger.Instance);
 
         var cs = csOutput.ToString();
+        var swift = swiftOutput.ToString();
+
         // The parent-only async overload must have been emitted...
         Assert.Contains("global::System.Threading.Tasks.TaskCompletionSource<", cs);
         // ...and every TaskCompletionSource it allocates must carry the flag.
@@ -2153,78 +2108,6 @@ public class ConcreteSpecializationEngineTests
         {
             Assert.Contains("global::System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously", line);
         }
-    }
-
-    [Fact]
-    public void EmitConcreteSpecializations_ParentOnlyAsyncMethod_WiresCancellationToken()
-    {
-        // S13 Pillar E (CSM cancellation gap): the parent-only async CSM specialization historically
-        // had NO cancellation — only RunContinuationsAsynchronously. It now mirrors the live method
-        // emitters' registration blocks: a trailing CancellationToken parameter, a _sbwCancelKey from
-        // the registry, a token-registration that calls SBW_CancelTask, and the SBW_CancelTask /
-        // SBW_UnregisterTask P/Invokes hosted in the extension class. Red before the wiring landed.
-        var db = new ResolvingTypeDatabase { AsyncLibraryName = "SwiftBindings" };
-        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.Int"), "System", "Int64");
-
-        var engine = new ConcreteSpecializationEngine(db);
-
-        var typeDecl = CreateGenericStructWithParentOnlyAsyncMethod(
-            "Producer", "produce", "SwiftBindingsTestLib.AsyncBagItem", "Swift.Int");
-
-        var csOutput = new StringWriter();
-        var swiftOutput = new StringWriter();
-        var csWriter = new CSharpWriter(csOutput);
-        var swiftWriter = new SwiftWriter(swiftOutput);
-
-        ConcreteProtocolSpecializationEmitter.EmitConcreteSpecializationsForGenericParent(
-            csWriter, swiftWriter, typeDecl, db, new ModuleEmissionContext(), engine, NullLogger.Instance);
-
-        var cs = csOutput.ToString();
-        var swift = swiftOutput.ToString();
-
-        // C#: trailing defaulted CancellationToken on the public method, registry key, token
-        // registration that cancels the suspended producer, and both registry P/Invokes.
-        Assert.Contains("global::System.Threading.CancellationToken cancellationToken = default", cs);
-        Assert.Contains("SwiftAsyncCancellation.NextCancelKey()", cs);
-        Assert.Contains("cancellationToken.Register(", cs);
-        Assert.Contains("SBW_CancelTask(", cs);
-        Assert.Contains("SBW_UnregisterTask(", cs);
-
-        // Swift: the @_cdecl wrapper takes the cancelKey and registers/assigns the launched Task.
-        Assert.Contains("_ cancelKey: Swift.Int64", swift);
-        Assert.Contains("_sbwRegisterTask(cancelKey, _entry)", swift);
-        Assert.Contains("if _sbwAssignTask(_entry, _sbwLaunchedTask) { _sbwLaunchedTask.cancel() }", swift);
-    }
-
-    /// <summary>
-    /// The receiver's native storage is read synchronously — the Swift wrapper copies
-    /// <c>self_.pointee</c> into a local before it launches its Task — but the managed side used to
-    /// hand that pointer over as a raw <c>IntPtr</c> snapshot taken before the call. Nothing then
-    /// held the receiver's handle for the duration of the entry, so a <c>Dispose()</c> on another
-    /// thread could run the value witness destroy while the wrapper was mid-read. Declaring the
-    /// parameter as a <c>SafeHandle</c> puts the P/Invoke marshaller's lease around the call, which
-    /// is exactly as long as anyone reads through the pointer.
-    /// </summary>
-    [Fact]
-    public void EmitConcreteSpecializations_ParentOnlyAsyncMethod_SelfArgIsLeasedForTheSynchronousEntry()
-    {
-        var db = new ResolvingTypeDatabase { AsyncLibraryName = "SwiftBindings" };
-        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.Int"), "System", "Int64");
-
-        var engine = new ConcreteSpecializationEngine(db);
-
-        var typeDecl = CreateGenericStructWithParentOnlyAsyncMethod(
-            "Producer", "produce", "SwiftBindingsTestLib.AsyncBagItem", "Swift.Int");
-
-        var csOutput = new StringWriter();
-        var swiftOutput = new StringWriter();
-        var csWriter = new CSharpWriter(csOutput);
-        var swiftWriter = new SwiftWriter(swiftOutput);
-
-        ConcreteProtocolSpecializationEmitter.EmitConcreteSpecializationsForGenericParent(
-            csWriter, swiftWriter, typeDecl, db, new ModuleEmissionContext(), engine, NullLogger.Instance);
-
-        var cs = csOutput.ToString();
 
         // The receiver crosses as a leased handle, and the argument is the live SafeHandle rather
         // than a value read out of it before the call.
@@ -2232,38 +2115,8 @@ public class ConcreteSpecializationEngineTests
         Assert.Contains("self.Payload", cs);
         // The unleased snapshot must be gone from every specialization entry.
         Assert.DoesNotContain("IntPtr self_", cs);
-    }
 
-    [Fact]
-    public void EmitConcreteSpecializations_ParentOnlyAsyncMethod_PreCancelledTokenShortCircuitsWithoutLaunch()
-    {
-        // Pre-cancel short-circuit: launching the Swift producer on an ALREADY-cancelled token
-        // spins up the reverse-P/Invoke completion callback on a foreign Swift-concurrency executor
-        // thread whose managed transition races the main-thread OperationCanceledException unwind —
-        // the Mono arm64 JIT unwinder then walks a mis-tagged LMF and SIGSEGVs (the deterministic
-        // sim crash this fix closes). The parent-only async CSM specialization was the sole async
-        // emitter that did NOT short-circuit here; the live emitters (WrapperEmitter.Async,
-        // AsyncMethodGenericBridgeEmitter, CrossModuleExtensionEmitter) all do. This asserts the
-        // guard is emitted, returns Task.FromCanceled<Int64> for the value shape, and sits BEFORE
-        // any TCS/GCHandle allocation so the no-launch path has nothing to clean up.
-        var db = new ResolvingTypeDatabase { AsyncLibraryName = "SwiftBindings" };
-        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.Int"), "System", "Int64");
-
-        var engine = new ConcreteSpecializationEngine(db);
-
-        var typeDecl = CreateGenericStructWithParentOnlyAsyncMethod(
-            "Producer", "produce", "SwiftBindingsTestLib.AsyncBagItem", "Swift.Int");
-
-        var csOutput = new StringWriter();
-        var swiftOutput = new StringWriter();
-        var csWriter = new CSharpWriter(csOutput);
-        var swiftWriter = new SwiftWriter(swiftOutput);
-
-        ConcreteProtocolSpecializationEmitter.EmitConcreteSpecializationsForGenericParent(
-            csWriter, swiftWriter, typeDecl, db, new ModuleEmissionContext(), engine, NullLogger.Instance);
-
-        var cs = csOutput.ToString();
-
+        // Pre-cancel avoids a callback racing exception unwinding through a mis-tagged Mono arm64 LMF.
         // The pre-cancel guard is present and returns a GENERIC cancelled task whose type argument
         // is EXACTLY the same T the TaskCompletionSource<T> uses — a plain generic-open assertion
         // (`FromCanceled<`) would pass even if the emitter cancelled to the wrong type, so pin the
@@ -2282,37 +2135,19 @@ public class ConcreteSpecializationEngineTests
         var tcsIndex = cs.IndexOf("new global::System.Threading.Tasks.TaskCompletionSource<", System.StringComparison.Ordinal);
         Assert.True(guardIndex >= 0 && tcsIndex >= 0, "expected both the pre-cancel guard and a TCS allocation in the output");
         Assert.True(guardIndex < tcsIndex, "pre-cancel guard must be emitted before the TaskCompletionSource allocation");
-    }
 
-    [Fact]
-    public void EmitConcreteSpecializations_ParentOnlyAsyncVoidMethod_PreCancelledTokenShortCircuitsWithNonGenericFromCanceled()
-    {
-        // Void-return sibling of the pre-cancel short-circuit (the DonateAfterDelayAsync/void shape
-        // where the deterministic crash was observed). A void parent-only async method must emit the
-        // guard with a NON-generic Task.FromCanceled(...) — the value shape uses Task.FromCanceled<T>.
-        var db = new ResolvingTypeDatabase { AsyncLibraryName = "SwiftBindings" };
+        // C#: trailing defaulted CancellationToken on the public method, registry key, token
+        // registration that cancels the suspended producer, and both registry P/Invokes.
+        Assert.Contains("global::System.Threading.CancellationToken cancellationToken = default", cs);
+        Assert.Contains("SwiftAsyncCancellation.NextCancelKey()", cs);
+        Assert.Contains("cancellationToken.Register(", cs);
+        Assert.Contains("SBW_CancelTask(", cs);
+        Assert.Contains("SBW_UnregisterTask(", cs);
 
-        var engine = new ConcreteSpecializationEngine(db);
-
-        var voidMethod = CreateParentOnlyAsyncVoidMethodDecl(
-            "Donator", "donate", throws: false, withStringParam: false);
-        var typeDecl = CreateGenericStructWithParentOnlyAsyncVoidMethods(
-            "Donator", "SwiftBindingsTestLib.AsyncBagItem", voidMethod);
-
-        var csOutput = new StringWriter();
-        var swiftOutput = new StringWriter();
-        var csWriter = new CSharpWriter(csOutput);
-        var swiftWriter = new SwiftWriter(swiftOutput);
-
-        ConcreteProtocolSpecializationEmitter.EmitConcreteSpecializationsForGenericParent(
-            csWriter, swiftWriter, typeDecl, db, new ModuleEmissionContext(), engine, NullLogger.Instance);
-
-        var cs = csOutput.ToString();
-
-        Assert.Contains("if (cancellationToken.IsCancellationRequested)", cs);
-        Assert.Contains("return global::System.Threading.Tasks.Task.FromCanceled(cancellationToken);", cs);
-        // Void must NOT emit the generic overload.
-        Assert.DoesNotContain("Task.FromCanceled<", cs);
+        // Swift: the @_cdecl wrapper takes the cancelKey and registers/assigns the launched Task.
+        Assert.Contains("_ cancelKey: Swift.Int64", swift);
+        Assert.Contains("_sbwRegisterTask(cancelKey, _entry)", swift);
+        Assert.Contains("if _sbwAssignTask(_entry, _sbwLaunchedTask) { _sbwLaunchedTask.cancel() }", swift);
     }
 
     [Fact]
@@ -2370,6 +2205,11 @@ public class ConcreteSpecializationEngineTests
         // No result pointer is threaded into the wrapper, and no 2-arg success completion exists.
         Assert.DoesNotContain("_ resultPtr:", swift);
         Assert.Contains("await __self.donate()", swift);
+
+        Assert.Contains("if (cancellationToken.IsCancellationRequested)", cs);
+        Assert.Contains("return global::System.Threading.Tasks.Task.FromCanceled(cancellationToken);", cs);
+        // Void must NOT emit the generic overload.
+        Assert.DoesNotContain("Task.FromCanceled<", cs);
     }
 
     [Fact]
@@ -2639,58 +2479,23 @@ public class ConcreteSpecializationEngineTests
             ConcreteProtocolSpecializationEmitter.ComputePairingCount(specParams));
     }
 
-    [Fact]
-    public void InlineSwiftStructAllowlist_FoundationData_IsISwiftObjectEligibleForIndirectReturn()
+    [Theory]
+    [InlineData("Foundation.Data", true, "byte[]", ".ToByteArray()")]
+    [InlineData("Foundation.UUID", false, null, null)]
+    public void InlineSwiftStructAllowlist_ReportsWireEligibilityAndPublicProjection(
+        string swiftType, bool expectedSwiftObject, string? expectedPublicType, string? expectedSuffix)
     {
-        // Foundation.Data → Swift.Foundation.Data is an ISwiftObject inline struct, so a
-        // method whose generic return is specialized to Foundation.Data is allowed to use
-        // the indirect-result return path that allocates via `GetSwiftTypeSize<T>()`
-        // (constrained to `T : ISwiftObject`).
         var (isInline, isISwiftObject) = ConcreteProtocolSpecializationEmitter
-            .GetInlineSwiftStructIndirectReturnEligibilityForTesting("Foundation.Data");
-        Assert.True(isInline);
-        Assert.True(isISwiftObject);
-    }
-
-    [Fact]
-    public void InlineSwiftStructAllowlist_FoundationUUID_IsNotISwiftObjectAndRejectedForIndirectReturn()
-    {
-        // Foundation.UUID → System.Guid: System.Guid is unmanaged blittable (valid as a
-        // parameter via `(IntPtr)(&guid)`) but does NOT implement ISwiftObject. Emitting
-        // `SwiftMarshal.GetSwiftTypeSize<System.Guid>()` on the indirect-result path would
-        // fail the `T : ISwiftObject` constraint at compile time. The allowlist entry must
-        // record IsISwiftObject=false so the indirect-result-is-ISwiftObject gate in
-        // `CanEmitConcreteOverloadForPairing` rejects a generic-return UUID specialization
-        // upstream rather than producing uncompilable C#.
-        var (isInline, isISwiftObject) = ConcreteProtocolSpecializationEmitter
-            .GetInlineSwiftStructIndirectReturnEligibilityForTesting("Foundation.UUID");
-        Assert.True(isInline);
-        Assert.False(isISwiftObject);
-    }
-
-    [Fact]
-    public void InlineSwiftStructAllowlist_FoundationData_ProjectsPublicSurfaceToByteArray()
-    {
-        // A concrete CSM overload returning Foundation.Data must present `byte[]` on its public
-        // surface (a drop-in for the generic SB0001 stub it shadows) while the wire is still
-        // sized/marshaled on the ISwiftObject type. The projection metadata supplies the public
-        // type ("byte[]") and the marshal-to-public conversion suffix (".ToByteArray()").
+            .GetInlineSwiftStructIndirectReturnEligibilityForTesting(swiftType);
         var (publicType, suffix) = ConcreteProtocolSpecializationEmitter
-            .GetInlineSwiftStructReturnProjectionForTesting("Foundation.Data");
-        Assert.Equal("byte[]", publicType);
-        Assert.Equal(".ToByteArray()", suffix);
-    }
+            .GetInlineSwiftStructReturnProjectionForTesting(swiftType);
 
-    [Fact]
-    public void InlineSwiftStructAllowlist_FoundationUUID_HasNoDistinctPublicProjection()
-    {
-        // Foundation.UUID → System.Guid is its own idiomatic public surface; there is no
-        // separate projection type or conversion suffix, so both are null. (UUID is also
-        // ineligible for the indirect-return path per the eligibility test above.)
-        var (publicType, suffix) = ConcreteProtocolSpecializationEmitter
-            .GetInlineSwiftStructReturnProjectionForTesting("Foundation.UUID");
-        Assert.Null(publicType);
-        Assert.Null(suffix);
+        // The indirect-result path allocates through GetSwiftTypeSize<T>(), which requires
+        // ISwiftObject. Data implements it and projects to byte[]; UUID uses Guid directly.
+        Assert.True(isInline);
+        Assert.Equal(expectedSwiftObject, isISwiftObject);
+        Assert.Equal(expectedPublicType, publicType);
+        Assert.Equal(expectedSuffix, suffix);
     }
 
     private static TypeRecord MakeStructRecord(string moduleQualifiedName, TypeRecordFlags flags,

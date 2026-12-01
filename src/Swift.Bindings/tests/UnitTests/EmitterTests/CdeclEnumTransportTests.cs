@@ -21,82 +21,41 @@ namespace BindingsGeneration.Tests;
 /// </summary>
 public class CdeclEnumTransportTests
 {
+    // A throwing wrapper constructs its failure sentinel from this integer transport type.
     [Theory]
-    [InlineData("Swift.Int")]
-    [InlineData("Int")]
-    [InlineData("Swift.UInt")]
-    [InlineData("Swift.Int8")]
-    [InlineData("UInt8")]
-    [InlineData("Swift.Int16")]
-    [InlineData("UInt16")]
-    [InlineData("Swift.Int32")]
-    [InlineData("Int32")]
-    [InlineData("Swift.UInt32")]
-    [InlineData("Swift.Int64")]
-    [InlineData("UInt64")]
-    public void IntegralRawValue_CrossesAsItsOwnRawValue(string rawValueTypeName)
+    [InlineData("Swift.Int", true, "Swift.Int")]
+    [InlineData("Int", true, "Swift.Int")]
+    [InlineData("Swift.UInt", true, "Swift.UInt")]
+    [InlineData("Swift.Int8", true, "Swift.Int8")]
+    [InlineData("UInt8", true, "Swift.UInt8")]
+    [InlineData("Swift.Int16", true, "Swift.Int16")]
+    [InlineData("UInt16", true, "Swift.UInt16")]
+    [InlineData("Swift.Int32", true, "Swift.Int32")]
+    [InlineData("Int32", true, "Swift.Int32")]
+    [InlineData("Swift.UInt32", true, "Swift.UInt32")]
+    [InlineData("Swift.Int64", true, "Swift.Int64")]
+    [InlineData("UInt64", true, "Swift.UInt64")]
+    [InlineData("Swift.String", false, "Swift.Int32")]
+    [InlineData("String", false, "Swift.Int32")]
+    [InlineData("Swift.Bool", false, "Swift.Int32")]
+    [InlineData("Bool", false, "Swift.Int32")]
+    [InlineData("Swift.Double", false, "Swift.Int32")]
+    [InlineData("Double", false, "Swift.Int32")]
+    [InlineData("Swift.Float", false, "Swift.Int32")]
+    [InlineData("Float", false, "Swift.Int32")]
+    [InlineData(null, false, "Swift.Int32")]
+    [InlineData("", false, "Swift.Int32")]
+    public void EnumTransport_UsesAnIntegralRawValueOrTheCaseOrdinal(
+        string? rawName, bool crossesAsRawValue, string transportType)
     {
-        Assert.True(CdeclParamMapper.HasCdeclScalarRawValue(rawValueTypeName));
-        Assert.Equal(CdeclParamMapper.GetSwiftRawValueType(rawValueTypeName),
-            CdeclParamMapper.GetCdeclEnumTransportType(rawValueTypeName));
+        Assert.Equal(crossesAsRawValue, CdeclParamMapper.HasCdeclScalarRawValue(rawName));
+        Assert.Equal(transportType, CdeclParamMapper.GetCdeclEnumTransportType(rawName));
+        if (crossesAsRawValue)
+            Assert.Equal(CdeclParamMapper.GetSwiftRawValueType(rawName), transportType);
+        else
+            Assert.Equal(EnumHandler.GetSwiftScalarType(EnumHandler.GetCSharpEnumUnderlyingType(rawName)), transportType);
     }
 
-    /// <summary>
-    /// A raw value that is not a C-ABI integer is not what crosses: the managed enum carries the
-    /// case ordinal with an <c>int</c> underlying type, so the wrapper must transport that ordinal.
-    /// <c>String</c> appears in both spellings because the module-qualified one is what the parser
-    /// actually produces, and an unqualified-only exclusion is how this rule was first missed.
-    /// </summary>
-    [Theory]
-    [InlineData("Swift.String")]
-    [InlineData("String")]
-    [InlineData("Swift.Bool")]
-    [InlineData("Bool")]
-    [InlineData("Swift.Double")]
-    [InlineData("Double")]
-    [InlineData("Swift.Float")]
-    [InlineData("Float")]
-    public void NonIntegralRawValue_CrossesAsTheCaseOrdinal(string rawValueTypeName)
-    {
-        Assert.False(CdeclParamMapper.HasCdeclScalarRawValue(rawValueTypeName));
-
-        var expected = EnumHandler.GetSwiftScalarType(
-            EnumHandler.GetCSharpEnumUnderlyingType(rawValueTypeName));
-        Assert.Equal(expected, CdeclParamMapper.GetCdeclEnumTransportType(rawValueTypeName));
-    }
-
-    /// <summary>A tag-only enum has no raw value at all and also crosses as the case ordinal.</summary>
-    [Theory]
-    [InlineData(null)]
-    [InlineData("")]
-    public void NoRawValue_CrossesAsTheCaseOrdinal(string? rawValueTypeName)
-    {
-        Assert.False(CdeclParamMapper.HasCdeclScalarRawValue(rawValueTypeName));
-
-        var expected = EnumHandler.GetSwiftScalarType(
-            EnumHandler.GetCSharpEnumUnderlyingType(rawValueTypeName));
-        Assert.Equal(expected, CdeclParamMapper.GetCdeclEnumTransportType(rawValueTypeName));
-    }
-
-    /// <summary>
-    /// The transport type must be integer-literal expressible for every input, because the
-    /// throwing wrapper's catch block spells its sentinel as <c>{transport}(0)</c>.
-    /// </summary>
-    [Theory]
-    [InlineData("Swift.String")]
-    [InlineData("Swift.Bool")]
-    [InlineData("Swift.Double")]
-    [InlineData("Swift.Int32")]
-    [InlineData(null)]
-    public void TransportType_IsAlwaysAnIntegerType(string? rawValueTypeName)
-    {
-        var transport = CdeclParamMapper.GetCdeclEnumTransportType(rawValueTypeName);
-        Assert.Contains(transport, new[]
-        {
-            "Swift.Int", "Swift.UInt", "Swift.Int8", "Swift.UInt8", "Swift.Int16", "Swift.UInt16",
-            "Swift.Int32", "Swift.UInt32", "Swift.Int64", "Swift.UInt64"
-        });
-    }
     [Theory]
     [InlineData("Int", false, true, true)]
     [InlineData("Swift.Int32", false, true, true)]

@@ -24,7 +24,7 @@ public class GeneratedLocalNameCollisionEmitterTests
     [InlineData("returnMetadata")]
     [InlineData("swiftIndirectResult")]
     [InlineData("success")]
-    public void ParameterSpelledLikeAFixedBodyLocal_EmitsDistinctDeclarations(string parameterName)
+    public void ParameterSpelledLikeAFixedBodyLocal_KeepsItsNameAndMovesTheLocal(string parameterName)
     {
         var cs = EmitInstanceMethod(parameterName, isAsync: false);
 
@@ -34,18 +34,8 @@ public class GeneratedLocalNameCollisionEmitterTests
         // exactly as many locals as the member that collides with nothing.
         var control = EmitInstanceMethod("count", isAsync: false);
         Assert.Equal(DeclaredLocals(control).Count, DeclaredLocals(cs).Count);
-    }
 
-    [Theory]
-    [InlineData("returnMetadata")]
-    [InlineData("swiftIndirectResult")]
-    [InlineData("success")]
-    public void ParameterSpelledLikeAFixedBodyLocal_ParameterIsNotTheOneThatMoves(string parameterName)
-    {
-        // The user-facing name is part of the public surface, so it must never be the identifier
-        // that gets escaped — the generated local is.
-        var cs = EmitInstanceMethod(parameterName, isAsync: false);
-
+        // The public parameter keeps its name; the generated declaration takes a different one.
         Assert.Contains(parameterName, PublicSignatureParameterNames(cs, "Compute"));
         Assert.DoesNotContain(parameterName, DeclaredLocals(cs));
     }

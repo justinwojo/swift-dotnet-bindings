@@ -13,59 +13,23 @@ public class EnumExtractionTests
     #region EnumDecl.GetCaseTag Tests
 
     [Fact]
-    public void GetCaseTag_PayloadCaseFirst_ReturnsZero()
+    public void MixedEnum_PartitionsCasesAndAssignsSequentialTags()
     {
-        var enumDecl = CreateEnumDeclWithMixedCases();
-        var payloadCase = enumDecl.Cases.First(c => c.HasAssociatedValues);
+        var declaration = CreateEnumDeclWithMixedCases();
 
-        var tag = enumDecl.GetCaseTag(payloadCase);
-
-        Assert.Equal(0, tag);
-    }
-
-    [Fact]
-    public void GetCaseTag_NoPayloadCaseAfterPayload_ReturnsPayloadCount()
-    {
-        var enumDecl = CreateEnumDeclWithMixedCases();
-        var payloadCases = enumDecl.Cases.Where(c => c.HasAssociatedValues).ToList();
-        var noPayloadCase = enumDecl.Cases.First(c => !c.HasAssociatedValues);
-
-        var tag = enumDecl.GetCaseTag(noPayloadCase);
-
-        Assert.Equal(payloadCases.Count, tag);
-    }
-
-    [Fact]
-    public void GetCaseTag_MultiplePayloadCases_ReturnsDeclarationOrder()
-    {
-        var enumDecl = CreateEnumDeclWithMixedCases();
-        var payloadCases = enumDecl.Cases.Where(c => c.HasAssociatedValues).ToList();
-
-        for (int i = 0; i < payloadCases.Count; i++)
-        {
-            var tag = enumDecl.GetCaseTag(payloadCases[i]);
-            Assert.Equal(i, tag);
-        }
-    }
-
-    [Fact]
-    public void GetCaseTag_MultipleNoPayloadCases_ReturnsCorrectOffsets()
-    {
-        var enumDecl = CreateEnumDeclWithMixedCases();
-        var payloadCount = enumDecl.Cases.Count(c => c.HasAssociatedValues);
-        var noPayloadCases = enumDecl.Cases.Where(c => !c.HasAssociatedValues).ToList();
-
-        for (int i = 0; i < noPayloadCases.Count; i++)
-        {
-            var tag = enumDecl.GetCaseTag(noPayloadCases[i]);
-            Assert.Equal(payloadCount + i, tag);
-        }
+        Assert.Equal(new[] { "dataLoadingFailed", "decoderNotRegistered" },
+            declaration.PayloadCases.Select(value => value.Name));
+        Assert.Equal(new[] { "dataMissingInCache", "dataIsEmpty" },
+            declaration.NoPayloadCases.Select(value => value.Name));
+        Assert.Equal(new[] { ("dataLoadingFailed", 0), ("decoderNotRegistered", 1), ("dataMissingInCache", 2), ("dataIsEmpty", 3) },
+            declaration.Cases.Select(value => (value.Name, declaration.GetCaseTag(value))));
     }
 
     [Fact]
     public void GetCaseTag_AllPayloadCases_SequentialTags()
     {
         var enumDecl = CreateEnumWithOnlyPayloadCases();
+        Assert.Empty(enumDecl.NoPayloadCases);
 
         for (int i = 0; i < enumDecl.Cases.Count; i++)
         {
@@ -78,6 +42,7 @@ public class EnumExtractionTests
     public void GetCaseTag_AllNoPayloadCases_SequentialTags()
     {
         var enumDecl = CreateEnumWithOnlyNoPayloadCases();
+        Assert.Empty(enumDecl.PayloadCases);
 
         for (int i = 0; i < enumDecl.Cases.Count; i++)
         {
@@ -95,52 +60,6 @@ public class EnumExtractionTests
         var tag = enumDecl.GetCaseTag(foreignCase);
 
         Assert.Equal(-1, tag);
-    }
-
-    #endregion
-
-    #region EnumDecl Helper Properties Tests
-
-    [Fact]
-    public void PayloadCases_ReturnsOnlyCasesWithAssociatedValues()
-    {
-        var enumDecl = CreateEnumDeclWithMixedCases();
-
-        var payloadCases = enumDecl.PayloadCases.ToList();
-
-        Assert.All(payloadCases, c => Assert.True(c.HasAssociatedValues));
-        Assert.Equal(2, payloadCases.Count);
-    }
-
-    [Fact]
-    public void NoPayloadCases_ReturnsOnlyCasesWithoutAssociatedValues()
-    {
-        var enumDecl = CreateEnumDeclWithMixedCases();
-
-        var noPayloadCases = enumDecl.NoPayloadCases.ToList();
-
-        Assert.All(noPayloadCases, c => Assert.False(c.HasAssociatedValues));
-        Assert.Equal(2, noPayloadCases.Count);
-    }
-
-    [Fact]
-    public void PayloadCases_EmptyWhenNoPayloadCases()
-    {
-        var enumDecl = CreateEnumWithOnlyNoPayloadCases();
-
-        var payloadCases = enumDecl.PayloadCases.ToList();
-
-        Assert.Empty(payloadCases);
-    }
-
-    [Fact]
-    public void NoPayloadCases_EmptyWhenAllPayloadCases()
-    {
-        var enumDecl = CreateEnumWithOnlyPayloadCases();
-
-        var noPayloadCases = enumDecl.NoPayloadCases.ToList();
-
-        Assert.Empty(noPayloadCases);
     }
 
     #endregion

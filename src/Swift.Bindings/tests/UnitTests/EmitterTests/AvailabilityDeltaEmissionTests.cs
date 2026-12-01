@@ -48,23 +48,21 @@ public class AvailabilityDeltaEmissionTests
         Assert.Equal("@available(iOS 17.0, *)" + Environment.NewLine, Emit(member, enclosing));
     }
 
-    [Fact]
-    public void EmitSwiftAvailabilityDelta_ExtensionAlreadyCoversMember_EmitsNothing()
+    [Theory]
+    [InlineData(null, "16.0", null)]
+    [InlineData("14.0", "16.0", null)]
+    [InlineData("10.0", "9.0", "10.0")] // Numeric order differs from text order.
+    [InlineData("17.0", null, "17.0")]
+    public void EmitSwiftAvailabilityDelta_EmitsOnlyTheAdditionalIOSFloor(
+        string? memberVersion, string? enclosingVersion, string? expectedVersion)
     {
-        var member = new List<AvailabilityAnnotation> { Ann("iOS", "16.0") };
-        var enclosing = new List<AvailabilityAnnotation> { Ann("iOS", "16.0") };
+        var member = memberVersion is null ? null : new[] { Ann("iOS", memberVersion) };
+        var enclosing = enclosingVersion is null ? null : new[] { Ann("iOS", enclosingVersion) };
+        var expected = expectedVersion is null
+            ? string.Empty
+            : $"@available(iOS {expectedVersion}, *)" + Environment.NewLine;
 
-        Assert.Equal(string.Empty, Emit(member, enclosing));
-    }
-
-    [Fact]
-    public void EmitSwiftAvailabilityDelta_UngatedMember_EmitsNothing()
-    {
-        // The overwhelming majority of witnesses. Emitting the extension's own floor back onto
-        // every one of them would restate it thousands of times for no behavioural gain.
-        var enclosing = new List<AvailabilityAnnotation> { Ann("iOS", "16.0") };
-
-        Assert.Equal(string.Empty, Emit(null, enclosing));
+        Assert.Equal(expected, Emit(member, enclosing));
     }
 
     [Fact]
@@ -76,40 +74,6 @@ public class AvailabilityDeltaEmissionTests
         var enclosing = new List<AvailabilityAnnotation> { Ann("iOS", "16.0") };
 
         Assert.Equal("@available(visionOS 1.0, *)" + Environment.NewLine, Emit(member, enclosing));
-    }
-
-    [Fact]
-    public void EmitSwiftAvailabilityDelta_MixedPlatforms_EmitsOnlyTheUncoveredOnes()
-    {
-        var member = new List<AvailabilityAnnotation>
-        {
-            Ann("iOS", "17.0"),     // newer than the extension — needed
-            Ann("macOS", "13.0"),   // same as the extension — redundant
-        };
-        var enclosing = new List<AvailabilityAnnotation> { Ann("iOS", "16.0"), Ann("macOS", "13.0") };
-
-        Assert.Equal("@available(iOS 17.0, *)" + Environment.NewLine, Emit(member, enclosing));
-    }
-
-    [Fact]
-    public void EmitSwiftAvailabilityDelta_MemberOlderThanExtension_EmitsNothing()
-    {
-        // Swift rejects a member declared MORE available than the extension enclosing it, and
-        // the floor is already guaranteed anyway. Never emit a lower floor.
-        var member = new List<AvailabilityAnnotation> { Ann("iOS", "14.0") };
-        var enclosing = new List<AvailabilityAnnotation> { Ann("iOS", "16.0") };
-
-        Assert.Equal(string.Empty, Emit(member, enclosing));
-    }
-
-    [Fact]
-    public void EmitSwiftAvailabilityDelta_VersionsCompareNumerically_NotLexicographically()
-    {
-        // "9.0" is older than "10.0" despite sorting after it as text.
-        var member = new List<AvailabilityAnnotation> { Ann("iOS", "10.0") };
-        var enclosing = new List<AvailabilityAnnotation> { Ann("iOS", "9.0") };
-
-        Assert.Equal("@available(iOS 10.0, *)" + Environment.NewLine, Emit(member, enclosing));
     }
 
     // --- The two readers agree ---
@@ -135,14 +99,6 @@ public class AvailabilityDeltaEmissionTests
 
         Assert.Equal(string.Empty, WrapperEmitterHelpers.BuildBranchAvailabilityGuard(inner, enclosing));
         Assert.Equal(string.Empty, Emit(inner, enclosing));
-    }
-
-    [Fact]
-    public void EmitSwiftAvailabilityDelta_NoEnclosingAvailability_EmitsEveryMemberFloor()
-    {
-        var member = new List<AvailabilityAnnotation> { Ann("iOS", "17.0") };
-
-        Assert.Equal("@available(iOS 17.0, *)" + Environment.NewLine, Emit(member, null));
     }
 
     // --- Runtime-support floors: the binding's need, not the library's declaration ---

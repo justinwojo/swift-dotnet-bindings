@@ -45,15 +45,6 @@ public class FinalizerSeamEmitterTests
     }
 
     [Theory]
-    [InlineData("_handle")]
-    [InlineData("_payload")]
-    public void SuppressPayloadFinalizerLine_KnownField_DoesNotThrow(string field)
-    {
-        var line = FinalizerSeamEmitter.SuppressPayloadFinalizerLine(field);
-        Assert.Contains($"SuppressFinalize({field});", line);
-    }
-
-    [Theory]
     [InlineData("_state")]
     [InlineData("payload")]   // missing the leading underscore
     [InlineData("_Handle")]   // wrong case

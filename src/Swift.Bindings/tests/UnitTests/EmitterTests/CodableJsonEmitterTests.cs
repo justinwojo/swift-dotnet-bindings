@@ -100,61 +100,22 @@ public class CodableJsonEmitterTests
     }
 
 
-    [Fact]
-    public void ShouldEmit_FrozenStructProjectedAsClass_ReturnsFalse()
+    [Theory]
+    [InlineData("Forecast", true, false, true, "Encodable", "Decodable", false)]
+    [InlineData("Cached", true, false, true, "Codable", null, false)]
+    [InlineData("Loose", false, false, true, "Encodable", "Decodable", true)]
+    [InlineData("Forecast", true, true, true, "Encodable", "Decodable", false)]
+    [InlineData("Outbound", false, false, true, "Encodable", null, false)]
+    [InlineData("Inbound", false, false, true, "Decodable", null, false)]
+    [InlineData("Bare", true, false, false, "Codable", null, false)]
+    public void ShouldEmit_RequiresCodableAndAnOpaqueClassProjection(
+        string name, bool frozen, bool generic, bool projectedAsClass,
+        string conformance, string? secondConformance, bool expected)
     {
-        // Frozen + class-projected = ClassWithBufferStruct. It exposes `_payload` + `PayloadBuffer<Buffer>`
-        // but NOT `_payloadSize` / `NewFromPayloadCore`, so the decode factory cannot construct an
-        // instance. JSON is only emitted for ClassWithOpaquePayload (non-frozen).
-        var s = MakeStructDecl("Forecast", isFrozen: true, conformances: new[] { "Encodable", "Decodable" });
-        Assert.False(CodableJsonEmitter.ShouldEmit(s, isProjectedAsClass: true));
-    }
+        var conformances = secondConformance is null ? new[] { conformance } : new[] { conformance, secondConformance };
+        var type = MakeStructDecl(name, isFrozen: frozen, conformances: conformances, generic: generic);
 
-    [Fact]
-    public void ShouldEmit_FrozenStructWithCodableAlias_ReturnsFalse()
-    {
-        // Same ClassWithBufferStruct exclusion when the conformance is reported via the `Codable` alias.
-        var s = MakeStructDecl("Cached", isFrozen: true, conformances: new[] { "Codable" });
-        Assert.False(CodableJsonEmitter.ShouldEmit(s, isProjectedAsClass: true));
-    }
-
-    [Fact]
-    public void ShouldEmit_NonFrozenStructProjectedAsClass_ReturnsTrue()
-    {
-        // Non-frozen + class-projected = ClassWithOpaquePayload (NonFrozenStructHandler), which emits
-        // the full _payload / NewFromPayloadCore / _payloadSize trio the decoder relies on.
-        var s = MakeStructDecl("Loose", isFrozen: false, conformances: new[] { "Encodable", "Decodable" });
-        Assert.True(CodableJsonEmitter.ShouldEmit(s, isProjectedAsClass: true));
-    }
-
-    [Fact]
-    public void ShouldEmit_GenericStruct_ReturnsFalse()
-    {
-        // Generic Codable types (closed-instantiation) are not yet supported and should not emit JSON helpers.
-        var s = MakeStructDecl("Forecast", isFrozen: true, conformances: new[] { "Encodable", "Decodable" }, generic: true);
-        Assert.False(CodableJsonEmitter.ShouldEmit(s, isProjectedAsClass: true));
-    }
-
-    [Fact]
-    public void ShouldEmit_OnlyEncodable_ReturnsFalse()
-    {
-        var s = MakeStructDecl("Outbound", isFrozen: false, conformances: new[] { "Encodable" });
-        Assert.False(CodableJsonEmitter.ShouldEmit(s, isProjectedAsClass: true));
-    }
-
-    [Fact]
-    public void ShouldEmit_OnlyDecodable_ReturnsFalse()
-    {
-        var s = MakeStructDecl("Inbound", isFrozen: false, conformances: new[] { "Decodable" });
-        Assert.False(CodableJsonEmitter.ShouldEmit(s, isProjectedAsClass: true));
-    }
-
-    [Fact]
-    public void ShouldEmit_StructProjection_ReturnsFalse()
-    {
-        // Pure-struct projection (no _payload) is not yet supported — only class projection is handled.
-        var s = MakeStructDecl("Bare", isFrozen: true, conformances: new[] { "Codable" });
-        Assert.False(CodableJsonEmitter.ShouldEmit(s, isProjectedAsClass: false));
+        Assert.Equal(expected, CodableJsonEmitter.ShouldEmit(type, isProjectedAsClass: projectedAsClass));
     }
 
     [Fact]

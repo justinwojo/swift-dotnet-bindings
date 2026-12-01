@@ -114,69 +114,20 @@ public class ClosureDelegateTypeParityTests
     private static NamedTypeSpec Named(string name, params TypeSpec[] generics)
         => generics.Length == 0 ? new NamedTypeSpec(name) : new NamedTypeSpec(name, generics);
 
-    // ─── The reported divergences ───
-
-    /// <summary>
-    /// `(Result&lt;ParityPayload?, any Error&gt;) -> Void`. The failure arm is where the two
-    /// translators split: one spelled it as the raw existential carrier, the other as the well-known
-    /// `Swift.Error` mapping, so the stored `Action&lt;SwiftResult&lt;…, ExistentialContainer1&gt;&gt;`
-    /// was recovered as `Action&lt;SwiftResult&lt;…, AnyError&gt;&gt;`.
-    /// </summary>
-    [Fact]
-    public void ResultOfOptionalClass_PublicTypeMatchesCastTarget()
+    // Result's failure arm can be spelled as an existential carrier or Swift.Error.
+    // Container positions can disagree on a public interface vs a Swift carrier.
+    [Theory]
+    [InlineData("Swift.Result<Swift.Optional<" + PayloadClass + ">, Swift.Error>", null)]
+    [InlineData("Swift.Result<" + PayloadClass + ", Swift.Error>", null)]
+    [InlineData("Swift.Array<Swift.Double>", null)]
+    [InlineData("Swift.Array<" + PointStruct + ">", null)]
+    [InlineData("Swift.Double", "Swift.Array<Swift.Double>")]
+    [InlineData("Swift.Dictionary<Swift.String, Swift.Int32>", null)]
+    [InlineData(null, null)] // No-argument, no-return Action.
+    public void ClosureDelegate_PublicTypeMatchesTheTrampolineCastTarget(string? argument, string? result)
         => AssertPublicTypeMatchesCastTarget(Closure(
-            Named("Swift.Result", Named("Swift.Optional", Named(PayloadClass)), Named("Swift.Error")),
-            null));
-
-    /// <summary>
-    /// The non-optional success arm of the same shape. Only the failure arm carries the divergence,
-    /// so this pins that the fix did not narrow to the Optional-wrapped case.
-    /// </summary>
-    [Fact]
-    public void ResultOfClass_PublicTypeMatchesCastTarget()
-        => AssertPublicTypeMatchesCastTarget(Closure(
-            Named("Swift.Result", Named(PayloadClass), Named("Swift.Error")),
-            null));
-
-    /// <summary>
-    /// `([Double]) -> Void`. The array argument resolved to the idiomatic collection interface on the
-    /// public side and to the Swift array carrier in the trampoline.
-    /// </summary>
-    [Fact]
-    public void ArrayArgument_PublicTypeMatchesCastTarget()
-        => AssertPublicTypeMatchesCastTarget(Closure(
-            Named("Swift.Array", Named("Swift.Double")),
-            null));
-
-    /// <summary>The struct-element variant of the same argument shape.</summary>
-    [Fact]
-    public void StructArrayArgument_PublicTypeMatchesCastTarget()
-        => AssertPublicTypeMatchesCastTarget(Closure(
-            Named("Swift.Array", Named(PointStruct)),
-            null));
-
-    /// <summary>
-    /// `(Double) -> [Double]`. Return position rather than argument position — a separate arm of the
-    /// same divergence, and the one an emitter patch used to re-sync per-case.
-    /// </summary>
-    [Fact]
-    public void ArrayReturn_PublicTypeMatchesCastTarget()
-        => AssertPublicTypeMatchesCastTarget(Closure(
-            Named("Swift.Double"),
-            Named("Swift.Array", Named("Swift.Double"))));
-
-    /// <summary>
-    /// `([String: Int32]) -> Void`. The dictionary counterpart, whose divergence was worse than a
-    /// mismatch: the public side named `IDictionary`, an interface `SwiftDictionary` does not even
-    /// implement.
-    /// </summary>
-    [Fact]
-    public void DictionaryArgument_PublicTypeMatchesCastTarget()
-        => AssertPublicTypeMatchesCastTarget(Closure(
-            Named("Swift.Dictionary", Named("Swift.String"), Named("Swift.Int32")),
-            null));
-
-    // ─── Controls ───
+            argument is null ? null : TypeSpecParser.Parse(argument),
+            result is null ? null : TypeSpecParser.Parse(result)));
 
     /// <summary>
     /// A shape the two translators always agreed on. Without it, a change that made BOTH sides
@@ -187,11 +138,6 @@ public class ClosureDelegateTypeParityTests
         => AssertPublicTypeMatchesCastTarget(Closure(
             Named("Swift.Int32"),
             Named("Swift.Double")));
-
-    /// <summary>A no-argument, no-return closure — the degenerate `Action`.</summary>
-    [Fact]
-    public void VoidClosure_PublicTypeMatchesCastTarget()
-        => AssertPublicTypeMatchesCastTarget(Closure(null, null));
 
     // ─── inout closure arguments ride the cdecl route, and only that route ───
 

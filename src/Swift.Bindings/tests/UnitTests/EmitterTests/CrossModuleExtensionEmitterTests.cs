@@ -40,7 +40,7 @@ public class CrossModuleExtensionEmitterTests
     #region Emit: extension method from current module → emits class
 
     [Fact]
-    public void Emit_ExtensionMethodFromCurrentModule_EmitsExtensionClass()
+    public void Emit_CurrentModuleExtension_GeneratesPublicAndNativeMethodsClasses()
     {
         var (csWriter, swiftWriter, csOutput, moduleDecl, classDecl, conductor, env) = CreateSetup();
 
@@ -50,9 +50,13 @@ public class CrossModuleExtensionEmitterTests
         CrossModuleExtensionEmitter.Emit(csWriter, swiftWriter, classDecl, moduleDecl, conductor, env, Logger);
 
         var result = csOutput.ToString();
+
         Assert.Contains("public static partial class", result);
         Assert.Contains("TestModuleExtensions", result);
         Assert.Contains("Extension methods for", result);
+
+        Assert.Contains("NativeMethods", result);
+        Assert.Contains("LibraryImport", result);
     }
 
     #endregion
@@ -158,11 +162,11 @@ public class CrossModuleExtensionEmitterTests
     #region Emit: property extension
 
     [Fact]
-    public void Emit_PropertyExtension_EmitsGetMethod()
+    public void Emit_PropertyExtension_ProjectsGetterWithSwiftConventionImport()
     {
         var (csWriter, swiftWriter, csOutput, moduleDecl, classDecl, conductor, env) = CreateSetup();
 
-        var ownerModuleDecl = CreateFullModuleDecl("TestModule");
+        var ownerModuleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var getterMethod = CreateMethodDecl("get_count", "TestModule", classDecl,
             mangledName: "$s10TestModule5count_getter");
         getterMethod.IsAccessor = true;
@@ -183,7 +187,12 @@ public class CrossModuleExtensionEmitterTests
         CrossModuleExtensionEmitter.Emit(csWriter, swiftWriter, classDecl, moduleDecl, conductor, env, Logger);
 
         var result = csOutput.ToString();
+
         Assert.Contains("GetCount", result);
+
+        // Property getter P/Invoke must use CallConvSwift (see method test comment)
+        Assert.Contains("CallConvSwift", result);
+        Assert.DoesNotContain("CallConvCdecl", result);
     }
 
     [Fact]
@@ -191,7 +200,7 @@ public class CrossModuleExtensionEmitterTests
     {
         var (csWriter, swiftWriter, csOutput, moduleDecl, classDecl, conductor, env) = CreateSetup();
 
-        var ownerModuleDecl = CreateFullModuleDecl("TestModule");
+        var ownerModuleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var property = new PropertyDecl
         {
             Name = "shared",
@@ -213,20 +222,6 @@ public class CrossModuleExtensionEmitterTests
     #endregion
 
     #region Emit: NativeMethods nested class
-
-    [Fact]
-    public void Emit_WithMembers_EmitsNativeMethodsClass()
-    {
-        var (csWriter, swiftWriter, csOutput, moduleDecl, classDecl, conductor, env) = CreateSetup();
-
-        classDecl.Methods.Add(CreateMethodDecl("customAction", "TestModule", classDecl));
-
-        CrossModuleExtensionEmitter.Emit(csWriter, swiftWriter, classDecl, moduleDecl, conductor, env, Logger);
-
-        var result = csOutput.ToString();
-        Assert.Contains("NativeMethods", result);
-        Assert.Contains("LibraryImport", result);
-    }
 
     #endregion
 
@@ -371,37 +366,6 @@ public class CrossModuleExtensionEmitterTests
         var swift = swiftOutput.ToString();
         Assert.Contains("@_cdecl", swift); // sanity: the trampoline actually emitted
         Assert.Equal(expectMainActor, swift.Contains("@MainActor"));
-    }
-
-    [Fact]
-    public void Emit_PropertyGetterPInvoke_UsesCallConvSwift()
-    {
-        var (csWriter, swiftWriter, csOutput, moduleDecl, classDecl, conductor, env) = CreateSetup();
-
-        var ownerModuleDecl = CreateFullModuleDecl("TestModule");
-        var getterMethod = CreateMethodDecl("get_count", "TestModule", classDecl,
-            mangledName: "$s10TestModule5count_getter");
-        getterMethod.IsAccessor = true;
-        var getter = new GetAccessorDecl { Method = getterMethod };
-
-        var property = new PropertyDecl
-        {
-            Name = "count",
-            SwiftTypeSpec = new NamedTypeSpec("Swift.Int"),
-            IsStatic = false,
-            HasStorage = false,
-            Accessors = new List<AccessorDecl> { getter },
-            ParentDecl = classDecl,
-            ModuleDecl = ownerModuleDecl
-        };
-        classDecl.Properties.Add(property);
-
-        CrossModuleExtensionEmitter.Emit(csWriter, swiftWriter, classDecl, moduleDecl, conductor, env, Logger);
-
-        var result = csOutput.ToString();
-        // Property getter P/Invoke must use CallConvSwift (see method test comment)
-        Assert.Contains("CallConvSwift", result);
-        Assert.DoesNotContain("CallConvCdecl", result);
     }
 
     #endregion
@@ -609,10 +573,10 @@ public class CrossModuleExtensionEmitterTests
     [InlineData(true, false, false, true)]
     [InlineData(true, false, true, false)]
     [InlineData(false, false, false, false)]
-    public void EmitStruct_FrozenStructReceiver_TrampolineCarriesMainActorIsolation(
+    public void EmitStruct_FrozenStructReceiver_WrapperAndManagedSurfaceAgreeOnActorIsolation(
         bool receiverIsMainActor, bool memberIsMainActor, bool memberIsNonisolated, bool expectMainActor)
     {
-        var (csWriter, swiftWriter, _, swiftOutput, moduleDecl, structDecl, conductor, env)
+        var (csWriter, swiftWriter, csOutput, swiftOutput, moduleDecl, structDecl, conductor, env)
             = CreateStructSetup(frozen: true, requiresMemoryManagement: false);
         structDecl.IsMainActorIsolated = receiverIsMainActor;
         var method = CreateMethodDecl("doMath", "TestModule", structDecl);
@@ -625,30 +589,6 @@ public class CrossModuleExtensionEmitterTests
         var swift = swiftOutput.ToString().Replace("\r\n", "\n");
         Assert.Contains("@_cdecl(\"SBW_TestModule_Ext_OrigPoint_doMath_", swift);
         Assert.Equal(expectMainActor, swift.Contains("@MainActor\n@_cdecl(\"SBW_TestModule_Ext_OrigPoint_doMath_", StringComparison.Ordinal));
-    }
-
-    /// <summary>
-    /// The C# extension method over a struct-receiver trampoline carries the marker and Debug guard
-    /// whenever the trampoline is written <c>@MainActor</c>.
-    /// </summary>
-    [Theory]
-    [InlineData(false, true, false, true)]
-    [InlineData(true, false, false, true)]
-    [InlineData(true, false, true, false)]
-    [InlineData(false, false, false, false)]
-    public void EmitStruct_FrozenStructReceiver_SurfacesMainActorIsolationInCSharp(
-        bool receiverIsMainActor, bool memberIsMainActor, bool memberIsNonisolated, bool expectMainActor)
-    {
-        var (csWriter, swiftWriter, csOutput, _, moduleDecl, structDecl, conductor, env)
-            = CreateStructSetup(frozen: true, requiresMemoryManagement: false);
-        structDecl.IsMainActorIsolated = receiverIsMainActor;
-        var method = CreateMethodDecl("doMath", "TestModule", structDecl);
-        method.IsMainActorIsolated = memberIsMainActor;
-        method.IsNonisolated = memberIsNonisolated;
-        structDecl.Methods.Add(method);
-
-        CrossModuleExtensionEmitter.Emit(csWriter, swiftWriter, structDecl, moduleDecl, conductor, env, Logger);
-
         MainActorSurfaceAssertions.AssertCSharpMainActorSurface(csOutput.ToString(), "public static unsafe", expectMainActor);
     }
 
@@ -790,7 +730,7 @@ public class CrossModuleExtensionEmitterTests
         var (csWriter, swiftWriter, csOutput, swiftOutput, moduleDecl, structDecl, conductor, env)
             = CreateStructSetupWithSimpleEnum(frozen: true);
 
-        var ownerModuleDecl = CreateFullModuleDecl("TestModule");
+        var ownerModuleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var getterMethod = CreateMethodDecl("get_state", "TestModule", structDecl,
             mangledName: "$s10TestModule5state_getter");
         getterMethod.IsAccessor = true;
@@ -902,7 +842,7 @@ public class CrossModuleExtensionEmitterTests
     {
         var (csWriter, swiftWriter, csOutput, moduleDecl, classDecl, conductor, env) = CreateSetup();
 
-        var ownerModuleDecl = CreateFullModuleDecl("TestModule");
+        var ownerModuleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var getterMethod = CreateMethodDecl("get_count", "TestModule", classDecl,
             mangledName: "$s10TestModule5count_getter");
         getterMethod.IsAccessor = true;
@@ -936,7 +876,7 @@ public class CrossModuleExtensionEmitterTests
     {
         var (csWriter, swiftWriter, csOutput, moduleDecl, classDecl, conductor, env) = CreateSetup();
 
-        var ownerModuleDecl = CreateFullModuleDecl("TestModule");
+        var ownerModuleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var getterMethod = CreateMethodDecl("get_count", "TestModule", classDecl,
             mangledName: "$s10TestModule5count_getter");
         getterMethod.IsAccessor = true;
@@ -1849,7 +1789,7 @@ public class CrossModuleExtensionEmitterTests
         var (csWriter, swiftWriter, csOutput, moduleDecl, classDecl, conductor, env) = CreateSetup();
         RegisterAbsentAppleType(env.TypeDatabase);
 
-        var ownerModuleDecl = CreateFullModuleDecl("TestModule");
+        var ownerModuleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var getterMethod = CreateMethodDecl("get_component", "TestModule", classDecl,
             mangledName: "$s10TestModule9component_getter");
         getterMethod.IsAccessor = true;
@@ -2001,13 +1941,13 @@ public class CrossModuleExtensionEmitterTests
     #region Emit: class receiver returning a resilient struct
 
     [Fact]
-    public void Emit_ClassReceiverReturningResilientStruct_BindsAndReadsTheValueBackOutOfTheBufferItSupplied()
+    public void Emit_ClassReceiverReturningResilientStruct_BindsAndReadsTheValueBackFromAnExplicitBuffer()
     {
         // A non-@frozen struct return cannot come back in registers — the caller does not know
         // the layout — so the value only ever reaches it through a buffer it allocates and reads
         // the carrier back out of. The member binds rather than being dropped, and every P/Invoke
         // the extension declares is called by a member it emitted.
-        var (csWriter, swiftWriter, csOutput, _, moduleDecl, classDecl, conductor, env)
+        var (csWriter, swiftWriter, csOutput, swiftOutput, moduleDecl, classDecl, conductor, env)
             = CreateClassSetupWithStructReturn(frozen: false, requiresMemoryManagement: false);
 
         classDecl.Methods.Add(CreateMethodDeclReturningStruct("configTagged", "TestModule", classDecl));
@@ -2015,45 +1955,18 @@ public class CrossModuleExtensionEmitterTests
         CrossModuleExtensionEmitter.Emit(csWriter, swiftWriter, classDecl, moduleDecl, conductor, env, Logger);
 
         var result = csOutput.ToString();
+
         Assert.Contains("ConfigTagged", result);
         Assert.Contains("SwiftMarshal.MarshalFromSwift<OrigModule.OrigPoint>", result);
         foreach (var declared in DeclaredPInvokeNames(result))
             Assert.Contains($"NativeMethods.{declared}(", result);
-    }
 
-    [Fact]
-    public void Emit_ClassReceiverReturningResilientStruct_DoesNotPairAnIndirectResultWithAnUntypedSelfRegister()
-    {
-        // The receiver reaches Swift as an ordinary pointer argument on a generated entry point,
-        // not as an untyped value in the self register alongside an indirect result. That pairing
-        // was measured to overwrite the receiver object's metadata word, so the shape must not be
-        // reachable from this emitter at all.
-        var (csWriter, swiftWriter, csOutput, _, moduleDecl, classDecl, conductor, env)
-            = CreateClassSetupWithStructReturn(frozen: false, requiresMemoryManagement: false);
-
-        classDecl.Methods.Add(CreateMethodDeclReturningStruct("configTagged", "TestModule", classDecl));
-
-        CrossModuleExtensionEmitter.Emit(csWriter, swiftWriter, classDecl, moduleDecl, conductor, env, Logger);
-
-        var result = csOutput.ToString();
         Assert.DoesNotContain("SwiftIndirectResult", result);
         Assert.DoesNotContain("SwiftSelf", result);
         PInvokeConventionAssert.CConvention(result);
-    }
 
-    [Fact]
-    public void Emit_ClassReceiverReturningResilientStruct_WritesTheValueThroughTheResultPointerItWasHanded()
-    {
-        // The Swift side of the boundary takes the buffer as a leading pointer parameter and
-        // value-witness-copies the returned struct into it, so any reference fields it carries are
-        // retained for the caller instead of being released on the way out.
-        var (csWriter, swiftWriter, _, swiftOutput, moduleDecl, classDecl, conductor, env)
-            = CreateClassSetupWithStructReturn(frozen: false, requiresMemoryManagement: false);
-
-        classDecl.Methods.Add(CreateMethodDeclReturningStruct("configTagged", "TestModule", classDecl));
-
-        CrossModuleExtensionEmitter.Emit(csWriter, swiftWriter, classDecl, moduleDecl, conductor, env, Logger);
-
+        // Copy the result into the caller's buffer through the value witness so its
+        // reference fields stay retained for the caller.
         var swift = swiftOutput.ToString();
         Assert.Contains("_ resultPtr: Swift.UnsafeMutableRawPointer", swift);
         Assert.Contains("resultPtr.initializeMemory(as: OrigModule.OrigPoint.self, repeating:", swift);
@@ -2137,7 +2050,7 @@ public class CrossModuleExtensionEmitterTests
         var swiftOutput = new StringWriter();
         var swiftWriter = new SwiftWriter(swiftOutput);
 
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
 
         // ClassDecl from a different module (OrigModule) — simulates cross-module extension
@@ -2163,36 +2076,6 @@ public class CrossModuleExtensionEmitterTests
         var env = new MethodEnvironment(dummyMethod, typeDatabase);
 
         return (csWriter, swiftWriter, csOutput, swiftOutput, moduleDecl, classDecl, conductor, env);
-    }
-
-    private static ModuleDecl CreateModuleDecl()
-    {
-        return new ModuleDecl
-        {
-            Name = "TestModule",
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>(),
-            Types = new List<TypeDecl>(),
-            Dependencies = new List<string>(),
-            Protocols = new List<ProtocolDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null
-        };
-    }
-
-    private static ModuleDecl CreateFullModuleDecl(string name)
-    {
-        return new ModuleDecl
-        {
-            Name = name,
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>(),
-            Types = new List<TypeDecl>(),
-            Dependencies = new List<string>(),
-            Protocols = new List<ProtocolDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null
-        };
     }
 
     private static MethodDecl CreateMethodDecl(string name, string ownerModule, ClassDecl parentDecl,
@@ -2247,7 +2130,7 @@ public class CrossModuleExtensionEmitterTests
         var swiftOutput = new StringWriter();
         var swiftWriter = new SwiftWriter(swiftOutput);
 
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabaseWithStruct(frozen, requiresMemoryManagement);
 
         var structDecl = new StructDecl
@@ -2327,7 +2210,7 @@ public class CrossModuleExtensionEmitterTests
         var swiftOutput = new StringWriter();
         var swiftWriter = new SwiftWriter(swiftOutput);
 
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabaseWithStructAndEnum(frozen, rawValueTypeName);
 
         var structDecl = new StructDecl
@@ -2555,7 +2438,7 @@ public class CrossModuleExtensionEmitterTests
     // Mirrors the shape of SwiftDate's Date.dateAtStartOf(_: Calendar.Component) extension.
     private static MethodDecl CreateMethodWithAbsentAppleParam(string name, string ownerModule, TypeDecl parentDecl)
     {
-        var ownerModuleDecl = CreateFullModuleDecl(ownerModule);
+        var ownerModuleDecl = EmitterTestHelpers.CreateEmptyModule(ownerModule);
         return new MethodDecl
         {
             Name = name,
@@ -2640,7 +2523,7 @@ public class CrossModuleExtensionEmitterTests
     private static MethodDecl CreateMethodDeclWithIntParam(
         string name, string ownerModule, TypeDecl parentDecl, string parameterName)
     {
-        var ownerModuleDecl = CreateFullModuleDecl(ownerModule);
+        var ownerModuleDecl = EmitterTestHelpers.CreateEmptyModule(ownerModule);
         return new MethodDecl
         {
             Name = name,
@@ -2684,7 +2567,7 @@ public class CrossModuleExtensionEmitterTests
     private static MethodDecl CreateMethodDeclReturningStruct(
         string name, string ownerModule, TypeDecl parentDecl, params string[] parameterNames)
     {
-        var ownerModuleDecl = CreateFullModuleDecl(ownerModule);
+        var ownerModuleDecl = EmitterTestHelpers.CreateEmptyModule(ownerModule);
         var parameters = (parameterNames.Length > 0 ? parameterNames : new[] { "metadata", "buffer", "indirectResult" })
             .Select(parameterName => new ArgumentDecl
             {
@@ -2739,7 +2622,7 @@ public class CrossModuleExtensionEmitterTests
         var swiftOutput = new StringWriter();
         var swiftWriter = new SwiftWriter(swiftOutput);
 
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
 
         var typeDatabase = new TypeDatabase();
         var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");

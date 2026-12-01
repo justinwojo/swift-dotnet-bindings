@@ -28,16 +28,17 @@ public class DirectOptionalAbiTests
     #region Classifier — shapes that do NOT fit the single direct slot
 
     [Fact]
-    public void Classify_OptionalString_IsTwoIntegerWords()
+    public void OptionalString_UsesTheTwoIntegerWordCarrier()
     {
         // The reported defect's exact shape. String is two words and has spare bits, so the
         // Optional needs no tag byte and stays at exactly 16 bytes — twice the direct slot.
         var typeDb = CreateTypeDatabase();
 
-        var result = DirectOptionalAbi.Classify(Optional(new NamedTypeSpec("Swift.String")), typeDb);
-
-        Assert.Equal(DirectOptionalAbiWidth.TwoIntegerWords, result);
-        Assert.True(DirectOptionalAbi.ExceedsDirectSlot(Optional(new NamedTypeSpec("Swift.String")), typeDb));
+        var spec = Optional(new NamedTypeSpec("Swift.String"));
+        Assert.Equal(DirectOptionalAbiWidth.TwoIntegerWords, DirectOptionalAbi.Classify(spec, typeDb));
+        Assert.True(DirectOptionalAbi.ExceedsDirectSlot(spec, typeDb));
+        Assert.Equal("global::Swift.Runtime.SwiftOptionalCarrier16",
+            DirectOptionalAbi.TryGetCarrierTypeName(spec, typeDb));
     }
 
     [Theory]
@@ -46,7 +47,7 @@ public class DirectOptionalAbiTests
     [InlineData("Swift.Int64")]
     [InlineData("Swift.UInt64")]
     [InlineData("CoreGraphics.CGFloat")]
-    public void Classify_OptionalWordSizedPayload_IsWordAndTagByte(string innerName)
+    public void OptionalWordSizedPayload_UsesTheNineByteCarrier(string innerName)
     {
         // A payload that already fills a word has no spare bits, so the Optional appends a tag byte
         // and spills past the slot: nine bytes, arriving in x0 + w1.
@@ -59,9 +60,10 @@ public class DirectOptionalAbiTests
         // misconception this test now pins the correction to.
         var typeDb = CreateTypeDatabase();
 
-        var result = DirectOptionalAbi.Classify(Optional(new NamedTypeSpec(innerName)), typeDb);
-
-        Assert.Equal(DirectOptionalAbiWidth.WordAndTagByte, result);
+        var spec = Optional(new NamedTypeSpec(innerName));
+        Assert.Equal(DirectOptionalAbiWidth.WordAndTagByte, DirectOptionalAbi.Classify(spec, typeDb));
+        Assert.Equal("global::Swift.Runtime.SwiftOptionalCarrier9",
+            DirectOptionalAbi.TryGetCarrierTypeName(spec, typeDb));
     }
 
     [Fact]
@@ -86,22 +88,6 @@ public class DirectOptionalAbiTests
         var typeDb = CreateTypeDatabase();
 
         var result = DirectOptionalAbi.Classify(Optional(new NamedTypeSpec("Swift.Array")), typeDb);
-
-        Assert.Equal(DirectOptionalAbiWidth.Unprovable, result);
-    }
-
-    [Fact]
-    public void Classify_OptionalObjCBridgedValueType_IsUnprovable()
-    {
-        // The reference predicate this classifier consults answers a *bridging* question — does
-        // this arrive as a nullable object pointer at a @_cdecl boundary — and so also accepts
-        // Swift value types that bridge to an ObjC class (Foundation.URL, Date, IndexPath). There
-        // is no bridging on the direct CallConvSwift path: such a payload keeps its native Swift
-        // layout, which is wider than a pointer. Answering SingleWord here would be a licence to
-        // truncate, so the classifier must decline to prove it.
-        var typeDb = CreateTypeDatabase();
-
-        var result = DirectOptionalAbi.Classify(Optional(new NamedTypeSpec("TestModule.BridgedValue")), typeDb);
 
         Assert.Equal(DirectOptionalAbiWidth.Unprovable, result);
     }
@@ -135,7 +121,7 @@ public class DirectOptionalAbiTests
     [InlineData("Swift.Array")]
     [InlineData("Swift.Dictionary")]
     [InlineData("Swift.Set")]
-    public void Classify_OptionalSinglePointerContainer_IsSingleWord(string containerName)
+    public void OptionalSinglePointerContainer_FitsInOneWordWithoutACarrier(string containerName)
     {
         // THE load-bearing negative control. These are classified "large" by the wrapper-routing
         // predicate, but each is physically one refcounted storage pointer using null as its extra
@@ -147,6 +133,8 @@ public class DirectOptionalAbiTests
 
         Assert.Equal(DirectOptionalAbiWidth.SingleWord, DirectOptionalAbi.Classify(spec, typeDb));
         Assert.False(DirectOptionalAbi.ExceedsDirectSlot(spec, typeDb));
+
+        Assert.Null(DirectOptionalAbi.TryGetCarrierTypeName(spec, typeDb));
     }
 
     [Fact]
@@ -195,20 +183,22 @@ public class DirectOptionalAbiTests
     }
 
     [Theory]
-    [InlineData("Swift.Bool")]
-    [InlineData("Swift.Int8")]
-    [InlineData("Swift.Int16")]
-    [InlineData("Swift.Int32")]
-    [InlineData("Swift.UInt32")]
-    [InlineData("Swift.Float")]
-    public void Classify_OptionalSubWordPrimitive_IsSingleWord(string innerName)
+    [InlineData("Swift.Bool", "byte")]
+    [InlineData("Swift.Int8", "ushort")]
+    [InlineData("Swift.UInt8", "ushort")]
+    [InlineData("Swift.Int16", "uint")]
+    [InlineData("Swift.UInt16", "uint")]
+    [InlineData("Swift.Int32", null)]
+    [InlineData("Swift.UInt32", null)]
+    [InlineData("Swift.Float", null)]
+    public void OptionalSubWordPrimitive_FitsInOneWordAndUsesSwiftsLoweredSlot(string innerName, string? expectedCarrier)
     {
-        // Payload plus its appended tag byte still fits inside one word.
+        // A small payload plus its tag still fits in one word. Match the actual i8/i16/i32
+        // slot when Swift leaves the upper register bytes undefined. The five-byte shape uses i64.
         var typeDb = CreateTypeDatabase();
-
-        var result = DirectOptionalAbi.Classify(Optional(new NamedTypeSpec(innerName)), typeDb);
-
-        Assert.Equal(DirectOptionalAbiWidth.SingleWord, result);
+        var spec = Optional(new NamedTypeSpec(innerName));
+        Assert.Equal(DirectOptionalAbiWidth.SingleWord, DirectOptionalAbi.Classify(spec, typeDb));
+        Assert.Equal(expectedCarrier, DirectOptionalAbi.TryGetCarrierTypeName(spec, typeDb));
     }
 
     [Fact]
@@ -312,20 +302,6 @@ public class DirectOptionalAbiTests
     #region ABI floor — parameter side
 
     [Fact]
-    public void Floor_UnwrappedOptionalStringParam_DoesNotFire_BecauseACarrierExists()
-    {
-        // Swift reads a two-word Optional argument out of two integer registers, and the parameter
-        // side is a distinct emission path from the return side — so it needs its own carrier and
-        // its own assertion that the floor has stood down for it.
-        var (moduleDecl, typeDb) = CreateEnvironment();
-        var parent = CreateClass("Host", moduleDecl);
-        var method = MethodTaking("width", Optional(new NamedTypeSpec("Swift.String")), parent, moduleDecl);
-
-        Assert.False(WrapperValidation.HasTruncatedLargeOptionalDirectDispatch(
-            new MethodEnvironment(method, typeDb)));
-    }
-
-    [Fact]
     public void Floor_OptionalArrayParam_DoesNotFire()
     {
         // Parameter-side counterpart of the Array return control.
@@ -344,7 +320,7 @@ public class DirectOptionalAbiTests
     [Theory]
     [InlineData("Swift.Array")]
     [InlineData("Swift.Set")]
-    public void Floor_OptionalObjCBridgeableContainerParam_Fires(string containerName)
+    public void Floor_OptionalObjCBridgeableContainerParam_RefusesWithRepresentationDiagnostic(string containerName)
     {
         // The width is genuinely fine — one refcounted storage pointer, exactly what the slot
         // holds — so the truncation arm above cannot reach this. What goes wrong is the value: the
@@ -363,6 +339,15 @@ public class DirectOptionalAbiTests
         // representation problem it is rather than as a truncation the consumer would go hunting for.
         Assert.Equal(DirectOptionalAbiWidth.SingleWord, DirectOptionalAbi.Classify(spec, typeDb));
         Assert.True(WrapperValidation.HasForeignObjectRenderedDirectDispatch(env));
+
+        Assert.True(WrapperValidation.IsAbiFloorTombstoned(env));
+
+        var issue = WrapperValidation.GetNonBlittableCallConvSwiftIssue(env);
+
+        Assert.NotNull(issue);
+        Assert.Equal(WrapperValidation.UncallableAbiDiagnosticId, issue!.Value.DiagnosticId);
+        Assert.Contains("bridge to Objective-C", issue.Value.Message);
+        Assert.DoesNotContain("wider than the single machine word", issue.Value.Message);
     }
 
     [Fact]
@@ -384,32 +369,6 @@ public class DirectOptionalAbiTests
     }
 
     [Fact]
-    public void Marker_OptionalObjCBridgeableContainerMethod_ExplainsRepresentationNotWidth()
-    {
-        // The declaration marker and the throw body are chosen by two different functions, so they
-        // can disagree about WHY a member is refused even when they agree THAT it is. The width
-        // predicate is a superset of this one, so a marker path that asks only the width question
-        // stamps a member whose slot is exactly the right size with a sentence about reading past
-        // the first word — sending a consumer to look for a truncation that isn't there.
-        var (moduleDecl, typeDb) = CreateEnvironment();
-        var parent = CreateClass("Host", moduleDecl);
-        var env = new MethodEnvironment(
-            MethodTaking(
-                "store",
-                Optional(Generic("Swift.Array", new NamedTypeSpec("TestModule.BridgeableElement"))),
-                parent,
-                moduleDecl),
-            typeDb);
-
-        var issue = WrapperValidation.GetNonBlittableCallConvSwiftIssue(env);
-
-        Assert.NotNull(issue);
-        Assert.Equal(WrapperValidation.UncallableAbiDiagnosticId, issue!.Value.DiagnosticId);
-        Assert.Contains("bridge to Objective-C", issue.Value.Message);
-        Assert.DoesNotContain("wider than the single machine word", issue.Value.Message);
-    }
-
-    [Fact]
     public void Marker_TrulyWideOptionalMethod_StillExplainsWidth()
     {
         // The negative half of the pair: adding the representation arm ahead of the width arm must
@@ -428,25 +387,6 @@ public class DirectOptionalAbiTests
         Assert.NotNull(issue);
         Assert.Equal(WrapperValidation.UncallableAbiDiagnosticId, issue!.Value.DiagnosticId);
         Assert.Contains("wider than the single machine word", issue.Value.Message);
-    }
-
-    [Fact]
-    public void Tombstone_ForeignObjectRenderedMember_IsRecognisedByTheSharedOracle()
-    {
-        // Sites that must agree a member's body is a throw without caring which arm decided it —
-        // chiefly the failable-factory path, which stamps the declaration separately — read
-        // IsAbiFloorTombstoned. An arm missing from it emits an unmarked tombstone.
-        var (moduleDecl, typeDb) = CreateEnvironment();
-        var parent = CreateClass("Host", moduleDecl);
-        var env = new MethodEnvironment(
-            MethodTaking(
-                "store",
-                Optional(Generic("Swift.Array", new NamedTypeSpec("TestModule.BridgeableElement"))),
-                parent,
-                moduleDecl),
-            typeDb);
-
-        Assert.True(WrapperValidation.IsAbiFloorTombstoned(env));
     }
 
     [Fact]
@@ -506,7 +446,7 @@ public class DirectOptionalAbiTests
     [Theory]
     [InlineData("Swift.Array")]
     [InlineData("Swift.Set")]
-    public void Floor_BareObjCBridgeableContainerParam_Fires(string containerName)
+    public void Floor_BareObjCBridgeableContainerParam_RefusesWithRepresentationDiagnostic(string containerName)
     {
         // The optionality of the container is not what the refusal is about. A bare [URL] is the
         // same one-word native storage, rendered through the same conversion — an NSArray handle
@@ -525,6 +465,13 @@ public class DirectOptionalAbiTests
 
         Assert.True(WrapperValidation.HasForeignObjectRenderedDirectDispatch(env));
         Assert.True(WrapperValidation.IsAbiFloorTombstoned(env));
+
+        var issue = WrapperValidation.GetNonBlittableCallConvSwiftIssue(env);
+
+        Assert.NotNull(issue);
+        Assert.Equal(WrapperValidation.UncallableAbiDiagnosticId, issue!.Value.DiagnosticId);
+        Assert.Contains("bridge to Objective-C", issue.Value.Message);
+        Assert.DoesNotContain("wider than the single machine word", issue.Value.Message);
     }
 
     [Fact]
@@ -583,29 +530,6 @@ public class DirectOptionalAbiTests
 
         Assert.True(WrapperValidation.IsAbiFloorTombstoned(env));
         Assert.Null(WrapperValidation.GetNonBlittableCallConvSwiftIssue(env));
-    }
-
-    [Fact]
-    public void Marker_BareObjCBridgeableContainerMethod_ExplainsRepresentationNotWidth()
-    {
-        // The bare container's slot is exactly one word wide, so the marker must blame the
-        // rendering, not a truncation the consumer would then search for in vain.
-        var (moduleDecl, typeDb) = CreateEnvironment();
-        var parent = CreateClass("Host", moduleDecl);
-        var env = new MethodEnvironment(
-            MethodTaking(
-                "store",
-                Generic("Swift.Array", new NamedTypeSpec("TestModule.BridgeableElement")),
-                parent,
-                moduleDecl),
-            typeDb);
-
-        var issue = WrapperValidation.GetNonBlittableCallConvSwiftIssue(env);
-
-        Assert.NotNull(issue);
-        Assert.Equal(WrapperValidation.UncallableAbiDiagnosticId, issue!.Value.DiagnosticId);
-        Assert.Contains("bridge to Objective-C", issue.Value.Message);
-        Assert.DoesNotContain("wider than the single machine word", issue.Value.Message);
     }
 
     [Fact]
@@ -778,71 +702,6 @@ public class DirectOptionalAbiTests
 
     #region Carrier selection
 
-    [Fact]
-    public void Carrier_OptionalString_IsTheTwoWordCarrier()
-    {
-        var typeDb = CreateTypeDatabase();
-
-        Assert.Equal(
-            "global::Swift.Runtime.SwiftOptionalCarrier16",
-            DirectOptionalAbi.TryGetCarrierTypeName(Optional(new NamedTypeSpec("Swift.String")), typeDb));
-    }
-
-    [Theory]
-    [InlineData("Swift.Double")]
-    [InlineData("Swift.Int")]
-    public void Carrier_OptionalWordSizedPayload_IsTheNineByteCarrier(string innerName)
-    {
-        // Double and Int select the SAME carrier, and that carrier's fields are integer-typed.
-        // This is the assertion a future "Double needs a floating-point carrier" change fails on:
-        // Swift lowers the payload as opaque integer storage, so the value arrives in x0 whatever
-        // the payload's own type is.
-        var typeDb = CreateTypeDatabase();
-
-        Assert.Equal(
-            "global::Swift.Runtime.SwiftOptionalCarrier9",
-            DirectOptionalAbi.TryGetCarrierTypeName(Optional(new NamedTypeSpec(innerName)), typeDb));
-    }
-
-    [Theory]
-    [InlineData("Swift.Bool", "byte")]
-    [InlineData("Swift.Int8", "ushort")]
-    [InlineData("Swift.UInt8", "ushort")]
-    [InlineData("Swift.Int16", "uint")]
-    [InlineData("Swift.UInt16", "uint")]
-    public void Carrier_SubWordOptional_IsTheIntegerSwiftLowersItTo(string innerName, string expected)
-    {
-        // The payload and its tag byte make a 2-, 3- or 4-byte value that Swift lowers to i8, i16 or
-        // i32. A word-wide slot reads the result register's upper bytes, which the callee leaves
-        // undefined, so the slot is the integer Swift actually lowers it to.
-        var typeDb = CreateTypeDatabase();
-
-        Assert.Equal(expected, DirectOptionalAbi.TryGetCarrierTypeName(Optional(new NamedTypeSpec(innerName)), typeDb));
-    }
-
-    [Theory]
-    [InlineData("Swift.Int32")]
-    [InlineData("Swift.UInt32")]
-    [InlineData("Swift.Float")]
-    public void Carrier_FiveByteOptional_KeepsTheWordSlot(string innerName)
-    {
-        // Four payload bytes and a tag lower to i64, which the word slot already is.
-        var typeDb = CreateTypeDatabase();
-
-        Assert.Null(DirectOptionalAbi.TryGetCarrierTypeName(Optional(new NamedTypeSpec(innerName)), typeDb));
-    }
-
-    [Fact]
-    public void Carrier_SingleWordOptional_IsNull()
-    {
-        // A one-word Optional already fits the slot the direct path gives it, so it takes no
-        // carrier and its existing emission must be left exactly as it was.
-        var typeDb = CreateTypeDatabase();
-        var spec = Optional(Generic("Swift.Array", new NamedTypeSpec("Swift.String")));
-
-        Assert.Null(DirectOptionalAbi.TryGetCarrierTypeName(spec, typeDb));
-    }
-
     [Theory]
     [InlineData("TestModule.BridgedValue")]
     [InlineData("Swift.OpaquePointer")]
@@ -859,6 +718,9 @@ public class DirectOptionalAbiTests
 
         Assert.Null(DirectOptionalAbi.TryGetCarrierTypeName(spec, typeDb));
         Assert.True(DirectOptionalAbi.HasNoSoundDirectCallPath(method, spec, typeDb));
+
+        Assert.Equal(DirectOptionalAbiWidth.Unprovable, DirectOptionalAbi.Classify(spec, typeDb));
+        Assert.True(WrapperValidation.IsParamPInvokeNonBlittable(spec, new MethodEnvironment(method, typeDb)));
     }
 
     #endregion
@@ -893,7 +755,7 @@ public class DirectOptionalAbiTests
     }
 
     [Fact]
-    public void DirectCarrier_UnwrappedMember_TakesTheCarrier()
+    public void DirectCarrier_ClassifiesAndAdmitsTheUnwrappedOptionalParameter()
     {
         // The control for the test above: with none of those flags set, the member is on the
         // direct path and does take the carrier. Without this, that test would still pass if
@@ -906,10 +768,14 @@ public class DirectOptionalAbiTests
         Assert.Equal(
             "global::Swift.Runtime.SwiftOptionalCarrier16",
             DirectOptionalAbi.TryGetDirectCarrier(method, spec, typeDb));
+
+        var env = new MethodEnvironment(method, typeDb);
+        Assert.False(WrapperValidation.HasTruncatedLargeOptionalDirectDispatch(env));
+        Assert.False(WrapperValidation.IsParamPInvokeNonBlittable(spec, env));
     }
 
     [Fact]
-    public void DirectCarrier_InOutParam_TakesNoCarrier()
+    public void WideInOutOptional_HasNoDirectCarrierAndTriggersTheAbiFloor()
     {
         // A carrier transports the value; `inout` needs the address of the caller's storage.
         // Handing Swift a register pair holding a copy means its write-back lands nowhere and
@@ -921,51 +787,12 @@ public class DirectOptionalAbiTests
         var method = MethodTaking("swap", spec, parent, moduleDecl);
 
         Assert.Null(DirectOptionalAbi.TryGetDirectCarrier(method, spec, typeDb, isInOut: true));
-    }
-
-    [Fact]
-    public void Floor_InOutWideOptionalParam_Fires()
-    {
-        // Withdrawing the carrier has to land the member back on the refusal path rather than
-        // merely change its slot type: with no carrier and a width past the direct slot, there is
-        // no sound lowering left, and emitting one anyway is the crash the floor exists to stop.
-        var (moduleDecl, typeDb) = CreateEnvironment();
-        var parent = CreateClass("Host", moduleDecl);
-        var spec = Optional(new NamedTypeSpec("Swift.String"));
-        var method = MethodTaking("swap", spec, parent, moduleDecl);
 
         Assert.True(DirectOptionalAbi.HasNoSoundDirectCallPath(method, spec, typeDb, isInOut: true));
         Assert.False(DirectOptionalAbi.HasNoSoundDirectCallPath(method, spec, typeDb));
-    }
-
-    [Fact]
-    public void Blittability_InOutWideOptionalParam_StaysNonBlittable()
-    {
-        // The blittability carve-out is keyed on the carrier existing. Once inout withdraws it,
-        // the carve-out must withdraw too — otherwise the two floors disagree and the member is
-        // declared callable by one while the other has already refused it.
-        var (moduleDecl, typeDb) = CreateEnvironment();
-        var parent = CreateClass("Host", moduleDecl);
-        var spec = Optional(new NamedTypeSpec("Swift.String"));
-        var method = MethodTaking("swap", spec, parent, moduleDecl);
 
         Assert.True(WrapperValidation.IsParamPInvokeNonBlittable(
             spec, new MethodEnvironment(method, typeDb), isInOut: true));
-    }
-
-    [Fact]
-    public void Floor_InOutSingleWordOptionalParam_DoesNotFire()
-    {
-        // This floor answers the WIDTH question only, and a one-word `[Element]?` never exceeded the
-        // direct slot at any ownership. Its inout form is refused one layer over, by the blittability
-        // predictor — see Blittability_InOutSingleWordOptionalParam_StaysNonBlittable. Keeping the
-        // two separate is what lets the width floor stay a statement about bytes.
-        var (moduleDecl, typeDb) = CreateEnvironment();
-        var parent = CreateClass("Host", moduleDecl);
-        var spec = Optional(Generic("Swift.Array", new NamedTypeSpec("Swift.String")));
-        var method = MethodTaking("count", spec, parent, moduleDecl);
-
-        Assert.False(DirectOptionalAbi.HasNoSoundDirectCallPath(method, spec, typeDb, isInOut: true));
     }
 
     #endregion
@@ -973,43 +800,11 @@ public class DirectOptionalAbiTests
     #region Blittability predictor agrees with the emitted slot
 
     [Fact]
-    public void Blittability_CarriedOptionalParam_IsBlittable()
-    {
-        // The predictor and the P/Invoke emitter have to reach the same verdict about the same
-        // parameter. The emitter gives a carried Optional a plain struct of integer fields; a
-        // predictor still answering "Optional argument, therefore SafeHandle-marshalled" makes the
-        // member "uncallable direct dispatch" on an internal parent and replaces its body with a
-        // throw — a member whose P/Invoke was by then perfectly well-formed.
-        var (moduleDecl, typeDb) = CreateEnvironment();
-        var parent = CreateClass("Host", moduleDecl);
-        var spec = Optional(new NamedTypeSpec("Swift.String"));
-        var method = MethodTaking("width", spec, parent, moduleDecl);
-
-        Assert.False(WrapperValidation.IsParamPInvokeNonBlittable(
-            spec, new MethodEnvironment(method, typeDb)));
-    }
-
-    [Fact]
-    public void Blittability_SingleWordOptionalParam_IsBlittable()
-    {
-        // The regression that this predicate actually shipped. A one-word `[Element]?` argument is
-        // passed as its own value in an IntPtr — blittable — but the generic-container rule
-        // answered for it on the strength of its outward shape and tombstoned it.
-        var (moduleDecl, typeDb) = CreateEnvironment();
-        var parent = CreateClass("Host", moduleDecl);
-        var spec = Optional(Generic("Swift.Array", new NamedTypeSpec("Swift.String")));
-        var method = MethodTaking("count", spec, parent, moduleDecl);
-
-        Assert.False(WrapperValidation.IsParamPInvokeNonBlittable(
-            spec, new MethodEnvironment(method, typeDb)));
-    }
-
-    [Fact]
-    public void Blittability_InOutSingleWordOptionalParam_StaysNonBlittable()
+    public void SingleWordOptional_IsBlittableOnlyByValue()
     {
         // Width is the wrong axis for an inout argument, and this is the case that proves it. A
         // one-word `[Element]?` fits the direct slot perfectly by value — which is exactly why the
-        // carve-out above declares it blittable — but inout does not want the value there. Swift
+        // width floor admits it. Inout also needs argument storage. Swift
         // wants the address of the caller's variable so it can write back through it, and the direct
         // path has no `ref` slot to offer. Answering "blittable" on width alone kept the member
         // callable and shipped a call that handed Swift the array's own storage pointer to overwrite.
@@ -1018,25 +813,10 @@ public class DirectOptionalAbiTests
         var spec = Optional(Generic("Swift.Array", new NamedTypeSpec("Swift.String")));
         var method = MethodTaking("swap", spec, parent, moduleDecl);
 
-        Assert.True(WrapperValidation.IsParamPInvokeNonBlittable(
-            spec, new MethodEnvironment(method, typeDb), isInOut: true));
-        Assert.False(WrapperValidation.IsParamPInvokeNonBlittable(
-            spec, new MethodEnvironment(method, typeDb)));
-    }
-
-    [Fact]
-    public void Blittability_UnprovableOptionalParam_StaysNonBlittable()
-    {
-        // The carve-out covers only the widths that have been established. An Optional the
-        // classifier cannot prove keeps its previous verdict, so nothing was widened past the
-        // shapes actually measured.
-        var (moduleDecl, typeDb) = CreateEnvironment();
-        var parent = CreateClass("Host", moduleDecl);
-        var spec = Optional(new NamedTypeSpec("TestModule.BridgedValue"));
-        var method = MethodTaking("accept", spec, parent, moduleDecl);
-
-        Assert.True(WrapperValidation.IsParamPInvokeNonBlittable(
-            spec, new MethodEnvironment(method, typeDb)));
+        var env = new MethodEnvironment(method, typeDb);
+        Assert.False(DirectOptionalAbi.HasNoSoundDirectCallPath(method, spec, typeDb, isInOut: true));
+        Assert.True(WrapperValidation.IsParamPInvokeNonBlittable(spec, env, isInOut: true));
+        Assert.False(WrapperValidation.IsParamPInvokeNonBlittable(spec, env));
     }
 
     [Fact]

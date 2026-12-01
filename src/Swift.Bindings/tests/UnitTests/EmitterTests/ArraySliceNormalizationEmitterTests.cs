@@ -15,17 +15,23 @@ public class ArraySliceNormalizationEmitterTests
     #region IsArraySlice Tests
 
     [Fact]
-    public void IsArraySlice_MatchesSwiftArraySlice()
+    public void SliceType_IsASliceAndContainsASlice()
     {
         var typeSpec = new NamedTypeSpec("Swift.ArraySlice", new NamedTypeSpec("Swift.UInt8"));
+
         Assert.True(ArraySliceNormalizationEmitter.IsArraySlice(typeSpec));
+
+        Assert.True(ArraySliceNormalizationEmitter.ContainsArraySlice(typeSpec));
     }
 
     [Fact]
-    public void IsArraySlice_DoesNotMatchSwiftArray()
+    public void ArrayType_IsNeitherASliceNorContainsOne()
     {
         var typeSpec = new NamedTypeSpec("Swift.Array", new NamedTypeSpec("Swift.UInt8"));
+
         Assert.False(ArraySliceNormalizationEmitter.IsArraySlice(typeSpec));
+
+        Assert.False(ArraySliceNormalizationEmitter.ContainsArraySlice(typeSpec));
     }
 
     [Fact]
@@ -38,20 +44,6 @@ public class ArraySliceNormalizationEmitterTests
     #endregion
 
     #region ContainsArraySlice Tests
-
-    [Fact]
-    public void ContainsArraySlice_DirectParam_ReturnsTrue()
-    {
-        var typeSpec = new NamedTypeSpec("Swift.ArraySlice", new NamedTypeSpec("Swift.UInt8"));
-        Assert.True(ArraySliceNormalizationEmitter.ContainsArraySlice(typeSpec));
-    }
-
-    [Fact]
-    public void ContainsArraySlice_PlainArray_ReturnsFalse()
-    {
-        var typeSpec = new NamedTypeSpec("Swift.Array", new NamedTypeSpec("Swift.UInt8"));
-        Assert.False(ArraySliceNormalizationEmitter.ContainsArraySlice(typeSpec));
-    }
 
     [Fact]
     public void ContainsArraySlice_InOptional_ReturnsFalse()
@@ -83,28 +75,15 @@ public class ArraySliceNormalizationEmitterTests
     #region NormalizeTypeSpec Tests
 
     [Fact]
-    public void NormalizeTypeSpec_ReplacesArraySliceWithArray()
+    public void NormalizeTypeSpec_ReplacesTheSliceWhilePreservingItsElementType()
     {
-        var typeSpec = new NamedTypeSpec("Swift.ArraySlice", new NamedTypeSpec("Swift.UInt8"));
+        var slice = new NamedTypeSpec("Swift.ArraySlice", new NamedTypeSpec("Swift.UInt8"));
 
-        var result = ArraySliceNormalizationEmitter.NormalizeTypeSpec(typeSpec);
+        var array = Assert.IsType<NamedTypeSpec>(ArraySliceNormalizationEmitter.NormalizeTypeSpec(slice));
 
-        Assert.IsType<NamedTypeSpec>(result);
-        var named = (NamedTypeSpec)result;
-        Assert.Equal("Swift.Array", named.Name);
-    }
-
-    [Fact]
-    public void NormalizeTypeSpec_PreservesGenericParams()
-    {
-        var typeSpec = new NamedTypeSpec("Swift.ArraySlice", new NamedTypeSpec("Swift.UInt8"));
-
-        var result = ArraySliceNormalizationEmitter.NormalizeTypeSpec(typeSpec);
-
-        var named = (NamedTypeSpec)result;
-        Assert.Single(named.GenericParameters);
-        var genericParam = Assert.IsType<NamedTypeSpec>(named.GenericParameters[0]);
-        Assert.Equal("Swift.UInt8", genericParam.Name);
+        Assert.Equal("Swift.Array", array.Name);
+        var element = Assert.IsType<NamedTypeSpec>(Assert.Single(array.GenericParameters));
+        Assert.Equal("Swift.UInt8", element.Name);
     }
 
     [Fact]
@@ -161,18 +140,26 @@ public class ArraySliceNormalizationEmitterTests
     #region NormalizeMethodDecl Tests
 
     [Fact]
-    public void NormalizeMethodDecl_DeepCopiesCSSignature()
+    public void NormalizeMethodDecl_CopiesTheSignatureAndPromotesTheWrapperSymbol()
     {
         var (method, _, _) = CreateMethodWithArraySlice("encrypt");
 
         var normalized = ArraySliceNormalizationEmitter.NormalizeMethodDecl(method);
 
-        // Should be different list instances
         Assert.NotSame(method.CSSignature, normalized.CSSignature);
-        // Original should still have ArraySlice
-        var origArg = method.CSSignature[1];
-        Assert.IsType<NamedTypeSpec>(origArg.SwiftTypeSpec);
-        Assert.Equal("Swift.ArraySlice", ((NamedTypeSpec)origArg.SwiftTypeSpec).Name);
+        Assert.Equal(method.CSSignature.Count, normalized.CSSignature.Count);
+        foreach (var (original, copy) in method.CSSignature.Zip(normalized.CSSignature))
+        {
+            Assert.NotSame(original, copy);
+            Assert.Same(normalized, copy.ParentDecl);
+        }
+
+        Assert.Equal("Swift.ArraySlice", Assert.IsType<NamedTypeSpec>(method.CSSignature[1].SwiftTypeSpec).Name);
+        Assert.Equal("Swift.Array", Assert.IsType<NamedTypeSpec>(normalized.CSSignature[1].SwiftTypeSpec).Name);
+        Assert.True(normalized.UsesWrapperLibrary);
+
+        Assert.StartsWith("SBW_", normalized.MangledName);
+        Assert.Contains("encrypt", normalized.MangledName);
     }
 
     [Fact]
@@ -183,27 +170,6 @@ public class ArraySliceNormalizationEmitterTests
         var normalized = ArraySliceNormalizationEmitter.NormalizeMethodDecl(method);
 
         Assert.True(normalized.Throws);
-    }
-
-    [Fact]
-    public void NormalizeMethodDecl_SetsUsesWrapperLibrary()
-    {
-        var (method, _, _) = CreateMethodWithArraySlice("encrypt");
-
-        var normalized = ArraySliceNormalizationEmitter.NormalizeMethodDecl(method);
-
-        Assert.True(normalized.UsesWrapperLibrary);
-    }
-
-    [Fact]
-    public void NormalizeMethodDecl_MangledNameIsWrapperSymbol()
-    {
-        var (method, _, _) = CreateMethodWithArraySlice("encrypt");
-
-        var normalized = ArraySliceNormalizationEmitter.NormalizeMethodDecl(method);
-
-        Assert.StartsWith("SBW_", normalized.MangledName);
-        Assert.Contains("encrypt", normalized.MangledName);
     }
 
     #endregion
@@ -279,7 +245,7 @@ public class ArraySliceNormalizationEmitterTests
     public void TryEmit_FreeFunction_EmitsStandaloneWrapper()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var arraySliceUInt8 = new NamedTypeSpec("Swift.ArraySlice", new NamedTypeSpec("Swift.UInt8"));
         var returnType = new NamedTypeSpec("Swift.Int");
@@ -318,7 +284,7 @@ public class ArraySliceNormalizationEmitterTests
     {
         var typeDatabase = CreateTypeDatabase("_class");
         // Parser escapes "class" → "_class" via ExtractUniqueName
-        var moduleDecl = CreateModuleDecl("_class");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("_class");
 
         var arraySliceUInt8 = new NamedTypeSpec("Swift.ArraySlice", new NamedTypeSpec("Swift.UInt8"));
         var returnType = new NamedTypeSpec("Swift.Int");
@@ -371,7 +337,7 @@ public class ArraySliceNormalizationEmitterTests
     public void TryEmit_MultipleArraySliceParams_NormalizesAll()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("RSA", moduleDecl, typeDatabase);
 
         var arraySliceUInt8 = new NamedTypeSpec("Swift.ArraySlice", new NamedTypeSpec("Swift.UInt8"));
@@ -405,259 +371,66 @@ public class ArraySliceNormalizationEmitterTests
         Assert.Equal(2, arraySliceCount);
     }
 
-    [Fact]
-    public void TryEmit_NoArraySlice_ReturnsFalse()
+    [Theory]
+    [InlineData("no slice", "encrypt", "$s10TestModule3AESC7encryptySSSaySSGKF", true)]
+    [InlineData("secondary blocker", "worker", "$s10TestModule3AESC6workerySSSaySSGKF", false)]
+    [InlineData("accessor", "data_Get", "$s10TestModule3AESC4dataSaySSGvg", false)]
+    [InlineData("constructor", "init", "$s10TestModule3AESCyACSaySSGcfc", false)]
+    [InlineData("mutating struct", "update", "$s10TestModule15ChaChaEncryptorV6updateySSSaySSGKF", true)]
+    [InlineData("generic", "process", "$s10TestModule3AESC7processySSSaySSGKF", false)]
+    [InlineData("inout", "encrypt", "$s10TestModule3AESC7encryptySSSaySSGzKF", false)]
+    public void TryEmit_IneligibleArraySliceShapeLeavesBothOutputsEmpty(
+        string shape, string name, string symbol, bool throws)
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("AES", moduleDecl, typeDatabase);
-
-        var arrayUInt8 = new NamedTypeSpec("Swift.Array", new NamedTypeSpec("Swift.UInt8"));
+        var module = EmitterTestHelpers.CreateEmptyModule();
+        var parent = shape == "mutating struct"
+            ? (TypeDecl)CreateStructDecl("ChaChaEncryptor", module, typeDatabase)
+            : CreateClassDecl("AES", module, typeDatabase);
+        var array = new NamedTypeSpec("Swift.Array", new NamedTypeSpec("Swift.UInt8"));
+        var slice = new NamedTypeSpec("Swift.ArraySlice", new NamedTypeSpec("Swift.UInt8"));
+        TypeSpec returnType = shape switch
+        {
+            "no slice" or "mutating struct" => array,
+            "accessor" => slice,
+            "constructor" => new NamedTypeSpec("TestModule.AES"),
+            _ => TupleTypeSpec.Empty
+        };
+        var signature = new List<ArgumentDecl> { CreateArgument(string.Empty, returnType, module) };
+        if (shape != "accessor")
+        {
+            var argument = CreateArgument(shape == "constructor" ? "key" : "block",
+                shape == "no slice" ? array : slice, module);
+            if (shape == "inout")
+                argument = argument with { IsInOut = true };
+            signature.Add(argument);
+        }
+        if (shape == "secondary blocker")
+            signature.Add(CreateArgument("worker", new NamedTypeSpec("ForeignModule.Worker"), module));
 
         var method = new MethodDecl
         {
-            Name = "encrypt",
-            MangledName = "$s10TestModule3AESC7encryptySSSaySSGKF",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            CSSignature = new List<ArgumentDecl>
-            {
-                CreateArgument(string.Empty, arrayUInt8, moduleDecl),
-                CreateArgument("block", arrayUInt8, moduleDecl)
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = parentDecl,
-            ModuleDecl = moduleDecl,
-            Throws = true,
+            Name = name,
+            MangledName = symbol,
+            MethodType = shape == "constructor" ? MethodType.Static : MethodType.Instance,
+            IsConstructor = shape == "constructor",
+            IsAccessor = shape == "accessor",
+            IsMutating = shape == "mutating struct",
+            CSSignature = signature,
+            GenericParameters = shape == "generic"
+                ? [new GenericArgumentDecl("T", "T", [], [])]
+                : [],
+            ParentDecl = parent,
+            ModuleDecl = module,
+            Throws = throws,
             IsAsync = false,
             IsSynthesizedAccessor = false
         };
 
-        var (csOutput, swiftOutput) = EmitMethod(method, typeDatabase);
+        var (csharp, swift) = EmitMethod(method, typeDatabase);
 
-        // No ArraySlice → no normalization → returns false → empty output
-        Assert.Equal(string.Empty, csOutput);
-        Assert.Equal(string.Empty, swiftOutput);
-    }
-
-    [Fact]
-    public void TryEmit_SecondaryBlocker_ReturnsFalse()
-    {
-        // Method with ArraySlice + unresolvable type → normalized sig still has placeholder → false
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("AES", moduleDecl, typeDatabase);
-
-        var arraySliceUInt8 = new NamedTypeSpec("Swift.ArraySlice", new NamedTypeSpec("Swift.UInt8"));
-        var unknownType = new NamedTypeSpec("CryptoLib.CipherModeWorker");
-
-        var method = new MethodDecl
-        {
-            Name = "worker",
-            MangledName = "$s10TestModule3AESC6workerySSSaySSGKF",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            CSSignature = new List<ArgumentDecl>
-            {
-                CreateArgument(string.Empty, TupleTypeSpec.Empty, moduleDecl),
-                CreateArgument("block", arraySliceUInt8, moduleDecl),
-                CreateArgument("worker", unknownType, moduleDecl)
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = parentDecl,
-            ModuleDecl = moduleDecl,
-            Throws = false,
-            IsAsync = false,
-            IsSynthesizedAccessor = false
-        };
-
-        var (csOutput, swiftOutput) = EmitMethod(method, typeDatabase);
-
-        Assert.Equal(string.Empty, csOutput);
-        Assert.Equal(string.Empty, swiftOutput);
-    }
-
-    [Fact]
-    public void TryEmit_Accessor_ReturnsFalse()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("AES", moduleDecl, typeDatabase);
-
-        var arraySliceUInt8 = new NamedTypeSpec("Swift.ArraySlice", new NamedTypeSpec("Swift.UInt8"));
-
-        var method = new MethodDecl
-        {
-            Name = "data_Get",
-            MangledName = "$s10TestModule3AESC4dataSaySSGvg",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            IsAccessor = true,
-            CSSignature = new List<ArgumentDecl>
-            {
-                CreateArgument(string.Empty, arraySliceUInt8, moduleDecl)
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = parentDecl,
-            ModuleDecl = moduleDecl,
-            Throws = false,
-            IsAsync = false,
-            IsSynthesizedAccessor = false
-        };
-
-        var (csOutput, swiftOutput) = EmitMethod(method, typeDatabase);
-
-        Assert.Equal(string.Empty, csOutput);
-        Assert.Equal(string.Empty, swiftOutput);
-    }
-
-    [Fact]
-    public void TryEmit_Constructor_ReturnsFalse()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("AES", moduleDecl, typeDatabase);
-
-        var arraySliceUInt8 = new NamedTypeSpec("Swift.ArraySlice", new NamedTypeSpec("Swift.UInt8"));
-
-        var method = new MethodDecl
-        {
-            Name = "init",
-            MangledName = "$s10TestModule3AESCyACSaySSGcfc",
-            MethodType = MethodType.Static,
-            IsConstructor = true,
-            CSSignature = new List<ArgumentDecl>
-            {
-                CreateArgument(string.Empty, new NamedTypeSpec("TestModule.AES"), moduleDecl),
-                CreateArgument("key", arraySliceUInt8, moduleDecl)
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = parentDecl,
-            ModuleDecl = moduleDecl,
-            Throws = false,
-            IsAsync = false,
-            IsSynthesizedAccessor = false
-        };
-
-        var (csOutput, swiftOutput) = EmitMethod(method, typeDatabase);
-
-        Assert.Equal(string.Empty, csOutput);
-        Assert.Equal(string.Empty, swiftOutput);
-    }
-
-    [Fact]
-    public void TryEmit_MutatingStructMethod_ReturnsFalse()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentStruct = CreateStructDecl("ChaChaEncryptor", moduleDecl, typeDatabase);
-
-        var arraySliceUInt8 = new NamedTypeSpec("Swift.ArraySlice", new NamedTypeSpec("Swift.UInt8"));
-
-        var method = new MethodDecl
-        {
-            Name = "update",
-            MangledName = "$s10TestModule15ChaChaEncryptorV6updateySSSaySSGKF",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            IsMutating = true,
-            CSSignature = new List<ArgumentDecl>
-            {
-                CreateArgument(string.Empty, new NamedTypeSpec("Swift.Array", new NamedTypeSpec("Swift.UInt8")), moduleDecl),
-                CreateArgument("block", arraySliceUInt8, moduleDecl)
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = parentStruct,
-            ModuleDecl = moduleDecl,
-            Throws = true,
-            IsAsync = false,
-            IsSynthesizedAccessor = false
-        };
-
-        var (csOutput, swiftOutput) = EmitMethod(method, typeDatabase);
-
-        Assert.Equal(string.Empty, csOutput);
-        Assert.Equal(string.Empty, swiftOutput);
-    }
-
-    [Fact]
-    public void TryEmit_GenericMethod_ReturnsFalse()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("AES", moduleDecl, typeDatabase);
-
-        var arraySliceUInt8 = new NamedTypeSpec("Swift.ArraySlice", new NamedTypeSpec("Swift.UInt8"));
-
-        var method = new MethodDecl
-        {
-            Name = "process",
-            MangledName = "$s10TestModule3AESC7processySSSaySSGKF",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            CSSignature = new List<ArgumentDecl>
-            {
-                CreateArgument(string.Empty, TupleTypeSpec.Empty, moduleDecl),
-                CreateArgument("block", arraySliceUInt8, moduleDecl)
-            },
-            GenericParameters = new List<GenericArgumentDecl>
-            {
-                new GenericArgumentDecl("T", "T", new List<GenericParameterConformance>(), new List<GenericParameterConformance>())
-            },
-            ParentDecl = parentDecl,
-            ModuleDecl = moduleDecl,
-            Throws = false,
-            IsAsync = false,
-            IsSynthesizedAccessor = false
-        };
-
-        var (csOutput, swiftOutput) = EmitMethod(method, typeDatabase);
-
-        Assert.Equal(string.Empty, csOutput);
-        Assert.Equal(string.Empty, swiftOutput);
-    }
-
-    [Fact]
-    public void TryEmit_InOutArraySliceParam_ReturnsFalse()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("AES", moduleDecl, typeDatabase);
-
-        var arraySliceUInt8 = new NamedTypeSpec("Swift.ArraySlice", new NamedTypeSpec("Swift.UInt8"));
-
-        var method = new MethodDecl
-        {
-            Name = "encrypt",
-            MangledName = "$s10TestModule3AESC7encryptySSSaySSGzKF",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            CSSignature = new List<ArgumentDecl>
-            {
-                CreateArgument(string.Empty, TupleTypeSpec.Empty, moduleDecl),
-                new ArgumentDecl
-                {
-                    SwiftTypeSpec = arraySliceUInt8,
-                    Name = "block",
-                    PrivateName = "block",
-                    IsInOut = true,
-                    IsGeneric = false,
-                    ParentDecl = null,
-                    ModuleDecl = moduleDecl
-                }
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = parentDecl,
-            ModuleDecl = moduleDecl,
-            Throws = false,
-            IsAsync = false,
-            IsSynthesizedAccessor = false
-        };
-
-        var (csOutput, swiftOutput) = EmitMethod(method, typeDatabase);
-
-        Assert.Equal(string.Empty, csOutput);
-        Assert.Equal(string.Empty, swiftOutput);
+        Assert.Equal(string.Empty, csharp);
+        Assert.Equal(string.Empty, swift);
     }
 
     #endregion
@@ -749,7 +522,7 @@ public class ArraySliceNormalizationEmitterTests
         // chokepoint, without changing the manifest's source-ABI symbol identity.
         var typeDatabase = CreateTypeDatabase();
         typeDatabase.AsyncLibraryName = "SwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Matcher", moduleDecl, typeDatabase);
         parentDecl.IsFinal = true;
 
@@ -868,7 +641,7 @@ public class ArraySliceNormalizationEmitterTests
         // Bug #15: Methods on types without a TypeRecord (e.g., internal types like
         // BlockEncryptor) shouldn't get Swift wrapper extensions.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         // Create a class but do NOT register it in the TypeDatabase
         var internalClass = new ClassDecl
@@ -933,7 +706,7 @@ public class ArraySliceNormalizationEmitterTests
         // Bug #15: Types marked as @usableFromInline internal (IsModuleInternal=true)
         // are in the TypeDatabase but can't be extended from external modules.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var internalClass = CreateClassDecl("BlockEncryptor", moduleDecl, typeDatabase);
         internalClass.IsModuleInternal = true;
 
@@ -973,7 +746,7 @@ public class ArraySliceNormalizationEmitterTests
         // AsyncLibraryName must be set to enable @_cdecl mode (Guard 4 in WrapperValidation).
         var typeDatabase = CreateTypeDatabase();
         typeDatabase.AsyncLibraryName = "SwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Transformer", moduleDecl, typeDatabase);
 
         var arraySliceUInt8 = new NamedTypeSpec("Swift.ArraySlice", new NamedTypeSpec("Swift.UInt8"));
@@ -1020,7 +793,7 @@ public class ArraySliceNormalizationEmitterTests
         // the relative positions asserted here.
         var typeDatabase = CreateTypeDatabase();
         typeDatabase.AsyncLibraryName = "SwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Transformer", moduleDecl, typeDatabase);
 
         var arraySliceUInt8 = new NamedTypeSpec("Swift.ArraySlice", new NamedTypeSpec("Swift.UInt8"));
@@ -1073,7 +846,7 @@ public class ArraySliceNormalizationEmitterTests
         // address it received.
         var typeDatabase = CreateTypeDatabase();
         typeDatabase.AsyncLibraryName = "SwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Transformer", moduleDecl, typeDatabase);
 
         var arraySliceUInt8 = new NamedTypeSpec("Swift.ArraySlice", new NamedTypeSpec("Swift.UInt8"));
@@ -1118,7 +891,7 @@ public class ArraySliceNormalizationEmitterTests
         bool isStatic = false)
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("AES", moduleDecl, typeDatabase);
 
         var arraySliceUInt8 = new NamedTypeSpec("Swift.ArraySlice", new NamedTypeSpec("Swift.UInt8"));
@@ -1217,21 +990,6 @@ public class ArraySliceNormalizationEmitterTests
         typeDatabase.AddModuleDatabase(module);
 
         return typeDatabase;
-    }
-
-    private static ModuleDecl CreateModuleDecl(string name)
-    {
-        return new ModuleDecl
-        {
-            Name = name,
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>(),
-            Types = new List<TypeDecl>(),
-            Dependencies = new List<string>(),
-            Protocols = new List<ProtocolDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null
-        };
     }
 
     private static ClassDecl CreateClassDecl(string name, ModuleDecl moduleDecl, TypeDatabase typeDatabase)

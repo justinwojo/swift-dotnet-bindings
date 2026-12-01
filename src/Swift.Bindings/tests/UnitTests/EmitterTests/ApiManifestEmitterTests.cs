@@ -30,28 +30,24 @@ public sealed class ApiManifestEmitterTests : IDisposable
     private static JsonElement Read(string path) => JsonDocument.Parse(File.ReadAllText(path)).RootElement;
 
     [Fact]
-    public void ModuleWithNoRecordedMembersStillGetsAnEmptyManifest()
+    public void Manifest_IsWrittenEmptyAndReplacesStaleMembersOnRerender()
     {
-        var path = ApiManifestEmitter.Emit("Toasts", "Toasts", new ModuleEmissionContext(), _directory, NullLogger.Instance);
+        var empty = new ModuleEmissionContext();
+        var expectedPath = Path.Combine(_directory, "Toasts.api-manifest.json");
+        Assert.Equal(expectedPath, ApiManifestEmitter.Emit("Toasts", "Toasts", empty, _directory, NullLogger.Instance));
 
-        Assert.Equal(Path.Combine(_directory, "Toasts.api-manifest.json"), path);
-        var root = Read(path!);
+        Assert.Equal(0, Read(expectedPath).GetProperty("members").GetArrayLength());
+
+        var populated = new ModuleEmissionContext();
+        populated.RecordApiManifestEntry("Toast.Show()", "sym_show");
+        ApiManifestEmitter.Emit("Toasts", "Toasts", populated, _directory, NullLogger.Instance);
+        Assert.Equal(1, Read(expectedPath).GetProperty("members").GetArrayLength());
+
+        ApiManifestEmitter.Emit("Toasts", "Toasts", new ModuleEmissionContext(), _directory, NullLogger.Instance);
+        var root = Read(expectedPath);
         Assert.Equal(ApiManifestEmitter.SchemaVersion, root.GetProperty("schema_version").GetInt32());
         Assert.Equal("Toasts", root.GetProperty("module").GetString());
         Assert.Equal(0, root.GetProperty("members").GetArrayLength());
-    }
-
-    [Fact]
-    public void RerenderThatDropsTheLastMemberReplacesTheStaleManifest()
-    {
-        var populated = new ModuleEmissionContext();
-        populated.RecordApiManifestEntry("Toast.Show()", "sym_show");
-        var path = ApiManifestEmitter.Emit("Toasts", "Toasts", populated, _directory, NullLogger.Instance);
-        Assert.Equal(1, Read(path!).GetProperty("members").GetArrayLength());
-
-        ApiManifestEmitter.Emit("Toasts", "Toasts", new ModuleEmissionContext(), _directory, NullLogger.Instance);
-
-        Assert.Equal(0, Read(path!).GetProperty("members").GetArrayLength());
     }
 
     [Fact]

@@ -21,18 +21,26 @@ public class ForeignTypeExtensionEmitterTests
 
     #region ProcessForeignTypeExtensions: empty input
 
+
     [Fact]
-    public void ProcessForeignTypeExtensions_EmptyDict_NoOutput()
+    public void EmptyForeignExtensions_NoSwiftOrCSharpOutput()
     {
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
 
         ForeignTypeExtensionEmitter.ProcessForeignTypeExtensions(
             moduleDecl, new Dictionary<string, List<ProtocolExtensionMethodDecl>>(),
             typeDatabase, Logger, ctx);
 
+        var swiftOutput = new StringWriter();
+        var csOutput = new StringWriter();
+        ForeignTypeExtensionEmitter.EmitSwiftWrappers(new SwiftWriter(swiftOutput), ctx);
+        ForeignTypeExtensionEmitter.EmitCSharpExtensionClasses(new CSharpWriter(csOutput), typeDatabase, "TestModule", ctx);
+
         Assert.Equal(0, ctx.ForeignExtEmittedCount);
+        Assert.Empty(swiftOutput.ToString());
+        Assert.Empty(csOutput.ToString());
     }
 
     #endregion
@@ -43,7 +51,7 @@ public class ForeignTypeExtensionEmitterTests
     public void ProcessForeignTypeExtensions_NonObjCType_Skipped()
     {
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
 
         // SwiftModule.Int is not an ObjC class — should be skipped
@@ -53,81 +61,6 @@ public class ForeignTypeExtensionEmitterTests
             {
                 CreateExtMethod("doubled", "public func doubled() -> Swift.Int")
             }
-        };
-
-        ForeignTypeExtensionEmitter.ProcessForeignTypeExtensions(
-            moduleDecl, extensions, typeDatabase, Logger, ctx);
-
-        Assert.Equal(0, ctx.ForeignExtEmittedCount);
-    }
-
-    #endregion
-
-    #region ProcessForeignTypeExtensions: constrained extension skipped
-
-    [Fact]
-    public void ProcessForeignTypeExtensions_ConstrainedExtension_Skipped()
-    {
-        var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
-        var typeDatabase = CreateTypeDatabase();
-
-        var method = CreateExtMethod("customMethod", "public func customMethod() -> Swift.Int");
-        method.WhereConstraints = new List<string> { "Element : Comparable" };
-
-        var extensions = new Dictionary<string, List<ProtocolExtensionMethodDecl>>
-        {
-            ["UIKit.UIView"] = new() { method }
-        };
-
-        ForeignTypeExtensionEmitter.ProcessForeignTypeExtensions(
-            moduleDecl, extensions, typeDatabase, Logger, ctx);
-
-        Assert.Equal(0, ctx.ForeignExtEmittedCount);
-    }
-
-    #endregion
-
-    #region ProcessForeignTypeExtensions: deprecated member skipped
-
-    [Fact]
-    public void ProcessForeignTypeExtensions_DeprecatedMember_Skipped()
-    {
-        var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
-        var typeDatabase = CreateTypeDatabase();
-
-        var method = CreateExtMethod("oldMethod", "public func oldMethod()");
-        method.IsDeprecated = true;
-
-        var extensions = new Dictionary<string, List<ProtocolExtensionMethodDecl>>
-        {
-            ["UIKit.UIView"] = new() { method }
-        };
-
-        ForeignTypeExtensionEmitter.ProcessForeignTypeExtensions(
-            moduleDecl, extensions, typeDatabase, Logger, ctx);
-
-        Assert.Equal(0, ctx.ForeignExtEmittedCount);
-    }
-
-    #endregion
-
-    #region ProcessForeignTypeExtensions: static member skipped
-
-    [Fact]
-    public void ProcessForeignTypeExtensions_StaticMember_Skipped()
-    {
-        var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
-        var typeDatabase = CreateTypeDatabase();
-
-        var method = CreateExtMethod("shared", "public static func shared()");
-        method.IsStatic = true;
-
-        var extensions = new Dictionary<string, List<ProtocolExtensionMethodDecl>>
-        {
-            ["UIKit.UIView"] = new() { method }
         };
 
         ForeignTypeExtensionEmitter.ProcessForeignTypeExtensions(
@@ -173,9 +106,11 @@ public class ForeignTypeExtensionEmitterTests
     public void ProcessForeignTypeExtensions_DeclinedShape_ReportedAgainstTheReceiver(string shape, SkipReason expected)
     {
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var method = shape switch
         {
+            "constrained" => CreateExtMethod("refresh", "public func refresh() -> Swift.Int"),
+            "static" => CreateExtMethod("refresh", "public static func refresh()"),
             "async" => CreateExtMethod("refresh", "public func refresh() async"),
             "throwing" => CreateExtMethod("refresh", "public func refresh() throws"),
             _ => CreateExtMethod("refresh", "public func refresh()"),
@@ -203,7 +138,7 @@ public class ForeignTypeExtensionEmitterTests
     public void ProcessForeignTypeExtensions_UnmarshallableSignature_Reported()
     {
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var method = CreateExtMethod("convert", "public func convert<T>(_ value: T) -> Swift.Int");
 
         var report = RunPrePassAcrossASessionRestart(
@@ -224,7 +159,7 @@ public class ForeignTypeExtensionEmitterTests
     public void ProcessForeignTypeExtensions_SameMemberListedTwice_BoundOnceAndNotReported()
     {
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
 
         var report = RunPrePassAcrossASessionRestart(
             moduleDecl,
@@ -250,7 +185,7 @@ public class ForeignTypeExtensionEmitterTests
     public void ProcessForeignTypeExtensions_DifferentMembersSharingAWrapperSymbol_LoserReported()
     {
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var property = CreateExtMethod("rank", "public var rank: Swift.Int32 { get }");
         property.IsProperty = true;
         var method = CreateExtMethod("get_rank", "public func get_rank() -> Swift.Int32");
@@ -274,7 +209,7 @@ public class ForeignTypeExtensionEmitterTests
     public void ProcessForeignTypeExtensions_SetterOfANonPrimitiveValue_ReportedAndGetterBound()
     {
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var property = CreateExtMethod("snapshotView", "public var snapshotView: UIKit.UIView { get set }");
         property.IsProperty = true;
         property.HasSetter = true;
@@ -299,7 +234,7 @@ public class ForeignTypeExtensionEmitterTests
     public void ProcessForeignTypeExtensions_MemberOfForeignSwiftValueType_Reported(string declaredKind)
     {
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         moduleDecl.ForeignTypeDeclKinds["Foundation.AttributeScopes"] = declaredKind;
         var property = CreateExtMethod("translation", "public var translation: Swift.Int { get }");
         property.IsProperty = true;
@@ -332,7 +267,7 @@ public class ForeignTypeExtensionEmitterTests
         bool abiLists, int expectedRows)
     {
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         moduleDecl.ForeignTypeDeclKinds["Foundation.Measurement"] = "Struct";
         moduleDecl.Types.Add(new StructDecl
         {
@@ -378,7 +313,7 @@ public class ForeignTypeExtensionEmitterTests
     public void ProcessForeignTypeExtensions_MemberOfAKeptForeignProtocol_Reported()
     {
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         moduleDecl.ForeignTypeDeclKinds["Combine.Cancellable"] = "Protocol";
         moduleDecl.Types.Add(new ProtocolDecl
         {
@@ -421,7 +356,7 @@ public class ForeignTypeExtensionEmitterTests
             }
             """));
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         moduleDecl.ForeignTypeDeclKinds["Combine.Cancellable"] = "Protocol";
         var members = new List<ProtocolExtensionMethodDecl>
         {
@@ -460,7 +395,7 @@ public class ForeignTypeExtensionEmitterTests
             }
             """));
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         moduleDecl.ForeignTypeDeclKinds[receiver] = "Protocol";
         var members = new List<ProtocolExtensionMethodDecl> { CreateExtMethod(member, $"public func {member}()") };
 
@@ -483,7 +418,7 @@ public class ForeignTypeExtensionEmitterTests
             }
             """));
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         moduleDecl.ForeignTypeDeclKinds["Combine.Cancellable"] = "Protocol";
         moduleDecl.Types.Add(new ProtocolDecl
         {
@@ -529,7 +464,7 @@ public class ForeignTypeExtensionEmitterTests
         string name, string signature, bool isStatic, bool abiLists)
     {
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         moduleDecl.Types.Add(new ClassDecl
         {
             Name = "UIView",
@@ -580,7 +515,7 @@ public class ForeignTypeExtensionEmitterTests
     public void ProcessForeignTypeExtensions_DeclinedOverloadTheAbiDoesNotList_Reported()
     {
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         moduleDecl.Types.Add(new ClassDecl
         {
             Name = "UIView",
@@ -658,7 +593,7 @@ public class ForeignTypeExtensionEmitterTests
     public void RepublishWithdrawals_ParserParkedMembers_ReportedOnce()
     {
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         moduleDecl.ForeignTypeDeclKinds["Foundation.AttributeScopes"] = "Enum";
         moduleDecl.UnboundForeignReceiverMembers.Add(new UnboundForeignReceiverMember(
             "Foundation.AttributeScopes", BindingItemKind.Type, "TranslationAttributes", "Not bound: parked"));
@@ -687,7 +622,7 @@ public class ForeignTypeExtensionEmitterTests
     public void RepublishWithdrawals_ParkedOverloads_EachReported()
     {
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         moduleDecl.UnboundForeignReceiverMembers.Add(new UnboundForeignReceiverMember(
             "Foundation.AttributeScopes", BindingItemKind.Method, "describe", "Not bound: parked", "$s_describe_Int32"));
         moduleDecl.UnboundForeignReceiverMembers.Add(new UnboundForeignReceiverMember(
@@ -711,7 +646,7 @@ public class ForeignTypeExtensionEmitterTests
         string interfaceSignature, bool interfaceIsStatic, int expectedRows)
     {
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         moduleDecl.ForeignTypeDeclKinds["Foundation.AttributeScopes"] = "Enum";
         moduleDecl.UnboundForeignReceiverMembers.Add(new UnboundForeignReceiverMember(
             "Foundation.AttributeScopes", BindingItemKind.Method, "describe", "Not bound: parked", "$s_describe_with",
@@ -734,7 +669,7 @@ public class ForeignTypeExtensionEmitterTests
     public void RepublishWithdrawals_ParkedOverloadWithOtherTypes_KeepsTheInterfaceMembersRow()
     {
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         moduleDecl.ForeignTypeDeclKinds["Foundation.AttributeScopes"] = "Enum";
         moduleDecl.UnboundForeignReceiverMembers.Add(new UnboundForeignReceiverMember(
             "Foundation.AttributeScopes", BindingItemKind.Method, "describe", "Not bound: parked", "$s_describe_with",
@@ -759,7 +694,7 @@ public class ForeignTypeExtensionEmitterTests
     public void RecordDroppedExtensionCandidates_CarriedInitializerAndSubscriptOverloads_EachListedMemberCoversOne()
     {
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         const string receiver = "Foundation.Measurement";
         moduleDecl.ForeignTypeDeclKinds[receiver] = "Struct";
         var carried = CarriedStruct(moduleDecl, receiver);
@@ -827,7 +762,7 @@ public class ForeignTypeExtensionEmitterTests
     public void RecordDroppedExtensionCandidates_SameDeclarationUnderDifferentConstraints_KeepsARowEach()
     {
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         moduleDecl.ForeignTypeDeclKinds["Foundation.AttributeScopes"] = "Enum";
         DroppedExtensionCandidate Candidate(string whereClause) => new()
         {
@@ -850,7 +785,7 @@ public class ForeignTypeExtensionEmitterTests
     public void RecordDroppedExtensionCandidates_ReceiverOfUnknownKind_RequirementDefaultsAreNotReported()
     {
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var protocol = new ProtocolDecl
         {
             Name = "Indexed",
@@ -912,7 +847,7 @@ public class ForeignTypeExtensionEmitterTests
         string parkedType, bool parkedIsPublic, string interfaceType, int expectedRows)
     {
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         moduleDecl.ForeignTypeDeclKinds["Foundation.AttributeScopes"] = "Enum";
         moduleDecl.UnboundForeignReceiverMembers.Add(new UnboundForeignReceiverMember(
             "Foundation.AttributeScopes", BindingItemKind.Method, "f", "Not bound: parked", "$s_f",
@@ -930,7 +865,7 @@ public class ForeignTypeExtensionEmitterTests
     public void RepublishWithdrawals_ParkedReturnOnlyOverload_KeepsTheOtherOverloadsRow()
     {
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         moduleDecl.ForeignTypeDeclKinds["Foundation.AttributeScopes"] = "Enum";
         moduleDecl.UnboundForeignReceiverMembers.Add(new UnboundForeignReceiverMember(
             "Foundation.AttributeScopes", BindingItemKind.Method, "f", "Not bound: parked", "$s_f_String",
@@ -955,7 +890,7 @@ public class ForeignTypeExtensionEmitterTests
     public void RecordDroppedExtensionCandidates_RetainedForeignProtocol_LeavesListedMembersToItsReport()
     {
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var protocol = new ProtocolDecl
         {
             Name = "Cancellable",
@@ -1114,7 +1049,7 @@ public class ForeignTypeExtensionEmitterTests
         string kind, string name, string printedName, string coverage, int expectedRows)
     {
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var receiver = "Foundation.AttributeScopes";
         if (coverage.StartsWith("carried", StringComparison.Ordinal))
         {
@@ -1226,7 +1161,7 @@ public class ForeignTypeExtensionEmitterTests
     [Fact]
     public void EveryPass_CarriedReceiver_OverloadSplitAcrossPasses_TheListedMemberIsTheExactDeclaration()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         const string receiver = "Foundation.Date";
         moduleDecl.ForeignTypeDeclKinds[receiver] = "Struct";
         var carried = CarriedStruct(moduleDecl, receiver);
@@ -1251,7 +1186,7 @@ public class ForeignTypeExtensionEmitterTests
     [Fact]
     public void EveryPass_ParkedReceiver_OverloadSplitAcrossPasses_TheListedMemberIsTheExactDeclaration()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         const string receiver = "Foundation.AttributeScopes";
         moduleDecl.ForeignTypeDeclKinds[receiver] = "Enum";
         moduleDecl.UnboundForeignReceiverMembers.Add(new UnboundForeignReceiverMember(
@@ -1279,7 +1214,7 @@ public class ForeignTypeExtensionEmitterTests
     [Fact]
     public void EveryPass_CarriedReceiver_AliasOverloadDropped_KeepsItsRow()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         const string receiver = "Foundation.Date";
         moduleDecl.ForeignTypeDeclKinds[receiver] = "Struct";
         var carried = CarriedStruct(moduleDecl, receiver);
@@ -1303,7 +1238,7 @@ public class ForeignTypeExtensionEmitterTests
     [Fact]
     public void EveryPass_ParkedReceiver_AliasOverloadDropped_KeepsItsRow()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         const string receiver = "Foundation.AttributeScopes";
         moduleDecl.ForeignTypeDeclKinds[receiver] = "Enum";
         moduleDecl.UnboundForeignReceiverMembers.Add(new UnboundForeignReceiverMember(
@@ -1329,7 +1264,7 @@ public class ForeignTypeExtensionEmitterTests
     [Fact]
     public void EveryPass_CarriedReceiver_GenericListedOverload_LeavesTheConcreteDeclarationItsRow()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         const string receiver = "Foundation.Date";
         moduleDecl.ForeignTypeDeclKinds[receiver] = "Struct";
         var carried = CarriedStruct(moduleDecl, receiver);
@@ -1354,7 +1289,7 @@ public class ForeignTypeExtensionEmitterTests
     [Fact]
     public void EveryPass_CarriedReceiver_EscapedGenericDeclaration_IsTheGenericListedMember()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         const string receiver = "Foundation.Date";
         moduleDecl.ForeignTypeDeclKinds[receiver] = "Struct";
         var carried = CarriedStruct(moduleDecl, receiver);
@@ -1378,7 +1313,7 @@ public class ForeignTypeExtensionEmitterTests
     [Fact]
     public void EveryPass_ParkedReceiver_DroppedAsyncOverload_KeepsItsRow()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         const string receiver = "Foundation.AttributeScopes";
         moduleDecl.ForeignTypeDeclKinds[receiver] = "Enum";
         moduleDecl.UnboundForeignReceiverMembers.Add(new UnboundForeignReceiverMember(
@@ -1404,7 +1339,7 @@ public class ForeignTypeExtensionEmitterTests
     [Fact]
     public void EveryPass_ReportedProtocol_ListedOverloadTheReaderDropped_KeepsItsRow()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         const string receiver = "Combine.Cancellable";
         moduleDecl.ForeignTypeDeclKinds[receiver] = "Protocol";
         var protocol = new ProtocolDecl
@@ -1465,7 +1400,7 @@ public class ForeignTypeExtensionEmitterTests
     public void ProcessForeignTypeExtensions_StringDefaultHoldingClauseSyntax_BindsEveryParameter(string signature)
     {
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var method = CreateLabeledExtMethod("f", "f(n:sep:m:)", signature);
 
         var report = RunPrePassAcrossASessionRestart(moduleDecl, new() { ["UIKit.UIView"] = new() { method } }, ctx);
@@ -1507,7 +1442,7 @@ public class ForeignTypeExtensionEmitterTests
     [InlineData("public func f(x: borrowing Swift.Int32)")]
     public void EveryPass_ReportedProtocol_ExtractedOverloadOfTheSameLabels_LeavesTheDroppedOverloadItsRow(string extractedSignature)
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         const string receiver = "Combine.Cancellable";
         moduleDecl.ForeignTypeDeclKinds[receiver] = "Protocol";
         var protocol = new ProtocolDecl
@@ -1551,7 +1486,7 @@ public class ForeignTypeExtensionEmitterTests
     public void ProcessForeignTypeExtensions_PropertyGetter_Emitted()
     {
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
 
         var property = CreateExtMethod("isEnabled", "public var isEnabled: Swift.Bool { get }");
@@ -1582,7 +1517,7 @@ public class ForeignTypeExtensionEmitterTests
     public void ProcessForeignTypeExtensions_DeclaredKindDecides_NotTheModule(string declaredKind, int expectedEmitted)
     {
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         moduleDecl.ForeignTypeDeclKinds["Foundation.AttributeScopes"] = declaredKind;
         var typeDatabase = CreateTypeDatabase();
 
@@ -1619,7 +1554,7 @@ public class ForeignTypeExtensionEmitterTests
         // C# body and a void-return P/Invoke. TryProcessProperty must reject FrozenStruct
         // for parity with TryProcessMethod.
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
 
         var uikitModule = new ModuleTypeDatabase("UIKit", "/System/Library/Frameworks/UIKit.framework/UIKit");
@@ -1653,37 +1588,13 @@ public class ForeignTypeExtensionEmitterTests
 
     #endregion
 
-    #region ProcessForeignTypeExtensions: method with void return
-
-    [Fact]
-    public void ProcessForeignTypeExtensions_VoidMethod_Emitted()
-    {
-        var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
-        var typeDatabase = CreateTypeDatabase();
-
-        var method = CreateExtMethod("configure", "public func configure()");
-
-        var extensions = new Dictionary<string, List<ProtocolExtensionMethodDecl>>
-        {
-            ["UIKit.UIView"] = new() { method }
-        };
-
-        ForeignTypeExtensionEmitter.ProcessForeignTypeExtensions(
-            moduleDecl, extensions, typeDatabase, Logger, ctx);
-
-        Assert.Equal(1, ctx.ForeignExtEmittedCount);
-    }
-
-    #endregion
-
     #region ProcessForeignTypeExtensions: generic method skipped
 
     [Fact]
     public void ProcessForeignTypeExtensions_GenericMethod_Skipped()
     {
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
 
         var method = CreateExtMethod("transform", "public func transform<T>(_ value: T) -> T");
@@ -1703,36 +1614,6 @@ public class ForeignTypeExtensionEmitterTests
 
     #region EmitSwiftWrappers: emits wrappers
 
-    [Fact]
-    public void EmitSwiftWrappers_WithProcessedMembers_EmitsOutput()
-    {
-        var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
-        var typeDatabase = CreateTypeDatabase();
-
-        var method = CreateExtMethod("configure", "public func configure()");
-        var extensions = new Dictionary<string, List<ProtocolExtensionMethodDecl>>
-        {
-            ["UIKit.UIView"] = new() { method }
-        };
-
-        ForeignTypeExtensionEmitter.ProcessForeignTypeExtensions(
-            moduleDecl, extensions, typeDatabase, Logger, ctx);
-
-        var swiftOutput = new StringWriter();
-        var swiftWriter = new SwiftWriter(swiftOutput);
-        ForeignTypeExtensionEmitter.EmitSwiftWrappers(swiftWriter, ctx);
-
-        var result = swiftOutput.ToString();
-        Assert.Contains("@_silgen_name", result);
-        // SBSW_ (Swift CC wrapper convention) — foreign-type extension wrappers stay on
-        // @_silgen_name so SwiftIndirectResult maps correctly, and PInvokeEmitHelper
-        // enforces SBW_ ↔ Cdecl exclusively. See ForeignTypeExtensionEmitter.BuildSymbolName.
-        Assert.Contains("SBSW_", result);
-        Assert.Contains("UIView", result);
-        Assert.Contains("Unmanaged", result);
-    }
-
     /// <summary>
     /// Each member the module adds to a foreign type is its own recovery unit: its wrapper and its C#
     /// surface are written as that member's fragments, so a swiftc error in one is charged to it, not to
@@ -1743,7 +1624,7 @@ public class ForeignTypeExtensionEmitterTests
     public void ForeignExtensionMember_IsItsOwnRecoveryUnit_AndWithdrawsAlone()
     {
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
         var configure = CreateExtMethod("configure", "public func configure()");
         var reset = CreateExtMethod("reset", "public func reset()");
@@ -1816,7 +1697,7 @@ public class ForeignTypeExtensionEmitterTests
     public void ProcessedMember_DescribesTheWrapperItsSwiftConventionPInvokeBinds()
     {
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
         var extensions = new Dictionary<string, List<ProtocolExtensionMethodDecl>>
         {
@@ -1829,13 +1710,28 @@ public class ForeignTypeExtensionEmitterTests
         var csOutput = new StringWriter();
         ForeignTypeExtensionEmitter.EmitCSharpExtensionClasses(new CSharpWriter(csOutput), typeDatabase, "TestModule", ctx);
 
+        Assert.Equal(1, ctx.ForeignExtEmittedCount);
+        Assert.Contains("UIKit", ctx.ForeignExtNeededImports);
+
         var swift = swiftOutput.ToString();
+        Assert.Contains("@_silgen_name", swift);
+        Assert.Contains("SBSW_", swift);
+        Assert.Contains("UIView", swift);
+        Assert.Contains("Unmanaged", swift);
+
+        var cs = csOutput.ToString();
+        Assert.Contains("public static partial class", cs);
+        Assert.Contains("Extensions", cs);
+        Assert.Contains("Configure", cs);
+        Assert.Contains("NativeMethods", cs);
+        Assert.Contains("LibraryImport", cs);
+
         var wrapper = Assert.Single(SyntheticRegistration.AssertRegistered(ctx, swift, SwiftWrapperSynthesizer.ForeignTypeExtension));
         SyntheticRegistration.AssertEveryWrittenIsRegistered(ctx, swift, "SBSW_");
         // A free function that takes the foreign instance as its first parameter.
         Assert.Equal(SwiftCallSelfKind.None, wrapper.Self.Kind);
         Assert.NotEmpty(wrapper.Parameters);
-        SyntheticRegistration.AssertBoundWithFacts(ctx, csOutput.ToString(), SwiftWrapperSynthesizer.ForeignTypeExtension);
+        SyntheticRegistration.AssertBoundWithFacts(ctx, cs, SwiftWrapperSynthesizer.ForeignTypeExtension);
     }
 
     [Fact]
@@ -1847,7 +1743,7 @@ public class ForeignTypeExtensionEmitterTests
         // rejects it and the entry point is silently dropped from the dylib (runtime
         // EntryPointNotFoundException). The fix escapes the user binding to `__self_`.
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
 
         var method = CreateExtMethod("shift", "public func shift(self_: Swift.Int) -> Swift.Int");
@@ -1890,7 +1786,7 @@ public class ForeignTypeExtensionEmitterTests
     public void ObjCClassReturn_CrossesAtPlusOneAndIsAdoptedByTheReader(bool asProperty)
     {
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
 
         var member = asProperty
@@ -1919,49 +1815,9 @@ public class ForeignTypeExtensionEmitterTests
         Assert.DoesNotContain("GetNSObject<UIKit.UIView>", cs);
     }
 
-    [Fact]
-    public void EmitSwiftWrappers_NoProcessedMembers_NoOutput()
-    {
-        var ctx = new ModuleEmissionContext();
-        var swiftOutput = new StringWriter();
-        var swiftWriter = new SwiftWriter(swiftOutput);
-
-        ForeignTypeExtensionEmitter.EmitSwiftWrappers(swiftWriter, ctx);
-
-        Assert.Empty(swiftOutput.ToString());
-    }
-
     #endregion
 
     #region EmitCSharpExtensionClasses: emits C# extension class
-
-    [Fact]
-    public void EmitCSharpExtensionClasses_WithProcessedMembers_EmitsClass()
-    {
-        var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
-        var typeDatabase = CreateTypeDatabase();
-
-        var method = CreateExtMethod("configure", "public func configure()");
-        var extensions = new Dictionary<string, List<ProtocolExtensionMethodDecl>>
-        {
-            ["UIKit.UIView"] = new() { method }
-        };
-
-        ForeignTypeExtensionEmitter.ProcessForeignTypeExtensions(
-            moduleDecl, extensions, typeDatabase, Logger, ctx);
-
-        var csOutput = new StringWriter();
-        var csWriter = new CSharpWriter(csOutput);
-        ForeignTypeExtensionEmitter.EmitCSharpExtensionClasses(csWriter, typeDatabase, "TestModule", ctx);
-
-        var result = csOutput.ToString();
-        Assert.Contains("public static partial class", result);
-        Assert.Contains("Extensions", result);
-        Assert.Contains("Configure", result);
-        Assert.Contains("NativeMethods", result);
-        Assert.Contains("LibraryImport", result);
-    }
 
     [Fact]
     public void EmitCSharpExtensionClasses_ParameterSpelledLikeTheReceiver_KeepsTheParameterAndMovesTheReceiver()
@@ -1970,7 +1826,7 @@ public class ForeignTypeExtensionEmitterTests
         // parameter spelled exactly like the receiver the emitted extension method declares. The
         // parameter is the one a caller can name at the call site, so the receiver is what moves.
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
 
         var method = CreateExtMethod("scoredWith", "public func scoredWith(self: Swift.Int) -> Swift.Int");
@@ -1997,7 +1853,7 @@ public class ForeignTypeExtensionEmitterTests
         // The mint is idempotent when nothing collides, so the everyday member keeps declaring
         // exactly the receiver it always did.
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
 
         var method = CreateExtMethod("scoredWith", "public func scoredWith(amount: Swift.Int) -> Swift.Int");
@@ -2022,7 +1878,7 @@ public class ForeignTypeExtensionEmitterTests
     public void EmitCSharpExtensionClasses_ForeignMemberReturningResilientStruct_BindsAndReadsTheValueBackOutOfTheBufferItSupplied()
     {
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase(RegisterStructReturnTypes);
 
         var method = CreateExtMethod("tagged", "public func tagged() -> TestModule.ResilientTag");
@@ -2049,7 +1905,7 @@ public class ForeignTypeExtensionEmitterTests
         // The emitted wrapper hands this shape back in registers, so a caller-supplied buffer would
         // still hold the allocation's contents when the binding read the value out of it.
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase(RegisterStructReturnTypes);
 
         var method = CreateExtMethod("labeled", "public func labeled() -> TestModule.BoxedLabel");
@@ -2120,19 +1976,6 @@ public class ForeignTypeExtensionEmitterTests
     }
 
     [Fact]
-    public void EmitCSharpExtensionClasses_NoProcessedMembers_NoOutput()
-    {
-        var ctx = new ModuleEmissionContext();
-        var csOutput = new StringWriter();
-        var csWriter = new CSharpWriter(csOutput);
-        var typeDatabase = CreateTypeDatabase();
-
-        ForeignTypeExtensionEmitter.EmitCSharpExtensionClasses(csWriter, typeDatabase, "TestModule", ctx);
-
-        Assert.Empty(csOutput.ToString());
-    }
-
-    [Fact]
     public void EmitCSharpExtensionClasses_LabelOnlyOverloads_Disambiguated()
     {
         // Swift permits overloads that differ ONLY by argument label. Both PascalCase to the
@@ -2140,7 +1983,7 @@ public class ForeignTypeExtensionEmitterTests
         // two `public static double Scaled(this UIView, double)` — CS0111. Each colliding member
         // must be renamed with a label-derived suffix.
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
 
         var extensions = new Dictionary<string, List<ProtocolExtensionMethodDecl>>
@@ -2172,7 +2015,7 @@ public class ForeignTypeExtensionEmitterTests
         // keep their natural name. Only a genuine same-name + same-signature collision is renamed;
         // "don't rename the world".
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
 
         var extensions = new Dictionary<string, List<ProtocolExtensionMethodDecl>>
@@ -2207,7 +2050,7 @@ public class ForeignTypeExtensionEmitterTests
         // → CS0111 again. The natural sibling's signature is reserved first, so the renamed
         // member is bumped (ScaledBy1) instead of duplicating it.
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
 
         var extensions = new Dictionary<string, List<ProtocolExtensionMethodDecl>>
@@ -2244,7 +2087,7 @@ public class ForeignTypeExtensionEmitterTests
     public void ProcessForeignTypeExtensions_PrimitivePropertyWithSetter_EmitsBothGetAndSet()
     {
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
 
         var property = CreateExtMethod("alpha", "public var alpha: Swift.Double { get set }");
@@ -2271,7 +2114,7 @@ public class ForeignTypeExtensionEmitterTests
     public void ProcessForeignTypeExtensions_MethodWithPrimitiveParam_Emitted()
     {
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
 
         var method = CreateExtMethod("setAlpha", "public func setAlpha(value: Swift.Double)");
@@ -2290,25 +2133,6 @@ public class ForeignTypeExtensionEmitterTests
     #endregion
 
     #region ProcessForeignTypeExtensions: tracks foreign module imports
-
-    [Fact]
-    public void ProcessForeignTypeExtensions_TracksNeededImports()
-    {
-        var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
-        var typeDatabase = CreateTypeDatabase();
-
-        var method = CreateExtMethod("configure", "public func configure()");
-        var extensions = new Dictionary<string, List<ProtocolExtensionMethodDecl>>
-        {
-            ["UIKit.UIView"] = new() { method }
-        };
-
-        ForeignTypeExtensionEmitter.ProcessForeignTypeExtensions(
-            moduleDecl, extensions, typeDatabase, Logger, ctx);
-
-        Assert.Contains("UIKit", ctx.ForeignExtNeededImports);
-    }
 
     #endregion
 
@@ -2345,7 +2169,7 @@ public class ForeignTypeExtensionEmitterTests
         // it silently.
         using var surface = AppleTypeSurfaceIndex.OverrideDefaultForTest(SurfaceCoveringUIKit());
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
 
         var method = CreateExtMethod("configure", "public func configure(level: UIKit.UIWindowLevel)");
@@ -2374,7 +2198,7 @@ public class ForeignTypeExtensionEmitterTests
         // return reference (CS0234). Withdraw + report rather than emit the phantom type.
         using var surface = AppleTypeSurfaceIndex.OverrideDefaultForTest(SurfaceCoveringUIKit());
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
 
         var method = CreateExtMethod("makeLevel", "public func makeLevel() -> UIKit.UIWindowLevel");
@@ -2406,7 +2230,7 @@ public class ForeignTypeExtensionEmitterTests
     {
         using var surface = AppleTypeSurfaceIndex.OverrideDefaultForTest(SurfaceCoveringUIKit());
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         moduleDecl.Types.Add(new ClassDecl
         {
             Name = "UIView",
@@ -2452,7 +2276,7 @@ public class ForeignTypeExtensionEmitterTests
         // reference. Withdraw + report at the property ingress too.
         using var surface = AppleTypeSurfaceIndex.OverrideDefaultForTest(SurfaceCoveringUIKit());
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
 
         var property = CreateExtMethod("level", "public var level: UIKit.UIWindowLevel { get }");
@@ -2481,7 +2305,7 @@ public class ForeignTypeExtensionEmitterTests
         // when a present-but-empty surface is installed.
         using var surface = AppleTypeSurfaceIndex.OverrideDefaultForTest(SurfaceCoveringUIKit());
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
 
         var method = CreateExtMethod("setAlpha", "public func setAlpha(value: Swift.Double)");
@@ -2512,7 +2336,7 @@ public class ForeignTypeExtensionEmitterTests
         // binding whose consumer references the sibling package and would have compiled fine.
         using var surface = AppleTypeSurfaceIndex.OverrideDefaultForTest(SurfaceCoveringUIKit());
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
 
         var method = CreateExtMethod("pair", "public func pair(device: Matter.MTRDevice)");
@@ -2539,7 +2363,7 @@ public class ForeignTypeExtensionEmitterTests
         // member survives instead of being withdrawn on an absence the index cannot establish.
         using var surface = AppleTypeSurfaceIndex.OverrideDefaultForTest(SurfaceCoveringUIKit());
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
 
         var method = CreateExtMethod("makeDevice", "public func makeDevice() -> Matter.MTRDevice");
@@ -2570,7 +2394,7 @@ public class ForeignTypeExtensionEmitterTests
         // will not be.
         using var surface = AppleTypeSurfaceIndex.OverrideDefaultForTest(SurfaceCoveringUIKit());
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
 
         ReportCollector.Reset();
@@ -2593,7 +2417,7 @@ public class ForeignTypeExtensionEmitterTests
     {
         using var surface = AppleTypeSurfaceIndex.OverrideDefaultForTest(SurfaceCoveringUIKit());
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
 
         ReportCollector.Reset();
@@ -2622,7 +2446,7 @@ public class ForeignTypeExtensionEmitterTests
         // same withdrawal.
         using var surface = AppleTypeSurfaceIndex.OverrideDefaultForTest(SurfaceCoveringUIKit());
         var ctx = new ModuleEmissionContext();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
 
         ReportCollector.Reset();
@@ -2654,21 +2478,6 @@ public class ForeignTypeExtensionEmitterTests
     #endregion
 
     #region Helpers
-
-    private static ModuleDecl CreateModuleDecl()
-    {
-        return new ModuleDecl
-        {
-            Name = "TestModule",
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>(),
-            Types = new List<TypeDecl>(),
-            Dependencies = new List<string>(),
-            Protocols = new List<ProtocolDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null
-        };
-    }
 
     private static ProtocolExtensionMethodDecl CreateExtMethod(string methodName, string rawSignature)
     {

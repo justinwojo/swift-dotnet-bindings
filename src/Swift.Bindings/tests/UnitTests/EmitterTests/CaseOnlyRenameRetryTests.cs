@@ -46,49 +46,17 @@ public class CaseOnlyRenameRetryTests : IDisposable
         }
     }
 
-    /// <summary>
-    /// The control. One attempt, no withdrawal: the pass stamps, publishes, and the name and its row
-    /// agree. Anchors what the retry case below has to reproduce.
-    /// </summary>
     [Fact]
-    public void SingleAttempt_PublishesALedgerRowForEveryCaseOnlyNameItEmits()
-    {
-        var outcome = Emit();
-
-        Assert.True(outcome.Poison.IsEmpty, "no fault was injected, so the render must settle on its first attempt");
-        AssertCaseOnlyNamesAreAccountedFor(outcome);
-    }
-
-    /// <summary>
-    /// The regression. A withdrawal elsewhere in the module forces a second attempt, and the pre-pass
-    /// stamp must not survive the rewind — otherwise the retry re-emits the disambiguated name while
-    /// its ledger row is lost with the discarded attempt's report session.
-    /// </summary>
-    [Fact]
-    public void ContainedRetry_StillPublishesALedgerRowForEveryCaseOnlyNameItEmits()
-    {
-        var outcome = Emit(injectFaultOn: module =>
-            DeclIdFactory.ForMethod(FindMethod(module, "Registry", "register", parameterName: "third")));
-
-        // Anti-vacuity: without a recorded fault the render never ran a second attempt, so the
-        // assertion below would be the single-attempt control in disguise.
-        Assert.Single(outcome.Poison.Faults);
-        AssertCaseOnlyNamesAreAccountedFor(outcome);
-    }
-
-    /// <summary>
-    /// The retry must not double-count either: rerunning the pass over a rewound tree republishes the
-    /// same decisions, not a second copy of them. A ledger that grows per attempt would report two
-    /// renames for one member and misstate the surface just as badly as losing the row.
-    /// </summary>
-    [Fact]
-    public void ContainedRetry_LeavesTheCaseOnlyLedgerIdenticalToACleanRun()
+    public void ContainedRetry_AccountsForExactlyTheSameCaseOnlyNamesAsTheCleanRun()
     {
         var clean = Emit();
         var retried = Emit(injectFaultOn: module =>
             DeclIdFactory.ForMethod(FindMethod(module, "Registry", "register", parameterName: "third")));
 
+        Assert.True(clean.Poison.IsEmpty, "the clean render must settle on the first attempt");
         Assert.Single(retried.Poison.Faults);
+        AssertCaseOnlyNamesAreAccountedFor(clean);
+        AssertCaseOnlyNamesAreAccountedFor(retried);
         Assert.Equal(DescribeCaseOnlyLedger(clean), DescribeCaseOnlyLedger(retried));
     }
 

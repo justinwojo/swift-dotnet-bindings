@@ -546,7 +546,7 @@ public class MethodLevelGenericOpeningTests
     [Fact]
     public void OpeningWrapper_ReturnOnlyGenericInference_AnnotatesResultInsideOpenedBody()
     {
-        // ObjectMapper.Map.value<T>(...) has no T-typed argument, so Swift can infer T only from
+        // Map.value<T>(...) has no T-typed argument, so Swift can infer T only from
         // the assignment context. Keeping the type solely on initializeMemory's `as:` argument is
         // too late: the preceding generic invocation is independently type-checked and rejected.
         var env = CreateGenericMethodEnv(

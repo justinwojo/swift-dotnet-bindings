@@ -46,7 +46,7 @@ public class CancellationTokenEmitterTests
     }
 
     [Fact]
-    public void EmitIfNeeded_TaskEntryIsFinalClass()
+    public void EmitIfNeeded_ProducesCancellationRegistryWithLockedEarlyCancelReplay()
     {
         var ctx = new ModuleEmissionContext();
         var sw = new StringWriter();
@@ -57,88 +57,23 @@ public class CancellationTokenEmitterTests
 
         Assert.Contains("private final class _SBWTaskEntry", output);
         Assert.Contains($"var task: {SwiftConcurrencyNames.Task}<Swift.Void, Swift.Never>?", output);
-    }
-
-    [Fact]
-    public void EmitIfNeeded_CancelFunctionLooksUpAndCancelsTask()
-    {
-        var ctx = new ModuleEmissionContext();
-        var sw = new StringWriter();
-        var writer = new SwiftWriter(sw);
-
-        CancellationTaskEmitter.EmitIfNeeded(writer, "TestModule", ctx);
-        var output = sw.ToString();
 
         Assert.Contains("_sbwTaskLock.lock()", output);
         Assert.Contains("_sbwActiveTasks[taskId]", output);
         Assert.Contains("_sbwTaskLock.unlock()", output);
         // The task is read into a local under the lock and cancelled after unlock (Finding 39).
         Assert.Contains("task?.cancel()", output);
-    }
-
-    [Fact]
-    public void EmitIfNeeded_EmitsAsyncSafeHelperFunctions()
-    {
-        var ctx = new ModuleEmissionContext();
-        var sw = new StringWriter();
-        var writer = new SwiftWriter(sw);
-
-        CancellationTaskEmitter.EmitIfNeeded(writer, "TestModule", ctx);
-        var output = sw.ToString();
 
         // Helper functions wrap NSLock operations so they can be safely called
         // from async contexts (Swift 6 marks NSLock.lock/unlock as @available(*, noasync))
         Assert.Contains("private func _sbwRegisterTask(_ taskId: Swift.Int64, _ entry: _SBWTaskEntry)", output);
         Assert.Contains("private func _sbwUnregisterTask(_ taskId: Swift.Int64)", output);
-    }
-
-    [Fact]
-    public void EmitIfNeeded_TaskEntryHasWasCancelledReplayFlag()
-    {
-        // Finding 39: a cancel that arrives in the window between register and task
-        // assignment would otherwise be lost (nil?.cancel()). The entry carries a replay
-        // flag so the launching site can re-apply the cancellation once the task exists.
-        var ctx = new ModuleEmissionContext();
-        var sw = new StringWriter();
-        var writer = new SwiftWriter(sw);
-
-        CancellationTaskEmitter.EmitIfNeeded(writer, "TestModule", ctx);
-        var output = sw.ToString();
 
         Assert.Contains("var wasCancelled", output);
-    }
-
-    [Fact]
-    public void EmitIfNeeded_EmitsLockedAssignTaskHelper()
-    {
-        // Finding 39: the task assignment and the wasCancelled read must share one
-        // happens-before. A locked _sbwAssignTask helper centralizes the assignment so every
-        // registration site is ordered by the registry lock — an unlocked `_entry.task =`
-        // establishes no ordering with the locked cancel reader.
-        var ctx = new ModuleEmissionContext();
-        var sw = new StringWriter();
-        var writer = new SwiftWriter(sw);
-
-        CancellationTaskEmitter.EmitIfNeeded(writer, "TestModule", ctx);
-        var output = sw.ToString();
 
         Assert.Contains(
             $"private func _sbwAssignTask(_ entry: _SBWTaskEntry, _ task: {SwiftConcurrencyNames.Task}<Swift.Void, Swift.Never>) -> Swift.Bool",
             output);
-    }
-
-    [Fact]
-    public void EmitIfNeeded_CancelFunctionRecordsWasCancelledWhenTaskNotYetAssigned()
-    {
-        // Finding 39: when the task is still nil, cancel records the intent under the registry
-        // lock so the assigning site can replay it; the actual cancel() still happens outside
-        // the lock (NSLock is noasync and cancel() must not be held under the lock).
-        var ctx = new ModuleEmissionContext();
-        var sw = new StringWriter();
-        var writer = new SwiftWriter(sw);
-
-        CancellationTaskEmitter.EmitIfNeeded(writer, "TestModule", ctx);
-        var output = sw.ToString();
 
         Assert.Contains("entry.wasCancelled = true", output);
 
@@ -152,6 +87,9 @@ public class CancellationTokenEmitterTests
         Assert.True(cancelFuncIdx >= 0 && setIdx > cancelFuncIdx, "wasCancelled set lives in the cancel function");
         Assert.True(unlockAfterSet > setIdx, "wasCancelled is set before unlock (under the lock)");
         Assert.True(cancelCallIdx > unlockAfterSet, "task?.cancel() runs after the unlock");
+
+        Assert.Contains("@_cdecl(\"SBW_UnregisterTask_TestModule\")", output);
+        Assert.Contains("public func _sbw_unregisterTask(_ taskId: Swift.Int64)", output);
     }
 
     [Fact]
@@ -207,22 +145,6 @@ public class CancellationTokenEmitterTests
     }
 
     [Fact]
-    public void EmitIfNeeded_EmitsUnregisterCdeclEntryPoint()
-    {
-        // Finding 39 WINDOW A leak closure: the foreground C# catch path reclaims a tombstone
-        // whose wrapper never launched via an exported unregister entry point.
-        var ctx = new ModuleEmissionContext();
-        var sw = new StringWriter();
-        var writer = new SwiftWriter(sw);
-
-        CancellationTaskEmitter.EmitIfNeeded(writer, "TestModule", ctx);
-        var output = sw.ToString();
-
-        Assert.Contains("@_cdecl(\"SBW_UnregisterTask_TestModule\")", output);
-        Assert.Contains("public func _sbw_unregisterTask(_ taskId: Swift.Int64)", output);
-    }
-
-    [Fact]
     public void GetUnregisterSymbolName_ReturnsModuleSpecificName()
     {
         Assert.Equal("SBW_UnregisterTask_ImagePipeline", CancellationTaskEmitter.GetUnregisterSymbolName("ImagePipeline"));
@@ -271,10 +193,67 @@ public class CancellationTokenEmitterTests
     #region C# Signature Tests (using full emission pipeline)
 
     [Fact]
-    public void AsyncMethod_HasCancellationTokenParam()
+    public void AsyncMethod_ManagedCancellationWiresRegistrationKeyAndCompletionCleanup()
     {
         var (csOutput, _) = GenerateAsyncMethod();
+
         Assert.Contains("global::System.Threading.CancellationToken cancellationToken = default", csOutput);
+
+        Assert.Contains("cancellationToken.IsCancellationRequested", csOutput);
+        Assert.Contains("Task.FromCanceled", csOutput);
+
+        Assert.Contains("cancellationToken.CanBeCanceled", csOutput);
+        Assert.Contains("cancellationToken.Register(", csOutput);
+        Assert.Contains("SBW_CancelTask(id)", csOutput);
+        Assert.Contains("tcs.TrySetCanceled(token)", csOutput);
+
+        Assert.Contains("[global::System.Runtime.InteropServices.LibraryImport(", csOutput);
+        Assert.Contains("SBW_CancelTask_TestModule", csOutput);
+        Assert.Contains("private static partial void SBW_CancelTask(long taskId)", csOutput);
+
+        Assert.Contains("CancellationRegistrationHolder(_cancelRegistration, cancellationToken)", csOutput);
+
+        Assert.Contains("SBW_UnregisterTask_TestModule", csOutput);
+        Assert.Contains("private static partial void SBW_UnregisterTask(long taskId)", csOutput);
+
+        Assert.Contains("SBW_UnregisterTask(_sbwCancelKey)", csOutput);
+
+        // The reclaim sits on the catch/throw path, after the handle is freed.
+        int handleFreeIdx = csOutput.IndexOf("handle.Free();", StringComparison.Ordinal);
+        int unregisterIdx = csOutput.IndexOf("SBW_UnregisterTask(_sbwCancelKey)", StringComparison.Ordinal);
+        int throwIdx = csOutput.IndexOf("throw;", handleFreeIdx, StringComparison.Ordinal);
+        Assert.True(handleFreeIdx >= 0 && unregisterIdx > handleFreeIdx, "reclaim runs after handle.Free()");
+        Assert.True(throwIdx > unregisterIdx, "reclaim runs before the rethrow");
+
+        Assert.Contains("int isCancellation", csOutput);
+
+        Assert.Contains("if (isCancellation != 0)", csOutput);
+        Assert.Contains("holderTcs.TrySetCanceled(cancelToken)", csOutput);
+
+        // The registration is freed via holder cleanup (which disposes it — proven by
+        // SwiftAsyncCallHolderTests.Cleanup_DisposesCancellationRegistration), and that cleanup
+        // runs before the error callback faults the Task.
+        AssertHolderCleanupPrecedes(csOutput, "holderTcs.TrySetException(exception)");
+
+        // The registration is stored in the holder so cleanup can find and dispose it...
+        Assert.Contains("new CancellationRegistrationHolder(_cancelRegistration, cancellationToken)", csOutput);
+        // ...and the success path runs holder cleanup before completing the Task with the result.
+        AssertHolderCleanupPrecedes(csOutput, "holderTcs.TrySetResult");
+
+        Assert.Contains(".CancellationRegistration = new CancellationRegistrationHolder(", csOutput);
+
+        // Untyped throws has no errorPtr parameter — SBW_Free(errorPtr) should not appear
+        Assert.DoesNotContain("SBW_Free(errorPtr)", csOutput);
+
+        // The registry key comes from a process-wide monotonic counter...
+        Assert.Contains("SwiftAsyncCancellation.NextCancelKey()", csOutput);
+        // ...NOT from the recyclable GCHandle pointer value.
+        Assert.DoesNotContain("(long)(IntPtr)handle", csOutput);
+        // The GCHandle is still passed as the opaque callback context.
+        Assert.Contains("GCHandle.ToIntPtr(handle)", csOutput);
+
+        // The cancellation registration must cancel by the monotonic key.
+        Assert.Contains("cancellationToken, _sbwCancelKey)", csOutput);
     }
 
     [Fact]
@@ -292,10 +271,13 @@ public class CancellationTokenEmitterTests
     }
 
     [Fact]
-    public void AsyncStaticMethod_HasCancellationTokenParam()
+    public void AsyncStaticMethod_ExposesCancellationAndUsesTypedHolder()
     {
         var (csOutput, _) = GenerateAsyncStaticMethod();
+
         Assert.Contains("global::System.Threading.CancellationToken cancellationToken = default", csOutput);
+
+        Assert.Contains("new global::Swift.Runtime.SwiftAsyncCallHolder", csOutput);
     }
 
     #endregion
@@ -315,167 +297,40 @@ public class CancellationTokenEmitterTests
     }
 
     [Fact]
-    public void AsyncWrapper_AssignsTaskViaLockedHelperAndReplaysCancel()
+    public void AsyncWrapper_SwiftTaskRegistersReplaysCancellationAndUnregistersByItsKey()
     {
         // Finding 39: the registration site must route the assignment through the locked
         // _sbwAssignTask helper and replay an early cancel — never a bare unlocked
         // `_entry.task =` that races the locked cancel reader.
         var (_, swiftOutput) = GenerateAsyncMethod();
+
         Assert.Contains(
             "if _sbwAssignTask(_entry, _sbwLaunchedTask) { _sbwLaunchedTask.cancel() }",
             swiftOutput);
         Assert.DoesNotContain($"_entry.task = {SwiftConcurrencyNames.Task} {{", swiftOutput);
-    }
 
-    [Fact]
-    public void AsyncWrapper_StoresEntryInDictionary()
-    {
-        var (_, swiftOutput) = GenerateAsyncMethod();
         // Registry key is the monotonic _sbwCancelKey, NOT the recyclable GCHandle
         // context (_sbwTask). See the Cancellation Key Recycle Fix region below for the rationale.
         Assert.Contains("_sbwRegisterTask(_sbwCancelKey, _entry)", swiftOutput);
-    }
 
-    [Fact]
-    public void AsyncWrapper_DefersRemovalFromDictionary()
-    {
-        var (_, swiftOutput) = GenerateAsyncMethod();
         // Unregister keyed by the same monotonic _sbwCancelKey used to register.
         Assert.Contains("_sbwUnregisterTask(_sbwCancelKey)", swiftOutput);
         Assert.Contains("defer {", swiftOutput);
-    }
 
-    #endregion
-
-    #region C# Registration Tests
-
-    [Fact]
-    public void AsyncMethod_EmitsPreCancelCheck()
-    {
-        var (csOutput, _) = GenerateAsyncMethod();
-        Assert.Contains("cancellationToken.IsCancellationRequested", csOutput);
-        Assert.Contains("Task.FromCanceled", csOutput);
-    }
-
-    [Fact]
-    public void AsyncMethod_EmitsRegistration()
-    {
-        var (csOutput, _) = GenerateAsyncMethod();
-        Assert.Contains("cancellationToken.CanBeCanceled", csOutput);
-        Assert.Contains("cancellationToken.Register(", csOutput);
-        Assert.Contains("SBW_CancelTask(id)", csOutput);
-        Assert.Contains("tcs.TrySetCanceled(token)", csOutput);
-    }
-
-    [Fact]
-    public void AsyncMethod_EmitsSBWCancelTaskPInvoke()
-    {
-        // Context-based tracking: tests use default context (no parallelism)
-        var (csOutput, _) = GenerateAsyncMethod();
-        Assert.Contains("[global::System.Runtime.InteropServices.LibraryImport(", csOutput);
-        Assert.Contains("SBW_CancelTask_TestModule", csOutput);
-        Assert.Contains("private static partial void SBW_CancelTask(long taskId)", csOutput);
-    }
-
-    [Fact]
-    public void AsyncMethod_StoresRegistrationInHolder()
-    {
-        var (csOutput, _) = GenerateAsyncMethod();
-        Assert.Contains("CancellationRegistrationHolder(_cancelRegistration, cancellationToken)", csOutput);
-    }
-
-    [Fact]
-    public void AsyncMethod_EmitsSBWUnregisterTaskPInvoke()
-    {
-        // Finding 39 WINDOW A leak closure: the unregister entry point is declared alongside
-        // SBW_CancelTask (same per-type dedup) so the catch path can reclaim a stranded tombstone.
-        var (csOutput, _) = GenerateAsyncMethod();
-        Assert.Contains("SBW_UnregisterTask_TestModule", csOutput);
-        Assert.Contains("private static partial void SBW_UnregisterTask(long taskId)", csOutput);
-    }
-
-    [Fact]
-    public void AsyncMethod_ForegroundCatchReclaimsTombstone()
-    {
-        // Finding 39 WINDOW A leak closure: if the foreground C# throws before the P/Invoke
-        // launches the Swift task, the wrapper's `defer { _sbwUnregisterTask }` never runs, so a
-        // cancel that landed in the window would strand its tombstone. The foreground catch frees
-        // the GCHandle and then unregisters the (monotonic) cancel key to reclaim it.
-        var (csOutput, _) = GenerateAsyncMethod();
-        Assert.Contains("SBW_UnregisterTask(_sbwCancelKey)", csOutput);
-
-        // The reclaim sits on the catch/throw path, after the handle is freed.
-        int handleFreeIdx = csOutput.IndexOf("handle.Free();", StringComparison.Ordinal);
-        int unregisterIdx = csOutput.IndexOf("SBW_UnregisterTask(_sbwCancelKey)", StringComparison.Ordinal);
-        int throwIdx = csOutput.IndexOf("throw;", handleFreeIdx, StringComparison.Ordinal);
-        Assert.True(handleFreeIdx >= 0 && unregisterIdx > handleFreeIdx, "reclaim runs after handle.Free()");
-        Assert.True(throwIdx > unregisterIdx, "reclaim runs before the rethrow");
-    }
-
-    #endregion
-
-    #region Error Callback Tests
-
-    [Fact]
-    public void AsyncWrapper_ErrorCallbackHasIsCancellationParam()
-    {
-        var (csOutput, _) = GenerateAsyncMethod();
-        Assert.Contains("int isCancellation", csOutput);
-    }
-
-    [Fact]
-    public void AsyncWrapper_SwiftCatchEmitsIsCancelled()
-    {
-        var (_, swiftOutput) = GenerateAsyncMethod();
         Assert.Contains("let _isCancelled: Swift.Int32 = (error is _Concurrency.CancellationError) ? 1 : 0", swiftOutput);
-    }
 
-    [Fact]
-    public void AsyncWrapper_ErrorCallbackHandlesCancellation()
-    {
-        var (csOutput, _) = GenerateAsyncMethod();
-        Assert.Contains("if (isCancellation != 0)", csOutput);
-        Assert.Contains("holderTcs.TrySetCanceled(cancelToken)", csOutput);
-    }
+        // The recyclable context must NOT be used as the registry key.
+        Assert.DoesNotContain("_sbwRegisterTask(_sbwTask", swiftOutput);
+        Assert.DoesNotContain("_sbwUnregisterTask(_sbwTask)", swiftOutput);
 
-    [Fact]
-    public void AsyncWrapper_ErrorCallbackDisposesRegistrationOnError()
-    {
-        var (csOutput, _) = GenerateAsyncMethod();
-        // The registration is freed via holder cleanup (which disposes it — proven by
-        // SwiftAsyncCallHolderTests.Cleanup_DisposesCancellationRegistration), and that cleanup
-        // runs before the error callback faults the Task.
-        AssertHolderCleanupPrecedes(csOutput, "holderTcs.TrySetException(exception)");
-    }
+        // Both values cross the boundary: _sbwTask (context) and _sbwCancelKey (registry key).
+        Assert.Contains("_sbwCancelKey: Swift.Int64", swiftOutput);
+        Assert.Contains("_sbwTask: Swift.Int64", swiftOutput);
 
-    [Fact]
-    public void AsyncWrapper_SuccessCallbackDisposesRegistration()
-    {
-        var (csOutput, _) = GenerateAsyncMethod();
-        // The registration is stored in the holder so cleanup can find and dispose it...
-        Assert.Contains("new CancellationRegistrationHolder(_cancelRegistration, cancellationToken)", csOutput);
-        // ...and the success path runs holder cleanup before completing the Task with the result.
-        AssertHolderCleanupPrecedes(csOutput, "holderTcs.TrySetResult");
-    }
-
-    #endregion
-
-    #region Holder Tests
-
-    [Fact]
-    public void AsyncMethod_HolderHasCancellationRegistrationField()
-    {
-        // The typed holder carries the registration in its named CancellationRegistration field,
-        // filled conditionally when the token can be cancelled — no pre-reserved positional slot.
-        var (csOutput, _) = GenerateAsyncMethod();
-        Assert.Contains(".CancellationRegistration = new CancellationRegistrationHolder(", csOutput);
-    }
-
-    [Fact]
-    public void AsyncStaticMethod_UsesTypedHolder()
-    {
-        var (csOutput, _) = GenerateAsyncStaticMethod();
-        Assert.Contains("new global::Swift.Runtime.SwiftAsyncCallHolder", csOutput);
+        // The success/error callbacks recover the GCHandle holder, so they must forward the
+        // context (_sbwTask) — never the registry key — back to C#.
+        Assert.Contains("_sbwTask)", swiftOutput);
+        Assert.DoesNotContain("callback(_sbwCancelKey)", swiftOutput);
     }
 
     #endregion
@@ -537,14 +392,6 @@ public class CancellationTokenEmitterTests
         Assert.True(freeCount >= 2, $"Expected at least 2 SBW_Free(errorPtr) calls, found {freeCount}");
     }
 
-    [Fact]
-    public void AsyncUntypedThrows_CancellationPath_DoesNotFreErrorPtr()
-    {
-        var (csOutput, _) = GenerateAsyncMethod();
-        // Untyped throws has no errorPtr parameter — SBW_Free(errorPtr) should not appear
-        Assert.DoesNotContain("SBW_Free(errorPtr)", csOutput);
-    }
-
     #endregion
 
     #region Projected Key Tests — Async Methods Include CancellationToken
@@ -554,7 +401,7 @@ public class CancellationTokenEmitterTests
     {
         // BaseHandler.GetProjectedCSharpMethodKey adds CancellationToken for async methods.
         // Test via reflection since the method is private static.
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parentDecl = CreateClassDecl(moduleDecl);
         moduleDecl.Types.Add(parentDecl);
 
@@ -595,7 +442,7 @@ public class CancellationTokenEmitterTests
     public void SyncMethod_ProjectedKeyDoesNotIncludeCancellationToken()
     {
         // Sync methods should NOT have CancellationToken in their projected key.
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parentDecl = CreateClassDecl(moduleDecl);
         moduleDecl.Types.Add(parentDecl);
 
@@ -658,57 +505,6 @@ public class CancellationTokenEmitterTests
     // context (the GCHandle, still recovered via GCHandle.FromIntPtr).
 
     [Fact]
-    public void AsyncWrapper_RegistersWithMonotonicCancelKeyNotContext()
-    {
-        var (_, swiftOutput) = GenerateAsyncMethod();
-        Assert.Contains("_sbwRegisterTask(_sbwCancelKey, _entry)", swiftOutput);
-        Assert.Contains("_sbwUnregisterTask(_sbwCancelKey)", swiftOutput);
-        // The recyclable context must NOT be used as the registry key.
-        Assert.DoesNotContain("_sbwRegisterTask(_sbwTask", swiftOutput);
-        Assert.DoesNotContain("_sbwUnregisterTask(_sbwTask)", swiftOutput);
-    }
-
-    [Fact]
-    public void AsyncWrapper_SwiftSignatureDeclaresSeparateCancelKeyParam()
-    {
-        var (_, swiftOutput) = GenerateAsyncMethod();
-        // Both values cross the boundary: _sbwTask (context) and _sbwCancelKey (registry key).
-        Assert.Contains("_sbwCancelKey: Swift.Int64", swiftOutput);
-        Assert.Contains("_sbwTask: Swift.Int64", swiftOutput);
-    }
-
-    [Fact]
-    public void AsyncWrapper_CallbackContextStillUsesSbwTaskNotCancelKey()
-    {
-        var (_, swiftOutput) = GenerateAsyncMethod();
-        // The success/error callbacks recover the GCHandle holder, so they must forward the
-        // context (_sbwTask) — never the registry key — back to C#.
-        Assert.Contains("_sbwTask)", swiftOutput);
-        Assert.DoesNotContain("callback(_sbwCancelKey)", swiftOutput);
-    }
-
-    [Fact]
-    public void AsyncMethod_ComputesMonotonicCancelKeyDistinctFromHandle()
-    {
-        var (csOutput, _) = GenerateAsyncMethod();
-        // The registry key comes from a process-wide monotonic counter...
-        Assert.Contains("SwiftAsyncCancellation.NextCancelKey()", csOutput);
-        // ...NOT from the recyclable GCHandle pointer value.
-        Assert.DoesNotContain("(long)(IntPtr)handle", csOutput);
-        // The GCHandle is still passed as the opaque callback context.
-        Assert.Contains("GCHandle.ToIntPtr(handle)", csOutput);
-    }
-
-    [Fact]
-    public void AsyncMethod_CancelRegistrationCapturesMonotonicKey()
-    {
-        var (csOutput, _) = GenerateAsyncMethod();
-        // The cancellation registration must cancel by the monotonic key.
-        Assert.Contains("cancellationToken, _sbwCancelKey)", csOutput);
-        Assert.Contains("SBW_CancelTask(id)", csOutput);
-    }
-
-    [Fact]
     public void AsyncMethod_LaunchPInvokeForwardsCancelKey()
     {
         var (csOutput, _) = GenerateAsyncMethod();
@@ -741,21 +537,6 @@ public class CancellationTokenEmitterTests
         int cleanupIdx = csOutput.LastIndexOf(cleanup, completionIdx, StringComparison.Ordinal);
         Assert.True(cleanupIdx >= 0,
             $"holder cleanup (disposes the cancellation registration) must run before '{completionCall}'");
-    }
-
-    private static ModuleDecl CreateModuleDecl()
-    {
-        return new ModuleDecl
-        {
-            Name = "TestModule",
-            Dependencies = new List<string>(),
-            Types = new List<TypeDecl>(),
-            Methods = new List<MethodDecl>(),
-            Properties = new List<PropertyDecl>(),
-            Protocols = new List<ProtocolDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null
-        };
     }
 
     private static ClassDecl CreateClassDecl(ModuleDecl moduleDecl)

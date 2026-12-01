@@ -233,7 +233,7 @@ public class MemberEmissionValidatorTests
     public void ShouldSkipMethodEmission_CodableEncodeMember_ReturnsSynthesizedCodable()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var method = new MethodDecl
         {
@@ -264,7 +264,7 @@ public class MemberEmissionValidatorTests
     public void ShouldSkipMethodEmission_CodableInitFromDecoder_ReturnsSynthesizedCodable()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var method = new MethodDecl
         {
@@ -294,7 +294,7 @@ public class MemberEmissionValidatorTests
     public void ShouldSkipMethodEmission_NormalMethod_ReturnsNull()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var method = new MethodDecl
         {
@@ -329,7 +329,7 @@ public class MemberEmissionValidatorTests
         // The two halves disagree on shape, so an inout raw-buffer param is an ABI mismatch
         // and a memory-corruption hazard. Fail closed with SWIFTBIND104.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var method = new MethodDecl
         {
@@ -372,7 +372,7 @@ public class MemberEmissionValidatorTests
     {
         // Read-only raw buffer in inout position is rejected for the same ABI-shape reason.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var method = new MethodDecl
         {
@@ -416,7 +416,7 @@ public class MemberEmissionValidatorTests
         // Sanity check: a synchronous, non-inout raw-buffer parameter is supported (v1)
         // and must NOT be rejected by the SWIFTBIND104 gate.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var method = new MethodDecl
         {
@@ -446,7 +446,7 @@ public class MemberEmissionValidatorTests
     public void ShouldSkipMethodEmission_SwiftUIParam_ReturnsSwiftUIConstraint()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var method = new MethodDecl
         {
@@ -481,7 +481,7 @@ public class MemberEmissionValidatorTests
     public void HasUnsupportedPropertyType_NormalProperty_ReturnsFalse()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var property = new PropertyDecl
         {
@@ -503,7 +503,7 @@ public class MemberEmissionValidatorTests
     public void HasUnsupportedPropertyType_SwiftUIType_ReturnsTrue()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var property = new PropertyDecl
         {
@@ -525,7 +525,7 @@ public class MemberEmissionValidatorTests
     public void HasUnsupportedPropertyType_UnresolvableType_ReturnsTrue()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var property = new PropertyDecl
         {
@@ -548,10 +548,10 @@ public class MemberEmissionValidatorTests
     #region Constructor Unsupported Module Gate (Issue 5)
 
     [Fact]
-    public void ShouldSkipMethodEmission_Constructor_WithSwiftUIParam_ReturnsSwiftUIConstraint()
+    public void SwiftUIInitializer_IsRefusedByBothMethodValidationEntryPoints()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var method = new MethodDecl
         {
@@ -572,41 +572,13 @@ public class MemberEmissionValidatorTests
             IsSynthesizedAccessor = false
         };
 
-        var result = MemberEmissionValidator.ShouldSkipMethodEmission(method, typeDatabase, out var skipDetails);
+        var skipReason = MemberEmissionValidator.ShouldSkipMethodEmission(method, typeDatabase, out var skipDetails);
+        var canEmitReason = MemberEmissionValidator.CanEmitMethod(method, typeDatabase, out var canEmitDetails, out _);
 
-        Assert.Equal(SkipReason.SwiftUIConstraint, result);
+        Assert.Equal(SkipReason.SwiftUIConstraint, skipReason);
         Assert.Contains("SwiftUI", skipDetails);
-    }
-
-    [Fact]
-    public void CanEmitMethod_Constructor_WithSwiftUIParam_ReturnsSwiftUIConstraint()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-
-        var method = new MethodDecl
-        {
-            Name = "init",
-            MangledName = "$s10TestModule4inityyF",
-            MethodType = MethodType.Static,
-            IsConstructor = true,
-            CSSignature = new List<ArgumentDecl>
-            {
-                CreateArgument(string.Empty, new NamedTypeSpec("TestModule.MyType")),
-                CreateArgument("view", new NamedTypeSpec("SwiftUI.Color"))
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = null,
-            ModuleDecl = moduleDecl,
-            Throws = false,
-            IsAsync = false,
-            IsSynthesizedAccessor = false
-        };
-
-        var result = MemberEmissionValidator.CanEmitMethod(method, typeDatabase, out var skipDetails, out _);
-
-        Assert.Equal(SkipReason.SwiftUIConstraint, result);
-        Assert.Contains("SwiftUI", skipDetails);
+        Assert.Equal(SkipReason.SwiftUIConstraint, canEmitReason);
+        Assert.Contains("SwiftUI", canEmitDetails);
     }
 
     [Fact]
@@ -614,7 +586,7 @@ public class MemberEmissionValidatorTests
     {
         // Constructors with normal params should still be allowed through
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var method = new MethodDecl
         {
@@ -651,7 +623,7 @@ public class MemberEmissionValidatorTests
         // Without this gate, @_cdecl wrappers reference internal members, causing
         // "'member' is inaccessible due to 'internal' protection level" errors.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var property = new PropertyDecl
         {
@@ -680,7 +652,7 @@ public class MemberEmissionValidatorTests
         // `url`, so the parser marks `$url` internal. Reporting it as an internal member misstates a
         // public declaration; the row must say it is the projection of a bound public property.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var host = new StructDecl
         {
             Name = "Host",
@@ -730,7 +702,7 @@ public class MemberEmissionValidatorTests
     [Fact]
     public void ReportCollector_PropertyWrapperProjectionRow_IsNamedAsSwiftSpellsIt()
     {
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var projection = new PropertyDecl
         {
             Name = "projectedurl",
@@ -759,7 +731,7 @@ public class MemberEmissionValidatorTests
     public void CanEmitProperty_PublicProperty_NotGated()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var property = new PropertyDecl
         {
@@ -788,7 +760,7 @@ public class MemberEmissionValidatorTests
         // so emitting any of them silently dispatches the wrong symbol for the other closed
         // generic instantiations. The validator must skip ALL conflicting copies.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var parent = BuildGenericConflictParent(
             "VerificationResult", moduleDecl, "jwsRepresentation", specializationCount: 3);
@@ -812,7 +784,7 @@ public class MemberEmissionValidatorTests
         // viable specialization was already removed. With "skip all" semantics, ordering
         // doesn't matter — every copy hits the gate independently.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var parent = BuildGenericConflictParent(
             "Wrapper", moduleDecl, "data", specializationCount: 2);
@@ -835,7 +807,7 @@ public class MemberEmissionValidatorTests
     {
         // Single-occurrence properties on a generic type pass the constrained-extension gate.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var parent = BuildGenericConflictParent(
             "Wrapper", moduleDecl, "uniqueProp", specializationCount: 1);
@@ -855,7 +827,7 @@ public class MemberEmissionValidatorTests
         // must not be silently absorbed by this gate even if (hypothetically) they had
         // duplicate PropertyDecls.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var parent = BuildBareStruct("Plain", moduleDecl, isGeneric: false);
         var prop = new PropertyDecl
@@ -882,7 +854,7 @@ public class MemberEmissionValidatorTests
         // Instance and static properties with the same Swift name project to distinct C#
         // members and must NOT collide on the constrained-extension gate.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var parent = BuildBareStruct("Holder", moduleDecl, isGeneric: true);
         var instanceProp = new PropertyDecl
@@ -980,7 +952,7 @@ public class MemberEmissionValidatorTests
         // member, which fails to compile because the property only exists when
         // `Value.ValueType == Bool`. Suppress at the open-generic level.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var parent = BuildBareStruct("IntentParameter", moduleDecl, isGeneric: true);
         var property = BuildDependentMemberConstrainedProperty(
@@ -1003,7 +975,7 @@ public class MemberEmissionValidatorTests
         // (`extension Parent where T.Assoc == X` only makes sense on a generic parent).
         // A property with the same shape on a non-generic parent must not hit this branch.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var parent = BuildBareStruct("Plain", moduleDecl, isGeneric: false);
         var property = BuildDependentMemberConstrainedProperty(
@@ -1098,21 +1070,6 @@ public class MemberEmissionValidatorTests
         typeDatabase.AddModuleDatabase(swiftModule);
         typeDatabase.AddModuleDatabase(new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib"));
         return typeDatabase;
-    }
-
-    private static ModuleDecl CreateModuleDecl(string name)
-    {
-        return new ModuleDecl
-        {
-            Name = name,
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>(),
-            Types = new List<TypeDecl>(),
-            Dependencies = new List<string>(),
-            Protocols = new List<ProtocolDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null
-        };
     }
 
     private static ArgumentDecl CreateArgument(string name, TypeSpec typeSpec)

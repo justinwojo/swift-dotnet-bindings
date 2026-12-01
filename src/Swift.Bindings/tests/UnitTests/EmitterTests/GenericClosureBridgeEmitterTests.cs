@@ -69,7 +69,7 @@ public class GenericClosureBridgeEmitterTests
     [Fact]
     public void AreNonClosureParamsCompatible_NoOtherParams_ReturnsTrue()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
 
         var closureArg = CreateArg("block", new ClosureTypeSpec(
@@ -107,7 +107,7 @@ public class GenericClosureBridgeEmitterTests
     public void AreNonClosureParamsCompatible_WithNonClosureParam_ReturnsFalse()
     {
         // IsIntPtrCompatibleParam returns false for all params currently
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
 
         var closureArg = CreateArg("block", new ClosureTypeSpec(
@@ -155,7 +155,7 @@ public class GenericClosureBridgeEmitterTests
     public void TryEmit_InstanceMethod_HoldsTheReceiverUntilTheCallReturns()
     {
         var csOutput = new StringWriter();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
         var parentDecl = CreateClassDecl("Database");
         var closureSpec = new ClosureTypeSpec(
@@ -196,14 +196,14 @@ public class GenericClosureBridgeEmitterTests
     }
 
     [Fact]
-    public void TryEmit_EligibleGenericClosure_EmitsBridge()
+    public void TryEmit_EligibleGenericClosure_EmitsAndDescribesTheBoundBridge()
     {
         var csOutput = new StringWriter();
         var csWriter = new CSharpWriter(csOutput);
         var swiftOutput = new StringWriter();
         var swiftWriter = new SwiftWriter(swiftOutput);
 
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
         var parentDecl = CreateClassDecl("Database");
 
@@ -266,49 +266,15 @@ public class GenericClosureBridgeEmitterTests
         // error is released once, when the Swift catch that receives it ends.
         Assert.Contains("takeRetainedValue() as! Swift.Error", swResult);
         Assert.DoesNotContain("to: Swift.Error.self", swResult);
-    }
 
-    [Fact]
-    public void TryEmit_EligibleGenericClosure_DescribesTheBridgeItBindsWithTheSwiftConvention()
-    {
-        var csOutput = new StringWriter();
-        var swiftOutput = new StringWriter();
-        var moduleDecl = CreateModuleDecl();
-        var typeDatabase = CreateTypeDatabase();
-        var parentDecl = CreateClassDecl("Database");
-        var closureSpec = new ClosureTypeSpec(new NamedTypeSpec("TestModule.Database"), new NamedTypeSpec("τ_0_0")) { Throws = true };
-        var method = new MethodDecl
-        {
-            Name = "read",
-            MangledName = "$s11RecordStore8Database4readyyF",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            Throws = true,
-            IsAsync = false,
-            CSSignature = new List<ArgumentDecl>
-            {
-                CreateArg("", new NamedTypeSpec("τ_0_0"), moduleDecl),
-                CreateArg("block", closureSpec, moduleDecl),
-            },
-            GenericParameters = new List<GenericArgumentDecl> { new GenericArgumentDecl("τ_0_0", "T", new(), new()) },
-            ParentDecl = parentDecl,
-            ModuleDecl = moduleDecl,
-            IsSynthesizedAccessor = false
-        };
-        var ctx = new ModuleEmissionContext();
-
-        Assert.True(GenericClosureBridgeEmitter.TryEmit(
-            new CSharpWriter(csOutput), new SwiftWriter(swiftOutput), new MethodEnvironment(method, typeDatabase), parentDecl, ctx));
-
-        var swift = swiftOutput.ToString();
-        var bridges = SyntheticRegistration.AssertRegistered(ctx, swift, SwiftWrapperSynthesizer.GenericClosureBridge);
+        var bridges = SyntheticRegistration.AssertRegistered(ctx, swResult, SwiftWrapperSynthesizer.GenericClosureBridge);
         Assert.All(bridges, b => Assert.Equal(method.MangledName, b.Forwards));
         // The bridge receives the instance as a parameter, and the closure it adapts crosses as a
         // function pointer and its context, never as a Swift closure.
         Assert.All(bridges, b => Assert.Equal(SwiftCallSelfKind.None, b.Self.Kind));
         Assert.Contains(bridges.SelectMany(b => b.Parameters), p => p.Name == "blockFuncPtr");
         Assert.DoesNotContain(bridges.SelectMany(b => b.Parameters), p => p.SwiftType.Contains("->"));
-        SyntheticRegistration.AssertBoundWithFacts(ctx, csOutput.ToString(), SwiftWrapperSynthesizer.GenericClosureBridge);
+        SyntheticRegistration.AssertBoundWithFacts(ctx, csResult, SwiftWrapperSynthesizer.GenericClosureBridge);
     }
 
     [Fact]
@@ -334,7 +300,7 @@ public class GenericClosureBridgeEmitterTests
         var swiftOutput = new StringWriter();
         var swiftWriter = new SwiftWriter(swiftOutput);
 
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
         var parentDecl = CreateClassDecl("Database");
 
@@ -424,7 +390,7 @@ public class GenericClosureBridgeEmitterTests
         var swiftOutput = new StringWriter();
         var swiftWriter = new SwiftWriter(swiftOutput);
 
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
         var parentDecl = CreateClassDecl("Database");
 
@@ -481,7 +447,7 @@ public class GenericClosureBridgeEmitterTests
         var swiftOutput = new StringWriter();
         var swiftWriter = new SwiftWriter(swiftOutput);
 
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
         var parentDecl = CreateClassDecl("Database");
 
@@ -605,8 +571,8 @@ public class GenericClosureBridgeEmitterTests
         var swiftOutput = new StringWriter();
         var swiftWriter = new SwiftWriter(swiftOutput);
 
-        var moduleDecl = CreateModuleDecl();
-        var memberModule = memberModuleName == "TestModule" ? moduleDecl : CreateModuleDecl(memberModuleName);
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
+        var memberModule = memberModuleName == "TestModule" ? moduleDecl : EmitterTestHelpers.CreateEmptyModule(memberModuleName);
         var typeDatabase = CreateTypeDatabase();
         var parentDecl = CreateClassDecl("Database");
 
@@ -664,7 +630,7 @@ public class GenericClosureBridgeEmitterTests
         var csWriter = new CSharpWriter(csOutput);
         var swiftWriter = new SwiftWriter(new StringWriter());
 
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
         var parentDecl = CreateClassDecl("Database");
 
@@ -734,7 +700,7 @@ public class GenericClosureBridgeEmitterTests
         var csWriter = new CSharpWriter(csOutput);
         var swiftWriter = new SwiftWriter(new StringWriter());
 
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
         var parentDecl = CreateClassDecl("Database");
 
@@ -800,7 +766,7 @@ public class GenericClosureBridgeEmitterTests
         var csWriter = new CSharpWriter(csOutput);
         var swiftWriter = new SwiftWriter(new StringWriter());
 
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
         var parentDecl = CreateClassDecl("Database");
 
@@ -848,7 +814,7 @@ public class GenericClosureBridgeEmitterTests
         // so the call passes a T, which Swift wraps back into the autoclosure and still evaluates
         // only when the callee asks.
         var swiftOutput = new StringWriter();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
         var parentDecl = CreateClassDecl("Database");
         var closureSpec = new ClosureTypeSpec(TupleTypeSpec.Empty, new NamedTypeSpec("τ_0_0")) { Throws = true };
@@ -896,7 +862,7 @@ public class GenericClosureBridgeEmitterTests
         var csWriter = new CSharpWriter(csOutput);
         var swiftWriter = new SwiftWriter(new StringWriter());
 
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
         var parentDecl = CreateClassDecl("Database");
 
@@ -948,7 +914,7 @@ public class GenericClosureBridgeEmitterTests
         var csWriter = new CSharpWriter(csOutput);
         var swiftWriter = new SwiftWriter(new StringWriter());
 
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
         var parentDecl = CreateClassDecl("Database");
 
@@ -1005,7 +971,7 @@ public class GenericClosureBridgeEmitterTests
         var csWriter = new CSharpWriter(csOutput);
         var swiftWriter = new SwiftWriter(new StringWriter());
 
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
         var parentDecl = CreateClassDecl("Database");
 
@@ -1063,7 +1029,7 @@ public class GenericClosureBridgeEmitterTests
         var csWriter = new CSharpWriter(csOutput);
         var swiftWriter = new SwiftWriter(new StringWriter());
 
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
         var parentDecl = CreateClassDecl("Database");
 
@@ -1115,7 +1081,7 @@ public class GenericClosureBridgeEmitterTests
         var csWriter = new CSharpWriter(csOutput);
         var swiftWriter = new SwiftWriter(new StringWriter());
 
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
         var parentDecl = CreateClassDecl("Database");
 
@@ -1178,7 +1144,7 @@ public class GenericClosureBridgeEmitterTests
         var swiftOutput = new StringWriter();
         var swiftWriter = new SwiftWriter(swiftOutput);
 
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
         var parentDecl = CreateClassDecl("ViewModel");
         parentDecl.IsMainActorIsolated = true;
@@ -1231,7 +1197,7 @@ public class GenericClosureBridgeEmitterTests
         var swiftOutput = new StringWriter();
         var swiftWriter = new SwiftWriter(swiftOutput);
 
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
         var parentDecl = CreateClassDecl("Database");
 
@@ -1292,7 +1258,7 @@ public class GenericClosureBridgeEmitterTests
         var csWriter = new CSharpWriter(new StringWriter());
         var swiftWriter = new SwiftWriter(swiftOutput);
 
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
         var parentDecl = CreateClassDecl("Database");
 
@@ -1343,7 +1309,7 @@ public class GenericClosureBridgeEmitterTests
         var csWriter = new CSharpWriter(new StringWriter());
         var swiftWriter = new SwiftWriter(swiftOutput);
 
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var typeDatabase = CreateTypeDatabase();
         var parentDecl = CreateClassDecl("Database");
 
@@ -1405,24 +1371,9 @@ public class GenericClosureBridgeEmitterTests
         return (csWriter, swiftWriter);
     }
 
-    private static ModuleDecl CreateModuleDecl(string name = "TestModule")
-    {
-        return new ModuleDecl
-        {
-            Name = name,
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>(),
-            Types = new List<TypeDecl>(),
-            Dependencies = new List<string>(),
-            Protocols = new List<ProtocolDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null
-        };
-    }
-
     private static ClassDecl CreateClassDecl(string name)
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         return new ClassDecl
         {
             Name = name,
@@ -1442,7 +1393,7 @@ public class GenericClosureBridgeEmitterTests
 
     private static MethodDecl CreateMethodDecl(string name, bool isConstructor = false)
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         return new MethodDecl
         {
             Name = name,

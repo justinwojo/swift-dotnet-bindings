@@ -127,7 +127,7 @@ public class MethodGenericBridgeEmitterTests
     [Fact]
     public void FindEligible_MultipleOwnParams_ReturnsNull()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var method = new MethodDecl
         {
             Name = "doWork",
@@ -166,7 +166,7 @@ public class MethodGenericBridgeEmitterTests
     [Fact]
     public void FindEligible_NoProtocolConformance_ReturnsNull()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var method = new MethodDecl
         {
             Name = "doWork",
@@ -198,7 +198,7 @@ public class MethodGenericBridgeEmitterTests
     [Fact]
     public void FindEligible_NoAnyObjectBound_ReturnsNull()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var method = new MethodDecl
         {
             Name = "doWork",
@@ -233,7 +233,7 @@ public class MethodGenericBridgeEmitterTests
     [Fact]
     public void FindEligible_MultipleNonAnyObjectProtocols_ReturnsNull()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var method = new MethodDecl
         {
             Name = "doWork",
@@ -276,7 +276,7 @@ public class MethodGenericBridgeEmitterTests
     [InlineData("Swift.Collection")]
     public void FindEligible_SelfRequirementProtocol_ReturnsNull(string protocolName)
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var method = new MethodDecl
         {
             Name = "doWork",
@@ -310,7 +310,7 @@ public class MethodGenericBridgeEmitterTests
     [Fact]
     public void IsEligible_GenericParamInReturnType_ReturnsFalse()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parent = CreateClassDecl("Processor");
         var method = new MethodDecl
         {
@@ -346,7 +346,7 @@ public class MethodGenericBridgeEmitterTests
     [Fact]
     public void FindEligible_GenericParamInsideContainer_ReturnsNull()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         // Array<τ_1_0> — generic param is nested, not direct position
         var arraySpec = new NamedTypeSpec("Swift.Array", new NamedTypeSpec("τ_1_0"));
 
@@ -436,7 +436,7 @@ public class MethodGenericBridgeEmitterTests
     #region TryEmit: eligible method emits bridge
 
     [Fact]
-    public void TryEmit_EligibleMethod_EmitsCdeclWrapper()
+    public void TryEmit_EligibleMethod_UsesItsCdeclWrapperAndSwiftHandle()
     {
         var csOutput = new StringWriter();
         var csWriter = new CSharpWriter(csOutput);
@@ -469,29 +469,6 @@ public class MethodGenericBridgeEmitterTests
         Assert.Contains("LibraryImport", csResult);
         Assert.Contains("ISwiftObject", csResult);
         PInvokeConventionAssert.CConvention(csResult, "SBW_");
-    }
-
-    [Fact]
-    public void TryEmit_EligibleMethod_SwiftHandle()
-    {
-        var csOutput = new StringWriter();
-        var csWriter = new CSharpWriter(csOutput);
-        var swiftOutput = new StringWriter();
-        var swiftWriter = new SwiftWriter(swiftOutput);
-
-        var method = CreateMethodDeclWithGenericParam();
-        var parent = CreateClassDecl("Processor");
-        method.ParentDecl = parent;
-        var typeDatabase = CreateTypeDatabase();
-        typeDatabase.AsyncLibraryName = "TestBindings";
-
-        var env = new MethodEnvironment(method, typeDatabase);
-        var ctx = new ModuleEmissionContext();
-
-        MethodGenericBridgeEmitter.TryEmit(csWriter, swiftWriter, env, parent, ctx);
-
-        var csResult = csOutput.ToString();
-        // Must use SwiftHandle (ISwiftObject property), not Payload
         Assert.Contains("SwiftHandle", csResult);
         Assert.DoesNotContain("Payload", csResult);
     }
@@ -789,24 +766,9 @@ public class MethodGenericBridgeEmitterTests
         return (csWriter, swiftWriter);
     }
 
-    private static ModuleDecl CreateModuleDecl()
-    {
-        return new ModuleDecl
-        {
-            Name = "TestModule",
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>(),
-            Types = new List<TypeDecl>(),
-            Dependencies = new List<string>(),
-            Protocols = new List<ProtocolDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null
-        };
-    }
-
     private static ClassDecl CreateClassDecl(string name)
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         return new ClassDecl
         {
             Name = name,
@@ -826,7 +788,7 @@ public class MethodGenericBridgeEmitterTests
 
     private static MethodDecl CreateMethodDecl(string name, bool isConstructor = false)
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         return new MethodDecl
         {
             Name = name,
@@ -852,7 +814,7 @@ public class MethodGenericBridgeEmitterTests
     /// </summary>
     private static MethodDecl CreateMethodDeclWithGenericParam()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parent = CreateClassDecl("Processor");
         return new MethodDecl
         {

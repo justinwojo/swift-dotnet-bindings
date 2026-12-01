@@ -22,7 +22,7 @@ public class ConstructorHandlerOutputTests
         var typeDatabase = CreateTypeDatabase();
         RegisterProtocol(typeDatabase, "TestModule.Loadable", TypeRecordFlags.None);
 
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Point", moduleDecl);
         var constructor = CreateConstructorDecl(
             "init",
@@ -45,7 +45,7 @@ public class ConstructorHandlerOutputTests
     public void Emit_ThrowingConstructor_EmitsSwiftErrorPath()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Point", moduleDecl);
         var constructor = CreateConstructorDecl("init", parentDecl, moduleDecl, throws: true);
 
@@ -63,7 +63,7 @@ public class ConstructorHandlerOutputTests
     public void Emit_ConstructorWithEscapingClosure_EmitsClosureMarshalling()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Point", moduleDecl);
 
         var closureType = new ClosureTypeSpec(
@@ -93,7 +93,7 @@ public class ConstructorHandlerOutputTests
     public void Emit_ConstructorWithUnknownParameterType_SkipsEmission()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Point", moduleDecl);
         var constructor = CreateConstructorDecl(
             "init",
@@ -119,7 +119,7 @@ public class ConstructorHandlerOutputTests
     {
         // Non-frozen class constructors should emit as C# constructors, not instance methods.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Animal", moduleDecl, typeDatabase);
         var constructor = CreateConstructorDeclForClass(
             "init",
@@ -140,12 +140,12 @@ public class ConstructorHandlerOutputTests
     }
 
     [Fact]
-    public void Emit_ClassConstructor_ReturnsIntPtrDirectly()
+    public void Emit_ClassConstructor_UsesThickMetatypeSelfAndReturnsTheHandleDirectly()
     {
         // Class constructors return a pointer in-register (not via SwiftIndirectResult).
         // The P/Invoke returns IntPtr, which is stored in _handle via SwiftClassHandle.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Animal", moduleDecl, typeDatabase);
         var constructor = CreateConstructorDeclForClass("init", parentDecl, moduleDecl);
 
@@ -154,22 +154,6 @@ public class ConstructorHandlerOutputTests
         Assert.Contains("_handle = new SwiftClassHandle<Animal>", csOutput);
         Assert.DoesNotContain("SwiftIndirectResult", csOutput);
         Assert.Contains("var result =", csOutput);
-    }
-
-    [Fact]
-    public void Emit_ClassConstructor_PassesThickMetatypeInTheSelfRegister()
-    {
-        // A class allocating initializer is @convention(method) over @thick Self.Type: the
-        // metatype arrives in the self register and is the metadata swift_allocObject
-        // allocates the instance from. Leaving it unset hands the allocator whatever the
-        // register happened to hold, so the object is built with a garbage isa and the crash
-        // lands later, on the first release.
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("Animal", moduleDecl, typeDatabase);
-        var constructor = CreateConstructorDeclForClass("init", parentDecl, moduleDecl);
-
-        var (csOutput, _) = EmitConstructor(constructor, typeDatabase);
 
         // Pin the contract, not merely the presence of the words: the metatype must be a declared
         // P/Invoke parameter typed SwiftSelf (which is what puts it in the self register rather than
@@ -188,7 +172,7 @@ public class ConstructorHandlerOutputTests
         // directly and allocates nothing, so it carries no metatype — adding one here would
         // shift every argument the callee reads.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Point", moduleDecl);
         var constructor = CreateConstructorDecl("init", parentDecl, moduleDecl);
 
@@ -203,7 +187,7 @@ public class ConstructorHandlerOutputTests
         // Class constructors should handle enum parameters the same as struct constructors.
         var typeDatabase = CreateTypeDatabase();
         RegisterEnumType(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Animal", moduleDecl, typeDatabase);
         var constructor = CreateConstructorDeclForClass(
             "init",
@@ -244,7 +228,7 @@ public class ConstructorHandlerOutputTests
                 Kind = TypeRecordKind.Enum
             })
         });
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Animal", moduleDecl, typeDatabase);
         var constructor = CreateConstructorDeclForClass(
             "init",
@@ -273,7 +257,7 @@ public class ConstructorHandlerOutputTests
         // and no indirect-result P/Invoke. (A WRAPPED failable class init returns the nullable retained
         // pointer directly and is correct — see the XCFramework-mode test below.)
         var typeDatabase = CreateTypeDatabase(); // Direct mode: no AsyncLibraryName => no wrapper available
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Animal", moduleDecl, typeDatabase);
         var constructor = CreateConstructorDeclForClass("init", parentDecl, moduleDecl, isFailable: true);
 
@@ -298,7 +282,7 @@ public class ConstructorHandlerOutputTests
         // one slot and corrupt the call.
         var typeDatabase = CreateTypeDatabase();
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings"; // XCFramework mode => wrapper available
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Animal", moduleDecl, typeDatabase);
         var constructor = CreateConstructorDeclForClass("init", parentDecl, moduleDecl, isFailable: true);
 
@@ -350,7 +334,7 @@ public class ConstructorHandlerOutputTests
         // CS0136 shadowing, or CS0177 unassigned out).
         var typeDatabase = CreateTypeDatabase();
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings"; // XCFramework mode => wrapper available
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Animal", moduleDecl, typeDatabase);
         var constructor = CreateConstructorDeclForClass(
             "init",
@@ -407,7 +391,7 @@ public class ConstructorHandlerOutputTests
         // xcframework mode the constructor wrapper claims the same shape (see
         // Emit_ConventionCConstructor_XCFrameworkMode_PassesPointerThroughWrapper).
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl, typeDatabase);
 
         // @convention(c) (Int) -> Void  (NON-optional)
@@ -448,7 +432,7 @@ public class ConstructorHandlerOutputTests
         // pins that the skip is not accidentally gated on init? (failable) — a plain `init` with a
         // non-optional conv-c closure is skipped the same way.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("EagerLoader", moduleDecl, typeDatabase);
 
         // @convention(c) (Int) -> Void  (NON-optional)
@@ -490,7 +474,7 @@ public class ConstructorHandlerOutputTests
         // fault at runtime. This pins that a debug parameter cannot route the broken shape around the
         // skip.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Logger", moduleDecl, typeDatabase);
 
         // @convention(c) (Int32) -> Int32  (NON-optional)
@@ -550,7 +534,7 @@ public class ConstructorHandlerOutputTests
         // (the XC node is the @convention(c) closure, XE the Swift one); neither C# closure spec
         // carries the convention attribute here, mirroring ABI JSON.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MultiClosureLoader", moduleDecl, typeDatabase);
 
         var convCClosure = new ClosureTypeSpec(
@@ -600,7 +584,7 @@ public class ConstructorHandlerOutputTests
         // finally's restore never names an undeclared local (CS0103).
         var typeDatabase = CreateTypeDatabase();
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var constructor = CreateConventionCConstructor(shape, moduleDecl, typeDatabase);
 
         var (csOutput, swiftOutput) = EmitConstructor(constructor, typeDatabase);
@@ -625,7 +609,7 @@ public class ConstructorHandlerOutputTests
         // the class declares the same members twice.
         var typeDatabase = CreateTypeDatabase();
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var slots = new[] { "class", "failable-class" }
             .Select(shape => EmitConstructor(CreateConventionCConstructor(shape, moduleDecl, typeDatabase), typeDatabase).csOutput)
@@ -645,7 +629,7 @@ public class ConstructorHandlerOutputTests
         // leave this call's delegate in the slot for the caller.
         var typeDatabase = CreateTypeDatabase();
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var constructor = CreateConventionCConstructor("class", moduleDecl, typeDatabase);
         ((ClassDecl)constructor.ParentDecl!).IsObjCRooted = true;
 
@@ -666,7 +650,7 @@ public class ConstructorHandlerOutputTests
         // both its own signature and its call, so Swift fills in the default at the wrapper.
         var typeDatabase = CreateTypeDatabase();
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var constructor = CreateConventionCConstructor("debug-param", moduleDecl, typeDatabase);
 
         var (csOutput, swiftOutput) = EmitConstructor(constructor, typeDatabase);
@@ -691,7 +675,7 @@ public class ConstructorHandlerOutputTests
         // init call.
         var typeDatabase = CreateTypeDatabase();
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var constructor = CreateConventionCConstructor("unrecorded-multi-closure", moduleDecl, typeDatabase);
         var env = new MethodEnvironment(constructor, typeDatabase);
         // Every closure is one the wrapper could otherwise carry, so the missing record is the only
@@ -719,7 +703,7 @@ public class ConstructorHandlerOutputTests
         // and no wrapper is emitted for it.
         var typeDatabase = CreateTypeDatabase();
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var genericParameter = new GenericArgumentDecl(
             "τ_0_0", "T", new List<GenericParameterConformance>(), new List<GenericParameterConformance>());
         var callback = CreateArgument("callback",
@@ -760,7 +744,7 @@ public class ConstructorHandlerOutputTests
         // the initializer with a runtime value. The initializer stays skipped.
         var typeDatabase = CreateTypeDatabase();
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var swiftInt = new NamedTypeSpec("Swift.Int");
         var label = CreateArgument("label", swiftInt, moduleDecl);
         label.IsConstLiteral = true;
@@ -842,7 +826,7 @@ public class ConstructorHandlerOutputTests
         // It may still produce empty output due to SignatureHandler placeholder resolution
         // with a minimal TypeDatabase — this test verifies the guard path, not full emission.
         var typeDatabase = CreateTypeDatabaseWithOptionalAndProtocol();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Widget", moduleDecl);
 
         // Register the parent type
@@ -883,7 +867,7 @@ public class ConstructorHandlerOutputTests
         // P3: Constructor with Optional<any UnknownProtocol> — no TypeRecord registered.
         // hasExistentialArg is set, triggering ExistentialBypass or skip.
         var typeDatabase = CreateTypeDatabaseWithOptional();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Widget", moduleDecl);
 
         // Register the parent type
@@ -926,7 +910,7 @@ public class ConstructorHandlerOutputTests
         // when the type requires it for ABI safety (e.g., frozen struct with float fields).
         var typeDatabase = CreateTypeDatabaseWithFloatStruct();
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Point", moduleDecl);
         var constructor = CreateConstructorDecl("init", parentDecl, moduleDecl);
 
@@ -947,7 +931,7 @@ public class ConstructorHandlerOutputTests
         var typeDatabase = CreateTypeDatabase();
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
         RegisterNonFrozenStruct(typeDatabase, "TestModule.Config");
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Animal", moduleDecl, typeDatabase);
         var constructor = CreateConstructorDeclForClass("init", parentDecl, moduleDecl,
             parameters: new List<ArgumentDecl>
@@ -972,7 +956,7 @@ public class ConstructorHandlerOutputTests
         // adapter code). Falls back to @_cdecl wrapper.
         var typeDatabase = CreateTypeDatabase();
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Animal", moduleDecl, typeDatabase);
         var closureType = new ClosureTypeSpec(
             arguments: new TupleTypeSpec(new List<TypeSpec> { new NamedTypeSpec("Swift.Int") }),
@@ -997,7 +981,7 @@ public class ConstructorHandlerOutputTests
         // Frozen struct with float fields → ABI-unsafe → @_cdecl required
         var typeDatabase = CreateTypeDatabaseWithFloatStruct();
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Point", moduleDecl);
         var constructor = CreateConstructorDecl("init", parentDecl, moduleDecl,
             parameters: new List<ArgumentDecl>
@@ -1017,7 +1001,7 @@ public class ConstructorHandlerOutputTests
         // When @_cdecl wrapper is emitted (ABI-unsafe type), C# P/Invoke should NOT use CallConvSwift
         var typeDatabase = CreateTypeDatabaseWithFloatStruct();
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Point", moduleDecl);
         var constructor = CreateConstructorDecl("init", parentDecl, moduleDecl);
 
@@ -1036,7 +1020,7 @@ public class ConstructorHandlerOutputTests
         // (SwiftIndirectResult + Mono JIT crash)
         var typeDatabase = CreateTypeDatabase();
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Point", moduleDecl);
         var constructor = CreateConstructorDecl("init", parentDecl, moduleDecl);
 
@@ -1055,7 +1039,7 @@ public class ConstructorHandlerOutputTests
         // Without xcframework mode (no AsyncLibraryName), no @_cdecl wrapper.
         var typeDatabase = CreateTypeDatabase();
         // AsyncLibraryName is null — not in xcframework mode
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Point", moduleDecl);
         var constructor = CreateConstructorDecl("init", parentDecl, moduleDecl);
 
@@ -1063,42 +1047,6 @@ public class ConstructorHandlerOutputTests
 
         Assert.DoesNotContain("@_cdecl(\"", swiftOutput);
         Assert.DoesNotContain("SBW_", swiftOutput);
-    }
-
-    [Fact]
-    public void Emit_TwoConstructorsCollidingOnProjectedKey_BothRecovered_NoUnsupportedComment()
-    {
-        // Two Swift constructors with different argument labels project to the same C#
-        // constructor signature (labels are stripped from the projected dedup key,
-        // parameter types are kept). Both are recovered as label-named static factories, so
-        // nothing is dropped — and in particular no `// Unsupported: method 'init' (C#
-        // signature collides …)` comment is written to the C# source. That comment would land
-        // directly above whatever the emitter writes next and read as if it applied to the
-        // member that follows, so its absence is asserted independently of the recovery.
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("Widget", moduleDecl, typeDatabase);
-
-        // init(a: Int) and init(b: Int) — different labels, same projected key (`ctor(System.Int64)`).
-        CreateConstructorDeclForClass("init", parentDecl, moduleDecl,
-            parameters: new List<ArgumentDecl>
-            {
-                CreateArgument("a", new NamedTypeSpec("Swift.Int"), moduleDecl)
-            });
-        CreateConstructorDeclForClass("init", parentDecl, moduleDecl,
-            parameters: new List<ArgumentDecl>
-            {
-                CreateArgument("b", new NamedTypeSpec("Swift.Int"), moduleDecl)
-            });
-
-        var csOutput = EmitClass(parentDecl, typeDatabase);
-
-        // Neither initializer is fully positional, so neither owns the bare constructor slot:
-        // both bind, each under the label that distinguishes it.
-        Assert.Contains("static Widget CreateWithA(", csOutput);
-        Assert.Contains("static Widget CreateWithB(", csOutput);
-
-        Assert.DoesNotContain("// Unsupported: method 'init'", csOutput);
     }
 
     [Fact]
@@ -1111,7 +1059,7 @@ public class ConstructorHandlerOutputTests
         // policy reads. Neither member may emit a `public Widget(long)`: two of those would be
         // CS0111, and one would silently make a re-ordered interface pick which init "wins".
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Widget", moduleDecl, typeDatabase);
 
         CreateConstructorDeclForClass("init", parentDecl, moduleDecl,
@@ -1138,6 +1086,7 @@ public class ConstructorHandlerOutputTests
         // declares. The sugar still reaches this lane, under the factory's own name — each recovered
         // init gets the pointer-width member plus an int-taking forwarder that delegates to it, so a
         // caller passing an idiomatic 32-bit literal does not have to cast on the factory lane only.
+        Assert.DoesNotContain("// Unsupported: method 'init'", csOutput);
         Assert.Equal(0, CountOccurrences(csOutput, "public Widget("));
         Assert.Equal(2, CountOccurrences(csOutput, "static Widget CreateWithA("));
         Assert.Equal(2, CountOccurrences(csOutput, "static Widget CreateWithB("));
@@ -1162,7 +1111,7 @@ public class ConstructorHandlerOutputTests
         // hand it `public Widget(long)` and make a re-ordered `.swiftinterface` silently
         // re-point every existing `new Widget(x)` call at the other Swift initializer.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Widget", moduleDecl, typeDatabase);
 
         CreateConstructorDeclForClass("init", parentDecl, moduleDecl,
@@ -1213,7 +1162,7 @@ public class ConstructorHandlerOutputTests
         // unsupported-type placeholder inside a [LibraryImport]. The member must be
         // dropped whole, with an honest skip, rather than half-emitted.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Point", moduleDecl);
         var closure = new ClosureTypeSpec(TupleTypeSpec.Empty, new NamedTypeSpec("Swift.Int"))
         {
@@ -1237,7 +1186,7 @@ public class ConstructorHandlerOutputTests
         // Control for the guard above: an ordinary synchronous closure never reaches
         // the async bridge, so the constructor must keep binding.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Point", moduleDecl);
         var closure = new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty);
         var constructor = CreateConstructorDecl(
@@ -1360,21 +1309,6 @@ public class ConstructorHandlerOutputTests
                 Kind = TypeRecordKind.Protocol
             })
         });
-    }
-
-    private static ModuleDecl CreateModuleDecl(string name)
-    {
-        return new ModuleDecl
-        {
-            Name = name,
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>(),
-            Types = new List<TypeDecl>(),
-            Dependencies = new List<string>(),
-            Protocols = new List<ProtocolDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null
-        };
     }
 
     private static StructDecl CreateFrozenStructDecl(string name, ModuleDecl moduleDecl)

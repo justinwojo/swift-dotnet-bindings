@@ -23,100 +23,22 @@ public class DebugParameterTests
         ParentDecl = null!
     };
 
-    #region Positive matches (should be detected as debug params)
-
-    [Fact]
-    public void File_StaticString_WithDefault_IsDebugParam()
+    [Theory]
+    [InlineData("file", "Swift.StaticString", true, true)]
+    [InlineData("_file", "Swift.StaticString", true, true)]
+    [InlineData("filePath", "Swift.StaticString", true, true)]
+    [InlineData("line", "Swift.UInt", true, true)]
+    [InlineData("_line", "Swift.UInt", true, true)]
+    [InlineData("column", "Swift.UInt", true, true)]
+    [InlineData("function", "Swift.StaticString", true, true)]
+    [InlineData("file", "Swift.String", true, false)]
+    [InlineData("line", "Swift.Int", true, false)]
+    [InlineData("file", "Swift.StaticString", false, false)]
+    [InlineData("label", "Swift.StaticString", true, false)]
+    [InlineData("function", "Swift.String", true, false)]
+    public void IsDebugParameter_RequiresTheCompilerInjectedNameTypeAndDefault(
+        string name, string swiftTypeName, bool hasDefault, bool expected)
     {
-        var arg = MakeArg("file", "Swift.StaticString");
-        Assert.True(DefaultParameterOverloadEmitter.IsDebugParameter(arg));
+        Assert.Equal(expected, DefaultParameterOverloadEmitter.IsDebugParameter(MakeArg(name, swiftTypeName, hasDefault)));
     }
-
-    [Fact]
-    public void UnderscoreFile_StaticString_WithDefault_IsDebugParam()
-    {
-        var arg = MakeArg("_file", "Swift.StaticString");
-        Assert.True(DefaultParameterOverloadEmitter.IsDebugParameter(arg));
-    }
-
-    [Fact]
-    public void FilePath_StaticString_WithDefault_IsDebugParam()
-    {
-        var arg = MakeArg("filePath", "Swift.StaticString");
-        Assert.True(DefaultParameterOverloadEmitter.IsDebugParameter(arg));
-    }
-
-    [Fact]
-    public void Line_UInt_WithDefault_IsDebugParam()
-    {
-        var arg = MakeArg("line", "Swift.UInt");
-        Assert.True(DefaultParameterOverloadEmitter.IsDebugParameter(arg));
-    }
-
-    [Fact]
-    public void UnderscoreLine_UInt_WithDefault_IsDebugParam()
-    {
-        var arg = MakeArg("_line", "Swift.UInt");
-        Assert.True(DefaultParameterOverloadEmitter.IsDebugParameter(arg));
-    }
-
-    [Fact]
-    public void Column_UInt_WithDefault_IsDebugParam()
-    {
-        var arg = MakeArg("column", "Swift.UInt");
-        Assert.True(DefaultParameterOverloadEmitter.IsDebugParameter(arg));
-    }
-
-    [Fact]
-    public void Function_StaticString_WithDefault_IsDebugParam()
-    {
-        var arg = MakeArg("function", "Swift.StaticString");
-        Assert.True(DefaultParameterOverloadEmitter.IsDebugParameter(arg));
-    }
-
-    #endregion
-
-    #region Negative matches (should NOT be detected as debug params)
-
-    [Fact]
-    public void File_String_IsNotDebugParam()
-    {
-        // Real file-path params use String, not StaticString
-        var arg = MakeArg("file", "Swift.String");
-        Assert.False(DefaultParameterOverloadEmitter.IsDebugParameter(arg));
-    }
-
-    [Fact]
-    public void Line_Int_IsNotDebugParam()
-    {
-        // #line produces UInt, not Int — real line params use Int
-        var arg = MakeArg("line", "Swift.Int");
-        Assert.False(DefaultParameterOverloadEmitter.IsDebugParameter(arg));
-    }
-
-    [Fact]
-    public void File_StaticString_NoDefault_IsNotDebugParam()
-    {
-        // Debug params always have HasDefaultArg=true
-        var arg = MakeArg("file", "Swift.StaticString", hasDefault: false);
-        Assert.False(DefaultParameterOverloadEmitter.IsDebugParameter(arg));
-    }
-
-    [Fact]
-    public void RandomName_StaticString_IsNotDebugParam()
-    {
-        // Only specific names match
-        var arg = MakeArg("label", "Swift.StaticString");
-        Assert.False(DefaultParameterOverloadEmitter.IsDebugParameter(arg));
-    }
-
-    [Fact]
-    public void Function_String_IsNotDebugParam()
-    {
-        // #function produces StaticString, not String
-        var arg = MakeArg("function", "Swift.String");
-        Assert.False(DefaultParameterOverloadEmitter.IsDebugParameter(arg));
-    }
-
-    #endregion
 }

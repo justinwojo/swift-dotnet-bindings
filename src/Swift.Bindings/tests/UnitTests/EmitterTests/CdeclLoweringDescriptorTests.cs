@@ -213,23 +213,35 @@ public class CdeclLoweringDescriptorTests
 
     // ----- per-category goldens ------------------------------------------------------------
 
-    [Fact]
-    public void Primitive_PassesThrough()
-        => AssertDescriptor(Describe(Named("Swift.Int")),
-            CdeclParamCategory.Primitive, "_ value: Swift.Int", null, "value");
-
-    [Fact]
-    public void Bool_LowersToInt8()
-        => AssertDescriptor(Describe(Named("Swift.Bool")),
-            CdeclParamCategory.Bool, "_ value: Swift.Int8", "let valueVal = value != 0", "valueVal");
-
-    [Fact]
-    public void AnyObject_LoadsTheReferenceFromItsCell()
-        // The pointer addresses a cell holding the reference, as for every existential; it is
-        // never the object itself.
-        => AssertDescriptor(Describe(Named("Swift.AnyObject")),
-            CdeclParamCategory.AnyObject, "_ value: Swift.UnsafeRawPointer",
-            "let valueVal: Swift.AnyObject = value.load(as: Swift.AnyObject.self)", "valueVal");
+    [Theory]
+    [InlineData("Swift.Int", nameof(CdeclParamCategory.Primitive), "_ value: Swift.Int",
+        null, "value")]
+    [InlineData("Swift.Bool", nameof(CdeclParamCategory.Bool), "_ value: Swift.Int8",
+        "let valueVal = value != 0", "valueVal")]
+    // The pointer addresses a cell holding the reference, as for every existential; it is
+    // never the object itself.
+    [InlineData("Swift.AnyObject", nameof(CdeclParamCategory.AnyObject), "_ value: Swift.UnsafeRawPointer",
+        "let valueVal: Swift.AnyObject = value.load(as: Swift.AnyObject.self)", "valueVal")]
+    [InlineData("Foundation.Date", nameof(CdeclParamCategory.Date), "_ value: Swift.Double",
+        "let valueVal = Foundation.Date(timeIntervalSinceReferenceDate: value)", "valueVal")]
+    [InlineData("Foundation.Data", nameof(CdeclParamCategory.Data), "_ _dW0_value: Swift.Int, _ _dW1_value: Swift.Int",
+        "let valueVal = Swift.unsafeBitCast((_dW0_value, _dW1_value), to: Foundation.Data.self)", "valueVal")]
+    [InlineData("TestModule.MyClass", nameof(CdeclParamCategory.ClassPointer), "_ value: Swift.UnsafeMutableRawPointer",
+        "let valueVal = Swift.Unmanaged<TestModule.MyClass>.fromOpaque(value).takeUnretainedValue()", "valueVal")]
+    [InlineData("TestModule.MyObjCClass", nameof(CdeclParamCategory.ObjCBridgedClassPointer), "_ value: Swift.UnsafeMutableRawPointer",
+        "let valueVal = Swift.Unmanaged<Swift.AnyObject>.fromOpaque(value).takeUnretainedValue() as! TestModule.MyObjCClass", "valueVal")]
+    [InlineData("TestModule.MyBridgeableValue", nameof(CdeclParamCategory.ObjCBridgeableValue), "_ value: Swift.UnsafeMutableRawPointer",
+        "let valueVal = Swift.Unmanaged<Swift.AnyObject>.fromOpaque(value).takeUnretainedValue() as! TestModule.MyBridgeableValue", "valueVal")]
+    [InlineData("TestModule.MyComplexEnum", nameof(CdeclParamCategory.ComplexEnum), "_ value: Swift.UnsafeRawPointer",
+        "let valueVal = value.assumingMemoryBound(to: TestModule.MyComplexEnum.self).pointee", "valueVal")]
+    [InlineData("TestModule.MyNonFrozenStruct", nameof(CdeclParamCategory.NonFrozenStruct), "_ value: Swift.UnsafeRawPointer",
+        "let valueVal = value.assumingMemoryBound(to: TestModule.MyNonFrozenStruct.self).pointee", "valueVal")]
+    [InlineData("TestModule.MyStruct", nameof(CdeclParamCategory.CustomFrozenStruct), "_ value: Swift.UnsafeRawPointer",
+        "let valueVal = value.assumingMemoryBound(to: TestModule.MyStruct.self).pointee", "valueVal")]
+    public void NamedArgument_LowersToTheDeclaredCategoryAndSwiftText(
+        string type, string category, string parameter, string? reconstruction, string argument)
+        => AssertDescriptor(Describe(Named(type)), Enum.Parse<CdeclParamCategory>(category),
+            parameter, reconstruction, argument);
 
     [Fact]
     public void OptionalAny_LoadsOptionalAny()
@@ -371,18 +383,6 @@ public class CdeclLoweringDescriptorTests
             $"let valueVal = value.assumingMemoryBound(to: {expected}.self).pointee", "valueVal");
     }
 
-    [Fact]
-    public void Date_LowersToDouble()
-        => AssertDescriptor(Describe(Named("Foundation.Date")), CdeclParamCategory.Date,
-            "_ value: Swift.Double",
-            "let valueVal = Foundation.Date(timeIntervalSinceReferenceDate: value)", "valueVal");
-
-    [Fact]
-    public void Data_DecomposesIntoTwoWords()
-        => AssertDescriptor(Describe(Named("Foundation.Data")), CdeclParamCategory.Data,
-            "_ _dW0_value: Swift.Int, _ _dW1_value: Swift.Int",
-            "let valueVal = Swift.unsafeBitCast((_dW0_value, _dW1_value), to: Foundation.Data.self)", "valueVal");
-
     /// <summary>
     /// A frozen Foundation value struct that also bridges to an ObjC class must NOT reach the
     /// by-value system-frozen arm: <c>@_cdecl</c> would lower the parameter to a bridged object
@@ -440,26 +440,6 @@ public class CdeclLoweringDescriptorTests
             "valueVal");
 
     [Fact]
-    public void ClassPointer_ReconstructsViaUnmanaged()
-        => AssertDescriptor(Describe(Named("TestModule.MyClass")), CdeclParamCategory.ClassPointer,
-            "_ value: Swift.UnsafeMutableRawPointer",
-            "let valueVal = Swift.Unmanaged<TestModule.MyClass>.fromOpaque(value).takeUnretainedValue()", "valueVal");
-
-    [Fact]
-    public void ObjCBridgedClassPointer_CastsAnyObject()
-        => AssertDescriptor(Describe(Named("TestModule.MyObjCClass")), CdeclParamCategory.ObjCBridgedClassPointer,
-            "_ value: Swift.UnsafeMutableRawPointer",
-            "let valueVal = Swift.Unmanaged<Swift.AnyObject>.fromOpaque(value).takeUnretainedValue() as! TestModule.MyObjCClass",
-            "valueVal");
-
-    [Fact]
-    public void ObjCBridgeableValue_CastsAnyObject()
-        => AssertDescriptor(Describe(Named("TestModule.MyBridgeableValue")), CdeclParamCategory.ObjCBridgeableValue,
-            "_ value: Swift.UnsafeMutableRawPointer",
-            "let valueVal = Swift.Unmanaged<Swift.AnyObject>.fromOpaque(value).takeUnretainedValue() as! TestModule.MyBridgeableValue",
-            "valueVal");
-
-    [Fact]
     public void SimpleEnum_ReconstructsViaRawValue()
         => AssertDescriptor(Describe(Named("TestModule.MyEnum")), CdeclParamCategory.SimpleEnum,
             "_ value: Swift.Int",
@@ -488,27 +468,9 @@ public class CdeclLoweringDescriptorTests
             "valueVal");
 
     [Fact]
-    public void ComplexEnum_ReadsThroughPointer()
-        => AssertDescriptor(Describe(Named("TestModule.MyComplexEnum")), CdeclParamCategory.ComplexEnum,
-            "_ value: Swift.UnsafeRawPointer",
-            "let valueVal = value.assumingMemoryBound(to: TestModule.MyComplexEnum.self).pointee", "valueVal");
-
-    [Fact]
-    public void NonFrozenStruct_ReadsThroughPointer()
-        => AssertDescriptor(Describe(Named("TestModule.MyNonFrozenStruct")), CdeclParamCategory.NonFrozenStruct,
-            "_ value: Swift.UnsafeRawPointer",
-            "let valueVal = value.assumingMemoryBound(to: TestModule.MyNonFrozenStruct.self).pointee", "valueVal");
-
-    [Fact]
     public void SystemFrozenStruct_PassesByValue()
         => AssertDescriptor(Describe(Named("CoreGraphics.CGRect")), CdeclParamCategory.SystemFrozenStruct,
             "_ value: CGRect", null, "value");
-
-    [Fact]
-    public void CustomFrozenStruct_ReadsThroughPointer()
-        => AssertDescriptor(Describe(Named("TestModule.MyStruct")), CdeclParamCategory.CustomFrozenStruct,
-            "_ value: Swift.UnsafeRawPointer",
-            "let valueVal = value.assumingMemoryBound(to: TestModule.MyStruct.self).pointee", "valueVal");
 
     [Fact]
     public void RawBufferPointer_SplitsIntoPtrAndLen()

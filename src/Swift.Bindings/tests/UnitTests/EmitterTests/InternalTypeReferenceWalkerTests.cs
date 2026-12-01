@@ -77,43 +77,30 @@ public class InternalTypeReferenceWalkerTests
             method, new HashSet<string>(), Module));
     }
 
-    [Fact]
-    public void BareReference_ToInternalShortName_Matches()
+
+    [Theory]
+    [InlineData("Internal", new[] { "Internal" })]
+    [InlineData(Module + ".Internal", new[] { Module + ".Internal", "Internal" })]
+    public void NominalReference_MatchesItsInternalKey(string name, string[] keys)
     {
-        // Unqualified reference (e.g., resolved within the module) matches the short name.
-        var method = Method(new NamedTypeSpec("Internal"));
-        Assert.True(InternalTypeReferenceWalker.SignatureReachesInternalType(
-            method, Internals("Internal"), Module));
+        var method = Method(new NamedTypeSpec(name));
+        Assert.True(InternalTypeReferenceWalker.SignatureReachesInternalType(method, Internals(keys), Module));
     }
 
-    [Fact]
-    public void ModuleQualifiedReference_ToInternal_Matches()
-    {
-        var method = Method(new NamedTypeSpec($"{Module}.Internal"));
-        Assert.True(InternalTypeReferenceWalker.SignatureReachesInternalType(
-            method, Internals($"{Module}.Internal", "Internal"), Module));
-    }
 
-    [Fact]
-    public void NestedGenericArg_ReachesInternal()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void GenericArgument_ReachesInternalAtEitherDepth(bool nested)
     {
-        // Foo<Internal>
-        var method = Method(new NamedTypeSpec("Swift.Array",
-            new NamedTypeSpec($"{Module}.Internal")));
-        Assert.True(InternalTypeReferenceWalker.SignatureReachesInternalType(
-            method, Internals($"{Module}.Internal"), Module));
-    }
+        var internalType = new NamedTypeSpec($"{Module}.Internal");
+        var resultType = nested
+            ? new NamedTypeSpec("Swift.Dictionary",
+                new NamedTypeSpec("Swift.String"), new NamedTypeSpec("Swift.Optional", internalType))
+            : new NamedTypeSpec("Swift.Array", internalType);
 
-    [Fact]
-    public void DeeplyNestedGenericArg_ReachesInternal()
-    {
-        // Dictionary<String, Optional<Internal>>
-        var method = Method(new NamedTypeSpec("Swift.Dictionary",
-            new NamedTypeSpec("Swift.String"),
-            new NamedTypeSpec("Swift.Optional",
-                new NamedTypeSpec($"{Module}.Internal"))));
         Assert.True(InternalTypeReferenceWalker.SignatureReachesInternalType(
-            method, Internals($"{Module}.Internal"), Module));
+            Method(resultType), Internals($"{Module}.Internal"), Module));
     }
 
     [Fact]
@@ -140,26 +127,18 @@ public class InternalTypeReferenceWalkerTests
             method, Internals($"{Module}.Internal"), Module));
     }
 
-    [Fact]
-    public void ClosureParameter_ReachesInternal()
-    {
-        // (Internal) -> Void
-        var closure = new ClosureTypeSpec(
-            new NamedTypeSpec($"{Module}.Internal"),
-            TupleTypeSpec.Empty);
-        var method = Method(TupleTypeSpec.Empty, closure);
-        Assert.True(InternalTypeReferenceWalker.SignatureReachesInternalType(
-            method, Internals($"{Module}.Internal"), Module));
-    }
 
-    [Fact]
-    public void ClosureReturn_ReachesInternal()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Closure_ReachesInternalThroughParameterOrResult(bool inReturn)
     {
-        // () -> Internal
-        var closure = new ClosureTypeSpec(
-            TupleTypeSpec.Empty,
-            new NamedTypeSpec($"{Module}.Internal"));
+        var reference = new NamedTypeSpec($"{Module}.Internal");
+        var closure = inReturn
+            ? new ClosureTypeSpec(TupleTypeSpec.Empty, reference)
+            : new ClosureTypeSpec(reference, TupleTypeSpec.Empty);
         var method = Method(TupleTypeSpec.Empty, closure);
+
         Assert.True(InternalTypeReferenceWalker.SignatureReachesInternalType(
             method, Internals($"{Module}.Internal"), Module));
     }
@@ -185,63 +164,20 @@ public class InternalTypeReferenceWalkerTests
             method, Internals($"{Module}.Internal"), Module));
     }
 
-    [Fact]
-    public void NestedInnerType_ReachesInternal()
-    {
-        // TargetModule.Outer.Internal — InnerType chain
-        var nested = NamedWithInner($"{Module}.Outer", "Internal");
-        var method = Method(nested);
-        Assert.True(InternalTypeReferenceWalker.SignatureReachesInternalType(
-            method, Internals("Internal"), Module));
-    }
 
-    [Fact]
-    public void NestedInnerType_CrossModule_DoesNotShortNameMatch()
+    [Theory]
+    [InlineData(Module + ".Outer", new[] { "Internal" }, true)]
+    [InlineData("OtherModule.Outer", new[] { Module + ".Internal", "Internal" }, false)]
+    [InlineData("OtherModule.Outer", new[] { "OtherModule.Outer.Internal" }, true)]
+    [InlineData(Module + ".Outer", new[] { Module + ".Outer.Internal" }, true)]
+    [InlineData("Outer", new[] { "Internal" }, true)]
+    public void NestedInnerType_CarriesTheOuterModuleWhenMatching(string outer, string[] keys, bool expected)
     {
-        // OtherModule.Outer.Internal — outer is qualified to a DIFFERENT module.
-        // The inner link's NamedTypeSpec carries no module prefix, but the chain is
-        // rooted in a foreign module — short-name fallback must NOT fire against the
-        // current module's internal set. This is the exact regression guarded here.
-        var nested = NamedWithInner("OtherModule.Outer", "Internal");
-        var method = Method(nested);
-        Assert.False(InternalTypeReferenceWalker.SignatureReachesInternalType(
-            method, Internals($"{Module}.Internal", "Internal"), Module));
-    }
-
-    [Fact]
-    public void NestedInnerType_CrossModule_QualifiedHitStillMatches()
-    {
-        // Same outer chain — but this time the internal set carries the full
-        // qualified path of the nested type as it appears in the foreign module.
-        // The walker should still match the qualified key (no short-name involvement).
-        var nested = NamedWithInner("OtherModule.Outer", "Internal");
-        var method = Method(nested);
-        Assert.True(InternalTypeReferenceWalker.SignatureReachesInternalType(
-            method, Internals("OtherModule.Outer.Internal"), Module));
-    }
-
-    [Fact]
-    public void NestedInnerType_CurrentModule_QualifiedKeyMatches()
-    {
-        // TargetModule.Outer.Internal — the cumulative qualified path. When the
-        // short name was removed for a public collision, the qualified form must
-        // still hit. Without the cumulative-path build, this case would silently
-        // return false.
-        var nested = NamedWithInner($"{Module}.Outer", "Internal");
-        var method = Method(nested);
-        Assert.True(InternalTypeReferenceWalker.SignatureReachesInternalType(
-            method, Internals($"{Module}.Outer.Internal"), Module));
-    }
-
-    [Fact]
-    public void NestedInnerType_UnqualifiedRoot_ShortNameMatches()
-    {
-        // Outer.Internal where the outer has no module prefix — implicitly current
-        // module. Short-name fallback should still work for the inner link.
-        var nested = NamedWithInner("Outer", "Internal");
-        var method = Method(nested);
-        Assert.True(InternalTypeReferenceWalker.SignatureReachesInternalType(
-            method, Internals("Internal"), Module));
+        // A short-name match is restricted to locally rooted chains. A fully qualified
+        // key can still match a foreign chain, even though its inner link is unqualified.
+        var method = Method(NamedWithInner(outer, "Internal"));
+        Assert.Equal(expected,
+            InternalTypeReferenceWalker.SignatureReachesInternalType(method, Internals(keys), Module));
     }
 
     [Fact]

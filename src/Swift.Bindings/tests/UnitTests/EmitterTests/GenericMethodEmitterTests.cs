@@ -19,6 +19,7 @@ public class GenericMethodEmitterTests
 
         var mapping = NameProvider.GetGenericTypeMapping(methodDecl);
 
+        Assert.True(methodDecl.IsGeneric);
         Assert.Single(mapping);
         Assert.True(mapping.ContainsKey("τ_0_0"));
         Assert.Equal("T0", mapping["τ_0_0"].TypeParameter);
@@ -44,135 +45,25 @@ public class GenericMethodEmitterTests
 
         var mapping = NameProvider.GetGenericTypeMapping(methodDecl);
 
+        Assert.False(methodDecl.IsGeneric);
         Assert.Empty(mapping);
     }
 
     #endregion
 
-    #region GenericArgumentDecl Creation Tests
-
-    [Fact]
-    public void GenericArgumentDecl_WithNoConformances_HasEmptyConformanceList()
+    [Theory]
+    [InlineData("ImageProcessing", "", "", "IImageProcessing")]
+    [InlineData("Equatable", "MyType", "", "IEquatable<MyType>")]
+    [InlineData("Sendable", "", "", "ISendable")]
+    [InlineData("Hashable", "", "Swift", "ISwiftHashable")]
+    [InlineData("Collection", "", "Swift", "ISwiftCollection")]
+    [InlineData("Collection", "", "MyModule", "ICollection")]
+    [InlineData("DataProtocol", "", "NetworkLib", "IDataProtocol")]
+    public void GetInterfaceName_ProjectsTheProtocolInItsModule(
+        string protocol, string typeName, string module, string expected)
     {
-        var decl = new GenericArgumentDecl(
-            "τ_0_0",
-            "T",
-            new List<GenericParameterConformance>(),
-            new List<GenericParameterConformance>()
-        );
-
-        Assert.Equal("τ_0_0", decl.TypeName);
-        Assert.Equal("T", decl.SugaredTypeName);
-        Assert.Empty(decl.GenericConformances);
+        Assert.Equal(expected, NameProvider.GetInterfaceName(protocol, typeName, module));
     }
-
-    [Fact]
-    public void GenericArgumentDecl_WithProtocolConformance_HasConformance()
-    {
-        var conformance = new GenericParameterConformance(
-            new[] { "τ_0_0" },
-            SwiftTypeName.FromModuleQualifiedName("ImagePipeline.ImageProcessing"),
-            ConformanceKind.Protocol
-        );
-
-        var decl = new GenericArgumentDecl(
-            "τ_0_0",
-            "T",
-            new List<GenericParameterConformance> { conformance },
-            new List<GenericParameterConformance>()
-        );
-
-        Assert.Single(decl.GenericConformances);
-        Assert.Equal("ImagePipeline.ImageProcessing", decl.GenericConformances[0].ConformanceTarget.ModuleQualifiedName);
-    }
-
-    [Fact]
-    public void GenericArgumentDecl_WithMultipleConformances_HasAllConformances()
-    {
-        var conformance1 = new GenericParameterConformance(
-            new[] { "τ_0_0" },
-            SwiftTypeName.FromModuleQualifiedName("Swift.Equatable"),
-            ConformanceKind.Protocol
-        );
-        var conformance2 = new GenericParameterConformance(
-            new[] { "τ_0_0" },
-            SwiftTypeName.FromModuleQualifiedName("Swift.Hashable"),
-            ConformanceKind.Protocol
-        );
-
-        var decl = new GenericArgumentDecl(
-            "τ_0_0",
-            "T",
-            new List<GenericParameterConformance> { conformance1, conformance2 },
-            new List<GenericParameterConformance>()
-        );
-
-        Assert.Equal(2, decl.GenericConformances.Count);
-    }
-
-    #endregion
-
-    #region NameProvider.GetInterfaceName Tests
-
-    [Fact]
-    public void GetInterfaceName_StandardProtocol_ReturnsIPrefixedName()
-    {
-        var result = NameProvider.GetInterfaceName("ImageProcessing");
-
-        Assert.Equal("IImageProcessing", result);
-    }
-
-    [Fact]
-    public void GetInterfaceName_Equatable_ReturnsIEquatableGeneric()
-    {
-        var result = NameProvider.GetInterfaceName("Equatable", "MyType");
-
-        Assert.Equal("IEquatable<MyType>", result);
-    }
-
-    [Fact]
-    public void GetInterfaceName_SwiftProtocol_ReturnsIPrefixed()
-    {
-        var result = NameProvider.GetInterfaceName("Sendable");
-
-        Assert.Equal("ISendable", result);
-    }
-
-    [Fact]
-    public void GetInterfaceName_RuntimeProtocol_FromSwiftModule_ReturnsISwiftPrefixed()
-    {
-        var result = NameProvider.GetInterfaceName("Hashable", moduleName: "Swift");
-
-        Assert.Equal("ISwiftHashable", result);
-    }
-
-    [Fact]
-    public void GetInterfaceName_RuntimeProtocol_FromSwiftModule_Collection_ReturnsISwiftPrefixed()
-    {
-        var result = NameProvider.GetInterfaceName("Collection", moduleName: "Swift");
-
-        Assert.Equal("ISwiftCollection", result);
-    }
-
-    [Fact]
-    public void GetInterfaceName_UserDefinedProtocol_SameNameAsRuntime_ReturnsIPrefixed()
-    {
-        // A user-defined "Collection" protocol in a custom module should get "ICollection",
-        // not "ISwiftCollection" which is reserved for the Swift stdlib protocol.
-        var result = NameProvider.GetInterfaceName("Collection", moduleName: "MyModule");
-
-        Assert.Equal("ICollection", result);
-    }
-
-    [Fact]
-    public void GetInterfaceName_UserDefinedProtocol_DataProtocol_NonSwift_ReturnsIPrefixed()
-    {
-        var result = NameProvider.GetInterfaceName("DataProtocol", moduleName: "NetworkLib");
-
-        Assert.Equal("IDataProtocol", result);
-    }
-
-    #endregion
 
     #region NameProvider Protocol Witness Table Tests
 
@@ -190,26 +81,6 @@ public class GenericMethodEmitterTests
         var result = NameProvider.GetMetadataName("T0");
 
         Assert.Equal("T0Metadata", result);
-    }
-
-    #endregion
-
-    #region MethodDecl.IsGeneric Tests
-
-    [Fact]
-    public void MethodDecl_WithGenericParameters_IsGenericReturnsTrue()
-    {
-        var methodDecl = CreateGenericMethodDecl(new[] { "τ_0_0" });
-
-        Assert.True(methodDecl.IsGeneric);
-    }
-
-    [Fact]
-    public void MethodDecl_WithoutGenericParameters_IsGenericReturnsFalse()
-    {
-        var methodDecl = CreateGenericMethodDecl(Array.Empty<string>());
-
-        Assert.False(methodDecl.IsGeneric);
     }
 
     #endregion

@@ -34,68 +34,8 @@ public class FragmentIntervalMapTests : IDisposable
         }
     }
 
-    /// <summary>
-    /// The core property: an interval's recorded text is exactly the slice of the rendered file it
-    /// claims. If this holds for every interval of every file, an offset resolved through the map
-    /// names the artifact that really produced those characters.
-    /// </summary>
     [Fact]
-    public void EveryInterval_SlicesOutExactlyItsOwnFragmentText()
-    {
-        var render = Render();
-
-        foreach (var (fileName, map) in render.FragmentSet.Files)
-        {
-            var content = render.Files[fileName];
-            foreach (var interval in map.Intervals)
-            {
-                Assert.True(
-                    interval.Start >= 0 && interval.End <= content.Length && interval.Start < interval.End,
-                    $"{fileName}: interval [{interval.Start},{interval.End}) is out of bounds for {content.Length} chars");
-
-                var slice = content[interval.Start..interval.End];
-                if (!string.Equals(slice, interval.Fragment.Text, StringComparison.Ordinal))
-                {
-                    Assert.Fail(
-                        $"{fileName}: interval [{interval.Start},{interval.End}) owned by "
-                        + $"{interval.Fragment.Owner.Artifact.Canonical} does not match the file."
-                        + Environment.NewLine + $"  file : {Preview(slice)}"
-                        + Environment.NewLine + $"  frag : {Preview(interval.Fragment.Text)}");
-                }
-            }
-        }
-    }
-
-    /// <summary>
-    /// The map must be a total tiling — contiguous from zero to the end of the file. A gap would
-    /// leave a diagnostic in it unattributable while looking like a resolvable position, which is
-    /// worse than the file being unmapped outright.
-    /// </summary>
-    [Fact]
-    public void EveryMappedFile_IsTiledContiguouslyFromZeroToItsEnd()
-    {
-        var render = Render();
-
-        foreach (var (fileName, map) in render.FragmentSet.Files)
-        {
-            var expectedStart = 0;
-            foreach (var interval in map.Intervals)
-            {
-                Assert.Equal(expectedStart, interval.Start);
-                expectedStart = interval.End;
-            }
-            Assert.Equal(render.Files[fileName].Length, expectedStart);
-            Assert.Equal(render.Files[fileName].Length, map.Length);
-        }
-    }
-
-    /// <summary>
-    /// Guards the two properties above from passing vacuously: they are trivially true over an empty
-    /// map, and a file recorded unmapped is excluded from both. A render of this fixture must map
-    /// every source file it wrote, across both planes, with real artifact breadth.
-    /// </summary>
-    [Fact]
-    public void Render_PublishesANonVacuousMapForEverySourceFileItWrote()
+    public void Render_MapsEverySourceFileExactlyAndAttributesItsWrapperSymbols()
     {
         var render = Render();
 
@@ -119,27 +59,40 @@ public class FragmentIntervalMapTests : IDisposable
         Assert.True(
             render.FragmentSet.EmittedArtifacts.Count >= 10,
             $"expected many distinct emitted artifacts, got {render.FragmentSet.EmittedArtifacts.Count}");
-    }
 
-    [Fact]
-    public void TryResolve_AtEveryIntervalBoundary_ReturnsThatIntervalsFragment()
-    {
-        var render = Render();
-
-        foreach (var map in render.FragmentSet.Files.Values)
+        foreach (var (fileName, map) in render.FragmentSet.Files)
         {
+            var content = render.Files[fileName];
+            var expectedStart = 0;
             foreach (var interval in map.Intervals)
             {
-                Assert.True(map.TryResolve(interval.Start, out var atStart));
-                Assert.Same(interval.Fragment, atStart);
+                Assert.True(interval.Start == expectedStart && interval.End <= content.Length && interval.Start < interval.End,
+                    $"{fileName}: invalid interval [{interval.Start},{interval.End}), expected start {expectedStart} within {content.Length} chars");
 
-                Assert.True(map.TryResolve(interval.End - 1, out var atLast));
-                Assert.Same(interval.Fragment, atLast);
+                var slice = content[interval.Start..interval.End];
+                if (!string.Equals(slice, interval.Fragment.Text, StringComparison.Ordinal))
+                {
+                    Assert.Fail(
+                        $"{fileName}: interval [{interval.Start},{interval.End}) owned by "
+                        + $"{interval.Fragment.Owner.Artifact.Canonical} does not match the file."
+                        + Environment.NewLine + $"  file : {Preview(slice)}"
+                        + Environment.NewLine + $"  frag : {Preview(interval.Fragment.Text)}");
+                }
+
+                Assert.True(map.TryResolve(interval.Start, out var atStart) && ReferenceEquals(interval.Fragment, atStart),
+                    $"{fileName}: offset {interval.Start} must resolve to the start of its interval");
+                Assert.True(map.TryResolve(interval.End - 1, out var atLast) && ReferenceEquals(interval.Fragment, atLast),
+                    $"{fileName}: offset {interval.End - 1} must resolve to the end of its interval");
+                expectedStart = interval.End;
             }
 
-            Assert.False(map.TryResolve(-1, out _));
-            Assert.False(map.TryResolve(map.Length, out _));
+            Assert.True(expectedStart == content.Length && map.Length == content.Length,
+                $"{fileName}: tiling ends at {expectedStart}, map length is {map.Length}, file length is {content.Length}");
+            Assert.False(map.TryResolve(-1, out _), $"{fileName}: negative offset resolved");
+            Assert.False(map.TryResolve(map.Length, out _), $"{fileName}: past-end offset resolved");
         }
+
+        AssertWrapperOwners(render);
     }
 
     /// <summary>
@@ -154,11 +107,8 @@ public class FragmentIntervalMapTests : IDisposable
     /// with no owner attached. It is written to engage automatically as threading completes rather
     /// than needing to be remembered then.</para>
     /// </summary>
-    [Fact]
-    public void EveryWrapperEntryPoint_ResolvesToARealOwnerAndAgreesWithTheSymbolRegistry()
+    private static void AssertWrapperOwners(RenderResult render)
     {
-        var render = Render();
-
         var wrapperFile = render.FragmentSet.Files
             .Single(kv => kv.Key.EndsWith(".Wrapper.swift", StringComparison.Ordinal));
         var content = render.Files[wrapperFile.Key];
@@ -178,7 +128,7 @@ public class FragmentIntervalMapTests : IDisposable
                 string.IsNullOrEmpty(fragment.Owner.Artifact.Decl.Canonical),
                 $"@_cdecl(\"{symbol}\") resolved to a fragment with no owning declaration");
 
-            if (render.Context.TryGetWrapperSymbolOwner(symbol, out var registeredOwner))
+            if (render.WrapperOwners.TryGetValue(symbol, out var registeredOwner))
             {
                 Assert.True(
                     fragment.Owner.Artifact.Decl == registeredOwner.Decl,
@@ -219,6 +169,8 @@ public class FragmentIntervalMapTests : IDisposable
 
         Assert.True(map.TryResolve(line: 1, column: 10, out var byChar));
         Assert.Same(second, byChar);
+        Assert.True(map.TryResolve(line: 1, column: content.Length + 10, out var pastEnd));
+        Assert.Same(second, pastEnd);
     }
 
     /// <summary>
@@ -256,7 +208,9 @@ public class FragmentIntervalMapTests : IDisposable
     // ── harness ────────────────────────────────────────────────────────────────────────────
 
     private sealed record RenderResult(
-        Dictionary<string, string> Files, ModuleFragmentSet FragmentSet, ModuleEmissionContext Context);
+        IReadOnlyDictionary<string, string> Files,
+        ModuleFragmentSet FragmentSet,
+        IReadOnlyDictionary<string, ArtifactId> WrapperOwners);
 
     /// <summary>
     /// Emits the shared fixture module into a scratch directory and returns both the files on disk
@@ -289,7 +243,7 @@ public class FragmentIntervalMapTests : IDisposable
             .ToDictionary(Path.GetFileName!, File.ReadAllText, StringComparer.Ordinal);
 
         Assert.NotNull(context.FragmentSet);
-        return new RenderResult(files, context.FragmentSet!, context);
+        return new RenderResult(files, context.FragmentSet!, new Dictionary<string, ArtifactId>(context.WrapperSymbolOwners));
     }
 
     /// <summary>

@@ -18,146 +18,42 @@ namespace BindingsGeneration.Tests;
 /// </summary>
 public class DispatchThunkEmitterTests
 {
-    #region Non-Final Class + Non-Final Method => Tj
-
-    [Fact]
-    public void NonFinalClass_NonFinalInstanceMethod_GetsTjSuffix()
+    [Theory]
+    [InlineData("Animal", "speak", "method", false, false, "$s10TestModule6AnimalC5speakSiyF", true)]
+    [InlineData("Animal", "name", "getter", false, false, "$s10TestModule6AnimalC4nameSivg", true)]
+    [InlineData("Animal", "name", "setter", false, false, "$s10TestModule6AnimalC4nameSivs", true)]
+    [InlineData("Service", "getKey", "method", false, true, "$s10TestModule7ServiceC6getKeySiyF", false)]
+    [InlineData("Service", "key", "getter", false, true, "$s10TestModule7ServiceC3keySivg", false)]
+    [InlineData("Handler", "fire", "method", true, false, "$s10TestModule7HandlerC4fireSiyF", false)]
+    [InlineData("Handler", "label", "getter", true, false, "$s10TestModule7HandlerC5labelSivg", false)]
+    [InlineData("Animal", "createDefault", "static", false, true, "$s10TestModule6AnimalC13createDefaultSiyFZ", false)]
+    public void ClassMember_ImportsTheDispatchThunkOnlyForAnOverridableMember(
+        string typeName, string name, string kind, bool finalType, bool finalMember, string mangled, bool thunk)
     {
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var classDecl = CreateClassDecl("Animal", moduleDecl, isFinal: false);
-        var method = CreateMethodDecl("speak", classDecl, moduleDecl,
-            returnType: new NamedTypeSpec("Swift.Int"),
-            methodType: MethodType.Instance, isFinal: false,
-            mangledName: "$s10TestModule6AnimalC5speakSiyF");
+        var module = EmitterTestHelpers.CreateEmptyModule();
+        var type = CreateClassDecl(typeName, module, isFinal: finalType);
+        var value = new NamedTypeSpec("Swift.Int");
+        var member = kind switch
+        {
+            "getter" => CreatePropertyGetMethod(name, type, module, value, finalMember, mangled),
+            "setter" => CreatePropertySetMethod(name, type, module, value, finalMember, mangled),
+            _ => CreateMethodDecl(name, type, module, value, kind == "static" ? MethodType.Static : MethodType.Instance,
+                finalMember, mangled)
+        };
 
-        var (csOutput, _) = EmitMethod(method, CreateTypeDatabase());
+        var (output, _) = EmitMethod(member, CreateTypeDatabase());
 
-        Assert.Contains("$s10TestModule6AnimalC5speakSiyFTj", csOutput);
+        Assert.Contains($"EntryPoint = \"{mangled}{(thunk ? "Tj" : "")}\"", output);
+        if (!thunk)
+            Assert.DoesNotContain("Tj", output);
     }
 
-    [Fact]
-    public void NonFinalClass_NonFinalPropertyGetter_GetsTjSuffix()
-    {
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var classDecl = CreateClassDecl("Animal", moduleDecl, isFinal: false);
-        var method = CreatePropertyGetMethod("name", classDecl, moduleDecl,
-            returnType: new NamedTypeSpec("Swift.Int"), isFinal: false,
-            mangledName: "$s10TestModule6AnimalC4nameSivg");
-
-        var (csOutput, _) = EmitMethod(method, CreateTypeDatabase());
-
-        Assert.Contains("$s10TestModule6AnimalC4nameSivgTj", csOutput);
-    }
-
-    [Fact]
-    public void NonFinalClass_NonFinalPropertySetter_GetsTjSuffix()
-    {
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var classDecl = CreateClassDecl("Animal", moduleDecl, isFinal: false);
-        var method = CreatePropertySetMethod("name", classDecl, moduleDecl,
-            valueType: new NamedTypeSpec("Swift.Int"), isFinal: false,
-            mangledName: "$s10TestModule6AnimalC4nameSivs");
-
-        var (csOutput, _) = EmitMethod(method, CreateTypeDatabase());
-
-        Assert.Contains("$s10TestModule6AnimalC4nameSivsTj", csOutput);
-    }
-
-    #endregion
-
-    #region Non-Final Class + Final Method => No Tj
-
-    [Fact]
-    public void NonFinalClass_FinalInstanceMethod_NoTjSuffix()
-    {
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var classDecl = CreateClassDecl("Service", moduleDecl, isFinal: false);
-        var method = CreateMethodDecl("getKey", classDecl, moduleDecl,
-            returnType: new NamedTypeSpec("Swift.Int"),
-            methodType: MethodType.Instance, isFinal: true,
-            mangledName: "$s10TestModule7ServiceC6getKeySiyF");
-
-        var (csOutput, _) = EmitMethod(method, CreateTypeDatabase());
-
-        Assert.Contains("$s10TestModule7ServiceC6getKeySiyF\"", csOutput);
-        Assert.DoesNotContain("Tj", csOutput);
-    }
-
-    [Fact]
-    public void NonFinalClass_FinalPropertyGetter_NoTjSuffix()
-    {
-        // Stored let properties in non-final classes are final
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var classDecl = CreateClassDecl("Service", moduleDecl, isFinal: false);
-        var method = CreatePropertyGetMethod("key", classDecl, moduleDecl,
-            returnType: new NamedTypeSpec("Swift.Int"), isFinal: true,
-            mangledName: "$s10TestModule7ServiceC3keySivg");
-
-        var (csOutput, _) = EmitMethod(method, CreateTypeDatabase());
-
-        Assert.Contains("$s10TestModule7ServiceC3keySivg\"", csOutput);
-        Assert.DoesNotContain("Tj", csOutput);
-    }
-
-    #endregion
-
-    #region Final Class => No Tj
-
-    [Fact]
-    public void FinalClass_InstanceMethod_NoTjSuffix()
-    {
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var classDecl = CreateClassDecl("Handler", moduleDecl, isFinal: true);
-        var method = CreateMethodDecl("fire", classDecl, moduleDecl,
-            returnType: new NamedTypeSpec("Swift.Int"),
-            methodType: MethodType.Instance, isFinal: false,
-            mangledName: "$s10TestModule7HandlerC4fireSiyF");
-
-        var (csOutput, _) = EmitMethod(method, CreateTypeDatabase());
-
-        Assert.Contains("$s10TestModule7HandlerC4fireSiyF\"", csOutput);
-        Assert.DoesNotContain("Tj", csOutput);
-    }
-
-    [Fact]
-    public void FinalClass_PropertyGetter_NoTjSuffix()
-    {
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var classDecl = CreateClassDecl("Handler", moduleDecl, isFinal: true);
-        var method = CreatePropertyGetMethod("label", classDecl, moduleDecl,
-            returnType: new NamedTypeSpec("Swift.Int"), isFinal: false,
-            mangledName: "$s10TestModule7HandlerC5labelSivg");
-
-        var (csOutput, _) = EmitMethod(method, CreateTypeDatabase());
-
-        Assert.Contains("$s10TestModule7HandlerC5labelSivg\"", csOutput);
-        Assert.DoesNotContain("Tj", csOutput);
-    }
-
-    #endregion
-
-    #region Constructor and Static => No Tj
-
-    [Fact]
-    public void NonFinalClass_StaticMethod_NoTjSuffix()
-    {
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var classDecl = CreateClassDecl("Animal", moduleDecl, isFinal: false);
-        // A `static` member of a class is a final `class` member, and the ABI marks it so.
-        var method = CreateMethodDecl("createDefault", classDecl, moduleDecl,
-            returnType: new NamedTypeSpec("Swift.Int"),
-            methodType: MethodType.Static, isFinal: true,
-            mangledName: "$s10TestModule6AnimalC13createDefaultSiyFZ");
-
-        var (csOutput, _) = EmitMethod(method, CreateTypeDatabase());
-
-        Assert.DoesNotContain("Tj", csOutput);
-    }
+    #region Constructor => No Tj
 
     [Fact]
     public void NonFinalClass_Constructor_NoTjSuffix()
     {
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("Animal", moduleDecl, isFinal: false);
         var method = new MethodDecl
         {
@@ -190,7 +86,7 @@ public class DispatchThunkEmitterTests
     [Fact]
     public void Struct_InstanceMethod_NoTjSuffix()
     {
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var structDecl = CreateStructDecl("Point", moduleDecl, isFrozen: true);
         var method = CreateMethodDecl("getX", structDecl, moduleDecl,
             returnType: new NamedTypeSpec("Swift.Int"),
@@ -209,7 +105,7 @@ public class DispatchThunkEmitterTests
     [Fact]
     public void NonFinalClass_WrapperLibMethod_NoTjSuffix()
     {
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("Animal", moduleDecl, isFinal: false);
         var method = CreateMethodDecl("speak", classDecl, moduleDecl,
             returnType: new NamedTypeSpec("Swift.Int"),
@@ -299,21 +195,6 @@ public class DispatchThunkEmitterTests
         typeDatabase.AddModuleDatabase(module);
 
         return typeDatabase;
-    }
-
-    private static ModuleDecl CreateModuleDecl(string name)
-    {
-        return new ModuleDecl
-        {
-            Name = name,
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>(),
-            Types = new List<TypeDecl>(),
-            Dependencies = new List<string>(),
-            Protocols = new List<ProtocolDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null
-        };
     }
 
     private static ClassDecl CreateClassDecl(string name, ModuleDecl moduleDecl, bool isFinal)

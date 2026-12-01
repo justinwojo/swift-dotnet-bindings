@@ -171,67 +171,34 @@ public class AbiCallPlanTests
         Assert.Contains(ctx.AbiCallPlans, p => p.ParameterCarriers.Length == 2);
     }
 
-    [Fact]
-    public void BuildAbiCallPlan_IsPure_SameInputYieldsEqualPlan()
-    {
-        var info = MakeInfo(
-            returnType: "global::System.IntPtr",
-            parametersString: "global::System.IntPtr self_, int n",
-            metadata: new[] { "global::Swift.Runtime.TypeMetadata TMeta" });
-
-        Assert.Equal(PInvokeEmitHelper.BuildAbiCallPlan(info), PInvokeEmitHelper.BuildAbiCallPlan(info));
-    }
-
-    [Fact]
-    public void EqualContentPlans_AreValueEqual_AndDedupInAHashSet()
-    {
-        // Two plans built independently have distinct backing arrays for their carriers. Value equality
-        // must see through that — otherwise a future consumer's HashSet<AbiCallPlan> would keep both.
-        var info = MakeInfo(
-            returnType: "global::System.IntPtr",
-            parametersString: "global::System.IntPtr self_, int n");
-        var a = PInvokeEmitHelper.BuildAbiCallPlan(info);
-        var b = PInvokeEmitHelper.BuildAbiCallPlan(info);
-
-        Assert.Equal(a, b);
-        Assert.Equal(a.GetHashCode(), b.GetHashCode());
-        Assert.Single(new HashSet<AbiCallPlan> { a, b });
-        // A carrier difference makes them distinct — equality is not degenerate.
-        Assert.NotEqual(a, a with { ParameterCarriers = a.ParameterCarriers.Add("int") });
-    }
-
-    [Fact]
-    public void RecordedPlan_EqualsPureBuilderOutput_ForSameInfo()
-    {
-        // Pins the render path's recorded plan to the standalone builder so the two cannot drift.
-        var ctx = new ModuleEmissionContext();
-        var info = MakeInfo(
-            returnType: "global::System.IntPtr",
-            parametersString: "global::System.IntPtr self_, [global::System.Runtime.InteropServices.MarshalAs(global::System.Runtime.InteropServices.UnmanagedType.U1)] bool flag",
-            metadata: new[] { "global::Swift.Runtime.TypeMetadata TMeta" },
-            ctx: ctx);
-
-        PInvokeEmitHelper.FormatDeclarationLines(info);
-
-        Assert.Equal(PInvokeEmitHelper.BuildAbiCallPlan(info), Assert.Single(ctx.AbiCallPlans));
-    }
-
     // ── plan-vs-rendered-text agreement ─────────────────────────────────────────
 
     [Fact]
     public void Plan_AgreesWith_RenderedDeclarationText()
     {
+        const string attributedBool =
+            "[global::System.Runtime.InteropServices.MarshalAs(global::System.Runtime.InteropServices.UnmanagedType.U1)] bool";
         var ctx = new ModuleEmissionContext();
         var info = MakeInfo(
             methodName: "Combine",
             entryPoint: "SBW_Mod_T_combine_xyz",
             returnType: "global::System.IntPtr",
-            parametersString: "global::System.IntPtr self_, int count",
+            parametersString: $"global::System.IntPtr self_, int count, {attributedBool} flag",
             metadata: new[] { "global::Swift.Runtime.TypeMetadata TMeta" },
             ctx: ctx);
 
         var lines = PInvokeEmitHelper.FormatDeclarationLines(info);
         var plan = Assert.Single(ctx.AbiCallPlans);
+        var rebuilt = PInvokeEmitHelper.BuildAbiCallPlan(info);
+
+        Assert.Equal(rebuilt, plan);
+        Assert.Equal(rebuilt.GetHashCode(), plan.GetHashCode());
+        Assert.Single(new HashSet<AbiCallPlan> { rebuilt, plan });
+        Assert.NotEqual(plan, plan with { ParameterCarriers = plan.ParameterCarriers.Add("int") });
+        Assert.Equal(
+            new[] { "global::System.IntPtr", "int", attributedBool, "global::Swift.Runtime.TypeMetadata" },
+            plan.ParameterCarriers);
+
         var text = string.Join("\n", lines);
         var signature = lines.Single(l => l.Contains($" {plan.MethodName}("));
 
@@ -280,20 +247,6 @@ public class AbiCallPlanTests
         Assert.True(plan.IsAsync);
         Assert.Equal("void", plan.ReturnCarrier);
         Assert.Contains(lines, l => l.Contains($"void {plan.MethodName}("));
-    }
-
-    [Fact]
-    public void ParameterCarriers_StripNames_KeepTypesAndMetadata_InOrder()
-    {
-        var info = MakeInfo(
-            parametersString: "global::System.IntPtr self_, int count",
-            metadata: new[] { "global::Swift.Runtime.TypeMetadata TMeta" });
-
-        var plan = PInvokeEmitHelper.BuildAbiCallPlan(info);
-
-        Assert.Equal(
-            new[] { "global::System.IntPtr", "int", "global::Swift.Runtime.TypeMetadata" },
-            plan.ParameterCarriers);
     }
 
     [Fact]

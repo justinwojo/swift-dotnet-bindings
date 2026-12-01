@@ -22,57 +22,25 @@ namespace BindingsGeneration.Tests;
 /// </summary>
 public class AppEntityKeyPathSingletonEmitterTests
 {
-    // ─── Positive: concrete, public, non-generic conformer is eligible ───
-
-    [Fact]
-    public void ConcretePublicStruct_IsEligible()
+    [Theory]
+    [InlineData("concrete", false, true)]
+    [InlineData("frozen", true, true)]
+    [InlineData("generic", false, false)]
+    [InlineData("spi", false, false)]
+    [InlineData("internal", false, false)]
+    public void ConformerEligibility_RequiresAClosedPublicKeyPathRoot(string shape, bool frozen, bool expected)
     {
-        var conformer = BuildStruct("MockBook", frozen: false);
-        Assert.True(AppEntityKeyPathSingletonEmitter.IsEligibleConformerType(conformer));
-    }
+        var conformer = BuildStruct("Book", frozen);
+        conformer.IsSpiProtected = shape == "spi";
+        conformer.IsModuleInternal = shape == "internal";
+        if (shape == "generic")
+        {
+            conformer.GenericParameters.Add(new GenericArgumentDecl(
+                "τ_0_0", "T", new List<GenericParameterConformance>(), new List<GenericParameterConformance>()));
+            Assert.True(conformer.IsGeneric);
+        }
 
-    [Fact]
-    public void FrozenStruct_IsStillEligible()
-    {
-        // Frozen-ness is orthogonal to KeyPath rooting: a frozen struct still has
-        // stored properties whose `\Root.prop` literals are valid. The gate must not
-        // confuse @frozen with ineligibility.
-        var conformer = BuildStruct("FrozenBook", frozen: true);
-        Assert.True(AppEntityKeyPathSingletonEmitter.IsEligibleConformerType(conformer));
-    }
-
-    // ─── Negative: generic conformer has no single closed Root ───────────
-
-    [Fact]
-    public void GenericStruct_IsRejected()
-    {
-        // `Box<T> : AppEntity` — `\Box<T>.prop` is not a concrete literal, so there is
-        // no closed Root to anchor the singleton on.
-        var conformer = BuildStruct("Box", frozen: false);
-        conformer.GenericParameters.Add(new GenericArgumentDecl(
-            "τ_0_0", "T",
-            new List<GenericParameterConformance>(),
-            new List<GenericParameterConformance>()));
-        Assert.True(conformer.IsGeneric);
-        Assert.False(AppEntityKeyPathSingletonEmitter.IsEligibleConformerType(conformer));
-    }
-
-    // ─── Negative: SPI / internal conformers can't back a public container ─
-
-    [Fact]
-    public void SpiProtectedStruct_IsRejected()
-    {
-        var conformer = BuildStruct("SpiBook", frozen: false);
-        conformer.IsSpiProtected = true;
-        Assert.False(AppEntityKeyPathSingletonEmitter.IsEligibleConformerType(conformer));
-    }
-
-    [Fact]
-    public void ModuleInternalStruct_IsRejected()
-    {
-        var conformer = BuildStruct("InternalBook", frozen: false);
-        conformer.IsModuleInternal = true;
-        Assert.False(AppEntityKeyPathSingletonEmitter.IsEligibleConformerType(conformer));
+        Assert.Equal(expected, AppEntityKeyPathSingletonEmitter.IsEligibleConformerType(conformer));
     }
 
     // ─── Computed-property admission (allowComputed gate) ─────────────────
@@ -102,35 +70,16 @@ public class AppEntityKeyPathSingletonEmitterTests
         Assert.True(KeyPathBagWalker.IsEmittableProperty(computed, allowAbstract: false, allowComputed: true));
     }
 
-    [Fact]
-    public void ComputedProperty_StillRejectedWhenStatic_EvenWithAllowComputed()
+    [Theory]
+    [InlineData("shared", true, false, false, "IsStatic")]
+    [InlineData("riskyValue", false, true, false, "EffectfulGetter")]
+    [InlineData("loadedValue", false, false, true, "EffectfulGetter")]
+    public void ComputedProperty_RequiresAnInstanceGetterWithoutEffects(
+        string name, bool isStatic, bool throws, bool isAsync, string refusal)
     {
-        // allowComputed only lifts the !HasStorage gate; the other gates (static, internal,
-        // SPI, missing getter) still apply. A static computed property has no instance
-        // KeyPath, so it must stay rejected.
-        var staticComputed = BuildProperty("shared", hasStorage: false, hasSetter: false, isStatic: true);
-        Assert.Equal("IsStatic",
-            KeyPathBagWalker.WhyPropertyNotEmittable(staticComputed, allowAbstract: false, allowComputed: true));
-    }
-
-    [Fact]
-    public void ComputedProperty_WithThrowingGetter_IsRejected_EvenWithAllowComputed()
-    {
-        // `var foo: T { get throws }` is a valid effectful read-only property, but Swift
-        // forbids forming a `\Root.foo` KeyPath to it. allowComputed must NOT let it
-        // through, or the trampoline's key-path literal fails to compile.
-        var throwingComputed = BuildProperty("riskyValue", hasStorage: false, hasSetter: false, getterThrows: true);
-        Assert.Equal("EffectfulGetter",
-            KeyPathBagWalker.WhyPropertyNotEmittable(throwingComputed, allowAbstract: false, allowComputed: true));
-    }
-
-    [Fact]
-    public void ComputedProperty_WithAsyncGetter_IsRejected_EvenWithAllowComputed()
-    {
-        // `var foo: T { get async }` is likewise effectful and has no KeyPath literal.
-        var asyncComputed = BuildProperty("loadedValue", hasStorage: false, hasSetter: false, getterAsync: true);
-        Assert.Equal("EffectfulGetter",
-            KeyPathBagWalker.WhyPropertyNotEmittable(asyncComputed, allowAbstract: false, allowComputed: true));
+        var property = BuildProperty(name, hasStorage: false, hasSetter: false,
+            isStatic: isStatic, getterThrows: throws, getterAsync: isAsync);
+        Assert.Equal(refusal, KeyPathBagWalker.WhyPropertyNotEmittable(property, allowAbstract: false, allowComputed: true));
     }
 
     // ─── Helpers ──────────────────────────────────────────────────────────

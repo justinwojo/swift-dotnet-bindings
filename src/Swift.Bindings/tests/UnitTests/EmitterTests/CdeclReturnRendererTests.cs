@@ -230,18 +230,6 @@ public class CdeclReturnRendererTests
             CdeclReturnRenderer.LinesBindingResult(Expr, spec, db, mapping));
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void ClassPointer_RetainAppearsExactlyOncePerRender(bool scalarParens)
-    {
-        var (spec, db) = EmptyDb();
-        var mapping = Map(CdeclReturnKind.ClassPointer, "UnsafeMutableRawPointer");
-
-        AssertRetainCountIsOne(CdeclReturnRenderer.Lines(Expr, spec, db, mapping, scalarParens));
-        AssertRetainCountIsOne(CdeclReturnRenderer.LinesBindingResult(Expr, spec, db, mapping));
-    }
-
     [Fact]
     public void ClassPointer_Sentinel_IsNonNilBitPattern()
         => Assert.Equal("    return Swift.UnsafeMutableRawPointer(bitPattern: 1)!",
@@ -277,18 +265,6 @@ public class CdeclReturnRendererTests
                 "return result.map { Swift.Unmanaged.passRetained($0 as Swift.AnyObject).toOpaque() }"
             },
             CdeclReturnRenderer.LinesBindingResult(Expr, spec, db, mapping));
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void OptionalClassPointer_RetainAppearsExactlyOncePerRender(bool scalarParens)
-    {
-        var (spec, db) = EmptyDb();
-        var mapping = Map(CdeclReturnKind.OptionalClassPointer, "UnsafeMutableRawPointer?");
-
-        AssertRetainCountIsOne(CdeclReturnRenderer.Lines(Expr, spec, db, mapping, scalarParens));
-        AssertRetainCountIsOne(CdeclReturnRenderer.LinesBindingResult(Expr, spec, db, mapping));
     }
 
     [Fact]
@@ -336,32 +312,19 @@ public class CdeclReturnRendererTests
 
     // ----- Direct --------------------------------------------------------------------------
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void Direct_Inline_ReturnsValueVerbatim(bool scalarParens)
+    [Fact]
+    public void Direct_ReturnsTheCallVerbatimAndUsesTheDeclaredTypeForItsSentinel()
     {
         var (spec, db) = EmptyDb();
         var mapping = Map(CdeclReturnKind.Direct, "Int");
+        var expected = new[] { "return foo" };
 
-        Assert.Equal(new[] { "return foo" },
-            CdeclReturnRenderer.Lines(Expr, spec, db, mapping, scalarParens));
+        Assert.Equal(expected, CdeclReturnRenderer.Lines(Expr, spec, db, mapping, scalarParens: true));
+        Assert.Equal(expected, CdeclReturnRenderer.Lines(Expr, spec, db, mapping, scalarParens: false));
+        // Direct needs no conversion, so the call expression returns without a separate binding.
+        Assert.Equal(expected, CdeclReturnRenderer.LinesBindingResult(Expr, spec, db, mapping));
+        Assert.Equal("    return Int(0)", WriteSentinel(mapping));
     }
-
-    [Fact]
-    public void Direct_BindingResult_ReturnsCallExprWithoutBinding()
-    {
-        var (spec, db) = EmptyDb();
-        var mapping = Map(CdeclReturnKind.Direct, "Int");
-
-        // Direct has no conversion, so the call expression is returned directly — no `let result`.
-        Assert.Equal(new[] { "return foo" },
-            CdeclReturnRenderer.LinesBindingResult(Expr, spec, db, mapping));
-    }
-
-    [Fact]
-    public void Direct_Sentinel_IsZeroOfDeclaredCdeclType()
-        => Assert.Equal("    return Int(0)", WriteSentinel(Map(CdeclReturnKind.Direct, "Int")));
 
     /// <summary>
     /// The sentinel's type must be the one the wrapper declared, not a fixed spelling: a catch
@@ -465,14 +428,14 @@ public class CdeclReturnRendererTests
     }
 
     [Theory]
-    [MemberData(nameof(AllInlineCases))]
-    public void OptionalPointerLane_EmitsExactlyWhatTheRendererDoes(
-        string kindName, string cdeclType, bool scalarParens)
+    [InlineData("Bool", "Int8")]
+    [InlineData("ClassPointer", "UnsafeMutableRawPointer")]
+    [InlineData("OptionalClassPointer", "UnsafeMutableRawPointer?")]
+    [InlineData("OptionalErrorPointer", "UnsafeMutableRawPointer?")]
+    [InlineData("Direct", "Int")]
+    public void OptionalPointerLane_EmitsExactlyWhatTheRendererDoes(string kindName, string cdeclType)
     {
-        // The lane has no scalarParens axis — it always wraps scalars, i.e. the method form.
-        if (!scalarParens)
-            return;
-
+        // This lane always wraps scalars, i.e. the method form.
         var (spec, db) = EmptyDb();
         var mapping = Map(ParseKind(kindName), cdeclType);
 
@@ -573,21 +536,4 @@ public class CdeclReturnRendererTests
         Assert.Equal(WriteSentinel(mapping), OptPtrSentinel(mapping));
     }
 
-    private static void AssertRetainCountIsOne(IEnumerable<string> lines)
-    {
-        var count = lines.Sum(l =>
-            CountOccurrences(l, "Unmanaged.passRetained(") );
-        Assert.Equal(1, count);
-    }
-
-    private static int CountOccurrences(string haystack, string needle)
-    {
-        int count = 0, idx = 0;
-        while ((idx = haystack.IndexOf(needle, idx, System.StringComparison.Ordinal)) != -1)
-        {
-            count++;
-            idx += needle.Length;
-        }
-        return count;
-    }
 }

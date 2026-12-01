@@ -24,7 +24,7 @@ public class ClosureCdeclEmitterTests
     {
         var db = CreateTypeDatabase();
         db.AsyncLibraryName = "TestModuleSwiftBindings";
-        var module = CreateModuleDecl("TestModule");
+        var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parent = CreateClassDecl("Loader", module);
         var method = CreateMethodDecl("update", parent, module,
             new NamedTypeSpec("Swift.Int32"), false, throws, MethodType.Instance);
@@ -75,7 +75,7 @@ public class ClosureCdeclEmitterTests
     {
         var db = CreateTypeDatabase();
         db.AsyncLibraryName = "TestModuleSwiftBindings";
-        var module = CreateModuleDecl("TestModule");
+        var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parent = CreateClassDecl("Loader", module);
         var method = CreateMethodDecl("update", parent, module,
             TupleTypeSpec.Empty, nearMiss == "async", false, MethodType.Instance);
@@ -106,25 +106,42 @@ public class ClosureCdeclEmitterTests
         Assert.False(ClosureEmitter.CanConvertToCdecl(env));
     }
 
-    [Fact]
-    public void NeedsClosureCdeclWrapper_NonAsyncMethodWithEscapingClosure_ReturnsTrue()
+    [Theory]
+    [InlineData("escaping callback", true)]
+    [InlineData("no closure", false)]
+    [InlineData("opaque return", false)]
+    public void NeedsClosureCdeclWrapper_DependsOnTheMethodSignature(string signature, bool expected)
     {
         var typeDatabase = CreateTypeDatabase();
         var closureHandler = new ClosureHandler(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
-
-        var closureType = new ClosureTypeSpec(
-            new TupleTypeSpec(new[] { new NamedTypeSpec("Swift.Int") }),
-            TupleTypeSpec.Empty);
-        closureType.Attributes.Add(new TypeSpecAttribute("escaping"));
-
         var method = CreateMethodDecl("handle", parentDecl, moduleDecl,
             returnType: TupleTypeSpec.Empty, isAsync: false, throws: false,
             methodType: MethodType.Instance);
-        method.CSSignature.Add(CreateArgument("callback", closureType, moduleDecl));
 
-        Assert.True(ClosureEmitter.NeedsClosureCdeclWrapper(method, closureHandler));
+        if (signature == "no closure")
+        {
+            method.CSSignature.Add(CreateArgument("x", new NamedTypeSpec("Swift.Int"), moduleDecl));
+        }
+        else
+        {
+            var callback = new ClosureTypeSpec(
+                new TupleTypeSpec(new[] { new NamedTypeSpec("Swift.Int") }), TupleTypeSpec.Empty);
+            callback.Attributes.Add(new TypeSpecAttribute("escaping"));
+            method.CSSignature.Add(CreateArgument("callback", callback, moduleDecl));
+        }
+
+        if (signature == "opaque return")
+        {
+            var result = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("TestModule.Loader") })
+            {
+                IsOpaque = true
+            };
+            method.CSSignature[0] = CreateArgument(string.Empty, result, moduleDecl);
+        }
+
+        Assert.Equal(expected, ClosureEmitter.NeedsClosureCdeclWrapper(method, closureHandler));
     }
 
     [Fact]
@@ -132,7 +149,7 @@ public class ClosureCdeclEmitterTests
     {
         var typeDatabase = CreateTypeDatabase();
         var closureHandler = new ClosureHandler(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         var closureType = new ClosureTypeSpec(
@@ -165,7 +182,7 @@ public class ClosureCdeclEmitterTests
         // needs the wrapper, because the wrapper is what takes SwiftSelf out of the call.
         var typeDatabase = CreateTypeDatabase();
         var closureHandler = new ClosureHandler(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         var method = CreateMethodDecl("handle", parentDecl, moduleDecl,
@@ -177,27 +194,11 @@ public class ClosureCdeclEmitterTests
     }
 
     [Fact]
-    public void NeedsClosureCdeclWrapper_NoClosures_ReturnsFalse()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var closureHandler = new ClosureHandler(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("Loader", moduleDecl);
-
-        var method = CreateMethodDecl("handle", parentDecl, moduleDecl,
-            returnType: TupleTypeSpec.Empty, isAsync: false, throws: false,
-            methodType: MethodType.Instance);
-        method.CSSignature.Add(CreateArgument("x", new NamedTypeSpec("Swift.Int"), moduleDecl));
-
-        Assert.False(ClosureEmitter.NeedsClosureCdeclWrapper(method, closureHandler));
-    }
-
-    [Fact]
     public void NeedsClosureCdeclWrapper_MultipleClosuresOneEscaping_ReturnsTrue()
     {
         var typeDatabase = CreateTypeDatabase();
         var closureHandler = new ClosureHandler(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         var escapingClosure = new ClosureTypeSpec(
@@ -226,7 +227,7 @@ public class ClosureCdeclEmitterTests
     {
         var typeDatabase = CreateTypeDatabase();
         var closureHandler = new ClosureHandler(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         var closureType = new ClosureTypeSpec(
@@ -244,43 +245,15 @@ public class ClosureCdeclEmitterTests
         Assert.False(ClosureEmitter.NeedsClosureCdeclWrapper(method, closureHandler));
     }
 
-    [Fact]
-    public void NeedsClosureCdeclWrapper_OpaqueReturnWithEscapingClosure_ReturnsFalse()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var closureHandler = new ClosureHandler(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("Loader", moduleDecl);
-
-        var closureType = new ClosureTypeSpec(
-            new TupleTypeSpec(new[] { new NamedTypeSpec("Swift.Int") }),
-            TupleTypeSpec.Empty);
-        closureType.Attributes.Add(new TypeSpecAttribute("escaping"));
-
-        // Opaque return (some Protocol)
-        var opaqueReturn = new ProtocolListTypeSpec(
-            new[] { new NamedTypeSpec("TestModule.Loader") });
-        opaqueReturn.IsOpaque = true;
-
-        var method = CreateMethodDecl("handle", parentDecl, moduleDecl,
-            returnType: TupleTypeSpec.Empty, isAsync: false, throws: false,
-            methodType: MethodType.Instance);
-        // Replace return type (first element of CSSignature)
-        method.CSSignature[0] = CreateArgument(string.Empty, opaqueReturn, moduleDecl);
-        method.CSSignature.Add(CreateArgument("callback", closureType, moduleDecl));
-
-        Assert.False(ClosureEmitter.NeedsClosureCdeclWrapper(method, closureHandler));
-    }
-
     #endregion
 
     #region C# Callback Cdecl Emission Tests
 
     [Fact]
-    public void Emit_NonAsyncMethodWithEscapingClosure_UsesCallConvCdecl()
+    public void Emit_EscapingClosureMethod_PairsCdeclCallbackAndImportWithTheSwiftWrapper()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         var closureType = new ClosureTypeSpec(
@@ -293,43 +266,46 @@ public class ClosureCdeclEmitterTests
             methodType: MethodType.Instance);
         method.CSSignature.Add(CreateArgument("callback", closureType, moduleDecl));
 
-        var (csOutput, _) = EmitMethod(method, typeDatabase);
+        var (csOutput, swiftOutput) = EmitMethod(method, typeDatabase);
 
         // Cdecl wrapper: closure callback uses CallConvCdecl
         Assert.Contains("typeof(global::System.Runtime.CompilerServices.CallConvCdecl)", csOutput);
         // Callback function pointer uses Cdecl convention
         Assert.Contains("delegate* unmanaged[Cdecl]<", csOutput);
-    }
-
-    [Fact]
-    public void Emit_NonAsyncMethodWithEscapingClosure_UsesIntPtrContextInCallback()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("Loader", moduleDecl);
-
-        var closureType = new ClosureTypeSpec(
-            new TupleTypeSpec(new[] { new NamedTypeSpec("Swift.Int") }),
-            TupleTypeSpec.Empty);
-        closureType.Attributes.Add(new TypeSpecAttribute("escaping"));
-
-        var method = CreateMethodDecl("handle", parentDecl, moduleDecl,
-            returnType: TupleTypeSpec.Empty, isAsync: false, throws: false,
-            methodType: MethodType.Instance);
-        method.CSSignature.Add(CreateArgument("callback", closureType, moduleDecl));
-
-        var (csOutput, _) = EmitMethod(method, typeDatabase);
 
         // Cdecl wrapper: callback uses IntPtr contextPtr, not SwiftSelf context
         Assert.Contains("IntPtr contextPtr", csOutput);
         Assert.DoesNotContain("SwiftSelf context", csOutput);
+
+        // Function pointer type uses unmanaged[Cdecl] with IntPtr, not Swift with SwiftSelf
+        Assert.DoesNotContain("delegate* unmanaged[Swift]<", csOutput);
+
+        // P/Invoke should have separate IntPtr params, not SwiftClosureData
+        Assert.Contains("IntPtr callbackFuncPtr", csOutput);
+        Assert.Contains("IntPtr callbackContext", csOutput);
+        Assert.DoesNotContain("SwiftClosureData", csOutput);
+
+        // Standalone closure wrapper: self as IntPtr (free function), no SwiftSelf
+        Assert.Contains("IntPtr _selfClass", csOutput);
+        Assert.DoesNotContain("new SwiftSelf", csOutput);
+
+        // Cdecl closure wrapper: GCHandle.Alloc without SwiftClosureData construction
+        Assert.Contains("GCHandle.Alloc", csOutput);
+        Assert.DoesNotContain("new SwiftClosureData", csOutput);
+
+        // Static field for callback function pointer should use Cdecl
+        Assert.Contains("private static unsafe readonly delegate* unmanaged[Cdecl]<", csOutput);
+
+        Assert.Contains("@_silgen_name", swiftOutput);
+        Assert.Contains("@convention(c)", swiftOutput);
+        Assert.Contains("UnsafeMutableRawPointer", swiftOutput);
     }
 
     [Fact]
     public void Emit_ThrowingClosureNonAsync_UsesCallConvCdecl()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         var closureType = new ClosureTypeSpec(
@@ -366,7 +342,7 @@ public class ClosureCdeclEmitterTests
                 Kind = TypeRecordKind.Struct
             });
         typeDatabase.AddModuleDatabase(extraModule);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         // Closure returning non-frozen struct → now Cdecl-compatible via indirect return.
@@ -403,7 +379,7 @@ public class ClosureCdeclEmitterTests
         // unchanged. Mirrors the generated MakeAlwaysThrowingIntClosure/makeAdder-shaped wrappers,
         // which run end-to-end on the iOS Simulator (Mono JIT) and device (NativeAOT).
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         // Method returns `(Int32) -> Int32` — the simplest supported closure-return shape.
@@ -440,7 +416,7 @@ public class ClosureCdeclEmitterTests
         // former NativeMemory.Free of the same 16-byte container. The returned string is unchanged.
         // No parameters, so any NativeMemory.* would have to come from the return path itself.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         var method = CreateMethodDecl("getName", parentDecl, moduleDecl,
@@ -460,79 +436,26 @@ public class ClosureCdeclEmitterTests
         Assert.DoesNotContain("NativeMemory.Free", csOutput);
     }
 
-    [Fact]
-    public void Emit_FuncPtrType_UsesCdeclWithIntPtr()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("Loader", moduleDecl);
-
-        var closureType = new ClosureTypeSpec(
-            new TupleTypeSpec(new[] { new NamedTypeSpec("Swift.Int") }),
-            TupleTypeSpec.Empty);
-        closureType.Attributes.Add(new TypeSpecAttribute("escaping"));
-
-        var method = CreateMethodDecl("handle", parentDecl, moduleDecl,
-            returnType: TupleTypeSpec.Empty, isAsync: false, throws: false,
-            methodType: MethodType.Instance);
-        method.CSSignature.Add(CreateArgument("callback", closureType, moduleDecl));
-
-        var (csOutput, _) = EmitMethod(method, typeDatabase);
-
-        // Function pointer type uses unmanaged[Cdecl] with IntPtr, not Swift with SwiftSelf
-        Assert.Contains("delegate* unmanaged[Cdecl]<", csOutput);
-        Assert.DoesNotContain("delegate* unmanaged[Swift]<", csOutput);
-    }
-
     #endregion
 
     #region AddCdeclContextToFunctionPointerType Tests
 
-    [Fact]
-    public void AddCdeclContextToFunctionPointerType_WithParams_InsertsIntPtrBeforeReturn()
+    [Theory]
+    [InlineData("delegate* unmanaged[Cdecl]<long, void>",
+        "delegate* unmanaged[Cdecl]<long, IntPtr, void>")]
+    [InlineData("delegate* unmanaged[Cdecl]<void>",
+        "delegate* unmanaged[Cdecl]<IntPtr, void>")]
+    [InlineData("delegate* unmanaged[Cdecl]<long, double, byte>",
+        "delegate* unmanaged[Cdecl]<long, double, IntPtr, byte>")]
+    // Nested generics must not confuse the search for the top-level comma (bug 5).
+    [InlineData("delegate* unmanaged[Cdecl]<SwiftOptional<int>, void>",
+        "delegate* unmanaged[Cdecl]<SwiftOptional<int>, IntPtr, void>")]
+    [InlineData("delegate* unmanaged[Cdecl]<SwiftOptional<int>, SwiftArray<long>, void>",
+        "delegate* unmanaged[Cdecl]<SwiftOptional<int>, SwiftArray<long>, IntPtr, void>")]
+    public void AddCdeclContextToFunctionPointerType_InsertsContextBeforeTheReturn(
+        string signature, string expected)
     {
-        var result = ClosureEmitter.AddCdeclContextToFunctionPointerType(
-            "delegate* unmanaged[Cdecl]<long, void>");
-
-        Assert.Equal("delegate* unmanaged[Cdecl]<long, IntPtr, void>", result);
-    }
-
-    [Fact]
-    public void AddCdeclContextToFunctionPointerType_NoParams_InsertsIntPtrBeforeReturn()
-    {
-        var result = ClosureEmitter.AddCdeclContextToFunctionPointerType(
-            "delegate* unmanaged[Cdecl]<void>");
-
-        Assert.Equal("delegate* unmanaged[Cdecl]<IntPtr, void>", result);
-    }
-
-    [Fact]
-    public void AddCdeclContextToFunctionPointerType_MultipleParams_InsertsIntPtrAtEnd()
-    {
-        var result = ClosureEmitter.AddCdeclContextToFunctionPointerType(
-            "delegate* unmanaged[Cdecl]<long, double, byte>");
-
-        Assert.Equal("delegate* unmanaged[Cdecl]<long, double, IntPtr, byte>", result);
-    }
-
-    [Fact]
-    public void AddCdeclContext_NestedGeneric_InsertsBeforeReturn()
-    {
-        // Bug #5 regression: nested generic brackets must not confuse comma detection
-        var result = ClosureEmitter.AddCdeclContextToFunctionPointerType(
-            "delegate* unmanaged[Cdecl]<SwiftOptional<int>, void>");
-
-        Assert.Equal("delegate* unmanaged[Cdecl]<SwiftOptional<int>, IntPtr, void>", result);
-    }
-
-    [Fact]
-    public void AddCdeclContext_MultipleNestedGenerics_InsertsCorrectly()
-    {
-        // Bug #5 regression: multiple nested generics with top-level comma
-        var result = ClosureEmitter.AddCdeclContextToFunctionPointerType(
-            "delegate* unmanaged[Cdecl]<SwiftOptional<int>, SwiftArray<long>, void>");
-
-        Assert.Equal("delegate* unmanaged[Cdecl]<SwiftOptional<int>, SwiftArray<long>, IntPtr, void>", result);
+        Assert.Equal(expected, ClosureEmitter.AddCdeclContextToFunctionPointerType(signature));
     }
 
     #endregion
@@ -540,59 +463,10 @@ public class ClosureCdeclEmitterTests
     #region P/Invoke and Routing Tests
 
     [Fact]
-    public void Emit_CdeclClosureMethod_PInvokeHasIntPtrParams()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("Loader", moduleDecl);
-
-        var closureType = new ClosureTypeSpec(
-            new TupleTypeSpec(new[] { new NamedTypeSpec("Swift.Int") }),
-            TupleTypeSpec.Empty);
-        closureType.Attributes.Add(new TypeSpecAttribute("escaping"));
-
-        var method = CreateMethodDecl("handle", parentDecl, moduleDecl,
-            returnType: TupleTypeSpec.Empty, isAsync: false, throws: false,
-            methodType: MethodType.Instance);
-        method.CSSignature.Add(CreateArgument("callback", closureType, moduleDecl));
-
-        var (csOutput, _) = EmitMethod(method, typeDatabase);
-
-        // P/Invoke should have separate IntPtr params, not SwiftClosureData
-        Assert.Contains("IntPtr callbackFuncPtr", csOutput);
-        Assert.Contains("IntPtr callbackContext", csOutput);
-        Assert.DoesNotContain("SwiftClosureData", csOutput);
-    }
-
-    [Fact]
-    public void Emit_CdeclClosureStandaloneMethod_SelfIsIntPtr()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("Loader", moduleDecl);
-
-        var closureType = new ClosureTypeSpec(
-            new TupleTypeSpec(new[] { new NamedTypeSpec("Swift.Int") }),
-            TupleTypeSpec.Empty);
-        closureType.Attributes.Add(new TypeSpecAttribute("escaping"));
-
-        var method = CreateMethodDecl("handle", parentDecl, moduleDecl,
-            returnType: TupleTypeSpec.Empty, isAsync: false, throws: false,
-            methodType: MethodType.Instance);
-        method.CSSignature.Add(CreateArgument("callback", closureType, moduleDecl));
-
-        var (csOutput, _) = EmitMethod(method, typeDatabase);
-
-        // Standalone closure wrapper: self as IntPtr (free function), no SwiftSelf
-        Assert.Contains("IntPtr _selfClass", csOutput);
-        Assert.DoesNotContain("new SwiftSelf", csOutput);
-    }
-
-    [Fact]
     public void Emit_CdeclClosureMethod_SetsUsesWrapperLibraryFlag()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         var closureType = new ClosureTypeSpec(
@@ -618,34 +492,10 @@ public class ClosureCdeclEmitterTests
     #region Swift Wrapper Tests
 
     [Fact]
-    public void Emit_CdeclClosureMethod_EmitsSwiftWrapperWithSilgenName()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("Loader", moduleDecl);
-
-        var closureType = new ClosureTypeSpec(
-            new TupleTypeSpec(new[] { new NamedTypeSpec("Swift.Int") }),
-            TupleTypeSpec.Empty);
-        closureType.Attributes.Add(new TypeSpecAttribute("escaping"));
-
-        var method = CreateMethodDecl("handle", parentDecl, moduleDecl,
-            returnType: TupleTypeSpec.Empty, isAsync: false, throws: false,
-            methodType: MethodType.Instance);
-        method.CSSignature.Add(CreateArgument("callback", closureType, moduleDecl));
-
-        var (_, swiftOutput) = EmitMethod(method, typeDatabase);
-
-        Assert.Contains("@_silgen_name", swiftOutput);
-        Assert.Contains("@convention(c)", swiftOutput);
-        Assert.Contains("UnsafeMutableRawPointer", swiftOutput);
-    }
-
-    [Fact]
     public void Emit_SilgenClosureWrapper_IsDescribedAndItsPInvokeCarriesTheFacts()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
         var closureType = new ClosureTypeSpec(new TupleTypeSpec(new[] { new NamedTypeSpec("Swift.Int") }), TupleTypeSpec.Empty);
         closureType.Attributes.Add(new TypeSpecAttribute("escaping"));
@@ -669,7 +519,7 @@ public class ClosureCdeclEmitterTests
     public void Emit_CdeclClosureWithBoolParam_UsesBoolToUInt8Conversion()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         var closureType = new ClosureTypeSpec(
@@ -693,7 +543,7 @@ public class ClosureCdeclEmitterTests
     public void Emit_CdeclClosureOptional_SwiftWrapperChecksNullFuncPtr()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         var closureType = new ClosureTypeSpec(
@@ -720,10 +570,10 @@ public class ClosureCdeclEmitterTests
     #region Constructor Tests
 
     [Fact]
-    public void Emit_ConstructorWithClosure_SetsCdeclAndFreeFunctionFlags()
+    public void Emit_ConstructorWithClosure_PairsTheSwiftFreeFunctionWithManagedCallbackCarriers()
     {
         var typeDatabase = CreateConstructorTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Point", moduleDecl);
 
         var closureType = new ClosureTypeSpec(
@@ -734,53 +584,14 @@ public class ClosureCdeclEmitterTests
         var constructor = CreateConstructorDecl("init", parentDecl, moduleDecl,
             parameters: new List<ArgumentDecl> { CreateArgument("callback", closureType, moduleDecl) });
 
-        EmitConstructor(constructor, typeDatabase);
+        var (csOutput, swiftOutput) = EmitConstructor(constructor, typeDatabase);
 
         Assert.True(constructor.HasClosureCdeclWrapper);
         Assert.True(constructor.UsesFreeFunctionWrapper);
-    }
-
-    [Fact]
-    public void Emit_ConstructorWithClosure_EmitsIntPtrParamsInPInvoke()
-    {
-        var typeDatabase = CreateConstructorTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateFrozenStructDecl("Point", moduleDecl);
-
-        var closureType = new ClosureTypeSpec(
-            arguments: new TupleTypeSpec(new List<TypeSpec> { new NamedTypeSpec("Swift.Int") }),
-            returnType: TupleTypeSpec.Empty);
-        closureType.Attributes.Add(new TypeSpecAttribute("escaping"));
-
-        var constructor = CreateConstructorDecl("init", parentDecl, moduleDecl,
-            parameters: new List<ArgumentDecl> { CreateArgument("callback", closureType, moduleDecl) });
-
-        var (csOutput, _) = EmitConstructor(constructor, typeDatabase);
-
         Assert.DoesNotContain("SwiftClosureData", csOutput);
         Assert.Contains("IntPtr callbackFuncPtr", csOutput);
         Assert.Contains("IntPtr callbackContext", csOutput);
         Assert.Contains("GCHandle callbackHandle", csOutput);
-    }
-
-    [Fact]
-    public void Emit_ConstructorWithClosure_EmitsSwiftFreeFunction()
-    {
-        var typeDatabase = CreateConstructorTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateFrozenStructDecl("Point", moduleDecl);
-
-        var closureType = new ClosureTypeSpec(
-            arguments: new TupleTypeSpec(new List<TypeSpec> { new NamedTypeSpec("Swift.Int") }),
-            returnType: TupleTypeSpec.Empty);
-        closureType.Attributes.Add(new TypeSpecAttribute("escaping"));
-
-        var constructor = CreateConstructorDecl("init", parentDecl, moduleDecl,
-            parameters: new List<ArgumentDecl> { CreateArgument("callback", closureType, moduleDecl) });
-
-        var (_, swiftOutput) = EmitConstructor(constructor, typeDatabase);
-
-        // Constructor wrapper is a free function (not extension)
         Assert.Contains("@_silgen_name", swiftOutput);
         Assert.Contains("Point(", swiftOutput);
     }
@@ -793,7 +604,7 @@ public class ClosureCdeclEmitterTests
     public void Emit_AsyncMethodWithEscapingClosure_PreservesSwiftClosureDataPath()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         var closureType = new ClosureTypeSpec(
@@ -819,7 +630,7 @@ public class ClosureCdeclEmitterTests
         // SwiftSelf. The C function pointer crosses as one pointer-sized argument and reaches the
         // member under its own @convention(c) type: no adapter, no context word.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         var method = CreateMethodDecl("handle", parentDecl, moduleDecl,
@@ -845,7 +656,7 @@ public class ClosureCdeclEmitterTests
     {
         var typeDatabase = CreateTypeDatabase();
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         var method = CreateMethodDecl("handle", parentDecl, moduleDecl,
@@ -876,7 +687,7 @@ public class ClosureCdeclEmitterTests
         var typeDatabase = CreateTypeDatabase();
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
         var closureHandler = new ClosureHandler(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         TypeDecl parentDecl = parentKind == "class"
             ? CreateClassDecl("Box", moduleDecl)
             : CreateStructDecl("Pair", moduleDecl, isFrozen: parentKind == "frozen-struct");
@@ -917,7 +728,7 @@ public class ClosureCdeclEmitterTests
         var typeDatabase = CreateTypeDatabase();
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
         var closureHandler = new ClosureHandler(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethodDecl("handle", parentDecl, moduleDecl,
             returnType: TupleTypeSpec.Empty, isAsync: false, throws: false,
@@ -949,7 +760,7 @@ public class ClosureCdeclEmitterTests
         // drops @escaping, which Swift does not allow inside a generic argument; the binding passes
         // null for nil.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethodDecl("observe", parentDecl, moduleDecl,
             returnType: TupleTypeSpec.Empty, isAsync: false, throws: false,
@@ -975,7 +786,7 @@ public class ClosureCdeclEmitterTests
         // into a Swift closure; the C function pointer beside it crosses as one pointer and is
         // passed through. Each takes exactly its own lane.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethodDecl("mix", parentDecl, moduleDecl,
             returnType: TupleTypeSpec.Empty, isAsync: false, throws: false,
@@ -1007,7 +818,7 @@ public class ClosureCdeclEmitterTests
         // the closure wrapper rather than receive an adapter of the wrong convention.
         var typeDatabase = CreateTypeDatabase();
         var closureHandler = new ClosureHandler(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethodDecl("handle", parentDecl, moduleDecl,
             returnType: TupleTypeSpec.Empty, isAsync: false, throws: false,
@@ -1028,7 +839,7 @@ public class ClosureCdeclEmitterTests
     {
         var typeDatabase = CreateTypeDatabase();
         var closureHandler = new ClosureHandler(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethodDecl("handle", parentDecl, moduleDecl,
             returnType: TupleTypeSpec.Empty, isAsync: false, throws: false,
@@ -1049,7 +860,7 @@ public class ClosureCdeclEmitterTests
         // name. When that record is missing (the per-parameter flags could not be read), the wrapper
         // has no way to spell the parameter's type, so the member stays off it.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         // (Int32) -> Int32 closure — primitive, would be Cdecl-compatible if not @convention(c)
         var closureType = new ClosureTypeSpec(
@@ -1075,7 +886,7 @@ public class ClosureCdeclEmitterTests
     public void Emit_NonAsyncMethodWithOptionalClosure_CdeclPInvokePassesIntPtrZeroForNil()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         var closureType = new ClosureTypeSpec(
@@ -1100,54 +911,6 @@ public class ClosureCdeclEmitterTests
     #endregion
 
     #region Closure Marshalling Tests
-
-    [Fact]
-    public void Emit_CdeclClosureMarshalling_UsesGCHandleOnly()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("Loader", moduleDecl);
-
-        var closureType = new ClosureTypeSpec(
-            new TupleTypeSpec(new[] { new NamedTypeSpec("Swift.Int") }),
-            TupleTypeSpec.Empty);
-        closureType.Attributes.Add(new TypeSpecAttribute("escaping"));
-
-        var method = CreateMethodDecl("handle", parentDecl, moduleDecl,
-            returnType: TupleTypeSpec.Empty, isAsync: false, throws: false,
-            methodType: MethodType.Instance);
-        method.CSSignature.Add(CreateArgument("callback", closureType, moduleDecl));
-
-        var (csOutput, _) = EmitMethod(method, typeDatabase);
-
-        // Cdecl closure wrapper: GCHandle.Alloc without SwiftClosureData construction
-        Assert.Contains("GCHandle.Alloc", csOutput);
-        Assert.DoesNotContain("new SwiftClosureData", csOutput);
-        Assert.DoesNotContain("SwiftClosureData", csOutput);
-    }
-
-    [Fact]
-    public void Emit_CdeclClosureMethod_EmitsCdeclFuncPtrStaticField()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("Loader", moduleDecl);
-
-        var closureType = new ClosureTypeSpec(
-            new TupleTypeSpec(new[] { new NamedTypeSpec("Swift.Int") }),
-            TupleTypeSpec.Empty);
-        closureType.Attributes.Add(new TypeSpecAttribute("escaping"));
-
-        var method = CreateMethodDecl("handle", parentDecl, moduleDecl,
-            returnType: TupleTypeSpec.Empty, isAsync: false, throws: false,
-            methodType: MethodType.Instance);
-        method.CSSignature.Add(CreateArgument("callback", closureType, moduleDecl));
-
-        var (csOutput, _) = EmitMethod(method, typeDatabase);
-
-        // Static field for callback function pointer should use Cdecl
-        Assert.Contains("private static unsafe readonly delegate* unmanaged[Cdecl]<", csOutput);
-    }
 
     #endregion
 
@@ -1186,7 +949,7 @@ public class ClosureCdeclEmitterTests
         // can't handle them (renders as native types, but C# emits AsyncThrowingContext/StartFunc).
         var typeDatabase = CreateTypeDatabase();
         var closureHandler = new ClosureHandler(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         // Regular escaping closure (primitive, Cdecl-compatible)
@@ -1220,7 +983,7 @@ public class ClosureCdeclEmitterTests
         // but MethodHandler guards the constructor path to only allow frozen structs.
         var typeDatabase = CreateTypeDatabase();
         var closureHandler = new ClosureHandler(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         var closureType = new ClosureTypeSpec(
@@ -1261,7 +1024,7 @@ public class ClosureCdeclEmitterTests
         // Failable constructors (init?) require indirect return for Optional<Self>.
         var typeDatabase = CreateConstructorTypeDatabase();
         var closureHandler = new ClosureHandler(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Point", moduleDecl);
 
         var closureType = new ClosureTypeSpec(
@@ -1290,7 +1053,7 @@ public class ClosureCdeclEmitterTests
         // expected; the Cdecl-wrapper path is suppressed instead.
         var typeDatabase = CreateTypeDatabase();
         var closureHandler = new ClosureHandler(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         var closureType = new ClosureTypeSpec(
@@ -1334,7 +1097,7 @@ public class ClosureCdeclEmitterTests
         // Instance methods must use `fixed (T* __self = &this)` + `(IntPtr)__self`
         // instead of `_payload.DangerousGetHandle()`.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         // The parent type is registered as a frozen struct with no memory management (value type)
         var parentDecl = CreateStructDecl("VectorAnimationColor", moduleDecl, isFrozen: true);
 
@@ -1362,7 +1125,7 @@ public class ClosureCdeclEmitterTests
     {
         // Static methods don't have self — no fixed block needed even on frozen struct value types
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateStructDecl("VectorAnimationColor", moduleDecl, isFrozen: true);
 
         var closureType = new ClosureTypeSpec(
@@ -1393,7 +1156,7 @@ public class ClosureCdeclEmitterTests
         // No SwiftSelf, no IndirectResult, no SwiftAsync, no generics —
         // closure is the ONLY reason unsafe is required (delegate* unmanaged).
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         var closureType = new ClosureTypeSpec(
@@ -1436,7 +1199,7 @@ public class ClosureCdeclEmitterTests
         // class-return marshalling (sizeof(IntPtr) + pointer deref) is the ONLY
         // reason unsafe is required.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         var method = CreateMethodDecl("shared", parentDecl, moduleDecl,
@@ -1461,72 +1224,22 @@ public class ClosureCdeclEmitterTests
 
     #region Q3 Closure Parameter Relaxation Tests
 
-    [Fact]
-    public void IsClosureCdeclCompatible_ClassParam_ReturnsTrue()
+    [Theory]
+    [InlineData("TestModule.Loader", false)]
+    [InlineData("TestModule.ColorMode", false)]
+    [InlineData("Foundation.NSError", false)]
+    [InlineData("TestModule.Loader", true)]
+    [InlineData("Foundation.NSError", true)]
+    [InlineData("Swift.Int32", true)]
+    [InlineData("Swift.Bool", true)]
+    [InlineData("TestModule.ColorMode", true)]
+    [InlineData("TestModule.VectorAnimationColor", true)]
+    public void IsClosureCdeclCompatible_AcceptsNamedValueAndReferenceParameters(string swiftType, bool optional)
     {
-        var typeDatabase = CreateTypeDatabase();
-        var closureHandler = new ClosureHandler(typeDatabase);
-
-        // Closure: (Loader) -> Void — class param should be Cdecl-compatible
-        var closureType = new ClosureTypeSpec(
-            new NamedTypeSpec("TestModule.Loader"),
-            TupleTypeSpec.Empty);
-
-        Assert.True(ClosureEmitter.IsClosureCdeclCompatible(closureType, closureHandler));
-    }
-
-    [Fact]
-    public void IsClosureCdeclCompatible_SimpleEnumParam_ReturnsTrue()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var closureHandler = new ClosureHandler(typeDatabase);
-
-        // Closure: (ColorMode) -> Void — simple enum should be Cdecl-compatible
-        var closureType = new ClosureTypeSpec(
-            new NamedTypeSpec("TestModule.ColorMode"),
-            TupleTypeSpec.Empty);
-
-        Assert.True(ClosureEmitter.IsClosureCdeclCompatible(closureType, closureHandler));
-    }
-
-    [Fact]
-    public void IsClosureCdeclCompatible_ObjCBridgedParam_ReturnsTrue()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var closureHandler = new ClosureHandler(typeDatabase);
-
-        // Closure: (NSError) -> Void — ObjC-bridged should be Cdecl-compatible
-        var closureType = new ClosureTypeSpec(
-            new NamedTypeSpec("Foundation.NSError"),
-            TupleTypeSpec.Empty);
-
-        Assert.True(ClosureEmitter.IsClosureCdeclCompatible(closureType, closureHandler));
-    }
-
-    [Fact]
-    public void IsClosureCdeclCompatible_OptionalClass_ReturnsTrue()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var closureHandler = new ClosureHandler(typeDatabase);
-
-        // Closure: (Optional<Loader>) -> Void — Optional<Class> uses nil-pointer ABI
-        var optionalClass = new NamedTypeSpec("Swift.Optional",
-            new NamedTypeSpec("TestModule.Loader"));
-        var closureType = new ClosureTypeSpec(optionalClass, TupleTypeSpec.Empty);
-
-        Assert.True(ClosureEmitter.IsClosureCdeclCompatible(closureType, closureHandler));
-    }
-
-    [Fact]
-    public void IsClosureCdeclCompatible_OptionalObjCBridged_ReturnsTrue()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var closureHandler = new ClosureHandler(typeDatabase);
-
-        // Closure: (Optional<NSError>) -> Void — Optional<ObjC> uses nil-pointer ABI
-        var optionalNSError = new NamedTypeSpec("Swift.Optional",
-            new NamedTypeSpec("Foundation.NSError"));
-        var closureType = new ClosureTypeSpec(optionalNSError, TupleTypeSpec.Empty);
+        var closureHandler = new ClosureHandler(CreateTypeDatabase());
+        var named = new NamedTypeSpec(swiftType);
+        var argument = optional ? new NamedTypeSpec("Swift.Optional", named) : named;
+        var closureType = new ClosureTypeSpec(argument, TupleTypeSpec.Empty);
 
         Assert.True(ClosureEmitter.IsClosureCdeclCompatible(closureType, closureHandler));
     }
@@ -1763,115 +1476,24 @@ public class ClosureCdeclEmitterTests
         Assert.False(ClosureEmitter.IsClosureCdeclCompatible(closureType, closureHandler));
     }
 
-    [Fact]
-    public void SwiftWrapper_SimpleEnumParam_UsesIntegerType()
+    [Theory]
+    [InlineData("TestModule.ColorMode", false, "Int32", "UnsafeMutableRawPointer, UnsafeMutableRawPointer?")]
+    [InlineData("TestModule.Loader", false, "UnsafeMutableRawPointer", null)]
+    [InlineData("TestModule.Loader", true, "UnsafeMutableRawPointer?", null)]
+    public void SwiftWrapper_DeclaresTheConventionCCarrierForTheArgument(
+        string swiftType, bool optional, string carrier, string? unexpected)
     {
-        var typeDatabase = CreateTypeDatabase();
-        var closureHandler = new ClosureHandler(typeDatabase);
-
-        // Closure: (ColorMode) -> Void
-        var closureType = new ClosureTypeSpec(
-            new NamedTypeSpec("TestModule.ColorMode"),
-            TupleTypeSpec.Empty);
+        var closureHandler = new ClosureHandler(CreateTypeDatabase());
+        var named = new NamedTypeSpec(swiftType);
+        var argument = optional ? new NamedTypeSpec("Swift.Optional", named) : named;
+        var closureType = new ClosureTypeSpec(argument, TupleTypeSpec.Empty);
         closureType.Attributes.Add(new TypeSpecAttribute("escaping"));
 
         var conventionCType = ClosureEmitter.GetSwiftConventionCType(closureType, closureHandler);
-        // Simple enum should use the underlying Swift integer type (Int32), not UnsafeMutableRawPointer
-        Assert.Contains("Int32", conventionCType);
-        Assert.DoesNotContain("UnsafeMutableRawPointer, UnsafeMutableRawPointer?", conventionCType);
-    }
 
-    [Fact]
-    public void SwiftWrapper_ClassParam_UsesPointerType()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var closureHandler = new ClosureHandler(typeDatabase);
-
-        // Closure: (Loader) -> Void
-        var closureType = new ClosureTypeSpec(
-            new NamedTypeSpec("TestModule.Loader"),
-            TupleTypeSpec.Empty);
-        closureType.Attributes.Add(new TypeSpecAttribute("escaping"));
-
-        var conventionCType = ClosureEmitter.GetSwiftConventionCType(closureType, closureHandler);
-        // Class params use UnsafeMutableRawPointer (pointer ABI)
-        Assert.Contains("UnsafeMutableRawPointer", conventionCType);
-    }
-
-    [Fact]
-    public void SwiftWrapper_OptionalClassParam_UsesOptionalPointerType()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var closureHandler = new ClosureHandler(typeDatabase);
-
-        // Closure: (Optional<Loader>) -> Void
-        var optionalLoader = new NamedTypeSpec("Swift.Optional",
-            new NamedTypeSpec("TestModule.Loader"));
-        var closureType = new ClosureTypeSpec(optionalLoader, TupleTypeSpec.Empty);
-        closureType.Attributes.Add(new TypeSpecAttribute("escaping"));
-
-        var conventionCType = ClosureEmitter.GetSwiftConventionCType(closureType, closureHandler);
-        // Optional<Class> should use UnsafeMutableRawPointer? (nullable pointer)
-        Assert.Contains("UnsafeMutableRawPointer?", conventionCType);
-    }
-
-    [Fact]
-    public void IsClosureCdeclCompatible_OptionalPrimitive_ReturnsTrue()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var closureHandler = new ClosureHandler(typeDatabase);
-
-        // Closure: (Optional<Int32>) -> Void — Optional<Primitive> uses heap-allocated pointer ABI
-        var optionalInt = new NamedTypeSpec("Swift.Optional",
-            new NamedTypeSpec("Swift.Int32"));
-        var closureType = new ClosureTypeSpec(optionalInt, TupleTypeSpec.Empty);
-
-        Assert.True(ClosureEmitter.IsClosureCdeclCompatible(closureType, closureHandler));
-    }
-
-    [Fact]
-    public void IsClosureCdeclCompatible_OptionalBool_ReturnsTrue()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var closureHandler = new ClosureHandler(typeDatabase);
-
-        // Closure: (Optional<Bool>) -> Void — Optional<Bool> uses extra inhabitant encoding
-        // (value > 1 for None). MarshalOptionalFromSwift handles this correctly.
-        var optionalBool = new NamedTypeSpec("Swift.Optional",
-            new NamedTypeSpec("Swift.Bool"));
-        var closureType = new ClosureTypeSpec(optionalBool, TupleTypeSpec.Empty);
-
-        Assert.True(ClosureEmitter.IsClosureCdeclCompatible(closureType, closureHandler));
-    }
-
-    [Fact]
-    public void IsClosureCdeclCompatible_OptionalSimpleEnum_ReturnsTrue()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var closureHandler = new ClosureHandler(typeDatabase);
-
-        // Closure: (Optional<ColorMode>) -> Void — Optional<SimpleEnum> uses extra inhabitant encoding.
-        // MarshalOptionalFromSwift handles this via SwiftOptional metadata path.
-        var optionalEnum = new NamedTypeSpec("Swift.Optional",
-            new NamedTypeSpec("TestModule.ColorMode"));
-        var closureType = new ClosureTypeSpec(optionalEnum, TupleTypeSpec.Empty);
-
-        Assert.True(ClosureEmitter.IsClosureCdeclCompatible(closureType, closureHandler));
-    }
-
-    [Fact]
-    public void IsClosureCdeclCompatible_OptionalFrozenStructParam_ReturnsTrue()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var closureHandler = new ClosureHandler(typeDatabase);
-
-        // Closure: (Optional<FrozenStruct>) -> Void — Optional<FrozenStruct> uses nil-for-none
-        // pointer ABI: Swift unwraps the optional, passes inner value pointer (nil for .none).
-        var optionalStruct = new NamedTypeSpec("Swift.Optional",
-            new NamedTypeSpec("TestModule.VectorAnimationColor"));
-        var closureType = new ClosureTypeSpec(optionalStruct, TupleTypeSpec.Empty);
-
-        Assert.True(ClosureEmitter.IsClosureCdeclCompatible(closureType, closureHandler));
+        Assert.Contains(carrier, conventionCType);
+        if (unexpected is not null)
+            Assert.DoesNotContain(unexpected, conventionCType);
     }
 
     [Fact]
@@ -1879,7 +1501,7 @@ public class ClosureCdeclEmitterTests
     {
         var typeDatabase = CreateTypeDatabase();
         var closureHandler = new ClosureHandler(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MapView", moduleDecl);
 
         // Method: func getCoordinate(callback: @escaping (FrozenStruct?) -> Void)
@@ -1896,35 +1518,14 @@ public class ClosureCdeclEmitterTests
         Assert.True(ClosureEmitter.NeedsClosureCdeclWrapper(method, closureHandler));
     }
 
-    [Fact]
-    public void IsClosureCdeclCompatible_OptionalStringReturn_ReturnsTrueViaIndirectReturn()
+    [Theory]
+    [InlineData("Swift.Optional")]
+    [InlineData("Swift.Array")]
+    public void IsClosureCdeclCompatible_UsesIndirectMarshallingForStringContainers(string container)
     {
-        var typeDatabase = CreateTypeDatabase();
-        var closureHandler = new ClosureHandler(typeDatabase);
-
-        // Closure: (Int32) -> Optional<String> — uses indirect return marshalling
-        var optionalString = new NamedTypeSpec("Swift.Optional",
-            new NamedTypeSpec("Swift.String"));
-        var closureType = new ClosureTypeSpec(
-            new NamedTypeSpec("Swift.Int32"),
-            optionalString);
-
-        Assert.True(closureHandler.RequiresIndirectReturnMarshalling(closureType));
-        Assert.True(ClosureEmitter.IsClosureCdeclCompatible(closureType, closureHandler));
-    }
-
-    [Fact]
-    public void IsClosureCdeclCompatible_StringArrayReturn_ReturnsTrueViaIndirectReturn()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var closureHandler = new ClosureHandler(typeDatabase);
-
-        // Closure: (Int32) -> [String] — uses indirect return marshalling
-        var stringArray = new NamedTypeSpec("Swift.Array",
-            new NamedTypeSpec("Swift.String"));
-        var closureType = new ClosureTypeSpec(
-            new NamedTypeSpec("Swift.Int32"),
-            stringArray);
+        var closureHandler = new ClosureHandler(CreateTypeDatabase());
+        var closureType = new ClosureTypeSpec(new NamedTypeSpec("Swift.Int32"),
+            new NamedTypeSpec(container, new NamedTypeSpec("Swift.String")));
 
         Assert.True(closureHandler.RequiresIndirectReturnMarshalling(closureType));
         Assert.True(ClosureEmitter.IsClosureCdeclCompatible(closureType, closureHandler));
@@ -2144,7 +1745,7 @@ public class ClosureCdeclEmitterTests
     public void Emit_ExistentialReturnClosure_CdeclCallbackWritesAnOwnedContainerToTheBuffer()
     {
         var typeDatabase = CreateTypeDatabaseWithProtocol("TestModule.ImageProcessing");
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
         var closureType = new ClosureTypeSpec(TupleTypeSpec.Empty,
             new NamedTypeSpec("TestModule.ImageProcessing") { IsAny = true });
@@ -2193,7 +1794,7 @@ public class ClosureCdeclEmitterTests
         // this emits a broken Swift adapter whose compile failure cascades through the
         // Swift post-processor + C# stripped-symbol reconciler into a compile break.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         var inoutArg = new NamedTypeSpec("TestModule.Configuration") { IsInOut = true };
@@ -2215,12 +1816,10 @@ public class ClosureCdeclEmitterTests
     }
 
     [Fact]
-    public void Emit_SingleProtocolExistentialClosureParam_UsesCdecl()
+    public void Emit_ExistentialClosureParam_PassesTheTypedContainerByPointer()
     {
-        // Fix 11A end-to-end: method with (any ImageProcessing) -> Void closure param
-        // should route through the Cdecl wrapper path (not MCB, not CallConvSwift).
         var typeDatabase = CreateTypeDatabaseWithProtocol("TestModule.ImageProcessing");
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         var existentialParam = new NamedTypeSpec("TestModule.ImageProcessing") { IsAny = true };
@@ -2236,68 +1835,14 @@ public class ClosureCdeclEmitterTests
 
         var (csOutput, swiftOutput) = EmitMethod(method, typeDatabase);
 
-        // Cdecl path: CallConvCdecl + IntPtr context, not CallConvSwift
         Assert.True(method.HasClosureCdeclWrapper);
         Assert.Contains("typeof(global::System.Runtime.CompilerServices.CallConvCdecl)", csOutput);
         Assert.Contains("IntPtr contextPtr", csOutput);
-        // Swift adapter allocates a heap buffer for the existential (see Swift output)
+        Assert.Contains("void* arg0", csOutput);
+        Assert.Contains("ExistentialContainer", csOutput);
         Assert.Contains("UnsafeMutableRawPointer.allocate", swiftOutput);
         Assert.Contains("any TestModule.ImageProcessing", swiftOutput);
-    }
-
-    [Fact]
-    public void Emit_ExistentialClosureParam_CallbackReceivesVoidPointer()
-    {
-        // The C# [UnmanagedCallersOnly] callback must receive the existential as void*
-        // (pointer to heap-allocated ExistentialContainer{N}), not the container by value.
-        var typeDatabase = CreateTypeDatabaseWithProtocol("TestModule.ImageProcessing");
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("Loader", moduleDecl);
-
-        var existentialParam = new NamedTypeSpec("TestModule.ImageProcessing") { IsAny = true };
-        var closureType = new ClosureTypeSpec(
-            new TupleTypeSpec(new List<TypeSpec> { existentialParam }),
-            TupleTypeSpec.Empty);
-        closureType.Attributes.Add(new TypeSpecAttribute("escaping"));
-
-        var method = CreateMethodDecl("process", parentDecl, moduleDecl,
-            returnType: TupleTypeSpec.Empty, isAsync: false, throws: false,
-            methodType: MethodType.Instance);
-        method.CSSignature.Add(CreateArgument("onItem", closureType, moduleDecl));
-
-        var (csOutput, _) = EmitMethod(method, typeDatabase);
-
-        // Callback param list should use void* for the existential
-        Assert.Contains("void* arg0", csOutput);
-        // The callback body should dereference the void* into the ExistentialContainer
-        Assert.Contains("ExistentialContainer", csOutput);
-    }
-
-    [Fact]
-    public void Emit_ExistentialClosureParam_SwiftWrapperUsesAnyKeyword()
-    {
-        // Swift 6 requires the `any` keyword for existentials. The adapter closure parameter
-        // list and MemoryLayout<T>.size must both render with `any`.
-        var typeDatabase = CreateTypeDatabaseWithProtocol("TestModule.ImageProcessing");
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("Loader", moduleDecl);
-
-        var existentialParam = new NamedTypeSpec("TestModule.ImageProcessing") { IsAny = true };
-        var closureType = new ClosureTypeSpec(
-            new TupleTypeSpec(new List<TypeSpec> { existentialParam }),
-            TupleTypeSpec.Empty);
-        closureType.Attributes.Add(new TypeSpecAttribute("escaping"));
-
-        var method = CreateMethodDecl("process", parentDecl, moduleDecl,
-            returnType: TupleTypeSpec.Empty, isAsync: false, throws: false,
-            methodType: MethodType.Instance);
-        method.CSSignature.Add(CreateArgument("onItem", closureType, moduleDecl));
-
-        var (_, swiftOutput) = EmitMethod(method, typeDatabase);
-
-        Assert.Contains("any TestModule.ImageProcessing", swiftOutput);
         Assert.Contains("MemoryLayout<any TestModule.ImageProcessing>", swiftOutput);
-        // initializeMemory uses parens around the existential type: `(any Foo).self`
         Assert.Contains("(any TestModule.ImageProcessing).self", swiftOutput);
     }
 
@@ -2309,7 +1854,7 @@ public class ClosureCdeclEmitterTests
         // both individually pass IsCdeclCompatibleType, so the method as a whole routes Cdecl.
         var typeDatabase = CreateTypeDatabaseWithProtocol("TestModule.ImageProcessing");
         var closureHandler = new ClosureHandler(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         var existentialParam = new NamedTypeSpec("TestModule.ImageProcessing") { IsAny = true };
@@ -2337,7 +1882,7 @@ public class ClosureCdeclEmitterTests
         // Fix 11C end-to-end: method with one existential-param closure and one primitive
         // closure should emit a single cdecl wrapper that wires both callbacks.
         var typeDatabase = CreateTypeDatabaseWithProtocol("TestModule.ImageProcessing");
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         var existentialParam = new NamedTypeSpec("TestModule.ImageProcessing") { IsAny = true };
@@ -2640,21 +2185,6 @@ public class ClosureCdeclEmitterTests
         typeDatabase.AddModuleDatabase(module);
 
         return typeDatabase;
-    }
-
-    private static ModuleDecl CreateModuleDecl(string name)
-    {
-        return new ModuleDecl
-        {
-            Name = name,
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>(),
-            Types = new List<TypeDecl>(),
-            Dependencies = new List<string>(),
-            Protocols = new List<ProtocolDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null
-        };
     }
 
     private static ClassDecl CreateClassDecl(string name, ModuleDecl moduleDecl)

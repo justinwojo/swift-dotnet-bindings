@@ -55,51 +55,30 @@ public class ApiSurfaceReconcilerTests : IDisposable
     }
 
     [Fact]
-    public void EmitModule_ManifestEntryWithNoEmittedMember_FailsTheGenerator()
+    public void EmitModule_ReportsEveryManifestEntryThatDoesNotMatchEmittedCSharp()
     {
-        // A member the manifest claims but no emitter wrote is exactly the phantom this exists to
-        // catch, and it must stop the build rather than ship a document that lies.
         var context = new ModuleEmissionContext();
-        context.RecordApiManifestEntry("Registry.MemberThatWasNeverEmitted(int)", "sym_phantom");
-
-        var ex = Assert.Throws<ApiSurfaceReconciliationException>(() => EmitFixtureModule(context));
-
-        Assert.Contains("Registry.MemberThatWasNeverEmitted(int)", ex.Message);
-        Assert.Contains("MemberThatWasNeverEmitted", string.Join("\n", ex.UnreconciledEntries));
-    }
-
-    [Fact]
-    public void EmitModule_ManifestEntryWithWrongArgumentCount_FailsTheGenerator()
-    {
-        // The likelier phantom in practice: the member exists, but under a different shape than the
-        // key describes. Matching on the name alone would let that through.
-        var context = new ModuleEmissionContext();
-        context.RecordApiManifestEntry("Point.Magnitude(int,int,int,int,int,int,int)", "sym_wrong_arity");
-
-        var ex = Assert.Throws<ApiSurfaceReconciliationException>(() => EmitFixtureModule(context));
-
-        Assert.Contains("Magnitude", ex.Message);
-    }
-
-    [Fact]
-    public void EmitModule_RecordedEmittedShapeIsNotAnEscapeHatch()
-    {
-        // An emitter that reshapes what it writes records the reshaped form so the manifest keys the
-        // member a consumer can actually call. That must not degrade into "recording anything
-        // reconciles it": a recorded shape the emitted C# does not contain is the same phantom as an
-        // unrecorded one, and the check has to keep failing on it.
-        var context = new ModuleEmissionContext();
-        var key = ModuleEmissionContext.BuildApiManifestKey(
+        // A missing member, an existing member with incompatible arity, and an explicitly
+        // recorded reshaped signature absent from the emitted C# are all reconciliation failures.
+        const string missingMember = "Registry.MemberThatWasNeverEmitted(int)";
+        const string wrongArity = "Point.Magnitude(int,int,int,int,int,int,int)";
+        var phantomShape = ModuleEmissionContext.BuildApiManifestKey(
             parent: null,
             csharpName: "Reshaped",
             projectedKey: "Reshaped(int)",
             typeDatabase: null,
             emitted: new ModuleEmissionContext.EmittedApiShape("Reshaped", "(int,int,int)"));
-        context.RecordApiManifestEntry(key, "sym_reshaped_phantom");
+        context.RecordApiManifestEntry(missingMember, "sym_phantom");
+        context.RecordApiManifestEntry(wrongArity, "sym_wrong_arity");
+        context.RecordApiManifestEntry(phantomShape, "sym_reshaped_phantom");
 
         var ex = Assert.Throws<ApiSurfaceReconciliationException>(() => EmitFixtureModule(context));
 
-        Assert.Contains("Reshaped(int,int,int)", ex.Message);
+        Assert.Contains("Reshaped(int,int,int)", phantomShape);
+        var expected = new[] { missingMember, wrongArity, phantomShape };
+        Assert.Equal(expected.OrderBy(key => key, StringComparer.Ordinal),
+            ex.UnreconciledEntries.OrderBy(key => key, StringComparer.Ordinal));
+        Assert.All(expected, key => Assert.Contains(key, ex.Message));
     }
 
     // ── matcher rules ──────────────────────────────────────────────────────────────────────

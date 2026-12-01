@@ -69,77 +69,31 @@ public class ClosedConstrainedClosureEmitterTests
         Assert.True(cs.LastIndexOf("finally", hold, StringComparison.Ordinal) > cs.IndexOf("GetLiveHandle(", StringComparison.Ordinal), cs);
     }
 
-    // ─── Direct (non-xcframework) mode: no @_cdecl wrapper exists (Finding A) ────
-
-    [Fact]
-    public void IsEligible_DirectMode_ReturnsFalse()
+    [Theory]
+    [InlineData("direct mode")] // There is no companion library to carry the wrapper.
+    [InlineData("two generic slots")] // One closed class anchor binds only one parent generic slot.
+    [InlineData("inout scalar")] // An inout scalar needs address and writeback handling.
+    [InlineData("extra conformance")] // The anchor may fail the additional conformance requirement.
+    [InlineData("protocol anchor")] // A protocol constraint supplies no concrete class anchor.
+    [InlineData("no closure")] // The ordinary method route needs no closure adapter.
+    [InlineData("async")] // An async method needs a continuation path this wrapper cannot provide.
+    [InlineData("non-generic parent")] // There is no parent generic slot to close.
+    public void IsEligible_RejectsShapesWithoutAnApplicableClosedWrapper(string shape)
     {
-        // AsyncLibraryName == null ⇒ GenerationMode.Direct ⇒ IsXCFrameworkMode false.
-        // The gate MUST decline here so the member falls through to a visible skip rather
-        // than routing away to an emitter that no-ops in Direct mode.
-        var (method, db) = BuildEligibleMethod(xcframeworkMode: false);
-        Assert.False(ClosedConstrainedClosureEmitter.IsEligible(method, db));
-    }
+        var (method, db) = shape switch
+        {
+            "direct mode" => BuildEligibleMethod(xcframeworkMode: false),
+            "two generic slots" => BuildEligibleMethod(parentGenericParams: new[] { "Base", "Other" }),
+            "inout scalar" => BuildEligibleMethod(scalarInOut: true),
+            "extra conformance" => BuildEligibleMethod(extraSlotConstraint: "TestModule.SomeProtocol"),
+            "protocol anchor" => BuildEligibleMethod(anchorKind: TypeRecordKind.Protocol),
+            "no closure" => BuildEligibleMethod(includeClosure: false),
+            "async" => BuildEligibleMethod(),
+            "non-generic parent" => BuildEligibleMethod(parentGenericParams: Array.Empty<string>()),
+            _ => throw new ArgumentOutOfRangeException(nameof(shape))
+        };
+        method.IsAsync = shape == "async";
 
-    // ─── Multi-parameter parent has no single closed arity (Finding C) ──
-
-    [Fact]
-    public void IsEligible_MultiGenericParameterParent_ReturnsFalse()
-    {
-        var (method, db) = BuildEligibleMethod(parentGenericParams: new[] { "Base", "Other" });
-        Assert.False(ClosedConstrainedClosureEmitter.IsEligible(method, db));
-    }
-
-    // ─── inout scalar has a different ABI than the by-value path (Finding E) ────
-
-    [Fact]
-    public void IsEligible_InOutScalarParam_ReturnsFalse()
-    {
-        var (method, db) = BuildEligibleMethod(scalarInOut: true);
-        Assert.False(ClosedConstrainedClosureEmitter.IsEligible(method, db));
-    }
-
-    // ─── A slot with >1 constraint: the anchor may not satisfy the extra one (Finding B) ──
-
-    [Fact]
-    public void IsEligible_MultiConstraintSlot_ReturnsFalse()
-    {
-        var (method, db) = BuildEligibleMethod(extraSlotConstraint: "TestModule.SomeProtocol");
-        Assert.False(ClosedConstrainedClosureEmitter.IsEligible(method, db));
-    }
-
-    // ─── A protocol-only constraint resolves to no class anchor ─────────
-
-    [Fact]
-    public void IsEligible_ProtocolOnlyConstraint_NoClassAnchor_ReturnsFalse()
-    {
-        var (method, db) = BuildEligibleMethod(anchorKind: TypeRecordKind.Protocol);
-        Assert.False(ClosedConstrainedClosureEmitter.IsEligible(method, db));
-    }
-
-    // ─── No closure param ⇒ never a GTC victim, nothing to rescue ───────
-
-    [Fact]
-    public void IsEligible_NoClosureParam_ReturnsFalse()
-    {
-        var (method, db) = BuildEligibleMethod(includeClosure: false);
-        Assert.False(ClosedConstrainedClosureEmitter.IsEligible(method, db));
-    }
-
-    // ─── Async / non-generic-parent / accessor are all out of scope ─────
-
-    [Fact]
-    public void IsEligible_AsyncMethod_ReturnsFalse()
-    {
-        var (method, db) = BuildEligibleMethod();
-        method.IsAsync = true;
-        Assert.False(ClosedConstrainedClosureEmitter.IsEligible(method, db));
-    }
-
-    [Fact]
-    public void IsEligible_NonGenericParent_ReturnsFalse()
-    {
-        var (method, db) = BuildEligibleMethod(parentGenericParams: new string[0]);
         Assert.False(ClosedConstrainedClosureEmitter.IsEligible(method, db));
     }
 

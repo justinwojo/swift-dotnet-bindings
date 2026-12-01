@@ -19,7 +19,7 @@ public class MethodHandlerOutputTests
         var typeDatabase = CreateTypeDatabase();
         typeDatabase.AsyncLibraryName = "/tmp/AsyncWrapper.dylib";
 
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethodDecl(
             name: "fetch",
@@ -47,7 +47,7 @@ public class MethodHandlerOutputTests
     public void Emit_EnumArgument_IsHeldUntilTheCallReturns(MethodType methodType)
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethodDecl(
             name: "describe",
@@ -74,7 +74,7 @@ public class MethodHandlerOutputTests
         var typeDatabase = CreateTypeDatabase();
         typeDatabase.AsyncLibraryName = "/tmp/AsyncWrapper.dylib";
 
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("WorkItem", moduleDecl);
         parentDecl.IsActor = true;
 
@@ -115,7 +115,7 @@ public class MethodHandlerOutputTests
         var typeDatabase = CreateTypeDatabase();
         typeDatabase.AsyncLibraryName = "/tmp/AsyncWrapper.dylib";
 
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         // Create the sync void method with a trailing completion handler closure
@@ -167,7 +167,7 @@ public class MethodHandlerOutputTests
         var typeDatabase = CreateTypeDatabase();
         typeDatabase.AsyncLibraryName = "/tmp/AsyncWrapper.dylib";
 
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         var closureSpec = new ClosureTypeSpec(
@@ -322,7 +322,7 @@ public class MethodHandlerOutputTests
     /// </summary>
     private static MethodDecl CreateCompletionHandlerMethod(TypeDatabase typeDatabase)
     {
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         var closureSpec = new ClosureTypeSpec(
@@ -357,7 +357,7 @@ public class MethodHandlerOutputTests
     public void Emit_ThrowingMethod_EmitsSwiftErrorHandling()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethodDecl(
             name: "load",
@@ -382,7 +382,7 @@ public class MethodHandlerOutputTests
     public void Emit_MethodNameCollidesWithProperty_AppendsMethodSuffix()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethodDecl(
             name: "fetch",
@@ -403,7 +403,7 @@ public class MethodHandlerOutputTests
     public void Emit_StaticMethod_DoesNotRequireUnsafe()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethodDecl(
             name: "count",
@@ -428,7 +428,7 @@ public class MethodHandlerOutputTests
         var typeDatabase = CreateTypeDatabase();
         RegisterProtocol(typeDatabase, "TestModule.Loadable", TypeRecordFlags.None);
 
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethodDecl(
             name: "decode",
@@ -456,7 +456,7 @@ public class MethodHandlerOutputTests
         var typeDatabase = CreateTypeDatabase();
         RegisterProtocol(typeDatabase, "TestModule.SequenceLike", TypeRecordFlags.HasAssociatedTypes);
 
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethodDecl(
             name: "decode",
@@ -482,7 +482,7 @@ public class MethodHandlerOutputTests
     public void Emit_ModuleLevelMethod_IsAlwaysStatic()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var method = new MethodDecl
         {
             Name = "version",
@@ -510,7 +510,7 @@ public class MethodHandlerOutputTests
     public void Emit_MethodWithUnknownParameterType_SkipsEmission()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethodDecl(
             name: "decode",
@@ -535,7 +535,7 @@ public class MethodHandlerOutputTests
     public void Emit_MethodWithUnsupportedClosureFallback_EmitsUnsupportedSwiftTypeAttribute()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
         var unsupportedClosure = new ClosureTypeSpec(
             new TupleTypeSpec(new NamedTypeSpec("T")),
@@ -564,7 +564,7 @@ public class MethodHandlerOutputTests
     public void Emit_MethodWithNonFrozenEnumParameter_UsesIntPtrInPInvokeSignature()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethodDecl(
             name: "setDenominator",
@@ -586,7 +586,7 @@ public class MethodHandlerOutputTests
     public void Emit_MethodWithFrozenEnumParameter_UsesIntPtrInPInvokeSignature()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethodDecl(
             name: "setVariant",
@@ -614,7 +614,7 @@ public class MethodHandlerOutputTests
     {
         var typeDatabase = CreateTypeDatabase();
         typeDatabase.AsyncLibraryName = "/tmp/AsyncWrapper.dylib";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethodDecl(
             name: "fetchWithVariant",
@@ -649,7 +649,7 @@ public class MethodHandlerOutputTests
         // instead of normalized NameProvider.GetCSharpParameterName (e.g. "request")
         var typeDatabase = CreateTypeDatabase();
         typeDatabase.AsyncLibraryName = "/tmp/AsyncWrapper.dylib";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
         var method = CreateMethodDecl(
             name: "fetchWithVariant",
@@ -683,7 +683,7 @@ public class MethodHandlerOutputTests
     public void Emit_MethodWithEscapingClosureReturningFrozenStruct_UsesIndirectReturnCallback()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         // Frozen struct return uses indirect return (void*) because @convention(c) can't
@@ -715,7 +715,7 @@ public class MethodHandlerOutputTests
     public void Emit_MethodWithEscapingClosureReturningFrozenStructMappedToScalar_UsesIndirectReturn()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         // Even scalar-mapped frozen structs (TestModule.Scalar → double) use indirect
@@ -746,7 +746,7 @@ public class MethodHandlerOutputTests
     public void Emit_MethodWithEscapingClosureReturningNonFrozenStruct_UsesIndirectReturnCallback()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         var closureType = new ClosureTypeSpec(
@@ -777,7 +777,7 @@ public class MethodHandlerOutputTests
     public void Emit_MethodWithSupportedExistentialBoundGeneric_EmitsSuccessfully()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
         var existentialArg = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
         var method = CreateMethodDecl(
@@ -801,7 +801,7 @@ public class MethodHandlerOutputTests
     public void Emit_MethodWithUnsatisfiedBoundGenericConstraint_SkipsEmission()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         var constrainedStorageDecl = CreateGenericStructDecl(
@@ -833,7 +833,7 @@ public class MethodHandlerOutputTests
     public void Emit_MethodWithExternalTypeUnsatisfiedBoundGenericConstraint_SkipsEmission()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         var constrainedStorageDecl = CreateGenericStructDecl(
@@ -864,7 +864,7 @@ public class MethodHandlerOutputTests
     public void Emit_MethodReturningTupleWithBoundGeneric_EmitsPerElementMarshalling()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         // Create tuple return type: (Swift.Array<Swift.Int>, Swift.Bool)
@@ -898,7 +898,7 @@ public class MethodHandlerOutputTests
     public void Emit_MethodReturningTupleWithOptionalNonObjC_UsesDirectIntPtrMarshalling()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         // Create tuple return type: (Optional<Swift.Int>, Swift.Bool)
@@ -932,7 +932,7 @@ public class MethodHandlerOutputTests
     public void Emit_MethodReturningTupleOfPrimitives_ReturnsTupleDirectly()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         // Create tuple return type: (Swift.Int, Swift.Bool)
@@ -960,18 +960,20 @@ public class MethodHandlerOutputTests
 
     #region Tuple String Idiomatic Conversion
 
-    [Fact]
-    public void Emit_TupleReturnWithBareString_ConvertsToIdiomaticString()
+    [Theory]
+    [InlineData("Swift.String", "Swift.Int", "(string, nint)", "ValueTuple<Swift.SwiftString.Buffer, nint>")]
+    [InlineData("Swift.Int", "Swift.String", "(nint, string)", "ValueTuple<nint, Swift.SwiftString.Buffer>")]
+    public void Emit_TupleReturnWithBareString_PreservesProjectedAndAbiElementOrder(
+        string firstType, string secondType, string projectedTuple, string abiTuple)
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
-        // Tuple return: (Swift.String, Swift.Int)
         var tupleType = new TupleTypeSpec(new List<TypeSpec>
         {
-            new NamedTypeSpec("Swift.String"),
-            new NamedTypeSpec("Swift.Int")
+            new NamedTypeSpec(firstType),
+            new NamedTypeSpec(secondType)
         });
 
         var method = CreateMethodDecl(
@@ -985,50 +987,17 @@ public class MethodHandlerOutputTests
 
         var (csOutput, _) = EmitMethod(method, typeDatabase);
 
-        // Wrapper return type should use idiomatic 'string', not 'SwiftString'
-        Assert.Contains("(string, nint)", csOutput);
-        // P/Invoke should still use SwiftString.Buffer (ABI type)
-        Assert.Contains("Swift.SwiftString.Buffer", csOutput);
+        Assert.Contains(projectedTuple, csOutput);
+        Assert.Contains(abiTuple, csOutput);
         // Marshalling should include .ToString() for the string element
         Assert.Contains(".ToString()", csOutput);
-    }
-
-    [Fact]
-    public void Emit_TupleReturnWithBareString_PInvokeUsesBuffer()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("Loader", moduleDecl);
-
-        // Tuple return: (Swift.Int, Swift.String)
-        var tupleType = new TupleTypeSpec(new List<TypeSpec>
-        {
-            new NamedTypeSpec("Swift.Int"),
-            new NamedTypeSpec("Swift.String")
-        });
-
-        var method = CreateMethodDecl(
-            name: "getInfo",
-            parentDecl: parentDecl,
-            moduleDecl: moduleDecl,
-            returnType: tupleType,
-            isAsync: false,
-            throws: false,
-            methodType: MethodType.Static);
-
-        var (csOutput, _) = EmitMethod(method, typeDatabase);
-
-        // P/Invoke return uses ValueTuple with SwiftString.Buffer (fully qualified)
-        Assert.Contains("ValueTuple<nint, Swift.SwiftString.Buffer>", csOutput);
-        // Wrapper signature uses idiomatic string
-        Assert.Contains("(nint, string)", csOutput);
     }
 
     [Fact]
     public void Emit_LabeledTupleReturnWithString_PreservesLabelsAndConvertsString()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         // Labeled tuple return: (name: Swift.String, count: Swift.Int)
@@ -1055,7 +1024,7 @@ public class MethodHandlerOutputTests
     public void Emit_TupleReturnWithOptionalString_ConvertsToIdiomaticType()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         // Tuple return: (Optional<Swift.String>, Swift.Int)
@@ -1087,7 +1056,7 @@ public class MethodHandlerOutputTests
     public void Emit_TupleReturnWithArrayString_ConvertsToIdiomaticType()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         // Tuple return: (Array<Swift.String>, Swift.Int)
@@ -1119,7 +1088,7 @@ public class MethodHandlerOutputTests
     public void Emit_MixedTupleReturnWithBareAndOptionalString_ConvertsBoth()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         // Tuple return: (Swift.String, Optional<Swift.String>, Swift.Int)
@@ -1154,7 +1123,7 @@ public class MethodHandlerOutputTests
         // P1 regression test: Optional<ObjC> tuple elements use bare IntPtr (null = IntPtr.Zero),
         // NOT SwiftOptional buffer layout. The factory projection must be skipped for these types.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         // Tuple return: (Optional<UIKit.UIImage>, Swift.Int)
@@ -1189,7 +1158,7 @@ public class MethodHandlerOutputTests
     public void Emit_MethodReturningAny_EmitsUnboxWithoutProxyWrapping()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         // Return type is 'Any' — a zero-protocol existential (ProtocolListTypeSpec with 0 protocols)
@@ -1217,7 +1186,7 @@ public class MethodHandlerOutputTests
     {
         // This gate is now in MemberValidationPipeline (Gate 3).
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         // Create a closure that requires thunk (escaping, non-@convention(c))
@@ -1249,7 +1218,7 @@ public class MethodHandlerOutputTests
     public void MethodHandler_ConventionCClosureInGenericType_EmitsNormally()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         // Create a @convention(c) closure — RequiresThunk returns false
@@ -1284,7 +1253,7 @@ public class MethodHandlerOutputTests
         // callbacks are hoisted to the non-generic helper class by EmitAsyncWrapper.
         var typeDatabase = CreateTypeDatabase();
         typeDatabase.AsyncLibraryName = "/tmp/AsyncWrapper.dylib";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         var method = CreateMethodDecl(
@@ -1308,7 +1277,7 @@ public class MethodHandlerOutputTests
     public void MethodHandler_NoClosureInGenericType_EmitsNormally()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         var method = CreateMethodDecl(
@@ -1332,7 +1301,7 @@ public class MethodHandlerOutputTests
     {
         // This gate is now in MemberValidationPipeline (Gate 3).
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         var closureType = new ClosureTypeSpec(
@@ -1377,7 +1346,7 @@ public class MethodHandlerOutputTests
         // Verifies the fallback-skip fires and produces no output — the bypass doesn't
         // preempt bridges that could theoretically handle the method.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MPIMapView", moduleDecl);
 
         // Build an unsupported Optional<Closure> with default
@@ -1421,7 +1390,7 @@ public class MethodHandlerOutputTests
         // Instance void method with Optional<Closure>+default: bypass should succeed,
         // emitting a Swift wrapper that omits the closure param and C# that calls it.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MPIMapView", moduleDecl);
 
         // Register parent type so bypass can resolve it
@@ -1671,21 +1640,6 @@ public class MethodHandlerOutputTests
         return typeDatabase;
     }
 
-    private static ModuleDecl CreateModuleDecl(string name)
-    {
-        return new ModuleDecl
-        {
-            Name = name,
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>(),
-            Types = new List<TypeDecl>(),
-            Dependencies = new List<string>(),
-            Protocols = new List<ProtocolDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null
-        };
-    }
-
     private static ClassDecl CreateClassDecl(string name, ModuleDecl moduleDecl)
     {
         var classDecl = new ClassDecl
@@ -1838,7 +1792,7 @@ public class MethodHandlerOutputTests
         // call, or the entry point could not be resolved), the flag stays false and
         // we close the leak window by freeing here.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         var innerClosure = new ClosureTypeSpec(
@@ -1874,7 +1828,7 @@ public class MethodHandlerOutputTests
         // delegate the public signature uses (ArgumentException on every call) and needs a JIT
         // trampoline Mono's AOT-only modes do not have.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         // Optional<@convention(c) (Int) -> Void>
@@ -1921,7 +1875,7 @@ public class MethodHandlerOutputTests
         // is captured before the try, the user delegate is installed for the call, and the prior
         // occupant is restored (NOT nulled) in the finally.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         // Create @escaping @convention(c) (Int) -> Void  (NON-optional)
@@ -1972,7 +1926,7 @@ public class MethodHandlerOutputTests
         // discipline (capture prior occupant pre-try, install user delegate, restore in finally)
         // makes nested same-slot reentrancy sound and avoids retaining the delegate after return.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         // Create @convention(c) (Int) -> Void  (NON-optional, NON-escaping)
@@ -2012,7 +1966,7 @@ public class MethodHandlerOutputTests
         // The [UnmanagedCallersOnly] callback receives a pointer as void*, while the user delegate
         // declares IntPtr. Forwarding the raw void* to the delegate is CS1503.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl);
 
         var closure = new ClosureTypeSpec(

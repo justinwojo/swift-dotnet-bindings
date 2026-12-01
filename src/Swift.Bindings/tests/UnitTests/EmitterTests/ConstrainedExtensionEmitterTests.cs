@@ -607,128 +607,109 @@ public class ConstrainedExtensionEmitterTests
     }
 
     [Fact]
-    public void EmitConstrainedExtensions_GenericEnum_FoundationDateProperty_ReturnsDateTimeOffsetViaEpoch()
+    public void EmitConstrainedExtensions_GenericEnum_FoundationDateProperty_UsesTheEpochWithoutTheAppleSupplement()
     {
         // StoreKit2 VerificationResult<SignedType>.signedDate shape: extension property
         // returning Foundation.Date (frozen value-type with timeIntervalSinceReferenceDate
         // ABI). Should emit a System.DateTimeOffset return + epoch arithmetic, with the
         // P/Invoke signature returning Double directly (no indirect-result buffer).
-        var (csOutput, swiftOutput) = EmitForGenericEnumWithProperty(
-            propertyName: "signedDate",
-            returnTypeName: "Foundation.Date");
-
-        Assert.Contains("public static System.DateTimeOffset GetSignedDate(this Wrapper<TestModule.ConcreteA> self)", csOutput);
-        // P/Invoke takes only _self and returns double — Date is NOT routed through indirect-result.
-        Assert.Contains("partial double SBW_CEGet_TestModule_DWrapper_TestModule_DConcreteA_signedDate_instance(IntPtr _self)", csOutput);
-        Assert.DoesNotContain("IntPtr resultPtr, IntPtr _self", csOutput.Replace("\r", "")); // sanity: not the indirect shape
-        // Epoch arithmetic mirrors DateProjection.GetReturnPlan(Direct).
-        Assert.Contains("AddSeconds(seconds)", csOutput);
-        Assert.Contains("new System.DateTimeOffset(2001, 1, 1, 0, 0, 0, System.TimeSpan.Zero)", csOutput);
-
-        // Swift wrapper returns Double directly via timeIntervalSinceReferenceDate.
-        Assert.Contains("@_cdecl(\"SBW_CEGet_TestModule_DWrapper_TestModule_DConcreteA_signedDate_instance\")", swiftOutput);
-        Assert.Contains("-> Swift.Double", swiftOutput);
-        Assert.Contains("return obj.signedDate.timeIntervalSinceReferenceDate", swiftOutput);
-    }
-
-    [Fact]
-    public void EmitConstrainedExtensions_GenericEnum_FoundationUUIDProperty_UsesIndirectResultAndGuidCast()
-    {
-        // StoreKit2 VerificationResult<SignedType>.deviceVerificationNonce shape:
-        // extension property returning Foundation.UUID (frozen 16-byte tuple) — emit a
-        // System.Guid return via indirect-result buffer + memcpy.
-        var (csOutput, swiftOutput) = EmitForGenericEnumWithProperty(
-            propertyName: "deviceVerificationNonce",
-            returnTypeName: "Foundation.UUID");
-
-        Assert.Contains("public static System.Guid GetDeviceVerificationNonce(this Wrapper<TestModule.ConcreteA> self)", csOutput);
-        Assert.Contains("(IntPtr resultPtr, IntPtr _self)", csOutput);
-        Assert.DoesNotContain("SwiftIndirectResult", csOutput);
-        // Finding 56c: the fixed 16-byte scratch buffer is stackalloc'd, not heap-allocated.
-        // The Guid value is copied out (*(System.Guid*)buffer) before the frame exits, so the
-        // former NativeMemory.Alloc(16)/Free pair (which only reclaimed the container) is gone
-        // entirely — the stack reclaims the buffer identically, including the exceptional path.
-        Assert.Contains("stackalloc byte[16]", csOutput);
-        Assert.Contains("*(System.Guid*)buffer", csOutput);
-        Assert.DoesNotContain("NativeMemory.Alloc", csOutput);
-        Assert.DoesNotContain("NativeMemory.Free", csOutput);
-
-        // Swift wrapper writes the UUID into the caller buffer.
-        Assert.Contains("@_cdecl(\"SBW_CEGet_TestModule_DWrapper_TestModule_DConcreteA_deviceVerificationNonce_instance\")", swiftOutput);
-        Assert.Contains("_ resultPtr: Swift.UnsafeMutableRawPointer", swiftOutput);
-        Assert.Contains("resultPtr.initializeMemory(as: Foundation.UUID.self, repeating: result, count: 1)", swiftOutput);
-    }
-
-    [Fact]
-    public void EmitConstrainedExtensions_GenericEnum_FoundationDataProperty_UsesIndirectResultAndToByteArray()
-    {
-        // StoreKit2 VerificationResult<SignedType>.headerData shape: extension property
-        // returning Foundation.Data — emit a byte[] return via indirect-result buffer +
-        // (*(Swift.Foundation.Data*)buffer).ToByteArray() + free in finally.
-        var (csOutput, swiftOutput) = EmitForGenericEnumWithProperty(
-            propertyName: "headerData",
-            returnTypeName: "Foundation.Data");
-
-        Assert.Contains("public static byte[] GetHeaderData(this Wrapper<TestModule.ConcreteA> self)", csOutput);
-        Assert.Contains("(IntPtr resultPtr, IntPtr _self)", csOutput);
-        Assert.DoesNotContain("SwiftIndirectResult", csOutput);
-        // Finding 56c: the 16-byte scratch buffer is stackalloc'd; ToByteArray() copies the
-        // underlying bytes out before return, so the per-call heap alloc/free is removed.
-        Assert.Contains("stackalloc byte[16]", csOutput);
-        Assert.Contains("(*(Swift.Foundation.Data*)(void*)buffer).ToByteArray()", csOutput);
-        Assert.DoesNotContain("NativeMemory.Alloc", csOutput);
-        Assert.DoesNotContain("NativeMemory.Free", csOutput);
-
-        // Swift wrapper writes the Data into the caller buffer (it's a 16-byte struct).
-        Assert.Contains("@_cdecl(\"SBW_CEGet_TestModule_DWrapper_TestModule_DConcreteA_headerData_instance\")", swiftOutput);
-        Assert.Contains("resultPtr.initializeMemory(as: Foundation.Data.self, repeating: result, count: 1)", swiftOutput);
-    }
-
-    [Fact]
-    public void EmitConstrainedExtensions_GenericEnum_FoundationDataProperty_RecordsAppleSupplementReference()
-    {
-        // The emitted getter casts through Swift.Foundation.Data, which lives in the
-        // SwiftBindings.Apple supplement. The csproj emitter only adds the supplement
-        // PackageReference when AppleSupplementReferences.Record was called for an
-        // identity that resolved to the supplement. This emitter bypasses
-        // TypeProjectionFactory (which records "Foundation.Data" itself), so without an
-        // explicit Record call here a binding whose only Foundation.Data usage is via
-        // a constrained-extension property would compile-fail at the consumer.
         AppleSupplementReferences.Reset();
         try
         {
-            EmitForGenericEnumWithProperty(
-                propertyName: "headerData",
-                returnTypeName: "Foundation.Data");
+            var (csOutput, swiftOutput) = EmitForGenericEnumWithProperty(
+                propertyName: "signedDate",
+                returnTypeName: "Foundation.Date");
 
-            Assert.Contains("Foundation.Data", AppleSupplementReferences.Current);
+            Assert.Contains("public static System.DateTimeOffset GetSignedDate(this Wrapper<TestModule.ConcreteA> self)", csOutput);
+            // P/Invoke takes only _self and returns double — Date is NOT routed through indirect-result.
+            Assert.Contains("partial double SBW_CEGet_TestModule_DWrapper_TestModule_DConcreteA_signedDate_instance(IntPtr _self)", csOutput);
+            Assert.DoesNotContain("IntPtr resultPtr, IntPtr _self", csOutput.Replace("\r", "")); // sanity: not the indirect shape
+            // Epoch arithmetic mirrors DateProjection.GetReturnPlan(Direct).
+            Assert.Contains("AddSeconds(seconds)", csOutput);
+            Assert.Contains("new System.DateTimeOffset(2001, 1, 1, 0, 0, 0, System.TimeSpan.Zero)", csOutput);
+
+            // Swift wrapper returns Double directly via timeIntervalSinceReferenceDate.
+            Assert.Contains("@_cdecl(\"SBW_CEGet_TestModule_DWrapper_TestModule_DConcreteA_signedDate_instance\")", swiftOutput);
+            Assert.Contains("-> Swift.Double", swiftOutput);
+            Assert.Contains("return obj.signedDate.timeIntervalSinceReferenceDate", swiftOutput);
+
+            // Date marshals as a Double and constructs the managed epoch directly.
+            Assert.DoesNotContain("Foundation.Date", AppleSupplementReferences.Current);
         }
         finally
         {
-            // Reset to avoid thread-static state leaking into adjacent tests.
             AppleSupplementReferences.Reset();
         }
     }
 
     [Fact]
-    public void EmitConstrainedExtensions_GenericEnum_FoundationDateAndUUIDProperties_DoNotRecordAppleSupplement()
+    public void EmitConstrainedExtensions_GenericEnum_FoundationUUIDProperty_UsesGuidWithoutTheAppleSupplement()
     {
-        // Date marshals as a plain Double (DateProjection.SwiftEpoch is a literal
-        // System.DateTimeOffset constructor) and UUID is read as System.Guid via direct
-        // memory cast — neither path emits any Swift.Foundation.* identifier, so the
-        // supplement reference must NOT be recorded for them.
+        // StoreKit2 VerificationResult<SignedType>.deviceVerificationNonce shape:
+        // extension property returning Foundation.UUID (frozen 16-byte tuple) — emit a
+        // System.Guid return via indirect-result buffer + memcpy.
         AppleSupplementReferences.Reset();
         try
         {
-            EmitForGenericEnumWithProperty(
-                propertyName: "signedDate",
-                returnTypeName: "Foundation.Date");
-            EmitForGenericEnumWithProperty(
+            var (csOutput, swiftOutput) = EmitForGenericEnumWithProperty(
                 propertyName: "deviceVerificationNonce",
                 returnTypeName: "Foundation.UUID");
 
-            Assert.DoesNotContain("Foundation.Date", AppleSupplementReferences.Current);
+            Assert.Contains("public static System.Guid GetDeviceVerificationNonce(this Wrapper<TestModule.ConcreteA> self)", csOutput);
+            Assert.Contains("(IntPtr resultPtr, IntPtr _self)", csOutput);
+            Assert.DoesNotContain("SwiftIndirectResult", csOutput);
+            // Finding 56c: the fixed 16-byte scratch buffer is stackalloc'd, not heap-allocated.
+            // The Guid value is copied out (*(System.Guid*)buffer) before the frame exits, so the
+            // former NativeMemory.Alloc(16)/Free pair (which only reclaimed the container) is gone
+            // entirely — the stack reclaims the buffer identically, including the exceptional path.
+            Assert.Contains("stackalloc byte[16]", csOutput);
+            Assert.Contains("*(System.Guid*)buffer", csOutput);
+            Assert.DoesNotContain("NativeMemory.Alloc", csOutput);
+            Assert.DoesNotContain("NativeMemory.Free", csOutput);
+
+            // Swift wrapper writes the UUID into the caller buffer.
+            Assert.Contains("@_cdecl(\"SBW_CEGet_TestModule_DWrapper_TestModule_DConcreteA_deviceVerificationNonce_instance\")", swiftOutput);
+            Assert.Contains("_ resultPtr: Swift.UnsafeMutableRawPointer", swiftOutput);
+            Assert.Contains("resultPtr.initializeMemory(as: Foundation.UUID.self, repeating: result, count: 1)", swiftOutput);
+
+            // UUID is read directly as managed Guid.
             Assert.DoesNotContain("Foundation.UUID", AppleSupplementReferences.Current);
+        }
+        finally
+        {
+            AppleSupplementReferences.Reset();
+        }
+    }
+
+    [Fact]
+    public void EmitConstrainedExtensions_GenericEnum_FoundationDataProperty_CopiesBytesAndRecordsTheAppleSupplement()
+    {
+        // StoreKit2 VerificationResult<SignedType>.headerData shape: extension property
+        // returning Foundation.Data — emit a byte[] return via indirect-result buffer +
+        // (*(Swift.Foundation.Data*)buffer).ToByteArray() + free in finally.
+        AppleSupplementReferences.Reset();
+        try
+        {
+            var (csOutput, swiftOutput) = EmitForGenericEnumWithProperty(
+                propertyName: "headerData",
+                returnTypeName: "Foundation.Data");
+
+            Assert.Contains("public static byte[] GetHeaderData(this Wrapper<TestModule.ConcreteA> self)", csOutput);
+            Assert.Contains("(IntPtr resultPtr, IntPtr _self)", csOutput);
+            Assert.DoesNotContain("SwiftIndirectResult", csOutput);
+            // Finding 56c: the 16-byte scratch buffer is stackalloc'd; ToByteArray() copies the
+            // underlying bytes out before return, so the per-call heap alloc/free is removed.
+            Assert.Contains("stackalloc byte[16]", csOutput);
+            Assert.Contains("(*(Swift.Foundation.Data*)(void*)buffer).ToByteArray()", csOutput);
+            Assert.DoesNotContain("NativeMemory.Alloc", csOutput);
+            Assert.DoesNotContain("NativeMemory.Free", csOutput);
+
+            // Swift wrapper writes the Data into the caller buffer (it's a 16-byte struct).
+            Assert.Contains("@_cdecl(\"SBW_CEGet_TestModule_DWrapper_TestModule_DConcreteA_headerData_instance\")", swiftOutput);
+            Assert.Contains("resultPtr.initializeMemory(as: Foundation.Data.self, repeating: result, count: 1)", swiftOutput);
+
+            // The getter casts through Swift.Foundation.Data from the supplement.
+            Assert.Contains("Foundation.Data", AppleSupplementReferences.Current);
         }
         finally
         {

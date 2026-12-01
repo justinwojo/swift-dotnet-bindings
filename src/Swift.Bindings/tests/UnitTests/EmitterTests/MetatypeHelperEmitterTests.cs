@@ -45,7 +45,7 @@ public class MetatypeHelperEmitterTests
     }
 
     [Fact]
-    public void EmitMetadataAccessorHelper_FirstCall_EmitsHelper()
+    public void EmitMetadataAccessorHelper_EmitsTheGenericSymbolOnce()
     {
         var ctx = new ModuleEmissionContext();
         var output = new StringWriter();
@@ -60,25 +60,11 @@ public class MetatypeHelperEmitterTests
         Assert.Contains("-> Swift.UnsafeRawPointer", result);
         Assert.Contains("dlsym", result);
         Assert.Contains("$s10TestModule12GenericClassCNMa", result);
-    }
 
-    [Fact]
-    public void EmitMetadataAccessorHelper_SecondCall_ReturnsSameNameWithoutEmitting()
-    {
-        var ctx = new ModuleEmissionContext();
-
-        var output1 = new StringWriter();
-        var swiftWriter1 = new SwiftWriter(output1);
-        var typeDecl = CreateGenericTypeDecl("GenericClass", "TestModule", "$s10TestModule12GenericClassCN", 1);
-        var name1 = MetatypeHelperEmitter.EmitMetadataAccessorHelperIfNeeded(swiftWriter1, typeDecl, ctx);
-
-        var output2 = new StringWriter();
-        var swiftWriter2 = new SwiftWriter(output2);
-        var name2 = MetatypeHelperEmitter.EmitMetadataAccessorHelperIfNeeded(swiftWriter2, typeDecl, ctx);
-
-        Assert.Equal(name1, name2);
-        Assert.Contains("private func", output1.ToString());
-        Assert.Equal(string.Empty, output2.ToString());
+        var duplicate = new StringWriter();
+        var duplicateName = MetatypeHelperEmitter.EmitMetadataAccessorHelperIfNeeded(new SwiftWriter(duplicate), typeDecl, ctx);
+        Assert.Equal(helperName, duplicateName);
+        Assert.Empty(duplicate.ToString());
     }
 
     [Fact]
@@ -186,12 +172,14 @@ public class MetatypeHelperEmitterTests
     // ─────────────────────────────────────────────────────────────────────
 
     [Fact]
-    public void HasUnresolvableTypeConformances_NonGenericType_ReturnsFalse()
+    public void NonGenericType_NeedsNeitherWitnessResolutionNorAdditionalRegisters()
     {
         var typeDecl = CreateGenericTypeDecl("Plain", "TestModule", "$s10TestModule5PlainCN", 0);
         var db = new SimpleProtocolDatabase();
 
         Assert.False(MetatypeHelperEmitter.HasUnresolvableTypeConformances(typeDecl, db));
+
+        Assert.False(MetatypeHelperEmitter.WouldExceedRegisterArgumentThreshold(typeDecl, db));
     }
 
     [Fact]
@@ -315,15 +303,6 @@ public class MetatypeHelperEmitterTests
     // still bound their own qualification to the thin metadata-accessor ABI.
     // EmitMetadataAccessorHelperIfNeeded itself supports indirect buffer mode.
     // ─────────────────────────────────────────────────────────────────────
-
-    [Fact]
-    public void WouldExceedRegisterArgumentThreshold_NonGenericType_ReturnsFalse()
-    {
-        var typeDecl = CreateGenericTypeDecl("Plain", "TestModule", "$s10TestModule5PlainCN", 0);
-        var db = new SimpleProtocolDatabase();
-
-        Assert.False(MetatypeHelperEmitter.WouldExceedRegisterArgumentThreshold(typeDecl, db));
-    }
 
     [Fact]
     public void WouldExceedRegisterArgumentThreshold_OneGenericNoConformances_ReturnsFalse()
@@ -656,7 +635,7 @@ public class MetatypeHelperEmitterTests
     }
 
     [Fact]
-    public void GetResolvablePwtParameterCount_NormalProtocol_Counted()
+    public void NormalProtocol_ContributesToBothWitnessParameterCounts()
     {
         var typeDecl = CreateGenericTypeDeclWithConformances(
             "OneProto",
@@ -667,6 +646,8 @@ public class MetatypeHelperEmitterTests
             .WithProtocol("TestModule", "MyProto", TypeRecordFlags.None);
 
         Assert.Equal(1, MetatypeHelperEmitter.GetResolvablePwtParameterCount(typeDecl, db));
+
+        Assert.Equal(1, MetatypeHelperEmitter.GetTotalPwtParameterCount(typeDecl, db));
     }
 
     [Fact]
@@ -693,7 +674,7 @@ public class MetatypeHelperEmitterTests
     }
 
     [Fact]
-    public void GetResolvablePwtParameterCount_PatOrSelfRequirement_NotCounted()
+    public void ProtocolWithAssociatedTypesWithoutDescriptor_ContributesToNeitherWitnessCount()
     {
         // PAT (HasAssociatedTypes) and Self-requirement protocols route through the
         // dynamic-PWT path, not the resolvable static path. They must NOT be counted here.
@@ -711,6 +692,8 @@ public class MetatypeHelperEmitterTests
             .WithProtocol("TestModule", "SelfProto", TypeRecordFlags.HasSelfRequirement);
 
         Assert.Equal(0, MetatypeHelperEmitter.GetResolvablePwtParameterCount(typeDecl, db));
+
+        Assert.Equal(0, MetatypeHelperEmitter.GetTotalPwtParameterCount(typeDecl, db));
     }
 
     // --- GetTotalPwtParameterCount: ctor GSF path counter ---
@@ -768,20 +751,6 @@ public class MetatypeHelperEmitterTests
     }
 
     [Fact]
-    public void GetTotalPwtParameterCount_NormalProtocol_Counted()
-    {
-        var typeDecl = CreateGenericTypeDeclWithConformances(
-            "OneProto",
-            "TestModule",
-            "$s10TestModule8OneProtoCN",
-            new[] { ("TestModule", "MyProto", TypeRecordFlags.None) });
-        var db = new SimpleProtocolDatabase()
-            .WithProtocol("TestModule", "MyProto", TypeRecordFlags.None);
-
-        Assert.Equal(1, MetatypeHelperEmitter.GetTotalPwtParameterCount(typeDecl, db));
-    }
-
-    [Fact]
     public void GetTotalPwtParameterCount_PatOrSelfRequirementWithDescriptor_Counted()
     {
         // Unlike GetResolvablePwtParameterCount, the total counter ADMITS PAT/Self
@@ -802,28 +771,6 @@ public class MetatypeHelperEmitterTests
             .WithProtocol("TestModule", "SelfProto", TypeRecordFlags.HasSelfRequirement, "$s10TestModule9SelfProtoMp");
 
         Assert.Equal(2, MetatypeHelperEmitter.GetTotalPwtParameterCount(typeDecl, db));
-    }
-
-    [Fact]
-    public void GetTotalPwtParameterCount_PatOrSelfRequirementWithoutDescriptor_NotCounted()
-    {
-        // Without a captured ProtocolDescriptorSymbol, the dynamic-PWT path has no way
-        // to materialize the witness table at runtime. These conformances do NOT
-        // contribute a slot to the @_cdecl wrapper, so the counter must skip them.
-        var typeDecl = CreateGenericTypeDeclWithConformances(
-            "PatHost",
-            "TestModule",
-            "$s10TestModule7PatHostCN",
-            new[]
-            {
-                ("TestModule", "PatProto",  TypeRecordFlags.HasAssociatedTypes),
-                ("TestModule", "SelfProto", TypeRecordFlags.HasSelfRequirement),
-            });
-        var db = new SimpleProtocolDatabase()
-            .WithProtocol("TestModule", "PatProto",  TypeRecordFlags.HasAssociatedTypes)
-            .WithProtocol("TestModule", "SelfProto", TypeRecordFlags.HasSelfRequirement);
-
-        Assert.Equal(0, MetatypeHelperEmitter.GetTotalPwtParameterCount(typeDecl, db));
     }
 
     [Fact]

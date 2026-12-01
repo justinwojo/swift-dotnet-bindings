@@ -22,103 +22,65 @@ namespace BindingsGeneration.Tests;
 public class AbiFloorTombstoneEmissionTests
 {
     [Fact]
-    public void ModuleInternalNonBlittableMethod_BodyThrowsInsteadOfCallingSwift()
+    public void NonBlittableReporterMethod_OnlyTheInternalTwinIsTombstonedAndReported()
     {
-        var (moduleDecl, typeDb) = CreateEnvironmentWithOpaqueStruct();
-        var parentDecl = CreateClassDecl("Reporter", moduleDecl);
-        var method = CreateMethodWithParam("record", new NamedTypeSpec("TestModule.Opaque"), "value", parentDecl, moduleDecl);
-        method.IsModuleInternal = true;
+        var (internalModule, internalDb) = CreateEnvironmentWithOpaqueStruct();
+        var internalMethod = CreateMethodWithParam("record", new NamedTypeSpec("TestModule.Opaque"), "value",
+            CreateClassDecl("Reporter", internalModule), internalModule);
+        internalMethod.IsModuleInternal = true;
+        var (publicModule, publicDb) = CreateEnvironmentWithOpaqueStruct();
+        var publicMethod = CreateMethodWithParam("record", new NamedTypeSpec("TestModule.Opaque"), "value",
+            CreateClassDecl("Reporter", publicModule), publicModule);
 
-        var csOutput = EmitMethod(method, typeDb);
+        var tombstoneContext = new ModuleEmissionContext();
+        string tombstone;
+        ReportCollector.Start(internalModule);
+        try
+        {
+            tombstone = EmitMethod(internalMethod, internalDb, tombstoneContext);
+            var report = ReportCollector.Complete();
+            Assert.NotNull(report);
+            var skip = Assert.Single(report!.SkippedItems,
+                item => item.Name.Contains("record", StringComparison.OrdinalIgnoreCase));
+            Assert.Equal(SkipReason.NonBlittableCallConvSwift, skip.Reason);
+        }
+        finally
+        {
+            ReportCollector.Reset();
+        }
 
-        Assert.Contains("throw new NotSupportedException", csOutput);
-        // The body must be the throw and nothing else: no residue of the call the rollback replaced.
-        Assert.False(InvokesPInvoke(csOutput));
-        // The extern itself deliberately stays — it names the library's own exported Swift symbol,
-        // so leaving it costs nothing and keeps the tombstone a body-only replacement.
-        Assert.True(DeclaresPInvoke(csOutput));
-    }
-
-    [Fact]
-    public void ModuleInternalNonBlittableMethod_ThrowMessageSelfDescribes()
-    {
-        var (moduleDecl, typeDb) = CreateEnvironmentWithOpaqueStruct();
-        var parentDecl = CreateClassDecl("Reporter", moduleDecl);
-        var method = CreateMethodWithParam("record", new NamedTypeSpec("TestModule.Opaque"), "value", parentDecl, moduleDecl);
-        method.IsModuleInternal = true;
-
-        var csOutput = EmitMethod(method, typeDb);
-
-        // A consumer who hits this at runtime gets both halves of the cause from the message alone:
-        // the Swift declaration's visibility (why no wrapper exists) and the signature problem (why
-        // the direct call is unsound). Anything vaguer sends them to the generator source.
-        var throwLine = csOutput.Split('\n').Single(l => l.Contains("throw new NotSupportedException"));
+        // The internal declaration retains its public C# surface and extern, while its body
+        // describes why neither the wrapper nor a direct Swift call is available.
+        var throwLine = Assert.Single(tombstone.Split('\n'), line => line.Contains("throw new NotSupportedException"));
         Assert.Contains("internal", throwLine, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("blittable", throwLine, StringComparison.OrdinalIgnoreCase);
-    }
-
-    [Fact]
-    public void ModuleInternalNonBlittableMethod_KeepsDeclarationAndItsOwnMarker()
-    {
-        var (moduleDecl, typeDb) = CreateEnvironmentWithOpaqueStruct();
-        var parentDecl = CreateClassDecl("Reporter", moduleDecl);
-        var method = CreateMethodWithParam("record", new NamedTypeSpec("TestModule.Opaque"), "value", parentDecl, moduleDecl);
-        method.IsModuleInternal = true;
-
-        var csOutput = EmitMethod(method, typeDb);
-
-        // Keeping the declaration is what separates a tombstone from a skip: a suppressed member that
-        // satisfies a protocol requirement breaks its conformance (CS0535), and the pinned public
-        // surface would shrink. The marker stays so the member is still flagged at the call site —
-        // under the uncallable id, not the advisory one a NativeAOT consumer suppresses.
-        Assert.Contains("public void Record", csOutput);
-        Assert.Contains(WrapperValidation.UncallableAbiDiagnosticId, csOutput);
-        Assert.DoesNotContain(WrapperValidation.DirectCallConvSwiftDiagnosticId, csOutput);
-    }
-
-    [Fact]
-    public void ModuleInternalNonBlittableMethod_DeclarationMatchesItsCallableTwin()
-    {
-        // The floor must replace the BODY only. If it also moved the signature, a conforming type
-        // would stop satisfying the interface that the callable shape declares.
-        var (internalModule, internalDb) = CreateEnvironmentWithOpaqueStruct();
-        var internalParent = CreateClassDecl("Reporter", internalModule);
-        var internalMethod = CreateMethodWithParam("record", new NamedTypeSpec("TestModule.Opaque"), "value", internalParent, internalModule);
-        internalMethod.IsModuleInternal = true;
-
-        var (publicModule, publicDb) = CreateEnvironmentWithOpaqueStruct();
-        var publicParent = CreateClassDecl("Reporter", publicModule);
-        var publicMethod = CreateMethodWithParam("record", new NamedTypeSpec("TestModule.Opaque"), "value", publicParent, publicModule);
-
-        var tombstoned = DeclarationLine(EmitMethod(internalMethod, internalDb), "public void Record");
-        var callable = DeclarationLine(EmitMethod(publicMethod, publicDb), "public void Record");
-
-        Assert.Equal(callable, tombstoned);
-    }
-
-    [Fact]
-    public void TombstonedMember_NamesItsImportOrphaned_AsItsCallPlanNamesIt()
-    {
-        // A call-plan contradiction is left alone only on an import nothing calls, matched on the
-        // identity the import's own plan records; the callable twin orphans nothing.
-        var (moduleDecl, typeDb) = CreateEnvironmentWithOpaqueStruct();
-        var parentDecl = CreateClassDecl("Reporter", moduleDecl);
-        var method = CreateMethodWithParam("record", new NamedTypeSpec("TestModule.Opaque"), "value", parentDecl, moduleDecl);
-        method.IsModuleInternal = true;
-        var context = new ModuleEmissionContext();
-
-        EmitMethod(method, typeDb, context);
-
-        var orphan = Assert.Single(context.OrphanedImports);
-        Assert.Contains(context.AbiCallPlans, plan =>
+        Assert.False(InvokesPInvoke(tombstone));
+        Assert.True(DeclaresPInvoke(tombstone));
+        Assert.Contains(WrapperValidation.UncallableAbiDiagnosticId, tombstone);
+        Assert.DoesNotContain(WrapperValidation.DirectCallConvSwiftDiagnosticId, tombstone);
+        var orphan = Assert.Single(tombstoneContext.OrphanedImports);
+        Assert.Contains(tombstoneContext.AbiCallPlans, plan =>
             plan.EntryPoint == orphan.EntryPoint && plan.MethodName == orphan.MethodName && plan.Owner == orphan.Owner);
 
-        var (publicModule, publicDb) = CreateEnvironmentWithOpaqueStruct();
-        var publicMethod = CreateMethodWithParam("record", new NamedTypeSpec("TestModule.Opaque"), "value", CreateClassDecl("Reporter", publicModule), publicModule);
         var liveContext = new ModuleEmissionContext();
+        string callable;
+        ReportCollector.Start(publicModule);
+        try
+        {
+            callable = EmitMethod(publicMethod, publicDb, liveContext);
+            var report = ReportCollector.Complete();
+            Assert.NotNull(report);
+            Assert.DoesNotContain(report!.SkippedItems,
+                item => item.Name.Contains("record", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            ReportCollector.Reset();
+        }
 
-        EmitMethod(publicMethod, publicDb, liveContext);
-
+        Assert.Equal(DeclarationLine(callable, "public void Record"), DeclarationLine(tombstone, "public void Record"));
+        Assert.True(InvokesPInvoke(callable));
+        Assert.DoesNotContain("throw new NotSupportedException", callable);
         Assert.NotEmpty(liveContext.AbiCallPlans);
         Assert.Empty(liveContext.OrphanedImports);
     }
@@ -148,22 +110,6 @@ public class AbiFloorTombstoneEmissionTests
         var callback = ClosureHandler.GetCallbackFunctionName(method.Name, "transform", method.MangledName);
         Assert.Contains(callback, context.SwiftCallbackRecords.Select(r => r.CallbackName));
         Assert.Equal(SwiftPlanContradictions.ImportKey.Of(plan), Assert.Single(context.CallbackImports[callback]));
-    }
-
-    [Fact]
-    public void PublicNonBlittableMethod_KeepsALiveCall()
-    {
-        // Same non-blittable signature on a PUBLIC declaration: a wrapper is possible for it and the
-        // SB0001 prediction over-reports on shapes the emitter passes indirectly, so the floor must
-        // not fire here — tombstoning on the marker's predicate would replace working members.
-        var (moduleDecl, typeDb) = CreateEnvironmentWithOpaqueStruct();
-        var parentDecl = CreateClassDecl("Reporter", moduleDecl);
-        var method = CreateMethodWithParam("record", new NamedTypeSpec("TestModule.Opaque"), "value", parentDecl, moduleDecl);
-
-        var csOutput = EmitMethod(method, typeDb);
-
-        Assert.True(InvokesPInvoke(csOutput));
-        Assert.DoesNotContain("throw new NotSupportedException", csOutput);
     }
 
     [Fact]
@@ -276,33 +222,6 @@ public class AbiFloorTombstoneEmissionTests
         Assert.True(InvokesPInvoke(csOutput, AnyPInvokePrefix));
         Assert.DoesNotContain("throw new NotSupportedException", csOutput);
         Assert.DoesNotContain(WrapperValidation.UncallableAbiDiagnosticId, csOutput);
-    }
-
-    [Fact]
-    public void ModuleInternalNonBlittableMethod_IsRecordedAsSkippedInTheReport()
-    {
-        // The surface report must not count a tombstone as a working binding — a consumer reading it
-        // would otherwise see a member that only throws listed as bound.
-        var (moduleDecl, typeDb) = CreateEnvironmentWithOpaqueStruct();
-        var parentDecl = CreateClassDecl("Reporter", moduleDecl);
-        var method = CreateMethodWithParam("record", new NamedTypeSpec("TestModule.Opaque"), "value", parentDecl, moduleDecl);
-        method.IsModuleInternal = true;
-
-        ReportCollector.Start(moduleDecl);
-        try
-        {
-            EmitMethod(method, typeDb);
-            var report = ReportCollector.Complete();
-
-            Assert.NotNull(report);
-            var skipped = report!.SkippedItems.Where(i => i.Name.Contains("record", StringComparison.OrdinalIgnoreCase)).ToList();
-            var entry = Assert.Single(skipped);
-            Assert.Equal(SkipReason.NonBlittableCallConvSwift, entry.Reason);
-        }
-        finally
-        {
-            ReportCollector.Reset();
-        }
     }
 
     /// <summary>

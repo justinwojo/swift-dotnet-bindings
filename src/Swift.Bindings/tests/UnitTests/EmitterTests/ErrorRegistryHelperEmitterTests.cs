@@ -87,77 +87,24 @@ public class ErrorRegistryHelperEmitterTests
         Assert.DoesNotContain("global::StoreKit.", output);
     }
 
-    [Fact]
-    public void ToCSharpFullyQualifiedName_Identity_PreservesPath()
+    [Theory]
+    [InlineData("WeatherKit.WeatherError", "WeatherKit", "WeatherKit", "global::WeatherKit.WeatherError")]
+    [InlineData("StoreKit.Product.PurchaseError", "StoreKit", "StoreKit2", "global::StoreKit2.Product.PurchaseError")]
+    [InlineData("Foundation.LocalizedError", "StoreKit", "StoreKit2", "global::Foundation.LocalizedError")]
+    public void ToCSharpFullyQualifiedName_RebasesOnlyTheDefiningModule(
+        string typePath, string module, string resolvedNamespace, string expected)
     {
-        var qualified = ErrorRegistryHelperEmitter.ToCSharpFullyQualifiedName(
-            "WeatherKit.WeatherError",
-            moduleName: "WeatherKit",
-            resolvedNamespace: "WeatherKit");
-        Assert.Equal("global::WeatherKit.WeatherError", qualified);
+        Assert.Equal(expected, ErrorRegistryHelperEmitter.ToCSharpFullyQualifiedName(typePath, module, resolvedNamespace));
     }
 
-    [Fact]
-    public void ToCSharpFullyQualifiedName_Remap_RebasesModulePrefixOnly()
+    [Theory]
+    [InlineData("TestModule", "TestModule", "global::TestModule._SbwModuleErrorRegistry_TestModule")]
+    [InlineData("StoreKit", "StoreKit2", "global::StoreKit2._SbwModuleErrorRegistry_StoreKit")]
+    [InlineData("TestModule", null, "global::TestModule._SbwModuleErrorRegistry_TestModule")]
+    public void GetFullyQualifiedHelperReference_ResolvesTheNamespaceAndPreservesTheSwiftSymbol(
+        string module, string? resolvedNamespace, string expected)
     {
-        // Nested-type path under a module prefix must be preserved verbatim once the
-        // prefix is replaced — only the leading module segment is rewritten.
-        var qualified = ErrorRegistryHelperEmitter.ToCSharpFullyQualifiedName(
-            "StoreKit.Product.PurchaseError",
-            moduleName: "StoreKit",
-            resolvedNamespace: "StoreKit2");
-        Assert.Equal("global::StoreKit2.Product.PurchaseError", qualified);
-    }
-
-    [Fact]
-    public void ToCSharpFullyQualifiedName_ForeignModule_KeepsOriginalPath()
-    {
-        // Defensive: types from foreign modules (cross-module registration) keep
-        // their original module prefix — only the current module's prefix is
-        // rewritten. Today the registry is scoped to the current module per
-        // ErrorEnumRegistryEmitter.Precompute, so this branch is reserved for a
-        // future cross-module registration follow-up.
-        var qualified = ErrorRegistryHelperEmitter.ToCSharpFullyQualifiedName(
-            "Foundation.LocalizedError",
-            moduleName: "StoreKit",
-            resolvedNamespace: "StoreKit2");
-        Assert.Equal("global::Foundation.LocalizedError", qualified);
-    }
-
-    [Fact]
-    public void GetFullyQualifiedHelperReference_Identity_UsesModuleName()
-    {
-        // Under the default {Module} pattern the resolved namespace equals the Swift
-        // module name; the helper reference is identical to the simple global:: form.
-        var helperRef = ErrorRegistryHelperEmitter.GetFullyQualifiedHelperReference(
-            moduleName: "TestModule", resolvedNamespace: "TestModule");
-        Assert.Equal("global::TestModule._SbwModuleErrorRegistry_TestModule", helperRef);
-    }
-
-    [Fact]
-    public void GetFullyQualifiedHelperReference_Remap_UsesResolvedNamespaceWithSwiftModuleSymbol()
-    {
-        // The helper symbol stays anchored to the Swift module name (so it remains
-        // distinct per Swift module across NamespacePattern remaps), but the namespace
-        // segment of the cross-reference is the resolved C# namespace. Async cascade
-        // error callbacks emit this reference into the same wrapper file as the helper
-        // class, so a mismatch here is what produced the original StoreKit2 CS0234 wave.
-        var helperRef = ErrorRegistryHelperEmitter.GetFullyQualifiedHelperReference(
-            moduleName: "StoreKit", resolvedNamespace: "StoreKit2");
-        Assert.Equal("global::StoreKit2._SbwModuleErrorRegistry_StoreKit", helperRef);
-    }
-
-    [Fact]
-    public void GetFullyQualifiedHelperReference_NullResolvedNamespace_FallsBackToModuleName()
-    {
-        // The async-callback emit sites read the resolved namespace off
-        // ModuleEmissionContext, which is nullable. A null value (test fixtures
-        // that never reach ModuleHandler, or an early-stage emission with no
-        // resolver wired) must fall back to the identity path rather than emit
-        // a malformed global::. path with a dangling segment.
-        var helperRef = ErrorRegistryHelperEmitter.GetFullyQualifiedHelperReference(
-            moduleName: "TestModule", resolvedNamespace: null);
-        Assert.Equal("global::TestModule._SbwModuleErrorRegistry_TestModule", helperRef);
+        Assert.Equal(expected, ErrorRegistryHelperEmitter.GetFullyQualifiedHelperReference(module, resolvedNamespace));
     }
 
     // ── Synchronous plain-throws classification ─────────────────────────────────────────

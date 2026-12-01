@@ -379,95 +379,45 @@ public class CalleeArgumentOwnershipTests
         Assert.Equal(plan.PInvokeExpression, plan.OwnedHandOverHandle);
     }
 
-    /// <summary>
-    /// An Optional over a bridged container builds the inner plan inside an <c>if</c> block and
-    /// copies its handle into an outer buffer that is zero when the value is absent. The transfer
-    /// has to be minted on that outer buffer — the inner one is out of scope at the call — and it
-    /// has to follow the inner plan: a container that carries no hand-over gets none here either.
-    /// </summary>
     [Theory]
     [InlineData("array")]
     [InlineData("dictionary")]
     [InlineData("set")]
-    public void OptionalObjCBridgedContainerParameterPlan_HandsOverTheOuterBuffer(string shape)
+    public void BridgedContainerPlans_HandOverTheOuterBufferFromAMethodScopedOwner(string shape)
     {
         ITypeProjection leaf = new ObjCBridgeableProjection("Foundation.NSUrl");
         ITypeProjection inner = shape switch
         {
             "array" => new ArrayProjection(leaf, isParameter: true),
             "dictionary" => new DictionaryProjection(new StringProjection(), leaf, isParameter: true),
-            _ => new SetProjection(leaf, isParameter: true),
-        };
-        var projection = new OptionalProjection(inner);
-
-        var plan = projection.GetParameterPlan("values");
-
-        Assert.Equal("valuesBuffer", plan.PInvokeExpression);
-        Assert.Equal("valuesBuffer", plan.OwnedHandOverHandle);
-    }
-
-    /// <summary>
-    /// The optional plan's collection wrapper must outlive the call: the `using` that owns it sits
-    /// at method scope, guarded on the value being present, and the buffer the call and the
-    /// hand-over read is taken off that same wrapper. A wrapper declared inside a narrower block
-    /// is disposed — and the collection released — before either runs.
-    /// </summary>
-    [Theory]
-    [InlineData("array")]
-    [InlineData("dictionary")]
-    [InlineData("set")]
-    public void OptionalObjCBridgedContainerParameterPlan_OwnerOutlivesTheCall(string shape)
-    {
-        ITypeProjection leaf = new ObjCBridgeableProjection("Foundation.NSUrl");
-        ITypeProjection inner = shape switch
-        {
-            "array" => new ArrayProjection(leaf, isParameter: true),
-            "dictionary" => new DictionaryProjection(new StringProjection(), leaf, isParameter: true),
-            _ => new SetProjection(leaf, isParameter: true),
-        };
-        var plan = new OptionalProjection(inner).GetParameterPlan("values");
-
-        Assert.DoesNotContain(plan.SetupStatements, s => s is MarshalStatement.Block);
-        var owner = Assert.Single(plan.SetupStatements.OfType<MarshalStatement.Using>());
-        Assert.EndsWith("?", owner.Type);
-        Assert.Contains("is null ? null :", owner.InitExpression);
-
-        var buffer = Assert.Single(plan.SetupStatements.OfType<MarshalStatement.Line>(),
-            l => l.Code.StartsWith("IntPtr valuesBuffer"));
-        Assert.Contains($"{owner.Name}.Handle", buffer.Code);
-        Assert.Contains($"{owner.Name} is null ? IntPtr.Zero", buffer.Code);
-        Assert.True(plan.SetupStatements.IndexOf(owner) < plan.SetupStatements.IndexOf(buffer),
-            "the buffer is read off the wrapper, so the wrapper must be declared first");
-    }
-
-    /// <summary>
-    /// The bare and the optional plans read their handle off the same owner declaration, so the
-    /// collection is built the same way on both and neither can drift to a shorter-lived wrapper.
-    /// </summary>
-    [Theory]
-    [InlineData("array")]
-    [InlineData("dictionary")]
-    [InlineData("set")]
-    public void ObjCBridgedContainerParameterPlan_BareAndOptionalShareOneOwner(string shape)
-    {
-        ITypeProjection leaf = new ObjCBridgeableProjection("Foundation.NSUrl");
-        ITypeProjection inner = shape switch
-        {
-            "array" => new ArrayProjection(leaf, isParameter: true),
-            "dictionary" => new DictionaryProjection(new StringProjection(), leaf, isParameter: true),
-            _ => new SetProjection(leaf, isParameter: true),
+            "set" => new SetProjection(leaf, isParameter: true),
+            _ => throw new ArgumentOutOfRangeException(nameof(shape), shape, null),
         };
 
         var bare = inner.GetParameterPlan("values");
         var optional = new OptionalProjection(inner).GetParameterPlan("values");
 
-        var bareOwner = Assert.Single(bare.SetupStatements.OfType<MarshalStatement.Using>());
-        var optionalOwner = Assert.Single(optional.SetupStatements.OfType<MarshalStatement.Using>());
-        Assert.Equal(bareOwner.Name, optionalOwner.Name);
-        Assert.Equal($"{bareOwner.Type}?", optionalOwner.Type);
+        Assert.Equal("valuesBuffer", optional.PInvokeExpression);
+        Assert.Equal("valuesBuffer", optional.OwnedHandOverHandle);
         Assert.Equal(bare.OwnedHandOverHandle, optional.OwnedHandOverHandle);
+
+        // The wrapper must live through the call, and nil must leave a zero buffer.
+        Assert.DoesNotContain(optional.SetupStatements, s => s is MarshalStatement.Block);
+        var owner = Assert.Single(optional.SetupStatements.OfType<MarshalStatement.Using>());
+        Assert.EndsWith("?", owner.Type);
+        Assert.Contains("is null ? null :", owner.InitExpression);
+        var buffer = Assert.Single(optional.SetupStatements.OfType<MarshalStatement.Line>(),
+            line => line.Code.StartsWith("IntPtr valuesBuffer"));
+        Assert.Contains($"{owner.Name}.Handle", buffer.Code);
+        Assert.Contains($"{owner.Name} is null ? IntPtr.Zero", buffer.Code);
+        Assert.True(optional.SetupStatements.IndexOf(owner) < optional.SetupStatements.IndexOf(buffer),
+            $"{shape}: the wrapper must exist before the buffer reads its handle");
+
+        var bareOwner = Assert.Single(bare.SetupStatements.OfType<MarshalStatement.Using>());
+        Assert.Equal(bareOwner.Name, owner.Name);
+        Assert.Equal($"{bareOwner.Type}?", owner.Type);
         Assert.Contains($"IntPtr valuesBuffer = {bareOwner.Name}.Handle;",
-            bare.SetupStatements.OfType<MarshalStatement.Line>().Select(l => l.Code));
+            bare.SetupStatements.OfType<MarshalStatement.Line>().Select(line => line.Code));
     }
 
     /// <summary>
@@ -512,7 +462,7 @@ public class CalleeArgumentOwnershipTests
     public void DirectMethod_ExplicitConsumingClassArgument_TransfersOneRetain(bool throws)
     {
         var typeDatabase = CreateEmissionTypeDatabase();
-        var moduleDecl = CreateEmissionModule();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parentDecl = CreateEmissionStruct("Host", moduleDecl);
         CreateEmissionClass("Holder", moduleDecl, typeDatabase);
         var owned = ClassArg("holder", moduleDecl);
@@ -624,7 +574,7 @@ public class CalleeArgumentOwnershipTests
     public void DirectInitializer_ClassArgument_IsHandedOver()
     {
         var typeDatabase = CreateEmissionTypeDatabase();
-        var moduleDecl = CreateEmissionModule();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parentDecl = CreateEmissionStruct("Host", moduleDecl);
         CreateEmissionClass("Holder", moduleDecl, typeDatabase);
 
@@ -645,7 +595,7 @@ public class CalleeArgumentOwnershipTests
     public void DirectMethod_ClassArgument_IsBorrowed()
     {
         var typeDatabase = CreateEmissionTypeDatabase();
-        var moduleDecl = CreateEmissionModule();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parentDecl = CreateEmissionStruct("Host", moduleDecl);
         CreateEmissionClass("Holder", moduleDecl, typeDatabase);
 
@@ -667,7 +617,7 @@ public class CalleeArgumentOwnershipTests
     public void DirectMethod_ObjCBridgedArgument_IsHeldUntilTheCallReturns()
     {
         var typeDatabase = CreateEmissionTypeDatabase();
-        var moduleDecl = CreateEmissionModule();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parentDecl = CreateEmissionStruct("Host", moduleDecl);
         CreateEmissionClass("Bridged", moduleDecl, typeDatabase, TypeRecordFlags.ObjCBridged);
 
@@ -695,7 +645,7 @@ public class CalleeArgumentOwnershipTests
     public void DirectInitializer_ObjCBridgedArgument_IsHandedOverExactlyOnce()
     {
         var typeDatabase = CreateEmissionTypeDatabase();
-        var moduleDecl = CreateEmissionModule();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parentDecl = CreateEmissionStruct("Host", moduleDecl);
         CreateEmissionClass("Bridged", moduleDecl, typeDatabase, TypeRecordFlags.ObjCBridged);
 
@@ -729,7 +679,7 @@ public class CalleeArgumentOwnershipTests
     public void DirectInitializer_ErrorArgument_IsHandedOverThroughARollbackLease()
     {
         var typeDatabase = CreateEmissionTypeDatabase();
-        var moduleDecl = CreateEmissionModule();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parentDecl = CreateEmissionStruct("Host", moduleDecl);
 
         var (csOutput, _) = EmitConstructor(
@@ -758,7 +708,7 @@ public class CalleeArgumentOwnershipTests
     public void DirectInitializer_ObjCRootedParent_ClassArgument_IsHandedOver()
     {
         var typeDatabase = CreateEmissionTypeDatabase();
-        var moduleDecl = CreateEmissionModule();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parentDecl = CreateEmissionObjCRootedClass("RootedHost", moduleDecl, typeDatabase);
         CreateEmissionClass("Holder", moduleDecl, typeDatabase);
 
@@ -781,7 +731,7 @@ public class CalleeArgumentOwnershipTests
     public void DirectInitializer_ResilientStructArgument_IsHandedOver()
     {
         var typeDatabase = CreateEmissionTypeDatabase();
-        var moduleDecl = CreateEmissionModule();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parentDecl = CreateEmissionStruct("Host", moduleDecl);
         CreateEmissionResilientStruct("Box", moduleDecl, typeDatabase);
 
@@ -806,7 +756,7 @@ public class CalleeArgumentOwnershipTests
     public void DirectMethod_ResilientStructArgument_IsBorrowed()
     {
         var typeDatabase = CreateEmissionTypeDatabase();
-        var moduleDecl = CreateEmissionModule();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parentDecl = CreateEmissionStruct("Host", moduleDecl);
         CreateEmissionResilientStruct("Box", moduleDecl, typeDatabase);
 
@@ -822,7 +772,7 @@ public class CalleeArgumentOwnershipTests
     public void DirectInitializer_MixedTransfers_CompleteExactlyOnceWithCollisionSafeNames()
     {
         var db = CreateEmissionTypeDatabase();
-        var module = CreateEmissionModule();
+        var module = EmitterTestHelpers.CreateEmptyModule();
         var parent = CreateEmissionStruct("Host", module);
         CreateEmissionResilientStruct("Box", module, db);
         CreateEmissionClass("Holder", module, db);
@@ -845,7 +795,7 @@ public class CalleeArgumentOwnershipTests
     public void DirectThrowingMethod_ConsumedStructCompletesBeforeErrorConversion()
     {
         var db = CreateEmissionTypeDatabase();
-        var module = CreateEmissionModule();
+        var module = EmitterTestHelpers.CreateEmptyModule();
         var parent = CreateEmissionStruct("Host", module);
         CreateEmissionResilientStruct("Box", module, db);
         var value = ClassArg("value", module, "Box");
@@ -867,7 +817,7 @@ public class CalleeArgumentOwnershipTests
     public void DirectInitializer_FrozenMemoryStructArgument_IsHandedOverByValueWitness()
     {
         var typeDatabase = CreateEmissionTypeDatabase();
-        var moduleDecl = CreateEmissionModule();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parentDecl = CreateEmissionStruct("Host", moduleDecl);
         CreateEmissionFrozenMemoryStruct("Token", moduleDecl, typeDatabase);
 
@@ -898,7 +848,7 @@ public class CalleeArgumentOwnershipTests
     public void DirectInitializer_NonCopyableFrozenMemoryStructArgument_MintsNoValueWitnessCopy()
     {
         var typeDatabase = CreateEmissionTypeDatabase();
-        var moduleDecl = CreateEmissionModule();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parentDecl = CreateEmissionStruct("Host", moduleDecl);
         CreateEmissionFrozenMemoryStruct("Token", moduleDecl, typeDatabase, nonCopyableFlag: true);
 
@@ -925,7 +875,7 @@ public class CalleeArgumentOwnershipTests
     public void DirectInitializer_CopyableFrozenMemoryStructArgument_IsStillEmitted()
     {
         var typeDatabase = CreateEmissionTypeDatabase();
-        var moduleDecl = CreateEmissionModule();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parentDecl = CreateEmissionStruct("Host", moduleDecl);
         CreateEmissionFrozenMemoryStruct("Token", moduleDecl, typeDatabase);
 
@@ -946,7 +896,7 @@ public class CalleeArgumentOwnershipTests
     public void DirectMethod_BorrowingNonCopyableArgument_IsStillEmitted()
     {
         var typeDatabase = CreateEmissionTypeDatabase();
-        var moduleDecl = CreateEmissionModule();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parentDecl = CreateEmissionStruct("Host", moduleDecl);
         CreateEmissionFrozenMemoryStruct("Token", moduleDecl, typeDatabase, nonCopyableFlag: true);
 
@@ -998,7 +948,7 @@ public class CalleeArgumentOwnershipTests
     public void DirectInitializer_NonCopyableByConformanceArgument_MintsNoValueWitnessCopy()
     {
         var typeDatabase = CreateEmissionTypeDatabase();
-        var moduleDecl = CreateEmissionModule();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parentDecl = CreateEmissionStruct("Host", moduleDecl);
         var tokenDecl = CreateEmissionFrozenMemoryStruct("Token", moduleDecl, typeDatabase);
         tokenDecl.Conformances.Add(new TypeConformance(
@@ -1110,19 +1060,6 @@ public class CalleeArgumentOwnershipTests
             count++;
         return count;
     }
-
-    private static ModuleDecl CreateEmissionModule()
-        => new ModuleDecl
-        {
-            Name = "TestModule",
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>(),
-            Types = new List<TypeDecl>(),
-            Dependencies = new List<string>(),
-            Protocols = new List<ProtocolDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null,
-        };
 
     private static StructDecl CreateEmissionStruct(string name, ModuleDecl moduleDecl)
     {

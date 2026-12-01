@@ -70,81 +70,27 @@ public class ConcreteSpecializationNeverAssociatedTypeTests
 
     // ── SubstitutePairingGenericsInTypeSpec: associated-type InnerType resolution ───────
 
-    [Fact]
-    public void Substitute_OptionalSelfQualifiedAssociatedType_NeverConformer_ResolvesToOptionalNever()
+    [Theory]
+    [InlineData(false, "Swift.Never", true)]
+    [InlineData(false, "Swift.Int32", false)]
+    [InlineData(true, "Swift.Never", true)]
+    [InlineData(true, "Swift.Int32", false)]
+    public void Substitute_OptionalAssociatedType_LiftsTheConcreteWitnessIntoAnOuterOptional(
+        bool optionalInInnerType, string witness, bool uninhabited)
     {
-        // Optional< CarrierDefinition<Action>.Payload > with a conformer that leaves Payload = Never.
-        var typeSpec = OptionalOfSelfQualified("Payload");
-        var pairing = Pairing(new Dictionary<string, string> { ["Payload"] = "Swift.Never" });
+        // The parser can put the Optional on the qualified associated member, or on the outer
+        // type. Both spellings must resolve to Optional<Witness> before testing inhabitance.
+        var typeSpec = optionalInInnerType ? SelfQualifiedInnerOptional("Payload") : OptionalOfSelfQualified("Payload");
+        var pairing = Pairing(new Dictionary<string, string> { ["Payload"] = witness });
 
         var result = ConcreteProtocolSpecializationEmitter.SubstitutePairingGenericsInTypeSpec(
             typeSpec, pairing, method: null);
 
-        // The self-qualified member resolves to the concrete witness with Optional lifted to the
-        // outer spec: Optional<Never> — NOT the bare parent generic the old code produced.
         var optional = Assert.IsType<NamedTypeSpec>(result);
         Assert.Equal("Swift.Optional", optional.Name);
-        Assert.Single(optional.GenericParameters);
-        Assert.Equal("Swift.Never", Assert.IsType<NamedTypeSpec>(optional.GenericParameters[0]).Name);
+        Assert.Equal(witness, Assert.IsType<NamedTypeSpec>(Assert.Single(optional.GenericParameters)).Name);
         Assert.Null(optional.InnerType);
-
-        // …and that resolved shape is what the omission gate recognises as uninhabited.
-        Assert.True(ConcreteProtocolSpecializationEmitter.IsUninhabitedNeverReturn(result));
-    }
-
-    [Fact]
-    public void Substitute_OptionalSelfQualifiedAssociatedType_RealConformer_ResolvesToOptionalReal()
-    {
-        // Control: a conformer that binds Payload to a real, inhabited type is projected concretely
-        // and is NOT flagged uninhabited — proving the omission keys on Never, not on the shape.
-        var typeSpec = OptionalOfSelfQualified("Payload");
-        var pairing = Pairing(new Dictionary<string, string> { ["Payload"] = "Swift.Int32" });
-
-        var result = ConcreteProtocolSpecializationEmitter.SubstitutePairingGenericsInTypeSpec(
-            typeSpec, pairing, method: null);
-
-        var optional = Assert.IsType<NamedTypeSpec>(result);
-        Assert.Equal("Swift.Optional", optional.Name);
-        Assert.Equal("Swift.Int32", Assert.IsType<NamedTypeSpec>(optional.GenericParameters[0]).Name);
-        Assert.False(ConcreteProtocolSpecializationEmitter.IsUninhabitedNeverReturn(result));
-    }
-
-    [Fact]
-    public void Substitute_InnerOptionalSelfQualifiedAssociatedType_NeverConformer_ResolvesToOptionalNever()
-    {
-        // The REAL RealityFoundation shape: the ABI prints `ActionEventDefinition<ActionType>.EventParameterType?`,
-        // which the parser builds as the parent generic carrying the Optional-wrapped associated type in
-        // its InnerType — NOT an outer Optional. The Optional lives on InnerType and must be lifted to the
-        // outer resolved spec. This is the path `TryResolveAssociatedInnerType` unwraps, distinct from the
-        // outer-Optional form exercised above.
-        var typeSpec = SelfQualifiedInnerOptional("Payload");
-        var pairing = Pairing(new Dictionary<string, string> { ["Payload"] = "Swift.Never" });
-
-        var result = ConcreteProtocolSpecializationEmitter.SubstitutePairingGenericsInTypeSpec(
-            typeSpec, pairing, method: null);
-
-        var optional = Assert.IsType<NamedTypeSpec>(result);
-        Assert.Equal("Swift.Optional", optional.Name);
-        Assert.Single(optional.GenericParameters);
-        Assert.Equal("Swift.Never", Assert.IsType<NamedTypeSpec>(optional.GenericParameters[0]).Name);
-        Assert.Null(optional.InnerType);
-        Assert.True(ConcreteProtocolSpecializationEmitter.IsUninhabitedNeverReturn(result));
-    }
-
-    [Fact]
-    public void Substitute_InnerOptionalSelfQualifiedAssociatedType_RealConformer_ResolvesToOptionalReal()
-    {
-        // Control for the RF shape: an inhabited witness yields a concrete Optional<Int32>, not uninhabited.
-        var typeSpec = SelfQualifiedInnerOptional("Payload");
-        var pairing = Pairing(new Dictionary<string, string> { ["Payload"] = "Swift.Int32" });
-
-        var result = ConcreteProtocolSpecializationEmitter.SubstitutePairingGenericsInTypeSpec(
-            typeSpec, pairing, method: null);
-
-        var optional = Assert.IsType<NamedTypeSpec>(result);
-        Assert.Equal("Swift.Optional", optional.Name);
-        Assert.Equal("Swift.Int32", Assert.IsType<NamedTypeSpec>(optional.GenericParameters[0]).Name);
-        Assert.False(ConcreteProtocolSpecializationEmitter.IsUninhabitedNeverReturn(result));
+        Assert.Equal(uninhabited, ConcreteProtocolSpecializationEmitter.IsUninhabitedNeverReturn(result));
     }
 
     [Fact]

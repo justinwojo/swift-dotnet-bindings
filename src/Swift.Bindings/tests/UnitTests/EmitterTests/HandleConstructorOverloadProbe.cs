@@ -23,67 +23,75 @@ namespace BindingsGeneration.Tests;
 /// </remarks>
 internal static class HandleConstructorOverloadProbe
 {
-    /// <summary>The binding of <c>new T(i)</c> in a sibling type; "ambiguous" on CS0121.</summary>
-    internal static string BindIntArgumentFromSiblingType(string emittedCSharp, string typeName, string publicParameterType)
+    internal static void AssertIntArgumentsBindToPublicInitializers(
+        string emittedCSharp, IEnumerable<(string TypeName, string ParameterType)> cases)
     {
-        var handleCtors = HandleConstructors(emittedCSharp, typeName);
-        Assert.True(handleCtors.Count > 0,
-            $"No (SwiftHandle) constructor was emitted for {typeName}; the probe would pass vacuously.");
-
-        var stubCtors = string.Join("\n", handleCtors.Select(c =>
-            $"        {string.Join(" ", c.Modifiers.Select(m => m.Text).Where(m => m != "unsafe"))} {typeName}(global::Swift.Runtime.SwiftHandle handle) {{ }}"));
-
-        var source = $$"""
-            namespace Swift.Runtime
-            {
-                using System;
-                using System.ComponentModel;
-            {{RuntimeSwiftHandleSource()}}
-            }
-
-            namespace Probe
-            {
-                public class {{typeName}}
+        var trees = new List<SyntaxTree>
+        {
+            CSharpSyntaxTree.ParseText($$"""
+                namespace Swift.Runtime
                 {
-                    public {{typeName}}({{publicParameterType}} value) { }
-            {{stubCtors}}
+                    using System;
+                    using System.ComponentModel;
+                {{RuntimeSwiftHandleSource()}}
                 }
+                """, path: "SwiftHandle.cs")
+        };
+        var probes = new List<(SyntaxTree Tree, string ParameterType)>();
+        var handleConstructors = CSharpSyntaxTree.ParseText(emittedCSharp).GetRoot().DescendantNodes()
+            .OfType<ConstructorDeclarationSyntax>()
+            .Where(ctor => ctor.ParameterList.Parameters.Count == 1
+                && ctor.ParameterList.Parameters[0].Type is { } type
+                && type.ToString().Split('.').Last() == "SwiftHandle")
+            .ToLookup(ctor => ctor.Identifier.Text, StringComparer.Ordinal);
 
-                public static class Consumer
+        foreach (var (typeName, parameterType) in cases)
+        {
+            var caseName = $"{typeName}({parameterType})";
+            var handleCtors = handleConstructors[typeName].ToArray();
+            Assert.True(handleCtors.Length > 0,
+                $"{caseName}: no emitted SwiftHandle constructor to test.");
+
+            var stubCtors = string.Join("\n", handleCtors.Select(c =>
+                $"        {string.Join(" ", c.Modifiers.Select(m => m.Text).Where(m => m != "unsafe"))} {typeName}(global::Swift.Runtime.SwiftHandle handle) {{ }}"));
+            var source = $$"""
+                namespace Probe{{probes.Count}}
                 {
-                    public static object Make(int i) => new {{typeName}}(i);
-                }
-            }
-            """;
+                    public class {{typeName}}
+                    {
+                        public {{typeName}}({{parameterType}} value) { }
+                {{stubCtors}}
+                    }
 
-        var tree = CSharpSyntaxTree.ParseText(source);
+                    public static class Consumer
+                    {
+                        public static object Make(int i) => new {{typeName}}(i);
+                    }
+                }
+                """;
+
+            var tree = CSharpSyntaxTree.ParseText(source, path: caseName);
+            trees.Add(tree);
+            probes.Add((tree, parameterType));
+        }
+
         var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
             .Split(Path.PathSeparator).Select(p => MetadataReference.CreateFromFile(p));
-        var compilation = CSharpCompilation.Create("HandleCtorProbe" + Guid.NewGuid().ToString("N"),
-            [tree], references, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        var compilation = CSharpCompilation.Create("HandleCtorProbe",
+            trees, references, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 
-        var errors = compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
-        if (errors.Any(e => e.Id == "CS0121"))
-            return "ambiguous";
-        Assert.True(errors.Count == 0, "Probe failed to compile:\n" + string.Join("\n", errors));
+        var errors = compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
+        Assert.True(errors.Length == 0, string.Join(Environment.NewLine, errors.Select(error => error.ToString())));
 
-        var creation = tree.GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>()
-            .Single(c => c.Identifier.Text == "Consumer")
-            .DescendantNodes().OfType<ObjectCreationExpressionSyntax>().Single();
-        var bound = (IMethodSymbol?)compilation.GetSemanticModel(tree).GetSymbolInfo(creation).Symbol;
-        Assert.NotNull(bound);
-        return bound!.Parameters.Single().Type.ToDisplayString();
+        foreach (var (tree, parameterType) in probes)
+        {
+            var creation = tree.GetRoot().DescendantNodes().OfType<ObjectCreationExpressionSyntax>().Single();
+            var bound = compilation.GetSemanticModel(tree).GetSymbolInfo(creation).Symbol as IMethodSymbol;
+            var actualType = bound?.Parameters.Single().Type.ToDisplayString();
+            Assert.True(actualType == parameterType && bound!.DeclaredAccessibility == Accessibility.Public,
+                $"{tree.FilePath}: new T(i) should bind to the public {parameterType} initializer, bound to {bound?.ToDisplayString() ?? "<none>"}.");
+        }
     }
-
-    /// <summary>Every constructor of <paramref name="typeName"/> whose single parameter is a <c>SwiftHandle</c>.</summary>
-    internal static List<ConstructorDeclarationSyntax> HandleConstructors(string emittedCSharp, string typeName) =>
-        CSharpSyntaxTree.ParseText(emittedCSharp).GetRoot().DescendantNodes()
-            .OfType<ConstructorDeclarationSyntax>()
-            .Where(c => c.Identifier.Text == typeName
-                && c.ParameterList.Parameters.Count == 1
-                && c.ParameterList.Parameters[0].Type is { } t
-                && t.ToString().Split('.').Last() == "SwiftHandle")
-            .ToList();
 
     private static string RuntimeSwiftHandleSource()
     {

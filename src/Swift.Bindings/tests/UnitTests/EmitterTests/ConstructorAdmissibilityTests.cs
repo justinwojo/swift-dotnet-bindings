@@ -19,54 +19,22 @@ public class ConstructorAdmissibilityTests
 {
     // ── Cheap filters ─────────────────────────────────────────────────────────────
 
-    [Fact]
-    public void HasConstLiteralParameter_True_WhenAnyNonSelfParamIsConstLiteral()
+    [Theory]
+    [InlineData("identifier", "Swift.String", true, false, "_const")]
+    [InlineData("count", "Swift.Int", false, true, "internal")]
+    [InlineData("count", "Swift.Int", false, false, null)]
+    public void CheapFilters_RecognizeConstParametersAndRejectInternalInitializers(
+        string parameter, string type, bool isConst, bool isInternal, string? denial)
     {
-        var method = Ctor(
-            ReturnArg(),
-            Param("identifier", "Swift.String", isConstLiteral: true));
+        var method = Ctor(ReturnArg(), Param(parameter, type, isConstLiteral: isConst));
+        method.IsModuleInternal = isInternal;
 
-        Assert.True(ConstructorAdmissibility.HasConstLiteralParameter(method));
-    }
-
-    [Fact]
-    public void HasConstLiteralParameter_False_WhenNoConstLiteralParam()
-    {
-        var method = Ctor(
-            ReturnArg(),
-            Param("count", "Swift.Int"));
-
-        Assert.False(ConstructorAdmissibility.HasConstLiteralParameter(method));
-    }
-
-    [Fact]
-    public void PassesConstructorCheapFilters_RejectsConstLiteralParameter()
-    {
-        var method = Ctor(
-            ReturnArg(),
-            Param("identifier", "Swift.String", isConstLiteral: true));
-
-        Assert.False(ConstructorAdmissibility.PassesConstructorCheapFilters(method, out var reason));
-        Assert.Contains("_const", reason);
-    }
-
-    [Fact]
-    public void PassesConstructorCheapFilters_RejectsModuleInternalInit()
-    {
-        var method = Ctor(ReturnArg(), Param("count", "Swift.Int"));
-        method.IsModuleInternal = true;
-
-        Assert.False(ConstructorAdmissibility.PassesConstructorCheapFilters(method, out var reason));
-        Assert.Contains("internal", reason);
-    }
-
-    [Fact]
-    public void PassesConstructorCheapFilters_AcceptsPlainPublicInit()
-    {
-        var method = Ctor(ReturnArg(), Param("count", "Swift.Int"));
-
-        Assert.True(ConstructorAdmissibility.PassesConstructorCheapFilters(method, out var reason));
-        Assert.Null(reason);
+        Assert.Equal(isConst, ConstructorAdmissibility.HasConstLiteralParameter(method));
+        Assert.Equal(denial is null, ConstructorAdmissibility.PassesConstructorCheapFilters(method, out var reason));
+        if (denial is null)
+            Assert.Null(reason);
+        else
+            Assert.Contains(denial, reason);
     }
 
     // ── Parent-generic constrained-extension where clause ──────────────────────────
@@ -124,7 +92,7 @@ public class ConstructorAdmissibilityTests
     }
 
     [Fact]
-    public void HasUnsatisfiableConstraint_False_ForConcretePinOnMethodOwnParam()
+    public void MethodOwnConcretePin_IsNeitherUnsatisfiableNorAnUnrepresentableParentPin()
     {
         // A concrete pin on a METHOD-own generic param (τ_1, not the parent's) is the method-generic
         // dimension, not a parent-type-erasure concern — it must not trip the gate.
@@ -133,6 +101,8 @@ public class ConstructorAdmissibilityTests
         method.GenericParameters.Add(GenericParam("U", concretePin: true));
 
         Assert.False(ConstructorAdmissibility.HasUnsatisfiableParentGenericExtensionConstraint(method, parent));
+
+        Assert.False(ConstructorAdmissibility.HasUnrepresentableConcreteParentPin(method, parent));
     }
 
     [Fact]
@@ -311,18 +281,6 @@ public class ConstructorAdmissibilityTests
         method.GenericParameters.Add(GenericParam("RowDecoder", concretePin: true));
 
         Assert.True(ConstructorAdmissibility.HasUnrepresentableConcreteParentPin(method, parent));
-    }
-
-    [Fact]
-    public void HasUnrepresentableConcreteParentPin_False_ForMethodOwnPinnedParam()
-    {
-        // A pin on a METHOD-own param (not a parent generic param) is the method-generic dimension,
-        // which CSM/GSF satisfy by closing over it — not an unsatisfiable parent confinement.
-        var parent = GenericClass("Box", GenericParam("Value"));
-        var method = Ctor(ReturnArg(), Param("x", "Swift.Int"));
-        method.GenericParameters.Add(GenericParam("U", concretePin: true));
-
-        Assert.False(ConstructorAdmissibility.HasUnrepresentableConcreteParentPin(method, parent));
     }
 
     [Fact]

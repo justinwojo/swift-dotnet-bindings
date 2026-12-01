@@ -127,62 +127,57 @@ namespace BindingsGeneration.Tests
 
         public Task DisposeAsync() => InitializeAsync();
 
-        [Fact]
-        public void Record_HandRolledSupplementCanonical_RecordsSupplementReference()
+        [Theory]
+        [InlineData("Foundation.Measurement", "Swift.Foundation", "Measurement", "Foundation", true)]
+        [InlineData("Foundation.NSOperationQueue", "Foundation", "NSOperationQueue", "Foundation", false)]
+        [InlineData("Foundation.Date", "Swift", "SwiftDate", "Foundation", false)]
+        [InlineData("RealityFoundation.Entity", "Swift.RealityFoundation", "Entity", "RealityFoundation", false)]
+        public void Record_PairsSupplementOwnershipWithTheDeclaringSwiftModule(
+            string swiftIdentity, string managedNamespace, string managedName, string swiftModule, bool supplementOwned)
         {
-            // Foundation.Measurement is the shape that produced the shipped defect: it is a
-            // hand-rolled canonical compiled straight into Swift.Bindings.Apple/Sources/, and is
-            // therefore DELIBERATELY absent from the manifest. Keying the supplement reference off
-            // manifest membership misses it; keying off the resolved projection catches it.
-            ResolvedReferenceRecorder.Record(
-                Record("Foundation.Measurement", "Swift.Foundation", "Measurement"), "test");
+            // Measurement's canonical is hand-rolled rather than listed in the manifest.
+            // Recording the supplement depends on the managed projection. Recording the
+            // declaring Swift module always happens and leaves package filtering to read time.
+            ResolvedReferenceRecorder.Record(Record(swiftIdentity, managedNamespace, managedName), "test");
 
-            Assert.True(AppleSupplementReferences.Any);
-            Assert.Contains("Foundation.Measurement", AppleSupplementReferences.Current);
+            Assert.Equal(swiftModule, Assert.Single(CrossModuleBindingReferences.Current));
+            if (supplementOwned)
+                Assert.Equal(swiftIdentity, Assert.Single(AppleSupplementReferences.Current));
+            else
+                Assert.Empty(AppleSupplementReferences.Current);
         }
 
         [Fact]
-        public void Record_SameSwiftModuleDifferentProjection_DoesNotRecordSupplement()
+        public void Record_AccumulatesBothDeclaringSwiftModulesAndTheSupplementReference()
         {
-            // The oracle must be the projection, not the module. FoundationDatabase.xml projects
-            // Foundation identities into four different managed homes, so "the type came from
-            // Foundation" says nothing about which assembly the consumer must reference.
-            // Foundation.NSOperationQueue lands in the ObjC workload's Foundation namespace,
-            // which ships with Microsoft.iOS and needs no supplement reference.
-            ResolvedReferenceRecorder.Record(
-                Record("Foundation.NSOperationQueue", "Foundation", "NSOperationQueue"), "test");
-            // Foundation.Date is a legacy canonical pinned to SwiftBindings.Runtime.
-            ResolvedReferenceRecorder.Record(
-                Record("Foundation.Date", "Swift", "SwiftDate"), "test");
-
-            Assert.False(AppleSupplementReferences.Any);
-        }
-
-        [Fact]
-        public void Record_AlwaysRecordsTheDeclaringSwiftModule()
-        {
-            // Arm 2 records unconditionally and defers filtering to read time, where
-            // AppleFrameworkImportDetector.ResolveDependencies drops the module being generated
-            // and every module with no registered binding package.
             ResolvedReferenceRecorder.Record(
                 Record("RealityFoundation.Entity", "Swift.RealityFoundation", "Entity"), "test");
             ResolvedReferenceRecorder.Record(
                 Record("Foundation.Measurement", "Swift.Foundation", "Measurement"), "test");
 
-            Assert.Equal(
-                new[] { "Foundation", "RealityFoundation" },
-                CrossModuleBindingReferences.Current.ToArray());
+            Assert.Equal(new[] { "Foundation", "RealityFoundation" }, CrossModuleBindingReferences.Current.ToArray());
+            Assert.Equal("Foundation.Measurement", Assert.Single(AppleSupplementReferences.Current));
         }
 
         [Fact]
-        public void Record_NullRecord_IsIgnored()
+        public void Record_NullRecord_LeavesTheFreshThreadEmpty()
         {
-            // Skip-style resolution results carry a null record; recording must be a no-op rather
-            // than throwing on a path every successful resolution runs through.
-            ResolvedReferenceRecorder.Record(null, "test");
+            // A fresh thread models the first emission, before either collector has recorded a type.
+            Exception? failure = null;
+            var thread = new Thread(() => failure = Xunit.Record.Exception(() =>
+            {
+                AppleSupplementReferences.Reset();
+                CrossModuleBindingReferences.Reset();
+                ResolvedReferenceRecorder.Record(null, "test");
 
-            Assert.False(AppleSupplementReferences.Any);
-            Assert.False(CrossModuleBindingReferences.Any);
+                Assert.False(AppleSupplementReferences.Any);
+                Assert.False(CrossModuleBindingReferences.Any);
+                Assert.Empty(CrossModuleBindingReferences.Current);
+            }));
+            thread.Start();
+            thread.Join();
+
+            Assert.Null(failure);
         }
 
         [Fact]
@@ -256,19 +251,6 @@ namespace BindingsGeneration.Tests
 
             Assert.NotNull(projection);
             Assert.Contains("RealityFoundation", CrossModuleBindingReferences.Current);
-        }
-
-        [Fact]
-        public void Project_ConcreteClassFallback_DoesNotRecordASupplementReference()
-        {
-            // Arm 1 is deliberately absent from RecordUnresolvedModuleReference: a fallback yields no
-            // resolved projection namespace to key on, and no concreteClassFallback module projects
-            // into a supplement-owned namespace. If one is ever added that does, this goes red and the
-            // supplement arm is owed.
-            _factory.Project(
-                new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("RealityFoundation.Entity")),
-                CreateContext());
-
             Assert.False(AppleSupplementReferences.Any);
         }
 
@@ -333,6 +315,8 @@ namespace BindingsGeneration.Tests
                 Assert.Contains(
                     "<PackageReference Include=\"SwiftBindings.Apple.RealityFoundation\" Version=\"[26.2.8,26.3.0)\" />",
                     content);
+                Assert.Single(Regex.Matches(content,
+                    "<PackageReference Include=\"SwiftBindings\\.Apple\\.RealityFoundation\""));
             }
             finally { Directory.Delete(dir, true); }
         }

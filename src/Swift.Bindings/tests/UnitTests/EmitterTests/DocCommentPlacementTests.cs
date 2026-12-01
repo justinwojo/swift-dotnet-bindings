@@ -37,40 +37,18 @@ public class DocCommentPlacementTests : IDisposable
     }
 
     [Fact]
-    public void EmitModule_DocumentedAndAttributedDeclarations_EveryDocCommentIsAttached()
+    public void EmitModule_DocumentationIsAttachedWellFormedAndNamesItsParameters()
     {
         var output = EmitDocumentedFixture();
+        var diagnostics = DocDiagnostics(output);
+        Assert.True(diagnostics.Count == 0,
+            "Documentation diagnostics:" + Environment.NewLine + string.Join(Environment.NewLine, diagnostics));
 
-        var unattached = UnattachedDocComments(output);
-
-        Assert.True(unattached.Count == 0,
-            $"{unattached.Count} doc comment(s) follow an attribute and are dropped (CS1587):{Environment.NewLine}" +
-            string.Join(Environment.NewLine, unattached));
-    }
-
-    [Fact]
-    public void EmitModule_DocCommentsAreWellFormedAndNameTheirParameters()
-    {
-        var output = EmitDocumentedFixture();
-
-        var malformed = MalformedDocComments(output);
-
-        Assert.True(malformed.Count == 0,
-            $"{malformed.Count} doc comment(s) are malformed, misname their parameters or cite an ambiguous cref (CS0419, CS1570, CS1572, CS1573):{Environment.NewLine}" +
-            string.Join(Environment.NewLine, malformed));
-    }
-
-    /// <summary>
-    /// Guards the tests above from passing vacuously: the fixture must really put attributes and
-    /// documentation on the same declarations, on both type and member declarations.
-    /// </summary>
-    [Fact]
-    public void DocumentedFixture_PairsDocumentationWithAttributesOnTypesAndMembers()
-    {
-        var combined = string.Concat(EmitDocumentedFixture()
+        var combined = string.Concat(output
             .Where(f => f.Key.EndsWith(".cs", StringComparison.Ordinal))
             .Select(f => f.Value));
 
+        // The declarations must actually carry the documentation and attributes diagnosed above.
         Assert.Contains("/// Documented type Registry.", combined);
         Assert.Contains("/// Documented method fetch.", combined);
         Assert.Contains("/// Documented property name.", combined);
@@ -84,20 +62,8 @@ public class DocCommentPlacementTests : IDisposable
         Assert.Contains("LoadAsync(", combined);
         Assert.Contains("StoreAsync(", combined);
         Assert.Contains("<param name=\"key\">The key value.</param>", combined);
-    }
 
-    /// <summary>
-    /// The partially documented members reach the output in the shape the diagnostics test
-    /// relies on: an undescribed parameter beside a described one, and a failable factory's
-    /// <c>out</c> result, including the renamed one, each with a tag.
-    /// </summary>
-    [Fact]
-    public void DocumentedFixture_PartialDocsTagEveryEmittedParameter()
-    {
-        var combined = string.Concat(EmitDocumentedFixture()
-            .Where(f => f.Key.EndsWith(".cs", StringComparison.Ordinal))
-            .Select(f => f.Value));
-
+        // Check described, undescribed and synthesized parameters, including a renamed out result.
         Assert.Contains("/// Partially documented method shift.", combined);
         Assert.Contains("/// <param name=\"dx\">The horizontal offset.</param>", combined);
         Assert.Contains("/// <param name=\"dy\"></param>", combined);
@@ -119,7 +85,7 @@ public class DocCommentPlacementTests : IDisposable
     /// than about the generated text's shape. Unresolved types are irrelevant here: CS1587 is a
     /// syntactic placement diagnostic and is reported regardless of binding errors.
     /// </summary>
-    private static List<string> DocDiagnostics(IReadOnlyDictionary<string, string> output, string id)
+    private static List<string> DocDiagnostics(IReadOnlyDictionary<string, string> output)
     {
         var parseOptions = new CSharpParseOptions(LanguageVersion.Preview, DocumentationMode.Diagnose);
         var trees = output
@@ -134,28 +100,17 @@ public class DocCommentPlacementTests : IDisposable
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true));
 
         return compilation.GetDiagnostics()
-            .Where(d => d.Id == id)
+            .Where(d => d.Id is "CS1587" or "CS0419" or "CS1570" or "CS1572" or "CS1573")
             .Select(d =>
             {
                 var span = d.Location.GetLineSpan();
                 var lines = d.Location.SourceTree!.GetText().Lines;
                 var line = span.StartLinePosition.Line;
                 var previous = line > 0 ? lines[line - 1].ToString().Trim() : "";
-                return $"  {span.Path}:{line + 1}: after `{previous}`: {d.GetMessage()}";
+                return $"  {span.Path}:{line + 1}: after `{previous}`: {d.Id}: {d.GetMessage()}";
             })
             .ToList();
     }
-
-    internal static List<string> UnattachedDocComments(IReadOnlyDictionary<string, string> output)
-        => DocDiagnostics(output, "CS1587");
-
-    /// <summary>
-    /// CS1570, a doc comment that is not well-formed XML (an unescaped generic); CS1572, a
-    /// <c>&lt;param&gt;</c> naming no parameter; CS1573, a parameter left without one while its
-    /// siblings have one; CS0419, a <c>cref</c> naming a method group with more than one overload.
-    /// </summary>
-    internal static List<string> MalformedDocComments(IReadOnlyDictionary<string, string> output)
-        => new[] { "CS0419", "CS1570", "CS1572", "CS1573" }.SelectMany(id => DocDiagnostics(output, id)).ToList();
 
     private Dictionary<string, string> EmitDocumentedFixture()
     {

@@ -10,6 +10,7 @@ using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -25,7 +26,7 @@ public class EnumHandlerOutputTests
         // A non-simple RawRepresentable model reaches the class factory; ordinary simple
         // raw enums use a separate managed-enum projection and cannot exercise this branch.
         var database = CreateTypeDatabaseWithString();
-        var module = CreateModuleDecl("TestModule");
+        var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var declaration = CreateEnumDecl("RawValue", module, isFrozen: false);
         declaration.RawValueTypeName = stringRawValue ? "String" : "Int";
         declaration.Cases.Add(CreateCase("empty"));
@@ -65,7 +66,7 @@ public class EnumHandlerOutputTests
     public void Emit_RawValueFactory_RefusesBelowTheInitializersFloor(bool isFrozen, bool stringRawValue, bool xcframework)
     {
         var database = xcframework ? CreateXCFrameworkTypeDatabase() : CreateTypeDatabaseWithString();
-        var module = CreateModuleDecl("TestModule");
+        var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var declaration = CreateEnumDecl("Stage", module, isFrozen);
         declaration.RawValueTypeName = stringRawValue ? "String" : "Int";
         declaration.AvailabilityAnnotations = new List<AvailabilityAnnotation> { new("iOS", "13.0", null, null, false, false, null, null) };
@@ -108,7 +109,7 @@ public class EnumHandlerOutputTests
     public void Emit_RawValueFactory_BindsTheInitializerTakingTheRawType_NotAnotherRawValueOverload()
     {
         var database = CreateTypeDatabaseWithString();
-        var module = CreateModuleDecl("TestModule");
+        var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var declaration = CreateEnumDecl("Stage", module, isFrozen: true);
         declaration.RawValueTypeName = "Int";
         declaration.Cases.Add(CreateCase("early"));
@@ -145,7 +146,7 @@ public class EnumHandlerOutputTests
     public void Emit_RawValueFactory_BindsTheLabeledInitializerTakingTheRawType(string decoyLabel, string decoyType, bool decoyInOut)
     {
         var database = CreateTypeDatabaseWithString();
-        var module = CreateModuleDecl("TestModule");
+        var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var declaration = CreateEnumDecl("Stage", module, isFrozen: true);
         declaration.RawValueTypeName = "Int";
         declaration.Cases.Add(CreateCase("early"));
@@ -179,7 +180,7 @@ public class EnumHandlerOutputTests
     public void Emit_RawValueFactory_SkipsAConventionChangingRawValueOverload(string variant)
     {
         var database = CreateTypeDatabaseWithString();
-        var module = CreateModuleDecl("TestModule");
+        var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var declaration = CreateEnumDecl("Stage", module, isFrozen: true);
         declaration.RawValueTypeName = "Int";
         declaration.Cases.Add(CreateCase("early"));
@@ -215,7 +216,7 @@ public class EnumHandlerOutputTests
     public void Emit_RawValueFactory_BindsAnInitializerAsyncOnlyByIsolation()
     {
         var database = CreateTypeDatabaseWithString();
-        var module = CreateModuleDecl("TestModule");
+        var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var declaration = CreateEnumDecl("Stage", module, isFrozen: true);
         declaration.RawValueTypeName = "Int";
         declaration.Cases.Add(CreateCase("early"));
@@ -247,7 +248,7 @@ public class EnumHandlerOutputTests
     public void Emit_RawValueFactory_FallsBackOnlyToAnUnambiguousLabeledInitializer(int count, bool inOut, bool binds)
     {
         var database = CreateTypeDatabaseWithString();
-        var module = CreateModuleDecl("TestModule");
+        var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var declaration = CreateEnumDecl("Stage", module, isFrozen: true);
         declaration.RawValueTypeName = "Int";
         declaration.Cases.Add(CreateCase("early"));
@@ -284,7 +285,7 @@ public class EnumHandlerOutputTests
     public void Emit_CaseAccessorThroughFromRawValue_AdvertisesTheInitializersFloor()
     {
         var database = CreateTypeDatabaseWithString();
-        var module = CreateModuleDecl("TestModule");
+        var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var declaration = CreateEnumDecl("Stage", module, isFrozen: false);
         declaration.RawValueTypeName = "Int";
         declaration.Cases.Add(CreateCase("early"));
@@ -309,7 +310,7 @@ public class EnumHandlerOutputTests
         // stores what it receives in a SwiftSafeHandle, so it must come from a wrapper that
         // returns a heap copy of the case, not from a direct CallConvSwift import of the init.
         var database = CreateXCFrameworkTypeDatabase();
-        var module = CreateModuleDecl("TestModule");
+        var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var declaration = CreateEnumDecl("Stage", module, isFrozen: true);
         declaration.RawValueTypeName = "Int";
         declaration.Cases.Add(CreateCase("early"));
@@ -333,7 +334,7 @@ public class EnumHandlerOutputTests
     public void Emit_SimpleEnum_EmitsCSharpEnumValueType()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Direction", moduleDecl, isFrozen: true);
         enumDecl.Cases.Add(CreateCase("north"));
         enumDecl.Cases.Add(CreateCase("south"));
@@ -353,7 +354,7 @@ public class EnumHandlerOutputTests
     public void Emit_RawRepresentableIntEnum_EmitsCSharpEnumValueType()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Status", moduleDecl, isFrozen: true);
         enumDecl.RawValueTypeName = "Int";
         enumDecl.Cases.Add(CreateCase("ok"));
@@ -377,7 +378,7 @@ public class EnumHandlerOutputTests
     {
         // Frozen String-raw-value enums with no methods/properties qualify as simple enums
         var typeDatabase = CreateTypeDatabaseWithString();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("LogLevel", moduleDecl, isFrozen: true);
         enumDecl.RawValueTypeName = "String";
         enumDecl.Cases.Add(CreateCase("debug"));
@@ -399,7 +400,7 @@ public class EnumHandlerOutputTests
         // Control for the module-internal case below: the same shape with a public enum keeps its
         // RawRepresentable surface, and that surface is backed by @_cdecl wrapper entry points.
         var typeDatabase = CreateTypeDatabaseWithString();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("LogLevel", moduleDecl, isFrozen: false);
         enumDecl.RawValueTypeName = "String";
         enumDecl.Cases.Add(CreateCase("debug"));
@@ -425,7 +426,7 @@ public class EnumHandlerOutputTests
         // API that can only throw EntryPointNotFoundException, so the surface is dropped honestly
         // and reported as skipped instead.
         var typeDatabase = CreateTypeDatabaseWithString();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("LogLevel", moduleDecl, isFrozen: false);
         enumDecl.IsModuleInternal = true;
         enumDecl.RawValueTypeName = "String";
@@ -452,7 +453,7 @@ public class EnumHandlerOutputTests
     {
         // Step 3b: non-frozen no-payload enums are now emitted as C# enum value types
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Status", moduleDecl, isFrozen: false);
         enumDecl.Cases.Add(CreateCase("active"));
         enumDecl.Cases.Add(CreateCase("inactive"));
@@ -468,11 +469,11 @@ public class EnumHandlerOutputTests
     }
 
     [Fact]
-    public void Emit_NonFrozenEnumWithAssociatedValues_EmitsClass()
+    public void Emit_ComplexEnum_ProjectsTagAndRootsItWhileDisposingThePayload()
     {
         // Non-frozen enums WITH associated values stay class-based
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Result", moduleDecl, isFrozen: false);
         var successCase = CreateCase("success");
         successCase.AssociatedValues.Add(new NamedTypeSpec("Swift.Int"));
@@ -491,6 +492,11 @@ public class EnumHandlerOutputTests
         Assert.Contains("if (_isCachedSingleton) return;", csOutput);
         Assert.Contains("_payload.Dispose();", csOutput);
         Assert.Contains("GC.SuppressFinalize(this);", csOutput);
+
+        Assert.Contains("public CaseTag Tag", csOutput);
+        Assert.DoesNotContain("TagValue", csOutput);
+
+        Assert.Contains("DynamicDependency(\"Tag\")", csOutput);
     }
 
     private static Dictionary<string, uint> CaseTagValues(string csOutput)
@@ -504,7 +510,7 @@ public class EnumHandlerOutputTests
     {
         // `newerSdk` inserts a payload case before every case and a no-payload case in the middle,
         // as a newer SDK of a resilient enum may: every later case's Swift tag moves.
-        var enumDecl = CreateEnumDecl("Paint", CreateModuleDecl("TestModule"), isFrozen);
+        var enumDecl = CreateEnumDecl("Paint", EmitterTestHelpers.CreateEmptyModule("TestModule"), isFrozen);
         EnumCaseDecl Payload(string name)
         {
             var c = CreateCase(name);
@@ -521,28 +527,24 @@ public class EnumHandlerOutputTests
         return enumDecl;
     }
 
+    // Swift.Runtime.SwiftEnumCaseMap.UnknownCase, which no case may take.
+    private const uint SwiftEnumCaseMapUnknown = uint.MaxValue;
+
     [Fact]
-    public void Emit_NonFrozenEnum_CaseTagValues_AreTheSameWhenANewerSdkInsertsCases()
+    public void Emit_NonFrozenEnum_PreservesStableCaseIdsAndUsesTheLoadedLibrarysTags()
     {
-        // A library compiled against the older copy holds CaseTag values as literals and runs with the
-        // newer copy, so a case's value must not depend on which cases the SDK declares around it.
+        var enumDecl = PaintEnum(isFrozen: false, newerSdk: true);
+        var (csOutput, _) = EmitEnum(enumDecl, CreateTypeDatabase());
+
+        // Bindings compiled against an older SDK carry literal CaseTag values. An SDK that
+        // inserts cases must preserve those values for bindings running with the newer library.
         var older = CaseTagValues(EmitEnum(PaintEnum(isFrozen: false, newerSdk: false), CreateTypeDatabase()).Item1);
-        var newer = CaseTagValues(EmitEnum(PaintEnum(isFrozen: false, newerSdk: true), CreateTypeDatabase()).Item1);
+        var newer = CaseTagValues(csOutput);
         Assert.Equal(["Clear", "LateClear", "Solid"], older.Keys.Order(StringComparer.Ordinal));
         foreach (var (name, value) in older)
             Assert.Equal(value, newer[name]);
         Assert.Equal(newer.Count, newer.Values.Distinct().Count());
         Assert.DoesNotContain(SwiftEnumCaseMapUnknown, newer.Values);
-    }
-
-    // Swift.Runtime.SwiftEnumCaseMap.UnknownCase, which no case may take.
-    private const uint SwiftEnumCaseMapUnknown = uint.MaxValue;
-
-    [Fact]
-    public void Emit_NonFrozenEnum_ReadsAndBuildsCasesThroughTheLoadedLibrarysTags()
-    {
-        var enumDecl = PaintEnum(isFrozen: false, newerSdk: true);
-        var (csOutput, _) = EmitEnum(enumDecl, CreateTypeDatabase());
 
         // One map holding every case's "enum case" symbol, identity and declaration tag, in case order.
         var map = Regex.Match(csOutput, @"SwiftEnumCaseMap _swiftCaseTagMap => _swiftCaseTagMapValue \?\?= new\((?<args>.*?)\);", RegexOptions.Singleline).Groups["args"].Value;
@@ -562,14 +564,9 @@ public class EnumHandlerOutputTests
         var inject = Regex.Match(csOutput, $@"var tag = _swiftCaseTagMap\.ToTag\({enumDecl.GetCaseId(lateClear)}u\);\s*IntPtr buffer = \(IntPtr\)NativeMemory\.Alloc\(metadata\.Size\);\s*metadata\.ValueWitnessTable->DestructiveInjectEnumTag\(\(void\*\)buffer, tag, metadata\);");
         Assert.True(inject.Success, csOutput);
         Assert.DoesNotContain("DestructiveInjectEnumTag((void*)buffer, (uint)", csOutput);
-    }
 
-    [Fact]
-    public void Emit_NonFrozenEnum_CaseTagMap_IsNotNullWhereACachedCaseReadsIt()
-    {
-        // Cached no-payload cases are field initializers that may come before the map's declaration;
-        // the map must be non-null wherever a case reads it, which the compiler's nullable analysis checks.
-        var (csOutput, _) = EmitEnum(PaintEnum(isFrozen: false, newerSdk: true), CreateTypeDatabase());
+        // Cached no-payload cases can be initialized before the map declaration. Check
+        // the same rendered artifact for nullable warnings at reads of the map.
         var tpa = (string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!;
         var references = tpa.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
             .Append(Path.Combine(AppContext.BaseDirectory, "Swift.Runtime.dll"))
@@ -632,7 +629,7 @@ public class EnumHandlerOutputTests
 
     private static EnumDecl CasesEnum(bool isFrozen, params string[] names)
     {
-        var enumDecl = CreateEnumDecl("Mode", CreateModuleDecl("TestModule"), isFrozen);
+        var enumDecl = CreateEnumDecl("Mode", EmitterTestHelpers.CreateEmptyModule("TestModule"), isFrozen);
         foreach (var name in names)
         {
             var c = CreateCase(name);
@@ -754,7 +751,7 @@ public class EnumHandlerOutputTests
         // RealityFoundation's `Audio` holds only nested types in one SDK and gains a static member in
         // the next, which has always made it a static class: the member-less copy must be one too, so
         // both copies give the nested types the same CLR name (`Audio+Mode`).
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var audio = CreateEnumDecl("Audio", moduleDecl, isFrozen: false);
         var mode = CreateEnumDecl("Mode", moduleDecl, isFrozen: false);
         mode.SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Audio.Mode");
@@ -771,15 +768,15 @@ public class EnumHandlerOutputTests
     }
 
     [Fact]
-    public void Emit_EnumNamedTag_RenamesDiscriminatorToAvoidCS0542()
+    public void Emit_EnumNamedTag_RenamesAndRootsTheDiscriminatorToAvoidCS0542()
     {
-        // A Swift enum literally named `Tag` (e.g. rive-ios RiveLog.Tag) lowers to a C# class
+        // A Swift enum literally named `Tag` lowers to a C# class
         // named `Tag`. The case-discriminator property is normally also named `Tag`, which is
         // illegal on a type of the same name (CS0542: a member cannot share the name of its
         // enclosing type). The discriminator must be renamed deterministically, and every reader
         // (the TryGet case guard) must reference the renamed property.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Tag", moduleDecl, isFrozen: false);
         var customCase = CreateCase("custom");
         customCase.AssociatedValues.Add(new NamedTypeSpec("Swift.Int"));
@@ -796,31 +793,15 @@ public class EnumHandlerOutputTests
         // The TryGet case guard reads the renamed property, never the bare `Tag`.
         Assert.Contains("TagValue != CaseTag.", csOutput);
         Assert.DoesNotContain("(Tag != CaseTag", csOutput);
-    }
 
-    [Fact]
-    public void Emit_EnumNotNamedTag_KeepsTagDiscriminator()
-    {
-        // Control: for the common case (enclosing type is NOT named `Tag`) the discriminator
-        // property keeps its canonical name `Tag` and no rename fallback leaks into the output.
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var enumDecl = CreateEnumDecl("Result", moduleDecl, isFrozen: false);
-        var successCase = CreateCase("success");
-        successCase.AssociatedValues.Add(new NamedTypeSpec("Swift.Int"));
-        enumDecl.Cases.Add(successCase);
-        enumDecl.Cases.Add(CreateCase("failure"));
-
-        var (csOutput, _) = EmitEnum(enumDecl, typeDatabase);
-
-        Assert.Contains("public CaseTag Tag", csOutput);
-        Assert.DoesNotContain("TagValue", csOutput);
+        Assert.Contains("DynamicDependency(\"TagValue\")", csOutput);
+        Assert.DoesNotContain("DynamicDependency(\"Tag\")", csOutput);
     }
 
     [Fact]
     public void GetTagPropertyName_EnumNotNamedTag_ReturnsTag()
     {
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Result", moduleDecl, isFrozen: false);
         enumDecl.Cases.Add(CreateCase("success"));
 
@@ -830,7 +811,7 @@ public class EnumHandlerOutputTests
     [Fact]
     public void GetTagPropertyName_EnumNamedTag_ReturnsTagValue()
     {
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Tag", moduleDecl, isFrozen: false);
         enumDecl.Cases.Add(CreateCase("custom"));
 
@@ -843,7 +824,7 @@ public class EnumHandlerOutputTests
         // typeNameWithGenerics carries the generic parameter list (e.g. "Tag<T0>"); the simple
         // name comparison must strip it, otherwise a generic enum named `Tag` would escape the
         // rename and re-introduce CS0542.
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Tag", moduleDecl, isFrozen: false);
         enumDecl.Cases.Add(CreateCase("custom"));
 
@@ -856,7 +837,7 @@ public class EnumHandlerOutputTests
         // Collision arm: if a case PascalCases to `TagValue` (the default fallback), the
         // discriminator must dodge it deterministically rather than colliding with the emitted
         // case-factory member of the same name.
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Tag", moduleDecl, isFrozen: false);
         enumDecl.Cases.Add(CreateCase("tagValue")); // GetCaseName -> "TagValue"
 
@@ -869,7 +850,7 @@ public class EnumHandlerOutputTests
         // `enum tag { case tag(Int32); case none }` projects as class `Tag`. Its `tag` case, newly
         // bound under a member-side rename (CS0542), must not take `TagValue`: the discriminator
         // has shipped under that name, and the two would be a CS0102 duplicate.
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Tag", moduleDecl, isFrozen: false);
         enumDecl.Cases.Add(CreateCase("tag"));
         enumDecl.Cases.Add(CreateCase("none"));
@@ -888,7 +869,7 @@ public class EnumHandlerOutputTests
         // `TagValue` (CS0102). The nested type is reserved via GetEmittedNestedTypeLeafName, which
         // requires the TypeDatabase overload.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Tag", moduleDecl, isFrozen: false);
         enumDecl.Cases.Add(CreateCase("custom"));
         // Nested type whose leaf PascalCases to exactly the discriminator fallback name.
@@ -905,7 +886,7 @@ public class EnumHandlerOutputTests
         // exactly the discriminator's renamed name — so BOTH would emit a member `TagValue` (CS0102).
         // The discriminator wins; the property is recovered with the Value-suffix idiom (TagValueValue).
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Tag", moduleDecl, isFrozen: false);
         var customCase = CreateCase("custom");
         customCase.AssociatedValues.Add(new NamedTypeSpec("Swift.Int"));
@@ -936,7 +917,7 @@ public class EnumHandlerOutputTests
         string caseName, bool hasPayload, string synthesizedMember, string renamedCase)
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Holder", moduleDecl, isFrozen: false);
         var colliding = CreateCase(caseName);
         if (hasPayload)
@@ -956,44 +937,6 @@ public class EnumHandlerOutputTests
     }
 
     [Fact]
-    public void Emit_EnumNamedTag_DynamicDependencyRootsRenamedDiscriminator()
-    {
-        // M2: the NativeAOT trim root [DynamicDependency("...")] must name the ACTUAL discriminator
-        // member. For an enum named `Tag` the discriminator is `TagValue`, so a hardcoded
-        // DynamicDependency("Tag") would root a member that does not exist.
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var enumDecl = CreateEnumDecl("Tag", moduleDecl, isFrozen: false);
-        var customCase = CreateCase("custom");
-        customCase.AssociatedValues.Add(new NamedTypeSpec("Swift.Int"));
-        enumDecl.Cases.Add(customCase);
-        enumDecl.Cases.Add(CreateCase("none"));
-
-        var (csOutput, _) = EmitEnum(enumDecl, typeDatabase);
-
-        Assert.Contains("DynamicDependency(\"TagValue\")", csOutput);
-        Assert.DoesNotContain("DynamicDependency(\"Tag\")", csOutput);
-    }
-
-    [Fact]
-    public void Emit_EnumNotNamedTag_DynamicDependencyRootsTag()
-    {
-        // Control for M2: an enum NOT named `Tag` keeps the canonical discriminator, so its trim
-        // root names `Tag`.
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var enumDecl = CreateEnumDecl("Result", moduleDecl, isFrozen: false);
-        var successCase = CreateCase("success");
-        successCase.AssociatedValues.Add(new NamedTypeSpec("Swift.Int"));
-        enumDecl.Cases.Add(successCase);
-        enumDecl.Cases.Add(CreateCase("failure"));
-
-        var (csOutput, _) = EmitEnum(enumDecl, typeDatabase);
-
-        Assert.Contains("DynamicDependency(\"Tag\")", csOutput);
-    }
-
-    [Fact]
     public void Emit_EnumPayloadCaseWithIntPayload_EmitsIntConvenienceForwarder()
     {
         // A payload-case factory whose associated value is Swift.Int surfaces the ABI-accurate
@@ -1002,7 +945,7 @@ public class EnumHandlerOutputTests
         // so the factory itself emits an additive int forwarder that casts up to nint and
         // delegates to the primary factory. Purely additive; the cast forces the nint overload.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Outcome", moduleDecl, isFrozen: false);
         var successCase = CreateCase("success");
         successCase.AssociatedValues.Add(new NamedTypeSpec("Swift.Int"));
@@ -1025,7 +968,7 @@ public class EnumHandlerOutputTests
         // Control: a Bool payload is not a native-int type, so no int/uint forwarder is emitted —
         // only the primary factory. Guards against the forwarder firing for every payload case.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Measure", moduleDecl, isFrozen: false);
         var valueCase = CreateCase("exact");
         valueCase.AssociatedValues.Add(new NamedTypeSpec("Swift.Bool"));
@@ -1042,42 +985,53 @@ public class EnumHandlerOutputTests
     }
 
     [Fact]
-    public void Emit_NonFrozenEnumWithInstanceProperties_EmitsSimpleEnumWithExtension()
+    public void Emit_NonFrozenSimpleEnum_ProjectsExtensionMembersAndRecordsTheirSwiftDeclarations()
     {
-        // BX2: Non-frozen no-payload enum with instance property → simple enum + extension getter
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var enumDecl = CreateEnumDecl("Status", moduleDecl, isFrozen: false);
-        enumDecl.Cases.Add(CreateCase("active"));
-        enumDecl.Cases.Add(CreateCase("inactive"));
-        enumDecl.Properties.Add(CreateInstanceIntProperty("priority", enumDecl, moduleDecl));
-
-        var (csOutput, _) = EmitEnum(enumDecl, typeDatabase);
-
-        Assert.Contains("public enum Status : int", csOutput);
-        Assert.Contains("StatusExtensions", csOutput);
-        Assert.Contains("GetPriority(this Status self)", csOutput);
-        Assert.DoesNotContain(": ISwiftObject", csOutput);
-    }
-
-    [Fact]
-    public void Emit_SimpleEnumExtensionMembers_RecordTheSwiftDeclarationBehindEachName()
-    {
-        // Extension members are named like every other member (a case-only rename moves one when a
-        // newer SDK adds a sibling), so the Swift declaration record names the declaration behind each.
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Status", moduleDecl, isFrozen: false);
         enumDecl.Cases.Add(CreateCase("active"));
         enumDecl.Cases.Add(CreateCase("inactive"));
         enumDecl.Properties.Add(CreateInstanceIntProperty("priority", enumDecl, moduleDecl));
         enumDecl.Properties.Add(CreateStaticIntProperty("count", enumDecl, moduleDecl));
+        enumDecl.Methods.Add(CreateStaticMethod("defaultStatus", enumDecl, moduleDecl));
 
-        var (csOutput, _, context) = EmitEnumWithContext(enumDecl, typeDatabase);
+        var (csOutput, swiftOutput, context) = EmitEnumWithContext(enumDecl, typeDatabase);
 
-        Assert.Contains("GetPriority(this Status self)", csOutput);
+        Assert.Contains("public enum Status : int", csOutput);
+        Assert.DoesNotContain(": ISwiftObject", csOutput);
+        var extensions = GetStatusExtensions(csOutput);
+        Assert.Contains("GetPriority(this Status self)", GetExtensionMethod(extensions, "GetPriority"));
+        Assert.Contains("Count =>", GetExtensionProperty(extensions, "Count"));
+        var defaultStatus = GetExtensionMethod(extensions, "DefaultStatus");
+        Assert.Contains("DefaultStatus()", defaultStatus);
+        Assert.Contains("(Status)PInvoke_DefaultStatus()", defaultStatus);
+        Assert.Contains(".defaultStatus()", GetSwiftWrapper(swiftOutput, "_sbw_Status_defaultStatus"));
+
+        // A later SDK may add a case-only sibling, so the extension member must carry the
+        // qualified Swift declaration that actually owns it, even when the managed name moves.
         Assert.Equal("var TestModule.Status.priority", context.SwiftMemberDeclarations["StatusExtensions.GetPriority(this Status)"]);
         Assert.Equal("static var TestModule.Status.count", context.SwiftMemberDeclarations["StatusExtensions.Count"]);
+    }
+
+    private static ClassDeclarationSyntax GetStatusExtensions(string csOutput) =>
+        Assert.Single(CSharpSyntaxTree.ParseText(csOutput).GetRoot().DescendantNodes()
+            .OfType<ClassDeclarationSyntax>(), type => type.Identifier.ValueText == "StatusExtensions");
+
+    private static string GetExtensionMethod(ClassDeclarationSyntax extensions, string member) =>
+        Assert.Single(extensions.Members.OfType<MethodDeclarationSyntax>(),
+            declaration => declaration.Identifier.ValueText == member).ToString();
+
+    private static string GetExtensionProperty(ClassDeclarationSyntax extensions, string member) =>
+        Assert.Single(extensions.Members.OfType<PropertyDeclarationSyntax>(),
+            declaration => declaration.Identifier.ValueText == member).ToString();
+
+    private static string GetSwiftWrapper(string swiftOutput, string function)
+    {
+        var wrapper = Regex.Match(swiftOutput,
+            @"(?ms)^(?<indent>[ 	]*)public func " + Regex.Escape(function) + @"\(.*?^\k<indent>\}");
+        Assert.True(wrapper.Success, $"Expected wrapper {function}");
+        return wrapper.Value;
     }
 
     [Fact]
@@ -1089,7 +1043,7 @@ public class EnumHandlerOutputTests
         // path specifically by checking for 2+ occurrences (Tag + Area) and for SwiftSelf
         // which only appears in the WrapperEmitter.Marshalling property accessor path.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Shape", moduleDecl, isFrozen: false);
         var circleCase = CreateCase("circle");
         circleCase.AssociatedValues.Add(new NamedTypeSpec("Swift.Double"));
@@ -1111,47 +1065,6 @@ public class EnumHandlerOutputTests
         Assert.Contains("SwiftSelf", csOutput);
     }
 
-    [Fact]
-    public void Emit_NonFrozenEnumWithStaticMethods_EmitsSimpleEnumWithStaticMethod()
-    {
-        // BX2: Non-frozen no-payload enum with static method → simple enum + static method in extensions
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var enumDecl = CreateEnumDecl("Status", moduleDecl, isFrozen: false);
-        enumDecl.Cases.Add(CreateCase("active"));
-        enumDecl.Cases.Add(CreateCase("inactive"));
-        enumDecl.Methods.Add(CreateStaticMethod("defaultStatus", enumDecl, moduleDecl));
-
-        var (csOutput, swiftOutput) = EmitEnum(enumDecl, typeDatabase);
-
-        Assert.Contains("public enum Status : int", csOutput);
-        Assert.Contains("StatusExtensions", csOutput);
-        Assert.Contains("DefaultStatus()", csOutput);
-        Assert.Contains("(Status)PInvoke_DefaultStatus()", csOutput);
-        Assert.DoesNotContain(": ISwiftObject", csOutput);
-        // Swift wrapper should call the static method on the qualified type
-        Assert.Contains(".defaultStatus()", swiftOutput);
-    }
-
-    [Fact]
-    public void Emit_NonFrozenEnumWithStaticProperty_EmitsSimpleEnumWithStaticProperty()
-    {
-        // BX2: Non-frozen no-payload enum with static property → simple enum + static property in extensions
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var enumDecl = CreateEnumDecl("Status", moduleDecl, isFrozen: false);
-        enumDecl.Cases.Add(CreateCase("active"));
-        enumDecl.Cases.Add(CreateCase("inactive"));
-        enumDecl.Properties.Add(CreateStaticIntProperty("count", enumDecl, moduleDecl));
-
-        var (csOutput, swiftOutput) = EmitEnum(enumDecl, typeDatabase);
-
-        Assert.Contains("public enum Status : int", csOutput);
-        Assert.Contains("StatusExtensions", csOutput);
-        Assert.Contains("Count =>", csOutput);
-        Assert.DoesNotContain(": ISwiftObject", csOutput);
-    }
-
     /// <summary>
     /// A simple enum's extension members call Swift through wrappers written <c>@MainActor</c> when
     /// the enum or the member is main-actor isolated. The C# member says so as the regular member
@@ -1169,7 +1082,7 @@ public class EnumHandlerOutputTests
         string member, bool enumIsMainActor, bool memberIsNonisolated, bool expectMainActor)
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Status", moduleDecl, isFrozen: false);
         enumDecl.IsMainActorIsolated = enumIsMainActor;
         enumDecl.Cases.Add(CreateCase("active"));
@@ -1227,7 +1140,7 @@ public class EnumHandlerOutputTests
     public void Emit_SimpleEnumMember_FlooredAboveItsEnum_IsAttributedAndGuarded(string member, string signature)
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Status", moduleDecl, isFrozen: false);
         enumDecl.Cases.Add(CreateCase("active"));
         enumDecl.Cases.Add(CreateCase("inactive"));
@@ -1286,7 +1199,7 @@ public class EnumHandlerOutputTests
     public void Emit_SimpleEnumMember_OfAFlooredEnum_IsAttributedAndGuarded()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Status", moduleDecl, isFrozen: false);
         enumDecl.AvailabilityAnnotations = new List<AvailabilityAnnotation> { new("iOS", "99.0", null, null, false, false, null, null) };
         enumDecl.Cases.Add(CreateCase("active"));
@@ -1313,7 +1226,7 @@ public class EnumHandlerOutputTests
     public void Emit_NoPayloadCase_OfAFlooredEnum_IsGuarded()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Shape", moduleDecl, isFrozen: false);
         enumDecl.AvailabilityAnnotations = new List<AvailabilityAnnotation> { new("iOS", "99.0", null, null, false, false, null, null) };
         var circle = CreateCase("circle");
@@ -1337,7 +1250,7 @@ public class EnumHandlerOutputTests
     public void Emit_NoPayloadCase_FlooredAboveItsEnum_IsAttributedAndGuarded()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Shape", moduleDecl, isFrozen: false);
         var circle = CreateCase("circle");
         circle.AssociatedValues.Add(new NamedTypeSpec("Swift.Double"));
@@ -1369,7 +1282,7 @@ public class EnumHandlerOutputTests
     {
         var typeDatabase = CreateTypeDatabase();
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Shape", moduleDecl, isFrozen: false);
         var circle = CreateCase("circle");
         circle.AssociatedValues.Add(new NamedTypeSpec("Swift.Double"));
@@ -1421,7 +1334,7 @@ public class EnumHandlerOutputTests
     [Fact]
     public void CanSafelyEmitAsSimpleEnum_NoMembers_ReturnsTrue()
     {
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Direction", moduleDecl, isFrozen: false);
         enumDecl.Cases.Add(CreateCase("north"));
         enumDecl.Cases.Add(CreateCase("south"));
@@ -1433,7 +1346,7 @@ public class EnumHandlerOutputTests
     public void CanSafelyEmitAsSimpleEnum_WithInstanceProperty_ReturnsTrue()
     {
         // BX2: Properties are emitted as extension getters or skipped — they don't block the gate
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Direction", moduleDecl, isFrozen: false);
         enumDecl.Cases.Add(CreateCase("north"));
         enumDecl.Properties.Add(CreateInstanceIntProperty("degrees", enumDecl, moduleDecl));
@@ -1445,7 +1358,7 @@ public class EnumHandlerOutputTests
     public void CanSafelyEmitAsSimpleEnum_WithStaticProperty_ReturnsTrue()
     {
         // BX2: Static properties are emitted in extensions class or skipped — they don't block the gate
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Direction", moduleDecl, isFrozen: false);
         enumDecl.Cases.Add(CreateCase("north"));
         enumDecl.Properties.Add(CreateStaticIntProperty("count", enumDecl, moduleDecl));
@@ -1457,7 +1370,7 @@ public class EnumHandlerOutputTests
     public void CanSafelyEmitAsSimpleEnum_WithStaticMethod_ReturnsTrue()
     {
         // BX2: Static methods are emitted in extensions class or skipped — they don't block the gate
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Direction", moduleDecl, isFrozen: false);
         enumDecl.Cases.Add(CreateCase("north"));
         enumDecl.Methods.Add(CreateStaticMethod("defaultDirection", enumDecl, moduleDecl));
@@ -1470,7 +1383,7 @@ public class EnumHandlerOutputTests
     {
         // C# integral enums natively support <, >, <=, >= — Comparable conformance
         // should not force the enum to the class-based path.
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Direction", moduleDecl, isFrozen: false);
         enumDecl.Cases.Add(CreateCase("north"));
         enumDecl.Operators.Add(CreateOperator("<", enumDecl, moduleDecl));
@@ -1482,7 +1395,7 @@ public class EnumHandlerOutputTests
     public void CanSafelyEmitAsSimpleEnum_WithCustomOperator_ReturnsFalse()
     {
         // Custom operators (e.g., +) force the class-based path.
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Direction", moduleDecl, isFrozen: false);
         enumDecl.Cases.Add(CreateCase("north"));
         enumDecl.Operators.Add(CreateOperator("+", enumDecl, moduleDecl));
@@ -1494,7 +1407,7 @@ public class EnumHandlerOutputTests
     public void Emit_SimpleEnumWithExtensionMethod_EmitsExtensionClassAndSwiftWrapper()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Direction", moduleDecl, isFrozen: true);
         enumDecl.Cases.Add(CreateCase("north"));
         enumDecl.Cases.Add(CreateCase("south"));
@@ -1551,7 +1464,7 @@ public class EnumHandlerOutputTests
         // Synthesized hash(into:) is filtered out by CanSafelyEmitAsSimpleEnum —
         // C# enums inherit GetHashCode() natively. The enum should NOT fall to class path.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Color", moduleDecl, isFrozen: true);
         enumDecl.RawValueTypeName = "Int32";
         enumDecl.Cases.Add(CreateCase("red"));
@@ -1614,7 +1527,7 @@ public class EnumHandlerOutputTests
         // Synthesized Hashable/RawRepresentable properties (hashValue, rawValue) should
         // NOT block simple enum emission — C# enums handle these natively.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Priority", moduleDecl, isFrozen: true);
         enumDecl.RawValueTypeName = "Int32";
         enumDecl.Cases.Add(CreateCase("low"));
@@ -1664,7 +1577,7 @@ public class EnumHandlerOutputTests
         // BX2: A real (non-synthesized) property like "description" no longer forces class-based emission.
         // The property is skipped (no getter accessor) and the enum stays simple.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Status", moduleDecl, isFrozen: true);
         enumDecl.RawValueTypeName = "Int32";
         enumDecl.Cases.Add(CreateCase("active"));
@@ -1696,7 +1609,7 @@ public class EnumHandlerOutputTests
         // the property is user-defined, not synthesized — but it no longer blocks simple path.
         // The property is skipped (no getter accessor) and the enum stays simple.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Flavor", moduleDecl, isFrozen: true);
         enumDecl.Cases.Add(CreateCase("sweet"));
         enumDecl.Cases.Add(CreateCase("sour"));
@@ -1726,7 +1639,7 @@ public class EnumHandlerOutputTests
         // cannot be called from external Swift wrappers. They should not block simple
         // enum emission or be emitted as extension methods.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Bit", moduleDecl, isFrozen: true);
         enumDecl.Cases.Add(CreateCase("zero"));
         enumDecl.Cases.Add(CreateCase("one"));
@@ -1777,7 +1690,7 @@ public class EnumHandlerOutputTests
         // Module-internal static methods should not block simple enum emission,
         // just like module-internal instance methods.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Flag", moduleDecl, isFrozen: true);
         enumDecl.Cases.Add(CreateCase("on"));
         enumDecl.Cases.Add(CreateCase("off"));
@@ -1826,7 +1739,7 @@ public class EnumHandlerOutputTests
         // the method is user-defined, not synthesized — but it no longer blocks simple path.
         // The incompatible method (Hasher param) is skipped; enum stays simple.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Token", moduleDecl, isFrozen: true);
         enumDecl.Cases.Add(CreateCase("a"));
         enumDecl.Cases.Add(CreateCase("b"));
@@ -1883,7 +1796,7 @@ public class EnumHandlerOutputTests
     public void Emit_EnumWithTupleAssociatedValue_EmitsTupleTryGet()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Payload", moduleDecl, isFrozen: true);
         var tupleCase = CreateCase("pair");
         tupleCase.AssociatedValues.Add(new TupleTypeSpec(new List<TypeSpec>
@@ -1911,7 +1824,7 @@ public class EnumHandlerOutputTests
     public void Emit_EnumWithStringTupleElement_ExtractsThroughRuntimeCopyWithoutGeneratedAlloc()
     {
         var typeDatabase = CreateTypeDatabaseWithManagedString();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Payload", moduleDecl, isFrozen: true);
         var stringCase = CreateCase("named");
         stringCase.AssociatedValues.Add(new TupleTypeSpec(new List<TypeSpec>
@@ -1936,13 +1849,13 @@ public class EnumHandlerOutputTests
     }
 
     [Fact]
-    public void Emit_GenericEnumTypeParameterPayload_ExtractsWrapperBackedValueThroughRuntimeCopy()
+    public void Emit_GenericEnumTypeParameterPayload_ExtractsReferenceAndValuePayloadsViaTheirOwnRoutes()
     {
         // The payload type is only known at run time, so the ISwiftObject arm must route through the
         // same runtime copy as the concrete arm; only plain values keep a generated heap copy, which
         // they destroy and free themselves.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Holder", moduleDecl, isFrozen: true);
         enumDecl.GenericParameters.Add(new GenericArgumentDecl(
             "τ_0_0",
@@ -1962,6 +1875,37 @@ public class EnumHandlerOutputTests
         Assert.True(alloc >= 0, "plain-value arm keeps its own heap copy");
         Assert.True(csOutput.IndexOf("NativeMemory.Free(", alloc, StringComparison.Ordinal) > alloc,
             "the generated heap copy is freed in the arm that allocates it");
+
+        Assert.Contains("public bool TryGetWrapped", csOutput);
+        Assert.Contains("metadata.ValueWitnessTable->DestructiveProjectEnumData(enumCopy, metadata);", csOutput);
+        // Hoisted runtime metadata used by both branches.
+        Assert.Contains("var __value_meta = global::Swift.Runtime.TypeMetadata.GetTypeMetadataOrThrow<T>();", csOutput);
+        // Class-T branch: metadata kind dispatch + pointer dereference, then adopt the
+        // enum-copy's existing +1 directly via MarshalFromSwift (no explicit retain).
+        Assert.Contains("__value_meta.Kind == global::Swift.Runtime.TypeMetadataKind.Class", csOutput);
+        Assert.Contains("var __value_classPtr = *(IntPtr*)(enumCopy);", csOutput);
+        // No explicit retain: MarshalFromSwift ADOPTS the +1 the enum-level InitializeWithCopy
+        // already deposited on the never-destroyed enumCopy. An extra retain (either family)
+        // over-retains by +1 per extraction and the payload never deallocs (issue #40).
+        Assert.DoesNotContain("global::Swift.Runtime.Arc.UnknownObjectRetain(__value_classPtr);", csOutput);
+        Assert.DoesNotContain("global::Swift.Runtime.Arc.Retain(__value_classPtr);", csOutput);
+        Assert.Contains("SwiftMarshal.MarshalFromSwift<T>(__value_classPtr)", csOutput);
+        // Non-class wrapper-backed T: the runtime copies the element out of the source and owns
+        // its temporary buffer. Must NOT pass the stack buffer pointer directly.
+        Assert.Contains("if (typeof(global::Swift.Runtime.ISwiftObject).IsAssignableFrom(typeof(T)))", csOutput);
+        Assert.Contains("SwiftMarshal.MarshalExtractedPayloadValue<T>((void*)(enumCopy), __value_meta.Size)", csOutput);
+        // Non-class plain T: heap-alloc + InitializeWithCopy, read by value, then Destroy + Free.
+        Assert.Contains("void* __value_heap = global::System.Runtime.InteropServices.NativeMemory.Alloc(__value_meta.Size);", csOutput);
+        Assert.Contains("__value_meta.ValueWitnessTable->InitializeWithCopy(__value_heap, (void*)(enumCopy), __value_meta);", csOutput);
+        Assert.Contains("SwiftMarshal.MarshalFromSwift<T>(new IntPtr(__value_heap))", csOutput);
+        Assert.Contains("__value_meta.ValueWitnessTable->Destroy(__value_heap, __value_meta);", csOutput);
+        Assert.Contains("global::System.Runtime.InteropServices.NativeMemory.Free(__value_heap);", csOutput);
+        // Both non-class arms copied, so the enum copy's own +1 on the payload is released.
+        Assert.Contains("__value_meta.ValueWitnessTable->Destroy((void*)(enumCopy), __value_meta);", csOutput);
+        // The pre-fix shape — passing the stack buffer pointer to MarshalFromSwift —
+        // must not regress.
+        Assert.DoesNotContain("SwiftMarshal.MarshalFromSwift<T>(new IntPtr(enumCopy))", csOutput);
+        Assert.DoesNotContain("SwiftMarshal.MarshalFromSwift<T>(*(IntPtr*)(enumCopy))", csOutput);
     }
 
     // A TryGet copies the enum (+1 on every reference in the payload) and never destroys the copy,
@@ -1973,7 +1917,7 @@ public class EnumHandlerOutputTests
     public void Emit_BoundGenericPayload_ConsumesTheEnumCopysReference(bool asTupleElement)
     {
         var typeDatabase = CreateTypeDatabaseWithArray();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Payload", moduleDecl, isFrozen: true);
         var listCase = CreateCase("list");
         var arrayOfInt = new NamedTypeSpec("Swift.Array", new NamedTypeSpec("Swift.Int"));
@@ -2016,7 +1960,7 @@ public class EnumHandlerOutputTests
                 CrossingSlotCount = 2,
             });
         typeDatabase.AddModuleDatabase(testModule);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Holder", moduleDecl, isFrozen: true);
         var shiftCase = CreateCase("shift");
         var shift = new NamedTypeSpec("Shapes.Shift");
@@ -2047,7 +1991,7 @@ public class EnumHandlerOutputTests
     public void Emit_ObjCClassPayload_AdoptsTheEnumCopysReference()
     {
         var typeDatabase = CreateTypeDatabaseWithObjCClass();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Payload", moduleDecl, isFrozen: true);
         var objectCase = CreateCase("object");
         objectCase.AssociatedValues.Add(new NamedTypeSpec("Foundation.NSObject"));
@@ -2071,7 +2015,7 @@ public class EnumHandlerOutputTests
     public void Emit_OptionalObjCClassPayload_AdoptsTheEnumCopysReference(bool asTupleElement)
     {
         var typeDatabase = CreateTypeDatabaseWithObjCClass(withOptional: true);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Payload", moduleDecl, isFrozen: true);
         var objectCase = CreateCase("maybe");
         var optionalObject = new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("Foundation.NSObject"));
@@ -2097,7 +2041,7 @@ public class EnumHandlerOutputTests
     public void Emit_DataPayload_ReleasesTheStorageAfterCopyingTheBytesOut(bool asTupleElement)
     {
         var typeDatabase = CreateTypeDatabaseWithData();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Payload", moduleDecl, isFrozen: true);
         var bytesCase = CreateCase("bytes");
         var data = new NamedTypeSpec("Foundation.Data");
@@ -2233,7 +2177,7 @@ public class EnumHandlerOutputTests
     public void Emit_UnrecordedExistentialPayload_RefusesTryGetAndReportsIt(bool asTupleElement)
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Payload", moduleDecl, isFrozen: true);
         var describedCase = CreateCase("described");
         var existential = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.CustomStringConvertible") });
@@ -2276,7 +2220,7 @@ public class EnumHandlerOutputTests
             })
         });
         var dictionary = new NamedTypeSpec("Swift.Dictionary", new NamedTypeSpec("Foundation.URL"), new NamedTypeSpec("TestModule.Point"));
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Payload", moduleDecl, isFrozen: true);
         var linkCase = CreateCase("link");
         linkCase.AssociatedValues.Add(dictionary);
@@ -2318,7 +2262,7 @@ public class EnumHandlerOutputTests
 
     private static (string csOutput, string swiftOutput, BindingReport? report) EmitBridgedPayloadEnum(TypeDatabase typeDatabase, TypeSpec payload)
     {
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Payload", moduleDecl, isFrozen: true);
         var linkCase = CreateCase("link");
         linkCase.AssociatedValues.Add(payload);
@@ -2447,7 +2391,7 @@ public class EnumHandlerOutputTests
         // reference. The TryGet accessor must be withdrawn AND the withdrawal reported. A sibling
         // Int-payload case proves the enum still went class-based and the TryGet path ran.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("WindowConfig", moduleDecl, isFrozen: true);
 
         var windowCase = CreateCase("window");
@@ -2489,7 +2433,7 @@ public class EnumHandlerOutputTests
         // ObjC-bridge skip so an absent Apple type reports as AbsentFrameworkType rather than being
         // dropped as an unsupported bridge. A clean tuple sibling proves the tuple path ran.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Layout", moduleDecl, isFrozen: true);
 
         var pairCase = CreateCase("pair");
@@ -2538,7 +2482,7 @@ public class EnumHandlerOutputTests
         // is deliberately scoped to instance accessors — the reported collisions are all instance,
         // and static recovery has no runtime coverage — so the static side still fails closed.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("PlaybackMode", moduleDecl, isFrozen: true);
 
         var pausedCase = CreateCase("paused");
@@ -2567,7 +2511,7 @@ public class EnumHandlerOutputTests
         // DuplicateSignature. The property side is now disambiguated with the Value suffix
         // (Image -> ImageValue) while the case factory keeps the bare `Image` name.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("ShareSource", moduleDecl, isFrozen: true);
 
         var imageCase = CreateCase("image");
@@ -2594,7 +2538,7 @@ public class EnumHandlerOutputTests
     }
 
     [Fact]
-    public void Emit_GenericEnum_FailsClosedOnPayloadCaseFactory_StillEmitsTypeAndHelper()
+    public void Emit_GenericEnum_WithheldFactoryKeepsTypeAndPayloadSizeAccessor()
     {
         // A generic enum's payload-case constructor is never
         // exported as a callable function symbol — `nm -gU` of the built framework shows only the
@@ -2605,7 +2549,7 @@ public class EnumHandlerOutputTests
         // `_PInvoke` metadata helper, and the TryGet payload extractor (for natively-constructed
         // values) are unaffected and still emit. Correct metadata-aware factory routing remains future work.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("ValueProviderStorage", moduleDecl, isFrozen: true);
         enumDecl.GenericParameters.Add(new GenericArgumentDecl(
             "τ_0_0",
@@ -2631,6 +2575,23 @@ public class EnumHandlerOutputTests
         Assert.DoesNotContain("PInvoke_Boxed", csOutput);
         // Instead, a loud Unsupported member comment marks the skipped factory.
         Assert.Contains("// Unsupported: method 'Boxed'", csOutput);
+
+        // The eager helper-PInvoke field initializer must be emitted. The PInvoke call is
+        // wrapped in TypeMetadata.RegisterAndGetSize so RunClassConstructor → static field
+        // init populates both TypeMetadata.Cache AND the NewFromPayloadDispatcher factory
+        // (via NewFromPayloadCore), avoiding reflection for MarshalFromSwift on closed
+        // generic instantiations.
+        Assert.Contains(
+            "static nuint _payloadSize = TypeMetadata.RegisterAndGetSize(typeof(ValueProviderStorage<T>), ValueProviderStorage_PInvoke.PInvoke_getMetadata(TypeMetadataRequest.Complete,",
+            csOutput);
+        Assert.Contains("NewFromPayloadCore", csOutput);
+        // The Mono-JIT-crashing form must NEVER appear for generic enums.
+        Assert.DoesNotContain(
+            "static nuint _payloadSize = SwiftObjectHelper<ValueProviderStorage<T>>",
+            csOutput);
+        // The historical lazy workaround must be gone.
+        Assert.DoesNotContain("_payloadSizeLazy", csOutput);
+        Assert.DoesNotContain("global::System.Lazy<nuint>", csOutput);
     }
 
     [Fact]
@@ -2646,7 +2607,7 @@ public class EnumHandlerOutputTests
         // fail closed HERE, at the factory, so the C# reference is never written in the first
         // place.
         var typeDatabase = CreateXCFrameworkTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("TokenQueue", moduleDecl, isFrozen: true);
         enumDecl.IsModuleInternal = true;
 
@@ -2665,7 +2626,7 @@ public class EnumHandlerOutputTests
     }
 
     [Fact]
-    public void Emit_PublicEnumNestedInModuleInternalParent_FailsClosedOnPayloadCaseFactory()
+    public void Emit_EnumNestedInInternalParent_RefusesThePayloadFactoryAndImportsMetadataDirectly()
     {
         // Same unnameable-path defect reached through the enclosing type: the enum's OWN
         // IsModuleInternal is false, so a check that reads only the enum's flag lets the factory
@@ -2673,7 +2634,7 @@ public class EnumHandlerOutputTests
         // This is the shape that makes the module-internal check have to walk the parent chain
         // rather than read one flag.
         var typeDatabase = CreateXCFrameworkTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var outerDecl = CreateEnumDecl("Parser", moduleDecl, isFrozen: true);
         outerDecl.IsModuleInternal = true;
 
@@ -2691,6 +2652,15 @@ public class EnumHandlerOutputTests
         Assert.DoesNotContain("public static unsafe State Boxed(", csOutput);
         Assert.DoesNotContain("PInvoke_Boxed", csOutput);
         Assert.Contains("// Unsupported: method 'Boxed'", csOutput);
+
+        // Metadata accessor routes to the dylib's CallConvSwift accessor…
+        Assert.Contains("static TypeMetadata ISwiftObject.GetTypeMetadata() => PInvoke_getMetadata();", csOutput);
+        // …never a cdecl SBW_GetMetadata_ wrapper symbol, and no Cdecl-first fallback pair.
+        Assert.DoesNotContain("SBW_GetMetadata_", csOutput);
+        Assert.DoesNotContain("PInvoke_getMetadata_fallback", csOutput);
+        // …and that accessor import passes the metadata request.
+        var accessor = Assert.Single(MetadataAccessorImportAudit.Find(csOutput));
+        Assert.True(accessor.PassesRequest, accessor.ToString());
     }
 
     [Fact]
@@ -2699,7 +2669,7 @@ public class EnumHandlerOutputTests
         // Discrimination guard: the fail-closed arms above must key on the enum being
         // unnameable, not on "has a payload case". An ordinary public enum keeps its factory.
         var typeDatabase = CreateXCFrameworkTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Node", moduleDecl, isFrozen: true);
 
         var payloadCase = CreateCase("boxed");
@@ -2723,7 +2693,7 @@ public class EnumHandlerOutputTests
         // [DllImport(EntryPoint="SBW_GetMetadata_...")] against a symbol the discarded wrapper
         // never defines, and the wrapper-symbol integrity gate fail-closes the module.
         var typeDatabase = CreateXCFrameworkTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var outerDecl = CreateEnumDecl("Parser", moduleDecl, isFrozen: true);
         outerDecl.IsModuleInternal = true;
 
@@ -2749,7 +2719,7 @@ public class EnumHandlerOutputTests
         // a registration the module initializer turns into SimpleEnumCaseCodecs.Register, so the
         // runtime moves the enum through Swift memory by case, not by tag.
         var typeDatabase = CreateXCFrameworkTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Mode", moduleDecl, isFrozen: false);
         enumDecl.Cases.Add(CreateCase("fast"));
         enumDecl.Cases.Add(CreateCase("slow"));
@@ -2773,7 +2743,7 @@ public class EnumHandlerOutputTests
         // SwiftOptional<T> uses the enum's real Swift layout rather than the raw integer's.
         // The skip above must key on the enclosing type being internal, not on "is a simple enum".
         var typeDatabase = CreateXCFrameworkTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Mode", moduleDecl, isFrozen: true);
         enumDecl.Cases.Add(CreateCase("fast"));
         enumDecl.Cases.Add(CreateCase("slow"));
@@ -2795,7 +2765,7 @@ public class EnumHandlerOutputTests
         // through the ISwiftObject lane, so the emitter records the descriptor symbol for the
         // module initializer to declare.
         var typeDatabase = CreateXCFrameworkTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Mode", moduleDecl, isFrozen: true);
         enumDecl.RawValueTypeName = "Int";
         enumDecl.Cases.Add(CreateCase("fast"));
@@ -2824,7 +2794,7 @@ public class EnumHandlerOutputTests
         // "is a simple enum" — a raw-value enum that conforms to nothing has no descriptor
         // symbol to declare.
         var typeDatabase = CreateXCFrameworkTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Mode", moduleDecl, isFrozen: true);
         enumDecl.RawValueTypeName = "Int";
         enumDecl.Cases.Add(CreateCase("fast"));
@@ -2843,7 +2813,7 @@ public class EnumHandlerOutputTests
         // protocol's C# interface may not even be emitted for this module, and the enum would
         // not implement it in any case — declaring one would emit an unresolvable typeof().
         var typeDatabase = CreateXCFrameworkTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Mode", moduleDecl, isFrozen: true);
         enumDecl.RawValueTypeName = "Int";
         enumDecl.Cases.Add(CreateCase("fast"));
@@ -2864,7 +2834,7 @@ public class EnumHandlerOutputTests
         // conformance in the binary. Declaring an empty symbol would emit a registration the
         // runtime can only fail to load.
         var typeDatabase = CreateXCFrameworkTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Mode", moduleDecl, isFrozen: true);
         enumDecl.RawValueTypeName = "Int";
         enumDecl.Cases.Add(CreateCase("fast"));
@@ -2885,7 +2855,7 @@ public class EnumHandlerOutputTests
         // typeof() must name the enum through its enclosing type, or the module initializer
         // emits a typeof(Kind) that does not resolve at namespace scope.
         var typeDatabase = CreateXCFrameworkTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Kind", moduleDecl, isFrozen: true);
         enumDecl.RawValueTypeName = "Int";
         enumDecl.Cases.Add(CreateCase("first"));
@@ -2916,7 +2886,7 @@ public class EnumHandlerOutputTests
         // registration: without registered metadata a witness table cannot be built anyway,
         // so declaring the descriptor alone would be dead weight.
         var typeDatabase = CreateXCFrameworkTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var outerDecl = CreateEnumDecl("Parser", moduleDecl, isFrozen: true);
         outerDecl.IsModuleInternal = true;
 
@@ -2936,44 +2906,13 @@ public class EnumHandlerOutputTests
     }
 
     [Fact]
-    public void Emit_PayloadEnumNestedInModuleInternalParent_UsesCallConvSwiftMetadataAccessor()
-    {
-        // The enclosing-internal gate's ISwiftObject-payload sibling: a payload enum whose
-        // enclosing type is internal has its @_cdecl metadata wrapper discarded, so the
-        // metadata accessor must target the dylib's own CallConvSwift accessor rather than a
-        // cdecl SBW_GetMetadata_ wrapper symbol nothing defines (which SWIFTBIND108 fail-closes).
-        var typeDatabase = CreateXCFrameworkTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var outerDecl = CreateEnumDecl("Parser", moduleDecl, isFrozen: true);
-        outerDecl.IsModuleInternal = true;
-
-        var enumDecl = CreateEnumDecl("State", moduleDecl, isFrozen: true);
-        enumDecl.ParentDecl = outerDecl;
-        Assert.False(enumDecl.IsModuleInternal);
-        var payloadCase = CreateCase("boxed");
-        payloadCase.AssociatedValues.Add(new NamedTypeSpec("Swift.Int"));
-        enumDecl.Cases.Add(payloadCase);
-
-        var (csOutput, _) = EmitEnum(enumDecl, typeDatabase);
-
-        // Metadata accessor routes to the dylib's CallConvSwift accessor…
-        Assert.Contains("static TypeMetadata ISwiftObject.GetTypeMetadata() => PInvoke_getMetadata();", csOutput);
-        // …never a cdecl SBW_GetMetadata_ wrapper symbol, and no Cdecl-first fallback pair.
-        Assert.DoesNotContain("SBW_GetMetadata_", csOutput);
-        Assert.DoesNotContain("PInvoke_getMetadata_fallback", csOutput);
-        // …and that accessor import passes the metadata request.
-        var accessor = Assert.Single(MetadataAccessorImportAudit.Find(csOutput));
-        Assert.True(accessor.PassesRequest, accessor.ToString());
-    }
-
-    [Fact]
     public void Emit_PayloadEnumInPublicParent_UsesCdeclMetadataWrapperWithFallback()
     {
         // Discrimination guard: a spellable public payload enum keeps the Cdecl-first metadata
         // wrapper (SBW_GetMetadata_) plus the CallConvSwift dylib fallback. The CallConvSwift-only
         // routing above must key on the enclosing type being internal, not on "has a payload case".
         var typeDatabase = CreateXCFrameworkTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("State", moduleDecl, isFrozen: true);
         var payloadCase = CreateCase("boxed");
         payloadCase.AssociatedValues.Add(new NamedTypeSpec("Swift.Int"));
@@ -2998,7 +2937,7 @@ public class EnumHandlerOutputTests
         // which makes naming the dropped library an unconditional DllNotFoundException on first use.
         var typeDatabase = CreateXCFrameworkTypeDatabase();
         typeDatabase.StaticallyMergedModules = ImmutableHashSet.Create("TestModule");
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var outerDecl = CreateEnumDecl("Parser", moduleDecl, isFrozen: true);
         outerDecl.IsModuleInternal = true;
 
@@ -3021,7 +2960,7 @@ public class EnumHandlerOutputTests
         // defines only SBW_/SBSW_ symbols, so redirecting here would turn a working import into an
         // EntryPointNotFoundException. The redirect must be inert without a static-merge fact.
         var typeDatabase = CreateXCFrameworkTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var outerDecl = CreateEnumDecl("Parser", moduleDecl, isFrozen: true);
         outerDecl.IsModuleInternal = true;
 
@@ -3047,7 +2986,7 @@ public class EnumHandlerOutputTests
         // appearing to fix something. Only imports that are the SOLE path to their symbol move.
         var typeDatabase = CreateXCFrameworkTypeDatabase();
         typeDatabase.StaticallyMergedModules = ImmutableHashSet.Create("TestModule");
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("State", moduleDecl, isFrozen: true);
         var payloadCase = CreateCase("boxed");
         payloadCase.AssociatedValues.Add(new NamedTypeSpec("Swift.Int"));
@@ -3077,7 +3016,7 @@ public class EnumHandlerOutputTests
             if (merged != null)
                 typeDatabase.StaticallyMergedModules = merged;
 
-            var moduleDecl = CreateModuleDecl("TestModule");
+            var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
             var enumDecl = CreateEnumDecl("State", moduleDecl, isFrozen: true);
             var payloadCase = CreateCase("boxed");
             payloadCase.AssociatedValues.Add(new NamedTypeSpec("Swift.Int"));
@@ -3128,53 +3067,6 @@ public class EnumHandlerOutputTests
     }
 
     [Fact]
-    public void Emit_GenericEnum_PayloadSizeUsesHelperPInvokeAccessor()
-    {
-        // Regression: when emitting a generic enum, `_payloadSize` MUST go through the
-        // helper class metadata accessor PInvoke (`{Type}_PInvoke.PInvoke_getMetadata`)
-        // — never `SwiftObjectHelper<{Type}<T>>.GetTypeMetadata().Size`. The latter
-        // crashes Mono's generic sharing (mini-generic-sharing.c:2759) because it tries
-        // to compile a nested generic instantiation without the type argument's metadata.
-        //
-        // Historically the emission was wrapped in a `Lazy<nuint>` to defer the call
-        // until first use, working around a separate PAC trap on NativeAOT/arm64e
-        // caused by missing protocol-witness-table args on the metadata accessor. That
-        // PAC trap is now fixed end-to-end (constrained generic metadata and witness-table args),
-        // so the lazy wrapper has been removed and the field initializer is eager again.
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var enumDecl = CreateEnumDecl("ValueProviderStorage", moduleDecl, isFrozen: true);
-        enumDecl.GenericParameters.Add(new GenericArgumentDecl(
-            "τ_0_0",
-            "T",
-            new List<GenericParameterConformance>(),
-            new List<GenericParameterConformance>()));
-
-        var boxedCase = CreateCase("boxed");
-        boxedCase.AssociatedValues.Add(new NamedTypeSpec("τ_0_0"));
-        enumDecl.Cases.Add(boxedCase);
-
-        var (csOutput, _) = EmitEnum(enumDecl, typeDatabase);
-
-        // The eager helper-PInvoke field initializer must be emitted. The PInvoke call is
-        // wrapped in TypeMetadata.RegisterAndGetSize so RunClassConstructor → static field
-        // init populates both TypeMetadata.Cache AND the NewFromPayloadDispatcher factory
-        // (via NewFromPayloadCore), avoiding reflection for MarshalFromSwift on closed
-        // generic instantiations.
-        Assert.Contains(
-            "static nuint _payloadSize = TypeMetadata.RegisterAndGetSize(typeof(ValueProviderStorage<T>), ValueProviderStorage_PInvoke.PInvoke_getMetadata(TypeMetadataRequest.Complete,",
-            csOutput);
-        Assert.Contains("NewFromPayloadCore", csOutput);
-        // The Mono-JIT-crashing form must NEVER appear for generic enums.
-        Assert.DoesNotContain(
-            "static nuint _payloadSize = SwiftObjectHelper<ValueProviderStorage<T>>",
-            csOutput);
-        // The historical lazy workaround must be gone.
-        Assert.DoesNotContain("_payloadSizeLazy", csOutput);
-        Assert.DoesNotContain("global::System.Lazy<nuint>", csOutput);
-    }
-
-    [Fact]
     public void Emit_GenericEnum_OsGated_ShortCircuitsHelperPInvokeAccessorBelowFloor()
     {
         // An OS-gated GENERIC enum keeps the eager RegisterAndGetSize initializer (NativeAOT relies on
@@ -3186,7 +3078,7 @@ public class EnumHandlerOutputTests
         // condition makes a below-floor cctor leave the size 0 (never read — every member guard throws
         // PlatformNotSupportedException first), while a supported OS still registers eagerly.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("ValueProviderStorage", moduleDecl, isFrozen: true);
         enumDecl.GenericParameters.Add(new GenericArgumentDecl(
             "τ_0_0",
@@ -3220,80 +3112,7 @@ public class EnumHandlerOutputTests
     }
 
     [Fact]
-    public void Emit_GenericEnum_TryGetBareTypeParameterPayload_EmitsClassVsStructDispatch()
-    {
-        // TryGet<Case> on a generic enum whose payload is a bare
-        // type parameter must runtime-dispatch between class T and non-class T, and each
-        // branch must transfer ownership correctly to whatever SafeHandle MarshalFromSwift
-        // produces. Two correctness invariants:
-        //
-        //   1. Class T (Kind == Class, !IsValueType, !ISwiftStruct): payload bytes ARE a
-        //      heap class pointer. The enum-level InitializeWithCopy that filled enumCopy
-        //      already deposited an isa-correct +1 on that payload (swift_retain for a
-        //      pure-Swift T, objc_retain for an @objc:NSObject-rooted T), and enumCopy is
-        //      never VWT-destroyed on the success path — so that +1 is ours to hand off.
-        //      We dereference *(IntPtr*)enumCopy and pass it straight to MarshalFromSwift<T>,
-        //      whose NewFromPayload ADOPTS exactly one reference (consuming the copy's +1).
-        //      An extra explicit retain here would over-retain by +1 per extraction and the
-        //      payload would never reach refcount 0 (issue #40 — the original leak).
-        //
-        //   2. Non-class T (Kind != Class, includes ISwiftStruct, primitives, value
-        //      structs): heap-allocate a buffer, InitializeWithCopy from the stack source,
-        //      hand the heap pointer to MarshalFromSwift. ISwiftObject T transfers buffer
-        //      ownership to its SafeHandle (which frees on dispose); non-ISwiftObject T
-        //      reads by value and we Destroy + Free ourselves. Passing the stack buffer
-        //      address directly to MarshalFromSwift would crash SwiftSafeHandle.ReleaseHandle
-        //      via NativeMemory.Free on a non-heap pointer.
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var enumDecl = CreateEnumDecl("Holder", moduleDecl, isFrozen: true);
-        enumDecl.GenericParameters.Add(new GenericArgumentDecl(
-            "τ_0_0",
-            "T",
-            new List<GenericParameterConformance>(),
-            new List<GenericParameterConformance>()));
-
-        var wrappedCase = CreateCase("wrapped");
-        wrappedCase.AssociatedValues.Add(new NamedTypeSpec("τ_0_0"));
-        enumDecl.Cases.Add(wrappedCase);
-        enumDecl.Cases.Add(CreateCase("empty"));
-
-        var (csOutput, _) = EmitEnum(enumDecl, typeDatabase);
-
-        Assert.Contains("public bool TryGetWrapped", csOutput);
-        Assert.Contains("metadata.ValueWitnessTable->DestructiveProjectEnumData(enumCopy, metadata);", csOutput);
-        // Hoisted runtime metadata used by both branches.
-        Assert.Contains("var __value_meta = global::Swift.Runtime.TypeMetadata.GetTypeMetadataOrThrow<T>();", csOutput);
-        // Class-T branch: metadata kind dispatch + pointer dereference, then adopt the
-        // enum-copy's existing +1 directly via MarshalFromSwift (no explicit retain).
-        Assert.Contains("__value_meta.Kind == global::Swift.Runtime.TypeMetadataKind.Class", csOutput);
-        Assert.Contains("var __value_classPtr = *(IntPtr*)(enumCopy);", csOutput);
-        // No explicit retain: MarshalFromSwift ADOPTS the +1 the enum-level InitializeWithCopy
-        // already deposited on the never-destroyed enumCopy. An extra retain (either family)
-        // over-retains by +1 per extraction and the payload never deallocs (issue #40).
-        Assert.DoesNotContain("global::Swift.Runtime.Arc.UnknownObjectRetain(__value_classPtr);", csOutput);
-        Assert.DoesNotContain("global::Swift.Runtime.Arc.Retain(__value_classPtr);", csOutput);
-        Assert.Contains("SwiftMarshal.MarshalFromSwift<T>(__value_classPtr)", csOutput);
-        // Non-class wrapper-backed T: the runtime copies the element out of the source and owns
-        // its temporary buffer. Must NOT pass the stack buffer pointer directly.
-        Assert.Contains("if (typeof(global::Swift.Runtime.ISwiftObject).IsAssignableFrom(typeof(T)))", csOutput);
-        Assert.Contains("SwiftMarshal.MarshalExtractedPayloadValue<T>((void*)(enumCopy), __value_meta.Size)", csOutput);
-        // Non-class plain T: heap-alloc + InitializeWithCopy, read by value, then Destroy + Free.
-        Assert.Contains("void* __value_heap = global::System.Runtime.InteropServices.NativeMemory.Alloc(__value_meta.Size);", csOutput);
-        Assert.Contains("__value_meta.ValueWitnessTable->InitializeWithCopy(__value_heap, (void*)(enumCopy), __value_meta);", csOutput);
-        Assert.Contains("SwiftMarshal.MarshalFromSwift<T>(new IntPtr(__value_heap))", csOutput);
-        Assert.Contains("__value_meta.ValueWitnessTable->Destroy(__value_heap, __value_meta);", csOutput);
-        Assert.Contains("global::System.Runtime.InteropServices.NativeMemory.Free(__value_heap);", csOutput);
-        // Both non-class arms copied, so the enum copy's own +1 on the payload is released.
-        Assert.Contains("__value_meta.ValueWitnessTable->Destroy((void*)(enumCopy), __value_meta);", csOutput);
-        // The pre-fix shape — passing the stack buffer pointer to MarshalFromSwift —
-        // must not regress.
-        Assert.DoesNotContain("SwiftMarshal.MarshalFromSwift<T>(new IntPtr(enumCopy))", csOutput);
-        Assert.DoesNotContain("SwiftMarshal.MarshalFromSwift<T>(*(IntPtr*)(enumCopy))", csOutput);
-    }
-
-    [Fact]
-    public void Emit_GenericEnum_TryGetSugaredTypeParameterPayload_ResolvesAppleShape()
+    public void Emit_GenericEnum_ResolvesSugaredPayloadWhileWithholdingItsFactory()
     {
         // E.1 Apple-framework regression: the τ_0_0 case above only exercises the
         // source-compiled ABI shape that swift-api-digester emits for our BindingTests
@@ -3309,7 +3128,7 @@ public class EnumHandlerOutputTests
         // (matching SugaredTypeName / TypeName), so this test mirrors the τ_0_0
         // fixture but feeds the bare sugared name through the case payload.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("VerificationResult", moduleDecl, isFrozen: true);
         enumDecl.GenericParameters.Add(new GenericArgumentDecl(
             "τ_0_0",
@@ -3353,32 +3172,6 @@ public class EnumHandlerOutputTests
         // AnyType must never leak into the TryGet signature for a generic-param payload —
         // that was the silent-skip symptom the sugared-name fix eliminates.
         Assert.DoesNotContain("out global::Swift.AnyType value", csOutput);
-    }
-
-    [Fact]
-    public void Emit_GenericEnum_FailsClosedOnSugaredPayloadCaseFactory()
-    {
-        // Companion to Emit_GenericEnum_FailsClosedOnPayloadCaseFactory_StillEmitsTypeAndHelper for
-        // the Apple-framework SUGARED generic-parameter shape (NamedTypeSpec("SignedType") rather
-        // than "τ_0_0"). Defect A fails closed regardless of how the payload's generic parameter is
-        // spelled: the dangling `…mlF` factory is skipped and replaced with an Unsupported member
-        // comment. The sugared-name *extractor* resolution (TSignedType, not AnyType) is still
-        // exercised on the TryGet path by Emit_GenericEnum_TryGetSugaredTypeParameterPayload_ResolvesAppleShape.
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var enumDecl = CreateEnumDecl("VerificationResult", moduleDecl, isFrozen: true);
-        enumDecl.GenericParameters.Add(new GenericArgumentDecl(
-            "τ_0_0",
-            "SignedType",
-            new List<GenericParameterConformance>(),
-            new List<GenericParameterConformance>()));
-
-        var verifiedCase = CreateCase("verified");
-        verifiedCase.AssociatedValues.Add(new NamedTypeSpec("SignedType"));
-        enumDecl.Cases.Add(verifiedCase);
-        enumDecl.Cases.Add(CreateCase("invalid"));
-
-        var (csOutput, _) = EmitEnum(enumDecl, typeDatabase);
 
         // Fail closed: no constructable factory for the generic payload case (neither the resolved
         // TSignedType shape nor the AnyType shape the original sugared-name bug produced).
@@ -3397,7 +3190,7 @@ public class EnumHandlerOutputTests
         // (Action<T>, generic positions) or cast — CS0718/CS0721. It must emit as an empty
         // value enum so it is a real (int-backed) type that IS a legal type argument.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Event", moduleDecl, isFrozen: true);
         // No cases, no members — a phantom/placeholder type.
 
@@ -3418,7 +3211,7 @@ public class EnumHandlerOutputTests
         // Caseless enums with static members must emit those members, not just nested types.
         // Real example: a caseless enum with static properties like commonCountryCodes, forceModalPresentation, etc.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Constants", moduleDecl, isFrozen: true);
         // No cases — caseless enum
         enumDecl.Properties.Add(CreateStaticIntProperty("defaultTimeout", enumDecl, moduleDecl));
@@ -3440,7 +3233,7 @@ public class EnumHandlerOutputTests
         // Methods may silently fail resolution in test contexts (no full TypeDatabase),
         // but the path must not crash and the static class must still be correct.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Utils", moduleDecl, isFrozen: true);
         // No cases — caseless enum with a static method
         enumDecl.Methods.Add(CreateVoidStaticMethod("reset", enumDecl, moduleDecl));
@@ -3458,7 +3251,7 @@ public class EnumHandlerOutputTests
         // Instance members are invalid in a C# static class. While rare in practice
         // (swiftc allows them but no real library uses them), they must be filtered out.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Config", moduleDecl, isFrozen: true);
         // No cases — caseless enum
         enumDecl.Properties.Add(CreateStaticIntProperty("maxRetries", enumDecl, moduleDecl));
@@ -3477,7 +3270,7 @@ public class EnumHandlerOutputTests
     {
         // Generic caseless enums must preserve type parameters and where clauses.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Wrapper", moduleDecl, isFrozen: true);
         enumDecl.GenericParameters = new List<GenericArgumentDecl>
         {
@@ -3500,7 +3293,7 @@ public class EnumHandlerOutputTests
         // used to run after the enum was recorded as emitted, which drops a type-skip row, so the
         // enum vanished with no row. It must be reported, naming the generic ancestor.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var box = CreateEnumDecl("Box", moduleDecl, isFrozen: true);
         box.GenericParameters.Add(new GenericArgumentDecl("τ_0_0", "Value", new(), new()));
         var unit = CreateEnumDecl("Unit", moduleDecl, isFrozen: true);
@@ -3523,7 +3316,7 @@ public class EnumHandlerOutputTests
     public void Emit_NamespaceEnum_DoesNotEmitForNonZeroCaseEnum()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Direction", moduleDecl, isFrozen: true);
         enumDecl.Cases.Add(CreateCase("north"));
 
@@ -3607,21 +3400,6 @@ public class EnumHandlerOutputTests
             [name] = entry,
         };
         return AppleTypeSurfaceIndex.OverrideDefaultForTest(new AppleTypeSurfaceIndex(byFullName, byBareName));
-    }
-
-    private static ModuleDecl CreateModuleDecl(string name)
-    {
-        return new ModuleDecl
-        {
-            Name = name,
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>(),
-            Types = new List<TypeDecl>(),
-            Dependencies = new List<string>(),
-            Protocols = new List<ProtocolDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null
-        };
     }
 
     private static EnumDecl CreateEnumDecl(string name, ModuleDecl moduleDecl, bool isFrozen)
@@ -3879,13 +3657,13 @@ public class EnumHandlerOutputTests
     }
 
     [Fact]
-    public void Emit_NonFrozenStringRawValueEnum_UsesCopyMemoryInsteadOfStoreBytes()
+    public void Emit_NonFrozenRawStringEnum_CopiesNativeValuesAndCachesTheManagedCases()
     {
         // Regression test: non-frozen enums with String raw values must NOT use storeBytes
         // because Optional<Enum> with String raw values is not BitwiseCopyable in Swift 6+.
         // The wrapper must use withUnsafePointer + copyMemory instead.
         var typeDatabase = CreateTypeDatabaseWithString();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("StatusCode", moduleDecl, isFrozen: false);
         enumDecl.RawValueTypeName = "String";
         enumDecl.Cases.Add(CreateCase("active"));
@@ -3893,7 +3671,7 @@ public class EnumHandlerOutputTests
         enumDecl.Methods.Add(CreateStringRawValueInitializer(enumDecl, moduleDecl));
 
         // Context-based tracking: tests use default context (no parallelism)
-        var (_, swiftOutput) = EmitEnum(enumDecl, typeDatabase);
+        var (csOutput, swiftOutput) = EmitEnum(enumDecl, typeDatabase);
 
         // Should use withUnsafePointer + copyMemory pattern
         Assert.Contains("Swift.withUnsafePointer(to: result)", swiftOutput);
@@ -3901,6 +3679,15 @@ public class EnumHandlerOutputTests
 
         // Should NOT use storeBytes API call (BitwiseCopyable crash in Swift 6+)
         Assert.DoesNotContain(".storeBytes(of:", swiftOutput);
+
+        // Should emit Lazy<T> backing field for each case
+        Assert.Contains("private static readonly Lazy<StatusCode> _lazy_active", csOutput);
+        Assert.Contains("private static readonly Lazy<StatusCode> _lazy_inactive", csOutput);
+        // Should set _isCachedSingleton
+        Assert.Contains("_isCachedSingleton = true", csOutput);
+        // Should emit arrow property
+        Assert.Contains("public static StatusCode Active => _lazy_active.Value;", csOutput);
+        Assert.Contains("public static StatusCode Inactive => _lazy_inactive.Value;", csOutput);
     }
 
     [Fact]
@@ -3910,7 +3697,7 @@ public class EnumHandlerOutputTests
         // produce distinct SBW_*_InitWithRawValue wrapper symbols to avoid collisions.
         // Use non-frozen to keep class-based emission (frozen String enums are now C# enums).
         var typeDatabase = CreateTypeDatabaseWithString();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         // Create first nested enum: TestModule.Container1.ErrorType (non-frozen → class emission)
         var container1 = CreateStructDecl("Container1", moduleDecl);
@@ -3950,7 +3737,7 @@ public class EnumHandlerOutputTests
         // Frozen String-raw-value enums with only constructors are now emitted as C# enums
         var typeDatabase = CreateTypeDatabaseWithString();
         typeDatabase.AsyncLibraryName = "DocScanSwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("ErrorCode", moduleDecl, isFrozen: true);
         enumDecl.RawValueTypeName = "String";
         enumDecl.Cases.Add(CreateCase("unknown"));
@@ -3971,7 +3758,7 @@ public class EnumHandlerOutputTests
     {
         var typeDatabase = CreateTypeDatabaseWithString();
         typeDatabase.AsyncLibraryName = "DocScanSwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("ErrorCode", moduleDecl, isFrozen: false);
         enumDecl.RawValueTypeName = "String";
         enumDecl.Cases.Add(CreateCase("unknown"));
@@ -3991,7 +3778,7 @@ public class EnumHandlerOutputTests
     {
         // Frozen String-raw-value enums emit as C# enums with raw value conversion extensions
         var typeDatabase = CreateTypeDatabaseWithString();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("ErrorCode", moduleDecl, isFrozen: true);
         enumDecl.RawValueTypeName = "String";
         enumDecl.Cases.Add(CreateCase("unknown"));
@@ -4015,7 +3802,7 @@ public class EnumHandlerOutputTests
     {
         var typeDatabase = CreateTypeDatabaseWithString();
         // No AsyncLibraryName set — should fall back to module library path
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("ErrorCode", moduleDecl, isFrozen: false);
         enumDecl.RawValueTypeName = "String";
         enumDecl.Cases.Add(CreateCase("unknown"));
@@ -4187,50 +3974,10 @@ public class EnumHandlerOutputTests
     }
 
     [Fact]
-    public void Emit_ComplexEnum_NoFinalizer_DisposesPayload()
-    {
-        // Complex enum with associated values that need memory management → class emission.
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var enumDecl = CreateEnumDecl("Result", moduleDecl, isFrozen: false);
-        var successCase = CreateCase("success");
-        successCase.AssociatedValues.Add(new NamedTypeSpec("Swift.Int"));
-        enumDecl.Cases.Add(successCase);
-        enumDecl.Cases.Add(CreateCase("failure"));
-
-        var (csOutput, _) = EmitEnum(enumDecl, typeDatabase);
-
-        // Finding 56(b): no per-wrapper ~Result() finalizer — the payload SafeHandle releases the
-        // Swift value. The cached-singleton guard must stay (Lazy<T>-held singletons are never
-        // finalized, so Dispose must early-return for them before touching the payload).
-        Assert.DoesNotContain("~Result()", csOutput);
-        Assert.Contains("if (_isCachedSingleton) return;", csOutput);
-        Assert.Contains("_payload.Dispose();", csOutput);
-        Assert.Contains("GC.SuppressFinalize(this);", csOutput);
-    }
-
-    [Fact]
-    public void Emit_ComplexEnum_EmitsGCSuppressFinalize()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var enumDecl = CreateEnumDecl("Result", moduleDecl, isFrozen: false);
-        var successCase = CreateCase("success");
-        successCase.AssociatedValues.Add(new NamedTypeSpec("Swift.Int"));
-        enumDecl.Cases.Add(successCase);
-        enumDecl.Cases.Add(CreateCase("failure"));
-
-        var (csOutput, _) = EmitEnum(enumDecl, typeDatabase);
-
-        // Dispose should suppress finalizer
-        Assert.Contains("GC.SuppressFinalize", csOutput);
-    }
-
-    [Fact]
-    public void Emit_StringRawValueEnum_EmitsToRawValueMethod()
+    public void Emit_StringRawValueEnum_ConvertsToAndFromRawValue()
     {
         var typeDatabase = CreateTypeDatabaseWithString();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Level", moduleDecl, isFrozen: true);
         enumDecl.RawValueTypeName = "String";
         enumDecl.Cases.Add(CreateCase("low"));
@@ -4243,21 +3990,6 @@ public class EnumHandlerOutputTests
         // Must emit ToRawValue extension method, reading the raw value from Swift
         Assert.Contains("public static unsafe string ToRawValue(this Level value)", csOutput);
         Assert.Contains("PInvoke_ToRawValue(", csOutput);
-    }
-
-    [Fact]
-    public void Emit_StringRawValueEnum_EmitsFromRawValueMethod()
-    {
-        var typeDatabase = CreateTypeDatabaseWithString();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var enumDecl = CreateEnumDecl("Level", moduleDecl, isFrozen: true);
-        enumDecl.RawValueTypeName = "String";
-        enumDecl.Cases.Add(CreateCase("low"));
-        enumDecl.Cases.Add(CreateCase("high"));
-        enumDecl.Methods.Add(CreateStringRawValueInitializer(enumDecl, moduleDecl));
-
-        // Context-based tracking: tests use default context (no parallelism)
-        var (csOutput, _) = EmitEnum(enumDecl, typeDatabase);
 
         // Must emit FromRawValue extension method
         Assert.Contains("public static unsafe Level? FromRawValue(string rawValue)", csOutput);
@@ -4269,7 +4001,7 @@ public class EnumHandlerOutputTests
         // Step 3a: frozen String-raw-value enums with instance methods should be C# enums
         // Instance methods are emitted as extension methods on the C# enum.
         var typeDatabase = CreateTypeDatabaseWithString();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("LogLevel", moduleDecl, isFrozen: true);
         enumDecl.RawValueTypeName = "String";
         enumDecl.Cases.Add(CreateCase("debug"));
@@ -4325,7 +4057,7 @@ public class EnumHandlerOutputTests
     {
         // BX2: frozen String-raw-value enums with static methods → simple enum + extensions
         var typeDatabase = CreateTypeDatabaseWithString();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("LogLevel", moduleDecl, isFrozen: true);
         enumDecl.RawValueTypeName = "String";
         enumDecl.Cases.Add(CreateCase("debug"));
@@ -4373,7 +4105,7 @@ public class EnumHandlerOutputTests
     {
         // BX2: frozen String-raw-value enums with properties → simple enum + extension getters
         var typeDatabase = CreateTypeDatabaseWithString();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("LogLevel", moduleDecl, isFrozen: true);
         enumDecl.RawValueTypeName = "String";
         enumDecl.Cases.Add(CreateCase("debug"));
@@ -4440,7 +4172,7 @@ public class EnumHandlerOutputTests
         // BX2: frozen String-raw-value enums with instance methods that have unsupported
         // parameter types → emit as simple enum, skip the incompatible method
         var typeDatabase = CreateTypeDatabaseWithString();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("LogLevel", moduleDecl, isFrozen: true);
         enumDecl.RawValueTypeName = "String";
         enumDecl.Cases.Add(CreateCase("debug"));
@@ -4501,7 +4233,7 @@ public class EnumHandlerOutputTests
     {
         // BX2: instance method with unsupported return type → simple enum, method skipped
         var typeDatabase = CreateTypeDatabaseWithString();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("LogLevel", moduleDecl, isFrozen: true);
         enumDecl.RawValueTypeName = "String";
         enumDecl.Cases.Add(CreateCase("debug"));
@@ -4679,9 +4411,8 @@ public class EnumHandlerOutputTests
             SwiftTypeName.FromModuleQualifiedName($"{protocolModule}.{protocolName}"),
             new TypeRecord
             {
-                // The C# namespace of a Swift module is its module name (e.g. module Alamofire
-                // → namespace Alamofire), matching real generation — NOT a "Swift."-prefixed
-                // form. The cross-module qualification gate compares the protocol's emission
+                // The generated C# namespace uses the Swift module name directly.
+                // The cross-module qualification gate compares the protocol's emission
                 // namespace against the consuming enum's raw module name, so a spurious prefix
                 // makes a same-module reference read as cross-module.
                 CSharpTypeName = CSharpTypeName.FromNamespaceAndName(protocolModule, $"I{protocolName}"),
@@ -4725,9 +4456,8 @@ public class EnumHandlerOutputTests
             SwiftTypeName.FromModuleQualifiedName($"{protocolModule}.{protocolName}"),
             new TypeRecord
             {
-                // The C# namespace of a Swift module is its module name (e.g. module Alamofire
-                // → namespace Alamofire), matching real generation — NOT a "Swift."-prefixed
-                // form. The cross-module qualification gate compares the protocol's emission
+                // The generated C# namespace uses the Swift module name directly.
+                // The cross-module qualification gate compares the protocol's emission
                 // namespace against the consuming enum's raw module name, so a spurious prefix
                 // makes a same-module reference read as cross-module.
                 CSharpTypeName = CSharpTypeName.FromNamespaceAndName(protocolModule, $"I{protocolName}"),
@@ -4749,7 +4479,7 @@ public class EnumHandlerOutputTests
     public void Emit_TryGetWithSelfRequirementExistential_DegradesInsteadOfDanglingProxy(
         TypeRecordFlags selfOrAssociatedFlag)
     {
-        // The Moya `Task.requestJSONEncodable(any Encodable)` shape. `Encodable` carries an
+        // The `Task.requestJSONEncodable(any Encodable)` shape. `Encodable` carries an
         // associated-type/Self requirement, so ProtocolProxyEmitter.EmitProxyClass emits NO
         // `EncodableProxy` class and GetPublicExistentialType degrades the TryGet out-parameter to
         // `object`. But the payload still has a Kind=Protocol TypeRecord, so AllProtocolsHaveTypeRecords
@@ -4760,7 +4490,7 @@ public class EnumHandlerOutputTests
         // in-module suppressed proxy does.
         var typeDatabase = CreateTypeDatabaseWithSelfRequirementProtocol(
             "TestModule", "Encodable", selfOrAssociatedFlag);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Task", moduleDecl, isFrozen: true);
 
         var jsonCase = CreateCase("requestJSONEncodable");
@@ -4797,7 +4527,7 @@ public class EnumHandlerOutputTests
     {
         var typeDatabase = CreateTypeDatabaseWithSelfRequirementProtocol(
             "TestModule", "Encodable", selfOrAssociatedFlag);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Task", moduleDecl, isFrozen: true);
 
         var jsonCase = CreateCase("requestJSONEncodable");
@@ -4829,7 +4559,7 @@ public class EnumHandlerOutputTests
         var typeDatabase = CreateTypeDatabaseWithSelfRequirementProtocol(
             "TestModule", "Encodable", selfOrAssociatedFlag);
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Task", moduleDecl, isFrozen: false);
 
         var jsonCase = CreateCase("requestJSONEncodable");
@@ -4852,7 +4582,7 @@ public class EnumHandlerOutputTests
     {
         // Register ImageProcessing as a known protocol
         var typeDatabase = CreateTypeDatabaseWithProtocol("TestModule", "ImageProcessing");
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         // xcframework mode: an existential payload is prepared only by the @_cdecl case factory.
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
         var enumDecl = CreateEnumDecl("ImageError", moduleDecl, isFrozen: true);
@@ -4905,7 +4635,7 @@ public class EnumHandlerOutputTests
             });
         }
         typeDatabase.AddModuleDatabase(markerModule);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
         var enumDecl = CreateEnumDecl("TaggedError", moduleDecl, isFrozen: true);
         var failedCase = CreateCase("failed");
@@ -4929,7 +4659,7 @@ public class EnumHandlerOutputTests
     {
         // Swift.Error is a well-known protocol → maps to Swift.Foundation.AnyError (not ExistentialContainer1)
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("LoadError", moduleDecl, isFrozen: true);
 
         var failedCase = CreateCase("failed");
@@ -4959,7 +4689,7 @@ public class EnumHandlerOutputTests
         // projected to `object`. The SwiftDraw `invalidAttribute(value: any Sendable)` shape used to
         // construct a `SendableProxy` no emitter writes (CS0246).
         var typeDatabase = CreateTypeDatabaseWithString();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("ParseError", moduleDecl, isFrozen: true);
 
         var valueCase = CreateCase("invalid");
@@ -4985,7 +4715,7 @@ public class EnumHandlerOutputTests
         // describe the element as the zero-witness existential. Counting the marker protocol asked
         // for a one-witness container, whose layout is a word wider than the payload.
         var typeDatabase = CreateTypeDatabaseWithString();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("ParseError", moduleDecl, isFrozen: true);
 
         var attributeCase = CreateCase("invalidAttribute");
@@ -5013,7 +4743,7 @@ public class EnumHandlerOutputTests
         // layout. A cast to ISwiftExistentialConvertible would throw for every boxed C# value.
         var typeDatabase = CreateTypeDatabaseWithString();
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("ParseError", moduleDecl, isFrozen: false);
 
         var valueCase = CreateCase("invalid");
@@ -5036,7 +4766,7 @@ public class EnumHandlerOutputTests
     {
         // Register protocol so we get interface types
         var typeDatabase = CreateTypeDatabaseWithProtocol("TestModule", "ImageDecoding");
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("DecodeResult", moduleDecl, isFrozen: true);
 
         var decodedCase = CreateCase("decoded");
@@ -5058,7 +4788,7 @@ public class EnumHandlerOutputTests
     {
         // One known protocol, one well-known stdlib protocol in a tuple
         var typeDatabase = CreateTypeDatabaseWithProtocol("TestModule", "ImageProcessing");
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("PipelineError", moduleDecl, isFrozen: true);
 
         var failedCase = CreateCase("failed");
@@ -5085,24 +4815,6 @@ public class EnumHandlerOutputTests
     /// A case constructor hands Swift the pointer its associated value's wrapper owns. Reading it
     /// is the wrapper's last use, so the wrapper is held until the constructor call has returned.
     /// </summary>
-    [Fact]
-    public void Emit_EnumCaseWithNonFrozenStructParam_HoldsTheValueUntilTheCallReturns()
-    {
-        var typeDatabase = CreateTypeDatabaseWithNonFrozenStruct();
-        var moduleDecl = CreateModuleDecl("ImagePipeline");
-        var enumDecl = CreateEnumDecl("ImageError", moduleDecl, isFrozen: false);
-        var failedCase = CreateCase("failed");
-        failedCase.AssociatedValues.Add(new NamedTypeSpec("ImagePipeline.ImageResponse"));
-        enumDecl.Cases.Add(failedCase);
-        enumDecl.Cases.Add(CreateCase("none"));
-
-        var (csOutput, _) = EmitEnum(enumDecl, typeDatabase);
-
-        var read = System.Text.RegularExpressions.Regex.Match(csOutput, @"(\w+)\.Payload\.DangerousGetHandle\(\)");
-        Assert.True(read.Success, csOutput);
-        BorrowedOwnerAssert.HeldAfter(csOutput, read.Value, read.Groups[1].Value);
-    }
-
     /// <summary>
     /// An optional associated value crosses as the pointer its wrapper owns, or null. The
     /// argument is held until the case constructor call has returned, as a non-optional one is.
@@ -5123,7 +4835,7 @@ public class EnumHandlerOutputTests
             })
         });
         typeDatabase.AsyncLibraryName = "/tmp/ImagePipelineWrapper.dylib";
-        var moduleDecl = CreateModuleDecl("ImagePipeline");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("ImagePipeline");
         var enumDecl = CreateEnumDecl("ImageError", moduleDecl, isFrozen: false);
         var failedCase = CreateCase("failed");
         failedCase.AssociatedValues.Add(new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("ImagePipeline.ImageResponse")));
@@ -5138,11 +4850,11 @@ public class EnumHandlerOutputTests
     }
 
     [Fact]
-    public void Emit_EnumCaseWithNonFrozenStructParam_UsesIntPtrAndPayloadExtract()
+    public void Emit_NonFrozenStructPayload_PreservesTheBorrowAndDestroysTheEnumCopy()
     {
         // Non-frozen struct as enum case associated value → P/Invoke uses IntPtr + .Payload.DangerousGetHandle()
         var typeDatabase = CreateTypeDatabaseWithNonFrozenStruct();
-        var moduleDecl = CreateModuleDecl("ImagePipeline");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("ImagePipeline");
         var enumDecl = CreateEnumDecl("ImageError", moduleDecl, isFrozen: false);
         var failedCase = CreateCase("failed");
         failedCase.AssociatedValues.Add(new NamedTypeSpec("ImagePipeline.ImageResponse"));
@@ -5158,33 +4870,16 @@ public class EnumHandlerOutputTests
         // P/Invoke declaration should use IntPtr, not ImageResponse
         Assert.Contains("PInvoke_Failed(SwiftIndirectResult", csOutput);
         Assert.DoesNotContain("PInvoke_Failed(SwiftIndirectResult result, ImagePipeline.ImageResponse", csOutput);
-    }
-
-    [Fact]
-    public void Emit_TryGetWithWrapperBackedPayload_ReleasesTheEnumCopysPayloadReference()
-    {
-        // TryGet takes an owned +1 of the whole enum (InitializeWithCopy into the stackalloc
-        // buffer) and DestructiveProjectEnumData's it down to the bare payload. A wrapper-backed
-        // payload (non-frozen struct here) is then COPIED again into a heap buffer that the
-        // returned wrapper owns — so the buffer's own +1 is nobody's after the call and the
-        // stackalloc is never value-witness-destroyed. Balancing it is what keeps a class
-        // reachable from the payload deallocating: without the release, every TryGet call orphans
-        // one retain and the object survives even though every Dispose runs.
-        var typeDatabase = CreateTypeDatabaseWithNonFrozenStruct();
-        var moduleDecl = CreateModuleDecl("ImagePipeline");
-        var enumDecl = CreateEnumDecl("ImageError", moduleDecl, isFrozen: false);
-        var failedCase = CreateCase("failed");
-        failedCase.AssociatedValues.Add(new NamedTypeSpec("ImagePipeline.ImageResponse"));
-        enumDecl.Cases.Add(failedCase);
-        enumDecl.Cases.Add(CreateCase("none"));
-
-        var (csOutput, _) = EmitEnum(enumDecl, typeDatabase);
 
         // The runtime's copy of the payload, which the returned wrapper owns…
         Assert.Contains("MarshalExtractedPayloadValue<", csOutput);
         Assert.Contains(">(enumCopy, _value_meta.Size)", csOutput);
         // …and the matching release of the source the copy was taken from.
         Assert.Contains("Destroy(enumCopy, _value_meta)", csOutput);
+
+        var read = System.Text.RegularExpressions.Regex.Match(csOutput, @"(\w+)\.Payload\.DangerousGetHandle\(\)");
+        Assert.True(read.Success, csOutput);
+        BorrowedOwnerAssert.HeldAfter(csOutput, read.Value, read.Groups[1].Value);
     }
 
     [Fact]
@@ -5198,7 +4893,7 @@ public class EnumHandlerOutputTests
         // exactly as in the single-payload case, and destroying the whole enum copy instead would
         // over-release whichever sibling had already handed its +1 to a wrapper.
         var typeDatabase = CreateTypeDatabaseWithNonFrozenStruct();
-        var moduleDecl = CreateModuleDecl("ImagePipeline");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("ImagePipeline");
         var enumDecl = CreateEnumDecl("ImageError", moduleDecl, isFrozen: false);
         var failedCase = CreateCase("failed");
         // (wrapper-backed struct, trivial Int): one element on the copying arm, one owning nothing.
@@ -5230,7 +4925,7 @@ public class EnumHandlerOutputTests
         // caller is still holding. The release therefore belongs to the copying arm only, not to
         // the end of TryGet.
         var typeDatabase = CreateTypeDatabaseWithCrossModuleClass();
-        var moduleDecl = CreateModuleDecl("Lib");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("Lib");
         var enumDecl = CreateEnumDecl("CrossModResult", moduleDecl, isFrozen: false);
         var completedCase = CreateCase("completed");
         completedCase.AssociatedValues.Add(new NamedTypeSpec("Dep.ForeignClass") { TypeLabel = "payload" });
@@ -5254,7 +4949,7 @@ public class EnumHandlerOutputTests
         // test locks the cross-module class-payload code path so the TypeDatabase lookup,
         // projection, and guard wiring stay symmetric.
         var typeDatabase = CreateTypeDatabaseWithCrossModuleClass();
-        var moduleDecl = CreateModuleDecl("Lib");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("Lib");
         var enumDecl = CreateEnumDecl("CrossModResult", moduleDecl, isFrozen: false);
 
         var completedCase = CreateCase("completed");
@@ -5294,7 +4989,7 @@ public class EnumHandlerOutputTests
         // where the payload is a `@frozen` struct must round-trip through factory + extractor with
         // the foreign struct's namespace preserved.
         var typeDatabase = CreateTypeDatabaseWithCrossModuleFrozenStruct();
-        var moduleDecl = CreateModuleDecl("Lib");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("Lib");
         var enumDecl = CreateEnumDecl("CrossModFrozenResult", moduleDecl, isFrozen: false);
 
         var completedCase = CreateCase("completed");
@@ -5322,7 +5017,7 @@ public class EnumHandlerOutputTests
         // through the `SwiftSafeHandle<T>` + `InitializeWithCopy` heap path with the foreign namespace
         // preserved.
         var typeDatabase = CreateTypeDatabaseWithCrossModuleNonFrozenStruct();
-        var moduleDecl = CreateModuleDecl("Lib");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("Lib");
         var enumDecl = CreateEnumDecl("CrossModNonFrozenResult", moduleDecl, isFrozen: false);
 
         var completedCase = CreateCase("completed");
@@ -5345,7 +5040,7 @@ public class EnumHandlerOutputTests
     }
 
     [Fact]
-    public void Emit_EnumCaseWithTupleContainingAnyType_UsesIntPtrAndPayloadExtractForUnknownElement()
+    public void Emit_TupleWithUnknownElement_PassesItsOpaquePointerAndWithholdsTryGet()
     {
         // Tuple associated value where one element is unknown → resolves to AnyType (Kind=Protocol).
         // GetPInvokeArgument recurses into each tuple element; the unknown element hits the AnyType
@@ -5354,7 +5049,7 @@ public class EnumHandlerOutputTests
         var animationModule = new ModuleTypeDatabase("VectorAnimation", "/tmp/VectorAnimation.dylib");
         typeDatabase.AddModuleDatabase(animationModule);
 
-        var moduleDecl = CreateModuleDecl("VectorAnimation");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("VectorAnimation");
         var enumDecl = CreateEnumDecl("AnimationResult", moduleDecl, isFrozen: false);
         var dataCase = CreateCase("data");
         // Tuple: (Int, UnknownType) — Int is registered, UnknownType resolves to AnyType
@@ -5374,6 +5069,11 @@ public class EnumHandlerOutputTests
         Assert.Contains("value.Item2.Payload.DangerousGetHandle()", csOutput);
         // The AnyType class name should NOT appear in the P/Invoke ValueTuple
         Assert.DoesNotContain("ValueTuple<long, Swift.AnyType>", csOutput);
+
+        // TryGet must NOT be emitted for the tuple-with-AnyType case
+        Assert.DoesNotContain("TryGetData(", csOutput);
+        // The dangerous extraction signature must not appear
+        Assert.DoesNotContain("out Swift.AnyType", csOutput);
     }
 
     [Fact]
@@ -5387,7 +5087,7 @@ public class EnumHandlerOutputTests
         var animationModule = new ModuleTypeDatabase("VectorAnimation", "/tmp/VectorAnimation.dylib");
         typeDatabase.AddModuleDatabase(animationModule);
 
-        var moduleDecl = CreateModuleDecl("VectorAnimation");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("VectorAnimation");
         var enumDecl = CreateEnumDecl("AnimationResult", moduleDecl, isFrozen: false);
         var dataCase = CreateCase("data");
         // Single payload: UnknownType resolves to AnyType (module exists, type unregistered)
@@ -5406,42 +5106,11 @@ public class EnumHandlerOutputTests
     }
 
     [Fact]
-    public void Emit_EnumCaseWithTupleContainingAnyType_SkipsTryGetMethod()
-    {
-        // Companion to Emit_EnumCaseWithTupleContainingAnyType_UsesIntPtrAndPayloadExtractForUnknownElement:
-        // the construction (factory) path emits, but the extraction (TryGet) path must skip.
-        // EnumHandler.CaseInspection.cs:312 catches direct AnyType inside any tuple element —
-        // NewFromPayload would wrap the source pointer in SwiftSafeHandle<AnyType>, and the
-        // dispose path would NativeMemory.Free that pointer (stackalloc'd enumCopy → invalid free).
-        var typeDatabase = CreateTypeDatabase();
-        var animationModule = new ModuleTypeDatabase("VectorAnimation", "/tmp/VectorAnimation.dylib");
-        typeDatabase.AddModuleDatabase(animationModule);
-
-        var moduleDecl = CreateModuleDecl("VectorAnimation");
-        var enumDecl = CreateEnumDecl("AnimationResult", moduleDecl, isFrozen: false);
-        var dataCase = CreateCase("data");
-        dataCase.AssociatedValues.Add(new TupleTypeSpec(new List<TypeSpec>
-        {
-            new NamedTypeSpec("Swift.Int"),
-            new NamedTypeSpec("VectorAnimation.UnknownType")
-        }));
-        enumDecl.Cases.Add(dataCase);
-        enumDecl.Cases.Add(CreateCase("none"));
-
-        var (csOutput, _) = EmitEnum(enumDecl, typeDatabase);
-
-        // TryGet must NOT be emitted for the tuple-with-AnyType case
-        Assert.DoesNotContain("TryGetData(", csOutput);
-        // The dangerous extraction signature must not appear
-        Assert.DoesNotContain("out Swift.AnyType", csOutput);
-    }
-
-    [Fact]
     public void Emit_MultiProtocolCompositionWithUnregistered_KeepsExistentialContainer()
     {
         // 2-protocol composition but only one protocol is registered
         var typeDatabase = CreateTypeDatabaseWithProtocol("TestModule", "ImageProcessing");
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         // xcframework mode: an existential payload is prepared only by the @_cdecl case factory.
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
         var enumDecl = CreateEnumDecl("MixedError", moduleDecl, isFrozen: true);
@@ -5470,7 +5139,7 @@ public class EnumHandlerOutputTests
         // Tuple: (SwiftString, known protocol). The tuple payload declines the @_cdecl case
         // factory, which leaves only the direct path for its existential element.
         var typeDatabase = CreateTypeDatabaseWithStringAndProtocol("TestModule", "ImageProcessing");
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         // xcframework mode: an existential payload is prepared only by the @_cdecl case factory.
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
         var enumDecl = CreateEnumDecl("FilterError", moduleDecl, isFrozen: true);
@@ -5498,31 +5167,29 @@ public class EnumHandlerOutputTests
     [Fact]
     public void Emit_EnumCaseWithCrossModuleExistential_QualifiesInterfaceInFactoryAndTryGet()
     {
-        // Moya sibling-reference regression: an enum case whose associated value is an
-        // existential protocol declared in a SIBLING module (e.g. Moya's Task.requestParameters
-        // carrying `any ParameterEncoding` from Alamofire) must emit the MODULE-QUALIFIED
-        // C# interface name in both the case-factory parameter and the TryGet out-parameter.
+        // Task.requestParameters carries `any ParameterEncoding` from a sibling module.
+        // Both the case factory and the TryGet out-parameter require the qualified interface.
         // Before the fix, GetPublicCSharpTypeNameForEnumCase built its ExistentialHandler
         // without CurrentModuleName, so GetPublicExistentialType's cross-module qualification
         // never fired and the bare `IParameterEncoding` leaked — unresolvable (CS0246) in the
         // consuming package.
-        var typeDatabase = CreateTypeDatabaseWithStringAndProtocol("Alamofire", "ParameterEncoding");
+        var typeDatabase = CreateTypeDatabaseWithStringAndProtocol("EncodingModule", "ParameterEncoding");
         // Register the enum's own (consuming) module so the emitter can resolve its library path.
-        typeDatabase.AddModuleDatabase(new ModuleTypeDatabase("Moya", "/tmp/Moya.dylib"));
-        var moduleDecl = CreateModuleDecl("Moya");
+        typeDatabase.AddModuleDatabase(new ModuleTypeDatabase("RequestModule", "/tmp/RequestModule.dylib"));
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("RequestModule");
         var enumDecl = CreateEnumDecl("Task", moduleDecl, isFrozen: false);
 
         var requestParametersCase = CreateCase("requestParameters");
         requestParametersCase.AssociatedValues.Add(
-            new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Alamofire.ParameterEncoding") }));
+            new ProtocolListTypeSpec(new[] { new NamedTypeSpec("EncodingModule.ParameterEncoding") }));
         enumDecl.Cases.Add(requestParametersCase);
         enumDecl.Cases.Add(CreateCase("none"));
 
         var (csOutput, _) = EmitEnum(enumDecl, typeDatabase);
 
-        // The sibling protocol's C# interface lives in the Alamofire namespace. The factory
+        // The sibling protocol's C# interface lives in the EncodingModule namespace. The factory
         // parameter and the TryGet out-param must reference it module-qualified, not bare.
-        Assert.Contains("Alamofire.IParameterEncoding", csOutput);
+        Assert.Contains("EncodingModule.IParameterEncoding", csOutput);
         // Regression guard: the bare, unqualified interface must NOT appear in the factory
         // parameter position or the TryGet out-parameter position (the exact CS0246 shape).
         Assert.DoesNotContain("(IParameterEncoding ", csOutput);
@@ -5535,8 +5202,8 @@ public class EnumHandlerOutputTests
         // The TryGet BODY wraps the extracted container in the sibling protocol's PROXY class,
         // which lives in the sibling's `{Module}.SwiftInterop` namespace (not `using`-imported by
         // the consumer). A bare `new ParameterEncodingProxy(...)` is CS0246 — the TryGet arm of
-        // the family. It must be dotted (`Alamofire.SwiftInterop.ParameterEncodingProxy`).
-        Assert.Contains("new Alamofire.SwiftInterop.ParameterEncodingProxy(", csOutput);
+        // the family. It must be dotted (`EncodingModule.SwiftInterop.ParameterEncodingProxy`).
+        Assert.Contains("new EncodingModule.SwiftInterop.ParameterEncodingProxy(", csOutput);
         Assert.DoesNotContain("new ParameterEncodingProxy(", csOutput);
     }
 
@@ -5545,7 +5212,7 @@ public class EnumHandlerOutputTests
     {
         // Standalone SwiftString (not in a tuple) → public API should use "string"
         var typeDatabase = CreateTypeDatabaseWithString();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Message", moduleDecl, isFrozen: true);
 
         var textCase = CreateCase("text");
@@ -5566,37 +5233,12 @@ public class EnumHandlerOutputTests
     }
 
     [Fact]
-    public void Emit_ImmutableRawRepresentableEnum_EmitsLazyCachedCaseProperties()
-    {
-        // Step 3c: immutable class-based enums should cache case properties via Lazy<T>
-        var typeDatabase = CreateTypeDatabaseWithString();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var enumDecl = CreateEnumDecl("StatusCode", moduleDecl, isFrozen: false);
-        enumDecl.RawValueTypeName = "String";
-        enumDecl.Cases.Add(CreateCase("active"));
-        enumDecl.Cases.Add(CreateCase("inactive"));
-        enumDecl.Methods.Add(CreateStringRawValueInitializer(enumDecl, moduleDecl));
-
-        // Context-based tracking: tests use default context (no parallelism)
-        var (csOutput, _) = EmitEnum(enumDecl, typeDatabase);
-
-        // Should emit Lazy<T> backing field for each case
-        Assert.Contains("private static readonly Lazy<StatusCode> _lazy_active", csOutput);
-        Assert.Contains("private static readonly Lazy<StatusCode> _lazy_inactive", csOutput);
-        // Should set _isCachedSingleton
-        Assert.Contains("_isCachedSingleton = true", csOutput);
-        // Should emit arrow property
-        Assert.Contains("public static StatusCode Active => _lazy_active.Value;", csOutput);
-        Assert.Contains("public static StatusCode Inactive => _lazy_inactive.Value;", csOutput);
-    }
-
-    [Fact]
     public void Emit_ImmutableTagBasedEnum_EmitsLazyCachedCaseProperties()
     {
         // Step 3c: immutable non-RawRepresentable class-based enums should also cache.
         // Uses a payload case to keep it class-based (step 3b makes bare no-payload enums C# enums).
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Status", moduleDecl, isFrozen: false);
         var dataCase = CreateCase("data");
         dataCase.AssociatedValues.Add(new NamedTypeSpec("Swift.Int"));
@@ -5621,7 +5263,7 @@ public class EnumHandlerOutputTests
         // Step 3c: enums with mutating methods must NOT cache (mutation poisoning).
         // Uses a payload case to keep it class-based (step 3b makes bare no-payload enums C# enums).
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Status", moduleDecl, isFrozen: false);
         var dataCase = CreateCase("data");
         dataCase.AssociatedValues.Add(new NamedTypeSpec("Swift.Int"));
@@ -5673,7 +5315,7 @@ public class EnumHandlerOutputTests
     {
         // Step 3c: enums with writable instance properties must NOT cache (mutation poisoning)
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Status", moduleDecl, isFrozen: false);
         enumDecl.Cases.Add(CreateCase("active"));
         enumDecl.Cases.Add(CreateCase("inactive"));
@@ -5775,7 +5417,7 @@ public class EnumHandlerOutputTests
         // Step 3c: all class-based enums should emit _isCachedSingleton field and disposal guard.
         // Uses a payload case to keep it class-based (step 3b makes bare no-payload enums C# enums).
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Status", moduleDecl, isFrozen: false);
         var dataCase = CreateCase("data");
         dataCase.AssociatedValues.Add(new NamedTypeSpec("Swift.Int"));
@@ -5836,9 +5478,8 @@ public class EnumHandlerOutputTests
             SwiftTypeName.FromModuleQualifiedName($"{protocolModule}.{protocolName}"),
             new TypeRecord
             {
-                // The C# namespace of a Swift module is its module name (e.g. module Alamofire
-                // → namespace Alamofire), matching real generation — NOT a "Swift."-prefixed
-                // form. The cross-module qualification gate compares the protocol's emission
+                // The generated C# namespace uses the Swift module name directly.
+                // The cross-module qualification gate compares the protocol's emission
                 // namespace against the consuming enum's raw module name, so a spurious prefix
                 // makes a same-module reference read as cross-module.
                 CSharpTypeName = CSharpTypeName.FromNamespaceAndName(protocolModule, $"I{protocolName}"),
@@ -5875,7 +5516,7 @@ public class EnumHandlerOutputTests
             });
         typeDatabase.AddModuleDatabase(foundationModule);
 
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("WebSocketEvent", moduleDecl, isFrozen: false);
         var disconnectedCase = CreateCase("disconnected");
         // Tuple: (CloseCode, Int) — CloseCode is a simple enum
@@ -5914,7 +5555,7 @@ public class EnumHandlerOutputTests
             });
         typeDatabase.AddModuleDatabase(testModule2);
 
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Container", moduleDecl, isFrozen: false);
         var dataCase = CreateCase("data");
         dataCase.AssociatedValues.Add(new TupleTypeSpec(new List<TypeSpec>
@@ -5972,7 +5613,7 @@ public class EnumHandlerOutputTests
         if (recordModule != "OwnModule")
             typeDatabase.AddModuleDatabase(new ModuleTypeDatabase("OwnModule", "/tmp/OwnModule.dylib"));
 
-        var moduleDecl = CreateModuleDecl("OwnModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("OwnModule");
         if (recordName == "Ext.Code")
         {
             // The parse keeps an extension of a foreign enum under the foreign name, not @objc.
@@ -6053,7 +5694,7 @@ public class EnumHandlerOutputTests
         typeDatabase.AddModuleDatabase(enumModule);
         typeDatabase.AddModuleDatabase(new ModuleTypeDatabase("OwnModule", "/tmp/OwnModule.dylib"));
 
-        var moduleDecl = CreateModuleDecl("OwnModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("OwnModule");
         var enumDecl = CreateEnumDecl("Outcome", moduleDecl, isFrozen: false);
         var failed = CreateCase("failed");
         failed.AssociatedValues.Add(inTuple
@@ -6082,7 +5723,7 @@ public class EnumHandlerOutputTests
         // in FromRawValue signatures (not fall through to the Swift name).
         // Reproduces: an enum with CGFloat raw value.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("RotationMode", moduleDecl, isFrozen: false);
         enumDecl.RawValueTypeName = swiftRawType;
         enumDecl.Cases.Add(CreateCase("auto"));
@@ -6100,14 +5741,14 @@ public class EnumHandlerOutputTests
     [InlineData("Double", "double")]
     [InlineData("CGFloat", "double")]
     [InlineData("Float", "float")]
-    public void Emit_NonStringRawValueEnum_UsesCaseByIndexWhenWrapperLibAvailable(string swiftRawType, string expectedCSharpType)
+    public void Emit_NonFrozenBlittableRawValueEnum_WrapperConstructsCasesAndRawValues(string swiftRawType, string expectedCSharpType)
     {
         // ABI JSON lacks actual raw values, so ordinal-based FromRawValue(i) fails
         // for enums with non-sequential raw values (e.g., Unit: TimeInterval where seconds=1).
         // When a wrapper library is available, CaseByIndex constructs cases directly.
         var typeDatabase = CreateTypeDatabase();
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Unit", moduleDecl, isFrozen: false);
         enumDecl.RawValueTypeName = swiftRawType;
         enumDecl.Cases.Add(CreateCase("seconds"));
@@ -6130,28 +5771,6 @@ public class EnumHandlerOutputTests
         Assert.Contains("SBW_TestModule_Unit_CaseByIndex", swiftOutput);
         Assert.Contains("case 0: value = .seconds", swiftOutput);
         Assert.Contains("case 1: value = .milliseconds", swiftOutput);
-    }
-
-    [Theory]
-    [InlineData("Double", "double")]
-    [InlineData("Float", "float")]
-    [InlineData("CGFloat", "double")]
-    public void Emit_NonFrozenBlittableRawValueEnum_EmitsCdeclWrapper(string swiftRawType, string expectedCSharpType)
-    {
-        // Non-frozen blittable enum init(rawValue:) must use @_cdecl wrapper to avoid
-        // CallConvSwift + SwiftIndirectResult crash on Mono JIT.
-        // Integral raw types (Int, UInt, etc.) are not tested here — they emit as C# enum value types
-        // via EmitSimpleEnum which doesn't use the class-based RawRepresentable path.
-        var typeDatabase = CreateTypeDatabase();
-        typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var enumDecl = CreateEnumDecl("Unit", moduleDecl, isFrozen: false);
-        enumDecl.RawValueTypeName = swiftRawType;
-        enumDecl.Cases.Add(CreateCase("seconds"));
-        enumDecl.Cases.Add(CreateCase("milliseconds"));
-        enumDecl.Methods.Add(CreateTypedRawValueInitializer(enumDecl, moduleDecl, $"Swift.{swiftRawType}"));
-
-        var (csOutput, swiftOutput) = EmitEnum(enumDecl, typeDatabase);
 
         // Swift wrapper must emit @_cdecl function for init(rawValue:)
         Assert.Contains("@_cdecl(\"SBW_TestModule_Unit_InitWithRawValue\")", swiftOutput);
@@ -6170,12 +5789,12 @@ public class EnumHandlerOutputTests
     }
 
     [Fact]
-    public void Emit_NonFrozenBlittableRawValueEnum_NoWrapperWithoutWrapperLib()
+    public void Emit_NonFrozenBlittableRawValueEnum_WithoutWrapperUsesDirectRawValueAndOrdinals()
     {
         // Without wrapper library, non-frozen blittable enum falls back to direct P/Invoke
         var typeDatabase = CreateTypeDatabase();
         // AsyncLibraryName NOT set — no wrapper lib
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Unit", moduleDecl, isFrozen: false);
         enumDecl.RawValueTypeName = "Double";
         enumDecl.Cases.Add(CreateCase("seconds"));
@@ -6188,22 +5807,6 @@ public class EnumHandlerOutputTests
         Assert.DoesNotContain("SBW_TestModule_Unit_InitWithRawValue", swiftOutput);
         // Falls back to direct SwiftIndirectResult P/Invoke
         Assert.Contains("SwiftIndirectResult", csOutput);
-    }
-
-    [Fact]
-    public void Emit_NonStringRawValueEnum_FallsBackToOrdinalWithoutWrapperLib()
-    {
-        // Without wrapper library (manual mode), non-string enums fall back to FromRawValue(ordinal)
-        var typeDatabase = CreateTypeDatabase();
-        // AsyncLibraryName NOT set — simulates manual mode
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var enumDecl = CreateEnumDecl("Unit", moduleDecl, isFrozen: false);
-        enumDecl.RawValueTypeName = "Double";
-        enumDecl.Cases.Add(CreateCase("seconds"));
-        enumDecl.Cases.Add(CreateCase("milliseconds"));
-        enumDecl.Methods.Add(CreateTypedRawValueInitializer(enumDecl, moduleDecl, "Swift.Double"));
-
-        var (csOutput, _) = EmitEnum(enumDecl, typeDatabase);
 
         // Without wrapper library, falls back to ordinal-based FromRawValue
         Assert.Contains("FromRawValue(0)", csOutput);
@@ -6215,7 +5818,7 @@ public class EnumHandlerOutputTests
     {
         // CGFloat is not integral — must NOT emit as C# enum value type
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("RotationMode", moduleDecl, isFrozen: true);
         enumDecl.RawValueTypeName = "CGFloat";
         enumDecl.Cases.Add(CreateCase("auto"));
@@ -6236,7 +5839,7 @@ public class EnumHandlerOutputTests
     public void CanSafelyEmitAsSimpleEnum_WithIncompatibleInstanceMethod_ReturnsTrue()
     {
         // BX2: Incompatible instance methods are skipped, not blocking
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Direction", moduleDecl, isFrozen: false);
         enumDecl.Cases.Add(CreateCase("north"));
         // Add method with unsupported param type (Hasher)
@@ -6259,26 +5862,47 @@ public class EnumHandlerOutputTests
     }
 
     [Fact]
-    public void Emit_SimpleEnumWithIntProperty_EmitsExtensionGetMethod()
+    public void Emit_FrozenSimpleEnum_ProjectsMembersAndTheirWrapperCalls()
     {
-        // BX2: Int-returning instance property → GetPriority extension + Swift wrapper + P/Invoke
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Status", moduleDecl, isFrozen: true);
         enumDecl.Cases.Add(CreateCase("active"));
         enumDecl.Cases.Add(CreateCase("inactive"));
         enumDecl.Properties.Add(CreateInstanceIntProperty("priority", enumDecl, moduleDecl));
+        enumDecl.Properties.Add(CreateInstanceStringProperty("label", enumDecl, moduleDecl));
+        enumDecl.Properties.Add(CreateStaticIntProperty("count", enumDecl, moduleDecl));
+        enumDecl.Methods.Add(CreateStaticMethod("defaultStatus", enumDecl, moduleDecl));
+        enumDecl.Methods.Add(CreateStaticMethodWithEnumParam("isValid", enumDecl, moduleDecl));
 
         var (csOutput, swiftOutput) = EmitEnum(enumDecl, typeDatabase);
 
         Assert.Contains("public enum Status : int", csOutput);
-        Assert.Contains("GetPriority(this Status self)", csOutput);
-        Assert.Contains("PInvoke_GetPriority((int)self)", csOutput);
-        Assert.Contains("LibraryImport(", csOutput);
-        Assert.Contains("EntryPoint =", csOutput);
-        // Swift wrapper
-        Assert.Contains("_sbw_Status_get_priority", swiftOutput);
-        Assert.Contains("value.priority", swiftOutput);
+        var extensions = GetStatusExtensions(csOutput);
+        var priority = GetExtensionMethod(extensions, "GetPriority");
+        Assert.Contains("GetPriority(this Status self)", priority);
+        Assert.Contains("PInvoke_GetPriority((int)self)", priority);
+        var priorityImport = GetExtensionMethod(extensions, "PInvoke_GetPriority");
+        Assert.Contains("LibraryImport(", priorityImport);
+        Assert.Contains("EntryPoint =", priorityImport);
+        Assert.Contains("value.priority", GetSwiftWrapper(swiftOutput, "_sbw_Status_get_priority"));
+
+        var label = GetExtensionMethod(extensions, "GetLabel");
+        Assert.Contains("GetLabel(this Status self)", label);
+        Assert.Contains("Utf8Slice", label);
+        Assert.Contains("Encoding.UTF8.GetString", label);
+        Assert.Contains("PInvoke_SBW_Free", label);
+        var labelWrapper = GetSwiftWrapper(swiftOutput, "_sbw_Status_get_label");
+        Assert.Contains("SBW_Utf8Slice", labelWrapper);
+        Assert.Contains("UnsafeMutableRawPointer", labelWrapper);
+
+        var defaultStatus = GetExtensionMethod(extensions, "DefaultStatus");
+        Assert.Contains("public static Status DefaultStatus()", defaultStatus);
+        Assert.Contains("(Status)PInvoke_DefaultStatus()", defaultStatus);
+        var isValid = GetExtensionMethod(extensions, "IsValid");
+        Assert.Contains("IsValid(Status", isValid);
+        Assert.Contains("(int)value", isValid);
+        Assert.Contains("Count => PInvoke_GetCount()", GetExtensionProperty(extensions, "Count"));
     }
 
     [Fact]
@@ -6291,7 +5915,7 @@ public class EnumHandlerOutputTests
         // integer-raw-value coverage (where the scalar IS the Swift raw value) lives in the
         // Emit_IntRawValueEnum_* tests below.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Status", moduleDecl, isFrozen: true);
         enumDecl.RawValueTypeName = "Int32";
         enumDecl.Cases.Add(CreateCase("success"));
@@ -6321,7 +5945,7 @@ public class EnumHandlerOutputTests
         // scalar is Swift's auto-increment (0,1,2...); explicit integer-raw-value coverage
         // (where the scalar IS the Swift raw value) lives in the Emit_IntRawValueEnum_* tests below.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Status", moduleDecl, isFrozen: true);
         enumDecl.RawValueTypeName = "Int32";
         enumDecl.Cases.Add(CreateCase("success"));
@@ -6342,34 +5966,11 @@ public class EnumHandlerOutputTests
     }
 
     [Fact]
-    public void Emit_SimpleEnumWithStringProperty_EmitsUtf8SliceMarshalling()
-    {
-        // BX2: String-returning property → Utf8Slice pattern + free function
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var enumDecl = CreateEnumDecl("Status", moduleDecl, isFrozen: true);
-        enumDecl.Cases.Add(CreateCase("active"));
-        enumDecl.Cases.Add(CreateCase("inactive"));
-        enumDecl.Properties.Add(CreateInstanceStringProperty("label", enumDecl, moduleDecl));
-
-        var (csOutput, swiftOutput) = EmitEnum(enumDecl, typeDatabase);
-
-        Assert.Contains("public enum Status : int", csOutput);
-        Assert.Contains("GetLabel(this Status self)", csOutput);
-        Assert.Contains("Utf8Slice", csOutput);
-        Assert.Contains("Encoding.UTF8.GetString", csOutput);
-        Assert.Contains("PInvoke_SBW_Free", csOutput);
-        // Swift wrapper uses Utf8Slice
-        Assert.Contains("SBW_Utf8Slice", swiftOutput);
-        Assert.Contains("UnsafeMutableRawPointer", swiftOutput);
-    }
-
-    [Fact]
     public void Emit_SimpleEnumWithDescription_EmitsGetDescription()
     {
         // BX2: CustomStringConvertible.description → GetDescription extension
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Status", moduleDecl, isFrozen: true);
         enumDecl.Cases.Add(CreateCase("active"));
         enumDecl.Cases.Add(CreateCase("inactive"));
@@ -6392,7 +5993,7 @@ public class EnumHandlerOutputTests
         // extension emitter must accept Optional<Swift.String> and emit a `string?`-returning
         // extension method whose Swift wrapper returns `UnsafeMutableRawPointer?` (nil = None).
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("MyError", moduleDecl, isFrozen: true);
         enumDecl.Cases.Add(CreateCase("permissionDenied"));
         enumDecl.Cases.Add(CreateCase("unknown"));
@@ -6410,61 +6011,6 @@ public class EnumHandlerOutputTests
         Assert.Contains("Swift.UnsafeMutableRawPointer?", swiftOutput);
         Assert.Contains("guard let result: Swift.String", swiftOutput);
         Assert.Contains("else { return nil }", swiftOutput);
-    }
-
-    [Fact]
-    public void Emit_SimpleEnumWithStaticMethodReturningEnum_EmitsWithCast()
-    {
-        // BX2: Factory method returning same enum type → cast from underlying type
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var enumDecl = CreateEnumDecl("Status", moduleDecl, isFrozen: true);
-        enumDecl.Cases.Add(CreateCase("active"));
-        enumDecl.Cases.Add(CreateCase("inactive"));
-        enumDecl.Methods.Add(CreateStaticMethod("defaultStatus", enumDecl, moduleDecl));
-
-        var (csOutput, swiftOutput) = EmitEnum(enumDecl, typeDatabase);
-
-        Assert.Contains("public enum Status : int", csOutput);
-        Assert.Contains("public static Status DefaultStatus()", csOutput);
-        Assert.Contains("(Status)PInvoke_DefaultStatus()", csOutput);
-    }
-
-    [Fact]
-    public void Emit_SimpleEnumWithStaticMethodTakingEnum_EmitsWithCast()
-    {
-        // BX2: Static method taking enum param → cast to underlying type at call site
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var enumDecl = CreateEnumDecl("Status", moduleDecl, isFrozen: true);
-        enumDecl.Cases.Add(CreateCase("active"));
-        enumDecl.Cases.Add(CreateCase("inactive"));
-        enumDecl.Methods.Add(CreateStaticMethodWithEnumParam("isValid", enumDecl, moduleDecl));
-
-        var (csOutput, _) = EmitEnum(enumDecl, typeDatabase);
-
-        Assert.Contains("public enum Status : int", csOutput);
-        Assert.Contains("IsValid(Status", csOutput);
-        Assert.Contains("(int)value", csOutput);
-    }
-
-    [Fact]
-    public void Emit_SimpleEnumWithStaticIntProperty_EmitsStaticProperty()
-    {
-        // BX2: Static int property → static property on extensions class
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var enumDecl = CreateEnumDecl("Status", moduleDecl, isFrozen: true);
-        enumDecl.Cases.Add(CreateCase("active"));
-        enumDecl.Cases.Add(CreateCase("inactive"));
-        enumDecl.Properties.Add(CreateStaticIntProperty("count", enumDecl, moduleDecl));
-
-        var (csOutput, swiftOutput) = EmitEnum(enumDecl, typeDatabase);
-
-        Assert.Contains("public enum Status : int", csOutput);
-        Assert.Contains("StatusExtensions", csOutput);
-        Assert.Contains("Count =>", csOutput);
-        Assert.Contains("PInvoke_GetCount()", csOutput);
     }
 
     /// <summary>
@@ -6510,7 +6056,7 @@ public class EnumHandlerOutputTests
         bool ownTo, bool ownFrom, string expectedTo, string expectedFrom)
     {
         var typeDatabase = CreateTypeDatabaseWithString();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Level", moduleDecl, isFrozen: true);
         enumDecl.RawValueTypeName = "String";
         enumDecl.Cases.Add(CreateCase("low"));
@@ -6538,7 +6084,7 @@ public class EnumHandlerOutputTests
         bool ownFrom, string expectedFrom)
     {
         var typeDatabase = CreateTypeDatabaseWithString();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Level", moduleDecl, isFrozen: false);
         enumDecl.RawValueTypeName = "String";
         enumDecl.Cases.Add(CreateCase("low"));
@@ -6564,7 +6110,7 @@ public class EnumHandlerOutputTests
     public void Emit_CaseIdentityEnum_DocumentsWhatAnUnknownCaseBecomes(bool frozen, bool spiCase, bool expected)
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Mode", moduleDecl, isFrozen: frozen);
         var hidden = CreateCase("hidden");
         hidden.IsSpiProtected = spiCase;
@@ -6582,7 +6128,7 @@ public class EnumHandlerOutputTests
     [Fact]
     public void GetRawValueHelperNames_FallsBackToTheEnumsNameWhenBothCandidatesAreTaken()
     {
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Level", moduleDecl, isFrozen: true);
         enumDecl.RawValueTypeName = "Int";
         enumDecl.Methods.Add(CreateEnumMethod("toRawValue", enumDecl, moduleDecl, "Swift.Int", MethodType.Instance));
@@ -6595,7 +6141,7 @@ public class EnumHandlerOutputTests
     public void GetRawValueHelperNames_NeverReturnsANameTheEnumTakes()
     {
         // Every candidate taken, the enum-suffixed one included: the helper still gets a free name.
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Level", moduleDecl, isFrozen: true);
         enumDecl.RawValueTypeName = "Int";
         foreach (var name in new[] { "toRawValue", "toSwiftRawValue", "toSwiftRawValueOfLevel", "toSwiftRawValueOfLevelCase" })
@@ -6608,7 +6154,7 @@ public class EnumHandlerOutputTests
     public void Emit_FlooredSimpleEnum_ItsExtensionHelpersAdvertiseTheEnumsFloor()
     {
         var typeDatabase = CreateTypeDatabaseWithString();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Level", moduleDecl, isFrozen: true);
         enumDecl.RawValueTypeName = "String";
         enumDecl.AvailabilityAnnotations = new List<AvailabilityAnnotation> { new("iOS", "27.2", null, null, false, false, null, null) };
@@ -6653,7 +6199,7 @@ public class EnumHandlerOutputTests
     {
         // BX2: CaseIterable → pure C# AllCases property
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Status", moduleDecl, isFrozen: true);
         enumDecl.Cases.Add(CreateCase("active"));
         enumDecl.Cases.Add(CreateCase("inactive"));
@@ -6686,7 +6232,7 @@ public class EnumHandlerOutputTests
     {
         // BX2: Compatible members emitted, incompatible skipped, enum still simple
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Status", moduleDecl, isFrozen: true);
         enumDecl.Cases.Add(CreateCase("active"));
         enumDecl.Cases.Add(CreateCase("inactive"));
@@ -6734,7 +6280,7 @@ public class EnumHandlerOutputTests
     {
         // BX2: String enum with extra properties → C# enum (properties no longer block)
         var typeDatabase = CreateTypeDatabaseWithString();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("LogLevel", moduleDecl, isFrozen: true);
         enumDecl.RawValueTypeName = "String";
         enumDecl.Cases.Add(CreateCase("debug"));
@@ -6755,7 +6301,7 @@ public class EnumHandlerOutputTests
     {
         // BX2: Setter skipped, getter emitted
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Status", moduleDecl, isFrozen: true);
         enumDecl.Cases.Add(CreateCase("active"));
         enumDecl.Cases.Add(CreateCase("inactive"));
@@ -6816,7 +6362,7 @@ public class EnumHandlerOutputTests
         // Issue #1: Instance method enum params must use scalar in Swift wrapper (matching C# P/Invoke),
         // not the enum type. The wrapper converts scalar → enum before calling the Swift method.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Direction", moduleDecl, isFrozen: true);
         enumDecl.Cases.Add(CreateCase("north"));
         enumDecl.Cases.Add(CreateCase("south"));
@@ -6857,7 +6403,7 @@ public class EnumHandlerOutputTests
     {
         // Issue #2: Non-RawRepresentable enum params must use tag switch, not rawValue init.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Status", moduleDecl, isFrozen: true);
         // No RawValueTypeName — not RawRepresentable
         enumDecl.Cases.Add(CreateCase("active"));
@@ -6882,7 +6428,7 @@ public class EnumHandlerOutputTests
         // explicit raw values, so the scalar is Swift's auto-increment; explicit-raw-value
         // param coverage lives in the Emit_IntRawValueEnum_* tests below.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Status", moduleDecl, isFrozen: true);
         enumDecl.RawValueTypeName = "Int32";
         enumDecl.Cases.Add(CreateCase("active"));
@@ -6905,7 +6451,7 @@ public class EnumHandlerOutputTests
     {
         // Issue #3: String-return P/Invoke paths must include [MarshalAs(UnmanagedType.U1)] for bool params.
         var typeDatabase = CreateTypeDatabaseWithString();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Status", moduleDecl, isFrozen: true);
         enumDecl.RawValueTypeName = "Int32";
         enumDecl.Cases.Add(CreateCase("active"));
@@ -6948,7 +6494,7 @@ public class EnumHandlerOutputTests
     {
         // Issue #3: String-return instance path must handle enum params correctly
         var typeDatabase = CreateTypeDatabaseWithString();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Direction", moduleDecl, isFrozen: true);
         enumDecl.RawValueTypeName = "Int32";
         enumDecl.Cases.Add(CreateCase("north"));
@@ -7087,7 +6633,7 @@ public class EnumHandlerOutputTests
     public void Emit_SimpleEnumMember_StringParameter_CrossesAsUtf8Bytes(MethodType methodType, string returnType, string signature)
     {
         var typeDatabase = CreateTypeDatabaseWithString();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Mode", moduleDecl, isFrozen: true);
         enumDecl.Cases.Add(CreateCase("on"));
         enumDecl.Cases.Add(CreateCase("off"));
@@ -7138,7 +6684,7 @@ public class EnumHandlerOutputTests
         // in P/Invoke (NativeAOT-safe), not SwiftString.Buffer (struct marshalling fails on NativeAOT)
         var typeDatabase = CreateTypeDatabaseWithString();
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Message", moduleDecl, isFrozen: false);
 
         var textCase = CreateCase("text");
@@ -7169,7 +6715,7 @@ public class EnumHandlerOutputTests
         // IntPtr in P/Invoke (pointer to pinned container), NOT by-value or ref
         var typeDatabase = CreateTypeDatabaseWithProtocol();
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Event", moduleDecl, isFrozen: false);
 
         var failedCase = CreateCase("failed");
@@ -7195,12 +6741,12 @@ public class EnumHandlerOutputTests
     }
 
     [Fact]
-    public void Emit_CdeclEnumCaseWithPrimitive_UsesCdeclCallingConvention()
+    public void Emit_CdeclEnumCaseWithPrimitive_UsesTheWrapperLibraryAndCallingConvention()
     {
         // @_cdecl enum case factory with primitive value should use CallConvCdecl
         var typeDatabase = CreateTypeDatabase();
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Status", moduleDecl, isFrozen: false);
 
         var activeCase = CreateCase("active");
@@ -7218,6 +6764,11 @@ public class EnumHandlerOutputTests
         Assert.Contains("IntPtr resultPtr", csOutput);
         // Swift wrapper should have @_cdecl
         Assert.Contains("@_cdecl", swiftOutput);
+
+        // The case factory P/Invoke must use the wrapper library
+        Assert.Contains("LibraryImport(\"TestModuleSwiftBindings\", EntryPoint = \"SBW_TestModule_Status_active_", csOutput);
+        // Must NOT use the original module library for SBW_ symbols
+        Assert.DoesNotContain("LibraryImport(\"/tmp/TestModule.dylib\", EntryPoint = \"SBW_", csOutput);
     }
 
     [Fact]
@@ -7228,7 +6779,7 @@ public class EnumHandlerOutputTests
         // Swift wrapper receives UnsafeRawPointer and does .load(as: TupleType.self).
         var typeDatabase = CreateTypeDatabase();
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Coordinate", moduleDecl, isFrozen: false);
 
         var pointCase = CreateCase("point");
@@ -7264,7 +6815,7 @@ public class EnumHandlerOutputTests
         // the wrong data. The case factory uses direct P/Invoke (SwiftIndirectResult pattern).
         var typeDatabase = CreateTypeDatabaseWithString();
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Message", moduleDecl, isFrozen: false);
 
         var taggedCase = CreateCase("tagged");
@@ -7293,7 +6844,7 @@ public class EnumHandlerOutputTests
         // is emitted. (The case factory may also be skipped by other type resolution gates.)
         var typeDatabase = CreateTypeDatabaseWithProtocol();
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Event", moduleDecl, isFrozen: false);
 
         var failedCase = CreateCase("failed");
@@ -7314,37 +6865,13 @@ public class EnumHandlerOutputTests
     }
 
     [Fact]
-    public void Emit_CdeclEnumCaseFactory_UsesWrapperLibraryPath()
-    {
-        // Regression test: @_cdecl enum case factory P/Invoke must target the wrapper
-        // library (AsyncLibraryName), not the original library. The SBW_ symbol is
-        // compiled into the wrapper xcframework, not the original framework.
-        var typeDatabase = CreateTypeDatabase();
-        typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var enumDecl = CreateEnumDecl("Status", moduleDecl, isFrozen: false);
-
-        var activeCase = CreateCase("active");
-        activeCase.AssociatedValues.Add(new NamedTypeSpec("Swift.Int"));
-        enumDecl.Cases.Add(activeCase);
-        enumDecl.Cases.Add(CreateCase("none"));
-
-        var (csOutput, _) = EmitEnum(enumDecl, typeDatabase);
-
-        // The case factory P/Invoke must use the wrapper library
-        Assert.Contains("LibraryImport(\"TestModuleSwiftBindings\", EntryPoint = \"SBW_TestModule_Status_active_", csOutput);
-        // Must NOT use the original module library for SBW_ symbols
-        Assert.DoesNotContain("LibraryImport(\"/tmp/TestModule.dylib\", EntryPoint = \"SBW_", csOutput);
-    }
-
-    [Fact]
     public void Emit_CdeclEnumCaseFactory_UnlabeledAssocValue_NoColonLabel()
     {
         // Regression test: unlabeled associated values must produce no argument label
         // in the Swift wrapper, not "(: value0)" which is invalid Swift syntax.
         var typeDatabase = CreateTypeDatabase();
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Error", moduleDecl, isFrozen: false);
 
         var errorCase = CreateCase("statusCodeUnacceptable");
@@ -7369,7 +6896,7 @@ public class EnumHandlerOutputTests
         // CallConvSwift metadata accessor instead of throwing TypeInitializationException.
         var typeDatabase = CreateTypeDatabase();
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("CardScanSheetResult", moduleDecl, isFrozen: false);
 
         var completedCase = CreateCase("completed");
@@ -7427,7 +6954,7 @@ public class EnumHandlerOutputTests
         // S1 bug: enum case with keyword label "in" → SanitizeParameterName returns "@in"
         // Compound variable names were emitted as "__@in" (invalid) instead of "__in" (valid).
         var typeDatabase = CreateTypeDatabaseWithString();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("FilterScope", moduleDecl, isFrozen: false);
 
         var includeCase = CreateCase("include");
@@ -7452,7 +6979,7 @@ public class EnumHandlerOutputTests
         // Same S1 bug with non-string keyword label — no compound variable needed,
         // but verify the parameter name in the signature is correct (@for).
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("FilterScope", moduleDecl, isFrozen: false);
 
         var excludeCase = CreateCase("exclude");
@@ -7473,7 +7000,7 @@ public class EnumHandlerOutputTests
     {
         // Multiple keyword-labeled associated values (matches FilterScope.swift fixture)
         var typeDatabase = CreateTypeDatabaseWithString();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("FilterScope", moduleDecl, isFrozen: false);
 
         var customCase = CreateCase("custom");
@@ -7520,7 +7047,7 @@ public class EnumHandlerOutputTests
     public void Emit_MultiPayloadCaseWithKeywordLabel_EmitsParseableCSharp(string keywordLabel, TypeSpec payload)
     {
         var typeDatabase = CreateTypeDatabaseWithString();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("LoadError", moduleDecl, isFrozen: true);
 
         var failedCase = CreateCase("failed");
@@ -7547,7 +7074,7 @@ public class EnumHandlerOutputTests
         // payload is part of the public surface, so it must still be declared as `@object` — the
         // faithful Swift label — not silently renamed.
         var typeDatabase = CreateTypeDatabaseWithString();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("LoadError", moduleDecl, isFrozen: true);
 
         var failedCase = CreateCase("failed");
@@ -7568,7 +7095,7 @@ public class EnumHandlerOutputTests
         // The control. Nothing is escaped, so the temps keep the spellings the corpus has always
         // carried — the fix is inert for every label that is not a keyword.
         var typeDatabase = CreateTypeDatabaseWithString();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("LoadError", moduleDecl, isFrozen: true);
 
         var failedCase = CreateCase("failed");
@@ -7637,7 +7164,7 @@ public class EnumHandlerOutputTests
         // A non-@objc enum's interface prints no raw values, so ToRawValue/FromRawValue never
         // spell one in C#: they call wrappers running Swift's own .rawValue and init(rawValue:).
         var typeDatabase = CreateTypeDatabaseWithString();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("LogLevel", moduleDecl, isFrozen: true);
         enumDecl.RawValueTypeName = "String";
         var debugCase = CreateCase("debug");
@@ -7668,7 +7195,7 @@ public class EnumHandlerOutputTests
         // and use the case name where the interface prints no raw value (Swift's default for a
         // case declared without one).
         var typeDatabase = CreateTypeDatabaseWithString();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Status", moduleDecl, isFrozen: true);
         enumDecl.IsMainActorIsolated = true;
         enumDecl.RawValueTypeName = "String";
@@ -7691,7 +7218,7 @@ public class EnumHandlerOutputTests
         // value in the emitted C# member AND in every @_cdecl marshalling switch — not the
         // declaration-order ordinal (0,1,2...). The four sites must agree by construction.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("AuthErrorCode", moduleDecl, isFrozen: true);
         // Only an @objc enum's interface prints raw values (and its in-memory value is the raw value).
         enumDecl.IsObjC = true;
@@ -7734,7 +7261,7 @@ public class EnumHandlerOutputTests
         // index. The C# constants, the enum->scalar switch and the scalar->enum switch must all use
         // that index, never the raw value, or a member reaches Swift as the wrong case.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Shade", moduleDecl, isFrozen: true);
         enumDecl.RawValueTypeName = "Int";
         var light = CreateCase("light");
@@ -7774,7 +7301,7 @@ public class EnumHandlerOutputTests
         // FromRawValue go through wrapper entry points that call `.rawValue` and
         // `init(rawValue:)` on the real Swift type, rather than C# arithmetic on the constant.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Shade", moduleDecl, isFrozen: true);
         enumDecl.RawValueTypeName = "Int";
         var light = CreateCase("light");
@@ -7804,7 +7331,7 @@ public class EnumHandlerOutputTests
         // that Swift handed out. Swift reports a value that names no case through the found flag,
         // and C# refuses it there instead of the wrapper stopping the process.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Shade", moduleDecl, isFrozen: true);
         enumDecl.RawValueTypeName = "Int";
         enumDecl.Cases.Add(CreateCase("light"));
@@ -7831,7 +7358,7 @@ public class EnumHandlerOutputTests
         // slot index names no case on the way in; FromRawValue of its raw value finds it as Swift
         // does, and it reaches C# as its unnamed value through the enum's helper.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Shade", moduleDecl, isFrozen: false);
         enumDecl.RawValueTypeName = "Int";
         enumDecl.Cases.Add(CreateCase("light"));
@@ -7856,7 +7383,7 @@ public class EnumHandlerOutputTests
     {
         // A main-actor enum gets no Swift-backed helpers, so its remark must not point at them.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Shade", moduleDecl, isFrozen: true);
         enumDecl.RawValueTypeName = "Int";
         enumDecl.IsMainActorIsolated = true;
@@ -7880,7 +7407,7 @@ public class EnumHandlerOutputTests
         // one-grapheme string it spells, and a string that is not one grapheme names no case
         // (Character(_:) would trap on it).
         var database = CreateXCFrameworkTypeDatabase();
-        var module = CreateModuleDecl("TestModule");
+        var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var declaration = CreateEnumDecl("Letter", module, isFrozen);
         declaration.RawValueTypeName = "Character";
         declaration.Cases.Add(CreateCase("ex"));
@@ -7904,7 +7431,7 @@ public class EnumHandlerOutputTests
         // An @objc enum's constants already are its raw values, so it needs neither the
         // Swift-backed helpers nor the remark that the members are indices.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Shade", moduleDecl, isFrozen: true);
         enumDecl.IsObjC = true;
         enumDecl.RawValueTypeName = "Int";
@@ -7936,7 +7463,7 @@ public class EnumHandlerOutputTests
     [InlineData(null, false, false)]
     public void CrossesAsCaseTag_OnlyForNonObjCIntegralEnums(string? rawValueTypeName, bool isObjC, bool expected)
     {
-        var enumDecl = CreateEnumDecl("Shade", CreateModuleDecl("TestModule"), isFrozen: true);
+        var enumDecl = CreateEnumDecl("Shade", EmitterTestHelpers.CreateEmptyModule("TestModule"), isFrozen: true);
         enumDecl.RawValueTypeName = rawValueTypeName;
         enumDecl.IsObjC = isObjC;
         enumDecl.Cases.Add(CreateCase("light"));
@@ -7950,7 +7477,7 @@ public class EnumHandlerOutputTests
         // 0); an explicit `= N` resets the running counter. So a (implicit) = 0, b = 5
         // (explicit), c (implicit) = 6. Both C# members and the switches must mirror that.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Code", moduleDecl, isFrozen: true);
         // Only an @objc enum's interface prints raw values (and its in-memory value is the raw value).
         enumDecl.IsObjC = true;
@@ -7979,7 +7506,7 @@ public class EnumHandlerOutputTests
         // Negative integer raw values (e.g. OSStatus-style error codes) must round-trip
         // verbatim into the C# member and the marshalling switches.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("StorageError", moduleDecl, isFrozen: true);
         // Only an @objc enum's interface prints raw values (and its in-memory value is the raw value).
         enumDecl.IsObjC = true;
@@ -8010,7 +7537,7 @@ public class EnumHandlerOutputTests
         // emitted C# member and the @_cdecl switch stay consistent by construction. (Full
         // unsigned-64-bit raw values are not yet supported end-to-end.)
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Flags", moduleDecl, isFrozen: true);
         // Only an @objc enum's interface prints raw values (and its in-memory value is the raw value).
         enumDecl.IsObjC = true;
@@ -8049,7 +7576,7 @@ public class EnumHandlerOutputTests
         // wraps to a negative literal, which a ulong-backed C# enum cannot hold (it would not
         // compile). The whole enum must instead degrade to declaration-order ordinals.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Boundary", moduleDecl, isFrozen: true);
         // Only an @objc enum's interface prints raw values (and its in-memory value is the raw value).
         enumDecl.IsObjC = true;
@@ -8086,7 +7613,7 @@ public class EnumHandlerOutputTests
         // generator refuses publication. The assertion pins that the enum emission path as
         // a whole records the dependency — any one of its arms recording satisfies it.
         var typeDatabase = CreateTypeDatabaseWithData();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Attachment", moduleDecl, isFrozen: false);
         var dataCase = CreateCase("data");
         dataCase.AssociatedValues.Add(new NamedTypeSpec("Foundation.Data"));

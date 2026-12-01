@@ -17,28 +17,16 @@ namespace BindingsGeneration.Tests;
 /// </summary>
 public class GenerationModeTests
 {
-    [Fact]
-    public void GenerationMode_NoAsyncLibrary_IsDirect()
+    [Theory]
+    [InlineData(null, GenerationMode.Direct)]
+    [InlineData("", GenerationMode.Direct)]
+    [InlineData("TestModuleSwiftBindings", GenerationMode.XCFramework)]
+    public void CompanionLibrary_SelectsGenerationMode(string? wrapperLibrary, GenerationMode expected)
     {
-        ITypeDatabase db = new TypeDatabase();
-        Assert.Equal(GenerationMode.Direct, db.GenerationMode);
-        Assert.False(WrapperValidation.IsXCFrameworkMode(db));
-    }
+        ITypeDatabase db = new TypeDatabase { AsyncLibraryName = wrapperLibrary };
 
-    [Fact]
-    public void GenerationMode_EmptyAsyncLibrary_IsDirect()
-    {
-        ITypeDatabase db = new TypeDatabase { AsyncLibraryName = "" };
-        Assert.Equal(GenerationMode.Direct, db.GenerationMode);
-        Assert.False(WrapperValidation.IsXCFrameworkMode(db));
-    }
-
-    [Fact]
-    public void GenerationMode_WithAsyncLibrary_IsXCFramework()
-    {
-        ITypeDatabase db = new TypeDatabase { AsyncLibraryName = "TestModuleSwiftBindings" };
-        Assert.Equal(GenerationMode.XCFramework, db.GenerationMode);
-        Assert.True(WrapperValidation.IsXCFrameworkMode(db));
+        Assert.Equal(expected, db.GenerationMode);
+        Assert.Equal(expected == GenerationMode.XCFramework, WrapperValidation.IsXCFrameworkMode(db));
     }
 
     [Theory]

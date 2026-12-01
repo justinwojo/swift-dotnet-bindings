@@ -196,7 +196,7 @@ public class CaseOnlyCollisionPassTests
         typeDatabase.AddModuleDatabase(dependency);
 
         var module = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var conformerName = SwiftTypeName.FromModuleQualifiedName("TestModule.Settings");
         var conformer = CreateStructDecl("Settings", conformerName, moduleDecl);
         conformer.Properties.Add(CreateProperty("URL"));
@@ -244,7 +244,7 @@ public class CaseOnlyCollisionPassTests
         }
         typeDatabase.AddModuleDatabase(dependency);
 
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var protocolDecl = CreateProtocolDecl("Endpoint", protocolName, moduleDecl);
         protocolDecl.Properties.Add(CreateProperty("url"));
         protocolDecl.Properties.Add(CreateProperty("URL"));
@@ -340,7 +340,7 @@ public class CaseOnlyCollisionPassTests
         });
         typeDatabase.AddModuleDatabase(dependencyDb);
 
-        var dependencyDecl = CreateModuleDecl();
+        var dependencyDecl = EmitterTestHelpers.CreateEmptyModule();
         dependencyDecl.Name = "DepModule";
         var protocolDecl = CreateProtocolDecl("Endpoint", protocolName, dependencyDecl);
         protocolDecl.Properties.Add(CreateProperty("url"));
@@ -350,7 +350,7 @@ public class CaseOnlyCollisionPassTests
         typeDatabase.AddDependencyModuleDecl(dependencyDecl);
 
         var module = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var conformerName = SwiftTypeName.FromModuleQualifiedName("TestModule.Settings");
         var conformer = CreateStructDecl("Settings", conformerName, moduleDecl);
         conformer.Properties.Add(CreateProperty("URL"));
@@ -406,7 +406,7 @@ public class CaseOnlyCollisionPassTests
     {
         var typeDatabase = new TypeDatabase();
         var module = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
 
         // Container: a caseless enum with a nested type. It is a static class, and every nested
         // type and cross-module reference is spelled under its name.
@@ -456,7 +456,7 @@ public class CaseOnlyCollisionPassTests
     {
         var typeDatabase = new TypeDatabase();
         var module = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
 
         // A member-free struct with a nested type is lifted to a C# namespace.
         var facadeSwiftName = SwiftTypeName.FromModuleQualifiedName("TestModule.ScanKit");
@@ -489,7 +489,7 @@ public class CaseOnlyCollisionPassTests
     {
         var typeDatabase = new TypeDatabase();
         var module = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
 
         // A namespace enum that a newer SDK gave a static member: the sibling it collides with
         // is renamed the same way in every copy, member or not.
@@ -527,7 +527,7 @@ public class CaseOnlyCollisionPassTests
     {
         var typeDatabase = new TypeDatabase();
         var module = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
 
         // `struct Audio` is lifted to a C# namespace; `enum audio` is a static class `Audio`. A
         // namespace and a type of one name cannot coexist, so the enum moves.
@@ -567,7 +567,7 @@ public class CaseOnlyCollisionPassTests
     {
         var typeDatabase = new TypeDatabase();
         var module = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
 
         // `enum TOKEN {}` is an empty C# enum with nothing spelled under it; C# tells it apart
         // from `Token`, so a newer SDK adding it renames nothing that shipped.
@@ -597,7 +597,7 @@ public class CaseOnlyCollisionPassTests
     {
         var typeDatabase = new TypeDatabase();
         var module = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
 
         EnumDecl Container(string name, bool withStaticMember)
         {
@@ -638,7 +638,7 @@ public class CaseOnlyCollisionPassTests
     {
         var typeDatabase = new TypeDatabase();
         var module = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
 
         // An @_spi type is not emitted, so it cannot take a public type's name from it.
         var spiSwiftName = SwiftTypeName.FromModuleQualifiedName("TestModule.TOKEN");
@@ -670,7 +670,7 @@ public class CaseOnlyCollisionPassTests
     {
         var typeDatabase = new TypeDatabase();
         var module = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
 
         // `Audio` loses the tie to `AUDIO` and would become `AudioKind`, but it declares a static
         // `audioKind`, whose C# name `AudioKind` cannot sit inside a class of that name (CS0542).
@@ -697,7 +697,7 @@ public class CaseOnlyCollisionPassTests
     {
         var typeDatabase = new TypeDatabase();
         var module = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
 
         var upper = CreateContainerEnum(module, moduleDecl, "AUDIO", "Audio", "Mode");
         var lower = CreateContainerEnum(module, moduleDecl, "Audio", "Audio", "Track");
@@ -737,7 +737,7 @@ public class CaseOnlyCollisionPassTests
     {
         var typeDatabase = new TypeDatabase();
         var module = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
 
         // `Audio` loses the tie to `AUDIO`, and its cases `audioKind` and `AudioKind` emit as
         // `AudioKind` and `AudioKind2` (case-only disambiguation), so neither may name the class.
@@ -764,7 +764,7 @@ public class CaseOnlyCollisionPassTests
     {
         var typeDatabase = new TypeDatabase();
         var module = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
 
         // An SPI payload case still emits its factory, under its case-map name: the public
         // `AudioKind(Int)` claims `AudioKind` first and the SPI `audioKind(Int)` takes `AudioKind2`,
@@ -796,7 +796,7 @@ public class CaseOnlyCollisionPassTests
     {
         var typeDatabase = new TypeDatabase();
         var module = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
 
         // A simple enum (a C# `enum`) emits no SPI case, so a newer SDK adding
         // `@_spi(Internal) case audioKind` must leave the renamed type where the older copy put it.
@@ -828,7 +828,7 @@ public class CaseOnlyCollisionPassTests
     {
         var typeDatabase = new TypeDatabase();
         var module = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
 
         // `Audio` loses the tie to `AUDIO`, its public `case audioKind` emits as `AudioKind` and a
         // sibling type holds `AudioKind2`, so the class becomes `AudioKind3`. A newer SDK inserting
@@ -866,7 +866,7 @@ public class CaseOnlyCollisionPassTests
     {
         var typeDatabase = new TypeDatabase();
         var module = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
 
         // A newer SDK adds `@_spi(Internal) public enum AudioKind {}`. It is never emitted, so the
         // public `Audio` keeps the `AudioKind` it shipped with in the older copy.
@@ -892,7 +892,7 @@ public class CaseOnlyCollisionPassTests
     {
         var typeDatabase = new TypeDatabase();
         var module = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
 
         // `AUDIO` holds the leaf. An SPI `audio` declared first would be moved to `AudioInfo` and
         // reserve it, pushing the public struct `AUDIo` declared after it to `AudioInfo2`.
@@ -922,7 +922,7 @@ public class CaseOnlyCollisionPassTests
     {
         var typeDatabase = new TypeDatabase();
         var module = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
 
         // Same case-fold pair, but neither side is a facade — both are real types with members,
         // and C# accepts the pair, so there is nothing this pass must fix.
@@ -953,7 +953,7 @@ public class CaseOnlyCollisionPassTests
     {
         var typeDatabase = new TypeDatabase();
         var module = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
 
         var facadeSwiftName = SwiftTypeName.FromModuleQualifiedName("TestModule.ScanKit");
         var facade = CreateEnumDecl("ScanKit", facadeSwiftName, moduleDecl);
@@ -992,7 +992,7 @@ public class CaseOnlyCollisionPassTests
     // deliberately ships `Url2` was also the one arm no artifact accounted for.
 
     [Fact]
-    public void MemberArm_PublishesEachRenameToTheBindingReport()
+    public void MemberArm_ReportPublishesTheRenameAndPreservesItThroughTheManifest()
     {
         var (moduleDecl, typeDatabase, _) = BuildTypeWithProperties("EndpointSettings", "url", "URL");
 
@@ -1002,6 +1002,7 @@ public class CaseOnlyCollisionPassTests
         ReportCollector.Reset();
 
         Assert.NotNull(report);
+
         var record = Assert.Single(report!.CaseOnlyRenames);
         Assert.Equal("EndpointSettings", record.DeclaringName);
         Assert.Equal("URL", record.SwiftName);
@@ -1010,24 +1011,20 @@ public class CaseOnlyCollisionPassTests
         Assert.Equal("Url", record.NaturalName);
         Assert.Equal("Url2", record.EmittedName);
         Assert.Equal(nameof(NameCollisionScheme.CaseOnlyMemberCollision), record.Scheme);
-    }
 
-    [Fact]
-    public void MemberArm_RenamesTravelInTheirOwnLaneNotTheOverloadLane()
-    {
-        // The two lanes answer to opposite policies — an overload name may never be the natural
-        // name plus digits, and this one is exactly that — so a case-only decision must not land in
-        // the channel read under the no-numeric-suffix contract.
-        var (moduleDecl, typeDatabase, _) = BuildTypeWithProperties("EndpointSettings", "url", "URL");
-
-        ReportCollector.Start(moduleDecl);
-        CaseOnlyCollisionPass.Precompute(moduleDecl, typeDatabase);
-        var report = ReportCollector.Complete();
-        ReportCollector.Reset();
-
-        Assert.NotNull(report);
         Assert.NotEmpty(report!.CaseOnlyRenames);
         Assert.Empty(report.OverloadRenames);
+
+        // The packaged artifact is the source used to reconstruct the shipped report.
+        var manifest = new BindingArtifactManifest
+        {
+            Module = report.ModuleName,
+            Generation = GenerationSection.From(report),
+        };
+        var projected = BindingReportProjection.Project(manifest);
+        var published = Assert.Single(projected.CaseOnlyRenames);
+        Assert.Equal((record.DeclaringName, record.SwiftName, record.NaturalName, record.EmittedName, record.Scheme),
+            (published.DeclaringName, published.SwiftName, published.NaturalName, published.EmittedName, published.Scheme));
     }
 
     [Fact]
@@ -1098,33 +1095,6 @@ public class CaseOnlyCollisionPassTests
         Assert.Equal("Url2", requirement.EmittedName);
     }
 
-    [Fact]
-    public void MemberArm_RenamesSurviveTheManifestRoundTrip()
-    {
-        // binding-report.json is REDERIVED from the artifact manifest, so a channel that exists
-        // only on the live report reads as empty in the file the ship gate opens.
-        var (moduleDecl, typeDatabase, _) = BuildTypeWithProperties("EndpointSettings", "url", "URL");
-
-        ReportCollector.Start(moduleDecl);
-        CaseOnlyCollisionPass.Precompute(moduleDecl, typeDatabase);
-        var report = ReportCollector.Complete();
-        ReportCollector.Reset();
-
-        Assert.NotNull(report);
-        var manifest = new BindingArtifactManifest
-        {
-            Module = report!.ModuleName,
-            Generation = GenerationSection.From(report),
-        };
-
-        var projected = BindingReportProjection.Project(manifest);
-
-        var record = Assert.Single(projected.CaseOnlyRenames);
-        Assert.Equal("URL", record.SwiftName);
-        Assert.Equal("Url", record.NaturalName);
-        Assert.Equal("Url2", record.EmittedName);
-    }
-
     // ---- Helpers -----------------------------------------------------------------------------
 
     private static (ModuleDecl, TypeDatabase, StructDecl) BuildTypeWithProperties(
@@ -1132,7 +1102,7 @@ public class CaseOnlyCollisionPassTests
     {
         var typeDatabase = new TypeDatabase();
         var module = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
 
         var swiftName = SwiftTypeName.FromModuleQualifiedName($"TestModule.{typeName}");
         var typeDecl = CreateStructDecl(typeName, swiftName, moduleDecl);
@@ -1151,7 +1121,7 @@ public class CaseOnlyCollisionPassTests
     {
         var typeDatabase = new TypeDatabase();
         var module = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
 
         var protocolName = SwiftTypeName.FromModuleQualifiedName("TestModule.Endpoint");
         var protocolDecl = CreateProtocolDecl("Endpoint", protocolName, moduleDecl);
@@ -1218,18 +1188,6 @@ public class CaseOnlyCollisionPassTests
         IsStatic = false,
         HasStorage = false,
         Accessors = new List<AccessorDecl>(),
-        ParentDecl = null,
-        ModuleDecl = null,
-    };
-
-    private static ModuleDecl CreateModuleDecl() => new()
-    {
-        Name = "TestModule",
-        Properties = new List<PropertyDecl>(),
-        Methods = new List<MethodDecl>(),
-        Types = new List<TypeDecl>(),
-        Dependencies = new List<string>(),
-        Protocols = new List<ProtocolDecl>(),
         ParentDecl = null,
         ModuleDecl = null,
     };

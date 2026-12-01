@@ -18,124 +18,35 @@ namespace BindingsGeneration.Tests;
 public class CollisionScopedImportPlannerTests
 {
     [Fact]
-    public void Plan_EmitsKindKeywordPerDeclSubtype()
+    public void Plan_EmitsExactSortedImportsForAllKindsUnderTheCompileImportName()
     {
-        var module = CreateModule("Shadowed",
-            types:
-            [
-                CreateClass("MyClass"),
-                CreateStruct("MyStruct"),
-                CreateEnum("MyEnum"),
-            ],
-            protocols: [CreateProtocol("MyProtocol")]);
-
-        var lines = CollisionScopedImportPlanner.Plan(module, compileImport: "Shadowed");
-
-        Assert.Contains("import class Shadowed.MyClass", lines);
-        Assert.Contains("import struct Shadowed.MyStruct", lines);
-        Assert.Contains("import enum Shadowed.MyEnum", lines);
-        Assert.Contains("import protocol Shadowed.MyProtocol", lines);
-        Assert.Equal(4, lines.Count);
-    }
-
-    [Fact]
-    public void Plan_SkipsModuleInternalTypes()
-    {
-        var internalClass = CreateClass("InternalHelper");
-        internalClass.IsModuleInternal = true;
-        var publicClass = CreateClass("PublicType");
-
-        var module = CreateModule("Mod", types: [internalClass, publicClass]);
-
-        var lines = CollisionScopedImportPlanner.Plan(module, compileImport: "Mod");
-
-        Assert.DoesNotContain(lines, l => l.Contains("InternalHelper"));
-        Assert.Contains("import class Mod.PublicType", lines);
-        Assert.Single(lines);
-    }
-
-    [Fact]
-    public void Plan_SkipsTypeWhoseNameEqualsModuleName()
-    {
-        // The shadowing type itself must not be scoped-imported: that would re-bind the
-        // name the nested-type carve-out relies on, and nested members are reached via
-        // the preserved Module.Nested qualification instead.
-        var shadowingClass = CreateClass("SwiftMessages");
-        var sibling = CreateStruct("AnimationContext");
-
-        var module = CreateModule("SwiftMessages", types: [shadowingClass, sibling]);
-
-        var lines = CollisionScopedImportPlanner.Plan(module, compileImport: "SwiftMessages");
-
-        Assert.DoesNotContain(lines, l => l.EndsWith(".SwiftMessages", StringComparison.Ordinal));
-        Assert.Contains("import struct SwiftMessages.AnimationContext", lines);
-        Assert.Single(lines);
-    }
-
-    [Fact]
-    public void Plan_ScopesKeywordNamedTypes_UnderTheirSwiftSpelling()
-    {
-        // The parser holds a C#-keyword type name with an underscore in front (`struct event` as
-        // `_event`). It is a public Swift type, not an underscore-prefixed implementation detail,
-        // and the import has to name it as Swift does, backtick-escaping a Swift keyword.
-        var module = CreateModule("Mod",
-            types:
-            [
-                CreateStruct("_event", swiftName: "event"),
-                CreateClass("_class", swiftName: "class"),
-                CreateStruct("_Hidden"),
-            ]);
-
-        var lines = CollisionScopedImportPlanner.Plan(module, compileImport: "Mod");
-
-        Assert.Equal(new[] { "import class Mod.`class`", "import struct Mod.event" }, lines);
-    }
-
-    [Fact]
-    public void Plan_SkipsUnderscorePrefixedNames()
-    {
-        var underscored = CreateStruct("_PrivateHelper");
-        var publicType = CreateStruct("Visible");
-
-        var module = CreateModule("Mod", types: [underscored, publicType]);
-
-        var lines = CollisionScopedImportPlanner.Plan(module, compileImport: "Mod");
-
-        Assert.DoesNotContain(lines, l => l.Contains("_PrivateHelper"));
-        Assert.Contains("import struct Mod.Visible", lines);
-        Assert.Single(lines);
-    }
-
-    [Fact]
-    public void Plan_OutputIsSortedAndUsesCompileImportSpelling()
-    {
-        // compileImport is the remapped umbrella spelling; it must appear in the
-        // import lines even when it differs from moduleDecl.Name.
         var module = CreateModule("InternalName",
-            types:
-            [
-                CreateClass("Zebra"),
-                CreateStruct("Apple"),
-                CreateEnum("Middle"),
-            ]);
+            types: [CreateClass("Zebra"), CreateStruct("Apple"), CreateEnum("Middle"), CreateClass("Alpha")],
+            protocols: [CreateProtocol("Signal")]);
 
-        var lines = CollisionScopedImportPlanner.Plan(module, compileImport: "UmbrellaKit");
+        Assert.Equal(new[]
+        {
+            "import class UmbrellaKit.Alpha",
+            "import class UmbrellaKit.Zebra",
+            "import enum UmbrellaKit.Middle",
+            "import protocol UmbrellaKit.Signal",
+            "import struct UmbrellaKit.Apple",
+        }, CollisionScopedImportPlanner.Plan(module, compileImport: "UmbrellaKit"));
+    }
 
-        Assert.Equal(
-            [
-                "import class UmbrellaKit.Zebra",
-                "import enum UmbrellaKit.Middle",
-                "import struct UmbrellaKit.Apple",
-            ],
-            lines);
+    [Fact]
+    public void Plan_ImportsSwiftKeywordSpellingsAndOmitsInvisibleAndShadowingTypes()
+    {
+        var hidden = CreateClass("InternalHelper");
+        hidden.IsModuleInternal = true;
+        var module = CreateModule("Catalog", types:
+        [
+            hidden, CreateClass("Catalog"), CreateStruct("_Hidden"), CreateStruct("_event", swiftName: "event"),
+            CreateClass("_class", swiftName: "class"), CreateStruct("Visible"),
+        ]);
 
-        // SortedSet ordinal order: "import class..." < "import enum..." < "import struct..."
-        // Within the same keyword, type names also sort: already covered by kind ordering above.
-        Assert.Equal(lines.OrderBy(l => l, StringComparer.Ordinal).ToList(), lines);
-
-        // Never spell the module from moduleDecl.Name when compileImport differs.
-        Assert.All(lines, l => Assert.DoesNotContain("InternalName", l));
-        Assert.All(lines, l => Assert.Contains("UmbrellaKit.", l));
+        Assert.Equal(new[] { "import class Catalog.`class`", "import struct Catalog.Visible", "import struct Catalog.event" },
+            CollisionScopedImportPlanner.Plan(module, compileImport: "Catalog"));
     }
 
     [Fact]

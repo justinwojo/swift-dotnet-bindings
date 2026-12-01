@@ -20,84 +20,24 @@ public class BridgeDispatchTableTests
     // ─── Table Structure ──────────────────────────────────────────────
 
     [Fact]
-    public void BridgeEmitters_HasExactly10Entries()
+    public void BridgeEmitters_PreserveDispatchPriorityAcrossTheFullTable()
     {
-        Assert.Equal(10, MethodHandler.BridgeEmitters.Count);
-    }
-
-    [Fact]
-    public void BridgeEmitters_ExistentialBypassIsFirst()
-    {
-        Assert.IsType<ExistentialBypassBridgeAdapter>(MethodHandler.BridgeEmitters[0]);
-    }
-
-    [Fact]
-    public void BridgeEmitters_OptionalClosureBypassIsLast()
-    {
-        Assert.IsType<OptionalClosureBypassAdapter>(MethodHandler.BridgeEmitters[MethodHandler.BridgeEmitters.Count - 1]);
-    }
-
-    [Fact]
-    public void BridgeEmitters_ProtocolExtensionBeforeMethodClosure()
-    {
-        int protocolExtIdx = -1;
-        int methodClosureIdx = -1;
-        for (int i = 0; i < MethodHandler.BridgeEmitters.Count; i++)
+        // The existential fallback claims the first route. Protocol-extension closures precede
+        // general closure bridges, async generics precede sync generics, and optional closures
+        // are the last attempt.
+        Assert.Equal(new[]
         {
-            if (MethodHandler.BridgeEmitters[i] is ProtocolExtensionClosureBridgeAdapter)
-                protocolExtIdx = i;
-            if (MethodHandler.BridgeEmitters[i] is MethodClosureBridgeAdapter)
-                methodClosureIdx = i;
-        }
-
-        Assert.NotEqual(-1, protocolExtIdx);
-        Assert.NotEqual(-1, methodClosureIdx);
-        Assert.True(protocolExtIdx < methodClosureIdx,
-            $"ProtocolExtensionClosureBridgeAdapter (index {protocolExtIdx}) must come before " +
-            $"MethodClosureBridgeAdapter (index {methodClosureIdx})");
-    }
-
-    [Fact]
-    public void BridgeEmitters_AsyncMethodGenericBeforeMethodGeneric()
-    {
-        // Both adapters match the same eligibility shape (method-own generic +
-        // class-bound protocol). Sync emitter is gated by !IsAsync && !Throws,
-        // async emitter requires IsAsync — but the table iterates in order,
-        // so the async adapter must come first or the sync adapter would
-        // claim the method first when a Throws method is sync (it isn't, but
-        // the ordering invariant guards against future eligibility expansion).
-        int asyncIdx = -1;
-        int syncIdx = -1;
-        for (int i = 0; i < MethodHandler.BridgeEmitters.Count; i++)
-        {
-            if (MethodHandler.BridgeEmitters[i] is AsyncMethodGenericBridgeAdapter)
-                asyncIdx = i;
-            if (MethodHandler.BridgeEmitters[i] is MethodGenericBridgeAdapter)
-                syncIdx = i;
-        }
-
-        Assert.NotEqual(-1, asyncIdx);
-        Assert.NotEqual(-1, syncIdx);
-        Assert.True(asyncIdx < syncIdx,
-            $"AsyncMethodGenericBridgeAdapter (index {asyncIdx}) must come before " +
-            $"MethodGenericBridgeAdapter (index {syncIdx})");
-    }
-
-    [Fact]
-    public void BridgeEmitters_ContainsAllExpectedAdapters()
-    {
-        var types = MethodHandler.BridgeEmitters.Select(b => b.GetType()).ToList();
-
-        Assert.Contains(typeof(ExistentialBypassBridgeAdapter), types);
-        Assert.Contains(typeof(MetatypeArrayBridgeAdapter), types);
-        Assert.Contains(typeof(ArraySliceBridgeAdapter), types);
-        Assert.Contains(typeof(GenericClosureBridgeAdapter), types);
-        Assert.Contains(typeof(ProtocolExtensionClosureBridgeAdapter), types);
-        Assert.Contains(typeof(MethodClosureBridgeAdapter), types);
-        Assert.Contains(typeof(NestedClosureBridgeAdapter), types);
-        Assert.Contains(typeof(MethodGenericBridgeAdapter), types);
-        Assert.Contains(typeof(AsyncMethodGenericBridgeAdapter), types);
-        Assert.Contains(typeof(OptionalClosureBypassAdapter), types);
+            typeof(ExistentialBypassBridgeAdapter),
+            typeof(MetatypeArrayBridgeAdapter),
+            typeof(ArraySliceBridgeAdapter),
+            typeof(GenericClosureBridgeAdapter),
+            typeof(ProtocolExtensionClosureBridgeAdapter),
+            typeof(MethodClosureBridgeAdapter),
+            typeof(NestedClosureBridgeAdapter),
+            typeof(AsyncMethodGenericBridgeAdapter),
+            typeof(MethodGenericBridgeAdapter),
+            typeof(OptionalClosureBypassAdapter),
+        }, MethodHandler.BridgeEmitters.Select(bridge => bridge.GetType()));
     }
 
     [Fact]
@@ -124,16 +64,12 @@ public class BridgeDispatchTableTests
     }
 
     [Fact]
-    public void BridgeEmitResult_CreateSkipped_WasEmittedIsFalse()
+    public void BridgeEmitResult_SkippedResultCarriesItsSentinel()
     {
         var result = BridgeEmitResult.CreateSkipped();
-        Assert.False(result.WasEmitted);
-    }
 
-    [Fact]
-    public void BridgeEmitResult_CreateSkipped_HasSentinelName()
-    {
-        var result = BridgeEmitResult.CreateSkipped();
+        Assert.False(result.WasEmitted);
+
         Assert.Equal("_Skipped", result.BridgeName);
     }
 
@@ -163,7 +99,7 @@ public class BridgeDispatchTableTests
         // Creates a frozen struct constructor with Optional<any UnknownProtocol> (HasDefaultArg=true)
         // so TryEmitConstructorBypass succeeds (unsupported existential → omitted with default).
         var typeDatabase = CreateTypeDatabaseWithOptional();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Widget", moduleDecl);
 
         // Register the parent type
@@ -205,7 +141,7 @@ public class BridgeDispatchTableTests
         // Creates a frozen struct constructor with Optional<UnsupportedClosure> (HasDefaultArg=true)
         // so the optional closure bypass path succeeds.
         var typeDatabase = CreateTypeDatabaseWithOptional();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Widget", moduleDecl);
 
         // Register the parent type
@@ -322,21 +258,6 @@ public class BridgeDispatchTableTests
         handler.Emit(csWriter, swiftWriter, env, conductor, context);
 
         return (csOutput.ToString(), swiftOutput.ToString());
-    }
-
-    private static ModuleDecl CreateModuleDecl(string name)
-    {
-        return new ModuleDecl
-        {
-            Name = name,
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>(),
-            Types = new List<TypeDecl>(),
-            Dependencies = new List<string>(),
-            Protocols = new List<ProtocolDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null
-        };
     }
 
     private static StructDecl CreateFrozenStructDecl(string name, ModuleDecl moduleDecl)

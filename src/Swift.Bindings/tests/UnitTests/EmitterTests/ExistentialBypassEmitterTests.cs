@@ -14,10 +14,10 @@ namespace BindingsGeneration.Tests;
 public class ExistentialBypassEmitterTests
 {
     [Fact]
-    public void TryEmit_ExistentialParamWithDefaultArg_EmitsBypass()
+    public void TryEmit_DefaultedExistentialInitializer_EmitsAndReportsTheFactory()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Config", moduleDecl, typeDatabase);
 
         // Create existential type argument: "any Equatable"
@@ -33,25 +33,49 @@ public class ExistentialBypassEmitterTests
                 CreateArgument("options", new NamedTypeSpec("Swift.Array", existentialArg), moduleDecl, hasDefault: true)
             });
 
-        var (csOutput, swiftOutput) = EmitConstructor(constructor, typeDatabase);
+        ReportCollector.Start(moduleDecl);
+        try
+        {
+            var (csOutput, swiftOutput) = EmitConstructor(constructor, typeDatabase);
 
-        // Bypass should be emitted — both C# factory and Swift wrapper
-        Assert.NotEqual(string.Empty, csOutput);
-        Assert.NotEqual(string.Empty, swiftOutput);
-        // Single bypass factory on this type with a unique signature → hash-free `Create`.
-        Assert.Contains("static unsafe Config Create(", csOutput);
-        Assert.DoesNotContain("Create_", csOutput);
-        Assert.Contains("SBSW_Config_init_", csOutput);
-        Assert.Contains("@_silgen_name", swiftOutput);
-        Assert.Contains("SBSW_Config_init_", swiftOutput);
-        Assert.Contains("SBSW_Config_free_", swiftOutput);
+            // Bypass should be emitted — both C# factory and Swift wrapper
+            Assert.NotEqual(string.Empty, csOutput);
+            Assert.NotEqual(string.Empty, swiftOutput);
+            // Single bypass factory on this type with a unique signature → hash-free `Create`.
+            Assert.Contains("static unsafe Config Create(", csOutput);
+            Assert.DoesNotContain("Create_", csOutput);
+            Assert.Contains("SBSW_Config_init_", csOutput);
+            Assert.Contains("@_silgen_name", swiftOutput);
+            Assert.Contains("SBSW_Config_init_", swiftOutput);
+            Assert.Contains("SBSW_Config_free_", swiftOutput);
+
+            Assert.Contains("IntPtr swiftPtr = IntPtr.Zero;", csOutput);
+            Assert.Contains("try", csOutput);
+            Assert.Contains("finally", csOutput);
+            Assert.Contains("if (swiftPtr != IntPtr.Zero)", csOutput);
+
+            // Bypass wrappers use SBSW_ prefix + @_silgen_name (Swift CC) because passthrough
+            // args may carry non-@objc class types that can't be expressed under @_cdecl.
+            Assert.Contains("CallConvSwift", csOutput);
+            Assert.Contains("LibraryImport", csOutput);
+
+            var report = ReportCollector.Complete();
+            Assert.NotNull(report);
+            Assert.Single(report.WrappedItems);
+            Assert.Equal("ExistentialBypass", report.WrappedItems[0].WrapperKind);
+            Assert.NotNull(report.WrappedItems[0].MangledName);
+        }
+        finally
+        {
+            ReportCollector.Reset();
+        }
     }
 
     [Fact]
     public void TryEmit_BypassFactory_DescribesEveryWrapperItWritesAndBindsThemWithFacts()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Config", moduleDecl, typeDatabase);
         var existentialArg = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
         var constructor = CreateConstructorDecl("init", parentDecl, moduleDecl, parameters: new List<ArgumentDecl>
@@ -75,7 +99,7 @@ public class ExistentialBypassEmitterTests
     public void TryEmit_KeywordStringParam_DerivedMarshallingLocalsAreValidIdentifiers()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Config", moduleDecl, typeDatabase);
 
         var existentialArg = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
@@ -149,7 +173,7 @@ public class ExistentialBypassEmitterTests
     public void TryEmit_ExistentialParamWithoutDefaultArg_ReturnsFalse()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Config", moduleDecl, typeDatabase);
 
         var existentialArg = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
@@ -174,7 +198,7 @@ public class ExistentialBypassEmitterTests
     public void TryEmit_ExistentialPlusUnsupportedNonExistentialParam_ReturnsFalse()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Config", moduleDecl, typeDatabase);
 
         var existentialArg = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
@@ -200,7 +224,7 @@ public class ExistentialBypassEmitterTests
     public void TryEmit_ExistentialPlusPrimitivePassthroughParam_EmitsBypassWithPassthrough()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Config", moduleDecl, typeDatabase);
 
         var existentialArg = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
@@ -231,7 +255,7 @@ public class ExistentialBypassEmitterTests
     public void TryEmit_GeneratedSwiftWrapper_UsesMangledHashBasedName_ButCSharpFactoryIsHashFree()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Config", moduleDecl, typeDatabase);
 
         var existentialArg = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
@@ -268,7 +292,7 @@ public class ExistentialBypassEmitterTests
         // hash-free `Create` and the second keeps its deterministic `Create_{hash}`. Assert exactly
         // one hash-free `Create(` survives and the loser carries a hash — no duplicate, no CS0111.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Config", moduleDecl, typeDatabase);
         var existentialArg = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
 
@@ -317,7 +341,7 @@ public class ExistentialBypassEmitterTests
         // (member name shared by a property and a method). The reservation must see the property —
         // not just methods — and keep the deterministic `Create_{hash}`.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Config", moduleDecl, typeDatabase);
         parentDecl.Properties.Add(new PropertyDecl
         {
@@ -353,7 +377,7 @@ public class ExistentialBypassEmitterTests
         // factory method would be CS0102 against that nested type. The reservation must scan
         // nested Types too and keep the deterministic `Create_{hash}`.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Config", moduleDecl, typeDatabase);
         parentDecl.Types.Add(new StructDecl
         {
@@ -389,63 +413,11 @@ public class ExistentialBypassEmitterTests
     }
 
     [Fact]
-    public void TryEmit_CSharpFactory_UsesTryFinallyCleanup()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateFrozenStructDecl("Config", moduleDecl, typeDatabase);
-
-        var existentialArg = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
-
-        var constructor = CreateConstructorDecl(
-            "init",
-            parentDecl,
-            moduleDecl,
-            parameters: new List<ArgumentDecl>
-            {
-                CreateArgument("options", new NamedTypeSpec("Swift.Array", existentialArg), moduleDecl, hasDefault: true)
-            });
-
-        var (csOutput, _) = EmitConstructor(constructor, typeDatabase);
-
-        Assert.Contains("IntPtr swiftPtr = IntPtr.Zero;", csOutput);
-        Assert.Contains("try", csOutput);
-        Assert.Contains("finally", csOutput);
-        Assert.Contains("if (swiftPtr != IntPtr.Zero)", csOutput);
-    }
-
-    [Fact]
-    public void TryEmit_PInvoke_UsesCallConvSwift()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateFrozenStructDecl("Config", moduleDecl, typeDatabase);
-
-        var existentialArg = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
-
-        var constructor = CreateConstructorDecl(
-            "init",
-            parentDecl,
-            moduleDecl,
-            parameters: new List<ArgumentDecl>
-            {
-                CreateArgument("options", new NamedTypeSpec("Swift.Array", existentialArg), moduleDecl, hasDefault: true)
-            });
-
-        var (csOutput, _) = EmitConstructor(constructor, typeDatabase);
-
-        // Bypass wrappers use SBSW_ prefix + @_silgen_name (Swift CC) because passthrough
-        // args may carry non-@objc class types that can't be expressed under @_cdecl.
-        Assert.Contains("CallConvSwift", csOutput);
-        Assert.Contains("LibraryImport", csOutput);
-    }
-
-    [Fact]
     public void TryEmit_PInvoke_UsesCorrectWrapperLibraryPath()
     {
         var typeDatabase = CreateTypeDatabase();
         typeDatabase.AsyncLibraryName = "SwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Config", moduleDecl, typeDatabase);
 
         var existentialArg = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
@@ -464,43 +436,13 @@ public class ExistentialBypassEmitterTests
         Assert.Contains("SwiftBindings", csOutput);
     }
 
-    [Fact]
-    public void TryEmit_BindingReport_RecordsWrappedItem()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateFrozenStructDecl("Config", moduleDecl, typeDatabase);
-
-        var existentialArg = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
-
-        var constructor = CreateConstructorDecl(
-            "init",
-            parentDecl,
-            moduleDecl,
-            parameters: new List<ArgumentDecl>
-            {
-                CreateArgument("options", new NamedTypeSpec("Swift.Array", existentialArg), moduleDecl, hasDefault: true)
-            });
-
-        ReportCollector.Start(moduleDecl);
-        EmitConstructor(constructor, typeDatabase);
-        var report = ReportCollector.Complete();
-
-        Assert.NotNull(report);
-        Assert.Single(report.WrappedItems);
-        Assert.Equal("ExistentialBypass", report.WrappedItems[0].WrapperKind);
-        Assert.NotNull(report.WrappedItems[0].MangledName);
-
-        ReportCollector.Reset();
-    }
-
     // --- Fix validation tests ---
 
     [Fact]
     public void TryEmit_FailableConstructor_ReturnsFalse()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Config", moduleDecl, typeDatabase);
 
         var existentialArg = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
@@ -536,7 +478,7 @@ public class ExistentialBypassEmitterTests
         var typeDatabase = CreateTypeDatabase();
         if (wrapperLibrary)
             typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl, typeDatabase);
 
         var existentialArg = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
@@ -582,7 +524,7 @@ public class ExistentialBypassEmitterTests
         // `TryCreate(nint, out Loader)`, which is a real collision and still refuses.
         var typeDatabase = CreateTypeDatabase();
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl, typeDatabase);
 
         var sibling = CreateConstructorDecl(
@@ -624,7 +566,7 @@ public class ExistentialBypassEmitterTests
     public void TryEmit_ThrowingConstructor_ReturnsFalse()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Config", moduleDecl, typeDatabase);
 
         var existentialArg = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
@@ -656,7 +598,7 @@ public class ExistentialBypassEmitterTests
         // the debug parameters are stripped, so the trim has to count past `line` and leave it to
         // Swift with the existential, not trim `line` alone and keep the existential.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Config", moduleDecl, typeDatabase);
 
         var existentialArg = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
@@ -687,7 +629,7 @@ public class ExistentialBypassEmitterTests
         // Auto-generated arg names (arg0, arg1) are unlabeled in Swift.
         // Real names like "argIndex" or "arguments" should keep their labels.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Config", moduleDecl, typeDatabase);
 
         var existentialArg = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
@@ -714,7 +656,7 @@ public class ExistentialBypassEmitterTests
     {
         // Parameters starting with "_" use the stripped name as the label
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Config", moduleDecl, typeDatabase);
 
         var existentialArg = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
@@ -868,7 +810,7 @@ public class ExistentialBypassEmitterTests
         // non-frozen with memory management) should be rejected because the factory can't
         // set up the required marshalling locals.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Config", moduleDecl, typeDatabase);
 
         var existentialArg = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
@@ -903,7 +845,7 @@ public class ExistentialBypassEmitterTests
         // Passthrough param that is a generic type parameter (IsGeneric=true) should be
         // rejected because the reduced method has no GenericTypeMapping entries.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Config", moduleDecl, typeDatabase);
 
         var existentialArg = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
@@ -932,7 +874,7 @@ public class ExistentialBypassEmitterTests
     {
         var typeDatabase = CreateTypeDatabase();
         RegisterSelfATProtocol(typeDatabase, "TestModule", "Pipeline", selfOrAssociatedFlag);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl, typeDatabase);
 
         // Return: constrained existential `any Pipeline<Int>` on a Self/AT protocol. Its public
@@ -979,7 +921,7 @@ public class ExistentialBypassEmitterTests
         bool typeIsMainActor, bool memberIsMainActor, bool memberIsNonisolated, bool expectMainActor)
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl, typeDatabase);
         parentDecl.IsMainActorIsolated = typeIsMainActor;
         var existentialArg = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
@@ -1012,7 +954,7 @@ public class ExistentialBypassEmitterTests
     public void TryEmitMethodBypass_InstanceMethod_HoldsTheReceiverUntilTheCallReturns()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl, typeDatabase);
         var existentialArg = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
         var method = CreateInstanceMethodDecl(
@@ -1040,7 +982,7 @@ public class ExistentialBypassEmitterTests
         bool typeIsMainActor, bool memberIsMainActor, bool memberIsNonisolated, bool expectMainActor)
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("Loader", moduleDecl, typeDatabase);
         parentDecl.IsMainActorIsolated = typeIsMainActor;
         var existentialArg = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
@@ -1068,7 +1010,7 @@ public class ExistentialBypassEmitterTests
     public void TryEmitConstructorBypass_MainActorType_SurfacesIsolationOnTheFactory(bool typeIsMainActor, bool expectMainActor)
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Config", moduleDecl, typeDatabase);
         parentDecl.IsMainActorIsolated = typeIsMainActor;
         var existentialArg = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
@@ -1092,7 +1034,7 @@ public class ExistentialBypassEmitterTests
     public void TryEmitConstructorBypass_MainActorType_IsolatesTheInitWrapperOnly(bool typeIsMainActor, bool expectMainActor)
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Config", moduleDecl, typeDatabase);
         parentDecl.IsMainActorIsolated = typeIsMainActor;
         var existentialArg = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
@@ -1265,21 +1207,6 @@ public class ExistentialBypassEmitterTests
         typeDatabase.AddModuleDatabase(module);
 
         return typeDatabase;
-    }
-
-    private static ModuleDecl CreateModuleDecl(string name)
-    {
-        return new ModuleDecl
-        {
-            Name = name,
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>(),
-            Types = new List<TypeDecl>(),
-            Dependencies = new List<string>(),
-            Protocols = new List<ProtocolDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null
-        };
     }
 
     private static StructDecl CreateFrozenStructDecl(string name, ModuleDecl moduleDecl, TypeDatabase typeDatabase)

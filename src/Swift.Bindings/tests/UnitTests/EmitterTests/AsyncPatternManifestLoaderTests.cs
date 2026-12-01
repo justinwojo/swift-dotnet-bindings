@@ -137,18 +137,12 @@ public class AsyncPatternManifestLoaderTests : IDisposable
     #region A well-formed entry survives the crossing
 
     [Fact]
-    public void ValidPattern_IsKeyedByModuleAndViewName()
+    public void ValidPattern_PreservesItsKeyDescriptorDefaultsAndResultOwnership()
     {
         var patterns = LoadPatterns(ValidPattern());
-
         Assert.NotNull(patterns);
         Assert.Equal(new[] { "TestModule.PayloadView" }, patterns.Keys);
-    }
-
-    [Fact]
-    public void ValidPattern_CarriesItsDescriptorThroughIntact()
-    {
-        var pattern = LoadPatterns(ValidPattern())["TestModule.PayloadView"];
+        var pattern = patterns["TestModule.PayloadView"];
 
         Assert.Equal("PayloadView", pattern.ViewName);
         Assert.Equal("SBW_TestModule_PayloadView_Session", pattern.SessionClassName);
@@ -157,29 +151,12 @@ public class AsyncPatternManifestLoaderTests : IDisposable
         Assert.Single(pattern.ConstructionChain);
         Assert.True(pattern.ConstructionChain[0].IsAsync);
         Assert.Equal(new[] { "monitor" }, pattern.ViewInitArgs!.Select(a => a.Value));
-    }
-
-    [Fact]
-    public void BoolDefault_CrossesAsADeclaredValueNotAsAbsence()
-    {
-        // `false` and "no default declared" are different states — one emits `= false` at the
-        // C# call site, the other keeps the parameter required — so the slot has to distinguish
-        // them rather than collapsing a declared `false` into null.
-        var pattern = LoadPatterns(ValidPattern())["TestModule.PayloadView"];
 
         var declared = pattern.FlattenedParams.Single(p => p.Name == "preferFastPath");
         var undeclared = pattern.FlattenedParams.Single(p => p.Name == "label");
 
         Assert.False(declared.DefaultValue);
         Assert.Null(undeclared.DefaultValue);
-    }
-
-    [Fact]
-    public void ResultPayload_CrossesWithItsOwnershipKind()
-    {
-        // The kind picks the whole ownership protocol on both sides of the callback, so it is
-        // the one field a manifest cannot be allowed to lose in translation.
-        var pattern = LoadPatterns(ValidPattern())["TestModule.PayloadView"];
 
         var payload = pattern.ResultCallback!.Payload;
         Assert.NotNull(payload);

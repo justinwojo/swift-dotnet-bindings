@@ -14,7 +14,7 @@ public class MetatypeArrayBridgeEmitterTests
     [Fact]
     public void IsEligible_FreeFunctionWithMetatypeArray_ReturnsTrue()
     {
-        var moduleDecl = CreateModule();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var method = CreateFreeFunction("joinSearchableKinds",
             returnType: new NamedTypeSpec("Swift.String"),
             parameters: new[] { MetatypeArrayParam("types") },
@@ -26,7 +26,7 @@ public class MetatypeArrayBridgeEmitterTests
     [Fact]
     public void IsEligible_InstanceMethodWithMetatypeArray_ReturnsFalse()
     {
-        var moduleDecl = CreateModule();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClass("Container", moduleDecl);
         var method = CreateInstanceMethod("accepts", classDecl, moduleDecl,
             parameters: new[] { MetatypeArrayParam("types") });
@@ -37,7 +37,7 @@ public class MetatypeArrayBridgeEmitterTests
     [Fact]
     public void IsEligible_ConstructorWithMetatypeArray_ReturnsFalse()
     {
-        var moduleDecl = CreateModule();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClass("Container", moduleDecl);
         var ctor = CreateInstanceMethod("init", classDecl, moduleDecl,
             parameters: new[] { MetatypeArrayParam("types") });
@@ -49,7 +49,7 @@ public class MetatypeArrayBridgeEmitterTests
     [Fact]
     public void IsEligible_ThrowingFreeFunction_ReturnsFalse()
     {
-        var moduleDecl = CreateModule();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var method = CreateFreeFunction("throws",
             returnType: new NamedTypeSpec("Swift.String"),
             parameters: new[] { MetatypeArrayParam("types") },
@@ -62,7 +62,7 @@ public class MetatypeArrayBridgeEmitterTests
     [Fact]
     public void IsEligible_NoMetatypeArrayParam_ReturnsFalse()
     {
-        var moduleDecl = CreateModule();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var method = CreateFreeFunction("plain",
             returnType: new NamedTypeSpec("Swift.Int"),
             parameters: new[] { IntParam("x") },
@@ -71,61 +71,28 @@ public class MetatypeArrayBridgeEmitterTests
         Assert.False(MetatypeArrayBridgeEmitter.IsEligible(method));
     }
 
-    [Fact]
-    public void NormalizeMethodDecl_ReplacesMetatypeArrayWithPtrAndCount()
+    [Theory]
+    [InlineData("joinSearchableKinds", "Swift.String", false)]
+    [InlineData("mixed", "Swift.Int", true)]
+    public void NormalizeMethodDecl_ExpandsMetatypeArrayInPlaceAndKeepsOtherSlots(
+        string name, string returnType, bool hasScalarArgument)
     {
-        var moduleDecl = CreateModule();
-        var method = CreateFreeFunction("joinSearchableKinds",
-            returnType: new NamedTypeSpec("Swift.String"),
-            parameters: new[] { MetatypeArrayParam("types") },
-            moduleDecl);
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
+        var types = MetatypeArrayParam("types");
+        var parameters = hasScalarArgument ? new[] { IntParam("count"), types } : new[] { types };
+        var method = CreateFreeFunction(name, new NamedTypeSpec(returnType), parameters, moduleDecl);
 
         var normalized = MetatypeArrayBridgeEmitter.NormalizeMethodDecl(method);
 
-        // Return slot at [0] + 2 normalized scalar args
-        Assert.Equal(3, normalized.CSSignature.Count);
-
-        var ptrArg = normalized.CSSignature[1];
-        Assert.Equal("typesPtr", ptrArg.Name);
-        Assert.Equal("Swift.UnsafeRawPointer", ptrArg.SwiftTypeSpec.ToString());
-
-        var countArg = normalized.CSSignature[2];
-        Assert.Equal("typesCount", countArg.Name);
-        Assert.Equal("Swift.Int", countArg.SwiftTypeSpec.ToString());
-    }
-
-    [Fact]
-    public void NormalizeMethodDecl_PreservesNonMetatypeArgs()
-    {
-        var moduleDecl = CreateModule();
-        var method = CreateFreeFunction("mixed",
-            returnType: new NamedTypeSpec("Swift.Int"),
-            parameters: new[] { IntParam("count"), MetatypeArrayParam("types") },
-            moduleDecl);
-
-        var normalized = MetatypeArrayBridgeEmitter.NormalizeMethodDecl(method);
-
-        // Return + count (passthrough) + typesPtr + typesCount
-        Assert.Equal(4, normalized.CSSignature.Count);
-        Assert.Equal("count", normalized.CSSignature[1].Name);
-        Assert.Equal("Swift.Int", normalized.CSSignature[1].SwiftTypeSpec.ToString());
-        Assert.Equal("typesPtr", normalized.CSSignature[2].Name);
-        Assert.Equal("typesCount", normalized.CSSignature[3].Name);
+        var expected = new List<(string Name, string Type)> { ("", returnType) };
+        if (hasScalarArgument)
+            expected.Add(("count", "Swift.Int"));
+        expected.Add(("typesPtr", "Swift.UnsafeRawPointer"));
+        expected.Add(("typesCount", "Swift.Int"));
+        Assert.Equal(expected, normalized.CSSignature.Select(slot => (slot.Name, slot.SwiftTypeSpec.ToString())));
     }
 
     // ---- Helpers ----
-
-    private static ModuleDecl CreateModule() => new ModuleDecl
-    {
-        Name = "TestModule",
-        Properties = new List<PropertyDecl>(),
-        Methods = new List<MethodDecl>(),
-        Types = new List<TypeDecl>(),
-        Dependencies = new List<string>(),
-        Protocols = new List<ProtocolDecl>(),
-        ParentDecl = null,
-        ModuleDecl = null,
-    };
 
     private static ClassDecl CreateClass(string name, ModuleDecl moduleDecl)
     {

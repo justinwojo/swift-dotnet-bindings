@@ -1358,22 +1358,13 @@ public class ConstructorWrapperEmitterTests
     }
 
     [Fact]
-    public void GetConstructorSymbolName_DifferentMangledNames_DifferentSymbols()
+    public void GetConstructorSymbolName_DeduplicatesOnlyTheSameSwiftSymbol()
     {
-        var symbol1 = ConstructorWrapperEmitter.GetConstructorSymbolName(
-            "TestModule", "Counter", "$s10TestModule7CounterVySicfC");
-        var symbol2 = ConstructorWrapperEmitter.GetConstructorSymbolName(
-            "TestModule", "Counter", "$s10TestModule7CounterVySiSicfC");
-        Assert.NotEqual(symbol1, symbol2);
-    }
-
-    [Fact]
-    public void GetConstructorSymbolName_SameMangledName_SameSymbol()
-    {
-        var mangled = "$s10TestModule7CounterVySicfC";
-        var symbol1 = ConstructorWrapperEmitter.GetConstructorSymbolName("TestModule", "Counter", mangled);
-        var symbol2 = ConstructorWrapperEmitter.GetConstructorSymbolName("TestModule", "Counter", mangled);
-        Assert.Equal(symbol1, symbol2);
+        const string mangled = "$s10TestModule7CounterVySicfC";
+        var first = ConstructorWrapperEmitter.GetConstructorSymbolName("TestModule", "Counter", mangled);
+        Assert.Equal(first, ConstructorWrapperEmitter.GetConstructorSymbolName("TestModule", "Counter", mangled));
+        Assert.NotEqual(first, ConstructorWrapperEmitter.GetConstructorSymbolName(
+            "TestModule", "Counter", "$s10TestModule7CounterVySiSicfC"));
     }
 
     #endregion
@@ -1381,7 +1372,7 @@ public class ConstructorWrapperEmitterTests
     #region Swift Emission Tests — Struct Constructors
 
     [Fact]
-    public void EmitSwiftWrapper_NonFailableStruct_EmitsCorrectBody()
+    public void EmitSwiftWrapper_NonFailableUnisolatedStruct_ExportsTheInitializerOnlyOnce()
     {
         var (env, ctx) = CreateConstructorEnv(isClass: false, isFailable: false, throws: false);
 
@@ -1390,10 +1381,17 @@ public class ConstructorWrapperEmitterTests
         ConstructorWrapperEmitter.EmitSwiftConstructorWrapper(writer, env, ctx);
 
         var output = sw.ToString();
+
         Assert.Contains("@_cdecl(\"", output);
         Assert.Contains("_ resultPtr: Swift.UnsafeMutableRawPointer", output);
         Assert.Contains("resultPtr.assumingMemoryBound(to: TestModule.MyStruct.self).initialize(to: result)", output);
         Assert.DoesNotContain("errorOut", output);
+
+        Assert.DoesNotContain("@MainActor", output);
+
+        using var duplicateOutput = new StringWriter();
+        ConstructorWrapperEmitter.EmitSwiftConstructorWrapper(new SwiftWriter(duplicateOutput), env, ctx);
+        Assert.Empty(duplicateOutput.ToString());
     }
 
     [Fact]
@@ -1530,23 +1528,6 @@ public class ConstructorWrapperEmitterTests
     #region Deduplication Tests
 
     [Fact]
-    public void EmitSwiftWrapper_SecondCallSameSymbol_DoesNotEmit()
-    {
-        var (env, ctx) = CreateConstructorEnv(isClass: false, isFailable: false, throws: false);
-
-        var sw1 = new StringWriter();
-        var writer1 = new SwiftWriter(sw1);
-        ConstructorWrapperEmitter.EmitSwiftConstructorWrapper(writer1, env, ctx);
-        Assert.NotEmpty(sw1.ToString());
-
-        // Second call with same context — should be deduped
-        var sw2 = new StringWriter();
-        var writer2 = new SwiftWriter(sw2);
-        ConstructorWrapperEmitter.EmitSwiftConstructorWrapper(writer2, env, ctx);
-        Assert.Empty(sw2.ToString());
-    }
-
-    [Fact]
     public void EmitSwiftWrapper_DifferentSymbols_EmitsBoth()
     {
         var ctx = new ModuleEmissionContext();
@@ -1570,76 +1551,24 @@ public class ConstructorWrapperEmitterTests
 
     #region @MainActor Annotation Tests
 
-    [Fact]
-    public void EmitSwiftWrapper_MainActorIsolated_EmitsMainActorAnnotation()
+    [Theory]
+    [InlineData("isolated parent", true, false, false, true)]
+    [InlineData("isolated initializer", false, true, false, true)]
+    [InlineData("explicitly nonisolated initializer", true, false, true, false)]
+    public void EmitSwiftWrapper_UsesTheInitializersEffectiveMainActorIsolation(
+        string shape, bool parentIsolated, bool initializerIsolated, bool nonisolated, bool expectsAnnotation)
     {
         var (env, ctx) = CreateConstructorEnv(isClass: false, isFailable: false, throws: false);
-        var parentDecl = env.ParentDecl as TypeDecl;
-        parentDecl!.IsMainActorIsolated = true;
+        ((TypeDecl)env.ParentDecl!).IsMainActorIsolated = parentIsolated;
+        env.MethodDecl.IsMainActorIsolated = initializerIsolated;
+        env.MethodDecl.IsNonisolated = nonisolated;
 
-        var sw = new StringWriter();
-        var writer = new SwiftWriter(sw);
-        ConstructorWrapperEmitter.EmitSwiftConstructorWrapper(writer, env, ctx);
+        using var output = new StringWriter();
+        ConstructorWrapperEmitter.EmitSwiftConstructorWrapper(new SwiftWriter(output), env, ctx);
 
-        var output = sw.ToString();
-        Assert.Contains("@MainActor", output);
-        Assert.Contains("@_cdecl(\"", output);
-    }
-
-    [Fact]
-    public void EmitSwiftWrapper_NotMainActorIsolated_NoMainActorAnnotation()
-    {
-        var (env, ctx) = CreateConstructorEnv(isClass: false, isFailable: false, throws: false);
-
-        var sw = new StringWriter();
-        var writer = new SwiftWriter(sw);
-        ConstructorWrapperEmitter.EmitSwiftConstructorWrapper(writer, env, ctx);
-
-        var output = sw.ToString();
-        Assert.DoesNotContain("@MainActor", output);
-        Assert.Contains("@_cdecl(\"", output);
-    }
-
-    [Fact]
-    public void EmitSwiftWrapper_MemberMainActorIsolatedNonIsolatedParent_EmitsMainActorAnnotation()
-    {
-        // rive-ios `Worker.init(device:)`: the TYPE is not @MainActor, but the init MEMBER is
-        // @MainActor-isolated. Calling that init from a nonisolated synchronous @_cdecl wrapper is a
-        // Swift 6 error, so the wrapper must carry @MainActor. The other wrapper emitters route the
-        // decision through WrapperValidation.NeedsMainActorAnnotation (which ORs type- AND member-level
-        // isolation); this emitter previously read only parentTypeDecl.IsMainActorIsolated, so a
-        // member-only @MainActor init silently dropped the annotation. Sole trigger here is the member
-        // flag — the parent stays non-isolated.
-        var (env, ctx) = CreateConstructorEnv(isClass: false, isFailable: false, throws: false);
-        env.MethodDecl.IsMainActorIsolated = true;
-
-        var sw = new StringWriter();
-        var writer = new SwiftWriter(sw);
-        ConstructorWrapperEmitter.EmitSwiftConstructorWrapper(writer, env, ctx);
-
-        var output = sw.ToString();
-        Assert.Contains("@MainActor", output);
-        Assert.Contains("@_cdecl(\"", output);
-    }
-
-    [Fact]
-    public void EmitSwiftWrapper_NonisolatedMemberOnMainActorParent_NoMainActorAnnotation()
-    {
-        // Control for the member-level path: a `nonisolated` init explicitly opts OUT of its
-        // @MainActor parent's isolation, so the wrapper must NOT carry @MainActor. Only reachable now
-        // that the emitter honors the shared NeedsMainActorAnnotation oracle (which returns false when
-        // the member is nonisolated) instead of the member-blind parent flag.
-        var (env, ctx) = CreateConstructorEnv(isClass: false, isFailable: false, throws: false);
-        ((TypeDecl)env.ParentDecl!).IsMainActorIsolated = true;
-        env.MethodDecl.IsNonisolated = true;
-
-        var sw = new StringWriter();
-        var writer = new SwiftWriter(sw);
-        ConstructorWrapperEmitter.EmitSwiftConstructorWrapper(writer, env, ctx);
-
-        var output = sw.ToString();
-        Assert.DoesNotContain("@MainActor", output);
-        Assert.Contains("@_cdecl(\"", output);
+        var swift = output.ToString();
+        Assert.Contains("@_cdecl(\"", swift);
+        Assert.True(swift.Contains("@MainActor", StringComparison.Ordinal) == expectsAnnotation, shape);
     }
 
     #endregion
@@ -4016,7 +3945,7 @@ public class ConstructorWrapperEmitterTests
     #region Optional<reference-type> Param Mapping Tests
 
     [Fact]
-    public void GetCdeclParamMapping_OptionalClass_ReturnsNullablePointer()
+    public void GetCdeclParamMapping_OptionalClass_ReturnsNullablePointerAndReconstructsViaUnmanaged()
     {
         var (moduleDecl, typeDb) = CreateTestEnvironmentWithExtraTypes("Container",
             ("TestModule.MyClass", TypeRecordFlags.None, TypeRecordKind.Class));
@@ -4050,39 +3979,7 @@ public class ConstructorWrapperEmitterTests
         Assert.NotNull(reconstruction);
         Assert.Contains("Unmanaged<TestModule.MyClass>.fromOpaque", reconstruction);
         Assert.Contains("takeUnretainedValue", reconstruction);
-    }
 
-    [Fact]
-    public void GetCdeclParamMapping_OptionalClass_ReconstructsViaUnmanaged()
-    {
-        var (moduleDecl, typeDb) = CreateTestEnvironmentWithExtraTypes("Container",
-            ("TestModule.MyClass", TypeRecordFlags.None, TypeRecordKind.Class));
-        typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
-
-        var parentDecl = CreateClassDecl("Container", moduleDecl);
-
-        var optionalSpec = new NamedTypeSpec("Swift.Optional");
-        optionalSpec.GenericParameters.Add(new NamedTypeSpec("TestModule.MyClass"));
-
-        var arg = new ArgumentDecl
-        {
-            Name = "child",
-            PrivateName = "child",
-            SwiftTypeSpec = optionalSpec,
-            IsInOut = false,
-            IsGeneric = false,
-            ParentDecl = null,
-            ModuleDecl = moduleDecl
-        };
-
-        var method = CreateMethod("init", isConstructor: true, parentDecl, moduleDecl);
-        var env = new MethodEnvironment(method, typeDb);
-
-        var (_, reconstruction, callArg) = CdeclParamMapper.Map(
-            arg, "child", env, omitLabels: false);
-
-        // Reconstruction uses Optional.map with Unmanaged.fromOpaque
-        Assert.NotNull(reconstruction);
         Assert.Contains("child.map {", reconstruction);
         Assert.Contains("MyClass?", reconstruction);
         // Call arg uses reconstructed value
@@ -4320,8 +4217,10 @@ public class ConstructorWrapperEmitterTests
     /// in two GP registers, matching two Int parameters on the Swift side.
     /// Regression test for SIGSEGV when passing Foundation.Data to constructors in xcframework mode.
     /// </summary>
-    [Fact]
-    public void GetCdeclParamMapping_FoundationData_UsesTwoIntWords()
+    [Theory]
+    [InlineData("data")]
+    [InlineData("payload")]
+    public void GetCdeclParamMapping_FoundationData_UsesTwoIntWordsAndPreservesTheLabel(string label)
     {
         var (moduleDecl, typeDb) = CreateTestEnvironment("MyType");
 
@@ -4331,8 +4230,8 @@ public class ConstructorWrapperEmitterTests
         var arg = new ArgumentDecl
         {
             SwiftTypeSpec = dataSpec,
-            Name = "data",
-            PrivateName = "data",
+            Name = label,
+            PrivateName = label,
             IsInOut = false,
             IsGeneric = false,
             ParentDecl = parentDecl,
@@ -4343,11 +4242,11 @@ public class ConstructorWrapperEmitterTests
         var env = new MethodEnvironment(dummyMethod, typeDb);
 
         var (cdeclParam, reconstruction, callArg) =
-            CdeclParamMapper.Map(arg, "data", env);
+            CdeclParamMapper.Map(arg, label, env);
 
         // Swift @_cdecl must accept two Int words, not Foundation.Data (ObjC bridging)
-        Assert.Contains("_dW0_data: Swift.Int", cdeclParam);
-        Assert.Contains("_dW1_data: Swift.Int", cdeclParam);
+        Assert.Contains($"_dW0_{label}: Swift.Int", cdeclParam);
+        Assert.Contains($"_dW1_{label}: Swift.Int", cdeclParam);
         Assert.DoesNotContain("Foundation.Data", cdeclParam);
 
         // Must reconstruct via unsafeBitCast to Foundation.Data.self inside the wrapper body
@@ -4356,43 +4255,9 @@ public class ConstructorWrapperEmitterTests
         Assert.Contains("Foundation.Data.self", reconstruction);
 
         // Call argument should use the reconstructed value
-        Assert.Contains("Val", callArg);
+        Assert.Equal($"{label}: {label}Val", callArg);
     }
 
-    /// <summary>
-    /// Verifies that Foundation.Data parameter labels are preserved correctly
-    /// in the @_cdecl wrapper argument expression.
-    /// </summary>
-    [Fact]
-    public void GetCdeclParamMapping_FoundationData_PreservesArgumentLabel()
-    {
-        var (moduleDecl, typeDb) = CreateTestEnvironment("MyType");
-
-        var dataSpec = new NamedTypeSpec("Foundation.Data");
-
-        var parentDecl = CreateClassDecl("MyType", moduleDecl);
-        var arg = new ArgumentDecl
-        {
-            SwiftTypeSpec = dataSpec,
-            Name = "payload",
-            PrivateName = "payload",
-            IsInOut = false,
-            IsGeneric = false,
-            ParentDecl = parentDecl,
-            ModuleDecl = moduleDecl
-        };
-
-        var dummyMethod = CreateMethod("init", isConstructor: true, parentDecl, moduleDecl);
-        var env = new MethodEnvironment(dummyMethod, typeDb);
-
-        var (cdeclParam, reconstruction, callArg) =
-            CdeclParamMapper.Map(arg, "payload", env);
-
-        // Argument label should be preserved
-        Assert.Equal("payload: payloadVal", callArg);
-        Assert.Contains("_dW0_payload", cdeclParam);
-        Assert.Contains("_dW1_payload", cdeclParam);
-    }
 
     #endregion
 

@@ -24,7 +24,7 @@ public class AsyncHarnessEmitterCleanupTests
     private const string CaptureCall = ".CaptureCancellationToken()";
 
     [Fact]
-    public void BuildHolderCleanupCode_EmitsTypedHolderInstanceCall()
+    public void BuildHolderCleanupCode_HarnessAndWrapperUseTheSameTypedHolderCall()
     {
         var code = AsyncHarnessEmitter.BuildHolderCleanupCode("_asyncCallHolder", indent: "    ");
 
@@ -33,6 +33,11 @@ public class AsyncHarnessEmitterCleanupTests
         Assert.DoesNotContain("for (", code);
         Assert.DoesNotContain("RetainedSelfPtr", code);
         Assert.DoesNotContain("ExistentialContainerHeap", code);
+
+        // Foreground wrapper and callback cleanup must both call the typed holder.
+        var wrapper = BindingsGeneration.WrapperEmitter.BuildHolderCleanupCode("_asyncCallHolder", indent: "    ");
+        Assert.Equal(code, wrapper);
+        Assert.Contains(CleanupCall, wrapper);
     }
 
     [Fact]
@@ -41,20 +46,6 @@ public class AsyncHarnessEmitterCleanupTests
         var code = AsyncHarnessEmitter.BuildHolderCleanupCode("holder", indent: "        ");
 
         Assert.Equal("        holder.Cleanup();", code);
-    }
-
-    [Fact]
-    public void WrapperEmitterAsync_BuildHolderCleanupCode_DelegatesToSameRuntimeHelper()
-    {
-        // The user-facing async wrapper bodies (foreground pre-cancel + foreground catch) and the
-        // harness callbacks now emit byte-for-byte identical cleanup, because both route through
-        // the single AsyncHarnessEmitter.BuildHolderCleanupCode → typed holder Cleanup(). Lock that
-        // so the two async emission paths cannot diverge (the gap that originally hid the async leak).
-        var harness = AsyncHarnessEmitter.BuildHolderCleanupCode("_asyncCallHolder", indent: "    ");
-        var wrapper = BindingsGeneration.WrapperEmitter.BuildHolderCleanupCode("_asyncCallHolder", indent: "    ");
-
-        Assert.Equal(harness, wrapper);
-        Assert.Contains(CleanupCall, wrapper);
     }
 
     [Fact]

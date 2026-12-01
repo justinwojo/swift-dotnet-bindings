@@ -66,34 +66,20 @@ public class AvailabilityHelpersTests
 
     // --- LiftMacCatalystFloorToIOS: the lift correctly does NOT fire ---
 
-    [Fact]
-    public void Lift_AbsentCatalyst_InventsNothing()
+    [Theory]
+    [InlineData("18.0", null)]
+    [InlineData("18.0", "20.0")]
+    [InlineData("12.0", "11.0")]
+    public void Lift_LeavesAbsentCatalystOrAlreadySufficientFloorsAlone(string ios, string? catalyst)
     {
-        // iOS-only: .NET's ios→maccatalyst inheritance already covers Catalyst; do not invent
-        // a macCatalyst entry (matches the Swift collector's presence gate).
-        var input = new List<AvailabilityAnnotation> { Ann("iOS", "18.0") };
-        var result = AvailabilityHelpers.LiftMacCatalystFloorToIOS(input);
-        Assert.Same(input, result);
-        Assert.Null(CatalystIntroduced(result));
-    }
+        var input = new List<AvailabilityAnnotation> { Ann("iOS", ios) };
+        if (catalyst is not null)
+            input.Add(Ann("macCatalyst", catalyst));
 
-    [Fact]
-    public void Lift_CatalystAlreadyAtOrAboveIOS_Unchanged()
-    {
-        var input = new List<AvailabilityAnnotation> { Ann("iOS", "18.0"), Ann("macCatalyst", "20.0") };
         var result = AvailabilityHelpers.LiftMacCatalystFloorToIOS(input);
-        Assert.Same(input, result);
-        Assert.Equal("20.0", CatalystIntroduced(result));
-    }
 
-    [Fact]
-    public void Lift_IOSBelow13_Unchanged()
-    {
-        // Pre-unified-SDK era: macabi does not 1:1-map iOS onto macCatalyst below 13.0.
-        var input = new List<AvailabilityAnnotation> { Ann("iOS", "12.0"), Ann("macCatalyst", "11.0") };
-        var result = AvailabilityHelpers.LiftMacCatalystFloorToIOS(input);
         Assert.Same(input, result);
-        Assert.Equal("11.0", CatalystIntroduced(result));
+        Assert.Equal(catalyst, CatalystIntroduced(result));
     }
 
     [Fact]
@@ -115,50 +101,21 @@ public class AvailabilityHelpersTests
 
     // --- LiftMacCatalystFloorToIOS: vacuous-deprecation clamp ---
 
-    [Fact]
-    public void Lift_ClearsDeprecationBelowLiftedFloor()
+    [Theory]
+    [InlineData("17.5", "17.5", null)]
+    [InlineData("26.0", null, "26.0")]
+    [InlineData("18.0", null, "18.0")]
+    public void Lift_ClearsDeprecationOnlyBelowTheRaisedFloor(string deprecated, string? obsoleted, string? expected)
     {
-        // macCatalyst introduced 17.0 / deprecated 17.5, but the iOS floor forces introduced→18.0.
-        // A deprecation below the introduced floor is vacuous; clearing it avoids emitting a
-        // backwards [ObsoletedOSPlatform("maccatalyst17.5")] under [SupportedOSPlatform("maccatalyst18.0")].
         var input = new List<AvailabilityAnnotation>
         {
-            Ann("iOS", "18.0"), Ann("macCatalyst", "17.0", deprecated: "17.5", obsoleted: "17.5"),
+            Ann("iOS", "18.0"), Ann("macCatalyst", "17.0", deprecated: deprecated, obsoleted: obsoleted),
         };
         var result = AvailabilityHelpers.LiftMacCatalystFloorToIOS(input);
         var catalyst = result!.First(a => a.Platform == "macCatalyst");
         Assert.Equal("18.0", catalyst.IntroducedVersion);
-        Assert.Null(catalyst.DeprecatedVersion);
+        Assert.Equal(expected, catalyst.DeprecatedVersion);
         Assert.Null(catalyst.ObsoletedVersion);
-    }
-
-    [Fact]
-    public void Lift_KeepsDeprecationAboveLiftedFloor()
-    {
-        // deprecated 26.0 stays valid above the lifted introduced 18.0.
-        var input = new List<AvailabilityAnnotation>
-        {
-            Ann("iOS", "18.0"), Ann("macCatalyst", "17.0", deprecated: "26.0"),
-        };
-        var result = AvailabilityHelpers.LiftMacCatalystFloorToIOS(input);
-        var catalyst = result!.First(a => a.Platform == "macCatalyst");
-        Assert.Equal("18.0", catalyst.IntroducedVersion);
-        Assert.Equal("26.0", catalyst.DeprecatedVersion);
-    }
-
-    [Fact]
-    public void Lift_KeepsDeprecationEqualToLiftedFloor()
-    {
-        // Boundary of the strict-less-than clamp: deprecated exactly AT the lifted introduced
-        // floor is a legitimate "introduced and immediately deprecated" pair, so it is kept.
-        var input = new List<AvailabilityAnnotation>
-        {
-            Ann("iOS", "18.0"), Ann("macCatalyst", "17.0", deprecated: "18.0"),
-        };
-        var result = AvailabilityHelpers.LiftMacCatalystFloorToIOS(input);
-        var catalyst = result!.First(a => a.Platform == "macCatalyst");
-        Assert.Equal("18.0", catalyst.IntroducedVersion);
-        Assert.Equal("18.0", catalyst.DeprecatedVersion);
     }
 
     // --- SelectSetterAnnotations: the one rule the Swift and C# setter walks share ---
@@ -179,34 +136,31 @@ public class AvailabilityHelpersTests
             SetterAvailabilityAnnotations = setterAnnotations
         };
 
-    [Fact]
-    public void SelectSetterAnnotations_SetterSpecificList_ReplacesThePropertyList()
+    [Theory]
+    [InlineData("16.0", "17.0")]
+    [InlineData("16.0", null)]
+    [InlineData(null, null)]
+    public void SelectSetterAnnotations_PrefersTheSetterAndFallsBackToTheProperty(
+        string? propertyVersion, string? setterVersion)
     {
-        // The parser records the setter list already merged with the property's, so it REPLACES
-        // rather than supplements — supplementing would re-introduce the looser property floor.
-        var setter = new List<AvailabilityAnnotation> { Ann("iOS", "17.0") };
-        var property = Property(new List<AvailabilityAnnotation> { Ann("iOS", "16.0") }, setter);
+        var property = propertyVersion is null ? null : new List<AvailabilityAnnotation> { Ann("iOS", propertyVersion) };
+        var setter = setterVersion is null ? null : new List<AvailabilityAnnotation> { Ann("iOS", setterVersion) };
+        var selected = AvailabilityHelpers.SelectSetterAnnotations(Property(property, setter));
 
-        Assert.Same(setter, AvailabilityHelpers.SelectSetterAnnotations(property));
-    }
-
-    [Fact]
-    public void SelectSetterAnnotations_NoSetterSpecificList_FallsBackToTheProperty()
-    {
-        var propertyAnnotations = new List<AvailabilityAnnotation> { Ann("iOS", "16.0") };
-
-        Assert.Same(
-            propertyAnnotations,
-            AvailabilityHelpers.SelectSetterAnnotations(Property(propertyAnnotations, null)));
-        Assert.Same(
-            propertyAnnotations,
-            AvailabilityHelpers.SelectSetterAnnotations(
-                Property(propertyAnnotations, new List<AvailabilityAnnotation>())));
-    }
-
-    [Fact]
-    public void SelectSetterAnnotations_NeitherList_IsNull()
-    {
-        Assert.Null(AvailabilityHelpers.SelectSetterAnnotations(Property(null, null)));
+        // The parser merges the property floors into a nonempty setter list before this selection.
+        if (setter is not null)
+        {
+            Assert.Same(setter, selected);
+        }
+        else if (property is not null)
+        {
+            Assert.Same(property, selected);
+            Assert.Same(property, AvailabilityHelpers.SelectSetterAnnotations(
+                Property(property, new List<AvailabilityAnnotation>())));
+        }
+        else
+        {
+            Assert.Null(selected);
+        }
     }
 }

@@ -15,19 +15,6 @@ namespace BindingsGeneration.Tests;
 /// </summary>
 public class GenericDispatchEmitterTests
 {
-    private static ModuleDecl CreateModule(string name = "TestModule") =>
-        new ModuleDecl
-        {
-            Name = name,
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>(),
-            Types = new List<TypeDecl>(),
-            Dependencies = new List<string>(),
-            Protocols = new List<ProtocolDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null
-        };
-
     private static StructDecl CreateStruct(
         string name,
         ModuleDecl moduleDecl,
@@ -64,49 +51,16 @@ public class GenericDispatchEmitterTests
 
     // --- OuterMatchesParent ---
 
-    [Fact]
-    public void OuterMatchesParent_SimpleName_MatchesByShortName()
+    [Theory]
+    [InlineData("Builder", true)]
+    [InlineData("TestModule.Builder", true)]
+    [InlineData("OtherModule.Builder", false)]
+    [InlineData("Container", false)]
+    public void OuterMatchesParent_UsesExactQualificationWhenPresent(string outerName, bool expected)
     {
-        // No module prefix on the outer spec — short-name equality applies.
-        var module = CreateModule();
+        var module = EmitterTestHelpers.CreateEmptyModule();
         var parent = CreateStruct("Builder", module, module, isGeneric: true);
-        var spec = new NamedTypeSpec("Builder");
 
-        Assert.True(GenericDispatchEmitter.OuterMatchesParent(spec, parent));
-    }
-
-    [Fact]
-    public void OuterMatchesParent_ModuleQualified_RequiresExactQualifiedMatch()
-    {
-        // Outer spec carries module prefix — only the exact module-qualified name
-        // matches. The short-name fallback must NOT engage.
-        var module = CreateModule();
-        var parent = CreateStruct("Builder", module, module, isGeneric: true);
-        var matching = new NamedTypeSpec("TestModule.Builder");
-
-        Assert.True(GenericDispatchEmitter.OuterMatchesParent(matching, parent));
-    }
-
-    [Fact]
-    public void OuterMatchesParent_ModuleQualified_DifferentModule_ReturnsFalse()
-    {
-        // Cross-host: another module's short-name collision (OtherModule.Builder)
-        // must NOT match the parent (TestModule.Builder). This is the regression
-        // the module-qualified guard was added for.
-        var module = CreateModule();
-        var parent = CreateStruct("Builder", module, module, isGeneric: true);
-        var crossHost = new NamedTypeSpec("OtherModule.Builder");
-
-        Assert.False(GenericDispatchEmitter.OuterMatchesParent(crossHost, parent));
-    }
-
-    [Fact]
-    public void OuterMatchesParent_SimpleName_DifferentShortName_ReturnsFalse()
-    {
-        var module = CreateModule();
-        var parent = CreateStruct("Builder", module, module, isGeneric: true);
-        var unrelated = new NamedTypeSpec("Container");
-
-        Assert.False(GenericDispatchEmitter.OuterMatchesParent(unrelated, parent));
+        Assert.Equal(expected, GenericDispatchEmitter.OuterMatchesParent(new NamedTypeSpec(outerName), parent));
     }
 }

@@ -25,97 +25,60 @@ public class ClosureEmitterDirectArgAbiTests
 {
     #region Argument classification
 
-    [Fact]
-    public void ClassifyDirectClosureArg_Array_IsOneExplodedWord()
+    [Theory]
+    // One refcounted buffer pointer passed by value and marshalled from the parameter's address.
+    [InlineData("Swift.Array<Swift.Double>", 1, "", null)]
+    // A null buffer encodes nil.
+    [InlineData("Swift.Optional<Swift.Array<Swift.Double>>", 1, "", null)]
+    // The String value occupies two words.
+    [InlineData("Swift.String", 2, null, 16)]
+    // The second word distinguishes all-zero nil from empty.
+    [InlineData("Swift.Optional<Swift.String>", 2, null, null)]
+    // One payload word and a tag.
+    [InlineData("Swift.Result<Swift.Optional<TestModule.Loader>, any Swift.Error>", 2, "byte", null)]
+    // Two payload words and a tag.
+    [InlineData("Swift.Result<Swift.String, any Swift.Error>", 3, "void*,byte", null)]
+    // A full-width integer leaves no spare bits for a tag.
+    [InlineData("Swift.Optional<Swift.Int>", 2, "byte", null)]
+    // Enum lowering sends the Double payload in an integer register.
+    [InlineData("Swift.Optional<Swift.Double>", 2, "byte", null)]
+    // The elements are marshalled from the buffer, outside the register ABI.
+    [InlineData("Swift.Array<TestModule.Mode>", 1, "", null)]
+    public void ClassifyDirectClosureArg_ExplodesTheValueIntoRegisterWords(
+        string type, int words, string extraWordTypes, int? bufferBytes)
     {
-        // An array is one refcounted buffer pointer, passed by value. One register — but the
-        // register is the VALUE, so the callback must marshal from the parameter's own address.
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-
-        var lowering = closureHandler.ClassifyDirectClosureArg(ArrayOfDouble());
+        var lowering = new ClosureHandler(CreateTypeDatabase())
+            .ClassifyDirectClosureArg(TypeSpecParser.Parse(type)!);
 
         Assert.Equal(DirectClosureArgAbi.ExplodedWords, lowering.Abi);
-        Assert.Equal(1, lowering.WordCount);
-        Assert.Empty(lowering.ExtraWordTypes);
+        Assert.Equal(words, lowering.WordCount);
+        if (extraWordTypes is not null)
+            Assert.Equal(extraWordTypes, string.Join(",", lowering.ExtraWordTypes));
+        if (bufferBytes is int bytes)
+            Assert.Equal(bytes, lowering.BufferBytes);
     }
 
-    [Fact]
-    public void ClassifyDirectClosureArg_OptionalArray_IsOneExplodedWord()
+    [Theory]
+    // An address-only existential makes the Result indirect.
+    [InlineData("Swift.Result<Swift.Optional<any Swift.Any>, any Swift.Error>")]
+    // The resilient struct's layout is hidden from the caller.
+    [InlineData("TestModule.Settings")]
+    // Optional preserves the address-only Result.
+    [InlineData("Swift.Optional<Swift.Result<TestModule.Settings, any Swift.Error>>")]
+    // Address-only layout propagates through both Optional layers.
+    [InlineData("Swift.Optional<Swift.Optional<TestModule.Settings>>")]
+    // A resilient payload enum crosses by address.
+    [InlineData("TestModule.Phase")]
+    // Result inherits the indirect layout of its resilient success payload.
+    [InlineData("Swift.Result<TestModule.Phase, any Swift.Error>")]
+    // Indirection propagates through both Results.
+    [InlineData("Swift.Result<Swift.Result<TestModule.Settings, any Swift.Error>, any Swift.Error>")]
+    // Optional preserves the indirect layout of the resilient payload enum.
+    [InlineData("Swift.Optional<TestModule.Phase>")]
+    public void ClassifyDirectClosureArg_AddressOnlyValuesStayIndirect(string type)
     {
-        // Optional<Array> reuses the buffer pointer's null as the .none extra inhabitant, so it
-        // stays a single register.
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-
-        var lowering = closureHandler.ClassifyDirectClosureArg(Optional(ArrayOfDouble()));
-
-        Assert.Equal(DirectClosureArgAbi.ExplodedWords, lowering.Abi);
-        Assert.Equal(1, lowering.WordCount);
-    }
-
-    [Fact]
-    public void ClassifyDirectClosureArg_String_IsTwoExplodedWords()
-    {
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-
-        var lowering = closureHandler.ClassifyDirectClosureArg(new NamedTypeSpec("Swift.String"));
-
-        Assert.Equal(DirectClosureArgAbi.ExplodedWords, lowering.Abi);
-        Assert.Equal(2, lowering.WordCount);
-        Assert.Equal(16, lowering.BufferBytes);
-    }
-
-    [Fact]
-    public void ClassifyDirectClosureArg_OptionalString_IsTwoExplodedWords()
-    {
-        // Optional<String> borrows String's own extra inhabitants rather than adding a tag word:
-        // the absent case is an all-zero image, which is why the SECOND word is what separates
-        // nil from the empty string.
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-
-        var lowering = closureHandler.ClassifyDirectClosureArg(Optional(new NamedTypeSpec("Swift.String")));
-
-        Assert.Equal(DirectClosureArgAbi.ExplodedWords, lowering.Abi);
-        Assert.Equal(2, lowering.WordCount);
-    }
-
-    [Fact]
-    public void ClassifyDirectClosureArg_ResultOverOptionalClass_IsPayloadWordPlusTagByte()
-    {
-        // Result<T, any Error> is a two-case enum: the payload occupies its own words and the case
-        // tag is a trailing byte. Enum lowering is word-based, so a one-word payload gives
-        // (word, tag) regardless of what the payload's fields are.
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-
-        var lowering = closureHandler.ClassifyDirectClosureArg(
-            ResultOverAnyError(Optional(new NamedTypeSpec("TestModule.Loader"))));
-
-        Assert.Equal(DirectClosureArgAbi.ExplodedWords, lowering.Abi);
-        Assert.Equal(2, lowering.WordCount);
-        Assert.Equal(new[] { "byte" }, lowering.ExtraWordTypes.ToArray());
-    }
-
-    [Fact]
-    public void ClassifyDirectClosureArg_ResultOverString_IsTwoPayloadWordsPlusTagByte()
-    {
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-
-        var lowering = closureHandler.ClassifyDirectClosureArg(
-            ResultOverAnyError(new NamedTypeSpec("Swift.String")));
-
-        Assert.Equal(DirectClosureArgAbi.ExplodedWords, lowering.Abi);
-        Assert.Equal(3, lowering.WordCount);
-        Assert.Equal(new[] { "void*", "byte" }, lowering.ExtraWordTypes.ToArray());
-    }
-
-    [Fact]
-    public void ClassifyDirectClosureArg_ResultOverOpaqueExistential_StaysIndirect()
-    {
-        // An address-only payload makes the whole enum address-only: Swift passes a pointer, which
-        // is exactly what the historical model already assumed. Nothing about this shape moves.
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-
-        var lowering = closureHandler.ClassifyDirectClosureArg(
-            ResultOverAnyError(Optional(new NamedTypeSpec("Swift.Any") { IsAny = true })));
+        var lowering = new ClosureHandler(CreateTypeDatabase())
+            .ClassifyDirectClosureArg(TypeSpecParser.Parse(type)!);
 
         Assert.Equal(DirectClosureArgAbi.Indirect, lowering.Abi);
     }
@@ -123,170 +86,54 @@ public class ClosureEmitterDirectArgAbiTests
     [Fact]
     public void ClassifyDirectClosureArg_Class_IsReferenceWord()
     {
-        // The register IS the object pointer, so address and value coincide and the historical
-        // model was already correct — this arm must not move.
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-
-        var lowering = closureHandler.ClassifyDirectClosureArg(new NamedTypeSpec("TestModule.Loader"));
+        // The register already contains the object pointer.
+        var lowering = new ClosureHandler(CreateTypeDatabase())
+            .ClassifyDirectClosureArg(new NamedTypeSpec("TestModule.Loader"));
 
         Assert.Equal(DirectClosureArgAbi.ReferenceWord, lowering.Abi);
     }
 
-    [Fact]
-    public void ClassifyDirectClosureArg_NonFrozenStruct_StaysIndirect()
+    [Theory]
+    // Two Double fields arrive in d0/d1, outside the integer-word model.
+    [InlineData("TestModule.Point", "TestModule.Point")]
+    // The loadable Optional inherits the unmodelled field split.
+    [InlineData("Swift.Optional<TestModule.Point>", null)]
+    // A slice uses four registers for buffer, start, count, and owner.
+    [InlineData("Swift.ArraySlice<Swift.Double>", null)]
+    // The narrow scalar packs its tag into the same register.
+    [InlineData("Swift.Optional<Swift.Int32>", "Swift.Int32")]
+    // Optional<Bool> occupies one byte.
+    [InlineData("Swift.Optional<Swift.Bool>", "Swift.Bool")]
+    // The Optional and Result tags must share space in the register image.
+    [InlineData("Swift.Optional<Swift.Result<Swift.Int, any Swift.Error>>", null)]
+    // A nested Optional widens the existing tag byte.
+    [InlineData("Swift.Optional<Swift.Optional<Swift.Int>>", null)]
+    // A frozen payload enum's register layout depends on payloads and spare bits.
+    [InlineData("TestModule.Outcome", null)]
+    // The frozen enum carries a declaration-order tag where the import expects a raw value.
+    [InlineData("TestModule.Mode", null)]
+    // The resilient enum carries an address where the import expects a raw value.
+    [InlineData("TestModule.Stage", null)]
+    // The Optional reader still interprets the payload as the raw integer.
+    [InlineData("Swift.Optional<TestModule.Stage>", null)]
+    // The reconstructed Result would misread the enum tag as a raw value.
+    [InlineData("Swift.Result<TestModule.Mode, any Swift.Error>", null)]
+    // The tuple retains the enum field's mismatched raw-value carrier.
+    [InlineData("(TestModule.Mode, Swift.Int32)", null)]
+    // Even primitive tuples map to auto-layout ValueTuple and cannot cross unmanaged.
+    [InlineData("(Swift.Int32, Swift.Double)", null)]
+    // Optional inherits the frozen payload enum's unmodelled register layout.
+    [InlineData("Swift.Optional<TestModule.Outcome>", null)]
+    // Optional inherits the unmodelled four-register slice payload.
+    [InlineData("Swift.Optional<Swift.ArraySlice<Swift.Double>>", null)]
+    public void ClassifyDirectClosureArg_RefusesShapesWithNoMatchingCarrier(string type, string diagnostic)
     {
-        // A resilient struct has no layout the caller can see, so Swift passes it @in_guaranteed.
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-
-        var lowering = closureHandler.ClassifyDirectClosureArg(new NamedTypeSpec("TestModule.Settings"));
-
-        Assert.Equal(DirectClosureArgAbi.Indirect, lowering.Abi);
-    }
-
-    [Fact]
-    public void ClassifyDirectClosureArg_FrozenStruct_IsUnmodelled()
-    {
-        // A frozen struct is exploded FIELD-wise, and each chunk lands in an integer or a
-        // floating-point register depending on the field it holds — a two-Double struct arrives in
-        // d0/d1, not x0/x1 — so the word-image model cannot reproduce it.
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-
-        var lowering = closureHandler.ClassifyDirectClosureArg(new NamedTypeSpec("TestModule.Point"));
+        var lowering = new ClosureHandler(CreateTypeDatabase())
+            .ClassifyDirectClosureArg(TypeSpecParser.Parse(type)!);
 
         Assert.Equal(DirectClosureArgAbi.Unmodelled, lowering.Abi);
-        Assert.Contains("TestModule.Point", lowering.Shape);
-    }
-
-    [Fact]
-    public void ClassifyDirectClosureArg_OptionalFrozenStruct_IsUnmodelled()
-    {
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-
-        var lowering = closureHandler.ClassifyDirectClosureArg(Optional(new NamedTypeSpec("TestModule.Point")));
-
-        Assert.Equal(DirectClosureArgAbi.Unmodelled, lowering.Abi);
-    }
-
-    [Fact]
-    public void ClassifyDirectClosureArg_ArraySlice_IsUnmodelled()
-    {
-        // A slice is four registers (buffer, start, count, owner).
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-
-        var lowering = closureHandler.ClassifyDirectClosureArg(
-            new NamedTypeSpec("Swift.ArraySlice", new NamedTypeSpec("Swift.Double")));
-
-        Assert.Equal(DirectClosureArgAbi.Unmodelled, lowering.Abi);
-    }
-
-    [Fact]
-    public void ClassifyDirectClosureArg_OptionalInt_IsPayloadWordPlusTagByte()
-    {
-        // Int fills its register completely, so the tag has no spare bits to hide in and becomes a
-        // byte after the payload word — the same image the one-word Result arm builds.
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-
-        var lowering = closureHandler.ClassifyDirectClosureArg(Optional(new NamedTypeSpec("Swift.Int")));
-
-        Assert.Equal(DirectClosureArgAbi.ExplodedWords, lowering.Abi);
-        Assert.Equal(2, lowering.WordCount);
-        Assert.Equal(new[] { "byte" }, lowering.ExtraWordTypes.ToArray());
-    }
-
-    [Fact]
-    public void ClassifyDirectClosureArg_OptionalDouble_IsPayloadWordPlusTagByte()
-    {
-        // Enum lowering is word-based rather than field-based, so the Double payload rides an
-        // INTEGER register and the schema is the same as Optional<Int>'s — not d0 plus a tag.
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-
-        var lowering = closureHandler.ClassifyDirectClosureArg(Optional(new NamedTypeSpec("Swift.Double")));
-
-        Assert.Equal(DirectClosureArgAbi.ExplodedWords, lowering.Abi);
-        Assert.Equal(2, lowering.WordCount);
-        Assert.Equal(new[] { "byte" }, lowering.ExtraWordTypes.ToArray());
-    }
-
-    [Fact]
-    public void ClassifyDirectClosureArg_OptionalNarrowScalar_IsUnmodelled()
-    {
-        // The counterpart, and the reason the modelled set is enumerated by WIDTH rather than by
-        // "is a primitive": a scalar narrower than a register leaves spare bits, the tag packs into
-        // them, and the whole value stays a SINGLE register with no trailing byte. Reusing the
-        // 8-byte schema here would declare a word that Swift never passes.
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-
-        var lowering = closureHandler.ClassifyDirectClosureArg(Optional(new NamedTypeSpec("Swift.Int32")));
-
-        Assert.Equal(DirectClosureArgAbi.Unmodelled, lowering.Abi);
-        Assert.Contains("Swift.Int32", lowering.Shape);
-    }
-
-    [Fact]
-    public void ClassifyDirectClosureArg_OptionalBool_IsUnmodelled()
-    {
-        // Bool is the extreme of the same rule: Optional<Bool> is one BYTE, not a word plus a tag.
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-
-        var lowering = closureHandler.ClassifyDirectClosureArg(Optional(new NamedTypeSpec("Swift.Bool")));
-
-        Assert.Equal(DirectClosureArgAbi.Unmodelled, lowering.Abi);
-    }
-
-    [Fact]
-    public void ClassifyDirectClosureArg_OptionalResultOverAnyError_IsUnmodelled()
-    {
-        // Optional over a loadable enum is loadable, and its tag negotiates with the payload enum's
-        // OWN tag byte rather than adding one — so its register image is neither the payload's nor
-        // the payload's plus a word. The bare Result stays modelled; wrapping it is refused rather
-        // than assumed to inherit the payload's schema.
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-
-        var lowering = closureHandler.ClassifyDirectClosureArg(
-            Optional(ResultOverAnyError(new NamedTypeSpec("Swift.Int"))));
-
-        Assert.Equal(DirectClosureArgAbi.Unmodelled, lowering.Abi);
-    }
-
-    [Fact]
-    public void ClassifyDirectClosureArg_OptionalResultOverResilientPayload_StaysIndirect()
-    {
-        // The companion to the case above. A Result whose success payload is address-only is itself
-        // address-only, and so is an Optional over it — the historical address model is right there,
-        // and refusing it would drop a member that binds correctly today.
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-
-        var lowering = closureHandler.ClassifyDirectClosureArg(
-            Optional(ResultOverAnyError(new NamedTypeSpec("TestModule.Settings"))));
-
-        Assert.Equal(DirectClosureArgAbi.Indirect, lowering.Abi);
-    }
-
-    [Fact]
-    public void ClassifyDirectClosureArg_OptionalOptionalResilientStruct_StaysIndirect()
-    {
-        // Address-only-ness passes through any depth of Optional: a resilient payload keeps every
-        // Optional above it address-only, so the address model stays correct and the shape must not
-        // be refused just because the payload is not existential at the first level.
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-
-        var lowering = closureHandler.ClassifyDirectClosureArg(
-            Optional(Optional(new NamedTypeSpec("TestModule.Settings"))));
-
-        Assert.Equal(DirectClosureArgAbi.Indirect, lowering.Abi);
-    }
-
-    [Fact]
-    public void ClassifyDirectClosureArg_OptionalOptionalInt_IsUnmodelled()
-    {
-        // A nested Optional widens the tag instead of stacking a second byte, so the payload's own
-        // schema does not carry over.
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-
-        var lowering = closureHandler.ClassifyDirectClosureArg(
-            Optional(Optional(new NamedTypeSpec("Swift.Int"))));
-
-        Assert.Equal(DirectClosureArgAbi.Unmodelled, lowering.Abi);
+        if (diagnostic is not null)
+            Assert.Contains(diagnostic, lowering.Shape);
     }
 
     #endregion
@@ -487,122 +334,6 @@ public class ClosureEmitterDirectArgAbiTests
     }
 
     [Fact]
-    public void ClassifyDirectClosureArg_FrozenPayloadEnum_IsUnmodelled()
-    {
-        // A @frozen enum with payloads is loadable: Swift explodes it, and the explosion depends on
-        // the payload layouts and the spare bits the tag borrows from them. Neither is derivable
-        // here, so the shape is refused rather than read through a pointer that Swift never passed.
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-
-        var lowering = closureHandler.ClassifyDirectClosureArg(new NamedTypeSpec("TestModule.Outcome"));
-
-        Assert.Equal(DirectClosureArgAbi.Unmodelled, lowering.Abi);
-    }
-
-    [Fact]
-    public void ClassifyDirectClosureArg_ResilientPayloadEnum_StaysIndirect()
-    {
-        // The counterpart: a non-@frozen enum has no layout the caller can see, so Swift passes its
-        // address. The historical indirect model is correct and must not be swept into the refusal.
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-
-        var lowering = closureHandler.ClassifyDirectClosureArg(new NamedTypeSpec("TestModule.Phase"));
-
-        Assert.Equal(DirectClosureArgAbi.Indirect, lowering.Abi);
-    }
-
-    [Fact]
-    public void ClassifyDirectClosureArg_FrozenSimpleEnum_IsUnmodelled()
-    {
-        // A @frozen no-payload enum IS loadable, but what Swift loads is the declaration-order tag
-        // sized to the case count — a one-byte 1 for the second case of a three-case Int32-raw enum —
-        // while the P/Invoke translation declares the raw integer and the emitted C# enum spells its
-        // members with the Swift source raw values. Loadable is not the same as matching, so the
-        // by-value model does not rescue it either and the member is failed closed.
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-
-        var lowering = closureHandler.ClassifyDirectClosureArg(new NamedTypeSpec("TestModule.Mode"));
-
-        Assert.Equal(DirectClosureArgAbi.Unmodelled, lowering.Abi);
-    }
-
-    [Fact]
-    public void ClassifyDirectClosureArg_NonFrozenSimpleEnum_IsUnmodelled()
-    {
-        // Its resilient twin is @in_guaranteed — Swift hands over an address — while the P/Invoke
-        // translation declares the same raw integer, so the callback would read a truncated pointer
-        // as a case value. Neither model can express that, so the member is failed closed.
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-
-        var lowering = closureHandler.ClassifyDirectClosureArg(new NamedTypeSpec("TestModule.Stage"));
-
-        Assert.Equal(DirectClosureArgAbi.Unmodelled, lowering.Abi);
-    }
-
-    [Fact]
-    public void ClassifyDirectClosureArg_OptionalSimpleEnum_IsUnmodelled()
-    {
-        // An Optional does not launder the mismatch. The emitter's nil-for-none reader casts the
-        // argument straight to the enum's declared raw integer, so the payload is still read at the
-        // width and the values the declaration names rather than the tag the register carries.
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-
-        var lowering = closureHandler.ClassifyDirectClosureArg(
-            Optional(new NamedTypeSpec("TestModule.Stage")));
-
-        Assert.Equal(DirectClosureArgAbi.Unmodelled, lowering.Abi);
-    }
-
-    [Fact]
-    public void ClassifyDirectClosureArg_ResultOverSimpleEnum_IsUnmodelled()
-    {
-        // As a Result success payload the enum would be rebuilt out of the stack buffer as its
-        // declared raw integer, which is the same disagreement one layer in.
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-
-        var lowering = closureHandler.ClassifyDirectClosureArg(
-            ResultOverAnyError(new NamedTypeSpec("TestModule.Mode")));
-
-        Assert.Equal(DirectClosureArgAbi.Unmodelled, lowering.Abi);
-    }
-
-    [Fact]
-    public void ClassifyDirectClosureArg_TupleContainingSimpleEnum_IsUnmodelled()
-    {
-        // A tuple is declared field-wise, so an enum element keeps its own mis-declared integer
-        // field; the tuple as a whole would otherwise pass through on the strength of its blittable
-        // declaration.
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-
-        var lowering = closureHandler.ClassifyDirectClosureArg(
-            new TupleTypeSpec(new TypeSpec[]
-            {
-                new NamedTypeSpec("TestModule.Mode"),
-                new NamedTypeSpec("Swift.Int32"),
-            }));
-
-        Assert.Equal(DirectClosureArgAbi.Unmodelled, lowering.Abi);
-    }
-
-    [Fact]
-    public void ClassifyDirectClosureArg_TupleOfPrimitives_IsUnmodelled()
-    {
-        // Even an all-primitive tuple has no carrier here: the callback would declare it as a
-        // System.ValueTuple parameter, an auto-layout struct no unmanaged signature can take, so
-        // the runtime rejects the callback (or, on Mono, the type that declares it).
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-
-        var lowering = closureHandler.ClassifyDirectClosureArg(
-            new TupleTypeSpec(new TypeSpec[]
-            {
-                new NamedTypeSpec("Swift.Int32"),
-                new NamedTypeSpec("Swift.Double"),
-            }));
-
-        Assert.Equal(DirectClosureArgAbi.Unmodelled, lowering.Abi);
-    }
-
-    [Fact]
     public void ShouldSkipMethodEmission_DirectLaneClosureWithTupleResult_IsSkipped()
     {
         // (Int32) -> (Int32, Int32) handed to Swift: a C function has no tuple return, so the
@@ -647,119 +378,17 @@ public class ClosureEmitterDirectArgAbiTests
         Assert.Equal(SkipReason.UnsupportedClosure, result.Reason);
     }
 
-    [Fact]
-    public void ClassifyDirectClosureArg_ArrayOfSimpleEnum_StaysExplodedWords()
+    [Theory]
+    // The companion wrapper heap-adapts the frozen argument.
+    [InlineData(true, null)]
+    // The direct trampoline would receive the unmodelled frozen registers.
+    [InlineData(false, SkipReason.UnsupportedClosure)]
+    public void ShouldSkipMethodEmission_ClassConstructorNeedsTheCdeclAdapterForFrozenArguments(
+        bool xcframework, SkipReason? expected)
     {
-        // The boundary of the walk. An Array's elements never reach a register — the container
-        // arrives as one buffer reference and the element conversion happens in the container
-        // marshalling — so recursing into generic arguments would refuse a shape this lane carries
-        // correctly.
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-
-        var lowering = closureHandler.ClassifyDirectClosureArg(
-            new NamedTypeSpec("Swift.Array", new NamedTypeSpec("TestModule.Mode")));
-
-        Assert.Equal(DirectClosureArgAbi.ExplodedWords, lowering.Abi);
-        Assert.Equal(1, lowering.WordCount);
-    }
-
-    [Fact]
-    public void ClassifyDirectClosureArg_ResultOverResilientPayloadEnum_StaysIndirect()
-    {
-        // A Result inherits the address model from an address-only success payload, exactly as it
-        // does from a resilient struct. Refusing it instead would skip a member the address model
-        // already binds correctly.
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-
-        var lowering = closureHandler.ClassifyDirectClosureArg(
-            ResultOverAnyError(new NamedTypeSpec("TestModule.Phase")));
-
-        Assert.Equal(DirectClosureArgAbi.Indirect, lowering.Abi);
-    }
-
-    [Fact]
-    public void ClassifyDirectClosureArg_NestedResultOverResilientStruct_StaysIndirect()
-    {
-        // The payload question recurses through Result as it does through Optional, so a Result whose
-        // success payload is itself a Result over an address-only type stays on the address model.
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-
-        var lowering = closureHandler.ClassifyDirectClosureArg(
-            ResultOverAnyError(ResultOverAnyError(new NamedTypeSpec("TestModule.Settings"))));
-
-        Assert.Equal(DirectClosureArgAbi.Indirect, lowering.Abi);
-    }
-
-    [Fact]
-    public void ClassifyDirectClosureArg_OptionalFrozenPayloadEnum_IsUnmodelled()
-    {
-        // Optional over an unmodelled loadable payload is itself unmodelled: the Optional is loadable
-        // exactly when its payload is, and its register count is the payload's plus whatever the tag
-        // negotiates with the payload's spare bits. Falling back to the address model here would be
-        // the same wild read as the bare enum.
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-
-        var lowering = closureHandler.ClassifyDirectClosureArg(
-            new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("TestModule.Outcome")));
-
-        Assert.Equal(DirectClosureArgAbi.Unmodelled, lowering.Abi);
-    }
-
-    [Fact]
-    public void ClassifyDirectClosureArg_OptionalResilientPayloadEnum_StaysIndirect()
-    {
-        // The counterpart: the payload is address-only, so the Optional is too and the historical
-        // indirect model is the correct one. The refusal must not widen to swallow it.
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-
-        var lowering = closureHandler.ClassifyDirectClosureArg(
-            new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("TestModule.Phase")));
-
-        Assert.Equal(DirectClosureArgAbi.Indirect, lowering.Abi);
-    }
-
-    [Fact]
-    public void ClassifyDirectClosureArg_OptionalArraySlice_IsUnmodelled()
-    {
-        // The Optional is loadable exactly when its payload is, and a slice payload explodes into
-        // four registers the schema does not model — so the Optional inherits the payload's verdict
-        // instead of falling through to the address model.
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-
-        var lowering = closureHandler.ClassifyDirectClosureArg(
-            Optional(new NamedTypeSpec("Swift.ArraySlice", new NamedTypeSpec("Swift.Double"))));
-
-        Assert.Equal(DirectClosureArgAbi.Unmodelled, lowering.Abi);
-    }
-
-    [Fact]
-    public void ShouldSkipMethodEmission_XCFrameworkClassCtorWithCdeclShapedClosureArg_IsNotSkipped()
-    {
-        // (Point) -> Void is @convention(c)-compatible in shape, so NeedsClosureCdeclWrapper holds —
-        // and that is precisely the predicate the constructor @_cdecl wrapper consults before it
-        // accepts a closure. In xcframework mode such an initializer therefore lands on the wrapper
-        // lane, where the frozen struct is heap-adapted and no register explosion happens. Refusing
-        // it here would drop a member that binds correctly.
-        var typeDatabase = CreateXCFrameworkTypeDatabase();
-        var closureSpec = new ClosureTypeSpec(
-            new TupleTypeSpec(new TypeSpec[] { new NamedTypeSpec("TestModule.Point") }),
-            TupleTypeSpec.Empty);
-        closureSpec.Attributes.Add(new TypeSpecAttribute("escaping"));
-        var method = CreateClosureConstructor(closureSpec);
-
-        var reason = MemberEmissionValidator.ShouldSkipMethodEmission(method, typeDatabase, out _);
-
-        Assert.Null(reason);
-    }
-
-    [Fact]
-    public void ShouldSkipMethodEmission_DirectModeClassCtorWithCdeclShapedClosureArg_IsSkipped()
-    {
-        // The counterpart of the test above, and the reason the lane exemption is conditioned on the
-        // generation mode: every @_cdecl and bridge lane emits its adapter into a companion wrapper
-        // library that exists only in xcframework mode. Without one the same initializer falls back
-        // to the direct trampoline, where the frozen struct really does arrive in registers.
-        var typeDatabase = CreateTypeDatabase();
+        // (Point) -> Void is cdecl-compatible. Only xcframework mode supplies the wrapper
+        // that heap-adapts the frozen argument before it reaches the callback.
+        var typeDatabase = xcframework ? CreateXCFrameworkTypeDatabase() : CreateTypeDatabase();
         var closureSpec = new ClosureTypeSpec(
             new TupleTypeSpec(new TypeSpec[] { new NamedTypeSpec("TestModule.Point") }),
             TupleTypeSpec.Empty);
@@ -768,9 +397,12 @@ public class ClosureEmitterDirectArgAbiTests
 
         var reason = MemberEmissionValidator.ShouldSkipMethodEmission(method, typeDatabase, out var details);
 
-        Assert.Equal(SkipReason.UnsupportedClosure, reason);
-        Assert.NotNull(details);
-        Assert.Contains("TestModule.Point", details!);
+        Assert.Equal(expected, reason);
+        if (expected.HasValue)
+        {
+            Assert.NotNull(details);
+            Assert.Contains("TestModule.Point", details);
+        }
     }
 
     [Fact]
@@ -853,40 +485,31 @@ public class ClosureEmitterDirectArgAbiTests
         Assert.True(result.ShouldEmit);
     }
 
-    [Fact]
-    public void ValidateSubscriptEmission_ClosureIndexWithUnmodelledArg_IsSkipped()
+    [Theory]
+    // The raw dispatch thunk cannot adapt the frozen argument.
+    [InlineData(false, SkipReason.UnsupportedClosure)]
+    // The direct trampoline can carry the array and Optional<String> registers.
+    [InlineData(true, null)]
+    public void ValidateSubscriptEmission_ClosureIndexNeedsADirectRegisterCarrier(
+        bool modelled, SkipReason? expected)
     {
-        // A closure index parameter travels into Swift on BOTH accessors, and the subscript path
-        // P/Invokes the raw dispatch thunk with no @_cdecl transport of its own — so its callback
-        // arguments are always the direct trampoline's.
+        // A closure index goes into Swift on both accessors, which import the raw dispatch thunk.
         var typeDatabase = CreateXCFrameworkTypeDatabase();
+        TypeSpec second = modelled ? Optional(new NamedTypeSpec("Swift.String")) : new NamedTypeSpec("TestModule.Point");
         var closureSpec = new ClosureTypeSpec(
-            new TupleTypeSpec(new TypeSpec[] { ArrayOfDouble(), new NamedTypeSpec("TestModule.Point") }),
+            new TupleTypeSpec(new TypeSpec[] { ArrayOfDouble(), second }),
             TupleTypeSpec.Empty);
         closureSpec.Attributes.Add(new TypeSpecAttribute("escaping"));
         var subscriptDecl = CreateClosureIndexSubscript(closureSpec);
 
         var result = new MemberValidationPipeline(typeDatabase).ValidateSubscriptEmission(subscriptDecl, null);
 
-        Assert.False(result.ShouldEmit);
-        Assert.Equal(SkipReason.UnsupportedClosure, result.Reason);
-        Assert.Contains("TestModule.Point", result.Details!);
-    }
-
-    [Fact]
-    public void ValidateSubscriptEmission_ClosureIndexWithModelledArg_IsNotSkipped()
-    {
-        // The subscript positive control.
-        var typeDatabase = CreateXCFrameworkTypeDatabase();
-        var closureSpec = new ClosureTypeSpec(
-            new TupleTypeSpec(new TypeSpec[] { ArrayOfDouble(), Optional(new NamedTypeSpec("Swift.String")) }),
-            TupleTypeSpec.Empty);
-        closureSpec.Attributes.Add(new TypeSpecAttribute("escaping"));
-        var subscriptDecl = CreateClosureIndexSubscript(closureSpec);
-
-        var result = new MemberValidationPipeline(typeDatabase).ValidateSubscriptEmission(subscriptDecl, null);
-
-        Assert.True(result.ShouldEmit);
+        Assert.Equal(!expected.HasValue, result.ShouldEmit);
+        if (expected.HasValue)
+        {
+            Assert.Equal(expected, result.Reason);
+            Assert.Contains("TestModule.Point", result.Details);
+        }
     }
 
     [Fact]
@@ -907,45 +530,31 @@ public class ClosureEmitterDirectArgAbiTests
         Assert.Null(reason);
     }
 
-    [Fact]
-    public void ShouldSkipMethodEmission_XCFrameworkFailableResilientStructCtor_IsSkipped()
+    [Theory]
+    // Neither wrapper claims a failable initializer on a resilient struct.
+    [InlineData(true, SkipReason.UnsupportedClosure)]
+    // The constructor wrapper accepts the same resilient shape when it is non-failable.
+    [InlineData(false, null)]
+    public void ShouldSkipMethodEmission_OnlyNonFailableResilientConstructorsReachTheWrapper(
+        bool failable, SkipReason? expected)
     {
-        // The lane exemption trusts NeedsClosureCdeclWrapper to stand for "some @_cdecl lane claims
-        // this member", but the constructor wrapper independently refuses a failable initializer on a
-        // resilient struct, and the standalone closure wrapper only takes non-failable frozen-struct
-        // initializers. No wrapper claims it, so it lands on the direct trampoline after all — even in
-        // xcframework mode, and even though the closure's shape is @convention(c)-compatible.
+        // The constructor wrapper declines failable initializers on resilient structs, and the
+        // standalone closure wrapper cannot take them either. The non-failable twin is wrapped.
         var typeDatabase = CreateXCFrameworkTypeDatabase();
         var closureSpec = new ClosureTypeSpec(
             new TupleTypeSpec(new TypeSpec[] { new NamedTypeSpec("TestModule.Point") }),
             TupleTypeSpec.Empty);
         closureSpec.Attributes.Add(new TypeSpecAttribute("escaping"));
-        var method = CreateFailableResilientStructClosureConstructor(closureSpec);
+        var method = CreateFailableResilientStructClosureConstructor(closureSpec) with { IsFailable = failable };
 
         var reason = MemberEmissionValidator.ShouldSkipMethodEmission(method, typeDatabase, out var details);
 
-        Assert.Equal(SkipReason.UnsupportedClosure, reason);
-        Assert.NotNull(details);
-        Assert.Contains("TestModule.Point", details!);
-    }
-
-    [Fact]
-    public void ShouldSkipMethodEmission_XCFrameworkNonFailableResilientStructCtor_IsNotSkipped()
-    {
-        // The control that makes the test above discriminating: the SAME resilient struct and the
-        // SAME closure, only non-failable. The constructor wrapper's refusal is keyed on failability,
-        // so this initializer really does take the wrapper lane and must keep binding — the skip
-        // above therefore cannot be coming from the parent's struct-ness.
-        var typeDatabase = CreateXCFrameworkTypeDatabase();
-        var closureSpec = new ClosureTypeSpec(
-            new TupleTypeSpec(new TypeSpec[] { new NamedTypeSpec("TestModule.Point") }),
-            TupleTypeSpec.Empty);
-        closureSpec.Attributes.Add(new TypeSpecAttribute("escaping"));
-        var method = CreateFailableResilientStructClosureConstructor(closureSpec) with { IsFailable = false };
-
-        var reason = MemberEmissionValidator.ShouldSkipMethodEmission(method, typeDatabase, out _);
-
-        Assert.Null(reason);
+        Assert.Equal(expected, reason);
+        if (expected.HasValue)
+        {
+            Assert.NotNull(details);
+            Assert.Contains("TestModule.Point", details);
+        }
     }
 
     [Fact]
@@ -1226,9 +835,6 @@ public class ClosureEmitterDirectArgAbiTests
 
     private static NamedTypeSpec Optional(TypeSpec inner) =>
         new NamedTypeSpec("Swift.Optional", inner);
-
-    private static NamedTypeSpec ResultOverAnyError(TypeSpec success) =>
-        new NamedTypeSpec("Swift.Result", success, new NamedTypeSpec("Swift.Error") { IsAny = true });
 
     /// <summary>
     /// A constructor taking one escaping closure. Constructor position is what keeps the closure on
@@ -1594,200 +1200,74 @@ public class ClosureEmitterDirectArgAbiTests
         return typeDatabase;
     }
 
-    /// <summary>
-    /// Swift primitives and containers plus one class, one frozen struct and one resilient struct —
-    /// the four register schemas the classifier distinguishes.
-    /// </summary>
     private static TypeDatabase CreateTypeDatabase()
     {
         var typeDatabase = new TypeDatabase();
 
         var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");
-        swiftModule.RegisterType(
-            SwiftTypeName.FromModuleQualifiedName("Swift.Int"),
-            new TypeRecord
-            {
-                CSharpTypeName = CSharpTypeName.NIntType,
-                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("Swift.Int"),
-                MetadataAccessor = "$sSiMa",
-                Flags = TypeRecordFlags.Frozen,
-                Kind = TypeRecordKind.Struct
-            });
-        swiftModule.RegisterType(
-            SwiftTypeName.FromModuleQualifiedName("Swift.Double"),
-            new TypeRecord
-            {
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("System", "Double"),
-                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("Swift.Double"),
-                MetadataAccessor = "$sSdMa",
-                Flags = TypeRecordFlags.Frozen,
-                Kind = TypeRecordKind.Struct
-            });
-        swiftModule.RegisterType(
-            SwiftTypeName.FromModuleQualifiedName("Swift.Int32"),
-            new TypeRecord
-            {
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("System", "Int32"),
-                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("Swift.Int32"),
-                MetadataAccessor = "$ss5Int32VMa",
-                Flags = TypeRecordFlags.Frozen,
-                Kind = TypeRecordKind.Struct
-            });
-        swiftModule.RegisterType(
-            SwiftTypeName.FromModuleQualifiedName("Swift.Bool"),
-            new TypeRecord
-            {
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("System", "Boolean"),
-                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("Swift.Bool"),
-                MetadataAccessor = "$sSbMa",
-                Flags = TypeRecordFlags.Frozen,
-                Kind = TypeRecordKind.Struct
-            });
-        swiftModule.RegisterType(
-            SwiftTypeName.FromModuleQualifiedName("Swift.String"),
-            new TypeRecord
-            {
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("Swift", "SwiftString"),
-                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("Swift.String"),
-                MetadataAccessor = "$sSSMa",
-                Flags = TypeRecordFlags.Frozen | TypeRecordFlags.RequiresMemoryManagement,
-                Kind = TypeRecordKind.Struct
-            });
-        swiftModule.RegisterType(
-            SwiftTypeName.FromModuleQualifiedName("Swift.Optional"),
-            new TypeRecord
-            {
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("Swift", "SwiftOptional"),
-                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("Swift.Optional"),
-                MetadataAccessor = "$sSqMa",
-                Flags = TypeRecordFlags.Frozen | TypeRecordFlags.RequiresMemoryManagement,
-                Kind = TypeRecordKind.Struct
-            });
-        swiftModule.RegisterType(
-            SwiftTypeName.FromModuleQualifiedName("Swift.Array"),
-            new TypeRecord
-            {
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("Swift", "SwiftArray"),
-                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("Swift.Array"),
-                MetadataAccessor = "$sSaMa",
-                Flags = TypeRecordFlags.Frozen | TypeRecordFlags.RequiresMemoryManagement,
-                Kind = TypeRecordKind.Struct
-            });
-        swiftModule.RegisterType(
-            SwiftTypeName.FromModuleQualifiedName("Swift.ArraySlice"),
-            new TypeRecord
-            {
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("Swift", "SwiftArraySlice"),
-                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("Swift.ArraySlice"),
-                MetadataAccessor = "$ss10ArraySliceVMa",
-                Flags = TypeRecordFlags.Frozen | TypeRecordFlags.RequiresMemoryManagement,
-                Kind = TypeRecordKind.Struct
-            });
-        swiftModule.RegisterType(
-            SwiftTypeName.FromModuleQualifiedName("Swift.Result"),
-            new TypeRecord
-            {
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("Swift", "SwiftResult"),
-                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("Swift.Result"),
-                MetadataAccessor = "$ss6ResultOMa",
-                Flags = TypeRecordFlags.Frozen | TypeRecordFlags.RequiresMemoryManagement,
-                Kind = TypeRecordKind.Enum
-            });
-        swiftModule.RegisterType(
-            SwiftTypeName.FromModuleQualifiedName("Swift.Error"),
-            new TypeRecord
-            {
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("Swift", "SwiftError"),
-                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("Swift.Error"),
-                MetadataAccessor = "$ss5ErrorPMa",
-                Flags = TypeRecordFlags.None,
-                Kind = TypeRecordKind.Protocol
-            });
+        Register(swiftModule, "Swift.Int", CSharpTypeName.NIntType,
+            "$sSiMa", TypeRecordFlags.Frozen, TypeRecordKind.Struct);
+        Register(swiftModule, "Swift.Double", CSharpTypeName.FromNamespaceAndName("System", "Double"),
+            "$sSdMa", TypeRecordFlags.Frozen, TypeRecordKind.Struct);
+        Register(swiftModule, "Swift.Int32", CSharpTypeName.FromNamespaceAndName("System", "Int32"),
+            "$ss5Int32VMa", TypeRecordFlags.Frozen, TypeRecordKind.Struct);
+        Register(swiftModule, "Swift.Bool", CSharpTypeName.FromNamespaceAndName("System", "Boolean"),
+            "$sSbMa", TypeRecordFlags.Frozen, TypeRecordKind.Struct);
+        Register(swiftModule, "Swift.String", CSharpTypeName.FromNamespaceAndName("Swift", "SwiftString"),
+            "$sSSMa", TypeRecordFlags.Frozen | TypeRecordFlags.RequiresMemoryManagement, TypeRecordKind.Struct);
+        Register(swiftModule, "Swift.Optional", CSharpTypeName.FromNamespaceAndName("Swift", "SwiftOptional"),
+            "$sSqMa", TypeRecordFlags.Frozen | TypeRecordFlags.RequiresMemoryManagement, TypeRecordKind.Struct);
+        Register(swiftModule, "Swift.Array", CSharpTypeName.FromNamespaceAndName("Swift", "SwiftArray"),
+            "$sSaMa", TypeRecordFlags.Frozen | TypeRecordFlags.RequiresMemoryManagement, TypeRecordKind.Struct);
+        Register(swiftModule, "Swift.ArraySlice", CSharpTypeName.FromNamespaceAndName("Swift", "SwiftArraySlice"),
+            "$ss10ArraySliceVMa", TypeRecordFlags.Frozen | TypeRecordFlags.RequiresMemoryManagement, TypeRecordKind.Struct);
+        Register(swiftModule, "Swift.Result", CSharpTypeName.FromNamespaceAndName("Swift", "SwiftResult"),
+            "$ss6ResultOMa", TypeRecordFlags.Frozen | TypeRecordFlags.RequiresMemoryManagement, TypeRecordKind.Enum);
+        Register(swiftModule, "Swift.Error", CSharpTypeName.FromNamespaceAndName("Swift", "SwiftError"),
+            "$ss5ErrorPMa", TypeRecordFlags.None, TypeRecordKind.Protocol);
         typeDatabase.AddModuleDatabase(swiftModule);
 
         var testModule = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
-        testModule.RegisterType(
-            SwiftTypeName.FromModuleQualifiedName("TestModule.Loader"),
-            new TypeRecord
-            {
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", "Loader"),
-                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Loader"),
-                MetadataAccessor = "$s10TestModule6LoaderCMa",
-                Flags = TypeRecordFlags.RequiresMemoryManagement,
-                Kind = TypeRecordKind.Class
-            });
+        Register(testModule, "TestModule.Loader", CSharpTypeName.FromNamespaceAndName("TestModule", "Loader"),
+            "$s10TestModule6LoaderCMa", TypeRecordFlags.RequiresMemoryManagement, TypeRecordKind.Class);
         // Frozen struct of two Doubles — the field-wise/FPR explosion the model refuses.
-        testModule.RegisterType(
-            SwiftTypeName.FromModuleQualifiedName("TestModule.Point"),
-            new TypeRecord
-            {
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", "Point"),
-                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Point"),
-                MetadataAccessor = "$s10TestModule5PointVMa",
-                Flags = TypeRecordFlags.Frozen,
-                Kind = TypeRecordKind.Struct
-            });
+        Register(testModule, "TestModule.Point", CSharpTypeName.FromNamespaceAndName("TestModule", "Point"),
+            "$s10TestModule5PointVMa", TypeRecordFlags.Frozen, TypeRecordKind.Struct);
         // Resilient struct — no visible layout, so Swift passes it indirectly.
-        testModule.RegisterType(
-            SwiftTypeName.FromModuleQualifiedName("TestModule.Settings"),
-            new TypeRecord
-            {
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", "Settings"),
-                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Settings"),
-                MetadataAccessor = "$s10TestModule8SettingsVMa",
-                Flags = TypeRecordFlags.RequiresMemoryManagement,
-                Kind = TypeRecordKind.Struct
-            });
+        Register(testModule, "TestModule.Settings", CSharpTypeName.FromNamespaceAndName("TestModule", "Settings"),
+            "$s10TestModule8SettingsVMa", TypeRecordFlags.RequiresMemoryManagement, TypeRecordKind.Struct);
         // @frozen enum carrying payloads — loadable, so Swift explodes it into registers.
-        testModule.RegisterType(
-            SwiftTypeName.FromModuleQualifiedName("TestModule.Outcome"),
-            new TypeRecord
-            {
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", "Outcome"),
-                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Outcome"),
-                MetadataAccessor = "$s10TestModule7OutcomeOMa",
-                Flags = TypeRecordFlags.Frozen,
-                Kind = TypeRecordKind.Enum
-            });
+        Register(testModule, "TestModule.Outcome", CSharpTypeName.FromNamespaceAndName("TestModule", "Outcome"),
+            "$s10TestModule7OutcomeOMa", TypeRecordFlags.Frozen, TypeRecordKind.Enum);
         // Resilient payload enum — address-only, so the indirect model is the correct one.
-        testModule.RegisterType(
-            SwiftTypeName.FromModuleQualifiedName("TestModule.Phase"),
-            new TypeRecord
-            {
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", "Phase"),
-                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Phase"),
-                MetadataAccessor = "$s10TestModule5PhaseOMa",
-                Flags = TypeRecordFlags.None,
-                Kind = TypeRecordKind.Enum
-            });
+        Register(testModule, "TestModule.Phase", CSharpTypeName.FromNamespaceAndName("TestModule", "Phase"),
+            "$s10TestModule5PhaseOMa", TypeRecordFlags.None, TypeRecordKind.Enum);
         // @frozen no-payload enum — fixed layout, so Swift passes it in a register, but what it puts
         // there is the declaration-order tag sized to the case count, not the raw value the P/Invoke
         // translation declares.
-        testModule.RegisterType(
-            SwiftTypeName.FromModuleQualifiedName("TestModule.Mode"),
-            new TypeRecord
-            {
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", "Mode"),
-                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Mode"),
-                MetadataAccessor = "$s10TestModule4ModeOMa",
-                Flags = TypeRecordFlags.Frozen | TypeRecordFlags.SimpleEnum,
-                Kind = TypeRecordKind.Enum
-            });
+        Register(testModule, "TestModule.Mode", CSharpTypeName.FromNamespaceAndName("TestModule", "Mode"),
+            "$s10TestModule4ModeOMa", TypeRecordFlags.Frozen | TypeRecordFlags.SimpleEnum, TypeRecordKind.Enum);
         // Resilient no-payload enum — the case count can grow, so Swift passes its address while the
         // P/Invoke translation still declares an integer.
-        testModule.RegisterType(
-            SwiftTypeName.FromModuleQualifiedName("TestModule.Stage"),
-            new TypeRecord
-            {
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", "Stage"),
-                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Stage"),
-                MetadataAccessor = "$s10TestModule5StageOMa",
-                Flags = TypeRecordFlags.SimpleEnum,
-                Kind = TypeRecordKind.Enum
-            });
+        Register(testModule, "TestModule.Stage", CSharpTypeName.FromNamespaceAndName("TestModule", "Stage"),
+            "$s10TestModule5StageOMa", TypeRecordFlags.SimpleEnum, TypeRecordKind.Enum);
         typeDatabase.AddModuleDatabase(testModule);
 
         return typeDatabase;
+    }
+
+    private static void Register(ModuleTypeDatabase module, string swiftName, CSharpTypeName csharpName,
+        string metadata, TypeRecordFlags flags, TypeRecordKind kind)
+    {
+        var name = SwiftTypeName.FromModuleQualifiedName(swiftName);
+        module.RegisterType(name, new TypeRecord
+        {
+            SwiftTypeName = name,
+            CSharpTypeName = csharpName,
+            MetadataAccessor = metadata,
+            Flags = flags,
+            Kind = kind
+        });
     }
 
     #endregion

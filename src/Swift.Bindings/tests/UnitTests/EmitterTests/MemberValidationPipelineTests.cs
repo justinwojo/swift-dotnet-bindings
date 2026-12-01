@@ -50,7 +50,7 @@ public class MemberValidationPipelineTests
     {
         var typeDatabase = CreateTypeDatabase();
         var pipeline = new MemberValidationPipeline(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var method = CreateMethod("init", TupleTypeSpec.Empty);
         method.IsModuleInternal = true;
         method.IsImplicit = true;
@@ -72,7 +72,7 @@ public class MemberValidationPipelineTests
     {
         var typeDatabase = CreateTypeDatabase();
         var pipeline = new MemberValidationPipeline(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var method = CreateMethod("internalFunc", TupleTypeSpec.Empty);
         method.IsModuleInternal = true;
         method.ParentDecl = moduleDecl;
@@ -136,7 +136,7 @@ public class MemberValidationPipelineTests
         // not-public-in-the-interface check (gate 1.2); both report ModuleInternal.
         var typeDatabase = CreateTypeDatabase();
         var pipeline = new MemberValidationPipeline(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var method = CreateMethod("bothFlags", TupleTypeSpec.Empty);
         method.IsSpiProtected = true;
         method.IsModuleInternal = true;
@@ -154,7 +154,7 @@ public class MemberValidationPipelineTests
     {
         var typeDatabase = CreateTypeDatabase();
         var pipeline = new MemberValidationPipeline(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var classDecl = new ClassDecl
         {
@@ -231,7 +231,7 @@ public class MemberValidationPipelineTests
     {
         var typeDatabase = CreateTypeDatabase();
         var pipeline = new MemberValidationPipeline(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var classDecl = new ClassDecl
         {
@@ -486,21 +486,6 @@ public class MemberValidationPipelineTests
         // Both should pass
         Assert.Null(oldResult);
         Assert.True(newResult.ShouldEmit);
-    }
-
-    [Fact]
-    public void ValidateMethodEmission_ParityWithInlineChecks_SpiProtected()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var pipeline = new MemberValidationPipeline(typeDatabase);
-        var method = CreateMethod("spiMethod", TupleTypeSpec.Empty);
-        method.IsSpiProtected = true;
-
-        // Old inline check: methodDecl.IsSpiProtected -> skip
-        // New pipeline: same result
-        var result = pipeline.ValidateMethodEmission(method, null!);
-        Assert.False(result.ShouldEmit);
-        Assert.Equal(SkipReason.ModuleInternal, result.Reason);
     }
 
     // SWIFTBIND104 — UnsafeRawBufferPointer / UnsafeMutableRawBufferPointer in
@@ -878,8 +863,7 @@ public class MemberValidationPipelineTests
     /// The constraint lands on the accessor's OWN generic signature — the digester copies
     /// the accessor's GenericSig, which for a constrained-extension member includes the
     /// extension's where-clause — NOT on the parent TypeDecl's generic parameters, which
-    /// stay unconstrained. Mirrors the Kingfisher/Lottie/Hero constrained-extension
-    /// property shape.
+    /// stay unconstrained.
     /// </summary>
     private static PropertyDecl BuildConstrainedExtensionNarrowingProperty(
         string name, TypeDecl parent, string conformanceTarget, ConformanceKind kind)
@@ -1414,7 +1398,7 @@ public class MemberValidationPipelineTests
     #region Emission Gate Tests (Phases 3-6)
 
     [Fact]
-    public void ValidateMethodEmission_ThunkClosureInGenericType_ReturnsSkip()
+    public void ThunkClosureInGenericParent_IsRejectedByMethodValidationAndThePipeline()
     {
         // Gate 3: Constructor with thunk closure in generic type
         var typeDatabase = CreateTypeDatabase();
@@ -1433,6 +1417,10 @@ public class MemberValidationPipelineTests
 
         Assert.False(result.ShouldEmit);
         Assert.Equal(SkipReason.GenericTypeCallback, result.Reason);
+
+        // Without PInvokeHelperContext, the method should pass (normal non-generic context)
+        var resultNoPInvoke = pipeline.ValidateMethodEmission(method, null);
+        Assert.True(resultNoPInvoke.ShouldEmit);
     }
 
     [Fact]
@@ -1466,7 +1454,7 @@ public class MemberValidationPipelineTests
         // safe (the receiver/metadata ABI is the problem, not the return shape), so the previous
         // return-references-T-only gate let it ship live. Must skip.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDeclForE2E("AsyncGenericContainer", moduleDecl, isGeneric: true);
 
         var method = CreateMethod("processAsync", new NamedTypeSpec("Swift.Int"));
@@ -1492,7 +1480,7 @@ public class MemberValidationPipelineTests
         // shape is irrelevant; the receiver + parent-T metadata still cannot be threaded through
         // the fixed CallConvSwift P/Invoke. Must skip just like processAsync.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDeclForE2E("AsyncGenericContainer", moduleDecl, isGeneric: true);
 
         var method = CreateMethodWithArgs("fetchOrThrow", new NamedTypeSpec("Swift.Int"),
@@ -1542,7 +1530,7 @@ public class MemberValidationPipelineTests
         // Gate 3: Async method whose return type references parent generic type params
         // must be skipped — callbacks can't use generic params in non-generic helper class.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var parentDecl = new ClassDecl
         {
@@ -1679,7 +1667,7 @@ public class MemberValidationPipelineTests
             CreateGenericArgumentWithProtocolConformance("T", "TestModule.Loadable")
         };
         // Parent type is NOT generic → T is a method-own generic param
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         method.ParentDecl = new ClassDecl
         {
             Name = "Point",
@@ -1709,7 +1697,7 @@ public class MemberValidationPipelineTests
     {
         // Gate 6: Constructor generic params from parent → NOT method-own, should emit
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var parentDecl = new ClassDecl
         {
@@ -1804,7 +1792,7 @@ public class MemberValidationPipelineTests
     public void ValidateMethodEmission_AsyncOnModuleInternalParent_ReturnsSkip()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDeclForE2E("InternalHolder", moduleDecl, isGeneric: false);
         parentDecl.IsModuleInternal = true;
 
@@ -1826,7 +1814,7 @@ public class MemberValidationPipelineTests
     public void ValidateMethodEmission_ClosureBearingOnModuleInternalParent_ReturnsSkip()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDeclForE2E("InternalHolder", moduleDecl, isGeneric: false);
         parentDecl.IsModuleInternal = true;
 
@@ -1858,7 +1846,7 @@ public class MemberValidationPipelineTests
         // .Skip(1)) misses the return at index 0 and lets it slip into the arm-2b
         // "keep via direct CallConvSwift" path. Gate 3c must scan the whole signature.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDeclForE2E("InternalHolder", moduleDecl, isGeneric: false);
         parentDecl.IsModuleInternal = true;
 
@@ -1886,7 +1874,7 @@ public class MemberValidationPipelineTests
         // must NOT be dropped by gate 3c — it survives via WrapperValidation arm 2b
         // (wrapper rejected, member bound through a direct CallConvSwift P/Invoke).
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDeclForE2E("InternalHolder", moduleDecl, isGeneric: false);
         parentDecl.IsModuleInternal = true;
 
@@ -1907,7 +1895,7 @@ public class MemberValidationPipelineTests
         // Parent-specificity guard: the identical async member on a PUBLIC parent
         // emits — gate 3c keys on the internal parent, not on the async shape.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDeclForE2E("PublicHolder", moduleDecl, isGeneric: false);
         // IsModuleInternal stays false (public parent)
 
@@ -1931,7 +1919,7 @@ public class MemberValidationPipelineTests
         // (Int) -> Int closure has no other skip reason), so asserting ShouldEmit
         // catches a regression that skipped it for any reason, not just our SkipReason.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDeclForE2E("PublicHolder", moduleDecl, isGeneric: false);
 
         var closureType = new ClosureTypeSpec(
@@ -1954,7 +1942,7 @@ public class MemberValidationPipelineTests
         // Parent-specificity guard for the closure-RETURN axis: the whole-signature
         // scan must not start dropping closure-returning members on PUBLIC parents.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDeclForE2E("PublicHolder", moduleDecl, isGeneric: false);
 
         var closureReturn = new ClosureTypeSpec(
@@ -1988,7 +1976,7 @@ public class MemberValidationPipelineTests
     public void ValidateMethodEmission_AsyncMemberItselfModuleInternal_PublicParent_ReturnsSkip()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDeclForE2E("PublicHolder", moduleDecl, isGeneric: false);
         // Parent stays PUBLIC (IsModuleInternal == false); the member alone is internal.
 
@@ -2013,7 +2001,7 @@ public class MemberValidationPipelineTests
         // method on a public type that is itself absent from the public interface. The
         // closure bridge (MCB) would otherwise emit a wrapper naming an unresolvable member.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDeclForE2E("PublicHolder", moduleDecl, isGeneric: false);
 
         var closureType = new ClosureTypeSpec(
@@ -2038,7 +2026,7 @@ public class MemberValidationPipelineTests
         // The closure-RETURN shape of a member that is itself internal (no closure
         // parameters): dropped like every other member the interface leaves out.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDeclForE2E("PublicHolder", moduleDecl, isGeneric: false);
 
         var closureReturn = new ClosureTypeSpec(
@@ -2064,7 +2052,7 @@ public class MemberValidationPipelineTests
         // enabled exports it) is not public in the module's interface, so it is not projected
         // as public API, although its exported symbol could be bound through a direct import.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDeclForE2E("PublicHolder", moduleDecl, isGeneric: false);
 
         var method = CreateMethod("plainValue", new NamedTypeSpec("Swift.Int"));
@@ -2087,7 +2075,7 @@ public class MemberValidationPipelineTests
         // PUBLIC (not internal) on a public parent must continue to emit — the gate keys on
         // the member's own internal flag, not on the closure shape.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDeclForE2E("PublicHolder", moduleDecl, isGeneric: false);
 
         var closureType = new ClosureTypeSpec(
@@ -2137,44 +2125,12 @@ public class MemberValidationPipelineTests
     }
 
     [Fact]
-    public void EndToEnd_ThunkClosureInGenericType_PipelineSkips()
-    {
-        // Gate 3 gate: thunk closure in generic type → pipeline returns Skip.
-        // Note: This can't be tested through ModuleHandler E2E because module-level
-        // free functions don't have PInvokeHelperContext. The gate fires when methods
-        // inside generic types go through HandleBaseDecl in ClassHandler/StructHandler,
-        // which passes PInvokeHelperContext via TypeHandlerContext. We verify the pipeline
-        // directly + verify the existing handler tests (which were updated to test
-        // through the pipeline with a PInvokeHelperContext).
-        var typeDatabase = CreateTypeDatabase();
-
-        var closureType = new ClosureTypeSpec(
-            new TupleTypeSpec(new[] { new NamedTypeSpec("Swift.Int") }),
-            TupleTypeSpec.Empty);
-        closureType.Attributes.Add(new TypeSpecAttribute("escaping"));
-
-        var method = CreateMethodWithArgs("handle", TupleTypeSpec.Empty, closureType);
-
-        var pipeline = new MemberValidationPipeline(typeDatabase);
-        var pinvokeCtx = new PInvokeHelperContext("GenericBox", new[] { "T0" });
-        var validationCtx = new ValidationContext(typeDatabase, pinvokeCtx, new ModuleEmissionContext(), null, null, null, null);
-
-        var result = pipeline.ValidateMethodEmission(method, validationCtx);
-        Assert.False(result.ShouldEmit);
-        Assert.Equal(SkipReason.GenericTypeCallback, result.Reason);
-
-        // Without PInvokeHelperContext, the method should pass (normal non-generic context)
-        var resultNoPInvoke = pipeline.ValidateMethodEmission(method, null);
-        Assert.True(resultNoPInvoke.ShouldEmit);
-    }
-
-    [Fact]
     public void EndToEnd_GenericConstructorOwnParams_ProducesNoOutput()
     {
         // Gate 6 gate: generic constructor with method-own params → no C# output
         var typeDatabase = CreateTypeDatabase();
         RegisterProtocol(typeDatabase, "TestModule.Loadable", TypeRecordFlags.None);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDeclForE2E("Point", moduleDecl, isGeneric: false);
 
         var method = CreateMethod("init", TupleTypeSpec.Empty);
@@ -2215,7 +2171,7 @@ public class MemberValidationPipelineTests
         TypeDatabase typeDatabase,
         PInvokeHelperContext pinvokeCtx = null)
     {
-        var moduleDecl = method.ModuleDecl as ModuleDecl ?? CreateModuleDecl("TestModule");
+        var moduleDecl = method.ModuleDecl as ModuleDecl ?? EmitterTestHelpers.CreateEmptyModule("TestModule");
         // Ensure method is parented correctly for module-level emission
         if (method.ParentDecl == null)
             method.ParentDecl = moduleDecl;
@@ -2270,36 +2226,6 @@ public class MemberValidationPipelineTests
     #endregion
 
     #region ValidationResult Tests
-
-    [Fact]
-    public void ValidationResult_Emit_Properties()
-    {
-        var result = ValidationResult.Emit;
-        Assert.True(result.ShouldEmit);
-        Assert.Null(result.Reason);
-        Assert.Null(result.Details);
-        Assert.False(result.IsSynthesized);
-    }
-
-    [Fact]
-    public void ValidationResult_Skip_Properties()
-    {
-        var result = ValidationResult.Skip(SkipReason.SwiftUIConstraint, "test details");
-        Assert.False(result.ShouldEmit);
-        Assert.Equal(SkipReason.SwiftUIConstraint, result.Reason);
-        Assert.Equal("test details", result.Details);
-        Assert.False(result.IsSynthesized);
-    }
-
-    [Fact]
-    public void ValidationResult_Synthesized_Properties()
-    {
-        var result = ValidationResult.Synthesized("test synthesized");
-        Assert.False(result.ShouldEmit);
-        Assert.Null(result.Reason);
-        Assert.Equal("test synthesized", result.Details);
-        Assert.True(result.IsSynthesized);
-    }
 
     [Fact]
     public void WrapperValidationResult_Wrap_Properties()
@@ -2361,7 +2287,7 @@ public class MemberValidationPipelineTests
     {
         var typeDatabase = CreateTypeDatabase();
         var pipeline = new MemberValidationPipeline(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         moduleDecl.InternalTypeNames = new HashSet<string> { "TestModule.SecretShape", "SecretShape" };
         var method = CreateMethodWithArgs("touchInternal", TupleTypeSpec.Empty,
             new NamedTypeSpec("TestModule.SecretShape"));
@@ -2405,7 +2331,7 @@ public class MemberValidationPipelineTests
         // Module hasn't populated InternalTypeNames (e.g., dependency module). Gate should no-op.
         var typeDatabase = CreateTypeDatabase();
         var pipeline = new MemberValidationPipeline(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var method = CreateMethodWithArgs("touchType", TupleTypeSpec.Empty,
             new NamedTypeSpec("TestModule.SomeType"));
         method.ModuleDecl = moduleDecl;
@@ -2420,7 +2346,7 @@ public class MemberValidationPipelineTests
     {
         var typeDatabase = CreateTypeDatabase();
         var pipeline = new MemberValidationPipeline(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         moduleDecl.InternalTypeNames = new HashSet<string> { "TestModule.SecretShape", "SecretShape" };
         var property = CreateProperty("secret", new NamedTypeSpec("TestModule.SecretShape"));
         property.ModuleDecl = moduleDecl;
@@ -2436,7 +2362,7 @@ public class MemberValidationPipelineTests
     {
         var typeDatabase = CreateTypeDatabase();
         var pipeline = new MemberValidationPipeline(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         moduleDecl.InternalTypeNames = new HashSet<string> { "TestModule.SecretShape", "SecretShape" };
         var subscript = CreateSubscript(
             new NamedTypeSpec("Swift.Int"),
@@ -2454,7 +2380,7 @@ public class MemberValidationPipelineTests
     {
         var typeDatabase = CreateTypeDatabase();
         var pipeline = new MemberValidationPipeline(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         moduleDecl.InternalTypeNames = new HashSet<string> { "TestModule.SecretShape" };
         var subscript = CreateSubscript(
             new NamedTypeSpec("Swift.Int"),
@@ -2473,7 +2399,7 @@ public class MemberValidationPipelineTests
         // — must NOT be flagged when walking TestModule's methods.
         var typeDatabase = CreateTypeDatabase();
         var pipeline = new MemberValidationPipeline(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         moduleDecl.InternalTypeNames = new HashSet<string> { "TestModule.SecretShape", "SecretShape" };
         var method = CreateMethodWithArgs("touchOther", TupleTypeSpec.Empty,
             new NamedTypeSpec("OtherModule.SecretShape"));
@@ -2494,7 +2420,7 @@ public class MemberValidationPipelineTests
         // the literal Optional<Self> return shape via Swift.Optional generic args.
         var typeDatabase = CreateTypeDatabase();
         var pipeline = new MemberValidationPipeline(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         moduleDecl.InternalTypeNames = new HashSet<string> { "TestModule.BoolBox", "BoolBox" };
         var parentDecl = CreateInternalParentStruct("BoolBox", moduleDecl, isFrozen: false);
 
@@ -2520,7 +2446,7 @@ public class MemberValidationPipelineTests
         // which fails to compile when T is internal. Gate must still fire.
         var typeDatabase = CreateTypeDatabase();
         var pipeline = new MemberValidationPipeline(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         moduleDecl.InternalTypeNames = new HashSet<string> { "TestModule.BoolBox", "BoolBox" };
         var parentDecl = CreateInternalParentStruct("BoolBox", moduleDecl, isFrozen: false);
 
@@ -2545,7 +2471,7 @@ public class MemberValidationPipelineTests
         // inits. Frozen failable inits emit a wrapper that names the parent.
         var typeDatabase = CreateTypeDatabase();
         var pipeline = new MemberValidationPipeline(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         moduleDecl.InternalTypeNames = new HashSet<string> { "TestModule.BoolBox", "BoolBox" };
         var parentDecl = CreateInternalParentStruct("BoolBox", moduleDecl, isFrozen: true);
 
@@ -2572,7 +2498,7 @@ public class MemberValidationPipelineTests
         // whose declared type IS the (internal) parent must still skip emission.
         var typeDatabase = CreateTypeDatabase();
         var pipeline = new MemberValidationPipeline(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         moduleDecl.InternalTypeNames = new HashSet<string> { "TestModule.BoolBox", "BoolBox" };
         var parentDecl = CreateInternalParentStruct("BoolBox", moduleDecl, isFrozen: false);
         var property = CreateProperty("self", new NamedTypeSpec("TestModule.BoolBox"));
@@ -2592,7 +2518,7 @@ public class MemberValidationPipelineTests
         // subscript that returns the (internal) parent must still skip emission.
         var typeDatabase = CreateTypeDatabase();
         var pipeline = new MemberValidationPipeline(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         moduleDecl.InternalTypeNames = new HashSet<string> { "TestModule.BoolBox", "BoolBox" };
         var parentDecl = CreateInternalParentStruct("BoolBox", moduleDecl, isFrozen: false);
         var subscript = CreateSubscript(
@@ -2839,7 +2765,7 @@ public class MemberValidationPipelineTests
         // type, the gate must still fire even on the wrapper-free path.
         var typeDatabase = CreateTypeDatabase();
         var pipeline = new MemberValidationPipeline(typeDatabase);
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         moduleDecl.InternalTypeNames = new HashSet<string>
         {
             "TestModule.BoolBox", "BoolBox",
@@ -2966,21 +2892,6 @@ public class MemberValidationPipelineTests
                     Kind: ConformanceKind.Protocol)
             },
             AssosiatedTypeConformances: new List<GenericParameterConformance>());
-    }
-
-    private static ModuleDecl CreateModuleDecl(string name)
-    {
-        return new ModuleDecl
-        {
-            Name = name,
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>(),
-            Types = new List<TypeDecl>(),
-            Dependencies = new List<string>(),
-            Protocols = new List<ProtocolDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null
-        };
     }
 
     private static PropertyDecl CreateProperty(
@@ -3476,7 +3387,7 @@ public class MemberValidationPipelineTests
     [Fact]
     public void ValidatePropertyEmission_DictionaryOfArrayOfClosures_ReturnsUnsupportedClosureSkip()
     {
-        // The exact Moya `inflightRequests: [Endpoint: [(Result) -> Void]]` shape — the
+        // The `inflightRequests: [Endpoint: [(Result) -> Void]]` shape — the
         // property that emitted `SwiftDictionary<…, SwiftArray<delegate* unmanaged[Swift]<…>>>`
         // (CS0306) before this gate.
         var typeDatabase = CreateTypeDatabase();

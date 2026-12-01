@@ -28,7 +28,7 @@ public class ConditionalExtensionConstraintTests
         var typeDatabase = CreateTypeDatabase(
             ("RecordStore.FetchableRecord", TypeRecordKind.Protocol, TypeRecordFlags.None));
 
-        var moduleDecl = CreateModuleDecl("RecordStore");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("RecordStore");
         var parentType = CreateGenericStructDecl("Table", moduleDecl, "T", "Swift.Equatable");
 
         var method = CreateMethodDecl("fetchCursor", parentType, moduleDecl,
@@ -51,7 +51,7 @@ public class ConditionalExtensionConstraintTests
         var typeDatabase = CreateTypeDatabase(
             ("RecordStore.Cursor", TypeRecordKind.Protocol, TypeRecordFlags.HasAssociatedTypes));
 
-        var moduleDecl = CreateModuleDecl("RecordStore");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("RecordStore");
         var parentType = CreateGenericStructDecl("Table", moduleDecl, "T", "Swift.Equatable");
 
         var method = CreateMethodDecl("process", parentType, moduleDecl,
@@ -73,7 +73,7 @@ public class ConditionalExtensionConstraintTests
         var typeDatabase = CreateTypeDatabase(
             ("RecordStore.SelfRefProtocol", TypeRecordKind.Protocol, TypeRecordFlags.HasSelfRequirement));
 
-        var moduleDecl = CreateModuleDecl("RecordStore");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("RecordStore");
         var parentType = CreateGenericStructDecl("Table", moduleDecl, "T", "Swift.Equatable");
 
         var method = CreateMethodDecl("compare", parentType, moduleDecl,
@@ -99,7 +99,7 @@ public class ConditionalExtensionConstraintTests
         var typeDatabase = CreateTypeDatabase(
             ("RecordStore.Cursor", TypeRecordKind.Protocol, TypeRecordFlags.HasAssociatedTypes));
 
-        var moduleDecl = CreateModuleDecl("RecordStore");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("RecordStore");
         var parentType = CreateGenericStructDecl("Table", moduleDecl, "T", "RecordStore.Cursor");
 
         var method = CreateMethodDecl("process", parentType, moduleDecl,
@@ -122,7 +122,7 @@ public class ConditionalExtensionConstraintTests
         var typeDatabase = CreateTypeDatabase(
             ("RecordStore.FetchableRecord", TypeRecordKind.Protocol, TypeRecordFlags.None));
 
-        var moduleDecl = CreateModuleDecl("RecordStore");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("RecordStore");
         var parentType = CreateGenericStructDecl("Table", moduleDecl, "T", "RecordStore.FetchableRecord");
 
         var method = CreateMethodDecl("fetch", parentType, moduleDecl,
@@ -144,7 +144,7 @@ public class ConditionalExtensionConstraintTests
         var typeDatabase = CreateTypeDatabase(
             ("RecordStore.Cursor", TypeRecordKind.Protocol, TypeRecordFlags.HasAssociatedTypes));
 
-        var moduleDecl = CreateModuleDecl("RecordStore");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("RecordStore");
         var parentType = CreateGenericStructDecl("Table", moduleDecl, "T", "Swift.Equatable");
 
         var method = CreateMethodDecl("process", parentType, moduleDecl,
@@ -162,7 +162,7 @@ public class ConditionalExtensionConstraintTests
     public void HasUnsupportedProtocolConstraints_NonGenericMethod_ReturnsFalse()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("RecordStore");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("RecordStore");
         var parentType = CreateGenericStructDecl("Table", moduleDecl, "T", "Swift.Equatable");
 
         var method = CreateMethodDecl("simpleMethod", parentType, moduleDecl,
@@ -185,7 +185,7 @@ public class ConditionalExtensionConstraintTests
         var typeDatabase = CreateTypeDatabase(
             ("RecordStore.Cursor", TypeRecordKind.Protocol, TypeRecordFlags.HasAssociatedTypes));
 
-        var moduleDecl = CreateModuleDecl("RecordStore");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("RecordStore");
         var parentType = CreateGenericStructDecl("Table", moduleDecl, "T", "RecordStore.Cursor");
 
         var accessor = CreateMethodDecl("getLimit", parentType, moduleDecl,
@@ -209,7 +209,7 @@ public class ConditionalExtensionConstraintTests
         var typeDatabase = CreateTypeDatabase(
             ("RecordStore.FetchableRecord", TypeRecordKind.Protocol, TypeRecordFlags.None));
 
-        var moduleDecl = CreateModuleDecl("RecordStore");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("RecordStore");
         var parentType = CreateGenericStructDecl("Table", moduleDecl, "T", "RecordStore.FetchableRecord");
 
         var accessor = CreateMethodDecl("getName", parentType, moduleDecl,
@@ -233,7 +233,7 @@ public class ConditionalExtensionConstraintTests
         var typeDatabase = CreateTypeDatabase(
             ("RecordStore.Cursor", TypeRecordKind.Protocol, TypeRecordFlags.HasAssociatedTypes));
 
-        var moduleDecl = CreateModuleDecl("RecordStore");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("RecordStore");
         var parentType = CreateGenericStructDecl("Table", moduleDecl, "T", "Swift.Equatable");
 
         var accessor = CreateMethodDecl("process", parentType, moduleDecl,
@@ -251,7 +251,7 @@ public class ConditionalExtensionConstraintTests
     public void HasAccessorOwnUnsupportedProtocolConstraints_NonGenericMethod_ReturnsFalse()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("RecordStore");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("RecordStore");
         var parentType = CreateGenericStructDecl("Table", moduleDecl, "T", "Swift.Equatable");
 
         var accessor = CreateMethodDecl("simpleAccessor", parentType, moduleDecl,
@@ -276,7 +276,7 @@ public class ConditionalExtensionConstraintTests
         var typeDatabase = CreateTypeDatabase(
             ("RecordStore.FetchableRecord", TypeRecordKind.Protocol, TypeRecordFlags.None));
 
-        var moduleDecl = CreateModuleDecl("RecordStore");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("RecordStore");
         var parentType = CreateGenericStructDecl("Table", moduleDecl, "T", "Swift.Equatable");
         CreateGenericStructDecl("RecordCursor", moduleDecl, "T", "RecordStore.FetchableRecord");
 
@@ -307,7 +307,7 @@ public class ConditionalExtensionConstraintTests
         var typeDatabase = CreateTypeDatabase(
             ("RecordStore.Cursor", TypeRecordKind.Protocol, TypeRecordFlags.HasAssociatedTypes));
 
-        var moduleDecl = CreateModuleDecl("RecordStore");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("RecordStore");
         var parentType = CreateGenericStructDecl("Table", moduleDecl, "T", "Swift.Equatable");
         CreateGenericStructDecl("CursorWrapper", moduleDecl, "T", "RecordStore.Cursor");
 
@@ -337,7 +337,7 @@ public class ConditionalExtensionConstraintTests
         var typeDatabase = CreateTypeDatabase(
             ("RecordStore.Comparable", TypeRecordKind.Protocol, TypeRecordFlags.HasSelfRequirement));
 
-        var moduleDecl = CreateModuleDecl("RecordStore");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("RecordStore");
         var parentType = CreateGenericStructDecl("Table", moduleDecl, "T", "Swift.Equatable");
         CreateGenericStructDecl("SortedCollection", moduleDecl, "T", "RecordStore.Comparable");
 
@@ -365,7 +365,7 @@ public class ConditionalExtensionConstraintTests
         var typeDatabase = CreateTypeDatabase(
             ("RecordStore.FetchableRecord", TypeRecordKind.Protocol, TypeRecordFlags.None));
 
-        var moduleDecl = CreateModuleDecl("RecordStore");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("RecordStore");
         var parentType = CreateGenericStructDecl("Table", moduleDecl, "T", "Swift.Equatable");
         CreateGenericStructDecl("RecordCursor", moduleDecl, "T", "RecordStore.FetchableRecord");
 
@@ -393,7 +393,7 @@ public class ConditionalExtensionConstraintTests
         var typeDatabase = CreateTypeDatabase(
             ("RecordStore.FetchableRecord", TypeRecordKind.Protocol, TypeRecordFlags.None));
 
-        var moduleDecl = CreateModuleDecl("RecordStore");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("RecordStore");
         var parentType = CreateGenericStructDecl("Table", moduleDecl, "T", "Swift.Equatable");
         CreateGenericStructDecl("RecordCursor", moduleDecl, "T", "RecordStore.FetchableRecord");
 
@@ -430,7 +430,7 @@ public class ConditionalExtensionConstraintTests
         var typeDatabase = CreateTypeDatabase(
             ("Swift.Comparable", TypeRecordKind.Protocol, TypeRecordFlags.HasSelfRequirement));
 
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentType = CreateGenericStructDecl("Container", moduleDecl, "T", "Swift.Equatable");
         CreateGenericStructDecl("Box", moduleDecl, "T", "Swift.Comparable");
 
@@ -536,44 +536,16 @@ public class ConditionalExtensionConstraintTests
     [InlineData("Swift.SendableMetatype")]
     [InlineData("Swift.BitwiseCopyable")]
     [InlineData("_Concurrency.Actor")]
-    public void IsProtocolAvailableForConstraint_WellKnownRuntimeProtocol_ReturnsFalse(string protocolName)
+    public void WellKnownRuntimeProtocol_DropsTheConstraintAndKeepsTheMethod(string protocolName)
     {
-        // The constraint must be silently dropped from where clauses and PWT extraction —
-        // these protocols have no projected C# interface (ISendable etc. don't exist in
-        // generated bindings). Swift.BitwiseCopyable is a pure stdlib marker; it lives in
-        // IsStdlibMarkerProtocol but not IsWellKnownRuntimeProtocol, so the gate must
-        // dual-skip both lists to avoid emitting IBitwiseCopyable as a constraint.
         var typeDatabase = CreateTypeDatabase(
             (protocolName, TypeRecordKind.Protocol, TypeRecordFlags.None));
+        var protocol = SwiftTypeName.FromModuleQualifiedName(protocolName);
 
-        var result = MethodValidationGates.IsProtocolAvailableForConstraint(
-            SwiftTypeName.FromModuleQualifiedName(protocolName), typeDatabase);
-
-        Assert.False(result,
-            $"{protocolName} must NOT emit as a generic constraint — it has no projected C# interface.");
-    }
-
-    [Theory]
-    [InlineData("Swift.Sendable")]
-    [InlineData("Swift.Copyable")]
-    [InlineData("Swift.Escapable")]
-    [InlineData("Swift.SendableMetatype")]
-    [InlineData("Swift.BitwiseCopyable")]
-    [InlineData("_Concurrency.Actor")]
-    public void IsUnsupportedProtocolConstraint_WellKnownRuntimeProtocol_ReturnsFalse(string protocolName)
-    {
-        // The method must STILL EMIT — these constraints are ignorable, not method-killing.
-        // Adding IsWellKnownRuntimeProtocol to this gate (a tempting "symmetry" with the
-        // constraint-emission gate) would tombstone any method that lists Sendable etc. in
-        // its genericSig and drops 70+ emitted members across real-world libraries.
-        var typeDatabase = CreateTypeDatabase(
-            (protocolName, TypeRecordKind.Protocol, TypeRecordFlags.None));
-
-        var result = MethodValidationGates.IsUnsupportedProtocolConstraint(
-            SwiftTypeName.FromModuleQualifiedName(protocolName), typeDatabase);
-
-        Assert.False(result,
-            $"{protocolName} must NOT block the method — the constraint is dropped, the method survives.");
+        Assert.False(MethodValidationGates.IsProtocolAvailableForConstraint(protocol, typeDatabase),
+            $"{protocolName} has no projected interface for a C# generic constraint");
+        Assert.False(MethodValidationGates.IsUnsupportedProtocolConstraint(protocol, typeDatabase),
+            $"{protocolName} is ignorable and must leave the constrained method callable");
     }
 
     [Fact]
@@ -585,7 +557,7 @@ public class ConditionalExtensionConstraintTests
         var typeDatabase = CreateTypeDatabase(
             ("Swift.Sendable", TypeRecordKind.Protocol, TypeRecordFlags.None));
 
-        var moduleDecl = CreateModuleDecl("ImagePipeline");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("ImagePipeline");
         var parentType = CreateGenericStructDecl("Pipeline", moduleDecl, "T", "Swift.Equatable");
 
         var method = CreateMethodDecl("send", parentType, moduleDecl,
@@ -694,21 +666,6 @@ public class ConditionalExtensionConstraintTests
         params (string Name, TypeRecordKind Kind, TypeRecordFlags Flags)[] protocols)
     {
         return new MockTypeDatabase(protocols);
-    }
-
-    private static ModuleDecl CreateModuleDecl(string moduleName)
-    {
-        return new ModuleDecl
-        {
-            Name = moduleName,
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>(),
-            Types = new List<TypeDecl>(),
-            Dependencies = new List<string>(),
-            Protocols = new List<ProtocolDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null
-        };
     }
 
     private static StructDecl CreateGenericStructDecl(

@@ -37,7 +37,7 @@ public class MetadataWrapperEmitterTests
     }
 
     [Fact]
-    public void EmitIfNeeded_EmitsSwiftWrapper()
+    public void EmitIfNeeded_ExportsTheMetadataWrapperOnce()
     {
         var sw = new StringWriter();
         var swiftWriter = new SwiftWriter(sw);
@@ -50,26 +50,10 @@ public class MetadataWrapperEmitterTests
         Assert.Contains($"@_cdecl(\"{symbol}\")", output);
         Assert.Contains("Swift.unsafeBitCast(ImagePipeline.ImageService.self as Any.Type, to: Swift.UnsafeMutableRawPointer.self)", output);
         Assert.Contains("-> Swift.UnsafeMutableRawPointer", output);
-    }
 
-    [Fact]
-    public void EmitIfNeeded_Dedup_SecondCallIsNoop()
-    {
-        var ctx = new ModuleEmissionContext();
-        var symbol = "SBW_GetMetadata_Test_Test_Type_ABCD1234";
-
-        var sw1 = new StringWriter();
-        var swiftWriter1 = new SwiftWriter(sw1);
-        MetadataWrapperEmitter.EmitIfNeeded(swiftWriter1, "Test", "Test.Type", symbol, ctx);
-        var output1 = sw1.ToString();
-
-        var sw2 = new StringWriter();
-        var swiftWriter2 = new SwiftWriter(sw2);
-        MetadataWrapperEmitter.EmitIfNeeded(swiftWriter2, "Test", "Test.Type", symbol, ctx);
-        var output2 = sw2.ToString();
-
-        Assert.Contains("@_cdecl", output1);
-        Assert.DoesNotContain("@_cdecl", output2);
+        using var duplicate = new StringWriter();
+        MetadataWrapperEmitter.EmitIfNeeded(new SwiftWriter(duplicate), "ImagePipeline", "ImagePipeline.ImageService", symbol, ctx);
+        Assert.DoesNotContain("@_cdecl", duplicate.ToString());
     }
 
     /// <summary>
@@ -282,32 +266,7 @@ public class MetadataWrapperEmitterTests
     /// becomes the PlatformNotSupportedException instead of a native fault.
     /// </summary>
     [Fact]
-    public void BuildGetTypeMetadataWithFallback_GatedType_CallsTheFallbackOnlyAboveTheFloor()
-    {
-        var availability = new List<AvailabilityAnnotation>
-        {
-            new("iOS", "27.2", null, null, false, false, null, null) { IsRuntimeSupportFloor = true, IsInferredOsFloor = true },
-        };
-
-        var body = MetadataWrapperEmitter.BuildGetTypeMetadataWithFallback(availability, "CryptoKit.Probe");
-
-        var fallbackCalls = body.Split('\n').Where(l => l.Contains("PInvoke_getMetadata_fallback()", StringComparison.Ordinal)).ToList();
-        Assert.Equal(2, fallbackCalls.Count);
-        Assert.All(fallbackCalls, line =>
-        {
-            Assert.Contains("27, 2", line);
-            Assert.Contains(": default", line);
-        });
-        Assert.Contains("global::System.PlatformNotSupportedException", body);
-    }
-
-    /// <summary>
-    /// The wrapper's metadata export reaches the type's metadata accessor, which an OS below an
-    /// inferred floor may not ship: GetTypeMetadata refuses before the wrapper call, not only after
-    /// the wrapper's own #available check returned nil.
-    /// </summary>
-    [Fact]
-    public void BuildGetTypeMetadataWithFallback_GatedType_RefusesBeforeTheWrapperCall()
+    public void BuildGetTypeMetadataWithFallback_InferredFloorGuardsTheWrapperAndBothFallbacks()
     {
         var availability = new List<AvailabilityAnnotation>
         {
@@ -320,6 +279,15 @@ public class MetadataWrapperEmitterTests
         var wrapperCall = body.IndexOf("PInvoke_getMetadata()", StringComparison.Ordinal);
         Assert.True(refusal >= 0 && refusal < wrapperCall, body);
         Assert.Contains("IsOSPlatformVersionAtLeast(\"ios\", 27, 2", body[..wrapperCall]);
+
+        var fallbackCalls = body.Split('\n').Where(l => l.Contains("PInvoke_getMetadata_fallback()", StringComparison.Ordinal)).ToList();
+        Assert.Equal(2, fallbackCalls.Count);
+        Assert.All(fallbackCalls, line =>
+        {
+            Assert.Contains("27, 2", line);
+            Assert.Contains(": default", line);
+        });
+        Assert.Contains("global::System.PlatformNotSupportedException", body);
     }
 
     /// <summary>

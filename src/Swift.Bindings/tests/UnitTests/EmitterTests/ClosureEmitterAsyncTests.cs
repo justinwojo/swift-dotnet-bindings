@@ -16,7 +16,7 @@ public class ClosureEmitterAsyncTests
     #region EmitAsyncThrowingClosureCallback
 
     [Fact]
-    public void AsyncCallback_VoidReturn_EmitsUnmanagedCallersOnly()
+    public void AsyncCallback_ThrowingVoid_HasAnUnmanagedEntryPointAndGuardsResume()
     {
         var typeDatabase = CreateTypeDatabase();
         var closureHandler = new ClosureHandler(typeDatabase);
@@ -39,6 +39,30 @@ public class ClosureEmitterAsyncTests
         Assert.Contains("_Start", result);
         Assert.Contains("AsyncThrowingClosureStateVoid", result);
         Assert.Contains("RunVoidAsync", result);
+
+        // A single shared resume guard, constructed once and claimed by every resume delegate so a
+        // success and an error can never both consume the continuation box.
+        Assert.Contains("new global::Swift.Runtime.AsyncResumeGuard()", result);
+        Assert.Contains("if (!__resumeGuard.TryClaim()) return;", result);
+
+        // The Start-thunk body is wrapped in a guarded envelope (ResumeBoxError policy): a
+        // marshalling fault resumes the box with the error rather than escaping into native.
+        Assert.Contains("catch (global::System.Exception __uco_ex)", result);
+        Assert.Contains("AsyncClosureHelper.ReportError(__uco_ex, continuationBoxPtr, errorAction)", result);
+
+        // The context-type mismatch resumes the box with an error rather than returning silently
+        // and leaving the Swift task awaiting forever.
+        Assert.Contains("ReportError(new global::System.InvalidOperationException(", result);
+
+        var guardIdx = result.IndexOf("new global::Swift.Runtime.AsyncResumeGuard()", System.StringComparison.Ordinal);
+        var tryIdx = result.IndexOf("try", System.StringComparison.Ordinal);
+        var handleIdx = result.IndexOf("GCHandle.FromIntPtr(contextPtr)", System.StringComparison.Ordinal);
+
+        Assert.True(guardIdx >= 0 && tryIdx >= 0 && handleIdx >= 0);
+        // The resume guard is constructed before the try (the catch resumes through its delegates);
+        // the context handle is resolved after the try opens, so a bad contextPtr is caught.
+        Assert.True(guardIdx < tryIdx, "resume guard must be constructed before the try");
+        Assert.True(tryIdx < handleIdx, "GCHandle.FromIntPtr(contextPtr) must be inside the guarded try");
     }
 
     [Fact]
@@ -73,7 +97,7 @@ public class ClosureEmitterAsyncTests
     }
 
     [Fact]
-    public void AsyncCallback_DataReturn_EmitsRunDataAsync()
+    public void AsyncCallback_DataReturn_UsesSwiftDataStateAndRunner()
     {
         var typeDatabase = CreateTypeDatabase();
         var closureHandler = new ClosureHandler(typeDatabase);
@@ -92,8 +116,13 @@ public class ClosureEmitterAsyncTests
             "$s10TestModule9fetchDatayyF");
 
         var result = output.ToString();
+
         Assert.Contains("RunDataAsync", result);
         Assert.Contains("nint", result); // Data callback takes (box, dataPtr, len)
+
+        // State type must use ABI type (Swift.Foundation.Data), not projected type (byte[])
+        Assert.Contains("AsyncThrowingClosureState<Swift.Foundation.Data>", result);
+        Assert.DoesNotContain("AsyncThrowingClosureState<byte[]>", result);
     }
 
     [Fact]
@@ -119,70 +148,6 @@ public class ClosureEmitterAsyncTests
         Assert.Contains("IntPtr continuationBoxPtr", result);
         Assert.Contains("IntPtr successFuncPtr", result);
         Assert.Contains("IntPtr errorFuncPtr", result);
-    }
-
-    [Fact]
-    public void AsyncCallback_DataReturn_StateUsesSwiftDataNotByteArray()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var closureHandler = new ClosureHandler(typeDatabase);
-        // Closure returning Foundation.Data — projected as byte[] publicly,
-        // but AsyncThrowingClosureState<T> must use Swift.Foundation.Data (ABI type)
-        // because AsyncClosureHelper.RunDataAsync expects it.
-        var closureTypeSpec = new ClosureTypeSpec(null, new NamedTypeSpec("Foundation.Data"))
-        {
-            IsAsync = true,
-            Throws = true
-        };
-
-        var output = new StringWriter();
-        var csWriter = new CSharpWriter(output);
-
-        ClosureEmitter.EmitAsyncThrowingClosureCallback(
-            csWriter, "fetchData", "handler", closureTypeSpec, closureHandler,
-            "$s10TestModule9fetchDatayyF");
-
-        var result = output.ToString();
-        // State type must use ABI type (Swift.Foundation.Data), not projected type (byte[])
-        Assert.Contains("AsyncThrowingClosureState<Swift.Foundation.Data>", result);
-        Assert.DoesNotContain("AsyncThrowingClosureState<byte[]>", result);
-    }
-
-    // ---- Finding 37: mechanical resume-once -----------------------------------------------------
-
-    [Fact]
-    public void AsyncCallback_ThrowingVoid_ResumesExactlyOnceViaGuard()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var closureHandler = new ClosureHandler(typeDatabase);
-        var closureTypeSpec = new ClosureTypeSpec(null, TupleTypeSpec.Empty)
-        {
-            IsAsync = true,
-            Throws = true
-        };
-
-        var output = new StringWriter();
-        var csWriter = new CSharpWriter(output);
-
-        ClosureEmitter.EmitAsyncThrowingClosureCallback(
-            csWriter, "doWork", "handler", closureTypeSpec, closureHandler,
-            "$s10TestModule6doWorkyyF");
-
-        var result = output.ToString();
-
-        // A single shared resume guard, constructed once and claimed by every resume delegate so a
-        // success and an error can never both consume the continuation box.
-        Assert.Contains("new global::Swift.Runtime.AsyncResumeGuard()", result);
-        Assert.Contains("if (!__resumeGuard.TryClaim()) return;", result);
-
-        // The Start-thunk body is wrapped in a guarded envelope (ResumeBoxError policy): a
-        // marshalling fault resumes the box with the error rather than escaping into native.
-        Assert.Contains("catch (global::System.Exception __uco_ex)", result);
-        Assert.Contains("AsyncClosureHelper.ReportError(__uco_ex, continuationBoxPtr, errorAction)", result);
-
-        // The context-type mismatch resumes the box with an error rather than returning silently
-        // and leaving the Swift task awaiting forever.
-        Assert.Contains("ReportError(new global::System.InvalidOperationException(", result);
     }
 
     [Fact]
@@ -243,41 +208,6 @@ public class ClosureEmitterAsyncTests
     }
 
     [Fact]
-    public void AsyncCallback_ContextHandleResolution_IsInsideGuardedTry()
-    {
-        // Finding 37 follow-up: GCHandle.FromIntPtr throws on a zero/corrupt contextPtr. If it is
-        // resolved before the guarded try, that exception escapes the [UnmanagedCallersOnly]
-        // boundary with the box never resumed. It must be resolved INSIDE the try so the catch
-        // resumes-with-error / FailFasts instead.
-        var typeDatabase = CreateTypeDatabase();
-        var closureHandler = new ClosureHandler(typeDatabase);
-        var closureTypeSpec = new ClosureTypeSpec(null, TupleTypeSpec.Empty)
-        {
-            IsAsync = true,
-            Throws = true
-        };
-
-        var output = new StringWriter();
-        var csWriter = new CSharpWriter(output);
-
-        ClosureEmitter.EmitAsyncThrowingClosureCallback(
-            csWriter, "doWork", "handler", closureTypeSpec, closureHandler,
-            "$s10TestModule6doWorkyyF");
-
-        var result = output.ToString();
-
-        var guardIdx = result.IndexOf("new global::Swift.Runtime.AsyncResumeGuard()", System.StringComparison.Ordinal);
-        var tryIdx = result.IndexOf("try", System.StringComparison.Ordinal);
-        var handleIdx = result.IndexOf("GCHandle.FromIntPtr(contextPtr)", System.StringComparison.Ordinal);
-
-        Assert.True(guardIdx >= 0 && tryIdx >= 0 && handleIdx >= 0);
-        // The resume guard is constructed before the try (the catch resumes through its delegates);
-        // the context handle is resolved after the try opens, so a bad contextPtr is caught.
-        Assert.True(guardIdx < tryIdx, "resume guard must be constructed before the try");
-        Assert.True(tryIdx < handleIdx, "GCHandle.FromIntPtr(contextPtr) must be inside the guarded try");
-    }
-
-    [Fact]
     public void AsyncCallback_NonThrowingStringReturn_FailsClosed()
     {
         // Non-throwing async String/Data returns are gated out upstream
@@ -333,8 +263,11 @@ public class ClosureEmitterAsyncTests
 
     #region EmitAsyncThrowingClosureCallbackPointer
 
-    [Fact]
-    public void AsyncCallbackPointer_EmitsStaticField()
+    [Theory]
+    [InlineData("doWork", "handler", "$s_mangled")]
+    [InlineData("fetchResource", "completion", "$s_xyz")]
+    public void AsyncCallbackPointer_DeclaresAStaticFieldNamedForTheMethodAndParameter(
+        string method, string parameter, string mangledName)
     {
         var typeDatabase = CreateTypeDatabase();
         var closureHandler = new ClosureHandler(typeDatabase);
@@ -348,35 +281,14 @@ public class ClosureEmitterAsyncTests
         var csWriter = new CSharpWriter(output);
 
         ClosureEmitter.EmitAsyncThrowingClosureCallbackPointer(
-            csWriter, "doWork", "handler", closureTypeSpec, closureHandler, "$s_mangled");
+            csWriter, method, parameter, closureTypeSpec, closureHandler, mangledName);
 
         var result = output.ToString();
         Assert.Contains("private static unsafe readonly", result);
         Assert.Contains("delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, void>", result);
         Assert.Contains("_Start", result);
-    }
-
-    [Fact]
-    public void AsyncCallbackPointer_NameDerivedFromMethodAndParam()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var closureHandler = new ClosureHandler(typeDatabase);
-        var closureTypeSpec = new ClosureTypeSpec(null, TupleTypeSpec.Empty)
-        {
-            IsAsync = true,
-            Throws = true
-        };
-
-        var output = new StringWriter();
-        var csWriter = new CSharpWriter(output);
-
-        ClosureEmitter.EmitAsyncThrowingClosureCallbackPointer(
-            csWriter, "fetchResource", "completion", closureTypeSpec, closureHandler, "$s_xyz");
-
-        var result = output.ToString();
-        // The callback name is derived from method name + parameter name
-        Assert.Contains("fetchResource", result);
-        Assert.Contains("completion", result);
+        Assert.Contains(method, result);
+        Assert.Contains(parameter, result);
     }
 
     [Fact]
@@ -408,52 +320,31 @@ public class ClosureEmitterAsyncTests
 
     #region EmitAsyncThrowingClosureMarshallingSetup
 
-    [Fact]
-    public void AsyncSetup_VoidReturn_EmitsVoidState()
+    [Theory]
+    [InlineData("doWork", false, "AsyncThrowingClosureStateVoid")]
+    [InlineData("load", true, "AsyncThrowingClosureState<")]
+    public void AsyncSetup_AllocatesAHandleForTheAppropriateState(string method, bool returnsLoader, string state)
     {
-        var typeDatabase = CreateTypeDatabase();
-        var closureHandler = new ClosureHandler(typeDatabase);
-        var closureTypeSpec = new ClosureTypeSpec(null, TupleTypeSpec.Empty)
+        var closureHandler = new ClosureHandler(returnsLoader ? CreateTypeDatabaseWithLoader() : CreateTypeDatabase());
+        TypeSpec returnType = returnsLoader ? new NamedTypeSpec("TestModule.Loader") : TupleTypeSpec.Empty;
+        var closureTypeSpec = new ClosureTypeSpec(null, returnType)
         {
             IsAsync = true,
             Throws = true
         };
 
         var output = new StringWriter();
-        var csWriter = new CSharpWriter(output);
-
         ClosureEmitter.EmitAsyncThrowingClosureMarshallingSetup(
-            csWriter, "doWork", "handler", closureTypeSpec, closureHandler,
-            "$s_mangled");
+            new CSharpWriter(output), method, "handler", closureTypeSpec, closureHandler, "$s_mangled");
 
         var result = output.ToString();
-        Assert.Contains("AsyncThrowingClosureStateVoid", result);
-        Assert.Contains("AsyncFunc = handler", result);
+        Assert.Contains(state, result);
         Assert.Contains("GCHandle.Alloc", result);
-        Assert.Contains("GCHandle.ToIntPtr", result);
-    }
-
-    [Fact]
-    public void AsyncSetup_TypedReturn_EmitsGenericState()
-    {
-        var typeDatabase = CreateTypeDatabaseWithLoader();
-        var closureHandler = new ClosureHandler(typeDatabase);
-        var closureTypeSpec = new ClosureTypeSpec(null, new NamedTypeSpec("TestModule.Loader"))
+        if (!returnsLoader)
         {
-            IsAsync = true,
-            Throws = true
-        };
-
-        var output = new StringWriter();
-        var csWriter = new CSharpWriter(output);
-
-        ClosureEmitter.EmitAsyncThrowingClosureMarshallingSetup(
-            csWriter, "load", "handler", closureTypeSpec, closureHandler,
-            "$s_mangled");
-
-        var result = output.ToString();
-        Assert.Contains("AsyncThrowingClosureState<", result);
-        Assert.Contains("GCHandle.Alloc", result);
+            Assert.Contains("AsyncFunc = handler", result);
+            Assert.Contains("GCHandle.ToIntPtr", result);
+        }
     }
 
     [Fact]

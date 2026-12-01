@@ -16,92 +16,45 @@ public class AsyncMethodGenericBridgeEmitterTests
 {
     #region TryEmit gates
 
-    [Fact]
-    public void TryEmit_Constructor_ReturnsFalse()
+    [Theory]
+    [InlineData("constructor")]
+    [InlineData("accessor")]
+    [InlineData("sync")]
+    [InlineData("already wrapped")]
+    [InlineData("no parent")]
+    [InlineData("generic parent")]
+    [InlineData("no method-owned generic parameters")]
+    public void TryEmit_RefusesAnIneligibleMethod(string shape)
     {
-        var (csWriter, swiftWriter) = CreateWriters();
-        var method = CreateMethodDecl("init", isConstructor: true);
-        method.IsAsync = true;
-        var env = CreateMethodEnvironment(method);
-
-        Assert.False(AsyncMethodGenericBridgeEmitter.TryEmit(csWriter, swiftWriter, env, null));
-    }
-
-    [Fact]
-    public void TryEmit_Accessor_ReturnsFalse()
-    {
-        var (csWriter, swiftWriter) = CreateWriters();
-        var method = CreateMethodDecl("getValue");
-        method.IsAccessor = true;
-        method.IsAsync = true;
-        var env = CreateMethodEnvironment(method);
-
-        Assert.False(AsyncMethodGenericBridgeEmitter.TryEmit(csWriter, swiftWriter, env, null));
-    }
-
-    [Fact]
-    public void TryEmit_Sync_ReturnsFalse()
-    {
-        // Sync methods are owned by MethodGenericBridgeEmitter; async emitter must
-        // bail so the bridge dispatch table can fall through to the sync adapter.
-        var (csWriter, swiftWriter) = CreateWriters();
-        var method = CreateMethodDeclWithGenericParam();
-        method.IsAsync = false;
-        var parent = CreateClassDecl("Processor");
-        method.ParentDecl = parent;
-        var env = CreateMethodEnvironment(method);
-
-        Assert.False(AsyncMethodGenericBridgeEmitter.TryEmit(csWriter, swiftWriter, env, parent));
-    }
-
-    [Fact]
-    public void TryEmit_AlreadyUsesWrapperLibrary_ReturnsFalse()
-    {
-        var (csWriter, swiftWriter) = CreateWriters();
-        var method = CreateMethodDeclWithGenericParam();
-        method.IsAsync = true;
-        method.UsesWrapperLibrary = true;
-        var env = CreateMethodEnvironment(method);
-
-        Assert.False(AsyncMethodGenericBridgeEmitter.TryEmit(csWriter, swiftWriter, env, null));
-    }
-
-    [Fact]
-    public void TryEmit_NoParentDecl_ReturnsFalse()
-    {
-        var (csWriter, swiftWriter) = CreateWriters();
-        var method = CreateMethodDeclWithGenericParam();
-        method.IsAsync = true;
-        var env = CreateMethodEnvironment(method);
-
-        Assert.False(AsyncMethodGenericBridgeEmitter.TryEmit(csWriter, swiftWriter, env, null));
-    }
-
-    [Fact]
-    public void TryEmit_GenericParent_ReturnsFalse()
-    {
-        var (csWriter, swiftWriter) = CreateWriters();
-        var method = CreateMethodDeclWithGenericParam();
-        method.IsAsync = true;
-        var parent = CreateClassDecl("Container");
-        parent.GenericParameters = new List<GenericArgumentDecl>
+        var method = shape switch
         {
-            new GenericArgumentDecl("τ_0_0", "T", new(), new())
+            "constructor" => CreateMethodDecl("init", isConstructor: true),
+            "accessor" => CreateMethodDecl("getValue"),
+            "no method-owned generic parameters" => CreateMethodDecl("doWork"),
+            _ => CreateMethodDeclWithGenericParam()
         };
-        method.ParentDecl = parent;
-        var env = CreateMethodEnvironment(method);
+        // The synchronous bridge owns the sync row, so the async bridge must fall through.
+        method.IsAsync = shape != "sync";
+        method.IsAccessor = shape == "accessor";
+        method.UsesWrapperLibrary = shape == "already wrapped";
 
-        Assert.False(AsyncMethodGenericBridgeEmitter.TryEmit(csWriter, swiftWriter, env, parent));
-    }
+        ClassDecl parent = null;
+        if (shape is "sync" or "no method-owned generic parameters")
+        {
+            parent = CreateClassDecl("Processor");
+            method.ParentDecl = parent;
+        }
+        else if (shape == "generic parent")
+        {
+            parent = CreateClassDecl("Container");
+            parent.GenericParameters = new List<GenericArgumentDecl>
+            {
+                new GenericArgumentDecl("τ_0_0", "T", new(), new())
+            };
+            method.ParentDecl = parent;
+        }
 
-    [Fact]
-    public void TryEmit_NoMethodOwnGenericParams_ReturnsFalse()
-    {
         var (csWriter, swiftWriter) = CreateWriters();
-        var method = CreateMethodDecl("doWork");
-        method.IsAsync = true;
-        var parent = CreateClassDecl("Processor");
-        method.ParentDecl = parent;
         var env = CreateMethodEnvironment(method);
 
         Assert.False(AsyncMethodGenericBridgeEmitter.TryEmit(csWriter, swiftWriter, env, parent));
@@ -128,7 +81,7 @@ public class AsyncMethodGenericBridgeEmitterTests
     [Fact]
     public void FindEligible_MultipleOwnParams_ReturnsNull()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var method = new MethodDecl
         {
             Name = "doWork",
@@ -167,7 +120,7 @@ public class AsyncMethodGenericBridgeEmitterTests
     [Fact]
     public void FindEligible_NoProtocolConformance_ReturnsNull()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var method = new MethodDecl
         {
             Name = "doWork",
@@ -200,7 +153,7 @@ public class AsyncMethodGenericBridgeEmitterTests
     {
         // Class-bound is required — opening via Unmanaged<AnyObject>.fromOpaque
         // requires a heap allocation. Struct conformers would crash.
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var method = new MethodDecl
         {
             Name = "doWork",
@@ -234,7 +187,7 @@ public class AsyncMethodGenericBridgeEmitterTests
     [Fact]
     public void FindEligible_MultipleNonAnyObjectProtocols_ReturnsNull()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var method = new MethodDecl
         {
             Name = "doWork",
@@ -276,7 +229,7 @@ public class AsyncMethodGenericBridgeEmitterTests
     [InlineData("Swift.Collection")]
     public void FindEligible_SelfRequirementProtocol_ReturnsNull(string protocolName)
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var method = new MethodDecl
         {
             Name = "doWork",
@@ -311,7 +264,7 @@ public class AsyncMethodGenericBridgeEmitterTests
     [Fact]
     public void FindEligible_GenericParamInsideContainer_ReturnsNull()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         // Array<τ_1_0> — generic param is nested, not direct position
         var arraySpec = new NamedTypeSpec("Swift.Array", new NamedTypeSpec("τ_1_0"));
 
@@ -393,7 +346,7 @@ public class AsyncMethodGenericBridgeEmitterTests
     [Fact]
     public void IsEligible_GenericParamInReturnType_ReturnsFalse()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parent = CreateClassDecl("Processor");
         var method = new MethodDecl
         {
@@ -467,7 +420,7 @@ public class AsyncMethodGenericBridgeEmitterTests
     #region TryEmit: eligible method emits bridge — async, no-throws, void return
 
     [Fact]
-    public void TryEmit_EligibleAsyncVoidMethod_EmitsCdeclWrapperWithXmaSuffix()
+    public void TryEmit_EligibleAsyncVoidMethod_PairsTheSwiftWrapperWithTheManagedHarness()
     {
         var (csWriter, swiftWriter, csOutput, swiftOutput) = CreateWritersWithBuffers();
         var method = CreateMethodDeclWithGenericParam();
@@ -501,6 +454,64 @@ public class AsyncMethodGenericBridgeEmitterTests
         // Void return → callback takes only taskId (Int64)
         Assert.Contains("@convention(c) (Swift.Int64) -> Swift.Void", swiftResult);
         Assert.Contains("callback(_sbwTask)", swiftResult);
+
+        // The registry is keyed by the monotonic cancel key, not the recyclable GCHandle context.
+        Assert.Contains("_sbwRegisterTask(_sbwCancelKey, _entry)", swiftResult);
+        Assert.Contains("_sbwUnregisterTask(_sbwCancelKey)", swiftResult);
+        Assert.DoesNotContain("_sbwRegisterTask(_sbwTask", swiftResult);
+        Assert.DoesNotContain("_sbwUnregisterTask(_sbwTask)", swiftResult);
+
+        // Both the GCHandle context and the monotonic cancel key are declared as @_cdecl params.
+        Assert.Contains("_ _sbwTask: Swift.Int64", swiftResult);
+        Assert.Contains("_ _sbwCancelKey: Swift.Int64", swiftResult);
+
+        var csResult = csOutput.ToString();
+
+        // C# async harness must include the standard pieces.
+        Assert.Contains("LibraryImport", csResult);
+        Assert.Contains("CallConvCdecl", csResult);
+        Assert.Contains("UnmanagedCallersOnly", csResult);
+        Assert.Contains("delegate* unmanaged[Cdecl]", csResult);
+        Assert.Contains("TaskCompletionSource", csResult);
+        Assert.Contains("GCHandle", csResult);
+        Assert.Contains("SBW_CancelTask", csResult);
+        Assert.Contains("CancellationToken cancellationToken", csResult);
+        // Generic argument is passed as ISwiftObject and routed through SwiftHandle
+        Assert.Contains("global::Swift.Runtime.ISwiftObject", csResult);
+        Assert.Contains(".SwiftHandle", csResult);
+
+        // P/Invoke declares the GCHandle context (taskId) followed by the monotonic key (cancelKey).
+        Assert.Contains("long taskId, long cancelKey", csResult);
+        // The harness computes the monotonic key and cancels by it (not the GCHandle cookie).
+        Assert.Contains("long _sbwCancelKey = SwiftAsyncCancellation.NextCancelKey();", csResult);
+        Assert.Contains("cancellationToken, _sbwCancelKey)", csResult);
+        // The GCHandle cookie is still forwarded as the opaque callback context.
+        Assert.Contains("(long)(IntPtr)handle", csResult);
+
+        Assert.Contains("private static partial void SBW_UnregisterTask(long taskId)", csResult);
+        Assert.Contains("SBW_UnregisterTask(_sbwCancelKey)", csResult);
+
+        int handleFreeIdx = csResult.IndexOf("handle.Free();", System.StringComparison.Ordinal);
+        int unregisterIdx = csResult.IndexOf("SBW_UnregisterTask(_sbwCancelKey)", System.StringComparison.Ordinal);
+        Assert.True(handleFreeIdx >= 0 && unregisterIdx > handleFreeIdx, "reclaim runs after handle.Free() on the catch path");
+
+        // Public-method scope (pre-cancel + launch catch) and callback scope both delegate.
+        Assert.Contains("_asyncCallHolder.Cleanup();", csResult);
+        Assert.Contains("holder.Cleanup();", csResult);
+        // The inline slot-walk loop is gone from every scope (no RetainedSelfPtr pattern inlined).
+        Assert.DoesNotContain("is RetainedSelfPtr retained", csResult);
+
+        Assert.DoesNotContain("errorCallback", swiftResult);
+        Assert.DoesNotContain("try await", swiftResult);
+
+        Assert.DoesNotContain("errorCallback", csResult);
+        // No-throws → no Swift error-callback exception reporting on the real TCS.
+        Assert.DoesNotContain("_tcs.TrySetException", csResult);
+        // The graceful-fault catch wraps EVERY async UCO callback body (throwing or not), so a
+        // managed exception in the callback faults the Task instead of unwinding into Swift
+        // (SIGABRT). That path's `__faultTcs.TrySetException(__ex)` is expected here and is
+        // distinct from the throws-only error-callback reporting guarded above.
+        Assert.Contains("__faultTcs.TrySetException(__ex)", csResult);
     }
 
     [Fact]
@@ -529,140 +540,6 @@ public class AsyncMethodGenericBridgeEmitterTests
         Assert.Equal(expected, ctx.GetEmittedApiShape(method).ParameterPortion);
         Assert.Contains("ISwiftObject", expected);
         Assert.EndsWith("CancellationToken)", expected);
-    }
-
-    [Fact]
-    public void TryEmit_EligibleAsyncVoidMethod_EmitsCSharpHarness()
-    {
-        var (csWriter, swiftWriter, csOutput, _) = CreateWritersWithBuffers();
-        var method = CreateMethodDeclWithGenericParam();
-        method.IsAsync = true;
-        var parent = CreateClassDecl("Processor");
-        method.ParentDecl = parent;
-        var typeDatabase = CreateTypeDatabase();
-        typeDatabase.AsyncLibraryName = "TestBindings";
-        var env = new MethodEnvironment(method, typeDatabase);
-        var ctx = new ModuleEmissionContext();
-
-        AsyncMethodGenericBridgeEmitter.TryEmit(csWriter, swiftWriter, env, parent, ctx);
-
-        var csResult = csOutput.ToString();
-        // C# async harness must include the standard pieces.
-        Assert.Contains("LibraryImport", csResult);
-        Assert.Contains("CallConvCdecl", csResult);
-        Assert.Contains("UnmanagedCallersOnly", csResult);
-        Assert.Contains("delegate* unmanaged[Cdecl]", csResult);
-        Assert.Contains("TaskCompletionSource", csResult);
-        Assert.Contains("GCHandle", csResult);
-        Assert.Contains("SBW_CancelTask", csResult);
-        Assert.Contains("CancellationToken cancellationToken", csResult);
-        // Generic argument is passed as ISwiftObject and routed through SwiftHandle
-        Assert.Contains("global::Swift.Runtime.ISwiftObject", csResult);
-        Assert.Contains(".SwiftHandle", csResult);
-    }
-
-    #endregion
-
-    #region Cancellation Key Recycle Fix
-
-    [Fact]
-    public void TryEmit_SwiftWrapper_RegistersWithMonotonicCancelKeyNotContext()
-    {
-        var (csWriter, swiftWriter, _, swiftOutput) = CreateWritersWithBuffers();
-        var method = CreateMethodDeclWithGenericParam();
-        method.IsAsync = true;
-        var parent = CreateClassDecl("Processor");
-        method.ParentDecl = parent;
-        var typeDatabase = CreateTypeDatabase();
-        typeDatabase.AsyncLibraryName = "TestBindings";
-        var env = new MethodEnvironment(method, typeDatabase);
-        var ctx = new ModuleEmissionContext();
-
-        AsyncMethodGenericBridgeEmitter.TryEmit(csWriter, swiftWriter, env, parent, ctx);
-
-        var swiftResult = swiftOutput.ToString();
-        // The registry is keyed by the monotonic cancel key, not the recyclable GCHandle context.
-        Assert.Contains("_sbwRegisterTask(_sbwCancelKey, _entry)", swiftResult);
-        Assert.Contains("_sbwUnregisterTask(_sbwCancelKey)", swiftResult);
-        Assert.DoesNotContain("_sbwRegisterTask(_sbwTask", swiftResult);
-        Assert.DoesNotContain("_sbwUnregisterTask(_sbwTask)", swiftResult);
-        // The callback context is still the GCHandle-derived _sbwTask (unchanged).
-        Assert.Contains("callback(_sbwTask)", swiftResult);
-    }
-
-    [Fact]
-    public void TryEmit_SwiftWrapper_DeclaresSeparateContextAndCancelKeyParams()
-    {
-        var (csWriter, swiftWriter, _, swiftOutput) = CreateWritersWithBuffers();
-        var method = CreateMethodDeclWithGenericParam();
-        method.IsAsync = true;
-        var parent = CreateClassDecl("Processor");
-        method.ParentDecl = parent;
-        var typeDatabase = CreateTypeDatabase();
-        typeDatabase.AsyncLibraryName = "TestBindings";
-        var env = new MethodEnvironment(method, typeDatabase);
-        var ctx = new ModuleEmissionContext();
-
-        AsyncMethodGenericBridgeEmitter.TryEmit(csWriter, swiftWriter, env, parent, ctx);
-
-        var swiftResult = swiftOutput.ToString();
-        // Both the GCHandle context and the monotonic cancel key are declared as @_cdecl params.
-        Assert.Contains("_ _sbwTask: Swift.Int64", swiftResult);
-        Assert.Contains("_ _sbwCancelKey: Swift.Int64", swiftResult);
-    }
-
-    [Fact]
-    public void TryEmit_CSharpHarness_DeclaresAndForwardsCancelKey()
-    {
-        var (csWriter, swiftWriter, csOutput, _) = CreateWritersWithBuffers();
-        var method = CreateMethodDeclWithGenericParam();
-        method.IsAsync = true;
-        var parent = CreateClassDecl("Processor");
-        method.ParentDecl = parent;
-        var typeDatabase = CreateTypeDatabase();
-        typeDatabase.AsyncLibraryName = "TestBindings";
-        var env = new MethodEnvironment(method, typeDatabase);
-        var ctx = new ModuleEmissionContext();
-
-        AsyncMethodGenericBridgeEmitter.TryEmit(csWriter, swiftWriter, env, parent, ctx);
-
-        var csResult = csOutput.ToString();
-        // P/Invoke declares the GCHandle context (taskId) followed by the monotonic key (cancelKey).
-        Assert.Contains("long taskId, long cancelKey", csResult);
-        // The harness computes the monotonic key and cancels by it (not the GCHandle cookie).
-        Assert.Contains("long _sbwCancelKey = SwiftAsyncCancellation.NextCancelKey();", csResult);
-        Assert.Contains("cancellationToken, _sbwCancelKey)", csResult);
-        // The GCHandle cookie is still forwarded as the opaque callback context.
-        Assert.Contains("(long)(IntPtr)handle", csResult);
-    }
-
-    [Fact]
-    public void TryEmit_CSharpHarness_ForegroundCatchReclaimsTombstone()
-    {
-        // Finding 39 WINDOW A leak closure (generic-bridge path): when the foreground throws
-        // before the P/Invoke launches the Swift task, the Swift `defer { _sbwUnregisterTask }`
-        // never runs, so a cancel that landed in the register window would strand its tombstone.
-        // The catch declares + calls the unregister entry point (keyed by the monotonic key) to
-        // reclaim it after freeing the GCHandle.
-        var (csWriter, swiftWriter, csOutput, _) = CreateWritersWithBuffers();
-        var method = CreateMethodDeclWithGenericParam();
-        method.IsAsync = true;
-        var parent = CreateClassDecl("Processor");
-        method.ParentDecl = parent;
-        var typeDatabase = CreateTypeDatabase();
-        typeDatabase.AsyncLibraryName = "TestBindings";
-        var env = new MethodEnvironment(method, typeDatabase);
-        var ctx = new ModuleEmissionContext();
-
-        AsyncMethodGenericBridgeEmitter.TryEmit(csWriter, swiftWriter, env, parent, ctx);
-
-        var csResult = csOutput.ToString();
-        Assert.Contains("private static partial void SBW_UnregisterTask(long taskId)", csResult);
-        Assert.Contains("SBW_UnregisterTask(_sbwCancelKey)", csResult);
-
-        int handleFreeIdx = csResult.IndexOf("handle.Free();", System.StringComparison.Ordinal);
-        int unregisterIdx = csResult.IndexOf("SBW_UnregisterTask(_sbwCancelKey)", System.StringComparison.Ordinal);
-        Assert.True(handleFreeIdx >= 0 && unregisterIdx > handleFreeIdx, "reclaim runs after handle.Free() on the catch path");
     }
 
     #endregion
@@ -741,38 +618,6 @@ public class AsyncMethodGenericBridgeEmitterTests
         // not the remapped registry namespace (the pre-fix production form).
         Assert.DoesNotContain(
             "var exception = _SbwModuleErrorRegistry_TestModule.CreateException", csResult);
-    }
-
-    [Fact]
-    public void TryEmit_AsyncNoThrows_DoesNotEmitErrorCallback()
-    {
-        var (csWriter, swiftWriter, csOutput, swiftOutput) = CreateWritersWithBuffers();
-        var method = CreateMethodDeclWithGenericParam();
-        method.IsAsync = true;
-        method.Throws = false;
-        var parent = CreateClassDecl("Processor");
-        method.ParentDecl = parent;
-        var typeDatabase = CreateTypeDatabase();
-        typeDatabase.AsyncLibraryName = "TestBindings";
-        var env = new MethodEnvironment(method, typeDatabase);
-        var ctx = new ModuleEmissionContext();
-
-        AsyncMethodGenericBridgeEmitter.TryEmit(csWriter, swiftWriter, env, parent, ctx);
-
-        var swiftResult = swiftOutput.ToString();
-        Assert.DoesNotContain("errorCallback", swiftResult);
-        Assert.DoesNotContain("try await", swiftResult);
-        Assert.Contains("await", swiftResult);
-
-        var csResult = csOutput.ToString();
-        Assert.DoesNotContain("errorCallback", csResult);
-        // No-throws → no Swift error-callback exception reporting on the real TCS.
-        Assert.DoesNotContain("_tcs.TrySetException", csResult);
-        // The graceful-fault catch wraps EVERY async UCO callback body (throwing or not), so a
-        // managed exception in the callback faults the Task instead of unwinding into Swift
-        // (SIGABRT). That path's `__faultTcs.TrySetException(__ex)` is expected here and is
-        // distinct from the throws-only error-callback reporting guarded above.
-        Assert.Contains("__faultTcs.TrySetException(__ex)", csResult);
     }
 
     #endregion
@@ -1062,32 +907,6 @@ public class AsyncMethodGenericBridgeEmitterTests
     }
 
     [Fact]
-    public void TryEmit_HolderCleanup_EmittedAsRuntimeHelperCallInBothPublicAndCallbackScopes()
-    {
-        // The extraction wires the runtime helper through both site classes: the public ...Async
-        // method body (holder var `_asyncCallHolder`) and the [UnmanagedCallersOnly] callbacks
-        // (holder var `holder` / `__holder`). None of them inline the slot-walk loop anymore.
-        var (csWriter, swiftWriter, csOutput, _) = CreateWritersWithBuffers();
-        var method = CreateMethodDeclWithGenericParam();
-        method.IsAsync = true;
-        var parent = CreateClassDecl("Processor");
-        method.ParentDecl = parent;
-        var typeDatabase = CreateTypeDatabase();
-        typeDatabase.AsyncLibraryName = "TestBindings";
-        var env = new MethodEnvironment(method, typeDatabase);
-        var ctx = new ModuleEmissionContext();
-
-        AsyncMethodGenericBridgeEmitter.TryEmit(csWriter, swiftWriter, env, parent, ctx);
-
-        var csResult = csOutput.ToString();
-        // Public-method scope (pre-cancel + launch catch) and callback scope both delegate.
-        Assert.Contains("_asyncCallHolder.Cleanup();", csResult);
-        Assert.Contains("holder.Cleanup();", csResult);
-        // The inline slot-walk loop is gone from every scope (no RetainedSelfPtr pattern inlined).
-        Assert.DoesNotContain("is RetainedSelfPtr retained", csResult);
-    }
-
-    [Fact]
     public void TryEmit_AsyncUCOFaultCatch_RunsHolderCleanupBeforeFaultingTcs()
     {
         // The UCO fault catch (EmitAsyncCallbackFaultCatch) is reachable from result marshalling
@@ -1141,24 +960,9 @@ public class AsyncMethodGenericBridgeEmitterTests
         return (csWriter, swiftWriter, csOutput, swiftOutput);
     }
 
-    private static ModuleDecl CreateModuleDecl()
-    {
-        return new ModuleDecl
-        {
-            Name = "TestModule",
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>(),
-            Types = new List<TypeDecl>(),
-            Dependencies = new List<string>(),
-            Protocols = new List<ProtocolDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null
-        };
-    }
-
     private static ClassDecl CreateClassDecl(string name)
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         return new ClassDecl
         {
             Name = name,
@@ -1178,7 +982,7 @@ public class AsyncMethodGenericBridgeEmitterTests
 
     private static MethodDecl CreateMethodDecl(string name, bool isConstructor = false)
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         return new MethodDecl
         {
             Name = name,
@@ -1207,7 +1011,7 @@ public class AsyncMethodGenericBridgeEmitterTests
     /// </summary>
     private static MethodDecl CreateMethodDeclWithGenericParam()
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parent = CreateClassDecl("Processor");
         return new MethodDecl
         {
@@ -1337,7 +1141,7 @@ public class AsyncMethodGenericBridgeEmitterTests
         var csWriter = new CSharpWriter(csBuffer);
         var swiftWriter = new SwiftWriter(swiftBuffer);
 
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parent = CreateClassDecl("Processor");
         var purchaseResultName = SwiftTypeName.FromModuleQualifiedName("TestModule.PurchaseResult");
 

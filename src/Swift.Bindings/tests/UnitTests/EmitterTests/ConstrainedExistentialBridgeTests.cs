@@ -107,7 +107,7 @@ public class ConstrainedExistentialBridgeTests
     public void TryEmitConstructor_NoConstrainedExistential_ReturnsFalse()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("MyModel", moduleDecl, typeDatabase);
 
         var constructor = CreateConstructorDecl(classDecl, moduleDecl, new[]
@@ -126,7 +126,7 @@ public class ConstrainedExistentialBridgeTests
     public void TryEmitConstructor_StructParent_ReturnsFalse()
     {
         var typeDatabase = CreateTypeDatabaseWithClassBoundProtocol();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var structDecl = CreateStructDecl("MyStruct", moduleDecl, typeDatabase);
 
         var protocol = new NamedTypeSpec("TestModule.CameraFrameAnalyzer",
@@ -146,10 +146,10 @@ public class ConstrainedExistentialBridgeTests
     }
 
     [Fact]
-    public void TryEmitConstructor_ConstrainedExistentialParam_EmitsSwiftWrapper()
+    public void TryEmitConstructor_ConstrainedExistentialParam_PairsSwiftWrapperAndManagedConstructor()
     {
         var typeDatabase = CreateTypeDatabaseWithClassBoundProtocol();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("ScannerModel", moduleDecl, typeDatabase);
 
         var protocol = new NamedTypeSpec("TestModule.CameraFrameAnalyzer",
@@ -183,32 +183,6 @@ public class ConstrainedExistentialBridgeTests
         Assert.Contains("Swift.Unmanaged<Swift.AnyObject>.fromOpaque(", swift);
         Assert.Contains("as! any TestModule.CameraFrameAnalyzer<TestModule.CameraFrame, TestModule.UIEvent>", swift);
         Assert.Contains("Swift.Unmanaged.passRetained(result as Swift.AnyObject).toOpaque()", swift);
-    }
-
-    [Fact]
-    public void TryEmitConstructor_ConstrainedExistentialParam_EmitsCSharpConstructor()
-    {
-        var typeDatabase = CreateTypeDatabaseWithClassBoundProtocol();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var classDecl = CreateClassDecl("ScannerModel", moduleDecl, typeDatabase);
-
-        var protocol = new NamedTypeSpec("TestModule.CameraFrameAnalyzer",
-            new TypeSpec[] { new NamedTypeSpec("TestModule.CameraFrame"), new NamedTypeSpec("TestModule.UIEvent") });
-        var protocolList = new ProtocolListTypeSpec(new[] { protocol });
-
-        var constructor = CreateConstructorDecl(classDecl, moduleDecl, new[]
-        {
-            CreateArgumentDecl("analyzer", protocolList),
-            CreateArgumentDecl("sessionNumber", new NamedTypeSpec("Swift.Int"))
-        });
-
-        var env = new MethodEnvironment(constructor, typeDatabase);
-        var csOut = new StringWriter();
-        var swiftOut = new StringWriter();
-        var csWriter = new CSharpWriter(csOut);
-        var swiftWriter = new SwiftWriter(swiftOut);
-
-        ConstrainedExistentialBridge.TryEmitConstructor(csWriter, swiftWriter, env, _logger);
 
         var cs = csOut.ToString();
         Assert.Contains("ISwiftObject analyzer", cs);
@@ -226,7 +200,7 @@ public class ConstrainedExistentialBridgeTests
     public void TryEmitConstructor_ConstrainedExistentialParam_EmitsPInvoke()
     {
         var typeDatabase = CreateTypeDatabaseWithClassBoundProtocol();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("ScannerModel", moduleDecl, typeDatabase);
 
         var protocol = new NamedTypeSpec("TestModule.CameraFrameAnalyzer",
@@ -256,7 +230,7 @@ public class ConstrainedExistentialBridgeTests
     public void TryEmitConstructor_EmitsImportStatementsForConstraintModules()
     {
         var typeDatabase = CreateTypeDatabaseWithCrossModuleProtocol();
-        var moduleDecl = CreateModuleDecl("ScanModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("ScanModule");
         var classDecl = CreateClassDecl("ScannerModel", moduleDecl, typeDatabase);
 
         // Constrained existential with cross-module constraint types
@@ -290,7 +264,7 @@ public class ConstrainedExistentialBridgeTests
     {
         // This tests the ABI JSON form: NamedTypeSpec with generic params (not ProtocolListTypeSpec)
         var typeDatabase = CreateTypeDatabaseWithClassBoundProtocol();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("Scanner", moduleDecl, typeDatabase);
 
         // ABI JSON form: NamedTypeSpec with generic params
@@ -326,7 +300,7 @@ public class ConstrainedExistentialBridgeTests
     public void TryEmitConstructor_MixedParams_ExistentialAndStructAndPrimitive()
     {
         var typeDatabase = CreateTypeDatabaseWithClassBoundProtocolAndStruct();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("Scanner", moduleDecl, typeDatabase);
 
         var protocol = new NamedTypeSpec("TestModule.CameraFrameAnalyzer",
@@ -362,7 +336,7 @@ public class ConstrainedExistentialBridgeTests
     public void TryEmitConstructor_DerivedClass_UsesRootBaseForSafeHandle()
     {
         var typeDatabase = CreateTypeDatabaseWithClassBoundProtocol();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         // Create base class
         var baseClassDecl = CreateClassDecl("BaseModel", moduleDecl, typeDatabase);
@@ -399,7 +373,7 @@ public class ConstrainedExistentialBridgeTests
     public void TryEmitConstructor_NonDerivedClass_UsesSelfForSafeHandle()
     {
         var typeDatabase = CreateTypeDatabaseWithClassBoundProtocol();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("ScannerModel", moduleDecl, typeDatabase);
 
         var protocol = new NamedTypeSpec("TestModule.CameraFrameAnalyzer",
@@ -492,7 +466,7 @@ public class ConstrainedExistentialBridgeTests
         // Generic classes can't have their type parameters specified in the constructor call,
         // causing "generic parameter could not be inferred" errors (Issue R).
         var typeDatabase = CreateTypeDatabaseWithClassBoundProtocol();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("GenericScanner", moduleDecl, typeDatabase);
         classDecl.GenericParameters.Add(new GenericArgumentDecl("T", "T", new(), new()));
 
@@ -520,7 +494,7 @@ public class ConstrainedExistentialBridgeTests
     public void TryEmitConstructor_MainActorIsolated_EmitsMainActorAttribute()
     {
         var typeDatabase = CreateTypeDatabaseWithClassBoundProtocol();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("ScannerModel", moduleDecl, typeDatabase);
         classDecl.IsMainActorIsolated = true;
 
@@ -554,7 +528,7 @@ public class ConstrainedExistentialBridgeTests
     public void TryEmitConstructor_ParentAvailabilityStricterThanFloor_UsesParentVersion()
     {
         var typeDatabase = CreateTypeDatabaseWithClassBoundProtocol();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("ScannerModel", moduleDecl, typeDatabase);
         // Parent class requires iOS 17.0 — stricter than the parameterized existential floor (iOS 16.0)
         classDecl.AvailabilityAnnotations = new List<AvailabilityAnnotation>
@@ -806,21 +780,6 @@ public class ConstrainedExistentialBridgeTests
         typeDatabase.AddModuleDatabase(coreLibModule);
 
         return typeDatabase;
-    }
-
-    private static ModuleDecl CreateModuleDecl(string name)
-    {
-        return new ModuleDecl
-        {
-            Name = name,
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>(),
-            Types = new List<TypeDecl>(),
-            Dependencies = new List<string>(),
-            Protocols = new List<ProtocolDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null
-        };
     }
 
     private static ClassDecl CreateClassDecl(string name, ModuleDecl moduleDecl, TypeDatabase typeDatabase)

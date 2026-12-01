@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Justin Wojciechowski.
 // Licensed under the MIT License.
 
+#nullable enable annotations
+
 using System.Collections.Immutable;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -17,368 +19,114 @@ public class AbiContractCheckerTests
 {
     private static readonly ILogger TestLogger = NullLoggerFactory.Instance.CreateLogger("Test");
 
-    #region CC-001: ABI-incompatible param carrier in CallConvSwift
+    [Fact]
+    public void CC001_SwiftStringParametersAreReportedWhileLoweredHandlesAndCdeclAreAccepted()
+    {
+        const string entry = "$s10TestModule5MyFoo3barSiAA0C0CHF";
+        // LibraryImport lowers SafeHandle declarations to pointer carriers. Managed strings also
+        // lower to pointers, but Swift.String uses two words under the Swift convention.
+        var cases = new (string Name, string Parameters)[]
+        {
+            ("ManagedString", "string name"),
+            ("QualifiedString", "global::System.String name"),
+            ("SafeHandle", "SafeHandle handle, SwiftSelf<IntPtr> self"),
+            ("SwiftSafeHandle", "SwiftSafeHandle handle, SwiftSelf<IntPtr> self"),
+            ("SwiftClassHandle", "SwiftClassHandle handle, SwiftSelf<IntPtr> self"),
+            ("Blittable", "int value, SwiftSelf<IntPtr> self"),
+        };
+        var calls = cases.Select(c => BuildPInvoke("CallConvSwift", "TestModule", entry, "int", c.Name, c.Parameters))
+            .Append(BuildPInvoke("CallConvCdecl", "TestModuleSwiftBindings", "SBW_TestModule_MyFoo_bar_ABC123",
+                "void", "CdeclString", "string name")).ToArray();
+
+        AssertScan(calls, "TestModule", wrapperLibrary: null,
+            ("CC-001", "SWIFTBIND090", "ManagedString", entry, "string name"),
+            ("CC-001", "SWIFTBIND090", "QualifiedString", entry, "global::System.String name"));
+    }
+
+    [Fact]
+    public void CC002_SwiftStringReturnIsReportedWhileLoweredHandleAndBlittableResultsAreAccepted()
+    {
+        const string stringEntry = "$s10TestModule5MyFoo3getSS0C0CHF";
+        var calls = new[]
+        {
+            BuildPInvoke("CallConvSwift", "TestModule", stringEntry, "string", "ManagedString", "SwiftSelf<IntPtr> self"),
+            BuildPInvoke("CallConvSwift", "TestModule", stringEntry, "SwiftSafeHandle", "SafeHandle", "SwiftSelf<IntPtr> self"),
+            BuildPInvoke("CallConvSwift", "TestModule", "$s10TestModule5MyFoo3getSiAA0C0CHF", "int", "Blittable", "SwiftSelf<IntPtr> self"),
+            BuildPInvoke("CallConvSwift", "TestModule", "$s10TestModule5doItyyF", "void", "VoidResult", ""),
+            BuildPInvoke("CallConvSwift", "TestModule", "$s10TestModule18makeOpaqueItemyAA0C0CHF_opaque",
+                "ExistentialContainer1", "OpaqueResult", "SwiftSelf<IntPtr> self"),
+        };
+
+        AssertScan(calls, "TestModule", wrapperLibrary: null,
+            ("CC-002", "SWIFTBIND091", "ManagedString", stringEntry, "return: string"));
+    }
 
     [Theory]
-    [InlineData("string name")]
-    [InlineData("global::System.String name")]
-    public void CC001_ManagedStringParamInCallConvSwift_DetectsViolation(string parameters)
+    [InlineData("TestModuleSwiftBindings")]
+    [InlineData("CustomWrapperLib")]
+    public void CC003_OnlyTheConfiguredWrapperCanBindItsSymbols(string wrapperLibrary)
     {
-        // A managed string marshals to a pointer to a C string — one word. Swift reads a
-        // String parameter as a two-word _StringObject, so no Swift signature makes the
-        // pairing correct and it is judgeable from the declared C# type alone.
-        var csOutput = BuildPInvoke(
-            callConv: "CallConvSwift",
-            library: "TestModule",
-            entryPoint: "$s10TestModule5MyFoo3barSiAA0C0CHF",
-            returnType: "int",
-            methodName: "PInvoke_bar_ABC123",
-            parameters: parameters);
+        const string entry = "SBW_TestModule_MyFoo_bar_ABC123";
+        var calls = new List<string>
+        {
+            BuildPInvoke("CallConvCdecl", "TestModule", entry, "void", "OriginalLibrary", "IntPtr self"),
+            BuildPInvoke("CallConvCdecl", wrapperLibrary, entry, "void", "ConfiguredWrapper", "IntPtr self"),
+        };
+        var expected = new List<(string, string, string, string, string)>
+        {
+            ("CC-003", "SWIFTBIND093", "OriginalLibrary", entry, "bound library: TestModule"),
+        };
 
-        var result = AbiContractChecker.Validate(csOutput, "TestModule", TestLogger);
+        // A library merely shaped like a conventional wrapper cannot substitute for a configured name.
+        if (wrapperLibrary == "CustomWrapperLib")
+        {
+            calls.Add(BuildPInvoke("CallConvCdecl", "OtherModuleSwiftBindings", entry, "void", "WrongWrapper", "IntPtr self"));
+            expected.Add(("CC-003", "SWIFTBIND093", "WrongWrapper", entry, "bound library: OtherModuleSwiftBindings"));
+        }
 
-        Assert.Single(result.Violations);
-        Assert.Equal("SWIFTBIND090", result.Violations[0].DiagnosticCode);
-        Assert.Equal("CC-001", result.Violations[0].RuleId);
-        Assert.Equal("PInvoke_bar_ABC123", result.Violations[0].MethodName);
-        Assert.Equal("$s10TestModule5MyFoo3barSiAA0C0CHF", result.Violations[0].EntryPoint);
-        Assert.Contains("name", result.Violations[0].AffectedElements[0]);
-    }
-
-    [Theory]
-    [InlineData("SafeHandle handle, SwiftSelf<IntPtr> self")]
-    [InlineData("SwiftSafeHandle handle, SwiftSelf<IntPtr> self")]
-    [InlineData("SwiftClassHandle handle, SwiftSelf<IntPtr> self")]
-    public void CC001_SafeHandleParam_NoViolation(string parameters)
-    {
-        // Discrimination control. Every P/Invoke here is [LibraryImport]: its source
-        // generator marshals a SafeHandle in managed code (DangerousGetHandle) and the
-        // extern that actually carries [UnmanagedCallConv(CallConvSwift)] takes an nint —
-        // exactly the pointer Swift expects for a class reference or a resilient value's
-        // address. Judging the DECLARED type here is what made this rule report every
-        // opaque-payload binding in the corpus.
-        var csOutput = BuildPInvoke(
-            callConv: "CallConvSwift",
-            library: "TestModule",
-            entryPoint: "$s10TestModule5MyFoo3barSiAA0C0CHF",
-            returnType: "int",
-            methodName: "PInvoke_bar_ABC123",
-            parameters: parameters);
-
-        var result = AbiContractChecker.Validate(csOutput, "TestModule", TestLogger);
-
-        Assert.Empty(result.Violations);
-    }
-
-    [Fact]
-    public void CC001_BlittableOnlyParams_NoViolation()
-    {
-        var csOutput = BuildPInvoke(
-            callConv: "CallConvSwift",
-            library: "TestModule",
-            entryPoint: "$s10TestModule5MyFoo3barSiAA0C0CHF",
-            returnType: "int",
-            methodName: "PInvoke_bar_ABC123",
-            parameters: "int value, SwiftSelf<IntPtr> self");
-
-        var result = AbiContractChecker.Validate(csOutput, "TestModule", TestLogger);
-
-        Assert.Empty(result.Violations);
-    }
-
-    [Fact]
-    public void CC001_CallConvCdecl_NotChecked()
-    {
-        // Convention gate. The same managed string that trips CC-001 under CallConvSwift is
-        // correct under cdecl: a @_cdecl wrapper declares a C pointer parameter, which is
-        // precisely what the string marshals to.
-        var csOutput = BuildPInvoke(
-            callConv: "CallConvCdecl",
-            library: "TestModuleSwiftBindings",
-            entryPoint: "SBW_TestModule_MyFoo_bar_ABC123",
-            returnType: "void",
-            methodName: "PInvoke_bar_ABC123",
-            parameters: "string name");
-
-        var result = AbiContractChecker.Validate(csOutput, "TestModule", TestLogger);
-
-        // No CC-001 violation (cdecl is fine with non-blittable)
-        Assert.DoesNotContain(result.Violations, v => v.RuleId == "CC-001");
-    }
-
-    #endregion
-
-    #region CC-002: ABI-incompatible return carrier in CallConvSwift
-
-    [Fact]
-    public void CC002_ManagedStringReturn_DetectsViolation()
-    {
-        var csOutput = BuildPInvoke(
-            callConv: "CallConvSwift",
-            library: "TestModule",
-            entryPoint: "$s10TestModule5MyFoo3getSS0C0CHF",
-            returnType: "string",
-            methodName: "PInvoke_get_ABC123",
-            parameters: "SwiftSelf<IntPtr> self");
-
-        var result = AbiContractChecker.Validate(csOutput, "TestModule", TestLogger);
-
-        var cc002 = result.Violations.Where(v => v.RuleId == "CC-002").ToList();
-        Assert.Single(cc002);
-        Assert.Equal("SWIFTBIND091", cc002[0].DiagnosticCode);
-        Assert.Equal("PInvoke_get_ABC123", cc002[0].MethodName);
-        Assert.Contains("return:", cc002[0].AffectedElements[0]);
-    }
-
-    [Fact]
-    public void CC002_SafeHandleReturn_NoViolation()
-    {
-        // Discrimination control, mirroring CC001_SafeHandleParam_NoViolation on the result
-        // side: the LibraryImport-generated extern returns the nint that Swift hands back.
-        var csOutput = BuildPInvoke(
-            callConv: "CallConvSwift",
-            library: "TestModule",
-            entryPoint: "$s10TestModule5MyFoo3getSS0C0CHF",
-            returnType: "SwiftSafeHandle",
-            methodName: "PInvoke_get_ABC123",
-            parameters: "SwiftSelf<IntPtr> self");
-
-        var result = AbiContractChecker.Validate(csOutput, "TestModule", TestLogger);
-
-        Assert.DoesNotContain(result.Violations, v => v.RuleId == "CC-002");
-    }
-
-    [Fact]
-    public void CC002_BlittableReturn_NoViolation()
-    {
-        var csOutput = BuildPInvoke(
-            callConv: "CallConvSwift",
-            library: "TestModule",
-            entryPoint: "$s10TestModule5MyFoo3getSiAA0C0CHF",
-            returnType: "int",
-            methodName: "PInvoke_get_ABC123",
-            parameters: "SwiftSelf<IntPtr> self");
-
-        var result = AbiContractChecker.Validate(csOutput, "TestModule", TestLogger);
-
-        Assert.DoesNotContain(result.Violations, v => v.RuleId == "CC-002");
-    }
-
-    [Fact]
-    public void CC002_VoidReturn_NoViolation()
-    {
-        var csOutput = BuildPInvoke(
-            callConv: "CallConvSwift",
-            library: "TestModule",
-            entryPoint: "$s10TestModule5doItyyF",
-            returnType: "void",
-            methodName: "PInvoke_doIt_ABC123",
-            parameters: "");
-
-        var result = AbiContractChecker.Validate(csOutput, "TestModule", TestLogger);
-
-        Assert.DoesNotContain(result.Violations, v => v.RuleId == "CC-002");
-    }
-
-    [Fact]
-    public void CC002_ExistentialContainerReturn_NoViolation()
-    {
-        // ExistentialContainer types are blittable — should not trigger CC-002
-        var csOutput = BuildPInvoke(
-            callConv: "CallConvSwift",
-            library: "TestModule",
-            entryPoint: "$s10TestModule18makeOpaqueItemyAA0C0CHF_opaque",
-            returnType: "ExistentialContainer1",
-            methodName: "PInvoke_makeOpaqueItem_ABC123",
-            parameters: "SwiftSelf<IntPtr> self");
-
-        var result = AbiContractChecker.Validate(csOutput, "TestModule", TestLogger);
-
-        Assert.DoesNotContain(result.Violations, v => v.RuleId == "CC-002");
-    }
-
-    #endregion
-
-    #region CC-003: @_cdecl wrapper targeting wrong library
-
-    [Fact]
-    public void CC003_SbwEntryPointTargetingOriginalLib_DetectsViolation()
-    {
-        var csOutput = BuildPInvoke(
-            callConv: "CallConvCdecl",
-            library: "TestModule",       // Wrong! Should be wrapper lib
-            entryPoint: "SBW_TestModule_MyFoo_bar_ABC123",
-            returnType: "void",
-            methodName: "PInvoke_bar_ABC123",
-            parameters: "IntPtr self");
-
-        var result = AbiContractChecker.Validate(
-            csOutput, "TestModule", TestLogger, wrapperLibraryName: "TestModuleSwiftBindings");
-
-        var cc003 = result.Violations.Where(v => v.RuleId == "CC-003").ToList();
-        Assert.Single(cc003);
-        Assert.Equal("SWIFTBIND093", cc003[0].DiagnosticCode);
-    }
-
-    [Fact]
-    public void CC003_SbwEntryPointTargetingWrapperLib_NoViolation()
-    {
-        var csOutput = BuildPInvoke(
-            callConv: "CallConvCdecl",
-            library: "TestModuleSwiftBindings",
-            entryPoint: "SBW_TestModule_MyFoo_bar_ABC123",
-            returnType: "void",
-            methodName: "PInvoke_bar_ABC123",
-            parameters: "IntPtr self");
-
-        var result = AbiContractChecker.Validate(
-            csOutput, "TestModule", TestLogger, wrapperLibraryName: "TestModuleSwiftBindings");
-
-        Assert.DoesNotContain(result.Violations, v => v.RuleId == "CC-003");
-    }
-
-    [Fact]
-    public void CC003_SbwEntryPointTargetingADifferentWrapperShapedLib_DetectsViolation()
-    {
-        // With a wrapper configured, it is the SOLE wrapper. A symbol misrouted to some other
-        // library that merely LOOKS like a wrapper is exactly the EntryPointNotFoundException
-        // this rule exists for, so the name-shape fallback must not rescue it.
-        var csOutput = BuildPInvoke(
-            callConv: "CallConvCdecl",
-            library: "OtherModuleSwiftBindings",
-            entryPoint: "SBW_TestModule_MyFoo_bar_ABC123",
-            returnType: "void",
-            methodName: "PInvoke_bar_ABC123",
-            parameters: "IntPtr self");
-
-        var result = AbiContractChecker.Validate(
-            csOutput, "TestModule", TestLogger, wrapperLibraryName: "CustomWrapperLib");
-
-        Assert.Contains(result.Violations, v => v.RuleId == "CC-003");
+        AssertScan(calls, "TestModule", wrapperLibrary, expected.ToArray());
     }
 
     [Fact]
     public void CC003_NoWrapperLibraryConfigured_NoViolation()
     {
-        // Discrimination control for the rule's precondition. With no companion wrapper
-        // (direct mode), the generator binds SBW_ symbols against the module's own library
-        // by design — "If null, uses module library". There is no wrong library to point
-        // at, so the rule has nothing to assert and must stay silent rather than report
-        // every binding produced in that mode.
-        var csOutput = BuildPInvoke(
-            callConv: "CallConvCdecl",
-            library: "/fake/TestModule.dylib",
-            entryPoint: "SBW_TestModule_MyFoo_bar_ABC123",
-            returnType: "void",
-            methodName: "PInvoke_bar_ABC123",
-            parameters: "IntPtr self");
-
-        var result = AbiContractChecker.Validate(csOutput, "TestModule", TestLogger);
-
-        Assert.DoesNotContain(result.Violations, v => v.RuleId == "CC-003");
+        // Direct mode binds the wrapper symbol against the module's own library.
+        AssertScan(new[] { BuildPInvoke("CallConvCdecl", "/fake/TestModule.dylib",
+            "SBW_TestModule_MyFoo_bar_ABC123", "void", "DirectMode", "IntPtr self") },
+            "TestModule", wrapperLibrary: null);
     }
-
-    [Fact]
-    public void CC003_SbwEntryPointTargetingConfiguredWrapperLib_NoViolation()
-    {
-        // Discrimination control for wrapper identity. The wrapper library name is
-        // configurable, so a name that does not end in "SwiftBindings" is still the
-        // wrapper — recognizing it only by that suffix reports a correct binding.
-        var csOutput = BuildPInvoke(
-            callConv: "CallConvCdecl",
-            library: "CustomWrapperLib",
-            entryPoint: "SBW_TestModule_MyFoo_bar_ABC123",
-            returnType: "void",
-            methodName: "PInvoke_bar_ABC123",
-            parameters: "IntPtr self");
-
-        var result = AbiContractChecker.Validate(
-            csOutput, "TestModule", TestLogger, wrapperLibraryName: "CustomWrapperLib");
-
-        Assert.DoesNotContain(result.Violations, v => v.RuleId == "CC-003");
-    }
-
-    [Fact]
-    public void CC003_SbwEntryPointTargetingOtherLib_ConfiguredWrapper_DetectsViolation()
-    {
-        // The positive half of the control above: with the wrapper named, a SBW_ symbol
-        // bound anywhere else is still the EntryPointNotFoundException this rule exists for.
-        var csOutput = BuildPInvoke(
-            callConv: "CallConvCdecl",
-            library: "TestModule",
-            entryPoint: "SBW_TestModule_MyFoo_bar_ABC123",
-            returnType: "void",
-            methodName: "PInvoke_bar_ABC123",
-            parameters: "IntPtr self");
-
-        var result = AbiContractChecker.Validate(
-            csOutput, "TestModule", TestLogger, wrapperLibraryName: "CustomWrapperLib");
-
-        var cc003 = result.Violations.Where(v => v.RuleId == "CC-003").ToList();
-        Assert.Single(cc003);
-        Assert.Equal("SWIFTBIND093", cc003[0].DiagnosticCode);
-        Assert.Contains("TestModule", cc003[0].AffectedElements[0]);
-    }
-
-    #endregion
-
-    #region CC-006: Swift special type outside the Swift convention
 
     [Theory]
-    [InlineData("SwiftIndirectResult indirectResult, IntPtr _self")]
-    [InlineData("global::Swift.Runtime.SwiftIndirectResult indirectResult")]
-    [InlineData("IntPtr a, SwiftSelf self")]
-    [InlineData("SwiftSelf<global::Swift.Runtime.UInt128> self")]
-    [InlineData("IntPtr a, SwiftError error")]
-    public void CC006_SwiftSpecialOnCConventionPInvoke_DetectsViolation(string parameters)
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CC006_CConventionsRejectSwiftRegisterCarriersButAcceptPointers(bool explicitConvention)
     {
-        // A C-convention P/Invoke has no self, error or indirect-result register to put these in.
-        // The @_cdecl wrapper reads the value as an ordinary argument, so the declaration must
-        // carry a pointer; a Swift special type there is a signature runtimes may refuse to bind.
-        foreach (var csOutput in new[]
-                 {
-                     BuildPInvoke("CallConvCdecl", "TestModuleSwiftBindings", "SBW_CEGet_TestModule_x", "void",
-                         "SBW_CEGet_TestModule_x", parameters),
-                     BuildDefaultConventionPInvoke("TestModuleSwiftBindings", "SBW_CEGet_TestModule_x", "void",
-                         "SBW_CEGet_TestModule_x", parameters),
-                 })
+        const string wrapper = "TestModuleSwiftBindings";
+        const string entry = "SBW_CEGet_TestModule_x";
+        var specials = new (string Name, string Parameters, string Affected)[]
         {
-            var result = AbiContractChecker.Validate(csOutput, "TestModule", TestLogger, "TestModuleSwiftBindings");
+            ("IndirectResult", "SwiftIndirectResult indirectResult, IntPtr _self", "SwiftIndirectResult indirectResult"),
+            ("QualifiedIndirectResult", "global::Swift.Runtime.SwiftIndirectResult indirectResult",
+                "global::Swift.Runtime.SwiftIndirectResult indirectResult"),
+            ("Self", "IntPtr a, SwiftSelf self", "SwiftSelf self"),
+            ("GenericSelf", "SwiftSelf<global::Swift.Runtime.UInt128> self", "SwiftSelf<global::Swift.Runtime.UInt128> self"),
+            ("Error", "IntPtr a, SwiftError error", "SwiftError error"),
+        };
+        var calls = specials.Select(c => explicitConvention
+            ? BuildPInvoke("CallConvCdecl", wrapper, entry, "void", c.Name, c.Parameters)
+            : BuildDefaultConventionPInvoke(wrapper, entry, "void", c.Name, c.Parameters))
+            .Concat(new[]
+            {
+                BuildDefaultConventionPInvoke(wrapper, entry, "void", "Address", "IntPtr resultPtr, IntPtr _self"),
+                BuildDefaultConventionPInvoke(wrapper, entry, "void", "ErrorPointer", "SwiftError* error, IntPtr a"),
+                BuildDefaultConventionPInvoke(wrapper, entry, "void", "VoidPointer", "void* resultPtr"),
+                BuildPInvoke("CallConvSwift", "TestModule", "$s10TestModule5MyFoo3barSiAA0C0CHF", "void",
+                    "SwiftRegisters", "SwiftIndirectResult result, SwiftSelf self, SwiftError* error"),
+            });
 
-            var cc006 = Assert.Single(result.Violations, v => v.RuleId == "CC-006");
-            Assert.Equal("SWIFTBIND098", cc006.DiagnosticCode);
-            Assert.Equal("SBW_CEGet_TestModule_x", cc006.EntryPoint);
-        }
+        AssertScan(calls, "TestModule", wrapper,
+            specials.Select(c => ("CC-006", "SWIFTBIND098", c.Name, entry, c.Affected)).ToArray());
     }
-
-    [Theory]
-    [InlineData("IntPtr resultPtr, IntPtr _self")]
-    [InlineData("SwiftError* error, IntPtr a")]
-    [InlineData("void* resultPtr")]
-    public void CC006_PointerCarriersOnCConventionPInvoke_NoViolation(string parameters)
-    {
-        // Discrimination control: a pointer, including a pointer to SwiftError, is an ordinary
-        // argument under any convention.
-        var csOutput = BuildDefaultConventionPInvoke("TestModuleSwiftBindings", "SBW_TestModule_x", "void",
-            "SBW_TestModule_x", parameters);
-
-        var result = AbiContractChecker.Validate(csOutput, "TestModule", TestLogger, "TestModuleSwiftBindings");
-
-        Assert.DoesNotContain(result.Violations, v => v.RuleId == "CC-006");
-    }
-
-    [Fact]
-    public void CC006_SwiftSpecialsOnSwiftConventionPInvoke_NoViolation()
-    {
-        var csOutput = BuildPInvoke("CallConvSwift", "TestModule", "$s10TestModule5MyFoo3barSiAA0C0CHF", "void",
-            "PInvoke_bar_ABC123", "SwiftIndirectResult result, SwiftSelf self, SwiftError* error");
-
-        var result = AbiContractChecker.Validate(csOutput, "TestModule", TestLogger);
-
-        Assert.DoesNotContain(result.Violations, v => v.RuleId == "CC-006");
-    }
-
-    #endregion
 
     #region CC-004: CallConvCdecl targeting mangled symbol
 
@@ -418,98 +166,56 @@ public class AbiContractCheckerTests
 
     #endregion
 
-    #region CC-005: class member called without its self register
-
-    [Theory]
-    // A static method, an overridable `class func`'s dispatch thunk, an operator, a static property
-    // getter of a generic class, and an allocating initializer: each reads the class metatype as self.
-    [InlineData("$s20SwiftBindingsTestLib20StaticSelfErrorProbeC5checks0G0_pSgyFZ", "a static member")]
-    [InlineData("$s20SwiftBindingsTestLib20StaticSelfErrorProbeC6reports0G0_pSgyFZTj", "a static member")]
-    [InlineData("$s20SwiftBindingsTestLib9NumberBoxC1poiyA2C_ACtFZ", "a static member")]
-    [InlineData("$s20SwiftBindingsTestLib9StaticGenC13elementStrideSivgZ", "a static member")]
-    [InlineData("$s20SwiftBindingsTestLib20StaticSelfErrorProbeCACycfC", "an allocating initializer")]
-    // An instance member's dispatch thunk reads the instance.
-    [InlineData("$s20SwiftBindingsTestLib6AnimalC8describeSSyFTj", "an instance member")]
-    public void CC005_ClassMemberWithoutSwiftSelf_DetectsViolation(string entryPoint, string member)
+    [Fact]
+    public void CC005_ClassMethodsAndAllocatingInitializersRequireSwiftSelf()
     {
-        var csOutput = BuildPInvoke(
-            callConv: "CallConvSwift",
-            library: "SwiftBindingsTestLib",
-            entryPoint: entryPoint,
-            returnType: "IntPtr",
-            methodName: "PInvoke_member_ABC123",
-            parameters: "IntPtr value");
+        const string module = "SwiftBindingsTestLib";
+        const string staticEntry = "$s20SwiftBindingsTestLib20StaticSelfErrorProbeC5checks0G0_pSgyFZ";
+        var needsSelf = new (string Name, string Entry, string Member)[]
+        {
+            ("Static", staticEntry, "a static member"),
+            ("ClassThunk", "$s20SwiftBindingsTestLib20StaticSelfErrorProbeC6reports0G0_pSgyFZTj", "a static member"),
+            ("Operator", "$s20SwiftBindingsTestLib9NumberBoxC1poiyA2C_ACtFZ", "a static member"),
+            ("GenericGetter", "$s20SwiftBindingsTestLib9StaticGenC13elementStrideSivgZ", "a static member"),
+            ("Initializer", "$s20SwiftBindingsTestLib20StaticSelfErrorProbeCACycfC", "an allocating initializer"),
+            ("InstanceThunk", "$s20SwiftBindingsTestLib6AnimalC8describeSSyFTj", "an instance member"),
+        };
+        var calls = needsSelf.Select(c => BuildPInvoke("CallConvSwift", module, c.Entry, "IntPtr", c.Name, "IntPtr value"))
+            .Concat(new[]
+            {
+                BuildPInvoke("CallConvSwift", module, staticEntry, "IntPtr", "Self", "SwiftSelf _metatypeSelf"),
+                BuildPInvoke("CallConvSwift", module, staticEntry, "IntPtr", "QualifiedSelf",
+                    "IntPtr value, global::System.Runtime.InteropServices.Swift.SwiftSelf _metatypeSelf"),
+                BuildPInvoke("CallConvSwift", module, staticEntry, "IntPtr", "GenericSelf", "SwiftSelf<IntPtr> self"),
+                BuildPInvoke("CallConvCdecl", "SwiftBindingsTestLibSwiftBindings",
+                    "SBW_SwiftBindingsTestLib_StaticSelfErrorProbe_check_ABC123", "IntPtr", "CdeclWrapper", ""),
+            });
+        var result = AssertScan(calls, module, wrapperLibrary: null,
+            needsSelf.Select(c => ("CC-005", "SWIFTBIND097", c.Name, c.Entry, "missing parameter: SwiftSelf")).ToArray());
 
-        var result = AbiContractChecker.Validate(csOutput, "SwiftBindingsTestLib", TestLogger);
-
-        var cc005 = Assert.Single(result.Violations, v => v.RuleId == "CC-005");
-        Assert.Equal("SWIFTBIND097", cc005.DiagnosticCode);
-        Assert.Equal(entryPoint, cc005.EntryPoint);
-        Assert.Contains(member, cc005.Explanation);
-    }
-
-    [Theory]
-    [InlineData("SwiftSelf _metatypeSelf")]
-    [InlineData("IntPtr value, global::System.Runtime.InteropServices.Swift.SwiftSelf _metatypeSelf")]
-    [InlineData("SwiftSelf<IntPtr> self")]
-    public void CC005_ClassMemberWithSwiftSelf_NoViolation(string parameters)
-    {
-        var csOutput = BuildPInvoke(
-            callConv: "CallConvSwift",
-            library: "SwiftBindingsTestLib",
-            entryPoint: "$s20SwiftBindingsTestLib20StaticSelfErrorProbeC5checks0G0_pSgyFZ",
-            returnType: "IntPtr",
-            methodName: "PInvoke_check_ABC123",
-            parameters: parameters);
-
-        var result = AbiContractChecker.Validate(csOutput, "SwiftBindingsTestLib", TestLogger);
-
-        Assert.DoesNotContain(result.Violations, v => v.RuleId == "CC-005");
-    }
-
-    [Theory]
-    // A struct or enum static has a thin metatype and no self.
-    [InlineData("$s20SwiftBindingsTestLib10UnaryValueV1topyA2CFZ")]
-    [InlineData("$s4Test5PointV4zeroACvgZ")]
-    // A static stored property's addressor is a thin global accessor.
-    [InlineData("$s4Test7CounterC6sharedACvauZ")]
-    // An Objective-C entry point is not called under the Swift convention's self rules.
-    [InlineData("$s4Test7CounterC6reportyyFZTo")]
-    // A free function and an unreadable symbol are not judged.
-    [InlineData("$s4Test6doWorkyyF")]
-    [InlineData("$sNotAMangledName")]
-    public void CC005_SymbolWithoutAClassSelf_NoViolation(string entryPoint)
-    {
-        var csOutput = BuildPInvoke(
-            callConv: "CallConvSwift",
-            library: "Test",
-            entryPoint: entryPoint,
-            returnType: "IntPtr",
-            methodName: "PInvoke_member_ABC123",
-            parameters: "IntPtr value");
-
-        var result = AbiContractChecker.Validate(csOutput, "Test", TestLogger);
-
-        Assert.DoesNotContain(result.Violations, v => v.RuleId == "CC-005");
+        foreach (var c in needsSelf)
+        {
+            var violation = Assert.Single(result.Violations, v => v.MethodName == c.Name);
+            Assert.True(violation.Explanation.Contains(c.Member, StringComparison.Ordinal),
+                $"{c.Name}: expected explanation containing '{c.Member}', got '{violation.Explanation}'");
+        }
     }
 
     [Fact]
-    public void CC005_CdeclCall_NotChecked()
+    public void CC005_SymbolsWithoutAClassSelfAreAccepted()
     {
-        var csOutput = BuildPInvoke(
-            callConv: "CallConvCdecl",
-            library: "SwiftBindingsTestLibSwiftBindings",
-            entryPoint: "SBW_SwiftBindingsTestLib_StaticSelfErrorProbe_check_ABC123",
-            returnType: "IntPtr",
-            methodName: "PInvoke_check_ABC123",
-            parameters: "");
-
-        var result = AbiContractChecker.Validate(csOutput, "SwiftBindingsTestLib", TestLogger);
-
-        Assert.DoesNotContain(result.Violations, v => v.RuleId == "CC-005");
+        var symbols = new (string Name, string Entry)[]
+        {
+            ("StructOperator", "$s20SwiftBindingsTestLib10UnaryValueV1topyA2CFZ"),
+            ("StructGetter", "$s4Test5PointV4zeroACvgZ"),
+            ("Addressor", "$s4Test7CounterC6sharedACvauZ"),
+            ("ObjCEntry", "$s4Test7CounterC6reportyyFZTo"),
+            ("FreeFunction", "$s4Test6doWorkyyF"),
+            ("Unreadable", "$sNotAMangledName"),
+        };
+        AssertScan(symbols.Select(c => BuildPInvoke("CallConvSwift", "Test", c.Entry, "IntPtr", c.Name, "IntPtr value")),
+            "Test", wrapperLibrary: null);
     }
-
-    #endregion
 
     #region Tj Thunk Cross-Module Detection
 
@@ -805,36 +511,62 @@ public class AbiContractCheckerTests
     #region Intentional _opaque patterns (no false positives)
 
     [Fact]
-    public void OpaquePatterns_ExistentialContainerReturn_NoFalsePositive()
+    public void SwiftConvention_RecognizesOpaqueResultsAndSupportedCarriers()
     {
-        // _opaque suffix returns ExistentialContainer1 via CallConvSwift — intentional, not a violation
-        var csOutput = BuildPInvoke(
-            callConv: "CallConvSwift",
-            library: "TestModule",
-            entryPoint: "$s10TestModule20makeOpaqueDescribableyAA0D0CHF_opaque",
-            returnType: "ExistentialContainer1",
-            methodName: "PInvoke_makeOpaqueDescribable_ABC123",
-            parameters: "SwiftSelf<IntPtr> self");
-
-        var result = AbiContractChecker.Validate(csOutput, "TestModule", TestLogger);
-
-        Assert.Empty(result.Violations);
-    }
-
-    [Fact]
-    public void OpaquePatterns_ExistentialContainer2Return_NoFalsePositive()
-    {
-        var csOutput = BuildPInvoke(
-            callConv: "CallConvSwift",
-            library: "TestModule",
-            entryPoint: "$s10TestModule22makeOpaqueCompositionyAA0D0CHF_opaque",
-            returnType: "ExistentialContainer2",
-            methodName: "PInvoke_makeOpaqueComposition_ABC123",
-            parameters: "SwiftSelf<IntPtr> self");
-
-        var result = AbiContractChecker.Validate(csOutput, "TestModule", TestLogger);
-
-        Assert.Empty(result.Violations);
+        // Existential containers, Swift value buffers and the special self carrier are valid.
+        // Managed SwiftString and SwiftOptional declarations are diagnosed by LibraryImport.
+        AssertScan(new[]
+        {
+            BuildPInvoke(
+                callConv: "CallConvSwift",
+                library: "TestModule",
+                entryPoint: "$s10TestModule20makeOpaqueDescribableyAA0D0CHF_opaque",
+                returnType: "ExistentialContainer1",
+                methodName: "PInvoke_makeOpaqueDescribable_ABC123",
+                parameters: "SwiftSelf<IntPtr> self"),
+            BuildPInvoke(
+                callConv: "CallConvSwift",
+                library: "TestModule",
+                entryPoint: "$s10TestModule22makeOpaqueCompositionyAA0D0CHF_opaque",
+                returnType: "ExistentialContainer2",
+                methodName: "PInvoke_makeOpaqueComposition_ABC123",
+                parameters: "SwiftSelf<IntPtr> self"),
+            BuildPInvoke(
+                callConv: "CallConvSwift",
+                library: "TestModule",
+                entryPoint: "$s10TestModule5MyFoo7describeSiAA0C0CHF",
+                returnType: "Swift.SwiftString.Buffer",
+                methodName: "PInvoke_describe_ABC123",
+                parameters: "Swift.SwiftString.Buffer input, SwiftSelf<IntPtr> self"),
+            BuildPInvoke(
+                callConv: "CallConvSwift",
+                library: "TestModule",
+                entryPoint: "$s10TestModule5MyFoo7consumeSiAA0C0CHF",
+                returnType: "int",
+                methodName: "PInvoke_consume_ABC123",
+                parameters: "SwiftString name, SwiftSelf<IntPtr> self"),
+            BuildPInvoke(
+                callConv: "CallConvSwift",
+                library: "TestModule",
+                entryPoint: "$s10TestModule7closureSiAA0C0CHF",
+                returnType: "SwiftClosureData",
+                methodName: "PInvoke_closure_ABC123",
+                parameters: "SwiftSelf<IntPtr> self"),
+            BuildPInvoke(
+                callConv: "CallConvSwift",
+                library: "TestModule",
+                entryPoint: "$s10TestModule5MyFoo3barSiAA0C0CHF",
+                returnType: "int",
+                methodName: "PInvoke_bar_ABC123",
+                parameters: "int value, SwiftSelf<MyStruct.Buffer> self"),
+            BuildPInvoke(
+                callConv: "CallConvSwift",
+                library: "TestModule",
+                entryPoint: "$s10TestModule5MyFoo6getOptSiAA0C0CHF",
+                returnType: "SwiftOptional<int>",
+                methodName: "PInvoke_getOpt_ABC123",
+                parameters: "SwiftSelf<IntPtr> self")
+        }, "TestModule", wrapperLibrary: null);
     }
 
     #endregion
@@ -942,95 +674,6 @@ public class AbiContractCheckerTests
     #endregion
 
     #region Blittability classification edge cases
-
-    [Fact]
-    public void Blittability_SwiftStringBuffer_IsBlittable()
-    {
-        // SwiftString.Buffer (PayloadBuffer) is a blittable 16-byte struct —
-        // must NOT be flagged as non-blittable despite containing "SwiftString" in name
-        var csOutput = BuildPInvoke(
-            callConv: "CallConvSwift",
-            library: "TestModule",
-            entryPoint: "$s10TestModule5MyFoo7describeSiAA0C0CHF",
-            returnType: "Swift.SwiftString.Buffer",
-            methodName: "PInvoke_describe_ABC123",
-            parameters: "Swift.SwiftString.Buffer input, SwiftSelf<IntPtr> self");
-
-        var result = AbiContractChecker.Validate(csOutput, "TestModule", TestLogger);
-
-        // No violations — Buffer is blittable
-        Assert.Empty(result.Violations);
-    }
-
-    [Fact]
-    public void Blittability_SwiftStringParam_NotReportedByThisChecker()
-    {
-        // SwiftString is a managed class, so [LibraryImport] has no marshaller for it and
-        // the C# compiler rejects the declaration outright. Reporting an ABI fault here
-        // claims a runtime failure for source that never compiles — a shape the emitter
-        // cannot ship. What the compiler already rejects is not this checker's job.
-        var csOutput = BuildPInvoke(
-            callConv: "CallConvSwift",
-            library: "TestModule",
-            entryPoint: "$s10TestModule5MyFoo7describeSiAA0C0CHF",
-            returnType: "int",
-            methodName: "PInvoke_describe_ABC123",
-            parameters: "SwiftString name, SwiftSelf<IntPtr> self");
-
-        var result = AbiContractChecker.Validate(csOutput, "TestModule", TestLogger);
-
-        Assert.Empty(result.Violations);
-    }
-
-    [Fact]
-    public void Blittability_SwiftClosureData_IsBlittable()
-    {
-        var csOutput = BuildPInvoke(
-            callConv: "CallConvSwift",
-            library: "TestModule",
-            entryPoint: "$s10TestModule7closureSiAA0C0CHF",
-            returnType: "SwiftClosureData",
-            methodName: "PInvoke_closure_ABC123",
-            parameters: "SwiftSelf<IntPtr> self");
-
-        var result = AbiContractChecker.Validate(csOutput, "TestModule", TestLogger);
-
-        Assert.Empty(result.Violations);
-    }
-
-    [Fact]
-    public void Blittability_GenericSwiftSelf_IsBlittable()
-    {
-        var csOutput = BuildPInvoke(
-            callConv: "CallConvSwift",
-            library: "TestModule",
-            entryPoint: "$s10TestModule5MyFoo3barSiAA0C0CHF",
-            returnType: "int",
-            methodName: "PInvoke_bar_ABC123",
-            parameters: "int value, SwiftSelf<MyStruct.Buffer> self");
-
-        var result = AbiContractChecker.Validate(csOutput, "TestModule", TestLogger);
-
-        Assert.Empty(result.Violations);
-    }
-
-    [Fact]
-    public void Blittability_SwiftOptionalGeneric_NotReportedByThisChecker()
-    {
-        // Same reasoning as SwiftString: a managed generic [LibraryImport] cannot marshal,
-        // so the compiler is the gate, not this checker.
-        var csOutput = BuildPInvoke(
-            callConv: "CallConvSwift",
-            library: "TestModule",
-            entryPoint: "$s10TestModule5MyFoo6getOptSiAA0C0CHF",
-            returnType: "SwiftOptional<int>",
-            methodName: "PInvoke_getOpt_ABC123",
-            parameters: "SwiftSelf<IntPtr> self");
-
-        var result = AbiContractChecker.Validate(csOutput, "TestModule", TestLogger);
-
-        Assert.Empty(result.Violations);
-    }
 
     [Fact]
     public void Blittability_MarshalAsAttributedString_StillReported()
@@ -1586,6 +1229,36 @@ public partial class D
     #endregion
 
     #region Test Helpers
+
+    private static AbiCheckResult AssertScan(
+        IEnumerable<string> calls, string module, string? wrapperLibrary,
+        params (string Rule, string Code, string Name, string Entry, string Affected)[] expected)
+    {
+        var source = calls.ToArray();
+        var result = AbiContractChecker.Validate(string.Join("\n", source), module, TestLogger, wrapperLibrary);
+        Assert.Equal(source.Length, result.PInvokeCount);
+        Assert.Equal(
+            expected.Select(e => (e.Rule, e.Code, e.Name, e.Entry)).OrderBy(e => e.Rule).ThenBy(e => e.Name),
+            result.Violations.Select(v => (Rule: v.RuleId, Code: v.DiagnosticCode, Name: v.MethodName, Entry: v.EntryPoint))
+                .OrderBy(v => v.Rule).ThenBy(v => v.Name));
+
+        foreach (var e in expected)
+        {
+            var violation = Assert.Single(result.Violations, v => v.RuleId == e.Rule && v.MethodName == e.Name);
+            var affected = Assert.Single(violation.AffectedElements);
+            if (e.Affected.StartsWith("bound library: ", StringComparison.Ordinal))
+            {
+                Assert.True(string.Equals(affected, e.Affected, StringComparison.Ordinal),
+                    $"{e.Name}: expected exact library element '{e.Affected}', got '{affected}'");
+            }
+            else
+            {
+                Assert.True(affected.StartsWith(e.Affected, StringComparison.Ordinal),
+                    $"{e.Name}: expected affected element starting with '{e.Affected}', got '{affected}'");
+            }
+        }
+        return result;
+    }
 
     /// <summary>
     /// Build a synthetic P/Invoke declaration block for testing.

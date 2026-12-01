@@ -45,17 +45,16 @@ public class AvailabilityAttributeEmitterTests
         Assert.Equal("", stringWriter.ToString());
     }
 
-    [Fact]
-    public void iOS16Introduced_EmitsSupportedOSPlatform()
+    [Theory]
+    [InlineData("iOS", "16.0", "ios16.0")]
+    [InlineData("macOS", "13", "macos13.0")]
+    public void IntroducedFloor_EmitsTheSupportedOSPlatformAttribute(string platform, string version, string expected)
     {
         var (csWriter, stringWriter) = CreateWriter();
-        var decl = CreateDecl(new List<AvailabilityAnnotation>
-        {
-            new("iOS", "16.0", null, null, false, false, null, null)
-        });
-        AvailabilityAttributeEmitter.EmitAvailabilityAttributes(csWriter, decl);
+        AvailabilityAttributeEmitter.EmitAvailabilityAttributes(csWriter, CreateDecl(Intro(platform, version)));
         csWriter.Flush();
-        Assert.Contains("[global::System.Runtime.Versioning.SupportedOSPlatform(\"ios16.0\")]", stringWriter.ToString());
+
+        Assert.Contains($"[global::System.Runtime.Versioning.SupportedOSPlatform(\"{expected}\")]", stringWriter.ToString());
     }
 
     [Fact]
@@ -76,19 +75,6 @@ public class AvailabilityAttributeEmitterTests
         Assert.DoesNotContain("ios16.0", output);
         Assert.Contains("SupportedOSPlatform(\"macos13.0\")", output);
         Assert.Equal(2, output.Split("SupportedOSPlatform(").Length - 1);
-    }
-
-    [Fact]
-    public void macOS13Introduced_EmitsSupportedOSPlatform()
-    {
-        var (csWriter, stringWriter) = CreateWriter();
-        var decl = CreateDecl(new List<AvailabilityAnnotation>
-        {
-            new("macOS", "13", null, null, false, false, null, null)
-        });
-        AvailabilityAttributeEmitter.EmitAvailabilityAttributes(csWriter, decl);
-        csWriter.Flush();
-        Assert.Contains("[global::System.Runtime.Versioning.SupportedOSPlatform(\"macos13.0\")]", stringWriter.ToString());
     }
 
     [Fact]
@@ -159,41 +145,30 @@ public class AvailabilityAttributeEmitterTests
     [Theory]
     [InlineData("visionOS")]
     [InlineData("watchOS")]
-    public void UntargetablePlatform_EmitAvailabilityAttributes_DroppedIOSKept(string platform)
+    public void UntargetablePlatform_IsDroppedFromAttributesAndRuntimeGuard(string platform)
     {
-        var (csWriter, stringWriter) = CreateWriter();
-        AvailabilityAttributeEmitter.EmitAvailabilityAttributes(csWriter, CreateDecl(IosAnd(platform)));
-        csWriter.Flush();
-        var output = stringWriter.ToString();
-        Assert.DoesNotContain(platform, output, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("[global::System.Runtime.Versioning.SupportedOSPlatform(\"ios17.0\")]", output);
-        Assert.Contains("[global::System.Runtime.Versioning.ObsoletedOSPlatform(\"ios18.0\")]", output);
-    }
+        var annotations = IosAnd(platform);
+        var (declWriter, declOutput) = CreateWriter();
+        AvailabilityAttributeEmitter.EmitAvailabilityAttributes(declWriter, CreateDecl(annotations));
+        declWriter.Flush();
+        var declaration = declOutput.ToString();
+        Assert.DoesNotContain(platform, declaration, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("[global::System.Runtime.Versioning.SupportedOSPlatform(\"ios17.0\")]", declaration);
+        Assert.Contains("[global::System.Runtime.Versioning.ObsoletedOSPlatform(\"ios18.0\")]", declaration);
 
-    [Theory]
-    [InlineData("visionOS")]
-    [InlineData("watchOS")]
-    public void UntargetablePlatform_FromAnnotations_DroppedIOSKept(string platform)
-    {
-        var (csWriter, stringWriter) = CreateWriter();
-        AvailabilityAttributeEmitter.EmitSupportedOSPlatformsFromAnnotations(csWriter, IosAnd(platform));
-        csWriter.Flush();
-        var output = stringWriter.ToString();
-        Assert.DoesNotContain(platform, output, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("[global::System.Runtime.Versioning.SupportedOSPlatform(\"ios17.0\")]", output);
-    }
+        var (attrWriter, attrOutput) = CreateWriter();
+        AvailabilityAttributeEmitter.EmitSupportedOSPlatformsFromAnnotations(attrWriter, annotations);
+        attrWriter.Flush();
+        var attributes = attrOutput.ToString();
+        Assert.DoesNotContain(platform, attributes, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("[global::System.Runtime.Versioning.SupportedOSPlatform(\"ios17.0\")]", attributes);
 
-    [Theory]
-    [InlineData("visionOS")]
-    [InlineData("watchOS")]
-    public void UntargetablePlatform_RuntimeGuard_HasNoClause(string platform)
-    {
-        var (csWriter, stringWriter) = CreateWriter();
-        AvailabilityAttributeEmitter.EmitRuntimeAvailabilityGuard(csWriter, IosAnd(platform), "Foo");
-        csWriter.Flush();
-        var output = stringWriter.ToString();
-        Assert.DoesNotContain(platform, output, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("IsOSPlatformVersionAtLeast(\"ios\", 17, 0)", output);
+        var (guardWriter, guardOutput) = CreateWriter();
+        AvailabilityAttributeEmitter.EmitRuntimeAvailabilityGuard(guardWriter, annotations, "Foo");
+        guardWriter.Flush();
+        var guard = guardOutput.ToString();
+        Assert.DoesNotContain(platform, guard, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("IsOSPlatformVersionAtLeast(\"ios\", 17, 0)", guard);
     }
 
     [Theory]
@@ -227,41 +202,21 @@ public class AvailabilityAttributeEmitterTests
         Assert.Contains("[global::System.Runtime.Versioning.ObsoletedOSPlatform(\"ios12.0\")]", output);
     }
 
-    [Fact]
-    public void ParentSameAnnotation_Deduplicated()
+    [Theory]
+    [InlineData("13", null)]
+    [InlineData("16", "ios16.0")]
+    public void MemberAttribute_EmitsOnlyAFloorTheParentDoesNotCover(string memberVersion, string expected)
     {
+        var parent = CreateDecl(Intro("iOS", "13"));
+        var member = CreateDecl(Intro("iOS", memberVersion));
         var (csWriter, stringWriter) = CreateWriter();
-        var parentAnnotations = new List<AvailabilityAnnotation>
-        {
-            new("iOS", "13", null, null, false, false, null, null)
-        };
-        var parentDecl = CreateDecl(parentAnnotations);
-        var childDecl = CreateDecl(new List<AvailabilityAnnotation>
-        {
-            new("iOS", "13", null, null, false, false, null, null)
-        });
-        AvailabilityAttributeEmitter.EmitAvailabilityAttributes(csWriter, childDecl, parentDecl);
+        AvailabilityAttributeEmitter.EmitAvailabilityAttributes(csWriter, member, parent);
         csWriter.Flush();
-        // Should be deduplicated — no output for same platform+version
-        Assert.DoesNotContain("SupportedOSPlatform", stringWriter.ToString());
-    }
 
-    [Fact]
-    public void ParentLessRestrictive_MemberEmits()
-    {
-        var (csWriter, stringWriter) = CreateWriter();
-        var parentAnnotations = new List<AvailabilityAnnotation>
-        {
-            new("iOS", "13", null, null, false, false, null, null)
-        };
-        var parentDecl = CreateDecl(parentAnnotations);
-        var childDecl = CreateDecl(new List<AvailabilityAnnotation>
-        {
-            new("iOS", "16", null, null, false, false, null, null)
-        });
-        AvailabilityAttributeEmitter.EmitAvailabilityAttributes(csWriter, childDecl, parentDecl);
-        csWriter.Flush();
-        Assert.Contains("[global::System.Runtime.Versioning.SupportedOSPlatform(\"ios16.0\")]", stringWriter.ToString());
+        if (expected is null)
+            Assert.DoesNotContain("SupportedOSPlatform", stringWriter.ToString());
+        else
+            Assert.Contains($"[global::System.Runtime.Versioning.SupportedOSPlatform(\"{expected}\")]", stringWriter.ToString());
     }
 
     [Fact]
@@ -601,14 +556,11 @@ public class AvailabilityAttributeEmitterTests
         Assert.Equal("iOS 16.0", keys[0]);
     }
 
-    // --- macCatalyst-tracks-iOS floor lift: Swift @available side stays as it was ---
-
     [Fact]
-    public void CollectStrictestAvailabilityKeys_LiftsExplicitCatalystToIOSFloor()
+    public void ExplicitCatalystFloor_IsLiftedInSwiftAvailabilityAttributesAndRuntimeGuard()
     {
-        // iOS 18 + explicit macCatalyst 17 -> the Swift wrapper must require macCatalyst 18 (the
-        // floor swiftc enforces for -target ...-macabi). This pins the previously-inline lift now
-        // routed through AvailabilityHelpers.LiftMacCatalystFloorToIOS — output must be unchanged.
+        // swiftc enforces the iOS floor for -target ...-macabi. The C# attributes and guard
+        // must promise that same floor so a Catalyst caller on 17.x cannot reach the weak import.
         var annotations = new List<AvailabilityAnnotation>
         {
             new("iOS", "18.0", null, null, false, false, null, null),
@@ -618,27 +570,29 @@ public class AvailabilityAttributeEmitterTests
         Assert.Contains("macCatalyst 18.0", keys);
         Assert.DoesNotContain("macCatalyst 17.0", keys);
         Assert.Contains("iOS 18.0", keys);
-    }
 
-    // --- macCatalyst-tracks-iOS floor lift: C# [SupportedOSPlatform] side now matches ---
+        var (declWriter, declOutput) = CreateWriter();
+        AvailabilityAttributeEmitter.EmitAvailabilityAttributes(declWriter, CreateDecl(annotations));
+        declWriter.Flush();
+        var declaration = declOutput.ToString();
+        Assert.Contains("SupportedOSPlatform(\"maccatalyst18.0\")", declaration);
+        Assert.DoesNotContain("maccatalyst17.0", declaration);
+        Assert.Contains("SupportedOSPlatform(\"ios18.0\")", declaration);
 
-    [Fact]
-    public void EmitAvailabilityAttributes_LiftsExplicitCatalystToIOSFloor()
-    {
-        // Without the lift the C# attribute advertises maccatalyst17.0 while the @_cdecl wrapper is
-        // exported at maccatalyst18.0 — orphaning the symbol for a Catalyst consumer on 17.x.
-        var (csWriter, stringWriter) = CreateWriter();
-        var decl = CreateDecl(new List<AvailabilityAnnotation>
-        {
-            new("iOS", "18.0", null, null, false, false, null, null),
-            new("macCatalyst", "17.0", null, null, false, false, null, null),
-        });
-        AvailabilityAttributeEmitter.EmitAvailabilityAttributes(csWriter, decl);
-        csWriter.Flush();
-        var output = stringWriter.ToString();
-        Assert.Contains("SupportedOSPlatform(\"maccatalyst18.0\")", output);
-        Assert.DoesNotContain("maccatalyst17.0", output);
-        Assert.Contains("SupportedOSPlatform(\"ios18.0\")", output);
+        var (attrWriter, attrOutput) = CreateWriter();
+        AvailabilityAttributeEmitter.EmitSupportedOSPlatformsFromAnnotations(attrWriter, annotations);
+        attrWriter.Flush();
+        var attributes = attrOutput.ToString();
+        Assert.Contains("SupportedOSPlatform(\"maccatalyst18.0\")", attributes);
+        Assert.DoesNotContain("maccatalyst17.0", attributes);
+
+        var (guardWriter, guardOutput) = CreateWriter();
+        AvailabilityAttributeEmitter.EmitRuntimeAvailabilityGuard(guardWriter, annotations, "T.m");
+        guardWriter.Flush();
+        var guard = guardOutput.ToString();
+        Assert.Contains("IsOSPlatformVersionAtLeast(\"maccatalyst\", 18, 0)", guard);
+        Assert.DoesNotContain("17", guard);
+        Assert.Contains("IsOSPlatformVersionAtLeast(\"ios\", 18, 0)", guard);
     }
 
     [Fact]
@@ -682,22 +636,6 @@ public class AvailabilityAttributeEmitterTests
     }
 
     [Fact]
-    public void EmitFromAnnotations_LiftsExplicitCatalystToIOSFloor()
-    {
-        var (csWriter, stringWriter) = CreateWriter();
-        var annotations = new List<AvailabilityAnnotation>
-        {
-            new("iOS", "18.0", null, null, false, false, null, null),
-            new("macCatalyst", "17.0", null, null, false, false, null, null),
-        };
-        AvailabilityAttributeEmitter.EmitSupportedOSPlatformsFromAnnotations(csWriter, annotations);
-        csWriter.Flush();
-        var output = stringWriter.ToString();
-        Assert.Contains("SupportedOSPlatform(\"maccatalyst18.0\")", output);
-        Assert.DoesNotContain("maccatalyst17.0", output);
-    }
-
-    [Fact]
     public void EmitSetterAccessorAvailability_LiftsExplicitCatalystToIOSFloor()
     {
         // Setter is gated iOS 18 + macCatalyst 17 above the property's iOS 16 floor; the accessor
@@ -734,38 +672,27 @@ public class AvailabilityAttributeEmitterTests
     // full inherited floor even when it declares no stricter floor of its own. Callers pass the
     // already-merged effective annotations (via MergeAvailabilityFromAncestors).
 
-    [Fact]
-    public void RuntimeGuard_NoAnnotations_NoOutput()
+    [Theory]
+    [InlineData("absent")]
+    [InlineData("empty")]
+    [InlineData("deprecation only")]
+    public void RuntimeGuard_RequiresAnIntroducedFloor(string shape)
     {
-        var (csWriter, stringWriter) = CreateWriter();
-        AvailabilityAttributeEmitter.EmitRuntimeAvailabilityGuard(csWriter, null, "TestType.member");
-        csWriter.Flush();
-        Assert.Equal("", stringWriter.ToString());
-    }
-
-    [Fact]
-    public void RuntimeGuard_EmptyAnnotations_NoOutput()
-    {
-        var (csWriter, stringWriter) = CreateWriter();
-        AvailabilityAttributeEmitter.EmitRuntimeAvailabilityGuard(
-            csWriter, Array.Empty<AvailabilityAnnotation>(), "TestType.member");
-        csWriter.Flush();
-        Assert.Equal("", stringWriter.ToString());
-    }
-
-    [Fact]
-    public void RuntimeGuard_DeprecationOnly_NoFloor_NoOutput()
-    {
-        // Unconditional deprecation carries no platform/introduced version, so there is nothing
-        // to guard — the runtime guard must stay silent (no spurious always-false `if`).
-        var (csWriter, stringWriter) = CreateWriter();
-        var annotations = new List<AvailabilityAnnotation>
+        IReadOnlyList<AvailabilityAnnotation> annotations = shape switch
         {
-            new(null, null, null, null, true, false, "Use something else", null)
+            "absent" => null,
+            "empty" => Array.Empty<AvailabilityAnnotation>(),
+            "deprecation only" => new List<AvailabilityAnnotation>
+            {
+                new(null, null, null, null, true, false, "Use something else", null)
+            },
+            _ => throw new ArgumentOutOfRangeException(nameof(shape))
         };
+        var (csWriter, stringWriter) = CreateWriter();
         AvailabilityAttributeEmitter.EmitRuntimeAvailabilityGuard(csWriter, annotations, "TestType.member");
         csWriter.Flush();
-        Assert.Equal("", stringWriter.ToString());
+
+        Assert.Equal(string.Empty, stringWriter.ToString());
     }
 
     [Fact]
@@ -862,26 +789,6 @@ public class AvailabilityAttributeEmitterTests
         // Both floors named in the message.
         Assert.Contains("iOS 26.0", output);
         Assert.Contains("macOS 15.0", output);
-    }
-
-    [Fact]
-    public void RuntimeGuard_LiftsExplicitCatalystToIOSFloor()
-    {
-        // iOS 18 + explicit macCatalyst 17 — the guard must require maccatalyst 18 (the floor
-        // swiftc enforces for -target ...-macabi), matching the [SupportedOSPlatform] lift, so a
-        // Catalyst consumer on 17.x is guarded rather than crashing on the weak-linked symbol.
-        var (csWriter, stringWriter) = CreateWriter();
-        var annotations = new List<AvailabilityAnnotation>
-        {
-            new("iOS", "18.0", null, null, false, false, null, null),
-            new("macCatalyst", "17.0", null, null, false, false, null, null),
-        };
-        AvailabilityAttributeEmitter.EmitRuntimeAvailabilityGuard(csWriter, annotations, "T.m");
-        csWriter.Flush();
-        var output = stringWriter.ToString();
-        Assert.Contains("IsOSPlatformVersionAtLeast(\"maccatalyst\", 18, 0)", output);
-        Assert.DoesNotContain("17", output);
-        Assert.Contains("IsOSPlatformVersionAtLeast(\"ios\", 18, 0)", output);
     }
 
     [Fact]
@@ -999,31 +906,17 @@ public class AvailabilityAttributeEmitterTests
     [InlineData("iOS", "15.0", "iOS", "16.0", false)]
     // A platform the parent says nothing about is a floor the parent cannot be guarding.
     [InlineData("macOS", "14.0", "iOS", "16.0", true)]
+    [InlineData(null, null, "iOS", "16.0", false)]
+    [InlineData("iOS", "17.0", null, null, true)]
     public void DeclaresStricterFloorThanParent_ComparesMemberFloorAgainstParent(
         string memberPlatform, string memberVersion,
         string parentPlatform, string parentVersion,
         bool expected)
     {
-        var parent = CreateDecl(Intro(parentPlatform, parentVersion));
-        Assert.Equal(
-            expected,
-            AvailabilityAttributeEmitter.DeclaresStricterFloorThanParent(
-                Intro(memberPlatform, memberVersion), parent));
-    }
+        var parent = CreateDecl(parentPlatform is null ? null : Intro(parentPlatform, parentVersion));
+        var member = memberPlatform is null ? null : Intro(memberPlatform, memberVersion);
 
-    [Fact]
-    public void DeclaresStricterFloorThanParent_MemberWithoutAnnotations_IsNotStricter()
-    {
-        var parent = CreateDecl(Intro("iOS", "16.0"));
-        Assert.False(AvailabilityAttributeEmitter.DeclaresStricterFloorThanParent(
-            (IReadOnlyList<AvailabilityAnnotation>)null, parent));
-    }
-
-    [Fact]
-    public void DeclaresStricterFloorThanParent_UnannotatedParent_MemberFloorIsStricter()
-    {
-        Assert.True(AvailabilityAttributeEmitter.DeclaresStricterFloorThanParent(
-            Intro("iOS", "17.0"), CreateDecl(null)));
+        Assert.Equal(expected, AvailabilityAttributeEmitter.DeclaresStricterFloorThanParent(member, parent));
     }
 
     [Fact]
@@ -1038,18 +931,24 @@ public class AvailabilityAttributeEmitterTests
     }
 
     [Fact]
-    public void BuildStricterFloorGuardStatement_StricterMember_ThrowsBelowMergedFloor()
+    public void BuildStricterFloorGuardStatement_ThrowsBelowTheMergedFloorWithActionableMessage()
     {
         var guard = AvailabilityAttributeEmitter.BuildStricterFloorGuardStatement(
             Intro("iOS", "17.0"), CreateDecl(Intro("iOS", "16.0")), "IProto.Newer");
 
         Assert.NotNull(guard);
+
         Assert.StartsWith("if (", guard);
         Assert.Contains("throw new global::System.PlatformNotSupportedException(", guard);
         // The thrown floor is the member's, not the enclosing type's.
         Assert.Contains("17", guard);
         Assert.DoesNotContain("16.0", guard);
         Assert.Contains("IProto.Newer", guard);
+
+        Assert.Contains("iOS 17.0", guard);
+        // Points at both remedies: an OS version check at the call site, or a higher app minimum.
+        Assert.Contains("OperatingSystem.Is", guard);
+        Assert.Contains("minimum OS", guard);
     }
 
     [Theory]
@@ -1084,41 +983,21 @@ public class AvailabilityAttributeEmitterTests
         Assert.Contains("13", guard);
     }
 
-    [Fact]
-    public void BuildStricterFloorGuardStatement_MessageNamesTheFloorAndAWayForward()
+    [Theory]
+    [InlineData("16.0", false)]
+    [InlineData("17.0", true)]
+    public void BuildStricterFloorGuardPrefix_IndentsTheBodyOnlyWhenAGuardIsNeeded(string memberVersion, bool guarded)
     {
-        // The exception is the first thing a consumer sees when a call lands below the floor, so
-        // it has to say which member, which floor, and what to do — not just that it failed.
-        var guard = AvailabilityAttributeEmitter.BuildStricterFloorGuardStatement(
-            Intro("iOS", "17.0"), CreateDecl(Intro("iOS", "16.0")), "IProto.Newer");
+        var member = Intro("iOS", memberVersion);
+        var parent = CreateDecl(Intro("iOS", "16.0"));
+        const string QualifiedName = "IProto.Member";
+        const string Indent = "    ";
+        var expected = guarded
+            ? AvailabilityAttributeEmitter.BuildStricterFloorGuardStatement(member, parent, QualifiedName) + "\n" + Indent
+            : string.Empty;
 
-        Assert.NotNull(guard);
-        Assert.Contains("IProto.Newer", guard);
-        Assert.Contains("iOS 17.0", guard);
-        // Points at both remedies: an OS version check at the call site, or a higher app minimum.
-        Assert.Contains("OperatingSystem.Is", guard);
-        Assert.Contains("minimum OS", guard);
-    }
-
-    [Fact]
-    public void BuildStricterFloorGuardPrefix_NoGuard_IsEmptySoTheBodyIsUnchanged()
-    {
-        Assert.Equal(
-            string.Empty,
-            AvailabilityAttributeEmitter.BuildStricterFloorGuardPrefix(
-                Intro("iOS", "16.0"), CreateDecl(Intro("iOS", "16.0")), "IProto.Member", "    "));
-    }
-
-    [Fact]
-    public void BuildStricterFloorGuardPrefix_Guard_EndsWithTheContinuationIndent()
-    {
-        var prefix = AvailabilityAttributeEmitter.BuildStricterFloorGuardPrefix(
-            Intro("iOS", "17.0"), CreateDecl(Intro("iOS", "16.0")), "IProto.Member", "    ");
-
-        var statement = AvailabilityAttributeEmitter.BuildStricterFloorGuardStatement(
-            Intro("iOS", "17.0"), CreateDecl(Intro("iOS", "16.0")), "IProto.Member");
-
-        Assert.Equal(statement + "\n    ", prefix);
+        Assert.Equal(expected, AvailabilityAttributeEmitter.BuildStricterFloorGuardPrefix(
+            member, parent, QualifiedName, Indent));
     }
 
     [Theory]
@@ -1128,20 +1007,14 @@ public class AvailabilityAttributeEmitterTests
     [InlineData("16.0", "16.0", false)]
     // A setter list that is LOOSER than the property never widens the property's floor.
     [InlineData("17.0", "16.0", false)]
+    [InlineData("16.0", null, false)]
     public void SetterFloorIsStricterThanProperty_ComparesSetterFloorAgainstProperty(
         string propertyVersion, string setterVersion, bool expected)
     {
         Assert.Equal(
             expected,
             AvailabilityAttributeEmitter.SetterFloorIsStricterThanProperty(
-                Intro("iOS", propertyVersion), Intro("iOS", setterVersion)));
-    }
-
-    [Fact]
-    public void SetterFloorIsStricterThanProperty_NoSetterAnnotations_IsNotStricter()
-    {
-        Assert.False(AvailabilityAttributeEmitter.SetterFloorIsStricterThanProperty(
-            Intro("iOS", "16.0"), null));
+                Intro("iOS", propertyVersion), setterVersion is null ? null : Intro("iOS", setterVersion)));
     }
 
     // A list can name a platform twice (a declared floor beside an inferred one); each side's floor

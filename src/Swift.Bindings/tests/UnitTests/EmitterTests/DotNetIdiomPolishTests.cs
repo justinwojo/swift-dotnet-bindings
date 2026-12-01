@@ -23,7 +23,7 @@ public class DotNetIdiomPolishTests
     [Fact]
     public void IsSynthesizedProtocolProperty_HashValue_Hashable_ReturnsTrue()
     {
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("MyClass", moduleDecl, hashable: true);
         var property = CreatePropertyDecl("hashValue", isStatic: false);
 
@@ -33,7 +33,7 @@ public class DotNetIdiomPolishTests
     [Fact]
     public void IsSynthesizedProtocolProperty_HashValue_NoConformance_ReturnsFalse()
     {
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("MyClass", moduleDecl, hashable: false);
         var property = CreatePropertyDecl("hashValue", isStatic: false);
 
@@ -43,7 +43,7 @@ public class DotNetIdiomPolishTests
     [Fact]
     public void IsSynthesizedProtocolProperty_NonHashableProperty_ReturnsFalse()
     {
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("MyClass", moduleDecl, hashable: true);
         var property = CreatePropertyDecl("name", isStatic: false);
 
@@ -53,7 +53,7 @@ public class DotNetIdiomPolishTests
     [Fact]
     public void IsSynthesizedProtocolProperty_StaticHashValue_ReturnsFalse()
     {
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("MyClass", moduleDecl, hashable: true);
         var property = CreatePropertyDecl("hashValue", isStatic: true);
 
@@ -63,7 +63,7 @@ public class DotNetIdiomPolishTests
     [Fact]
     public void IsSynthesizedProtocolMethod_HashInto_Hashable_ReturnsTrue()
     {
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("MyClass", moduleDecl, hashable: true);
         var method = CreateHashIntoMethod(moduleDecl);
 
@@ -73,7 +73,7 @@ public class DotNetIdiomPolishTests
     [Fact]
     public void IsSynthesizedProtocolMethod_HashInto_NoConformance_ReturnsFalse()
     {
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("MyClass", moduleDecl, hashable: false);
         var method = CreateHashIntoMethod(moduleDecl);
 
@@ -83,7 +83,7 @@ public class DotNetIdiomPolishTests
     [Fact]
     public void IsSynthesizedProtocolMethod_StaticHash_ReturnsFalse()
     {
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("MyClass", moduleDecl, hashable: true);
         var method = new MethodDecl
         {
@@ -110,7 +110,7 @@ public class DotNetIdiomPolishTests
     [Fact]
     public void IsSynthesizedProtocolMethod_Constructor_ReturnsFalse()
     {
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("MyClass", moduleDecl, hashable: true);
         var method = new MethodDecl
         {
@@ -137,7 +137,7 @@ public class DotNetIdiomPolishTests
     public void Emit_ClassWithHashable_SuppressesHashValueAndHashInto()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("MyClass", moduleDecl, hashable: true);
         classDecl.Properties.Add(CreatePropertyDecl("hashValue", isStatic: false, parentDecl: classDecl, moduleDecl: moduleDecl));
         classDecl.Properties.Add(CreatePropertyDecl("name", isStatic: false, parentDecl: classDecl, moduleDecl: moduleDecl));
@@ -157,7 +157,7 @@ public class DotNetIdiomPolishTests
     public void Emit_StructWithHashable_SuppressesHashValueAndHashInto()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var structDecl = CreateStructDecl("MyStruct", moduleDecl, hashable: true, isFrozen: false);
         structDecl.Properties.Add(CreatePropertyDecl("hashValue", isStatic: false, parentDecl: structDecl, moduleDecl: moduleDecl));
         structDecl.Methods.Add(CreateHashIntoMethod(moduleDecl, structDecl));
@@ -172,7 +172,7 @@ public class DotNetIdiomPolishTests
     public void Emit_ComplexEnumWithHashable_SuppressesHashValueAndHashInto()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Status", moduleDecl, hashable: true);
         enumDecl.Cases.Add(CreateCase("active"));
         enumDecl.Cases.Add(CreateCase("loading", hasPayload: true));
@@ -189,10 +189,10 @@ public class DotNetIdiomPolishTests
     #region Item #2: Ownership Doc Comments
 
     [Fact]
-    public void Emit_ComplexEnum_HasDisposalRemarks()
+    public void Emit_ComplexEnum_DocumentsOwnedInstancesAndExemptsCachedSingletons()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Status", moduleDecl);
         enumDecl.Cases.Add(CreateCase("active"));
         enumDecl.Cases.Add(CreateCase("loading", hasPayload: true));
@@ -201,13 +201,15 @@ public class DotNetIdiomPolishTests
 
         Assert.Contains("wraps a Swift enum", csOutput);
         Assert.Contains("disposed explicitly", csOutput);
+
+        Assert.Contains("Cached singleton instance", csOutput);
     }
 
     [Fact]
     public void Emit_NonFrozenStruct_HasDisposalRemarks()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var structDecl = CreateStructDecl("Blob", moduleDecl, isFrozen: false);
 
         var (csOutput, _) = EmitType(structDecl, typeDatabase, new NonFrozenStructHandler(new NullLogger<NonFrozenStructHandler>()));
@@ -220,27 +222,13 @@ public class DotNetIdiomPolishTests
     public void Emit_Dispose_HasDocComment()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("Loader", moduleDecl);
 
         var (csOutput, _) = EmitType(classDecl, typeDatabase, new ClassHandler(new NullLogger<ClassHandler>()));
 
         // ARC bridge: classes use SwiftClassHandle with automatic ARC release
         Assert.Contains("deterministic cleanup", csOutput);
-    }
-
-    [Fact]
-    public void Emit_CachedSingletonCase_HasNoDisposalRemark_TagBased()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var enumDecl = CreateEnumDecl("Status", moduleDecl);
-        enumDecl.Cases.Add(CreateCase("active"));
-        enumDecl.Cases.Add(CreateCase("loading", hasPayload: true));
-
-        var (csOutput, _) = EmitType(enumDecl, typeDatabase, new EnumHandler(new NullLogger<EnumHandler>()));
-
-        Assert.Contains("Cached singleton instance", csOutput);
     }
 
     #endregion
@@ -251,7 +239,7 @@ public class DotNetIdiomPolishTests
     public void CountEmittableMembers_AllSkipped_ReturnsZeroEmittable()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("Opaque", moduleDecl);
         // Add a property with unsupported type (SwiftUI module)
         classDecl.Properties.Add(new PropertyDecl
@@ -275,7 +263,7 @@ public class DotNetIdiomPolishTests
     public void CountEmittableMembers_SomeEmittable_ReturnsCorrectCounts()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("Mixed", moduleDecl);
         // Emittable: a normal Int property
         classDecl.Properties.Add(new PropertyDecl
@@ -310,7 +298,7 @@ public class DotNetIdiomPolishTests
     public void CountEmittableMembers_AccessorMethods_NotCounted()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("WithAccessor", moduleDecl);
         // Add only an accessor method (property getter impl) — should not count as emittable
         classDecl.Methods.Add(new MethodDecl
@@ -351,7 +339,7 @@ public class DotNetIdiomPolishTests
     public void CountEmittableMembers_ModuleInternalMethods_NotCounted()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("WithInternal", moduleDecl);
         // Add a module-internal method — should not count as emittable
         classDecl.Methods.Add(new MethodDecl
@@ -392,7 +380,7 @@ public class DotNetIdiomPolishTests
     public void Emit_OpaqueType_HasAttributeAndRemarks()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("Opaque", moduleDecl);
         classDecl.Properties.Add(new PropertyDecl
         {
@@ -416,7 +404,7 @@ public class DotNetIdiomPolishTests
     public void Emit_TypeWithMembers_NoOpaqueAttribute()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("Normal", moduleDecl);
         classDecl.Properties.Add(new PropertyDecl
         {
@@ -438,7 +426,7 @@ public class DotNetIdiomPolishTests
     public void Emit_TypeWithNoMembersAndNoSkipped_NoOpaqueAttribute()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("Empty", moduleDecl);
 
         var (csOutput, _) = EmitType(classDecl, typeDatabase, new ClassHandler(new NullLogger<ClassHandler>()));
@@ -454,7 +442,7 @@ public class DotNetIdiomPolishTests
     public void RecordMemberSynthesized_HashValue_DoesNotThrow()
     {
         // RecordMemberSynthesized should work without active session (no-op)
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("MyClass", moduleDecl, hashable: true);
 
         // Should not throw even without an active report session
@@ -469,7 +457,7 @@ public class DotNetIdiomPolishTests
     public void Emit_ModuleWithProtocol_HasSwiftInteropNamespace()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         // Create a simple protocol
         var protocolDecl = new ProtocolDecl
@@ -501,7 +489,7 @@ public class DotNetIdiomPolishTests
     public void Emit_ProxyClass_InsideSwiftInteropBlock_NotInMainNamespace()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var protocolDecl = new ProtocolDecl
         {
@@ -586,7 +574,7 @@ public class DotNetIdiomPolishTests
     public void Emit_ModuleWithoutProtocol_HasEmptySwiftInteropNamespace()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var csOutput = EmitModule(moduleDecl, typeDatabase);
 
@@ -615,21 +603,6 @@ public class DotNetIdiomPolishTests
             });
         typeDatabase.AddModuleDatabase(swiftModule);
         return typeDatabase;
-    }
-
-    private static ModuleDecl CreateModuleDecl(string name)
-    {
-        return new ModuleDecl
-        {
-            Name = name,
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>(),
-            Types = new List<TypeDecl>(),
-            Dependencies = new List<string>(),
-            Protocols = new List<ProtocolDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null
-        };
     }
 
     private static ClassDecl CreateClassDecl(string name, ModuleDecl moduleDecl, bool hashable = false)

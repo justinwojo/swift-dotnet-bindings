@@ -86,98 +86,48 @@ public class ClosureEmitterDirectTests
         Assert.DoesNotContain("MarshalFromSwiftObject", result);
     }
 
-    [Fact]
-    public void EmitEscapingClosureCallback_SwiftMode_EmitsCallConvSwift()
+    [Theory]
+    [InlineData(false, "CallConvSwift", "SwiftSelf context")]
+    [InlineData(true, "CallConvCdecl", "IntPtr contextPtr")]
+    public void EmitEscapingClosureCallback_MatchesTheCallingConventionAndContextSlot(
+        bool useCdecl, string convention, string contextSlot)
     {
-        var typeDatabase = CreateTypeDatabaseWithSwiftInt();
-        var closureHandler = new ClosureHandler(typeDatabase);
-        var closureTypeSpec = new ClosureTypeSpec(
-            new NamedTypeSpec("Swift.Int"),
-            new NamedTypeSpec("Swift.Int"));
+        var closureHandler = new ClosureHandler(CreateTypeDatabaseWithSwiftInt());
+        var closureTypeSpec = new ClosureTypeSpec(new NamedTypeSpec("Swift.Int"), new NamedTypeSpec("Swift.Int"));
 
         var output = new StringWriter();
-        var csWriter = new CSharpWriter(output);
-
         ClosureEmitter.EmitEscapingClosureCallback(
-            csWriter, "doWork", "callback", closureTypeSpec, closureHandler,
-            "$s10TestModule6doWorkyyF", useCdecl: false);
+            new CSharpWriter(output), "doWork", "callback", closureTypeSpec, closureHandler,
+            "$s10TestModule6doWorkyyF", useCdecl: useCdecl);
 
         var result = output.ToString();
-        Assert.Contains("CallConvSwift", result);
-        Assert.Contains("SwiftSelf context", result);
+        Assert.Contains(convention, result);
+        Assert.Contains(contextSlot, result);
         Assert.Contains("[global::System.Runtime.InteropServices.UnmanagedCallersOnly(CallConvs", result);
-    }
-
-    [Fact]
-    public void EmitEscapingClosureCallback_CdeclMode_EmitsCallConvCdecl()
-    {
-        var typeDatabase = CreateTypeDatabaseWithSwiftInt();
-        var closureHandler = new ClosureHandler(typeDatabase);
-        var closureTypeSpec = new ClosureTypeSpec(
-            new NamedTypeSpec("Swift.Int"),
-            new NamedTypeSpec("Swift.Int"));
-
-        var output = new StringWriter();
-        var csWriter = new CSharpWriter(output);
-
-        ClosureEmitter.EmitEscapingClosureCallback(
-            csWriter, "doWork", "callback", closureTypeSpec, closureHandler,
-            "$s10TestModule6doWorkyyF", useCdecl: true);
-
-        var result = output.ToString();
-        Assert.Contains("CallConvCdecl", result);
-        Assert.Contains("IntPtr contextPtr", result);
-        Assert.DoesNotContain("SwiftSelf", result);
+        if (useCdecl)
+            Assert.DoesNotContain("SwiftSelf", result);
     }
 
     #region Q3 — Class/ObjC return + Optional<ObjC> regression tests
 
-    [Fact]
-    public void EmitEscapingClosureCallback_SwiftMode_ClassReturn_EmitsDangerousGetHandle()
+    [Theory]
+    [InlineData("TestModule.Loader", "getLoader", "$s10TestModule9getLoaderyyF", "DangerousGetHandle", "NativeMemory.Alloc")]
+    [InlineData("Foundation.NSError", "getError", "$s10TestModule8getErroryyF", ".Handle", "DangerousGetHandle")]
+    public void EmitEscapingClosureCallback_SwiftMode_UsesTheTypedHandleForAReferenceReturn(
+        string returnType, string method, string mangledName, string handle, string unexpected)
     {
-        // Gap #1: useCdecl=false with class-returning closure must use DangerousGetHandle
-        var typeDatabase = CreateTypeDatabaseWithReferenceTypes();
-        var closureHandler = new ClosureHandler(typeDatabase);
-        // Closure: () -> Loader
-        var closureTypeSpec = new ClosureTypeSpec(
-            TupleTypeSpec.Empty,
-            new NamedTypeSpec("TestModule.Loader"));
+        var closureHandler = new ClosureHandler(CreateTypeDatabaseWithReferenceTypes());
+        var closureTypeSpec = new ClosureTypeSpec(TupleTypeSpec.Empty, new NamedTypeSpec(returnType));
 
         var output = new StringWriter();
-        var csWriter = new CSharpWriter(output);
-
         ClosureEmitter.EmitEscapingClosureCallback(
-            csWriter, "getLoader", "callback", closureTypeSpec, closureHandler,
-            "$s10TestModule9getLoaderyyF", useCdecl: false);
+            new CSharpWriter(output), method, "callback", closureTypeSpec, closureHandler,
+            mangledName, useCdecl: false);
 
         var result = output.ToString();
         Assert.Contains("CallConvSwift", result);
-        Assert.Contains("DangerousGetHandle", result);
-        Assert.DoesNotContain("NativeMemory.Alloc", result);
-    }
-
-    [Fact]
-    public void EmitEscapingClosureCallback_SwiftMode_ObjCReturn_EmitsHandle()
-    {
-        // Gap #1: useCdecl=false with ObjC-returning closure must use .Handle
-        var typeDatabase = CreateTypeDatabaseWithReferenceTypes();
-        var closureHandler = new ClosureHandler(typeDatabase);
-        // Closure: () -> NSError
-        var closureTypeSpec = new ClosureTypeSpec(
-            TupleTypeSpec.Empty,
-            new NamedTypeSpec("Foundation.NSError"));
-
-        var output = new StringWriter();
-        var csWriter = new CSharpWriter(output);
-
-        ClosureEmitter.EmitEscapingClosureCallback(
-            csWriter, "getError", "callback", closureTypeSpec, closureHandler,
-            "$s10TestModule8getErroryyF", useCdecl: false);
-
-        var result = output.ToString();
-        Assert.Contains("CallConvSwift", result);
-        Assert.Contains(".Handle", result);
-        Assert.DoesNotContain("DangerousGetHandle", result);
+        Assert.Contains(handle, result);
+        Assert.DoesNotContain(unexpected, result);
     }
 
     [Theory]
@@ -260,7 +210,7 @@ public class ClosureEmitterDirectTests
     }
 
     [Fact]
-    public void EmitEscapingClosureCallback_OptionalObjCParam_EmitsNullCheck()
+    public void OptionalObjCClosureParameter_UsesNullablePointerAcrossTheCallbackAndWrapper()
     {
         // Gap #2: Optional<ObjC-bridged> parameter must null-check and use GetNSObject
         var typeDatabase = CreateTypeDatabaseWithReferenceTypes();
@@ -280,112 +230,39 @@ public class ClosureEmitterDirectTests
         var result = output.ToString();
         Assert.Contains("!= null", result);
         Assert.Contains("GetNSObject", result);
-    }
 
-    [Fact]
-    public void IsClosureCdeclCompatible_OptionalObjCParam_ReturnsTrue()
-    {
-        // Gap #2 symmetry: Optional<ObjC> must be Cdecl-compatible (nil-pointer ABI)
-        var typeDatabase = CreateTypeDatabaseWithReferenceTypes();
-        var closureHandler = new ClosureHandler(typeDatabase);
-
-        var optionalNSError = new NamedTypeSpec("Swift.Optional",
-            new NamedTypeSpec("Foundation.NSError"));
-        var closureType = new ClosureTypeSpec(optionalNSError, TupleTypeSpec.Empty);
-
-        Assert.True(ClosureEmitter.IsClosureCdeclCompatible(closureType, closureHandler));
-    }
-
-    [Fact]
-    public void SwiftWrapper_OptionalObjCParam_UsesOptionalPointerType()
-    {
-        // Gap #2 symmetry: Optional<ObjC> Swift wrapper uses UnsafeMutableRawPointer?
-        var typeDatabase = CreateTypeDatabaseWithReferenceTypes();
-        var closureHandler = new ClosureHandler(typeDatabase);
-
-        var optionalNSError = new NamedTypeSpec("Swift.Optional",
-            new NamedTypeSpec("Foundation.NSError"));
-        var closureType = new ClosureTypeSpec(optionalNSError, TupleTypeSpec.Empty);
-        closureType.Attributes.Add(new TypeSpecAttribute("escaping"));
-
-        var conventionCType = ClosureEmitter.GetSwiftConventionCType(closureType, closureHandler);
-        Assert.Contains("UnsafeMutableRawPointer?", conventionCType);
+        Assert.True(ClosureEmitter.IsClosureCdeclCompatible(closureTypeSpec, closureHandler));
+        closureTypeSpec.Attributes.Add(new TypeSpecAttribute("escaping"));
+        var swiftType = ClosureEmitter.GetSwiftConventionCType(closureTypeSpec, closureHandler);
+        Assert.Contains("UnsafeMutableRawPointer?", swiftType);
     }
 
     #endregion
 
     #region N-3 — Legacy SwiftClosureData escaping trampoline unbox
 
-    [Fact]
-    public void EmitEscapingClosureCallback_LegacyEscaping_UsesBoxedContextExtraction()
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, null)]
+    public void EmitEscapingClosureCallback_UsesBoxedContextOnlyWhenRequested(bool useCdecl, bool? boxed)
     {
-        // N-3: legacy SwiftClosureData escaping closures pass the _SBClosureCtx
-        // box pointer in the context slot; the trampoline must unbox via
-        // GetDelegateFromBoxedContext to recover the GCHandle.
-        var typeDatabase = CreateTypeDatabaseWithSwiftInt();
-        var closureHandler = new ClosureHandler(typeDatabase);
-        var closureTypeSpec = new ClosureTypeSpec(
-            new NamedTypeSpec("Swift.Int"),
-            TupleTypeSpec.Empty);
-
+        // Legacy SwiftClosureData hands over a box. The Cdecl wrapper unboxes before calling C#.
+        var closureHandler = new ClosureHandler(CreateTypeDatabaseWithSwiftInt());
+        var closureTypeSpec = new ClosureTypeSpec(new NamedTypeSpec("Swift.Int"), TupleTypeSpec.Empty);
         var output = new StringWriter();
-        var csWriter = new CSharpWriter(output);
+        var writer = new CSharpWriter(output);
+        const string MangledName = "$s10TestModule6streamyyF";
 
-        ClosureEmitter.EmitEscapingClosureCallback(
-            csWriter, "stream", "onChunk", closureTypeSpec, closureHandler,
-            "$s10TestModule6streamyyF", useCdecl: false, useBoxedContext: true);
+        if (boxed.HasValue)
+            ClosureEmitter.EmitEscapingClosureCallback(
+                writer, "stream", "onChunk", closureTypeSpec, closureHandler, MangledName,
+                useCdecl: useCdecl, useBoxedContext: boxed.Value);
+        else
+            ClosureEmitter.EmitEscapingClosureCallback(
+                writer, "stream", "onChunk", closureTypeSpec, closureHandler, MangledName, useCdecl: useCdecl);
 
-        var result = output.ToString();
-        Assert.Contains("GetDelegateFromBoxedContext", result);
-        Assert.DoesNotContain("GetDelegateFromContext<", result);
-    }
-
-    [Fact]
-    public void EmitEscapingClosureCallback_CdeclEscaping_KeepsRawContextExtraction()
-    {
-        // The cdecl path's Swift wrapper unboxes before invoking the C# trampoline,
-        // so the trampoline still receives a raw GCHandle pointer and must use
-        // GetDelegateFromContext. Switching it to the boxed variant would attempt
-        // to unbox a non-box pointer and crash.
-        var typeDatabase = CreateTypeDatabaseWithSwiftInt();
-        var closureHandler = new ClosureHandler(typeDatabase);
-        var closureTypeSpec = new ClosureTypeSpec(
-            new NamedTypeSpec("Swift.Int"),
-            TupleTypeSpec.Empty);
-
-        var output = new StringWriter();
-        var csWriter = new CSharpWriter(output);
-
-        ClosureEmitter.EmitEscapingClosureCallback(
-            csWriter, "stream", "onChunk", closureTypeSpec, closureHandler,
-            "$s10TestModule6streamyyF", useCdecl: true, useBoxedContext: false);
-
-        var result = output.ToString();
-        Assert.Contains("GetDelegateFromContext<", result);
-        Assert.DoesNotContain("GetDelegateFromBoxedContext", result);
-    }
-
-    [Fact]
-    public void EmitEscapingClosureCallback_DefaultFlag_UsesRawContextExtraction()
-    {
-        // Default useBoxedContext=false preserves the legacy non-box trampoline shape
-        // — the migration is opt-in per call site.
-        var typeDatabase = CreateTypeDatabaseWithSwiftInt();
-        var closureHandler = new ClosureHandler(typeDatabase);
-        var closureTypeSpec = new ClosureTypeSpec(
-            new NamedTypeSpec("Swift.Int"),
-            TupleTypeSpec.Empty);
-
-        var output = new StringWriter();
-        var csWriter = new CSharpWriter(output);
-
-        ClosureEmitter.EmitEscapingClosureCallback(
-            csWriter, "stream", "onChunk", closureTypeSpec, closureHandler,
-            "$s10TestModule6streamyyF", useCdecl: false);
-
-        var result = output.ToString();
-        Assert.Contains("GetDelegateFromContext<", result);
-        Assert.DoesNotContain("GetDelegateFromBoxedContext", result);
+        AssertCallbackContext(output.ToString(), boxed == true);
     }
 
     #endregion
@@ -401,51 +278,33 @@ public class ClosureEmitterDirectTests
     // delegate call) escapes the [UnmanagedCallersOnly] boundary and aborts the process —
     // the device/NativeAOT crash these tests pin down.
 
-    [Fact]
-    public void EmitThrowingClosureCallback_LegacyEscaping_UsesBoxedContextExtraction()
+    [Theory]
+    [InlineData("validator", "$s10TestModule9validatoryyKcvs", false, true)]
+    [InlineData("onComplete", "$s10TestModule10onCompleteyyKcvs", true, false)]
+    [InlineData("validator", "$s10TestModule9validatoryyKcvs", false, null)]
+    public void EmitThrowingClosureCallback_UsesBoxedContextOnlyWhenRequested(
+        string method, string mangledName, bool useCdecl, bool? boxed)
     {
-        var typeDatabase = CreateTypeDatabaseWithSwiftInt();
-        var closureHandler = new ClosureHandler(typeDatabase);
-        // () throws -> Void — the validator non-optional throwing-void setter shape.
+        var closureHandler = new ClosureHandler(CreateTypeDatabaseWithSwiftInt());
+        // () throws -> Void is the validator's non-optional throwing setter shape.
         var closureTypeSpec = new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty) { Throws = true };
         closureTypeSpec.Attributes.Add(new TypeSpecAttribute("escaping"));
-
         var output = new StringWriter();
-        var csWriter = new CSharpWriter(output);
+        var writer = new CSharpWriter(output);
 
-        ClosureEmitter.EmitThrowingClosureCallback(
-            csWriter, "validator", "value", closureTypeSpec, closureHandler,
-            "$s10TestModule9validatoryyKcvs", "TestModule", useCdecl: false, useBoxedContext: true);
+        if (boxed.HasValue)
+            ClosureEmitter.EmitThrowingClosureCallback(
+                writer, method, "value", closureTypeSpec, closureHandler, mangledName, "TestModule",
+                useCdecl: useCdecl, useBoxedContext: boxed.Value);
+        else
+            ClosureEmitter.EmitThrowingClosureCallback(
+                writer, method, "value", closureTypeSpec, closureHandler, mangledName, "TestModule", useCdecl: useCdecl);
 
         var result = output.ToString();
-        Assert.Contains("CallConvSwift", result);
-        Assert.Contains("GetDelegateFromBoxedContext", result);
-        Assert.DoesNotContain("GetDelegateFromContext<", result);
-        // The throwing catch block still mints the Swift error for the module under test.
-        Assert.Contains("SBW_CreateError_TestModule", result);
-    }
-
-    [Fact]
-    public void EmitThrowingClosureCallback_CdeclEscaping_KeepsRawContextExtraction()
-    {
-        // The cdecl SBW_ wrapper unboxes before invoking the C# trampoline, so a raw GCHandle
-        // ptr arrives and the trampoline must use GetDelegateFromContext.
-        var typeDatabase = CreateTypeDatabaseWithSwiftInt();
-        var closureHandler = new ClosureHandler(typeDatabase);
-        var closureTypeSpec = new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty) { Throws = true };
-        closureTypeSpec.Attributes.Add(new TypeSpecAttribute("escaping"));
-
-        var output = new StringWriter();
-        var csWriter = new CSharpWriter(output);
-
-        ClosureEmitter.EmitThrowingClosureCallback(
-            csWriter, "onComplete", "value", closureTypeSpec, closureHandler,
-            "$s10TestModule10onCompleteyyKcvs", "TestModule", useCdecl: true, useBoxedContext: false);
-
-        var result = output.ToString();
-        Assert.Contains("CallConvCdecl", result);
-        Assert.Contains("GetDelegateFromContext<", result);
-        Assert.DoesNotContain("GetDelegateFromBoxedContext", result);
+        AssertCallbackContext(result, boxed == true);
+        Assert.Contains(useCdecl ? "CallConvCdecl" : "CallConvSwift", result);
+        if (boxed == true)
+            Assert.Contains("SBW_CreateError_TestModule", result);
     }
 
     [Theory]
@@ -471,69 +330,37 @@ public class ClosureEmitterDirectTests
         Assert.DoesNotContain("*errorOut = swiftResult.Failure;", result);
     }
 
-    [Fact]
-    public void EmitThrowingClosureCallback_DefaultFlag_UsesRawContextExtraction()
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, null)]
+    public void EmitIndirectReturnCallback_UsesBoxedContextOnlyWhenRequested(bool useCdecl, bool? boxed)
     {
-        // Default useBoxedContext=false preserves the legacy non-box trampoline shape.
-        var typeDatabase = CreateTypeDatabaseWithSwiftInt();
-        var closureHandler = new ClosureHandler(typeDatabase);
-        var closureTypeSpec = new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty) { Throws = true };
-        closureTypeSpec.Attributes.Add(new TypeSpecAttribute("escaping"));
-
-        var output = new StringWriter();
-        var csWriter = new CSharpWriter(output);
-
-        ClosureEmitter.EmitThrowingClosureCallback(
-            csWriter, "validator", "value", closureTypeSpec, closureHandler,
-            "$s10TestModule9validatoryyKcvs", "TestModule", useCdecl: false);
-
-        var result = output.ToString();
-        Assert.Contains("GetDelegateFromContext<", result);
-        Assert.DoesNotContain("GetDelegateFromBoxedContext", result);
-    }
-
-    [Fact]
-    public void EmitIndirectReturnCallback_LegacyEscaping_UsesBoxedContextExtraction()
-    {
-        // A non-cdecl escaping closure with a bound-generic / memory-managed return reaches the
-        // indirect-return callback with a boxed context; it must unbox just like the others.
-        var typeDatabase = CreateTypeDatabaseWithReferenceTypes();
-        var closureHandler = new ClosureHandler(typeDatabase);
-        // () -> Loader (class return → RequiresMemoryManagement → indirect return marshalling).
+        var closureHandler = new ClosureHandler(CreateTypeDatabaseWithReferenceTypes());
         var closureTypeSpec = new ClosureTypeSpec(TupleTypeSpec.Empty, new NamedTypeSpec("TestModule.Loader"));
         closureTypeSpec.Attributes.Add(new TypeSpecAttribute("escaping"));
-
         var output = new StringWriter();
-        var csWriter = new CSharpWriter(output);
+        var writer = new CSharpWriter(output);
+        const string MangledName = "$s10TestModule7provideyyF";
 
-        ClosureEmitter.EmitIndirectReturnCallback(
-            csWriter, "provide", "value", closureTypeSpec, closureHandler,
-            "$s10TestModule7provideyyF", useCdecl: false, useBoxedContext: true);
+        if (boxed.HasValue)
+            ClosureEmitter.EmitIndirectReturnCallback(
+                writer, "provide", "value", closureTypeSpec, closureHandler, MangledName,
+                useCdecl: useCdecl, useBoxedContext: boxed.Value);
+        else
+            ClosureEmitter.EmitIndirectReturnCallback(
+                writer, "provide", "value", closureTypeSpec, closureHandler, MangledName, useCdecl: useCdecl);
 
         var result = output.ToString();
-        Assert.Contains("CallConvSwift", result);
-        Assert.Contains("GetDelegateFromBoxedContext", result);
-        Assert.DoesNotContain("GetDelegateFromContext<", result);
+        Assert.Contains(useCdecl ? "CallConvCdecl" : "CallConvSwift", result);
+        AssertCallbackContext(result, boxed == true);
     }
 
-    [Fact]
-    public void EmitIndirectReturnCallback_DefaultFlag_UsesRawContextExtraction()
+    private static void AssertCallbackContext(string result, bool boxed)
     {
-        var typeDatabase = CreateTypeDatabaseWithReferenceTypes();
-        var closureHandler = new ClosureHandler(typeDatabase);
-        var closureTypeSpec = new ClosureTypeSpec(TupleTypeSpec.Empty, new NamedTypeSpec("TestModule.Loader"));
-        closureTypeSpec.Attributes.Add(new TypeSpecAttribute("escaping"));
-
-        var output = new StringWriter();
-        var csWriter = new CSharpWriter(output);
-
-        ClosureEmitter.EmitIndirectReturnCallback(
-            csWriter, "provide", "value", closureTypeSpec, closureHandler,
-            "$s10TestModule7provideyyF", useCdecl: true);
-
-        var result = output.ToString();
-        Assert.Contains("GetDelegateFromContext<", result);
-        Assert.DoesNotContain("GetDelegateFromBoxedContext", result);
+        const string Boxed = "GetDelegateFromBoxedContext";
+        const string Raw = "GetDelegateFromContext<";
+        Assert.Contains(boxed ? Boxed : Raw, result);
+        Assert.DoesNotContain(boxed ? Raw : Boxed, result);
     }
 
     #endregion
@@ -1293,7 +1120,7 @@ public class ClosureEmitterDirectTests
     #region Frozen struct closure return (CGSize/CGPoint/CGFloat direct return fix)
 
     [Fact]
-    public void SwiftConventionCType_FrozenStructReturn_UsesIndirectReturn()
+    public void FrozenStructReturn_UsesAnIndirectCarrierInTheCdeclTypeAndSwiftAdapter()
     {
         // @convention(c) cannot return Swift struct types (even frozen ones).
         // Frozen struct returns use the indirect return path: result buffer as first param, Void return.
@@ -1312,21 +1139,6 @@ public class ClosureEmitterDirectTests
         Assert.Contains("-> Swift.Void", conventionCType);
         // First param should be the result buffer
         Assert.Contains("UnsafeMutableRawPointer", conventionCType);
-    }
-
-    [Fact]
-    public void SwiftClosureAdapter_FrozenStructReturn_UsesIndirectReturn()
-    {
-        // The Swift adapter closure should use indirect return for frozen structs:
-        // allocate a result buffer, pass to cdecl, load result back.
-        var typeDatabase = CreateTypeDatabaseWithFrozenStruct();
-        var closureHandler = new ClosureHandler(typeDatabase);
-
-        // Closure: (CGFloat) -> CGSize
-        var closureTypeSpec = new ClosureTypeSpec(
-            new NamedTypeSpec("CoreGraphics.CGFloat"),
-            new NamedTypeSpec("CoreGraphics.CGSize"));
-        closureTypeSpec.Attributes.Add(new TypeSpecAttribute("escaping"));
 
         var lines = ClosureEmitter.GetSwiftClosureAdapterCode(
             "block", closureTypeSpec, closureHandler, isOptional: false);
@@ -1611,7 +1423,7 @@ public class ClosureEmitterDirectTests
     #region Invoke Thunk Tests
 
     [Fact]
-    public void EmitSwiftInvokeThunk_IntToInt_UsesTypedMemoryBinding()
+    public void EmitSwiftInvokeThunk_IntToInt_BindsAndFreesTypedClosureStorage()
     {
         // Verify the Swift thunk uses storeBytes + assumingMemoryBound instead of unsafeBitCast.
         // unsafeBitCast((Int, Int), to: ClosureType) does not handle ARC for the context pointer.
@@ -1629,6 +1441,7 @@ public class ClosureEmitterDirectTests
             "SBW_Test_InvCR", "_sbw_inv_test");
 
         var result = output.ToString();
+
         // Must use storeBytes + assumingMemoryBound, NOT unsafeBitCast
         Assert.Contains("UnsafeMutableRawPointer.allocate", result);
         Assert.Contains("Swift.MemoryLayout<(Swift.Int, Swift.Int)>.size", result);
@@ -1644,6 +1457,11 @@ public class ClosureEmitterDirectTests
         Assert.Contains("_funcPtr: Swift.Int", result);
         Assert.Contains("_context: Swift.Int", result);
         Assert.Contains("return _closure(", result);
+
+        // Buffer must be deallocated via defer
+        Assert.Contains("defer { _buf.deallocate() }", result);
+        // Must use MemoryLayout for buffer sizing (not hardcoded 16)
+        Assert.Contains("Swift.MemoryLayout<(Swift.Int, Swift.Int)>.alignment", result);
     }
 
     [Fact]
@@ -1777,30 +1595,6 @@ public class ClosureEmitterDirectTests
     }
 
     [Fact]
-    public void EmitSwiftInvokeThunk_DeallocatesBufferAndUsesMemoryLayout()
-    {
-        var typeDatabase = CreateTypeDatabaseWithSwiftInt();
-        var closureHandler = new ClosureHandler(typeDatabase);
-        var closureTypeSpec = new ClosureTypeSpec(
-            new NamedTypeSpec("Swift.Int"),
-            new NamedTypeSpec("Swift.Int"));
-
-        var output = new StringWriter();
-        var swiftWriter = new SwiftWriter(output);
-
-        ClosureEmitter.EmitSwiftInvokeThunk(
-            swiftWriter, closureTypeSpec, closureHandler,
-            "SBW_Test_InvCR", "_sbw_inv_test");
-
-        var result = output.ToString();
-        // Buffer must be deallocated via defer
-        Assert.Contains("defer { _buf.deallocate() }", result);
-        // Must use MemoryLayout for buffer sizing (not hardcoded 16)
-        Assert.Contains("Swift.MemoryLayout<(Swift.Int, Swift.Int)>.size", result);
-        Assert.Contains("Swift.MemoryLayout<(Swift.Int, Swift.Int)>.alignment", result);
-    }
-
-    [Fact]
     public void EmitCSharpInvokeThunkHelper_EmitsDllImportAndInvokerClass()
     {
         var typeDatabase = CreateTypeDatabaseWithSwiftInt();
@@ -1856,59 +1650,23 @@ public class ClosureEmitterDirectTests
         Assert.Contains("!= 0", result);
     }
 
-    [Fact]
-    public void CanUseInvokeThunk_PrimitiveArgs_ReturnsTrue()
+    [Theory]
+    [InlineData(false, false, false, true)]
+    [InlineData(true, false, false, true)]
+    [InlineData(false, true, false, true)] // The Cdecl error-out slot handles throws.
+    [InlineData(false, false, true, false)]
+    public void CanUseInvokeThunk_AcceptsSynchronousPrimitiveSignatures(
+        bool returnsVoid, bool throws, bool isAsync, bool expected)
     {
-        var typeDatabase = CreateTypeDatabaseWithSwiftInt();
-        var closureHandler = new ClosureHandler(typeDatabase);
-        // Closure: (Int) -> Int
-        var closureTypeSpec = new ClosureTypeSpec(
-            new NamedTypeSpec("Swift.Int"),
-            new NamedTypeSpec("Swift.Int"));
+        var closureHandler = new ClosureHandler(CreateTypeDatabaseWithSwiftInt());
+        TypeSpec result = returnsVoid ? TupleTypeSpec.Empty : new NamedTypeSpec("Swift.Int");
+        var closureTypeSpec = new ClosureTypeSpec(new NamedTypeSpec("Swift.Int"), result)
+        {
+            Throws = throws,
+            IsAsync = isAsync
+        };
 
-        Assert.True(ClosureEmitter.CanUseInvokeThunk(closureTypeSpec, closureHandler));
-    }
-
-    [Fact]
-    public void CanUseInvokeThunk_VoidReturn_ReturnsTrue()
-    {
-        var typeDatabase = CreateTypeDatabaseWithSwiftInt();
-        var closureHandler = new ClosureHandler(typeDatabase);
-        // Closure: (Int) -> Void
-        var closureTypeSpec = new ClosureTypeSpec(
-            new NamedTypeSpec("Swift.Int"),
-            TupleTypeSpec.Empty);
-
-        Assert.True(ClosureEmitter.CanUseInvokeThunk(closureTypeSpec, closureHandler));
-    }
-
-    [Fact]
-    public void CanUseInvokeThunk_ThrowingClosure_ReturnsTrue()
-    {
-        // Throwing closures gained invoke-thunk support via the Cdecl error-out parameter —
-        // both args and returns marshal via the same primitive/enum/class gates as non-throwing
-        // closures, with an explicit error-out pointer threaded through.
-        var typeDatabase = CreateTypeDatabaseWithSwiftInt();
-        var closureHandler = new ClosureHandler(typeDatabase);
-        var closureTypeSpec = new ClosureTypeSpec(
-            new NamedTypeSpec("Swift.Int"),
-            new NamedTypeSpec("Swift.Int"));
-        closureTypeSpec.Throws = true;
-
-        Assert.True(ClosureEmitter.CanUseInvokeThunk(closureTypeSpec, closureHandler));
-    }
-
-    [Fact]
-    public void CanUseInvokeThunk_AsyncClosure_ReturnsFalse()
-    {
-        var typeDatabase = CreateTypeDatabaseWithSwiftInt();
-        var closureHandler = new ClosureHandler(typeDatabase);
-        var closureTypeSpec = new ClosureTypeSpec(
-            new NamedTypeSpec("Swift.Int"),
-            new NamedTypeSpec("Swift.Int"));
-        closureTypeSpec.IsAsync = true;
-
-        Assert.False(ClosureEmitter.CanUseInvokeThunk(closureTypeSpec, closureHandler));
+        Assert.Equal(expected, ClosureEmitter.CanUseInvokeThunk(closureTypeSpec, closureHandler));
     }
 
     [Fact]
@@ -2140,28 +1898,13 @@ public class ClosureEmitterDirectTests
         Assert.Equal("_ClosureInv_ABCD1234", className);
     }
 
-    [Fact]
-    public void CanUseInvokeThunk_ClassReturn_ReturnsTrue()
+    [Theory]
+    [InlineData("TestModule.Loader")]
+    [InlineData("Foundation.NSError")]
+    public void CanUseInvokeThunk_AcceptsAReferenceReturn(string returnType)
     {
-        var typeDatabase = CreateTypeDatabaseWithClassAndObjC();
-        var closureHandler = new ClosureHandler(typeDatabase);
-        // Closure: () -> Class (TestModule.Loader)
-        var closureTypeSpec = new ClosureTypeSpec(
-            TupleTypeSpec.Empty,
-            new NamedTypeSpec("TestModule.Loader"));
-
-        Assert.True(ClosureEmitter.CanUseInvokeThunk(closureTypeSpec, closureHandler));
-    }
-
-    [Fact]
-    public void CanUseInvokeThunk_ObjCBridgedReturn_ReturnsTrue()
-    {
-        var typeDatabase = CreateTypeDatabaseWithClassAndObjC();
-        var closureHandler = new ClosureHandler(typeDatabase);
-        // Closure: () -> NSError (ObjC-bridged)
-        var closureTypeSpec = new ClosureTypeSpec(
-            TupleTypeSpec.Empty,
-            new NamedTypeSpec("Foundation.NSError"));
+        var closureHandler = new ClosureHandler(CreateTypeDatabaseWithClassAndObjC());
+        var closureTypeSpec = new ClosureTypeSpec(TupleTypeSpec.Empty, new NamedTypeSpec(returnType));
 
         Assert.True(ClosureEmitter.CanUseInvokeThunk(closureTypeSpec, closureHandler));
     }
@@ -2238,24 +1981,14 @@ public class ClosureEmitterDirectTests
         Assert.Contains("GC.KeepAlive(_arg0)", result);
     }
 
-    [Fact]
-    public void IsInvokeThunkCompatibleReturn_ClassType_ReturnsTrue()
+    [Theory]
+    [InlineData("TestModule.Loader")]
+    [InlineData("Foundation.NSError")]
+    public void IsInvokeThunkCompatibleReturn_AcceptsSwiftAndObjCReferences(string type)
     {
-        var typeDatabase = CreateTypeDatabaseWithClassAndObjC();
-        var closureHandler = new ClosureHandler(typeDatabase);
-        var classType = new NamedTypeSpec("TestModule.Loader");
+        var closureHandler = new ClosureHandler(CreateTypeDatabaseWithClassAndObjC());
 
-        Assert.True(ClosureEmitter.IsInvokeThunkCompatibleReturn(classType, closureHandler));
-    }
-
-    [Fact]
-    public void IsInvokeThunkCompatibleReturn_ObjCBridgedType_ReturnsTrue()
-    {
-        var typeDatabase = CreateTypeDatabaseWithClassAndObjC();
-        var closureHandler = new ClosureHandler(typeDatabase);
-        var objcType = new NamedTypeSpec("Foundation.NSError");
-
-        Assert.True(ClosureEmitter.IsInvokeThunkCompatibleReturn(objcType, closureHandler));
+        Assert.True(ClosureEmitter.IsInvokeThunkCompatibleReturn(new NamedTypeSpec(type), closureHandler));
     }
 
     [Fact]
@@ -2289,28 +2022,13 @@ public class ClosureEmitterDirectTests
         Assert.True(ClosureEmitter.IsInvokeThunkStructArg(new NamedTypeSpec("TestModule.ResilientConfig"), closureHandler));
     }
 
-    [Fact]
-    public void CanUseInvokeThunk_FrozenStructArg_PrimitiveReturn_ReturnsTrue()
+    [Theory]
+    [InlineData("CoreGraphics.CGSize")]
+    [InlineData("TestModule.ResilientConfig")]
+    public void CanUseInvokeThunk_AcceptsFrozenAndResilientStructArguments(string type)
     {
-        // (CGSize) -> Int32 — a frozen struct arg must NOT disqualify the invoke thunk.
-        var typeDatabase = CreateTypeDatabaseWithStructArgs();
-        var closureHandler = new ClosureHandler(typeDatabase);
-        var closureTypeSpec = new ClosureTypeSpec(
-            new NamedTypeSpec("CoreGraphics.CGSize"),
-            new NamedTypeSpec("Swift.Int32"));
-
-        Assert.True(ClosureEmitter.CanUseInvokeThunk(closureTypeSpec, closureHandler));
-    }
-
-    [Fact]
-    public void CanUseInvokeThunk_NonFrozenStructArg_PrimitiveReturn_ReturnsTrue()
-    {
-        // (ResilientConfig) -> Int32 — a NON-frozen struct arg must also stay on the thunk path.
-        var typeDatabase = CreateTypeDatabaseWithStructArgs();
-        var closureHandler = new ClosureHandler(typeDatabase);
-        var closureTypeSpec = new ClosureTypeSpec(
-            new NamedTypeSpec("TestModule.ResilientConfig"),
-            new NamedTypeSpec("Swift.Int32"));
+        var closureHandler = new ClosureHandler(CreateTypeDatabaseWithStructArgs());
+        var closureTypeSpec = new ClosureTypeSpec(new NamedTypeSpec(type), new NamedTypeSpec("Swift.Int32"));
 
         Assert.True(ClosureEmitter.CanUseInvokeThunk(closureTypeSpec, closureHandler));
     }
@@ -2375,7 +2093,7 @@ public class ClosureEmitterDirectTests
     }
 
     [Fact]
-    public void EmitCSharpInvokeThunkHelper_NonFrozenStructArg_EmitsInitializeWithCopyAndCleanup()
+    public void EmitCSharpInvokeThunkHelper_NonFrozenStructArg_KeepsTheBorrowAliveAndDestroysTheCopy()
     {
         // Non-frozen struct arg: the invoker heap-allocates a Swift-layout buffer, copies the
         // value in via the value-witness table, and Destroy+Free's it in a finally so the early
@@ -2406,27 +2124,7 @@ public class ClosureEmitterDirectTests
         Assert.Contains("NativeMemory.Free(_arg0Buffer)", result);
         // Non-frozen path must NOT use the frozen stack path.
         Assert.DoesNotContain("stackalloc", result);
-    }
-
-    /// <summary>
-    /// The copy reads the payload the argument's wrapper owns, so the wrapper is held until the
-    /// value-witness copy has finished; reading the pointer is otherwise its last use.
-    /// </summary>
-    [Fact]
-    public void EmitCSharpInvokeThunkHelper_NonFrozenStructArg_HoldsTheArgumentUntilItIsCopied()
-    {
-        var typeDatabase = CreateTypeDatabaseWithStructArgs();
-        var closureHandler = new ClosureHandler(typeDatabase);
-        var closureTypeSpec = new ClosureTypeSpec(
-            new NamedTypeSpec("TestModule.ResilientConfig"),
-            new NamedTypeSpec("Swift.Int32"));
-
-        var output = new StringWriter();
-        ClosureEmitter.EmitCSharpInvokeThunkHelper(
-            new CSharpWriter(output), closureTypeSpec, closureHandler,
-            "_InvokeClosureThunk_ABCD1234", "SBW_Test_InvCR", "TestLib");
-
-        BorrowedOwnerAssert.HeldAfter(output.ToString(), "_arg0.Payload.DangerousGetHandle()", "_arg0");
+        BorrowedOwnerAssert.HeldAfter(result, "_arg0.Payload.DangerousGetHandle()", "_arg0");
     }
 
     [Fact]

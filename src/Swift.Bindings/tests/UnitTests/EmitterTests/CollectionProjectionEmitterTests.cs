@@ -35,7 +35,7 @@ public class CollectionProjectionEmitterTests
     // ===================================================================
 
     [Fact]
-    public void WitnessBacked_Shim_TranslatesManagedOffsetOntoTheCollectionsOwnIndexSpace()
+    public void WitnessBacked_Shim_ChecksBoundsAndTranslatesTheManagedOffset()
     {
         var (_, swift) = EmitWitnessBacked();
 
@@ -44,23 +44,11 @@ public class CollectionProjectionEmitterTests
         // arithmetic is what makes the projection correct for a nonzero startIndex.
         Assert.Contains("offsetBy: position", swift);
         Assert.Contains("obj.startIndex", swift);
-    }
-
-    [Fact]
-    public void WitnessBacked_Shim_NeverSubscriptsWithTheManagedOffsetDirectly()
-    {
-        var (_, swift) = EmitWitnessBacked();
 
         // The defect this guards: using the managed zero-based offset as if it were the
         // collection's native index. For a collection based at 5 that accepts view[5] and
         // rejects view[0] — the exact inverse of the advertised contract.
         Assert.DoesNotContain("obj[position]", swift);
-    }
-
-    [Fact]
-    public void WitnessBacked_Shim_RangeChecksTheOffsetAgainstTheElementCount()
-    {
-        var (_, swift) = EmitWitnessBacked();
 
         // Zero-based lower bound, count-based upper bound. Checking the offset against the
         // collection's own startIndex/endIndex would reject valid offsets (and admit invalid
@@ -88,7 +76,7 @@ public class CollectionProjectionEmitterTests
     }
 
     [Fact]
-    public void WitnessBacked_Indexer_ThrowsArgumentOutOfRangeOnTheOutOfBoundsVerdict()
+    public void WitnessBacked_ManagedProjection_IndexesEnumeratesAndReleasesEachResult()
     {
         var (cs, _) = EmitWitnessBacked();
 
@@ -97,12 +85,6 @@ public class CollectionProjectionEmitterTests
         Assert.Contains("public TElement this[int index]", cs);
         Assert.Contains("ArgumentOutOfRangeException", cs);
         Assert.Contains("nameof(index)", cs);
-    }
-
-    [Fact]
-    public void WitnessBacked_Indexer_PassesTheManagedOffsetThroughUnchanged()
-    {
-        var (cs, _) = EmitWitnessBacked();
 
         // The translation belongs on the Swift side: the shim already holds the collection,
         // so doing it there keeps the read to ONE native call under ONE payload lease.
@@ -111,17 +93,44 @@ public class CollectionProjectionEmitterTests
         Assert.DoesNotContain("index - ", cs);
         Assert.DoesNotContain("index +", cs);
         Assert.Equal(1, EmitterTestHelpers.CountOccurrences(cs, "PInvoke_collSubscript_"));
-    }
-
-    [Fact]
-    public void WitnessBacked_Indexer_ConsumesOwnedResultsThroughTheSlotAuthority()
-    {
-        var (cs, _) = EmitWitnessBacked();
 
         Assert.Contains("SwiftMarshal.MarshalMovedValueFromSlot<TElement>(__cdeclBuf, TElementMetadata)", cs);
         Assert.DoesNotContain("MarshalFromSwift<TElement>", cs);
         Assert.DoesNotContain("SwiftHandle", cs);
         Assert.DoesNotContain("PayloadConstructionSemantics", cs);
+
+        Assert.Contains("if (__slotLive) SwiftMarshal.DestroyWireBufferRetains((IntPtr)__cdeclBuf, TElementMetadata);", cs);
+        Assert.Equal(1, EmitterTestHelpers.CountOccurrences(cs, "DestroyWireBufferRetains"));
+        var destroy = cs.IndexOf("if (__slotLive) SwiftMarshal.DestroyWireBufferRetains", System.StringComparison.Ordinal);
+        var free = cs.IndexOf("NativeMemory.Free(__cdeclBuf);", System.StringComparison.Ordinal);
+        Assert.True(destroy >= 0 && destroy < free);
+        Assert.DoesNotContain("__cdeclBuf = null", cs);
+
+        // The enumerator is the surface most consumers actually touch (foreach/LINQ). It
+        // must agree with the indexer's index space, i.e. start at 0 and stop at Count.
+        Assert.Contains("int __count = Count;", cs);
+        Assert.Contains("for (int __i = 0; __i < __count; __i++)", cs);
+        Assert.Contains("yield return this[__i];", cs);
+
+        // Count is the element count, not endIndex — the two differ on any offset collection,
+        // and the indexer's upper bound is keyed off Count.
+        Assert.Contains("public int Count", cs);
+        Assert.Contains("PInvoke_collCount_", cs);
+
+        // Swift's `count` is pointer-width and `IReadOnlyList<T>.Count` is fixed at `int`, so this
+        // read narrows like any other projected Swift Int and goes through the same runtime
+        // conversion — which names the member in the overflow message. A bare `checked` cast throws
+        // the same exception type with nothing in it identifying what overflowed.
+        Assert.Contains("global::Swift.Runtime.NativeIntegerNarrowing.ToInt32(__count, \"Count\")", cs);
+        Assert.DoesNotContain("checked((int)__count)", cs);
+
+        // Unlike a narrowed Swift property, this one can have no `CountNative` sibling: the member
+        // exists to satisfy `IReadOnlyList<T>.Count`, whose type the interface fixes. So the
+        // conversion is deliberately called WITHOUT a companion name — the message then explains
+        // that the Swift declaration is pointer-width instead of pointing at an accessor that was
+        // never emitted.
+        Assert.DoesNotContain("ToInt32(__count, \"Count\", ", cs);
+        Assert.DoesNotContain("CountNative", cs);
     }
 
     [Fact]
@@ -137,69 +146,6 @@ public class CollectionProjectionEmitterTests
 
         Assert.True(raw >= 0 && raw < bounds && bounds < live && live < consume && consume < consumed,
             "Raw storage becomes live only after bounds success and becomes consumed only after marshalling succeeds.");
-    }
-
-    [Fact]
-    public void WitnessBacked_Indexer_DestroysOnlyUnconsumedValuesAndAlwaysFreesStorage()
-    {
-        var (cs, _) = EmitWitnessBacked();
-
-        Assert.Contains("if (__slotLive) SwiftMarshal.DestroyWireBufferRetains((IntPtr)__cdeclBuf, TElementMetadata);", cs);
-        Assert.Equal(1, EmitterTestHelpers.CountOccurrences(cs, "DestroyWireBufferRetains"));
-        var destroy = cs.IndexOf("if (__slotLive) SwiftMarshal.DestroyWireBufferRetains", System.StringComparison.Ordinal);
-        var free = cs.IndexOf("NativeMemory.Free(__cdeclBuf);", System.StringComparison.Ordinal);
-        Assert.True(destroy >= 0 && destroy < free);
-        Assert.DoesNotContain("__cdeclBuf = null", cs);
-    }
-
-    [Fact]
-    public void WitnessBacked_Enumerator_WalksZeroToCountThroughTheProjectedIndexer()
-    {
-        var (cs, _) = EmitWitnessBacked();
-
-        // The enumerator is the surface most consumers actually touch (foreach/LINQ). It
-        // must agree with the indexer's index space, i.e. start at 0 and stop at Count.
-        Assert.Contains("int __count = Count;", cs);
-        Assert.Contains("for (int __i = 0; __i < __count; __i++)", cs);
-        Assert.Contains("yield return this[__i];", cs);
-    }
-
-    [Fact]
-    public void WitnessBacked_Count_ProjectsTheCollectionsElementCount()
-    {
-        var (cs, _) = EmitWitnessBacked();
-
-        // Count is the element count, not endIndex — the two differ on any offset collection,
-        // and the indexer's upper bound is keyed off Count.
-        Assert.Contains("public int Count", cs);
-        Assert.Contains("PInvoke_collCount_", cs);
-    }
-
-    [Fact]
-    public void WitnessBacked_CountNarrowsThroughTheRuntimeConversion()
-    {
-        var (cs, _) = EmitWitnessBacked();
-
-        // Swift's `count` is pointer-width and `IReadOnlyList<T>.Count` is fixed at `int`, so this
-        // read narrows like any other projected Swift Int and goes through the same runtime
-        // conversion — which names the member in the overflow message. A bare `checked` cast throws
-        // the same exception type with nothing in it identifying what overflowed.
-        Assert.Contains("global::Swift.Runtime.NativeIntegerNarrowing.ToInt32(__count, \"Count\")", cs);
-        Assert.DoesNotContain("checked((int)__count)", cs);
-    }
-
-    [Fact]
-    public void WitnessBacked_CountNarrowingNamesNoCompanionAccessor()
-    {
-        var (cs, _) = EmitWitnessBacked();
-
-        // Unlike a narrowed Swift property, this one can have no `CountNative` sibling: the member
-        // exists to satisfy `IReadOnlyList<T>.Count`, whose type the interface fixes. So the
-        // conversion is deliberately called WITHOUT a companion name — the message then explains
-        // that the Swift declaration is pointer-width instead of pointing at an accessor that was
-        // never emitted.
-        Assert.DoesNotContain("ToInt32(__count, \"Count\", ", cs);
-        Assert.DoesNotContain("CountNative", cs);
     }
 
     // ===================================================================

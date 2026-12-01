@@ -17,22 +17,17 @@ public class MarkerProtocolOverloadEmitterTests
 {
     #region GetPrimitiveConformers
 
-    [Fact]
-    public void GetPrimitiveConformers_NullMap_ReturnsEmpty()
-    {
-        var result = MarkerProtocolOverloadEmitter.GetPrimitiveConformers("Foo", null);
-        Assert.Empty(result);
-    }
 
-    [Fact]
-    public void GetPrimitiveConformers_MissingProtocol_ReturnsEmpty()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void GetPrimitiveConformers_AbsentProtocol_ReturnsEmpty(bool hasUnrelatedProtocol)
     {
-        var map = new Dictionary<string, List<string>>
-        {
-            ["Other"] = new() { "Swift.Int" }
-        };
-        var result = MarkerProtocolOverloadEmitter.GetPrimitiveConformers("Foo", map);
-        Assert.Empty(result);
+        var map = hasUnrelatedProtocol
+            ? new Dictionary<string, List<string>> { ["Other"] = new() { "Swift.Int" } }
+            : null;
+
+        Assert.Empty(MarkerProtocolOverloadEmitter.GetPrimitiveConformers("Foo", map));
     }
 
     [Fact]
@@ -86,29 +81,18 @@ public class MarkerProtocolOverloadEmitterTests
 
     #region EmitOverloads gates
 
-    [Fact]
-    public void EmitOverloads_NullMap_NoOutput()
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EmitOverloads_AbsentConformers_NoOutput(bool hasEmptyMap)
     {
         var (csWriter, swiftWriter, output) = CreateWriters();
         var method = CreateBasicMethodDecl("doSomething");
+        var map = hasEmptyMap ? new Dictionary<string, List<string>>() : null;
 
         MarkerProtocolOverloadEmitter.EmitOverloads(
-            csWriter, swiftWriter, method,
-            CreateMethodEnvironment(method), null, null);
-
-        Assert.Empty(output.ToString());
-    }
-
-    [Fact]
-    public void EmitOverloads_EmptyMap_NoOutput()
-    {
-        var (csWriter, swiftWriter, output) = CreateWriters();
-        var method = CreateBasicMethodDecl("doSomething");
-
-        MarkerProtocolOverloadEmitter.EmitOverloads(
-            csWriter, swiftWriter, method,
-            CreateMethodEnvironment(method), null,
-            new Dictionary<string, List<string>>());
+            csWriter, swiftWriter, method, CreateMethodEnvironment(method), null, map);
 
         Assert.Empty(output.ToString());
     }
@@ -178,7 +162,7 @@ public class MarkerProtocolOverloadEmitterTests
     public void EmitOverloads_NoMarkerProtocolParam_NoOutput()
     {
         var (csWriter, swiftWriter, output) = CreateWriters();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var method = new MethodDecl
         {
             Name = "doWork",
@@ -213,7 +197,7 @@ public class MarkerProtocolOverloadEmitterTests
         var swiftOutput = new StringWriter();
         var swWriter = new SwiftWriter(swiftOutput);
 
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parentDecl = CreateClassDecl("Widget");
         parentDecl.SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Widget");
 
@@ -270,7 +254,7 @@ public class MarkerProtocolOverloadEmitterTests
     {
         var csOutput = new StringWriter();
         var swiftOutput = new StringWriter();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parentDecl = CreateClassDecl("Widget");
         var method = new MethodDecl
         {
@@ -314,7 +298,7 @@ public class MarkerProtocolOverloadEmitterTests
         // `Offset(double)` reaches `offset(amount:)` through its own wrapper. A newer SDK's
         // `offset(amount: Double)` declares that C# signature itself, so the Swift declaration record
         // must name the overload as one, or the package merge reads the moved signature as unchanged.
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var parentDecl = CreateClassDecl("Widget");
         var method = new MethodDecl
         {
@@ -353,7 +337,7 @@ public class MarkerProtocolOverloadEmitterTests
     {
         // Methods returning anything other than void or Self are not supported
         var (csWriter, swiftWriter, output) = CreateWriters();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
 
         var markerProtoSpec = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("TestModule.OffsetTarget") });
         var method = new MethodDecl
@@ -399,7 +383,7 @@ public class MarkerProtocolOverloadEmitterTests
         // reading the remaining arguments from whatever the registers held.
         var parent = CreateClassDecl("Widget");
         var method = CreateMarkerMethod("recordScaled", parent, TupleTypeSpec.Empty,
-            CreateArg("scale", new NamedTypeSpec("Swift.Int32"), CreateModuleDecl()));
+            CreateArg("scale", new NamedTypeSpec("Swift.Int32"), EmitterTestHelpers.CreateEmptyModule()));
         var (cs, swift) = Emit(method, parent, "Swift.Double");
 
         Assert.Contains("public void RecordScaled(double amount, int scale)", cs);
@@ -422,7 +406,7 @@ public class MarkerProtocolOverloadEmitterTests
         // stays declined.
         var parent = CreateClassDecl("Widget");
         var method = CreateMarkerMethod("offset", parent, TupleTypeSpec.Empty);
-        method.CSSignature[1] = CreateArg("amount", new NamedTypeSpec("TestModule.OffsetTarget") { IsAny = true }, CreateModuleDecl());
+        method.CSSignature[1] = CreateArg("amount", new NamedTypeSpec("TestModule.OffsetTarget") { IsAny = true }, EmitterTestHelpers.CreateEmptyModule());
         method.CSSignature[1].IsInOut = inOut;
         var (cs, _) = Emit(method, parent, "Swift.Double", "Swift.Int");
 
@@ -443,7 +427,7 @@ public class MarkerProtocolOverloadEmitterTests
     {
         var parent = CreateClassDecl("Widget");
         var method = CreateMarkerMethod("recordScaled", parent, TupleTypeSpec.Empty,
-            CreateArg("scale", new NamedTypeSpec(swiftType), CreateModuleDecl()));
+            CreateArg("scale", new NamedTypeSpec(swiftType), EmitterTestHelpers.CreateEmptyModule()));
         var (cs, _) = Emit(method, parent, "Swift.Double");
 
         Assert.Contains($"public void RecordScaled(double amount, {csType} scale)", cs);
@@ -454,7 +438,7 @@ public class MarkerProtocolOverloadEmitterTests
     {
         var parent = CreateClassDecl("Widget");
         var method = CreateMarkerMethod("recordFlagged", parent, TupleTypeSpec.Empty,
-            CreateArg("flag", new NamedTypeSpec("Swift.Bool"), CreateModuleDecl()));
+            CreateArg("flag", new NamedTypeSpec("Swift.Bool"), EmitterTestHelpers.CreateEmptyModule()));
         var (cs, _) = Emit(method, parent, "Swift.Double");
 
         Assert.Contains("public void RecordFlagged(double amount, bool flag)", cs);
@@ -468,7 +452,7 @@ public class MarkerProtocolOverloadEmitterTests
         // whose parameter list disagrees with its wrapper's.
         var parent = CreateClassDecl("Widget");
         var method = CreateMarkerMethod("recordNamed", parent, TupleTypeSpec.Empty,
-            CreateArg("name", new NamedTypeSpec("Swift.String"), CreateModuleDecl()));
+            CreateArg("name", new NamedTypeSpec("Swift.String"), EmitterTestHelpers.CreateEmptyModule()));
         var (cs, swift) = Emit(method, parent, "Swift.Double");
 
         Assert.Empty(cs);
@@ -687,7 +671,7 @@ public class MarkerProtocolOverloadEmitterTests
 
     private static MethodDecl CreateMarkerMethod(string name, ClassDecl parent, TypeSpec returnSpec, params ArgumentDecl[] extra)
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var signature = new List<ArgumentDecl>
         {
             CreateArg("", returnSpec, moduleDecl),
@@ -723,24 +707,9 @@ public class MarkerProtocolOverloadEmitterTests
         return (csWriter, swiftWriter, output);
     }
 
-    private static ModuleDecl CreateModuleDecl()
-    {
-        return new ModuleDecl
-        {
-            Name = "TestModule",
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>(),
-            Types = new List<TypeDecl>(),
-            Dependencies = new List<string>(),
-            Protocols = new List<ProtocolDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null
-        };
-    }
-
     private static ClassDecl CreateClassDecl(string name)
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         return new ClassDecl
         {
             Name = name,
@@ -760,7 +729,7 @@ public class MarkerProtocolOverloadEmitterTests
 
     private static MethodDecl CreateBasicMethodDecl(string name)
     {
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         return new MethodDecl
         {
             Name = name,

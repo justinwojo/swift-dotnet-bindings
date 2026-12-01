@@ -15,55 +15,20 @@ namespace BindingsGeneration.Tests;
 /// </summary>
 public class EnumCaseAssociatedValueTests
 {
-    [Fact]
-    public void GetCSharpTypeNameForEnumCase_PointerType_DoesNotThrow()
+    [Theory]
+    [InlineData("Swift.UnsafePointer", "Swift.UInt8")]
+    [InlineData("Swift.UnsafeMutablePointer", "Swift.Int")]
+    [InlineData("Swift.Optional", "Swift.Int")]
+    public void GetCSharpTypeNameForEnumCase_ResolvesPointerAndOptionalPayloads(string type, string payload)
     {
-        // UnsafePointer<UInt8> has ContainsGenericParameters=true but is NOT a bound generic
-        // (BoundGenericsHandler.IsBoundGeneric returns false for pointer types).
-        // Before the fix, this threw NotSupportedException.
         var typeDatabase = CreateTypeDatabase();
         var boundGenericsHandler = new BoundGenericsHandler(typeDatabase);
+        var spec = new NamedTypeSpec(type);
+        spec.GenericParameters.Add(new NamedTypeSpec(payload));
 
-        var unsafePointer = new NamedTypeSpec("Swift.UnsafePointer");
-        unsafePointer.GenericParameters.Add(new NamedTypeSpec("Swift.UInt8"));
-
-        // Should not throw — falls through to GetTypeRecordOrAnyType
-        var result = InvokeGetCSharpTypeNameForEnumCase(unsafePointer, typeDatabase, boundGenericsHandler);
-
-        Assert.NotNull(result);
-        Assert.NotEmpty(result);
-    }
-
-    [Fact]
-    public void GetCSharpTypeNameForEnumCase_UnsafeMutablePointer_DoesNotThrow()
-    {
-        // UnsafeMutablePointer<T> — another pointer type not handled by BoundGenericsHandler.
-        var typeDatabase = CreateTypeDatabase();
-        var boundGenericsHandler = new BoundGenericsHandler(typeDatabase);
-
-        var unsafeMutablePointer = new NamedTypeSpec("Swift.UnsafeMutablePointer");
-        unsafeMutablePointer.GenericParameters.Add(new NamedTypeSpec("Swift.Int"));
-
-        // Should not throw — falls through to GetTypeRecordOrAnyType
-        var result = InvokeGetCSharpTypeNameForEnumCase(unsafeMutablePointer, typeDatabase, boundGenericsHandler);
-
-        Assert.NotNull(result);
-        Assert.NotEmpty(result);
-    }
-
-    [Fact]
-    public void GetCSharpTypeNameForEnumCase_OptionalInt_DoesNotThrow()
-    {
-        // Optional<Int> IS a bound generic — BoundGenericsHandler handles it.
-        // Exact output depends on type database context, but it must not throw.
-        var typeDatabase = CreateTypeDatabase();
-        var boundGenericsHandler = new BoundGenericsHandler(typeDatabase);
-
-        var optionalInt = new NamedTypeSpec("Swift.Optional");
-        optionalInt.GenericParameters.Add(new NamedTypeSpec("Swift.Int"));
-
-        var result = InvokeGetCSharpTypeNameForEnumCase(optionalInt, typeDatabase, boundGenericsHandler);
-
+        // Pointer specs take the fallback despite containing generic parameters. The
+        // Optional is a genuine bound generic and takes the other path.
+        var result = InvokeGetCSharpTypeNameForEnumCase(spec, typeDatabase, boundGenericsHandler);
         Assert.NotNull(result);
         Assert.NotEmpty(result);
     }

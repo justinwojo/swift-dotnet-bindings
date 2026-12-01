@@ -3,6 +3,8 @@
 
 #nullable enable
 
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -700,162 +702,52 @@ public class ClassObjCRootedTests
 
     #endregion
 
-    #region Emission — Declaration with ObjC Base Type
+    #region Emission — ObjC boundary
 
     [Fact]
-    public void ObjCRooted_BoundaryClass_HasObjCBaseInDeclaration()
+    public void ObjCRooted_BoundaryClass_AdoptsNativeHandleAndUsesObjCPeerLifetime()
     {
         var output = EmitObjCRootedClass("MyLayer", "QuartzCore.CALayer");
-
         var declLine = GetClassDeclarationLine(output, "MyLayer");
         Assert.Contains("CoreAnimation.CALayer", declLine);
         Assert.Contains("ISwiftObject", declLine);
-    }
-
-    [Fact]
-    public void ObjCRooted_BoundaryClass_NoIDisposable()
-    {
-        var output = EmitObjCRootedClass("MyLayer", "QuartzCore.CALayer");
-
-        var declLine = GetClassDeclarationLine(output, "MyLayer");
         Assert.DoesNotContain("IDisposable", declLine);
-    }
-
-    [Fact]
-    public void ObjCRooted_BoundaryClass_NoPayloadField()
-    {
-        var output = EmitObjCRootedClass("MyLayer", "QuartzCore.CALayer");
 
         var body = GetClassBody(output, "MyLayer");
         Assert.DoesNotContain("_payload", body);
         Assert.DoesNotContain("SwiftSafeHandle", body);
-    }
-
-    [Fact]
-    public void ObjCRooted_BoundaryClass_NoDispose()
-    {
-        var output = EmitObjCRootedClass("MyLayer", "QuartzCore.CALayer");
-
-        var body = GetClassBody(output, "MyLayer");
         Assert.DoesNotContain("public void Dispose()", body);
-    }
-
-    [Fact]
-    public void ObjCRooted_BoundaryClass_NoFinalizer()
-    {
-        var output = EmitObjCRootedClass("MyLayer", "QuartzCore.CALayer");
-
-        var body = GetClassBody(output, "MyLayer");
         Assert.DoesNotContain("~MyLayer()", body);
-    }
-
-    [Fact]
-    public void ObjCRooted_BoundaryClass_HasSwiftHandleViaHandle()
-    {
-        var output = EmitObjCRootedClass("MyLayer", "QuartzCore.CALayer");
-
-        var body = GetClassBody(output, "MyLayer");
         Assert.Contains("IntPtr ISwiftObject.SwiftHandle => Handle", body);
-    }
-
-    #endregion
-
-    #region Emission — Constructor
-
-    [Fact]
-    public void ObjCRooted_Constructor_ChainsViaSwiftHandle()
-    {
-        var output = EmitObjCRootedClass("MyLayer", "QuartzCore.CALayer");
-
-        var body = GetClassBody(output, "MyLayer");
-        // Private SwiftHandle constructor: base((ObjCRuntime.NativeHandle)handle.Handle)
         Assert.Contains("base((ObjCRuntime.NativeHandle)handle.Handle)", body);
-    }
-
-    [Fact]
-    public void ObjCRooted_Constructor_HasDangerousRelease()
-    {
-        var output = EmitObjCRootedClass("MyLayer", "QuartzCore.CALayer");
-
-        var body = GetClassBody(output, "MyLayer");
         Assert.Contains("DangerousRelease()", body);
-    }
-
-    [Fact]
-    public void ObjCRooted_Constructor_HasProtectedNativeHandleCtor()
-    {
-        var output = EmitObjCRootedClass("MyLayer", "QuartzCore.CALayer");
-
-        var body = GetClassBody(output, "MyLayer");
         Assert.Contains("protected MyLayer(ObjCRuntime.NativeHandle handle)", body);
         Assert.Contains("base(handle)", body);
-    }
 
-    #endregion
-
-    #region Emission — NewFromPayload
-
-    [Fact]
-    public void ObjCRooted_NewFromPayload_DirectHandle()
-    {
-        var output = EmitObjCRootedClass("MyLayer", "QuartzCore.CALayer");
-
-        var body = GetClassBody(output, "MyLayer");
-        // No buffer allocation/free — handle is passed directly
+        // Adopt the incoming handle or reuse its existing peer under the Apple bindings' lifetime.
+        Assert.Contains("NewFromPayload", body);
+        Assert.Contains("new MyLayer(new SwiftHandle(", body);
+        Assert.Contains("ObjCPeerFromPayload<MyLayer>", body);
         Assert.DoesNotContain("NativeMemory.Free", body);
         Assert.DoesNotContain("NativeMemory.Alloc", body);
-        Assert.Contains("NewFromPayload", body);
+        Assert.DoesNotContain("SwiftDisposeScope.TryRegister", body);
+
+        Assert.Contains("MarshalToSwift", body);
+        Assert.Contains("IntPtr selfPtr = global::Swift.Runtime.SwiftHandleGuard.GetLiveObjCHandle(this)", body);
+        Assert.DoesNotContain("DangerousAddRef", body);
+        Assert.DoesNotContain("_payload.DangerousGetHandle", body);
     }
 
     // The SDK-direct overload hazard, for the ObjC-rooted handle constructor: an int argument from a
     // sibling type in the binding's assembly must bind to the public numeric initializer.
-    [Theory]
-    [InlineData("long")]
-    [InlineData("double")]
-    [InlineData("nint")]
-    public void ObjCRooted_HandleConstructor_DoesNotCaptureIntArgumentFromSiblingType(string publicParameterType)
-    {
-        var output = EmitObjCRootedClass("MyLayer", "QuartzCore.CALayer");
-
-        Assert.Equal(publicParameterType,
-            HandleConstructorOverloadProbe.BindIntArgumentFromSiblingType(output, "MyLayer", publicParameterType));
-    }
-
     [Fact]
-    public void ObjCRooted_NewFromPayload_WrapsViaSwiftHandle()
+    public void ObjCRooted_HandleConstructor_DoesNotCaptureIntArgumentFromSiblingType()
     {
         var output = EmitObjCRootedClass("MyLayer", "QuartzCore.CALayer");
 
-        var body = GetClassBody(output, "MyLayer");
-        // The construction branch still goes through SwiftHandle → base(NativeHandle); only the
-        // parameter it wraps moved into the peer-reuse lambda.
-        Assert.Contains("new SwiftHandle(", body);
-        Assert.Contains("new MyLayer(new SwiftHandle(", body);
-    }
-
-    [Fact]
-    public void ObjCRooted_NewFromPayload_ReusesRegisteredManagedPeer()
-    {
-        var output = EmitObjCRootedClass("MyLayer", "QuartzCore.CALayer");
-
-        var body = GetClassBody(output, "MyLayer");
-        // The C# base is NSObject-derived, so the native object may have at most one managed
-        // peer. Construction must therefore be conditional on there being no peer already —
-        // routed through the runtime helper that consults the handle→peer map first and hands
-        // the incoming +1 back when it reuses one.
-        Assert.Contains("ObjCPeerFromPayload<MyLayer>", body);
-    }
-
-    [Fact]
-    public void ObjCRooted_NewFromPayload_DoesNotRegisterWithDisposeScope()
-    {
-        var output = EmitObjCRootedClass("MyLayer", "QuartzCore.CALayer");
-
-        var body = GetClassBody(output, "MyLayer");
-        // NSObject-derived peers are owned by the Apple bindings' lifetime, not by our
-        // SwiftDisposeScope — a reused peer especially must not be disposed by whoever
-        // happens to receive it from a callback.
-        Assert.DoesNotContain("SwiftDisposeScope.TryRegister", body);
+        var parameterTypes = new[] { "long", "double", "nint" };
+        HandleConstructorOverloadProbe.AssertIntArgumentsBindToPublicInitializers(output,
+            parameterTypes.Select(parameterType => ("MyLayer", parameterType)));
     }
 
     [Fact]
@@ -876,36 +768,10 @@ public class ClassObjCRootedTests
 
     #endregion
 
-    #region Emission — MarshalToSwift
-
-    [Fact]
-    public void ObjCRooted_MarshalToSwift_UsesHandle()
-    {
-        var output = EmitObjCRootedClass("MyLayer", "QuartzCore.CALayer");
-
-        var body = GetClassBody(output, "MyLayer");
-        Assert.Contains("MarshalToSwift", body);
-        Assert.Contains("IntPtr selfPtr = global::Swift.Runtime.SwiftHandleGuard.GetLiveObjCHandle(this)", body);
-    }
-
-    [Fact]
-    public void ObjCRooted_MarshalToSwift_NoSafeHandleAddRelease()
-    {
-        var output = EmitObjCRootedClass("MyLayer", "QuartzCore.CALayer");
-
-        var body = GetClassBody(output, "MyLayer");
-        Assert.DoesNotContain("DangerousAddRef", body);
-        // DangerousRelease is present (in constructor), but not in MarshalToSwift
-        // Check the MarshalToSwift section specifically doesn't have SafeHandle patterns
-        Assert.DoesNotContain("_payload.DangerousGetHandle", body);
-    }
-
-    #endregion
-
     #region Emission — Derived ObjC-Rooted Class
 
     [Fact]
-    public void ObjCRooted_DerivedClass_InheritsFromSwiftParent()
+    public void ObjCRooted_DerivedClass_InheritsNativeLifetimeThroughItsSwiftParent()
     {
         var parent = CreateObjCRootedClassDecl("AnimatedControl",
             superclassUsr: "c:objc(cs)UIControl",
@@ -920,42 +786,22 @@ public class ClassObjCRootedTests
         var childLine = GetClassDeclarationLine(output, "AnimatedButton");
         Assert.Contains("AnimatedControl", childLine);
         Assert.DoesNotContain("UIKit.UIControl", childLine);
-    }
-
-    [Fact]
-    public void ObjCRooted_DerivedClass_NoPayload()
-    {
-        var parent = CreateObjCRootedClassDecl("AnimatedControl",
-            superclassUsr: "c:objc(cs)UIControl",
-            superclassNames: new[] { "UIKit.UIControl" });
-        var child = CreateObjCRootedClassDecl("AnimatedButton",
-            superclassNames: new[] { "TestModule.AnimatedControl" });
-        child.ResolvedSuperclass = parent;
-
-        var output = EmitObjCRootedHierarchy(parent, child);
 
         var childBody = GetClassBody(output, "AnimatedButton");
         Assert.DoesNotContain("_payload", childBody);
         Assert.DoesNotContain("SwiftSafeHandle", childBody);
-    }
 
-    [Fact]
-    public void ObjCRooted_DerivedClass_NoDangerousRelease_InProtectedCtor()
-    {
-        var parent = CreateObjCRootedClassDecl("AnimatedControl",
-            superclassUsr: "c:objc(cs)UIControl",
-            superclassNames: new[] { "UIKit.UIControl" });
-        var child = CreateObjCRootedClassDecl("AnimatedButton",
-            superclassNames: new[] { "TestModule.AnimatedControl" });
-        child.ResolvedSuperclass = parent;
-
-        var output = EmitObjCRootedHierarchy(parent, child);
-
-        // Derived SwiftHandle ctor DOES have DangerousRelease (entry point)
-        var childBody = GetClassBody(output, "AnimatedButton");
+        // Adoption releases the incoming +1. The protected NativeHandle constructor is
+        // the separate lane used for chaining through the Swift hierarchy.
         Assert.Contains("DangerousRelease()", childBody);
-        // But the protected NativeHandle ctor should NOT
-        Assert.Contains("protected AnimatedButton(ObjCRuntime.NativeHandle handle)", childBody);
+        var childClass = Assert.Single(CSharpSyntaxTree.ParseText(output).GetRoot().DescendantNodes()
+            .OfType<ClassDeclarationSyntax>(), declaration => declaration.Identifier.ValueText == "AnimatedButton");
+        var chainingConstructor = Assert.Single(childClass.Members.OfType<ConstructorDeclarationSyntax>(),
+            constructor => constructor.Modifiers.Any(modifier => modifier.ValueText == "protected")
+                && constructor.ParameterList.Parameters.Count == 1
+                && constructor.ParameterList.Parameters[0].Type?.ToString() == "ObjCRuntime.NativeHandle");
+        Assert.NotNull(chainingConstructor.Body);
+        Assert.DoesNotContain("DangerousRelease", chainingConstructor.Body.ToString());
     }
 
     #endregion
@@ -1306,7 +1152,7 @@ public class ClassObjCRootedTests
         parent.Properties.Add(StringProperty("handle"));
         var child = CreateObjCRootedClassDecl("HookChild", superclassNames: new[] { "TestModule.HookBase" });
         child.ResolvedSuperclass = parent;
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var requirement = StringProperty("handle");
         var protocol = new ProtocolDecl
         {
@@ -1428,7 +1274,7 @@ public class ClassObjCRootedTests
         parent.Properties.Add(StringProperty("title"));
         var child = CreateObjCRootedClassDecl("TitleChild", superclassNames: new[] { "TestModule.TitleBase" });
         child.ResolvedSuperclass = parent;
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var requirement = StringProperty("title");
         var protocol = new ProtocolDecl
         {
@@ -1551,7 +1397,7 @@ public class ClassObjCRootedTests
     /// </summary>
     private static string EmitNonObjCRootedClass(ClassDecl classDecl, bool withSwiftString = false)
     {
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var testModule = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
 
         classDecl.ModuleDecl = moduleDecl;
@@ -1727,7 +1573,7 @@ public class ClassObjCRootedTests
 
     private static string EmitSingleObjCRootedClass(ClassDecl classDecl, TypeRecord? extraBridgeRecord = null, bool withSwiftString = false)
     {
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var testModule = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
         if (extraBridgeRecord != null)
             testModule.RegisterType(extraBridgeRecord.SwiftTypeName, extraBridgeRecord);
@@ -1781,7 +1627,7 @@ public class ClassObjCRootedTests
     /// </summary>
     private static string EmitObjCRootedHierarchy(ClassDecl parent, ClassDecl child, bool withSwiftString = false)
     {
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var testModule = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
 
         foreach (var cls in new[] { parent, child })
@@ -1832,21 +1678,6 @@ public class ClassObjCRootedTests
         }
 
         return csStringWriter.ToString();
-    }
-
-    private static ModuleDecl CreateModuleDecl(string name)
-    {
-        return new ModuleDecl
-        {
-            Name = name,
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>(),
-            Types = new List<TypeDecl>(),
-            Dependencies = new List<string>(),
-            Protocols = new List<ProtocolDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null
-        };
     }
 
     private static string GetClassDeclarationLine(string output, string className)

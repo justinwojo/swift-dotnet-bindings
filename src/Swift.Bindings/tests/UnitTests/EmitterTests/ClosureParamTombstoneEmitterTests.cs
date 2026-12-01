@@ -22,7 +22,7 @@ public class ClosureParamTombstoneEmitterTests
     public void IsEligible_ClassMethodWithUnsupportedClosureParam_True()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Registry", moduleDecl);
         var method = CreateMethod("register", classDecl, moduleDecl);
         method.CSSignature.Add(CreateArg("decoder", BuildUnsupportedClosure(), moduleDecl));
@@ -34,7 +34,7 @@ public class ClosureParamTombstoneEmitterTests
     public void IsEligible_ClassConstructor_True()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("DataLoader", moduleDecl);
         var ctor = CreateConstructor(classDecl, moduleDecl);
         ctor.CSSignature.Add(CreateArg("transform", BuildUnsupportedClosure(), moduleDecl));
@@ -46,7 +46,7 @@ public class ClosureParamTombstoneEmitterTests
     public void IsEligible_FreeFunction_True()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var method = CreateModuleMethod("makeImageDecoder", moduleDecl);
         method.CSSignature.Add(CreateArg("closure", BuildUnsupportedClosure(), moduleDecl));
 
@@ -57,7 +57,7 @@ public class ClosureParamTombstoneEmitterTests
     public void IsEligible_StaticMethod_True()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Registry", moduleDecl);
         var method = CreateMethod("registerStatic", classDecl, moduleDecl, isStatic: true);
         method.CSSignature.Add(CreateArg("decoder", BuildUnsupportedClosure(), moduleDecl));
@@ -69,7 +69,7 @@ public class ClosureParamTombstoneEmitterTests
     public void IsEligible_Accessor_False()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Registry", moduleDecl);
         var method = CreateMethod("get", classDecl, moduleDecl);
         method.IsAccessor = true;
@@ -82,7 +82,7 @@ public class ClosureParamTombstoneEmitterTests
     public void IsEligible_AsyncMethod_False()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Registry", moduleDecl);
         var method = CreateMethod("registerAsync", classDecl, moduleDecl);
         method.IsAsync = true;
@@ -95,7 +95,7 @@ public class ClosureParamTombstoneEmitterTests
     public void IsEligible_MutatingMethod_False()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Registry", moduleDecl);
         var method = CreateMethod("mutate", classDecl, moduleDecl);
         method.IsMutating = true;
@@ -114,7 +114,7 @@ public class ClosureParamTombstoneEmitterTests
         // deliberate surface choice — a value type whose init only ever throws is a worse
         // consumer experience than an honestly-absent init — not as a compiler limit.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var structDecl = CreateStructDecl("Anonymous", moduleDecl);
         var ctor = new MethodDecl
         {
@@ -150,7 +150,7 @@ public class ClosureParamTombstoneEmitterTests
     public void IsEligible_ForeignModuleParameterType_False()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Registry", moduleDecl);
         var method = CreateMethod("register", classDecl, moduleDecl);
         method.CSSignature.Add(CreateArg("decoder", BuildUnsupportedClosure(), moduleDecl));
@@ -165,7 +165,7 @@ public class ClosureParamTombstoneEmitterTests
         // A foreign type buried in a container is rendered into the signature just as
         // plainly as a bare one, so the walk has to recurse.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Registry", moduleDecl);
         var method = CreateMethod("register", classDecl, moduleDecl);
         method.CSSignature.Add(CreateArg("decoder", BuildUnsupportedClosure(), moduleDecl));
@@ -181,7 +181,7 @@ public class ClosureParamTombstoneEmitterTests
     public void IsEligible_ForeignModuleReturnType_False()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Registry", moduleDecl);
         var method = CreateMethod("register", classDecl, moduleDecl);
         method.CSSignature[0] = CreateArg("", new NamedTypeSpec("OtherModule.Session"), moduleDecl);
@@ -201,7 +201,7 @@ public class ClosureParamTombstoneEmitterTests
     public void IsEligible_ReachableModuleParameterType_True(string typeName)
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Registry", moduleDecl);
         var method = CreateMethod("register", classDecl, moduleDecl);
         method.CSSignature.Add(CreateArg("decoder", BuildUnsupportedClosure(), moduleDecl));
@@ -217,7 +217,7 @@ public class ClosureParamTombstoneEmitterTests
         // foreign type inside it is never rendered and must not disqualify the tombstone —
         // otherwise the guard would swallow the very members the tombstone exists for.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Registry", moduleDecl);
         var method = CreateMethod("register", classDecl, moduleDecl);
 
@@ -233,7 +233,7 @@ public class ClosureParamTombstoneEmitterTests
     {
         // A supported closure or no closure means no tombstone needed.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Registry", moduleDecl);
         var method = CreateMethod("plain", classDecl, moduleDecl);
         method.CSSignature.Add(CreateArg("name", new NamedTypeSpec("Swift.String"), moduleDecl));
@@ -246,7 +246,7 @@ public class ClosureParamTombstoneEmitterTests
     {
         // Method-own generic parameters complicate signature emission and are out of v1 scope.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Registry", moduleDecl);
         var method = CreateMethod("registerT", classDecl, moduleDecl);
         method.GenericParameters.Add(new GenericArgumentDecl(
@@ -260,10 +260,10 @@ public class ClosureParamTombstoneEmitterTests
     }
 
     [Fact]
-    public void Emit_ClassMethod_WritesObsoleteSB0005AndUnsupportedSwiftType()
+    public void Emit_ClassMethod_ProvidesAnInstanceTombstoneAndActionableDiagnostic()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Registry", moduleDecl);
         var method = CreateMethod("register", classDecl, moduleDecl);
         method.CSSignature.Add(CreateArg("decoder", BuildUnsupportedClosure(), moduleDecl));
@@ -275,29 +275,21 @@ public class ClosureParamTombstoneEmitterTests
         Assert.Contains("DiagnosticId = \"SB0005\"", output);
         Assert.Contains("object? decoder", output);
         Assert.Contains("throw new global::System.NotSupportedException", output);
-    }
-
-    [Fact]
-    public void Emit_ClassMethod_NotStatic()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
-        var classDecl = CreateClassDecl("Registry", moduleDecl);
-        var method = CreateMethod("register", classDecl, moduleDecl);
-        method.CSSignature.Add(CreateArg("decoder", BuildUnsupportedClosure(), moduleDecl));
-        method.IsClosureParamTombstone = true;
-
-        var output = EmitTombstone(method, typeDatabase);
 
         Assert.Contains("public void Register", output);
         Assert.DoesNotContain("public static void Register", output);
+
+        Assert.Contains("exposed for visibility only", output);
+        Assert.Contains("cannot be invoked", output);
+
+        Assert.Contains("UrlFormat = \"https://github.com/justinwojo/swift-dotnet-bindings/wiki/Troubleshooting\"", output);
     }
 
     [Fact]
     public void Emit_StaticMethod_IsStatic()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Registry", moduleDecl);
         var method = CreateMethod("registerStatic", classDecl, moduleDecl, isStatic: true);
         method.CSSignature.Add(CreateArg("decoder", BuildUnsupportedClosure(), moduleDecl));
@@ -312,7 +304,7 @@ public class ClosureParamTombstoneEmitterTests
     public void Emit_FreeFunction_IsStatic()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var method = CreateModuleMethod("makeImageDecoder", moduleDecl);
         method.CSSignature.Add(CreateArg("closure", BuildUnsupportedClosure(), moduleDecl));
         method.IsClosureParamTombstone = true;
@@ -327,7 +319,7 @@ public class ClosureParamTombstoneEmitterTests
     public void Emit_Constructor_NoSuperclassWritesNoBaseChain()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("DataLoader", moduleDecl);
         var ctor = CreateConstructor(classDecl, moduleDecl);
         ctor.CSSignature.Add(CreateArg("transform", BuildUnsupportedClosure(), moduleDecl));
@@ -344,7 +336,7 @@ public class ClosureParamTombstoneEmitterTests
     public void Emit_Constructor_WithSuperclassWritesBaseChain()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var baseClass = CreateClassDecl("LoaderBase", moduleDecl);
         var classDecl = CreateClassDecl("DataLoader", moduleDecl);
         classDecl.ResolvedSuperclass = baseClass;
@@ -364,7 +356,7 @@ public class ClosureParamTombstoneEmitterTests
         // unsupported closure initializer. Its base exposes NativeHandle/SwiftHandle
         // constructors, not the sentinel used by pure-Swift inheritance.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var baseClass = CreateClassDecl("ObjCEventPlugin", moduleDecl);
         baseClass.IsObjCRooted = true;
         var classDecl = CreateClassDecl("ObjCBlockPlugin", moduleDecl);
@@ -387,7 +379,7 @@ public class ClosureParamTombstoneEmitterTests
     {
         // A param mix: Swift.String + unsupported closure → string + object?.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Registry", moduleDecl);
         var method = CreateMethod("register", classDecl, moduleDecl);
         method.CSSignature.Add(CreateArg("name", new NamedTypeSpec("Swift.String"), moduleDecl));
@@ -401,37 +393,6 @@ public class ClosureParamTombstoneEmitterTests
     }
 
     [Fact]
-    public void Emit_ThrowMessageContainsExposedForVisibilityHint()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
-        var classDecl = CreateClassDecl("Registry", moduleDecl);
-        var method = CreateMethod("register", classDecl, moduleDecl);
-        method.CSSignature.Add(CreateArg("decoder", BuildUnsupportedClosure(), moduleDecl));
-        method.IsClosureParamTombstone = true;
-
-        var output = EmitTombstone(method, typeDatabase);
-
-        Assert.Contains("exposed for visibility only", output);
-        Assert.Contains("cannot be invoked", output);
-    }
-
-    [Fact]
-    public void Emit_UrlFormatWiresWikiTroubleshooting()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
-        var classDecl = CreateClassDecl("Registry", moduleDecl);
-        var method = CreateMethod("register", classDecl, moduleDecl);
-        method.CSSignature.Add(CreateArg("decoder", BuildUnsupportedClosure(), moduleDecl));
-        method.IsClosureParamTombstone = true;
-
-        var output = EmitTombstone(method, typeDatabase);
-
-        Assert.Contains("UrlFormat = \"https://github.com/justinwojo/swift-dotnet-bindings/wiki/Troubleshooting\"", output);
-    }
-
-    [Fact]
     public void Emit_ExistentialParamOwnedByAnotherModule_QualifiesInterfaceName()
     {
         // A tombstone still renders every non-closure parameter with its real projected type, so an
@@ -439,7 +400,7 @@ public class ClosureParamTombstoneEmitterTests
         // using for a sibling binding's namespace, and a bare interface name resolves to nothing in
         // the consuming assembly.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Registry", moduleDecl);
         var method = CreateMethod("register", classDecl, moduleDecl);
         method.CSSignature.Add(CreateArg("decoder", BuildUnsupportedClosure(), moduleDecl));
@@ -460,7 +421,7 @@ public class ClosureParamTombstoneEmitterTests
         // The paired control: the interface lives in the file being emitted, so qualifying it would
         // name the namespace the file is already inside.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Registry", moduleDecl);
         var method = CreateMethod("register", classDecl, moduleDecl);
         method.CSSignature.Add(CreateArg("decoder", BuildUnsupportedClosure(), moduleDecl));
@@ -484,7 +445,7 @@ public class ClosureParamTombstoneEmitterTests
         // places the emitted interface in a sibling namespace. The name still has to be qualified,
         // because "which module owns the C# type" is decided by the record, not the Swift spelling.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Registry", moduleDecl);
         var method = CreateMethod("register", classDecl, moduleDecl);
         method.CSSignature.Add(CreateArg("decoder", BuildUnsupportedClosure(), moduleDecl));
@@ -513,7 +474,7 @@ public class ClosureParamTombstoneEmitterTests
         // generated C#. Verify the key collapses unsupported closure params to
         // `object?` when IsClosureParamTombstone is set.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Collision", moduleDecl);
 
         var voidVoidClosure = BuildUnsupportedClosure();
@@ -548,7 +509,7 @@ public class ClosureParamTombstoneEmitterTests
         // dedup behavior). Catches a regression where the tombstone branch
         // accidentally fires for non-tombstoned methods.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("NoTombstone", moduleDecl);
 
         var voidVoidClosure = BuildUnsupportedClosure();
@@ -583,7 +544,7 @@ public class ClosureParamTombstoneEmitterTests
         // while the loop dedups on the object?-collapsed shape, silently missing the
         // collision the pre-reservation exists to catch (declaration-order regression).
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Collision", moduleDecl);
 
         // Pre-pass view: field still false (loop hasn't run), tombstone view requested explicitly.
@@ -619,7 +580,7 @@ public class ClosureParamTombstoneEmitterTests
         // sibling classifies as non-emitting and drops out of the partition.
         var typeDatabase = CreateTypeDatabase();
         var pipeline = new MemberValidationPipeline(typeDatabase);
-        var moduleDecl = CreateModuleDecl();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var classDecl = CreateClassDecl("Worker", moduleDecl);
 
         // Emitting: process(_ n: Int32) -> String. One param keeps parameterCount > 0, so the
@@ -669,21 +630,6 @@ public class ClosureParamTombstoneEmitterTests
         var env = new MethodEnvironment(method, typeDatabase);
         ClosureParamTombstoneEmitter.Emit(csWriter, env);
         return sw.ToString();
-    }
-
-    private static ModuleDecl CreateModuleDecl()
-    {
-        return new ModuleDecl
-        {
-            Name = "TestModule",
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>(),
-            Types = new List<TypeDecl>(),
-            Dependencies = new List<string>(),
-            Protocols = new List<ProtocolDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null
-        };
     }
 
     private static ClassDecl CreateClassDecl(string name, ModuleDecl moduleDecl)

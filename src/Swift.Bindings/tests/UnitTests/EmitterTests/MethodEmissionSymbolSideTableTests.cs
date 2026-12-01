@@ -32,48 +32,21 @@ public class MethodEmissionSymbolSideTableTests
     // ==================== MethodEnvironment.EmissionSymbol / PromoteSymbol ====================
 
     [Fact]
-    public void EmissionSymbol_DefaultsToDeclMangledName()
+    public void PromoteSymbol_CanRestoreThePriorSymbolWithoutMutatingTheDeclaration()
     {
-        var env = NewEnv(Method());
-        Assert.Equal(Silgen, env.EmissionSymbol);
-    }
-
-    [Fact]
-    public void PromoteSymbol_SetsEmissionSymbol_AndReturnsPreviousValue()
-    {
-        var env = NewEnv(Method());
-
-        var previous = env.PromoteSymbol("SBW_TestModule_foo_promoted");
-
-        Assert.Equal(Silgen, previous);
-        Assert.Equal("SBW_TestModule_foo_promoted", env.EmissionSymbol);
-    }
-
-    [Fact]
-    public void PromoteSymbol_DoesNotMutateDeclMangledName()
-    {
-        // The core AF13 invariant: promotion is emission-scoped state, never an in-place
-        // rewrite of the parser's silgen symbol on the shared decl.
         var method = Method();
         var env = NewEnv(method);
-
-        env.PromoteSymbol("SBW_TestModule_foo_promoted");
-
-        Assert.Equal(Silgen, method.MangledName);
-    }
-
-    [Fact]
-    public void PromoteSymbol_RoundTrip_RestoresViaReturnedPrevious()
-    {
-        // The former "save MangledName, mutate, restore on fallback" protocol becomes a local
-        // value round-trip with no shared-decl mutation: promote optimistically, then restore.
-        var env = NewEnv(Method());
-
-        var saved = env.PromoteSymbol("SBW_optimistic");
-        Assert.Equal("SBW_optimistic", env.EmissionSymbol);
-
-        env.PromoteSymbol(saved);
         Assert.Equal(Silgen, env.EmissionSymbol);
+
+        const string wrapper = "SBW_TestModule_foo_promoted";
+        var previous = env.PromoteSymbol(wrapper);
+        Assert.Equal(Silgen, previous);
+        Assert.Equal(wrapper, env.EmissionSymbol);
+        Assert.Equal(Silgen, method.MangledName);
+
+        Assert.Equal(wrapper, env.PromoteSymbol(previous));
+        Assert.Equal(Silgen, env.EmissionSymbol);
+        Assert.Equal(Silgen, method.MangledName);
     }
 
     [Fact]

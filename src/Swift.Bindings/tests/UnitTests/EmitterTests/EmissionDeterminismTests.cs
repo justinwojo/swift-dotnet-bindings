@@ -5,7 +5,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -20,7 +19,7 @@ namespace BindingsGeneration.Tests;
 ///
 /// <para>These run the whole <see cref="StringEmitter.EmitModule"/> path (pre-passes, handler tree,
 /// namespace qualification, the file-per-type split, the manifest/surface writers and the Swift
-/// wrapper file) into a scratch directory, twice, <b>in one process</b>. In-process is the mode
+/// wrapper file) into fresh scratch directories, <b>in one process</b>. In-process is the mode
 /// that matters: a two-process CLI double-run cannot see leftover static or <c>AsyncLocal</c>
 /// state bleeding from one emission into the next, which is exactly what a re-emission loop
 /// living inside a single generator run would hit.</para>
@@ -38,49 +37,24 @@ public class EmissionDeterminismTests : IDisposable
     }
 
     [Fact]
-    public void EmitModule_RunTwiceInProcess_ProducesByteIdenticalOutputSet()
+    public void EmitModule_RepeatedInputsProduceIdenticalOutputBeforeAndAfterAnInterveningModule()
     {
         var first = EmitFixtureModule();
-        var second = EmitFixtureModule();
-
-        AssertOutputSetsIdentical(first, second);
-    }
-
-    /// <summary>
-    /// The harsher shape: a different module is emitted between the two runs, so any static or
-    /// <c>AsyncLocal</c> registry that accumulates across emissions (rather than being rebuilt per
-    /// module) carries foreign state into the second run. A plain back-to-back double-emit can miss
-    /// that when the leaked state happens to be a no-op for the same inputs.
-    /// </summary>
-    [Fact]
-    public void EmitModule_RunTwiceAcrossAnInterveningModule_ProducesByteIdenticalOutputSet()
-    {
-        var first = EmitFixtureModule();
+        var consecutive = EmitFixtureModule();
         EmitFixtureModule(moduleName: "InterveningModule");
-        var second = EmitFixtureModule();
+        var afterIntervening = EmitFixtureModule();
 
-        AssertOutputSetsIdentical(first, second);
-    }
+        AssertOutputSetsIdentical(first, consecutive, "consecutive renders");
+        AssertOutputSetsIdentical(first, afterIntervening, "after rendering a different module");
 
-    /// <summary>
-    /// Guards the two tests above from passing vacuously. Byte-identity over an empty or trivial
-    /// output set proves nothing, so assert the fixture really did drive the machinery whose
-    /// ordering and name allocation is the plausible nondeterminism source: a protocol (proxy +
-    /// witness dispatch), generics, closures, async, and enough members to make collision-suffix
-    /// allocation and dedup registries matter.
-    /// </summary>
-    [Fact]
-    public void FixtureModule_ExercisesTheMachineryTheDeterminismGateDependsOn()
-    {
-        var output = EmitFixtureModule();
-
-        var combinedCSharp = string.Concat(output
+        // Ensure the comparison exercises proxies, imports, async wrappers and name allocation.
+        var combinedCSharp = string.Concat(first
             .Where(f => f.Key.EndsWith(".cs", StringComparison.Ordinal))
             .OrderBy(f => f.Key, StringComparer.Ordinal)
             .Select(f => f.Value));
-        var wrapper = output.Single(f => f.Key.EndsWith(".Wrapper.swift", StringComparison.Ordinal)).Value;
+        var wrapper = first.Single(f => f.Key.EndsWith(".Wrapper.swift", StringComparison.Ordinal)).Value;
 
-        Assert.True(output.Count >= 3, $"expected a multi-file output set, got {output.Count}");
+        Assert.True(first.Count >= 3, $"expected a multi-file output set, got {first.Count}");
         Assert.True(combinedCSharp.Length > 4000, $"C# output is too small to be meaningful ({combinedCSharp.Length} chars)");
         Assert.True(wrapper.Length > 500, $"Swift wrapper is too small to be meaningful ({wrapper.Length} chars)");
 
@@ -140,11 +114,12 @@ public class EmissionDeterminismTests : IDisposable
     }
 
     private static void AssertOutputSetsIdentical(
-        Dictionary<string, string> first, Dictionary<string, string> second)
+        Dictionary<string, string> first, Dictionary<string, string> second, string scenario)
     {
-        Assert.Equal(
-            first.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray(),
-            second.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray());
+        var expectedNames = first.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray();
+        var actualNames = second.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray();
+        Assert.True(expectedNames.SequenceEqual(actualNames, StringComparer.Ordinal),
+            $"{scenario}: expected files [{string.Join(", ", expectedNames)}], got [{string.Join(", ", actualNames)}]");
 
         foreach (var name in first.Keys.OrderBy(k => k, StringComparer.Ordinal))
         {
@@ -152,7 +127,7 @@ public class EmissionDeterminismTests : IDisposable
                 continue;
 
             Assert.Fail(
-                $"'{name}' differs between two emissions of the same inputs.{Environment.NewLine}" +
+                $"{scenario}: '{name}' differs between emissions.{Environment.NewLine}" +
                 DescribeFirstDifference(first[name], second[name]));
         }
     }

@@ -197,58 +197,33 @@ public class AbiSafetyTests
     // WrapperValidation.cs `InlineSize.Value > 16`). Literals are deliberate — referencing the
     // AbiSizeLimits constant here would move with any drift and make the pin tautological.
 
-    [Fact]
-    public void RequiresCdeclForAbiSafety_FrozenIntegerStructParam_Exactly16Bytes_ReturnsFalse()
+    [Theory]
+    [InlineData(16, false)]
+    [InlineData(17, true)]
+    public void RequiresCdeclForAbiSafety_FrozenIntegerStructParam_TwoRegisterBoundary(int size, bool expected)
     {
-        // InlineSize == MaxParamSize (16) → still ≤ limit → direct CallConvSwift.
         var (moduleDecl, typeDb) = CreateTestEnvironmentWithTypeRecord(
-            "TestModule.ParamAt16", new TypeRecord
+            "TestModule.BoundaryParam", new TypeRecord
             {
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", "ParamAt16"),
-                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.ParamAt16"),
+                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", "BoundaryParam"),
+                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.BoundaryParam"),
                 MetadataAccessor = "$sMa",
                 Flags = TypeRecordFlags.Frozen,
                 Kind = TypeRecordKind.Struct,
-                InlineSize = 16
+                InlineSize = size
             });
         typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
 
         var parentDecl = CreateClassDecl("MyType", moduleDecl);
         var method = CreateMethodWithParam("setData",
-            new NamedTypeSpec("TestModule.ParamAt16"), "data", parentDecl, moduleDecl);
+            new NamedTypeSpec("TestModule.BoundaryParam"), "data", parentDecl, moduleDecl);
         var env = new MethodEnvironment(method, typeDb);
 
-        Assert.False(WrapperValidation.RequiresCdeclForAbiSafety(env));
+        Assert.Equal(expected, WrapperValidation.RequiresCdeclForAbiSafety(env));
     }
 
     [Fact]
-    public void RequiresCdeclForAbiSafety_FrozenIntegerStructParam_Exactly17Bytes_ReturnsTrue()
-    {
-        // InlineSize == MaxParamSize + 1 (17) → first size over the limit → @_cdecl wrapper.
-        // If MaxParamSize ever drifts to 17..23 this flips to false and fails — the threshold is
-        // pinned at exactly 16.
-        var (moduleDecl, typeDb) = CreateTestEnvironmentWithTypeRecord(
-            "TestModule.ParamAt17", new TypeRecord
-            {
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", "ParamAt17"),
-                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.ParamAt17"),
-                MetadataAccessor = "$sMa",
-                Flags = TypeRecordFlags.Frozen,
-                Kind = TypeRecordKind.Struct,
-                InlineSize = 17
-            });
-        typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
-
-        var parentDecl = CreateClassDecl("MyType", moduleDecl);
-        var method = CreateMethodWithParam("setData",
-            new NamedTypeSpec("TestModule.ParamAt17"), "data", parentDecl, moduleDecl);
-        var env = new MethodEnvironment(method, typeDb);
-
-        Assert.True(WrapperValidation.RequiresCdeclForAbiSafety(env));
-    }
-
-    [Fact]
-    public void RequiresCdeclForAbiSafety_LargeSystemFrozenStruct_CBridging_ReturnsFalse()
+    public void CBridgedCGRect_UsesTheDirectAbiForParametersAndReturns()
     {
         // C-bridging module system frozen struct (CGRect = 32 bytes from CoreGraphics)
         // → pure C struct with well-defined register layout → CallConvSwift safe at any size.
@@ -263,6 +238,14 @@ public class AbiSafetyTests
                 Kind = TypeRecordKind.Struct,
                 InlineSize = 32
             }, moduleName: "CoreGraphics");
+
+        var rect = new NamedTypeSpec("CoreGraphics.CGRect");
+        var parent = CreateClassDecl("MyType", moduleDecl);
+        var parameterEnvironment = new MethodEnvironment(CreateMethod("test", parent, moduleDecl), typeDb);
+        Assert.False(WrapperValidation.IsParamTypeCdeclRequired(rect, parameterEnvironment),
+            "CoreGraphics.CGRect parameter");
+        Assert.False(WrapperValidation.IsReturnTypeCdeclRequired(rect, typeDb), "CoreGraphics.CGRect return");
+
         typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
 
         var parentDecl = CreateClassDecl("MyType", moduleDecl);
@@ -1064,62 +1047,33 @@ public class AbiSafetyTests
     // (IsSelfTypeCdeclRequired, WrapperValidation.cs `InlineSize.Value > 8`). Literals are deliberate —
     // referencing the AbiSizeLimits constant would move with any drift and make the pin tautological.
 
-    [Fact]
-    public void RequiresCdeclForAbiSafety_FrozenStructSelf_Exactly8Bytes_InstanceMethod_ReturnsFalse()
+    [Theory]
+    [InlineData(8, false)]
+    [InlineData(9, true)]
+    public void RequiresCdeclForAbiSafety_FrozenStructSelf_OneRegisterBoundary(int size, bool expected)
     {
-        // self InlineSize == MaxSelfSize (8) → fits one SwiftSelf<T> register → direct CallConvSwift.
         var (moduleDecl, typeDb) = CreateTestEnvironment();
         typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
 
-        var structName = SwiftTypeName.FromModuleQualifiedName("TestModule.SelfAt8");
+        var structName = SwiftTypeName.FromModuleQualifiedName("TestModule.BoundarySelf");
         var testModule = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
         testModule.RegisterType(structName, new TypeRecord
         {
-            CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", "SelfAt8"),
+            CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", "BoundarySelf"),
             SwiftTypeName = structName,
             MetadataAccessor = "$sMa",
             Flags = TypeRecordFlags.Frozen,
             Kind = TypeRecordKind.Struct,
-            InlineSize = 8
+            InlineSize = size
         });
         typeDb.AddModuleDatabase(testModule);
 
-        var parentDecl = CreateStructDecl("SelfAt8", moduleDecl);
+        var parentDecl = CreateStructDecl("BoundarySelf", moduleDecl);
         parentDecl.SwiftTypeName = structName;
         var method = CreateMethod("selfValue", parentDecl, moduleDecl);
         var env = new MethodEnvironment(method, typeDb);
 
-        Assert.False(WrapperValidation.RequiresCdeclForAbiSafety(env));
-    }
-
-    [Fact]
-    public void RequiresCdeclForAbiSafety_FrozenStructSelf_Exactly9Bytes_InstanceMethod_ReturnsTrue()
-    {
-        // self InlineSize == MaxSelfSize + 1 (9) → first size that spills SwiftSelf<T> across
-        // registers → @_cdecl wrapper. If MaxSelfSize ever drifts to 9..23 this flips to false and
-        // fails — the threshold is pinned at exactly 8.
-        var (moduleDecl, typeDb) = CreateTestEnvironment();
-        typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
-
-        var structName = SwiftTypeName.FromModuleQualifiedName("TestModule.SelfAt9");
-        var testModule = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
-        testModule.RegisterType(structName, new TypeRecord
-        {
-            CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", "SelfAt9"),
-            SwiftTypeName = structName,
-            MetadataAccessor = "$sMa",
-            Flags = TypeRecordFlags.Frozen,
-            Kind = TypeRecordKind.Struct,
-            InlineSize = 9
-        });
-        typeDb.AddModuleDatabase(testModule);
-
-        var parentDecl = CreateStructDecl("SelfAt9", moduleDecl);
-        parentDecl.SwiftTypeName = structName;
-        var method = CreateMethod("selfValue", parentDecl, moduleDecl);
-        var env = new MethodEnvironment(method, typeDb);
-
-        Assert.True(WrapperValidation.RequiresCdeclForAbiSafety(env));
+        Assert.Equal(expected, WrapperValidation.RequiresCdeclForAbiSafety(env));
     }
 
     [Fact]
@@ -1734,15 +1688,18 @@ public class AbiSafetyTests
     }
 
     [Fact]
-    public void IsParamTypeCdeclRequired_StringParam_ReturnsTrue()
+    public void SwiftString_RequiresCdeclInBothParameterAndReturnPositions()
     {
-        // String = 16 bytes → multi-register → @_cdecl required
+        // Swift.String is a 16-byte, multi-register struct outside the C-bridging module exceptions.
         var (moduleDecl, typeDb) = CreateTestEnvironment();
         var parentDecl = CreateClassDecl("MyType", moduleDecl);
         var method = CreateMethod("test", parentDecl, moduleDecl);
         var env = new MethodEnvironment(method, typeDb);
 
-        Assert.True(WrapperValidation.IsParamTypeCdeclRequired(new NamedTypeSpec("Swift.String"), env));
+        Assert.True(WrapperValidation.IsParamTypeCdeclRequired(new NamedTypeSpec("Swift.String"), env),
+            "Swift.String parameter");
+        Assert.True(WrapperValidation.IsReturnTypeCdeclRequired(new NamedTypeSpec("Swift.String"), typeDb),
+            "Swift.String return");
     }
 
     [Fact]
@@ -1900,16 +1857,6 @@ public class AbiSafetyTests
     }
 
     [Fact]
-    public void IsReturnTypeCdeclRequired_StringReturn_ReturnsTrue()
-    {
-        // String = 16 bytes, system frozen struct with RequiresMemoryManagement
-        // Returned by value as SwiftString.Buffer — Mono JIT SIGSEGV with CallConvSwift
-        var (_, typeDb) = CreateTestEnvironment();
-
-        Assert.True(WrapperValidation.IsReturnTypeCdeclRequired(new NamedTypeSpec("Swift.String"), typeDb));
-    }
-
-    [Fact]
     public void IsReturnTypeCdeclRequired_SmallSystemFrozenStruct_ReturnsFalse()
     {
         // System frozen struct ≤ 8 bytes (Swift.Int = 8 bytes) → single register → safe
@@ -2031,27 +1978,6 @@ public class AbiSafetyTests
     }
 
     [Fact]
-    public void IsParamTypeCdeclRequired_CBridgingStruct32Bytes_ReturnsFalse()
-    {
-        // CGRect (32 bytes) from CoreGraphics → C-bridging module → safe at any size
-        var (moduleDecl, typeDb) = CreateTestEnvironmentWithTypeRecord(
-            "CoreGraphics.CGRect", new TypeRecord
-            {
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("CoreGraphics", "CGRect"),
-                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("CoreGraphics.CGRect"),
-                MetadataAccessor = "$sMa",
-                Flags = TypeRecordFlags.Frozen,
-                Kind = TypeRecordKind.Struct,
-                InlineSize = 32
-            }, moduleName: "CoreGraphics");
-        var parentDecl = CreateClassDecl("MyType", moduleDecl);
-        var method = CreateMethod("test", parentDecl, moduleDecl);
-        var env = new MethodEnvironment(method, typeDb);
-
-        Assert.False(WrapperValidation.IsParamTypeCdeclRequired(new NamedTypeSpec("CoreGraphics.CGRect"), env));
-    }
-
-    [Fact]
     public void IsParamTypeCdeclRequired_SimdStruct64Bytes_ReturnsFalse()
     {
         // simd_float4x4 (64 bytes) from simd module → C-bridging → safe
@@ -2070,46 +1996,6 @@ public class AbiSafetyTests
         var env = new MethodEnvironment(method, typeDb);
 
         Assert.False(WrapperValidation.IsParamTypeCdeclRequired(new NamedTypeSpec("simd.simd_float4x4"), env));
-    }
-
-    [Fact]
-    public void IsReturnTypeCdeclRequired_CBridgingStruct32Bytes_ReturnsFalse()
-    {
-        // CGRect return (32 bytes) from CoreGraphics → safe
-        var (_, typeDb) = CreateTestEnvironmentWithTypeRecord(
-            "CoreGraphics.CGRect", new TypeRecord
-            {
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("CoreGraphics", "CGRect"),
-                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("CoreGraphics.CGRect"),
-                MetadataAccessor = "$sMa",
-                Flags = TypeRecordFlags.Frozen,
-                Kind = TypeRecordKind.Struct,
-                InlineSize = 32
-            }, moduleName: "CoreGraphics");
-
-        Assert.False(WrapperValidation.IsReturnTypeCdeclRequired(new NamedTypeSpec("CoreGraphics.CGRect"), typeDb));
-    }
-
-    [Fact]
-    public void IsParamTypeCdeclRequired_SwiftModuleStruct16Bytes_StillReturnsTrue()
-    {
-        // Swift.String (16 bytes) from Swift module → NOT C-bridging → still requires @_cdecl
-        // Ensures the relaxation is targeted to C-bridging modules only
-        var (moduleDecl, typeDb) = CreateTestEnvironment();
-        var parentDecl = CreateClassDecl("MyType", moduleDecl);
-        var method = CreateMethod("test", parentDecl, moduleDecl);
-        var env = new MethodEnvironment(method, typeDb);
-
-        Assert.True(WrapperValidation.IsParamTypeCdeclRequired(new NamedTypeSpec("Swift.String"), env));
-    }
-
-    [Fact]
-    public void IsReturnTypeCdeclRequired_SwiftModuleStruct16Bytes_StillReturnsTrue()
-    {
-        // Swift.String return (16 bytes) from Swift module → NOT C-bridging → still requires @_cdecl
-        var (_, typeDb) = CreateTestEnvironment();
-
-        Assert.True(WrapperValidation.IsReturnTypeCdeclRequired(new NamedTypeSpec("Swift.String"), typeDb));
     }
 
     #endregion
@@ -2692,7 +2578,7 @@ public class AbiSafetyTests
     }
 
     [Fact]
-    public void UnmitigatedNonBlittable_NoWrapperWithNonBlittableParam_ReturnsTrue()
+    public void UncallableInternalDirectDispatch_PublicSignatureStillHasAbiRiskButIsCallable()
     {
         // No wrapper of any kind was assigned and the direct-CallConvSwift P/Invoke would carry a
         // non-blittable parameter — the member carries unmitigated risk and must be marked SB0001.
@@ -2704,6 +2590,8 @@ public class AbiSafetyTests
         var env = new MethodEnvironment(method, typeDb);
 
         Assert.True(WrapperValidation.HasUnmitigatedNonBlittableCallConvSwift(env));
+
+        Assert.False(WrapperValidation.IsUncallableInternalDirectDispatch(env));
     }
 
     [Fact]
@@ -2740,7 +2628,7 @@ public class AbiSafetyTests
     }
 
     [Fact]
-    public void UnmitigatedNonBlittable_BlittableSignature_ReturnsFalse()
+    public void BlittableSignature_HasNoUnmitigatedRiskOrDiagnostic()
     {
         // CallConvSwift on an all-blittable signature is ABI-stable even with no wrapper.
         var (moduleDecl, typeDb) = CreateTestEnvironmentWithType(
@@ -2751,6 +2639,8 @@ public class AbiSafetyTests
         var env = new MethodEnvironment(method, typeDb);
 
         Assert.False(WrapperValidation.HasUnmitigatedNonBlittableCallConvSwift(env));
+
+        Assert.Null(WrapperValidation.GetNonBlittableCallConvSwiftIssue(env));
     }
 
     [Fact]
@@ -2785,25 +2675,6 @@ public class AbiSafetyTests
         var env = new MethodEnvironment(method, typeDb);
 
         Assert.True(WrapperValidation.IsUncallableInternalDirectDispatch(env));
-    }
-
-    [Fact]
-    public void UncallableInternalDirectDispatch_PublicWithNonBlittableParam_ReturnsFalse()
-    {
-        // Same non-blittable signature, but the declaration is public: SB0001 still cautions, yet
-        // the member keeps a live body. The prediction that drives the marker runs on the Swift
-        // declaration and over-reports — shapes the emitter passes indirectly (open generics being
-        // the clearest case) lower to a blittable extern and call correctly. Tombstoning on the
-        // marker's predicate would replace working members with throws.
-        var (moduleDecl, typeDb) = CreateTestEnvironmentWithType(
-            "TestModule.OpaqueStruct", TypeRecordFlags.None, TypeRecordKind.Struct);
-
-        var parentDecl = CreateClassDecl("MyClass", moduleDecl, isFinal: false);
-        var method = CreateMethodWithParam("process", new NamedTypeSpec("TestModule.OpaqueStruct"), "value", parentDecl, moduleDecl);
-        var env = new MethodEnvironment(method, typeDb);
-
-        Assert.True(WrapperValidation.HasUnmitigatedNonBlittableCallConvSwift(env));
-        Assert.False(WrapperValidation.IsUncallableInternalDirectDispatch(env));
     }
 
     [Fact]
@@ -2902,7 +2773,7 @@ public class AbiSafetyTests
     }
 
     [Fact]
-    public void NonBlittableCallConvSwiftIssue_UncallableMember_AnnouncesTheThrow()
+    public void NonBlittableCallConvSwiftIssue_UncallableMember_HasDedicatedThrowDiagnostic()
     {
         // The marker sentence must match the body the emitter produced. For the uncallable subset
         // the body is a throw, so the marker has to say so rather than describe a mere "may not
@@ -2918,27 +2789,10 @@ public class AbiSafetyTests
         var issue = WrapperValidation.GetNonBlittableCallConvSwiftIssue(env);
 
         Assert.NotNull(issue);
+
         Assert.Contains("throws", issue!.Value.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("internal", issue.Value.Message, StringComparison.OrdinalIgnoreCase);
-    }
 
-    [Fact]
-    public void NonBlittableCallConvSwiftIssue_UncallableMember_TakesItsOwnDiagnosticId()
-    {
-        // The uncallable subset must NOT share the advisory id: consumers building for NativeAOT
-        // suppress the advisory wholesale (the direct call being sound there is the premise), and
-        // that premise does not reach a member whose body throws on every runtime.
-        var (moduleDecl, typeDb) = CreateTestEnvironmentWithType(
-            "TestModule.OpaqueStruct", TypeRecordFlags.None, TypeRecordKind.Struct);
-
-        var parentDecl = CreateClassDecl("MyClass", moduleDecl, isFinal: false);
-        var method = CreateMethodWithParam("process", new NamedTypeSpec("TestModule.OpaqueStruct"), "value", parentDecl, moduleDecl);
-        method.IsModuleInternal = true;
-        var env = new MethodEnvironment(method, typeDb);
-
-        var issue = WrapperValidation.GetNonBlittableCallConvSwiftIssue(env);
-
-        Assert.NotNull(issue);
         Assert.Equal(WrapperValidation.UncallableAbiDiagnosticId, issue!.Value.DiagnosticId);
         Assert.NotEqual(WrapperValidation.DirectCallConvSwiftDiagnosticId, issue.Value.DiagnosticId);
     }
@@ -2960,20 +2814,6 @@ public class AbiSafetyTests
         Assert.NotNull(issue);
         Assert.DoesNotContain("throws", issue!.Value.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(WrapperValidation.DirectCallConvSwiftDiagnosticId, issue.Value.DiagnosticId);
-    }
-
-    [Fact]
-    public void NonBlittableCallConvSwiftIssue_NoRisk_ReturnsNull()
-    {
-        // No unmitigated risk at all → no sentence and no id, so no marker is emitted.
-        var (moduleDecl, typeDb) = CreateTestEnvironmentWithType(
-            "TestModule.OpaqueStruct", TypeRecordFlags.None, TypeRecordKind.Struct);
-
-        var parentDecl = CreateClassDecl("MyClass", moduleDecl, isFinal: false);
-        var method = CreateMethodWithParam("process", new NamedTypeSpec("Swift.Int"), "value", parentDecl, moduleDecl);
-        var env = new MethodEnvironment(method, typeDb);
-
-        Assert.Null(WrapperValidation.GetNonBlittableCallConvSwiftIssue(env));
     }
 
     [Fact]

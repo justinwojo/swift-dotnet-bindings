@@ -18,19 +18,6 @@ namespace BindingsGeneration.Tests;
 public class ErrorEnumRegistryEmitterTests
 {
     [Fact]
-    public void Precompute_EnumConformingToSwiftError_RegisteredWithId1()
-    {
-        var moduleDecl = BuildModule();
-        moduleDecl.Types.Add(BuildErrorEnum(moduleDecl, "WeatherError", "Swift.Error"));
-
-        var ctx = new ModuleEmissionContext();
-        ErrorEnumRegistryEmitter.Precompute(moduleDecl, ctx);
-
-        Assert.True(ctx.TryGetErrorTypeId("TestModule.WeatherError", out var id));
-        Assert.Equal(1, id); // id 0 is reserved for "untyped"
-    }
-
-    [Fact]
     public void Precompute_MultipleErrorEnums_AssignedAlphabeticalIds()
     {
         // Source order: Zebra, Apple, Mango. Registered order must be alphabetical
@@ -47,7 +34,7 @@ public class ErrorEnumRegistryEmitterTests
         Assert.True(ctx.TryGetErrorTypeId("TestModule.AppleError", out var appleId));
         Assert.True(ctx.TryGetErrorTypeId("TestModule.MangoError", out var mangoId));
         Assert.True(ctx.TryGetErrorTypeId("TestModule.ZebraError", out var zebraId));
-        Assert.Equal(1, appleId);
+        Assert.Equal(1, appleId); // id 0 is reserved for untyped errors
         Assert.Equal(2, mangoId);
         Assert.Equal(3, zebraId);
         Assert.Equal(

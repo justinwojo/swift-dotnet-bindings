@@ -67,19 +67,7 @@ public class DefaultParameterOverloadEmitterTests
     #region BuildOverloadDecl Tests
 
     [Fact]
-    public void BuildOverloadDecl_SetsUsesWrapperLibrary()
-    {
-        var method = CreateMethodWithArgs(
-            CreateArg("a", hasDefault: false),
-            CreateArg("b", hasDefault: true));
-
-        var overload = DefaultParameterOverloadEmitter.BuildOverloadDecl(method, trimCount: 1);
-
-        Assert.True(overload.UsesWrapperLibrary);
-    }
-
-    [Fact]
-    public void BuildOverloadDecl_MarksTheShimCall_GateReducedDeclDoesNot()
+    public void BuildOverloadDecl_UsesTheWrapperLibraryAndMarksTheShimCall()
     {
         // The reduced-arity overload calls the _dbw_ shim, which takes widened parameters by
         // address. The gate-reduced clone calls the declaration by name, so it is not marked.
@@ -87,25 +75,14 @@ public class DefaultParameterOverloadEmitterTests
             CreateArg("a", hasDefault: false),
             CreateArg("b", hasDefault: true));
 
+        method.UsesWrapperLibrary = false;
+        var overload = DefaultParameterOverloadEmitter.BuildOverloadDecl(method, trimCount: 1);
+        var gateReduced = DefaultParameterOverloadEmitter.BuildGateReducedDecl(method, dropCount: 1);
+
         Assert.False(method.CallsDefaultArgumentShim);
-        Assert.True(DefaultParameterOverloadEmitter.BuildOverloadDecl(method, trimCount: 1).CallsDefaultArgumentShim);
-        Assert.False(DefaultParameterOverloadEmitter.BuildGateReducedDecl(method, dropCount: 1).CallsDefaultArgumentShim);
-    }
-
-    [Fact]
-    public void BuildOverloadDecl_CorrectParamCount()
-    {
-        // Original: return + 3 params, trim 2 → return + 1 param
-        var method = CreateMethodWithArgs(
-            CreateArg("query", hasDefault: false),
-            CreateArg("limit", hasDefault: true),
-            CreateArg("offset", hasDefault: true));
-
-        var overload = DefaultParameterOverloadEmitter.BuildOverloadDecl(method, trimCount: 2);
-
-        // CSSignature[0] is return type, rest are params
-        Assert.Equal(2, overload.CSSignature.Count); // return + 1 kept param
-        Assert.Equal("query", overload.CSSignature[1].Name);
+        Assert.True(overload.UsesWrapperLibrary);
+        Assert.True(overload.CallsDefaultArgumentShim);
+        Assert.False(gateReduced.CallsDefaultArgumentShim);
     }
 
     [Fact]
@@ -152,7 +129,7 @@ public class DefaultParameterOverloadEmitterTests
     #region BuildGateReducedDecl Tests
 
     [Fact]
-    public void BuildGateReducedDecl_KeepsOriginalMangledName()
+    public void BuildGateReducedDecl_DropsTrailingParametersAndKeepsOriginalSymbol()
     {
         // Unlike BuildOverloadDecl (which forces a DBW_ silgen-shim symbol), the gate-reduced
         // clone keeps the original silgen MangledName: it is routed back through the normal
@@ -167,6 +144,10 @@ public class DefaultParameterOverloadEmitterTests
         Assert.Equal(method.MangledName, reduced.MangledName);
         // Contrast with BuildOverloadDecl, which forces a _dbw_ silgen-shim symbol.
         Assert.DoesNotContain("_dbw_", reduced.MangledName);
+
+        // CSSignature[0] is the return type; one kept param remains.
+        Assert.Equal(2, reduced.CSSignature.Count);
+        Assert.Equal("tip", reduced.CSSignature[1].Name);
     }
 
     [Fact]
@@ -183,21 +164,6 @@ public class DefaultParameterOverloadEmitterTests
         var reduced = DefaultParameterOverloadEmitter.BuildGateReducedDecl(method, dropCount: 1);
 
         Assert.False(reduced.UsesWrapperLibrary);
-    }
-
-    [Fact]
-    public void BuildGateReducedDecl_DropsTrailingParams()
-    {
-        // init(tip:arrowEdge:) → init(tip:): drop the single trailing default.
-        var method = CreateMethodWithArgs(
-            CreateArg("tip", hasDefault: false),
-            CreateArg("arrowEdge", hasDefault: true));
-
-        var reduced = DefaultParameterOverloadEmitter.BuildGateReducedDecl(method, dropCount: 1);
-
-        // CSSignature[0] is the return type; one kept param remains.
-        Assert.Equal(2, reduced.CSSignature.Count);
-        Assert.Equal("tip", reduced.CSSignature[1].Name);
     }
 
     [Fact]
@@ -1588,14 +1554,17 @@ public class DefaultParameterOverloadEmitterTests
     #region AllTrailingDefaultsAreCSharpMappable Tests
 
     [Fact]
-    public void AllTrailingDefaultsAreCSharpMappable_AllLiterals_ReturnsTrue()
+    public void MappableTrailingDefaults_AreAllRepresentableAndDoNotIncreaseRequiredCount()
     {
         var (_, typeDb) = CreateTestEnvironment("Config");
         var method = CreateMethodWithArgs(
             CreateArg("query", hasDefault: false),
             CreateArgWithDefault("limit", "10"),
             CreateArgWithDefault("offset", "0"));
+
         Assert.True(DefaultParameterOverloadEmitter.AllTrailingDefaultsAreCSharpMappable(method, typeDb));
+
+        Assert.Equal(1, OverloadAmbiguityGuard.RequiredCountFor(method, typeDb, "Search(string,int,int)"));
     }
 
     [Fact]
@@ -1721,6 +1690,13 @@ public class DefaultParameterOverloadEmitterTests
         Assert.Equal(
             trimmed.CSSignature.Skip(1).Select(a => a.Name),
             dropped.CSSignature.Skip(1).Select(a => a.Name));
+
+        var args = method.CSSignature.Skip(1).ToArray();
+        Assert.Equal(new[] { 1, 2 }, DefaultParameterOverloadEmitter.TrailingTrimIndices(args, 2));
+        Assert.Equal(new[] { 2 }, DefaultParameterOverloadEmitter.TrailingTrimIndices(args, 1));
+        Assert.Empty(DefaultParameterOverloadEmitter.TrailingTrimIndices(args, 0));
+        Assert.Equal(new[] { "a" }, trimmed.CSSignature.Skip(1).Select(a => a.Name));
+        Assert.Equal(2, trimmed.CSSignature.Count);
     }
 
     [Fact]
@@ -1747,21 +1723,6 @@ public class DefaultParameterOverloadEmitterTests
     }
 
     [Fact]
-    public void TrailingTrimIndices_WithoutDebugParameters_IsTheLastIndices()
-    {
-        // The historical trailing trim, unchanged for every list without a debug parameter.
-        var args = new[]
-        {
-            CreateArg("a", hasDefault: false),
-            CreateArg("b", hasDefault: true),
-            CreateArg("c", hasDefault: true),
-        };
-        Assert.Equal(new[] { 1, 2 }, DefaultParameterOverloadEmitter.TrailingTrimIndices(args, 2));
-        Assert.Equal(new[] { 2 }, DefaultParameterOverloadEmitter.TrailingTrimIndices(args, 1));
-        Assert.Empty(DefaultParameterOverloadEmitter.TrailingTrimIndices(args, 0));
-    }
-
-    [Fact]
     public void BuildOverloadDeclDropping_PreservesOwnershipAndInOutOnKeptParameters()
     {
         // Ownership is an intrinsic property of the parameter: losing `consuming` on a surviving
@@ -1781,19 +1742,6 @@ public class DefaultParameterOverloadEmitterTests
         Assert.Equal(2, kept.Count);
         Assert.Equal(ParameterOwnership.Owned, kept[0].Ownership);
         Assert.True(kept[1].IsInOut);
-    }
-
-    [Fact]
-    public void RequiredCountFor_TrailingMappableDefaultsBecomeOptional()
-    {
-        // (query, limit = 10, offset = 0) projects to three C# parameters, two of them optional.
-        var (_, typeDb) = CreateTestEnvironment("Config");
-        var method = CreateMethodWithArgs(
-            CreateArg("query", hasDefault: false),
-            CreateArgWithDefault("limit", "10"),
-            CreateArgWithDefault("offset", "0"));
-
-        Assert.Equal(1, OverloadAmbiguityGuard.RequiredCountFor(method, typeDb, "Search(string,int,int)"));
     }
 
     [Fact]
@@ -2451,21 +2399,6 @@ public class DefaultParameterOverloadEmitterTests
     #endregion
 
     #region @_cdecl Method Wrapper Inheritance
-
-    [Fact]
-    public void BuildOverloadDecl_SetsUsesWrapperLibrary_True()
-    {
-        // BuildOverloadDecl unconditionally sets UsesWrapperLibrary = true.
-        // This is expected — overloads always go through the wrapper library.
-        var method = CreateMethodWithArgs(
-            CreateArg("a", hasDefault: false),
-            CreateArg("b", hasDefault: true));
-        method.UsesWrapperLibrary = false;
-
-        var overload = DefaultParameterOverloadEmitter.BuildOverloadDecl(method, 1);
-
-        Assert.True(overload.UsesWrapperLibrary);
-    }
 
     [Fact]
     public void OverloadCdeclCheck_UsesOriginalMethod_NotOverload()

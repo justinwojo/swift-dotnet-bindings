@@ -25,21 +25,13 @@ public class EveryProtocolEmitterTests
 
     #region EveryProtocol Class Emission Tests
 
-    [Fact]
-    public void EmitEveryProtocolClass_GeneratesClassDeclaration()
-    {
-        var output = EmitEveryProtocolClass();
-
-        Assert.Contains("public final class EveryProtocol", output);
-    }
-
     /// <summary>
     /// The carriers declare no member a protocol requirement could also declare: a conformance
     /// extension on the same class that witnesses a requirement named <c>handle</c> would otherwise
     /// be a Swift redeclaration. The deinit storage lives under reserved names.
     /// </summary>
     [Fact]
-    public void EmitEveryProtocolClass_DeclaresNoRequirementShapedMember()
+    public void EmitEveryProtocolClass_DeclaresTheCarrierAndReservesItsDeinitStorage()
     {
         var output = EmitEveryProtocolClass();
 
@@ -47,12 +39,8 @@ public class EveryProtocolEmitterTests
         Assert.DoesNotContain("onDeinit", output);
         Assert.Contains("fileprivate var _sbwDeinitCallback: (@convention(c) (Swift.UnsafeRawPointer) -> Swift.Void)?", output);
         Assert.Contains("fileprivate var _sbwDeinitContext: Swift.UnsafeRawPointer?", output);
-    }
 
-    [Fact]
-    public void EmitEveryProtocolClass_GeneratesDefaultInit()
-    {
-        var output = EmitEveryProtocolClass();
+        Assert.Contains("public final class EveryProtocol", output);
 
         Assert.Contains("public init()", output);
     }
@@ -88,48 +76,31 @@ public class EveryProtocolEmitterTests
     #region Protocol Vtable Struct Emission Tests
 
     [Fact]
-    public void EmitProtocolVtableStruct_GeneratesStructDeclaration()
+    public void ProtocolWithPropertiesAndMethod_EmitsExactVtableSlotsAndWitnessReferences()
     {
-        var protocolDecl = CreateSimpleProtocol("TestProtocol");
-        var output = EmitVtableStruct(protocolDecl);
+        var protocol = CreateProtocolWithProperty("TestProtocol", "readOnly", hasGetter: true, hasSetter: false);
+        protocol.Properties.Add(Assert.Single(
+            CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: true).Properties));
+        protocol.Methods.Add(CreateMethodDecl("doSomething"));
 
-        Assert.Contains("fileprivate struct TestProtocol_vtable", output);
-    }
+        var vtable = EmitVtableStruct(protocol);
+        Assert.Contains("fileprivate struct TestProtocol_vtable", vtable);
+        Assert.Contains("var csVTHandle: Swift.OpaquePointer?", vtable);
+        Assert.Contains("private var _testProtocol_vtable = TestProtocol_vtable()", vtable);
+        var expectedSlots = new[] { "func_readOnly_get", "func_value_get", "func_value_set", "func_doSomething_0" };
+        Assert.Equal(expectedSlots, System.Text.RegularExpressions.Regex.Matches(vtable, @"\bvar (func_\w+):")
+            .Select(m => m.Groups[1].Value));
 
-    [Fact]
-    public void EmitProtocolVtableStruct_GeneratesCsVTHandle()
-    {
-        var protocolDecl = CreateSimpleProtocol("TestProtocol");
-        var output = EmitVtableStruct(protocolDecl);
-
-        Assert.Contains("var csVTHandle: Swift.OpaquePointer?", output);
-    }
-
-    [Fact]
-    public void EmitProtocolVtableStruct_GeneratesPropertyGetterField()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitVtableStruct(protocolDecl);
-
-        Assert.Contains("var func_value_get:", output);
-    }
-
-    [Fact]
-    public void EmitProtocolVtableStruct_GeneratesPropertySetterField()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: true);
-        var output = EmitVtableStruct(protocolDecl);
-
-        Assert.Contains("var func_value_set:", output);
-    }
-
-    [Fact]
-    public void EmitProtocolVtableStruct_GeneratesMethodField()
-    {
-        var protocolDecl = CreateProtocolWithMethod("TestProtocol", "doSomething");
-        var output = EmitVtableStruct(protocolDecl);
-
-        Assert.Contains("var func_doSomething_0:", output);
+        var witnesses = EmitProtocolExtension(protocol);
+        Assert.Contains("extension EveryProtocol: TestModule.TestProtocol", witnesses);
+        Assert.Contains("public var readOnly:", witnesses);
+        Assert.Contains("public var value:", witnesses);
+        Assert.Contains("get {", witnesses);
+        Assert.Contains("set {", witnesses);
+        Assert.Contains("public func doSomething()", witnesses);
+        Assert.Equal(expectedSlots.OrderBy(name => name, StringComparer.Ordinal),
+            System.Text.RegularExpressions.Regex.Matches(witnesses, @"_testProtocol_vtable\.(func_\w+)")
+            .Select(m => m.Groups[1].Value).OrderBy(name => name, StringComparer.Ordinal));
     }
 
     [Fact]
@@ -177,55 +148,9 @@ public class EveryProtocolEmitterTests
         Assert.Equal(2 + width, slots.Length);   // vtable handle + self + oracle width
     }
 
-    [Fact]
-    public void EmitProtocolVtableStruct_GeneratesVtableInstance()
-    {
-        var protocolDecl = CreateSimpleProtocol("TestProtocol");
-        var output = EmitVtableStruct(protocolDecl);
-
-        Assert.Contains("private var _testProtocol_vtable = TestProtocol_vtable()", output);
-    }
-
     #endregion
 
     #region Protocol Extension Emission Tests
-
-    [Fact]
-    public void EmitProtocolExtension_GeneratesExtensionDeclaration()
-    {
-        var protocolDecl = CreateSimpleProtocol("TestProtocol");
-        var output = EmitProtocolExtension(protocolDecl);
-
-        Assert.Contains("extension EveryProtocol: TestModule.TestProtocol", output);
-    }
-
-    [Fact]
-    public void EmitProtocolExtension_GeneratesPropertyGetter()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProtocolExtension(protocolDecl);
-
-        Assert.Contains("public var value:", output);
-        Assert.Contains("get {", output);
-    }
-
-    [Fact]
-    public void EmitProtocolExtension_GeneratesPropertySetter()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: true);
-        var output = EmitProtocolExtension(protocolDecl);
-
-        Assert.Contains("set {", output);
-    }
-
-    [Fact]
-    public void EmitProtocolExtension_GeneratesMethodImplementation()
-    {
-        var protocolDecl = CreateProtocolWithMethod("TestProtocol", "doSomething");
-        var output = EmitProtocolExtension(protocolDecl);
-
-        Assert.Contains("public func doSomething()", output);
-    }
 
     [Fact]
     public void EmitProtocolExtension_TypeSeparableExistentialOverload_DispatchesBothSlots()
@@ -355,7 +280,7 @@ public class EveryProtocolEmitterTests
     #region SetVtable Function Emission Tests
 
     [Fact]
-    public void EmitSetVtableFunction_GeneratesCdeclExport()
+    public void EmitSetVtableFunction_ExportsTheCEntryPointAndCopiesTheVtable()
     {
         var protocolDecl = CreateSimpleProtocol("TestProtocol");
         var output = EmitSetVtableFunction(protocolDecl);
@@ -364,22 +289,8 @@ public class EveryProtocolEmitterTests
         // linker root that survives dead-stripping on NativeAOT/device builds. The C# P/Invoke
         // calls it with CallConvCdecl.
         Assert.Contains("@_cdecl(\"SBW_SetTestProtocol_vtable\")", output);
-    }
-
-    [Fact]
-    public void EmitSetVtableFunction_GeneratesPublicFunction()
-    {
-        var protocolDecl = CreateSimpleProtocol("TestProtocol");
-        var output = EmitSetVtableFunction(protocolDecl);
 
         Assert.Contains("public func setTestProtocol_vtable(uvt: Swift.UnsafeRawPointer)", output);
-    }
-
-    [Fact]
-    public void EmitSetVtableFunction_CopiesVtable()
-    {
-        var protocolDecl = CreateSimpleProtocol("TestProtocol");
-        var output = EmitSetVtableFunction(protocolDecl);
 
         Assert.Contains("_testProtocol_vtable = vt.pointee", output);
     }
@@ -458,81 +369,48 @@ public class EveryProtocolEmitterTests
     //    vtable and crashed when only the non-owner's proxy was populated). --
 
     [Fact]
-    public void ComputeMethodEmissionPlans_SameSignatureAcrossTwoProtocols_PicksLexMinOwnerWithBothSiblings()
+    public void SharedMethodPlan_LexicalOwnerDispatchesThroughBothSiblingVtables()
     {
         var first = CreateProtocolWithMethod("FirstProtocol", "conflict");
         var second = CreateProtocolWithMethod("SecondProtocol", "conflict");
-
         var plans = _emitter.ComputeMethodEmissionPlans(new[] { second, first });
 
-        // One group → one plan, referenced by an entry for each protocol.
-        var plan = Assert.Single(new HashSet<EveryProtocolEmitter.MethodEmissionPlan>(plans.Values));
-        Assert.Equal("FirstProtocol", plan.Owner.Name); // lex-min owner, independent of input order
-        Assert.Equal(2, plan.Siblings.Count);
-        Assert.Equal("FirstProtocol", plan.Siblings[0].Proto.Name); // owner first
-        Assert.Equal("SecondProtocol", plan.Siblings[1].Proto.Name);
+        Assert.Equal(2, plans.Count);
+        var plan = Assert.Single(plans.Values.Distinct());
+        Assert.Same(first, plan.Owner);
+        Assert.Equal(new[] { first, second }, plan.Siblings.Select(sibling => sibling.Proto));
+
+        var ownerOutput = EmitFullConformanceWithMethodPlans(first, plans);
+        Assert.Contains("public func conflict()", ownerOutput);
+        Assert.Contains("else if", ownerOutput);
+        Assert.Contains("_firstProtocol_vtable.func_conflict_0", ownerOutput);
+        Assert.Contains("_secondProtocol_vtable.func_conflict_0", ownerOutput);
+        Assert.Contains("no sibling vtable populated for method conflict", ownerOutput);
+
+        var otherOutput = EmitFullConformanceWithMethodPlans(second, plans);
+        Assert.Contains("extension EveryProtocol: TestModule.SecondProtocol", otherOutput);
+        Assert.DoesNotContain("public func conflict()", otherOutput);
     }
 
     [Fact]
-    public void ComputeMethodEmissionPlans_SoloMethod_OwnerIsSelfWithSingleBranch()
+    public void SoloMethodPlan_OwnsItsSingleBranchAndEmitsWithoutFanOut()
     {
         var solo = CreateProtocolWithMethod("SoloProtocol", "only");
-
         var plans = _emitter.ComputeMethodEmissionPlans(new[] { solo });
 
         var plan = Assert.Single(plans.Values);
         Assert.Same(solo, plan.Owner);
-        Assert.Single(plan.Siblings); // no siblings → single-branch (byte-identical legacy output)
+        Assert.Single(plan.Siblings);
         Assert.False(plan.HasFilteredPeers);
-    }
-
-    [Fact]
-    public void EmitProtocolConformance_WithMethodPlans_OwnerEmitsFanOutAcrossSiblingVtables()
-    {
-        var first = CreateProtocolWithMethod("FirstProtocol", "conflict");
-        var second = CreateProtocolWithMethod("SecondProtocol", "conflict");
-        var plans = _emitter.ComputeMethodEmissionPlans(new[] { first, second });
-
-        var ownerOutput = EmitFullConformanceWithMethodPlans(first, plans);
-
-        Assert.Contains("public func conflict()", ownerOutput);
-        // Fan-out shape: a nil-checked branch per sibling vtable + a fatalError tail.
-        Assert.Contains("else if", ownerOutput);
-        Assert.Contains("no sibling vtable populated for method conflict", ownerOutput);
-    }
-
-    [Fact]
-    public void EmitProtocolConformance_WithMethodPlans_NonOwnerEmitsEmptyExtension()
-    {
-        var first = CreateProtocolWithMethod("FirstProtocol", "conflict");
-        var second = CreateProtocolWithMethod("SecondProtocol", "conflict");
-        var plans = _emitter.ComputeMethodEmissionPlans(new[] { first, second });
-
-        var loserOutput = EmitFullConformanceWithMethodPlans(second, plans);
-
-        // The non-owner conforms via an empty extension; Swift cross-extension
-        // resolution routes its requirement into the owner's body.
-        Assert.Contains("extension EveryProtocol: TestModule.SecondProtocol", loserOutput);
-        Assert.DoesNotContain("public func conflict()", loserOutput);
-    }
-
-    [Fact]
-    public void EmitProtocolConformance_WithSoloMethodPlan_KeepsSingleBranchBody()
-    {
-        var solo = CreateProtocolWithMethod("SoloProtocol", "only");
-        var plans = _emitter.ComputeMethodEmissionPlans(new[] { solo });
 
         var output = EmitFullConformanceWithMethodPlans(solo, plans);
-
-        // Zero-regression: a solo method must keep the historic single-branch
-        // force-unwrap shape — no fan-out scaffolding.
         Assert.Contains("public func only()", output);
         Assert.DoesNotContain("else if", output);
         Assert.DoesNotContain("no sibling vtable populated", output);
     }
 
     [Fact]
-    public void ComputeMethodEmissionPlans_FieldFilteredPeerLeavesSingleBranch_ForcesSafeFanOut()
+    public void FieldFilteredPeer_UsesAGuardedSingleBranchWitness()
     {
         // A sync closure-param method emits a vtable field (IsDispatchableClosureMethod admits it);
         // the SAME selector declared `async` does NOT (every closure-dispatch predicate bails on
@@ -554,22 +432,6 @@ public class EveryProtocolEmitterTests
         Assert.Equal("SyncFactory", plan.Owner.Name);   // sync, non-throwing wins owner selection
         Assert.Single(plan.Siblings);                   // async peer filtered out of the branch list
         Assert.True(plan.HasFilteredPeers);             // the field-filter drop must force safe fan-out
-    }
-
-    [Fact]
-    public void EmitProtocolConformance_FieldFilteredPeer_EmitsGuardedFanOutNotForceUnwrap()
-    {
-        // Emission counterpart of the plan test above: even with a single surviving branch, the
-        // dropped async peer forces the nil-check shape — a guarded `if let fn` + fatalError
-        // fallback, never the bare `!(` force-unwrap that SIGSEGVs when dispatched through the
-        // filtered peer's existential.
-        var syncProto = CreateSimpleProtocol("SyncFactory");
-        syncProto.Methods.Add(CreateMethodWithClosureParam("applyFactory", "factory"));
-        var asyncProto = CreateSimpleProtocol("AsyncFactory");
-        var asyncMethod = CreateMethodWithClosureParam("applyFactory", "factory");
-        asyncMethod.IsAsync = true;
-        asyncProto.Methods.Add(asyncMethod);
-        var plans = _emitter.ComputeMethodEmissionPlans(new[] { syncProto, asyncProto });
 
         var output = EmitFullConformanceWithMethodPlans(syncProto, plans);
 
@@ -665,7 +527,7 @@ public class EveryProtocolEmitterTests
     // tests pin the per-carrier partition for methods, properties, and the sibling-fallback maps.
 
     [Fact]
-    public void ComputeMethodEmissionPlans_SameSignatureAcrossCarriers_EachCarrierOwnsItsOwnWitness()
+    public void MatchingMethodsAcrossCarriers_OwnAndEmitSeparateWitnesses()
     {
         var plain = CreateProtocolWithMethod("PlainGreeter", "greet");
         var objc = CreateObjCProtocolWithMethod("ObjCGreeter", "greet");
@@ -677,6 +539,21 @@ public class EveryProtocolEmitterTests
         Assert.Equal(2, new HashSet<EveryProtocolEmitter.MethodEmissionPlan>(plans.Values).Count);
         Assert.Same(plain, PlanFor(plans, plain).Owner);
         Assert.Same(objc, PlanFor(plans, objc).Owner);
+
+        // A receiver can only dispatch to siblings on its own carrier.
+        Assert.Empty(_emitter.ComputeSiblingMethodFallbacks(new[] { plain, objc }));
+
+        var plainOutput = EmitFullConformanceWithMethodPlans(plain, plans);
+        var objcOutput = EmitFullConformanceWithMethodPlans(objc, plans);
+
+        // Each carrier emits its OWN witness body; neither is an empty, unsatisfiable extension
+        // relying on a cross-carrier witness that cannot exist. Pre-fix, the lex-min owner
+        // (ObjCGreeter, EveryObjCProtocol) owned the sole body and the plain protocol's
+        // EveryProtocol extension emitted empty — so plainOutput lacked the witness.
+        Assert.Contains("extension EveryProtocol: TestModule.PlainGreeter", plainOutput);
+        Assert.Contains("public func greet()", plainOutput);
+        Assert.Contains("extension EveryObjCProtocol: TestModule.ObjCGreeter", objcOutput);
+        Assert.Contains("public func greet()", objcOutput);
     }
 
     [Fact]
@@ -696,28 +573,7 @@ public class EveryProtocolEmitterTests
     }
 
     [Fact]
-    public void EmitProtocolConformance_SameSignatureAcrossCarriers_BothCarriersEmitSatisfyingWitness()
-    {
-        var plain = CreateProtocolWithMethod("PlainGreeter", "greet");
-        var objc = CreateObjCProtocolWithMethod("ObjCGreeter", "greet");
-        _emitter.PreScanProtocols(new[] { plain, objc });
-        var plans = _emitter.ComputeMethodEmissionPlans(new[] { plain, objc });
-
-        var plainOutput = EmitFullConformanceWithMethodPlans(plain, plans);
-        var objcOutput = EmitFullConformanceWithMethodPlans(objc, plans);
-
-        // Each carrier emits its OWN witness body; neither is an empty, unsatisfiable extension
-        // relying on a cross-carrier witness that cannot exist. Pre-fix, the lex-min owner
-        // (ObjCGreeter, EveryObjCProtocol) owned the sole body and the plain protocol's
-        // EveryProtocol extension emitted empty — so plainOutput lacked the witness.
-        Assert.Contains("extension EveryProtocol: TestModule.PlainGreeter", plainOutput);
-        Assert.Contains("public func greet()", plainOutput);
-        Assert.Contains("extension EveryObjCProtocol: TestModule.ObjCGreeter", objcOutput);
-        Assert.Contains("public func greet()", objcOutput);
-    }
-
-    [Fact]
-    public void ComputePropertyEmissionPlans_SameSignatureAcrossCarriers_EachCarrierOwnsItsOwnProperty()
+    public void MatchingPropertiesAcrossCarriers_HaveSeparateOwnersAndNoSiblingFallback()
     {
         var plain = CreateProtocolWithProperty("PlainHolder", "value", hasGetter: true, hasSetter: false);
         var objc = CreateObjCProtocolWithProperty("ObjCHolder", "value", hasGetter: true, hasSetter: false);
@@ -734,37 +590,13 @@ public class EveryProtocolEmitterTests
         Assert.True(plans.ContainsKey(objcKey));
         Assert.Same(plain, plans[plainKey].Owner);
         Assert.Same(objc, plans[objcKey].Owner);
+
+        // A receiver can only dispatch to siblings on its own carrier.
+        Assert.Empty(_emitter.ComputeSiblingPropertyFallbacks(new[] { plain, objc }));
     }
 
     [Fact]
-    public void ComputeSiblingMethodFallbacks_SameSignatureAcrossCarriers_AreNotSiblings()
-    {
-        var plain = CreateProtocolWithMethod("PlainGreeter", "greet");
-        var objc = CreateObjCProtocolWithMethod("ObjCGreeter", "greet");
-        _emitter.PreScanProtocols(new[] { plain, objc });
-
-        var fallbacks = _emitter.ComputeSiblingMethodFallbacks(new[] { plain, objc });
-
-        // Cross-carrier protocols are NOT mutual fallback siblings: each carrier's witness fan-out
-        // only reaches same-carrier receivers, so each group is solo (count < 2) and no fallback
-        // entry is recorded. Pre-fix they shared one group and each got a sibling entry.
-        Assert.Empty(fallbacks);
-    }
-
-    [Fact]
-    public void ComputeSiblingPropertyFallbacks_SameSignatureAcrossCarriers_AreNotSiblings()
-    {
-        var plain = CreateProtocolWithProperty("PlainHolder", "value", hasGetter: true, hasSetter: false);
-        var objc = CreateObjCProtocolWithProperty("ObjCHolder", "value", hasGetter: true, hasSetter: false);
-        _emitter.PreScanProtocols(new[] { plain, objc });
-
-        var fallbacks = _emitter.ComputeSiblingPropertyFallbacks(new[] { plain, objc });
-
-        Assert.Empty(fallbacks);
-    }
-
-    [Fact]
-    public void ComputeSubscriptEmissionPlans_SameSignatureAcrossCarriers_EachCarrierOwnsItsOwnSubscript()
+    public void MatchingSubscriptsAcrossCarriers_HaveSeparateOwnersAndNoSiblingFallback()
     {
         var plain = CreateProtocolWithSubscript("PlainIndexable");
         var objc = CreateObjCProtocolWithSubscript("ObjCIndexable");
@@ -778,20 +610,9 @@ public class EveryProtocolEmitterTests
         Assert.Equal(2, new HashSet<EveryProtocolEmitter.SubscriptEmissionPlan>(plans.Values).Count);
         Assert.Same(plain, SubscriptPlanFor(plans, plain).Owner);
         Assert.Same(objc, SubscriptPlanFor(plans, objc).Owner);
-    }
 
-    [Fact]
-    public void ComputeSiblingSubscriptFallbacks_SameSignatureAcrossCarriers_AreNotSiblings()
-    {
-        var plain = CreateProtocolWithSubscript("PlainIndexable");
-        var objc = CreateObjCProtocolWithSubscript("ObjCIndexable");
-        _emitter.PreScanProtocols(new[] { plain, objc });
-
-        var fallbacks = _emitter.ComputeSiblingSubscriptFallbacks(new[] { plain, objc });
-
-        // Each carrier's subscript group is solo, so no mutual fallback siblings are recorded.
-        // Pre-fix they shared one group and each got a sibling entry.
-        Assert.Empty(fallbacks);
+        // A receiver can only dispatch to siblings on its own carrier.
+        Assert.Empty(_emitter.ComputeSiblingSubscriptFallbacks(new[] { plain, objc }));
     }
 
     #region Cross-carrier inherited-requirement suppression (refined @objc protocol)
@@ -1506,71 +1327,28 @@ public class EveryProtocolEmitterTests
     #region Witness Table Getter Tests
 
     [Fact]
-    public void EmitWitnessTableGetter_GeneratesCdeclExport()
+    public void EmitWitnessTableGetter_ExportsWitnessAndExistentialSizeForTheSameProtocol()
     {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitWitnessTableGetter(protocolDecl);
+        var protocol = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
+        var output = EmitWitnessTableGetter(protocol);
 
-        // @_cdecl (not @_silgen_name): nothing in the Swift wrapper references this getter — it is
-        // reached only from C# via P/Invoke (CallConvCdecl). As a C-exported entry point it becomes
-        // a linker root and survives dead-stripping on NativeAOT/device builds; an unreferenced
-        // @_silgen_name free function is dropped there.
+        // C exports root both P/Invoke entry points against native dead stripping.
         Assert.Contains("@_cdecl(\"SBW_Get_EveryProtocol_TestProtocol_WitnessTable\")", output);
-    }
-
-    [Fact]
-    public void EmitWitnessTableGetter_GeneratesPublicFunction()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitWitnessTableGetter(protocolDecl);
-
         Assert.Contains("public func getEveryProtocolTestProtocolWitnessTable() -> Swift.UnsafeRawPointer", output);
-    }
-
-    [Fact]
-    public void EmitWitnessTableGetter_UsesCorrectProtocolName()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitWitnessTableGetter(protocolDecl);
-
         Assert.Contains("any TestModule.TestProtocol = instance", output);
-    }
-
-    [Fact]
-    public void EmitWitnessTableGetter_AlsoExportsExistentialSizeAccessor()
-    {
-        // The C# proxy checks the container shape it fills against the shape Swift reads, and can
-        // only do that if the wrapper reports MemoryLayout<any P>.size. Emitting the accessor from
-        // the same method as the witness getter keeps the exported set and the P/Invoke-declared
-        // set (which the proxy gates on the same fact) from drifting apart.
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitWitnessTableGetter(protocolDecl);
-
         Assert.Contains("@_cdecl(\"SBW_Get_EveryProtocol_TestProtocol_ExistentialSize\")", output);
         Assert.Contains("public func getEveryProtocolTestProtocolExistentialSize() -> Swift.Int", output);
         Assert.Contains("MemoryLayout<any TestModule.TestProtocol>.size", output);
     }
 
     [Fact]
-    public void EmitTypeMetadataGetter_GeneratesCdeclExport()
+    public void EmitTypeMetadataGetter_ExportsTheRawMetadataPointer()
     {
         var stringWriter = new StringWriter();
-        var writer = new SwiftWriter(stringWriter);
-        _emitter.EmitTypeMetadataGetter(writer);
+        _emitter.EmitTypeMetadataGetter(new SwiftWriter(stringWriter));
         var output = stringWriter.ToString();
 
-        // @_cdecl (not @_silgen_name) for the same dead-strip-survival reason as the witness getters.
         Assert.Contains("@_cdecl(\"SBW_Get_EveryProtocol_TypeMetadata\")", output);
-    }
-
-    [Fact]
-    public void EmitTypeMetadataGetter_ReturnsUnsafeRawPointer()
-    {
-        var stringWriter = new StringWriter();
-        var writer = new SwiftWriter(stringWriter);
-        _emitter.EmitTypeMetadataGetter(writer);
-        var output = stringWriter.ToString();
-
         Assert.Contains("public func getEveryProtocolTypeMetadata() -> Swift.UnsafeRawPointer", output);
     }
 
@@ -2224,39 +2002,9 @@ public class EveryProtocolEmitterTests
         // Self-typed gate triggers on the Self.Action associated-type reference.
         Assert.Contains("Swift.Array<Any>", output);
         Assert.DoesNotContain("func_actions_get!", output);
-    }
 
-    [Fact]
-    public void EmitVtableStruct_SkipsSelfAssocTypeProperty()
-    {
-        // Self.Action references must not generate vtable fields — the C# side has
-        // no way to produce a value for the associated type, and the Swift side can't
-        // cast a raw pointer to Self.Action in EveryProtocol's context.
-        var protocol = CreateSimpleProtocol("TipLike");
-        protocol.AssociatedTypes.Add(new AssociatedTypeDecl
-        {
-            Name = "Action"
-        });
-        protocol.Properties.Add(new PropertyDecl
-        {
-            Name = "actions",
-            SwiftTypeSpec = new NamedTypeSpec("Swift.Array")
-            {
-                GenericParameters = { new NamedTypeSpec("Self.Action") }
-            },
-            IsStatic = false,
-            HasStorage = false,
-            Accessors = new List<AccessorDecl>
-            {
-                new GetAccessorDecl { Method = CreateMethodDecl("actions_get") }
-            },
-            ParentDecl = null,
-            ModuleDecl = null
-        });
-
-        var output = EmitVtableStruct(protocol);
-
-        Assert.DoesNotContain("func_actions_get", output);
+        var vtable = EmitVtableStruct(protocol);
+        Assert.DoesNotContain("func_actions_get", vtable);
     }
 
     [Fact]
@@ -2959,33 +2707,20 @@ public class EveryProtocolEmitterTests
         Assert.True(EveryProtocolEmitter.IsClassBoundProtocol(derivedProto, allProtocols));
     }
 
-    [Fact]
-    public void WitnessTableGetter_ClassBoundProtocol_UsesDynamicOffset()
+    [Theory]
+    [InlineData("ClassBoundDelegate", "didReceive", true)]
+    [InlineData("ValueDelegate", "process", false)]
+    public void WitnessTableGetter_UsesTheExistentialsActualSize(string protocolName, string methodName, bool classBound)
     {
-        // Class-bound protocols have a 2-word existential container,
-        // so the witness table offset should be computed dynamically using
-        // MemoryLayout<any Protocol>.size - MemoryLayout<Int>.size
-        var protocol = CreateProtocolWithMethod("ClassBoundDelegate", "didReceive");
-        protocol.IsClassBound = true;
+        // A class-bound existential is two words. Both layouts derive the witness offset from size.
+        var protocol = CreateProtocolWithMethod(protocolName, methodName);
+        protocol.IsClassBound = classBound;
 
         var output = EmitWitnessTableGetter(protocol);
 
         Assert.Contains("MemoryLayout<any", output);
         Assert.Contains(">.size - Swift.MemoryLayout<Swift.Int>.size", output);
-        // Should NOT use hardcoded 4 * MemoryLayout<Int>.size
         Assert.DoesNotContain("4 * MemoryLayout<Int>.size", output);
-    }
-
-    [Fact]
-    public void WitnessTableGetter_NonClassBoundProtocol_UsesDynamicOffset()
-    {
-        // Non-class-bound protocols should also use the dynamic formula
-        var protocol = CreateProtocolWithMethod("ValueDelegate", "process");
-
-        var output = EmitWitnessTableGetter(protocol);
-
-        Assert.Contains("MemoryLayout<any", output);
-        Assert.Contains(">.size - Swift.MemoryLayout<Swift.Int>.size", output);
     }
 
     [Fact]
@@ -3641,197 +3376,66 @@ public class EveryProtocolEmitterTests
     }
 
     [Fact]
-    public void PreScan_ChildBeforeParent_StillSkipsChild()
+    public void PreScan_PropagatesIndependentUnavailableParentsThroughBothEdgeKindsInAnyOrder()
     {
-        // If ChildProtocol (with genericSig referencing ParentProtocol) appears BEFORE
-        // ParentProtocol in the list, PreScanProtocols should still detect the dependency.
-        var parentProtocol = CreateSimpleProtocol("ParentProtocol");
-        parentProtocol.Methods.Add(CreateMethodDecl("doStuff"));
-        parentProtocol.Methods.Add(CreateStaticMethodDecl("staticReq")); // causes skip
-
-        var childProtocol = CreateProtocolWithMethod("ChildProtocol", "childMethod");
-        childProtocol.GenericSignature = "<τ_0_0 : TestModule.ParentProtocol>";
-
-        // Child appears BEFORE parent in the list (reverse order)
-        var protocols = new List<ProtocolDecl> { childProtocol, parentProtocol };
-
-        // Create a fresh emitter to test PreScan
-        var emitter = new EveryProtocolEmitter(_typeDatabase, NullLogger.Instance, "TestModule");
-        emitter.PreScanProtocols(protocols);
-
-        var globalSignatures = new HashSet<string>();
-
-        // Child should be skipped even though it appeared first
-        var childOutput = new StringWriter();
-        var childWriter = new SwiftWriter(childOutput);
-        emitter.EmitProtocolConformance(childWriter, childProtocol, globalSignatures);
-        Assert.DoesNotContain("extension EveryProtocol", childOutput.ToString());
-    }
-
-    [Fact]
-    public void PreScan_ChildBeforeNoncopyableParent_StillSkipsChild()
-    {
-        // Order-independence for the noncopyable-member skip gate. The emission ladder
-        // (EmitProtocolConformance) skips a protocol whose member signatures touch a
-        // ~Copyable type because the inout trampoline can't copy the value across the
-        // boundary. The pre-scan's WillSkipConformance MUST record the SAME skip, or
-        // Pass-2 genericSig propagation won't see a noncopyable parent as unsatisfied —
-        // and a genericSig-constrained child declared BEFORE its parent would emit a
-        // dangling `extension EveryProtocol: Child` that references a parent conformance
-        // the ladder then refuses to produce (order-dependent swiftc failure).
         var typeDatabase = new TypeDatabase();
         var module = new ModuleTypeDatabase("TestModule", "/fake/path");
-        // A noncopyable value type the parent protocol returns. Only the NonCopyable
-        // flag matters; TryGetTypeRecord routes through the resolver by module-qualified name.
         var resourceName = SwiftTypeName.FromModuleQualifiedName("TestModule.Resource");
-        module.RegisterType(
-            resourceName,
-            new TypeRecord
-            {
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", "Resource"),
-                SwiftTypeName = resourceName,
-                MetadataAccessor = "$s10TestModule8ResourceVMa",
-                Flags = TypeRecordFlags.NonCopyable,
-                Kind = TypeRecordKind.Struct
-            });
+        module.RegisterType(resourceName, new TypeRecord
+        {
+            CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", "Resource"),
+            SwiftTypeName = resourceName,
+            MetadataAccessor = "$s10TestModule8ResourceVMa",
+            Flags = TypeRecordFlags.NonCopyable,
+            Kind = TypeRecordKind.Struct
+        });
         typeDatabase.AddModuleDatabase(module);
 
-        // Parent protocol whose ONLY skip cause is a noncopyable return type. Without the
-        // WillSkipConformance noncopyable gate it survives the pre-scan unseeded.
-        var parentProtocol = CreateSimpleProtocol("NoncopyableParent");
-        parentProtocol.Methods.Add(CreateMethodReturning("makeResource", "TestModule.Resource"));
+        var staticParent = CreateProtocolWithMethod("StaticParent", "doStuff");
+        staticParent.Methods.Add(CreateStaticMethodDecl("staticReq"));
+        var noncopyableParent = CreateSimpleProtocol("NoncopyableParent");
+        noncopyableParent.Methods.Add(CreateMethodReturning("makeResource", "TestModule.Resource"));
 
-        var childProtocol = CreateProtocolWithMethod("ChildProtocol", "childMethod");
-        childProtocol.GenericSignature = "<τ_0_0 : TestModule.NoncopyableParent>";
+        ProtocolDecl Child(string name, string parent, bool genericEdge)
+        {
+            var child = CreateProtocolWithMethod(name, "childMethod");
+            Assert.True(string.IsNullOrEmpty(child.GenericSignature), name);
+            if (genericEdge)
+                child.GenericSignature = $"<τ_0_0 : TestModule.{parent}>";
+            else
+                child.InheritedProtocols.Add(new NamedTypeSpec($"TestModule.{parent}"));
+            return child;
+        }
 
-        // Child appears BEFORE parent in the list (reverse order).
-        var protocols = new List<ProtocolDecl> { childProtocol, parentProtocol };
+        // Every child precedes its parent. Each refused branch has one independent cause.
+        var droppedInherited = Child("DroppedInherited", "DroppedParent", genericEdge: false);
+        var refused = new[]
+        {
+            Child("Grandchild", droppedInherited.Name, genericEdge: false),
+            droppedInherited,
+            Child("DroppedGeneric", "DroppedParent", genericEdge: true),
+            Child("StaticGeneric", staticParent.Name, genericEdge: true),
+            Child("StaticInherited", staticParent.Name, genericEdge: false),
+            Child("NoncopyableGeneric", noncopyableParent.Name, genericEdge: true),
+        };
+        var healthy = CreateProtocolWithMethod("LoneProtocol", "loneMethod");
+        var protocols = refused.Concat(new[] { staticParent, noncopyableParent, healthy }).ToList();
 
         var emitter = new EveryProtocolEmitter(typeDatabase, NullLogger.Instance, "TestModule");
-        emitter.PreScanProtocols(protocols);
-
-        var globalSignatures = new HashSet<string>();
-        var childOutput = new StringWriter();
-        var childWriter = new SwiftWriter(childOutput);
-        emitter.EmitProtocolConformance(childWriter, childProtocol, globalSignatures);
-        Assert.DoesNotContain("extension EveryProtocol", childOutput.ToString());
-    }
-
-    [Fact]
-    public void PreScan_ParentDroppedFromCandidacy_SkipsChild()
-    {
-        // A parent dropped by the MODULE-LEVEL candidacy filter never reaches the emitter at all,
-        // so no `extension EveryProtocol: Parent` exists — but the pre-scan's own passes iterate
-        // only the protocols they are handed and cannot discover that. The child must still be
-        // skipped: `extension EveryProtocol: Child` makes Swift demand Parent's witnesses too, and
-        // swiftc names the PARENT in the error, not the child.
-        var childProtocol = CreateProtocolWithMethod("ChildProtocol", "childMethod");
-        childProtocol.GenericSignature = "<τ_0_0 : TestModule.DroppedParent>";
-
-        // Only the child is offered for emission — the parent lost candidacy upstream.
-        var protocols = new List<ProtocolDecl> { childProtocol };
-
-        var emitter = new EveryProtocolEmitter(_typeDatabase, NullLogger.Instance, "TestModule");
-        emitter.PreScanProtocols(
-            protocols,
-            crossModuleParents: null,
+        emitter.PreScanProtocols(protocols, crossModuleParents: null,
             unavailableConformances: new[] { "DroppedParent", "TestModule.DroppedParent" });
 
-        var output = new StringWriter();
-        emitter.EmitProtocolConformance(new SwiftWriter(output), childProtocol, new HashSet<string>());
-        Assert.DoesNotContain("extension EveryProtocol", output.ToString());
-    }
+        foreach (var protocol in refused)
+        {
+            var output = new StringWriter();
+            emitter.EmitProtocolConformance(new SwiftWriter(output), protocol, new HashSet<string>());
+            Assert.False(output.ToString().Contains("extension EveryProtocol", StringComparison.Ordinal),
+                $"{protocol.Name} emitted despite its unavailable parent");
+        }
 
-    [Fact]
-    public void PreScan_ParentDroppedFromCandidacy_InheritedProtocolsEdgeOnly_SkipsChild()
-    {
-        // Same defect reached through the OTHER channel. The parser fills InheritedProtocols from
-        // ABI `Conformances` and GenericSignature from `GenericSig` — different fields, populated
-        // independently. A child that records its parent ONLY as an inherited protocol (empty
-        // genericSig) must be skipped just the same; a genericSig-only check short-circuits on the
-        // empty string and lets the broken conformance through.
-        var childProtocol = CreateProtocolWithMethod("ChildProtocol", "childMethod");
-        childProtocol.InheritedProtocols.Add(new NamedTypeSpec("TestModule.DroppedParent"));
-        Assert.True(string.IsNullOrEmpty(childProtocol.GenericSignature));
-
-        var protocols = new List<ProtocolDecl> { childProtocol };
-
-        var emitter = new EveryProtocolEmitter(_typeDatabase, NullLogger.Instance, "TestModule");
-        emitter.PreScanProtocols(
-            protocols,
-            crossModuleParents: null,
-            unavailableConformances: new[] { "DroppedParent", "TestModule.DroppedParent" });
-
-        var output = new StringWriter();
-        emitter.EmitProtocolConformance(new SwiftWriter(output), childProtocol, new HashSet<string>());
-        Assert.DoesNotContain("extension EveryProtocol", output.ToString());
-    }
-
-    [Fact]
-    public void PreScan_ParentSkippedByStructuralGate_InheritedProtocolsEdgeOnly_SkipsChild()
-    {
-        // The InheritedProtocols edge must also carry Pass-1 skips, not just seeded drops: a parent
-        // that IS offered for emission but loses on a structural gate (here, a static requirement)
-        // leaves the same unwitnessed hole.
-        var parentProtocol = CreateSimpleProtocol("ParentProtocol");
-        parentProtocol.Methods.Add(CreateMethodDecl("doStuff"));
-        parentProtocol.Methods.Add(CreateStaticMethodDecl("staticReq")); // causes skip
-
-        var childProtocol = CreateProtocolWithMethod("ChildProtocol", "childMethod");
-        childProtocol.InheritedProtocols.Add(new NamedTypeSpec("TestModule.ParentProtocol"));
-
-        var protocols = new List<ProtocolDecl> { childProtocol, parentProtocol };
-
-        var emitter = new EveryProtocolEmitter(_typeDatabase, NullLogger.Instance, "TestModule");
-        emitter.PreScanProtocols(protocols);
-
-        var output = new StringWriter();
-        emitter.EmitProtocolConformance(new SwiftWriter(output), childProtocol, new HashSet<string>());
-        Assert.DoesNotContain("extension EveryProtocol", output.ToString());
-    }
-
-    [Fact]
-    public void PreScan_DroppedParentSkip_PropagatesTransitively()
-    {
-        // The seed must feed the existing fixpoint, not just a one-level check: Grandchild inherits
-        // Child inherits the dropped Parent. Seeding after the passes (or checking only direct
-        // edges) leaves Grandchild emitting against a Child that never conforms.
-        var childProtocol = CreateProtocolWithMethod("ChildProtocol", "childMethod");
-        childProtocol.InheritedProtocols.Add(new NamedTypeSpec("TestModule.DroppedParent"));
-
-        var grandchild = CreateProtocolWithMethod("GrandchildProtocol", "grandchildMethod");
-        grandchild.InheritedProtocols.Add(new NamedTypeSpec("TestModule.ChildProtocol"));
-
-        // Grandchild first, so the fixpoint has to re-visit it after Child is marked.
-        var protocols = new List<ProtocolDecl> { grandchild, childProtocol };
-
-        var emitter = new EveryProtocolEmitter(_typeDatabase, NullLogger.Instance, "TestModule");
-        emitter.PreScanProtocols(
-            protocols,
-            crossModuleParents: null,
-            unavailableConformances: new[] { "DroppedParent", "TestModule.DroppedParent" });
-
-        var output = new StringWriter();
-        emitter.EmitProtocolConformance(new SwiftWriter(output), grandchild, new HashSet<string>());
-        Assert.DoesNotContain("extension EveryProtocol", output.ToString());
-    }
-
-    [Fact]
-    public void PreScan_UnrelatedProtocol_StillEmitsWhenSiblingDropped()
-    {
-        // Guard the other direction: seeding dropped candidates must not suppress a protocol that
-        // doesn't inherit any of them. Over-skipping is as much a defect as under-skipping.
-        var loneProtocol = CreateProtocolWithMethod("LoneProtocol", "loneMethod");
-
-        var emitter = new EveryProtocolEmitter(_typeDatabase, NullLogger.Instance, "TestModule");
-        emitter.PreScanProtocols(
-            new List<ProtocolDecl> { loneProtocol },
-            crossModuleParents: null,
-            unavailableConformances: new[] { "DroppedParent", "TestModule.DroppedParent" });
-
-        var output = new StringWriter();
-        emitter.EmitProtocolConformance(new SwiftWriter(output), loneProtocol, new HashSet<string>());
-        Assert.Contains("extension EveryProtocol", output.ToString());
+        var healthyOutput = new StringWriter();
+        emitter.EmitProtocolConformance(new SwiftWriter(healthyOutput), healthy, new HashSet<string>());
+        Assert.Contains("extension EveryProtocol: TestModule.LoneProtocol", healthyOutput.ToString());
     }
 
     [Fact]
@@ -4236,7 +3840,7 @@ public class EveryProtocolEmitterTests
     #region Closure Method Stub Tests
 
     [Fact]
-    public void EmitProtocolExtension_DispatchableClosureMethod_EmitsRealDispatch()
+    public void DispatchableClosureMethod_EmitsItsWitnessConformanceAndVtableField()
     {
         // `@escaping () -> Void` is the dispatchable closure shape.
         // It gets a real vtable-dispatching implementation, not a fatalError stub.
@@ -4252,6 +3856,14 @@ public class EveryProtocolEmitterTests
         Assert.DoesNotContain("closure method 'onComplete' cannot be dispatched", output);
         Assert.Contains("func_onComplete_1", output);
         Assert.Contains("public func didReceiveEvent(", output);
+
+        var vtable = EmitVtableStruct(protocol);
+        Assert.Contains("func_didReceiveEvent_0", vtable);
+        Assert.Contains("func_onComplete_1", vtable);
+
+        var conformance = EmitFullConformance(protocol);
+        Assert.Contains("extension EveryProtocol: TestModule.EventDelegate", conformance);
+        Assert.Contains("Get_EveryProtocol_EventDelegate_WitnessTable", conformance);
     }
 
     [Fact]
@@ -4268,21 +3880,6 @@ public class EveryProtocolEmitterTests
         Assert.DoesNotContain("@escaping @escaping", output);
         Assert.DoesNotContain("closure method 'onValue' cannot be dispatched", output);
         Assert.Contains("func_onValue_0", output);
-    }
-
-    [Fact]
-    public void EmitProtocolVtableStruct_DispatchableClosureMethod_IncludesVtableField()
-    {
-        // Dispatchable closure methods get a vtable field that expands
-        // the closure into a (fnPtr, ctxPtr) pair.
-        var protocol = CreateSimpleProtocol("EventDelegate");
-        protocol.Methods.Add(CreateMethodDeclWithParam("didReceiveEvent", "name", "Swift.String"));
-        protocol.Methods.Add(CreateMethodWithClosureParam("onComplete", "handler"));
-
-        var output = EmitVtableStruct(protocol);
-
-        Assert.Contains("func_didReceiveEvent_0", output);
-        Assert.Contains("func_onComplete_1", output);
     }
 
     [Fact]
@@ -4312,21 +3909,6 @@ public class EveryProtocolEmitterTests
 
         Assert.Contains("func_didReceiveEvent_0", output);
         Assert.DoesNotContain("func_onComplete_1", output);
-    }
-
-    [Fact]
-    public void EmitProtocolConformance_ProtocolWithClosureAndNonClosure_EmitsConformance()
-    {
-        var protocol = CreateSimpleProtocol("EventDelegate");
-        protocol.Methods.Add(CreateMethodDeclWithParam("didReceiveEvent", "name", "Swift.String"));
-        protocol.Methods.Add(CreateMethodWithClosureParam("onComplete", "handler"));
-
-        var output = EmitFullConformance(protocol);
-
-        // Conformance IS emitted (not skipped entirely)
-        Assert.Contains("extension EveryProtocol: TestModule.EventDelegate", output);
-        // Witness table getter IS emitted
-        Assert.Contains("Get_EveryProtocol_EventDelegate_WitnessTable", output);
     }
 
     [Fact]
@@ -4786,7 +4368,7 @@ public class EveryProtocolEmitterTests
     }
 
     [Fact]
-    public void EmitProtocolVtableStruct_OptionalClosureParam_IncludesVtableField()
+    public void EmitProtocolVtableStruct_OptionalClosureParam_UsesTheOptionalPointerSlot()
     {
         // Optional<Closure> is dispatchable in 4b — vtable field emitted as a closure slot.
         var protocol = CreateSimpleProtocol("Notifier");
@@ -4795,17 +4377,6 @@ public class EveryProtocolEmitterTests
         var output = EmitVtableStruct(protocol);
 
         Assert.Contains("func_notify_0", output);
-    }
-
-    [Fact]
-    public void EmitProtocolVtableStruct_OptionalClosureParam_UsesOptionalRawPointerSlot()
-    {
-        // Optional<Closure> nil round-trips via UnsafeRawPointer? slot type (not a sentinel).
-        // Nil → 0 at C# boundary.
-        var protocol = CreateSimpleProtocol("Notifier");
-        protocol.Methods.Add(CreateMethodWithOptionalClosureParam("notify", "handler"));
-
-        var output = EmitVtableStruct(protocol);
 
         Assert.Contains("UnsafeRawPointer?", output);
     }
@@ -4899,7 +4470,7 @@ public class EveryProtocolEmitterTests
     }
 
     [Fact]
-    public void EmitProtocolExtension_OptionalClosureParam_DispatchesWithoutEscapingAnnotation()
+    public void EmitProtocolExtension_OptionalClosureParam_DispatchesItsPointerWithoutUnwrapping()
     {
         // Optional<Closure> is always escaping in Swift — @escaping annotation is invalid
         // syntax on Optional types. 4b dispatches Optional<Closure> shapes; the rendered
@@ -4912,28 +4483,6 @@ public class EveryProtocolEmitterTests
         Assert.Contains("public func notify(", output);
         Assert.DoesNotContain("@escaping", output);
         Assert.DoesNotContain("closure method 'notify' cannot be dispatched", output);
-    }
-
-    [Fact]
-    public void EmitProtocolExtension_OptionalClosureParam_UsesInoutBytesNotUnwrap()
-    {
-        // Regression sentinel for the Optional<Closure> reabstraction trap.
-        //
-        // The Optional's payload stores closures in Swift's generic memory
-        // abstraction (`Iegr_`, @out-Void). Unwrapping via `if var localVar =
-        // param { ... }` materializes a concrete `() -> Void` local — Swift
-        // inserts a `$sIeg_ytIegr_TR` reabstraction thunk + partial-application
-        // context. The temporary partial-app ctx is freed on scope exit, so
-        // captured (fn, ctx) bytes dangle. The fix reads the Optional's raw
-        // bytes directly via inout binding, since Optional<Closure> shares the
-        // closure's 2-word layout via the function-pointer extra-inhabitant.
-        //
-        // This test asserts the emitter NEVER regresses to the `if var ... =`
-        // unwrap pattern for Optional<Closure> protocol method params.
-        var protocol = CreateSimpleProtocol("Notifier");
-        protocol.Methods.Add(CreateMethodWithOptionalClosureParam("notify", "handler"));
-
-        var output = EmitProtocolExtension(protocol);
 
         // Inout-binding pattern: shadow Optional value then read bytes through it.
         Assert.Contains("var handlerLocal = handler", output);
@@ -4944,7 +4493,7 @@ public class EveryProtocolEmitterTests
         // an arbitrary nil-sentinel value).
         Assert.Contains("UnsafeRawPointer?.self", output);
 
-        // Regression trap shapes — none of these may reappear.
+        // Unwrapping reabstracts the closure through a temporary context that dies at scope exit.
         Assert.DoesNotContain("if var handlerLocal = handler", output);
         Assert.DoesNotContain("if let handlerLocal = handler", output);
     }

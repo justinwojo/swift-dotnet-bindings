@@ -19,7 +19,7 @@ public class MethodClosureBridgeTests
     // ─── IsEligible ───────────────────────────────────────────────────
 
     [Fact]
-    public void IsEligible_MethodWithBoundGenericClosureArg_ReturnsTrue()
+    public void IsEligible_BoundGenericClosureOnNonGenericParentIsSupported()
     {
         var (method, typeDatabase) = CreateMethodWithBoundGenericClosure();
         var closureHandler = new ClosureHandler(typeDatabase);
@@ -32,7 +32,7 @@ public class MethodClosureBridgeTests
     {
         // Closures with all-primitive args go through the normal ClosureEmitter pipeline
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
 
         var closureType = new ClosureTypeSpec(
@@ -83,7 +83,7 @@ public class MethodClosureBridgeTests
         // ObjC-bridged types don't implement ISwiftObject, so they can't be
         // generic args in bound generic types with ISwiftObject constraints.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
 
         // DataResponse<NSError> — NSError is ObjC-bridged
@@ -165,7 +165,7 @@ public class MethodClosureBridgeTests
         // through ExistentialContainer1 to C# Swift.Foundation.AnyError. Covers
         // `Result<T, any Error>` completion handler patterns.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
 
         var errorExistential = new ProtocolListTypeSpec(new List<NamedTypeSpec> { new NamedTypeSpec("Swift.Error") });
@@ -189,7 +189,7 @@ public class MethodClosureBridgeTests
         // that isn't implemented. Reject at the eligibility gate so generation falls back
         // cleanly to the SB0001 diagnostic path instead of crashing mid-emit.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
 
         var errorExistential = new NamedTypeSpec("Swift.Error") { IsAny = true };
@@ -210,24 +210,6 @@ public class MethodClosureBridgeTests
     // ─── TryEmit: Swift Wrapper ───────────────────────────────────────
 
     [Fact]
-    public void TryEmit_BoolClosureArg_EmitsUInt8ConversionInSwiftWrapper()
-    {
-        var (method, typeDatabase, env) = CreateMethodWithMixedClosureArgs();
-        var csWriter = new CSharpWriter(new StringWriter());
-        var swiftOutput = new StringWriter();
-        var swiftWriter = new SwiftWriter(swiftOutput);
-
-        var result = MethodClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl);
-
-        Assert.True(result);
-        var swift = swiftOutput.ToString();
-        // Swift cdecl type must use UInt8 for Bool, not Bool
-        Assert.Contains("UInt8", swift);
-        // Bool args must be converted: (__p1 ? 1 : 0)
-        Assert.Contains("? 1 : 0)", swift);
-    }
-
-    [Fact]
     public void TryEmit_BoolReturnClosure_EmitsUInt8ToBoolConversion()
     {
         var (method, typeDatabase, env) = CreateMethodWithBoolReturnClosure();
@@ -241,24 +223,6 @@ public class MethodClosureBridgeTests
         var swift = swiftOutput.ToString();
         // cdecl returns UInt8, original expects Bool → need != 0
         Assert.Contains("!= 0", swift);
-    }
-
-    [Fact]
-    public void TryEmit_ValueTypeClosureArg_EmitsWithUnsafePointer()
-    {
-        var (method, typeDatabase) = CreateMethodWithBoundGenericClosure();
-        var env = new MethodEnvironment(method, typeDatabase);
-        var csWriter = new CSharpWriter(new StringWriter());
-        var swiftOutput = new StringWriter();
-        var swiftWriter = new SwiftWriter(swiftOutput);
-
-        var result = MethodClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl);
-
-        Assert.True(result);
-        var swift = swiftOutput.ToString();
-        // Bound generic value types need withUnsafePointer wrapping
-        Assert.Contains("withUnsafePointer(to:", swift);
-        Assert.Contains("UnsafeMutableRawPointer(mutating:", swift);
     }
 
     [Fact]
@@ -341,7 +305,7 @@ public class MethodClosureBridgeTests
         // Public delegate must expose Swift.Foundation.AnyError to consumers so they can call
         // .LocalizedDescription without touching raw containers.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
 
         var errorExistential = new ProtocolListTypeSpec(new List<NamedTypeSpec> { new NamedTypeSpec("Swift.Error") });
@@ -383,7 +347,7 @@ public class MethodClosureBridgeTests
     public void TryEmit_OptionalAnyErrorClosureArg_UsesSwift6AnyAndOneWordPayload()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
         var optionalAnyError = new NamedTypeSpec("Swift.Optional",
             new NamedTypeSpec("Swift.Error") { IsAny = true });
@@ -419,13 +383,14 @@ public class MethodClosureBridgeTests
     }
 
     [Fact]
-    public void TryEmit_OptionalClosureWithBoundGenericArg_EmitsNullableDelegate()
+    public void TryEmit_OptionalClosureWithBoundGenericArg_PreservesNullAcrossTheBridge()
     {
         var (method, typeDatabase) = CreateMethodWithOptionalBoundGenericClosure();
         var env = new MethodEnvironment(method, typeDatabase);
         var csOutput = new StringWriter();
         var csWriter = new CSharpWriter(csOutput);
-        var swiftWriter = new SwiftWriter(new StringWriter());
+        var swiftOutput = new StringWriter();
+        var swiftWriter = new SwiftWriter(swiftOutput);
 
         var result = MethodClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl);
 
@@ -433,39 +398,13 @@ public class MethodClosureBridgeTests
         var cs = csOutput.ToString();
         // Public-facing delegate parameter must be nullable so callers can pass null.
         Assert.Contains("Action<TestModule.DataResponse<TestModule.MyData>>? handler", cs);
-    }
 
-    [Fact]
-    public void TryEmit_OptionalClosureWithBoundGenericArg_EmitsMapAdapter()
-    {
-        var (method, typeDatabase) = CreateMethodWithOptionalBoundGenericClosure();
-        var env = new MethodEnvironment(method, typeDatabase);
-        var csWriter = new CSharpWriter(new StringWriter());
-        var swiftOutput = new StringWriter();
-        var swiftWriter = new SwiftWriter(swiftOutput);
-
-        var result = MethodClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl);
-
-        Assert.True(result);
         var swift = swiftOutput.ToString();
         // Must NOT force-unwrap the funcPtr (force-unwrap of nil would trap on a null caller).
         Assert.DoesNotContain("handlerFuncPtr!", swift);
         // Must build the adapter via `.map { __fp in ... }` so nil passes through.
         Assert.Contains("handlerFuncPtr.map", swift);
-    }
 
-    [Fact]
-    public void TryEmit_OptionalClosureWithBoundGenericArg_GuardsGCHandleOnNull()
-    {
-        var (method, typeDatabase) = CreateMethodWithOptionalBoundGenericClosure();
-        var env = new MethodEnvironment(method, typeDatabase);
-        var csOutput = new StringWriter();
-        var csWriter = new CSharpWriter(csOutput);
-        var swiftWriter = new SwiftWriter(new StringWriter());
-
-        MethodClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl);
-
-        var cs = csOutput.ToString();
         // C# must guard the ClosureHandle alloc + funcPtr/ctxPtr population behind a null check.
         Assert.Contains("if (handler != null)", cs);
         Assert.Contains("new ClosureHandle(__inner,", cs);
@@ -503,7 +442,7 @@ public class MethodClosureBridgeTests
         // Swift binds the call to any same-named sibling taking a function instead. The call
         // passes `adapter()`, a Bool, which Swift wraps back into the autoclosure.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
         var autoclosure = new ClosureTypeSpec(TupleTypeSpec.Empty, new NamedTypeSpec("Swift.Bool"));
         autoclosure.Attributes.Add(new TypeSpecAttribute("autoclosure"));
@@ -531,7 +470,7 @@ public class MethodClosureBridgeTests
         // autoclosure literal is a `() -> Bool` too and has to be invoked in place, `{ ... }()`,
         // for the call to reach the autoclosure overload rather than a sibling taking a function.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
         var autoclosure = new ClosureTypeSpec(TupleTypeSpec.Empty, new NamedTypeSpec("Swift.Bool"));
         autoclosure.Attributes.Add(new TypeSpecAttribute("autoclosure"));
@@ -556,66 +495,50 @@ public class MethodClosureBridgeTests
     // ─── TryEmit: C# Callback ─────────────────────────────────────────
 
     [Fact]
-    public void TryEmit_PrimitiveClosureArg_UsesTypedCallbackParam()
+    public void TryEmit_MixedClosureArgs_MatchSwiftAndManagedCallbackCarriers()
     {
         var (method, typeDatabase, env) = CreateMethodWithMixedClosureArgs();
         var csOutput = new StringWriter();
         var csWriter = new CSharpWriter(csOutput);
-        var swiftWriter = new SwiftWriter(new StringWriter());
+        var swiftOutput = new StringWriter();
+        var swiftWriter = new SwiftWriter(swiftOutput);
 
-        MethodClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl);
+        Assert.True(MethodClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl));
 
         var cs = csOutput.ToString();
+
         // Bool closure args should be "byte" in callback, not IntPtr
         Assert.Contains("byte arg1", cs);
         // Bound generic closure args stay as IntPtr
         Assert.Contains("IntPtr arg0", cs);
-    }
 
-    [Fact]
-    public void TryEmit_PrimitiveClosureArg_FunctionPointerFieldUsesTypedArgs()
-    {
-        var (method, typeDatabase, env) = CreateMethodWithMixedClosureArgs();
-        var csOutput = new StringWriter();
-        var csWriter = new CSharpWriter(csOutput);
-        var swiftWriter = new SwiftWriter(new StringWriter());
-
-        MethodClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl);
-
-        var cs = csOutput.ToString();
         // Function pointer delegate type should have typed args, not all IntPtr
         // delegate* unmanaged[Cdecl]<IntPtr, byte, IntPtr, void>
         Assert.Contains("delegate* unmanaged[Cdecl]<IntPtr, byte, IntPtr, void>", cs);
-    }
 
-    [Fact]
-    public void TryEmit_BoolClosureArgInCallback_EmitsByteConversion()
-    {
-        var (method, typeDatabase, env) = CreateMethodWithMixedClosureArgs();
-        var csOutput = new StringWriter();
-        var csWriter = new CSharpWriter(csOutput);
-        var swiftWriter = new SwiftWriter(new StringWriter());
-
-        MethodClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl);
-
-        var cs = csOutput.ToString();
         // Inner delegate in public method should use byte for Bool arg
         Assert.Contains("byte __p1", cs);
         // Bool arg marshal: __p1 != 0 (not __p1 != IntPtr.Zero)
         Assert.Contains("__p1 != 0", cs);
+
+        var swift = swiftOutput.ToString();
+        // Swift cdecl type must use UInt8 for Bool, not Bool
+        Assert.Contains("UInt8", swift);
+        // Bool args must be converted: (__p1 ? 1 : 0)
+        Assert.Contains("? 1 : 0)", swift);
     }
 
     // ─── TryEmit: ObjC-bridged non-closure params ─────────────────────
 
     [Fact]
-    public void TryEmit_ObjCBridgedParam_UsesHandle()
+    public void TryEmit_ObjCBridgedParam_HoldsTheArgumentAndReceiverThroughTheCall()
     {
         var (method, typeDatabase, env) = CreateMethodWithObjCParam();
         var csOutput = new StringWriter();
         var csWriter = new CSharpWriter(csOutput);
         var swiftWriter = new SwiftWriter(new StringWriter());
 
-        MethodClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl);
+        Assert.True(MethodClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl));
 
         var cs = csOutput.ToString();
         // ObjC-bridged params use .Handle, not .Payload.DangerousGetHandle()
@@ -624,21 +547,8 @@ public class MethodClosureBridgeTests
         Assert.DoesNotContain("presenter.Payload", cs);
         // Its bare pointer is all Swift gets, so the object is held until the call returns.
         AssertHeldAfterTheCall(cs, "presenter");
-    }
 
-    /// <summary>
-    /// The bridge reads its receiver off this wrapper's own handle, which is then the wrapper's
-    /// last use: it is held until the call has returned, like the object arguments.
-    /// </summary>
-    [Fact]
-    public void TryEmit_InstanceMethod_HoldsTheReceiverUntilTheCallReturns()
-    {
-        var (method, typeDatabase, env) = CreateMethodWithObjCParam();
-        var csOutput = new StringWriter();
-
-        MethodClosureBridge.TryEmit(new CSharpWriter(csOutput), new SwiftWriter(new StringWriter()), env, env.ParentDecl as TypeDecl);
-
-        var cs = csOutput.ToString();
+        // The receiver also has to survive the native call.
         var read = cs.IndexOf("ArgumentHandle(presenter, ", System.StringComparison.Ordinal);
         Assert.True(read >= 0, cs);
         var call = cs.IndexOf(");", read, System.StringComparison.Ordinal);
@@ -655,19 +565,24 @@ public class MethodClosureBridgeTests
     }
 
     [Fact]
-    public void TryEmit_SwiftClassParam_UsesPayload()
+    public void TryEmit_SwiftClassParam_BorrowsTheLiveObjectHandle()
     {
         var (method, typeDatabase, env) = CreateMethodWithSwiftClassParam();
         var csOutput = new StringWriter();
         var csWriter = new CSharpWriter(csOutput);
-        var swiftWriter = new SwiftWriter(new StringWriter());
+        var swiftOutput = new StringWriter();
+        var swiftWriter = new SwiftWriter(swiftOutput);
 
-        MethodClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl);
+        Assert.True(MethodClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl));
 
         var cs = csOutput.ToString();
         // Swift-native class params read the payload handle, refusing a null or disposed one
         Assert.Contains("SwiftHandleGuard.GetLiveArgumentHandle(", cs);
         AssertHeldAfterTheCall(cs, "other");
+
+        var swift = swiftOutput.ToString();
+        Assert.Contains("Unmanaged<MyData>.fromOpaque(other).takeUnretainedValue()", swift);
+        Assert.DoesNotContain("assumingMemoryBound(to: MyData.self).pointee", swift);
     }
 
     // ─── TryEmit: Static methods ──────────────────────────────────────
@@ -704,7 +619,7 @@ public class MethodClosureBridgeTests
     public void ClassifyParam_Primitive_ReturnsPrimitive()
     {
         var typeDatabase = CreateTypeDatabase();
-        var arg = CreateArgument("value", new NamedTypeSpec("Swift.Int"), CreateModuleDecl("TestModule"));
+        var arg = CreateArgument("value", new NamedTypeSpec("Swift.Int"), EmitterTestHelpers.CreateEmptyModule("TestModule"));
 
         var result = MethodClosureBridge.ClassifyParam(arg, typeDatabase);
 
@@ -715,7 +630,7 @@ public class MethodClosureBridgeTests
     public void ClassifyParam_Class_ReturnsPayloadHandle()
     {
         var typeDatabase = CreateTypeDatabase();
-        var arg = CreateArgument("obj", new NamedTypeSpec("TestModule.MyClass"), CreateModuleDecl("TestModule"));
+        var arg = CreateArgument("obj", new NamedTypeSpec("TestModule.MyClass"), EmitterTestHelpers.CreateEmptyModule("TestModule"));
 
         var result = MethodClosureBridge.ClassifyParam(arg, typeDatabase);
 
@@ -726,7 +641,7 @@ public class MethodClosureBridgeTests
     public void ClassifyParam_SwiftString_ReturnsUtf8Slice()
     {
         var typeDatabase = CreateTypeDatabase();
-        var arg = CreateArgument("name", new NamedTypeSpec("Swift.String"), CreateModuleDecl("TestModule"));
+        var arg = CreateArgument("name", new NamedTypeSpec("Swift.String"), EmitterTestHelpers.CreateEmptyModule("TestModule"));
 
         var result = MethodClosureBridge.ClassifyParam(arg, typeDatabase);
 
@@ -737,7 +652,7 @@ public class MethodClosureBridgeTests
     public void ClassifyParam_ObjCBridged_ReturnsObjCHandle()
     {
         var typeDatabase = CreateTypeDatabase();
-        var arg = CreateArgument("error", new NamedTypeSpec("Foundation.NSError"), CreateModuleDecl("TestModule"));
+        var arg = CreateArgument("error", new NamedTypeSpec("Foundation.NSError"), EmitterTestHelpers.CreateEmptyModule("TestModule"));
 
         var result = MethodClosureBridge.ClassifyParam(arg, typeDatabase);
 
@@ -749,7 +664,7 @@ public class MethodClosureBridgeTests
     {
         // DataResponse has Flags = None (not frozen), Kind = Struct → non-frozen struct
         var typeDatabase = CreateTypeDatabase();
-        var arg = CreateArgument("req", new NamedTypeSpec("TestModule.DataResponse"), CreateModuleDecl("TestModule"));
+        var arg = CreateArgument("req", new NamedTypeSpec("TestModule.DataResponse"), EmitterTestHelpers.CreateEmptyModule("TestModule"));
 
         var result = MethodClosureBridge.ClassifyParam(arg, typeDatabase);
 
@@ -760,7 +675,7 @@ public class MethodClosureBridgeTests
     public void ClassifyParam_FrozenStruct_ReturnsFrozenStruct()
     {
         var typeDatabase = CreateTypeDatabaseWithExtendedTypes();
-        var arg = CreateArgument("point", new NamedTypeSpec("TestModule.FrozenPoint"), CreateModuleDecl("TestModule"));
+        var arg = CreateArgument("point", new NamedTypeSpec("TestModule.FrozenPoint"), EmitterTestHelpers.CreateEmptyModule("TestModule"));
 
         var result = MethodClosureBridge.ClassifyParam(arg, typeDatabase);
 
@@ -771,7 +686,7 @@ public class MethodClosureBridgeTests
     public void ClassifyParam_FrozenWithMemory_ReturnsFrozenStruct()
     {
         var typeDatabase = CreateTypeDatabaseWithExtendedTypes();
-        var arg = CreateArgument("container", new NamedTypeSpec("TestModule.FrozenContainer"), CreateModuleDecl("TestModule"));
+        var arg = CreateArgument("container", new NamedTypeSpec("TestModule.FrozenContainer"), EmitterTestHelpers.CreateEmptyModule("TestModule"));
 
         var result = MethodClosureBridge.ClassifyParam(arg, typeDatabase);
 
@@ -782,7 +697,7 @@ public class MethodClosureBridgeTests
     public void ClassifyParam_PointerType_ReturnsPointerType()
     {
         var typeDatabase = CreateTypeDatabase();
-        var arg = CreateArgument("ptr", new NamedTypeSpec("Swift.UnsafePointer"), CreateModuleDecl("TestModule"));
+        var arg = CreateArgument("ptr", new NamedTypeSpec("Swift.UnsafePointer"), EmitterTestHelpers.CreateEmptyModule("TestModule"));
 
         var result = MethodClosureBridge.ClassifyParam(arg, typeDatabase);
 
@@ -793,7 +708,7 @@ public class MethodClosureBridgeTests
     public void ClassifyParam_BufferPointerType_ReturnsPointerType()
     {
         var typeDatabase = CreateTypeDatabase();
-        var arg = CreateArgument("buf", new NamedTypeSpec("Swift.UnsafeBufferPointer"), CreateModuleDecl("TestModule"));
+        var arg = CreateArgument("buf", new NamedTypeSpec("Swift.UnsafeBufferPointer"), EmitterTestHelpers.CreateEmptyModule("TestModule"));
 
         var result = MethodClosureBridge.ClassifyParam(arg, typeDatabase);
 
@@ -804,7 +719,7 @@ public class MethodClosureBridgeTests
     public void ClassifyParam_NativeRemapped_ReturnsNativeRemapped()
     {
         var typeDatabase = CreateTypeDatabaseWithExtendedTypes();
-        var arg = CreateArgument("url", new NamedTypeSpec("Foundation.URL"), CreateModuleDecl("TestModule"));
+        var arg = CreateArgument("url", new NamedTypeSpec("Foundation.URL"), EmitterTestHelpers.CreateEmptyModule("TestModule"));
 
         var result = MethodClosureBridge.ClassifyParam(arg, typeDatabase);
 
@@ -817,7 +732,7 @@ public class MethodClosureBridgeTests
     public void IsEligible_ResultClosure_NonFrozenStructParam_ReturnsTrue()
     {
         var typeDatabase = CreateTypeDatabaseWithResultTypes();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
 
         // Closure: (Result<MyData, MyError>) -> Void (bound generic)
@@ -843,7 +758,7 @@ public class MethodClosureBridgeTests
         // MCB activates via the Result<T, any Error> closure arg; the string must be
         // accepted as Utf8Slice so MCB generates a fixed-block-pinned UTF-8 pair.
         var typeDatabase = CreateTypeDatabaseWithResultTypes();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
 
         var resultArg = new NamedTypeSpec("Swift.Result",
@@ -864,7 +779,7 @@ public class MethodClosureBridgeTests
     public void TryEmit_SwiftStringNonClosureParam_EmitsUtf8SliceAndFixedBlock()
     {
         var typeDatabase = CreateTypeDatabaseWithResultTypes();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
 
         var resultArg = new NamedTypeSpec("Swift.Result",
@@ -910,7 +825,7 @@ public class MethodClosureBridgeTests
     public void IsEligible_ResultClosure_FrozenStructParam_ReturnsFalse()
     {
         var typeDatabase = CreateTypeDatabaseWithResultTypes();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
 
         var resultArg = new NamedTypeSpec("Swift.Result",
@@ -932,7 +847,7 @@ public class MethodClosureBridgeTests
     public void IsEligible_ResultClosure_PointerStructParam_ReturnsFalse()
     {
         var typeDatabase = CreateTypeDatabaseWithResultTypes();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
 
         var resultArg = new NamedTypeSpec("Swift.Result",
@@ -954,7 +869,7 @@ public class MethodClosureBridgeTests
     public void IsEligible_ResultClosure_NativeRemappedParam_ReturnsFalse()
     {
         var typeDatabase = CreateTypeDatabaseWithResultTypes();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
 
         var resultArg = new NamedTypeSpec("Swift.Result",
@@ -976,7 +891,7 @@ public class MethodClosureBridgeTests
     public void IsEligible_ResultClosure_ClassParam_ReturnsTrue()
     {
         var typeDatabase = CreateTypeDatabaseWithResultTypes();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
 
         var resultArg = new NamedTypeSpec("Swift.Result",
@@ -1007,7 +922,7 @@ public class MethodClosureBridgeTests
         TypeSpec resultSuccessType)
     {
         var typeDatabase = CreateTypeDatabaseWithResultTypes();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
 
         var anyError = new ProtocolListTypeSpec(new List<NamedTypeSpec> { new NamedTypeSpec("Swift.Error") });
@@ -1073,7 +988,7 @@ public class MethodClosureBridgeTests
     public void IsEligible_ResultClosure_ObjCParam_ReturnsTrue()
     {
         var typeDatabase = CreateTypeDatabaseWithResultTypes();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
 
         var resultArg = new NamedTypeSpec("Swift.Result",
@@ -1094,10 +1009,10 @@ public class MethodClosureBridgeTests
     // ─── TryEmit: Non-frozen struct params ────────────────────────────
 
     [Fact]
-    public void TryEmit_NonFrozenStructParam_EmitsPayloadDangerousGetHandle()
+    public void TryEmit_ResultClosureAndNonFrozenStructParam_UseBorrowedValueCarriers()
     {
         var typeDatabase = CreateTypeDatabaseWithResultTypes();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
 
         var resultArg = new NamedTypeSpec("Swift.Result",
@@ -1112,67 +1027,22 @@ public class MethodClosureBridgeTests
         var env = new MethodEnvironment(method, typeDatabase);
         var csOutput = new StringWriter();
         var csWriter = new CSharpWriter(csOutput);
-        var swiftWriter = new SwiftWriter(new StringWriter());
+        var swiftOutput = new StringWriter();
+        var swiftWriter = new SwiftWriter(swiftOutput);
 
-        MethodClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl);
+        Assert.True(MethodClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl));
 
         var cs = csOutput.ToString();
         // Non-frozen struct params use .Payload.DangerousGetHandle() (same ABI as classes)
         Assert.Contains("GetLiveArgumentHandle(request, \"request\")", cs);
-    }
-
-    [Fact]
-    public void TryEmit_ResultClosureArg_EmitsWithUnsafePointer()
-    {
-        var typeDatabase = CreateTypeDatabaseWithResultTypes();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("MyClass", moduleDecl);
-
-        var resultArg = new NamedTypeSpec("Swift.Result",
-            new NamedTypeSpec("TestModule.MyData"), new NamedTypeSpec("TestModule.MyError"));
-        var closureType = new ClosureTypeSpec(
-            new TupleTypeSpec(new[] { (TypeSpec)resultArg }), TupleTypeSpec.Empty);
-        closureType.Attributes.Add(new TypeSpecAttribute("escaping"));
-
-        var method = CreateMethodDeclWithNonClosureParam("loadImage", parentDecl, moduleDecl,
-            TupleTypeSpec.Empty, closureType, "completion",
-            new NamedTypeSpec("TestModule.ImageRequest"), "request");
-        var env = new MethodEnvironment(method, typeDatabase);
-        var swiftOutput = new StringWriter();
-        var swiftWriter = new SwiftWriter(swiftOutput);
-        var csWriter = new CSharpWriter(new StringWriter());
-
-        MethodClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl);
 
         var swift = swiftOutput.ToString();
+        Assert.Contains("assumingMemoryBound(to: ImageRequest.self).pointee", swift);
+        Assert.DoesNotContain("Unmanaged<ImageRequest>", swift);
+
         // Result<T,E> is a value type — needs withUnsafePointer wrapping
         Assert.Contains("withUnsafePointer(to:", swift);
-    }
 
-    [Fact]
-    public void TryEmit_ResultClosureArg_EmitsSwiftMarshalForResult()
-    {
-        var typeDatabase = CreateTypeDatabaseWithResultTypes();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("MyClass", moduleDecl);
-
-        var resultArg = new NamedTypeSpec("Swift.Result",
-            new NamedTypeSpec("TestModule.MyData"), new NamedTypeSpec("TestModule.MyError"));
-        var closureType = new ClosureTypeSpec(
-            new TupleTypeSpec(new[] { (TypeSpec)resultArg }), TupleTypeSpec.Empty);
-        closureType.Attributes.Add(new TypeSpecAttribute("escaping"));
-
-        var method = CreateMethodDeclWithNonClosureParam("loadImage", parentDecl, moduleDecl,
-            TupleTypeSpec.Empty, closureType, "completion",
-            new NamedTypeSpec("TestModule.ImageRequest"), "request");
-        var env = new MethodEnvironment(method, typeDatabase);
-        var csOutput = new StringWriter();
-        var csWriter = new CSharpWriter(csOutput);
-        var swiftWriter = new SwiftWriter(new StringWriter());
-
-        MethodClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl);
-
-        var cs = csOutput.ToString();
         // Result<T,E> closure args come as IntPtr, marshalled via MarshalCallbackArg
         // (callback parameters are borrowed references — dispatched on the wrapper's declared semantics)
         Assert.Contains("SwiftMarshal.MarshalCallbackArg<Swift.Runtime.SwiftResult<TestModule.MyData, TestModule.MyError>>", cs);
@@ -1184,7 +1054,7 @@ public class MethodClosureBridgeTests
     public void IsEligible_TwoClosures_OneWithBoundGeneric_ReturnsTrue()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
 
         // Closure 1: (DataResponse<MyData>) -> Void — bound generic
@@ -1210,7 +1080,7 @@ public class MethodClosureBridgeTests
     public void IsEligible_TwoClosures_NeitherBoundGeneric_ReturnsFalse()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
 
         // Both closures have only primitives — no bound generics → not eligible
@@ -1233,7 +1103,7 @@ public class MethodClosureBridgeTests
     public void IsEligible_MultiClosure_AsyncClosure_ReturnsFalse()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
 
         var boundGenericArg = new NamedTypeSpec("TestModule.DataResponse",
@@ -1258,7 +1128,7 @@ public class MethodClosureBridgeTests
     public void IsEligible_MultiClosure_UnsupportedArg_ReturnsFalse()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
 
         var boundGenericArg = new NamedTypeSpec("TestModule.DataResponse",
@@ -1280,20 +1150,10 @@ public class MethodClosureBridgeTests
     }
 
     [Fact]
-    public void IsEligible_SingleClosure_BackwardCompatible()
-    {
-        // Verify single-closure behavior is unchanged after multi-closure refactor
-        var (method, typeDatabase) = CreateMethodWithBoundGenericClosure();
-        var closureHandler = new ClosureHandler(typeDatabase);
-
-        Assert.True(MethodClosureBridge.IsEligible(method, closureHandler, typeDatabase));
-    }
-
-    [Fact]
     public void TryEmit_TwoClosures_EmitsTwoCallbacksAndFuncPtrFields()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
 
         var boundGenericArg = new NamedTypeSpec("TestModule.DataResponse",
@@ -1326,12 +1186,14 @@ public class MethodClosureBridgeTests
         Assert.Contains("onProgressFuncPtr", swift);
         Assert.Contains("onProgressContext", swift);
 
-        // Two separate callback methods in C# (MCB_xxx_0 and MCB_xxx_1)
-        Assert.Contains("s_MCB_", cs); // funcPtr field references
-
-        // Two GCHandle allocations in public method
-        Assert.Contains("__gcHandle", cs);
-        Assert.Contains("__gcHandle_1", cs);
+        // Both callbacks must use their own context slot at the call site.
+        Assert.Matches(@"s_MCB_\w+_0, __gcHandle_0\.Context, s_MCB_\w+_1, __gcHandle_1\.Context", cs);
+        foreach (var index in new[] { 0, 1 })
+        {
+            Assert.Contains($"__gcHandle_{index} = new ClosureHandle(", cs);
+            Assert.Contains($"__gcHandle_{index}.MarkOwnershipTransferred();", cs);
+            Assert.Contains($"__gcHandle_{index}.Dispose();", cs);
+        }
 
         // Two delegate params in public method
         Assert.Contains("onResult", cs);
@@ -1342,7 +1204,7 @@ public class MethodClosureBridgeTests
     public void TryEmit_BoundGenericPlusVoidClosure_EmitsValidSwiftSyntax()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
 
         // Closure 1: (DataResponse<MyData>) -> Void — bound generic (activates bridge)
@@ -1385,7 +1247,7 @@ public class MethodClosureBridgeTests
     {
         // A closure with a complex enum arg (no bound generics) should trigger MCB
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
 
         // Closure: (MyError) -> Void — complex enum
@@ -1406,7 +1268,7 @@ public class MethodClosureBridgeTests
     {
         // Mixed complex enum + primitive closure args
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
 
         var closureType = new ClosureTypeSpec(
@@ -1425,11 +1287,11 @@ public class MethodClosureBridgeTests
     }
 
     [Fact]
-    public void TryEmit_ComplexEnumClosure_EmitsHeapAllocation()
+    public void TryEmit_ComplexEnumClosure_TransfersTheHeapBufferToManagedCode()
     {
         // Verify Swift wrapper contains heap allocation for complex enum
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
 
         var closureType = new ClosureTypeSpec(
@@ -1462,121 +1324,21 @@ public class MethodClosureBridgeTests
         // the buffer here, so it must not be used.
         Assert.Contains("SwiftMarshal.MarshalFromSwift<TestModule.MyError>", cs);
         Assert.DoesNotContain("SwiftMarshal.MarshalCallbackArg<TestModule.MyError>", cs);
-    }
 
-    [Fact]
-    public void TryEmit_ComplexEnumClosure_EmitsHeapAllocationWithoutDefer()
-    {
-        // Complex enum heap buffers are allocated and initialized but NOT deallocated
-        // by the Swift wrapper — C# takes ownership via SwiftSafeHandle (VWT Destroy +
-        // NativeMemory.Free on disposal). Defer would cause use-after-free.
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("MyClass", moduleDecl);
-
-        var closureType = new ClosureTypeSpec(
-            new TupleTypeSpec(new[] { new NamedTypeSpec("TestModule.MyError") }),
-            TupleTypeSpec.Empty);
-        closureType.Attributes.Add(new TypeSpecAttribute("escaping"));
-
-        var method = CreateMethodDecl("onError", parentDecl, moduleDecl,
-            TupleTypeSpec.Empty, closureType, "handler");
-        var env = new MethodEnvironment(method, typeDatabase);
-        var csWriter = new CSharpWriter(new StringWriter());
-        var swiftOutput = new StringWriter();
-        var swiftWriter = new SwiftWriter(swiftOutput);
-
-        MethodClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl);
-
-        var swift = swiftOutput.ToString();
         Assert.Contains("allocate(byteCount:", swift);
         Assert.Contains("initializeMemory(as:", swift);
         // No defer — C# takes ownership
         Assert.DoesNotContain("defer", swift);
         Assert.DoesNotContain("deallocate()", swift);
-    }
 
-    [Fact]
-    public void TryEmit_ComplexEnumClosure_EmitsCorrectDelegateType()
-    {
-        // Public method should use typed Action<MyError>
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("MyClass", moduleDecl);
-
-        var closureType = new ClosureTypeSpec(
-            new TupleTypeSpec(new[] { new NamedTypeSpec("TestModule.MyError") }),
-            TupleTypeSpec.Empty);
-        closureType.Attributes.Add(new TypeSpecAttribute("escaping"));
-
-        var method = CreateMethodDecl("onError", parentDecl, moduleDecl,
-            TupleTypeSpec.Empty, closureType, "handler");
-        var env = new MethodEnvironment(method, typeDatabase);
-        var csOutput = new StringWriter();
-        var csWriter = new CSharpWriter(csOutput);
-        var swiftWriter = new SwiftWriter(new StringWriter());
-
-        MethodClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl);
-
-        var cs = csOutput.ToString();
         // Public method should have Action<TestModule.MyError>
         Assert.Contains("Action<TestModule.MyError>", cs);
-    }
-
-    // ─── Swift wrapper: class vs struct PayloadHandle param loading ────
-
-    [Fact]
-    public void TryEmit_SwiftClassParam_EmitsUnmanagedInSwiftWrapper()
-    {
-        // Class PayloadHandle params must use Unmanaged<T>.fromOpaque().takeUnretainedValue()
-        // in the Swift wrapper — NOT .assumingMemoryBound(to:).pointee (which reads heap memory
-        // as a value slot, corrupting the reference).
-        var (method, typeDatabase, env) = CreateMethodWithSwiftClassParam();
-        var csWriter = new CSharpWriter(new StringWriter());
-        var swiftOutput = new StringWriter();
-        var swiftWriter = new SwiftWriter(swiftOutput);
-
-        MethodClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl);
-
-        var swift = swiftOutput.ToString();
-        Assert.Contains("Unmanaged<MyData>.fromOpaque(other).takeUnretainedValue()", swift);
-        Assert.DoesNotContain("assumingMemoryBound(to: MyData.self).pointee", swift);
-    }
-
-    [Fact]
-    public void TryEmit_NonFrozenStructParam_EmitsPointeeInSwiftWrapper()
-    {
-        // Non-frozen struct PayloadHandle params use .assumingMemoryBound(to:).pointee
-        // because the pointer points to value storage (not an object reference).
-        var typeDatabase = CreateTypeDatabaseWithResultTypes();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("MyClass", moduleDecl);
-
-        var resultArg = new NamedTypeSpec("Swift.Result",
-            new NamedTypeSpec("TestModule.MyData"), new NamedTypeSpec("TestModule.MyError"));
-        var closureType = new ClosureTypeSpec(
-            new TupleTypeSpec(new[] { (TypeSpec)resultArg }), TupleTypeSpec.Empty);
-        closureType.Attributes.Add(new TypeSpecAttribute("escaping"));
-
-        var method = CreateMethodDeclWithNonClosureParam("loadImage", parentDecl, moduleDecl,
-            TupleTypeSpec.Empty, closureType, "completion",
-            new NamedTypeSpec("TestModule.ImageRequest"), "request");
-        var env = new MethodEnvironment(method, typeDatabase);
-        var csWriter = new CSharpWriter(new StringWriter());
-        var swiftOutput = new StringWriter();
-        var swiftWriter = new SwiftWriter(swiftOutput);
-
-        MethodClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl);
-
-        var swift = swiftOutput.ToString();
-        Assert.Contains("assumingMemoryBound(to: ImageRequest.self).pointee", swift);
-        Assert.DoesNotContain("Unmanaged<ImageRequest>", swift);
     }
 
     // ─── Throw-window + _SBClosureCtx Owner Token ───
 
     [Fact]
-    public void TryEmit_EscapingClosure_UsesClosureHandleWithEscapingPolicy()
+    public void TryEmit_EscapingClosure_TransfersItsContextAndBorrowsTheValueArgument()
     {
         // Throw-window regression test: the C# bridge pre-declares a `ClosureHandle` at method
         // scope (default-constructed so optional-closure null paths can still dispose), allocates
@@ -1587,9 +1349,10 @@ public class MethodClosureBridgeTests
         var env = new MethodEnvironment(method, typeDatabase);
         var csOutput = new StringWriter();
         var csWriter = new CSharpWriter(csOutput);
-        var swiftWriter = new SwiftWriter(new StringWriter());
+        var swiftOutput = new StringWriter();
+        var swiftWriter = new SwiftWriter(swiftOutput);
 
-        MethodClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl);
+        Assert.True(MethodClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl));
 
         var cs = csOutput.ToString();
         Assert.Contains("ClosureHandle __gcHandle = default;", cs);
@@ -1603,28 +1366,15 @@ public class MethodClosureBridgeTests
         Assert.DoesNotContain("bool __transferred", cs);
         Assert.DoesNotContain("__gcHandle.Free()", cs);
         Assert.DoesNotContain("GCHandle.ToIntPtr(__gcHandle", cs);
-    }
-
-    [Fact]
-    public void TryEmit_EscapingClosure_SwiftWrapperConstructsClosureContextBox()
-    {
-        // Swift-side regression test: the wrapper must wrap the GCHandle pointer in an
-        // _SBClosureCtx box (deinit upcalls C# and frees the handle exactly once when Swift
-        // releases the closure) and explicitly capture _box in the synthesized closure so its
-        // lifetime tracks the closure via Swift ARC. Without the capture, the box is released
-        // after the wrapper returns and the C# delegate is freed mid-callback.
-        var (method, typeDatabase) = CreateMethodWithBoundGenericClosure();
-        var env = new MethodEnvironment(method, typeDatabase);
-        var csWriter = new CSharpWriter(new StringWriter());
-        var swiftOutput = new StringWriter();
-        var swiftWriter = new SwiftWriter(swiftOutput);
-
-        MethodClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl);
 
         var swift = swiftOutput.ToString();
         Assert.Contains("_sbWrapClosureContext", swift);
         Assert.Contains("[_box", swift);
         Assert.Contains("_ = _box", swift);
+
+        // Bound generic value types need withUnsafePointer wrapping
+        Assert.Contains("withUnsafePointer(to:", swift);
+        Assert.Contains("UnsafeMutableRawPointer(mutating:", swift);
     }
 
     // ─── IsEligible: generic parent types ─────────────────────────────
@@ -1635,7 +1385,7 @@ public class MethodClosureBridgeTests
         // Instance methods on generic parents use @_silgen_name extension approach
         // to inherit generic context, with CallConvSwift + SwiftSelf on C# side.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateGenericClassDecl("GenericClass", moduleDecl, "T");
 
         var boundGenericArg = new NamedTypeSpec("TestModule.DataResponse",
@@ -1658,7 +1408,7 @@ public class MethodClosureBridgeTests
         // metadata arrive as explicit arguments and the trampoline calls `Self.member` on the
         // metatype it rebuilds, so there is no receiver for the bridge to need.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateGenericClassDecl("GenericClass", moduleDecl, "T");
 
         var boundGenericArg = new NamedTypeSpec("TestModule.DataResponse",
@@ -1670,16 +1420,6 @@ public class MethodClosureBridgeTests
         var method = CreateMethodDecl("onResponse", parentDecl, moduleDecl,
             TupleTypeSpec.Empty, closureType, "handler");
         method.MethodType = MethodType.Static;
-        var closureHandler = new ClosureHandler(typeDatabase);
-
-        Assert.True(MethodClosureBridge.IsEligible(method, closureHandler, typeDatabase));
-    }
-
-    [Fact]
-    public void IsEligible_NonGenericParentType_ReturnsTrue()
-    {
-        // Sanity: non-generic parent types remain eligible
-        var (method, typeDatabase) = CreateMethodWithBoundGenericClosure();
         var closureHandler = new ClosureHandler(typeDatabase);
 
         Assert.True(MethodClosureBridge.IsEligible(method, closureHandler, typeDatabase));
@@ -1698,7 +1438,7 @@ public class MethodClosureBridgeTests
     public void CanRerouteGenericParentToCdecl_InstanceMethod_ConcreteClosureArg_ReturnsTrue()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateGenericClassDecl("GenericClass", moduleDecl, "T");
 
         var boundGenericArg = new NamedTypeSpec("TestModule.DataResponse",
@@ -1721,7 +1461,7 @@ public class MethodClosureBridgeTests
         // A static method has no self to reconstruct, and needs none: the trampoline takes
         // only the parent's metadata and calls `Self.member` on the metatype it rebuilds.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateGenericClassDecl("GenericClass", moduleDecl, "T");
 
         var boundGenericArg = new NamedTypeSpec("TestModule.DataResponse",
@@ -1745,7 +1485,7 @@ public class MethodClosureBridgeTests
         // A parameter typed in the parent's own T has no layout the @_cdecl signature can
         // name. The @_silgen_name extension can, because it inherits the generic context.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateGenericClassDecl("GenericClass", moduleDecl, "T");
 
         var boundGenericArg = new NamedTypeSpec("TestModule.DataResponse",
@@ -1769,7 +1509,7 @@ public class MethodClosureBridgeTests
         // the @_silgen_name extension: the C# side calls it with the Swift convention and self in
         // the context register, and it is compiled against the unspecialized parent.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateGenericClassDecl("GenericClass", moduleDecl, "T");
         parentDecl.RawGenericSig = "<τ_0_0>";
         var closureType = new ClosureTypeSpec(
@@ -1818,7 +1558,7 @@ public class MethodClosureBridgeTests
         // for it off the helper context. Without one there is no list to render, so rerouting
         // would emit a call whose argument count disagrees with the wrapper's.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateGenericClassDecl("GenericClass", moduleDecl, "T");
 
         var boundGenericArg = new NamedTypeSpec("TestModule.DataResponse",
@@ -1843,7 +1583,7 @@ public class MethodClosureBridgeTests
         // (IntPtr + MarshalFromSwift<T>) doesn't support C# enum types.
         // Methods with bound-generic + simple-enum closure args must be skipped.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
 
         // Closure: (DataResponse<MyData>, Direction) -> Void
@@ -1869,7 +1609,7 @@ public class MethodClosureBridgeTests
     {
         // Simple enum alone should not trigger MCB — it goes through normal pipeline
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
 
         var closureType = new ClosureTypeSpec(
@@ -1892,7 +1632,7 @@ public class MethodClosureBridgeTests
         // Two methods named "response" on different parent types must produce
         // different _sbw_mcb_ Swift function names to avoid redeclaration errors.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         var parentA = CreateClassDecl("TypeA", moduleDecl);
         var parentB = CreateClassDecl("TypeB", moduleDecl);
@@ -1939,7 +1679,7 @@ public class MethodClosureBridgeTests
     }
 
     [Fact]
-    public void TryEmit_SwiftFunctionNameContainsHashAndMethodName()
+    public void TryEmit_UnisolatedParentUsesAnUnisolatedUniqueSwiftFunction()
     {
         // The Swift function name should contain both the hash prefix (for uniqueness)
         // and the original method name (for readability/debugging).
@@ -1951,9 +1691,13 @@ public class MethodClosureBridgeTests
         MethodClosureBridge.TryEmit(new CSharpWriter(new StringWriter()), swiftWriter, env, env.ParentDecl as TypeDecl);
 
         var swift = swiftOutput.ToString();
+
         // Should contain both hash (MCB_XXXXXXXX) and method name (onResponse)
         Assert.Contains("_sbw_mcb_MCB_", swift);
         Assert.Contains("_onResponse(", swift);
+
+        Assert.DoesNotContain("@MainActor", swift);
+        Assert.Contains("@_cdecl(", swift);
     }
 
     private static string ExtractSwiftFuncName(string swift, string prefix)
@@ -1973,7 +1717,7 @@ public class MethodClosureBridgeTests
     private static (MethodDecl method, TypeDatabase typeDatabase) CreateMethodWithBoundGenericClosure()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
 
         // Closure: (DataResponse<MyData>) -> Void
@@ -1999,7 +1743,7 @@ public class MethodClosureBridgeTests
     private static (MethodDecl method, TypeDatabase typeDatabase) CreateMethodWithOptionalBoundGenericClosure()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
 
         var boundGenericArg = new NamedTypeSpec("TestModule.DataResponse",
@@ -2042,7 +1786,7 @@ public class MethodClosureBridgeTests
     private static (MethodDecl method, TypeDatabase typeDatabase, MethodEnvironment env) CreateMethodWithMixedClosureArgs()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
 
         // Closure: (DataResponse<MyData>, Bool) -> Void
@@ -2071,7 +1815,7 @@ public class MethodClosureBridgeTests
     private static (MethodDecl method, TypeDatabase typeDatabase, MethodEnvironment env) CreateMethodWithBoolReturnClosure()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
 
         // Closure: (DataResponse<MyData>) -> Bool
@@ -2097,7 +1841,7 @@ public class MethodClosureBridgeTests
     private static (MethodDecl method, TypeDatabase typeDatabase, MethodEnvironment env) CreateMethodWithObjCParam()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
 
         // Closure: (DataResponse<MyData>) -> Void
@@ -2125,7 +1869,7 @@ public class MethodClosureBridgeTests
     private static (MethodDecl method, TypeDatabase typeDatabase, MethodEnvironment env) CreateMethodWithSwiftClassParam()
     {
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
 
         // Closure: (DataResponse<MyData>) -> Void
@@ -2207,7 +1951,7 @@ public class MethodClosureBridgeTests
         // Struct parents must use assumingMemoryBound(to:).pointee for self-reconstruction,
         // NOT Unmanaged<T> which requires AnyObject (class protocol).
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateStructDecl("MyStruct", moduleDecl);
 
         var boundGenericArg = new NamedTypeSpec("TestModule.DataResponse",
@@ -2237,7 +1981,7 @@ public class MethodClosureBridgeTests
         // Mutating value-type methods must use through-pointer access so mutations
         // write back through self_ — NOT a copied `let selfObj = ...pointee`.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateStructDecl("MyStruct", moduleDecl);
 
         var boundGenericArg = new NamedTypeSpec("TestModule.DataResponse",
@@ -2269,7 +2013,7 @@ public class MethodClosureBridgeTests
     {
         // Class parents must still use Unmanaged<T> for self-reconstruction.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MyClass", moduleDecl);
 
         var boundGenericArg = new NamedTypeSpec("TestModule.DataResponse",
@@ -2298,7 +2042,7 @@ public class MethodClosureBridgeTests
     {
         // Static methods on structs should not emit self-reconstruction at all.
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateStructDecl("MyStruct", moduleDecl);
 
         var boundGenericArg = new NamedTypeSpec("TestModule.DataResponse",
@@ -2338,7 +2082,7 @@ public class MethodClosureBridgeTests
     {
         // @MainActor parent type → @_cdecl wrapper must have @MainActor annotation
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("ActorVM", moduleDecl);
         parentDecl.IsMainActorIsolated = true;
 
@@ -2362,27 +2106,11 @@ public class MethodClosureBridgeTests
     }
 
     [Fact]
-    public void TryEmit_NonActorParentClass_DoesNotEmitMainActorAnnotation()
-    {
-        // Non-actor parent type → @_cdecl wrapper must NOT have @MainActor
-        var (method, typeDatabase) = CreateMethodWithBoundGenericClosure();
-        var env = new MethodEnvironment(method, typeDatabase);
-        var swiftOutput = new StringWriter();
-        var swiftWriter = new SwiftWriter(swiftOutput);
-
-        MethodClosureBridge.TryEmit(new CSharpWriter(new StringWriter()), swiftWriter, env, env.ParentDecl as TypeDecl);
-
-        var swift = swiftOutput.ToString();
-        Assert.DoesNotContain("@MainActor", swift);
-        Assert.Contains("@_cdecl(", swift);
-    }
-
-    [Fact]
     public void TryEmit_NonisolatedMethodOnMainActorParent_DoesNotEmitMainActorAnnotation()
     {
         // nonisolated method on @MainActor parent → no @MainActor on wrapper
         var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("ActorVM", moduleDecl);
         parentDecl.IsMainActorIsolated = true;
 
@@ -2506,21 +2234,6 @@ public class MethodClosureBridgeTests
         typeDatabase.AddModuleDatabase(testModule);
 
         return typeDatabase;
-    }
-
-    private static ModuleDecl CreateModuleDecl(string name)
-    {
-        return new ModuleDecl
-        {
-            Name = name,
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>(),
-            Types = new List<TypeDecl>(),
-            Dependencies = new List<string>(),
-            Protocols = new List<ProtocolDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null
-        };
     }
 
     private static ClassDecl CreateClassDecl(string name, ModuleDecl moduleDecl)

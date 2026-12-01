@@ -62,310 +62,67 @@ public class ClassHandlerTests
 
     #endregion
 
-    #region ClassDecl Configuration Tests
-
-    [Fact]
-    public void ClassDecl_HasCorrectName()
+    // The reporter shape for bug 9: a static and instance property project to the same
+    // C# member name. A control with distinct names must keep both.
+    [Theory]
+    [InlineData("keySize", "KeySize", true)]
+    [InlineData("blockSize", "BlockSize", false)]
+    public void Bug9_StaticAndInstanceProperties_OnlySkipARealProjectedNameCollision(
+        string staticName, string projectedStaticName, bool collides)
     {
-        var classDecl = CreateClassDecl("ImageLoader");
+        var module = EmitterTestHelpers.CreateEmptyModule();
+        var type = CreateClassDecl("Registry");
+        type.ParentDecl = module;
+        type.ModuleDecl = module;
+        module.Types.Add(type);
 
-        Assert.Equal("ImageLoader", classDecl.Name);
-    }
-
-    [Fact]
-    public void ClassDecl_HasCorrectSwiftTypeName()
-    {
-        var classDecl = CreateClassDecl("ImageLoader", moduleName: "ImagePipeline");
-
-        Assert.Equal("ImagePipeline.ImageLoader", classDecl.SwiftTypeName.ModuleQualifiedName);
-    }
-
-    [Fact]
-    public void ClassDecl_HasCorrectMangledName()
-    {
-        var classDecl = CreateClassDecl("MyClass");
-
-        Assert.Contains("$s", classDecl.MangledName);
-        Assert.Contains("CN", classDecl.MangledName);
-    }
-
-    [Fact]
-    public void ClassDecl_InitializesEmptyCollections()
-    {
-        var classDecl = CreateClassDecl("EmptyClass");
-
-        Assert.Empty(classDecl.Properties);
-        Assert.Empty(classDecl.Methods);
-        Assert.Empty(classDecl.Types);
-        Assert.Empty(classDecl.Operators);
-    }
-
-    #endregion
-
-    #region Properties Tests
-
-    [Fact]
-    public void ClassDecl_CanHaveProperties()
-    {
-        var classDecl = CreateClassDecl("DataModel");
-        classDecl.Properties.Add(CreatePropertyDecl("name", "Swift.String"));
-        classDecl.Properties.Add(CreatePropertyDecl("id", "Swift.Int"));
-
-        Assert.Equal(2, classDecl.Properties.Count);
-    }
-
-    [Fact]
-    public void ClassDecl_StaticProperty_IsStaticTrue()
-    {
-        var classDecl = CreateClassDecl("Singleton");
-        classDecl.Properties.Add(CreatePropertyDecl("shared", "TestModule.Singleton", isStatic: true));
-
-        Assert.True(classDecl.Properties[0].IsStatic);
-    }
-
-    [Fact]
-    public void ClassDecl_InstanceProperty_IsStaticFalse()
-    {
-        var classDecl = CreateClassDecl("Person");
-        classDecl.Properties.Add(CreatePropertyDecl("name", "Swift.String", isStatic: false));
-
-        Assert.False(classDecl.Properties[0].IsStatic);
-    }
-
-    #endregion
-
-    #region Methods Tests
-
-    [Fact]
-    public void ClassDecl_CanHaveMethods()
-    {
-        var classDecl = CreateClassDecl("NetworkManager");
-        classDecl.Methods.Add(CreateMethodDecl("fetch"));
-        classDecl.Methods.Add(CreateMethodDecl("post"));
-
-        Assert.Equal(2, classDecl.Methods.Count);
-    }
-
-    [Fact]
-    public void ClassDecl_CanHaveConstructor()
-    {
-        var classDecl = CreateClassDecl("Person");
-        classDecl.Methods.Add(CreateMethodDecl("init", isConstructor: true));
-
-        Assert.True(classDecl.Methods[0].IsConstructor);
-    }
-
-    [Fact]
-    public void ClassDecl_CanHaveStaticMethod()
-    {
-        var classDecl = CreateClassDecl("Factory");
-        classDecl.Methods.Add(CreateMethodDecl("create", isStatic: true));
-
-        Assert.Equal(MethodType.Static, classDecl.Methods[0].MethodType);
-    }
-
-    [Fact]
-    public void ClassDecl_CanHaveAsyncMethod()
-    {
-        var classDecl = CreateClassDecl("DataLoader");
-        classDecl.Methods.Add(CreateMethodDecl("loadData", isAsync: true));
-
-        Assert.True(classDecl.Methods[0].IsAsync);
-    }
-
-    [Fact]
-    public void ClassDecl_CanHaveThrowingMethod()
-    {
-        var classDecl = CreateClassDecl("FileManager");
-        classDecl.Methods.Add(CreateMethodDecl("readFile", throws: true));
-
-        Assert.True(classDecl.Methods[0].Throws);
-    }
-
-    #endregion
-
-    #region Conformance Tests
-
-    [Fact]
-    public void ClassDecl_CanHaveConformances()
-    {
-        var classDecl = CreateClassDecl("EquatableClass");
-        classDecl.Conformances.Add(new TypeConformance(
-            SwiftTypeName.FromModuleQualifiedName("TestModule.EquatableClass"),
-            SwiftTypeName.FromModuleQualifiedName("Swift.Equatable"),
-            "$sEquatableConformance"));
-
-        Assert.Single(classDecl.Conformances);
-    }
-
-    [Fact]
-    public void ClassDecl_ConformsToEquatable_CanBeDetected()
-    {
-        var classDecl = CreateClassDecl("Person");
-        classDecl.Conformances.Add(new TypeConformance(
-            SwiftTypeName.FromModuleQualifiedName("TestModule.Person"),
-            SwiftTypeName.FromModuleQualifiedName("Swift.Equatable"),
-            "$sEquatableConformance"));
-
-        var conformsToEquatable = classDecl.Conformances
-            .Any(c => c.Protocol.ModuleQualifiedName == "Swift.Equatable");
-
-        Assert.True(conformsToEquatable);
-    }
-
-    [Fact]
-    public void ClassDecl_ConformsToMultipleProtocols()
-    {
-        var classDecl = CreateClassDecl("Model");
-        classDecl.Conformances.Add(new TypeConformance(
-            SwiftTypeName.FromModuleQualifiedName("TestModule.Model"),
-            SwiftTypeName.FromModuleQualifiedName("Swift.Equatable"),
-            "$sEquatable"));
-        classDecl.Conformances.Add(new TypeConformance(
-            SwiftTypeName.FromModuleQualifiedName("TestModule.Model"),
-            SwiftTypeName.FromModuleQualifiedName("Swift.Hashable"),
-            "$sHashable"));
-        classDecl.Conformances.Add(new TypeConformance(
-            SwiftTypeName.FromModuleQualifiedName("TestModule.Model"),
-            SwiftTypeName.FromModuleQualifiedName("Swift.Codable"),
-            "$sCodable"));
-
-        Assert.Equal(3, classDecl.Conformances.Count);
-    }
-
-    #endregion
-
-    #region Generic Parameters Tests
-
-    [Fact]
-    public void ClassDecl_WithGenericParameter_HasGenericParameters()
-    {
-        var classDecl = CreateClassDecl("Box");
-        classDecl.GenericParameters.Add(CreateGenericArgumentDecl("T"));
-
-        Assert.Single(classDecl.GenericParameters);
-        Assert.Equal("T", classDecl.GenericParameters[0].TypeName);
-    }
-
-    [Fact]
-    public void ClassDecl_WithMultipleGenericParameters_CollectsAll()
-    {
-        var classDecl = CreateClassDecl("Dictionary");
-        classDecl.GenericParameters.Add(CreateGenericArgumentDecl("Key"));
-        classDecl.GenericParameters.Add(CreateGenericArgumentDecl("Value"));
-
-        Assert.Equal(2, classDecl.GenericParameters.Count);
-    }
-
-    [Fact]
-    public void ClassDecl_WithConstrainedGeneric_HasConformances()
-    {
-        var classDecl = CreateClassDecl("SortedContainer");
-        classDecl.GenericParameters.Add(CreateGenericArgumentDeclWithConformance("T", "Swift.Comparable"));
-
-        Assert.Single(classDecl.GenericParameters[0].GenericConformances);
-    }
-
-    #endregion
-
-    #region Nested Types Tests
-
-    [Fact]
-    public void ClassDecl_CanHaveNestedTypes()
-    {
-        var classDecl = CreateClassDecl("OuterClass");
-        classDecl.Types.Add(CreateClassDecl("InnerClass", moduleName: "TestModule.OuterClass"));
-
-        Assert.Single(classDecl.Types);
-    }
-
-    [Fact]
-    public void ClassDecl_CanHaveNestedEnum()
-    {
-        var classDecl = CreateClassDecl("NetworkClient");
-        classDecl.Types.Add(CreateEnumDecl("State", moduleName: "TestModule.NetworkClient"));
-
-        Assert.Single(classDecl.Types);
-    }
-
-    #endregion
-
-    #region Property Deduplication Tests (Bug #9)
-
-    [Fact]
-    public void ClassDecl_DuplicatePropertyNames_StaticAndInstance_DetectedByNameSet()
-    {
-        // Bug #9: When a class has both a static and instance property with the same name
-        // (e.g., Rabbit.KeySize), the C# emission produces CS0102. The emitter should
-        // detect the collision and skip the duplicate.
-        var classDecl = CreateClassDecl("Rabbit");
-        classDecl.Properties.Add(CreatePropertyDecl("keySize", "Swift.Int", isStatic: true));
-        classDecl.Properties.Add(CreatePropertyDecl("keySize", "Swift.Int", isStatic: false));
-
-        // Both properties have the same name — the second should be detected as a duplicate.
-        var names = new HashSet<string>();
-        foreach (var prop in classDecl.Properties)
+        PropertyDecl Property(string name, bool isStatic)
         {
-            var csName = NameProvider.GetPropertyName(prop.Name, classDecl.Name);
-            if (!names.Add(csName))
-            {
-                // Second add returns false — it's a duplicate.
-                Assert.True(true, "Duplicate property correctly detected");
-                return;
-            }
+            var property = TestDecls.Property(name, new NamedTypeSpec("Swift.Int"), isStatic: isStatic);
+            property.ParentDecl = type;
+            property.ModuleDecl = module;
+            var accessor = Assert.Single(property.Accessors).Method;
+            accessor.ParentDecl = type;
+            accessor.ModuleDecl = module;
+            return property;
         }
 
-        Assert.Fail("Should have detected duplicate property name");
-    }
+        type.Properties.Add(Property(staticName, isStatic: true));
+        type.Properties.Add(Property("keySize", isStatic: false));
+        var database = FixtureModuleFactory.BuildTypeDatabase(module);
+        var conductor = new Conductor(NullLoggerFactory.Instance);
+        var handler = new ClassHandler(NullLogger.Instance);
+        using var cs = new StringWriter();
+        using var swift = new StringWriter();
 
-    [Fact]
-    public void ClassDecl_UniquePropertyNames_NoDuplication()
-    {
-        var classDecl = CreateClassDecl("Config");
-        classDecl.Properties.Add(CreatePropertyDecl("blockSize", "Swift.Int", isStatic: true));
-        classDecl.Properties.Add(CreatePropertyDecl("keySize", "Swift.Int", isStatic: false));
-
-        var names = new HashSet<string>();
-        var hasDuplicates = false;
-        foreach (var prop in classDecl.Properties)
+        ReportCollector.Start(module);
+        try
         {
-            var csName = NameProvider.GetPropertyName(prop.Name, classDecl.Name);
-            if (!names.Add(csName))
+            handler.Emit(new CSharpWriter(cs), new SwiftWriter(swift), handler.Marshal(type, database),
+                conductor, TypeHandlerContext.Empty);
+            var report = ReportCollector.Complete();
+            Assert.NotNull(report);
+            var duplicates = report!.SkippedItems.Where(item => item.Reason == SkipReason.DuplicateSignature);
+            var output = cs.ToString();
+            Assert.Single(System.Text.RegularExpressions.Regex.Matches(output, @"(?m)^\s*public (?:\w+ )*KeySize\b"));
+            Assert.Contains($"static nint {projectedStaticName}", output);
+
+            if (collides)
             {
-                hasDuplicates = true;
-                break;
+                var skip = Assert.Single(duplicates);
+                Assert.Equal("keySize", skip.Name);
+            }
+            else
+            {
+                Assert.Empty(duplicates);
+                Assert.Single(System.Text.RegularExpressions.Regex.Matches(output, @"(?m)^\s*public (?:\w+ )*BlockSize\b"));
             }
         }
-
-        Assert.False(hasDuplicates);
+        finally
+        {
+            ReportCollector.Reset();
+        }
     }
-
-    #endregion
-
-    #region Operator Tests
-
-    [Fact]
-    public void ClassDecl_CanHaveOperators()
-    {
-        var classDecl = CreateClassDecl("Vector");
-        classDecl.Operators.Add(CreateOperatorDecl("+", OperatorKind.Binary));
-        classDecl.Operators.Add(CreateOperatorDecl("-", OperatorKind.Binary));
-
-        Assert.Equal(2, classDecl.Operators.Count);
-    }
-
-    [Fact]
-    public void ClassDecl_WithEqualityOperator_HasExplicitEquality()
-    {
-        var classDecl = CreateClassDecl("Point");
-        classDecl.Operators.Add(CreateOperatorDecl("==", OperatorKind.Binary));
-
-        var hasEquality = classDecl.Operators.Any(o => o.OperatorSymbol == "==");
-
-        Assert.True(hasEquality);
-    }
-
-    #endregion
 
     #region Helper Methods
 
@@ -448,166 +205,6 @@ public class ClassHandlerTests
             ParentDecl = null,
             ModuleDecl = null
         };
-    }
-
-    private static PropertyDecl CreatePropertyDecl(string name, string typeName, bool isStatic = false)
-    {
-        return new PropertyDecl
-        {
-            Name = name,
-            SwiftTypeSpec = new NamedTypeSpec(typeName),
-            IsStatic = isStatic,
-            HasStorage = false,
-            Accessors = new List<AccessorDecl>
-            {
-                new GetAccessorDecl
-                {
-                    Method = new MethodDecl
-                    {
-                        Name = $"{name}_Get",
-                        MangledName = $"$s{name}g",
-                        MethodType = isStatic ? MethodType.Static : MethodType.Instance,
-                        IsConstructor = false,
-                        CSSignature = new List<ArgumentDecl>(),
-                        GenericParameters = new List<GenericArgumentDecl>(),
-                        ParentDecl = null,
-                        ModuleDecl = null,
-                        Throws = false,
-                        IsAsync = false,
-                        IsSynthesizedAccessor = true
-                    }
-                }
-            },
-            ParentDecl = null,
-            ModuleDecl = null
-        };
-    }
-
-    private static MethodDecl CreateMethodDecl(
-        string name,
-        bool isStatic = false,
-        bool isConstructor = false,
-        bool isAsync = false,
-        bool throws = false)
-    {
-        return new MethodDecl
-        {
-            Name = name,
-            MangledName = $"$s{name}",
-            MethodType = isStatic ? MethodType.Static : MethodType.Instance,
-            IsConstructor = isConstructor,
-            CSSignature = new List<ArgumentDecl>
-            {
-                new ArgumentDecl
-                {
-                    SwiftTypeSpec = TupleTypeSpec.Empty,
-                    Name = "",
-                    PrivateName = "",
-                    IsInOut = false,
-                    IsGeneric = false,
-                    ParentDecl = null,
-                    ModuleDecl = null
-                }
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null,
-            Throws = throws,
-            IsAsync = isAsync,
-            IsSynthesizedAccessor = false
-        };
-    }
-
-    private static OperatorDecl CreateOperatorDecl(string symbol, OperatorKind kind)
-    {
-        var methodDecl = new MethodDecl
-        {
-            Name = symbol,
-            MangledName = $"$s{symbol}",
-            MethodType = MethodType.Static,
-            IsConstructor = false,
-            CSSignature = new List<ArgumentDecl>
-            {
-                new ArgumentDecl
-                {
-                    SwiftTypeSpec = new NamedTypeSpec("Swift.Bool"),
-                    Name = "",
-                    PrivateName = "",
-                    IsInOut = false,
-                    IsGeneric = false,
-                    ParentDecl = null,
-                    ModuleDecl = null
-                },
-                new ArgumentDecl
-                {
-                    SwiftTypeSpec = new NamedTypeSpec("TestModule.Vector"),
-                    Name = "left",
-                    PrivateName = "",
-                    IsInOut = false,
-                    IsGeneric = false,
-                    ParentDecl = null,
-                    ModuleDecl = null
-                }
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null,
-            Throws = false,
-            IsAsync = false,
-            IsSynthesizedAccessor = false
-        };
-
-        if (kind == OperatorKind.Binary)
-        {
-            methodDecl.CSSignature.Add(new ArgumentDecl
-            {
-                SwiftTypeSpec = new NamedTypeSpec("TestModule.Vector"),
-                Name = "right",
-                PrivateName = "",
-                IsInOut = false,
-                IsGeneric = false,
-                ParentDecl = null,
-                ModuleDecl = null
-            });
-        }
-
-        return new OperatorDecl
-        {
-            Name = symbol,
-            OperatorSymbol = symbol,
-            Kind = kind,
-            IsPrefix = true,
-            UnderlyingMethod = methodDecl,
-            ParentDecl = null,
-            ModuleDecl = null
-        };
-    }
-
-    private static GenericArgumentDecl CreateGenericArgumentDecl(string name)
-    {
-        return new GenericArgumentDecl(
-            TypeName: name,
-            SugaredTypeName: name,
-            GenericConformances: new List<GenericParameterConformance>(),
-            AssosiatedTypeConformances: new List<GenericParameterConformance>()
-        );
-    }
-
-    private static GenericArgumentDecl CreateGenericArgumentDeclWithConformance(string name, string conformance)
-    {
-        return new GenericArgumentDecl(
-            TypeName: name,
-            SugaredTypeName: name,
-            GenericConformances: new List<GenericParameterConformance>
-            {
-                new GenericParameterConformance(
-                    Path: new[] { name },
-                    ConformanceTarget: SwiftTypeName.FromModuleQualifiedName(conformance),
-                    Kind: ConformanceKind.Protocol
-                )
-            },
-            AssosiatedTypeConformances: new List<GenericParameterConformance>()
-        );
     }
 
     #endregion

@@ -10,87 +10,21 @@ namespace BindingsGeneration.Tests;
 /// </summary>
 public class GenericTypeEmitterTests
 {
-    [Fact]
-    public void GetGenericParameterList_ReturnsEmpty_ForNonGenericType()
+    [Theory]
+    [InlineData("SimpleStruct", 0, "")]
+    [InlineData("Box", 1, "<T>")]
+    [InlineData("Pair", 2, "<T, U>")]
+    public void UnconstrainedType_ProjectsGenericParametersWithoutAnInventedWhereClause(
+        string name, int arity, string parameters)
     {
-        var typeDecl = CreateNonGenericStruct();
+        var type = arity == 0 ? CreateNonGenericStruct() : CreateGenericStruct(name, arity);
 
-        var result = GenericTypeEmitter.GetGenericParameterList(typeDecl);
-
-        Assert.Equal(string.Empty, result);
-    }
-
-    [Fact]
-    public void GetGenericParameterList_ReturnsSingleParam_ForSingleGenericType()
-    {
-        var typeDecl = CreateGenericStruct("Box", 1);
-
-        var result = GenericTypeEmitter.GetGenericParameterList(typeDecl);
-
-        Assert.Equal("<T>", result);
-    }
-
-    [Fact]
-    public void GetGenericParameterList_ReturnsMultipleParams_ForMultipleGenericType()
-    {
-        var typeDecl = CreateGenericStruct("Pair", 2);
-
-        var result = GenericTypeEmitter.GetGenericParameterList(typeDecl);
-
-        Assert.Equal("<T, U>", result);
-    }
-
-    [Fact]
-    public void GetTypeNameWithGenerics_ReturnsNameOnly_ForNonGenericType()
-    {
-        var typeDecl = CreateNonGenericStruct();
-
-        var result = GenericTypeEmitter.GetTypeNameWithGenerics(typeDecl);
-
-        Assert.Equal("SimpleStruct", result);
-    }
-
-    [Fact]
-    public void GetTypeNameWithGenerics_ReturnsNameWithParams_ForGenericType()
-    {
-        var typeDecl = CreateGenericStruct("Box", 1);
-
-        var result = GenericTypeEmitter.GetTypeNameWithGenerics(typeDecl);
-
-        Assert.Equal("Box<T>", result);
-    }
-
-    [Fact]
-    public void GetWhereClause_ReturnsEmpty_ForNonGenericType()
-    {
-        var typeDecl = CreateNonGenericStruct();
-
-        var result = GenericTypeEmitter.GetWhereClause(typeDecl);
-
-        Assert.Equal(string.Empty, result);
-    }
-
-    [Fact]
-    public void GetWhereClause_ReturnsEmpty_ForGenericTypeWithNoProtocolConformances()
-    {
-        // Box<T> with no protocol conformance: ISwiftObject seed is dropped so blittable
-        // instantiations like Box<Vector3> / Box<float> compile at the call site.
-        var typeDecl = CreateGenericStruct("Box", 1);
-
-        var result = GenericTypeEmitter.GetWhereClause(typeDecl);
-
-        Assert.Equal(string.Empty, result);
-    }
-
-    [Fact]
-    public void GetWhereClause_ReturnsEmpty_ForMultipleGenericParamsWithNoConformances()
-    {
-        // Pair<T, U> with no protocol conformance: no where clause for either param.
-        var typeDecl = CreateGenericStruct("Pair", 2);
-
-        var result = GenericTypeEmitter.GetWhereClause(typeDecl);
-
-        Assert.Equal(string.Empty, result);
+        Assert.Equal(parameters, GenericTypeEmitter.GetGenericParameterList(type));
+        Assert.Equal(name + parameters, GenericTypeEmitter.GetTypeNameWithGenerics(type));
+        Assert.Equal(string.Empty, GenericTypeEmitter.GetWhereClause(type));
+        Assert.Equal(name + parameters, GenericTypeEmitter.GetFullTypeSignature(type));
+        Assert.False(GenericTypeEmitter.TryGetVariadicGenericParameter(type, out var variadic));
+        Assert.Null(variadic);
     }
 
     [Fact]
@@ -205,28 +139,6 @@ public class GenericTypeEmitterTests
     }
 
     [Fact]
-    public void GetFullTypeSignature_ReturnsNameOnly_ForNonGenericType()
-    {
-        var typeDecl = CreateNonGenericStruct();
-
-        var result = GenericTypeEmitter.GetFullTypeSignature(typeDecl);
-
-        Assert.Equal("SimpleStruct", result);
-    }
-
-    [Fact]
-    public void GetFullTypeSignature_ReturnsNameWithoutWhereClause_ForGenericTypeWithNoConformances()
-    {
-        // Generic params without protocol conformances no longer get a defensive
-        // ISwiftObject seed; the type signature is just the bare name + params.
-        var typeDecl = CreateGenericStruct("Box", 1);
-
-        var result = GenericTypeEmitter.GetFullTypeSignature(typeDecl);
-
-        Assert.Equal("Box<T>", result);
-    }
-
-    [Fact]
     public void GetWhereClause_MixedParams_OnlyConstrainedParamGetsClause()
     {
         // Pair<T, U> with T : Equatable and U with no conformance — only T should get
@@ -244,7 +156,7 @@ public class GenericTypeEmitterTests
             new GenericArgumentDecl("τ_0_0", "T", typeConformances, new List<GenericParameterConformance>()),
             new GenericArgumentDecl("τ_0_1", "U", new List<GenericParameterConformance>(), new List<GenericParameterConformance>()),
         };
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var typeDecl = new StructDecl
         {
             Name = "MixedPair",
@@ -412,7 +324,7 @@ public class GenericTypeEmitterTests
             new GenericArgumentDecl("τ_0_0", "T", conformances, new List<GenericParameterConformance>())
         };
 
-        var moduleDecl = CreateModuleDecl("NetClient");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("NetClient");
         var typeDecl = new StructDecl
         {
             Name = "MixedBox",
@@ -516,7 +428,7 @@ public class GenericTypeEmitterTests
         {
             new GenericArgumentDecl("τ_0_0", "T", conformances, new List<GenericParameterConformance>()),
         };
-        var moduleDecl = CreateModuleDecl("StoreKit");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("StoreKit");
         var typeDecl = new StructDecl
         {
             Name = "MixedConstraint",
@@ -718,7 +630,7 @@ public class GenericTypeEmitterTests
         {
             new GenericArgumentDecl("τ_0_0", "T", conformances, new List<GenericParameterConformance>()),
         };
-        var moduleDecl = CreateModuleDecl("AppIntents");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("AppIntents");
         var typeDecl = new StructDecl
         {
             Name = "MixedParameter",
@@ -821,7 +733,7 @@ public class GenericTypeEmitterTests
         {
             new GenericArgumentDecl("τ_0_0", "T", conformances, new List<GenericParameterConformance>())
         };
-        var moduleDecl = CreateModuleDecl("TestModule");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var typeDecl = new StructDecl
         {
             Name = "TrackedUnitBox",
@@ -923,21 +835,6 @@ public class GenericTypeEmitterTests
         };
     }
 
-    private static ModuleDecl CreateModuleDecl(string name)
-    {
-        return new ModuleDecl
-        {
-            Name = name,
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>(),
-            Types = new List<TypeDecl>(),
-            Protocols = new List<ProtocolDecl>(),
-            Dependencies = new List<string>(),
-            ParentDecl = null,
-            ModuleDecl = null
-        };
-    }
-
     private static StructDecl CreateGenericStructWithConstraintsAndModule(string name, string moduleName, List<string> protocols)
     {
         var conformances = protocols.Select(p => new GenericParameterConformance(
@@ -956,7 +853,7 @@ public class GenericTypeEmitterTests
             )
         };
 
-        var moduleDecl = CreateModuleDecl(moduleName);
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule(moduleName);
 
         return new StructDecl
         {
@@ -1072,26 +969,6 @@ public class GenericTypeEmitterTests
             AssosiatedTypeConformances: new List<GenericParameterConformance>());
 
         Assert.False(GenericTypeEmitter.IsVariadicGenericParameter(param));
-    }
-
-    [Fact]
-    public void TryGetVariadicGenericParameter_NonGenericType_ReturnsFalse()
-    {
-        var typeDecl = CreateNonGenericStruct();
-        var found = GenericTypeEmitter.TryGetVariadicGenericParameter(typeDecl, out var variadic);
-
-        Assert.False(found);
-        Assert.Null(variadic);
-    }
-
-    [Fact]
-    public void TryGetVariadicGenericParameter_GenericTypeWithoutVariadicPack_ReturnsFalse()
-    {
-        var typeDecl = CreateGenericStruct("Box", 1);
-        var found = GenericTypeEmitter.TryGetVariadicGenericParameter(typeDecl, out var variadic);
-
-        Assert.False(found);
-        Assert.Null(variadic);
     }
 
     [Fact]

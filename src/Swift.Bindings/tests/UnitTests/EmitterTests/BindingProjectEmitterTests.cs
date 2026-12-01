@@ -18,51 +18,7 @@ namespace BindingsGeneration.Tests
         private static readonly ILogger _logger = NullLogger.Instance;
 
         [Fact]
-        public void Emit_CreatesProjectFile()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                EmitProject(dir, "ImagePipeline", "12.8.0", "15.0");
-                Assert.True(File.Exists(Path.Combine(dir, "ImagePipeline.Swift.iOS.csproj")));
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public void Emit_CorrectPackageId()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                var content = EmitAndRead(dir, "ImagePipeline", "12.8.0", "15.0");
-                Assert.Contains("<PackageId>ImagePipeline.Swift.iOS</PackageId>", content);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public void Emit_TargetFramework_IsExplicitlyVersioned()
-        {
-            // The generator-emitted csproj must NOT use a versionless
-            // <TargetFramework>net10.0-ios</TargetFramework>: .NET 10 library projects
-            // default to the OLDEST installed Apple TPV (apps float, libraries don't),
-            // which would silently desync from the version-qualified buildTransitive/
-            // pack path on any multi-workload machine. The TFM and pack path must both
-            // source from PlatformInfo.PackTfm.
-            var dir = CreateTempDir();
-            try
-            {
-                var content = EmitAndRead(dir, "ImagePipeline", "12.8.0", "15.0");
-                var defaultPi = PlatformInfoFactory.Create(ApplePlatform.iOS);
-                Assert.Contains($"<TargetFramework>{defaultPi.PackTfm}</TargetFramework>", content);
-                Assert.DoesNotContain("<TargetFramework>net10.0-ios</TargetFramework>", content);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public void Emit_TargetFramework_AndBuildTransitive_AreConsistent()
+        public void Emit_DefaultProjectHasVersionedBuildSettingsAndDeliversDescriptorAndDocumentation()
         {
             // Regression gate: a previous pack flow only produced an internally-consistent
             // nupkg by coincidence (single Apple workload installed), because the TFM came
@@ -76,6 +32,36 @@ namespace BindingsGeneration.Tests
                 var defaultPi = PlatformInfoFactory.Create(ApplePlatform.iOS);
                 Assert.Contains($"<TargetFramework>{defaultPi.PackTfm}</TargetFramework>", content);
                 Assert.Contains($"buildTransitive/{defaultPi.PackTfm}/", content);
+                Assert.DoesNotContain("<TargetFramework>net10.0-ios</TargetFramework>", content);
+                Assert.Contains("<PackageId>ImagePipeline.Swift.iOS</PackageId>", content);
+                Assert.Contains("<PackageVersion>12.8.0</PackageVersion>", content);
+                Assert.Contains("<AllowUnsafeBlocks>true</AllowUnsafeBlocks>", content);
+                // Packing a dev-sentinel project would publish an unresolved runtime dependency without its in-tree dylibs.
+                Assert.Contains("<IsPackable>false</IsPackable>", content);
+                Assert.Contains("SwiftBindings.Runtime", content);
+                Assert.Contains(BindingProjectEmitter.DefaultSwiftRuntimeVersion, content);
+                // The generator explicitly lists generated sources. Keep SDK globbing disabled
+                // in this project so consumers can build it without duplicate Compile items.
+                Assert.Contains("<EnableDefaultCompileItems>false</EnableDefaultCompileItems>", content);
+
+                // The descriptor reaches in-tree NativeAOT and package consumers. ILC does not
+                // discover descriptors embedded in referenced assemblies, so the loose pack item
+                // must ship beside the consumer targets even though ILLink embeds a copy.
+                Assert.Contains("<EmbeddedResource Include=\"ILLink.Descriptors.xml\">", content);
+                Assert.Contains("<LogicalName>ILLink.Descriptors.xml</LogicalName>", content);
+                Assert.Contains("<TrimmerRootDescriptor Include=\"ILLink.Descriptors.xml\" />", content);
+                Assert.Contains("<ItemGroup Condition=\"Exists('ILLink.Descriptors.xml')\">", content);
+                Assert.Contains("<None Include=\"ILLink.Descriptors.xml\" Pack=\"true\"", content);
+                // Exists()-guarded so a module with no open generics (no descriptor) no-ops.
+                Assert.Contains("Condition=\"Exists('ILLink.Descriptors.xml')\"", content);
+                // Lands in the SAME version-qualified buildTransitive/ dir as the consumer targets,
+                // so $(MSBuildThisFileDirectory)ILLink.Descriptors.xml resolves beside them.
+                Assert.Contains($"PackagePath=\"buildTransitive/{defaultPi.PackTfm}/\"", content);
+
+                // The nupkg carries an XML documentation file even when public members lack docs.
+                Assert.Contains("<GenerateDocumentationFile>true</GenerateDocumentationFile>", content);
+                Assert.Contains("CS1591", content);
+                Assert.Matches(@"<NoWarn>[^<]*CS1591[^<]*</NoWarn>", content);
             }
             finally { Directory.Delete(dir, true); }
         }
@@ -122,18 +108,6 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
-        public void Emit_AllowUnsafeBlocks_Enabled()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                var content = EmitAndRead(dir, "ImagePipeline", "12.8.0", "15.0");
-                Assert.Contains("<AllowUnsafeBlocks>true</AllowUnsafeBlocks>", content);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
         public void Emit_IsPackable_True_WhenPublishedRuntimeVersion()
         {
             // Real published runtime versions take the PackageReference path. Pack-time
@@ -151,38 +125,6 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
-        public void Emit_IsPackable_False_WhenDevSentinelRuntimeVersion()
-        {
-            // Dev-sentinel projects resolve Swift.Runtime via an in-tree ProjectReference,
-            // and `dotnet pack` would (a) emit a phantom `SwiftBindings.Runtime 0.0.0-dev`
-            // package dependency and (b) NOT roll the in-tree native dylibs into the outer
-            // .nupkg. The result would be an unusable nupkg whose dependency doesn't exist
-            // anywhere. Refusing to pack is the loud failure mode — to publish, the caller
-            // must pass --swift-runtime-version <published-version> so the PackageReference
-            // path is taken and Swift.Runtime's NuGet buildTransitive targets carry the
-            // dylib copy logic for consumers.
-            var dir = CreateTempDir();
-            try
-            {
-                var content = EmitAndRead(dir, "ImagePipeline", "12.8.0", "15.0");
-                Assert.Contains("<IsPackable>false</IsPackable>", content);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public void Emit_PackageVersion_MatchesMetadata()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                var content = EmitAndRead(dir, "ImagePipeline", "12.8.0", "15.0");
-                Assert.Contains("<PackageVersion>12.8.0</PackageVersion>", content);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
         public void Emit_SupportedOSPlatformVersion_MatchesMetadata()
         {
             var dir = CreateTempDir();
@@ -190,38 +132,6 @@ namespace BindingsGeneration.Tests
             {
                 var content = EmitAndRead(dir, "DocScan", "6.11.0", "16.0");
                 Assert.Contains("<SupportedOSPlatformVersion>16.0</SupportedOSPlatformVersion>", content);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public void Emit_SwiftRuntimeReference_Present()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                var content = EmitAndRead(dir, "ImagePipeline", "12.8.0", "15.0");
-                Assert.Contains("SwiftBindings.Runtime", content);
-                Assert.Contains(BindingProjectEmitter.DefaultSwiftRuntimeVersion, content);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public void Emit_DisablesDefaultCompileItems()
-        {
-            // The generator already lists every emitted .cs file explicitly via
-            // <Compile Include="..." />, so the SDK's default Compile wildcard would
-            // double-count them and trip NETSDK1022 ("Duplicate 'Compile' items")
-            // when a consumer runs `dotnet build` directly against the emitted csproj.
-            // The property must live inside the csproj (NOT on the command line) so
-            // it stays scoped to this project — Swift.Runtime relies on default Compile
-            // items and would break if the property propagated globally.
-            var dir = CreateTempDir();
-            try
-            {
-                var content = EmitAndRead(dir, "ImagePipeline", "12.8.0", "15.0");
-                Assert.Contains("<EnableDefaultCompileItems>false</EnableDefaultCompileItems>", content);
             }
             finally { Directory.Delete(dir, true); }
         }
@@ -278,37 +188,16 @@ namespace BindingsGeneration.Tests
         private static readonly ILogger _logger = NullLogger.Instance;
 
         [Fact]
-        public void Emit_MainBindingsFile_Included()
+        public void Emit_NoResolvedNamespace_UsesModuleNameForCompileItems()
         {
             var dir = CreateTempDir();
             try
             {
-                var content = EmitAndRead(dir, "ImagePipeline");
+                // An omitted namespace (manual mode) leaves compile items named after the module.
+                var content = EmitAndRead(dir, "ImagePipeline", resolvedNamespace: null);
                 Assert.Contains("<Compile Include=\"ImagePipeline.cs\" />", content);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public void Emit_WrappersFile_ConditionallyIncluded()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                var content = EmitAndRead(dir, "ImagePipeline");
                 Assert.Contains("ImagePipeline.Wrappers.cs", content);
                 Assert.Contains("Condition=\"Exists('ImagePipeline.Wrappers.cs')\"", content);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public void Emit_SwiftUIBridgeFile_ConditionallyIncluded()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                var content = EmitAndRead(dir, "ImagePipeline");
                 Assert.Contains("ImagePipeline.SwiftUIBridge.cs", content);
                 // Must include Exists() check AND a TFM gate that excludes native macOS
                 // (defense-in-depth alongside the in-source `#if __IOS__ || __TVOS__ ||
@@ -336,21 +225,6 @@ namespace BindingsGeneration.Tests
                 Assert.DoesNotContain("\"ImagePipeline.cs\"", content);
                 Assert.DoesNotContain("ImagePipeline.Wrappers.cs", content);
                 Assert.DoesNotContain("ImagePipeline.SwiftUIBridge.cs", content);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public void Emit_NoResolvedNamespace_FallsBackToModuleName()
-        {
-            // When ResolvedNamespace is null (manual mode), file names use ModuleName.
-            var dir = CreateTempDir();
-            try
-            {
-                var content = EmitAndRead(dir, "ImagePipeline", resolvedNamespace: null);
-                Assert.Contains("<Compile Include=\"ImagePipeline.cs\" />", content);
-                Assert.Contains("ImagePipeline.Wrappers.cs", content);
-                Assert.Contains("ImagePipeline.SwiftUIBridge.cs", content);
             }
             finally { Directory.Delete(dir, true); }
         }
@@ -393,168 +267,6 @@ namespace BindingsGeneration.Tests
 
     #endregion
 
-    #region B2. Trimmer Descriptor Wiring Tests
-
-    /// <summary>
-    /// The generator emits <c>ILLink.Descriptors.xml</c> alongside the binding sources when
-    /// the module declares any open-generic ISwiftObject types (RC-AOT). The csproj must
-    /// root that file via both <c>EmbeddedResource</c> (so trimmer-mode consumers picking
-    /// up the nupkg auto-discover it from the shipped assembly) and <c>TrimmerRootDescriptor</c>
-    /// (so the local NativeAOT publish actually picks it up — ILC does NOT auto-discover
-    /// descriptors embedded in referenced assemblies). Both items are gated on
-    /// <c>Exists()</c> so the csproj stays clean when the generator produced no descriptor.
-    /// </summary>
-    public class BindingProjectTrimmerDescriptorTests
-    {
-        private static readonly ILogger _logger = NullLogger.Instance;
-
-        [Fact]
-        public void Emit_WritesEmbeddedResourceItemForDescriptor()
-        {
-            var content = EmitAndRead();
-            Assert.Contains("<EmbeddedResource Include=\"ILLink.Descriptors.xml\">", content);
-            Assert.Contains("<LogicalName>ILLink.Descriptors.xml</LogicalName>", content);
-        }
-
-        [Fact]
-        public void Emit_WritesTrimmerRootDescriptorItemForDescriptor()
-        {
-            var content = EmitAndRead();
-            Assert.Contains("<TrimmerRootDescriptor Include=\"ILLink.Descriptors.xml\" />", content);
-        }
-
-        [Fact]
-        public void Emit_DescriptorItemGroup_IsExistsGated()
-        {
-            // The csproj is written even when the generator produced no descriptor (module
-            // had no open generics). Without the Exists() gate, MSBuild would warn about
-            // a missing EmbeddedResource and the trim analyzer would log "descriptor not
-            // found" for every consumer. Gating keeps the csproj happy in either case.
-            var content = EmitAndRead();
-            Assert.Contains(
-                "<ItemGroup Condition=\"Exists('ILLink.Descriptors.xml')\">",
-                content);
-        }
-
-        [Fact]
-        public void Emit_PacksDescriptorLooseIntoBuildTransitive()
-        {
-            // Defect J (binding leg): the EmbeddedResource copy is invisible to ILC, which
-            // does NOT auto-discover descriptors embedded in referenced assemblies. So the
-            // descriptor must ALSO ship loose in buildTransitive/<tfm>/ — adjacent to the
-            // consumer .targets that root it via $(MSBuildThisFileDirectory) for a downstream
-            // PackageReference consumer's NativeAOT publish. Without this pack item the
-            // descriptor never reaches the consumer at all and the package's trim coverage
-            // is inert.
-            var content = EmitAndRead();
-            var defaultPi = PlatformInfoFactory.Create(ApplePlatform.iOS);
-            Assert.Contains("<None Include=\"ILLink.Descriptors.xml\" Pack=\"true\"", content);
-            // Exists()-guarded so a module with no open generics (no descriptor) no-ops.
-            Assert.Contains("Condition=\"Exists('ILLink.Descriptors.xml')\"", content);
-            // Lands in the SAME version-qualified buildTransitive/ dir as the consumer targets,
-            // so $(MSBuildThisFileDirectory)ILLink.Descriptors.xml resolves beside them.
-            Assert.Contains($"PackagePath=\"buildTransitive/{defaultPi.PackTfm}/\"", content);
-        }
-
-        private static string EmitAndRead()
-        {
-            var dir = Path.Combine(Path.GetTempPath(), $"bpe_trim_{Guid.NewGuid():N}");
-            Directory.CreateDirectory(dir);
-            try
-            {
-                var sourceXcfwPath = Path.Combine(dir, "..", "ImagePipeline.xcframework");
-                Directory.CreateDirectory(sourceXcfwPath);
-                BindingProjectEmitter.Emit(new BindingProjectEmitterOptions
-                {
-                    OutputDirectory = dir,
-                    ModuleName = "ImagePipeline",
-                    Metadata = new XCFrameworkMetadata
-                    {
-                        LibraryVersion = "12.8.0",
-                        PackageVersion = "12.8.0",
-                        IsVersionPlaceholder = false,
-                        MinimumOSVersion = "15.0",
-                        EffectiveMinimumOSVersion = "15.0",
-                        SdkVersion = null,
-                        ModuleName = "ImagePipeline",
-                        Platforms = new List<string>()
-                    },
-                    SourceXCFrameworkPath = sourceXcfwPath,
-                }, _logger);
-                return File.ReadAllText(Path.Combine(dir, "ImagePipeline.Swift.iOS.csproj"));
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-    }
-
-    #endregion
-
-    #region B3. Generated Documentation File Tests (Finding 55)
-
-    /// <summary>
-    /// Finding 55: the generator emits thousands of /// doc comments across the binding
-    /// surface, but they never reach a packaged consumer unless the csproj emits the XML
-    /// doc file (NuGet auto-includes the sibling assembly-named .xml in lib/, which is what
-    /// surfaces IntelliSense downstream). The emitter must turn <c>GenerateDocumentationFile</c>
-    /// on AND suppress CS1591 — doc coverage of the generated surface is partial, so the
-    /// binding build must not fail over a member the generator chose not to document.
-    /// </summary>
-    public class BindingProjectDocumentationFileTests
-    {
-        private static readonly ILogger _logger = NullLogger.Instance;
-
-        [Fact]
-        public void Emit_GenerateDocumentationFile_Enabled()
-        {
-            var content = EmitAndRead();
-            Assert.Contains("<GenerateDocumentationFile>true</GenerateDocumentationFile>", content);
-        }
-
-        [Fact]
-        public void Emit_NoWarn_SuppressesCS1591()
-        {
-            // With GenerateDocumentationFile on, every public member lacking a /// comment
-            // raises CS1591. Generated doc coverage is partial, so CS1591 must be suppressed
-            // or the binding build breaks on the first undocumented member — turning a
-            // documentation *improvement* into a build regression.
-            var content = EmitAndRead();
-            Assert.Contains("CS1591", content);
-            Assert.Matches(@"<NoWarn>[^<]*CS1591[^<]*</NoWarn>", content);
-        }
-
-        private static string EmitAndRead()
-        {
-            var dir = Path.Combine(Path.GetTempPath(), $"bpe_doc_{Guid.NewGuid():N}");
-            Directory.CreateDirectory(dir);
-            try
-            {
-                var sourceXcfwPath = Path.Combine(dir, "..", "ImagePipeline.xcframework");
-                Directory.CreateDirectory(sourceXcfwPath);
-                BindingProjectEmitter.Emit(new BindingProjectEmitterOptions
-                {
-                    OutputDirectory = dir,
-                    ModuleName = "ImagePipeline",
-                    Metadata = new XCFrameworkMetadata
-                    {
-                        LibraryVersion = "12.8.0",
-                        PackageVersion = "12.8.0",
-                        IsVersionPlaceholder = false,
-                        MinimumOSVersion = "15.0",
-                        EffectiveMinimumOSVersion = "15.0",
-                        SdkVersion = null,
-                        ModuleName = "ImagePipeline",
-                        Platforms = new List<string>()
-                    },
-                    SourceXCFrameworkPath = sourceXcfwPath,
-                }, _logger);
-                return File.ReadAllText(Path.Combine(dir, "ImagePipeline.Swift.iOS.csproj"));
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-    }
-
-    #endregion
-
     #region C. NativeReference and NuGet Layout Tests
 
     public class BindingProjectNativeRefTests
@@ -562,7 +274,7 @@ namespace BindingsGeneration.Tests
         private static readonly ILogger _logger = NullLogger.Instance;
 
         [Fact]
-        public void Emit_SourceXCFramework_NativeRefPresent()
+        public void Emit_SourceXCFramework_EmitsNativeReferenceAndPackItems()
         {
             var dir = CreateTempDir();
             try
@@ -571,6 +283,9 @@ namespace BindingsGeneration.Tests
                 Assert.Contains("<NativeReference Include=", content);
                 Assert.Contains("ImagePipeline.xcframework", content);
                 Assert.Contains("<Kind>Framework</Kind>", content);
+                Assert.Contains("ImagePipeline.Swift.iOS.targets", content);
+                Assert.Contains("buildTransitive/net10.0-ios26.0/", content);
+                Assert.Contains("native/net10.0-ios26.0/ImagePipeline.xcframework/", content);
             }
             finally { Directory.Delete(dir, true); }
         }
@@ -599,31 +314,6 @@ namespace BindingsGeneration.Tests
             {
                 var content = EmitAndRead(dir, "ImagePipeline", hasWrapper: false);
                 Assert.DoesNotContain("ImagePipelineSwiftBindings.xcframework", content);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public void Emit_TargetsPackItem_Present()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                var content = EmitAndRead(dir, "ImagePipeline", hasWrapper: false);
-                Assert.Contains("ImagePipeline.Swift.iOS.targets", content);
-                Assert.Contains("buildTransitive/net10.0-ios26.0/", content);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public void Emit_XCFrameworkPackItems_Present()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                var content = EmitAndRead(dir, "ImagePipeline", hasWrapper: false);
-                Assert.Contains("native/net10.0-ios26.0/ImagePipeline.xcframework/", content);
             }
             finally { Directory.Delete(dir, true); }
         }
@@ -1112,7 +802,7 @@ namespace BindingsGeneration.Tests
         private static readonly ILogger _logger = NullLogger.Instance;
 
         [Fact]
-        public void Emit_NoSourceXcframework_OmitsSourceNativeReference()
+        public void Emit_NoSourceXcframework_KeepsAValidProjectAndPacksTargets()
         {
             var dir = CreateTempDir();
             try
@@ -1125,21 +815,14 @@ namespace BindingsGeneration.Tests
                 Assert.DoesNotContain("Include=\"StoreKit.xcframework\"", content);
                 Assert.DoesNotContain("Include=\"../StoreKit.xcframework\"", content);
                 Assert.DoesNotContain("native/net10.0-ios26.0/StoreKit.xcframework/", content);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
 
-        [Fact]
-        public void Emit_NoSourceXcframework_KeepsTargetsPackItem()
-        {
-            // The {PackageId}.targets pack item is unconditional — consumers still need
-            // it for buildTransitive injection even when the source binary is on-device.
-            var dir = CreateTempDir();
-            try
-            {
-                var content = EmitDirect(dir, "StoreKit");
+                // The targets still deliver buildTransitive wiring for the on-device framework.
                 Assert.Contains("StoreKit.Swift.iOS.targets", content);
                 Assert.Contains("buildTransitive/net10.0-ios26.0/", content);
+
+                var doc = System.Xml.Linq.XDocument.Parse(content);
+                Assert.NotNull(doc.Root);
+                Assert.Equal("Project", doc.Root!.Name.LocalName);
             }
             finally { Directory.Delete(dir, true); }
         }
@@ -1169,22 +852,6 @@ namespace BindingsGeneration.Tests
                 var content = File.ReadAllText(Path.Combine(dir, "StoreKit.Swift.iOS.csproj"));
                 Assert.Contains("StoreKitSwiftBindings.xcframework", content);
                 Assert.DoesNotContain("Include=\"StoreKit.xcframework\"", content);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public void Emit_NoSourceXcframework_ProducesValidXml()
-        {
-            // Sanity check: the omission must not leave dangling whitespace or unclosed
-            // tags that would break MSBuild evaluation.
-            var dir = CreateTempDir();
-            try
-            {
-                var content = EmitDirect(dir, "StoreKit");
-                var doc = System.Xml.Linq.XDocument.Parse(content);
-                Assert.NotNull(doc.Root);
-                Assert.Equal("Project", doc.Root!.Name.LocalName);
             }
             finally { Directory.Delete(dir, true); }
         }
