@@ -1542,6 +1542,23 @@ namespace BindingsGeneration
                     return false;
                 }
 
+                // Fail-closed cdecl ABI parity net over everything written: the render already held its
+                // own C# to its own wrapper and withdrew the owner of any disagreeing call, so what this
+                // can still find is a call it could not withdraw from — the SwiftUI or theme bridge, a
+                // co-emitted dependency wrapper, or a rewrite after the render. Each would hand Swift
+                // wrong values at the call, so the generation fails.
+                if (CdeclAbiParityCheck.FindInDirectory(outputDirectory, logger).Count > 0)
+                {
+                    EmitFatalExitReport(
+                        moduleName, BindingFailureOutcomeKind.AbiContractViolation,
+                        CdeclAbiParityCheck.Code, RecoveryStage.AbiValidation,
+                        "A generated P/Invoke disagrees with the Swift @_cdecl it calls; "
+                            + $"see the {CdeclAbiParityCheck.Code} diagnostics above.",
+                        failureInputs, outputDirectory, logger);
+                    ReportCollector.Reset();
+                    return false;
+                }
+
                 // Fail-closed proxy-reference integrity net: reconcile every bare `new {X}Proxy(…)`
                 // construction against the `class {X}Proxy` definitions this generation emitted. A
                 // dangling construction (a suppressed proxy whose retained existential consumer was not
@@ -1606,7 +1623,7 @@ namespace BindingsGeneration
 
             return true;
             }
-            catch (Exception ex) when (ex is AbiContractViolationException or SelfRegisterContractException)
+            catch (Exception ex) when (ex is AbiContractViolationException or SelfRegisterContractException or CdeclAbiParityException)
             {
                 // Caught separately from the generic handler below so the failure reports as the
                 // ABI contract violation it is rather than an unexplained generation error. The

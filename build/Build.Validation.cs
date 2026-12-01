@@ -857,15 +857,25 @@ partial class Build
             // baseline is then ratcheted only on a fully-green unfiltered run. Saving the baseline
             // before the gate (the old behavior) persisted a failing run's failures, after which
             // the next run printed "No regressions detected" — an advisory, self-erasing detector.
+            // A consumer's generation withdraws a member whose P/Invoke disagrees with its @_cdecl and
+            // goes on; here every such withdrawal is the generator bug it is and fails the run.
+            var parityWithdrawals = displayTargets
+                .SelectMany(t => BindingsGeneration.CdeclAbiParity.FindReportedWithdrawals(outputBase / t.Name)
+                    .Select(line => $"{t.Name}/{line}"))
+                .ToList();
+            foreach (var line in parityWithdrawals)
+                Log.Error("  {Line}", line);
+
             bool validationFailed =
                 compileFailed > 0 || compileNoOutput > 0 || depFailed > 0 || regressionCount > 0 ||
-                unqualifiedWithdrawals.Count > 0;
+                unqualifiedWithdrawals.Count > 0 || parityWithdrawals.Count > 0;
 
             if (surfaceCaptureRun)
                 WriteSurfaceCapture(outputBase, displayTargets, results, surfaceStartedAt, surfaceSourceAtStart!,
                     validationFailed
                         ? [$"{compileFailed + depFailed} compile failure(s), {compileNoOutput} without output, " +
-                           $"{regressionCount} regression(s), {unqualifiedWithdrawals.Count} unqualified withdrawal target(s)"]
+                           $"{regressionCount} regression(s), {unqualifiedWithdrawals.Count} unqualified withdrawal target(s), " +
+                           $"{parityWithdrawals.Count} parity withdrawal(s)"]
                         : []);
 
             if (isFullRun && !validationFailed)
@@ -893,7 +903,11 @@ partial class Build
                     (unqualifiedWithdrawals.Count == 0
                         ? ""
                         : $"; {unqualifiedWithdrawals.Count} target(s) failed withdrawal qualification: " +
-                          string.Join("; ", unqualifiedWithdrawals)));
+                          string.Join("; ", unqualifiedWithdrawals)) +
+                    (parityWithdrawals.Count == 0
+                        ? ""
+                        : $"; {parityWithdrawals.Count} member(s) withdrawn for a P/Invoke disagreeing with its @_cdecl " +
+                          $"({BindingsGeneration.CdeclAbiParity.DiagnosticCode}), listed above"));
         });
 
     // ============================================================

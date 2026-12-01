@@ -136,6 +136,11 @@ Two gates sit on this contract, and neither covers that case:
   the generated C# against every `@_cdecl`/`@_silgen_name` definition in the generated Swift and
   fails the generation when a reference has no definition.
 
-Both answer "does this symbol exist". Neither answers "does it belong to this member" — that is what
+Both answer "does this symbol exist". A third check, cdecl ABI parity (`CdeclAbiParityCheck`,
+`SWIFTBIND145`), answers whether the call passes each argument in the register the definition reads:
+it runs inside the render, withdrawing the member that owns a disagreeing wrapper symbol, and again
+over the finished output directory, failing the generation on what the render could not withdraw.
+
+None of the three answers "does it belong to this member" — that is what
 the unit-layer reconciliation over the generated corpus is for, pinning a fixture member to the
 symbol the emitter projects for it and asserting the definition and the call site both exist.

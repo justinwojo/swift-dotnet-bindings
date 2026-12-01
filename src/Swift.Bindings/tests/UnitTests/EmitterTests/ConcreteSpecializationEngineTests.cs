@@ -123,6 +123,104 @@ public class ConcreteSpecializationEngineTests
             cs.Contains("public string JoinItems(Swift.SwiftArray<Swift.SwiftString> items)"));
     }
 
+    /// <summary>
+    /// A non-generic sibling whose parameter is defaulted still emits a primary that takes it, so a
+    /// specialization projecting to that primary's signature is a CS0111 duplicate. The sibling holds
+    /// every signature the ordinary pipeline emits for it, not only the form omitting every default.
+    /// (The sibling made internal is the positive control in the test above.)
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EmitConcreteSpecializations_NonGenericSiblingWithDefaultedParameter_ReservesItsPrimarySlot(bool genericIsDefaulted)
+        => AssertSiblingWithDefaultedArrayParameter(genericIsDefaulted, siblingIsAsync: false, specializationEmits: false);
+
+    /// <summary>
+    /// An async sibling emits as <c>JoinItemsAsync(…, CancellationToken)</c>, so it holds no slot of a
+    /// synchronous specialization.
+    /// </summary>
+    [Fact]
+    public void EmitConcreteSpecializations_AsyncNonGenericSibling_HoldsNoSyncSlot()
+        => AssertSiblingWithDefaultedArrayParameter(genericIsDefaulted: false, siblingIsAsync: true, specializationEmits: true);
+
+    private static void AssertSiblingWithDefaultedArrayParameter(bool genericIsDefaulted, bool siblingIsAsync, bool specializationEmits)
+    {
+        var db = new ResolvingTypeDatabase { AsyncLibraryName = "SwiftBindings" };
+        db.Register(SwiftTypeName.FromModuleQualifiedName("TestLib.Host"), "TestLib", "Host");
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.String"), "Swift", "SwiftString");
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.Array"), "Swift", "SwiftArray");
+        var engine = new ConcreteSpecializationEngine(db);
+        var typeDecl = CreateClassWithSomeCollectionElementMethod("Host", "Swift.String");
+        var generic = typeDecl.Methods[0];
+        generic.CSSignature[1].HasDefaultArg = genericIsDefaulted;
+        typeDecl.Methods.Add(generic with
+        {
+            MangledName = "$sHostjoinItemsArray",
+            GenericParameters = new List<GenericArgumentDecl>(),
+            CSSignature = new List<ArgumentDecl>
+            {
+                generic.CSSignature[0],
+                generic.CSSignature[1] with
+                {
+                    SwiftTypeSpec = new NamedTypeSpec("Swift.Array", new NamedTypeSpec("Swift.String")),
+                    IsGeneric = false,
+                    HasDefaultArg = true,
+                },
+            },
+            IsAsync = siblingIsAsync,
+        });
+
+        var (cs, _) = EmitSpecializations(typeDecl, db, engine);
+
+        Assert.Equal(specializationEmits, cs.Contains("public string JoinItems(Swift.SwiftArray<Swift.SwiftString> items)"));
+    }
+
+    /// <summary>
+    /// A sibling whose trailing defaults all map to inline C# defaults emits only its primary, never
+    /// the trims, so a specialization projecting to one of those trims is not a duplicate and emits.
+    /// </summary>
+    [Fact]
+    public void EmitConcreteSpecializations_NonGenericSiblingWithInlineDefaults_HoldsNoTrimSlot()
+    {
+        var db = new ResolvingTypeDatabase { AsyncLibraryName = "SwiftBindings" };
+        db.Register(SwiftTypeName.FromModuleQualifiedName("TestLib.Host"), "TestLib", "Host");
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.String"), "Swift", "SwiftString");
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.Array"), "Swift", "SwiftArray");
+        var engine = new ConcreteSpecializationEngine(db);
+        var typeDecl = CreateClassWithSomeCollectionElementMethod("Host", "Swift.String");
+        var generic = typeDecl.Methods[0];
+        ArgumentDecl Int32(string name, bool defaulted) => generic.CSSignature[0] with
+        {
+            Name = name,
+            PrivateName = name,
+            SwiftTypeSpec = new NamedTypeSpec("Swift.Int32"),
+            HasDefaultArg = defaulted,
+            SwiftDefaultExpression = defaulted ? "0" : null,
+        };
+        generic.CSSignature.Add(Int32("count", defaulted: false));
+        typeDecl.Methods.Add(generic with
+        {
+            MangledName = "$sHostjoinItemsArray",
+            GenericParameters = new List<GenericArgumentDecl>(),
+            CSSignature = new List<ArgumentDecl>
+            {
+                generic.CSSignature[0],
+                generic.CSSignature[1] with
+                {
+                    SwiftTypeSpec = new NamedTypeSpec("Swift.Array", new NamedTypeSpec("Swift.String")),
+                    IsGeneric = false,
+                },
+                Int32("offset", defaulted: true),
+                Int32("limit", defaulted: true),
+            },
+        });
+        Assert.True(DefaultParameterOverloadEmitter.AllTrailingDefaultsAreCSharpMappable(typeDecl.Methods[1], db));
+
+        var (cs, _) = EmitSpecializations(typeDecl, db, engine);
+
+        Assert.Contains("public string JoinItems(Swift.SwiftArray<Swift.SwiftString> items, int count)", cs);
+    }
+
     [Fact]
     public void EmitConcreteSpecializations_ObjCRootedClassInstanceMethod_SelfArgUsesGetSwiftHandle()
     {

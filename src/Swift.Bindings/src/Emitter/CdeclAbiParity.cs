@@ -1,8 +1,9 @@
 // Copyright (c) 2026 Justin Wojciechowski.
 // Licensed under the MIT License.
 
-// This file is link-compiled into projects that do not enable nullable reference types, so the
-// annotations below are opted into locally rather than inherited from a csproj.
+// The generator owns this file and runs it on every generation (CdeclAbiParityCheck). The build
+// project link-compiles it for the corpus-wide gate over BindingTests output, which does not enable
+// nullable reference types, so the annotations below are opted into locally.
 #nullable enable
 
 using System;
@@ -11,6 +12,8 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
+
+namespace BindingsGeneration;
 
 /// <summary>How a scalar crosses the C calling convention: in a general-purpose register, in a
 /// floating-point register, or not at all (a void return). <see cref="Unknown"/> is a type whose
@@ -62,8 +65,15 @@ public sealed record CdeclSwiftSource(string Path, string Library);
 /// </summary>
 public sealed record CdeclPositiveControl(string Library, string EntryPoint, string Why);
 
+/// <summary>
+/// One P/Invoke ↔ <c>@_cdecl</c> pair that disagrees on an argument, the arity or the return, with
+/// the reason. A pair that disagrees in several places carries one entry per place.
+/// </summary>
+public sealed record CdeclAbiMismatch(CdeclSignature PInvoke, CdeclSignature Swift, string Message);
+
 public sealed record CdeclAbiParityVerdict(
     IReadOnlyList<string> Failures,
+    IReadOnlyList<CdeclAbiMismatch> Mismatches,
     int SwiftDefinitionCount,
     int PInvokeCount,
     int PairCount,
@@ -109,6 +119,12 @@ public sealed record CdeclAbiParityVerdict(
 /// </summary>
 public static class CdeclAbiParity
 {
+    /// <summary>
+    /// The diagnostic code of a mismatch the generator finds: on the withdrawal it logs, the skip-report
+    /// row of the withdrawn member, and the failure when no member can be withdrawn.
+    /// </summary>
+    public const string DiagnosticCode = "SWIFTBIND145";
+
     static readonly Regex CdeclAttribute = new(@"@_cdecl\(\s*""([^""]+)""\s*\)", RegexOptions.CultureInvariant);
     static readonly Regex SwiftFunc = new(@"\bfunc\s+(`[^`]+`|[^\s(<`]+)", RegexOptions.CultureInvariant);
     static readonly Regex ImportAttribute = new(
@@ -191,7 +207,9 @@ public static class CdeclAbiParity
     {
         var result = new List<CdeclSignature>();
         var aliases = ParseSwiftTypealiases(text);
-        var attributes = CdeclAttribute.Matches(text);
+        // A `//` earlier on the attribute's line makes it a comment, not a definition: a preserved
+        // hand-maintained bridge may keep an old export commented out above the live one.
+        var attributes = CdeclAttribute.Matches(text).Where(m => !IsInLineComment(text, m.Index)).ToList();
         for (int a = 0; a < attributes.Count; a++)
         {
             var attribute = attributes[a];
@@ -508,6 +526,7 @@ public static class CdeclAbiParity
         IReadOnlyList<CdeclPositiveControl> positiveControls)
     {
         var failures = new List<string>();
+        var mismatches = new List<CdeclAbiMismatch>();
         var definitions = swiftDefinitions
             .GroupBy(d => (d.Library, d.EntryPoint))
             .ToDictionary(g => g.Key, g => g.ToList());
@@ -532,7 +551,7 @@ public static class CdeclAbiParity
                 if (pinvoke.Parameters.Count != swift.Parameters.Count)
                 {
                     if (allDecided)
-                        failures.Add($"ARITY {where}: C# passes {pinvoke.Parameters.Count} argument(s) " +
+                        Mismatch($"ARITY {where}: C# passes {pinvoke.Parameters.Count} argument(s) " +
                             $"[{Describe(pinvoke.Parameters)}], Swift reads {swift.Parameters.Count} [{Describe(swift.Parameters)}].");
                     else
                     {
@@ -579,18 +598,24 @@ public static class CdeclAbiParity
                         fullyChecked++;
                 }
 
+                void Mismatch(string message)
+                {
+                    failures.Add(message);
+                    mismatches.Add(new CdeclAbiMismatch(pinvoke, swift, message));
+                }
+
                 void CompareArgument(int csIndex, int swIndex)
                 {
                     var cs = pinvoke.Parameters[csIndex];
                     var sw = swift.Parameters[swIndex];
                     if (cs.Carrier != sw.Carrier)
-                        failures.Add($"{Kind(cs.Carrier, sw.Carrier)} {where} argument {csIndex}" +
+                        Mismatch($"{Kind(cs.Carrier, sw.Carrier)} {where} argument {csIndex}" +
                             (csIndex == swIndex ? "" : $" (Swift argument {swIndex})") +
                             $": C# `{cs.Text}` is {cs.Carrier}, Swift `{sw.Text}` is {sw.Carrier}.");
                 }
 
                 if (pinvoke.Return.Carrier.IsDecided && swift.Return.Carrier.IsDecided && pinvoke.Return.Carrier != swift.Return.Carrier)
-                    failures.Add($"{Kind(pinvoke.Return.Carrier, swift.Return.Carrier)} {where} return: C# `{pinvoke.Return.Text}` is {pinvoke.Return.Carrier}, " +
+                    Mismatch($"{Kind(pinvoke.Return.Carrier, swift.Return.Carrier)} {where} return: C# `{pinvoke.Return.Text}` is {pinvoke.Return.Carrier}, " +
                         $"Swift `{swift.Return.Text}` is {swift.Return.Carrier}.");
             }
         }
@@ -615,12 +640,20 @@ public static class CdeclAbiParity
             }
         }
 
-        return new CdeclAbiParityVerdict(failures, swiftDefinitions.Count, pinvokes.Count, pairs, fullyChecked,
+        return new CdeclAbiParityVerdict(failures, mismatches, swiftDefinitions.Count, pinvokes.Count, pairs, fullyChecked,
             checkedArgs, skippedArgs, arityUnchecked, pairsByLibrary);
 
         static string Describe(IReadOnlyList<CdeclSlot> slots) => string.Join(", ", slots.Select(s => $"{s.Text}: {s.Carrier}"));
         static string Kind(CdeclCarrier cs, CdeclCarrier sw) => cs.Class != sw.Class ? "CLASS" : "WIDTH";
     }
+
+    /// <summary>
+    /// One side of a pair as a diagnostic names it: the entry point, each parameter as written with
+    /// the register it was read as, and the return.
+    /// </summary>
+    public static string DescribeSignature(CdeclSignature signature) =>
+        $"{signature.EntryPoint}({string.Join(", ", signature.Parameters.Select(p => $"{p.Text}: {p.Carrier}"))}) -> " +
+        $"{signature.Return.Text}: {signature.Return.Carrier}";
 
     /// <summary>
     /// Reads a generated output tree: the named Swift sources, and every <c>.cs</c> under
@@ -656,7 +689,56 @@ public static class CdeclAbiParity
         return sourceFailures.Count == 0 ? verdict : verdict with { Failures = sourceFailures.Concat(verdict.Failures).ToList() };
     }
 
-    static IEnumerable<string> EnumerateCSharp(string root)
+    /// <summary>
+    /// The withdrawals the generator recorded for a parity mismatch, across every
+    /// <c>binding-report.json</c> under <paramref name="root"/> (build products excluded): one line per
+    /// skip row whose details carry <see cref="DiagnosticCode"/>. A consumer's generation withdraws the
+    /// member and goes on; a repository or validation run, where any generator defect must fail, fails
+    /// on each line this returns.
+    /// </summary>
+    public static IReadOnlyList<string> FindReportedWithdrawals(string root)
+    {
+        var found = new List<string>();
+        foreach (var file in EnumerateFiles(root, "binding-report.json"))
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(file));
+            Collect(document.RootElement, Path.GetRelativePath(root, file), found);
+        }
+        return found;
+
+        static void Collect(System.Text.Json.JsonElement element, string source, List<string> found)
+        {
+            if (element.ValueKind == System.Text.Json.JsonValueKind.Array)
+            {
+                foreach (var item in element.EnumerateArray())
+                    Collect(item, source, found);
+                return;
+            }
+            if (element.ValueKind != System.Text.Json.JsonValueKind.Object)
+                return;
+            static string? Text(System.Text.Json.JsonElement row, string property) =>
+                row.TryGetProperty(property, out var value) && value.ValueKind == System.Text.Json.JsonValueKind.String
+                    ? value.GetString() : null;
+            // The withdrawal's own row: an emitter fault whose details carry the diagnostic as a code
+            // (`SWIFTBIND145:`), not a skip of some other kind whose details merely mention the text.
+            if (Text(element, "Reason") == "EmitterFault" &&
+                Text(element, "Details") is { } details &&
+                details.Contains(DiagnosticCode + ":", StringComparison.Ordinal))
+            {
+                var name = Text(element, "Name") ?? "<unnamed>";
+                if (Text(element, "ContainingType") is { Length: > 0 } owner)
+                    name = $"{owner}.{name}";
+                found.Add($"{source}: {name} withdrawn — {details}");
+                return;
+            }
+            foreach (var property in element.EnumerateObject())
+                Collect(property.Value, source, found);
+        }
+    }
+
+    static IEnumerable<string> EnumerateCSharp(string root) => EnumerateFiles(root, "*.cs");
+
+    static IEnumerable<string> EnumerateFiles(string root, string pattern)
     {
         if (!Directory.Exists(root))
             yield break;
@@ -665,7 +747,7 @@ public static class CdeclAbiParity
         while (pending.Count > 0)
         {
             var dir = pending.Pop();
-            foreach (var file in Directory.GetFiles(dir, "*.cs").OrderBy(f => f, StringComparer.Ordinal))
+            foreach (var file in Directory.GetFiles(dir, pattern).OrderBy(f => f, StringComparer.Ordinal))
                 yield return file;
             foreach (var sub in Directory.GetDirectories(dir))
             {
@@ -678,6 +760,22 @@ public static class CdeclAbiParity
     }
 
     // ---------------------------------------------------------------- Text helpers
+
+    // Whether a `//` outside a string literal starts a comment earlier on the line of `index`.
+    static bool IsInLineComment(string s, int index)
+    {
+        bool inString = false;
+        for (int i = index == 0 ? 0 : s.LastIndexOf('\n', index - 1) + 1; i < index; i++)
+        {
+            if (inString && s[i] == '\\')
+                i++;
+            else if (s[i] == '"')
+                inString = !inString;
+            else if (!inString && s[i] == '/' && i + 1 < index && s[i + 1] == '/')
+                return true;
+        }
+        return false;
+    }
 
     static int SkipWhitespace(string s, int i)
     {

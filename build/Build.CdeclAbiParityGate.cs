@@ -12,6 +12,11 @@
 // output, pairs each import with the @_cdecl of the same library and entry point, and fails on any
 // argument or return in a different register (the reasoning is on CdeclAbiParity).
 //
+// The generator runs the same verdict (CdeclAbiParity) on every generation and withdraws the member
+// behind a disagreeing call, recording a skip row with the parity code; this gate is the corpus-wide
+// oracle over the finished tree, and also fails on any such row, since on this corpus a withdrawal
+// is a generator bug.
+//
 // Fail-closed and unconditional, with no `--permissive` arm: this is a soundness property of the
 // emitted artifact, not a baseline, so there is nothing to reseed.
 
@@ -19,6 +24,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using BindingsGeneration;
 using Serilog;
 
 partial class Build
@@ -68,6 +74,14 @@ partial class Build
             verdict.SkippedArgumentCount, verdict.FullyCheckedPairCount, verdict.ArityUncheckedPairCount);
         foreach (var (library, count) in verdict.PairsByLibrary.OrderBy(kv => kv.Key, StringComparer.Ordinal))
             Log.Information("  {Library}: {Count} pair(s)", library, count);
+
+        // The generator holds every generation to the same rule and withdraws the member behind a
+        // disagreeing call, so the emitted tree above can be clean because the defect was withdrawn.
+        // On this corpus a withdrawal is still a generator bug: every skip-report row carrying the
+        // generator's parity code fails the gate as well.
+        var withdrawn = CdeclAbiParity.FindReportedWithdrawals(BtOutputDir);
+        if (withdrawn.Count > 0)
+            verdict = verdict with { Failures = verdict.Failures.Concat(withdrawn).ToList() };
 
         if (!verdict.Passed)
         {

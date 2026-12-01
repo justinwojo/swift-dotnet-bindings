@@ -192,9 +192,13 @@ public static partial class ConcreteProtocolSpecializationEmitter
             // gates 1–2), so it holds no C# slot a specialization could collide with.
             if (existing.IsModuleInternal || existing.IsSpiProtected) continue;
             if (specializableMangledNames.Contains(existing.MangledName)) continue;
+            // An async method emits as `{Name}Async(…, CancellationToken)`: a trailing parameter no
+            // specialization in this set takes, so it holds none of their slots.
+            if (existing.IsAsync) continue;
             var existingCsName = NameProvider.ToPascalCase(existing.Name);
-            var existingSigKey = BuildCSharpSignatureKeyForNonGeneric(existingCsName, existing, typeDatabase);
-            emittedSignatures.Seed(existingSigKey, SwiftOverloadCallPinning.Describe(existing));
+            var existingHolder = SwiftOverloadCallPinning.Describe(existing);
+            foreach (var existingSigKey in BuildCSharpSignatureKeysForNonGeneric(existingCsName, existing, typeDatabase))
+                emittedSignatures.Seed(existingSigKey, existingHolder);
         }
 
         foreach (var spec in specializableMethods)
@@ -757,7 +761,8 @@ public static partial class ConcreteProtocolSpecializationEmitter
             var omittedByPrimary = new List<int>();
             for (int i = 1; i < synthesized.CSSignature.Count; i++)
             {
-                if (synthesized.CSSignature[i].HasDefaultArg)
+                // Read off the generic declaration: the synthesized one has the pairing substituted.
+                if (IsOmittedDefault(method.CSSignature[i], pairing, method))
                     omittedByPrimary.Add(i - 1);
             }
             var projectedPrimaryKey = DefaultParameterOverloadEmitter.GetProjectedOverloadKey(
@@ -785,6 +790,19 @@ public static partial class ConcreteProtocolSpecializationEmitter
         overloadLedger.Defer(() => DefaultParameterOverloadEmitter.TryEmitOverloads(
             csWriter, swiftWriter, trimEnv, logger, emissionContext));
     }
+
+    /// <summary>
+    /// Whether the C# side of a specialization leaves <paramref name="arg"/> out for Swift to fill
+    /// its default. A parameter the pairing specializes never is, even when the declaration gives it
+    /// a default (<c>format: some P = .debug()</c>): the specialization exists to pass that conformer,
+    /// and its Swift wrapper receives it as an argument. Every C# site that walks the parameters in
+    /// step with the wrapper's must ask this, not <see cref="ArgumentDecl.HasDefaultArg"/>.
+    /// </summary>
+    private static bool IsOmittedDefault(
+        ArgumentDecl arg,
+        (ConcreteSpecializationEngine.SpecializableParam Param, ConcreteSpecializationEngine.ConcreteConformer Conformer)[] pairing,
+        MethodDecl method) =>
+        arg.HasDefaultArg && !TryMatchGenericParam(arg.SwiftTypeSpec, pairing, method, out _, out _);
 
     /// <summary>
     /// Walks the pairing and returns the first (param, conformer) whose generic-param
@@ -1570,7 +1588,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
         {
             if (preArg.SwiftTypeSpec.IsEmptyTuple) continue;
             if (DefaultParameterOverloadEmitter.IsDebugParameter(preArg)) continue;
-            if (preArg.HasDefaultArg) continue;
+            if (IsOmittedDefault(preArg, pairing, method)) continue;
             reservedUserNames.Add(NameProvider.GetCSharpParameterName(preArg));
         }
         // The extension-method receiver is an explicit `this {ConcreteParent} self` first
@@ -1644,7 +1662,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
         {
             if (arg.SwiftTypeSpec.IsEmptyTuple) continue;
             if (DefaultParameterOverloadEmitter.IsDebugParameter(arg)) continue;
-            if (arg.HasDefaultArg) continue;
+            if (IsOmittedDefault(arg, pairing, method)) continue;
 
             var csName = NameProvider.GetCSharpParameterName(arg);
 
@@ -1841,7 +1859,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
         // C# type than its Swift type projects to elsewhere. Each arm above added exactly one entry,
         // in argument order, and the receiver is not inserted yet.
         var declaredArgs = method.CSSignature.Skip(1)
-            .Where(a => !a.SwiftTypeSpec.IsEmptyTuple && !DefaultParameterOverloadEmitter.IsDebugParameter(a) && !a.HasDefaultArg)
+            .Where(a => !a.SwiftTypeSpec.IsEmptyTuple && !DefaultParameterOverloadEmitter.IsDebugParameter(a) && !IsOmittedDefault(a, pairing, method))
             .ToList();
         var declaredTypes = new List<string>(publicParams.Count);
         for (int i = 0; i < publicParams.Count; i++)
@@ -3122,7 +3140,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
         {
             if (arg.SwiftTypeSpec.IsEmptyTuple) continue;
             if (DefaultParameterOverloadEmitter.IsDebugParameter(arg)) continue;
-            if (arg.HasDefaultArg) continue;
+            if (IsOmittedDefault(arg, pairing, method)) continue;
             if (arg.IsInOut || arg.SwiftTypeSpec.IsInOut)
             {
                 rejectReason = "inout parameter not supported by CSM emitter";
@@ -4132,23 +4150,29 @@ public static partial class ConcreteProtocolSpecializationEmitter
     /// Builds a key representing the C# method signature (name + parameter types)
     /// to prevent emitting duplicate overloads.
     /// </summary>
-    /// Builds the same signature key format as <see cref="BuildCSharpSignatureKey"/> but
-    /// for non-generic methods already emitted by the main method pipeline. Used to pre-seed
-    /// the dedup set so CSM overloads don't collide with hand-written overloads.
-    private static string BuildCSharpSignatureKeyForNonGeneric(
+    /// Builds the same signature key format as <see cref="BuildCSharpSignatureKey"/> for each C#
+    /// signature the main method pipeline emits for a non-generic method: its primary, which keeps
+    /// every defaulted parameter; its trailing trims, which <see cref="DefaultParameterOverloadEmitter"/>
+    /// emits unless the primary already carries every trailing default inline; and the form omitting
+    /// every default. Used to pre-seed the dedup set so CSM overloads don't collide with any of them.
+    private static IEnumerable<string> BuildCSharpSignatureKeysForNonGeneric(
         string methodName,
         MethodDecl method,
         ITypeDatabase typeDatabase)
     {
-        var parts = new List<string> { methodName };
-        foreach (var arg in method.CSSignature.Skip(1))
+        var args = method.CSSignature.Skip(1)
+            .Where(arg => !arg.SwiftTypeSpec.IsEmptyTuple && !DefaultParameterOverloadEmitter.IsDebugParameter(arg))
+            .ToList();
+        string Key(IEnumerable<ArgumentDecl> kept) =>
+            string.Join("|", kept.Select(arg => ResolvePublicCSharpType(arg.SwiftTypeSpec, typeDatabase)).Prepend(methodName));
+
+        yield return Key(args);
+        if (!DefaultParameterOverloadEmitter.AllTrailingDefaultsAreCSharpMappable(method, typeDatabase))
         {
-            if (arg.SwiftTypeSpec.IsEmptyTuple) continue;
-            if (DefaultParameterOverloadEmitter.IsDebugParameter(arg)) continue;
-            if (arg.HasDefaultArg) continue;
-            parts.Add(ResolvePublicCSharpType(arg.SwiftTypeSpec, typeDatabase));
+            for (int end = args.Count; end > 0 && args[end - 1].HasDefaultArg; end--)
+                yield return Key(args.Take(end - 1));
         }
-        return string.Join("|", parts);
+        yield return Key(args.Where(arg => !arg.HasDefaultArg));
     }
 
     /// <summary>
@@ -4176,6 +4200,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
             return string.Empty;
 
         var declaredNames = DeclaredGenericNames(pairing, method);
+        var pairingArray = pairing as (ConcreteSpecializationEngine.SpecializableParam Param, ConcreteSpecializationEngine.ConcreteConformer Conformer)[] ?? pairing.ToArray();
         var suffix = new System.Text.StringBuilder();
         foreach (var (param, conformer) in pairing)
         {
@@ -4183,10 +4208,12 @@ public static partial class ConcreteProtocolSpecializationEmitter
                 continue;
             var name = param.GenericParam.TypeName;
             var alternate = GetAlternateDepthName(name, declaredNames);
+            // A defaulted parameter the pairing specializes is passed, not omitted (IsOmittedDefault),
+            // so it shows its conformer like any other.
             var shown = method.CSSignature.Skip(1).Any(arg =>
                 !arg.SwiftTypeSpec.IsEmptyTuple
                 && !DefaultParameterOverloadEmitter.IsDebugParameter(arg)
-                && !arg.HasDefaultArg
+                && !IsOmittedDefault(arg, pairingArray, method)
                 && (ContainsGenericParam(arg.SwiftTypeSpec, name)
                     || (alternate != name && ContainsGenericParam(arg.SwiftTypeSpec, alternate))));
             if (!shown)
@@ -4249,7 +4276,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
         {
             if (arg.SwiftTypeSpec.IsEmptyTuple) continue;
             if (DefaultParameterOverloadEmitter.IsDebugParameter(arg)) continue;
-            if (arg.HasDefaultArg) continue;
+            if (IsOmittedDefault(arg, pairing, method)) continue;
 
             if (TryMatchGenericParam(arg.SwiftTypeSpec, pairing, method, out _, out var matchedConformer))
             {

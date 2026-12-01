@@ -87,5 +87,10 @@
              Link="Helpers\SwiftDeclarationRecordKeys.cs" />
     <Compile Include="..\src\Swift.Bindings\src\Emitter\SwiftDeclarationRecordCompleteness.cs"
              Link="Helpers\SwiftDeclarationRecordCompleteness.cs" />
+    <!-- The cdecl ABI parity verdict the generator runs on every generation: the compile gate runs
+         the same parsers and rules over the whole BindingTests output as the corpus-wide oracle.
+         Base class library only. -->
+    <Compile Include="..\src\Swift.Bindings\src\Emitter\CdeclAbiParity.cs"
+             Link="Helpers\CdeclAbiParity.cs" />
   </ItemGroup>
 </Project>

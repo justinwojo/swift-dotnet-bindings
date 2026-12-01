@@ -194,6 +194,15 @@ namespace BindingsGeneration
                 if (!abiResult.IsClean)
                     throw new AbiContractViolationException(moduleDecl.Name, abiResult.Attributed);
 
+                // Every P/Invoke that calls this render's wrapper must pass each argument in the
+                // register the wrapper's @_cdecl reads. The two are written by separate code, so a
+                // disagreement compiles on both sides and breaks at the call; the member owning the
+                // symbol is withdrawn and the module emitted again without it, before anything is
+                // written. Qualification and the routing below touch neither a @_cdecl signature nor
+                // a C-convention import, so the texts as they stand here are what ships.
+                CdeclAbiParityCheck.WithdrawOrFail(
+                    moduleDecl.Name, wholeOutput, swiftStringWriter.ToString(), emissionContext, _logger);
+
                 // Facts coverage of every emitted Swift-convention transition, written beside the C#.
                 // It reads the plans the ABI check just validated and writes only its own sidecar.
                 SwiftCallFactsCoverage
