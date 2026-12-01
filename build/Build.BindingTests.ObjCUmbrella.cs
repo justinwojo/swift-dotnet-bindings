@@ -17,8 +17,8 @@ using Serilog;
 // duplicate-selector flattening, static-inline exclusion, protocol-typed collection round-trip,
 // optional-delegate reverse dispatch, and the ML-1 property-vs-method disambiguation (commit
 // 3e5a0a5e). It rides the same lifecycle as the Swift fixture: BuildXcframework builds its
-// xcframework alongside SwiftBindingsTestLib's, and RegenerateBindings runs `--objc` right
-// after the Swift generate. Both are iOS-only (the fixture targets the iOS RuntimeTestsApp /
+// xcframework alongside SwiftBindingsTestLib's, and RegenerateBindings runs `--objc` alongside
+// the Swift generate. Both are iOS-only (the fixture targets the iOS RuntimeTestsApp /
 // CompileCheck; other platforms simply skip it and the ProjectReference's Exists() gate drops).
 partial class Build
 {
@@ -141,16 +141,16 @@ partial class Build
     }
 
     /// <summary>
-    /// Regenerates the ObjC fixture bindings via the generator's `--objc` pipeline into
+    /// Starts regenerating the ObjC fixture bindings via the generator's `--objc` pipeline into
     /// output-objc/ (fixed filenames: ApiDefinition.cs / StructsAndEnums.cs + the emitted
-    /// {Module}.ObjC.iOS.csproj bgen binding project). Called from RunRegenerateBindings after
-    /// the Swift generate. Always fail-closed: a pure-ObjC generate has no "unsupported feature"
-    /// degradation path, so any non-zero exit is a real regression.
+    /// {Module}.ObjC.iOS.csproj bgen binding project). Started by RunRegenerateBindings alongside the
+    /// Swift generate (disjoint inputs and output); <see cref="FinishObjCUmbrellaBindings"/> takes the
+    /// verdict after the Swift generate's. Returns null on a platform without the fixture.
     /// </summary>
-    void RegenerateObjCUmbrellaBindings(ApplePlatform platform)
+    IProcess? StartObjCUmbrellaBindings(ApplePlatform platform, ConcurrentProcessSet runs)
     {
         if (!ObjCUmbrellaAppliesTo(platform))
-            return;
+            return null;
 
         Log.Information("=== Regenerating {Module} bindings (--objc) ===", ObjCUmbrellaModule);
 
@@ -169,12 +169,19 @@ partial class Build
             $"--target-framework {platform.GetTfm(BtFramework)}",
         };
 
-        var proc = ProcessTasks.StartProcess(
-            "dotnet", string.Join(" ", genArgs),
-            workingDirectory: BindingTestsDir,
-            logOutput: false);
-        proc.WaitForExit();
+        return runs.Start("dotnet", string.Join(" ", genArgs), BindingTestsDir);
+    }
 
+    /// <summary>
+    /// The ObjC fixture generate's verdict. Always fail-closed: a pure-ObjC generate has no
+    /// "unsupported feature" degradation path, so any non-zero exit is a real regression.
+    /// </summary>
+    void FinishObjCUmbrellaBindings(IProcess? proc)
+    {
+        if (proc == null)
+            return;
+
+        proc.WaitForExit();
         if (proc.ExitCode != 0)
         {
             foreach (var line in proc.Output)

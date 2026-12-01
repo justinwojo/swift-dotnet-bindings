@@ -166,8 +166,9 @@ partial class Build
     /// <see cref="DependencyInventoryOmissions"/>, at OS 26.0 with floor 99.0, so its omitted members are
     /// floored above every OS a test runs on.
     /// </summary>
-    AbsolutePath WriteDependencyTestInventory()
+    AbsolutePath WriteDependencyTestInventory(AbsolutePath? path = null)
     {
+        path ??= DependencyTestInventoryPath;
         var binaries = Directory.GetDirectories(BtDepXcframeworkDir)
             .Select(slice => Path.Combine(slice, $"{DepModuleName}.framework", DepModuleName))
             .Where(File.Exists)
@@ -179,10 +180,10 @@ partial class Build
         var json = OsLoadSafetyAudit.BuildSuppliedInventory(
             lines, $"@rpath/{DepModuleName}.framework/{DepModuleName}", DepModuleName, "26.0", "99.0",
             DependencyInventoryOmissions, out var omitted);
-        File.WriteAllText(DependencyTestInventoryPath, json);
+        File.WriteAllText(path, json);
         Log.Information("OS symbol inventory for {Module}: omitted {Omitted}",
             DepModuleName, string.Join(", ", omitted.Select(o => $"{o.Key} ({o.Value})")));
-        return DependencyTestInventoryPath;
+        return path;
     }
 
     /// <summary>
@@ -191,7 +192,12 @@ partial class Build
     /// dependency in separate places; both take these from here so a fixture input added for one
     /// reaches the other.
     /// </summary>
-    IEnumerable<string> DependencyRegenSharedArgs(ApplePlatform? platform, bool strict)
+    /// <param name="inventoryPath">
+    /// Where to write the dependency's OS symbol inventory instead of <see cref="DependencyTestInventoryPath"/>:
+    /// a dependency generated while the main module's generator is still running must not write into
+    /// that generator's output directory. The caller then copies it to <see cref="DependencyTestInventoryPath"/>.
+    /// </param>
+    IEnumerable<string> DependencyRegenSharedArgs(ApplePlatform? platform, bool strict, AbsolutePath? inventoryPath = null)
     {
         if (strict)
             yield return "--strict-inputs";
@@ -201,7 +207,7 @@ partial class Build
             yield return $"--swift-lowering-qualification \"{SwiftLoweringEvidencePath}\"";
         // Load-safety P2 fixture: an inventory claiming the dependency's OS lacks a few of its
         // members, so the generator floors them and the runtime suite sees them refuse.
-        yield return $"--os-symbol-inventory \"{WriteDependencyTestInventory()}\"";
+        yield return $"--os-symbol-inventory \"{WriteDependencyTestInventory(inventoryPath)}\"";
     }
 
     /// <summary>The lines a tool printed to standard output, unlogged.</summary>

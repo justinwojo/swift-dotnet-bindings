@@ -49,6 +49,10 @@ partial class Build
                 "NativeThunkProbe runs its x86_64 leg under Rosetta on an arm64 host; install it " +
                 "(softwareupdate --install-rosetta) and rerun.");
 
+        // The probe runs GeneratorDll, which the solution build this target depends on does not
+        // produce; build it here, stamped like every other gate's.
+        EnsureGeneratorBuilt();
+
         if (Directory.Exists(NativeThunkProbeScratch))
             NativeThunkProbeScratch.DeleteDirectory();
         NativeThunkProbeScratch.CreateDirectory();

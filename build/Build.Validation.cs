@@ -75,7 +75,16 @@ partial class Build
     AbsolutePath GeneratorProject => RootDirectory / "src" / "Swift.Bindings" / "src" / "Swift.Bindings.csproj";
     AbsolutePath RuntimeProject => RootDirectory / "src" / "Swift.Runtime" / "src" / "Swift.Runtime.csproj";
     AbsolutePath AppleSupplementProject => RootDirectory / "src" / "Swift.Bindings.Apple" / "Swift.Bindings.Apple.csproj";
-    AbsolutePath GeneratorDll => RootDirectory / "src" / "Swift.Bindings" / "src" / "bin" / "Debug" / DotNetTfm / "Swift.Bindings.dll";
+    /// <summary>
+    /// The configuration every gate builds and runs the generator in. Release is what the SDK
+    /// package ships, and it runs a BindingTests regeneration markedly faster than Debug (the JIT
+    /// optimizes it) while emitting byte-identical output. It also keeps the gates' dll apart from
+    /// the Debug one a solution build or a unit-test run rewrites, so neither invalidates the
+    /// other's build stamp.
+    /// </summary>
+    const string GeneratorConfiguration = "Release";
+
+    AbsolutePath GeneratorDll => RootDirectory / "src" / "Swift.Bindings" / "src" / "bin" / GeneratorConfiguration / DotNetTfm / "Swift.Bindings.dll";
 
     AbsolutePath GetRuntimeDll(string platform)
     {
@@ -2005,7 +2014,7 @@ partial class Build
                 // source, so it must not be allowed to reuse the intermediate outputs that
                 // produced that dll.
                 ProcessTasks.StartProcess(
-                        "dotnet", $"build \"{GeneratorProject}\" -v quiet --no-incremental",
+                        "dotnet", $"build \"{GeneratorProject}\" -c {GeneratorConfiguration} -v quiet --no-incremental",
                         logOutput: false)
                     .AssertWaitForExit()
                     .AssertZeroExitCode();

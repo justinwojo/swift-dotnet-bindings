@@ -269,10 +269,15 @@ partial class Build
 
     (int ExitCode, IReadOnlyList<string> Log) RunGeneratorProcess(IEnumerable<string> args)
     {
-        var proc = ProcessTasks.StartProcess("dotnet", string.Join(" ", args),
-            workingDirectory: BindingTestsDir, logOutput: false);
-        proc.WaitForExit();
-        return (proc.ExitCode, proc.Output.Select(o => o.Text).ToList());
+        // Both kitchens run their generators through here: the generator's C# verify-recover loop
+        // builds against the in-tree runtime project.
+        lock (InTreeManagedBuildLock)
+        {
+            var proc = ProcessTasks.StartProcess("dotnet", string.Join(" ", args),
+                workingDirectory: BindingTestsDir, logOutput: false);
+            proc.WaitForExit();
+            return (proc.ExitCode, proc.Output.Select(o => o.Text).ToList());
+        }
     }
 
     // Builds a single simulator-slice xcframework from the fixture source, optionally with the
@@ -323,10 +328,7 @@ partial class Build
             $"--target-framework {ApplePlatform.IOS.GetTfm(BtFramework)}",
         };
 
-        var proc = ProcessTasks.StartProcess("dotnet", string.Join(" ", genArgs),
-            workingDirectory: BindingTestsDir, logOutput: false);
-        proc.WaitForExit();
-        return (proc.ExitCode, proc.Output.Select(o => o.Text).ToList());
+        return RunGeneratorProcess(genArgs);
     }
 
     // Compile-checks the generated C# with a hermetic csproj referencing only Swift.Runtime +
@@ -363,10 +365,11 @@ partial class Build
         File.WriteAllText(csprojPath, csproj);
 
         Log.Information("=== resilience-kitchen: compile-checking generated C# ===");
-        DotNetBuild(s => s
-            .SetProjectFile(csprojPath)
-            .SetConfiguration("Debug")
-            .SetVerbosity(DotNetVerbosity.quiet));
+        lock (InTreeManagedBuildLock)
+            DotNetBuild(s => s
+                .SetProjectFile(csprojPath)
+                .SetConfiguration("Debug")
+                .SetVerbosity(DotNetVerbosity.quiet));
         Log.Information("  generated C# compiled cleanly.");
     }
 

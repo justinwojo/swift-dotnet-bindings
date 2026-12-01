@@ -1056,9 +1056,17 @@ partial class Build
                 RunBuildXcframework(includeDeviceOverride: combinedIosRun ? true : null);
                 _combinedIosFixturesBuilt = combinedIosRun;
                 RunRegenerateBindings(strict: Strict);
-                RunCompileCheck();
-                AssertAsyncWrapperBuilt(RunBuildAsyncWrapper(), "iOS Simulator / device");
-                RunBuildBridge();
+                var (compileCheck, wrapperBuild, bridgeBuild) = StartGeneratedArtifactBuilds();
+                try
+                {
+                    compileCheck.GetAwaiter().GetResult();
+                    AssertAsyncWrapperBuilt(wrapperBuild.GetAwaiter().GetResult(), "iOS Simulator / device");
+                    bridgeBuild.GetAwaiter().GetResult();
+                }
+                finally
+                {
+                    WaitQuietly(compileCheck, wrapperBuild, bridgeBuild);
+                }
             }
             else
             {

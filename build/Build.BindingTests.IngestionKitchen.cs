@@ -163,10 +163,7 @@ partial class Build
         if (noVerifyCSharp)
             genArgs.Add("--no-verify-csharp");
 
-        var proc = ProcessTasks.StartProcess("dotnet", string.Join(" ", genArgs),
-            workingDirectory: BindingTestsDir, logOutput: false);
-        proc.WaitForExit();
-        return (proc.ExitCode, proc.Output.Select(o => o.Text).ToList());
+        return RunGeneratorProcess(genArgs);
     }
 
     // Leg 1 — CLOSED GRAPH: Bridge bound WITH Base supplied. Must bind cleanly, no preflight obligation.
@@ -988,10 +985,11 @@ partial class Build
         File.WriteAllText(csprojPath, csproj);
 
         Log.Information("=== ingestion-kitchen {LegTag}: compile-checking the degraded binding (Base + degraded Bridge) ===", legTag);
-        DotNetBuild(s => s
-            .SetProjectFile(csprojPath)
-            .SetConfiguration("Debug")
-            .SetVerbosity(DotNetVerbosity.quiet));
+        lock (InTreeManagedBuildLock)
+            DotNetBuild(s => s
+                .SetProjectFile(csprojPath)
+                .SetConfiguration("Debug")
+                .SetVerbosity(DotNetVerbosity.quiet));
         Log.Information("  ✓ degraded binding compiled cleanly.");
     }
 }

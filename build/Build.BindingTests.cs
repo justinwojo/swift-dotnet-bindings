@@ -5,8 +5,10 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
+using System.Threading.Tasks;
 using Nuke.Common;
 using Nuke.Common.IO;
 using Nuke.Common.Tooling;
@@ -81,6 +83,20 @@ partial class Build
         if (requestedIncludeDevice && !platform.HasDeviceSlice)
             Log.Information("Note: --include-device ignored for {Platform} (no device slice)", platform.Name);
 
+        // The fixture's bytes depend only on its sources, this recipe and the toolchain. When none of
+        // them changed and the previous build's every artifact is still intact, reuse it: the
+        // directory is restored to exactly what that build left, so every later step reads the same
+        // input a rebuild would give it.
+        var fixtureKey = FixtureBuildKey(platform, includeDevice, swiftDefines);
+        var reuseRefusal = FixtureBuildStamp.TryReuse(BtBuildDir, fixtureKey);
+        if (reuseRefusal == null)
+        {
+            Log.Information("=== Fixture build reused: its sources, build recipe and toolchain are unchanged ===");
+            Log.Information("xcframeworks: {Main}, {Dep}", BtXcframeworkDir, BtDepXcframeworkDir);
+            return;
+        }
+        Log.Information("Building the fixture: {Reason}", reuseRefusal);
+
         // Clean previous build
         BtBuildDir.DeleteDirectory();
         simBuildDir.CreateDirectory();
@@ -101,7 +117,7 @@ partial class Build
             swiftDefines: swiftDefines);
 
         // --- Extract symbol graph ---
-        ExtractSymbolGraph(platform, sdkPath, simBuildDir);
+        var symbolGraphExtracted = ExtractSymbolGraph(platform, sdkPath, simBuildDir);
 
         // --- Device slice (optional, iOS/tvOS only) ---
         if (includeDevice)
@@ -113,8 +129,72 @@ partial class Build
         // --- Pure-ObjC clang-umbrella fixture (W-1), iOS only ---
         BuildObjCUmbrellaXcframework(platform, includeDevice);
 
+        // Recorded last, so a build that failed part-way leaves no stamp and is never reused. A build
+        // whose symbol-graph extraction failed is complete but degraded (no doc comments), so it is
+        // not recorded either: the next run extracts again rather than reusing the gap.
+        if (symbolGraphExtracted)
+            FixtureBuildStamp.Record(BtBuildDir, fixtureKey);
+        else
+            Log.Warning("Fixture build not recorded for reuse: symbol-graph extraction failed, so the next run rebuilds it.");
+
         Log.Information("=== Build Complete ===");
         Log.Information("xcframeworks: {Main}, {Dep}", BtXcframeworkDir, BtDepXcframeworkDir);
+    }
+
+    /// <summary>
+    /// The identity of everything a fixture build's output depends on: every file under the fixture
+    /// source trees and the native-thunk sentinel assets, the build recipe (all build code, since
+    /// the recipe and its tool wrappers span many files), the toolchain (SDK, workload, Xcode and
+    /// swiftc identity), each SDK the build compiles against, the platform, whether device slices are
+    /// built, and the conditional-compilation defines. Deliberately generous: an input left out
+    /// would let a stale fixture pass for a fresh one, while one too many only costs a rebuild.
+    /// </summary>
+    string FixtureBuildKey(ApplePlatform platform, bool includeDevice, IReadOnlyList<string> swiftDefines)
+    {
+        var identity = new StringBuilder();
+        identity.Append("fixture-build/1\n");
+        // The whole platform record (every target triple, slice id and SDK name), not only its name:
+        // the arm64 and x64 variants of a platform share a name but build different slices.
+        identity.Append("platform=").Append(platform).Append('\n');
+        identity.Append($"includeDevice={includeDevice}\n");
+        identity.Append("defines=").Append(string.Join(",", swiftDefines.Order(StringComparer.Ordinal))).Append('\n');
+        identity.Append("toolchain=").Append(ToolchainFingerprint).Append('\n');
+        foreach (var variable in new[] { "SDKROOT", "TOOLCHAINS", "DEVELOPER_DIR" })
+            identity.Append(variable).Append('=').Append(Environment.GetEnvironmentVariable(variable)).Append('\n');
+
+        var sdkNames = new List<string> { platform.SimulatorSdkName };
+        if (includeDevice && platform.DeviceSdkName != null)
+            sdkNames.Add(platform.DeviceSdkName);
+        foreach (var sdkName in sdkNames)
+            identity.Append($"sdk {sdkName}=")
+                .Append(RunAppleCapture("xcrun", $"--sdk {sdkName} --show-sdk-path")).Append('|')
+                .Append(RunAppleCapture("xcrun", $"--sdk {sdkName} --show-sdk-version")).Append('|')
+                .Append(RunAppleCapture("xcrun", $"--sdk {sdkName} --show-sdk-build-version")).Append('\n');
+
+        var sourceRoots = new[]
+        {
+            BindingTestsDir / "Sources" / ModuleName,
+            BindingTestsDir / "Sources" / DepModuleName,
+            BtObjCSourceDir,
+            NativeThunkProbeAssets,
+        };
+        foreach (var root in sourceRoots.Where(r => Directory.Exists(r)))
+            foreach (var file in Directory.GetFiles(root, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
+                identity.Append(Path.GetRelativePath(RootDirectory, file)).Append(':')
+                    .Append(WithdrawalProvenance.HashFile(file)).Append('\n');
+
+        var recipeRoot = RootDirectory / "build";
+        foreach (var file in Directory.GetFiles(recipeRoot, "*.cs", SearchOption.AllDirectories)
+                     .Where(f => !IsBuildOutputPath(Path.GetRelativePath(recipeRoot, f)))
+                     .Order(StringComparer.Ordinal))
+            identity.Append(Path.GetRelativePath(RootDirectory, file)).Append(':')
+                .Append(WithdrawalProvenance.HashFile(file)).Append('\n');
+
+        return WithdrawalProvenance.HashText(identity.ToString());
+
+        static bool IsBuildOutputPath(string relative) =>
+            relative.StartsWith("bin" + Path.DirectorySeparatorChar, StringComparison.Ordinal) ||
+            relative.StartsWith("obj" + Path.DirectorySeparatorChar, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -306,7 +386,8 @@ partial class Build
             swiftDefines: swiftDefines);
     }
 
-    void ExtractSymbolGraph(ApplePlatform platform, string sdkPath, string simBuildDir)
+    /// <returns>Whether the extraction succeeded; a failure only warns, as doc comments are optional.</returns>
+    bool ExtractSymbolGraph(ApplePlatform platform, string sdkPath, string simBuildDir)
     {
         Log.Information("=== Extracting Symbol Graph ===");
         BtSymbolgraphDir.CreateDirectory();
@@ -332,10 +413,12 @@ partial class Build
 
             var sgCount = Directory.GetFiles(BtSymbolgraphDir, "*.symbols.json").Length;
             Log.Information("Extracted {Count} symbol graph files", sgCount);
+            return true;
         }
         catch (Exception ex)
         {
             Log.Warning("swift-symbolgraph-extract failed: {Message}. Doc comments will not be available.", ex.Message);
+            return false;
         }
     }
 
@@ -500,193 +583,71 @@ partial class Build
         if (File.Exists(BtAsyncPatternManifest))
             genArgs.Add($"--async-pattern-manifest \"{BtAsyncPatternManifest}\"");
 
-        // Run generator (may exit non-zero for unsupported features)
-        var genProcess = ProcessTasks.StartProcess(
-            "dotnet", string.Join(" ", genArgs),
-            workingDirectory: BindingTestsDir,
-            logOutput: false);
-        genProcess.WaitForExit();
-        var exitCode = genProcess.ExitCode;
-
-        // Save exit code for downstream scripts
-        File.WriteAllText(BtOutputDir / "generator-exit-code", exitCode.ToString());
-
-        if (exitCode != 0)
+        // The main generate, the dependency generate (followed, on --compile-only, by the
+        // consumer-shape regenerate that consumes the dependency's published database) and the
+        // pure-ObjC fixture generate read disjoint inputs and write disjoint directories, so they run
+        // side by side instead of one after another. Each verdict is still taken in the order a serial
+        // run took it — main exit, dependency exit, consumer shape, ObjC exit — so the first failure
+        // reported is the same. The dependency generates outside BtOutputDir and is folded in only
+        // after the main generate has finished, because the main generator's own integrity gates walk
+        // its whole output tree.
+        var runs = new ConcurrentProcessSet();
+        Task<DependencyGeneration>? dependency = null;
+        Task<IProcess?>? objc = null;
+        try
         {
-            // The generator runs with logOutput:false so a passing run stays quiet, but that also
-            // hides WHY it failed (a --strict-inputs SWIFTBIND027 degradation, an exception, a
-            // wrapper-compile abort). StartProcess still captures the stream, so replay it here on
-            // failure — without this, a CI failure at this gate is opaque (the reason never reaches
-            // the Actions log).
-            foreach (var line in genProcess.Output)
-                Log.Information("[generator] {Text}", line.Text);
+            // Run generator (may exit non-zero for unsupported features)
+            var genProcess = runs.Start("dotnet", string.Join(" ", genArgs), BindingTestsDir);
 
-            if (GeneratorExitGate.ShouldFail(exitCode, strict, Permissive))
-                throw new Exception(GeneratorExitGate.FailureMessage(legLabel, ModuleName, exitCode));
-            if (GeneratorExitGate.ShouldWarn(exitCode, strict, Permissive))
-                Log.Warning("{Message}", GeneratorExitGate.WarningMessage(legLabel, ModuleName, exitCode));
+            if (Directory.Exists(BtDepXcframeworkDir))
+            {
+                Log.Information("=== Generating dependency bindings for {Module} ===", DepModuleName);
+                dependency = Task.Run(() => StartDependencyGeneration(genArgs, platformOverride, strict, runs));
+            }
+
+            // Pure-ObjC clang-umbrella fixture (W-1): generate its bgen binding via --objc into
+            // output-objc/ (iOS only), so a single RegenerateBindings pass refreshes both fixtures for
+            // the ProjectReference the app/compile-check consume.
+            // Started off this thread so a failure preparing its output reports at its own slot,
+            // after the main generator's verdict, as it did when the steps ran one after another.
+            objc = Task.Run(() => StartObjCUmbrellaBindings(platformOverride ?? ApplePlatform.IOS, runs));
+
+            genProcess.WaitForExit();
+            var exitCode = genProcess.ExitCode;
+
+            // Save exit code for downstream scripts
+            File.WriteAllText(BtOutputDir / "generator-exit-code", exitCode.ToString());
+
+            if (exitCode != 0)
+            {
+                // The generator runs with logOutput:false so a passing run stays quiet, but that also
+                // hides WHY it failed (a --strict-inputs SWIFTBIND027 degradation, an exception, a
+                // wrapper-compile abort). StartProcess still captures the stream, so replay it here on
+                // failure — without this, a CI failure at this gate is opaque (the reason never reaches
+                // the Actions log).
+                foreach (var line in genProcess.Output)
+                    Log.Information("[generator] {Text}", line.Text);
+
+                if (GeneratorExitGate.ShouldFail(exitCode, strict, Permissive))
+                    throw new Exception(GeneratorExitGate.FailureMessage(legLabel, ModuleName, exitCode));
+                if (GeneratorExitGate.ShouldWarn(exitCode, strict, Permissive))
+                    Log.Warning("{Message}", GeneratorExitGate.WarningMessage(legLabel, ModuleName, exitCode));
+            }
+
+            if (dependency != null)
+                FoldDependencyGeneration(dependency.GetAwaiter().GetResult(), legLabel, strict, exitCode);
+
+            FinishObjCUmbrellaBindings(objc.GetAwaiter().GetResult());
         }
-
-        // Generate dependency module bindings
-        if (Directory.Exists(BtDepXcframeworkDir))
+        catch
         {
-            Log.Information("=== Generating dependency bindings for {Module} ===", DepModuleName);
-            var depOutputDir = BtOutputDir / "dep";
-            depOutputDir.CreateDirectory();
-
-            // Dependency invocation must mirror the main module's --platform or
-            // a tvOS-flavoured main regen will stamp the shared output as tvOS
-            // while the dependency bindings are still emitted for the generator
-            // default (iOS), producing mixed-platform output under one sidecar.
-            var depArgs = new List<string>
-            {
-                $"\"{GeneratorDll}\"",
-                $"--xcframework \"{BtDepXcframeworkDir}\"",
-                $"-o \"{depOutputDir}\"",
-            };
-            depArgs.Add($"--target-framework {(platformOverride ?? ApplePlatform.IOS).GetTfm(BtFramework)}");
-            if (platformOverride != null && platformOverride.Name != "ios")
-                depArgs.Add($"--platform {platformOverride.Name}");
-            depArgs.AddRange(DependencyRegenSharedArgs(platformOverride, strict));
-
-            var depProcess = ProcessTasks.StartProcess(
-                "dotnet", string.Join(" ", depArgs),
-                workingDirectory: BindingTestsDir,
-                logOutput: false);
-            depProcess.WaitForExit();
-
-            var depExitCode = depProcess.ExitCode;
-            if (depExitCode != 0)
-            {
-                foreach (var line in depProcess.Output)
-                    Log.Information("[dep-generator] {Text}", line.Text);
-
-                // Same policy as the main module: the dependency bindings are compiled into the
-                // same app, so a dependency generator that emitted nothing produces the same
-                // CS0246 avalanche.
-                if (GeneratorExitGate.ShouldFail(depExitCode, strict, Permissive))
-                    throw new Exception(GeneratorExitGate.FailureMessage(legLabel, DepModuleName, depExitCode));
-                if (GeneratorExitGate.ShouldWarn(depExitCode, strict, Permissive))
-                    Log.Warning("{Message}", GeneratorExitGate.WarningMessage(legLabel, DepModuleName, depExitCode));
-            }
-
-            // Consumer-shape equivalence: regenerate the main module the way an SDK consumer of the
-            // dependency's binding does (the dependency's published module database next to its
-            // xcframework, two-pass SDK mode) and require the same emitted source the rest of this
-            // gate compiles and runs. Runs here, while the dependency's database still exists and
-            // before its outputs are folded into BtOutputDir. Unconditional on --compile-only.
-            if (CompileOnly)
-                RunConsumerShapeGate(genArgs, depOutputDir, exitCode);
-
-            // Move the dependency C# alongside the main bindings: the {DepModule}.cs prelude
-            var dependencyEvidence = BtOutputDir / "withdrawal-evidence" / DepModuleName;
-            dependencyEvidence.CreateDirectory();
-            foreach (var reportName in new[] { "binding-emission-report.json", "binding-report.json" })
-            {
-                var reportPath = depOutputDir / reportName;
-                if (File.Exists(reportPath))
-                    File.Copy(reportPath, dependencyEvidence / reportName, overwrite: true);
-            }
-            File.WriteAllText(dependencyEvidence / "generator-exit-code", depExitCode.ToString());
-
-            // Move the dependency C# alongside the main bindings: the {DepModule}.cs prelude
-            // plus every {DepModule}.Types.*.cs per-type file from the file-per-type split.
-            // Clear any stale dep per-type files at the destination first so a removed type
-            // does not linger and get compiled.
-            foreach (var staleDepType in Directory.EnumerateFiles(BtOutputDir, $"{DepModuleName}.Types.*.cs"))
-                File.Delete(staleDepType);
-
-            var depCsFile = depOutputDir / $"{DepModuleName}.cs";
-            if (File.Exists(depCsFile))
-            {
-                File.Move(depCsFile, BtOutputDir / $"{DepModuleName}.cs", overwrite: true);
-                Log.Information("Dependency bindings: {File}", BtOutputDir / $"{DepModuleName}.cs");
-            }
-            foreach (var depTypeFile in Directory.EnumerateFiles(depOutputDir, $"{DepModuleName}.Types.*.cs"))
-            {
-                var dest = BtOutputDir / Path.GetFileName(depTypeFile);
-                File.Move(depTypeFile, dest, overwrite: true);
-                Log.Information("Dependency bindings (type file): {File}", dest);
-            }
-
-            // Move the dependency API manifest alongside the main one so the api-manifest gate
-            // ratchets the dependency module's ABI too. Without this, the manifest is deleted with
-            // depOutputDir below and a symbol retarget in the dependency binding goes unnoticed
-            // (the gate scans only BtOutputDir's top-level *.api-manifest.json).
-            var depManifest = depOutputDir / $"{DepModuleName}.api-manifest.json";
-            if (File.Exists(depManifest))
-            {
-                File.Move(depManifest, BtOutputDir / $"{DepModuleName}.api-manifest.json", overwrite: true);
-                Log.Information("Dependency API manifest: {File}", BtOutputDir / $"{DepModuleName}.api-manifest.json");
-            }
-
-            // So does its Swift declaration record, which the completeness gate holds the compiled
-            // dependency module to.
-            var depRecord = depOutputDir / (DepModuleName + BindingsGeneration.SwiftDeclarationRecordFormat.FileSuffix);
-            if (File.Exists(depRecord))
-                File.Move(depRecord, BtOutputDir / (DepModuleName + BindingsGeneration.SwiftDeclarationRecordFormat.FileSuffix), overwrite: true);
-
-            // The dependency module's Swift call facts sidecar, transition ledger, call plans and guards
-            // travel with its C# for the same reason: they describe transitions compiled from BtOutputDir.
-            foreach (var sidecar in SwiftTransitionSidecarNames(DepModuleName))
-            {
-                var depSidecar = depOutputDir / sidecar;
-                if (File.Exists(depSidecar))
-                    File.Move(depSidecar, BtOutputDir / sidecar, overwrite: true);
-            }
-
-            // So does its wrapper identity attribute: CompileCheck.dll carries it, and the compile
-            // gate holds the dependency wrapper's slices to it.
-            foreach (var depIdentity in Directory.EnumerateFiles(depOutputDir, "*" + BindingsGeneration.SwiftWrapperIdentityFormat.AttributeFileSuffix).ToArray())
-                File.Move(depIdentity, BtOutputDir / Path.GetFileName(depIdentity), overwrite: true);
-
-            // Preserve the dependency wrapper xcframework for runtime linking
-            var depWrapperXcf = depOutputDir / $"{DepModuleName}SwiftBindings.xcframework";
-            if (Directory.Exists(depWrapperXcf))
-            {
-                var destWrapperXcf = BtOutputDir / $"{DepModuleName}SwiftBindings.xcframework";
-                if (Directory.Exists(destWrapperXcf))
-                    ((AbsolutePath)destWrapperXcf).DeleteDirectory();
-                Directory.Move(depWrapperXcf, destWrapperXcf);
-                Log.Information("Dependency wrapper: {Dir}", destWrapperXcf);
-            }
-
-            // Preserve dependency wrapper Swift sources for device build (RunBuildDeviceWrappers).
-            // The generator compiles these for simulator; device needs a separate compilation.
-            // Also preserve any .arm64.s thunk-assembly files so the device-side dep wrapper
-            // build can compile and link them — without these, P/Invokes that point at
-            // `thunk_<DepModule>_<hash>` symbols (cross-module inherited methods, etc.) fail
-            // with EntryPointNotFoundException at runtime on device.
-            var depSwiftFiles = Directory.GetFiles(depOutputDir, "*.swift");
-            var depAsmFiles = Directory.GetFiles(depOutputDir, "*.arm64.s")
-                .Concat(Directory.GetFiles(depOutputDir, "*" + BindingsGeneration.SwiftWrapperIdentityFormat.AssemblyFileSuffix)).ToArray();
-            if (depSwiftFiles.Length > 0)
-            {
-                var depSwiftDir = BtOutputDir / "dep-swift";
-                if (Directory.Exists(depSwiftDir))
-                    ((AbsolutePath)depSwiftDir).DeleteDirectory();
-                depSwiftDir.CreateDirectory();
-                foreach (var sf in depSwiftFiles)
-                    File.Copy(sf, depSwiftDir / Path.GetFileName(sf));
-                foreach (var af in depAsmFiles)
-                    File.Copy(af, depSwiftDir / Path.GetFileName(af));
-                // Preserve the dep's wrapper-context.json so the device-dep wrapper build can scrub
-                // with the dependency module's own internalTypeNames (depOutputDir is deleted below).
-                var depContext = depOutputDir / "wrapper-context.json";
-                if (File.Exists(depContext))
-                    File.Copy(depContext, depSwiftDir / "wrapper-context.json");
-                Log.Information("Preserved {Count} dependency wrapper Swift source file(s) and {AsmCount} thunk-assembly file(s) for device build.",
-                    depSwiftFiles.Length, depAsmFiles.Length);
-            }
-
-            // Clean up dep temp directory
-            ((AbsolutePath)depOutputDir).DeleteDirectory();
+            // Stop whatever is still running before reporting, so nothing keeps writing into the
+            // output directories or competes with a rerun for the CPU. The dependency chain and the
+            // ObjC start are awaited so neither can start a process after the abort.
+            runs.Abort();
+            WaitQuietly(new Task?[] { dependency, objc }.OfType<Task>().ToArray());
+            throw;
         }
-
-        // Pure-ObjC clang-umbrella fixture (W-1): generate its bgen binding via --objc into
-        // output-objc/ (iOS only). Runs after the Swift generate so a single RegenerateBindings
-        // pass refreshes both fixtures for the ProjectReference the app/compile-check consume.
-        RegenerateObjCUmbrellaBindings(platformOverride ?? ApplePlatform.IOS);
 
         // Report output
         var csCount = Directory.GetFiles(BtOutputDir, "*.cs", SearchOption.AllDirectories).Length;
@@ -707,6 +668,215 @@ partial class Build
         // must carry the RecoveredBy linkage its closed projections produced (see method).
         AssertTypedCollectionRecoveryAnnotated(BtOutputDir);
         AssertGateReducedRecoveryAnnotated(BtOutputDir);
+    }
+
+    /// <summary>
+    /// Where the dependency module is generated: a sibling of <see cref="BtOutputDir"/>, not inside
+    /// it, because it is generated while the main module's generator is still writing there.
+    /// </summary>
+    AbsolutePath BtDependencyStagingDir => BindingTestsDir / "output-dep";
+
+    /// <summary>
+    /// A dependency generate started alongside the main one: its generator, where it wrote, and the
+    /// consumer-shape regenerate it unblocked (null when not started). <see cref="StartFailure"/>
+    /// holds a failure to start it, reported in its verdict's place rather than ahead of the main
+    /// generate's.
+    /// </summary>
+    sealed record DependencyGeneration(IProcess? Process, AbsolutePath OutputDir, AbsolutePath InventoryPath,
+        IProcess? ConsumerShape, Exception? StartFailure);
+
+    /// <summary>
+    /// Generates the dependency module into <see cref="BtDependencyStagingDir"/> and, on --compile-only,
+    /// starts the consumer-shape regenerate of the main module as soon as the dependency's database
+    /// exists. Runs on a worker thread alongside the main generate.
+    /// </summary>
+    DependencyGeneration StartDependencyGeneration(IReadOnlyList<string> mainGenArgs, ApplePlatform? platformOverride,
+        bool strict, ConcurrentProcessSet runs)
+    {
+        var staging = BtDependencyStagingDir;
+        var depOutputDir = staging / "generated";
+        var inventoryPath = staging / Path.GetFileName(DependencyTestInventoryPath);
+        try
+        {
+            if (Directory.Exists(staging))
+                staging.DeleteDirectory();
+            depOutputDir.CreateDirectory();
+
+            // Dependency invocation must mirror the main module's --platform or
+            // a tvOS-flavoured main regen will stamp the shared output as tvOS
+            // while the dependency bindings are still emitted for the generator
+            // default (iOS), producing mixed-platform output under one sidecar.
+            var depArgs = new List<string>
+            {
+                $"\"{GeneratorDll}\"",
+                $"--xcframework \"{BtDepXcframeworkDir}\"",
+                $"-o \"{depOutputDir}\"",
+            };
+            depArgs.Add($"--target-framework {(platformOverride ?? ApplePlatform.IOS).GetTfm(BtFramework)}");
+            if (platformOverride != null && platformOverride.Name != "ios")
+                depArgs.Add($"--platform {platformOverride.Name}");
+            depArgs.AddRange(DependencyRegenSharedArgs(platformOverride, strict, inventoryPath));
+
+            var depProcess = runs.Start("dotnet", string.Join(" ", depArgs), BindingTestsDir);
+            depProcess.WaitForExit();
+
+            // Consumer-shape equivalence (--compile-only): regenerate the main module the way an SDK
+            // consumer of the dependency's binding does. It needs only the dependency's database, so
+            // it starts now; a dependency generate whose exit fails the leg never gets one.
+            IProcess? consumerShape = null;
+            if (CompileOnly && !GeneratorExitGate.ShouldFail(depProcess.ExitCode, strict, Permissive))
+                consumerShape = StartConsumerShapeGeneration(mainGenArgs, depOutputDir, runs);
+
+            return new DependencyGeneration(depProcess, depOutputDir, inventoryPath, consumerShape, null);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return new DependencyGeneration(null, depOutputDir, inventoryPath, null, ex);
+        }
+    }
+
+    /// <summary>
+    /// Takes the dependency generate's verdicts once the main generate has finished — its exit, then
+    /// on --compile-only the consumer-shape equivalence — and folds its outputs into
+    /// <see cref="BtOutputDir"/>.
+    /// </summary>
+    void FoldDependencyGeneration(DependencyGeneration generation, string legLabel, bool strict, int mainExitCode)
+    {
+        if (generation.StartFailure is { } startFailure)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(startFailure).Throw();
+
+        var depProcess = generation.Process!;
+        var depOutputDir = generation.OutputDir;
+
+        var depExitCode = depProcess.ExitCode;
+        if (depExitCode != 0)
+        {
+            foreach (var line in depProcess.Output)
+                Log.Information("[dep-generator] {Text}", line.Text);
+
+            // Same policy as the main module: the dependency bindings are compiled into the
+            // same app, so a dependency generator that emitted nothing produces the same
+            // CS0246 avalanche.
+            if (GeneratorExitGate.ShouldFail(depExitCode, strict, Permissive))
+                throw new Exception(GeneratorExitGate.FailureMessage(legLabel, DepModuleName, depExitCode));
+            if (GeneratorExitGate.ShouldWarn(depExitCode, strict, Permissive))
+                Log.Warning("{Message}", GeneratorExitGate.WarningMessage(legLabel, DepModuleName, depExitCode));
+        }
+
+        // Consumer-shape equivalence: the consumer-shaped regenerate of the main module must emit the
+        // same source the rest of this gate compiles and runs. Judged here, while the dependency's
+        // database still exists and before its outputs are folded into BtOutputDir. Unconditional on
+        // --compile-only.
+        if (CompileOnly)
+            FinishConsumerShapeGate(generation.ConsumerShape, depOutputDir, mainExitCode);
+
+        // The dependency's OS symbol inventory, which the OS load-safety gate reads beside the bindings.
+        File.Copy(generation.InventoryPath, DependencyTestInventoryPath, overwrite: true);
+
+        // Move the dependency C# alongside the main bindings: the {DepModule}.cs prelude
+        var dependencyEvidence = BtOutputDir / "withdrawal-evidence" / DepModuleName;
+        dependencyEvidence.CreateDirectory();
+        foreach (var reportName in new[] { "binding-emission-report.json", "binding-report.json" })
+        {
+            var reportPath = depOutputDir / reportName;
+            if (File.Exists(reportPath))
+                File.Copy(reportPath, dependencyEvidence / reportName, overwrite: true);
+        }
+        File.WriteAllText(dependencyEvidence / "generator-exit-code", depExitCode.ToString());
+
+        // Move the dependency C# alongside the main bindings: the {DepModule}.cs prelude
+        // plus every {DepModule}.Types.*.cs per-type file from the file-per-type split.
+        // Clear any stale dep per-type files at the destination first so a removed type
+        // does not linger and get compiled.
+        foreach (var staleDepType in Directory.EnumerateFiles(BtOutputDir, $"{DepModuleName}.Types.*.cs"))
+            File.Delete(staleDepType);
+
+        var depCsFile = depOutputDir / $"{DepModuleName}.cs";
+        if (File.Exists(depCsFile))
+        {
+            File.Move(depCsFile, BtOutputDir / $"{DepModuleName}.cs", overwrite: true);
+            Log.Information("Dependency bindings: {File}", BtOutputDir / $"{DepModuleName}.cs");
+        }
+        foreach (var depTypeFile in Directory.EnumerateFiles(depOutputDir, $"{DepModuleName}.Types.*.cs"))
+        {
+            var dest = BtOutputDir / Path.GetFileName(depTypeFile);
+            File.Move(depTypeFile, dest, overwrite: true);
+            Log.Information("Dependency bindings (type file): {File}", dest);
+        }
+
+        // Move the dependency API manifest alongside the main one so the api-manifest gate
+        // ratchets the dependency module's ABI too. Without this, the manifest is deleted with
+        // depOutputDir below and a symbol retarget in the dependency binding goes unnoticed
+        // (the gate scans only BtOutputDir's top-level *.api-manifest.json).
+        var depManifest = depOutputDir / $"{DepModuleName}.api-manifest.json";
+        if (File.Exists(depManifest))
+        {
+            File.Move(depManifest, BtOutputDir / $"{DepModuleName}.api-manifest.json", overwrite: true);
+            Log.Information("Dependency API manifest: {File}", BtOutputDir / $"{DepModuleName}.api-manifest.json");
+        }
+
+        // So does its Swift declaration record, which the completeness gate holds the compiled
+        // dependency module to.
+        var depRecord = depOutputDir / (DepModuleName + BindingsGeneration.SwiftDeclarationRecordFormat.FileSuffix);
+        if (File.Exists(depRecord))
+            File.Move(depRecord, BtOutputDir / (DepModuleName + BindingsGeneration.SwiftDeclarationRecordFormat.FileSuffix), overwrite: true);
+
+        // The dependency module's Swift call facts sidecar, transition ledger, call plans and guards
+        // travel with its C# for the same reason: they describe transitions compiled from BtOutputDir.
+        foreach (var sidecar in SwiftTransitionSidecarNames(DepModuleName))
+        {
+            var depSidecar = depOutputDir / sidecar;
+            if (File.Exists(depSidecar))
+                File.Move(depSidecar, BtOutputDir / sidecar, overwrite: true);
+        }
+
+        // So does its wrapper identity attribute: CompileCheck.dll carries it, and the compile
+        // gate holds the dependency wrapper's slices to it.
+        foreach (var depIdentity in Directory.EnumerateFiles(depOutputDir, "*" + BindingsGeneration.SwiftWrapperIdentityFormat.AttributeFileSuffix).ToArray())
+            File.Move(depIdentity, BtOutputDir / Path.GetFileName(depIdentity), overwrite: true);
+
+        // Preserve the dependency wrapper xcframework for runtime linking
+        var depWrapperXcf = depOutputDir / $"{DepModuleName}SwiftBindings.xcframework";
+        if (Directory.Exists(depWrapperXcf))
+        {
+            var destWrapperXcf = BtOutputDir / $"{DepModuleName}SwiftBindings.xcframework";
+            if (Directory.Exists(destWrapperXcf))
+                ((AbsolutePath)destWrapperXcf).DeleteDirectory();
+            Directory.Move(depWrapperXcf, destWrapperXcf);
+            Log.Information("Dependency wrapper: {Dir}", destWrapperXcf);
+        }
+
+        // Preserve dependency wrapper Swift sources for device build (RunBuildDeviceWrappers).
+        // The generator compiles these for simulator; device needs a separate compilation.
+        // Also preserve any .arm64.s thunk-assembly files so the device-side dep wrapper
+        // build can compile and link them — without these, P/Invokes that point at
+        // `thunk_<DepModule>_<hash>` symbols (cross-module inherited methods, etc.) fail
+        // with EntryPointNotFoundException at runtime on device.
+        var depSwiftFiles = Directory.GetFiles(depOutputDir, "*.swift");
+        var depAsmFiles = Directory.GetFiles(depOutputDir, "*.arm64.s")
+            .Concat(Directory.GetFiles(depOutputDir, "*" + BindingsGeneration.SwiftWrapperIdentityFormat.AssemblyFileSuffix)).ToArray();
+        if (depSwiftFiles.Length > 0)
+        {
+            var depSwiftDir = BtOutputDir / "dep-swift";
+            if (Directory.Exists(depSwiftDir))
+                ((AbsolutePath)depSwiftDir).DeleteDirectory();
+            depSwiftDir.CreateDirectory();
+            foreach (var sf in depSwiftFiles)
+                File.Copy(sf, depSwiftDir / Path.GetFileName(sf));
+            foreach (var af in depAsmFiles)
+                File.Copy(af, depSwiftDir / Path.GetFileName(af));
+            // Preserve the dep's wrapper-context.json so the device-dep wrapper build can scrub
+            // with the dependency module's own internalTypeNames (depOutputDir is deleted below).
+            var depContext = depOutputDir / "wrapper-context.json";
+            if (File.Exists(depContext))
+                File.Copy(depContext, depSwiftDir / "wrapper-context.json");
+            Log.Information("Preserved {Count} dependency wrapper Swift source file(s) and {AsmCount} thunk-assembly file(s) for device build.",
+                depSwiftFiles.Length, depAsmFiles.Length);
+        }
+
+
+        // Clean up dep temp directory
+        BtDependencyStagingDir.DeleteDirectory();
     }
 
     /// <summary>
@@ -815,7 +985,21 @@ partial class Build
             recoveredBy.GetArrayLength());
     }
 
+    /// <summary>
+    /// Serializes <see cref="EnsureGeneratorBuilt"/>: a --compile-only run calls it from the kitchen
+    /// gates and the regeneration at once, and the check, the build and the stamp have to be one
+    /// step so the generator is built once and never replaced under a caller already running it.
+    /// Taken before <see cref="InTreeManagedBuildLock"/>, never while holding it.
+    /// </summary>
+    static readonly object GeneratorBuildLock = new();
+
     void EnsureGeneratorBuilt(bool ensureSwiftInterfaceParser = true)
+    {
+        lock (GeneratorBuildLock)
+            EnsureGeneratorBuiltLocked(ensureSwiftInterfaceParser);
+    }
+
+    void EnsureGeneratorBuiltLocked(bool ensureSwiftInterfaceParser)
     {
         // The generator hard-fails ("Could not locate the SwiftInterfaceParser host binary") when
         // the parser is absent AND the input carries a `.swiftinterface`. The binding-tests and
@@ -849,13 +1033,14 @@ partial class Build
         }
 
         Log.Information("Building generator (source changed, dll missing, or dll does not match the recorded build)...");
-        DotNetBuild(s => s
-            .SetProjectFile(GeneratorProject)
-            .SetConfiguration("Debug")
-            // The rebuild exists to replace a dll that may contradict its source; it must not
-            // reuse the intermediate outputs that produced that dll.
-            .SetNoIncremental(true)
-            .SetVerbosity(DotNetVerbosity.quiet));
+        lock (InTreeManagedBuildLock)
+            DotNetBuild(s => s
+                .SetProjectFile(GeneratorProject)
+                .SetConfiguration(GeneratorConfiguration)
+                // The rebuild exists to replace a dll that may contradict its source; it must not
+                // reuse the intermediate outputs that produced that dll.
+                .SetNoIncremental(true)
+                .SetVerbosity(DotNetVerbosity.quiet));
 
         Directory.CreateDirectory(buildStamp.Parent);
         File.WriteAllText(buildStamp, ComputeGeneratorBuildStamp(fingerprint));
@@ -873,12 +1058,13 @@ partial class Build
     void RunCompileCheck(string platform = "ios")
     {
         Log.Information("--- Compile-check generated bindings ({Platform}) ---", platform);
-        DotNetBuild(s => s
-            .SetProjectFile(BindingTestsDir / "CompileCheck" / "CompileCheck.csproj")
-            .SetProperty("BtTargetFramework", BtFramework)
-            .SetProperty("BtCompileCheckPlatform", platform)
-            .SetConfiguration("Debug")
-            .SetVerbosity(DotNetVerbosity.quiet));
+        lock (InTreeManagedBuildLock)
+            DotNetBuild(s => s
+                .SetProjectFile(BindingTestsDir / "CompileCheck" / "CompileCheck.csproj")
+                .SetProperty("BtTargetFramework", BtFramework)
+                .SetProperty("BtCompileCheckPlatform", platform)
+                .SetConfiguration("Debug")
+                .SetVerbosity(DotNetVerbosity.quiet));
         Log.Information("Compile-check passed (0 errors).");
     }
 
@@ -1170,6 +1356,46 @@ partial class Build
         Log.Information("{Module} framework built successfully", BridgeModule);
     }
 
+    /// <summary>
+    /// Starts the three builds that consume a fresh regeneration — the C# compile-check, the async
+    /// wrapper and the SwiftUI bridge — side by side. They read the regenerated output and write
+    /// disjoint places (the compile-check's obj/bin, the wrapper's framework and scratch directory
+    /// under the output, the bridge's framework under SwiftBridge/). The caller takes each verdict
+    /// in serial order (compile-check, wrapper, bridge) and calls <see cref="WaitQuietly"/> on every
+    /// path, so none of them outlives the step.
+    /// </summary>
+    (Task CompileCheck, Task<bool> Wrapper, Task Bridge) StartGeneratedArtifactBuilds() =>
+        (Task.Run(() => RunCompileCheck()), Task.Run(() => RunBuildAsyncWrapper()), Task.Run(() => RunBuildBridge()));
+
+    /// <summary>
+    /// Held around every managed build that a --compile-only run may have in flight at once: the
+    /// compile-check, the kitchen gates' compile-checks, the generator build, and each kitchen
+    /// generator run, whose C# verify-recover loop builds the emitted binding project. Each of those
+    /// projects references in-tree projects (the runtime, the Apple supplement), and two MSBuild
+    /// processes building one project into the same obj/ and bin/ race on its outputs. The main
+    /// regeneration's generators run without it: they pass --no-verify-csharp, and the ObjC
+    /// fixture's verify builds a project that references neither.
+    /// </summary>
+    static readonly object InTreeManagedBuildLock = new();
+
+    /// <summary>
+    /// Starts the resilience and ingestion kitchen gates. Each builds, generates and compile-checks
+    /// its own fixture under artifacts/ and reads nothing else this run produces, so --compile-only
+    /// starts them before its own pipeline and takes their verdicts at their serial position. Each
+    /// starts with <see cref="EnsureGeneratorBuilt"/>, so a stale generator is rebuilt while the
+    /// fixture builds; the regeneration's own call then finds it current, or reports its build
+    /// failure at the regeneration's slot as a serial run would.
+    /// </summary>
+    (Task Resilience, Task Ingestion) StartKitchenGates() =>
+        (Task.Run(RunResilienceKitchenGate), Task.Run(RunIngestionKitchenGate));
+
+    /// <summary>Waits for every task to finish, ignoring how: the caller has already taken, or is reporting ahead of, their verdicts.</summary>
+    static void WaitQuietly(params Task[] tasks)
+    {
+        foreach (var task in tasks)
+            ((IAsyncResult)task).AsyncWaitHandle.WaitOne();
+    }
+
     // ============================================================
     // Aggregate targets
     // ============================================================
@@ -1324,76 +1550,101 @@ partial class Build
                 // knob outside compile-only; here it's implied by the default.
                 bool failClosed = !Permissive;
 
-                RunBuildXcframework();
-                RunRegenerateBindings(strict: Strict || failClosed);
-                RunCompileCheck();
+                // The kitchen gates touch nothing this pipeline produces (see StartKitchenGates), so
+                // they run from the start, alongside it.
+                var (resilienceKitchen, ingestionKitchen) = StartKitchenGates();
+                try
+                {
+                    RunBuildXcframework();
+                    RunRegenerateBindings(strict: Strict || failClosed);
 
-                // One policy for every leg (see AssertAsyncWrapperBuilt): hard-fail by default,
-                // --permissive downgrades to a warning.
-                var swiftCompilePassed = RunBuildAsyncWrapper();
-                AssertAsyncWrapperBuilt(swiftCompilePassed, "--compile-only");
-                // This outcome policy is unconditional, including --permissive. The external
-                // C# compile above is a distinct verdict from the Swift wrapper compile.
-                if (!swiftCompilePassed)
-                    throw new InvalidDataException("Healthy withdrawal gate: final Swift compile failed");
-                var healthyProvenance = healthyWithdrawalProvenance ??
-                    throw new InvalidDataException("Missing current-invocation healthy withdrawal provenance");
-                healthyProvenance.Verify(WithdrawalSourceFingerprint(), WithdrawalProvenance.HashFile(GeneratorDll),
-                    WithdrawalProvenance.HashText(ModuleName + "\n" + DepModuleName), CaptureWithdrawalToolchain(ResolvedPlatform));
-                foreach (var exitPath in new[] { BtOutputDir / "generator-exit-code",
-                    BtOutputDir / "withdrawal-evidence" / DepModuleName / "generator-exit-code" })
-                    if (!File.Exists(exitPath) || File.ReadAllText(exitPath).Trim() != "0")
-                        throw new InvalidDataException($"Healthy withdrawal gate: missing/failed generator receipt {exitPath}");
-                foreach (var entry in new[]
-                {
-                    (ModuleName, BtOutputDir / "binding-emission-report.json"),
-                    (DepModuleName, BtOutputDir / "withdrawal-evidence" / DepModuleName / "binding-emission-report.json")
-                })
-                {
-                    WithdrawalGate.RequireZero(WithdrawalGate.Read(entry.Item2, entry.Item1,
-                        new[] { "swift" }, WithdrawalGate.ParseIdentity));
-                    var receipt = new WithdrawalReceipt(healthyProvenance, WithdrawalProvenance.HashFile(entry.Item2),
-                        0, "ok", "ok", "ok");
-                    File.WriteAllText(Path.Combine(Path.GetDirectoryName(entry.Item2)!, "withdrawal-receipt.json"),
-                        System.Text.Json.JsonSerializer.Serialize(receipt));
+                    // The C# compile-check, the async-wrapper build and the bridge build each read the
+                    // regenerated output and write their own place, so they run side by side. Their
+                    // verdicts are still taken in the order a serial run took them.
+                    var (compileCheck, wrapperBuild, bridgeBuild) = StartGeneratedArtifactBuilds();
+                    try
+                    {
+                        compileCheck.GetAwaiter().GetResult();
+
+                        // One policy for every leg (see AssertAsyncWrapperBuilt): hard-fail by default,
+                        // --permissive downgrades to a warning.
+                        var swiftCompilePassed = wrapperBuild.GetAwaiter().GetResult();
+                        AssertAsyncWrapperBuilt(swiftCompilePassed, "--compile-only");
+                        // This outcome policy is unconditional, including --permissive. The external
+                        // C# compile above is a distinct verdict from the Swift wrapper compile.
+                        if (!swiftCompilePassed)
+                            throw new InvalidDataException("Healthy withdrawal gate: final Swift compile failed");
+                        var healthyProvenance = healthyWithdrawalProvenance ??
+                            throw new InvalidDataException("Missing current-invocation healthy withdrawal provenance");
+                        healthyProvenance.Verify(WithdrawalSourceFingerprint(), WithdrawalProvenance.HashFile(GeneratorDll),
+                            WithdrawalProvenance.HashText(ModuleName + "\n" + DepModuleName), CaptureWithdrawalToolchain(ResolvedPlatform));
+                        foreach (var exitPath in new[] { BtOutputDir / "generator-exit-code",
+                            BtOutputDir / "withdrawal-evidence" / DepModuleName / "generator-exit-code" })
+                            if (!File.Exists(exitPath) || File.ReadAllText(exitPath).Trim() != "0")
+                                throw new InvalidDataException($"Healthy withdrawal gate: missing/failed generator receipt {exitPath}");
+                        foreach (var entry in new[]
+                        {
+                            (ModuleName, BtOutputDir / "binding-emission-report.json"),
+                            (DepModuleName, BtOutputDir / "withdrawal-evidence" / DepModuleName / "binding-emission-report.json")
+                        })
+                        {
+                            WithdrawalGate.RequireZero(WithdrawalGate.Read(entry.Item2, entry.Item1,
+                                new[] { "swift" }, WithdrawalGate.ParseIdentity));
+                            var receipt = new WithdrawalReceipt(healthyProvenance, WithdrawalProvenance.HashFile(entry.Item2),
+                                0, "ok", "ok", "ok");
+                            File.WriteAllText(Path.Combine(Path.GetDirectoryName(entry.Item2)!, "withdrawal-receipt.json"),
+                                System.Text.Json.JsonSerializer.Serialize(receipt));
+                        }
+
+                        bridgeBuild.GetAwaiter().GetResult();
+                    }
+                    finally
+                    {
+                        WaitQuietly(compileCheck, wrapperBuild, bridgeBuild);
+                    }
+
+                    // Fail-closed regardless of --permissive: a bare stdlib name in emitted Swift is a
+                    // capture a consumer's library can trigger, not a local-exploration nuisance.
+                    RunStdlibShadowTrapGate();
+                    ReportBindingTestResults();
+
+                    // Cross-artifact parity gate: diff the generated C# against the built
+                    // Swift libraries (symbol existence, struct-mirror arity, vtable parity)
+                    // and fail on any NEW divergence vs build/baselines/parity-baseline.json.
+                    // Runs by default in --compile-only (the host where fresh artifacts exist);
+                    // fail-closed unless --permissive, consistent with the wrapper-build gate.
+                    RunParityGate(failClosed);
+
+                    // API-manifest ABI-contract gate: diff each generated
+                    // `{Module}.api-manifest.json` (C# signature → native entry symbol) against
+                    // build/baselines/api-manifest-baseline.json and fail on any RETARGET (a stable
+                    // C# signature now binding a different symbol). Runs by default on the
+                    // compile-only host where fresh manifests exist; fail-closed unless --permissive,
+                    // consistent with the parity and wrapper-build gates.
+                    RunApiManifestGate(failClosed);
+
+                    // Wrapper verify-recover resilience gate: generate a tiny fixture whose generic types
+                    // interleave a deliberately emitted-wrong member (an IUO stored property on a generic
+                    // class) with healthy siblings, and assert the verify-recover loop withdrew ONLY the
+                    // broken accessor group (EmitterFault / SwiftCompile), kept every healthy sibling with
+                    // an identical name/suffix, and left no dangling wrapper symbol. Runs unconditionally on
+                    // every --compile-only so CI exercises the loop's compile → attribute → withdraw path,
+                    // not just the happy generation. Fail-closed on every assertion by construction.
+                    // Started with the run; its verdict is taken here.
+                    resilienceKitchen.GetAwaiter().GetResult();
+
+                    // Input-graph closure preflight gate: build a two-module fixture (IngestionBridge, which
+                    // @_exported-imports IngestionBase) and assert that a CLOSED graph binds while a MISSING
+                    // transitive fails EARLY with a structured SWIFTBIND119 obligation (no SWIFTBIND111, no
+                    // artifacts). Runs unconditionally on every --compile-only so CI proves the primary
+                    // module's import graph is closed before ABI parsing. Fail-closed on every assertion.
+                    // Started with the run; its verdict is taken here.
+                    ingestionKitchen.GetAwaiter().GetResult();
                 }
-
-                RunBuildBridge();
-                // Fail-closed regardless of --permissive: a bare stdlib name in emitted Swift is a
-                // capture a consumer's library can trigger, not a local-exploration nuisance.
-                RunStdlibShadowTrapGate();
-                ReportBindingTestResults();
-
-                // Cross-artifact parity gate: diff the generated C# against the built
-                // Swift libraries (symbol existence, struct-mirror arity, vtable parity)
-                // and fail on any NEW divergence vs build/baselines/parity-baseline.json.
-                // Runs by default in --compile-only (the host where fresh artifacts exist);
-                // fail-closed unless --permissive, consistent with the wrapper-build gate.
-                RunParityGate(failClosed);
-
-                // API-manifest ABI-contract gate: diff each generated
-                // `{Module}.api-manifest.json` (C# signature → native entry symbol) against
-                // build/baselines/api-manifest-baseline.json and fail on any RETARGET (a stable
-                // C# signature now binding a different symbol). Runs by default on the
-                // compile-only host where fresh manifests exist; fail-closed unless --permissive,
-                // consistent with the parity and wrapper-build gates.
-                RunApiManifestGate(failClosed);
-
-                // Wrapper verify-recover resilience gate: generate a tiny fixture whose generic types
-                // interleave a deliberately emitted-wrong member (an IUO stored property on a generic
-                // class) with healthy siblings, and assert the verify-recover loop withdrew ONLY the
-                // broken accessor group (EmitterFault / SwiftCompile), kept every healthy sibling with
-                // an identical name/suffix, and left no dangling wrapper symbol. Runs unconditionally on
-                // every --compile-only so CI exercises the loop's compile → attribute → withdraw path,
-                // not just the happy generation. Fail-closed on every assertion by construction.
-                RunResilienceKitchenGate();
-
-                // Input-graph closure preflight gate: build a two-module fixture (IngestionBridge, which
-                // @_exported-imports IngestionBase) and assert that a CLOSED graph binds while a MISSING
-                // transitive fails EARLY with a structured SWIFTBIND119 obligation (no SWIFTBIND111, no
-                // artifacts). Runs unconditionally on every --compile-only so CI proves the primary
-                // module's import graph is closed before ABI parsing. Fail-closed on every assertion.
-                RunIngestionKitchenGate();
+                finally
+                {
+                    WaitQuietly(resilienceKitchen, ingestionKitchen);
+                }
 
                 // Overload-naming policy gate: read the resolver's own disambiguation records out of
                 // the generated binding reports and assert none assigned a bare numeric suffix. Runs

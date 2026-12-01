@@ -23,6 +23,9 @@
 // Fail-closed by construction, with no --permissive arm: an equivalence, not a baseline. A positive
 // control keeps it from passing vacuously — the consumer run must report that it took the
 // dependency's records from the database and its declarations from the xcframework.
+//
+// The consumer-shaped run needs only the dependency's database, so it starts as soon as the
+// dependency is generated and runs alongside the gated regen; the comparison waits for both.
 
 using System;
 using System.Collections.Generic;
@@ -41,23 +44,17 @@ partial class Build
     static readonly string[] ConsumerShapeComparedExtensions = { ".cs", ".swift", ".s" };
 
     /// <summary>
-    /// Regenerates the main fixture the way an SDK consumer of a binding-backed dependency does and
-    /// asserts the emitted source is identical to the gated regen's. Invoked from the --compile-only
-    /// regen once the dependency has been generated and before its outputs are folded into
-    /// <see cref="BtOutputDir"/>, so the comparison sees only the main module's files.
+    /// Starts regenerating the main fixture the way an SDK consumer of a binding-backed dependency
+    /// does. Invoked from the --compile-only regen as soon as the dependency has been generated, so it
+    /// runs alongside the gated regen of the main module; <see cref="FinishConsumerShapeGate"/> takes
+    /// the verdict once both are done. Returns null when the dependency published no module database,
+    /// which the finish step reports.
     /// </summary>
-    void RunConsumerShapeGate(IReadOnlyList<string> mainGenArgs, AbsolutePath depOutputDir, int mainExitCode)
+    IProcess? StartConsumerShapeGeneration(IReadOnlyList<string> mainGenArgs, AbsolutePath depOutputDir, ConcurrentProcessSet runs)
     {
-        Log.Information("=========================================");
-        Log.Information(" Consumer-shape equivalence gate");
-        Log.Information("=========================================");
-
         var depDatabase = depOutputDir / $"{DepModuleName}Database.xml";
         if (!File.Exists(depDatabase))
-            throw new Exception(
-                $"Consumer-shape gate: the dependency generation published no module database at {depDatabase}. " +
-                "A consumer of the dependency's binding receives exactly this file, so without it the consumer " +
-                "shape cannot be reproduced.");
+            return null;
 
         var consumerDir = BtConsumerShapeOutputDir;
         if (Directory.Exists(consumerDir))
@@ -72,10 +69,28 @@ partial class Build
         args.Add("--sdk-mode");
         args.Add("--skip-wrapper-compilation");
 
-        var process = ProcessTasks.StartProcess(
-            "dotnet", string.Join(" ", args),
-            workingDirectory: BindingTestsDir,
-            logOutput: false);
+        return runs.Start("dotnet", string.Join(" ", args), BindingTestsDir);
+    }
+
+    /// <summary>
+    /// Asserts the consumer-shaped regeneration emitted source identical to the gated regen's. Runs
+    /// once the gated regen of the main module has finished and before the dependency's outputs are
+    /// folded into <see cref="BtOutputDir"/>, so the comparison sees only the main module's files.
+    /// </summary>
+    void FinishConsumerShapeGate(IProcess? process, AbsolutePath depOutputDir, int mainExitCode)
+    {
+        Log.Information("=========================================");
+        Log.Information(" Consumer-shape equivalence gate");
+        Log.Information("=========================================");
+
+        var depDatabase = depOutputDir / $"{DepModuleName}Database.xml";
+        if (process == null)
+            throw new Exception(
+                $"Consumer-shape gate: the dependency generation published no module database at {depDatabase}. " +
+                "A consumer of the dependency's binding receives exactly this file, so without it the consumer " +
+                "shape cannot be reproduced.");
+
+        var consumerDir = BtConsumerShapeOutputDir;
         process.WaitForExit();
         if (process.ExitCode != mainExitCode)
         {

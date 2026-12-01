@@ -65,15 +65,14 @@ partial class Build
             if (Directory.Exists(scratch)) scratch.DeleteDirectory();
             scratch.CreateDirectory();
 
-            // Force a Debug rebuild of the generator so the gate exercises the
-            // current generator source. The gate invokes the Debug dll directly
-            // rather than routing through EnsureGeneratorBuilt, so it does its own
-            // unconditional rebuild here to guarantee a stale binary can't silently
-            // certify old output.
-            Log.Information("=== X64ThunkGate: rebuilding generator (Debug) ===");
+            // Force a rebuild of the generator so the gate exercises the current
+            // generator source. The gate invokes GeneratorDll directly rather than
+            // routing through EnsureGeneratorBuilt, so it does its own unconditional
+            // rebuild here to guarantee a stale binary can't silently certify old output.
+            Log.Information("=== X64ThunkGate: rebuilding generator ({Configuration}) ===", GeneratorConfiguration);
             DotNetBuild(s => s
                 .SetProjectFile(GeneratorProject)
-                .SetConfiguration("Debug")
+                .SetConfiguration(GeneratorConfiguration)
                 .SetVerbosity(DotNetVerbosity.quiet));
 
             var sdkPath = XcRun.GetSdkPath("macosx");
