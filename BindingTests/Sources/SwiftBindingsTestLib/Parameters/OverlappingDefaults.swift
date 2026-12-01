@@ -1,0 +1,177 @@
+// Copyright (c) 2026 Justin Wojciechowski.
+// Licensed under the MIT License.
+
+import Foundation
+
+// MARK: - Overlapping defaults across one overload set (CS0121)
+//
+// Two Swift declarations that share a name can each project to a valid C# member and still leave
+// a consumer unable to compile a call that reaches both: when both carry a C# optional tail over
+// the same leading parameters, a call that stops inside that run binds the two equally well,
+// because neither has every parameter supplied. An async member's trailing
+// `CancellationToken cancellationToken = default` is such a tail even when the Swift declaration
+// has no default at all.
+//
+// Swift resolves the same call to the declaration that needs FEWER defaults. The binding keeps that
+// meaning: the longer declaration's defaults that overlap the shorter one become required in C#
+// (their values stay in Swift), so the short call binds the short member and the long member is
+// reached by passing its extra argument.
+
+public final class OverlapPicker {
+    public init() {}
+
+    /// The shorter declaration: `pick(1)` and `pick(1, scale: 3)` resolve here in Swift.
+    public func pick(_ value: Int32, scale: Int32 = 2) -> String {
+        return "short v=\(value) scale=\(scale)"
+    }
+
+    /// The longer declaration: reached only by passing `offset`.
+    public func pick(_ value: Int32, scale: Int32 = 2, offset: Int32 = 5) -> String {
+        return "long v=\(value) scale=\(scale) offset=\(offset)"
+    }
+
+    /// No Swift default, but the async projection appends an optional CancellationToken.
+    public func read(_ id: Int32) async -> String {
+        return "plain id=\(id)"
+    }
+
+    public func read(_ id: Int32, retries: Int32 = 3) async -> String {
+        return "retries id=\(id) retries=\(retries)"
+    }
+
+    /// The same pair with an optional closure as the defaulted parameter: a request-and-handler
+    /// reader shape.
+    public func observe(_ id: Int32) async -> String {
+        return "plain id=\(id)"
+    }
+
+    public func observe(_ id: Int32, onEvent: ((Int32) -> Void)? = nil) async -> String {
+        onEvent?(id)
+        return "handler id=\(id) handled=\(onEvent != nil)"
+    }
+
+    /// Equal arity, diverging at the defaulted position: Swift rejects `blend(1)` as ambiguous, so
+    /// C# requires both second arguments.
+    public static func blend(_ a: Int32, weight: Int32 = 1) -> String {
+        return "weight a=\(a) weight=\(weight)"
+    }
+
+    public static func blend(_ a: Int32, label: String = "x") -> String {
+        return "label a=\(a) label=\(label)"
+    }
+}
+
+/// Two initializers that overlap the same way.
+public final class OverlapCounter {
+    public let seed: Int32
+    public let step: Int32
+    public let limit: Int32
+
+    public init(seed: Int32, step: Int32 = 1) {
+        self.seed = seed
+        self.step = step
+        self.limit = -1
+    }
+
+    public init(seed: Int32, step: Int32 = 1, limit: Int32 = 10) {
+        self.seed = seed
+        self.step = step
+        self.limit = limit
+    }
+}
+
+/// Two free functions that overlap the same way.
+public func overlapJoin(_ head: String, separator: String = "-") -> String {
+    return "short \(head)\(separator)"
+}
+
+public func overlapJoin(_ head: String, separator: String = "-", tail: String = "end") -> String {
+    return "long \(head)\(separator)\(tail)"
+}
+
+// MARK: - Trimmed initializers beside an unrelated same-arity initializer
+//
+// A trimmed initializer that omits a non-C#-expressible default is checked against every sibling
+// initializer of the same arity. `OverlapCanvas(model)` and `OverlapCanvas(frame)` take a class and
+// a struct that no argument converts to both, so the trimmed form is a distinct overload and must
+// be emitted; a check that only reads the projected type NAMES cannot tell two named types apart
+// and would withhold it.
+
+public struct OverlapFrame {
+    public var width: Int32
+    public init(width: Int32) { self.width = width }
+}
+
+public final class OverlapModel {
+    public let name: String
+    public init(name: String) { self.name = name }
+}
+
+public struct OverlapOptions {
+    public var level: Int32
+    public init(level: Int32 = 4) { self.level = level }
+}
+
+public enum OverlapTone: Hashable {
+    case warm
+    case cool
+}
+
+public final class OverlapCanvas {
+    public let summary: String
+
+    public init(frame: OverlapFrame) {
+        summary = "frame w=\(frame.width)"
+    }
+
+    public init(model: OverlapModel, options: OverlapOptions = OverlapOptions()) {
+        summary = "model \(model.name) level=\(options.level)"
+    }
+
+    /// A set of enum cases against an array of strings: a collection of one element type is no
+    /// argument for a collection of an unrelated one.
+    public init(tones: Set<OverlapTone>, options: OverlapOptions = OverlapOptions()) {
+        summary = "tones \(tones.count) level=\(options.level)"
+    }
+
+    public init(names: [String]) {
+        summary = "names \(names.joined(separator: ","))"
+    }
+}
+
+// MARK: - Overload cap counts only what is emitted
+//
+// A declaration with more trailing non-C#-expressible defaults than the per-member overload cap
+// gets one trimmed overload per omitted trailing default, up to the cap. Trims a sibling already
+// occupies are declined; they must not use up the cap, or the shorter forms behind them are never
+// tried. `tune(_:a:b:c:d:e:f:)`'s first two trims collide with the two label-only siblings below, so
+// its one-configuration form `Tune(base, a)` must still be emitted.
+
+public struct OverlapStep {
+    public var value: Int32
+    public init(value: Int32 = 0) { self.value = value }
+}
+
+public final class OverlapLadder {
+    public init() {}
+
+    public func tune(
+        _ base: Int32,
+        a: OverlapStep = OverlapStep(),
+        b: OverlapStep = OverlapStep(),
+        c: OverlapStep = OverlapStep(),
+        d: OverlapStep = OverlapStep(),
+        e: OverlapStep = OverlapStep(),
+        f: OverlapStep = OverlapStep()
+    ) -> String {
+        return "tune \(base) \(a.value) \(b.value) \(c.value) \(d.value) \(e.value) \(f.value)"
+    }
+
+    public func tune(_ base: Int32, p: OverlapStep, q: OverlapStep, r: OverlapStep, s: OverlapStep, t: OverlapStep) -> String {
+        return "five \(base)"
+    }
+
+    public func tune(_ base: Int32, p: OverlapStep, q: OverlapStep, r: OverlapStep, s: OverlapStep) -> String {
+        return "four \(base)"
+    }
+}

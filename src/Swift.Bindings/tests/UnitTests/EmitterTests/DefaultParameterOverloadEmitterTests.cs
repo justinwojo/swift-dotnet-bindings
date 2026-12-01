@@ -1191,6 +1191,66 @@ public class DefaultParameterOverloadEmitterTests
         Assert.Equal(!memberNonisolated, shim.Contains("@MainActor", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TryEmitOverloads_NonisolatedInitializerOfCustomActorType_EmitsItsTrims(bool memberNonisolated)
+    {
+        // `nonisolated init(name: Int, token: Int = 0)` on a `@SomeGlobalActor` type: the primary
+        // emits synchronously because the member carries no isolation, so its trimmed overload is
+        // as reachable as the primary and its shim is declared `nonisolated`. An isolated
+        // synchronous initializer still has no entry into the actor and stays declined.
+        var (moduleDecl, typeDb) = CreateTestEnvironment("Pipeline");
+        var parentDecl = new StructDecl
+        {
+            Name = "Pipeline",
+            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Pipeline"),
+            MangledName = "$s10TestModule8PipelineVN",
+            Properties = new List<PropertyDecl>(),
+            Methods = new List<MethodDecl>(),
+            Types = new List<TypeDecl>(),
+            Operators = new List<OperatorDecl>(),
+            Subscripts = new List<SubscriptDecl>(),
+            GenericParameters = new List<GenericArgumentDecl>(),
+            Conformances = new List<TypeConformance>(),
+            ParentDecl = moduleDecl,
+            ModuleDecl = moduleDecl,
+            IsFrozen = true,
+            IsCustomActorIsolated = true,
+            CustomActorIsolatorName = "PipelineActor",
+            MetadataAccessor = "$s10TestModule8PipelineVMa",
+        };
+
+        var method = new MethodDecl
+        {
+            Name = "init",
+            MangledName = "$s10TestModule8PipelineV4name5tokenACSi_SitcfC",
+            MethodType = MethodType.Static,
+            IsConstructor = true,
+            CSSignature = new List<ArgumentDecl>
+            {
+                CreateReturnArg(moduleDecl),
+                CreateArg("name", hasDefault: false),
+                CreateArg("token", hasDefault: true)
+            },
+            GenericParameters = new List<GenericArgumentDecl>(),
+            ParentDecl = parentDecl,
+            ModuleDecl = moduleDecl,
+            Throws = false,
+            IsAsync = false,
+            IsSynthesizedAccessor = false,
+            IsActorIsolated = !memberNonisolated,
+            IsNonisolated = memberNonisolated,
+        };
+        parentDecl.Methods.Add(method);
+
+        var (_, swiftOutput) = EmitOverloads(method, typeDb);
+
+        Assert.Equal(memberNonisolated, swiftOutput.Contains("@_silgen_name(", StringComparison.Ordinal));
+        if (memberNonisolated)
+            Assert.Contains("nonisolated public ", swiftOutput, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void TryEmitOverloads_MethodOnAvailableType_EmitsAvailabilityOnExtension()
     {
@@ -2195,6 +2255,51 @@ public class DefaultParameterOverloadEmitterTests
     public void TrimmedConstructor_SiblingOfTheSameArity_CollidesOnlyOnItsTypes(
         string siblingFirstType, string siblingSecondType, bool trimEmitted)
     {
+        var emissionContext = RunCounterInitializerTrims(
+            new[]
+            {
+                CreateArg("start", hasDefault: false),
+                CreateArgWithDefault("step", "1"),
+                CreateArgWithDefault("config", "Config()"),
+            },
+            WithSwiftType(CreateArg("label", hasDefault: false), siblingFirstType),
+            WithSwiftType(CreateArgWithDefault("config", "Config()"), siblingSecondType));
+
+        var arities = EmittedArities(emissionContext, "Counter.Counter");
+        Assert.Contains(1, arities);
+        Assert.Equal(trimEmitted, arities.Contains(2));
+        Assert.Equal(trimEmitted, !emissionContext.SuppressedAmbiguousOverloads.Any());
+    }
+
+    [Fact]
+    public void TrimmedConstructor_SiblingsNamesAreReadAsEmittedAfterDeduplication()
+    {
+        // init(size2: Counter, size: Int, config: = Config()) trims to (Counter size2, nint size). The
+        // sibling init(y size: Int, size _: Counter) gives both parameters the C# name `size`, which
+        // emission deduplicates to (nint size, Counter size2). Each position differs in type, but
+        // `new Counter(size2: counter, size: 1)` binds both members, so the trim must be declined. Read
+        // before deduplication, the sibling has no `size2` and the trim's first position looks
+        // separating.
+        var emissionContext = RunCounterInitializerTrims(
+            new[]
+            {
+                WithSwiftType(CreateArg("size2", hasDefault: false), "TestModule.Counter"),
+                CreateArg("size", hasDefault: false),
+                CreateArgWithDefault("config", "Config()"),
+            },
+            WithPrivateName(CreateArg("y", hasDefault: false), "size"),
+            WithPrivateName(WithSwiftType(CreateArg("size", hasDefault: false), "TestModule.Counter"), "_"));
+
+        Assert.DoesNotContain(2, EmittedArities(emissionContext, "Counter.Counter"));
+        Assert.NotEmpty(emissionContext.SuppressedAmbiguousOverloads);
+    }
+
+    /// <summary>
+    /// Runs the default-parameter overloads of <c>Counter.init</c> with <paramref name="args"/>, beside
+    /// one sibling initializer taking <paramref name="siblingArgs"/>.
+    /// </summary>
+    private static ModuleEmissionContext RunCounterInitializerTrims(ArgumentDecl[] args, params ArgumentDecl[] siblingArgs)
+    {
         var (moduleDecl, typeDb) = CreateTestEnvironment("Counter");
         var parentDecl = new StructDecl
         {
@@ -2220,13 +2325,7 @@ public class DefaultParameterOverloadEmitterTests
             MangledName = "$s10TestModule7CounterV5start6configACSi_SitcfC",
             MethodType = MethodType.Instance,
             IsConstructor = true,
-            CSSignature = new List<ArgumentDecl>
-            {
-                CreateReturnArg(moduleDecl),
-                CreateArg("start", hasDefault: false),
-                CreateArgWithDefault("step", "1"),
-                CreateArgWithDefault("config", "Config()"),
-            },
+            CSSignature = new List<ArgumentDecl> { CreateReturnArg(moduleDecl) }.Concat(args).ToList(),
             GenericParameters = new List<GenericArgumentDecl>(),
             ParentDecl = parentDecl,
             ModuleDecl = moduleDecl,
@@ -2235,21 +2334,115 @@ public class DefaultParameterOverloadEmitterTests
             IsSynthesizedAccessor = false
         };
         parentDecl.Methods.Add(method);
-        AddSibling(method,
-            WithSwiftType(CreateArg("label", hasDefault: false), siblingFirstType),
-            WithSwiftType(CreateArgWithDefault("config", "Config()"), siblingSecondType));
+        AddSibling(method, siblingArgs);
         var env = new MethodEnvironment(method, typeDb)
         {
             EmittedProjectedSignatures = new HashSet<string>(StringComparer.Ordinal),
             ReservedOverloadShapes = new Dictionary<string, int>(StringComparer.Ordinal),
         };
 
+        return RunOverloads(env);
+    }
+
+    [Fact]
+    public void TrimLadder_DeclinedTrimsDoNotUseUpTheCap()
+    {
+        // tune(_:a:b:c:d:e:f:) has six trailing non-C#-expressible defaults, more than the cap, so it
+        // gets trims down to one configuration argument, at most MaxOverloads of them. Its first two
+        // trims collide with label-only siblings and are declined; a declined trim emits nothing, so
+        // it must not use up the cap, or the one-configuration form Tune(base, a) is never tried.
+        var (method, env) = CreateClassMethodEnvironment(
+            "Ladder", "tune",
+            CreateArg("base", hasDefault: false),
+            CreateArgWithDefault("a", "Step()"),
+            CreateArgWithDefault("b", "Step()"),
+            CreateArgWithDefault("c", "Step()"),
+            CreateArgWithDefault("d", "Step()"),
+            CreateArgWithDefault("e", "Step()"),
+            CreateArgWithDefault("f", "Step()"));
+        AddSibling(method, CreateArg("base", false), CreateArg("p", false), CreateArg("q", false),
+            CreateArg("r", false), CreateArg("s", false), CreateArg("t", false));
+        AddSibling(method, CreateArg("base", false), CreateArg("p", false), CreateArg("q", false),
+            CreateArg("r", false), CreateArg("s", false));
+
         var emissionContext = RunOverloads(env);
 
-        var arities = EmittedArities(emissionContext, "Counter.Counter");
-        Assert.Contains(1, arities);
-        Assert.Equal(trimEmitted, arities.Contains(2));
-        Assert.Equal(trimEmitted, !emissionContext.SuppressedAmbiguousOverloads.Any());
+        Assert.Equal(new HashSet<int> { 4, 3, 2, 1 }, EmittedArities(emissionContext, "Ladder.Tune"));
+        Assert.Equal(2, emissionContext.SuppressedAmbiguousOverloads.Count);
+    }
+
+    [Fact]
+    public void TrimLadder_SignaturesAnotherProducerDeclaredDoNotUseUpTheCap()
+    {
+        // The same ladder, with its first two trims' signatures already declared by another
+        // producer rather than by sibling declarations: those trims are refused as exact duplicates
+        // and, like any declined trim, leave the cap to the shorter forms.
+        var (method, env) = CreateClassMethodEnvironment(
+            "Ladder", "tune",
+            CreateArg("base", hasDefault: false),
+            CreateArgWithDefault("a", "Step()"),
+            CreateArgWithDefault("b", "Step()"),
+            CreateArgWithDefault("c", "Step()"),
+            CreateArgWithDefault("d", "Step()"),
+            CreateArgWithDefault("e", "Step()"),
+            CreateArgWithDefault("f", "Step()"));
+        foreach (var trim in new[] { 1, 2 })
+        {
+            env.EmittedProjectedSignatures!.Add(DefaultParameterOverloadEmitter.GetProjectedOverloadKey(
+                DefaultParameterOverloadEmitter.BuildOverloadDecl(method, trim), env.TypeDatabase));
+        }
+
+        var emissionContext = RunOverloads(env);
+
+        Assert.Equal(new HashSet<int> { 4, 3, 2, 1 }, EmittedArities(emissionContext, "Ladder.Tune"));
+    }
+
+    [Fact]
+    public void TrimLadder_TrimsProjectingToOneSignatureUseOneCapPlace()
+    {
+        // tune(_:a:b:c:unit:d:e:) defaults a Void parameter the projection drops, so dropping d and
+        // e (trim 2), and dropping unit, d and e (trim 3), write the same C# signature. It is written
+        // once, by trim 3, which leaves unit's default to Swift; the pair takes one place under the
+        // cap, so Tune(base, a) is still reached.
+        var unit = CreateArgWithDefault("unit", "()");
+        unit.SwiftTypeSpec = TupleTypeSpec.Empty;
+        var (_, env) = CreateClassMethodEnvironment(
+            "Ladder", "tune",
+            CreateArg("base", hasDefault: false),
+            CreateArgWithDefault("a", "Step()"),
+            CreateArgWithDefault("b", "Step()"),
+            CreateArgWithDefault("c", "Step()"),
+            unit,
+            CreateArgWithDefault("d", "Step()"),
+            CreateArgWithDefault("e", "Step()"));
+
+        var (emissionContext, swift) = RunOverloadsCapturingSwift(env);
+
+        Assert.Equal(new HashSet<int> { 5, 4, 3, 2, 1 }, EmittedArities(emissionContext, "Ladder.Tune"));
+        var writtenTrims = System.Text.RegularExpressions.Regex.Matches(swift, @"DBW_Ladder_tune_\w+?_(\d+)\b")
+            .Select(m => int.Parse(m.Groups[1].Value)).ToHashSet();
+        Assert.Contains(3, writtenTrims);
+        Assert.DoesNotContain(2, writtenTrims);
+    }
+
+    [Fact]
+    public void TrimLadder_CapStillBoundsTheEmittedTrims()
+    {
+        // Without collisions the same declaration emits exactly MaxOverloads trims, the deepest
+        // ladder rungs left untried, plus the all-defaults form.
+        var (_, env) = CreateClassMethodEnvironment(
+            "Ladder", "tune",
+            CreateArg("base", hasDefault: false),
+            CreateArgWithDefault("a", "Step()"),
+            CreateArgWithDefault("b", "Step()"),
+            CreateArgWithDefault("c", "Step()"),
+            CreateArgWithDefault("d", "Step()"),
+            CreateArgWithDefault("e", "Step()"),
+            CreateArgWithDefault("f", "Step()"));
+
+        var emissionContext = RunOverloads(env);
+
+        Assert.Equal(new HashSet<int> { 6, 5, 4, 3, 1 }, EmittedArities(emissionContext, "Ladder.Tune"));
     }
 
     private static (ModuleEmissionContext Context, string Swift) RunOverloadsCapturingSwift(MethodEnvironment env)
@@ -2296,6 +2489,12 @@ public class DefaultParameterOverloadEmitterTests
         };
 
         ((TypeDecl)primary.ParentDecl!).Methods.Add(sibling);
+    }
+
+    private static ArgumentDecl WithPrivateName(ArgumentDecl arg, string privateName)
+    {
+        arg.PrivateName = privateName;
+        return arg;
     }
 
     private static ArgumentDecl WithSwiftType(ArgumentDecl arg, string swiftTypeName)

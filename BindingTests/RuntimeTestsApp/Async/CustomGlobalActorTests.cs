@@ -398,6 +398,22 @@ public class CustomGlobalActorTests : TestBase
     }
 
     /// <summary>
+    /// The same nonisolated initializer called with no arguments: both of its defaults are left to
+    /// Swift (`NonisolatedInitConfig()` has no C# spelling), which takes the trimmed overload a
+    /// nonisolated member gets like any other. Swift's defaults must show in the result.
+    /// </summary>
+    public void TestPipelineLikeNonisolatedInit_DefaultedConstructorAppliesSwiftDefaults()
+    {
+        using var instance = new PipelineLikeNonisolatedInit();
+        AssertEqual(11, instance.Depth, "The configuration default (depth 11) must be applied by Swift");
+        AssertEqual("none", instance.DelegateDescription.ToString(), "The nil delegate default must be applied by Swift");
+
+        using var config = new NonisolatedInitConfig(12);
+        using var withConfig = new PipelineLikeNonisolatedInit(config);
+        AssertEqual(12, withConfig.Depth, "The configuration-only overload must pass the configuration through");
+    }
+
+    /// <summary>
     /// Round-trip through the nonisolated ctor with the `delegate: nil` default: the
     /// stored `delegateDescription` should resolve to "none" (Swift-side `?? "none"`),
     /// and `depth` should reflect either the explicitly-passed `NonisolatedInitConfig`

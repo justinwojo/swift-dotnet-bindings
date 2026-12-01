@@ -181,8 +181,12 @@ public static class DefaultParameterOverloadEmitter
         // factories; the implicit actor hop at the `await` inside the wrapper lets the
         // overload extension legally call the actor-isolated init, so trimmed factory
         // overloads route through the same async-factory pipeline as the primary.
+        // A `nonisolated` member carries no isolation to enter: its primary emits synchronously
+        // (MethodHandler and WrapperValidation exempt it), and its overload shim is declared
+        // `nonisolated` too (WriteShimDeclaration), so its trims are as reachable as the primary.
         if (methodDecl.ParentDecl is TypeDecl actorIsolatedParent &&
             actorIsolatedParent.IsCustomActorIsolated &&
+            !methodDecl.IsNonisolated &&
             !(methodDecl.IsConstructor && methodDecl.IsAsync))
         {
             logger.LogInformation(
@@ -299,25 +303,71 @@ public static class DefaultParameterOverloadEmitter
         // When the primary already carries the whole inline default tail, the trim variants stay
         // declined (that was this method's historical early-out) and only the all-defaults form is
         // added.
-        var overloadCount = trailingDefaultsAreMappable
+        //
+        // The cap counts trims that are EMITTED, not trims that were tried: a trim declined because a
+        // sibling already holds its signature, or because a call would tie, costs nothing, and the
+        // ladder moves on to the next shorter form. The ladder runs from the fullest trim down; when
+        // every default is trailing and the run exceeds the cap, the deepest trim is the all-defaults
+        // form, decided above, so the ladder stops one short of it.
+        var ladderDepth = trailingDefaultsAreMappable
             ? 0
-            : Math.Min(trailingDefaultCount, MaxOverloads);
+            : everyDefaultIsTrailing && trailingDefaultCount > MaxOverloads
+                ? trailingDefaultCount - 1
+                : trailingDefaultCount;
 
-        // Candidate list, most-trimmed first (fewest params first in source output). DropIndices is
-        // null for a plain trailing trim — those keep routing through the historical builder so the
-        // shape that has always worked is byte-for-byte unchanged.
+        // Candidate list, fullest first: the ladder, then the all-defaults form, which omits at least
+        // as much as any trim. DropIndices is null for a plain trailing trim — those keep routing
+        // through the historical builder so the shape that has always worked is byte-for-byte
+        // unchanged.
         var candidateSpecs = new List<(int SymbolTrim, IReadOnlyList<int>? DropIndices)>();
+        for (int trim = 1; trim <= ladderDepth; trim++)
+            candidateSpecs.Add((trim, null));
         if (wantAllDefaultsForm)
             candidateSpecs.Add((defaultedIndices.Count, defaultedIndices));
-        for (int trim = overloadCount; trim >= 1; trim--)
-            candidateSpecs.Add((trim, null));
 
-        // PHASE 1 — build and validate every candidate WITHOUT writing any of it. The set has to be
+        // PHASE 1 — build and validate candidates WITHOUT writing any of them. The set has to be
         // enumerable before the first write, because a candidate can be mutually ambiguous with a
-        // sibling candidate and the survivor of such a pair is the FULLER signature, which this loop
-        // has not reached yet when it emits the shorter one.
+        // sibling candidate and the survivor of such a pair is the FULLER signature. Candidates are
+        // built fullest-first, so each one is checked against the fuller survivors before it, and
+        // against what the type has already reserved, as soon as it is built: that is what tells the
+        // ladder whether it spent a slot.
         var prepared = new List<PreparedOverload>();
+        var declined = new HashSet<PreparedOverload>(ReferenceEqualityComparer.Instance);
+        int emittedTrims = 0;
         foreach (var (symbolTrim, dropIndices) in candidateSpecs)
+        {
+            if (dropIndices == null && emittedTrims >= MaxOverloads)
+                continue;
+            int preparedBefore = prepared.Count;
+            PrepareCandidate(symbolTrim, dropIndices);
+            if (prepared.Count == preparedBefore)
+                continue;
+            var candidate = prepared[^1];
+            // Two trims can project to one C# signature (an omitted parameter the projection drops
+            // anyway, such as an empty tuple). The deeper one leaves more to Swift, which still
+            // evaluates the omitted default, so it takes the shallower twin's place, and its place
+            // under the cap; the signature is written once.
+            var twin = prepared.FirstOrDefault(p => !ReferenceEquals(p, candidate) && !declined.Contains(p)
+                && string.Equals(p.ProjectedKey, candidate.ProjectedKey, StringComparison.Ordinal));
+            if (twin != null)
+                declined.Add(twin);
+            if (DeclineIfTied(candidate))
+            {
+                declined.Add(candidate);
+                if (twin != null)
+                    declined.Remove(twin);
+            }
+            else if (twin != null)
+            {
+                logger.LogDebug(
+                    "DefaultParameterOverload: trim {Trim} of {Name} supersedes trim {Twin}, which projects to the same signature: {Key}",
+                    candidate.SymbolTrim, methodDecl.Name, twin.SymbolTrim, candidate.ProjectedKey);
+            }
+            else if (dropIndices == null)
+                emittedTrims++;
+        }
+
+        void PrepareCandidate(int symbolTrim, IReadOnlyList<int>? dropIndices)
         {
             int trim = symbolTrim;
             // Debug parameters are always left to Swift. A primary strips them before its overloads
@@ -333,7 +383,7 @@ public static class DefaultParameterOverloadEmitter
             using var candidateCsScope = csWriter.BeginFragment(FragmentOwners.ForDecl(overloadDecl));
             using var candidateSwiftScope = swiftWriter.BeginFragment(FragmentOwners.ForDeclWrapper(overloadDecl));
             if (EmissionSeam.TryDenyUpFront(overloadDecl, csWriter))
-                continue;
+                return;
             EmissionSeam.Guard(overloadDecl, RecoveryScope.LeafApi, overloadDecl.ParentDecl as TypeDecl, () =>
             {
                 // Note: HasClosureCdeclWrapper is NOT set on cloned overload decls.
@@ -533,6 +583,7 @@ public static class DefaultParameterOverloadEmitter
 
                     prepared.Add(new PreparedOverload
                     {
+                        IsAllDefaultsForm = dropIndices != null,
                         Decl = overloadDecl,
                         Env = overloadEnv,
                         SignatureHandler = signatureHandler,
@@ -551,46 +602,68 @@ public static class DefaultParameterOverloadEmitter
             });
         }
 
-        // PHASE 2 — internal set validity. Two candidates from THIS producer can each be individually
-        // valid and still be mutually ambiguous at a consumer's call site (CS0121). Walk the set
-        // fullest-first and drop a candidate that ties with a survivor: the fuller signature is the
-        // strictly more capable one, so it is the one kept. This ordering is only enforceable because
-        // the whole candidate set exists before any of it is written.
-        var suppressedByPeer = new bool[prepared.Count];
-        var fullestFirst = Enumerable.Range(0, prepared.Count)
-            .OrderByDescending(i => prepared[i].DeclaredCount)
-            .ThenBy(i => i)
-            .ToList();
-        for (int oi = 1; oi < fullestFirst.Count; oi++)
+        // Internal set validity. Two candidates from THIS producer can each be individually valid and
+        // still be mutually ambiguous at a consumer's call site (CS0121); the fuller signature is the
+        // strictly more capable one, so it is the one kept. Cross-producer validity: emission is
+        // immediate-write, so an already-reserved signature can never be retracted — the synthesized
+        // candidate is the one declined even when it is the fuller of the two (the inversion is
+        // reported).
+        bool DeclineIfTied(PreparedOverload candidate)
         {
-            int i = fullestFirst[oi];
-            var candidateShape = OverloadAmbiguityGuard.ParseKey(prepared[i].ProjectedKey, prepared[i].RequiredCount);
-            for (int oj = 0; oj < oi; oj++)
+            var candidateShape = OverloadAmbiguityGuard.ParseKey(candidate.ProjectedKey, candidate.RequiredCount);
+            foreach (var survivor in prepared)
             {
-                int j = fullestFirst[oj];
-                if (suppressedByPeer[j])
+                if (ReferenceEquals(survivor, candidate) || declined.Contains(survivor))
                     continue;
-                var survivorShape = OverloadAmbiguityGuard.ParseKey(prepared[j].ProjectedKey, prepared[j].RequiredCount);
+                var survivorShape = OverloadAmbiguityGuard.ParseKey(survivor.ProjectedKey, survivor.RequiredCount);
                 if (!OverloadAmbiguityGuard.AreAmbiguous(candidateShape, survivorShape))
                     continue;
-                suppressedByPeer[i] = true;
                 logger.LogDebug(
                     "DefaultParameterOverload: declining overload (trim {Trim}) for {Name} — a call site would bind it and the fuller sibling {Other} equally well: {Key}",
-                    prepared[i].SymbolTrim, methodDecl.Name, prepared[j].ProjectedKey, prepared[i].ProjectedKey);
+                    candidate.SymbolTrim, methodDecl.Name, survivor.ProjectedKey, candidate.ProjectedKey);
                 emissionContext?.TryRecordSuppressedAmbiguousOverload(
-                    prepared[i].ProjectedKey, prepared[j].ProjectedKey, candidateWasFuller: false);
-                break;
+                    candidate.ProjectedKey, survivor.ProjectedKey, candidateWasFuller: false);
+                return true;
             }
+
+            if (env.EmittedProjectedSignatures == null)
+                return false;
+            // A signature another producer already declared is the exact-key dedup's to refuse at
+            // write time; refusing it here as well keeps the cap from paying for it.
+            if (env.EmittedProjectedSignatures.Contains(candidate.ProjectedKey))
+            {
+                logger.LogDebug(
+                    "DefaultParameterOverload: skipping overload (trim {Trim}) for {Name} — projected signature collides: {Key}",
+                    candidate.SymbolTrim, methodDecl.Name, candidate.ProjectedKey);
+                return true;
+            }
+            var conflicting = OverloadAmbiguityGuard.FindAmbiguousReservation(
+                env.EmittedProjectedSignatures, env.ReservedOverloadShapes, candidate.ProjectedKey, candidate.RequiredCount);
+            if (conflicting == null)
+                return false;
+            // Both sides are measured on the PROJECTED key, not on the Swift parameter list: an async
+            // member's emitted signature carries a trailing CancellationToken that the decl's
+            // CSSignature does not, so comparing a raw declared count against a projected arity would
+            // report an async candidate a parameter shorter than it is and mis-rank the inversion note.
+            bool candidateWasFuller =
+                OverloadAmbiguityGuard.ParseKey(candidate.ProjectedKey, 0).ParameterTypes.Count >
+                OverloadAmbiguityGuard.ParseKey(conflicting, 0).ParameterTypes.Count;
+            logger.LogDebug(
+                "DefaultParameterOverload: declining overload (trim {Trim}) for {Name} — a call site would bind it and the already-emitted {Other} equally well: {Key}",
+                candidate.SymbolTrim, methodDecl.Name, conflicting, candidate.ProjectedKey);
+            emissionContext?.TryRecordSuppressedAmbiguousOverload(candidate.ProjectedKey, conflicting, candidateWasFuller);
+            return true;
         }
 
-        // PHASE 3 — write the survivors in candidate order (most-trimmed first, the order the
-        // generated source has always used).
-        for (int ci = 0; ci < prepared.Count; ci++)
+        // PHASE 2 — write the survivors most-trimmed first (the all-defaults form, then the ladder
+        // from its deepest trim), the order the generated source has always used.
+        var survivors = prepared
+            .Where(c => !declined.Contains(c))
+            .OrderByDescending(c => c.IsAllDefaultsForm)
+            .ThenByDescending(c => c.SymbolTrim)
+            .ToList();
+        foreach (var candidate in survivors)
         {
-            if (suppressedByPeer[ci])
-                continue;
-
-            var candidate = prepared[ci];
             var overloadDecl = candidate.Decl;
             var overloadEnv = candidate.Env;
             var signatureHandler = candidate.SignatureHandler;
@@ -608,29 +681,8 @@ public static class DefaultParameterOverloadEmitter
                 if (env.EmittedProjectedSignatures != null)
                 {
                     var projectedKey = candidate.ProjectedKey;
-
-                    // Cross-producer set validity. Emission is immediate-write, so an already-reserved
-                    // signature can never be retracted — the synthesized candidate is the one declined
-                    // even when it is the fuller of the two (the inversion is reported).
-                    var conflicting = OverloadAmbiguityGuard.FindAmbiguousReservation(
-                        env.EmittedProjectedSignatures, env.ReservedOverloadShapes, projectedKey, candidate.RequiredCount);
-                    if (conflicting != null)
-                    {
-                        // Both sides are measured on the PROJECTED key, not on the Swift parameter list:
-                        // an async member's emitted signature carries a trailing CancellationToken that
-                        // the decl's CSSignature does not, so comparing a raw declared count against a
-                        // projected arity would report an async candidate a parameter shorter than it is
-                        // and mis-rank the inversion note.
-                        bool candidateWasFuller =
-                            OverloadAmbiguityGuard.ParseKey(projectedKey, 0).ParameterTypes.Count >
-                            OverloadAmbiguityGuard.ParseKey(conflicting, 0).ParameterTypes.Count;
-                        logger.LogDebug(
-                            "DefaultParameterOverload: declining overload (trim {Trim}) for {Name} — a call site would bind it and the already-emitted {Other} equally well: {Key}",
-                            trim, methodDecl.Name, conflicting, projectedKey);
-                        emissionContext?.TryRecordSuppressedAmbiguousOverload(projectedKey, conflicting, candidateWasFuller);
-                        return;
-                    }
-
+                    // Ties with the reserved set were declined when the candidate was built; this
+                    // producer's own earlier survivors are told apart from it by the same check.
                     if (!env.EmittedProjectedSignatures.Add(projectedKey))
                     {
                         logger.LogDebug("DefaultParameterOverload: skipping overload (trim {Trim}) for {Name} — projected signature collides: {Key}", trim, methodDecl.Name, projectedKey);
@@ -778,6 +830,9 @@ public static class DefaultParameterOverloadEmitter
     /// </summary>
     private sealed class PreparedOverload
     {
+        /// <summary>The form that omits every defaulted parameter, interior ones included.</summary>
+        public required bool IsAllDefaultsForm { get; init; }
+
         public required MethodDecl Decl { get; init; }
         public required MethodEnvironment Env { get; init; }
         public required SignatureHandler SignatureHandler { get; init; }
@@ -1543,11 +1598,18 @@ public static class DefaultParameterOverloadEmitter
                 // The C# name of either side cannot be rebuilt here (an initializer may emit as a
                 // constructor or under a factory name), so compare the parameter types as though
                 // both took the same name. A sibling of equal arity costs the candidate unless a
-                // parameter position provably separates the two (no argument converts to both);
-                // implicit conversions can tie any other pair (`(int, long)` against `(long, int)`).
+                // parameter position provably separates the two (no argument converts to both),
+                // judged on the resolved Swift types behind the projected names; implicit
+                // conversions can tie any other pair (`(int, long)` against `(long, int)`).
                 var candidateUnnamed = candidateShape with { Name = string.Empty };
                 var siblingUnnamed = siblingShape with { Name = string.Empty };
-                if (OverloadAmbiguityGuard.AreSeparated(candidateUnnamed.ParameterTypes, siblingUnnamed.ParameterTypes)
+                if (OverloadAmbiguityGuard.AreSeparated(
+                        candidateUnnamed.ParameterTypes, siblingUnnamed.ParameterTypes,
+                        OverloadAmbiguityGuard.ProjectedPositionSpecs(overloadDecl, candidateUnnamed.ParameterTypes.Count),
+                        OverloadAmbiguityGuard.ProjectedPositionSpecs(sibling, siblingUnnamed.ParameterTypes.Count),
+                        env.TypeDatabase,
+                        OverloadAmbiguityGuard.ProjectedPositionNames(overloadDecl, candidateUnnamed.ParameterTypes.Count),
+                        OverloadAmbiguityGuard.ProjectedPositionNames(sibling, siblingUnnamed.ParameterTypes.Count))
                     && !OverloadAmbiguityGuard.AreAmbiguous(candidateUnnamed, siblingUnnamed))
                     continue;
                 // Two failable factories of different names never collide (CS0111) or tie a call

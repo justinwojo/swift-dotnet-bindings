@@ -686,12 +686,33 @@ public static class NameProvider
     /// </summary>
     /// <param name="arg">The argument declaration.</param>
     /// <returns>A valid C# parameter name.</returns>
-    public static string GetCSharpParameterName(ArgumentDecl arg)
-    {
+    public static string GetCSharpParameterName(ArgumentDecl arg) =>
         // If a deduplicated name has been precomputed, use it
-        if (arg.CSharpName != null)
-            return arg.CSharpName;
+        arg.CSharpName ?? UndeduplicatedParameterName(arg);
 
+    /// <summary>
+    /// The C# names <see cref="DeduplicateParameterNames"/> gives these parameters, computed without
+    /// storing them, for a reader that must see a declaration's emitted names before the declaration
+    /// is emitted.
+    /// </summary>
+    internal static IReadOnlyList<string> PlanDeduplicatedParameterNames(IEnumerable<ArgumentDecl> parameters)
+    {
+        var names = new List<string>();
+        var usedNames = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var arg in parameters)
+        {
+            var baseName = UndeduplicatedParameterName(arg);
+            var name = baseName;
+            for (int suffix = 2; !usedNames.Add(name); suffix++)
+                name = $"{baseName}{suffix}";
+            names.Add(name);
+        }
+        return names;
+    }
+
+    /// <summary>A parameter's C# name before deduplication against its siblings.</summary>
+    private static string UndeduplicatedParameterName(ArgumentDecl arg)
+    {
         // 1. If PrivateName is populated, prefer it (internal Swift name from swiftinterface).
         //    Treat a literal "_" PrivateName as not-set: Swift's `_` is the
         //    "no internal name" marker, not a usable identifier. Falling
@@ -760,25 +781,11 @@ public static class NameProvider
     private static void DeduplicateParameterNamesCore(IEnumerable<ArgumentDecl> parameters)
     {
         var materialized = parameters as IList<ArgumentDecl> ?? parameters.ToList();
-        var usedNames = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var arg in materialized)
+        var names = PlanDeduplicatedParameterNames(materialized);
+        for (int i = 0; i < materialized.Count; i++)
         {
-            // Compute the base name using existing logic (bypass CSharpName to get raw name)
-            arg.CSharpName = null;
-            arg.MarshallingBaseName = null;
-            var baseName = GetCSharpParameterName(arg);
-
-            if (usedNames.Add(baseName))
-            {
-                arg.CSharpName = baseName;
-            }
-            else
-            {
-                int suffix = 2;
-                while (!usedNames.Add($"{baseName}{suffix}"))
-                    suffix++;
-                arg.CSharpName = $"{baseName}{suffix}";
-            }
+            materialized[i].CSharpName = names[i];
+            materialized[i].MarshallingBaseName = null;
         }
 
         AssignMarshallingBaseNames(materialized);

@@ -130,12 +130,7 @@ internal static class OverloadAmbiguityGuard
         int n = a.ParameterTypes.Count;
         int m = b.ParameterTypes.Count;
         int shared = Math.Min(n, m);
-        int prefix = 0;
-        while (prefix < shared &&
-               string.Equals(a.ParameterTypes[prefix], b.ParameterTypes[prefix], StringComparison.Ordinal))
-        {
-            prefix++;
-        }
+        int prefix = SharedPrefixLength(a.ParameterTypes, b.ParameterTypes);
 
         // Same arity AND the same types throughout is one signature written twice — the exact-key
         // dedup owns that, and reporting it here would let a member collide with its own reservation.
@@ -146,6 +141,16 @@ internal static class OverloadAmbiguityGuard
 
         int ceiling = Math.Min(prefix, shared - 1);
         return Math.Max(a.RequiredCount, b.RequiredCount) <= ceiling;
+    }
+
+    /// <summary>How many leading positions two projected type lists agree on, ordinally.</summary>
+    internal static int SharedPrefixLength(IReadOnlyList<string> a, IReadOnlyList<string> b)
+    {
+        int shared = Math.Min(a.Count, b.Count);
+        int prefix = 0;
+        while (prefix < shared && string.Equals(a[prefix], b[prefix], StringComparison.Ordinal))
+            prefix++;
+        return prefix;
     }
 
     /// <summary>
@@ -173,6 +178,304 @@ internal static class OverloadAmbiguityGuard
                 return true;
         }
         return false;
+    }
+
+    /// <summary>
+    /// <see cref="AreSeparated(IReadOnlyList{string}, IReadOnlyList{string})"/> with what the type
+    /// database knows about each position's Swift type. A projected name alone cannot tell a
+    /// generated struct from a class, an enum or an interface, so two named types never separate by
+    /// name; resolved, most of them do. A position separates the pair when its two resolved kinds
+    /// admit no common argument:
+    /// <list type="bullet">
+    /// <item>a generated value type (a Swift struct or payload enum) against any other value type, a
+    /// class, an enum or a primitive: generated types declare no conversions, so only the type
+    /// itself is its argument;</item>
+    /// <item>a pure Swift class against another one that is neither its ancestor nor its descendant,
+    /// or against a value type, an enum or a primitive;</item>
+    /// <item>an Objective-C class (or a Swift value projected as one, <c>URL</c> as <c>NSUrl</c>)
+    /// against a generated value type, a pure Swift class or an enum. Against a primitive or a string
+    /// it never separates (<c>NSNumber</c> and <c>NSString</c> take those), nor against another
+    /// Objective-C class, whose hierarchy is not all in the database;</item>
+    /// <item>a runtime value type (<c>Swift.CGRect</c>, which converts from the platform's
+    /// <c>CGRect</c>) against a generated value type, a class or an enum, never against another
+    /// runtime type or a primitive, which its conversions may take;</item>
+    /// <item>two Swift collections (arrays, sets and dictionaries project to collection interfaces)
+    /// when their element types separate, and a collection against a primitive other than a string,
+    /// an enum, a generated value type or a pure Swift class: the generator implements a collection
+    /// interface only on a generic struct's projection.</item>
+    /// </list>
+    /// A protocol, a generic parameter, a bound generic other than a collection, a closure or a
+    /// tuple never separates. As with the <c>null</c> literal, an argument type the CONSUMER
+    /// declares to straddle both overloads (its own implicit conversions to both types, or one
+    /// class implementing two collection interfaces over unrelated elements) is not counted: the
+    /// caller who builds that type disambiguates with a cast.
+    ///
+    /// <para>A call can pass an argument by name as well as by position, so a position separates the
+    /// pair only when the argument a full call supplies for <paramref name="a"/>'s parameter there is
+    /// no argument for <paramref name="b"/>'s parameter at the same position NOR for
+    /// <paramref name="b"/>'s parameter of the same name. With no names given, both lists are taken
+    /// to name their positions alike.</para>
+    /// </summary>
+    internal static bool AreSeparated(
+        IReadOnlyList<string> a,
+        IReadOnlyList<string> b,
+        IReadOnlyList<TypeSpec?>? aSpecs,
+        IReadOnlyList<TypeSpec?>? bSpecs,
+        ITypeDatabase? typeDatabase,
+        IReadOnlyList<string?>? aNames = null,
+        IReadOnlyList<string?>? bNames = null)
+    {
+        if (AreSeparated(a, b))
+            return true;
+        if (a.Count != b.Count)
+            return false;
+        if (typeDatabase == null || aSpecs == null || bSpecs == null || aSpecs.Count != a.Count || bSpecs.Count != b.Count)
+            return false;
+        bool named = aNames != null && bNames != null && aNames.Count == a.Count && bNames.Count == b.Count;
+        var kinds = new ResolvedKinds(typeDatabase);
+        bool Disjoint(int i, int j) => aSpecs[i] is { } left && bSpecs[j] is { } right
+            && ResolvedKinds.Disjoint(kinds.Of(left, a[i]), kinds.Of(right, b[j]));
+        for (int i = 0; i < a.Count; i++)
+        {
+            if (!Disjoint(i, i))
+                continue;
+            if (!named)
+                return true;
+            // A call that names this argument binds it to b's parameter of that name, wherever it is.
+            int byName = aNames![i] is { } name ? IndexOf(bNames!, name) : -1;
+            if (byName < 0 || byName == i || Disjoint(i, byName))
+                return true;
+        }
+        return false;
+
+        static int IndexOf(IReadOnlyList<string?> names, string name)
+        {
+            for (int k = 0; k < names.Count; k++)
+            {
+                if (string.Equals(names[k], name, StringComparison.Ordinal))
+                    return k;
+            }
+            return -1;
+        }
+    }
+
+    /// <summary>
+    /// The Swift type behind each position of a projected key, in key order: the declaration's
+    /// parameters with the ones the projection drops (caller-location and empty-tuple parameters)
+    /// left out, as <see cref="ProtocolSignatureHelper.BuildProjectedMethodKey"/> leaves them out.
+    /// Positions the declaration does not supply (the trailing <c>CancellationToken</c> of an async
+    /// member) are null; a declaration that supplies more positions than the key holds yields all
+    /// nulls, which separates nothing.
+    /// </summary>
+    internal static IReadOnlyList<TypeSpec?> ProjectedPositionSpecs(MethodDecl decl, int keyArity)
+    {
+        var specs = decl.CSSignature.Skip(1)
+            .Where(a => !DefaultParameterOverloadEmitter.IsDebugParameter(a) && !a.SwiftTypeSpec.IsEmptyTuple)
+            .Select(a => (TypeSpec?)a.SwiftTypeSpec)
+            .ToList();
+        if (specs.Count > keyArity)
+            return new TypeSpec?[keyArity];
+        while (specs.Count < keyArity)
+            specs.Add(null);
+        return specs;
+    }
+
+    /// <summary>
+    /// The C# parameter name behind each position of a projected key, in the order of
+    /// <see cref="ProjectedPositionSpecs"/>; null where the declaration does not supply the position.
+    /// </summary>
+    internal static IReadOnlyList<string?> ProjectedPositionNames(MethodDecl decl, int keyArity)
+    {
+        // The names emission gives the parameters: deduplicated across the whole signature (as
+        // MethodSignature.HandleArguments does) before the projection drops debug and Void positions.
+        var parameters = decl.CSSignature.Skip(1).ToList();
+        var planned = NameProvider.PlanDeduplicatedParameterNames(parameters);
+        var names = parameters
+            .Select((a, i) => (Arg: a, Name: (string?)planned[i]))
+            .Where(p => !DefaultParameterOverloadEmitter.IsDebugParameter(p.Arg) && !p.Arg.SwiftTypeSpec.IsEmptyTuple)
+            .Select(p => p.Name)
+            .ToList();
+        if (names.Count > keyArity)
+            return new string?[keyArity];
+        while (names.Count < keyArity)
+            names.Add(null);
+        return names;
+    }
+
+    /// <summary>What the type database says a parameter position's Swift type is, for separation.</summary>
+    private sealed class ResolvedKinds(ITypeDatabase typeDatabase)
+    {
+        internal enum Tag { Open, Numeric, Bool, String, Enum, Value, RuntimeValue, SwiftClass, ObjCClass, Collection }
+
+        internal sealed record Kind(Tag Tag, string Identity = "", IReadOnlySet<string>? Lineage = null,
+            IReadOnlyList<Kind>? Elements = null, TypeRecord? Record = null);
+
+        private static readonly Kind OpenKind = new(Tag.Open);
+
+        private static readonly HashSet<string> NumericNames = new(StringComparer.Ordinal)
+        {
+            "Swift.Int", "Swift.Int8", "Swift.Int16", "Swift.Int32", "Swift.Int64",
+            "Swift.UInt", "Swift.UInt8", "Swift.UInt16", "Swift.UInt32", "Swift.UInt64",
+            "Swift.Float", "Swift.Double", "Swift.Float16", "Swift.Float80",
+            "CoreGraphics.CGFloat", "CoreFoundation.CGFloat", "Swift.CGFloat", "Foundation.CGFloat",
+        };
+
+        /// <summary>
+        /// The kind of <paramref name="spec"/>, as the projected parameter text
+        /// <paramref name="projected"/> shows it. A database type counts only where that text names
+        /// its C# type: a projection that substitutes another type (<c>Data</c> as <c>byte[]</c>,
+        /// <c>UUID</c> as <c>Guid</c>) declares that type's conversions, not the record's.
+        /// </summary>
+        public Kind Of(TypeSpec spec, string projected, int depth = 0)
+        {
+            var kind = Classify(spec, projected, depth);
+            return kind.Record is { } record && !NamesRecordType(projected, record) ? OpenKind : kind;
+        }
+
+        private Kind Classify(TypeSpec spec, string projected, int depth)
+        {
+            if (depth > 8)
+                return OpenKind;
+            while (spec is NamedTypeSpec { Name: "Swift.Optional", GenericParameters.Count: 1 } optional)
+                spec = optional.GenericParameters[0];
+            if (spec is not NamedTypeSpec named || named.IsProtocolList || named.IsAny
+                || named.Name.Contains("τ_", StringComparison.Ordinal) || !named.Name.Contains('.'))
+                return OpenKind;
+
+            var name = named.Name;
+            if (named.GenericParameters.Count > 0)
+            {
+                if ((name is "Swift.Array" or "Swift.Set" && named.GenericParameters.Count == 1)
+                    || (name is "Swift.Dictionary" && named.GenericParameters.Count == 2))
+                {
+                    return new Kind(Tag.Collection, name,
+                        Elements: named.GenericParameters.Select(p => Of(p, projected, depth + 1)).ToList());
+                }
+                return OpenKind;
+            }
+            if (NumericNames.Contains(name))
+                return new Kind(Tag.Numeric, name);
+            if (name == "Swift.Bool")
+                return new Kind(Tag.Bool, name);
+            if (name == "Swift.String")
+                return new Kind(Tag.String, name);
+
+            if (!typeDatabase.TryGetTypeRecord(SwiftTypeName.FromModuleQualifiedName(name), out var record))
+                return OpenKind;
+            if (record.Kind is TypeRecordKind.Protocol or TypeRecordKind.Existential)
+                return OpenKind;
+            var flags = record.Flags;
+            if ((flags & (TypeRecordFlags.SimpleEnum | TypeRecordFlags.OptionSet | TypeRecordFlags.AppleTypedEnum)) != 0)
+                return new Kind(Tag.Enum, name, Record: record);
+            if ((flags & (TypeRecordFlags.ObjCBridged | TypeRecordFlags.ObjCBridgeable | TypeRecordFlags.ObjCRooted)) != 0)
+                return new Kind(Tag.ObjCClass, (record.NativeTypeName ?? record.CSharpTypeName).FullyQualifiedName, Record: record);
+            if ((flags & (TypeRecordFlags.Unemittable | TypeRecordFlags.AbsentAppleProjection)) != 0)
+                return OpenKind;
+            switch (record.Kind)
+            {
+                case TypeRecordKind.Class:
+                    return Lineage(record) is { } lineage ? new Kind(Tag.SwiftClass, name, lineage, Record: record) : OpenKind;
+                case TypeRecordKind.Struct or TypeRecordKind.Enum:
+                    // A projection the runtime supplies (Swift.CGRect) may declare conversions from
+                    // platform or primitive types; one the generator writes declares none.
+                    return string.Equals(record.EffectiveManagedProjection.Namespace, "Swift", StringComparison.Ordinal)
+                        || string.IsNullOrEmpty(record.EffectiveManagedProjection.Namespace)
+                        || record.EffectiveManagedProjection.Namespace.StartsWith("System", StringComparison.Ordinal)
+                        ? new Kind(Tag.RuntimeValue, name, Record: record)
+                        : new Kind(Tag.Value, name, Record: record);
+                default:
+                    return OpenKind;
+            }
+        }
+
+        /// <summary>
+        /// The class and every superclass, when the whole chain is pure Swift and in the database;
+        /// null when any link is missing or Objective-C rooted.
+        /// </summary>
+        private IReadOnlySet<string>? Lineage(TypeRecord record)
+        {
+            var lineage = new HashSet<string>(StringComparer.Ordinal) { record.SwiftTypeName.ModuleQualifiedName };
+            var current = record;
+            while (current.SuperclassTypeName is { } super)
+            {
+                if (!lineage.Add(super.ModuleQualifiedName) || lineage.Count > 64)
+                    return null;
+                if (!typeDatabase.TryGetTypeRecord(super, out var next) || next.Kind != TypeRecordKind.Class
+                    || (next.Flags & (TypeRecordFlags.ObjCBridged | TypeRecordFlags.ObjCRooted)) != 0)
+                    return null;
+                current = next;
+            }
+            return lineage;
+        }
+
+        /// <summary>
+        /// True when <paramref name="projected"/> names one of the record's C# types as a whole
+        /// type name (not as a prefix or suffix of a longer one).
+        /// </summary>
+        private static bool NamesRecordType(string projected, TypeRecord record)
+        {
+            foreach (var candidate in new[] { record.EffectiveManagedProjection, record.CSharpTypeName, record.NativeTypeName })
+            {
+                if (candidate?.FullyQualifiedName is not { Length: > 0 } name)
+                    continue;
+                for (int at = projected.IndexOf(name, StringComparison.Ordinal); at >= 0;
+                     at = projected.IndexOf(name, at + 1, StringComparison.Ordinal))
+                {
+                    bool startOk = at == 0 || projected[at - 1] is '<' or ',' or ' ' or ':' or '(';
+                    int end = at + name.Length;
+                    bool endOk = end == projected.Length || projected[end] is '>' or ',' or '?' or '[' or ' ' or ')';
+                    if (startOk && endOk)
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        public static bool Disjoint(Kind x, Kind y)
+        {
+            if (x.Tag == Tag.Open || y.Tag == Tag.Open)
+                return false;
+            if (x.Tag == Tag.Collection || y.Tag == Tag.Collection)
+            {
+                if (x.Tag != y.Tag)
+                {
+                    // The generator implements a collection interface only on a generic struct's
+                    // projection (CollectionProjectionEmitter), never on a class, an enum or a
+                    // non-generic value type, and a primitive implements none. A string is a
+                    // sequence of characters, and an Objective-C or runtime type may be enumerable.
+                    var other = x.Tag == Tag.Collection ? y.Tag : x.Tag;
+                    return other is Tag.Numeric or Tag.Bool or Tag.Enum or Tag.Value or Tag.SwiftClass;
+                }
+                if (x.Elements!.Count != y.Elements!.Count)
+                    return false;
+                for (int i = 0; i < x.Elements.Count; i++)
+                {
+                    if (Disjoint(x.Elements[i], y.Elements[i]))
+                        return true;
+                }
+                return false;
+            }
+            if (x.Tag == y.Tag)
+            {
+                return x.Tag switch
+                {
+                    Tag.Value => !string.Equals(x.Identity, y.Identity, StringComparison.Ordinal),
+                    Tag.SwiftClass => !x.Lineage!.Contains(y.Identity) && !y.Lineage!.Contains(x.Identity),
+                    // Numeric constants convert across the family; two enums share the constant 0;
+                    // runtime types may share a conversion source; Objective-C hierarchies are open.
+                    _ => false,
+                };
+            }
+            // The constant 0 converts to every numeric type and every enum.
+            if (x.Tag is Tag.Numeric or Tag.Enum && y.Tag is Tag.Numeric or Tag.Enum)
+                return false;
+            // An Objective-C class or a runtime value type may take a primitive or a string
+            // through a conversion it declares (NSNumber, NSString, SwiftString).
+            if ((x.Tag is Tag.ObjCClass or Tag.RuntimeValue && y.Tag is Tag.Numeric or Tag.Bool or Tag.String)
+                || (y.Tag is Tag.ObjCClass or Tag.RuntimeValue && x.Tag is Tag.Numeric or Tag.Bool or Tag.String))
+                return false;
+            return true;
+        }
     }
 
     private enum ClosedFamily { None, Numeric, Bool, String, Array, PlainNamed }
@@ -299,6 +602,23 @@ internal static class OverloadAmbiguityGuard
     /// <c>CancellationToken cancellationToken = default</c> — after all of them.
     /// </summary>
     internal static int CountOptionalTail(MethodDecl decl, ITypeDatabase typeDatabase)
+    {
+        int optional = CountNaturalOptionalTail(decl, typeDatabase);
+        int floor = OverloadDefaultFloor.RequiredFloor(decl, typeDatabase);
+        if (floor == 0)
+            return optional;
+        int arity = decl.IsAccessor ? 0 : decl.CSSignature.Skip(1)
+            .Count(a => !DefaultParameterOverloadEmitter.IsDebugParameter(a) && !a.SwiftTypeSpec.IsEmptyTuple);
+        // The floor never reaches the CancellationToken, which stays optional.
+        int asyncTail = decl.IsAsync ? 1 : 0;
+        return Math.Min(optional, Math.Max(asyncTail, arity + asyncTail - floor));
+    }
+
+    /// <summary>
+    /// <see cref="CountOptionalTail"/> before <see cref="OverloadDefaultFloor"/> makes any of an
+    /// overlapping member's defaults required: the tail the Swift defaults alone would give.
+    /// </summary>
+    internal static int CountNaturalOptionalTail(MethodDecl decl, ITypeDatabase typeDatabase)
     {
         int optional = decl.IsAsync ? 1 : 0;
 

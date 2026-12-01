@@ -96,6 +96,41 @@ input must be a `Sequence` of samples. `PinnedUrlOrSequenceSession(NSUrl)` and t
 additions, and `PinnedOverloadScopesTests` checks that both run the `URL` initializer. C# has no
 generic constructors, so the generic initializer adds one `Unsupported` skip marker.
 
+### Overload sets whose optional tails overlapped
+
+Two same-named members whose C# optional tails cover the same leading parameters tie a call that
+stops inside both tails (CS0121), and an async member's trailing `CancellationToken` is such a
+tail. Swift resolves the same call to the declaration needing fewer defaults, so the generator now
+makes the longer member's overlapping defaults required in C# (`OverloadDefaultFloor`); equal-arity
+members, which Swift also rejects, both require the diverging argument. Only the C# `= value` is
+dropped: the metadata signature is unchanged (binary compatible) and Swift still applies its
+default. Positional calls that stop inside the overlap were ambiguous before and now bind the
+shorter member. A call that reached the longer member by naming a later argument and skipping an
+overlapping one (`picker.Pick(1, offset: 4)`) compiled before and now has to pass the skipped
+argument too; that is the source change accepted here.
+
+| Member | Change | Engines affected | Disposition |
+|---|---|---|---|
+| `OverlapPicker.Pick(int, int, int)` | `scale` is required; `offset = 5` stays | none | intended (source change, accepted for this release) |
+| `OverlapPicker.ReadAsync(int, int, CancellationToken)` | `retries` is required | none | intended |
+| `OverlapPicker.ObserveAsync(int, Action<int>?, CancellationToken)` | `onEvent` is required | none | intended |
+| `OverlapPicker.Blend(int, int)`, `OverlapPicker.Blend(int, string)` | the second parameter is required in both | none | intended |
+| `OverlapCounter(int, int, int)` | `step` is required; `limit = 10` stays | none | intended |
+| `Functions.OverlapJoin(string, string, string)` | `separator` is required; `tail = "end"` stays | none | intended |
+
+All six come from the fixture `Parameters/OverlappingDefaults.swift`, added with the change; no
+other BindingTests member's defaults moved, and since none of the six was ever shipped they are not
+counted in the totals below (the generated C# and Swift differ from the previous
+generator only in that fixture's types, `PipelineLikeNonisolatedInit` and the wrapper identity).
+The same fixture and `OverlappingDefaultTests` cover two neighbouring gains, both additions: a
+trimmed initializer beside a same-arity initializer of an unrelated named type
+(`OverlapCanvas(OverlapModel)`, `OverlapCanvas(IReadOnlySet<OverlapTone>)`), which the
+constructor collision check now separates by the resolved Swift types, and a trim ladder whose
+declined trims no longer use up the per-member overload cap (`OverlapLadder.Tune(int,
+OverlapStep)`). `PipelineLikeNonisolatedInit()` and `PipelineLikeNonisolatedInit(NonisolatedInitConfig)`
+are additions too: the trims of a `nonisolated` initializer on a custom-global-actor class. The
+Apple framework bindings were not regenerated for this change, so their rows are not measured here.
+
 ## SwiftBindings.Runtime
 
 `nuke pack --version 0.21.0-dev` diffs the Runtime against `SwiftBindings.Runtime 0.20.2` from

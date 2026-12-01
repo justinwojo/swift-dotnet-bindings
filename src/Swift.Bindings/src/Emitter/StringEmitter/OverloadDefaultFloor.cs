@@ -1,0 +1,254 @@
+// Copyright (c) 2026 Justin Wojciechowski.
+// Licensed under the MIT License.
+
+using System.Runtime.CompilerServices;
+
+namespace BindingsGeneration;
+
+/// <summary>
+/// Keeps the C# optional tails of one overload set from overlapping, so no consumer call binds two
+/// emitted members equally well (CS0121).
+///
+/// <para>A member's projected signature keeps a Swift default as a C# optional parameter when the
+/// default sits in the trailing run of C#-expressible defaults, and an async member always ends in an
+/// optional <c>CancellationToken</c>. Two same-named members that agree on a leading run of parameter
+/// types and both let a caller stop inside it tie for that call: C# prefers a candidate whose every
+/// parameter has an argument, and neither has one. <see cref="OverloadAmbiguityGuard.AreAmbiguous"/>
+/// decides that tie; this class answers it for the PRIMARY members, which reserve their signatures
+/// unconditionally and are never checked against each other otherwise.</para>
+///
+/// <para>The answer follows Swift, which resolves such a call to the declaration that needs fewer
+/// defaults: the longer member's defaults that overlap the shorter one become required in C#, so
+/// the shorter member keeps the short call and the longer one is reached by passing its extra
+/// argument. The Swift default still applies on the Swift side; only the C# <c>= value</c> is dropped,
+/// which changes no member's metadata signature (binary compatible). Two members of equal arity are
+/// ambiguous in Swift too, so both lose the overlapping defaults. The synthetic
+/// <c>CancellationToken</c> is never made required.</para>
+///
+/// <para>The set is one scope's emitting members: a type body's methods and initializers, or a
+/// module's free functions. A member is grouped under the C# name it emits as (the overload-name
+/// disambiguation; an initializer's constructor, or the static <c>CreateWith…</c> or
+/// <c>CreateAsync</c> factory it becomes, which shares the namespace of the methods; a failable
+/// initializer's <c>TryCreate</c> lane, whose trailing <c>out</c> keeps it apart), and dropped from
+/// the set when the member validation pipeline skips it, so a sibling that never emits does not cost
+/// a member its defaults. A position passed by <c>ref</c> differs from the same type passed by value,
+/// and a closure tombstone's parameters are all required. A declaration that is not one of its
+/// scope's own members (a trimmed or specialized clone) has no floor: the overload producers check
+/// their own candidates against the reserved set.</para>
+///
+/// <para>The floors are computed once per scope and emission attempt: a recovery retry can deny a
+/// member the previous attempt emitted, and its siblings then keep their defaults.</para>
+/// </summary>
+internal static class OverloadDefaultFloor
+{
+    // Keyed by the emission attempt (a recovery retry renders with a new poison list, so the emitting
+    // set can change) or, outside the recovery loop, by the type database; then by scope.
+    private static readonly ConditionalWeakTable<object, ConditionalWeakTable<object, Dictionary<MethodDecl, int>>> _cache = new();
+
+    [ThreadStatic]
+    private static HashSet<object>? _computing;
+
+    /// <summary>
+    /// How many leading projected parameters of <paramref name="decl"/> must be required in C#, at
+    /// least: zero when no sibling overlaps it. A parameter before this index never carries a C#
+    /// default, whatever its Swift default maps to.
+    /// </summary>
+    internal static int RequiredFloor(MethodDecl decl, ITypeDatabase typeDatabase)
+    {
+        if (decl.IsAccessor || decl.IsSubscriptAccessor)
+            return 0;
+        object? scope = decl.ParentDecl switch
+        {
+            ProtocolDecl => null,
+            TypeDecl type => type,
+            ModuleDecl module => module,
+            null => decl.ModuleDecl,
+            _ => null,
+        };
+        if (scope == null)
+            return 0;
+
+        // Validating a sibling can build its signature, which asks for its floor in the same scope.
+        // That inner question is answered from the natural tails (no floor), which is what the scope
+        // computation itself reads.
+        _computing ??= new HashSet<object>(ReferenceEqualityComparer.Instance);
+        if (_computing.Contains(scope))
+            return 0;
+        var perScope = _cache.GetValue((object?)EmissionAttempt.Current ?? typeDatabase, _ => new());
+        if (!perScope.TryGetValue(scope, out var floors))
+        {
+            _computing.Add(scope);
+            try
+            {
+                floors = Compute(scope, typeDatabase);
+            }
+            finally
+            {
+                _computing.Remove(scope);
+            }
+            floors = perScope.GetValue(scope, _ => floors);
+        }
+        return floors.TryGetValue(decl, out var floor) ? floor : 0;
+    }
+
+    private static Dictionary<MethodDecl, int> Compute(object scope, ITypeDatabase typeDatabase)
+    {
+        var floors = new Dictionary<MethodDecl, int>(ReferenceEqualityComparer.Instance);
+        IReadOnlyList<MethodDecl> members = scope switch
+        {
+            TypeDecl type => type.Methods,
+            ModuleDecl module => module.Methods,
+            _ => Array.Empty<MethodDecl>(),
+        };
+        var pipeline = new MemberValidationPipeline(typeDatabase);
+
+        // The emitting partition the scope's member walk dedups over: validation-passed, then
+        // primary-signature-deduped.
+        var emitting = new List<(MethodDecl Decl, bool IsTombstone)>();
+        var primarySeen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var member in members)
+        {
+            var (willEmit, isTombstone) = BaseHandler.ClassifyOverridePrePassEmission(member, pipeline, null, typeDatabase);
+            if (!willEmit)
+                continue;
+            if (!primarySeen.Add(BaseHandler.GetMethodSignatureKey(member, typeDatabase, null)))
+                continue;
+            emitting.Add((member, isTombstone));
+        }
+        var freeFunctionNames = scope is ModuleDecl ? FreeFunctionOverloadNames(emitting, typeDatabase) : null;
+
+        var shapes = new List<(MethodDecl Decl, OverloadAmbiguityGuard.OverloadShape Shape, int Ceiling)>();
+        foreach (var (member, isTombstone) in emitting)
+        {
+            if (member.IsAccessor || member.IsSubscriptAccessor || member.IsModuleInternal)
+                continue;
+            var nameOverride = NameOverride(member, typeDatabase, freeFunctionNames, out bool refused);
+            if (refused)
+                continue;
+            var key = BaseHandler.GetProjectedCSharpMethodKey(member, typeDatabase, null, siblingPropertyNames: null,
+                treatAsClosureTombstone: isTombstone, nameOverride: nameOverride);
+            var natural = OverloadAmbiguityGuard.ParseKey(key, int.MaxValue);
+            if (EmittedName(member, natural.Name, typeDatabase) is not { } name)
+                continue;
+            int arity = natural.ParameterTypes.Count;
+            // A tombstone emits every parameter required.
+            int required = isTombstone
+                ? arity
+                : Math.Max(0, arity - OverloadAmbiguityGuard.CountNaturalOptionalTail(member, typeDatabase));
+            // The highest floor a member can take: every position but the CancellationToken.
+            int ceiling = member.IsAsync ? Math.Max(0, arity - 1) : arity;
+            // A member with no optional tail still takes part: it can be the shorter side of a pair.
+            shapes.Add((member, new OverloadAmbiguityGuard.OverloadShape(
+                name, WithPassingModifiers(member, natural.ParameterTypes), Math.Min(required, arity)), ceiling));
+        }
+
+        // Raise floors until no pair is ambiguous. Raising a member's floor only narrows the calls it
+        // takes, so a pair found unambiguous stays so and one pass settles every pair.
+        var requiredCounts = shapes.Select(s => s.Shape.RequiredCount).ToArray();
+        for (int i = 0; i < shapes.Count; i++)
+        {
+            for (int j = i + 1; j < shapes.Count; j++)
+            {
+                var a = shapes[i].Shape with { RequiredCount = requiredCounts[i] };
+                var b = shapes[j].Shape with { RequiredCount = requiredCounts[j] };
+                if (!OverloadAmbiguityGuard.AreAmbiguous(a, b))
+                    continue;
+                int n = a.ParameterTypes.Count, m = b.ParameterTypes.Count;
+                int prefix = OverloadAmbiguityGuard.SharedPrefixLength(a.ParameterTypes, b.ParameterTypes);
+                int tieCeiling = Math.Min(prefix, Math.Min(n, m) - 1);
+                // The longer member gives up its overlap; equal arity gives up both.
+                if (n >= m)
+                    requiredCounts[i] = Math.Max(requiredCounts[i], Math.Min(tieCeiling + 1, shapes[i].Ceiling));
+                if (m >= n)
+                    requiredCounts[j] = Math.Max(requiredCounts[j], Math.Min(tieCeiling + 1, shapes[j].Ceiling));
+            }
+        }
+
+        for (int i = 0; i < shapes.Count; i++)
+        {
+            if (requiredCounts[i] > shapes[i].Shape.RequiredCount)
+                floors[shapes[i].Decl] = requiredCounts[i];
+        }
+        return floors;
+    }
+
+    /// <summary>
+    /// The C# member name a declaration emits as, keyed so that only members C# resolves together
+    /// share it: a method's disambiguated name; an initializer's constructor; the static factory a
+    /// label-colliding initializer (<c>CreateWith…</c>) or an async one (<c>CreateAsync</c>) becomes,
+    /// under the same name as a method that emits it; a failable initializer's <c>TryCreate</c> lane,
+    /// whose trailing <c>out</c> parameter no method shares. Null when the member is not grouped.
+    /// </summary>
+    private static string? EmittedName(MethodDecl member, string keyName, ITypeDatabase typeDatabase)
+    {
+        if (!member.IsConstructor)
+            return keyName;
+        switch (DefaultParameterOverloadEmitter.InitializerMemberKind(member))
+        {
+            case DefaultParameterOverloadEmitter.InitializerKind.AsyncFactory:
+                return member.ParentDecl is TypeDecl ? NameProvider.GetMethodName("createAsync", null) : null;
+            case DefaultParameterOverloadEmitter.InitializerKind.FailableFactory:
+                return ".TryCreate";
+            default:
+                return member.ParentDecl is TypeDecl && OverloadNameDisambiguator.ForConstructor(member, typeDatabase) is { } factory
+                    ? factory.FactoryName
+                    : ".ctor";
+        }
+    }
+
+    /// <summary>
+    /// The key's parameter types with <c>ref</c> on the positions a Swift <c>inout</c> parameter
+    /// fills: an argument passed by value is no argument for a <c>ref</c> parameter.
+    /// </summary>
+    private static IReadOnlyList<string> WithPassingModifiers(MethodDecl member, IReadOnlyList<string> types)
+    {
+        var inout = member.CSSignature.Skip(1)
+            .Where(a => !DefaultParameterOverloadEmitter.IsDebugParameter(a) && !a.SwiftTypeSpec.IsEmptyTuple)
+            .Select(a => a.IsInOut)
+            .ToList();
+        if (!inout.Contains(true) || inout.Count > types.Count)
+            return types;
+        return types.Select((t, i) => i < inout.Count && inout[i] ? "ref " + t : t).ToList();
+    }
+
+    private static string? NameOverride(MethodDecl member, ITypeDatabase typeDatabase,
+        IReadOnlyDictionary<MethodDecl, OverloadNameAssignment>? freeFunctionNames, out bool refused)
+    {
+        refused = false;
+        if (member.IsConstructor)
+            return null;
+        OverloadNameAssignment assignment;
+        if (member.ParentDecl is TypeDecl)
+            assignment = OverloadNameDisambiguator.ForMethod(member, typeDatabase);
+        else if (freeFunctionNames != null)
+            assignment = freeFunctionNames.GetValueOrDefault(member, OverloadNameAssignment.Natural);
+        else
+            return null;
+        refused = assignment.IsRefused;
+        return refused ? null : assignment.NameInput;
+    }
+
+    /// <summary>
+    /// The overload names a module's free functions emit under, resolved over the same emitting
+    /// partition and with the same key builder the module's free-function walk uses.
+    /// </summary>
+    private static Dictionary<MethodDecl, OverloadNameAssignment> FreeFunctionOverloadNames(
+        IReadOnlyList<(MethodDecl Decl, bool IsTombstone)> emitting, ITypeDatabase typeDatabase)
+    {
+        var tombstone = new Dictionary<MethodDecl, bool>(ReferenceEqualityComparer.Instance);
+        var keyed = new List<(MethodDecl, string)>(emitting.Count);
+        foreach (var (decl, isTombstone) in emitting)
+        {
+            tombstone[decl] = isTombstone;
+            keyed.Add((decl, BaseHandler.GetProjectedCSharpMethodKey(decl, typeDatabase, null,
+                siblingPropertyNames: null, treatAsClosureTombstone: isTombstone)));
+        }
+        return OverloadNameDisambiguator.Resolve(
+            keyed,
+            (decl, nameOverride) => BaseHandler.GetProjectedCSharpMethodKey(decl, typeDatabase, null,
+                siblingPropertyNames: null,
+                treatAsClosureTombstone: tombstone.GetValueOrDefault(decl),
+                nameOverride: nameOverride),
+            decl => NameProvider.GetPublicMethodName(PublicMethodNameContext.ForMethod(decl, siblingPropertyNames: null)));
+    }
+}
