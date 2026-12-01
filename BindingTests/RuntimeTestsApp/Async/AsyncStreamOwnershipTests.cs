@@ -8,12 +8,13 @@ using SwiftBindingsTestLib;
 namespace RuntimeTestsApp.Async;
 
 /// <summary>
-/// Ownership regression coverage for <c>SwiftAsyncStream&lt;T&gt;.OnElement</c>. The Swift wrapper
-/// passes each element through <c>withUnsafePointer(to: element)</c> — a BORROWED pointer valid only
-/// for the callback — while the Swift <c>for await</c> loop still owns its own <c>+1</c> on the element
-/// until the iteration ends. The element escapes via the C# channel, so <c>OnElement</c> must copy out
-/// an INDEPENDENT reference during the callback (via <c>SwiftMarshal.ExtractCopiedValue</c>), not alias
-/// or bitwise-move the borrowed slot.
+/// Ownership regression coverage for <c>SwiftPullAsyncStream&lt;T&gt;.DeliverElement</c>. The Swift
+/// pull step passes each element through <c>withUnsafePointer(to: element)</c> — a BORROWED pointer
+/// valid only for the callback — and drops its own <c>+1</c> on the element when the step returns.
+/// The element escapes into <c>Current</c>, so <c>DeliverElement</c> must copy out an INDEPENDENT
+/// reference during the callback (via <c>SwiftMarshal.ExtractCopiedValue</c>), not alias or
+/// bitwise-move the borrowed slot. The last four tests cover the native state each enumeration
+/// holds: one handle per pending step and one Swift iterator per open enumerator.
 ///
 /// Each fixture drives one of the three ownership shapes the borrowed-slot escape used to break:
 /// <list type="bullet">
@@ -48,7 +49,7 @@ public class AsyncStreamOwnershipTests : TestBase
     }
 
     /// <summary>
-    /// Class element: <c>OnElement</c> must dereference the borrowed slot to the object pointer and take
+    /// Class element: <c>DeliverElement</c> must dereference the borrowed slot to the object pointer and take
     /// an independent <c>Arc.Retain</c>. Reading <c>.Tag</c> off each drained wrapper asserts the handle
     /// is the real object (not the slot address); the post-drain live-count of zero asserts the retain is
     /// balanced by the wrapper's dispose with no leak and no over-release.
@@ -77,7 +78,7 @@ public class AsyncStreamOwnershipTests : TestBase
     }
 
     /// <summary>
-    /// Non-frozen struct element (ADOPT/SafeHandle): <c>OnElement</c> must copy into an independent
+    /// Non-frozen struct element (ADOPT/SafeHandle): <c>DeliverElement</c> must copy into an independent
     /// buffer the wrapper adopts, never the borrowed slot the Swift closure frees on return. Reading
     /// <c>.Value</c> exercises the adopted buffer; the post-drain live-count of zero asserts the embedded
     /// <c>TrackedRef</c> is released exactly once (a borrowed-slot adopt would UAF or double-free).
@@ -105,7 +106,7 @@ public class AsyncStreamOwnershipTests : TestBase
     }
 
     /// <summary>
-    /// Large heap-backed String element (move-on-construction): <c>OnElement</c> must take a
+    /// Large heap-backed String element (move-on-construction): <c>DeliverElement</c> must take a
     /// value-witness <c>+1</c> before the bitwise move so the borrowed storage is not double-released.
     /// The strings exceed the 15-byte small-string inline limit, forcing heap storage with real ARC —
     /// small inline strings have no storage to over-release and would hide the bug. Correct round-trip
@@ -145,75 +146,44 @@ public class AsyncStreamOwnershipTests : TestBase
     }
 
     /// <summary>
-    /// Context-handle lifetime regression (Defect I). <c>GetContext</c> pins the
-    /// <c>SwiftAsyncStream&lt;T&gt;</c> with a STRONG <see cref="System.Runtime.InteropServices.GCHandle"/>
-    /// so Swift can resolve it across callbacks — that handle is the instance's only managed root while
-    /// the producer runs. The completion callback (the last Swift→C# callback) must free it; otherwise the
-    /// handle roots the instance forever and a consumer that drains via <c>await foreach</c> (which disposes
-    /// only the generated enumerator, never <c>SwiftAsyncStream.Dispose</c>) leaks one stream per property
-    /// read. Pre-fix the handle was freed only in <c>Dispose</c>, so a fully-drained never-disposed stream
-    /// kept its handle allocated forever; post-fix <c>Complete</c> frees it.
-    ///
-    /// The assertion reads the handle's allocation state directly (<c>IsContextHandleAllocated</c>) rather
-    /// than GC collectability of a WeakReference: Mono's conservative stack scan on the simulator can pin a
-    /// fully-drained instance via a stale register/stack reference, so collectability is an unreliable proxy
-    /// for handle-freedom even when the runtime has correctly freed the handle. The deterministic probe
-    /// observes the exact invariant — handle freed at completion — with no GC dependency.
+    /// Native-state lifetime on a full drain. Each <c>MoveNextAsync</c> holds one step handle until its
+    /// Swift callback runs, and each enumeration holds one Swift iterator box until its enumerator is
+    /// disposed. <c>await foreach</c> disposes the enumerator, so after a drain both counts are back
+    /// where they started: no step handle and no iterator outlives the enumeration that made it.
     /// </summary>
-    public async Task TestAsyncStreamContextHandleFreedAfterDrain_NoLeak()
+    public async Task TestAsyncStreamDrainReleasesEveryStepAndIterator_NoLeak()
     {
         using var source = new AsyncValueSource();
+        int steps = SwiftPullAsyncStream.LiveStepCount;
+        int iterators = SwiftPullAsyncStream.LiveIteratorCount;
 
-        // Read the property once and hold the concrete instance for the whole test so the assertion can
-        // observe its handle state. await foreach disposes only the generated enumerator (running
-        // SignalProducerStop, which does NOT free the context handle), never the stream itself — so the
-        // ONLY path that can free the handle here is the completion callback.
-        var stream = (SwiftAsyncStream<int>)source.Counts;
-
-        long sum = await WithTimeout(DrainCounts(stream), DefaultAsyncTimeout);
+        long sum = await WithTimeout(DrainCounts(source.Counts), DefaultAsyncTimeout);
         AssertEqual(60L, sum, "AsyncStream<Int32> Counts must drain 10+20+30 = 60");
 
-        // Complete() completes the channel (unblocking our await-foreach) and THEN frees the handle, both
-        // on the Swift executor thread — so the free is concurrent with the consumer's resumption. Poll
-        // the handle's allocation state on a bounded budget: the expected case settles within an iteration
-        // or two, while a genuine leak (the pre-fix shape — freed only in Dispose, never called by
-        // await-foreach) exhausts the budget with the handle still allocated.
-        for (int attempt = 0; attempt < 200 && stream.IsContextHandleAllocated; attempt++)
-        {
-            await Task.Delay(10);
-        }
-
-        AssertFalse(stream.IsContextHandleAllocated,
-            "completion must free the rooting GCHandle so a fully-drained, never-disposed SwiftAsyncStream " +
-            "is not leaked (await-foreach disposes only the enumerator, never SwiftAsyncStream.Dispose — " +
-            "pre-fix the handle was freed only in Dispose, rooting one stream per property read)");
-        TestLogger.Info("AsyncStream context handle freed at completion on a fully-drained, never-disposed stream (no await-foreach leak)");
+        AssertEqual(iterators, SwiftPullAsyncStream.LiveIteratorCount,
+            "await foreach disposes the enumerator, which must release its Swift iterator");
+        await WaitForStepCount(steps, "every pull step of a drained stream must free its handle");
+        TestLogger.Info("AsyncStream drain: every pull step and the Swift iterator released (no leak)");
     }
 
     /// <summary>
-    /// Context-handle lifetime on the PRODUCER-THREW fault path (Defect I redesign). A throwing stream's
-    /// <c>finish(throwing:)</c> routes through the producer-error callback → <c>FaultChannel</c>, which
-    /// deliberately does NOT free the rooting handle (it is reachable mid-stream). The Swift wrapper
-    /// always invokes <c>completionCallback</c> after its <c>do/catch</c> even on a fault, so the trailing
-    /// completion is what frees the handle. This extends the deterministic
-    /// <see cref="SwiftAsyncStream{T}.IsContextHandleAllocated"/> probe to the faulted path: a stream that
-    /// rethrows at the boundary must still free its context handle, not leak it.
+    /// Native-state lifetime on the producer-threw path. A throwing stream's <c>finish(throwing:)</c>
+    /// reaches the step as the error callback, which faults that step and frees its handle; the
+    /// enumerator disposed by the unwinding <c>await foreach</c> releases the iterator.
     /// </summary>
-    public async Task TestThrowingStreamContextHandleFreedAfterFault_NoLeak()
+    public async Task TestThrowingStreamReleasesEveryStepAndIteratorAfterFault_NoLeak()
     {
         using var source = new ThrowingStreamSource();
-
-        // Hold the concrete instance so the assertion can observe its handle. await foreach disposes only
-        // the generated enumerator (SignalProducerStop — no free) and FaultChannel does not free either;
-        // the ONLY free here is the trailing completion callback.
-        var stream = (SwiftAsyncStream<int>)source.ThrowingEvents;
+        int steps = SwiftPullAsyncStream.LiveStepCount;
+        int iterators = SwiftPullAsyncStream.LiveIteratorCount;
 
         var collected = new List<int>();
+        bool threw = false;
         await WithTimeout(Task.Run(async () =>
         {
             try
             {
-                await foreach (var v in stream)
+                await foreach (var v in source.ThrowingEvents)
                 {
                     collected.Add(v);
                 }
@@ -221,51 +191,45 @@ public class AsyncStreamOwnershipTests : TestBase
             catch (global::Swift.Runtime.SwiftRuntimeException)
             {
                 // Expected — the Swift producer threw; the fault rethrows at the boundary.
+                threw = true;
             }
         }), DefaultAsyncTimeout);
 
         AssertEqual(3, collected.Count, "throwing stream must yield its 3 pre-fault elements");
-
-        for (int attempt = 0; attempt < 200 && stream.IsContextHandleAllocated; attempt++)
-        {
-            await Task.Delay(10);
-        }
-
-        AssertFalse(stream.IsContextHandleAllocated,
-            "the trailing completion callback must free the rooting GCHandle even on a producer-threw " +
-            "fault (FaultChannel does NOT free; Complete does) — a faulted stream must not leak its handle");
-        TestLogger.Info("Throwing stream context handle freed at completion after a producer-threw fault (no leak)");
+        AssertTrue(threw, "the producer's error must rethrow at the boundary");
+        AssertEqual(iterators, SwiftPullAsyncStream.LiveIteratorCount,
+            "the faulted enumeration's iterator must be released");
+        await WaitForStepCount(steps, "the faulted step must free its handle");
+        TestLogger.Info("Throwing stream: faulted step and iterator released (no leak)");
     }
 
     /// <summary>
-    /// Producer cancel (Defect I redesign) — element-count guard. A continuously-climbing Swift producer
-    /// must STOP producing when the consumer stops iterating (breaking the <c>await foreach</c> disposes
-    /// the enumerator → <c>SignalProducerStop</c> → registry task-cancel of the wrapper Task → the
-    /// fixture's <c>onTermination</c> cancels the producer). The proof is behavioural: <c>producedCount</c>
-    /// freezes after the stop, rather than climbing forever (channel-closed-but-producer-still-running).
+    /// Stopping the consumer stops the producer. Breaking out of the <c>await foreach</c> disposes the
+    /// enumerator, which releases the Swift iterator; that terminates the stream, and the fixture's
+    /// <c>onTermination</c> cancels its producer task. The proof is behavioural: <c>producedCount</c>
+    /// freezes after the stop rather than climbing forever.
     /// </summary>
     public async Task TestCancellableStreamCancelStopsClimbingProducer()
     {
         using var source = new CancellableStreamSource();
-        var stream = (SwiftAsyncStream<int>)source.ClimbingCounts;
 
         int consumed = 0;
         await WithTimeout(Task.Run(async () =>
         {
-            await foreach (var v in stream)
+            await foreach (var v in source.ClimbingCounts)
             {
                 consumed++;
                 if (consumed >= 3)
                 {
-                    break; // disposing the enumerator signals the producer to stop
+                    break; // disposing the enumerator releases the Swift iterator
                 }
             }
         }), DefaultAsyncTimeout);
 
         AssertEqual(3, consumed, "must consume 3 climbing elements before stopping the producer");
 
-        // Let the stop propagate (registry cancel → onTermination → producer Task cancel), then snapshot
-        // twice. A producer that ignored the stop would keep climbing across the two reads.
+        // Let the stop propagate (iterator release → onTermination → producer Task cancel), then
+        // snapshot twice. A producer that ignored the stop would keep climbing across the two reads.
         await Task.Delay(200);
         int first = source.ProducedCount;
         await Task.Delay(250);
@@ -278,42 +242,64 @@ public class AsyncStreamOwnershipTests : TestBase
     }
 
     /// <summary>
-    /// Producer cancel (Defect I redesign) — the registry-isolating leak guard. A producer that yields a
-    /// few elements then SUSPENDS INDEFINITELY parks the wrapper's <c>for await</c> with no next element
-    /// boundary; completing the channel cannot wake it. ONLY the cancellation registry (C# <c>Cancel()</c>
-    /// → <c>SBW_CancelTask</c> → wrapper Task cancel → the fixture's <c>onTermination</c>) drives the
-    /// producer to <c>finish()</c> and the wrapper to its completion callback, which frees the rooting
-    /// GCHandle. Pre-redesign this exact shape leaked one context handle (and instance) forever — so a
-    /// broken producer-cancel leaves the handle allocated and this goes red.
+    /// A <c>MoveNextAsync</c> parked on a producer that yields three elements and then suspends
+    /// indefinitely has nothing to wake it but its token. Cancelling the token cancels the Swift step
+    /// task through the cancellation registry; the step ends, its handle is freed, and the call throws
+    /// <see cref="OperationCanceledException"/>. A step that only a new element could finish would hold
+    /// its handle, and the enumeration's iterator, for as long as the producer stays parked.
     /// </summary>
-    public async Task TestSuspendedStreamContextHandleFreedAfterCancel_NoLeak()
+    public async Task TestSuspendedStreamStepFreedAfterCancel_NoLeak()
     {
         using var source = new CancellableStreamSource();
-        var stream = (SwiftAsyncStream<int>)source.SuspendingCounts;
+        int steps = SwiftPullAsyncStream.LiveStepCount;
+        int iterators = SwiftPullAsyncStream.LiveIteratorCount;
+        using var cts = new CancellationTokenSource();
+        var enumerator = source.SuspendingCounts.GetAsyncEnumerator(cts.Token);
+        bool cancelled = false;
+        try
+        {
+            for (int expected = 0; expected < 3; expected++)
+            {
+                AssertTrue(await WithTimeout(enumerator.MoveNextAsync().AsTask(), DefaultAsyncTimeout),
+                    $"element {expected} of the suspending producer");
+                AssertEqual(expected, enumerator.Current, $"element {expected} value");
+            }
 
-        // The wrapper produces into the unbounded channel without a consumer: it yields 3 then parks. No
-        // await foreach is needed — the rooting handle stays allocated while the producer is suspended.
-        for (int attempt = 0; attempt < 200 && source.ProducedCount < 3; attempt++)
+            var parked = enumerator.MoveNextAsync().AsTask();
+            await Task.Delay(100);
+            AssertFalse(parked.IsCompleted, "a producer parked with no next element leaves MoveNextAsync pending");
+            AssertEqual(steps + 1, SwiftPullAsyncStream.LiveStepCount, "the parked step holds one handle");
+
+            cts.Cancel();
+            try
+            {
+                await WithTimeout(parked, DefaultAsyncTimeout);
+            }
+            catch (OperationCanceledException)
+            {
+                cancelled = true;
+            }
+        }
+        finally
+        {
+            await enumerator.DisposeAsync();
+        }
+
+        AssertTrue(cancelled, "cancelling the token must end the parked MoveNextAsync with OperationCanceledException");
+        await WaitForStepCount(steps, "the cancelled step must free its handle");
+        AssertEqual(iterators, SwiftPullAsyncStream.LiveIteratorCount, "disposing the enumerator releases its iterator");
+        TestLogger.Info("Suspended stream: token cancel ended the parked step; step handle and iterator released (no leak)");
+    }
+
+    private async Task WaitForStepCount(int expected, string message)
+    {
+        // A step's handle is freed in the Swift callback that completes it, which can run just after
+        // the awaiting consumer resumes; settle on a bounded budget.
+        for (int attempt = 0; attempt < 200 && SwiftPullAsyncStream.LiveStepCount != expected; attempt++)
         {
             await Task.Delay(10);
         }
-        AssertEqual(3, source.ProducedCount, "suspending producer must yield 3 elements then park indefinitely");
-        AssertTrue(stream.IsContextHandleAllocated, "the rooting GCHandle is allocated while the producer is parked");
-
-        // Cancel must task-cancel the SUSPENDED producer via the registry so it reaches completion;
-        // channel-complete alone cannot wake a producer parked with no next element boundary.
-        stream.Cancel();
-
-        for (int attempt = 0; attempt < 200 && stream.IsContextHandleAllocated; attempt++)
-        {
-            await Task.Delay(10);
-        }
-
-        AssertFalse(stream.IsContextHandleAllocated,
-            "producer cancel must drive the suspended producer to its completion callback, freeing the " +
-            "rooting GCHandle; without it a parked producer never completes and the stream leaks one " +
-            "handle per read");
-        TestLogger.Info("Suspended stream: Cancel() woke the parked producer to completion; context handle freed (no leak)");
+        AssertEqual(expected, SwiftPullAsyncStream.LiveStepCount, message);
     }
 
     private static async Task<List<int>> DrainTrackedRefTagsAsync(TrackedRefStreamSource source)
@@ -338,10 +324,9 @@ public class AsyncStreamOwnershipTests : TestBase
         return collected;
     }
 
-    // Drains the concrete stream via await foreach — which disposes only the generated enumerator, never
-    // SwiftAsyncStream.Dispose — and returns the summed elements. Split out only so WithTimeout can wrap
-    // the drain Task; the test method keeps its own reference to the stream across the post-drain poll.
-    private static async Task<long> DrainCounts(SwiftAsyncStream<int> stream)
+    // Drains the stream via await foreach and returns the summed elements. Split out only so
+    // WithTimeout can wrap the drain Task.
+    private static async Task<long> DrainCounts(IAsyncEnumerable<int> stream)
     {
         long sum = 0;
         await foreach (var v in stream)

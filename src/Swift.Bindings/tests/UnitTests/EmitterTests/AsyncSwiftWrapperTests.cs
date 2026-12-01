@@ -1252,7 +1252,7 @@ public class AsyncSwiftWrapperTests
         var libraryPath = typeDatabase.AsyncLibraryName
             ?? typeDatabase.GetLibraryPath("TestModule");
 
-        AsyncStreamEmitter.EmitPInvokeDeclaration(csWriter, swiftWrapperName, libraryPath, false, isThrowing: false);
+        AsyncStreamEmitter.EmitPInvokeDeclaration(csWriter, swiftWrapperName, libraryPath, isStatic: false);
 
         var result = csOutput.ToString();
         Assert.Contains("TestModuleSwiftBindings", result);

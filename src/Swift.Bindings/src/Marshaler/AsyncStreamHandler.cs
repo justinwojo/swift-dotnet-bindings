@@ -212,7 +212,7 @@ public class AsyncStreamHandler
     ///   <item><c>Swift.Set&lt;T&gt;</c> → <c>IReadOnlySet&lt;T&gt;</c></item>
     ///   <item><c>Swift.Dictionary&lt;K, V&gt;</c> → <c>IReadOnlyDictionary&lt;K, V&gt;</c></item>
     /// </list>
-    /// The runtime channel type (<c>SwiftAsyncStream&lt;SwiftArray&lt;X&gt;&gt;</c>) is
+    /// The runtime stream type (<c>SwiftPullAsyncStream&lt;SwiftArray&lt;X&gt;&gt;</c>) is
     /// returnable as <c>IAsyncEnumerable&lt;IReadOnlyList&lt;X&gt;&gt;</c> via
     /// <c>IAsyncEnumerable&lt;out T&gt;</c> covariance and the inheritance
     /// <c>SwiftArray&lt;T&gt; : IReadOnlyList&lt;T&gt;</c>. See
@@ -249,11 +249,11 @@ public class AsyncStreamHandler
 
     /// <summary>
     /// Translates the element type to its C# equivalent for the internal
-    /// <c>SwiftAsyncStream&lt;T&gt;</c> channel storage. Preserves the runtime helper
+    /// <c>SwiftPullAsyncStream&lt;T&gt;</c> element storage. Preserves the runtime helper
     /// types (<c>SwiftArray&lt;T&gt;</c>, <c>SwiftSet&lt;T&gt;</c>,
-    /// <c>SwiftDictionary&lt;K, V&gt;</c>) because <see cref="SwiftAsyncStream{TElement}"/>'s
-    /// element callback uses <c>SwiftMarshal.MarshalFromSwift&lt;TElement&gt;</c>, which
-    /// requires the runtime container shape to deserialize the Swift payload.
+    /// <c>SwiftDictionary&lt;K, V&gt;</c>) because the stream's element delivery copies the
+    /// borrowed Swift payload through <c>SwiftMarshal</c>, which requires the runtime
+    /// container shape to deserialize it.
     /// </summary>
     private string TranslateInternalChannelElementTypeToCSharp(TypeSpec typeSpec)
     {
@@ -304,16 +304,28 @@ public class AsyncStreamHandler
     }
 
     /// <summary>
-    /// Gets the Swift wrapper function name for an AsyncStream property. It doubles as the
-    /// <c>@_cdecl</c> symbol the C# P/Invoke names, so it carries the <c>SBW_</c> wrapper prefix
-    /// that <see cref="BindingsGeneration.WrapperSymbolIntegrityGate"/> reconciles.
+    /// Gets the symbol of an AsyncStream property's open wrapper. It doubles as the Swift function
+    /// name and the <c>@_cdecl</c> symbol the C# P/Invoke names, so it carries the <c>SBW_</c>
+    /// wrapper prefix that <see cref="BindingsGeneration.WrapperSymbolIntegrityGate"/> reconciles.
     /// </summary>
+    /// <remarks>
+    /// Keyed by the module and the parent's full type path (<see cref="TypeScopedWrapperSymbol"/>),
+    /// not the parent's leaf name: two nested types sharing a leaf name, or two modules in one
+    /// wrapper library, would otherwise export one symbol for two properties.
+    /// </remarks>
     /// <param name="propertyDecl">The property declaration.</param>
     /// <returns>The Swift wrapper function name.</returns>
     public string GetSwiftWrapperFunctionName(PropertyDecl propertyDecl)
     {
-        var parentName = propertyDecl.ParentDecl is TypeDecl typeDecl ? typeDecl.Name : "Module";
-        return $"SBW_{parentName}_{propertyDecl.Name}_AsyncStream";
+        if (propertyDecl.ParentDecl is not TypeDecl typeDecl)
+            return $"SBW_StreamOpen_Module_{propertyDecl.Name}";
+        return TypeScopedWrapperSymbol.Build(
+            "SBW_StreamOpen",
+            typeDecl.SwiftTypeName.Module,
+            TypeScopedWrapperSymbol.TypePath(typeDecl),
+            propertyDecl.Name,
+            TypeScopedWrapperSymbol.PropertyDisambiguator(propertyDecl),
+            TypeScopedWrapperSymbol.IsSpellingShared(propertyDecl));
     }
 
     /// <summary>
@@ -334,9 +346,9 @@ public class AsyncStreamHandler
     }
 
     /// <summary>
-    /// Gets the C# element type name for the internal <c>SwiftAsyncStream&lt;T&gt;</c>
-    /// channel storage. Preserves runtime helper containers
-    /// (<c>SwiftArray&lt;T&gt;</c> etc.) because the channel's element callback uses
+    /// Gets the C# element type name for the internal <c>SwiftPullAsyncStream&lt;T&gt;</c>
+    /// element storage. Preserves runtime helper containers
+    /// (<c>SwiftArray&lt;T&gt;</c> etc.) because the stream's element callback uses
     /// <c>SwiftMarshal.MarshalFromSwift&lt;TElement&gt;</c>, which needs the runtime
     /// container shape to deserialize the Swift payload. See
     /// <see cref="TranslateInternalChannelElementTypeToCSharp"/>.

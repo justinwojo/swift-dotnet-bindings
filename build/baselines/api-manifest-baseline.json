@@ -29304,6 +29304,71 @@
     },
     {
       "module": "SwiftBindingsTestLib",
+      "signature": "PullStreamSource.BufferedStreamReady",
+      "symbol": "thunk_SwiftBindingsTestLib_adbdf943"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "PullStreamSource.Burst(int)",
+      "symbol": "thunk_SwiftBindingsTestLib_2d7381cb"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "PullStreamSource.Counted",
+      "symbol": "$s20SwiftBindingsTestLib16PullStreamSourceC7countedScSys5Int32VGvg"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "PullStreamSource.FinishBuffered()",
+      "symbol": "thunk_SwiftBindingsTestLib_c2dca097"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "PullStreamSource.FinishShared()",
+      "symbol": "thunk_SwiftBindingsTestLib_48e44d5b"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "PullStreamSource.LiveStreams",
+      "symbol": "thunk_SwiftBindingsTestLib_10b2cac4"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "PullStreamSource.NewestOnly",
+      "symbol": "$s20SwiftBindingsTestLib16PullStreamSourceC10newestOnlyScSys5Int32VGvg"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "PullStreamSource.Produced",
+      "symbol": "thunk_SwiftBindingsTestLib_075f8e3d"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "PullStreamSource.PullStreamSource()",
+      "symbol": "thunk_SwiftBindingsTestLib_dae722c7"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "PullStreamSource.PushShared(int)",
+      "symbol": "thunk_SwiftBindingsTestLib_9104ad12"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "PullStreamSource.Reads",
+      "symbol": "thunk_SwiftBindingsTestLib_9a5df4e5"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "PullStreamSource.Shared",
+      "symbol": "$s20SwiftBindingsTestLib16PullStreamSourceC6sharedScSys5Int32VGvg"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "PullStreamSource.Silent",
+      "symbol": "$s20SwiftBindingsTestLib16PullStreamSourceC6silentScSys5Int32VGvg"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
       "signature": "Puppy.GetDescribe()",
       "symbol": "SBW_SwiftBindingsTestLib_Puppy_describe_7CD189E2"
     },

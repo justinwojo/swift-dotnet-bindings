@@ -297,7 +297,7 @@ public class AsyncComplexTypeTests : TestBase
     #endregion
 
     #region AsyncStream<Int32> (primitive element type)
-    // Compiling the binding proves SwiftAsyncStream<int> accepts a primitive element type.
+    // Compiling the binding proves SwiftPullAsyncStream<int> accepts a primitive element type.
     // This case checks synchronous construction. AsyncStreamOwnershipTests drains Counts.
 
     public void TestAsyncValueSourceCreation()

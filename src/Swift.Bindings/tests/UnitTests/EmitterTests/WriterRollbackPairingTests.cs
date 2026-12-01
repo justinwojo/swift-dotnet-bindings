@@ -213,6 +213,7 @@ public class ModuleEmissionContextEpochTests
         { "TypedErrorExtractor", c => c.TryAddTypedErrorExtractor("Mod.MyError") },
         { "AsyncClosureSwiftWrapper", c => c.TryAddAsyncClosureSwiftWrapperKey("Mod:Int") },
         { "CancellationInfrastructure", c => c.CancellationInfrastructureEmitted = true },
+        { "StreamPullInfrastructure", c => c.StreamPullInfrastructureEmitted = true },
         { "ErrorDescInfrastructure", c => c.ErrorDescInfrastructureEmitted = true },
         { "ErrorRegistryHelperSwift", c => c.ErrorRegistryHelperEmittedSwift = true },
         // Per-type Swift singletons. Each is consulted as a dedup gate (`if (!TryAdd…) return;`)

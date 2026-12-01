@@ -263,11 +263,11 @@ public class PropertyHandlerTests
     }
 
     /// <summary>
-    /// The stream's producer call reads the receiver off this wrapper's own handle, which is then
+    /// The stream's open call reads the receiver off this wrapper's own handle, which is then
     /// its last use: the wrapper is held until that call has returned.
     /// </summary>
     [Fact]
-    public void Emit_AsyncStreamProperty_HoldsTheReceiverUntilTheProducerCallReturns()
+    public void Emit_AsyncStreamProperty_HoldsTheReceiverUntilTheOpenCallReturns()
     {
         var typeDatabase = CreateTypeDatabaseWithInt();
         var moduleDecl = CreateModuleDeclForEmission("TestModule");
@@ -285,7 +285,7 @@ public class PropertyHandlerTests
 
         var (csOutput, _) = EmitProperty(property, typeDatabase);
 
-        BorrowedOwnerAssert.HeldAfter(csOutput, "PInvoke_SBW_Feed_updates_AsyncStream((void*)", "this");
+        BorrowedOwnerAssert.HeldAfter(csOutput, "PInvoke_SBW_StreamOpen_TestModule_Feed_updates((void*)", "this");
     }
 
     [Fact]
@@ -308,20 +308,24 @@ public class PropertyHandlerTests
         var (csOutput, swiftOutput) = EmitProperty(property, typeDatabase);
 
         Assert.Contains("public IAsyncEnumerable<nint> Updates", csOutput);
-        Assert.Contains("private static unsafe byte updates_AsyncStream_OnElement", csOutput);
-        Assert.Contains("PInvoke_SBW_Feed_updates_AsyncStream", csOutput);
-        Assert.Contains("public func SBW_Feed_updates_AsyncStream", swiftOutput);
-        Assert.Contains("for await element in __self.updates", swiftOutput);
-        Assert.Contains("@_cdecl(", swiftOutput);
-        Assert.Contains("_ self_: Swift.UnsafeMutableRawPointer", swiftOutput);
+        Assert.Contains("return new global::Swift.SwiftPullAsyncStream<nint>(", csOutput);
+        Assert.Contains("private static unsafe void updates_AsyncStream_OnElement(void* elementPtr, long context)", csOutput);
+        Assert.Contains("PInvoke_SBW_StreamOpen_TestModule_Feed_updates", csOutput);
+        Assert.Contains("EntryPoint = \"SBW_StreamPullNext_TestModule\"", csOutput);
+        Assert.Contains("public func SBW_StreamOpen_TestModule_Feed_updates(_ self_: Swift.UnsafeMutableRawPointer)", swiftOutput);
+        Assert.Contains("return _sbwOpenStreamPull { __self.updates }", swiftOutput);
+        Assert.Contains("@_cdecl(\"SBW_StreamPullNext_TestModule\")", swiftOutput);
+        // The cancellation registry every pull step registers in.
+        Assert.Contains("_sbwRegisterTask", swiftOutput);
     }
 
     [Fact]
     public void Emit_AsyncStreamProperty_WrapperEntryPoint_IsVisibleToTheIntegrityGate()
     {
-        // The stream's @_cdecl pump is a wrapper entry point the C# side calls. If it is spelled
-        // outside the wrapper prefixes, the integrity gate cannot reconcile it, so a lost definition
-        // would ship and throw EntryPointNotFoundException when the consumer first iterates.
+        // The stream's @_cdecl open and step wrappers are entry points the C# side calls. If one is
+        // spelled outside the wrapper prefixes, the integrity gate cannot reconcile it, so a lost
+        // definition would ship and throw EntryPointNotFoundException when the consumer first
+        // iterates.
         var typeDatabase = CreateTypeDatabaseWithInt();
         typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
         var moduleDecl = CreateModuleDeclForEmission("TestModule");
@@ -338,11 +342,18 @@ public class PropertyHandlerTests
         };
 
         var (csOutput, swiftOutput) = EmitProperty(property, typeDatabase);
-        var entryPoint = System.Text.RegularExpressions.Regex
-            .Match(csOutput, "EntryPoint\\s*=\\s*\"([^\"]+_AsyncStream)\"").Groups[1].Value;
-        Assert.NotEqual("", entryPoint);
-        Assert.Contains($"@_cdecl(\"{entryPoint}\")", swiftOutput);
+        foreach (var family in new[] { "SBW_StreamOpen_", "SBW_StreamPullNext_" })
+        {
+            var entryPoint = System.Text.RegularExpressions.Regex
+                .Match(csOutput, $"EntryPoint\\s*=\\s*\"({family}[^\"]+)\"").Groups[1].Value;
+            Assert.NotEqual("", entryPoint);
+            Assert.Contains($"@_cdecl(\"{entryPoint}\")", swiftOutput);
+            AssertIntegrityGateSeesWithdrawal(csOutput, swiftOutput, entryPoint);
+        }
+    }
 
+    private static void AssertIntegrityGateSeesWithdrawal(string csOutput, string swiftOutput, string entryPoint)
+    {
         var dir = Path.Combine(Path.GetTempPath(), "sbw-asyncstream-gate-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         try

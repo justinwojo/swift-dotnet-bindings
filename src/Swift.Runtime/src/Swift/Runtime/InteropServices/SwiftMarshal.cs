@@ -1147,7 +1147,8 @@ public static class SwiftMarshal
     /// </list>
     /// </para>
     /// <para>
-    /// The borrowed-source contract is why stream elements (<c>SwiftAsyncStream.OnElement</c>) MUST route
+    /// The borrowed-source contract is why stream elements (<c>SwiftPullAsyncStream&lt;T&gt;.DeliverElement</c>,
+    /// and <c>SwiftAsyncStream.OnElement</c> in older bindings) MUST route
     /// through here rather than <see cref="MarshalFromSwift{T}"/>: the Swift producer passes
     /// <c>withUnsafePointer(to: element)</c>, a pointer valid only during the callback, and still owns
     /// (and will release) its own reference. A bare <c>MarshalFromSwift</c> would either alias the

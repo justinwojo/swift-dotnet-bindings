@@ -1058,6 +1058,31 @@ public sealed class ModuleEmissionContext
     /// <summary>Marks a cancellation P/Invoke as emitted. Returns true if newly added.</summary>
     public bool TryAddCancellationPInvoke(string typeKey) => _cancellationPInvokeTypes.Add(typeKey);
 
+    // ==================== Stream pull ====================
+
+    private readonly HashSet<string> _streamPullPInvokeTypes = new();
+    private bool _streamPullInfrastructureEmitted;
+
+    /// <summary>
+    /// Whether the module's stream pull infrastructure (the Swift iterator box and the
+    /// <c>SBW_StreamPullNext</c> step wrapper) has been emitted.
+    /// </summary>
+    public bool StreamPullInfrastructureEmitted
+    {
+        get => _streamPullInfrastructureEmitted;
+        set
+        {
+            MarkSharedSwiftArtifact(value && !_streamPullInfrastructureEmitted);
+            _streamPullInfrastructureEmitted = value;
+        }
+    }
+
+    /// <summary>
+    /// Marks the C# type <paramref name="typeKey"/> as declaring the P/Invoke to the module's pull
+    /// step wrapper. Returns true if newly added.
+    /// </summary>
+    public bool TryAddStreamPullPInvoke(string typeKey) => _streamPullPInvokeTypes.Add(typeKey);
+
     // ==================== Error Description ====================
 
     private readonly HashSet<string> _errorDescPInvokeTypes = new();

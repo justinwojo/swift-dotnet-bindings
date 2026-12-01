@@ -1864,9 +1864,6 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
         var asyncStreamHandler = propertyEnv.AsyncStreamHandler;
         var swiftWrapperName = asyncStreamHandler.GetSwiftWrapperFunctionName(propertyDecl);
         var callbackName = $"{propertyDecl.Name}_AsyncStream";
-        // AsyncThrowingStream<T, Failure>: emit a producer-error callback so finish(throwing:) faults
-        // the channel and the consumer's await foreach rethrows. AsyncStream (non-throwing) does not.
-        bool isThrowing = asyncStreamHandler.IsThrowingStream(propertyDecl.SwiftTypeSpec);
 
         // Parent type as the wrapper spells it: module-qualified, so a nested parent
         // (`Outer.Inner`) resolves at top level like every other member wrapper's self type.
@@ -1880,14 +1877,17 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
         // The containing type, for CS0542 collision detection
         var asyncContainingType = propertyDecl.ParentDecl as TypeDecl;
 
-        // Producer-cancel registry: every stream registers its producer Task so a C# Cancel()/Dispose()
-        // can task-cancel a suspended producer (see AsyncStreamEmitter.EmitSwiftWrapper + SwiftAsyncStream).
-        // Emit the Swift registry infra once per module and the C# SBW_CancelTask / SBW_UnregisterTask
-        // P/Invokes once per C# type — shared and deduped with the async-method harness via the same
-        // ModuleEmissionContext, so a type carrying both a stream and an async method emits each exactly
-        // once. AsyncStream on generic parents is rejected upstream, so these emit inline (no helper-class
-        // hoisting) at `private` visibility, matching the non-generic AsyncHarnessEmitter path.
+        // Each pull step is a Swift task registered in the shared cancellation registry, so a
+        // cancelled MoveNextAsync can cancel the next() it waits for (see
+        // AsyncStreamEmitter.EmitPullInfrastructureIfNeeded and SwiftPullAsyncStream). Emit the Swift
+        // registry and pull infrastructure once per module, and the C# SBW_CancelTask /
+        // SBW_UnregisterTask / SBW_StreamPullNext P/Invokes once per C# type — the cancellation pair
+        // shared and deduped with the async-method harness via the same ModuleEmissionContext, so a
+        // type carrying both a stream and an async method emits each exactly once. AsyncStream on
+        // generic parents is rejected upstream, so these emit inline (no helper-class hoisting) at
+        // `private` visibility, matching the non-generic AsyncHarnessEmitter path.
         CancellationTaskEmitter.EmitIfNeeded(swiftWriter, moduleName, emissionContext);
+        AsyncStreamEmitter.EmitPullInfrastructureIfNeeded(swiftWriter, moduleName, emissionContext);
         var typeKey = (propertyDecl.ParentDecl as TypeDecl)?.SwiftTypeName.ModuleQualifiedName ?? moduleName;
         if (!CancellationTaskEmitter.HasCancelPInvokeForType(typeKey, emissionContext))
         {
@@ -1906,29 +1906,27 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
 
                 """);
         }
+        if (emissionContext.TryAddStreamPullPInvoke(typeKey))
+        {
+            csWriter.WriteLine();
+            AsyncStreamEmitter.EmitPullNextPInvokeDeclaration(csWriter, moduleName, libraryPath);
+        }
 
-        // Emit callbacks
+        // Emit the element callback; the end and error callbacks are the runtime's own.
         csWriter.WriteLine();
         AsyncStreamEmitter.EmitElementCallback(csWriter, propertyDecl, asyncStreamHandler, callbackName);
         csWriter.WriteLine();
-        AsyncStreamEmitter.EmitCompletionCallback(csWriter, propertyDecl, asyncStreamHandler, callbackName);
-        csWriter.WriteLine();
-        if (isThrowing)
-        {
-            AsyncStreamEmitter.EmitErrorCallback(csWriter, propertyDecl, asyncStreamHandler, callbackName);
-            csWriter.WriteLine();
-        }
 
         // Emit P/Invoke
-        AsyncStreamEmitter.EmitPInvokeDeclaration(csWriter, swiftWrapperName, libraryPath, propertyDecl.IsStatic, isThrowing);
+        AsyncStreamEmitter.EmitPInvokeDeclaration(csWriter, swiftWrapperName, libraryPath, propertyDecl.IsStatic);
         csWriter.WriteLine();
 
         // Emit property with collision detection for containing type (CS0542) and nested-type renames
-        AsyncStreamEmitter.EmitPropertyGetter(csWriter, propertyDecl, asyncStreamHandler, swiftWrapperName, callbackName, isThrowing, asyncContainingType, propertyRenames);
+        AsyncStreamEmitter.EmitPropertyGetter(csWriter, propertyDecl, asyncStreamHandler, swiftWrapperName, callbackName, asyncContainingType, propertyRenames);
         csWriter.WriteLine();
 
         // Emit Swift wrapper
-        AsyncStreamEmitter.EmitSwiftWrapper(swiftWriter, propertyDecl, asyncStreamHandler, swiftWrapperName, parentTypeName, isThrowing);
+        AsyncStreamEmitter.EmitSwiftWrapper(swiftWriter, propertyDecl, swiftWrapperName, parentTypeName);
     }
 
     /// <summary>

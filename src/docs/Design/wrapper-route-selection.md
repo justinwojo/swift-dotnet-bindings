@@ -105,7 +105,8 @@ generation can select.
 | Property accessor | `SBW_{Get\|Set}_{module}_{type path}_{property}` — no hash unless the spelling is shared or ambiguous, then `__{hash8}` (`TypeScopedWrapperSymbol`) |
 | Reverse-conformance vtable setter | `SBW_Set{sourceModule_}{protocol}_vtable` |
 | Reverse-conformance witness table / existential size | `SBW_Get_EveryProtocol_{protocol}_{WitnessTable\|ExistentialSize}` |
-| `AsyncStream` property bridge | `SBW_{type}_{property}_AsyncStream` |
+| `AsyncStream` property open wrapper | `SBW_StreamOpen_{module}_{type path}_{property}` (same rule as a property accessor) |
+| `AsyncStream` pull step (one per module) | `SBW_StreamPullNext_{module}` |
 | `@_silgen_name` (Swift-convention) shims | `SBSW_…` |
 
 Every `@_cdecl` symbol a binding P/Invokes carries one of these two prefixes, because the

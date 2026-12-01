@@ -182,7 +182,7 @@ public func createAsyncDataSource(identifier: String) -> AsyncDataSource {
 }
 
 // MARK: - X1: AsyncStream Property (AsyncStream with object and primitive element types)
-// Generator has AsyncStreamEmitter.cs, runtime has SwiftAsyncStream.cs — both untested.
+// Generated through AsyncStreamEmitter.cs; enumerated by the runtime's SwiftPullAsyncStream.
 
 /// Class with AsyncStream computed properties.
 /// Tests AsyncStream with both String (ISwiftObject) and Int32 (primitive) element types.
@@ -199,7 +199,7 @@ public class AsyncValueSource {
     }
 
     /// AsyncStream with primitive Int32 elements.
-    /// Tests that SwiftAsyncStream<T> constraint was relaxed from ISwiftObject.
+    /// Tests that the stream's element type is not constrained to ISwiftObject.
     public var counts: AsyncStream<Int32> {
         AsyncStream { continuation in
             continuation.yield(10)
@@ -213,7 +213,7 @@ public class AsyncValueSource {
     /// the SwiftArray-at-API-boundary projection bug: pre-fix the property
     /// surfaced as `IAsyncEnumerable<Swift.SwiftArray<Int32>>`, leaking the runtime
     /// helper type at the public API boundary. Post-fix the property surfaces as
-    /// `IAsyncEnumerable<IReadOnlyList<Int32>>` while the channel still stores
+    /// `IAsyncEnumerable<IReadOnlyList<Int32>>` while the stream still stores
     /// `SwiftArray<Int32>` internally — covariance (`IAsyncEnumerable<out T>` plus
     /// `SwiftArray<T> : IReadOnlyList<T>`) closes the loop.
     public var batches: AsyncStream<[Int32]> {
@@ -227,10 +227,10 @@ public class AsyncValueSource {
 }
 
 // MARK: - Tracked-element AsyncStreams (ownership regression coverage)
-// SwiftAsyncStream.OnElement receives a BORROWED `withUnsafePointer(to: element)` (valid only for the
-// callback) while the Swift `for await` loop still owns its own +1 on `element` until the iteration
-// ends. The element escapes via the C# channel, so OnElement must copy out an INDEPENDENT reference
-// during the callback. These fixtures drive the three ownership shapes the borrowed-slot escape breaks:
+// SwiftPullAsyncStream.DeliverElement receives a BORROWED `withUnsafePointer(to: element)` (valid only
+// for the callback) while the Swift pull step still owns its own +1 on `element` until it returns.
+// The element escapes into the enumerator's Current, so DeliverElement must copy out an INDEPENDENT
+// reference during the callback. These fixtures drive the three ownership shapes the borrowed-slot escape breaks:
 //   - class element (TrackedRef): the payload word IS the object pointer → must deref + Arc.Retain;
 //     a bare marshal stores the soon-dead slot address as the handle (wrong value + use-after-free).
 //   - non-frozen struct (TrackedRefStruct, ADOPT/SafeHandle): the SafeHandle must wrap an independent
@@ -274,14 +274,12 @@ public final class TrackedRefStreamSource {
 }
 
 // MARK: - AsyncThrowingStream support (Defect I redesign)
-// AsyncThrowingStream<Element, Failure> now binds to IAsyncEnumerable<Element>. Beyond the element +
-// completion callbacks every stream carries, the throwing variant adds a SEPARATE Swift producer-error
-// callback: the generated wrapper iterates with `for try await` inside a do/catch, and on a
-// `finish(throwing:)` termination its `catch` arm marshals the Swift error description across to the C#
-// producer-error trampoline, which faults the channel so the consumer's `await foreach` RETHROWS at the
-// boundary instead of silently truncating (the pre-redesign behaviour). A `CancellationError` is
-// swallowed only when the wrapper's own Task was cancelled (consumer task-cancel is not a producer
-// fault); one the producer throws while nobody cancelled is a fault like any other. This fixture pins the support against the
+// AsyncThrowingStream<Element, Failure> binds to IAsyncEnumerable<Element>. A pull step whose `next()`
+// throws on a `finish(throwing:)` termination marshals the Swift error description to the runtime's
+// error callback, which faults that step so the consumer's `await foreach` RETHROWS at the boundary
+// instead of silently truncating. A `CancellationError` surfaces as cancellation only when the
+// consumer's own token cancelled the step; one the producer throws while nobody cancelled is a fault
+// like any other. This fixture pins the support against the
 // REAL parser output (the ABI/swiftinterface must name the type `_Concurrency.AsyncThrowingStream`) and
 // proves it is property-scoped: the sibling non-throwing `safeEvents` rides the same supported-stream
 // emission path and must still round-trip.
@@ -290,7 +288,7 @@ public final class ThrowingStreamSource {
 
     /// Throwing stream: yields 1, 2, 3 then faults via `finish(throwing:)`. A consumer's `await foreach`
     /// observes the three elements then RETHROWS the faulted error (description `boom`, marshalled by the
-    /// producer-error callback into a SwiftRuntimeException) at the boundary.
+    /// error callback into a SwiftRuntimeException) at the boundary.
     public var throwingEvents: AsyncThrowingStream<Int32, Error> {
         AsyncThrowingStream { continuation in
             continuation.yield(1)
@@ -324,36 +322,32 @@ public final class ThrowingStreamSource {
 }
 
 /// Error a throwing AsyncStream raises via `finish(throwing:)` so the producer-threw fault path is
-/// exercised end to end. `"\(error)"` renders the case name `boom`, which the Swift wrapper's `catch`
-/// arm passes to the C# producer-error callback; the bridge surfaces it as the SwiftRuntimeException
+/// exercised end to end. `"\(error)"` renders the case name `boom`, which the pull step's `catch`
+/// arm passes to the runtime's error callback; the bridge surfaces it as the SwiftRuntimeException
 /// message a consumer observes when `await foreach` rethrows.
 public enum StreamProducerError: Error {
     case boom
 }
 
 // MARK: - Producer cancel (Defect I redesign)
-// A consumer-initiated stop (Cancel/Dispose/enumerator disposal) routes through SwiftAsyncStream's
-// producer-cancel registry hook, which task-cancels the SUSPENDED Swift producer Task (the wrapper's
-// `for await`) rather than merely completing the channel. This closes the "stream dropped without
-// completing or disposing leaks one handle+instance" residual. The fixture exercises it: `slowCounts`
-// produces on a detached Task that sleeps between yields, so the wrapper's `for await` is genuinely
-// suspended between elements — the exact shape producer-cancel exists to stop. `continuation.onTermination`
-// forwards the wrapper Task's cancellation (delivered when SBW_CancelTask cancels it) to the producer
-// Task. `producedCount` lets the consumer assert the producer's element count STOPS CLIMBING after a
-// Cancel() — proving the suspended producer was actually stopped, not just that the channel closed.
+// A consumer-initiated stop ends the Swift stream: disposing the enumerator releases its Swift
+// iterator, which terminates the stream, and cancelling a pending MoveNextAsync's token task-cancels
+// the pull step suspended in `next()`. Both reach `continuation.onTermination`, which these fixtures
+// forward to their producer Task, so the producer stops rather than running on unobserved.
+// `producedCount` lets the consumer assert the producer's element count STOPS CLIMBING after the stop.
 public final class CancellableStreamSource {
     public init() {}
 
     private let _produced = ProducedCounter()
 
-    /// Number of elements the Swift producer has yielded so far. After a consumer Cancel(), this must
+    /// Number of elements the Swift producer has yielded so far. After the consumer stops, this must
     /// stop climbing (the producer Task was cancelled), not keep incrementing forever.
     public var producedCount: Int32 { _produced.value }
 
     /// Continuously-climbing AsyncStream: the producer Task yields an incrementing counter every 20ms,
     /// so `producedCount` rises without bound until the consumer stops it. A consumer break/Cancel must
     /// halt production — `producedCount` then freezes — rather than leaving the producer running forever.
-    /// `continuation.onTermination` forwards the wrapper Task's cancellation to the producer Task.
+    /// `continuation.onTermination` forwards the stream's termination to the producer Task.
     public var climbingCounts: AsyncStream<Int32> {
         let counter = _produced
         return AsyncStream { continuation in
@@ -371,12 +365,11 @@ public final class CancellableStreamSource {
         }
     }
 
-    /// Yields 3 elements then SUSPENDS INDEFINITELY — the "slow / never-yielding upstream" shape. The
-    /// wrapper's `for await` parks with no next element boundary, so completing the channel cannot wake
-    /// it; ONLY a registry task-cancel (the C# Cancel() → SBW_CancelTask → wrapper Task cancel →
-    /// `onTermination`) drives the producer to `finish()` and the wrapper to its completion callback,
-    /// which frees the rooting GCHandle. This isolates producer-cancel: pre-redesign such a parked stream
-    /// leaked one context handle (and instance) forever.
+    /// Yields 3 elements then SUSPENDS INDEFINITELY — the "slow / never-yielding upstream" shape. A
+    /// pull step waiting for a fourth element has no element boundary to wake it; ONLY a registry
+    /// task-cancel (a cancelled MoveNextAsync token → SBW_CancelTask → step Task cancel) ends the
+    /// step, which terminates the stream (`onTermination` stops the producer) and frees the step's
+    /// handle.
     public var suspendingCounts: AsyncStream<Int32> {
         let counter = _produced
         return AsyncStream { continuation in
@@ -387,7 +380,7 @@ public final class CancellableStreamSource {
                     counter.value = i + 1
                     i += 1
                 }
-                // Park until the wrapper Task is cancelled — no further elements ever arrive.
+                // Park until the stream terminates — no further elements ever arrive.
                 while !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: 50_000_000) // 50ms
                 }

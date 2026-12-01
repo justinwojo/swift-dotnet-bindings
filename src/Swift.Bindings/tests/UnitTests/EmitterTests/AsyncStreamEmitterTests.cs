@@ -7,16 +7,16 @@ using Xunit;
 namespace BindingsGeneration.Tests;
 
 /// <summary>
-/// Tests for AsyncStreamEmitter — covers @MainActor, custom `actor`, and plain non-actor
-/// parents. Custom actor AsyncStream properties are emitted as `Task { for await e in await
-/// __self.prop { ... } }`; the `await` on property access hops to the actor's serial
-/// executor. Parameterized-protocol element types stay rejected because the @_cdecl
-/// wrapper can't spell iOS 16+ parameterized-protocol types.
+/// Tests for AsyncStreamEmitter. Stream properties enumerate by pulling: the C# getter only builds a
+/// <c>SwiftPullAsyncStream&lt;T&gt;</c>, the per-property Swift wrapper opens an iterator box over a
+/// closure that reads the property (under its isolation: @MainActor, custom `actor`, or none), and
+/// the module's step wrapper pulls one element per MoveNextAsync. Parameterized-protocol element
+/// types stay rejected because the @_cdecl wrapper can't spell iOS 16+ parameterized-protocol types.
 /// </summary>
 public class AsyncStreamEmitterTests
 {
     [Fact]
-    public void NonThrowingUnisolatedStream_IsAcceptedAndRegistersCancellationWithoutAnErrorCallback()
+    public void UnisolatedStream_OpenWrapperBoxesAPropertyReadAndStartsNothing()
     {
         var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("Sensor", moduleDecl);
@@ -28,28 +28,15 @@ public class AsyncStreamEmitterTests
         Assert.Null(skipReason);
         Assert.Equal("nint", projectedTypeName);
 
-        var asyncStreamHandler = new AsyncStreamHandler(typeDatabase);
+        var swift = EmitOpenWrapper(property, "SBW_StreamOpen_TestModule_Sensor_readings", "TestModule.Sensor");
 
-        var swiftOutput = new StringWriter();
-        var swiftWriter = new SwiftWriter(swiftOutput);
-
-        AsyncStreamEmitter.EmitSwiftWrapper(swiftWriter, property, asyncStreamHandler,
-            "Sensor_readings_AsyncStream", "TestModule.Sensor", isThrowing: false);
-
-        var swift = swiftOutput.ToString();
-
+        Assert.Contains("@_cdecl(\"SBW_StreamOpen_TestModule_Sensor_readings\")", swift);
+        Assert.Contains("(_ self_: Swift.UnsafeMutableRawPointer) -> Swift.UnsafeMutableRawPointer", swift);
+        Assert.Contains("return _sbwOpenStreamPull { __self.readings }", swift);
+        // The open wrapper starts no task and iterates nothing; that is the step wrapper's job.
+        Assert.DoesNotContain("Task", swift);
+        Assert.DoesNotContain("for await", swift);
         Assert.DoesNotContain("@MainActor", swift);
-        Assert.Contains("Task {", swift);
-        Assert.DoesNotContain("@MainActor in", swift);
-
-        Assert.DoesNotContain("errorCallback", swift);
-        Assert.DoesNotContain("catch is _Concurrency.CancellationError", swift);
-        Assert.Contains("for await element in", swift);
-
-        Assert.Contains("_ cancelKey: Swift.Int64", swift);
-        Assert.Contains("_sbwRegisterTask(cancelKey, _sbwEntry)", swift);
-        Assert.Contains("defer { _sbwUnregisterTask(cancelKey) }", swift);
-        Assert.Contains("if _sbwAssignTask(_sbwEntry, _sbwTask) { _sbwTask.cancel() }", swift);
     }
 
     [Theory]
@@ -80,248 +67,181 @@ public class AsyncStreamEmitterTests
     }
 
     [Fact]
-    public void EmitSwiftWrapper_CustomActorIsolated_EmitsAwaitOnPropertyAccess()
+    public void EmitSwiftWrapper_CustomActorIsolated_AwaitsThePropertyRead()
     {
         var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var actorDecl = CreateClassDecl("DataProcessor", moduleDecl);
         actorDecl.IsActor = true;
-
         var property = CreateAsyncStreamProperty("results", actorDecl, moduleDecl);
-        var asyncStreamHandler = new AsyncStreamHandler(new MockTypeDatabase());
 
-        var swiftOutput = new StringWriter();
-        var swiftWriter = new SwiftWriter(swiftOutput);
+        var swift = EmitOpenWrapper(property, "SBW_StreamOpen_TestModule_DataProcessor_results", "TestModule.DataProcessor");
 
-        AsyncStreamEmitter.EmitSwiftWrapper(swiftWriter, property, asyncStreamHandler,
-            "DataProcessor_results_AsyncStream", "TestModule.DataProcessor", isThrowing: false);
-
-        var swift = swiftOutput.ToString();
-        Assert.Contains("Task {", swift);
         Assert.DoesNotContain("@MainActor", swift);
-        // Actor-isolated property: hop through `await __self.results` to the actor's executor.
-        Assert.Contains("await __self.results", swift);
+        // Actor-isolated property: the read hops to the actor's executor inside the first step.
+        Assert.Contains("_sbwOpenStreamPull { await __self.results }", swift);
     }
 
     [Fact]
-    public void EmitSwiftWrapper_CustomActorNonisolated_OmitsAwaitOnPropertyAccess()
+    public void EmitSwiftWrapper_CustomActorNonisolated_ReadsWithoutAwait()
     {
         var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var actorDecl = CreateClassDecl("DataProcessor", moduleDecl);
         actorDecl.IsActor = true;
-
         var property = CreateAsyncStreamProperty("results", actorDecl, moduleDecl);
         property.IsNonisolated = true;
-        var asyncStreamHandler = new AsyncStreamHandler(new MockTypeDatabase());
 
+        var swift = EmitOpenWrapper(property, "SBW_StreamOpen_TestModule_DataProcessor_results", "TestModule.DataProcessor");
+
+        Assert.DoesNotContain("@MainActor", swift);
+        // Nonisolated property access is synchronous: an `await` would draw a Swift warning.
+        Assert.DoesNotContain("await", swift);
+        Assert.Contains("_sbwOpenStreamPull { __self.results }", swift);
+    }
+
+    [Fact]
+    public void EmitSwiftWrapper_MainActorProperty_ReadsInAMainActorClosure_AndTheWrapperStaysCallableAnywhere()
+    {
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var classDecl = CreateClassDecl("Camera", moduleDecl);
+        classDecl.IsMainActorIsolated = true;
+        var property = CreateAsyncStreamProperty("frames", classDecl, moduleDecl);
+
+        var swift = EmitOpenWrapper(property, "SBW_StreamOpen_TestModule_Camera_frames", "TestModule.Camera");
+
+        Assert.Contains("_sbwOpenStreamPull { @MainActor in await __self.frames }", swift);
+        // The open wrapper is called from whichever thread starts the enumeration, so it must not be
+        // main-actor isolated itself; only the read is.
+        Assert.DoesNotContain("@MainActor\n@_cdecl", swift.Replace("\r\n", "\n"));
+    }
+
+    [Fact]
+    public void EmitSwiftWrapper_StaticProperty_TakesNoReceiver()
+    {
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var classDecl = CreateClassDecl("Clock", moduleDecl);
+        var property = CreateAsyncStreamProperty("ticks", classDecl, moduleDecl);
+        property.IsStatic = true;
+
+        var swift = EmitOpenWrapper(property, "SBW_StreamOpen_TestModule_Clock_ticks", "TestModule.Clock");
+
+        Assert.Contains("SBW_StreamOpen_TestModule_Clock_ticks() -> Swift.UnsafeMutableRawPointer", swift);
+        Assert.Contains("_sbwOpenStreamPull { TestModule.Clock.ticks }", swift);
+        Assert.DoesNotContain("self_", swift);
+    }
+
+    [Fact]
+    public void PullInfrastructure_RunsOneRegisteredTaskPerStep_WithExactlyOneTerminalCallback()
+    {
         var swiftOutput = new StringWriter();
-        var swiftWriter = new SwiftWriter(swiftOutput);
+        var context = ModuleEmissionContext.CreateImplicitFallback();
 
-        AsyncStreamEmitter.EmitSwiftWrapper(swiftWriter, property, asyncStreamHandler,
-            "DataProcessor_results_AsyncStream", "TestModule.DataProcessor", isThrowing: false);
+        Assert.True(AsyncStreamEmitter.EmitPullInfrastructureIfNeeded(new SwiftWriter(swiftOutput), "TestModule", context));
+        Assert.False(AsyncStreamEmitter.EmitPullInfrastructureIfNeeded(new SwiftWriter(swiftOutput), "TestModule", context));
 
         var swift = swiftOutput.ToString();
-        Assert.DoesNotContain("@MainActor", swift);
-        // Nonisolated property access is synchronous — no await prefix on the property access.
-        Assert.DoesNotContain("await __self.results", swift);
-        Assert.Contains("__self.results", swift);
+        Assert.Contains("@_cdecl(\"SBW_StreamPullNext_TestModule\")", swift);
+        // One registered task per step, cancellable through the shared registry.
+        Assert.Contains("_sbwRegisterTask(cancelKey, _sbwEntry)", swift);
+        Assert.Contains("defer { _sbwUnregisterTask(cancelKey) }", swift);
+        Assert.Contains("if _sbwAssignTask(_sbwEntry, _sbwTask) { _sbwTask.cancel() }", swift);
+        // Element, end or error: the end callback runs only when no element was delivered, and the
+        // error callback only from the catch.
+        Assert.Contains("let delivered = try await pull.next { elementCallback($0, context) }", swift);
+        Assert.Contains("if !delivered { endCallback(context) }", swift);
+        Assert.Contains("errorCallback(context, $0)", swift);
+        // The property is read lazily, in the first step, and only one element is taken per step.
+        Assert.Contains("iterator = await source().makeAsyncIterator()", swift);
+        Assert.DoesNotContain("for await", swift);
+        // The box is handed out retained; the managed side releases it.
+        Assert.Contains("passRetained(", swift);
     }
 
     [Fact]
-    public void EmitCompletionCallback_InvokesStreamComplete()
+    public void EmitElementCallback_DeliversToTheStep_AndNeverUnwindsIntoSwift()
     {
-        // Regression guard: the completion callback must resolve the stream from context and call
-        // stream.Complete(). Complete() closes the channel writer (a no-op completion would leave it
-        // open forever and hang any C# consumer iterating via `await foreach`) and frees the context
-        // handle, since completion is the last Swift→C# callback for this context.
         var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("Sensor", moduleDecl);
         var property = CreateAsyncStreamProperty("readings", classDecl, moduleDecl);
         var asyncStreamHandler = new AsyncStreamHandler(new MockTypeDatabase());
 
         var csOutput = new StringWriter();
-        var csWriter = new CSharpWriter(csOutput);
-
-        AsyncStreamEmitter.EmitCompletionCallback(csWriter, property, asyncStreamHandler, "Sensor_readings");
+        AsyncStreamEmitter.EmitElementCallback(new CSharpWriter(csOutput), property, asyncStreamHandler, "readings_AsyncStream");
 
         var cs = csOutput.ToString();
-        Assert.Contains("stream.Complete();", cs);
-        // The UCO body is guarded: a managed exception faults the channel instead of unwinding
-        // across the Swift boundary.
-        Assert.Contains("catch (global::System.Exception __uco_ex)", cs);
-        Assert.Contains("stream.FaultChannel(__uco_ex);", cs);
-        // Null-context guard so a stale/freed cookie does not NRE inside the trampoline.
-        Assert.Contains("if (stream == null) return;", cs);
+        Assert.Contains("[global::System.Runtime.InteropServices.UnmanagedCallersOnly(", cs);
+        Assert.Contains("private static unsafe void readings_AsyncStream_OnElement(void* elementPtr, long context)", cs);
+        Assert.Contains("global::Swift.SwiftPullAsyncStream<nint>.DeliverElement(context, new IntPtr(elementPtr));", cs);
+        Assert.Contains("catch (global::System.Exception", cs);
     }
 
     [Fact]
-    public void EmitElementCallback_DeliversElementAndGuardsWithStreamFault()
+    public void PInvokeDeclarations_MatchTheSwiftWrappers()
     {
-        // The element callback resolves the stream, delivers the borrowed element pointer, and is
-        // wrapped in the StreamFault envelope so a marshalling failure faults the channel (the
-        // consumer observes the exception) rather than unwinding across the Swift boundary or
-        // silently truncating the stream. It returns a byte (1 continue / 0 stop).
+        var csOutput = new StringWriter();
+        var csWriter = new CSharpWriter(csOutput);
+        AsyncStreamEmitter.EmitPInvokeDeclaration(csWriter, "SBW_StreamOpen_TestModule_Sensor_readings", "libSensor", isStatic: false);
+        AsyncStreamEmitter.EmitPInvokeDeclaration(csWriter, "SBW_StreamOpen_TestModule_Clock_ticks", "libSensor", isStatic: true);
+        AsyncStreamEmitter.EmitPullNextPInvokeDeclaration(csWriter, "TestModule", "libSensor");
+
+        var cs = csOutput.ToString();
+        Assert.Contains("private static unsafe partial IntPtr PInvoke_SBW_StreamOpen_TestModule_Sensor_readings(void* self);", cs);
+        Assert.Contains("private static unsafe partial IntPtr PInvoke_SBW_StreamOpen_TestModule_Clock_ticks();", cs);
+        Assert.Contains("EntryPoint = \"SBW_StreamPullNext_TestModule\"", cs);
+        Assert.Contains(
+            "SBW_StreamPullNext(IntPtr box, delegate* unmanaged[Cdecl]<void*, long, void> elementCallback, " +
+            "delegate* unmanaged[Cdecl]<long, void> endCallback, delegate* unmanaged[Cdecl]<long, byte*, void> errorCallback, " +
+            "long cancelKey, long context);", cs);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EmitPropertyGetter_BuildsAPullStream_AndCallsNothingInSwift(bool throwing)
+    {
         var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("Sensor", moduleDecl);
-        var property = CreateAsyncStreamProperty("readings", classDecl, moduleDecl);
+        var property = throwing
+            ? CreateAsyncThrowingStreamProperty("readings", classDecl, moduleDecl)
+            : CreateAsyncStreamProperty("readings", classDecl, moduleDecl);
         var asyncStreamHandler = new AsyncStreamHandler(new MockTypeDatabase());
 
         var csOutput = new StringWriter();
-        var csWriter = new CSharpWriter(csOutput);
-
-        AsyncStreamEmitter.EmitElementCallback(csWriter, property, asyncStreamHandler, "Sensor_readings");
+        AsyncStreamEmitter.EmitPropertyGetter(new CSharpWriter(csOutput), property, asyncStreamHandler,
+            "SBW_StreamOpen_TestModule_Sensor_readings", "readings_AsyncStream", classDecl);
 
         var cs = csOutput.ToString();
-        Assert.Contains("stream.DeliverElement(new IntPtr(elementPtr))", cs);
-        Assert.Contains("catch (global::System.Exception __uco_ex)", cs);
-        Assert.Contains("stream.FaultChannel(__uco_ex);", cs);
-        // On a marshal fault the trampoline returns 0 (stop) after faulting the channel.
-        Assert.Contains("return 0;", cs);
-        Assert.Contains("if (stream == null) return 0;", cs);
+        // Nothing reaches Swift before the getter returns: the getter used to start the producer here.
+        var beforeReturn = cs.Substring(0, cs.IndexOf("return ", System.StringComparison.Ordinal));
+        Assert.DoesNotContain("PInvoke_", beforeReturn);
+        Assert.Contains("return new global::Swift.SwiftPullAsyncStream<nint>(", cs);
+        // The open call sits inside the lambda the first MoveNextAsync runs, never in the getter body.
+        Assert.Contains("() => { var __box = PInvoke_SBW_StreamOpen_TestModule_Sensor_readings((void*)", cs);
+        Assert.Contains("global::System.GC.KeepAlive(this); return __box; }", cs);
+        Assert.Contains("SBW_StreamPullNext(__box, &readings_AsyncStream_OnElement, global::Swift.SwiftPullAsyncStream.EndCallback, global::Swift.SwiftPullAsyncStream.ErrorCallback, __cancelKey, __context)", cs);
+        Assert.Contains("static __k => SBW_CancelTask(__k)", cs);
+        Assert.Contains("static __k => SBW_UnregisterTask(__k)", cs);
+        Assert.DoesNotContain("SwiftAsyncStream<", cs);
+    }
+
+    private static string EmitOpenWrapper(PropertyDecl property, string wrapperName, string parentTypeName)
+    {
+        var swiftOutput = new StringWriter();
+        AsyncStreamEmitter.EmitSwiftWrapper(new SwiftWriter(swiftOutput), property, wrapperName, parentTypeName);
+        return swiftOutput.ToString();
     }
 
     [Fact]
     public void MemberEmissionValidator_AllowsAsyncThrowingStream()
     {
-        // Inverse of the Session-2 rejection: AsyncThrowingStream is now bound. It projects to
-        // IAsyncEnumerable<T> like AsyncStream, and its finish(throwing:) termination is marshalled
-        // through a producer-error callback that faults the channel so the consumer's await foreach
-        // rethrows. The validator no longer fails it closed.
-        var typeDatabase = new MockTypeDatabase();
-
         var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("Feed", moduleDecl);
-
         var property = CreateAsyncThrowingStreamProperty("events", classDecl, moduleDecl);
 
         var skipReason = MemberEmissionValidator.CanEmitProperty(
-            property, typeDatabase, out var skipDetails, out var projectedTypeName);
+            property, new MockTypeDatabase(), out _, out var projectedTypeName);
 
         Assert.Null(skipReason);
         Assert.Equal("nint", projectedTypeName);
-    }
-
-    [Fact]
-    public void EmitErrorCallback_FaultsChannelWithProducerError()
-    {
-        // The producer-error callback (throwing streams only) marshals the Swift error message and
-        // routes it to FaultChannel so the consumer's await foreach rethrows. It is null-guarded and
-        // wrapped in the StreamFault envelope (constructing the bridge exception must not unwind
-        // across the @convention(c) boundary, since the Swift wrapper invokes completionCallback —
-        // which owns the GCHandle free — AFTER this returns).
-        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
-        var classDecl = CreateClassDecl("Feed", moduleDecl);
-        var property = CreateAsyncThrowingStreamProperty("events", classDecl, moduleDecl);
-        var asyncStreamHandler = new AsyncStreamHandler(new MockTypeDatabase());
-
-        var csOutput = new StringWriter();
-        var csWriter = new CSharpWriter(csOutput);
-
-        AsyncStreamEmitter.EmitErrorCallback(csWriter, property, asyncStreamHandler, "Feed_events");
-
-        var cs = csOutput.ToString();
-        Assert.Contains("_OnError(long context, byte* messagePtr)", cs);
-        Assert.Contains("PtrToStringUTF8", cs);
-        Assert.Contains("stream.FaultChannel(new global::Swift.Runtime.SwiftRuntimeException(__msg));", cs);
-        Assert.Contains("if (stream == null) return;", cs);
-        // StreamFault envelope around the body.
-        Assert.Contains("catch (global::System.Exception __uco_ex)", cs);
-        Assert.Contains("stream.FaultChannel(__uco_ex);", cs);
-    }
-
-    [Fact]
-    public void EmitSwiftWrapper_ThrowingStream_EmitsErrorCallbackAndDoCatch()
-    {
-        // A throwing stream's Swift wrapper takes the extra producer-error callback, iterates with
-        // `for try await`, swallows a consumer-driven CancellationError (cancel is not a producer
-        // fault), and on a genuine producer throw marshals the error string back through the error
-        // callback. completionCallback still fires on every path so the C# channel always completes.
-        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
-        var classDecl = CreateClassDecl("Feed", moduleDecl);
-        var property = CreateAsyncThrowingStreamProperty("events", classDecl, moduleDecl);
-        var asyncStreamHandler = new AsyncStreamHandler(new MockTypeDatabase());
-
-        var swiftOutput = new StringWriter();
-        var swiftWriter = new SwiftWriter(swiftOutput);
-
-        AsyncStreamEmitter.EmitSwiftWrapper(swiftWriter, property, asyncStreamHandler,
-            "Feed_events_AsyncStream", "TestModule.Feed", isThrowing: true);
-
-        var swift = swiftOutput.ToString();
-        Assert.Contains("errorCallback: @convention(c) (Swift.Int64, Swift.UnsafePointer<Swift.CChar>) -> Swift.Void", swift);
-        Assert.Contains("for try await element in", swift);
-        // Only the consumer's cancel is swallowed: a CancellationError the sequence throws while the
-        // producer task still runs is the sequence failing, and reaches the error callback.
-        Assert.Contains("catch is _Concurrency.CancellationError where _Concurrency.Task.isCancelled {", swift);
-        Assert.DoesNotContain("catch is _Concurrency.CancellationError {", swift);
-        Assert.Contains("errorCallback(context, $0)", swift);
-        Assert.Contains("completionCallback(context)", swift);
-    }
-
-    [Fact]
-    public void EmitPInvokeDeclaration_ThrowingStream_EmitsErrorCallbackAndCancelKey()
-    {
-        var csOutput = new StringWriter();
-        var csWriter = new CSharpWriter(csOutput);
-
-        AsyncStreamEmitter.EmitPInvokeDeclaration(csWriter, "Feed_events_AsyncStream", "libFeed",
-            isStatic: false, isThrowing: true);
-
-        var cs = csOutput.ToString();
-        Assert.Contains("delegate* unmanaged[Cdecl]<long, byte*, void> errorCallback", cs);
-        Assert.Contains("long cancelKey", cs);
-    }
-
-    [Fact]
-    public void EmitPInvokeDeclaration_NonThrowingStream_OmitsErrorCallbackButKeepsCancelKey()
-    {
-        var csOutput = new StringWriter();
-        var csWriter = new CSharpWriter(csOutput);
-
-        AsyncStreamEmitter.EmitPInvokeDeclaration(csWriter, "Sensor_readings_AsyncStream", "libSensor",
-            isStatic: false, isThrowing: false);
-
-        var cs = csOutput.ToString();
-        Assert.DoesNotContain("errorCallback", cs);
-        // Producer-cancel is wired for ALL streams, not just throwing ones.
-        Assert.Contains("long cancelKey", cs);
-    }
-
-    [Fact]
-    public void EmitPropertyGetter_WiresProducerCancellationAndPassesCancelKey()
-    {
-        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
-        var classDecl = CreateClassDecl("Sensor", moduleDecl);
-        var property = CreateAsyncStreamProperty("readings", classDecl, moduleDecl);
-        var asyncStreamHandler = new AsyncStreamHandler(new MockTypeDatabase());
-
-        var csOutput = new StringWriter();
-        var csWriter = new CSharpWriter(csOutput);
-
-        AsyncStreamEmitter.EmitPropertyGetter(csWriter, property, asyncStreamHandler,
-            "Sensor_readings_AsyncStream", "Sensor_readings", isThrowing: false, classDecl);
-
-        var cs = csOutput.ToString();
-        Assert.Contains("NextCancelKey()", cs);
-        Assert.Contains("SetProducerCancellation(", cs);
-        Assert.Contains("SBW_CancelTask(", cs);
-    }
-
-    [Fact]
-    public void EmitPropertyGetter_ThrowingStream_PassesErrorCallback()
-    {
-        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
-        var classDecl = CreateClassDecl("Feed", moduleDecl);
-        var property = CreateAsyncThrowingStreamProperty("events", classDecl, moduleDecl);
-        var asyncStreamHandler = new AsyncStreamHandler(new MockTypeDatabase());
-
-        var csOutput = new StringWriter();
-        var csWriter = new CSharpWriter(csOutput);
-
-        AsyncStreamEmitter.EmitPropertyGetter(csWriter, property, asyncStreamHandler,
-            "Feed_events_AsyncStream", "Feed_events", isThrowing: true, classDecl);
-
-        var cs = csOutput.ToString();
-        Assert.Contains("_OnError", cs);
     }
 
     #region Helpers
