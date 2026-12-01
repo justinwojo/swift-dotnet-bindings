@@ -367,6 +367,20 @@ public static class NestedClosureBridge
         EmitPublicMethod(csWriter, method, nestedClosures, passableNonClosureParams,
             env, parentDecl, helperClassName);
 
+        // The bridge passes only the required parameters, so a defaulted one always takes
+        // Swift's default: the form that sets it is withheld, and reported as such.
+        var withheldDefaults = method.CSSignature.Skip(1)
+            .Where(a => !closureArgSet.Contains(a) && a.HasDefaultArg
+                && !DefaultParameterOverloadEmitter.IsDebugParameter(a))
+            .ToList();
+        if (withheldDefaults.Count > 0)
+        {
+            ReportCollector.RecordMemberDegraded(method, method.ParentDecl, SkipReason.UnsupportedClosure,
+                "Nested closure bridge: the form taking the defaulted parameter(s) "
+                + string.Join(", ", withheldDefaults.Select(a => $"'{a.Name}'"))
+                + " is withheld; only the form that leaves them to Swift's default is emitted.");
+        }
+
         method.MarkEmitted();
         return true;
     }
@@ -477,7 +491,7 @@ public static class NestedClosureBridge
         foreach (var (arg, csName, _, _) in passableNonClosureParams)
         {
             var swiftType = ExistentialBypassEmitter.RenderSwiftTypeSpec(arg.SwiftTypeSpec);
-            var paramName = NameProvider.EscapeSwiftKeyword(csName);
+            var paramName = NameProvider.EscapeSwiftKeyword(NameProvider.StripVerbatimPrefix(csName));
             swiftParams.Add($"    _ {paramName}: {swiftType}");
         }
 
@@ -755,7 +769,7 @@ public static class NestedClosureBridge
         foreach (var (arg, csName, _, _) in passableNonClosureParams)
         {
             var label = GetSwiftArgLabel(arg);
-            var paramName = NameProvider.EscapeSwiftKeyword(csName);
+            var paramName = NameProvider.EscapeSwiftKeyword(NameProvider.StripVerbatimPrefix(csName));
             nonClosureCallArgs.Add($"{label}{paramName}");
         }
 

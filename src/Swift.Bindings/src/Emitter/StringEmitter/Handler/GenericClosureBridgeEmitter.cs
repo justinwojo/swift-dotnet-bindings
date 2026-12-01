@@ -230,7 +230,7 @@ public static class GenericClosureBridgeEmitter
         foreach (var arg in methodDecl.CSSignature.Skip(1))
         {
             if (arg == closureArg) continue;
-            var name = NameProvider.EscapeSwiftKeyword(NameProvider.GetCSharpParameterName(arg));
+            var name = NameProvider.EscapeSwiftKeyword(NameProvider.StripVerbatimPrefix(NameProvider.GetCSharpParameterName(arg)));
             var type = IsGenericNonClosureParam(arg)
                 ? "Swift.UnsafeMutableRawPointer"
                 : ExistentialBypassEmitter.RenderSwiftTypeSpec(arg.SwiftTypeSpec);

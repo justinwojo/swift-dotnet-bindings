@@ -225,8 +225,11 @@ namespace BindingsGeneration
                     // family are absent → read as Natural.
                     var freeFunctionOverloadNames = BuildFreeFunctionOverloadNames(moduleDecl.Methods, pipeline, env.TypeDatabase);
 
-                    foreach (MethodDecl methodDecl in moduleDecl.Methods)
+                    foreach (MethodDecl declaredMethod in moduleDecl.Methods)
                     {
+                        // Reassigned below when the declaration is emitted through its eager
+                        // autoclosure form.
+                        var methodDecl = declaredMethod;
                         // Attribute everything this free-function iteration writes to the MethodDecl.
                         // `using` declarations so every `continue` path closes the scope without re-indent.
                         var fnOwner = FragmentOwners.ForDecl(methodDecl);
@@ -236,8 +239,18 @@ namespace BindingsGeneration
                         var validationResult = pipeline.ValidateMethodEmission(methodDecl, null);
                         if (!validationResult.ShouldEmit)
                         {
-                            // Closure-param tombstone (Layer A) — same routing as HandleBaseDecl.
-                            if (validationResult.Reason == SkipReason.UnsupportedClosure
+                            // Eager autoclosure form, then the closure-param tombstone (Layer A) —
+                            // same routing as HandleBaseDecl.
+                            if (TryBuildAutoclosureLowering(
+                                    methodDecl, validationResult.Reason, pipeline, null, env.TypeDatabase,
+                                    moduleDecl.Methods, null, context, out var loweredDecl))
+                            {
+                                ReportCollector.RecordMemberSkipped(methodDecl,
+                                    validationResult.Reason ?? SkipReason.UnsupportedClosure, validationResult.Details ?? "");
+                                methodDecl = loweredDecl;
+                                // Fall through — dedup + handler.Emit run normally below.
+                            }
+                            else if (validationResult.Reason == SkipReason.UnsupportedClosure
                                 && !methodDecl.IsAccessor
                                 && ClosureParamTombstoneEmitter.IsEligible(methodDecl, env.TypeDatabase))
                             {
@@ -378,10 +391,17 @@ namespace BindingsGeneration
                             // As at the type-body chokepoint, a declaration writer that reshaped the
                             // emitted name or parameter list has already recorded what it wrote.
                             if (methodDecl.WasEmitted && context.GetEmissionContext() is { } freeFnCtx)
-                                freeFnCtx.RecordApiManifestEntry(
-                                    ModuleEmissionContext.BuildApiManifestKey(methodDecl.ParentDecl, methodEnv.CSharpMethodName, projectedKey, env.TypeDatabase,
-                                        freeFnCtx.GetEmittedApiShape(methodDecl)),
-                                    methodEnv.EmissionSymbol, methodDecl, env.TypeDatabase);
+                            {
+                                var manifestKey = ModuleEmissionContext.BuildApiManifestKey(methodDecl.ParentDecl, methodEnv.CSharpMethodName, projectedKey, env.TypeDatabase,
+                                    freeFnCtx.GetEmittedApiShape(methodDecl));
+                                freeFnCtx.RecordApiManifestEntry(manifestKey, methodEnv.EmissionSymbol, methodDecl, env.TypeDatabase);
+                                if (methodDecl.IsClosureParamTombstone)
+                                    freeFnCtx.MarkApiManifestEntryNotCallable(manifestKey);
+                            }
+                            // The eager autoclosure form recovers the declaration's skip row, as at the
+                            // type-body chokepoint.
+                            if (methodDecl.WasEmitted && methodDecl.GateReducedFrom is { } reduction)
+                                RecordGateReducedRecovery(methodDecl, reduction.Original);
                         }
                         else
                         {

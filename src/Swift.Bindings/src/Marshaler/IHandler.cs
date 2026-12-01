@@ -462,7 +462,20 @@ namespace BindingsGeneration
                         // surface so consumers see the API exists. Falls through to the regular
                         // dedup + handler.Emit pipeline; the handler routes IsClosureParamTombstone
                         // members to ClosureParamTombstoneEmitter at the top of Emit().
-                        if (validationResult.Reason == SkipReason.UnsupportedClosure
+                        if (TryBuildAutoclosureLowering(
+                                methodDecl, validationResult.Reason, pipeline, validationCtx, typeDatabase,
+                                sortedDecl.OfType<MethodDecl>(), siblingPropertyNames, context, out var loweredDecl))
+                        {
+                            // The member is refused only for an `@autoclosure () -> T` parameter. Its
+                            // eager form takes the value itself and lets Swift wrap it into the
+                            // autoclosure, so it is emitted in place of a tombstone. As with the
+                            // trailing-default rescue below, the refusal is recorded against the
+                            // declaration and the emitted form recovers it.
+                            RecordGateRefusal(methodDecl, validationResult, typeDatabase);
+                            methodDecl = loweredDecl;
+                            // Fall through — no `continue`.
+                        }
+                        else if (validationResult.Reason == SkipReason.UnsupportedClosure
                             && !methodDecl.IsAccessor
                             && ClosureParamTombstoneEmitter.IsEligible(methodDecl, typeDatabase))
                         {
@@ -837,10 +850,11 @@ namespace BindingsGeneration
                             // parameter list other than the declared one (a constructor, a failable or
                             // async init, an existential-bypass or metatype-array bridge) has already
                             // recorded what it wrote; prefer that over the pre-emission shape.
-                            emissionCtx.RecordApiManifestEntry(
-                                ModuleEmissionContext.BuildApiManifestKey(methodDecl.ParentDecl, env.CSharpMethodName, projectedKey, env.TypeDatabase,
-                                    emissionCtx.GetEmittedApiShape(methodDecl)),
-                                env.EmissionSymbol, methodDecl, env.TypeDatabase);
+                            var manifestKey = ModuleEmissionContext.BuildApiManifestKey(methodDecl.ParentDecl, env.CSharpMethodName, projectedKey, env.TypeDatabase,
+                                emissionCtx.GetEmittedApiShape(methodDecl));
+                            emissionCtx.RecordApiManifestEntry(manifestKey, env.EmissionSymbol, methodDecl, env.TypeDatabase);
+                            if (methodDecl.IsClosureParamTombstone)
+                                emissionCtx.MarkApiManifestEntryNotCallable(manifestKey);
                             // A trimmed form of a refused member reached the output, so the full
                             // member's skip row is recovered, not lost. Keyed by the refused
                             // declaration's own identity: a same-named sibling the rescue declined
@@ -926,6 +940,80 @@ namespace BindingsGeneration
         /// </summary>
         internal static bool IsTrailingDefaultRescueEligible(SkipReason? gateReason)
             => gateReason != SkipReason.EmitterFault;
+
+        /// <summary>
+        /// Builds the eager form of a member the gate refused for an unsupported closure parameter
+        /// when every such parameter is an <c>@autoclosure () -> T</c> (see <see cref="AutoclosureLowering"/>).
+        /// The lowered clone must pass the gate, route through a Swift-source wrapper, and leave no
+        /// sibling able to take its call; when the full form still fails the gate, the trailing
+        /// defaulted parameters are dropped as the trailing-default rescue drops them, smallest drop
+        /// first.
+        /// </summary>
+        protected bool TryBuildAutoclosureLowering(
+            MethodDecl methodDecl,
+            SkipReason? gateReason,
+            MemberValidationPipeline pipeline,
+            ValidationContext? validationCtx,
+            ITypeDatabase typeDatabase,
+            IEnumerable<MethodDecl> siblings,
+            IReadOnlySet<string>? siblingPropertyNames,
+            TypeHandlerContext context,
+            out MethodDecl loweredDecl)
+        {
+            loweredDecl = null!;
+            if (gateReason != SkipReason.UnsupportedClosure || methodDecl.IsAccessor
+                || methodDecl.IsModuleInternal || methodDecl.IsImplicit
+                || !AutoclosureLowering.HasLowerableAutoclosure(methodDecl))
+                return false;
+
+            var siblingList = siblings.ToList();
+            if (AutoclosureLowering.HasSameLabelledSibling(methodDecl, siblingList))
+                return false;
+
+            int maxDrop = Math.Min(DefaultParameterOverloadEmitter.CountTrailingDefaults(methodDecl), 4);
+            for (int drop = 0; drop <= maxDrop; drop++)
+            {
+                var source = drop == 0 ? methodDecl : DefaultParameterOverloadEmitter.BuildGateReducedDecl(methodDecl, drop);
+                var candidate = AutoclosureLowering.BuildLoweredDecl(source);
+                if (!pipeline.ValidateMethodEmission(candidate, validationCtx).ShouldEmit)
+                    continue;
+
+                // The wrapper hands each lowered parameter a value, which a sibling taking that value
+                // (an inherited one included) may bind instead of this declaration's autoclosure, so
+                // the call is planned even when it leaves nothing out.
+                var allArgs = methodDecl.CSSignature.Skip(1).ToList();
+                var droppedArgs = new HashSet<ArgumentDecl>(
+                    DefaultParameterOverloadEmitter.GateReductionOmittedIndices(allArgs, drop).Select(i => allArgs[i]),
+                    ReferenceEqualityComparer.Instance);
+                var callPlan = SwiftOverloadCallPinning.Plan(methodDecl, droppedArgs.Contains, typeDatabase);
+                if (callPlan.IsRefused || callPlan.PinCount > 0)
+                    continue;
+
+                // The clone hands the declaration a value where its ABI takes a closure, so only a
+                // Swift-source wrapper may call it (the native thunk is already suppressed for a
+                // gate-reduced clone; a direct Swift-convention P/Invoke would be the fallback here).
+                var candidateEnv = new MethodEnvironment(
+                    candidate, typeDatabase, siblingPropertyNames,
+                    context.PInvokeHelperContext, context.CompositionCollector);
+                var wrapperDecision = candidate.IsConstructor
+                    ? WrapperValidation.DetermineConstructorWrapperDecision(candidateEnv)
+                    : WrapperValidation.DetermineMethodWrapperDecision(candidateEnv);
+                if (wrapperDecision != WrapperDecision.WrapperRequired)
+                    continue;
+
+                var candidateKey = GetProjectedCSharpMethodKey(candidate, typeDatabase, _logger, siblingPropertyNames);
+                bool siblingProvides = siblingList.Any(sib =>
+                    !ReferenceEquals(sib, methodDecl) &&
+                    GetProjectedCSharpMethodKey(sib, typeDatabase, _logger, siblingPropertyNames) == candidateKey &&
+                    pipeline.ValidateMethodEmission(sib, validationCtx).ShouldEmit);
+                if (siblingProvides)
+                    return false;
+
+                loweredDecl = candidate;
+                return true;
+            }
+            return false;
+        }
 
         /// <summary>
         /// Pre-gate trailing-default rescue. When a constructor or method is dropped by the
@@ -1049,7 +1137,7 @@ namespace BindingsGeneration
         /// declaration, so the recovery is recorded under the same identity. The projection is spelled as
         /// the Swift call the consumer now reaches (<c>Module.Type.init(tip:)</c>).
         /// </summary>
-        private static void RecordGateReducedRecovery(MethodDecl emittedReduction, MethodDecl refused)
+        protected static void RecordGateReducedRecovery(MethodDecl emittedReduction, MethodDecl refused)
             => ReportCollector.RecordMemberRecovered(DeclIdFactory.ForMethod(refused),
                 GateReducedRecoveryProjection(emittedReduction));
 

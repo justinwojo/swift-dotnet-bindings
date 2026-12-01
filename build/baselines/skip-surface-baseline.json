@@ -1967,7 +1967,7 @@
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "UnsupportedSwiftType",
       "reason": "Unsupported closure fallback",
-      "count": 21
+      "count": 23
     },
     {
       "source": "BindingTests/output/SwiftBindingsTestLibDependency.cs",

@@ -984,6 +984,44 @@ public class ConstructorHandlerOutputTests
     }
 
     [Fact]
+    public void Emit_ConstructorStrippingAnOptionalAsyncClosure_ReportsTheClosureWithheld()
+    {
+        // An array parameter needs the constructor wrapper, which cannot carry an Optional async
+        // closure, so the handler strips the closure to force the wrapper: Swift always receives
+        // nil for it. Before, nothing in the report said so.
+        var typeDatabase = CreateTypeDatabase();
+        typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var parentDecl = CreateClassDecl("Tally", moduleDecl, typeDatabase);
+        var closure = new ClosureTypeSpec(
+            new TupleTypeSpec(new List<TypeSpec> { new NamedTypeSpec("Swift.Int") }),
+            new NamedTypeSpec("Swift.Int")) { IsAsync = true };
+        var constructor = CreateConstructorDeclForClass("init", parentDecl, moduleDecl,
+            parameters: new List<ArgumentDecl>
+            {
+                CreateArgument("values", new NamedTypeSpec("Swift.Array", new NamedTypeSpec("Swift.Int")), moduleDecl),
+                CreateArgument("transform", new NamedTypeSpec("Swift.Optional", closure), moduleDecl),
+            });
+
+        ReportCollector.Reset();
+        ReportCollector.Start(moduleDecl);
+        var (csOutput, _) = EmitConstructor(constructor, typeDatabase);
+        var report = ReportCollector.Complete();
+        ReportCollector.Reset();
+        Assert.NotNull(report);
+
+        // Bound without the closure...
+        var ctorLine = csOutput.Split('\n').Single(line => line.Contains("public Tally(", StringComparison.Ordinal));
+        Assert.Contains("values", ctorLine);
+        Assert.DoesNotContain("transform", ctorLine);
+        // ...and the withheld closure is reported once, against the declared constructor.
+        var row = Assert.Single(report.SkippedItems, item => item.Name == "init");
+        Assert.Equal(SkipReason.UnsupportedClosure, row.Reason);
+        Assert.Contains("'transform'", row.Details);
+        Assert.Contains("withheld", row.Details);
+    }
+
+    [Fact]
     public void Emit_PrimaryConstructorWithParam_CdeclWrapperIncludesParam()
     {
         // Frozen struct with float fields → ABI-unsafe → @_cdecl required

@@ -48,7 +48,7 @@
     },
     {
       "key": "UnsupportedClosure",
-      "count": 1
+      "count": 3
     },
     {
       "key": "UnsupportedSignature",
@@ -70,7 +70,7 @@
     },
     {
       "key": "KnownLimitation",
-      "count": 45
+      "count": 47
     },
     {
       "key": "Recovered",

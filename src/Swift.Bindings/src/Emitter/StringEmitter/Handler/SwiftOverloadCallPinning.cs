@@ -172,7 +172,9 @@ internal static class SwiftOverloadCallPinning
         var declaration = callTarget.SpecializedFrom ?? callTarget;
         // Debug parameters already removed from the signature are left out of every call too.
         int strippedDefaults = StrippedDebugParameterCount(callTarget, declaration);
-        if (omitted.Count == 0 && strippedDefaults == 0)
+        // A call that forwards an autoclosure parameter as a value (see Competitors) fits a sibling
+        // taking that value even when it omits nothing, so it is planned like a shortened call.
+        if (omitted.Count == 0 && strippedDefaults == 0 && !args.Any(IsAutoclosure))
             return SwiftCallPinPlan.Unchanged;
 
         var siblings = VisibleSiblings(declaration);
@@ -635,6 +637,8 @@ internal static class SwiftOverloadCallPinning
             return true;
         return allIdentical && siblingDefaults > targetDefaults;
     }
+
+    private static bool IsAutoclosure(ArgumentDecl arg) => arg.SwiftTypeSpec is ClosureTypeSpec { IsAutoClosure: true };
 
     private static bool IsGenericType(ArgumentDecl arg) => arg.IsGeneric || IsGenericSpec(arg.SwiftTypeSpec);
 

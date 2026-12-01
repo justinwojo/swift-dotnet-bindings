@@ -2135,6 +2135,274 @@ public class MethodClosureBridgeTests
 
     // ─── Type/Declaration Factory Methods ─────────────────────────────
 
+    // ─── TryEmit: defaulted parameters ─────────────────────────────────
+
+    /// <summary>
+    /// A bridged method with a bound-generic handler and the given extra parameters before it.
+    /// </summary>
+    private static (MethodDecl method, MethodEnvironment env) CreateBridgedMethodWithParams(
+        params (string name, TypeSpec type, bool hasDefault)[] extra)
+    {
+        var typeDatabase = CreateTypeDatabase();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var parentDecl = CreateClassDecl("MyClass", moduleDecl);
+        var closureType = new ClosureTypeSpec(
+            new TupleTypeSpec(new TypeSpec[] { new NamedTypeSpec("TestModule.DataResponse", new NamedTypeSpec("TestModule.MyData")) }),
+            TupleTypeSpec.Empty);
+        var method = CreateMethodDecl("fetch", parentDecl, moduleDecl, new NamedTypeSpec("Swift.Int32"), closureType, "handler");
+        int at = 1;
+        foreach (var (name, type, hasDefault) in extra)
+        {
+            var arg = CreateArgument(name, type, moduleDecl);
+            arg.HasDefaultArg = hasDefault;
+            method.CSSignature.Insert(at++, arg);
+        }
+        return (method, new MethodEnvironment(method, typeDatabase));
+    }
+
+    private static (string cs, string swift) Emit(MethodEnvironment env)
+    {
+        var csOutput = new StringWriter();
+        var swiftOutput = new StringWriter();
+        Assert.True(MethodClosureBridge.TryEmit(
+            new CSharpWriter(csOutput), new SwiftWriter(swiftOutput), env, env.ParentDecl as TypeDecl));
+        return (csOutput.ToString(), swiftOutput.ToString());
+    }
+
+    private static List<string> PublicSignatures(string cs) =>
+        cs.Split('\n').Select(l => l.Trim()).Where(l => l.StartsWith("public ") && l.Contains(" Fetch(")).ToList();
+
+    [Fact]
+    public void TryEmit_DefaultedParameter_EmitsFullArityFormBesideShortForm()
+    {
+        var (_, env) = CreateBridgedMethodWithParams(
+            ("key", new NamedTypeSpec("Swift.Int32"), false),
+            ("scale", new NamedTypeSpec("Swift.Int32"), true));
+
+        var (cs, swift) = Emit(env);
+
+        var signatures = PublicSignatures(cs);
+        Assert.Equal(2, signatures.Count);
+        Assert.Contains(signatures, s => s.Contains("Fetch(int key, Action<") && !s.Contains("scale"));
+        Assert.Contains(signatures, s => s.Contains("Fetch(int key, int scale, Action<"));
+
+        // Each form has its own wrapper: the short one leaves scale to Swift, the full one passes it.
+        var calls = swift.Split('\n').Where(l => l.Contains(".fetch(")).ToList();
+        Assert.Equal(2, calls.Count);
+        Assert.Single(calls, c => c.Contains("scale: scale"));
+        Assert.Single(calls, c => !c.Contains("scale:"));
+        Assert.Contains("_full_fetch", swift);
+        Assert.Contains("_full_fetch", cs);
+    }
+
+    [Fact]
+    public void TryEmit_CSharpKeywordParameter_IsSpelledAsASwiftIdentifier()
+    {
+        // `base` is a C# keyword, so its C# parameter is the verbatim `@base` — which Swift cannot
+        // parse. Each wrapper form must declare and forward it as `base`.
+        var (_, env) = CreateBridgedMethodWithParams(
+            ("base", new NamedTypeSpec("Swift.Int32"), false),
+            ("bonus", new NamedTypeSpec("Swift.Int32"), true));
+        foreach (var arg in env.MethodDecl.CSSignature.Skip(1).Where(a => a.Name is "base" or "bonus"))
+            arg.PrivateName = arg.Name;
+
+        var (cs, swift) = Emit(env);
+
+        Assert.DoesNotContain("@base", swift);
+        Assert.Equal(2, swift.Split('\n').Count(l => l.Trim() == "_ base: Swift.Int32,"));
+        Assert.Equal(2, swift.Split('\n').Count(l => l.Contains(".fetch(base: base,")));
+        Assert.Contains("int @base", cs);
+    }
+
+    [Fact]
+    public void TryEmit_CallerLocationDefault_StaysWithSwift()
+    {
+        var (_, env) = CreateBridgedMethodWithParams(
+            ("key", new NamedTypeSpec("Swift.Int32"), false),
+            ("line", new NamedTypeSpec("Swift.UInt"), true));
+
+        var (cs, _) = Emit(env);
+
+        Assert.Single(PublicSignatures(cs));
+        Assert.DoesNotContain("_full_", cs);
+    }
+
+    [Fact]
+    public void TryEmit_UncarriableDefaultedParameter_WithholdsFullFormAndReportsIt()
+    {
+        var (method, env) = CreateBridgedMethodWithParams(
+            ("weights", new NamedTypeSpec("Swift.Array", new NamedTypeSpec("Swift.Int32")), true));
+        ReportCollector.Start(method.ModuleDecl!);
+        try
+        {
+            var (cs, _) = Emit(env);
+
+            Assert.Single(PublicSignatures(cs));
+            var report = ReportCollector.Complete();
+            Assert.NotNull(report);
+            Assert.Contains(report!.SkippedItems,
+                i => i.Name == "fetch" && i.Details != null && i.Details.Contains("'weights'") && i.Details.Contains("withheld"));
+        }
+        finally
+        {
+            ReportCollector.Reset();
+        }
+    }
+
+    [Fact]
+    public void TryEmit_DefaultedClosure_EmitsFormThatLeavesItToSwift()
+    {
+        var (method, env) = CreateBridgedMethodWithParams(("key", new NamedTypeSpec("Swift.Int32"), false));
+        method.CSSignature[^1].HasDefaultArg = true;
+
+        var (cs, swift) = Emit(env);
+
+        var signatures = PublicSignatures(cs);
+        Assert.Equal(2, signatures.Count);
+        Assert.Contains(signatures, s => s.Contains("Fetch(int key)"));
+        Assert.Contains(signatures, s => s.Contains("Fetch(int key, Action<"));
+        var calls = swift.Split('\n').Where(l => l.Contains(".fetch(")).ToList();
+        Assert.Equal(2, calls.Count);
+        Assert.Single(calls, c => !c.Contains("handler:"));
+    }
+
+    [Fact]
+    public void TryEmit_FullFormMatchingASiblingOnceReordered_IsWithheld()
+    {
+        // `fetch(handler:scale:)` with a defaulted scale beside `fetch(scale:handler:)`: the bridge
+        // declares the passed parameters before the closures, so the full form of the first is
+        // `Fetch(nint scale, Action<…> handler)`, the sibling's own signature. Keyed in Swift's
+        // declaration order it would look distinct and both members would declare it.
+        var (method, env) = CreateBridgedMethodWithParams();
+        var scale = CreateArgument("scale", new NamedTypeSpec("Swift.Int"), method.ModuleDecl!);
+        scale.HasDefaultArg = true;
+        method.CSSignature.Add(scale);
+
+        var parent = (ClassDecl)method.ParentDecl!;
+        var sibling = CreateMethodDecl("fetch", parent, method.ModuleDecl!, new NamedTypeSpec("Swift.Int32"),
+            (ClosureTypeSpec)method.CSSignature[1].SwiftTypeSpec, "handler", "$s10TestModule7MyClassC5fetch5scaleySi_ytctF");
+        sibling.CSSignature.Insert(1, CreateArgument("scale", new NamedTypeSpec("Swift.Int"), method.ModuleDecl!));
+
+        ReportCollector.Start(method.ModuleDecl!);
+        try
+        {
+            var (cs, _) = Emit(env);
+
+            var signature = Assert.Single(PublicSignatures(cs));
+            Assert.DoesNotContain("scale", signature);
+            var report = ReportCollector.Complete();
+            Assert.NotNull(report);
+            Assert.Contains(report!.SkippedItems,
+                i => i.Name == "fetch" && i.Details != null && i.Details.Contains("defaulted parameters is withheld"));
+        }
+        finally
+        {
+            ReportCollector.Reset();
+        }
+    }
+
+    [Fact]
+    public void TryEmit_FullFormMatchingASiblingsBridgedForm_IsWithheld()
+    {
+        // `fetch(handler:scale:flag:)` with a defaulted scale beside `fetch(scale:handler:flag:)`:
+        // the full form of the first is `Fetch(nint scale, bool flag, Action<…> handler)`, and the
+        // sibling, itself carried by the bridge, declares that same signature, though neither
+        // declaration lists its parameters in that order.
+        var (method, env) = CreateBridgedMethodWithParams();
+        var module = method.ModuleDecl!;
+        var scale = CreateArgument("scale", new NamedTypeSpec("Swift.Int"), module);
+        scale.HasDefaultArg = true;
+        method.CSSignature.Add(scale);
+        method.CSSignature.Add(CreateArgument("flag", new NamedTypeSpec("Swift.Bool"), module));
+
+        var parent = (ClassDecl)method.ParentDecl!;
+        var sibling = CreateMethodDecl("fetch", parent, module, new NamedTypeSpec("Swift.Int32"),
+            (ClosureTypeSpec)method.CSSignature[1].SwiftTypeSpec, "handler", "$s10TestModule7MyClassC5fetch5scale7handler4flagySi_yyctSbtF");
+        sibling.CSSignature.Insert(1, CreateArgument("scale", new NamedTypeSpec("Swift.Int"), module));
+        sibling.CSSignature.Add(CreateArgument("flag", new NamedTypeSpec("Swift.Bool"), module));
+
+        ReportCollector.Start(module);
+        try
+        {
+            var (cs, _) = Emit(env);
+
+            var signature = Assert.Single(PublicSignatures(cs));
+            Assert.DoesNotContain("scale", signature);
+            var report = ReportCollector.Complete();
+            Assert.NotNull(report);
+            Assert.Contains(report!.SkippedItems,
+                i => i.Name == "fetch" && i.Details != null && i.Details.Contains("defaulted parameters is withheld"));
+        }
+        finally
+        {
+            ReportCollector.Reset();
+        }
+    }
+
+    [Fact]
+    public void TryEmit_FullFormSpelledAsItsOwnDeclaredKey_StillMeetsASiblingsBridgedForm()
+    {
+        // `fetch(scale:flag:handler:)` with a defaulted scale already lists its closure last, so its
+        // full form spells its own declared key. The sibling `fetch(scale:handler:flag:)`, carried by
+        // the bridge, declares that same `Fetch(nint, bool, Action<…>)`.
+        var (method, env) = CreateBridgedMethodWithParams(
+            ("scale", new NamedTypeSpec("Swift.Int"), true),
+            ("flag", new NamedTypeSpec("Swift.Bool"), false));
+        var module = method.ModuleDecl!;
+        var sibling = CreateMethodDecl("fetch", (ClassDecl)method.ParentDecl!, module, new NamedTypeSpec("Swift.Int32"),
+            (ClosureTypeSpec)method.CSSignature[3].SwiftTypeSpec, "handler", "$s10TestModule7MyClassC5fetch5scale7handler4flagySi_yyctSbtF");
+        sibling.CSSignature.Insert(1, CreateArgument("scale", new NamedTypeSpec("Swift.Int"), module));
+        sibling.CSSignature.Add(CreateArgument("flag", new NamedTypeSpec("Swift.Bool"), module));
+
+        ReportCollector.Start(module);
+        try
+        {
+            var (cs, _) = Emit(env);
+
+            var signature = Assert.Single(PublicSignatures(cs));
+            Assert.DoesNotContain("scale", signature);
+            var report = ReportCollector.Complete();
+            Assert.Contains(report!.SkippedItems,
+                i => i.Name == "fetch" && i.Details != null && i.Details.Contains("defaulted parameters is withheld"));
+        }
+        finally
+        {
+            ReportCollector.Reset();
+        }
+    }
+
+    [Fact]
+    public void TryEmit_SiblingTheBridgeCannotCarry_IsKeyedAsItDeclares()
+    {
+        // The same pair, but the sibling throws: the bridge does not carry it, so it keeps its
+        // declared order `Fetch(Action<…>, nint, bool)` and the full form does not collide with it.
+        var (method, env) = CreateBridgedMethodWithParams(
+            ("scale", new NamedTypeSpec("Swift.Int"), true),
+            ("flag", new NamedTypeSpec("Swift.Bool"), false));
+        var module = method.ModuleDecl!;
+        var sibling = CreateMethodDecl("fetch", (ClassDecl)method.ParentDecl!, module, new NamedTypeSpec("Swift.Int32"),
+            (ClosureTypeSpec)method.CSSignature[3].SwiftTypeSpec, "handler", "$s10TestModule7MyClassC5fetch7handler5scale4flagyyyc_SiSbtKF");
+        sibling.CSSignature.Add(CreateArgument("scale", new NamedTypeSpec("Swift.Int"), module));
+        sibling.CSSignature.Add(CreateArgument("flag", new NamedTypeSpec("Swift.Bool"), module));
+        sibling.Throws = true;
+
+        var (cs, _) = Emit(env);
+
+        Assert.Equal(2, PublicSignatures(cs).Count);
+        Assert.Single(PublicSignatures(cs), sig => sig.Contains("scale"));
+    }
+
+    [Fact]
+    public void TryEmit_NoDefaults_EmitsOnlyThePrimaryForm()
+    {
+        var (_, env) = CreateBridgedMethodWithParams(("key", new NamedTypeSpec("Swift.Int32"), false));
+
+        var (cs, swift) = Emit(env);
+
+        Assert.Single(PublicSignatures(cs));
+        Assert.Single(swift.Split('\n'), l => l.Contains(".fetch("));
+    }
+
     private static TypeDatabase CreateTypeDatabase()
     {
         var typeDatabase = new TypeDatabase();

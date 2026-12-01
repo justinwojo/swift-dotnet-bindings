@@ -351,6 +351,34 @@ public class ReportCollectorTests
     }
 
     [Fact]
+    public void ClosureParamTombstone_IsReportedSkippedNotBound()
+    {
+        // A tombstone is declared but throws on every call: it is a skip with its own reason and
+        // details, never a wrapped (bound) member, and it still counts as no callable surface for
+        // the orphan-shell computation.
+        var moduleDecl = CreateModuleDecl();
+        var classDecl = (ClassDecl)moduleDecl.Types[0];
+        var method = classDecl.Methods[0];
+
+        ReportCollector.Start(moduleDecl);
+        ReportCollector.RecordTypeEmitted(classDecl);
+        ReportCollector.RecordClosureParamTombstone(method);
+        ReportCollector.RecordClosureTombstoneTypeReferences(new[] { "TestModule.Loader" });
+
+        var report = ReportCollector.Complete();
+        Assert.NotNull(report);
+        Assert.Empty(report!.WrappedItems);
+        Assert.Equal(0, report.EmittedMembers);
+        Assert.Equal(1, report.SkippedMembers);
+        var row = Assert.Single(report.SkippedItems);
+        Assert.Equal(SkipReason.UnsupportedClosure, row.Reason);
+        Assert.Equal(ReportCollector.ClosureParamTombstoneDetails, row.Details);
+        Assert.Equal(new[] { "TestModule.Loader" }, report.ClosureOrphanShellTypes);
+
+        ReportCollector.Reset();
+    }
+
+    [Fact]
     public void ClosureOrphanShells_TypeWithAnUntombstonedMember_IsNotReported()
     {
         // One callable member is enough: the type is reachable surface, not a shell.

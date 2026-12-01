@@ -116,12 +116,8 @@ namespace BindingsGeneration
             {
                 ClosureParamTombstoneEmitter.Emit(csWriter, methodEnv);
                 methodEnv.MethodDecl.MarkEmitted();
-                ReportCollector.RecordMemberWrapped(
-                    BindingItemKind.Method, methodEnv.MethodDecl.Name,
-                    methodEnv.MethodDecl.MangledName, methodEnv.MethodDecl.ParentDecl,
-                    "ClosureParamTombstone",
-                    "Unsupported closure parameter; emitted as tombstoned-but-reachable surface (SB0005).",
-                    emittedName: methodEnv.CSharpMethodName);
+                // Declared, not callable: reported as a skip, never as bound surface.
+                ReportCollector.RecordClosureParamTombstone(methodEnv.MethodDecl);
                 ReportCollector.RecordClosureTombstoneTypeReferences(methodEnv.MethodDecl);
                 return;
             }
@@ -483,6 +479,7 @@ namespace BindingsGeneration
                 return;
             }
 
+            string? strippedClosureDegradation = null;
             // Constructors with generic container params (Array, Dictionary, Set) need
             // a @_cdecl wrapper — direct CallConvSwift causes NSArray/Swift.Array ABI mismatch.
             // If no wrapper was assigned (e.g., because optional closures blocked ShouldEmitWrapper),
@@ -529,6 +526,10 @@ namespace BindingsGeneration
 
                     _logger.LogInformation("Forced @_cdecl wrapper for constructor {Name}: stripped {Count} optional closure param(s), passing nil.",
                         methodEnv.MethodDecl.Name, closureParams.Count);
+                    // The C# constructor no longer takes these closures: Swift always receives nil
+                    // for them. That is a withheld part of the declaration, reported once the
+                    // constructor is emitted (a later gate can still skip it whole).
+                    strippedClosureDegradation = DescribeStrippedOptionalClosures(closureParams);
                 }
                 else
                 {
@@ -917,6 +918,9 @@ namespace BindingsGeneration
             }
             methodEnv.MethodDecl.MarkEmitted();
             ReportCollector.RecordMemberEmitted(methodEnv.MethodDecl);
+            if (strippedClosureDegradation != null)
+                ReportCollector.RecordMemberDegraded(
+                    methodEnv.MethodDecl, methodEnv.MethodDecl.ParentDecl, SkipReason.UnsupportedClosure, strippedClosureDegradation);
 
             primaryCsScope.Dispose();
             primarySwiftScope.Dispose();
@@ -967,6 +971,17 @@ namespace BindingsGeneration
                 !m.CSSignature.Skip(1)
                     .Where(a => !DefaultParameterOverloadEmitter.IsDebugParameter(a))
                     .Any(a => !a.SwiftTypeSpec.IsEmptyTuple));
+        }
+
+        /// <summary>
+        /// Details for the degraded row of a constructor whose optional closure parameters were
+        /// stripped so the constructor wrapper could carry its container parameters: the C# form
+        /// cannot pass them, and Swift always receives <c>nil</c>.
+        /// </summary>
+        internal static string DescribeStrippedOptionalClosures(IEnumerable<ArgumentDecl> closureParams)
+        {
+            var names = string.Join(", ", closureParams.Select(arg => $"'{(string.IsNullOrEmpty(arg.Name) || arg.Name == "_" ? arg.PrivateName : arg.Name)}'"));
+            return $"Constructor wrapper: the optional closure parameter(s) {names} are withheld and always passed nil, because the constructor wrapper cannot carry their shape.";
         }
 
         /// <summary>
@@ -1244,12 +1259,8 @@ namespace BindingsGeneration
                 methodEnv.EmissionContext = context.GetEmissionContext();
                 ClosureParamTombstoneEmitter.Emit(csWriter, methodEnv);
                 methodEnv.MethodDecl.MarkEmitted();
-                ReportCollector.RecordMemberWrapped(
-                    BindingItemKind.Method, methodEnv.MethodDecl.Name,
-                    methodEnv.MethodDecl.MangledName, methodEnv.MethodDecl.ParentDecl,
-                    "ClosureParamTombstone",
-                    "Unsupported closure parameter; emitted as tombstoned-but-reachable surface (SB0005).",
-                    emittedName: methodEnv.CSharpMethodName);
+                // Declared, not callable: reported as a skip, never as bound surface.
+                ReportCollector.RecordClosureParamTombstone(methodEnv.MethodDecl);
                 ReportCollector.RecordClosureTombstoneTypeReferences(methodEnv.MethodDecl);
                 return;
             }

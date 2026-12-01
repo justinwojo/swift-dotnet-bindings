@@ -2649,6 +2649,18 @@ public sealed class ModuleEmissionContext
     /// <summary>The accumulated C# signature → entry symbol map, Ordinal-sorted.</summary>
     public IReadOnlyDictionary<string, string> ApiManifestEntries => _apiManifest;
 
+    private readonly HashSet<string> _notCallableMembers = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Marks the recorded member <paramref name="memberSignature"/> as declared but not callable: a
+    /// closure-parameter tombstone (SB0005), which throws on every call. The API surface document
+    /// says so beside the member, so a reader does not take it for bound surface.
+    /// </summary>
+    public void MarkApiManifestEntryNotCallable(string memberSignature) => _notCallableMembers.Add(memberSignature);
+
+    /// <summary>The members marked by <see cref="MarkApiManifestEntryNotCallable"/>.</summary>
+    public IReadOnlySet<string> NotCallableMembers => _notCallableMembers;
+
     /// <summary>The recorded member C# signature → Swift declaration map (see <see cref="RecordApiManifestEntry"/>).</summary>
     public IReadOnlyDictionary<string, string> SwiftMemberDeclarations => _swiftMemberDeclarations;
 

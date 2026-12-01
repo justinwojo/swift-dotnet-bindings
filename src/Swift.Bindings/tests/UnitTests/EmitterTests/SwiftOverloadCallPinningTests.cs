@@ -687,6 +687,32 @@ public class SwiftOverloadCallPinningTests
         Assert.Equal("options: []", plan.PinFor(target.CSSignature[2]));
     }
 
+    [Fact]
+    public void AutoclosureForwardedAsAValue_InheritedValueOverloadIsARivalEvenWithNothingOmitted()
+    {
+        // Child.route(_: @autoclosure () -> Any) beside the inherited Parent.route(_: Any): the
+        // wrapper passes the value itself, which Swift binds to the inherited overload rather than
+        // wrapping it into the autoclosure, so the full call is refused, not left unchanged.
+        var target = Method("route", disfavored: false, ArgOfSpec("", "@autoclosure () -> Swift.Any"));
+        var inherited = Method("route", disfavored: false, Arg("", "Swift.Any"));
+        var child = Host(target);
+        child.ResolvedSuperclass = Host(inherited);
+
+        var plan = SwiftOverloadCallPinning.Plan(target, _ => false, typeDatabase: null);
+
+        Assert.True(plan.IsRefused);
+        Assert.Equal("route(_:)", plan.WinningSibling);
+    }
+
+    [Fact]
+    public void AutoclosureForwardedAsAValue_NoRival_IsUnchanged()
+    {
+        var target = Method("route", disfavored: false, ArgOfSpec("", "@autoclosure () -> Swift.Any"));
+        Host(target);
+
+        Assert.Same(SwiftCallPinPlan.Unchanged, SwiftOverloadCallPinning.Plan(target, _ => false, typeDatabase: null));
+    }
+
     [Theory]
     [InlineData("Swift.Int", 1)]
     [InlineData("Swift.String", 0)]

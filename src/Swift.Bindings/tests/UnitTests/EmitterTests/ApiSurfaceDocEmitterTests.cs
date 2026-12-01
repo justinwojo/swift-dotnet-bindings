@@ -104,6 +104,22 @@ public class ApiSurfaceDocEmitterTests
     }
 
     [Fact]
+    public void SurfaceDoc_MarksATombstoneAsDeclaredNotCallable()
+    {
+        // A closure-parameter tombstone throws on every call; the list must not present it as bound
+        // surface beside the members a consumer can call.
+        var ctx = new ModuleEmissionContext();
+        ctx.RecordApiManifestEntry("Loader.Each(object?)", "sym_tomb");
+        ctx.RecordApiManifestEntry("Loader.Fetch(nint)", "sym_fetch");
+        ctx.MarkApiManifestEntryNotCallable("Loader.Each(object?)");
+
+        var markdown = ApiSurfaceDocEmitter.Render("M", ctx.ApiManifestEntries.Keys, ctx.NotCallableMembers);
+
+        Assert.Contains("- `Each(object?)` — declared, not callable (SB0005)\n", markdown);
+        Assert.Contains("- `Fetch(nint)`\n", markdown);
+    }
+
+    [Fact]
     public void SurfaceDoc_SubscriptWithDottedIndexType_KeepsWholeIndexList()
     {
         // The member↔parent split must happen before the index list, or a namespace-qualified index

@@ -62,6 +62,34 @@ public class NestedClosureBridgeTests
     }
 
     [Fact]
+    public void TryEmit_DefaultedParameter_IsReportedWithheld()
+    {
+        // The bridge passes only required parameters, so a caller can never set a defaulted one.
+        // That withheld form must reach the report rather than vanish.
+        var (method, typeDatabase) = CreateMethodWithNestedClosure();
+        var limit = CreateArgument("limit", new NamedTypeSpec("Swift.Int32"), method.ModuleDecl!);
+        limit.HasDefaultArg = true;
+        method.CSSignature.Insert(1, limit);
+        var env = new MethodEnvironment(method, typeDatabase);
+
+        ReportCollector.Start(method.ModuleDecl!);
+        try
+        {
+            Assert.True(NestedClosureBridge.TryEmit(
+                new CSharpWriter(new StringWriter()), new SwiftWriter(new StringWriter()), env, env.ParentDecl as TypeDecl));
+            var report = ReportCollector.Complete();
+            Assert.NotNull(report);
+            Assert.Contains(report!.SkippedItems, item =>
+                item.Name == method.Name && item.Details != null
+                && item.Details.Contains("'limit'") && item.Details.Contains("withheld"));
+        }
+        finally
+        {
+            ReportCollector.Reset();
+        }
+    }
+
+    [Fact]
     public void IsEligible_ParamOverMethodOwnGeneric_ReturnsFalse()
     {
         // The wrapper is a @_cdecl free function; the method's own type parameter is not in its

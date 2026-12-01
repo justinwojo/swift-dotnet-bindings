@@ -54,7 +54,7 @@ namespace BindingsGeneration
                 return null;
             }
 
-            var markdown = Render(moduleName, entries.Keys);
+            var markdown = Render(moduleName, entries.Keys, emissionCtx.NotCallableMembers);
             var path = Path.Combine(outputDirectory, $"{@namespace}.api-surface.md");
             File.WriteAllText(path, markdown);
             logger.LogInformation($"Wrote API surface doc ({entries.Count} members) to {path}");
@@ -67,18 +67,22 @@ namespace BindingsGeneration
         /// into its containing-type path and its member is the exact inverse of how the key was
         /// built, so it is done by the key builders' own core rather than re-derived here.
         /// </summary>
-        internal static string Render(string moduleName, IEnumerable<string> manifestKeys)
+        internal static string Render(string moduleName, IEnumerable<string> manifestKeys,
+            IReadOnlySet<string>? notCallableKeys = null)
         {
             // group heading (containing type, or the free-functions sentinel) → member signatures.
-            var groups = new SortedDictionary<string, SortedSet<string>>(StringComparer.Ordinal);
+            // Each member maps to whether it is declared but not callable.
+            var groups = new SortedDictionary<string, SortedDictionary<string, bool>>(StringComparer.Ordinal);
             foreach (var key in manifestKeys)
             {
                 var (parentPath, member) = ModuleEmissionContext.SplitApiManifestKey(key);
                 string heading = parentPath.Length > 0 ? parentPath : FreeFunctionsHeading;
 
                 if (!groups.TryGetValue(heading, out var members))
-                    groups[heading] = members = new SortedSet<string>(StringComparer.Ordinal);
-                members.Add(member);
+                    groups[heading] = members = new SortedDictionary<string, bool>(StringComparer.Ordinal);
+                // A tombstone is declared but throws on every call; the list says so rather than
+                // presenting it as bound surface.
+                members[member] = notCallableKeys?.Contains(key) == true;
             }
 
             var sb = new StringBuilder();
@@ -95,8 +99,13 @@ namespace BindingsGeneration
             foreach (var (heading, members) in groups)
             {
                 sb.Append("\n## ").Append(heading).Append('\n').Append('\n');
-                foreach (var member in members)
-                    sb.Append("- `").Append(member).Append("`\n");
+                foreach (var (member, notCallable) in members)
+                {
+                    sb.Append("- `").Append(member).Append('`');
+                    if (notCallable)
+                        sb.Append(" — declared, not callable (SB0005)");
+                    sb.Append('\n');
+                }
             }
 
             return sb.ToString();

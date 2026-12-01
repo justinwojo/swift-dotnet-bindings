@@ -44,6 +44,13 @@ public static class MethodClosureBridge
     /// convention) pairing self-describing: <c>SBW_</c> ↔ Cdecl, <c>SBSW_</c> ↔ Swift, enforced
     /// centrally by <see cref="PInvokeEmitHelper.SelectCallingConvention"/>.
     /// </summary>
+    /// <summary>
+    /// The Swift spelling of a bridged parameter: the C# name without its verbatim <c>@</c>
+    /// (a C# keyword is not necessarily a Swift one), backticked when it is a Swift keyword.
+    /// </summary>
+    private static string SwiftParameterName(string csName)
+        => NameProvider.EscapeSwiftKeyword(NameProvider.StripVerbatimPrefix(csName));
+
     private static string BuildBridgeSymbolName(
         MethodDecl method, TypeDecl? parentDecl, string callbackBaseName, MethodEnvironment env)
     {
@@ -324,11 +331,21 @@ public static class MethodClosureBridge
 
         // The wrapper's call leaves those defaults out; refuse a member whose shortened call would
         // resolve to a same-named sibling that no spelled-out default steers it away from.
-        if (PlanCall(method, closureArgSet, env.TypeDatabase).WinningSibling is { } winningSibling)
+        if (PlanCall(method, PassedArgs(closures, passableNonClosureParams), env.TypeDatabase).WinningSibling is { } winningSibling)
         {
             env.AmbiguousSwiftCallWinner = winningSibling;
             return false;
         }
+
+        // The primary form omits every defaulted non-closure parameter and keeps every closure. The
+        // forms a consumer otherwise could not call — the one that spells the defaulted parameters,
+        // and the one that leaves a defaulted closure to Swift — are emitted beside it.
+        var variants = new List<BridgeVariant>
+        {
+            new(closures[0].CallbackBaseName, closures, passableNonClosureParams),
+        };
+        variants.AddRange(PlanAdditionalVariants(
+            method, env, parentDecl, mangledHash, closures, closureArgSet, passableNonClosureParams));
 
         // Emit closure-context owner-token helpers if any closure is escaping.
         // Idempotent per module — first MCB site that needs them emits, others no-op.
@@ -343,22 +360,24 @@ public static class MethodClosureBridge
         // it at construction time. The contract check fires for both pairings now
         // (Cdecl + SBW_ and Swift + SBSW_), so both branches must register or the
         // matching P/Invoke would throw WrapperSymbolContractException.
-        var bridgeSilgenName = BuildBridgeSymbolName(method, parentDecl, closures[0].CallbackBaseName, env);
-        // the bridge symbol is keyed on the closure type's
-        // CallbackBaseName, not the method's own mangled name. That namespace is owned
+        // The bridge symbol is keyed on the closure type's CallbackBaseName (or a variant stem
+        // derived from the same hash), not the method's own mangled name. That namespace is owned
         // exclusively by MethodClosureBridge / NestedClosureBridge and cannot collide
         // with any method/property/constructor wrapper. Per-kind method bucket is safe.
-        ctx.TryAddMethodWrapperSymbol(bridgeSilgenName, DeclIdFactory.ForMethod(method));
-
-        // Emit Swift wrapper
-        EmitSwiftWrapper(swiftWriter, method, env, ctx, parentDecl, closures, passableNonClosureParams);
+        foreach (var variant in variants)
+        {
+            ctx.TryAddMethodWrapperSymbol(
+                BuildBridgeSymbolName(method, parentDecl, variant.Stem, env), DeclIdFactory.ForMethod(method));
+            EmitSwiftWrapper(swiftWriter, method, env, ctx, parentDecl, variant.Stem, variant.Closures, variant.Passable);
+        }
 
         // Set method flags for wrapper library routing
         method.UsesWrapperLibrary = true;
         method.UsesFreeFunctionWrapper = true;
 
         // For generic containing types, emit callback + funcPtr + P/Invoke into the
-        // PInvokeHelperContext's non-generic helper class to avoid CS7042.
+        // PInvokeHelperContext's non-generic helper class to avoid CS7042. The callbacks serve
+        // every variant; each variant has its own P/Invoke.
         var helperClassName = "";
         if (env.PInvokeHelperContext != null)
         {
@@ -371,7 +390,8 @@ public static class MethodClosureBridge
                 EmitCallback(helperCsWriter, ci.ClosureArgs, ci.ReturnIsVoid, ci.CallbackBaseName, env);
                 EmitFunctionPointerField(helperCsWriter, ci.ClosureArgs, ci.ReturnIsVoid, ci.CallbackBaseName, env);
             }
-            EmitPInvoke(helperCsWriter, method, asyncLibName, closures, passableNonClosureParams, env);
+            foreach (var variant in variants)
+                EmitPInvoke(helperCsWriter, method, asyncLibName, variant.Stem, variant.Closures, variant.Passable, env);
 
             helperCsWriter.Flush();
             env.PInvokeHelperContext.RawCodeBlocks.Add(helperWriter.ToString());
@@ -383,15 +403,267 @@ public static class MethodClosureBridge
                 EmitCallback(csWriter, ci.ClosureArgs, ci.ReturnIsVoid, ci.CallbackBaseName, env);
                 EmitFunctionPointerField(csWriter, ci.ClosureArgs, ci.ReturnIsVoid, ci.CallbackBaseName, env);
             }
-            EmitPInvoke(csWriter, method, asyncLibName, closures, passableNonClosureParams, env);
+            foreach (var variant in variants)
+                EmitPInvoke(csWriter, method, asyncLibName, variant.Stem, variant.Closures, variant.Passable, env);
         }
 
-        // Public method always in the class body
-        EmitPublicMethod(csWriter, method, closures, passableNonClosureParams, env, parentDecl, helperClassName, ctx);
+        // Public methods always in the class body. The primary is emitted last so the shape it
+        // records is the one the handler keys the member's own manifest entry by; each additional
+        // form records its own entry.
+        foreach (var variant in variants.Skip(1))
+        {
+            var parameterPortion = EmitPublicMethod(csWriter, method, variant.Stem, variant.Closures, variant.Passable,
+                env, parentDecl, helperClassName, ctx, recordShape: false);
+            ctx.RecordApiManifestEntry(
+                ModuleEmissionContext.BuildApiManifestKey(parentDecl ?? method.ParentDecl, env.CSharpMethodName,
+                    env.CSharpMethodName, env.TypeDatabase,
+                    new ModuleEmissionContext.EmittedApiShape(null, parameterPortion)),
+                BuildBridgeSymbolName(method, parentDecl, variant.Stem, env), method, env.TypeDatabase);
+        }
+        EmitPublicMethod(csWriter, method, variants[0].Stem, closures, passableNonClosureParams,
+            env, parentDecl, helperClassName, ctx, recordShape: true);
 
         method.MarkEmitted();
         return true;
     }
+
+    /// <summary>
+    /// One emitted form of a bridged method: the closures and non-closure parameters its C# member
+    /// takes (every other defaulted parameter is left to Swift), and the stem its wrapper symbol,
+    /// Swift function and P/Invoke are named from.
+    /// </summary>
+    private sealed record BridgeVariant(
+        string Stem,
+        List<ClosureInfo> Closures,
+        List<(ArgumentDecl arg, string csName, string csType, ParamAbiCategory category)> Passable);
+
+    private static HashSet<ArgumentDecl> PassedArgs(
+        IEnumerable<ClosureInfo> closures,
+        IEnumerable<(ArgumentDecl arg, string csName, string csType, ParamAbiCategory category)> passable)
+    {
+        var passed = new HashSet<ArgumentDecl>(closures.Select(c => c.Arg));
+        foreach (var p in passable)
+            passed.Add(p.arg);
+        return passed;
+    }
+
+    /// <summary>
+    /// The forms of a bridged method beyond the primary, which omits every defaulted non-closure
+    /// parameter and takes every closure.
+    /// <list type="bullet">
+    /// <item><description><b>Full arity</b>: when the declaration has defaulted non-closure parameters
+    /// (caller-location parameters aside, which Swift always fills at the call site), a form that takes
+    /// them, so a consumer can pass the value the default would otherwise replace. A defaulted
+    /// parameter the bridge cannot carry withholds this form, and the member is reported degraded.</description></item>
+    /// <item><description><b>Defaulted closures left out</b>: when a non-optional closure parameter has
+    /// a default, a form without it, so Swift runs its own default. An optional closure needs no such
+    /// form: its delegate is nullable already.</description></item>
+    /// </list>
+    /// A form is withheld, and the member reported degraded, when its call would resolve to a
+    /// same-named Swift sibling, when its C# signature collides with a sibling member, or when the
+    /// parent's route is the generic-extension shim (Swift convention, receiver in the context
+    /// register), which this bridge does not extend.
+    /// </summary>
+    private static List<BridgeVariant> PlanAdditionalVariants(
+        MethodDecl method,
+        MethodEnvironment env,
+        TypeDecl? parentDecl,
+        string mangledHash,
+        List<ClosureInfo> closures,
+        HashSet<ArgumentDecl> closureArgSet,
+        List<(ArgumentDecl arg, string csName, string csType, ParamAbiCategory category)> primaryPassable)
+    {
+        var result = new List<BridgeVariant>();
+        var candidates = new List<(BridgeVariant Variant, string Form)>();
+
+        var defaultedNonClosure = method.CSSignature.Skip(1)
+            .Where(a => !closureArgSet.Contains(a) && a.HasDefaultArg
+                && !DefaultParameterOverloadEmitter.IsDebugParameter(a))
+            .ToList();
+        if (defaultedNonClosure.Count > 0)
+        {
+            var unpassable = defaultedNonClosure
+                .Where(a => !IsAbiCategoryPassable(ClassifyParam(a, env.TypeDatabase)))
+                .ToList();
+            if (unpassable.Count > 0)
+            {
+                ReportCollector.RecordMemberDegraded(method, method.ParentDecl, SkipReason.UnsupportedType,
+                    "Closure bridge: the form taking the defaulted parameter(s) "
+                    + string.Join(", ", unpassable.Select(a => $"'{a.Name}'"))
+                    + " is withheld, because the bridge cannot carry their type; only the form that leaves them to Swift's default is emitted.");
+            }
+            else
+            {
+                var fullPassable = new List<(ArgumentDecl arg, string csName, string csType, ParamAbiCategory category)>();
+                foreach (var arg in method.CSSignature.Skip(1))
+                {
+                    if (closureArgSet.Contains(arg)) continue;
+                    if (arg.HasDefaultArg && DefaultParameterOverloadEmitter.IsDebugParameter(arg)) continue;
+                    var (csType, category) = GetNonClosureParamCSharpType(arg, env);
+                    fullPassable.Add((arg, NameProvider.GetCSharpParameterName(arg), csType, category));
+                }
+                candidates.Add((new BridgeVariant($"MCB_{mangledHash}_full", closures, fullPassable),
+                    "the form taking its defaulted parameters"));
+            }
+        }
+
+        var omittableClosures = closures.Where(c => c.Arg.HasDefaultArg && !c.IsOptional).ToList();
+        if (omittableClosures.Count > 0)
+        {
+            var kept = closures.Where(c => !omittableClosures.Contains(c)).ToList();
+            candidates.Add((new BridgeVariant($"MCB_{mangledHash}_dflt", kept, primaryPassable),
+                "the form leaving its defaulted closure(s) to Swift"));
+        }
+
+        if (candidates.Count == 0)
+            return result;
+
+        bool isInstance = method.MethodType != MethodType.Static && parentDecl != null;
+        bool usesSilgenExtension = parentDecl is { IsGeneric: true } && isInstance
+            && !CanRerouteGenericParentToCdecl(method, parentDecl, env);
+
+        var primaryKey = DefaultParameterOverloadEmitter.GetProjectedOverloadKey(
+            method, env.TypeDatabase, env.SiblingPropertyNames, env.DisambiguatedNameInput);
+        var takenPortions = new HashSet<string>(StringComparer.Ordinal)
+        {
+            PublicParameterPortion(closures, primaryPassable, env),
+        };
+
+        foreach (var (variant, form) in candidates)
+        {
+            string? refusal = null;
+            if (usesSilgenExtension)
+            {
+                refusal = "the parent is generic and the member takes the generic-extension route, which this form does not extend";
+            }
+            else if (PlanCall(method, PassedArgs(variant.Closures, variant.Passable), env.TypeDatabase).WinningSibling is { } sibling)
+            {
+                refusal = $"its Swift call would resolve to the sibling '{sibling}'";
+            }
+            else if (!takenPortions.Add(PublicParameterPortion(variant.Closures, variant.Passable, env)))
+            {
+                refusal = "its C# signature is the same as another form of the member";
+            }
+            else if (FindCSharpCollision(method, variant, primaryKey, env) is { } colliding)
+            {
+                refusal = $"its C# signature collides with '{colliding}'";
+            }
+
+            if (refusal != null)
+            {
+                ReportCollector.RecordMemberDegraded(method, method.ParentDecl, SkipReason.DuplicateSignature,
+                    $"Closure bridge: {form} is withheld, because {refusal}.");
+                continue;
+            }
+            result.Add(variant);
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// The sibling key an additional form's C# signature would collide with, or null. The form is keyed
+    /// as the declaration reduced to the parameters it takes, under the member's emitted name, and
+    /// reserved on success so a later sibling or default-trim overload sees it.
+    /// </summary>
+    private static string? FindCSharpCollision(
+        MethodDecl method, BridgeVariant variant, string primaryKey, MethodEnvironment env)
+    {
+        // Keyed in the order the public member declares its parameters (passed parameters, then
+        // closures — see PublicParameterPortion), not Swift's: a closure declared before a parameter
+        // otherwise keys the form apart from a sibling whose C# signature it repeats.
+        var reduced = method with
+        {
+            CSSignature = method.CSSignature.Take(1)
+                .Concat(variant.Passable.Select(p => p.arg))
+                .Concat(variant.Closures.Select(c => c.Arg))
+                .ToList(),
+        };
+        var key = DefaultParameterOverloadEmitter.GetProjectedOverloadKey(
+            reduced, env.TypeDatabase, env.SiblingPropertyNames, env.DisambiguatedNameInput);
+        if (key.IndexOf('(') is > 0 and var paren)
+            key = env.CSharpMethodName + key.Substring(paren);
+        int requiredCount = OverloadAmbiguityGuard.ParseKey(key, int.MaxValue).ParameterTypes.Count;
+        // A sibling the bridge carries reserved its declared key, not the signature it declares, so
+        // no key below sees that signature, this member's own declared key included.
+        if (FindBridgedSiblingCollision(method, key, requiredCount, env) is { } bridgedKey)
+            return bridgedKey;
+        // The member reserved its declared key itself; a form that spells that key is the member.
+        if (string.Equals(key, primaryKey, StringComparison.Ordinal))
+            return null;
+
+        if (DefaultParameterOverloadEmitter.TryFindSignatureCollision(method, reduced, key, requiredCount, env, out var collidingKey))
+            return collidingKey;
+        if (env.EmittedProjectedSignatures is { } emitted)
+        {
+            if (OverloadAmbiguityGuard.FindAmbiguousReservation(emitted, env.ReservedOverloadShapes, key, requiredCount) is { } reserved)
+                return reserved;
+            if (!emitted.Add(key))
+                return key;
+            OverloadAmbiguityGuard.RecordReservation(env.ReservedOverloadShapes, key, requiredCount);
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// The key of a same-named sibling whose bridged primary form an additional form's
+    /// <paramref name="key"/> would collide with, or null. A sibling the bridge carries declares its
+    /// passed parameters before its closures and leaves its defaulted ones out, an order its declared
+    /// key does not spell; it reserves that declared key, so neither the collision scan nor the
+    /// emitted set sees the signature it actually declares. Only a sibling the bridge can carry is
+    /// keyed this way; any other keeps its declared order, which the scans that follow compare.
+    /// </summary>
+    private static string? FindBridgedSiblingCollision(MethodDecl method, string key, int requiredCount, MethodEnvironment env)
+    {
+        IEnumerable<MethodDecl>? siblings = method.ParentDecl switch
+        {
+            TypeDecl typeDecl => typeDecl.Methods,
+            _ => method.ModuleDecl?.Methods,
+        };
+        if (siblings == null)
+            return null;
+
+        var shape = OverloadAmbiguityGuard.ParseKey(key, requiredCount);
+        foreach (var sibling in siblings)
+        {
+            if (ReferenceEquals(sibling, method) || sibling.MangledName == method.MangledName
+                || sibling.Name != method.Name || sibling.IsConstructor != method.IsConstructor
+                || sibling.IsModuleInternal
+                || !IsEligible(sibling, env.ClosureHandler, env.TypeDatabase))
+                continue;
+            var args = sibling.CSSignature.Skip(1).ToList();
+            var closureArgs = new HashSet<ArgumentDecl>(
+                args.Where(a => env.ClosureHandler.GetClosureTypeSpec(a) != null), ReferenceEqualityComparer.Instance);
+            if (closureArgs.Count == 0)
+                continue;
+
+            var bridged = sibling with
+            {
+                CSSignature = sibling.CSSignature.Take(1)
+                    .Concat(args.Where(a => !closureArgs.Contains(a) && !a.HasDefaultArg
+                        && !DefaultParameterOverloadEmitter.IsDebugParameter(a)))
+                    .Concat(args.Where(closureArgs.Contains))
+                    .ToList(),
+            };
+            var siblingKey = DefaultParameterOverloadEmitter.GetProjectedOverloadKey(
+                bridged, env.TypeDatabase, env.SiblingPropertyNames);
+            bool sameSignature = string.Equals(
+                ConcreteProtocolSpecializationEmitter.CsmOverloadLedger.CanonicalSpelling(siblingKey),
+                ConcreteProtocolSpecializationEmitter.CsmOverloadLedger.CanonicalSpelling(key),
+                StringComparison.Ordinal);
+            if (sameSignature || OverloadAmbiguityGuard.AreAmbiguous(shape, OverloadAmbiguityGuard.ParseKey(
+                    siblingKey, OverloadAmbiguityGuard.RequiredCountFor(bridged, env.TypeDatabase, siblingKey))))
+                return siblingKey;
+        }
+        return null;
+    }
+
+    /// <summary>The C# parameter-type list a form's public member declares.</summary>
+    private static string PublicParameterPortion(
+        List<ClosureInfo> closures,
+        List<(ArgumentDecl arg, string csName, string csType, ParamAbiCategory category)> passable,
+        MethodEnvironment env)
+        => ModuleEmissionContext.FormatParameterPortion(
+            passable.Select(p => p.csType).Concat(closures.Select(ci => DelegateTypeFor(ci, env))));
 
     // ─── Swift Wrapper ─────────────────────────────────────────────────
 
@@ -461,6 +733,7 @@ public static class MethodClosureBridge
         MethodEnvironment env,
         ModuleEmissionContext ctx,
         TypeDecl? parentDecl,
+        string stem,
         List<ClosureInfo> closures,
         List<(ArgumentDecl arg, string csName, string csType, ParamAbiCategory category)> passableNonClosureParams)
     {
@@ -482,7 +755,7 @@ public static class MethodClosureBridge
         // SBW_ ↔ @_cdecl (Cdecl), SBSW_ ↔ @_silgen_name (Swift CC) — prefix selected by
         // BuildBridgeSymbolName so the (symbol → CC) pairing is self-describing and the
         // central PInvokeEmitHelper.SelectCallingConvention check stays an identity.
-        var silgenName = BuildBridgeSymbolName(method, parentDecl, closures[0].CallbackBaseName, env);
+        var silgenName = BuildBridgeSymbolName(method, parentDecl, stem, env);
 
         // Build Swift wrapper params
         var swiftParams = new List<string>();
@@ -492,7 +765,7 @@ public static class MethodClosureBridge
         var swiftParamPairs = new List<(string Name, string Type)>();
         // Track non-primitive params that need pointer-to-value loading inside the body.
         // isClass distinguishes Swift classes (Unmanaged unwrap) from non-frozen structs (.pointee load).
-        var pointerLoadParams = new List<(string paramName, string swiftType, bool isClass)>();
+        var pointerLoadParams = new List<(string paramName, string bareName, string swiftType, bool isClass)>();
         // Utf8Slice params reconstructed from (ptr, len) into a Swift.String before the body call.
         var utf8SliceParams = new List<string>();
 
@@ -502,7 +775,11 @@ public static class MethodClosureBridge
         foreach (var (arg, csName, _, category) in passableNonClosureParams)
         {
             var swiftType = ExistentialBypassEmitter.RenderSwiftTypeSpec(arg.SwiftTypeSpec);
-            var paramName = NameProvider.EscapeSwiftKeyword(csName);
+            // A C# keyword parameter (`base`) arrives as the verbatim `@base`, which is not a Swift
+            // identifier. Suffixed locals (`baseVal`, `baseUtf8Ptr`) are never keywords; the bare
+            // parameter is backticked when it is a Swift keyword.
+            var paramName = SwiftParameterName(csName);
+            var bareName = NameProvider.StripVerbatimPrefix(csName);
             if (category == ParamAbiCategory.PayloadHandle)
             {
                 swiftParams.Add($"    _ {paramName}: Swift.UnsafeRawPointer");
@@ -510,15 +787,15 @@ public static class MethodClosureBridge
                 // Classes need Unmanaged unwrap; non-frozen structs need .pointee load
                 bool isClass = arg.SwiftTypeSpec is NamedTypeSpec named &&
                     IsClassTypeForSwift(named, env.TypeDatabase);
-                pointerLoadParams.Add((paramName, swiftType, isClass));
+                pointerLoadParams.Add((paramName, bareName, swiftType, isClass));
             }
             else if (category == ParamAbiCategory.Utf8Slice)
             {
-                swiftParams.Add($"    _ {paramName}Utf8Ptr: Swift.UnsafePointer<Swift.UInt8>");
-                swiftParamPairs.Add(($"{paramName}Utf8Ptr", "Swift.UnsafePointer<Swift.UInt8>"));
-                swiftParams.Add($"    _ {paramName}Utf8Len: Swift.Int");
-                swiftParamPairs.Add(($"{paramName}Utf8Len", "Int"));
-                utf8SliceParams.Add(paramName);
+                swiftParams.Add($"    _ {bareName}Utf8Ptr: Swift.UnsafePointer<Swift.UInt8>");
+                swiftParamPairs.Add(($"{bareName}Utf8Ptr", "Swift.UnsafePointer<Swift.UInt8>"));
+                swiftParams.Add($"    _ {bareName}Utf8Len: Swift.Int");
+                swiftParamPairs.Add(($"{bareName}Utf8Len", "Int"));
+                utf8SliceParams.Add(bareName);
             }
             else
             {
@@ -604,7 +881,7 @@ public static class MethodClosureBridge
             string[] declarationLines =
             [
                 $"@_silgen_name(\"{silgenName}\")",
-                $"func _sbw_mcb_{closures[0].CallbackBaseName}_{method.Name}(",
+                $"func _sbw_mcb_{stem}_{method.Name}(",
                 string.Join(",\n", swiftParams),
                 $"){swiftReturnType} {{",
             ];
@@ -657,7 +934,7 @@ public static class MethodClosureBridge
         {
             // Non-generic parent: emit @_cdecl free function with explicit self parameter.
             WrapperEmitterHelpers.EmitCdeclAnnotation(swiftWriter, silgenName, needsMainActor, availability);
-            swiftWriter.WriteLine($"public func _sbw_mcb_{closures[0].CallbackBaseName}_{method.Name}(");
+            swiftWriter.WriteLine($"public func _sbw_mcb_{stem}_{method.Name}(");
             swiftWriter.WriteLine(string.Join(",\n", swiftParams));
             swiftWriter.WriteLine($"){swiftReturnType} {{");
         }
@@ -665,12 +942,12 @@ public static class MethodClosureBridge
         // Load non-primitive params from UnsafeRawPointer.
         // Classes: the pointer IS the object reference — use Unmanaged to recover it.
         // Non-frozen structs: the pointer points to value storage — load via .pointee.
-        foreach (var (paramName, swiftType, isClass) in pointerLoadParams)
+        foreach (var (paramName, bareName, swiftType, isClass) in pointerLoadParams)
         {
             if (isClass)
-                swiftWriter.WriteLine($"    let {paramName}Val = Swift.Unmanaged<{swiftType}>.fromOpaque({paramName}).takeUnretainedValue()");
+                swiftWriter.WriteLine($"    let {bareName}Val = Swift.Unmanaged<{swiftType}>.fromOpaque({paramName}).takeUnretainedValue()");
             else
-                swiftWriter.WriteLine($"    let {paramName}Val = {paramName}.assumingMemoryBound(to: {swiftType}.self).pointee");
+                swiftWriter.WriteLine($"    let {bareName}Val = {paramName}.assumingMemoryBound(to: {swiftType}.self).pointee");
         }
 
         // Reconstruct Swift.String from (UTF-8 byte pointer, length) pair passed by C# via `fixed`.
@@ -754,7 +1031,7 @@ public static class MethodClosureBridge
         // Collect all method call args in parameter order, interleaving non-closure and closure args
         var methodCallArgs = new List<string>();
         var closureArgSet = new HashSet<ArgumentDecl>(closures.Select(c => c.Arg));
-        var pinPlan = PlanCall(method, closureArgSet, env.TypeDatabase);
+        var pinPlan = PlanCall(method, PassedArgs(closures, passableNonClosureParams), env.TypeDatabase);
         var closureByArg = closures.ToDictionary(c => c.Arg);
         var passableByArg = passableNonClosureParams.ToDictionary(p => p.arg);
 
@@ -890,11 +1167,12 @@ public static class MethodClosureBridge
                 else if (passableByArg.TryGetValue(arg, out var passable))
                 {
                     var label = GetSwiftArgLabel(passable.arg);
-                    var paramName = NameProvider.EscapeSwiftKeyword(passable.csName);
                     // PayloadHandle/Utf8Slice params are reconstructed into a local → use {name}Val
-                    var valSuffix = passable.category is ParamAbiCategory.PayloadHandle
-                        or ParamAbiCategory.Utf8Slice ? "Val" : "";
-                    allCallArgs.Add($"{label}{paramName}{valSuffix}");
+                    var reconstructed = passable.category is ParamAbiCategory.PayloadHandle
+                        or ParamAbiCategory.Utf8Slice;
+                    allCallArgs.Add(reconstructed
+                        ? $"{label}{NameProvider.StripVerbatimPrefix(passable.csName)}Val"
+                        : $"{label}{SwiftParameterName(passable.csName)}");
                 }
             }
 
@@ -909,7 +1187,7 @@ public static class MethodClosureBridge
         if (reroutesToCdecl)
         {
             EmitGenericParentDispatchTrampoline(
-                swiftWriter, method, env, ctx, parentDecl!, closures, swiftParamPairs,
+                swiftWriter, method, env, ctx, parentDecl!, stem, swiftParamPairs,
                 isInstance ? selfParamName : null, silgenName, dispatchProtocolName, dispatchMethodName, dispatchPwtCount,
                 swiftReturnType, returnsValue, needsMainActor, availability);
         }
@@ -936,7 +1214,7 @@ public static class MethodClosureBridge
         MethodEnvironment env,
         ModuleEmissionContext ctx,
         TypeDecl parentDecl,
-        List<ClosureInfo> closures,
+        string stem,
         List<(string Name, string Type)> swiftParamPairs,
         string? selfParamName,
         string silgenName,
@@ -971,7 +1249,7 @@ public static class MethodClosureBridge
         swiftWriter.WriteLine(
             $"// Closure-bridge @_cdecl wrapper for {parentDecl.SwiftTypeName.ModuleQualifiedName}.{method.Name} (generic static dispatch).");
         WrapperEmitterHelpers.EmitCdeclAnnotation(swiftWriter, silgenName, needsMainActor, availability);
-        swiftWriter.WriteLine($"public func _sbw_mcb_{closures[0].CallbackBaseName}_{method.Name}(");
+        swiftWriter.WriteLine($"public func _sbw_mcb_{stem}_{method.Name}(");
         swiftWriter.WriteLine(string.Join(",\n", cdeclParams));
         swiftWriter.WriteLine($"){swiftReturnType} {{");
 
@@ -1006,7 +1284,7 @@ public static class MethodClosureBridge
         // then emit the method call with all args.
         var indent = "    ";
         var closureArgSet = new HashSet<ArgumentDecl>(closures.Select(c => c.Arg));
-        var pinPlan = PlanCall(method, closureArgSet, env.TypeDatabase);
+        var pinPlan = PlanCall(method, PassedArgs(closures, passableNonClosureParams), env.TypeDatabase);
         var closureByArg = closures.ToDictionary(c => c.Arg);
         var passableByArg = passableNonClosureParams.ToDictionary(p => p.arg);
 
@@ -1269,11 +1547,12 @@ public static class MethodClosureBridge
             else if (passableByArg.TryGetValue(arg, out var passable))
             {
                 var label = GetSwiftArgLabel(passable.arg);
-                var paramName = NameProvider.EscapeSwiftKeyword(passable.csName);
                 // PayloadHandle/Utf8Slice params were reconstructed → use {name}Val
-                var valSuffix = passable.category is ParamAbiCategory.PayloadHandle
-                    or ParamAbiCategory.Utf8Slice ? "Val" : "";
-                allCallArgs.Add($"{label}{paramName}{valSuffix}");
+                var reconstructed = passable.category is ParamAbiCategory.PayloadHandle
+                    or ParamAbiCategory.Utf8Slice;
+                allCallArgs.Add(reconstructed
+                    ? $"{label}{NameProvider.StripVerbatimPrefix(passable.csName)}Val"
+                    : $"{label}{SwiftParameterName(passable.csName)}");
             }
         }
 
@@ -1394,6 +1673,7 @@ public static class MethodClosureBridge
         CSharpWriter csWriter,
         MethodDecl method,
         string asyncLibName,
+        string stem,
         List<ClosureInfo> closures,
         List<(ArgumentDecl arg, string csName, string csType, ParamAbiCategory category)> passableNonClosureParams,
         MethodEnvironment env)
@@ -1476,8 +1756,8 @@ public static class MethodClosureBridge
             pinvokeReturnType = GetPInvokePrimitiveType(returnSpec);
         }
 
-        var silgenName = BuildBridgeSymbolName(method, method.ParentDecl as TypeDecl, closures[0].CallbackBaseName, env);
-        var pInvokeName = $"PInvoke_{closures[0].CallbackBaseName}";
+        var silgenName = BuildBridgeSymbolName(method, method.ParentDecl as TypeDecl, stem, env);
+        var pInvokeName = $"PInvoke_{stem}";
 
         PInvokeEmitHelper.EmitDeclaration(csWriter, new PInvokeEmissionInfo
         {
@@ -1498,17 +1778,20 @@ public static class MethodClosureBridge
 
     // ─── Public Method ─────────────────────────────────────────────────
 
-    private static void EmitPublicMethod(
+    /// <returns>The parameter-type list the emitted member declares.</returns>
+    private static string EmitPublicMethod(
         CSharpWriter csWriter,
         MethodDecl method,
+        string stem,
         List<ClosureInfo> closures,
         List<(ArgumentDecl arg, string csName, string csType, ParamAbiCategory category)> passableNonClosureParams,
         MethodEnvironment env,
         TypeDecl? parentDecl,
         string helperClassName,
-        ModuleEmissionContext ctx)
+        ModuleEmissionContext ctx,
+        bool recordShape)
     {
-        var pInvokeName = $"PInvoke_{closures[0].CallbackBaseName}";
+        var pInvokeName = $"PInvoke_{stem}";
 
         // Build return type
         var returnSpec = method.CSSignature[0].SwiftTypeSpec;
@@ -1526,33 +1809,10 @@ public static class MethodClosureBridge
         }
 
         // Build per-closure delegate types
-        var closureDelegateTypes = new List<string>();
-        var closureArgCSharpTypesAll = new List<List<string>>();
-        foreach (var ci in closures)
-        {
-            var closureArgCSharpTypes = new List<string>();
-            foreach (var arg in ci.ClosureArgs)
-            {
-                closureArgCSharpTypes.Add(GetCSharpTypeForClosureArg(arg, env));
-            }
-            closureArgCSharpTypesAll.Add(closureArgCSharpTypes);
-
-            string delegateType;
-            if (ci.ReturnIsVoid)
-            {
-                delegateType = closureArgCSharpTypes.Count > 0
-                    ? $"Action<{string.Join(", ", closureArgCSharpTypes)}>"
-                    : "Action";
-            }
-            else
-            {
-                var allTypeArgs = new List<string>(closureArgCSharpTypes) { "bool" };
-                delegateType = $"Func<{string.Join(", ", allTypeArgs)}>";
-            }
-            // Optional closure parameter → nullable delegate so callers can pass null.
-            if (ci.IsOptional) delegateType += "?";
-            closureDelegateTypes.Add(delegateType);
-        }
+        var closureDelegateTypes = closures.Select(ci => DelegateTypeFor(ci, env)).ToList();
+        var closureArgCSharpTypesAll = closures
+            .Select(ci => ci.ClosureArgs.Select(arg => GetCSharpTypeForClosureArg(arg, env)).ToList())
+            .ToList();
 
         // Build public parameter list — non-closure passable + closure delegates
         var publicParams = new List<string>();
@@ -1586,13 +1846,12 @@ public static class MethodClosureBridge
         // the shim) and each closure parameter is re-spelled as an Action/Func delegate. Record the
         // list actually written so the API manifest keys the member a consumer can call — without
         // it the manifest names the full declared signature, which appears nowhere in the emitted C#.
-        var emittedParameterTypes = passableNonClosureParams
-            .Select(p => p.csType)
-            .Concat(closureDelegateTypes);
-        ctx.RecordEmittedApiShape(
-            method,
-            csharpName: methodName,
-            parameterPortion: ModuleEmissionContext.FormatParameterPortion(emittedParameterTypes));
+        // An additional form (full arity, defaulted closure left out) records its own manifest entry
+        // instead, so it never overwrites the primary's shape.
+        var emittedParameterPortion = ModuleEmissionContext.FormatParameterPortion(
+            passableNonClosureParams.Select(p => p.csType).Concat(closureDelegateTypes));
+        if (recordShape)
+            ctx.RecordEmittedApiShape(method, csharpName: methodName, parameterPortion: emittedParameterPortion);
 
         XmlDocCommentEmitter.EmitMethodDocComment(csWriter, method,
             passableNonClosureParams.Select(p => p.csName).Concat(closures.Select(c => c.ParamName)).ToList());
@@ -1853,6 +2112,18 @@ public static class MethodClosureBridge
         csWriter.Indent--;
         csWriter.WriteLine("}");
         csWriter.WriteLine();
+        return emittedParameterPortion;
+    }
+
+    /// <summary>The C# delegate type a closure parameter is declared with on the public member.</summary>
+    private static string DelegateTypeFor(ClosureInfo ci, MethodEnvironment env)
+    {
+        var argTypes = ci.ClosureArgs.Select(arg => GetCSharpTypeForClosureArg(arg, env)).ToList();
+        string delegateType = ci.ReturnIsVoid
+            ? argTypes.Count > 0 ? $"Action<{string.Join(", ", argTypes)}>" : "Action"
+            : $"Func<{string.Join(", ", argTypes.Append("bool"))}>";
+        // Optional closure parameter → nullable delegate so callers can pass null.
+        return ci.IsOptional ? delegateType + "?" : delegateType;
     }
 
     /// <summary>

@@ -125,6 +125,13 @@ public static class ReportCollector
         internal readonly HashSet<string> ClosureTombstoneReferencedTypeKeys = new(StringComparer.Ordinal);
 
         /// <summary>
+        /// (containing type, kind, name) of every closure-parameter tombstone, recorded by
+        /// <see cref="RecordClosureParamTombstone"/>. A tombstone is reported as a skip, so it is not
+        /// in the emitted set; the orphan-shell computation still excludes it by this grain.
+        /// </summary>
+        internal readonly HashSet<(string ContainingType, BindingItemKind Kind, string Name)> ClosureTombstonedMembers = new();
+
+        /// <summary>
         /// Members that had a safety marker written onto them, keyed so the row can be WITHDRAWN
         /// again. Withdrawal is not hypothetical: a member whose produce path throws has its
         /// already-written <c>[Obsolete]</c> line stripped and replaced by the error-level marker,
@@ -611,6 +618,30 @@ public static class ReportCollector
             });
         }
     }
+
+    /// <summary>
+    /// Records a closure-parameter tombstone (SB0005): a C# member the binding declares whose every
+    /// call throws, because a closure parameter has a shape no bridge carries. It is reported as a
+    /// skipped member — declared, not callable — and never as bound surface, so a consumer reading
+    /// the report does not count on it.
+    /// </summary>
+    public static void RecordClosureParamTombstone(MethodDecl methodDecl)
+    {
+        ArgumentNullException.ThrowIfNull(methodDecl);
+        var session = Current;
+        if (session == null)
+            return;
+        lock (session.Sync)
+        {
+            if (GetContainingTypeName(methodDecl.ParentDecl) is { } owner)
+                session.ClosureTombstonedMembers.Add((owner, BindingItemKind.Method, methodDecl.Name));
+        }
+        RecordMemberSkipped(methodDecl, SkipReason.UnsupportedClosure, ClosureParamTombstoneDetails);
+    }
+
+    /// <summary>The skip-row details of a closure-parameter tombstone.</summary>
+    public const string ClosureParamTombstoneDetails =
+        "Declared, not callable: a closure parameter has a shape no bridge carries, so the C# member exists but throws (SB0005) on every call.";
 
     /// <summary>
     /// Records a member that WAS emitted but whose surface is degraded — the C# declaration exists,
@@ -1587,7 +1618,8 @@ public static class ReportCollector
         if (session.ClosureTombstoneReferencedTypeKeys.Count == 0)
             return;
 
-        var tombstonedMembers = new HashSet<(string ContainingType, BindingItemKind Kind, string Name)>();
+        var tombstonedMembers = new HashSet<(string ContainingType, BindingItemKind Kind, string Name)>(
+            session.ClosureTombstonedMembers);
         foreach (var wrapped in report.WrappedItems)
         {
             if (wrapped.WrapperKind == ClosureParamTombstoneWrapperKind && wrapped.ContainingType is { } owner)
