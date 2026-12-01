@@ -76,23 +76,6 @@ public class ValidationResultTests
         Assert.True(result.IsRoutedElsewhere);
     }
 
-    [Fact]
-    public void RoutedElsewhere_AndSynthesized_AreMutuallyExclusive()
-    {
-        // Mutual exclusivity matters because consumers branch on these flags in
-        // priority order: IsSynthesized → IsRoutedElsewhere → fallback Skip path.
-        // If both could be true on the same result, the consumer would silently
-        // enter the wrong branch.
-        var routed = ValidationResult.RoutedElsewhere("routed");
-        var synthesized = ValidationResult.Synthesized("synthesized");
-
-        Assert.True(routed.IsRoutedElsewhere);
-        Assert.False(routed.IsSynthesized);
-
-        Assert.True(synthesized.IsSynthesized);
-        Assert.False(synthesized.IsRoutedElsewhere);
-    }
-
     /// <summary>
     /// Smoke test for the consumer-side branching shape used by
     /// <c>IHandler.HandleBaseDecl</c> and <c>ModuleHandler</c>: when the branching

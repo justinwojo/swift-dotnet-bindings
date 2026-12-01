@@ -28,22 +28,6 @@ public class PropertyWrapperEmitterTests
     }
 
     [Fact]
-    public void ShouldEmitWrapper_GenericClassParent_ConcreteProperty_ReturnsTrue()
-    {
-        var (moduleDecl, typeDb) = CreateTestEnvironment("GenericBox");
-        typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
-
-        var parentDecl = CreateClassDecl("GenericBox", moduleDecl);
-        parentDecl.GenericParameters = new List<GenericArgumentDecl>
-        {
-            new("τ_0_0", "T", new List<GenericParameterConformance>(), new List<GenericParameterConformance>())
-        };
-        var (propertyDecl, env) = CreatePropertyAndEnv("count", new NamedTypeSpec("Swift.Int"), parentDecl, moduleDecl, typeDb);
-
-        Assert.True(PropertyWrapperEmitter.ShouldEmitWrapper(propertyDecl, env));
-    }
-
-    [Fact]
     public void EvaluateWrapperEligibility_ThrowingGetter_NonGenericParent_IsWrappable()
     {
         // A synchronous `get throws` on an ordinary parent IS wrappable: the wrapper declares an
@@ -698,7 +682,7 @@ public class PropertyWrapperEmitterTests
     }
 
     [Fact]
-    public void ShouldEmitWrapper_GenericStructParent_TTypedProperty_BufferMode_ReturnsTrue()
+    public void EmitSwiftGetterWrapper_GenericStructParent_BufferMode_UsesPackedMaAndCdeclAbi()
     {
         var (moduleDecl, typeDb) = CreateTestEnvironment("Quad");
         typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
@@ -713,22 +697,7 @@ public class PropertyWrapperEmitterTests
             "first", new NamedTypeSpec("τ_0_0"), parentDecl, moduleDecl, typeDb);
 
         Assert.True(PropertyWrapperEmitter.ShouldEmitWrapper(propertyDecl, env));
-    }
 
-    [Fact]
-    public void EmitSwiftGetterWrapper_GenericStructParent_BufferMode_UsesPackedMaAndCdeclAbi()
-    {
-        var (moduleDecl, typeDb) = CreateTestEnvironment("Quad");
-        typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
-        var parentDecl = CreateStructDecl("Quad", moduleDecl);
-        parentDecl.GenericParameters = Enumerable.Range(0, 4)
-            .Select(i => new GenericArgumentDecl(
-                $"τ_0_{i}", $"T{i}",
-                new List<GenericParameterConformance>(),
-                new List<GenericParameterConformance>()))
-            .ToList();
-        var (propertyDecl, env) = CreatePropertyAndEnv(
-            "first", new NamedTypeSpec("τ_0_0"), parentDecl, moduleDecl, typeDb);
         var output = new StringWriter();
 
         PropertyWrapperEmitter.EmitSwiftGetterWrapper(
@@ -854,7 +823,7 @@ public class PropertyWrapperEmitterTests
     }
 
     [Fact]
-    public void ShouldEmitWrapper_ClosureProperty_ReadOnly_ReturnsTrue()
+    public void ClosureProperty_ReadOnlyAccessorIsEligibleWithoutRejection()
     {
         // Read-only direct closure properties are supported via resultPtr + invoke thunk pattern
         var (moduleDecl, typeDb) = CreateTestEnvironment("MyType");
@@ -869,10 +838,12 @@ public class PropertyWrapperEmitterTests
         var (propertyDecl, env) = CreatePropertyAndEnv("handler", closureType, parentDecl, moduleDecl, typeDb);
 
         Assert.True(PropertyWrapperEmitter.ShouldEmitWrapper(propertyDecl, env));
+
+        Assert.Null(PropertyWrapperEmitter.GetRejectionReason(propertyDecl, env));
     }
 
     [Fact]
-    public void ShouldEmitWrapper_ClosureProperty_WritableStoredClass_ReturnsTrue()
+    public void ClosureProperty_WritableClassAccessorIsEligibleWithoutRejection()
     {
         // A stored direct closure on a nongeneric class uses the same func-ptr/context adapter as
         // the optional setter; only the optional form admits nil.
@@ -903,11 +874,17 @@ public class PropertyWrapperEmitterTests
         };
 
         var env = new MethodEnvironment(getterMethod, typeDb);
+
         Assert.True(PropertyWrapperEmitter.ShouldEmitWrapper(propertyDecl, env));
+
+        Assert.Null(PropertyWrapperEmitter.GetRejectionReason(propertyDecl, env));
+
+        Assert.True(PropertyWrapperEmitter.EvaluateWrapperEligibility(propertyDecl, env).IsWrappable);
+        Assert.Null(PropertyWrapperEmitter.GetRejectionReason(propertyDecl, env));
     }
 
     [Fact]
-    public void ShouldEmitWrapper_OptionalClosureProperty_ReturnsTrue()
+    public void ClosureProperty_OptionalAccessorIsEligibleWithoutRejection()
     {
         // Optional<Closure> properties ARE allowed — getter routes through IndirectResult buffer
         // with null check via FunctionPointer == IntPtr.Zero (extra-inhabitant encoding).
@@ -925,6 +902,8 @@ public class PropertyWrapperEmitterTests
         var (propertyDecl, env) = CreatePropertyAndEnv("onComplete", optionalClosureType, parentDecl, moduleDecl, typeDb);
 
         Assert.True(PropertyWrapperEmitter.ShouldEmitWrapper(propertyDecl, env));
+
+        Assert.Null(PropertyWrapperEmitter.GetRejectionReason(propertyDecl, env));
     }
 
     [Fact]
@@ -944,58 +923,6 @@ public class PropertyWrapperEmitterTests
         Assert.Equal("Swift.Void", mapping.CdeclReturnType);
         Assert.Equal(CdeclReturnKind.IndirectResult, mapping.Kind);
         Assert.True(needsResultPtr);
-    }
-
-    [Fact]
-    public void GetRejectionReason_DirectClosure_ReadOnly_ReturnsNull()
-    {
-        // Read-only direct closure properties are supported — no rejection reason
-        var (moduleDecl, typeDb) = CreateTestEnvironment("MyType");
-        typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
-
-        var parentDecl = CreateClassDecl("MyType", moduleDecl);
-        var closureType = new ClosureTypeSpec(
-            new TupleTypeSpec(new[] { new NamedTypeSpec("Swift.Int") }),
-            TupleTypeSpec.Empty);
-        closureType.Attributes.Add(new TypeSpecAttribute("escaping"));
-        var (propertyDecl, env) = CreatePropertyAndEnv("handler", closureType, parentDecl, moduleDecl, typeDb);
-
-        Assert.Null(PropertyWrapperEmitter.GetRejectionReason(propertyDecl, env));
-    }
-
-    [Fact]
-    public void GetRejectionReason_DirectClosure_WritableSupportedClass_ReturnsNull()
-    {
-        // Writable direct closure properties on nongeneric classes reuse the same funcPtr/context
-        // adapter as Optional<Closure>; the stored value is always treated as escaping.
-        var (moduleDecl, typeDb) = CreateTestEnvironment("MyType");
-        typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
-
-        var parentDecl = CreateClassDecl("MyType", moduleDecl);
-        var closureType = new ClosureTypeSpec(
-            new TupleTypeSpec(new[] { new NamedTypeSpec("Swift.Int") }),
-            TupleTypeSpec.Empty);
-        closureType.Attributes.Add(new TypeSpecAttribute("escaping"));
-
-        var getterMethod = CreateAccessorMethod("getter:handler", isGetter: true, parentDecl, moduleDecl);
-        var setterMethod = CreateAccessorMethod("setter:handler", isGetter: false, parentDecl, moduleDecl);
-        var propertyDecl = new PropertyDecl
-        {
-            Name = "handler",
-            SwiftTypeSpec = closureType,
-            HasStorage = true,
-            IsStatic = false,
-            Accessors = new List<AccessorDecl>
-            {
-                new GetAccessorDecl { Method = getterMethod },
-                new SetAccessorDecl { Method = setterMethod }
-            },
-            ParentDecl = parentDecl,
-            ModuleDecl = moduleDecl
-        };
-
-        var env = new MethodEnvironment(getterMethod, typeDb);
-        Assert.Null(PropertyWrapperEmitter.GetRejectionReason(propertyDecl, env));
     }
 
     [Theory]
@@ -1020,26 +947,6 @@ public class PropertyWrapperEmitterTests
 
         Assert.False(PropertyWrapperEmitter.ShouldEmitWrapper(propertyDecl, env));
         Assert.Equal("direct_closure_setter", PropertyWrapperEmitter.GetRejectionReason(propertyDecl, env));
-    }
-
-    [Fact]
-    public void GetRejectionReason_OptionalClosure_ReturnsNull()
-    {
-        // Optional<Closure> properties should pass all gates (no rejection)
-        var (moduleDecl, typeDb) = CreateTestEnvironment("MyType");
-        typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
-
-        var parentDecl = CreateClassDecl("MyType", moduleDecl);
-        var closureType = new ClosureTypeSpec(
-            new TupleTypeSpec(new[] { new NamedTypeSpec("Swift.Int32") }),
-            new NamedTypeSpec("Swift.Bool"));
-        closureType.Attributes.Add(new TypeSpecAttribute("escaping"));
-        var optionalClosureType = new NamedTypeSpec("Swift.Optional");
-        optionalClosureType.GenericParameters.Add(closureType);
-
-        var (propertyDecl, env) = CreatePropertyAndEnv("onComplete", optionalClosureType, parentDecl, moduleDecl, typeDb);
-
-        Assert.Null(PropertyWrapperEmitter.GetRejectionReason(propertyDecl, env));
     }
 
     [Fact]
@@ -1097,30 +1004,6 @@ public class PropertyWrapperEmitterTests
                 SwiftTypeName.FromModuleQualifiedName("Swift.Escapable"),
                 "$s10TestModule8MoveOnlyVACSWAAMc")
         };
-        var (propertyDecl, env) = CreatePropertyAndEnv("value", new NamedTypeSpec("Swift.Int"), parentDecl, moduleDecl, typeDb);
-
-        Assert.True(PropertyWrapperEmitter.ShouldEmitWrapper(propertyDecl, env));
-    }
-
-    [Fact]
-    public void ShouldEmitWrapper_NonGenericClass_ReturnsTrue()
-    {
-        var (moduleDecl, typeDb) = CreateTestEnvironment("MyClass");
-        typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
-
-        var parentDecl = CreateClassDecl("MyClass", moduleDecl);
-        var (propertyDecl, env) = CreatePropertyAndEnv("name", new NamedTypeSpec("Swift.Int"), parentDecl, moduleDecl, typeDb);
-
-        Assert.True(PropertyWrapperEmitter.ShouldEmitWrapper(propertyDecl, env));
-    }
-
-    [Fact]
-    public void ShouldEmitWrapper_NonGenericStruct_ReturnsTrue()
-    {
-        var (moduleDecl, typeDb) = CreateTestEnvironment("MyStruct");
-        typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
-
-        var parentDecl = CreateStructDecl("MyStruct", moduleDecl);
         var (propertyDecl, env) = CreatePropertyAndEnv("value", new NamedTypeSpec("Swift.Int"), parentDecl, moduleDecl, typeDb);
 
         Assert.True(PropertyWrapperEmitter.ShouldEmitWrapper(propertyDecl, env));
@@ -1258,42 +1141,6 @@ public class PropertyWrapperEmitterTests
         Assert.True(PropertyWrapperEmitter.EvaluateWrapperEligibility(propertyDecl, env, setter).IsWrappable);
         Assert.Null(PropertyWrapperEmitter.GetRejectionReason(propertyDecl, env, setter));
         Assert.True(PropertyWrapperEmitter.ShouldEmitWrapper(propertyDecl, env, setter));
-    }
-
-    [Fact]
-    public void EvaluateWrapperEligibility_DirectClosure_NullAccessor_IsWrappableForNongenericClass()
-    {
-        // A null accessor asks whether the complete property can use the wrapper. Both getter and
-        // setter are supported for this nongeneric class closure shape.
-        var (moduleDecl, typeDb) = CreateTestEnvironment("MyType");
-        typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
-
-        var parentDecl = CreateClassDecl("MyType", moduleDecl);
-        var closureType = new ClosureTypeSpec(
-            new TupleTypeSpec(new[] { new NamedTypeSpec("Swift.Int") }),
-            TupleTypeSpec.Empty);
-        closureType.Attributes.Add(new TypeSpecAttribute("escaping"));
-
-        var getterMethod = CreateAccessorMethod("getter:handler", isGetter: true, parentDecl, moduleDecl);
-        var setterMethod = CreateAccessorMethod("setter:handler", isGetter: false, parentDecl, moduleDecl);
-        var propertyDecl = new PropertyDecl
-        {
-            Name = "handler",
-            SwiftTypeSpec = closureType,
-            HasStorage = true,
-            IsStatic = false,
-            Accessors = new List<AccessorDecl>
-            {
-                new GetAccessorDecl { Method = getterMethod },
-                new SetAccessorDecl { Method = setterMethod }
-            },
-            ParentDecl = parentDecl,
-            ModuleDecl = moduleDecl
-        };
-        var env = new MethodEnvironment(getterMethod, typeDb);
-
-        Assert.True(PropertyWrapperEmitter.EvaluateWrapperEligibility(propertyDecl, env).IsWrappable);
-        Assert.Null(PropertyWrapperEmitter.GetRejectionReason(propertyDecl, env));
     }
 
     [Fact]
@@ -1510,10 +1357,12 @@ public class PropertyWrapperEmitterTests
     #region Getter Wrapper Swift Emission Tests
 
     [Fact]
-    public void EmitSwiftGetterWrapper_PrimitiveInt_DirectReturn()
+    public void NativeIntProperty_ReadsAndWritesThroughDirectCdecl()
     {
         var (swiftWriter, sw, propertyDecl, env, ctx) = CreateGetterTestSetup(
             "count", new NamedTypeSpec("Swift.Int"), isClass: true);
+
+        Assert.True(PropertyWrapperEmitter.ShouldEmitWrapper(propertyDecl, env), "getter");
 
         var symbol = "SBW_Get_TestModule_MyType_count";
         PropertyWrapperEmitter.EmitSwiftGetterWrapper(swiftWriter, propertyDecl, symbol, env, ctx);
@@ -1523,6 +1372,19 @@ public class PropertyWrapperEmitterTests
         Assert.Contains("-> Swift.Int", output);
         Assert.Contains("let obj = Swift.Unmanaged<TestModule.MyType>.fromOpaque(self_).takeUnretainedValue()", output);
         Assert.Contains("return obj.count", output);
+
+        var (setterWriter, setterText, setterProperty, setterEnv, setterContext) = CreateSetterTestSetup(
+            "count", new NamedTypeSpec("Swift.Int"), isClass: true);
+
+        Assert.True(PropertyWrapperEmitter.ShouldEmitWrapper(setterProperty, setterEnv), "setter");
+
+        var setterSymbol = "SBW_Set_TestModule_MyType_count";
+        PropertyWrapperEmitter.EmitSwiftSetterWrapper(setterWriter, setterProperty, setterSymbol, setterEnv, setterContext);
+
+        var setterOutput = setterText.ToString();
+        Assert.Contains("@_cdecl(\"SBW_Set_TestModule_MyType_count\")", setterOutput);
+        Assert.Contains("_ newValue: Swift.Int", setterOutput);
+        Assert.Contains("obj.count = newValue", setterOutput);
     }
 
     [Fact]
@@ -1545,10 +1407,12 @@ public class PropertyWrapperEmitterTests
     }
 
     [Fact]
-    public void EmitSwiftGetterWrapper_Bool_ReturnsInt8()
+    public void BoolProperty_ReadsAndWritesThroughInt8()
     {
         var (swiftWriter, sw, propertyDecl, env, ctx) = CreateGetterTestSetup(
             "isEnabled", new NamedTypeSpec("Swift.Bool"), isClass: true);
+
+        Assert.True(PropertyWrapperEmitter.ShouldEmitWrapper(propertyDecl, env), "getter");
 
         var symbol = "SBW_Get_TestModule_MyType_isEnabled";
         PropertyWrapperEmitter.EmitSwiftGetterWrapper(swiftWriter, propertyDecl, symbol, env, ctx);
@@ -1556,13 +1420,27 @@ public class PropertyWrapperEmitterTests
         var output = sw.ToString();
         Assert.Contains("-> Swift.Int8", output);
         Assert.Contains("return obj.isEnabled ? 1 : 0", output);
+
+        var (setterWriter, setterText, setterProperty, setterEnv, setterContext) = CreateSetterTestSetup(
+            "isEnabled", new NamedTypeSpec("Swift.Bool"), isClass: true);
+
+        Assert.True(PropertyWrapperEmitter.ShouldEmitWrapper(setterProperty, setterEnv), "setter");
+
+        var setterSymbol = "SBW_Set_TestModule_MyType_isEnabled";
+        PropertyWrapperEmitter.EmitSwiftSetterWrapper(setterWriter, setterProperty, setterSymbol, setterEnv, setterContext);
+
+        var setterOutput = setterText.ToString();
+        Assert.Contains("_ newValue: Swift.Int8", setterOutput);
+        Assert.Contains("newValueVal = newValue != 0", setterOutput);
     }
 
     [Fact]
-    public void EmitSwiftGetterWrapper_String_SBWUtf8Slice()
+    public void StringProperty_UsesUtf8SliceForReadAndPointerLengthForWrite()
     {
         var (swiftWriter, sw, propertyDecl, env, ctx) = CreateGetterTestSetup(
             "name", new NamedTypeSpec("Swift.String"), isClass: true);
+
+        Assert.True(PropertyWrapperEmitter.ShouldEmitWrapper(propertyDecl, env), "getter");
 
         var symbol = "SBW_Get_TestModule_MyType_name";
         PropertyWrapperEmitter.EmitSwiftGetterWrapper(swiftWriter, propertyDecl, symbol, env, ctx);
@@ -1577,6 +1455,20 @@ public class PropertyWrapperEmitterTests
         // Also emits the SBW_Utf8Slice struct
         Assert.Contains("@frozen", output);
         Assert.Contains("public struct SBW_Utf8Slice", output);
+
+        var (setterWriter, setterText, setterProperty, setterEnv, setterContext) = CreateSetterTestSetup(
+            "name", new NamedTypeSpec("Swift.String"), isClass: true);
+
+        Assert.True(PropertyWrapperEmitter.ShouldEmitWrapper(setterProperty, setterEnv), "setter");
+
+        var setterSymbol = "SBW_Set_TestModule_MyType_name";
+        PropertyWrapperEmitter.EmitSwiftSetterWrapper(setterWriter, setterProperty, setterSymbol, setterEnv, setterContext);
+
+        var setterOutput = setterText.ToString();
+        Assert.Contains("_ utf8Ptr: Swift.UnsafePointer<Swift.UInt8>", setterOutput);
+        Assert.Contains("_ utf8Len: Swift.Int", setterOutput);
+        Assert.Contains("Swift.String(bytes: Swift.UnsafeBufferPointer(start: utf8Ptr, count: utf8Len), encoding: .utf8)!", setterOutput);
+        Assert.Contains("obj.name = newValue", setterOutput);
     }
 
     [Fact]
@@ -1702,6 +1594,8 @@ public class PropertyWrapperEmitterTests
         var (swiftWriter, sw, propertyDecl, env, ctx) = CreateGetterTestSetup(
             "value", new NamedTypeSpec("Swift.Int"), isClass: false);
 
+        Assert.True(PropertyWrapperEmitter.ShouldEmitWrapper(propertyDecl, env));
+
         var symbol = "SBW_Get_TestModule_MyType_value";
         PropertyWrapperEmitter.EmitSwiftGetterWrapper(swiftWriter, propertyDecl, symbol, env, ctx);
 
@@ -1753,6 +1647,8 @@ public class PropertyWrapperEmitterTests
         var ctx = new ModuleEmissionContext();
         var sw = new StringWriter();
         var swiftWriter = new SwiftWriter(sw);
+        Assert.True(PropertyWrapperEmitter.ShouldEmitWrapper(propertyDecl, env));
+
         var symbol = "SBW_Get_TestModule_GenericBox_count";
 
         PropertyWrapperEmitter.EmitSwiftGetterWrapper(swiftWriter, propertyDecl, symbol, env, ctx);
@@ -2025,6 +1921,8 @@ public class PropertyWrapperEmitterTests
         var sw = new StringWriter();
         var swiftWriter = new SwiftWriter(sw);
 
+        Assert.True(PropertyWrapperEmitter.ShouldEmitWrapper(propertyDecl, env));
+
         var symbol = "SBW_Get_TestModule_MyType_child";
         PropertyWrapperEmitter.EmitSwiftGetterWrapper(swiftWriter, propertyDecl, symbol, env, ctx);
 
@@ -2036,51 +1934,6 @@ public class PropertyWrapperEmitterTests
     #endregion
 
     #region Setter Wrapper Swift Emission Tests
-
-    [Fact]
-    public void EmitSwiftSetterWrapper_PrimitiveInt_DirectAssign()
-    {
-        var (swiftWriter, sw, propertyDecl, env, ctx) = CreateSetterTestSetup(
-            "count", new NamedTypeSpec("Swift.Int"), isClass: true);
-
-        var symbol = "SBW_Set_TestModule_MyType_count";
-        PropertyWrapperEmitter.EmitSwiftSetterWrapper(swiftWriter, propertyDecl, symbol, env, ctx);
-
-        var output = sw.ToString();
-        Assert.Contains("@_cdecl(\"SBW_Set_TestModule_MyType_count\")", output);
-        Assert.Contains("_ newValue: Swift.Int", output);
-        Assert.Contains("obj.count = newValue", output);
-    }
-
-    [Fact]
-    public void EmitSwiftSetterWrapper_Bool_Int8Param()
-    {
-        var (swiftWriter, sw, propertyDecl, env, ctx) = CreateSetterTestSetup(
-            "isEnabled", new NamedTypeSpec("Swift.Bool"), isClass: true);
-
-        var symbol = "SBW_Set_TestModule_MyType_isEnabled";
-        PropertyWrapperEmitter.EmitSwiftSetterWrapper(swiftWriter, propertyDecl, symbol, env, ctx);
-
-        var output = sw.ToString();
-        Assert.Contains("_ newValue: Swift.Int8", output);
-        Assert.Contains("newValueVal = newValue != 0", output);
-    }
-
-    [Fact]
-    public void EmitSwiftSetterWrapper_String_Utf8PointerAndLength()
-    {
-        var (swiftWriter, sw, propertyDecl, env, ctx) = CreateSetterTestSetup(
-            "name", new NamedTypeSpec("Swift.String"), isClass: true);
-
-        var symbol = "SBW_Set_TestModule_MyType_name";
-        PropertyWrapperEmitter.EmitSwiftSetterWrapper(swiftWriter, propertyDecl, symbol, env, ctx);
-
-        var output = sw.ToString();
-        Assert.Contains("_ utf8Ptr: Swift.UnsafePointer<Swift.UInt8>", output);
-        Assert.Contains("_ utf8Len: Swift.Int", output);
-        Assert.Contains("Swift.String(bytes: Swift.UnsafeBufferPointer(start: utf8Ptr, count: utf8Len), encoding: .utf8)!", output);
-        Assert.Contains("obj.name = newValue", output);
-    }
 
     [Fact]
     public void EmitSwiftSetterWrapper_ClassProperty_SetOnReconstructedObj()
@@ -3234,21 +3087,6 @@ public class PropertyWrapperEmitterTests
     #endregion
 
     #region Optional<reference-type> Guard Tests
-
-    [Fact]
-    public void ShouldEmitWrapper_OptionalClassProperty_ReturnsTrue()
-    {
-        var (moduleDecl, typeDb) = CreateTestEnvironmentWithExtraTypes("MyType",
-            ("TestModule.MyClass", TypeRecordFlags.None, TypeRecordKind.Class));
-        typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
-
-        var parentDecl = CreateClassDecl("MyType", moduleDecl);
-        var optionalSpec = new NamedTypeSpec("Swift.Optional");
-        optionalSpec.GenericParameters.Add(new NamedTypeSpec("TestModule.MyClass"));
-        var (propertyDecl, env) = CreatePropertyAndEnv("child", optionalSpec, parentDecl, moduleDecl, typeDb);
-
-        Assert.True(PropertyWrapperEmitter.ShouldEmitWrapper(propertyDecl, env));
-    }
 
     [Fact]
     public void ShouldEmitWrapper_OptionalObjCBridgedReadOnlyProperty_ReturnsTrue()

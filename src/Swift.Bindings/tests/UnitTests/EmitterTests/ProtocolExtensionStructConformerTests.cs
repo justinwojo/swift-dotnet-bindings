@@ -24,7 +24,7 @@ public class ProtocolExtensionStructConformerTests
     // ─── Non-frozen struct conformer: method injected ─────────────────
 
     [Fact]
-    public void NonFrozenStruct_VoidMethod_Injected()
+    public void NonFrozenStruct_InjectsMemberAndReadsSelfWithoutWriteBack()
     {
         var (moduleDecl, structDecl, typeDatabase) = CreateStructSetup("TestModule", "MyStruct", "TestProtocol", frozen: false);
         var extMethods = CreateExtensionMethodDict("TestModule.TestProtocol",
@@ -35,6 +35,22 @@ public class ProtocolExtensionStructConformerTests
 
         Assert.Single(structDecl.Methods);
         Assert.Equal("doWork", structDecl.Methods[0].Name);
+
+        Assert.Same(structDecl, structDecl.Methods[0].ParentDecl);
+        Assert.True(structDecl.Methods[0].UsesWrapperLibrary);
+        Assert.True(structDecl.Methods[0].UsesFreeFunctionWrapper);
+        Assert.True(structDecl.Methods[0].IsProtocolExtensionMethod);
+
+        var wrapperLines = string.Join("\n", ctx.ProtocolExtSwiftWrapperLines);
+
+        Assert.Contains("assumingMemoryBound(to: TestModule.MyStruct.self).pointee", wrapperLines);
+        // Must NOT use Unmanaged (class-only ABI)
+        Assert.DoesNotContain("Unmanaged", wrapperLines);
+
+        Assert.Contains("var instance =", wrapperLines);
+        Assert.DoesNotContain("let instance =", wrapperLines);
+
+        Assert.DoesNotContain(".pointee = instance", wrapperLines);
     }
 
     // ─── Frozen struct conformer: method NOT injected ─────────────────
@@ -52,46 +68,10 @@ public class ProtocolExtensionStructConformerTests
         Assert.Empty(structDecl.Methods);
     }
 
-    // ─── Swift wrapper uses assumingMemoryBound for struct self ───────
-
-    [Fact]
-    public void NonFrozenStruct_SwiftWrapper_UsesAssumingMemoryBound()
-    {
-        var (moduleDecl, structDecl, typeDatabase) = CreateStructSetup("TestModule", "MyStruct", "TestProtocol", frozen: false);
-        var extMethods = CreateExtensionMethodDict("TestModule.TestProtocol",
-            CreateExtMethod("doWork", "public func doWork()"));
-
-        var ctx = new ModuleEmissionContext();
-        ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
-
-        var wrapperLines = string.Join("\n", ctx.ProtocolExtSwiftWrapperLines);
-        Assert.Contains("assumingMemoryBound(to: TestModule.MyStruct.self).pointee", wrapperLines);
-        // Must NOT use Unmanaged (class-only ABI)
-        Assert.DoesNotContain("Unmanaged", wrapperLines);
-    }
-
-    // ─── Swift wrapper uses var (not let) for struct self ─────────────
-
-    [Fact]
-    public void NonFrozenStruct_SwiftWrapper_UsesVarForSelf()
-    {
-        var (moduleDecl, structDecl, typeDatabase) = CreateStructSetup("TestModule", "MyStruct", "TestProtocol", frozen: false);
-        var extMethods = CreateExtensionMethodDict("TestModule.TestProtocol",
-            CreateExtMethod("doWork", "public func doWork()"));
-
-        var ctx = new ModuleEmissionContext();
-        ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
-
-        var wrapperLines = string.Join("\n", ctx.ProtocolExtSwiftWrapperLines);
-        // Struct self must be 'var' (value types may need mutation via protocol extension)
-        Assert.Contains("var instance =", wrapperLines);
-        Assert.DoesNotContain("let instance =", wrapperLines);
-    }
-
     // ─── Struct Self-return uses buffer allocation ────────────────────
 
     [Fact]
-    public void NonFrozenStruct_SelfReturn_UsesBufferAllocation()
+    public void NonFrozenStruct_SelfReturnUsesBufferAndPreservesReturnType()
     {
         var (moduleDecl, structDecl, typeDatabase) = CreateStructSetup("TestModule", "MyStruct", "TestProtocol", frozen: false);
         var extMethods = CreateExtensionMethodDict("TestModule.TestProtocol",
@@ -107,6 +87,12 @@ public class ProtocolExtensionStructConformerTests
         Assert.Contains("initializeMemory(as: TestModule.MyStruct.self", wrapperLines);
         Assert.Contains("return buf", wrapperLines);
         Assert.DoesNotContain("Unmanaged.passRetained", wrapperLines);
+
+        Assert.Single(structDecl.Methods);
+        var returnTypeSpec = structDecl.Methods[0].CSSignature[0].SwiftTypeSpec;
+        // Self should be resolved to the concrete struct type
+        Assert.IsType<NamedTypeSpec>(returnTypeSpec);
+        Assert.Equal("TestModule.MyStruct", ((NamedTypeSpec)returnTypeSpec).Name);
     }
 
     // ─── Struct Self-return wrapper returns UnsafeMutableRawPointer ───
@@ -125,29 +111,10 @@ public class ProtocolExtensionStructConformerTests
         Assert.Contains("-> Swift.UnsafeMutableRawPointer", wrapperLines);
     }
 
-    // ─── Synthetic MethodDecl has correct parent ──────────────────────
-
-    [Fact]
-    public void NonFrozenStruct_SyntheticMethod_HasStructParent()
-    {
-        var (moduleDecl, structDecl, typeDatabase) = CreateStructSetup("TestModule", "MyStruct", "TestProtocol", frozen: false);
-        var extMethods = CreateExtensionMethodDict("TestModule.TestProtocol",
-            CreateExtMethod("doWork", "public func doWork()"));
-
-        var ctx = new ModuleEmissionContext();
-        ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
-
-        Assert.Single(structDecl.Methods);
-        Assert.Same(structDecl, structDecl.Methods[0].ParentDecl);
-        Assert.True(structDecl.Methods[0].UsesWrapperLibrary);
-        Assert.True(structDecl.Methods[0].UsesFreeFunctionWrapper);
-        Assert.True(structDecl.Methods[0].IsProtocolExtensionMethod);
-    }
-
     // ─── Generic struct conformer ─────────────────────────────────────
 
     [Fact]
-    public void GenericNonFrozenStruct_VoidMethod_Injected()
+    public void GenericNonFrozenStruct_InjectsMemberAndLoadsTypedReceiver()
     {
         var (moduleDecl, structDecl, typeDatabase) = CreateGenericStructSetup("TestModule", "Container", "TestProtocol");
         var extMethods = CreateExtensionMethodDict("TestModule.TestProtocol",
@@ -158,17 +125,6 @@ public class ProtocolExtensionStructConformerTests
 
         Assert.Single(structDecl.Methods);
         Assert.Equal("process", structDecl.Methods[0].Name);
-    }
-
-    [Fact]
-    public void GenericNonFrozenStruct_SwiftWrapper_UsesAssumingMemoryBound()
-    {
-        var (moduleDecl, structDecl, typeDatabase) = CreateGenericStructSetup("TestModule", "Container", "TestProtocol");
-        var extMethods = CreateExtensionMethodDict("TestModule.TestProtocol",
-            CreateExtMethod("process", "public func process()"));
-
-        var ctx = new ModuleEmissionContext();
-        ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
 
         var wrapperLines = string.Join("\n", ctx.ProtocolExtSwiftWrapperLines);
         // Generic struct uses assumingMemoryBound with parameterized type
@@ -279,25 +235,6 @@ public class ProtocolExtensionStructConformerTests
         Assert.DoesNotContain("UnsafeMutableRawPointer.allocate", wrapperLines);
     }
 
-    // ─── Self-return synthetic method has correct return type ─────────
-
-    [Fact]
-    public void NonFrozenStruct_SelfReturn_SyntheticMethodReturnType()
-    {
-        var (moduleDecl, structDecl, typeDatabase) = CreateStructSetup("TestModule", "MyStruct", "TestProtocol", frozen: false);
-        var extMethods = CreateExtensionMethodDict("TestModule.TestProtocol",
-            CreateSelfReturningExtMethod("chain", "public func chain() -> Self"));
-
-        var ctx = new ModuleEmissionContext();
-        ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
-
-        Assert.Single(structDecl.Methods);
-        var returnTypeSpec = structDecl.Methods[0].CSSignature[0].SwiftTypeSpec;
-        // Self should be resolved to the concrete struct type
-        Assert.IsType<NamedTypeSpec>(returnTypeSpec);
-        Assert.Equal("TestModule.MyStruct", ((NamedTypeSpec)returnTypeSpec).Name);
-    }
-
     // ─── Mutating method write-back tests ──────────────────────────────
 
     [Fact]
@@ -314,21 +251,6 @@ public class ProtocolExtensionStructConformerTests
         var wrapperLines = string.Join("\n", ctx.ProtocolExtSwiftWrapperLines);
         // Must write back mutated value to the original pointer
         Assert.Contains("self_.assumingMemoryBound(to: TestModule.MyStruct.self).pointee = instance", wrapperLines);
-    }
-
-    [Fact]
-    public void NonFrozenStruct_NonMutatingVoidMethod_NoWriteBack()
-    {
-        var (moduleDecl, structDecl, typeDatabase) = CreateStructSetup("TestModule", "MyStruct", "TestProtocol", frozen: false);
-        var extMethods = CreateExtensionMethodDict("TestModule.TestProtocol",
-            CreateExtMethod("doWork", "public func doWork()"));
-
-        var ctx = new ModuleEmissionContext();
-        ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
-
-        var wrapperLines = string.Join("\n", ctx.ProtocolExtSwiftWrapperLines);
-        // Non-mutating: must NOT write back
-        Assert.DoesNotContain(".pointee = instance", wrapperLines);
     }
 
     [Fact]

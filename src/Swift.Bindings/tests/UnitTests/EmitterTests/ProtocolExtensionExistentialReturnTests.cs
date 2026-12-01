@@ -23,74 +23,36 @@ public class ProtocolExtensionExistentialReturnTests
     // ─── Existential return: method injected ─────────────────────────
 
     [Fact]
-    public void ExistentialReturn_KnownProtocol_MethodInjected()
+    public void ExistentialReturn_KnownProtocolPreservesTypeAndReturnsSwiftExistentialDirectly()
     {
         var (moduleDecl, conformingType, typeDatabase) = CreateSetup("TestModule", "MyClass", "TestProtocol");
         var extMethods = CreateExtensionMethodDict("TestModule.TestProtocol",
             CreateExtMethod("subscribe", "public func subscribe() -> any TestModule.TestProtocol"));
+
+        Assert.True(ProtocolExtensionEmitter.IsSupportedExistentialReturn(
+            new NamedTypeSpec("TestModule.TestProtocol") { IsAny = true }, typeDatabase));
 
         var ctx = new ModuleEmissionContext();
         ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
 
         Assert.Single(conformingType.Methods);
         Assert.Equal("subscribe", conformingType.Methods[0].Name);
-    }
 
-    // ─── Swift wrapper renders "any Protocol" ────────────────────────
-
-    [Fact]
-    public void ExistentialReturn_SwiftWrapper_RendersAnyProtocol()
-    {
-        var (moduleDecl, conformingType, typeDatabase) = CreateSetup("TestModule", "MyClass", "TestProtocol");
-        var extMethods = CreateExtensionMethodDict("TestModule.TestProtocol",
-            CreateExtMethod("subscribe", "public func subscribe() -> any TestModule.TestProtocol"));
-
-        var ctx = new ModuleEmissionContext();
-        ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
-
-        var wrapperLines = string.Join("\n", ctx.ProtocolExtSwiftWrapperLines);
-        Assert.Contains("any TestProtocol", wrapperLines);
-    }
-
-    // ─── Swift wrapper uses direct return (no Unmanaged.passRetained) ─
-
-    [Fact]
-    public void ExistentialReturn_SwiftWrapper_UsesDirectReturn()
-    {
-        var (moduleDecl, conformingType, typeDatabase) = CreateSetup("TestModule", "MyClass", "TestProtocol");
-        var extMethods = CreateExtensionMethodDict("TestModule.TestProtocol",
-            CreateExtMethod("subscribe", "public func subscribe() -> any TestModule.TestProtocol"));
-
-        var ctx = new ModuleEmissionContext();
-        ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
-
-        var wrapperLines = string.Join("\n", ctx.ProtocolExtSwiftWrapperLines);
-        // Existentials return by value — no Unmanaged pointer manipulation for return
-        Assert.DoesNotContain("Unmanaged.passRetained", wrapperLines);
-        // Return type should be "any TestProtocol", not "UnsafeMutableRawPointer"
-        Assert.DoesNotContain("-> UnsafeMutableRawPointer", wrapperLines);
-        Assert.Contains("return instance.subscribe()", wrapperLines);
-    }
-
-    // ─── Synthetic MethodDecl preserves existential TypeSpec ─────────
-
-    [Fact]
-    public void ExistentialReturn_SyntheticMethodDecl_PreservesTypeSpec()
-    {
-        var (moduleDecl, conformingType, typeDatabase) = CreateSetup("TestModule", "MyClass", "TestProtocol");
-        var extMethods = CreateExtensionMethodDict("TestModule.TestProtocol",
-            CreateExtMethod("subscribe", "public func subscribe() -> any TestModule.TestProtocol"));
-
-        var ctx = new ModuleEmissionContext();
-        ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
-
-        Assert.Single(conformingType.Methods);
         var returnTypeSpec = conformingType.Methods[0].CSSignature[0].SwiftTypeSpec;
         // Return type should be a NamedTypeSpec with IsAny=true (single-protocol existential)
         Assert.True(
             returnTypeSpec is ProtocolListTypeSpec ||
             (returnTypeSpec is NamedTypeSpec nts && nts.IsAny),
             $"Expected existential TypeSpec, got {returnTypeSpec?.GetType().Name}");
+
+        var wrapperLines = string.Join("\n", ctx.ProtocolExtSwiftWrapperLines);
+
+        Assert.Contains("any TestProtocol", wrapperLines);
+
+        Assert.DoesNotContain("Unmanaged.passRetained", wrapperLines);
+        // Return type should be "any TestProtocol", not "UnsafeMutableRawPointer"
+        Assert.DoesNotContain("-> Swift.UnsafeMutableRawPointer", wrapperLines);
+        Assert.Contains("return instance.subscribe()", wrapperLines);
     }
 
     // ─── Unknown protocol existential blocked ────────────────────────
@@ -102,6 +64,9 @@ public class ProtocolExtensionExistentialReturnTests
         var (moduleDecl, conformingType, typeDatabase) = CreateSetupNoProtocolRecord("TestModule", "MyClass", "UnknownProto");
         var extMethods = CreateExtensionMethodDict("TestModule.UnknownProto",
             CreateExtMethod("make", "public func make() -> any TestModule.UnknownProto"));
+
+        Assert.False(ProtocolExtensionEmitter.IsSupportedExistentialReturn(
+            new NamedTypeSpec("TestModule.UnknownProto") { IsAny = true }, typeDatabase));
 
         var ctx = new ModuleEmissionContext();
         ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
@@ -269,37 +234,16 @@ public class ProtocolExtensionExistentialReturnTests
         // Verify wrapper return type uses "any", not "UnsafeMutableRawPointer"
         var wrapperLines = string.Join("\n", ctx.ProtocolExtSwiftWrapperLines);
         Assert.Contains("any TestProtocol", wrapperLines);
-        Assert.DoesNotContain("-> UnsafeMutableRawPointer", wrapperLines);
+        Assert.DoesNotContain("-> Swift.UnsafeMutableRawPointer", wrapperLines);
     }
 
     // ─── IsSupportedExistentialReturn unit tests ─────────────────────
-
-    [Fact]
-    public void IsSupportedExistentialReturn_KnownProtocol_ReturnsTrue()
-    {
-        var typeDatabase = CreateTypeDatabase("TestModule", "TestProtocol");
-        var typeSpec = new NamedTypeSpec("TestModule.TestProtocol") { IsAny = true };
-
-        Assert.True(ProtocolExtensionEmitter.IsSupportedExistentialReturn(typeSpec, typeDatabase));
-    }
 
     [Fact]
     public void IsSupportedExistentialReturn_NonExistentialType_ReturnsFalse()
     {
         var typeDatabase = CreateTypeDatabase("TestModule", "TestProtocol");
         var typeSpec = new NamedTypeSpec("TestModule.TestProtocol"); // NOT IsAny
-
-        Assert.False(ProtocolExtensionEmitter.IsSupportedExistentialReturn(typeSpec, typeDatabase));
-    }
-
-    [Fact]
-    public void IsSupportedExistentialReturn_UnknownProtocol_ReturnsFalse()
-    {
-        var typeDatabase = new TypeDatabase();
-        var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");
-        typeDatabase.AddModuleDatabase(swiftModule);
-
-        var typeSpec = new NamedTypeSpec("TestModule.Unknown") { IsAny = true };
 
         Assert.False(ProtocolExtensionEmitter.IsSupportedExistentialReturn(typeSpec, typeDatabase));
     }
@@ -462,7 +406,7 @@ public class ProtocolExtensionExistentialReturnTests
         {
             var wrapperLines = string.Join("\n", ctx.ProtocolExtSwiftWrapperLines);
             // If injected, return type must be existential (not UnsafeMutableRawPointer)
-            Assert.DoesNotContain("-> UnsafeMutableRawPointer", wrapperLines);
+            Assert.DoesNotContain("-> Swift.UnsafeMutableRawPointer", wrapperLines);
             Assert.Contains("any TestProtocol", wrapperLines);
         }
         // If blocked by other gates (closure-only constraint), that's also acceptable
@@ -484,7 +428,7 @@ public class ProtocolExtensionExistentialReturnTests
         Assert.Single(conformingType.Methods);
         var wrapperLines = string.Join("\n", ctx.ProtocolExtSwiftWrapperLines);
         // Existential return: must be "any TestProtocol", not "UnsafeMutableRawPointer"
-        Assert.DoesNotContain("-> UnsafeMutableRawPointer", wrapperLines);
+        Assert.DoesNotContain("-> Swift.UnsafeMutableRawPointer", wrapperLines);
         Assert.Contains("any TestProtocol", wrapperLines);
         // No Unmanaged.passRetained for existential (by-value return)
         Assert.DoesNotContain("Unmanaged.passRetained", wrapperLines);
@@ -674,34 +618,6 @@ public class ProtocolExtensionExistentialReturnTests
     // ─── Inherited-requirements-only protocol blocked ─────────────────
 
     [Fact]
-    public void IsSupportedExistentialReturn_InheritedRequirementsOnly_ReturnsFalse()
-    {
-        // Protocols with no own instance members but inherited requirements don't get
-        // proxy classes (ProtocolProxyEmitter skips them → CS0535). The TypeRecordFlags
-        // InheritedRequirementsOnly flag, set in ModuleProcessor, gates this.
-        var typeDatabase = new TypeDatabase();
-        var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");
-        typeDatabase.AddModuleDatabase(swiftModule);
-
-        var testModule = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
-        testModule.RegisterType(
-            SwiftTypeName.FromModuleQualifiedName("TestModule.InheritedProto"),
-            new TypeRecord
-            {
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", "IInheritedProto"),
-                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.InheritedProto"),
-                MetadataAccessor = "",
-                Flags = TypeRecordFlags.InheritedRequirementsOnly,
-                Kind = TypeRecordKind.Protocol
-            });
-        typeDatabase.AddModuleDatabase(testModule);
-
-        var typeSpec = new NamedTypeSpec("TestModule.InheritedProto") { IsAny = true };
-
-        Assert.False(ProtocolExtensionEmitter.IsSupportedExistentialReturn(typeSpec, typeDatabase));
-    }
-
-    [Fact]
     public void ExistentialReturn_InheritedRequirementsOnly_MethodNotInjected()
     {
         // End-to-end: a protocol with InheritedRequirementsOnly flag should not allow
@@ -742,6 +658,9 @@ public class ProtocolExtensionExistentialReturnTests
 
         var extMethods = CreateExtensionMethodDict("TestModule.InheritedProto",
             CreateExtMethod("create", "public func create() -> any TestModule.InheritedProto"));
+
+        Assert.False(ProtocolExtensionEmitter.IsSupportedExistentialReturn(
+            new NamedTypeSpec("TestModule.InheritedProto") { IsAny = true }, typeDatabase));
 
         var ctx = new ModuleEmissionContext();
         ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);

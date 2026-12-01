@@ -57,21 +57,6 @@ public class WrapperLibraryBindingTests
     // ─── Optional tag helper (failable init on a frozen struct) ───
 
     [Fact]
-    public void OptionalTagHelperPInvoke_BindsConfiguredWrapperLibrary()
-    {
-        var (emitter, _) = CreateFailableCtorEmitter(ConfiguredWrapper, withHelperContext: false);
-
-        var sw = new StringWriter();
-        var csWriter = new CSharpWriter(sw);
-        emitter.EmitOptionalTagHelperPInvoke(csWriter);
-        var output = sw.ToString();
-
-        Assert.Contains("SBW_GetOptionalTag_TestModule_SafeDiv", output);
-        Assert.Contains($"\"{ConfiguredWrapper}\"", output);
-        Assert.DoesNotContain("\"SwiftBindings\"", output);
-    }
-
-    [Fact]
     public void OptionalTagHelperPInvoke_BindsConfiguredWrapperLibrary_ViaHelperContext()
     {
         // The two branches of the helper are independent code paths (a PInvokeHelperContext
@@ -87,7 +72,7 @@ public class WrapperLibraryBindingTests
     }
 
     [Fact]
-    public void OptionalTagHelperPInvoke_IsCleanUnderCC003()
+    public void OptionalTagHelperPInvoke_BindsConfiguredWrapperLibraryAndPassesCC003()
     {
         // The behavioral statement, asserted through the very gate that failed the macOS run:
         // the emitted declaration must not be reported as binding a wrapper symbol against a
@@ -103,8 +88,13 @@ public class WrapperLibraryBindingTests
         csWriter.Indent--;
         csWriter.WriteLine("}");
 
+        var output = sw.ToString();
+        Assert.Contains("SBW_GetOptionalTag_TestModule_SafeDiv", output);
+        Assert.Contains($"\"{ConfiguredWrapper}\"", output);
+        Assert.DoesNotContain("\"SwiftBindings\"", output);
+
         var result = AbiContractChecker.Validate(
-            sw.ToString(), "TestModule", NullLogger.Instance, ConfiguredWrapper);
+            output, "TestModule", NullLogger.Instance, ConfiguredWrapper);
 
         Assert.Empty(result.Violations.Where(v => v.RuleId == "CC-003"));
     }
@@ -112,7 +102,7 @@ public class WrapperLibraryBindingTests
     // ─── Conformer KeyPath-init (EntityProperty) factory ───
 
     [Fact]
-    public void KeyPathInitFactoryPInvoke_BindsConfiguredWrapperLibrary()
+    public void KeyPathInitFactoryPInvoke_BindsConfiguredWrapperLibraryAndPassesCC003()
     {
         var output = EmitKeyPathInitFactories(ConfiguredWrapper);
 
@@ -120,14 +110,6 @@ public class WrapperLibraryBindingTests
         Assert.Contains("SBW_EPF_", output);
         Assert.Contains($"LibraryImport(\"{ConfiguredWrapper}\"", output);
         Assert.DoesNotContain("\"SwiftBindings\"", output);
-    }
-
-    [Fact]
-    public void KeyPathInitFactoryPInvoke_IsCleanUnderCC003()
-    {
-        // Same behavioral statement as the Optional-tag-helper case, asserted through the gate
-        // that actually failed the macOS run: an SBW_ symbol bound against a non-wrapper library.
-        var output = EmitKeyPathInitFactories(ConfiguredWrapper);
 
         var result = AbiContractChecker.Validate(
             output, "TestModule", NullLogger.Instance, ConfiguredWrapper);

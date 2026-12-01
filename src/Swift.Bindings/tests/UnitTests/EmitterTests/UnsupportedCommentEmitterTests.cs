@@ -30,16 +30,20 @@ public class UnsupportedCommentEmitterTests
     }
 
     [Fact]
-    public void EmitTypeSkipped_WithDetails_AppendsDetails()
+    public void EmitSkipped_AttributesDetailsToTypeAndMember()
     {
         var sw = new StringWriter();
         var csWriter = new CSharpWriter(sw);
 
         UnsupportedCommentEmitter.EmitTypeSkipped(csWriter, "MyView", SkipReason.SwiftUIConstraint, "generic constraint: SwiftUI.View");
 
+        UnsupportedCommentEmitter.EmitMemberSkipped(csWriter, "fetch", BindingItemKind.Method, SkipReason.UnsupportedClosure, "closure param T -> Void");
+
         var output = sw.ToString();
         Assert.Contains("// Unsupported: type 'MyView'", output);
         Assert.Contains("(generic constraint: SwiftUI.View)", output);
+        Assert.Contains("// Unsupported: method 'fetch'", output);
+        Assert.Contains("(closure param T -> Void)", output);
     }
 
     [Theory]
@@ -56,19 +60,6 @@ public class UnsupportedCommentEmitterTests
 
         var output = sw.ToString();
         Assert.Contains($"// Unsupported: {expectedKindLabel} 'doStuff'", output);
-    }
-
-    [Fact]
-    public void EmitMemberSkipped_WithDetails_AppendsDetails()
-    {
-        var sw = new StringWriter();
-        var csWriter = new CSharpWriter(sw);
-
-        UnsupportedCommentEmitter.EmitMemberSkipped(csWriter, "fetch", BindingItemKind.Method, SkipReason.UnsupportedClosure, "closure param T -> Void");
-
-        var output = sw.ToString();
-        Assert.Contains("// Unsupported: method 'fetch'", output);
-        Assert.Contains("(closure param T -> Void)", output);
     }
 
     [Fact]
@@ -224,20 +215,6 @@ public class UnsupportedCommentEmitterTests
 
         var output = sw.ToString();
         Assert.Contains("// Unsupported: method 'Outer.Inner.foo'", output);
-    }
-
-    [Fact]
-    public void EmitMemberSkipped_NullContainingDecl_StaysUnqualified()
-    {
-        // Backward-compatible default: a null containing decl leaves the member unqualified.
-        var sw = new StringWriter();
-        var csWriter = new CSharpWriter(sw);
-
-        UnsupportedCommentEmitter.EmitMemberSkipped(
-            csWriter, "doStuff", BindingItemKind.Method, SkipReason.UnsupportedSignature);
-
-        var output = sw.ToString();
-        Assert.Contains("// Unsupported: method 'doStuff'", output);
     }
 
     [Fact]

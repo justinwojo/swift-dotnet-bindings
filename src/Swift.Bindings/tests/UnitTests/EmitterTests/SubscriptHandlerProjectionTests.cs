@@ -55,6 +55,9 @@ public class SubscriptHandlerProjectionTests
         Assert.Contains(".FromEnumerable(", conversion!);
         Assert.Contains(".Select(", conversion!);
         Assert.True(requiresDisposal);
+
+        var expected = PropertyHandler.GetSetAccessorSetterConversion(set, "value");
+        Assert.Equal(expected, SubscriptHandler.GetSetAccessorSetterConversion(set, "value"));
     }
 
     [Fact]
@@ -83,38 +86,9 @@ public class SubscriptHandlerProjectionTests
         Assert.NotNull(conversion);
         Assert.DoesNotContain(".Handle", conversion!);
         Assert.DoesNotContain(".Select", conversion!);
-    }
 
-    #endregion
-
-    #region Output Parity with PropertyHandler Tests
-
-    [Fact]
-    public void SetSetterConversion_MatchesPropertyHandler()
-    {
-        // Both PropertyHandler and SubscriptHandler should produce identical output
-        // for the same SetProjection input. PropertyHandler's method is internal.
-        var elem = new StringProjection();
-        var set = new SetProjection(elem, isParameter: true);
-
-        var (subConv, subDisp) = SubscriptHandler.GetSetAccessorSetterConversion(set, "value");
-        var (propConv, propDisp) = PropertyHandler.GetSetAccessorSetterConversion(set, "value");
-
-        Assert.Equal(propConv, subConv);
-        Assert.Equal(propDisp, subDisp);
-    }
-
-    [Fact]
-    public void SetSetterConversion_ObjCRooted_MatchesPropertyHandler()
-    {
-        var elem = new ObjCRootedClassProjection("UIKit.UIView");
-        var set = new SetProjection(elem, isParameter: true);
-
-        var (subConv, subDisp) = SubscriptHandler.GetSetAccessorSetterConversion(set, "value");
-        var (propConv, propDisp) = PropertyHandler.GetSetAccessorSetterConversion(set, "value");
-
-        Assert.Equal(propConv, subConv);
-        Assert.Equal(propDisp, subDisp);
+        var expected = PropertyHandler.GetSetAccessorSetterConversion(set, "value");
+        Assert.Equal(expected, SubscriptHandler.GetSetAccessorSetterConversion(set, "value"));
     }
 
     #endregion

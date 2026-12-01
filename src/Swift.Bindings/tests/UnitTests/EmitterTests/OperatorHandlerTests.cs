@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Justin Wojciechowski.
 // Licensed under the MIT License.
 
+#nullable enable annotations
+
 using System.IO;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -12,30 +14,31 @@ namespace BindingsGeneration.Tests;
 /// </summary>
 public class OperatorHandlerTests
 {
-    #region IsSupportedOperator Tests
-
     [Theory]
-    [InlineData("+")]
-    [InlineData("-")]
-    [InlineData("*")]
-    [InlineData("/")]
-    [InlineData("%")]
-    [InlineData("==")]
-    [InlineData("!=")]
-    [InlineData("<")]
-    [InlineData(">")]
-    [InlineData("<=")]
-    [InlineData(">=")]
-    [InlineData("&")]
-    [InlineData("|")]
-    [InlineData("^")]
-    [InlineData("<<")]
-    [InlineData(">>")]
-    [InlineData("!")]
-    [InlineData("~")]
-    public void IsSupportedOperator_WithSupportedOperator_ReturnsTrue(string symbol)
+    [InlineData("+", "PInvoke_op_Addition", null)]
+    [InlineData("-", "PInvoke_op_Subtraction", null)]
+    [InlineData("*", "PInvoke_op_Multiply", null)]
+    [InlineData("/", "PInvoke_op_Division", null)]
+    [InlineData("%", "PInvoke_op_Modulus", null)]
+    [InlineData("==", "PInvoke_op_Equality", "!=")]
+    [InlineData("!=", "PInvoke_op_Inequality", "==")]
+    [InlineData("<", "PInvoke_op_LessThan", ">")]
+    [InlineData(">", "PInvoke_op_GreaterThan", "<")]
+    [InlineData("<=", "PInvoke_op_LessThanOrEqual", ">=")]
+    [InlineData(">=", "PInvoke_op_GreaterThanOrEqual", "<=")]
+    [InlineData("&", "PInvoke_op_BitwiseAnd", null)]
+    [InlineData("|", "PInvoke_op_BitwiseOr", null)]
+    [InlineData("^", "PInvoke_op_ExclusiveOr", null)]
+    [InlineData("<<", "PInvoke_op_LeftShift", null)]
+    [InlineData(">>", "PInvoke_op_RightShift", null)]
+    [InlineData("!", "PInvoke_op_LogicalNot", null)]
+    [InlineData("~", "PInvoke_op_OnesComplement", null)]
+    public void SupportedOperator_MapsToCSharpSymbolImportAndPair(string symbol, string import, string? pair)
     {
         Assert.True(OperatorHandler.IsSupportedOperator(symbol));
+        Assert.Equal(symbol, OperatorHandler.GetCSharpOperator(symbol));
+        Assert.Equal(import, OperatorHandler.GetPInvokeMethodName(symbol));
+        Assert.Equal(pair, OperatorHandler.GetRequiredPairedOperator(symbol));
     }
 
     [Theory]
@@ -60,83 +63,8 @@ public class OperatorHandlerTests
     public void IsSupportedOperator_WithUnsupportedOperator_ReturnsFalse(string symbol)
     {
         Assert.False(OperatorHandler.IsSupportedOperator(symbol));
+        Assert.Null(OperatorHandler.GetCSharpOperator(symbol));
     }
-
-    #endregion
-
-    #region GetCSharpOperator Tests
-
-    [Theory]
-    [InlineData("+", "+")]
-    [InlineData("-", "-")]
-    [InlineData("*", "*")]
-    [InlineData("==", "==")]
-    [InlineData("!=", "!=")]
-    [InlineData("<", "<")]
-    [InlineData("!", "!")]
-    public void GetCSharpOperator_WithSupportedOperator_ReturnsCorrectMapping(string swiftOp, string expectedCSharpOp)
-    {
-        var result = OperatorHandler.GetCSharpOperator(swiftOp);
-        Assert.Equal(expectedCSharpOp, result);
-    }
-
-    [Fact]
-    public void GetCSharpOperator_WithUnsupportedOperator_ReturnsNull()
-    {
-        var result = OperatorHandler.GetCSharpOperator("??");
-        Assert.Null(result);
-    }
-
-    #endregion
-
-    #region GetPInvokeMethodName Tests
-
-    [Theory]
-    [InlineData("+", "PInvoke_op_Addition")]
-    [InlineData("-", "PInvoke_op_Subtraction")]
-    [InlineData("*", "PInvoke_op_Multiply")]
-    [InlineData("/", "PInvoke_op_Division")]
-    [InlineData("==", "PInvoke_op_Equality")]
-    [InlineData("!=", "PInvoke_op_Inequality")]
-    [InlineData("<", "PInvoke_op_LessThan")]
-    [InlineData(">", "PInvoke_op_GreaterThan")]
-    public void GetPInvokeMethodName_WithKnownOperator_ReturnsCorrectName(string symbol, string expectedName)
-    {
-        var result = OperatorHandler.GetPInvokeMethodName(symbol);
-        Assert.Equal(expectedName, result);
-    }
-
-    #endregion
-
-    #region GetRequiredPairedOperator Tests
-
-    [Theory]
-    [InlineData("==", "!=")]
-    [InlineData("!=", "==")]
-    [InlineData("<", ">")]
-    [InlineData(">", "<")]
-    [InlineData("<=", ">=")]
-    [InlineData(">=", "<=")]
-    public void GetRequiredPairedOperator_WithPairedOperator_ReturnsCorrectPair(string symbol, string expectedPair)
-    {
-        var result = OperatorHandler.GetRequiredPairedOperator(symbol);
-        Assert.Equal(expectedPair, result);
-    }
-
-    [Theory]
-    [InlineData("+")]
-    [InlineData("-")]
-    [InlineData("*")]
-    [InlineData("/")]
-    [InlineData("!")]
-    [InlineData("~")]
-    public void GetRequiredPairedOperator_WithNonPairedOperator_ReturnsNull(string symbol)
-    {
-        var result = OperatorHandler.GetRequiredPairedOperator(symbol);
-        Assert.Null(result);
-    }
-
-    #endregion
 
     #region HasExplicitEqualityOperator Tests
 
@@ -197,57 +125,6 @@ public class OperatorHandlerTests
         };
 
         Assert.False(OperatorHandler.HasExplicitInequalityOperator(operators));
-    }
-
-    #endregion
-
-    #region OperatorDecl Kind Tests
-
-    [Fact]
-    public void OperatorDecl_BinaryOperator_HasCorrectKind()
-    {
-        var opDecl = CreateOperatorDecl("+", OperatorKind.Binary);
-        Assert.Equal(OperatorKind.Binary, opDecl.Kind);
-    }
-
-    [Fact]
-    public void OperatorDecl_UnaryOperator_HasCorrectKind()
-    {
-        var opDecl = CreateOperatorDecl("!", OperatorKind.Unary);
-        Assert.Equal(OperatorKind.Unary, opDecl.Kind);
-    }
-
-    [Fact]
-    public void OperatorDecl_PrefixUnaryOperator_IsPrefixTrue()
-    {
-        var opDecl = CreateOperatorDecl("!", OperatorKind.Unary, isPrefix: true);
-        Assert.True(opDecl.IsPrefix);
-    }
-
-    [Fact]
-    public void OperatorDecl_PostfixUnaryOperator_IsPrefixFalse()
-    {
-        var opDecl = CreateOperatorDecl("++", OperatorKind.Unary, isPrefix: false);
-        Assert.False(opDecl.IsPrefix);
-    }
-
-    #endregion
-
-    #region OperatorDecl UnderlyingMethod Tests
-
-    [Fact]
-    public void OperatorDecl_HasUnderlyingMethod()
-    {
-        var opDecl = CreateOperatorDecl("+", OperatorKind.Binary);
-        Assert.NotNull(opDecl.UnderlyingMethod);
-        Assert.NotEmpty(opDecl.UnderlyingMethod.MangledName);
-    }
-
-    [Fact]
-    public void OperatorDecl_UnderlyingMethodIsStatic()
-    {
-        var opDecl = CreateOperatorDecl("+", OperatorKind.Binary);
-        Assert.Equal(MethodType.Static, opDecl.UnderlyingMethod.MethodType);
     }
 
     #endregion

@@ -6,56 +6,11 @@ using Xunit;
 namespace BindingsGeneration.Tests;
 
 /// <summary>
-/// Tests for @_spi member filtering — IsSpiProtected defaults, CanEmitProperty rejection,
+/// Tests for @_spi member filtering, CanEmitProperty rejection,
 /// and InheritsCodable protocol detection.
 /// </summary>
 public class SpiMemberFilteringTests
 {
-    #region IsSpiProtected Default Tests
-
-    [Fact]
-    public void MethodDecl_IsSpiProtected_DefaultsFalse()
-    {
-        var method = new MethodDecl
-        {
-            Name = "doSomething",
-            MangledName = "$s10TestModule11doSomethingyyF",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            CSSignature = new List<ArgumentDecl>
-            {
-                CreateArgument(string.Empty, TupleTypeSpec.Empty)
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null,
-            Throws = false,
-            IsAsync = false,
-            IsSynthesizedAccessor = false
-        };
-
-        Assert.False(method.IsSpiProtected);
-    }
-
-    [Fact]
-    public void PropertyDecl_IsSpiProtected_DefaultsFalse()
-    {
-        var property = new PropertyDecl
-        {
-            Name = "count",
-            SwiftTypeSpec = new NamedTypeSpec("Swift.Int"),
-            IsStatic = false,
-            HasStorage = true,
-            Accessors = new List<AccessorDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null
-        };
-
-        Assert.False(property.IsSpiProtected);
-    }
-
-    #endregion
-
     #region CanEmitProperty SPI Tests
 
     [Fact]
@@ -85,29 +40,15 @@ public class SpiMemberFilteringTests
 
     #region InheritsCodable Tests
 
-    [Fact]
-    public void InheritsCodable_ProtocolWithDecodable_ReturnsTrue()
+    [Theory]
+    [InlineData("Decodable")]
+    [InlineData("Encodable")]
+    [InlineData("Codable")]
+    [InlineData("Swift.Decodable")]
+    public void InheritsCodable_RecognizesStandardLibraryRequirements(string parent)
     {
         var protocol = CreateSimpleProtocol("MyProtocol");
-        protocol.InheritedProtocols.Add(new NamedTypeSpec("Decodable"));
-
-        Assert.True(ModuleHandler.InheritsCodable(protocol));
-    }
-
-    [Fact]
-    public void InheritsCodable_ProtocolWithEncodable_ReturnsTrue()
-    {
-        var protocol = CreateSimpleProtocol("MyProtocol");
-        protocol.InheritedProtocols.Add(new NamedTypeSpec("Encodable"));
-
-        Assert.True(ModuleHandler.InheritsCodable(protocol));
-    }
-
-    [Fact]
-    public void InheritsCodable_ProtocolWithCodable_ReturnsTrue()
-    {
-        var protocol = CreateSimpleProtocol("MyProtocol");
-        protocol.InheritedProtocols.Add(new NamedTypeSpec("Codable"));
+        protocol.InheritedProtocols.Add(new NamedTypeSpec(parent));
 
         Assert.True(ModuleHandler.InheritsCodable(protocol));
     }
@@ -120,15 +61,6 @@ public class SpiMemberFilteringTests
         protocol.InheritedProtocols.Add(new NamedTypeSpec("Hashable"));
 
         Assert.False(ModuleHandler.InheritsCodable(protocol));
-    }
-
-    [Fact]
-    public void InheritsCodable_ModuleQualifiedCodable_ReturnsTrue()
-    {
-        var protocol = CreateSimpleProtocol("MyProtocol");
-        protocol.InheritedProtocols.Add(new NamedTypeSpec("Swift.Decodable"));
-
-        Assert.True(ModuleHandler.InheritsCodable(protocol));
     }
 
     [Fact]
@@ -277,19 +209,6 @@ public class SpiMemberFilteringTests
         };
     }
 
-    private static ArgumentDecl CreateArgument(string name, TypeSpec typeSpec)
-    {
-        return new ArgumentDecl
-        {
-            SwiftTypeSpec = typeSpec,
-            Name = name,
-            PrivateName = name,
-            IsInOut = false,
-            IsGeneric = false,
-            ParentDecl = null,
-            ModuleDecl = null
-        };
-    }
 
     #endregion
 }

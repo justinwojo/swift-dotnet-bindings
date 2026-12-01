@@ -54,61 +54,37 @@ public class WasEmittedAssignmentCountTests
         new(@"\.MarkEmitted\(\)", RegexOptions.Compiled);
 
     [Fact]
-    public void MarkEmitted_IsTheOnlyWriter_NoInlineAssignments()
-    {
-        var offenders = CollectMatchesPerFile(InlineAssignmentPattern)
-            .Where(kv => !DeclModelFiles.Contains(Path.GetFileName(kv.Key), StringComparer.Ordinal))
-            .OrderBy(kv => kv.Key, StringComparer.Ordinal)
-            .ToList();
-
-        Assert.True(
-            offenders.Count == 0,
-            "WasEmitted must only be written through MarkEmitted(); found inline `x.WasEmitted = true;` " +
-            "assignments in:" + Environment.NewLine +
-            string.Join(Environment.NewLine, offenders.Select(kv => $"    {kv.Value,2}  {kv.Key}")));
-    }
-
-    [Fact]
-    public void MarkEmittedCallSites_MatchDocumentedCount()
-    {
-        var perFile = CollectMatchesPerFile(MarkEmittedCallPattern);
-        int total = perFile.Sum(kv => kv.Value);
-        int fileCount = perFile.Count;
-
-        var breakdown = string.Join(
-            Environment.NewLine,
-            perFile.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key, StringComparer.Ordinal)
-                   .Select(kv => $"    {kv.Value,2}  {kv.Key}"));
-
-        Assert.True(
-            total == ExpectedMarkEmittedCallCount && fileCount == ExpectedMarkEmittedFileCount,
-            $"`.MarkEmitted()` call population drifted from the documented {ExpectedMarkEmittedCallCount} " +
-            $"calls across {ExpectedMarkEmittedFileCount} files to {total} across {fileCount}. " +
-            "If this is intentional, update the constants in this test to match the new emission-point " +
-            "count. Live breakdown:" + Environment.NewLine + breakdown);
-    }
-
-    /// <summary>file (repo-relative) → count of <paramref name="pattern"/> matches in it.</summary>
-    private static Dictionary<string, int> CollectMatchesPerFile(Regex pattern)
+    public void MarkEmitted_IsTheOnlyWriter_AndCallSitesMatchTheDocumentedCount()
     {
         string sourceRoot = GeneratorSourceRoot();
-        var result = new Dictionary<string, int>(StringComparer.Ordinal);
-
+        var offenders = new List<string>();
+        var callSites = new SortedDictionary<string, int>(StringComparer.Ordinal);
         foreach (var path in Directory.EnumerateFiles(sourceRoot, "*.cs", SearchOption.AllDirectories))
         {
-            // Skip build intermediates so a stale copy under bin/obj can't inflate the count.
             if (PathHasSegment(path, "bin") || PathHasSegment(path, "obj"))
                 continue;
 
-            int count = pattern.Matches(File.ReadAllText(path)).Count;
+            string contents = File.ReadAllText(path);
+            string relativePath = Path.GetRelativePath(sourceRoot, path).Replace('\\', '/');
+            if (!DeclModelFiles.Contains(Path.GetFileName(path), StringComparer.Ordinal) &&
+                InlineAssignmentPattern.IsMatch(contents))
+            {
+                offenders.Add(relativePath);
+            }
+
+            int count = MarkEmittedCallPattern.Matches(contents).Count;
             if (count > 0)
-                // Key by the source-root-relative path (NOT the bare filename): two files sharing a
-                // basename in different directories would otherwise clobber each other and silently
-                // undercount both the match total and the file count.
-                result[Path.GetRelativePath(sourceRoot, path).Replace('\\', '/')] = count;
+                callSites.Add(relativePath, count);
         }
 
-        return result;
+        Assert.True(offenders.Count == 0,
+            "WasEmitted assignments bypass MarkEmitted() in " + string.Join(", ", offenders.Order(StringComparer.Ordinal)));
+
+        int total = callSites.Values.Sum();
+        Assert.True(total == ExpectedMarkEmittedCallCount && callSites.Count == ExpectedMarkEmittedFileCount,
+            $"Expected {ExpectedMarkEmittedCallCount} MarkEmitted() calls across {ExpectedMarkEmittedFileCount} files. " +
+            $"Found {total} across {callSites.Count}. " +
+            string.Join(Environment.NewLine, callSites.Select(site => $"    {site.Value,2}  {site.Key}")));
     }
 
     private static bool PathHasSegment(string path, string segment) =>

@@ -111,11 +111,15 @@ public class WrapperConsistencyTests
 
     #region XCFramework Mode — All Wrappers Must Reject Without It
 
-    [Fact]
-    public void NoXCFrameworkMode_AllWrappersReject()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    public void NoXCFrameworkMode_AllWrappersReject(string? wrapperLibrary)
     {
         var (moduleDecl, typeDb) = CreateTestEnvironment("MyType");
-        // AsyncLibraryName is null — not in xcframework mode
+        // Both an absent and an empty wrapper library name disable XCFramework mode.
+        typeDb.AsyncLibraryName = wrapperLibrary;
+        Assert.False(WrapperValidation.IsXCFrameworkMode(typeDb));
 
         var parentDecl = CreateClassDecl("MyType", moduleDecl);
 
@@ -204,6 +208,8 @@ public class WrapperConsistencyTests
         var (moduleDecl, typeDb) = CreateTestEnvironment("GenericBox");
         typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
 
+        Assert.True(WrapperValidation.IsXCFrameworkMode(typeDb));
+
         var parentDecl = CreateClassDecl("GenericBox", moduleDecl);
         parentDecl.IsFinal = true; // Non-final classes can't satisfy protocol init() requirement
         parentDecl.GenericParameters = new List<GenericArgumentDecl>
@@ -243,29 +249,6 @@ public class WrapperConsistencyTests
     #endregion
 
     #region WrapperValidation Shared Predicate Tests
-
-    [Fact]
-    public void IsXCFrameworkMode_NullAsyncLibraryName_ReturnsFalse()
-    {
-        var typeDb = new TypeDatabase();
-        Assert.False(WrapperValidation.IsXCFrameworkMode(typeDb));
-    }
-
-    [Fact]
-    public void IsXCFrameworkMode_EmptyAsyncLibraryName_ReturnsFalse()
-    {
-        var typeDb = new TypeDatabase();
-        typeDb.AsyncLibraryName = "";
-        Assert.False(WrapperValidation.IsXCFrameworkMode(typeDb));
-    }
-
-    [Fact]
-    public void IsXCFrameworkMode_SetAsyncLibraryName_ReturnsTrue()
-    {
-        var typeDb = new TypeDatabase();
-        typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
-        Assert.True(WrapperValidation.IsXCFrameworkMode(typeDb));
-    }
 
     [Fact]
     public void IsNonCopyableStructParent_NonCopyableStruct_ReturnsTrue()
@@ -1206,7 +1189,7 @@ public class WrapperConsistencyTests
     }
 
     [Fact]
-    public void SubscriptWrapper_RawGenericReturn_Rejected()
+    public void SubscriptWrapper_RejectsRawGenericReturnWithSpecificReason()
     {
         var (moduleDecl, typeDb) = CreateTestEnvironment("MyType");
         typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
@@ -1221,8 +1204,11 @@ public class WrapperConsistencyTests
             parentDecl, moduleDecl);
 
         var env = new MethodEnvironment(getterMethod, typeDb);
+
         Assert.False(SubscriptWrapperEmitter.ShouldEmitSubscriptWrapper(subscript, accessor, env),
             "Subscript with raw generic return type should be rejected");
+
+        Assert.Equal("raw_generic_type_params", SubscriptWrapperEmitter.GetRejectionReason(subscript, accessor, env));
     }
 
     [Fact]
@@ -1354,25 +1340,6 @@ public class WrapperConsistencyTests
 
         var env = new MethodEnvironment(getterMethod, typeDb);
         Assert.Equal("static_subscript", SubscriptWrapperEmitter.GetRejectionReason(subscript, accessor, env));
-    }
-
-    [Fact]
-    public void SubscriptGetRejectionReason_RawGenericReturn_ReturnsReason()
-    {
-        var (moduleDecl, typeDb) = CreateTestEnvironment("MyType");
-        typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
-        var parentDecl = CreateClassDecl("MyType", moduleDecl);
-
-        var getterMethod = CreateAccessorMethod("getter:subscript", isGetter: true, parentDecl, moduleDecl);
-        var accessor = new GetAccessorDecl { Method = getterMethod };
-        var subscript = CreateSubscriptDecl(
-            new NamedTypeSpec("\u03c4_0_0"),
-            new[] { CreateIndexParam("key", new NamedTypeSpec("Swift.Int"), moduleDecl) },
-            new AccessorDecl[] { accessor },
-            parentDecl, moduleDecl);
-
-        var env = new MethodEnvironment(getterMethod, typeDb);
-        Assert.Equal("raw_generic_type_params", SubscriptWrapperEmitter.GetRejectionReason(subscript, accessor, env));
     }
 
     [Fact]

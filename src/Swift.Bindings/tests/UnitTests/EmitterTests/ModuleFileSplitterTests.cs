@@ -65,21 +65,22 @@ public class ModuleFileSplitterTests
     }
 
     [Fact]
-    public void BuildFileSet_ProducesPreludePlusOneFilePerType()
+    public void BuildFileSet_SeparatesPreludeAndTypeFilesWithTheirOwnSpans()
     {
-        var files = BuildFileSet(BuildFixture());
+        var f = BuildFixture();
+        var files = BuildFileSet(f);
 
         Assert.Equal(3, files.Count);
         Assert.Equal($"{Namespace}.cs", files[0].FileName);
         Assert.Equal($"{Namespace}.Types.Alpha.cs", files[1].FileName);
         Assert.Equal($"{Namespace}.Types.Beta.cs", files[2].FileName);
-    }
 
-    [Fact]
-    public void BuildFileSet_PreludeIsCombinedWithTypeSpansCutOut()
-    {
-        var f = BuildFixture();
-        var files = BuildFileSet(f);
+        Assert.Contains("class Alpha", files[1].Content);
+        Assert.DoesNotContain("struct Beta", files[1].Content);
+
+        Assert.Contains("struct Beta", files[2].Content);
+        Assert.DoesNotContain("class Alpha", files[2].Content);
+
         var prelude = files[0].Content;
 
         // The prelude is the combined output minus every type body. Rebuild that expectation
@@ -93,13 +94,6 @@ public class ModuleFileSplitterTests
         // And no type body leaked into the prelude.
         Assert.DoesNotContain("class Alpha", prelude);
         Assert.DoesNotContain("struct Beta", prelude);
-    }
-
-    [Fact]
-    public void BuildFileSet_EachTypeFileIsHeaderPlusOwnSpanPlusClose()
-    {
-        var f = BuildFixture();
-        var files = BuildFileSet(f);
 
         var header = f.Combined.Substring(0, f.BodyStart);
         var close = f.Combined.Substring(f.BodyEnd, f.CloseEnd - f.BodyEnd);
@@ -109,19 +103,6 @@ public class ModuleFileSplitterTests
 
         Assert.Equal(header + f.Combined.Substring(alpha.Start, alpha.End - alpha.Start) + close, files[1].Content);
         Assert.Equal(header + f.Combined.Substring(beta.Start, beta.End - beta.Start) + close, files[2].Content);
-    }
-
-    [Fact]
-    public void BuildFileSet_PerTypeBodyAppearsInExactlyOneTypeFile()
-    {
-        var files = BuildFileSet(BuildFixture());
-
-        // Each type's own declaration text lives only in its file, never in a sibling.
-        Assert.Contains("class Alpha", files[1].Content);
-        Assert.DoesNotContain("struct Beta", files[1].Content);
-
-        Assert.Contains("struct Beta", files[2].Content);
-        Assert.DoesNotContain("class Alpha", files[2].Content);
     }
 
     [Fact]

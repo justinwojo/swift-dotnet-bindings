@@ -6,18 +6,14 @@
 using System.Diagnostics.CodeAnalysis;
 using Xunit;
 
+using static BindingsGeneration.Tests.AppleProjectionFixtures;
+
 namespace BindingsGeneration.Tests;
 
-/// <summary>
-/// Tests for all 7 tier-2 library validation fixes.
-/// Each test targets a specific regression pattern discovered during --tier all validation.
-/// </summary>
-public class Tier2LibraryFixTests
+public class AppleTypeRecordProjectionTests
 {
-    #region Fix 1: CAKeyframeAnimation class remapping (LoadingIndicator)
-
     [Fact]
-    public void TypeDatabase_CAKeyframeAnimation_RemapsToCAKeyFrameAnimation()
+    public void TypeDatabase_CAKeyframeAnimation_ResolvesToObjCBridgedCAKeyFrameAnimation()
     {
         // Swift uses CAKeyframeAnimation (lowercase 'f'), .NET uses CAKeyFrameAnimation (capital 'F')
         var typeDatabase = CreateTypeDatabaseWithCoreAnimation();
@@ -28,23 +24,92 @@ public class Tier2LibraryFixTests
         Assert.NotEqual(TypeDatabaseExtensions.AnyType, record);
         Assert.Equal("CAKeyFrameAnimation", record.CSharpTypeName.Name);
         Assert.Equal("CoreAnimation", record.CSharpTypeName.Namespace);
-    }
-
-    [Fact]
-    public void TypeDatabase_CAKeyframeAnimation_IsObjCBridged()
-    {
-        var typeDatabase = CreateTypeDatabaseWithCoreAnimation();
-        var typeSpec = new NamedTypeSpec("QuartzCore.CAKeyframeAnimation");
-
-        var record = typeDatabase.GetTypeRecordOrAnyType(typeSpec);
 
         Assert.True(MarshallingHelpers.IsObjCBridged(record));
     }
 
-    #endregion
+    [Fact]
+    public void AppleFrameworkValueTypes_AVCaptureDeviceFocusMode_IsValueType()
+    {
+        // AVCaptureDevice.FocusMode is an ObjC enum — must be in value types list
+        // to prevent misclassification as an ObjC class
+        var typeSpec = new NamedTypeSpec("AVFoundation.AVCaptureDevice.FocusMode");
+        Assert.False(TypeDatabaseExtensions.IsObjCModuleType(typeSpec));
+    }
 
-    #region Fix 2: P/Invoke name sanitization (emoji prefix + backtick-escaped keywords)
+    [Fact]
+    public async Task AppleEnumRemap_AVCaptureDeviceFocusMode_RemapsToAVCaptureFocusMode()
+    {
+        // Swift: AVCaptureDevice.FocusMode → .NET: AVFoundation.AVCaptureFocusMode
+        // Now resolved via AVFoundationDatabase.xml instead of hardcoded dict
+        var typeDatabase = new TypeDatabase();
+        await typeDatabase.LoadModuleDatabaseFromFile(
+            Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Swift", "AVFoundationDatabase.xml"));
 
+        var swiftTypeName = SwiftTypeName.FromModuleQualifiedName("AVFoundation.AVCaptureDevice.FocusMode");
+        Assert.True(typeDatabase.TryGetTypeRecord(swiftTypeName, out var record));
+        Assert.Equal("AVCaptureFocusMode", record.CSharpTypeName.Name);
+        Assert.Equal("AVFoundation", record.CSharpTypeName.Namespace);
+    }
+
+    [Fact]
+    public void MapQualifiedTypeToNet_FoundationFormatter_RemapsToNSFormatter()
+    {
+        var result = MarshallingHelpers.MapQualifiedTypeToNet("Foundation.Formatter");
+        Assert.Equal("Foundation.NSFormatter", result);
+    }
+
+    [Fact]
+    public void MapQualifiedTypeToNet_NormalType_PassesThrough()
+    {
+        // Non-remapped types should pass through unchanged
+        var result = MarshallingHelpers.MapQualifiedTypeToNet("Foundation.NSObject");
+        Assert.Equal("Foundation.NSObject", result);
+    }
+
+    [Fact]
+    public void AppleFrameworkValueTypes_UITextLayoutDirection_IsValueType()
+    {
+        // UITextLayoutDirection is an ObjC enum — must be in value types list
+        var typeSpec = new NamedTypeSpec("UIKit.UITextLayoutDirection");
+        Assert.False(TypeDatabaseExtensions.IsObjCModuleType(typeSpec));
+    }
+}
+
+public partial class ModuleImportAndPInvokeTests
+{
+    [Fact]
+    public void EmitGetTypeMetadataForElement_FrozenStruct_UsesGetTypeMetadataOrThrow()
+    {
+        // CGPoint is a frozen blittable struct — NOT an ISwiftObject.
+        // Should use TypeMetadata.GetTypeMetadataOrThrow<T>(), not SwiftObjectHelper<T>.GetTypeMetadata().
+        var typeDatabase = CreateTypeDatabaseWithFrozenStruct();
+        var typeSpec = new NamedTypeSpec("CoreGraphics.CGPoint");
+
+        // Verify the type record exists and is a frozen struct
+        Assert.True(typeDatabase.TryGetTypeRecord(typeSpec, out var record));
+        Assert.Equal(TypeRecordKind.Struct, record.Kind);
+        Assert.True(MarshallingHelpers.IsTypeFrozen(record));
+        Assert.False(MarshallingHelpers.IsFrozenStructProjectedAsClass(record));
+    }
+
+    [Fact]
+    public void EmitGetTypeMetadataForElement_FrozenStructWithMemory_UsesSwiftObjectHelper()
+    {
+        // Frozen struct projected as class (ClassWithBufferStruct) DOES implement ISwiftObject.
+        // Should still use SwiftObjectHelper<T>.GetTypeMetadata().
+        var typeDatabase = CreateTypeDatabaseWithFrozenStructWithMemory();
+        var typeSpec = new NamedTypeSpec("MyModule.MyStruct");
+
+        Assert.True(typeDatabase.TryGetTypeRecord(typeSpec, out var record));
+        Assert.Equal(TypeRecordKind.Struct, record.Kind);
+        Assert.True(MarshallingHelpers.IsTypeFrozen(record));
+        Assert.True(MarshallingHelpers.IsFrozenStructProjectedAsClass(record));
+    }
+}
+
+public partial class IdentifierAndInheritanceTests
+{
     [Fact]
     public void GetPInvokeName_EmojiInMethodName_SanitizesEmoji()
     {
@@ -92,10 +157,6 @@ public class Tier2LibraryFixTests
         Assert.StartsWith("PInvoke_doSomething_", pinvokeName);
     }
 
-    #endregion
-
-    #region Fix 3: Backtick stripping at parser level
-
     [Fact]
     public void SanitizeIdentifierChars_BackticksStripped()
     {
@@ -117,160 +178,6 @@ public class Tier2LibraryFixTests
         Assert.Equal("subscript", fieldName);
         Assert.DoesNotContain("`", fieldName);
     }
-
-    #endregion
-
-    #region Fix 4: Closure return type gate (unresolvable closure return crash)
-
-    [Fact]
-    public void CanEmitMethod_UnsupportedClosureReturn_ReturnsUnsupportedClosure()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-
-        // Method returns a closure with an unresolvable inner type
-        var closureReturn = new ClosureTypeSpec(
-            new TupleTypeSpec(new TypeSpec[] { new NamedTypeSpec("UnknownModule.CodingKey") }),
-            new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("UnknownModule.NodeDecoding")));
-        closureReturn.Attributes.Add(new TypeSpecAttribute("escaping"));
-
-        var method = new MethodDecl
-        {
-            Name = "nodeDecoding",
-            MangledName = "$s8XmlCodec14nodeDecodingyyF",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            CSSignature = new List<ArgumentDecl>
-            {
-                CreateArgument(string.Empty, closureReturn),
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = null,
-            ModuleDecl = moduleDecl,
-            Throws = false,
-            IsAsync = false,
-            IsSynthesizedAccessor = false
-        };
-
-        var result = MemberEmissionValidator.CanEmitMethod(method, typeDatabase, out var skipDetails, out _);
-
-        Assert.NotNull(result);
-        Assert.Equal(SkipReason.UnsupportedClosure, result);
-        Assert.Contains("unsupported closure", skipDetails);
-    }
-
-    [Fact]
-    public void CanEmitMethod_NonClosureReturn_NotAffectedByClosureGate()
-    {
-        // Normal method with non-closure return should not be affected by the new B21 gate
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentClass = CreateClassDecl("TestClass");
-        parentClass.ModuleDecl = moduleDecl;
-
-        var method = new MethodDecl
-        {
-            Name = "getValue",
-            MangledName = "$s10TestModule8getValueySiF",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            CSSignature = new List<ArgumentDecl>
-            {
-                CreateArgument(string.Empty, new NamedTypeSpec("Swift.Int")),
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = parentClass,
-            ModuleDecl = moduleDecl,
-            Throws = false,
-            IsAsync = false,
-            IsSynthesizedAccessor = false
-        };
-
-        var result = MemberEmissionValidator.CanEmitMethod(method, typeDatabase, out _, out _);
-
-        Assert.Null(result); // null means valid — not blocked by closure gate
-    }
-
-    [Fact]
-    public void InvokeThunkRefusal_NonThrowingBoundGenericReturn_IsRefused()
-    {
-        // A method RETURNING a closure whose own return is a bound generic (Optional<enum>) —
-        // e.g. `encoding(for:) -> (any CodingKey) -> Encoding?`. The invoke thunk has no
-        // marshalling for an Optional result, so the shape must be refused REGARDLESS of Throws
-        // (an earlier `!Throws` short-circuit left non-throwing returned closures ungated). The
-        // refusal names the result, so the skip record says what to support next.
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-        var nonThrowingBoundGenericReturn = new ClosureTypeSpec(
-            TupleTypeSpec.Empty,
-            new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("Swift.Int")));
-
-        Assert.False(nonThrowingBoundGenericReturn.Throws);
-        var refusal = ClosureEmitter.GetInvokeThunkRefusal(nonThrowingBoundGenericReturn, closureHandler);
-        Assert.NotNull(refusal);
-        Assert.Contains("result", refusal);
-    }
-
-    [Fact]
-    public void InvokeThunkRefusal_NonThrowingPrimitiveReturn_IsAdmitted()
-    {
-        // Counterpart to the bound-generic case: a non-throwing returned closure whose return is
-        // a blittable primitive goes through the invoke thunk, so it must still be ADMITTED. Pins
-        // that the gate prunes only the shapes the thunk cannot carry.
-        var closureHandler = new ClosureHandler(CreateTypeDatabase());
-        var nonThrowingPrimitiveReturn = new ClosureTypeSpec(
-            TupleTypeSpec.Empty,
-            new NamedTypeSpec("Swift.Int"));
-
-        Assert.False(nonThrowingPrimitiveReturn.Throws);
-        Assert.Null(ClosureEmitter.GetInvokeThunkRefusal(nonThrowingPrimitiveReturn, closureHandler));
-    }
-
-    [Fact]
-    public void CanEmitMethod_NonThrowingReturnedClosureBoundGenericReturn_Pruned()
-    {
-        // Integration pin for Problem C at the B21 gate: a NON-throwing method returning a
-        // closure `() -> Optional<Int>` (resolvable inner types, so the only reason to skip is
-        // the received-closure return gate — not an unresolvable-type prune). IsSupportedClosure
-        // approves the bound-generic return for the PASSED (indirect-return) direction, so the
-        // method must be pruned by the invoke-thunk refusal, not the IsSupportedClosure check.
-        // (Swift.Optional must be in the DB, else IsSupportedClosureReturnType rejects the bound
-        // generic at line 672 and the gate at 677 is never reached.)
-        var typeDatabase = CreateTypeDatabaseWithOptional();
-        var moduleDecl = CreateModuleDecl("TestModule");
-
-        var closureReturn = new ClosureTypeSpec(
-            TupleTypeSpec.Empty,
-            new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("Swift.Int")));
-        closureReturn.Attributes.Add(new TypeSpecAttribute("escaping"));
-
-        var method = new MethodDecl
-        {
-            Name = "nodeEncodings",
-            MangledName = "$s8XmlCodec13nodeEncodingsyyF",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            CSSignature = new List<ArgumentDecl>
-            {
-                CreateArgument(string.Empty, closureReturn),
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = null,
-            ModuleDecl = moduleDecl,
-            Throws = false,
-            IsAsync = false,
-            IsSynthesizedAccessor = false
-        };
-
-        var result = MemberEmissionValidator.CanEmitMethod(method, typeDatabase, out var skipDetails, out _);
-
-        Assert.Equal(SkipReason.UnsupportedClosure, result);
-        Assert.Contains("closure C# cannot invoke", skipDetails);
-        Assert.Contains("result", skipDetails);
-    }
-
-    #endregion
-
-    #region Fix 5: Self resolution on generic classes
 
     [Fact]
     public void TypeProjectionFactory_Self_OnGenericClass_AppendsTypeParameters()
@@ -369,43 +276,6 @@ public class Tier2LibraryFixTests
         Assert.Equal("TestModule.SimpleClass", projection.PublicType);
         Assert.DoesNotContain("<", projection.PublicType);
     }
-
-    #endregion
-
-    #region Fix 6: Frozen struct metadata in enum tuples
-
-    [Fact]
-    public void EmitGetTypeMetadataForElement_FrozenStruct_UsesGetTypeMetadataOrThrow()
-    {
-        // CGPoint is a frozen blittable struct — NOT an ISwiftObject.
-        // Should use TypeMetadata.GetTypeMetadataOrThrow<T>(), not SwiftObjectHelper<T>.GetTypeMetadata().
-        var typeDatabase = CreateTypeDatabaseWithFrozenStruct();
-        var typeSpec = new NamedTypeSpec("CoreGraphics.CGPoint");
-
-        // Verify the type record exists and is a frozen struct
-        Assert.True(typeDatabase.TryGetTypeRecord(typeSpec, out var record));
-        Assert.Equal(TypeRecordKind.Struct, record.Kind);
-        Assert.True(MarshallingHelpers.IsTypeFrozen(record));
-        Assert.False(MarshallingHelpers.IsFrozenStructProjectedAsClass(record));
-    }
-
-    [Fact]
-    public void EmitGetTypeMetadataForElement_FrozenStructWithMemory_UsesSwiftObjectHelper()
-    {
-        // Frozen struct projected as class (ClassWithBufferStruct) DOES implement ISwiftObject.
-        // Should still use SwiftObjectHelper<T>.GetTypeMetadata().
-        var typeDatabase = CreateTypeDatabaseWithFrozenStructWithMemory();
-        var typeSpec = new NamedTypeSpec("MyModule.MyStruct");
-
-        Assert.True(typeDatabase.TryGetTypeRecord(typeSpec, out var record));
-        Assert.Equal(TypeRecordKind.Struct, record.Kind);
-        Assert.True(MarshallingHelpers.IsTypeFrozen(record));
-        Assert.True(MarshallingHelpers.IsFrozenStructProjectedAsClass(record));
-    }
-
-    #endregion
-
-    #region Fix 7: Override name parity check
 
     [Fact]
     public void HasMethodInResolvedAncestors_SameCSharpName_ReturnsTrue()
@@ -689,12 +559,160 @@ public class Tier2LibraryFixTests
         var result = WrapperEmitter.HasMethodInResolvedAncestors(derivedClass, derivedMethod, derivedCSharpName);
         Assert.True(result);
     }
+}
 
-    #endregion
+public partial class ProxyTaskSurfaceTests
+{
+    [Fact]
+    public void CanEmitMethod_UnsupportedClosureReturn_ReturnsUnsupportedClosure()
+    {
+        var typeDatabase = CreateTypeDatabase();
+        var moduleDecl = CreateModuleDecl("TestModule");
 
-    #region Helper Methods
+        // Method returns a closure with an unresolvable inner type
+        var closureReturn = new ClosureTypeSpec(
+            new TupleTypeSpec(new TypeSpec[] { new NamedTypeSpec("UnknownModule.CodingKey") }),
+            new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("UnknownModule.NodeDecoding")));
+        closureReturn.Attributes.Add(new TypeSpecAttribute("escaping"));
 
-    private static TypeDatabase CreateTypeDatabase()
+        var method = new MethodDecl
+        {
+            Name = "nodeDecoding",
+            MangledName = "$s8XmlCodec14nodeDecodingyyF",
+            MethodType = MethodType.Instance,
+            IsConstructor = false,
+            CSSignature = new List<ArgumentDecl>
+            {
+                CreateArgument(string.Empty, closureReturn),
+            },
+            GenericParameters = new List<GenericArgumentDecl>(),
+            ParentDecl = null,
+            ModuleDecl = moduleDecl,
+            Throws = false,
+            IsAsync = false,
+            IsSynthesizedAccessor = false
+        };
+
+        var result = MemberEmissionValidator.CanEmitMethod(method, typeDatabase, out var skipDetails, out _);
+
+        Assert.NotNull(result);
+        Assert.Equal(SkipReason.UnsupportedClosure, result);
+        Assert.Contains("unsupported closure", skipDetails);
+    }
+
+    [Fact]
+    public void CanEmitMethod_NonClosureReturn_NotAffectedByClosureGate()
+    {
+        // Normal method with non-closure return should not be affected by the new B21 gate
+        var typeDatabase = CreateTypeDatabase();
+        var moduleDecl = CreateModuleDecl("TestModule");
+        var parentClass = CreateClassDecl("TestClass");
+        parentClass.ModuleDecl = moduleDecl;
+
+        var method = new MethodDecl
+        {
+            Name = "getValue",
+            MangledName = "$s10TestModule8getValueySiF",
+            MethodType = MethodType.Instance,
+            IsConstructor = false,
+            CSSignature = new List<ArgumentDecl>
+            {
+                CreateArgument(string.Empty, new NamedTypeSpec("Swift.Int")),
+            },
+            GenericParameters = new List<GenericArgumentDecl>(),
+            ParentDecl = parentClass,
+            ModuleDecl = moduleDecl,
+            Throws = false,
+            IsAsync = false,
+            IsSynthesizedAccessor = false
+        };
+
+        var result = MemberEmissionValidator.CanEmitMethod(method, typeDatabase, out _, out _);
+
+        Assert.Null(result); // null means valid — not blocked by closure gate
+    }
+
+    [Fact]
+    public void InvokeThunkRefusal_NonThrowingBoundGenericReturn_IsRefused()
+    {
+        // A method RETURNING a closure whose own return is a bound generic (Optional<enum>) —
+        // e.g. `encoding(for:) -> (any CodingKey) -> Encoding?`. The invoke thunk has no
+        // marshalling for an Optional result, so the shape must be refused REGARDLESS of Throws
+        // (an earlier `!Throws` short-circuit left non-throwing returned closures ungated). The
+        // refusal names the result, so the skip record says what to support next.
+        var closureHandler = new ClosureHandler(CreateTypeDatabase());
+        var nonThrowingBoundGenericReturn = new ClosureTypeSpec(
+            TupleTypeSpec.Empty,
+            new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("Swift.Int")));
+
+        Assert.False(nonThrowingBoundGenericReturn.Throws);
+        var refusal = ClosureEmitter.GetInvokeThunkRefusal(nonThrowingBoundGenericReturn, closureHandler);
+        Assert.NotNull(refusal);
+        Assert.Contains("result", refusal);
+    }
+
+    [Fact]
+    public void InvokeThunkRefusal_NonThrowingPrimitiveReturn_IsAdmitted()
+    {
+        // Counterpart to the bound-generic case: a non-throwing returned closure whose return is
+        // a blittable primitive goes through the invoke thunk, so it must still be ADMITTED. Pins
+        // that the gate prunes only the shapes the thunk cannot carry.
+        var closureHandler = new ClosureHandler(CreateTypeDatabase());
+        var nonThrowingPrimitiveReturn = new ClosureTypeSpec(
+            TupleTypeSpec.Empty,
+            new NamedTypeSpec("Swift.Int"));
+
+        Assert.False(nonThrowingPrimitiveReturn.Throws);
+        Assert.Null(ClosureEmitter.GetInvokeThunkRefusal(nonThrowingPrimitiveReturn, closureHandler));
+    }
+
+    [Fact]
+    public void CanEmitMethod_NonThrowingReturnedClosureBoundGenericReturn_Pruned()
+    {
+        // Integration pin for Problem C at the B21 gate: a NON-throwing method returning a
+        // closure `() -> Optional<Int>` (resolvable inner types, so the only reason to skip is
+        // the received-closure return gate — not an unresolvable-type prune). IsSupportedClosure
+        // approves the bound-generic return for the PASSED (indirect-return) direction, so the
+        // method must be pruned by the invoke-thunk refusal, not the IsSupportedClosure check.
+        // (Swift.Optional must be in the DB, else IsSupportedClosureReturnType rejects the bound
+        // generic at line 672 and the gate at 677 is never reached.)
+        var typeDatabase = CreateTypeDatabaseWithOptional();
+        var moduleDecl = CreateModuleDecl("TestModule");
+
+        var closureReturn = new ClosureTypeSpec(
+            TupleTypeSpec.Empty,
+            new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("Swift.Int")));
+        closureReturn.Attributes.Add(new TypeSpecAttribute("escaping"));
+
+        var method = new MethodDecl
+        {
+            Name = "nodeEncodings",
+            MangledName = "$s8XmlCodec13nodeEncodingsyyF",
+            MethodType = MethodType.Instance,
+            IsConstructor = false,
+            CSSignature = new List<ArgumentDecl>
+            {
+                CreateArgument(string.Empty, closureReturn),
+            },
+            GenericParameters = new List<GenericArgumentDecl>(),
+            ParentDecl = null,
+            ModuleDecl = moduleDecl,
+            Throws = false,
+            IsAsync = false,
+            IsSynthesizedAccessor = false
+        };
+
+        var result = MemberEmissionValidator.CanEmitMethod(method, typeDatabase, out var skipDetails, out _);
+
+        Assert.Equal(SkipReason.UnsupportedClosure, result);
+        Assert.Contains("closure C# cannot invoke", skipDetails);
+        Assert.Contains("result", skipDetails);
+    }
+}
+
+internal static class AppleProjectionFixtures
+{
+    internal static TypeDatabase CreateTypeDatabase()
     {
         var typeDatabase = new TypeDatabase();
         var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");
@@ -723,7 +741,7 @@ public class Tier2LibraryFixTests
         return typeDatabase;
     }
 
-    private static TypeDatabase CreateTypeDatabaseWithCoreAnimation()
+    internal static TypeDatabase CreateTypeDatabaseWithCoreAnimation()
     {
         var typeDatabase = CreateTypeDatabase();
         // QuartzCore module is ObjC — types are resolved via synthetic ObjCBridged records
@@ -735,7 +753,7 @@ public class Tier2LibraryFixTests
     /// generic closure return (e.g. Optional&lt;Int&gt;) for the passed/indirect-return direction —
     /// the precondition for reaching the returned-closure invoke-thunk gate.
     /// </summary>
-    private static TypeDatabase CreateTypeDatabaseWithOptional()
+    internal static TypeDatabase CreateTypeDatabaseWithOptional()
     {
         var typeDatabase = CreateTypeDatabase();
         var swiftModule = new ModuleTypeDatabase("SwiftOptional", "/usr/lib/swift/libswiftCore.dylib");
@@ -753,7 +771,7 @@ public class Tier2LibraryFixTests
         return typeDatabase;
     }
 
-    private static TypeDatabase CreateTypeDatabaseWithFrozenStruct()
+    internal static TypeDatabase CreateTypeDatabaseWithFrozenStruct()
     {
         var typeDatabase = CreateTypeDatabase();
         var cgModule = new ModuleTypeDatabase("CoreGraphics", "/usr/lib/libCoreGraphics.dylib");
@@ -771,7 +789,7 @@ public class Tier2LibraryFixTests
         return typeDatabase;
     }
 
-    private static TypeDatabase CreateTypeDatabaseWithFrozenStructWithMemory()
+    internal static TypeDatabase CreateTypeDatabaseWithFrozenStructWithMemory()
     {
         var typeDatabase = CreateTypeDatabase();
         var myModule = new ModuleTypeDatabase("MyModule", "/tmp/MyModule.dylib");
@@ -789,7 +807,7 @@ public class Tier2LibraryFixTests
         return typeDatabase;
     }
 
-    private static ModuleDecl CreateModuleDecl(string name)
+    internal static ModuleDecl CreateModuleDecl(string name)
     {
         return new ModuleDecl
         {
@@ -804,7 +822,7 @@ public class Tier2LibraryFixTests
         };
     }
 
-    private static ArgumentDecl CreateArgument(string name, TypeSpec typeSpec)
+    internal static ArgumentDecl CreateArgument(string name, TypeSpec typeSpec)
     {
         return new ArgumentDecl
         {
@@ -818,7 +836,7 @@ public class Tier2LibraryFixTests
         };
     }
 
-    private static MethodDecl CreateMethodDecl(string name)
+    internal static MethodDecl CreateMethodDecl(string name)
     {
         return new MethodDecl
         {
@@ -839,7 +857,7 @@ public class Tier2LibraryFixTests
         };
     }
 
-    private static ClassDecl CreateClassDecl(string name, string moduleName = "TestModule")
+    internal static ClassDecl CreateClassDecl(string name, string moduleName = "TestModule")
     {
         return new ClassDecl
         {
@@ -858,7 +876,7 @@ public class Tier2LibraryFixTests
         };
     }
 
-    private static MethodDecl CreateEmittedMethodDecl(string name, ClassDecl parentClass, bool isDynamicSelfReturn = false)
+    internal static MethodDecl CreateEmittedMethodDecl(string name, ClassDecl parentClass, bool isDynamicSelfReturn = false)
     {
         var returnTypeSpec = isDynamicSelfReturn
             ? (TypeSpec)new NamedTypeSpec("Self")
@@ -888,7 +906,7 @@ public class Tier2LibraryFixTests
         return method;
     }
 
-    private class MockTypeDatabase : ITypeDatabase
+    internal class MockTypeDatabase : ITypeDatabase
     {
         private readonly Dictionary<string, TypeRecord> _types = new();
 
@@ -909,65 +927,4 @@ public class Tier2LibraryFixTests
         public string? AsyncLibraryName => null;
         public void UpdateTypeRecord(SwiftTypeName name, TypeRecord record) { }
     }
-
-    #endregion
-
-    #region P14C: AVCaptureDevice.FocusMode enum remap
-
-    [Fact]
-    public void AppleFrameworkValueTypes_AVCaptureDeviceFocusMode_IsValueType()
-    {
-        // AVCaptureDevice.FocusMode is an ObjC enum — must be in value types list
-        // to prevent misclassification as an ObjC class
-        var typeSpec = new NamedTypeSpec("AVFoundation.AVCaptureDevice.FocusMode");
-        Assert.False(TypeDatabaseExtensions.IsObjCModuleType(typeSpec));
-    }
-
-    [Fact]
-    public async Task AppleEnumRemap_AVCaptureDeviceFocusMode_RemapsToAVCaptureFocusMode()
-    {
-        // Swift: AVCaptureDevice.FocusMode → .NET: AVFoundation.AVCaptureFocusMode
-        // Now resolved via AVFoundationDatabase.xml instead of hardcoded dict
-        var typeDatabase = new TypeDatabase();
-        await typeDatabase.LoadModuleDatabaseFromFile(
-            Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Swift", "AVFoundationDatabase.xml"));
-
-        var swiftTypeName = SwiftTypeName.FromModuleQualifiedName("AVFoundation.AVCaptureDevice.FocusMode");
-        Assert.True(typeDatabase.TryGetTypeRecord(swiftTypeName, out var record));
-        Assert.Equal("AVCaptureFocusMode", record.CSharpTypeName.Name);
-        Assert.Equal("AVFoundation", record.CSharpTypeName.Namespace);
-    }
-
-    #endregion
-
-    #region P14C: Foundation.Formatter → NSFormatter remap
-
-    [Fact]
-    public void MapQualifiedTypeToNet_FoundationFormatter_RemapsToNSFormatter()
-    {
-        var result = MarshallingHelpers.MapQualifiedTypeToNet("Foundation.Formatter");
-        Assert.Equal("Foundation.NSFormatter", result);
-    }
-
-    [Fact]
-    public void MapQualifiedTypeToNet_NormalType_PassesThrough()
-    {
-        // Non-remapped types should pass through unchanged
-        var result = MarshallingHelpers.MapQualifiedTypeToNet("Foundation.NSObject");
-        Assert.Equal("Foundation.NSObject", result);
-    }
-
-    #endregion
-
-    #region P14C: UITextLayoutDirection as value type
-
-    [Fact]
-    public void AppleFrameworkValueTypes_UITextLayoutDirection_IsValueType()
-    {
-        // UITextLayoutDirection is an ObjC enum — must be in value types list
-        var typeSpec = new NamedTypeSpec("UIKit.UITextLayoutDirection");
-        Assert.False(TypeDatabaseExtensions.IsObjCModuleType(typeSpec));
-    }
-
-    #endregion
 }

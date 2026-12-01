@@ -42,9 +42,9 @@ public class ProtocolProxyEmissionPolicyTests
     // ---- The fix: no carrier emitted (empty suitable-protocol module) ----
 
     [Fact]
-    public void Decide_NoCarrier_FullProxyEligible_Suppressed()
+    public void Decide_NoCarrier_SuppressesFullProxyWithOrWithoutDropAttribution()
     {
-        // The StripeCore shape: a module whose suitable-protocol set was empty never emitted the
+        // A module whose suitable-protocol set was empty never emitted the
         // EveryProtocol carrier, so a full proxy for this protocol would dangle on
         // SBW_CreateEveryProtocol. It must be suppressed. Before the carrier fix this returned Emit
         // (ConformanceDecisions.Count == 0 disabled the suppression), producing the SWIFTBIND108 hole.
@@ -52,6 +52,9 @@ public class ProtocolProxyEmissionPolicyTests
         var ctx = new ModuleEmissionContext();
         // Carrier NOT marked, no conformance recorded — exactly the empty-suitable-protocol module.
 
+        Assert.Equal(ProxyEmissionDecision.SuppressedByConformance, Decide(p, ctx));
+
+        ctx.RecordConformanceDecision(QualifiedKey(p), emitted: false, "inherits unsatisfiable");
         Assert.Equal(ProxyEmissionDecision.SuppressedByConformance, Decide(p, ctx));
     }
 
@@ -65,21 +68,6 @@ public class ProtocolProxyEmissionPolicyTests
         ctx.MarkReadOnlyProxy(p.Name);
 
         Assert.Equal(ProxyEmissionDecision.Emit, Decide(p, ctx));
-    }
-
-    [Fact]
-    public void Decide_NoCarrier_RecordingADroppedDecision_DoesNotFlipToEmit()
-    {
-        // Report honesty: the dropped-candidacy attribution now records `false` conformance
-        // decisions on the empty path so the skip classifies with a structural cause instead of
-        // "no decision recorded". That pushes ConformanceDecisions.Count 0->1, which under the OLD
-        // count-based gate would have been the very thing that suppressed the proxy. The carrier
-        // fact must remain the sole signal: recording the decision must not change the verdict.
-        var p = SimpleProtocol("UnknownFieldsEncodable");
-        var ctx = new ModuleEmissionContext();
-        ctx.RecordConformanceDecision(QualifiedKey(p), emitted: false, "inherits unsatisfiable");
-
-        Assert.Equal(ProxyEmissionDecision.SuppressedByConformance, Decide(p, ctx));
     }
 
     // ---- Monotone: carrier emitted — behaviour byte-identical to the historical gate ----

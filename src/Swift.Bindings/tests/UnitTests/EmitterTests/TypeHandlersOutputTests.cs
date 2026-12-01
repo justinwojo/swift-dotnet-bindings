@@ -13,7 +13,7 @@ namespace BindingsGeneration.Tests;
 public class TypeHandlersOutputTests
 {
     [Fact]
-    public void Emit_ClassHandler_EmitsClassPayloadAndISwiftObjectSurface()
+    public void Emit_ClassHandler_ProjectsOwnedSwiftClassHandleWithoutFinalizer()
     {
         var typeDatabase = CreateTypeDatabase();
         var moduleDecl = CreateModuleDecl("TestModule");
@@ -41,6 +41,10 @@ public class TypeHandlersOutputTests
         // Finding 56a: non-reflective borrowed-marshal finalizer suppression — class handle is the payload.
         Assert.Contains("void ISwiftObject.SuppressPayloadFinalizer() => GC.SuppressFinalize(_handle);", csOutput);
         Assert.Contains("LibraryImport(\"/tmp/TestModule.dylib\", EntryPoint = \"$s10TestModule6LoaderCNMa\")]", csOutput);
+
+        Assert.DoesNotContain("~Loader()", csOutput);
+        Assert.Contains("SwiftClassHandle<Loader>", csOutput);
+        Assert.Contains("_handle.Dispose()", csOutput);
     }
 
     [Fact]
@@ -227,7 +231,7 @@ public class TypeHandlersOutputTests
     }
 
     [Fact]
-    public void Emit_NonFrozenStructHandler_EmitsClassProjectionWithPayload()
+    public void Emit_NonFrozenStructHandler_ProjectsClassWithDisposablePayloadAndEagerSize()
     {
         var typeDatabase = CreateTypeDatabase();
         var moduleDecl = CreateModuleDecl("TestModule");
@@ -248,18 +252,6 @@ public class TypeHandlersOutputTests
         Assert.DoesNotContain("~CacheKey()", csOutput);
         Assert.Contains("_payload.Dispose();", csOutput);
         Assert.Contains("GC.SuppressFinalize(this);", csOutput);
-    }
-
-    [Fact]
-    public void Emit_NonFrozenStruct_Ungated_EmitsEagerPayloadSizeField()
-    {
-        // Baseline: a type with no OS-availability floor keeps the eager static field initializer
-        // (zero blast radius — the lazy form is reserved for gated types).
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var structDecl = CreateStructDecl("CacheKey", moduleDecl, isFrozen: false, requiresMemoryManagement: true);
-
-        var (csOutput, _) = EmitType(structDecl, typeDatabase, new NonFrozenStructHandler(new NullLogger<NonFrozenStructHandler>()));
 
         Assert.Contains("static nuint _payloadSize = SwiftObjectHelper<CacheKey>.GetTypeMetadata().Size;", csOutput);
         Assert.DoesNotContain("_payloadSizeCache", csOutput);
@@ -344,7 +336,7 @@ public class TypeHandlersOutputTests
     }
 
     [Fact]
-    public void Emit_FrozenStructHandler_ForReferenceLikeStruct_EmitsClassAndBuffer()
+    public void Emit_FrozenStructHandler_ReferenceLikeStructProjectsDisposableClassWithBuffer()
     {
         var typeDatabase = CreateTypeDatabase();
         var moduleDecl = CreateModuleDecl("TestModule");
@@ -605,35 +597,6 @@ public class TypeHandlersOutputTests
     }
 
     [Fact]
-    public void Emit_ClassHandler_NoFinalizer_UsesSwiftClassHandle()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var classDecl = new ClassDecl
-        {
-            Name = "Loader",
-            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Loader"),
-            MangledName = "$s10TestModule6LoaderCN",
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>(),
-            Types = new List<TypeDecl>(),
-            Operators = new List<OperatorDecl>(),
-            Subscripts = new List<SubscriptDecl>(),
-            GenericParameters = new List<GenericArgumentDecl>(),
-            Conformances = new List<TypeConformance>(),
-            ParentDecl = moduleDecl,
-            ModuleDecl = moduleDecl
-        };
-
-        var (csOutput, _) = EmitType(classDecl, typeDatabase, new ClassHandler(new NullLogger<ClassHandler>()));
-
-        // ARC bridge: no explicit finalizer — SwiftClassHandle's built-in SafeHandle finalizer handles ARC release
-        Assert.DoesNotContain("~Loader()", csOutput);
-        Assert.Contains("SwiftClassHandle<Loader>", csOutput);
-        Assert.Contains("_handle.Dispose()", csOutput);
-    }
-
-    [Fact]
     public void Emit_ClassHandler_RenamedNestedClass_SwiftClassHandleUsesRenamedName()
     {
         // Bug: When a nested class is renamed (Animator → AnimatorInfo to avoid property collision),
@@ -855,38 +818,6 @@ public class TypeHandlersOutputTests
 
         Assert.Contains("IEquatable<CacheKey>", csOutput);
         Assert.Contains("SwiftEquatable.Equals", csOutput);
-    }
-
-    [Fact]
-    public void Emit_FrozenStructHandler_ClassProjection_NoFinalizer_DisposesPayload()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        // Frozen struct with memory management → class projection. Finding 56(b): no per-wrapper
-        // ~Blob() finalizer — the payload SwiftSafeHandle is itself a CriticalFinalizerObject that
-        // releases the Swift value, so a second wrapper finalizer would only re-do that work.
-        var structDecl = CreateStructDecl("Blob", moduleDecl, isFrozen: true, requiresMemoryManagement: true);
-
-        var (csOutput, _) = EmitType(structDecl, typeDatabase, new FrozenStructHandler(new NullLogger<FrozenStructHandler>()));
-
-        Assert.DoesNotContain("~Blob()", csOutput);
-        Assert.Contains("_payload.Dispose();", csOutput);
-        Assert.Contains("GC.SuppressFinalize(this);", csOutput);
-    }
-
-    [Fact]
-    public void Emit_NonFrozenStructHandler_NoFinalizer_DisposesPayload()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var structDecl = CreateStructDecl("CacheKey", moduleDecl, isFrozen: false, requiresMemoryManagement: true);
-
-        var (csOutput, _) = EmitType(structDecl, typeDatabase, new NonFrozenStructHandler(new NullLogger<NonFrozenStructHandler>()));
-
-        // Finding 56(b): no ~CacheKey() finalizer; disposal delegates to the payload SafeHandle.
-        Assert.DoesNotContain("~CacheKey()", csOutput);
-        Assert.Contains("_payload.Dispose();", csOutput);
-        Assert.Contains("GC.SuppressFinalize(this);", csOutput);
     }
 
     [Fact]

@@ -85,7 +85,7 @@ namespace BindingsGeneration.Tests
 
         [Theory]
         [MemberData(nameof(Shapes))]
-        public void EveryBranchTarget_IsWeakReferenced_AndNothingElse(ThunkArch arch, string thunkSymbol)
+        public void EveryBranchTarget_IsWeakReferencedExactlyOnceInsideTheThunkBlock(ThunkArch arch, string thunkSymbol)
         {
             var target = ThunkTargetArch.For(arch);
             var descriptor = Lookup(thunkSymbol);
@@ -99,17 +99,11 @@ namespace BindingsGeneration.Tests
             Assert.Contains(descriptor.SwiftSymbol, branched);
             Assert.Equal(branched.OrderBy(s => s, StringComparer.Ordinal), weak.Distinct().OrderBy(s => s, StringComparer.Ordinal));
             Assert.Equal(weak.Count, weak.Distinct().Count());
-        }
 
-        [Theory]
-        [MemberData(nameof(Shapes))]
-        public void WeakReferences_SitInsideTheThunkBlock(ThunkArch arch, string thunkSymbol)
-        {
             // The device-slice filter (SimulatorOnlyMemberDetector.FilterThunkAssembly) removes a thunk
             // as the lines from its `.globl` up to its `ret` (or up to the next `.globl` for a tail
             // call). A directive outside that span would outlive a removed thunk and name a symbol the
             // device SDK may not define, or be removed along with a neighbouring thunk.
-            var asm = ThunkAssemblyEmitter.EmitThunk(Lookup(thunkSymbol), ThunkTargetArch.For(arch));
             var lines = asm.Split('\n').Select(l => l.TrimStart()).ToList();
 
             int globl = lines.FindIndex(l => l.StartsWith($".globl _{thunkSymbol}", StringComparison.Ordinal));

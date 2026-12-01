@@ -58,18 +58,7 @@ public class ThrowingClosureSimplificationTests
     }
 
     [Fact]
-    public void ThrowingOverload_CatchesSwiftErrorException()
-    {
-        var method = CreateMethodWithThrowingClosure("doWork", "action",
-            hasClosureReturn: false);
-        var output = EmitOverload(method);
-
-        Assert.Contains("SwiftErrorException", output);
-        Assert.Contains("FromFailure", output);
-    }
-
-    [Fact]
-    public void OriginalMethod_ShouldSimplify_ReturnsTrue()
+    public void ShouldSimplify_AcceptsEligibleMethodUntilProjectedNameIsReserved()
     {
         var method = CreateMethodWithThrowingClosure("doWork", "action",
             hasClosureReturn: false);
@@ -77,22 +66,18 @@ public class ThrowingClosureSimplificationTests
         env.EmittedProjectedSignatures = new HashSet<string>(StringComparer.Ordinal);
 
         Assert.True(ThrowingClosureSimplificationEmitter.ShouldSimplify(env));
+
+        // Emit the overload using the same env (adds the key to its dedup set)
+        var stringWriter = new StringWriter();
+        var writer = new CSharpWriter(stringWriter);
+        ThrowingClosureSimplificationEmitter.TryEmitOverload(writer, env);
+
+        // Second call returns false — key already in set from TryEmitOverload
+        Assert.False(ThrowingClosureSimplificationEmitter.ShouldSimplify(env));
     }
 
     [Fact]
-    public void OverloadOutput_DoesNotContainEditorBrowsable()
-    {
-        // [EditorBrowsable(Never)] is emitted on the ORIGINAL method by WrapperEmitter,
-        // not on the convenience overload.
-        var method = CreateMethodWithThrowingClosure("doWork", "action",
-            hasClosureReturn: false);
-        var output = EmitOverload(method);
-
-        Assert.DoesNotContain("EditorBrowsable", output);
-    }
-
-    [Fact]
-    public void ThrowingOverload_RecordsTheForwarderAsTheForwarderItIs()
+    public void ThrowingOverload_RecordsTheVisibleInstanceForwarderThatTranslatesSwiftError()
     {
         // The simplified overload's C# signature is the one a newer SDK's overload taking a
         // non-throwing closure with the same labels declares, so the Swift declaration record must
@@ -106,31 +91,21 @@ public class ThrowingClosureSimplificationTests
             EmittedProjectedSignatures = new HashSet<string>(StringComparer.Ordinal),
         };
 
-        ThrowingClosureSimplificationEmitter.TryEmitOverload(new CSharpWriter(new StringWriter()), env);
+        using var writer = new StringWriter();
+        ThrowingClosureSimplificationEmitter.TryEmitOverload(new CSharpWriter(writer), env);
+        var output = writer.ToString();
 
         var (key, swift) = Assert.Single(context.SwiftMemberDeclarations);
         Assert.Contains("DoWork(", key);
         Assert.StartsWith(SwiftDeclarationMapEmitter.Describe(method)! + " (" + SwiftDeclarationMapEmitter.NonThrowingClosureForwarder + " (", swift);
-    }
 
-    [Fact]
-    public void ShouldSimplify_ReturnsFalse_WhenDedupKeyAlreadyExists()
-    {
-        var method = CreateMethodWithThrowingClosure("doWork", "action",
-            hasClosureReturn: false);
-        var env = new MethodEnvironment(method, _typeDatabase);
-        env.EmittedProjectedSignatures = new HashSet<string>(StringComparer.Ordinal);
+        Assert.Contains("SwiftErrorException", output);
+        Assert.Contains("FromFailure", output);
 
-        // First call succeeds (key not yet in set)
-        Assert.True(ThrowingClosureSimplificationEmitter.ShouldSimplify(env));
+        Assert.DoesNotContain("EditorBrowsable", output);
 
-        // Emit the overload using the same env (adds the key to its dedup set)
-        var stringWriter = new StringWriter();
-        var writer = new CSharpWriter(stringWriter);
-        ThrowingClosureSimplificationEmitter.TryEmitOverload(writer, env);
-
-        // Second call returns false — key already in set from TryEmitOverload
-        Assert.False(ThrowingClosureSimplificationEmitter.ShouldSimplify(env));
+        Assert.Contains("public void DoWork", output);
+        Assert.DoesNotContain("public static ", output);
     }
 
     [Fact]
@@ -272,16 +247,6 @@ public class ThrowingClosureSimplificationTests
 
         Assert.Contains("public static ", output);
         Assert.DoesNotContain("public void CallThrowingVoid", output);
-    }
-
-    [Fact]
-    public void InstanceMethod_SimplifiedOverloadIsNotStatic()
-    {
-        var method = CreateMethodWithThrowingClosure("doWork", "action", hasClosureReturn: false);
-        var output = EmitOverload(method);
-
-        Assert.Contains("public void DoWork", output);
-        Assert.DoesNotContain("public static ", output);
     }
 
     /// <summary>

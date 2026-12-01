@@ -14,7 +14,7 @@ namespace BindingsGeneration.Tests;
 public class OperatorHandlerOutputTests
 {
     [Fact]
-    public void EmitOperator_BinaryEquality_EmitsWrapperAndPInvoke()
+    public void EmitOperator_BinaryEqualityEmitsWrapperAndDirectImport()
     {
         var typeDatabase = CreateTypeDatabase();
         var moduleDecl = CreateModuleDecl("TestModule");
@@ -28,6 +28,8 @@ public class OperatorHandlerOutputTests
         Assert.Contains("right", output);
         Assert.Contains("LibraryImport(\"/tmp/TestModule.dylib\", EntryPoint =", output);
         Assert.Contains("PInvoke_op_Equality", output);
+
+        Assert.DoesNotContain("unsafe {", output);
     }
 
     /// <summary>
@@ -857,7 +859,7 @@ public class OperatorHandlerOutputTests
     }
 
     [Fact]
-    public void EmitOperator_IndirectResult_EmitsUnsafeBlock()
+    public void EmitOperator_IndirectResultUsesUnsafeBufferAndCleansUpOnException()
     {
         // Regression: After WU5 removed unsafe from class declarations, operators with
         // indirect result (non-frozen return types) need their own unsafe { } block.
@@ -889,59 +891,10 @@ public class OperatorHandlerOutputTests
         var output = EmitOperator(op, typeDatabase);
 
         Assert.Contains("unsafe {", output);
-    }
 
-    [Fact]
-    public void EmitOperator_IndirectResult_EmitsTryCatchForMemoryCleanup()
-    {
-        // Issue P: Operators with indirect result (non-frozen return) must wrap
-        // NativeMemory.Alloc in try/catch to free the buffer on exception.
-        var typeDatabase = CreateTypeDatabaseWithType("TestModule", "BigNum", TypeRecordFlags.None, TypeRecordKind.Struct);
-        var moduleDecl = CreateModuleDecl("TestModule");
-
-        var parentType = new StructDecl
-        {
-            Name = "BigNum",
-            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.BigNum"),
-            MangledName = "$s10TestModule6BigNumVN",
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>(),
-            Types = new List<TypeDecl>(),
-            Operators = new List<OperatorDecl>(),
-            Subscripts = new List<SubscriptDecl>(),
-            GenericParameters = new List<GenericArgumentDecl>(),
-            Conformances = new List<TypeConformance>(),
-            ParentDecl = moduleDecl,
-            ModuleDecl = moduleDecl,
-            IsFrozen = false,
-            MetadataAccessor = "$s10TestModule6BigNumVMa"
-        };
-
-        var op = CreateBinaryOperator("+", parentType, moduleDecl, "TestModule.BigNum",
-            "TestModule.BigNum", "TestModule.BigNum");
-
-        var output = EmitOperator(op, typeDatabase);
-
-        // Must have try/catch guarding the NativeMemory.Alloc.
-        // catch-only (not finally) because NewFromPayload takes ownership of the buffer
-        // for non-frozen types — using finally would double-free.
         Assert.Contains("try", output);
         Assert.Contains("catch { NativeMemory.Free(_cdeclBuf); throw; }", output);
         Assert.DoesNotContain("finally", output);
-    }
-
-    [Fact]
-    public void EmitOperator_FrozenReturn_NoUnsafeBlock()
-    {
-        // Frozen struct return types don't need indirect result, so no unsafe block needed.
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentType = CreateStructDecl("Point", moduleDecl);
-        var op = CreateBinaryOperator("==", parentType, moduleDecl, "Swift.Bool");
-
-        var output = EmitOperator(op, typeDatabase);
-
-        Assert.DoesNotContain("unsafe {", output);
     }
 
     private static TypeDatabase CreateTypeDatabaseWithType(string moduleName, string typeName,

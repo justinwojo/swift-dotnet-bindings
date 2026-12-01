@@ -43,11 +43,11 @@ public class WitnessDispatchEmitterTests
     [Fact]
     public void UsesHandleAccessor_ObjCBridgedClass_ReturnsTrue_WhereObjCRootedCheckReturnsFalse()
     {
-        // Shape C1 (DGCharts DataRenderer.DrawData(CGContext)): the proxy witness-dispatch forwarder
+        // The drawing callback takes a CGContext: the proxy witness-dispatch forwarder
         // must select `.Handle` for an ObjC-BRIDGED CFType binding (CoreGraphics.CGContext wraps a
         // CFTypeRef, carries objcBridged, but is NOT NSObject-rooted). The old `IsObjCRootedClassType`
         // check returns FALSE for it → the forwarder fell to the nonexistent `.Payload`
-        // (CS1061/CS0117 in the shipped DGCharts binding). The widened `UsesHandleAccessor` returns
+        // (CS1061/CS0117 in the emitted binding). The widened `UsesHandleAccessor` returns
         // TRUE so `.Handle` is selected.
         var cgContextLike = SwiftTypeName.FromModuleQualifiedName("TestModule.CGContextLike");
         _testModule.RegisterType(cgContextLike, new TypeRecord
@@ -90,61 +90,33 @@ public class WitnessDispatchEmitterTests
     #region Swift Accessor Generation Tests
 
     [Fact]
-    public void EmitPropertyGetter_GeneratesSilgenName()
+    public void EmitPropertyGetter_ExportsTypedResultAllocationAndFree()
     {
         var protocolDecl = CreateProtocolWithProperty("HasValue", "value", new NamedTypeSpec("Swift.Int32"));
         var output = EmitDispatch(protocolDecl);
 
         Assert.Contains("@_cdecl(\"SBW_HasValue_get_value_0\")", output);
-    }
-
-    [Fact]
-    public void EmitPropertyGetter_GeneratesFreeFunction()
-    {
-        var protocolDecl = CreateProtocolWithProperty("HasValue", "value", new NamedTypeSpec("Swift.Int32"));
-        var output = EmitDispatch(protocolDecl);
 
         Assert.Contains("@_cdecl(\"SBW_HasValue_free_get_value_0\")", output);
         Assert.Contains("ptr.assumingMemoryBound(to: Swift.Int32.self).deinitialize(count: 1)", output);
         Assert.Contains("ptr.deallocate()", output);
-    }
-
-    [Fact]
-    public void EmitPropertyGetter_UsesModuleQualifiedProtocolName()
-    {
-        var protocolDecl = CreateProtocolWithProperty("HasValue", "value", new NamedTypeSpec("Swift.Int32"));
-        var output = EmitDispatch(protocolDecl);
 
         Assert.Contains("(any TestModule.HasValue).self", output);
-    }
-
-    [Fact]
-    public void EmitPropertyGetter_UsesContainerPtrLoad()
-    {
-        var protocolDecl = CreateProtocolWithProperty("HasValue", "value", new NamedTypeSpec("Swift.Int32"));
-        var output = EmitDispatch(protocolDecl);
 
         Assert.Contains("containerPtr.load(as: (any TestModule.HasValue).self)", output);
+
+        Assert.Contains("Swift.UnsafeMutablePointer<Swift.Int32>.allocate(capacity: 1)", output);
+        Assert.Contains("ptr.initialize(to: result)", output);
+        Assert.Contains("return Swift.UnsafeMutableRawPointer(ptr)", output);
     }
 
     [Fact]
-    public void EmitPropertyGetter_AccessesPropertyByName()
+    public void EmitPropertyGetter_ReadOnlyValueBindsExistentialAndReadsNamedProperty()
     {
         var protocolDecl = CreateProtocolWithProperty("HasValue", "myProp", new NamedTypeSpec("Swift.Double"));
         var output = EmitDispatch(protocolDecl);
 
         Assert.Contains("boxed.myProp", output);
-    }
-
-    [Fact]
-    public void EmitPropertyGetter_ReadOnlyNonClassBound_BindsAsLetBoxed()
-    {
-        // Non-class-bound protocol with a single read-only getter is the safe `let` case:
-        // it must dispatch through the efficient `let boxed` path and must NOT fall into the
-        // `existential` binding (neither `let` nor `var`), which is reserved for the
-        // mutating-getter fallback (see EmitPropertyGetter_MutatingGetter_BindsAsVarExistential).
-        var protocolDecl = CreateProtocolWithProperty("HasValue", "myProp", new NamedTypeSpec("Swift.Double"));
-        var output = EmitDispatch(protocolDecl);
 
         Assert.Contains("let boxed = containerPtr.load(as: (any TestModule.HasValue).self)", output);
         Assert.DoesNotContain("let existential =", output);
@@ -224,20 +196,11 @@ public class WitnessDispatchEmitterTests
     }
 
     [Fact]
-    public void EmitPropertyGetter_AllocatesReturnType()
-    {
-        var protocolDecl = CreateProtocolWithProperty("HasValue", "value", new NamedTypeSpec("Swift.Int32"));
-        var output = EmitDispatch(protocolDecl);
-
-        Assert.Contains("Swift.UnsafeMutablePointer<Swift.Int32>.allocate(capacity: 1)", output);
-        Assert.Contains("ptr.initialize(to: result)", output);
-        Assert.Contains("return Swift.UnsafeMutableRawPointer(ptr)", output);
-    }
-
-    [Fact]
     public void EmitPropertyGetter_BoolType_GeneratesAccessor()
     {
         var protocolDecl = CreateProtocolWithProperty("HasFlag", "isActive", new NamedTypeSpec("Swift.Bool"));
+        Assert.True(_emitter.IsPropertyGetterDispatchable(protocolDecl.Properties[0]));
+
         var output = EmitDispatch(protocolDecl);
 
         Assert.Contains("@_cdecl(\"SBW_HasFlag_get_isActive_0\")", output);
@@ -248,6 +211,8 @@ public class WitnessDispatchEmitterTests
     public void EmitPropertyGetter_FloatType_GeneratesAccessor()
     {
         var protocolDecl = CreateProtocolWithProperty("HasScore", "score", new NamedTypeSpec("Swift.Float"));
+        Assert.True(_emitter.IsPropertyGetterDispatchable(protocolDecl.Properties[0]));
+
         var output = EmitDispatch(protocolDecl);
 
         Assert.Contains("Swift.UnsafeMutablePointer<Swift.Float>.allocate(capacity: 1)", output);
@@ -280,7 +245,7 @@ public class WitnessDispatchEmitterTests
     }
 
     [Fact]
-    public void EmitMethod_WithBlittableParams_GeneratesLoadCalls()
+    public void EmitMethod_BlittableInputLoadsArgumentWithoutWriteback()
     {
         var protocolDecl = CreateProtocolWithMethodAndParams("HasValue", "addValue",
             returnType: TupleTypeSpec.Empty,
@@ -288,6 +253,8 @@ public class WitnessDispatchEmitterTests
         var output = EmitDispatch(protocolDecl);
 
         Assert.Contains("arg0Ptr.load(as: Swift.Int32.self)", output);
+
+        Assert.DoesNotContain("UnsafeMutableRawPointer(mutating:", output);
     }
 
     [Fact]
@@ -645,18 +612,6 @@ public class WitnessDispatchEmitterTests
         return protocol;
     }
 
-    [Fact]
-    public void EmitMethod_NonInoutParam_NoWriteback()
-    {
-        // Non-inout params should NOT have writeback lines
-        var protocolDecl = CreateProtocolWithMethodAndParams("HasValue", "addValue",
-            returnType: TupleTypeSpec.Empty,
-            paramTypes: new[] { ("amount", new NamedTypeSpec("Swift.Int32") as TypeSpec) });
-        var output = EmitDispatch(protocolDecl);
-
-        Assert.DoesNotContain("UnsafeMutableRawPointer(mutating:", output);
-    }
-
     #endregion
 
     #region Marshalability Tests
@@ -669,24 +624,13 @@ public class WitnessDispatchEmitterTests
     }
 
     [Fact]
-    public void IsPropertyGetterDispatchable_BlittableInt32_ReturnsTrue()
+    public void IsPropertyDispatchable_Int32SupportsReadingAndWriting()
     {
         var property = CreateProperty("value", new NamedTypeSpec("Swift.Int32"));
-        Assert.True(_emitter.IsPropertyGetterDispatchable(property));
-    }
 
-    [Fact]
-    public void IsPropertyGetterDispatchable_BlittableBool_ReturnsTrue()
-    {
-        var property = CreateProperty("flag", new NamedTypeSpec("Swift.Bool"));
         Assert.True(_emitter.IsPropertyGetterDispatchable(property));
-    }
 
-    [Fact]
-    public void IsPropertyGetterDispatchable_BlittableFloat_ReturnsTrue()
-    {
-        var property = CreateProperty("score", new NamedTypeSpec("Swift.Float"));
-        Assert.True(_emitter.IsPropertyGetterDispatchable(property));
+        Assert.True(_emitter.IsPropertySetterDispatchable(property));
     }
 
     [Fact]
@@ -697,19 +641,25 @@ public class WitnessDispatchEmitterTests
     }
 
     [Fact]
-    public void IsPropertyGetterDispatchable_String_ReturnsTrue()
+    public void IsPropertyDispatchable_StringSupportsReadingAndWriting()
     {
         var property = CreateProperty("name", new NamedTypeSpec("Swift.String"));
+
         Assert.True(_emitter.IsPropertyGetterDispatchable(property));
+
+        Assert.True(_emitter.IsPropertySetterDispatchable(property));
     }
 
     [Fact]
-    public void IsPropertyGetterDispatchable_Array_ReturnsFalse()
+    public void IsPropertyDispatchable_RejectsReadingAndWritingArray()
     {
         var arrayType = new NamedTypeSpec("Swift.Array");
         arrayType.GenericParameters.Add(new NamedTypeSpec("Swift.Int"));
         var property = CreateProperty("items", arrayType);
+
         Assert.False(_emitter.IsPropertyGetterDispatchable(property));
+
+        Assert.False(_emitter.IsPropertySetterDispatchable(property));
     }
 
     [Fact]
@@ -933,7 +883,7 @@ public class WitnessDispatchEmitterTests
     }
 
     [Fact]
-    public void EmitDispatch_StringMethod_EmitsUtf8SliceReturn()
+    public void EmitMethod_StringResultReturnsAndFreesUtf8Slice()
     {
         var protocolDecl = CreateProtocolWithMethod("HasName", "getName",
             returnType: new NamedTypeSpec("Swift.String"));
@@ -942,6 +892,9 @@ public class WitnessDispatchEmitterTests
         Assert.Contains("@_cdecl(\"SBW_HasName_method_getName_0\")", output);
         Assert.Contains("let result: Swift.String = existential.getName()", output);
         Assert.Contains("SBW_Utf8Slice", output);
+
+        Assert.Contains("SBW_HasName_free_method_getName_0", output);
+        Assert.Contains("slicePtr.pointee.ptr.deallocate()", output);
     }
 
     [Fact]
@@ -1038,30 +991,7 @@ public class WitnessDispatchEmitterTests
     #region Property Setter Tests
 
     [Fact]
-    public void IsPropertySetterDispatchable_BlittableType_ReturnsTrue()
-    {
-        var property = CreateProperty("value", new NamedTypeSpec("Swift.Int32"));
-        Assert.True(_emitter.IsPropertySetterDispatchable(property));
-    }
-
-    [Fact]
-    public void IsPropertySetterDispatchable_StringType_ReturnsTrue()
-    {
-        var property = CreateProperty("name", new NamedTypeSpec("Swift.String"));
-        Assert.True(_emitter.IsPropertySetterDispatchable(property));
-    }
-
-    [Fact]
-    public void IsPropertySetterDispatchable_ArrayType_ReturnsFalse()
-    {
-        var arrayType = new NamedTypeSpec("Swift.Array");
-        arrayType.GenericParameters.Add(new NamedTypeSpec("Swift.Int"));
-        var property = CreateProperty("items", arrayType);
-        Assert.False(_emitter.IsPropertySetterDispatchable(property));
-    }
-
-    [Fact]
-    public void EmitDispatch_BlittableSetter_EmitsTypedPointeeAssignment()
+    public void EmitPropertySetter_BlittableInputAssignsPointeeWithoutResultFree()
     {
         var protocolDecl = CreateProtocolWithGetterAndSetter("HasValue", "value", new NamedTypeSpec("Swift.Int32"));
         var output = EmitDispatch(protocolDecl);
@@ -1069,6 +999,8 @@ public class WitnessDispatchEmitterTests
         Assert.Contains("SBW_HasValue_set_value_0", output);
         Assert.Contains("containerPtr: Swift.UnsafeMutableRawPointer", output);
         Assert.Contains("typedPtr.pointee = existential", output);
+
+        Assert.DoesNotContain("SBW_HasValue_free_set_value_0", output);
     }
 
     [Fact]
@@ -1080,16 +1012,6 @@ public class WitnessDispatchEmitterTests
         Assert.Contains("SBW_HasName_set_name_0", output);
         Assert.Contains("SBW_Utf8Slice", output);
         Assert.Contains("String(unsafeUninitializedCapacity:", output);
-    }
-
-    [Fact]
-    public void EmitDispatch_SetterNoFreeFunction()
-    {
-        var protocolDecl = CreateProtocolWithGetterAndSetter("HasValue", "value", new NamedTypeSpec("Swift.Int32"));
-        var output = EmitDispatch(protocolDecl);
-
-        // Setters should not have free functions
-        Assert.DoesNotContain("SBW_HasValue_free_set_value_0", output);
     }
 
     #endregion
@@ -1154,17 +1076,6 @@ public class WitnessDispatchEmitterTests
         Assert.Contains("arg1Slice = arg1Ptr.load(as: SBW_Utf8Slice.self)", output);
     }
 
-    [Fact]
-    public void EmitMethod_StringReturn_EmitsUtf8SliceFree()
-    {
-        var protocolDecl = CreateProtocolWithMethod("HasName", "getName",
-            returnType: new NamedTypeSpec("Swift.String"));
-        var output = EmitDispatch(protocolDecl);
-
-        Assert.Contains("SBW_HasName_free_method_getName_0", output);
-        Assert.Contains("slicePtr.pointee.ptr.deallocate()", output);
-    }
-
     #endregion
 
     #region Static Blittability Checks
@@ -1202,31 +1113,6 @@ public class WitnessDispatchEmitterTests
     #endregion
 
     #region Existential Return Classification Tests
-
-    [Fact]
-    public void ClassifyMethodDispatch_ThrowingExistentialReturn_ReturnsExistentialReturn()
-    {
-        var emitter = CreateExistentialEmitter(out _);
-        var method = CreateMethod("connect", CreateExistentialReturnType("TestModule.Card"));
-        method.Throws = true;
-        Assert.Equal(MethodDispatchKind.ExistentialReturn, emitter.ClassifyMethodDispatch(method));
-    }
-
-    [Fact]
-    public void ClassifyMethodDispatch_NonThrowingExistentialReturn_ReturnsExistentialReturn()
-    {
-        var emitter = CreateExistentialEmitter(out _);
-        var method = CreateMethod("getBasicChannel", CreateExistentialReturnType("TestModule.CardChannel"));
-        Assert.Equal(MethodDispatchKind.ExistentialReturn, emitter.ClassifyMethodDispatch(method));
-    }
-
-    [Fact]
-    public void ClassifyMethodDispatch_ThrowingBlittableReturn_ReturnsThrowingBlittableOrString()
-    {
-        var method = CreateMethod("getValue", new NamedTypeSpec("Swift.Int32"));
-        method.Throws = true;
-        Assert.Equal(MethodDispatchKind.ThrowingBlittableOrString, _emitter.ClassifyMethodDispatch(method));
-    }
 
     [Fact]
     public void ClassifyMethodDispatch_AsyncExistentialReturn_NotDispatchable()
@@ -1289,15 +1175,24 @@ public class WitnessDispatchEmitterTests
     #region Existential Swift Emission Tests
 
     [Fact]
-    public void EmitExistentialMethodAccessor_NonThrowing_UsesTypedInitialize()
+    public void EmitExistentialMethodAccessor_NonThrowingResultInitializesAndDeinitializesReturnStorage()
     {
         var emitter = CreateExistentialEmitter(out var ctx);
         var protocolDecl = CreateSimpleProtocol("Card");
         protocolDecl.Methods.Add(CreateMethod("getBasicChannel", CreateExistentialReturnType("TestModule.CardChannel")));
+        Assert.Equal(MethodDispatchKind.ExistentialReturn, emitter.ClassifyMethodDispatch(protocolDecl.Methods[0]));
+        Assert.True(emitter.IsMethodDispatchable(protocolDecl.Methods[0]));
+
         var output = EmitDispatchWithEmitter(emitter, protocolDecl, ctx);
 
         Assert.Contains("UnsafeMutablePointer<any TestModule.CardChannel>.allocate(capacity: 1)", output);
         Assert.Contains("ptr.initialize(to: result)", output);
+
+        Assert.Contains("(any TestModule.CardChannel).self).deinitialize(count: 1)", output);
+        Assert.Contains("ptr.deallocate()", output);
+
+        Assert.Contains("-> Swift.UnsafeMutableRawPointer {", output);
+        Assert.DoesNotContain("-> Swift.UnsafeMutableRawPointer? {", output);
     }
 
     [Fact]
@@ -1316,82 +1211,25 @@ public class WitnessDispatchEmitterTests
     }
 
     [Fact]
-    public void EmitExistentialMethodAccessor_FreeFunction_UsesDeinitialize()
-    {
-        var emitter = CreateExistentialEmitter(out var ctx);
-        var protocolDecl = CreateSimpleProtocol("Card");
-        protocolDecl.Methods.Add(CreateMethod("getBasicChannel", CreateExistentialReturnType("TestModule.CardChannel")));
-        var output = EmitDispatchWithEmitter(emitter, protocolDecl, ctx);
-
-        Assert.Contains("(any TestModule.CardChannel).self).deinitialize(count: 1)", output);
-        Assert.Contains("ptr.deallocate()", output);
-    }
-
-    [Fact]
-    public void EmitExistentialMethodAccessor_Throwing_UsesPassRetained()
+    public void EmitExistentialMethodAccessor_ThrowingResultReturnsOptionalPointerAndRetainsError()
     {
         var emitter = CreateExistentialEmitter(out var ctx);
         var protocolDecl = CreateSimpleProtocol("CardTerminal");
         var method = CreateMethod("connect", CreateExistentialReturnType("TestModule.Card"));
         method.Throws = true;
         protocolDecl.Methods.Add(method);
+        Assert.Equal(MethodDispatchKind.ExistentialReturn, emitter.ClassifyMethodDispatch(method));
+        Assert.True(emitter.IsMethodDispatchable(method));
+
         var output = EmitDispatchWithEmitter(emitter, protocolDecl, ctx);
 
         Assert.Contains("Swift.Unmanaged.passRetained(error as Swift.AnyObject).toOpaque()", output);
-    }
 
-    [Fact]
-    public void EmitExistentialMethodAccessor_Throwing_ReturnTypeIsOptional()
-    {
-        var emitter = CreateExistentialEmitter(out var ctx);
-        var protocolDecl = CreateSimpleProtocol("CardTerminal");
-        var method = CreateMethod("connect", CreateExistentialReturnType("TestModule.Card"));
-        method.Throws = true;
-        protocolDecl.Methods.Add(method);
-        var output = EmitDispatchWithEmitter(emitter, protocolDecl, ctx);
-
-        // Throwing pattern returns optional raw pointer (nil = error)
         Assert.Contains("-> Swift.UnsafeMutableRawPointer?", output);
         Assert.Contains("return nil", output);
-    }
 
-    [Fact]
-    public void EmitExistentialMethodAccessor_NonThrowing_ReturnTypeIsNonOptional()
-    {
-        var emitter = CreateExistentialEmitter(out var ctx);
-        var protocolDecl = CreateSimpleProtocol("Card");
-        protocolDecl.Methods.Add(CreateMethod("getBasicChannel", CreateExistentialReturnType("TestModule.CardChannel")));
-        var output = EmitDispatchWithEmitter(emitter, protocolDecl, ctx);
-
-        // Non-throwing: the return line should be non-optional
-        Assert.Contains("-> Swift.UnsafeMutableRawPointer {", output);
-        Assert.DoesNotContain("-> Swift.UnsafeMutableRawPointer? {", output);
-    }
-
-    [Fact]
-    public void EmitExistentialMethodAccessor_Throwing_EmitsErrorDescriptionInfra()
-    {
-        var emitter = CreateExistentialEmitter(out var ctx);
-        var protocolDecl = CreateSimpleProtocol("CardTerminal");
-        var method = CreateMethod("connect", CreateExistentialReturnType("TestModule.Card"));
-        method.Throws = true;
-        protocolDecl.Methods.Add(method);
-        var output = EmitDispatchWithEmitter(emitter, protocolDecl, ctx);
-
-        // Error infrastructure should be emitted for throwing existential methods
         Assert.Contains("SBW_GetErrorDescription", output);
         Assert.Contains("SBW_ReleaseError", output);
-    }
-
-    [Fact]
-    public void EmitExistentialMethodAccessor_Throwing_EmitsTryCatch()
-    {
-        var emitter = CreateExistentialEmitter(out var ctx);
-        var protocolDecl = CreateSimpleProtocol("CardTerminal");
-        var method = CreateMethod("connect", CreateExistentialReturnType("TestModule.Card"));
-        method.Throws = true;
-        protocolDecl.Methods.Add(method);
-        var output = EmitDispatchWithEmitter(emitter, protocolDecl, ctx);
 
         Assert.Contains("do {", output);
         Assert.Contains("try existential.", output);
@@ -1405,42 +1243,9 @@ public class WitnessDispatchEmitterTests
 
     #region Existential IsMethodDispatchable Backward Compat
 
-    [Fact]
-    public void IsMethodDispatchable_ExistentialReturn_ReturnsTrue()
-    {
-        var emitter = CreateExistentialEmitter(out _);
-        var method = CreateMethod("getBasicChannel", CreateExistentialReturnType("TestModule.CardChannel"));
-        Assert.True(emitter.IsMethodDispatchable(method));
-    }
-
-    [Fact]
-    public void IsMethodDispatchable_ThrowingExistentialReturn_ReturnsTrue()
-    {
-        var emitter = CreateExistentialEmitter(out _);
-        var method = CreateMethod("connect", CreateExistentialReturnType("TestModule.Card"));
-        method.Throws = true;
-        Assert.True(emitter.IsMethodDispatchable(method));
-    }
-
     #endregion
 
     #region Throwing Blittable/String/Void Classification Tests
-
-    [Fact]
-    public void ClassifyMethodDispatch_ThrowingVoidReturn_ReturnsThrowingBlittableOrString()
-    {
-        var method = CreateMethod("disconnect", TupleTypeSpec.Empty);
-        method.Throws = true;
-        Assert.Equal(MethodDispatchKind.ThrowingBlittableOrString, _emitter.ClassifyMethodDispatch(method));
-    }
-
-    [Fact]
-    public void ClassifyMethodDispatch_ThrowingStringReturn_ReturnsThrowingBlittableOrString()
-    {
-        var method = CreateMethod("getName", new NamedTypeSpec("Swift.String"));
-        method.Throws = true;
-        Assert.Equal(MethodDispatchKind.ThrowingBlittableOrString, _emitter.ClassifyMethodDispatch(method));
-    }
 
     [Fact]
     public void ClassifyMethodDispatch_ThrowingWithNonBlittableParam_NotDispatchable()
@@ -1468,12 +1273,14 @@ public class WitnessDispatchEmitterTests
     #region Throwing Blittable/String/Void Swift Emission Tests
 
     [Fact]
-    public void EmitThrowingMethodAccessor_BlittableReturn_EmitsDoCatch()
+    public void EmitThrowingMethodAccessor_BlittableResultReturnsOptionalPointerAndRetainsError()
     {
         var protocolDecl = CreateSimpleProtocol("TestProtocol");
         var method = CreateMethod("tryGetValue", new NamedTypeSpec("Swift.Int32"));
         method.Throws = true;
         protocolDecl.Methods.Add(method);
+        Assert.Equal(MethodDispatchKind.ThrowingBlittableOrString, _emitter.ClassifyMethodDispatch(method));
+
         var output = EmitDispatch(protocolDecl);
 
         Assert.Contains("do {", output);
@@ -1482,43 +1289,37 @@ public class WitnessDispatchEmitterTests
         var clearAt = output.IndexOf("errorOut.pointee = nil", StringComparison.Ordinal);
         Assert.True(clearAt >= 0 && clearAt < output.IndexOf("do {", StringComparison.Ordinal),
             $"The blittable/string/void witness helper must clear errorOut before executing Swift code.\n{output}");
-    }
-
-    [Fact]
-    public void EmitThrowingMethodAccessor_VoidReturn_NoReturnType()
-    {
-        var protocolDecl = CreateSimpleProtocol("TestProtocol");
-        var method = CreateMethod("disconnect", TupleTypeSpec.Empty);
-        method.Throws = true;
-        protocolDecl.Methods.Add(method);
-        var output = EmitDispatch(protocolDecl);
-
-        Assert.DoesNotContain("-> UnsafeMutableRawPointer", output);
-        Assert.Contains("errorOut: Swift.UnsafeMutablePointer<Swift.UnsafeRawPointer?>", output);
-    }
-
-    [Fact]
-    public void EmitThrowingMethodAccessor_VoidReturn_NoFreeFunction()
-    {
-        var protocolDecl = CreateSimpleProtocol("TestProtocol");
-        var method = CreateMethod("disconnect", TupleTypeSpec.Empty);
-        method.Throws = true;
-        protocolDecl.Methods.Add(method);
-        var output = EmitDispatch(protocolDecl);
-
-        Assert.DoesNotContain("SBW_TestProtocol_free_method_disconnect_0", output);
-    }
-
-    [Fact]
-    public void EmitThrowingMethodAccessor_BlittableReturn_EmitsFreeFunction()
-    {
-        var protocolDecl = CreateSimpleProtocol("TestProtocol");
-        var method = CreateMethod("tryGetValue", new NamedTypeSpec("Swift.Int32"));
-        method.Throws = true;
-        protocolDecl.Methods.Add(method);
-        var output = EmitDispatch(protocolDecl);
 
         Assert.Contains("SBW_TestProtocol_free_method_tryGetValue_0", output);
+
+        Assert.Contains("errorOut: Swift.UnsafeMutablePointer<Swift.UnsafeRawPointer?>", output);
+
+        Assert.Contains("Swift.Unmanaged.passRetained(error as Swift.AnyObject).toOpaque()", output);
+
+        Assert.Contains("-> Swift.UnsafeMutableRawPointer?", output);
+        Assert.Contains("return nil", output);
+
+        Assert.Contains("SBW_GetErrorDescription", output);
+        Assert.Contains("SBW_ReleaseError", output);
+    }
+
+    [Fact]
+    public void EmitThrowingMethodAccessor_VoidResultOmitsReturnStorageAndFree()
+    {
+        var protocolDecl = CreateSimpleProtocol("TestProtocol");
+        var method = CreateMethod("disconnect", TupleTypeSpec.Empty);
+        method.Throws = true;
+        protocolDecl.Methods.Add(method);
+        Assert.Equal(MethodDispatchKind.ThrowingBlittableOrString, _emitter.ClassifyMethodDispatch(method));
+
+        var output = EmitDispatch(protocolDecl);
+
+        var signature = Assert.Single(output.Split('\n'), line =>
+            line.Contains("public func SBW_TestProtocol_method_disconnect_0(", StringComparison.Ordinal));
+        Assert.DoesNotContain("-> Swift.UnsafeMutableRawPointer", signature);
+        Assert.Contains("errorOut: Swift.UnsafeMutablePointer<Swift.UnsafeRawPointer?>", signature);
+
+        Assert.DoesNotContain("SBW_TestProtocol_free_method_disconnect_0", output);
     }
 
     [Fact]
@@ -1528,6 +1329,8 @@ public class WitnessDispatchEmitterTests
         var method = CreateMethod("tryGetName", new NamedTypeSpec("Swift.String"));
         method.Throws = true;
         protocolDecl.Methods.Add(method);
+        Assert.Equal(MethodDispatchKind.ThrowingBlittableOrString, _emitter.ClassifyMethodDispatch(method));
+
         var output = EmitDispatch(protocolDecl);
 
         Assert.Contains("do {", output);
@@ -1536,85 +1339,9 @@ public class WitnessDispatchEmitterTests
         Assert.Contains("Array(result.utf8)", output);
     }
 
-    [Fact]
-    public void EmitThrowingMethodAccessor_EmitsErrorOutParam()
-    {
-        var protocolDecl = CreateSimpleProtocol("TestProtocol");
-        var method = CreateMethod("tryGetValue", new NamedTypeSpec("Swift.Int32"));
-        method.Throws = true;
-        protocolDecl.Methods.Add(method);
-        var output = EmitDispatch(protocolDecl);
-
-        Assert.Contains("errorOut: Swift.UnsafeMutablePointer<Swift.UnsafeRawPointer?>", output);
-    }
-
-    [Fact]
-    public void EmitThrowingMethodAccessor_EmitsPassRetainedError()
-    {
-        var protocolDecl = CreateSimpleProtocol("TestProtocol");
-        var method = CreateMethod("tryGetValue", new NamedTypeSpec("Swift.Int32"));
-        method.Throws = true;
-        protocolDecl.Methods.Add(method);
-        var output = EmitDispatch(protocolDecl);
-
-        Assert.Contains("Swift.Unmanaged.passRetained(error as Swift.AnyObject).toOpaque()", output);
-    }
-
-    [Fact]
-    public void EmitThrowingMethodAccessor_ValueReturning_ReturnsOptionalPointer()
-    {
-        var protocolDecl = CreateSimpleProtocol("TestProtocol");
-        var method = CreateMethod("tryGetValue", new NamedTypeSpec("Swift.Int32"));
-        method.Throws = true;
-        protocolDecl.Methods.Add(method);
-        var output = EmitDispatch(protocolDecl);
-
-        Assert.Contains("-> Swift.UnsafeMutableRawPointer?", output);
-        Assert.Contains("return nil", output);
-    }
-
-    [Fact]
-    public void EmitThrowingMethodAccessor_EmitsErrorDescriptionInfra()
-    {
-        var protocolDecl = CreateSimpleProtocol("TestProtocol");
-        var method = CreateMethod("tryGetValue", new NamedTypeSpec("Swift.Int32"));
-        method.Throws = true;
-        protocolDecl.Methods.Add(method);
-        var output = EmitDispatch(protocolDecl);
-
-        Assert.Contains("SBW_GetErrorDescription", output);
-        Assert.Contains("SBW_ReleaseError", output);
-    }
-
     #endregion
 
     #region ClassReturn / StructReturn Classification Tests
-
-    [Fact]
-    public void ClassifyMethodDispatch_ClassReturn_ReturnsClassReturn()
-    {
-        var db = CreateTypeDatabaseWithClassesAndStructs(
-            classes: new[] { "TestModule.ResponseAPDU" },
-            structs: Array.Empty<string>(),
-            nonFrozenStructs: Array.Empty<string>());
-        var emitter = new WitnessDispatchEmitter(db, NullLogger.Instance, "TestModule");
-        var method = CreateMethod("transmit", new NamedTypeSpec("TestModule.ResponseAPDU"));
-        var result = emitter.ClassifyMethodDispatch(method);
-        Assert.Equal(MethodDispatchKind.ClassReturn, result);
-    }
-
-    [Fact]
-    public void ClassifyMethodDispatch_NonFrozenStructReturn_ReturnsStructReturn()
-    {
-        var db = CreateTypeDatabaseWithClassesAndStructs(
-            classes: Array.Empty<string>(),
-            structs: Array.Empty<string>(),
-            nonFrozenStructs: new[] { "TestModule.CardStatus" });
-        var emitter = new WitnessDispatchEmitter(db, NullLogger.Instance, "TestModule");
-        var method = CreateMethod("getStatus", new NamedTypeSpec("TestModule.CardStatus"));
-        var result = emitter.ClassifyMethodDispatch(method);
-        Assert.Equal(MethodDispatchKind.StructReturn, result);
-    }
 
     [Fact]
     public void ClassifyMethodDispatch_FrozenStructWithRefFields_ReturnsStructReturn()
@@ -1641,34 +1368,6 @@ public class WitnessDispatchEmitterTests
         var method = CreateMethod("getOrigin", new NamedTypeSpec("TestModule.Point"));
         var result = emitter.ClassifyMethodDispatch(method);
         Assert.Equal(MethodDispatchKind.NotDispatchable, result);
-    }
-
-    [Fact]
-    public void ClassifyMethodDispatch_ThrowingClassReturn_ReturnsClassReturn()
-    {
-        var db = CreateTypeDatabaseWithClassesAndStructs(
-            classes: new[] { "TestModule.ResponseAPDU" },
-            structs: Array.Empty<string>(),
-            nonFrozenStructs: Array.Empty<string>());
-        var emitter = new WitnessDispatchEmitter(db, NullLogger.Instance, "TestModule");
-        var method = CreateMethod("tryTransmit", new NamedTypeSpec("TestModule.ResponseAPDU"));
-        method.Throws = true;
-        var result = emitter.ClassifyMethodDispatch(method);
-        Assert.Equal(MethodDispatchKind.ClassReturn, result);
-    }
-
-    [Fact]
-    public void ClassifyMethodDispatch_ThrowingStructReturn_ReturnsStructReturn()
-    {
-        var db = CreateTypeDatabaseWithClassesAndStructs(
-            classes: Array.Empty<string>(),
-            structs: Array.Empty<string>(),
-            nonFrozenStructs: new[] { "TestModule.CardStatus" });
-        var emitter = new WitnessDispatchEmitter(db, NullLogger.Instance, "TestModule");
-        var method = CreateMethod("tryGetStatus", new NamedTypeSpec("TestModule.CardStatus"));
-        method.Throws = true;
-        var result = emitter.ClassifyMethodDispatch(method);
-        Assert.Equal(MethodDispatchKind.StructReturn, result);
     }
 
     [Fact]
@@ -1702,38 +1401,12 @@ public class WitnessDispatchEmitterTests
         Assert.Equal(MethodDispatchKind.NotDispatchable, result);
     }
 
-    [Fact]
-    public void IsPropertyClassReturn_Class_ReturnsTrue()
-    {
-        var db = CreateTypeDatabaseWithClassesAndStructs(
-            classes: new[] { "TestModule.ResponseAPDU" },
-            structs: Array.Empty<string>(),
-            nonFrozenStructs: Array.Empty<string>());
-        var emitter = new WitnessDispatchEmitter(db, NullLogger.Instance, "TestModule");
-        var property = CreateProperty("response", new NamedTypeSpec("TestModule.ResponseAPDU"));
-        Assert.True(emitter.IsPropertyClassReturn(property));
-        Assert.False(emitter.IsPropertyStructReturn(property));
-    }
-
-    [Fact]
-    public void IsPropertyStructReturn_NonFrozenStruct_ReturnsTrue()
-    {
-        var db = CreateTypeDatabaseWithClassesAndStructs(
-            classes: Array.Empty<string>(),
-            structs: Array.Empty<string>(),
-            nonFrozenStructs: new[] { "TestModule.CardStatus" });
-        var emitter = new WitnessDispatchEmitter(db, NullLogger.Instance, "TestModule");
-        var property = CreateProperty("status", new NamedTypeSpec("TestModule.CardStatus"));
-        Assert.False(emitter.IsPropertyClassReturn(property));
-        Assert.True(emitter.IsPropertyStructReturn(property));
-    }
-
     #endregion
 
     #region ClassReturn / StructReturn Swift Emission Tests
 
     [Fact]
-    public void EmitClassReturn_UsesUnmanagedPassRetained()
+    public void EmitMethod_ClassResultPassesRetainedPointerWithoutFreeAccessor()
     {
         var db = CreateTypeDatabaseWithClassesAndStructs(
             classes: new[] { "TestModule.ResponseAPDU" },
@@ -1743,30 +1416,17 @@ public class WitnessDispatchEmitterTests
         var emitter = new WitnessDispatchEmitter(db, NullLogger.Instance, "TestModule", ctx);
         var protocolDecl = CreateProtocolWithMethod("CardChannel", "transmit",
             returnType: new NamedTypeSpec("TestModule.ResponseAPDU"));
+        Assert.Equal(MethodDispatchKind.ClassReturn, emitter.ClassifyMethodDispatch(protocolDecl.Methods[0]));
         var output = EmitDispatchWithEmitter(emitter, protocolDecl, ctx);
 
         Assert.Contains("Swift.Unmanaged.passRetained(result as Swift.AnyObject).toOpaque()", output);
-    }
-
-    [Fact]
-    public void EmitClassReturn_HasNoFreeFunction()
-    {
-        var db = CreateTypeDatabaseWithClassesAndStructs(
-            classes: new[] { "TestModule.ResponseAPDU" },
-            structs: Array.Empty<string>(),
-            nonFrozenStructs: Array.Empty<string>());
-        var ctx = new ModuleEmissionContext();
-        var emitter = new WitnessDispatchEmitter(db, NullLogger.Instance, "TestModule", ctx);
-        var protocolDecl = CreateProtocolWithMethod("CardChannel", "transmit",
-            returnType: new NamedTypeSpec("TestModule.ResponseAPDU"));
-        var output = EmitDispatchWithEmitter(emitter, protocolDecl, ctx);
 
         Assert.Contains("SBW_CardChannel_method_transmit_0", output);
         Assert.DoesNotContain("SBW_CardChannel_free_method_transmit_0", output);
     }
 
     [Fact]
-    public void EmitStructReturn_UsesAssumingMemoryBoundInitialize()
+    public void EmitMethod_StructResultInitializesCallerBufferWithoutFreeAccessor()
     {
         var db = CreateTypeDatabaseWithClassesAndStructs(
             classes: Array.Empty<string>(),
@@ -1776,40 +1436,13 @@ public class WitnessDispatchEmitterTests
         var emitter = new WitnessDispatchEmitter(db, NullLogger.Instance, "TestModule", ctx);
         var protocolDecl = CreateProtocolWithMethod("Card", "getStatus",
             returnType: new NamedTypeSpec("TestModule.CardStatus"));
+        Assert.Equal(MethodDispatchKind.StructReturn, emitter.ClassifyMethodDispatch(protocolDecl.Methods[0]));
         var output = EmitDispatchWithEmitter(emitter, protocolDecl, ctx);
 
         Assert.Contains("resultBuf.assumingMemoryBound(to: TestModule.CardStatus.self).initialize(to: result)", output);
-    }
-
-    [Fact]
-    public void EmitStructReturn_HasNoFreeFunction()
-    {
-        var db = CreateTypeDatabaseWithClassesAndStructs(
-            classes: Array.Empty<string>(),
-            structs: Array.Empty<string>(),
-            nonFrozenStructs: new[] { "TestModule.CardStatus" });
-        var ctx = new ModuleEmissionContext();
-        var emitter = new WitnessDispatchEmitter(db, NullLogger.Instance, "TestModule", ctx);
-        var protocolDecl = CreateProtocolWithMethod("Card", "getStatus",
-            returnType: new NamedTypeSpec("TestModule.CardStatus"));
-        var output = EmitDispatchWithEmitter(emitter, protocolDecl, ctx);
 
         Assert.Contains("SBW_Card_method_getStatus_0", output);
         Assert.DoesNotContain("SBW_Card_free_method_getStatus_0", output);
-    }
-
-    [Fact]
-    public void EmitStructReturn_AcceptsResultBufParam()
-    {
-        var db = CreateTypeDatabaseWithClassesAndStructs(
-            classes: Array.Empty<string>(),
-            structs: Array.Empty<string>(),
-            nonFrozenStructs: new[] { "TestModule.CardStatus" });
-        var ctx = new ModuleEmissionContext();
-        var emitter = new WitnessDispatchEmitter(db, NullLogger.Instance, "TestModule", ctx);
-        var protocolDecl = CreateProtocolWithMethod("Card", "getStatus",
-            returnType: new NamedTypeSpec("TestModule.CardStatus"));
-        var output = EmitDispatchWithEmitter(emitter, protocolDecl, ctx);
 
         Assert.Contains("_ resultBuf: Swift.UnsafeMutableRawPointer", output);
     }
@@ -1827,6 +1460,7 @@ public class WitnessDispatchEmitterTests
         var method = CreateMethod("tryTransmit", new NamedTypeSpec("TestModule.ResponseAPDU"));
         method.Throws = true;
         protocolDecl.Methods.Add(method);
+        Assert.Equal(MethodDispatchKind.ClassReturn, emitter.ClassifyMethodDispatch(method));
         var output = EmitDispatchWithEmitter(emitter, protocolDecl, ctx);
 
         Assert.Contains("do {", output);
@@ -1852,13 +1486,16 @@ public class WitnessDispatchEmitterTests
         var method = CreateMethod("tryGetStatus", new NamedTypeSpec("TestModule.CardStatus"));
         method.Throws = true;
         protocolDecl.Methods.Add(method);
+        Assert.Equal(MethodDispatchKind.StructReturn, emitter.ClassifyMethodDispatch(method));
         var output = EmitDispatchWithEmitter(emitter, protocolDecl, ctx);
 
         Assert.Contains("do {", output);
         Assert.Contains("} catch {", output);
         Assert.Contains("errorOut.pointee = Swift.UnsafeRawPointer(Swift.Unmanaged.passRetained(error as Swift.AnyObject).toOpaque())", output);
-        // Struct return is always void (result written to buffer)
-        Assert.DoesNotContain("-> UnsafeMutableRawPointer", output);
+        var signature = Assert.Single(output.Split('\n'), line =>
+            line.Contains("public func SBW_Card_method_tryGetStatus_0(", StringComparison.Ordinal));
+        Assert.Contains("_ resultBuf: Swift.UnsafeMutableRawPointer", signature);
+        Assert.DoesNotContain("-> Swift.UnsafeMutableRawPointer", signature);
         var clearAt = output.IndexOf("errorOut.pointee = nil", StringComparison.Ordinal);
         Assert.True(clearAt >= 0 && clearAt < output.IndexOf("do {", StringComparison.Ordinal),
             $"The indirect-return witness helper must clear errorOut before executing Swift code.\n{output}");
@@ -1875,6 +1512,8 @@ public class WitnessDispatchEmitterTests
         var emitter = new WitnessDispatchEmitter(db, NullLogger.Instance, "TestModule", ctx);
         var protocolDecl = CreateProtocolWithProperty("Card", "response",
             new NamedTypeSpec("TestModule.ResponseAPDU"));
+        Assert.True(emitter.IsPropertyClassReturn(protocolDecl.Properties[0]));
+        Assert.False(emitter.IsPropertyStructReturn(protocolDecl.Properties[0]));
         var output = EmitDispatchWithEmitter(emitter, protocolDecl, ctx);
 
         Assert.Contains("Swift.Unmanaged.passRetained(result as Swift.AnyObject).toOpaque()", output);
@@ -1892,6 +1531,8 @@ public class WitnessDispatchEmitterTests
         var emitter = new WitnessDispatchEmitter(db, NullLogger.Instance, "TestModule", ctx);
         var protocolDecl = CreateProtocolWithProperty("Card", "status",
             new NamedTypeSpec("TestModule.CardStatus"));
+        Assert.False(emitter.IsPropertyClassReturn(protocolDecl.Properties[0]));
+        Assert.True(emitter.IsPropertyStructReturn(protocolDecl.Properties[0]));
         var output = EmitDispatchWithEmitter(emitter, protocolDecl, ctx);
 
         Assert.Contains("_ resultBuf: Swift.UnsafeMutableRawPointer", output);
@@ -2692,7 +2333,7 @@ public class WitnessDispatchEmitterTests
     #region BoundGenericReturn Classification
 
     [Fact]
-    public void ClassifyMethodDispatch_ArrayReturn_ReturnsBoundGenericReturn()
+    public void ArrayResult_UsesBoundGenericDispatchAndSwiftCollectionType()
     {
         var db = CreateTypeDatabaseWithProtocols("TestModule.MyProtocol");
         var ctx = new ModuleEmissionContext();
@@ -2705,27 +2346,11 @@ public class WitnessDispatchEmitterTests
 
         var kind = emitter.ClassifyMethodDispatch(method);
         Assert.Equal(MethodDispatchKind.BoundGenericReturn, kind);
+        Assert.Equal("[Swift.String]", emitter.GetSwiftCollectionTypeString(arrayType));
     }
 
     [Fact]
-    public void ClassifyMethodDispatch_DictionaryReturn_ReturnsBoundGenericReturn()
-    {
-        var db = CreateTypeDatabaseWithProtocols("TestModule.MyProtocol");
-        var ctx = new ModuleEmissionContext();
-        var emitter = new WitnessDispatchEmitter(db, NullLogger.Instance, "TestModule", ctx);
-
-        var dictType = new NamedTypeSpec("Swift.Dictionary");
-        dictType.GenericParameters.Add(new NamedTypeSpec("Swift.String"));
-        dictType.GenericParameters.Add(new NamedTypeSpec("Swift.Int"));
-        var protocol = CreateProtocolWithMethod("MyProtocol", "getMap", dictType);
-        var method = protocol.Methods[0];
-
-        var kind = emitter.ClassifyMethodDispatch(method);
-        Assert.Equal(MethodDispatchKind.BoundGenericReturn, kind);
-    }
-
-    [Fact]
-    public void ClassifyMethodDispatch_SetReturn_ReturnsBoundGenericReturn()
+    public void SetResult_UsesBoundGenericDispatchAndSwiftCollectionType()
     {
         var db = CreateTypeDatabaseWithProtocols("TestModule.MyProtocol");
         var ctx = new ModuleEmissionContext();
@@ -2738,6 +2363,7 @@ public class WitnessDispatchEmitterTests
 
         var kind = emitter.ClassifyMethodDispatch(method);
         Assert.Equal(MethodDispatchKind.BoundGenericReturn, kind);
+        Assert.Equal("Swift.Set<Swift.Int>", emitter.GetSwiftCollectionTypeString(setType));
     }
 
     [Fact]
@@ -2761,60 +2387,6 @@ public class WitnessDispatchEmitterTests
         Assert.Equal(MethodDispatchKind.NotDispatchable, kind);
     }
 
-    [Fact]
-    public void IsPropertyCollectionReturn_ArrayProperty_ReturnsTrue()
-    {
-        var db = CreateTypeDatabaseWithProtocols("TestModule.MyProtocol");
-        var ctx = new ModuleEmissionContext();
-        var emitter = new WitnessDispatchEmitter(db, NullLogger.Instance, "TestModule", ctx);
-
-        var arrayType = new NamedTypeSpec("Swift.Array");
-        arrayType.GenericParameters.Add(new NamedTypeSpec("Swift.Int"));
-        var property = CreateProperty("items", arrayType);
-
-        Assert.True(emitter.IsPropertyCollectionReturn(property));
-    }
-
-    [Fact]
-    public void GetSwiftCollectionTypeString_Array_ReturnsSquareBrackets()
-    {
-        var db = CreateTypeDatabaseWithProtocols("TestModule.MyProtocol");
-        var ctx = new ModuleEmissionContext();
-        var emitter = new WitnessDispatchEmitter(db, NullLogger.Instance, "TestModule", ctx);
-
-        var arrayType = new NamedTypeSpec("Swift.Array");
-        arrayType.GenericParameters.Add(new NamedTypeSpec("Swift.String"));
-
-        Assert.Equal("[Swift.String]", emitter.GetSwiftCollectionTypeString(arrayType));
-    }
-
-    [Fact]
-    public void GetSwiftCollectionTypeString_Dictionary_ReturnsDictLiteral()
-    {
-        var db = CreateTypeDatabaseWithProtocols("TestModule.MyProtocol");
-        var ctx = new ModuleEmissionContext();
-        var emitter = new WitnessDispatchEmitter(db, NullLogger.Instance, "TestModule", ctx);
-
-        var dictType = new NamedTypeSpec("Swift.Dictionary");
-        dictType.GenericParameters.Add(new NamedTypeSpec("Swift.String"));
-        dictType.GenericParameters.Add(new NamedTypeSpec("Swift.Int"));
-
-        Assert.Equal("[Swift.String: Swift.Int]", emitter.GetSwiftCollectionTypeString(dictType));
-    }
-
-    [Fact]
-    public void GetSwiftCollectionTypeString_Set_ReturnsSetGeneric()
-    {
-        var db = CreateTypeDatabaseWithProtocols("TestModule.MyProtocol");
-        var ctx = new ModuleEmissionContext();
-        var emitter = new WitnessDispatchEmitter(db, NullLogger.Instance, "TestModule", ctx);
-
-        var setType = new NamedTypeSpec("Swift.Set");
-        setType.GenericParameters.Add(new NamedTypeSpec("Swift.Int"));
-
-        Assert.Equal("Swift.Set<Swift.Int>", emitter.GetSwiftCollectionTypeString(setType));
-    }
-
     #endregion
 
     #region BoundGenericReturn Swift Emission
@@ -2829,6 +2401,8 @@ public class WitnessDispatchEmitterTests
         var arrayType = new NamedTypeSpec("Swift.Array");
         arrayType.GenericParameters.Add(new NamedTypeSpec("Swift.String"));
         var protocol = CreateProtocolWithProperty("MyProtocol", "items", arrayType);
+        Assert.True(emitter.IsPropertyCollectionReturn(protocol.Properties[0]));
+
         var output = EmitDispatchWithEmitter(emitter, protocol, ctx);
 
         Assert.Contains("@_cdecl(\"SBW_MyProtocol_get_items_0\")", output);
@@ -2853,6 +2427,8 @@ public class WitnessDispatchEmitterTests
         dictType.GenericParameters.Add(new NamedTypeSpec("Swift.String"));
         dictType.GenericParameters.Add(new NamedTypeSpec("Swift.Int"));
         var protocol = CreateProtocolWithMethod("MyProtocol", "getMap", dictType);
+        Assert.Equal(MethodDispatchKind.BoundGenericReturn, emitter.ClassifyMethodDispatch(protocol.Methods[0]));
+        Assert.Equal("[Swift.String: Swift.Int]", emitter.GetSwiftCollectionTypeString(dictType));
         var output = EmitDispatchWithEmitter(emitter, protocol, ctx);
 
         Assert.Contains("@_cdecl(\"SBW_MyProtocol_method_getMap_0\")", output);
@@ -2971,21 +2547,6 @@ public class WitnessDispatchEmitterTests
     #region Optional Existential Return
 
     [Fact]
-    public void ClassifyMethodDispatch_OptionalExistentialReturn_ReturnsExistentialReturn()
-    {
-        var emitter = CreateExistentialEmitter(out var ctx);
-
-        var optionalExistentialType = new NamedTypeSpec("Swift.Optional");
-        optionalExistentialType.GenericParameters.Add(
-            new ProtocolListTypeSpec(new[] { new NamedTypeSpec("TestModule.Card") }));
-        var protocol = CreateProtocolWithMethod("MyProtocol", "findCard", optionalExistentialType);
-        var method = protocol.Methods[0];
-
-        var kind = emitter.ClassifyMethodDispatch(method);
-        Assert.Equal(MethodDispatchKind.ExistentialReturn, kind);
-    }
-
-    [Fact]
     public void ClassifyMethodDispatch_ThrowingOptionalExistential_ReturnsNotDispatchable()
     {
         var emitter = CreateExistentialEmitter(out var ctx);
@@ -3010,6 +2571,7 @@ public class WitnessDispatchEmitterTests
         optionalExistentialType.GenericParameters.Add(
             new ProtocolListTypeSpec(new[] { new NamedTypeSpec("TestModule.Card") }));
         var protocol = CreateProtocolWithMethod("MyProtocol", "findCard", optionalExistentialType);
+        Assert.Equal(MethodDispatchKind.ExistentialReturn, emitter.ClassifyMethodDispatch(protocol.Methods[0]));
         var output = EmitDispatchWithEmitter(emitter, protocol, ctx);
 
         Assert.Contains("-> Swift.UnsafeMutableRawPointer?", output);
@@ -3222,22 +2784,15 @@ public class WitnessDispatchEmitterTests
     #region Generic Type Parameter Guard Tests (Issue O)
 
     [Fact]
-    public void IsPropertyGetterDispatchable_GenericTypeParam_ReturnsFalse()
+    public void IsPropertyDispatchable_RejectsReadingAndWritingGenericParameter()
     {
         // DateResult<τ_0_0> contains an unresolved generic type parameter
         var genericType = new NamedTypeSpec("TestModule.DateResult");
         genericType.GenericParameters.Add(new NamedTypeSpec("τ_0_0"));
         var property = CreateProperty("result", genericType);
-        Assert.False(_emitter.IsPropertyGetterDispatchable(property));
-    }
 
-    [Fact]
-    public void IsPropertySetterDispatchable_GenericTypeParam_ReturnsFalse()
-    {
-        // DateResult<τ_0_0> contains an unresolved generic type parameter
-        var genericType = new NamedTypeSpec("TestModule.DateResult");
-        genericType.GenericParameters.Add(new NamedTypeSpec("τ_0_0"));
-        var property = CreateProperty("result", genericType);
+        Assert.False(_emitter.IsPropertyGetterDispatchable(property));
+
         Assert.False(_emitter.IsPropertySetterDispatchable(property));
     }
 

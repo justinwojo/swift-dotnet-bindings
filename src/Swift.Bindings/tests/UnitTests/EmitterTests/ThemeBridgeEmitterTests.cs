@@ -29,44 +29,17 @@ public class ThemeBridgeEmitterTests : IDisposable
 
     #region Detection — Singleton
 
-    [Fact]
-    public void FindSingleton_Shared()
+    [Theory]
+    [InlineData("shared")]
+    [InlineData("default")]
+    [InlineData("current")]
+    [InlineData("sharedInstance")]
+    [InlineData("instance")]
+    public void FindSingleton_RecognizesTheSupportedPropertyName(string singletonName)
     {
-        var cls = CreateThemeClass("MyTheme", "shared", new[] { ("alertColor", "SwiftUI.Color") });
-        var name = ThemeBridgeEmitter.FindSingletonProperty(cls);
-        Assert.Equal("shared", name);
-    }
+        var declaration = CreateThemeClass("MyTheme", singletonName, new[] { ("alertColor", "SwiftUI.Color") });
 
-    [Fact]
-    public void FindSingleton_Default()
-    {
-        var cls = CreateThemeClass("MyTheme", "default", new[] { ("primaryColor", "SwiftUI.Color") });
-        var name = ThemeBridgeEmitter.FindSingletonProperty(cls);
-        Assert.Equal("default", name);
-    }
-
-    [Fact]
-    public void FindSingleton_Current()
-    {
-        var cls = CreateThemeClass("MyTheme", "current", new[] { ("bgColor", "SwiftUI.Color") });
-        var name = ThemeBridgeEmitter.FindSingletonProperty(cls);
-        Assert.Equal("current", name);
-    }
-
-    [Fact]
-    public void FindSingleton_SharedInstance()
-    {
-        var cls = CreateThemeClass("MyTheme", "sharedInstance", new[] { ("x", "SwiftUI.Color") });
-        var name = ThemeBridgeEmitter.FindSingletonProperty(cls);
-        Assert.Equal("sharedInstance", name);
-    }
-
-    [Fact]
-    public void FindSingleton_Instance()
-    {
-        var cls = CreateThemeClass("MyTheme", "instance", new[] { ("x", "SwiftUI.Color") });
-        var name = ThemeBridgeEmitter.FindSingletonProperty(cls);
-        Assert.Equal("instance", name);
+        Assert.Equal(singletonName, ThemeBridgeEmitter.FindSingletonProperty(declaration));
     }
 
     [Fact]
@@ -90,53 +63,17 @@ public class ThemeBridgeEmitterTests : IDisposable
 
     #region Detection — Property Classification
 
-    [Fact]
-    public void ClassifyProperty_Color()
+    [Theory]
+    [InlineData("SwiftUI.Color", nameof(ThemeBridgeEmitter.ThemePropertyKind.Color))]
+    [InlineData("SwiftUI.Font", nameof(ThemeBridgeEmitter.ThemePropertyKind.Font))]
+    [InlineData("SwiftUICore.Color", nameof(ThemeBridgeEmitter.ThemePropertyKind.Color))]
+    [InlineData("SwiftUICore.Font", nameof(ThemeBridgeEmitter.ThemePropertyKind.Font))]
+    [InlineData("Swift.String", null)]
+    [InlineData("UIKit.UIColor", nameof(ThemeBridgeEmitter.ThemePropertyKind.UIKitColor))]
+    [InlineData("UIKit.UIFont", nameof(ThemeBridgeEmitter.ThemePropertyKind.UIKitFont))]
+    public void ClassifyProperty_RecognizesSupportedColorAndFontTypes(string name, string? expected)
     {
-        var kind = ThemeBridgeEmitter.ClassifyPropertyType(new NamedTypeSpec("SwiftUI.Color"));
-        Assert.Equal(ThemeBridgeEmitter.ThemePropertyKind.Color, kind);
-    }
-
-    [Fact]
-    public void ClassifyProperty_Font()
-    {
-        var kind = ThemeBridgeEmitter.ClassifyPropertyType(new NamedTypeSpec("SwiftUI.Font"));
-        Assert.Equal(ThemeBridgeEmitter.ThemePropertyKind.Font, kind);
-    }
-
-    [Fact]
-    public void ClassifyProperty_SwiftUICore_Color()
-    {
-        var kind = ThemeBridgeEmitter.ClassifyPropertyType(new NamedTypeSpec("SwiftUICore.Color"));
-        Assert.Equal(ThemeBridgeEmitter.ThemePropertyKind.Color, kind);
-    }
-
-    [Fact]
-    public void ClassifyProperty_SwiftUICore_Font()
-    {
-        var kind = ThemeBridgeEmitter.ClassifyPropertyType(new NamedTypeSpec("SwiftUICore.Font"));
-        Assert.Equal(ThemeBridgeEmitter.ThemePropertyKind.Font, kind);
-    }
-
-    [Fact]
-    public void ClassifyProperty_Null_ForString()
-    {
-        var kind = ThemeBridgeEmitter.ClassifyPropertyType(new NamedTypeSpec("Swift.String"));
-        Assert.Null(kind);
-    }
-
-    [Fact]
-    public void ClassifyProperty_UIKitColor()
-    {
-        var kind = ThemeBridgeEmitter.ClassifyPropertyType(new NamedTypeSpec("UIKit.UIColor"));
-        Assert.Equal(ThemeBridgeEmitter.ThemePropertyKind.UIKitColor, kind);
-    }
-
-    [Fact]
-    public void ClassifyProperty_UIKitFont()
-    {
-        var kind = ThemeBridgeEmitter.ClassifyPropertyType(new NamedTypeSpec("UIKit.UIFont"));
-        Assert.Equal(ThemeBridgeEmitter.ThemePropertyKind.UIKitFont, kind);
+        Assert.Equal(expected, ThemeBridgeEmitter.ClassifyPropertyType(new NamedTypeSpec(name))?.ToString());
     }
 
     [Fact]
@@ -410,7 +347,7 @@ public class ThemeBridgeEmitterTests : IDisposable
     }
 
     [Fact]
-    public void EmitThemeBridge_SwiftFile_ContainsCdeclSetters()
+    public void EmitThemeBridge_ColorAndFontSwiftEntryPointsMatchManagedImports()
     {
         var themeInfos = new List<ThemeBridgeEmitter.ThemeBridgeInfo>
         {
@@ -437,10 +374,27 @@ public class ThemeBridgeEmitterTests : IDisposable
         Assert.Contains("SBW_fontWeight(weight)", content);
         Assert.Contains("SBW_fontDesign(design)", content);
         Assert.Contains("MyTheme.shared.titleFont = font", content);
+
+        var managed = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
+        // Pinned to the qualified spelling the emitter actually writes. A bare `LibraryImport(`
+        // substring would match either spelling, so it would keep passing if qualification were
+        // dropped here — this is the emitter-output assertion that holds the convention.
+        // The theme exports compile into the bridge library with the view exports, so the
+        // P/Invokes must name it (not the wrapper library, which never carries them).
+        Assert.Contains("[global::System.Runtime.InteropServices.LibraryImport(\"TestModuleBridge\"", managed);
+        Assert.DoesNotContain("TestModuleSwiftBindings", managed);
+        Assert.Contains("ThemeBridgeNativeMethods", managed);
+        Assert.Contains("EntryPoint = \"SBW_MyTheme_set_alertColor\"", managed);
+        Assert.Contains("double r, double g, double b, double a", managed);
+
+        Assert.Contains("EntryPoint = \"SBW_MyTheme_set_titleFont\"", managed);
+        Assert.Contains("byte* namePtr, nint nameLen", managed);
+        Assert.Contains("double size, int weight, int design, int isSystem", managed);
     }
 
     [Fact]
-    public void EmitThemeBridge_SwiftFile_ContainsFontHelpers()
+    public void EmitThemeBridge_SwiftFontOnlyUsesGuardedFontHelpersWithoutGetters()
     {
         var themeInfos = new List<ThemeBridgeEmitter.ThemeBridgeInfo>
         {
@@ -457,6 +411,14 @@ public class ThemeBridgeEmitterTests : IDisposable
 
         Assert.Contains("func SBW_fontWeight(_ raw: Swift.Int32) -> SwiftUI.Font.Weight", content);
         Assert.Contains("func SBW_fontDesign(_ raw: Swift.Int32) -> SwiftUI.Font.Design", content);
+
+        Assert.Contains("if let namePtr = namePtr", content);
+        Assert.DoesNotContain("namePtr!", content);
+        // Fallback to system font
+        Assert.Contains("font = .system(size: CGFloat(size))", content);
+
+        Assert.DoesNotContain("theme getters", content);
+        Assert.DoesNotContain("_get_", content);
     }
 
     [Fact]
@@ -479,29 +441,6 @@ public class ThemeBridgeEmitterTests : IDisposable
         Assert.DoesNotContain("SBW_fontDesign", content);
     }
 
-    [Fact]
-    public void EmitThemeBridge_Swift_DefensiveFontChecks_NoForceUnwrap()
-    {
-        var themeInfos = new List<ThemeBridgeEmitter.ThemeBridgeInfo>
-        {
-            new("MyTheme", "TestModule", "shared", new List<ThemeBridgeEmitter.ThemeProperty>
-            {
-                new("titleFont", ThemeBridgeEmitter.ThemePropertyKind.Font),
-            })
-        };
-
-        ThemeBridgeEmitter.EmitThemeBridge(_tempDir, "TestModule", "TestModule", themeInfos,
-            viewBridgeExists: false, NullLogger.Instance);
-
-        var content = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
-
-        // Defensive: uses if let, not force unwrap
-        Assert.Contains("if let namePtr = namePtr", content);
-        Assert.DoesNotContain("namePtr!", content);
-        // Fallback to system font
-        Assert.Contains("font = .system(size: CGFloat(size))", content);
-    }
-
     // Theme bridge bodies emit UIColor / UIFont / UIFont.Weight. The combined
     // .SwiftUIBridge.swift file ships to every Apple TFM the binding targets — on
     // native macOS, UIKit doesn't exist, so the file must compile to an empty
@@ -511,7 +450,7 @@ public class ThemeBridgeEmitterTests : IDisposable
     // must land inside the gate or the macos wrapper xcframework fails to build (the
     // TipKit regression that motivated the original gate).
     [Fact]
-    public void EmitThemeBridge_FreshWrite_GatesSwiftToUIKit()
+    public void EmitThemeBridge_FreshWritesGateSwiftAndManagedImportsToUIKit()
     {
         var themeInfos = new List<ThemeBridgeEmitter.ThemeBridgeInfo>
         {
@@ -533,6 +472,17 @@ public class ThemeBridgeEmitterTests : IDisposable
         var endIdx = content.LastIndexOf("#endif // canImport(UIKit)", StringComparison.Ordinal);
         Assert.True(ifIdx >= 0 && uikitIdx > ifIdx && endIdx > uikitIdx,
             "import UIKit must appear between #if canImport(UIKit) and #endif");
+
+        var managed = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+        Assert.Contains("#if __IOS__ || __TVOS__ || __MACCATALYST__", managed);
+        Assert.Contains("#endif // __IOS__ || __TVOS__ || __MACCATALYST__", managed);
+        // The Swift entry points exist only on UIKit platforms. The same TFM gate must
+        // enclose the C# imports to prevent DllNotFoundException on native macOS.
+        var managedIf = managed.IndexOf("#if __IOS__ || __TVOS__ || __MACCATALYST__", StringComparison.Ordinal);
+        var pinvokeIdx = managed.IndexOf("LibraryImport(", StringComparison.Ordinal);
+        var managedEnd = managed.LastIndexOf("#endif // __IOS__ || __TVOS__ || __MACCATALYST__", StringComparison.Ordinal);
+        Assert.True(managedIf >= 0 && pinvokeIdx > managedIf && managedEnd > pinvokeIdx,
+            "LibraryImport(...) must sit between the TFM #if and the matching #endif");
     }
 
     [Fact]
@@ -604,7 +554,7 @@ public class ThemeBridgeEmitterTests : IDisposable
     }
 
     [Fact]
-    public void EmitThemeBridge_CSharpFile_ColorSetter()
+    public void EmitThemeBridge_CSharpColorAccessorWiresBothNativeImports()
     {
         var themeInfos = new List<ThemeBridgeEmitter.ThemeBridgeInfo>
         {
@@ -621,10 +571,25 @@ public class ThemeBridgeEmitterTests : IDisposable
 
         Assert.Contains("public static void SetAlertColor(Swift.SwiftColor value)", content);
         Assert.Contains("value.R, value.G, value.B, value.A", content);
+
+        Assert.Contains("LibraryImport(", content);
+        Assert.Contains("static partial void", content);
+        PInvokeConventionAssert.CConvention(content);
+        // Must NOT use DllImport. Matched without the leading bracket or any namespace
+        // qualification: for a negative assertion the looser string is the stronger one,
+        // since it also catches a DllImport emitted under a qualified spelling.
+        Assert.DoesNotContain("DllImport(", content);
+
+        Assert.Contains("public static unsafe Swift.SwiftColor GetAlertColor()", content);
+        Assert.Contains("ThemeBridgeNativeMethods.SBW_MyTheme_get_alertColor(&r, &g, &b, &a)", content);
+        Assert.Contains("return new Swift.SwiftColor(r, g, b, a)", content);
+
+        Assert.Contains("EntryPoint = \"SBW_MyTheme_get_alertColor\"", content);
+        Assert.Contains("double* r, double* g, double* b, double* a", content);
     }
 
     [Fact]
-    public void EmitThemeBridge_CSharpFile_FontSetter()
+    public void EmitThemeBridge_CSharpFontExposesSetterOnly()
     {
         var themeInfos = new List<ThemeBridgeEmitter.ThemeBridgeInfo>
         {
@@ -642,94 +607,9 @@ public class ThemeBridgeEmitterTests : IDisposable
         Assert.Contains("public static unsafe void SetTitleFont(Swift.SwiftFont value)", content);
         Assert.Contains("fixed (byte* namePtr = nameBytes)", content);
         Assert.Contains("value.IsSystem ? 1 : 0", content);
-    }
 
-    [Fact]
-    public void EmitThemeBridge_CSharpFile_PInvokeSignatures()
-    {
-        var themeInfos = new List<ThemeBridgeEmitter.ThemeBridgeInfo>
-        {
-            new("MyTheme", "TestModule", "shared", new List<ThemeBridgeEmitter.ThemeProperty>
-            {
-                new("alertColor", ThemeBridgeEmitter.ThemePropertyKind.Color),
-                new("titleFont", ThemeBridgeEmitter.ThemePropertyKind.Font),
-            })
-        };
-
-        ThemeBridgeEmitter.EmitThemeBridge(_tempDir, "TestModule", "TestModule", themeInfos,
-            viewBridgeExists: false, NullLogger.Instance);
-
-        var content = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-
-        // Pinned to the qualified spelling the emitter actually writes. A bare `LibraryImport(`
-        // substring would match either spelling, so it would keep passing if qualification were
-        // dropped here — this is the emitter-output assertion that holds the convention.
-        // The theme exports compile into the bridge library with the view exports, so the
-        // P/Invokes must name it (not the wrapper library, which never carries them).
-        Assert.Contains("[global::System.Runtime.InteropServices.LibraryImport(\"TestModuleBridge\"", content);
-        Assert.DoesNotContain("TestModuleSwiftBindings", content);
-        Assert.Contains("ThemeBridgeNativeMethods", content);
-        Assert.Contains("EntryPoint = \"SBW_MyTheme_set_alertColor\"", content);
-        Assert.Contains("double r, double g, double b, double a", content);
-
-        Assert.Contains("EntryPoint = \"SBW_MyTheme_set_titleFont\"", content);
-        Assert.Contains("byte* namePtr, nint nameLen", content);
-        Assert.Contains("double size, int weight, int design, int isSystem", content);
-    }
-
-    [Fact]
-    public void EmitThemeBridge_CSharpFile_UsesLibraryImport()
-    {
-        var themeInfos = new List<ThemeBridgeEmitter.ThemeBridgeInfo>
-        {
-            new("MyTheme", "TestModule", "shared", new List<ThemeBridgeEmitter.ThemeProperty>
-            {
-                new("alertColor", ThemeBridgeEmitter.ThemePropertyKind.Color),
-            })
-        };
-
-        ThemeBridgeEmitter.EmitThemeBridge(_tempDir, "TestModule", "TestModule", themeInfos,
-            viewBridgeExists: false, NullLogger.Instance);
-
-        var content = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-
-        Assert.Contains("LibraryImport(", content);
-        Assert.Contains("static partial void", content);
-        PInvokeConventionAssert.CConvention(content);
-        // Must NOT use DllImport. Matched without the leading bracket or any namespace
-        // qualification: for a negative assertion the looser string is the stronger one,
-        // since it also catches a DllImport emitted under a qualified spelling.
-        Assert.DoesNotContain("DllImport(", content);
-    }
-
-    // Theme P/Invokes target Swift @_cdecl symbols that only exist on UIKit-family
-    // platforms (Swift side is `#if canImport(UIKit)` gated). The matching C# surface
-    // must follow the same TFM gate or consumers on native macOS get
-    // DllNotFoundException at first call. Mirrors the per-property gate in
-    // EmitTypedViewControllerAccessor.
-    [Fact]
-    public void EmitThemeBridge_FreshWrite_GatesCSharpToUIKitTFMs()
-    {
-        var themeInfos = new List<ThemeBridgeEmitter.ThemeBridgeInfo>
-        {
-            new("MyTheme", "TestModule", "shared", new List<ThemeBridgeEmitter.ThemeProperty>
-            {
-                new("alertColor", ThemeBridgeEmitter.ThemePropertyKind.UIKitColor),
-            })
-        };
-
-        ThemeBridgeEmitter.EmitThemeBridge(_tempDir, "TestModule", "TestModule", themeInfos,
-            viewBridgeExists: false, NullLogger.Instance);
-
-        var content = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        Assert.Contains("#if __IOS__ || __TVOS__ || __MACCATALYST__", content);
-        Assert.Contains("#endif // __IOS__ || __TVOS__ || __MACCATALYST__", content);
-        // The P/Invoke must sit inside the gate, not before the `#if`.
-        var ifIdx = content.IndexOf("#if __IOS__ || __TVOS__ || __MACCATALYST__", StringComparison.Ordinal);
-        var pinvokeIdx = content.IndexOf("LibraryImport(", StringComparison.Ordinal);
-        var endIdx = content.LastIndexOf("#endif // __IOS__ || __TVOS__ || __MACCATALYST__", StringComparison.Ordinal);
-        Assert.True(ifIdx >= 0 && pinvokeIdx > ifIdx && endIdx > pinvokeIdx,
-            "LibraryImport(...) must sit between the TFM #if and the matching #endif");
+        Assert.DoesNotContain("GetTitleFont", content);
+        Assert.DoesNotContain("_get_titleFont", content);
     }
 
     [Fact]
@@ -1127,7 +1007,7 @@ public class ThemeBridgeEmitterTests : IDisposable
     #region UIKit — Swift Emission
 
     [Fact]
-    public void EmitThemeBridge_UIKitColor_SwiftSetter_UsesUIColorConstructor()
+    public void EmitThemeBridge_UIKitColorWiresTheNativeGetterAndManagedSetter()
     {
         var themeInfos = new List<ThemeBridgeEmitter.ThemeBridgeInfo>
         {
@@ -1147,10 +1027,26 @@ public class ThemeBridgeEmitterTests : IDisposable
         Assert.Contains("MyTheme.shared.primaryColor =", content);
         // Should NOT contain SwiftUI Color constructor
         Assert.DoesNotContain("Color(red: r, green: g, blue: b, opacity: a)", content);
+
+        Assert.DoesNotContain("SBW_fontWeight", content);
+        Assert.DoesNotContain("SBW_fontDesign", content);
+        Assert.DoesNotContain("SBW_uiFontWeight", content);
+
+        Assert.Contains("@_cdecl(\"SBW_MyTheme_get_primaryColor\")", content);
+        // UIColor getter reads RGBA directly (no UIColor conversion)
+        Assert.Contains("MyTheme.shared.primaryColor.getRed(&r, green: &g, blue: &b, alpha: &a)", content);
+        Assert.DoesNotContain("let uiColor = UIColor(MyTheme.shared.primaryColor)", content);
+
+        var managed = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
+        // Same C# API shape as SwiftUI.Color — uses SwiftColor
+        Assert.Contains("public static void SetPrimaryColor(Swift.SwiftColor value)", managed);
+        Assert.Contains("value.R, value.G, value.B, value.A", managed);
+        Assert.Contains("double r, double g, double b, double a", managed);
     }
 
     [Fact]
-    public void EmitThemeBridge_UIKitFont_SwiftSetter_UsesUIFontConstructor()
+    public void EmitThemeBridge_UIKitFontWiresTheManagedSetterToTheNativeFont()
     {
         var themeInfos = new List<ThemeBridgeEmitter.ThemeBridgeInfo>
         {
@@ -1172,104 +1068,29 @@ public class ThemeBridgeEmitterTests : IDisposable
         Assert.Contains("MyTheme.shared.loadingFont = font", content);
         // Should NOT contain SwiftUI Font constructor
         Assert.DoesNotContain("let font: SwiftUI.Font", content);
-    }
-
-    [Fact]
-    public void EmitThemeBridge_UIKitFont_EmitsUIFontWeightHelper()
-    {
-        var themeInfos = new List<ThemeBridgeEmitter.ThemeBridgeInfo>
-        {
-            new("MyTheme", "TestModule", "shared", new List<ThemeBridgeEmitter.ThemeProperty>
-            {
-                new("loadingFont", ThemeBridgeEmitter.ThemePropertyKind.UIKitFont),
-            })
-        };
-
-        ThemeBridgeEmitter.EmitThemeBridge(_tempDir, "TestModule", "TestModule", themeInfos,
-            viewBridgeExists: false, NullLogger.Instance);
-
-        var content = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
 
         Assert.Contains("func SBW_uiFontWeight(_ raw: Swift.Int32) -> UIFont.Weight", content);
         // Should NOT contain SwiftUI font helpers (no SwiftUI fonts)
         Assert.DoesNotContain("SBW_fontWeight", content);
         Assert.DoesNotContain("SBW_fontDesign", content);
-    }
 
-    [Fact]
-    public void EmitThemeBridge_UIKitColor_NoFontHelpers()
-    {
-        var themeInfos = new List<ThemeBridgeEmitter.ThemeBridgeInfo>
-        {
-            new("MyTheme", "TestModule", "shared", new List<ThemeBridgeEmitter.ThemeProperty>
-            {
-                new("primaryColor", ThemeBridgeEmitter.ThemePropertyKind.UIKitColor),
-            })
-        };
+        var managed = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
 
-        ThemeBridgeEmitter.EmitThemeBridge(_tempDir, "TestModule", "TestModule", themeInfos,
-            viewBridgeExists: false, NullLogger.Instance);
-
-        var content = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
-
-        Assert.DoesNotContain("SBW_fontWeight", content);
-        Assert.DoesNotContain("SBW_fontDesign", content);
-        Assert.DoesNotContain("SBW_uiFontWeight", content);
+        Assert.Contains("public static unsafe void SetLoadingFont(Swift.SwiftFont value)", managed);
+        Assert.Contains("fixed (byte* namePtr = nameBytes)", managed);
+        Assert.Contains("byte* namePtr, nint nameLen", managed);
     }
 
     #endregion
 
     #region UIKit — C# Emission
 
-    [Fact]
-    public void EmitThemeBridge_UIKitColor_CSharp_SameAsSwiftUIColor()
-    {
-        var themeInfos = new List<ThemeBridgeEmitter.ThemeBridgeInfo>
-        {
-            new("MyTheme", "TestModule", "shared", new List<ThemeBridgeEmitter.ThemeProperty>
-            {
-                new("primaryColor", ThemeBridgeEmitter.ThemePropertyKind.UIKitColor),
-            })
-        };
-
-        ThemeBridgeEmitter.EmitThemeBridge(_tempDir, "TestModule", "TestModule", themeInfos,
-            viewBridgeExists: false, NullLogger.Instance);
-
-        var content = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-
-        // Same C# API shape as SwiftUI.Color — uses SwiftColor
-        Assert.Contains("public static void SetPrimaryColor(Swift.SwiftColor value)", content);
-        Assert.Contains("value.R, value.G, value.B, value.A", content);
-        Assert.Contains("double r, double g, double b, double a", content);
-    }
-
-    [Fact]
-    public void EmitThemeBridge_UIKitFont_CSharp_SameAsSwiftUIFont()
-    {
-        var themeInfos = new List<ThemeBridgeEmitter.ThemeBridgeInfo>
-        {
-            new("MyTheme", "TestModule", "shared", new List<ThemeBridgeEmitter.ThemeProperty>
-            {
-                new("loadingFont", ThemeBridgeEmitter.ThemePropertyKind.UIKitFont),
-            })
-        };
-
-        ThemeBridgeEmitter.EmitThemeBridge(_tempDir, "TestModule", "TestModule", themeInfos,
-            viewBridgeExists: false, NullLogger.Instance);
-
-        var content = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-
-        Assert.Contains("public static unsafe void SetLoadingFont(Swift.SwiftFont value)", content);
-        Assert.Contains("fixed (byte* namePtr = nameBytes)", content);
-        Assert.Contains("byte* namePtr, nint nameLen", content);
-    }
-
     #endregion
 
     #region Mixed UIKit/SwiftUI
 
     [Fact]
-    public void EmitThemeBridge_MixedUIKitSwiftUI_BothHelpersEmitted()
+    public void EmitThemeBridge_MixedUIKitSwiftUI_EmitsNativeHelpersAndManagedMethods()
     {
         var themeInfos = new List<ThemeBridgeEmitter.ThemeBridgeInfo>
         {
@@ -1299,24 +1120,6 @@ public class ThemeBridgeEmitterTests : IDisposable
         // Both font constructor styles
         Assert.Contains("let font: SwiftUI.Font", swiftContent);
         Assert.Contains("let font: UIFont", swiftContent);
-    }
-
-    [Fact]
-    public void EmitThemeBridge_MixedUIKitSwiftUI_CSharp_AllMethodsPresent()
-    {
-        var themeInfos = new List<ThemeBridgeEmitter.ThemeBridgeInfo>
-        {
-            new("MyTheme", "TestModule", "shared", new List<ThemeBridgeEmitter.ThemeProperty>
-            {
-                new("primaryColor", ThemeBridgeEmitter.ThemePropertyKind.UIKitColor),
-                new("loadingFont", ThemeBridgeEmitter.ThemePropertyKind.UIKitFont),
-                new("alertColor", ThemeBridgeEmitter.ThemePropertyKind.Color),
-                new("alertFont", ThemeBridgeEmitter.ThemePropertyKind.Font),
-            })
-        };
-
-        ThemeBridgeEmitter.EmitThemeBridge(_tempDir, "TestModule", "TestModule", themeInfos,
-            viewBridgeExists: false, NullLogger.Instance);
 
         var content = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
 
@@ -1386,111 +1189,6 @@ public class ThemeBridgeEmitterTests : IDisposable
         Assert.Contains("let uiColor = UIColor(MyTheme.shared.alertColor)", content);
         Assert.Contains("uiColor.getRed(&r, green: &g, blue: &b, alpha: &a)", content);
         Assert.Contains("rOut.pointee = Swift.Double(r)", content);
-    }
-
-    [Fact]
-    public void EmitThemeBridge_Swift_ColorGetters_UIKit()
-    {
-        var themeInfos = new List<ThemeBridgeEmitter.ThemeBridgeInfo>
-        {
-            new("MyTheme", "TestModule", "shared", new List<ThemeBridgeEmitter.ThemeProperty>
-            {
-                new("primaryColor", ThemeBridgeEmitter.ThemePropertyKind.UIKitColor),
-            })
-        };
-
-        ThemeBridgeEmitter.EmitThemeBridge(_tempDir, "TestModule", "TestModule", themeInfos,
-            viewBridgeExists: false, NullLogger.Instance);
-
-        var content = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
-
-        Assert.Contains("@_cdecl(\"SBW_MyTheme_get_primaryColor\")", content);
-        // UIColor getter reads RGBA directly (no UIColor conversion)
-        Assert.Contains("MyTheme.shared.primaryColor.getRed(&r, green: &g, blue: &b, alpha: &a)", content);
-        Assert.DoesNotContain("let uiColor = UIColor(MyTheme.shared.primaryColor)", content);
-    }
-
-    [Fact]
-    public void EmitThemeBridge_Swift_NoGetters_ForFontOnly()
-    {
-        var themeInfos = new List<ThemeBridgeEmitter.ThemeBridgeInfo>
-        {
-            new("MyTheme", "TestModule", "shared", new List<ThemeBridgeEmitter.ThemeProperty>
-            {
-                new("titleFont", ThemeBridgeEmitter.ThemePropertyKind.Font),
-            })
-        };
-
-        ThemeBridgeEmitter.EmitThemeBridge(_tempDir, "TestModule", "TestModule", themeInfos,
-            viewBridgeExists: false, NullLogger.Instance);
-
-        var content = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
-
-        // No getter section for font-only themes
-        Assert.DoesNotContain("theme getters", content);
-        Assert.DoesNotContain("_get_", content);
-    }
-
-    [Fact]
-    public void EmitThemeBridge_CSharp_ColorGetterMethod()
-    {
-        var themeInfos = new List<ThemeBridgeEmitter.ThemeBridgeInfo>
-        {
-            new("MyTheme", "TestModule", "shared", new List<ThemeBridgeEmitter.ThemeProperty>
-            {
-                new("alertColor", ThemeBridgeEmitter.ThemePropertyKind.Color),
-            })
-        };
-
-        ThemeBridgeEmitter.EmitThemeBridge(_tempDir, "TestModule", "TestModule", themeInfos,
-            viewBridgeExists: false, NullLogger.Instance);
-
-        var content = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-
-        Assert.Contains("public static unsafe Swift.SwiftColor GetAlertColor()", content);
-        Assert.Contains("ThemeBridgeNativeMethods.SBW_MyTheme_get_alertColor(&r, &g, &b, &a)", content);
-        Assert.Contains("return new Swift.SwiftColor(r, g, b, a)", content);
-    }
-
-    [Fact]
-    public void EmitThemeBridge_CSharp_GetterPInvoke()
-    {
-        var themeInfos = new List<ThemeBridgeEmitter.ThemeBridgeInfo>
-        {
-            new("MyTheme", "TestModule", "shared", new List<ThemeBridgeEmitter.ThemeProperty>
-            {
-                new("alertColor", ThemeBridgeEmitter.ThemePropertyKind.Color),
-            })
-        };
-
-        ThemeBridgeEmitter.EmitThemeBridge(_tempDir, "TestModule", "TestModule", themeInfos,
-            viewBridgeExists: false, NullLogger.Instance);
-
-        var content = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-
-        Assert.Contains("EntryPoint = \"SBW_MyTheme_get_alertColor\"", content);
-        Assert.Contains("double* r, double* g, double* b, double* a", content);
-        Assert.Contains("LibraryImport(", content);
-    }
-
-    [Fact]
-    public void EmitThemeBridge_CSharp_NoGetterForFont()
-    {
-        var themeInfos = new List<ThemeBridgeEmitter.ThemeBridgeInfo>
-        {
-            new("MyTheme", "TestModule", "shared", new List<ThemeBridgeEmitter.ThemeProperty>
-            {
-                new("titleFont", ThemeBridgeEmitter.ThemePropertyKind.Font),
-            })
-        };
-
-        ThemeBridgeEmitter.EmitThemeBridge(_tempDir, "TestModule", "TestModule", themeInfos,
-            viewBridgeExists: false, NullLogger.Instance);
-
-        var content = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-
-        Assert.DoesNotContain("GetTitleFont", content);
-        Assert.DoesNotContain("_get_titleFont", content);
     }
 
     [Fact]

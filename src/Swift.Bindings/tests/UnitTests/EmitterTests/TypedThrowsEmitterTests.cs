@@ -15,7 +15,7 @@ public class TypedThrowsEmitterTests
     #region Sync Typed Throws
 
     [Fact]
-    public void SyncMethod_WithTypedThrows_EmitsSwiftExceptionGeneric()
+    public void SyncMethod_WithTypedThrows_ExtractsTypedErrorAndReleasesOriginal()
     {
         var (csOutput, swiftOutput) = GenerateThrowingMethod(
             isAsync: false,
@@ -30,6 +30,12 @@ public class TypedThrowsEmitterTests
         Assert.Contains("SBW_Free(_typedErrorPtr)", csOutput);
         Assert.Contains("_typedError, _errorMessage", csOutput);
         Assert.Contains("_typedErrorPtr != IntPtr.Zero", csOutput);
+
+        // SBW_ReleaseError must be in the outermost finally (not alongside SBW_Free)
+        // for guaranteed release on all paths
+        Assert.Contains("SBW_ReleaseError(_errorPtr)", csOutput);
+        // The typed path should NOT have SBW_ReleaseError in the same finally as SBW_Free(_descPtr)
+        Assert.DoesNotContain("SBW_Free(_descPtr);\n                    SBW_ReleaseError", csOutput);
 
         // Swift side: typed error extractor function
         Assert.Contains("SBW_ExtractTypedError_", swiftOutput);
@@ -64,21 +70,6 @@ public class TypedThrowsEmitterTests
         // Falls back to untyped SwiftMarshal.ThrowSwiftError (no typed extraction)
         Assert.Contains("SwiftMarshal.ThrowSwiftError", csOutput);
         Assert.DoesNotContain("SwiftException<", csOutput);
-    }
-
-    [Fact]
-    public void SyncMethod_WithTypedThrows_EmitsReleaseInOuterFinally()
-    {
-        var (csOutput, _) = GenerateThrowingMethod(
-            isAsync: false,
-            hasTypedThrows: true,
-            errorTypeName: "TestModule.ParseError");
-
-        // SBW_ReleaseError must be in the outermost finally (not alongside SBW_Free)
-        // for guaranteed release on all paths
-        Assert.Contains("SBW_ReleaseError(_errorPtr)", csOutput);
-        // The typed path should NOT have SBW_ReleaseError in the same finally as SBW_Free(_descPtr)
-        Assert.DoesNotContain("SBW_Free(_descPtr);\n                    SBW_ReleaseError", csOutput);
     }
 
     #endregion

@@ -26,15 +26,17 @@ public class NamespaceFacadeEmitterTests
     #region Positive — emitted shape
 
     [Fact]
-    public void Emit_StructFacade_WritesStaticClassNotNamespace()
+    public void Emit_StructFacade_ProducesBalancedStaticClass()
     {
         var nested = CreateNestedStruct("Inner");
-        var facade = CreateStruct("DocScanSDK", nestedTypes: new[] { nested });
+        var facade = CreateStruct("StaticConstants", nestedTypes: new[] { nested });
 
         var output = EmitToString(facade);
 
-        Assert.Contains("public static partial class DocScanSDK", output);
-        Assert.DoesNotContain("namespace DocScanSDK", output);
+        Assert.Contains("public static partial class StaticConstants", output);
+        Assert.DoesNotContain("namespace StaticConstants", output);
+        Assert.Equal(1, EmitterTestHelpers.CountOccurrences(output, "{"));
+        Assert.Equal(1, EmitterTestHelpers.CountOccurrences(output, "}"));
     }
 
     [Fact]
@@ -63,20 +65,6 @@ public class NamespaceFacadeEmitterTests
     }
 
     [Fact]
-    public void Emit_OpensAndClosesBraces()
-    {
-        var nested = CreateNestedStruct("Inner");
-        var facade = CreateStruct("Constants", nestedTypes: new[] { nested });
-
-        var output = EmitToString(facade);
-
-        // One open brace, one close brace at the facade scope. The body is
-        // empty because the test recurse callback is a no-op.
-        Assert.Equal(1, EmitterTestHelpers.CountOccurrences(output, "{"));
-        Assert.Equal(1, EmitterTestHelpers.CountOccurrences(output, "}"));
-    }
-
-    [Fact]
     public void Emit_PassesNestedTypesToRecurseCallback()
     {
         var inner1 = CreateNestedStruct("Inner1");
@@ -89,47 +77,6 @@ public class NamespaceFacadeEmitterTests
         Assert.Equal(2, recursedDecls.Count);
         Assert.Contains(inner1, recursedDecls);
         Assert.Contains(inner2, recursedDecls);
-    }
-
-    #endregion
-
-    #region Negative — facade gate honored
-
-    [Fact]
-    public void Gate_StructWithStoredProperty_IsNotFacade()
-    {
-        // Belt-and-suspenders on top of NamespaceFacadeDetectorTests: a
-        // struct with a stored property carries runtime semantics and must
-        // route through the normal struct handler (which emits `partial
-        // class HasField`), never the namespace-lift path. Locks the
-        // call-site gate in IHandler.cs so a future refactor that drops
-        // the `IsNamespaceFacade` predicate can't accidentally namespace-ify
-        // a real struct.
-        var nested = CreateNestedStruct("Inner");
-        var facade = CreateStruct("HasField",
-            nestedTypes: new[] { nested },
-            properties: new[] { CreateProperty("count", isStatic: false, hasStorage: true) });
-
-        Assert.False(NamespaceFacadeDetector.IsNamespaceFacade(facade));
-    }
-
-    [Fact]
-    public void Gate_EnumWithCase_IsNotFacade()
-    {
-        // An enum with even one case carries runtime semantics (the case
-        // payload, the discriminator). The namespace lift is only valid for
-        // the caseless `enum Foo { struct Bar { ... } }` idiom.
-        var nested = CreateNestedStruct("Inner");
-        var facade = CreateEnum("HasCases", nestedTypes: new[] { nested });
-        facade.Cases.Add(new EnumCaseDecl
-        {
-            Name = "first",
-            MangledName = "$sTestModule8HasCasesO5firstyA2CmF",
-            ParentDecl = null,
-            ModuleDecl = null,
-        });
-
-        Assert.False(NamespaceFacadeDetector.IsNamespaceFacade(facade));
     }
 
     #endregion

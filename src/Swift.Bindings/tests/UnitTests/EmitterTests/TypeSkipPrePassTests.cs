@@ -10,43 +10,16 @@ namespace BindingsGeneration.Tests;
 
 public class TypeSkipPrePassTests
 {
-    [Fact]
-    public void Run_GenericParentWithSwiftUIConstraint_MarksSelfAndNestedAsSkipped()
-    {
-        // Regression: before the propagation fix the pre-pass only recorded
-        // the top-level generic type. A signature referencing Parent.Nested (e.g. a
-        // typealias or enum case) therefore passed the member gate because
-        // ReportCollector.IsTypeSkipped("Module.Parent.Nested") returned false — the
-        // nested type was never marked. The fix walks descendants and records each
-        // with SkipReason.AncestorSkipped when an ancestor was skipped.
-        var moduleDecl = BuildModuleWithSwiftUIConstrainedGenericAndNested();
-
-        ReportCollector.Start(moduleDecl);
-        try
-        {
-            TypeSkipPrePass.Run(moduleDecl, new EmptyTypeDatabase());
-
-            Assert.True(
-                ReportCollector.IsTypeSkipped("TestModule.Parent"),
-                "Generic parent with SwiftUI constraint must be skipped");
-            Assert.True(
-                ReportCollector.IsTypeSkipped("TestModule.Parent.Nested"),
-                "Nested type must be marked skipped because its ancestor is skipped");
-        }
-        finally
-        {
-            ReportCollector.Reset();
-        }
-    }
-
-    [Fact]
-    public void Run_GenericParentWithSwiftUICoreConstraint_MarksAsSwiftUIConstraint()
+    [Theory]
+    [InlineData("SwiftUI.View")]
+    [InlineData("SwiftUICore.View")]
+    public void Run_GenericViewConstraint_SkipsParentAndDescendants(string viewProtocol)
     {
         // SwiftUICore is the internal split-out of SwiftUI in newer SDKs. It must be
         // suppressed identically — same skip reason, same propagation behavior — so
         // that downstream gates and the suppressed-symbol inventory don't see drift between
         // SwiftUI.View and SwiftUICore.View.
-        var moduleDecl = BuildModuleWithSwiftUIConstrainedGenericAndNested("SwiftUICore.View");
+        var moduleDecl = BuildModuleWithSwiftUIConstrainedGenericAndNested(viewProtocol);
 
         ReportCollector.Start(moduleDecl);
         try

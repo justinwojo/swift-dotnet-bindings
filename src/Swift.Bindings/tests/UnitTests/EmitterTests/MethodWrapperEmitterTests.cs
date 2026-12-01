@@ -57,7 +57,7 @@ public class MethodWrapperEmitterTests
     }
 
     [Fact]
-    public void ShouldEmitWrapper_GenericClassParent_ConcreteMethod_ReturnsTrue()
+    public void GenericClass_ConcreteMethodWrapsWithoutStaticDispatch()
     {
         var (moduleDecl, typeDb) = CreateTestEnvironment("GenericBox");
         typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
@@ -71,6 +71,8 @@ public class MethodWrapperEmitterTests
         var env = new MethodEnvironment(method, typeDb);
 
         Assert.True(MethodWrapperEmitter.ShouldEmitWrapper(env));
+
+        Assert.False(MethodWrapperEmitter.NeedsGenericStaticDispatch(env, parentDecl));
     }
 
     [Fact]
@@ -350,24 +352,6 @@ public class MethodWrapperEmitterTests
     }
 
     [Fact]
-    public void NeedsGenericStaticDispatch_GenericClassConcreteMethod_ReturnsFalse()
-    {
-        // Generic class with concrete-signature method uses existing instance dispatch
-        var (moduleDecl, typeDb) = CreateTestEnvironment("GenericBox");
-        typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
-
-        var parentDecl = CreateClassDecl("GenericBox", moduleDecl);
-        parentDecl.GenericParameters = new List<GenericArgumentDecl>
-        {
-            new("τ_0_0", "T", new List<GenericParameterConformance>(), new List<GenericParameterConformance>())
-        };
-        var method = CreateMethod("doWork", parentDecl, moduleDecl);
-        var env = new MethodEnvironment(method, typeDb);
-
-        Assert.False(MethodWrapperEmitter.NeedsGenericStaticDispatch(env, parentDecl));
-    }
-
-    [Fact]
     public void ShouldEmitWrapper_GenericClassParent_AssociatedTypeParam_ReturnsFalse()
     {
         // Associated type reference τ_0_0.Element references parent's generic param → can't erase
@@ -580,7 +564,7 @@ public class MethodWrapperEmitterTests
     }
 
     [Fact]
-    public void ShouldEmitWrapper_ResultParam_NowSupported()
+    public void ShouldEmitWrapper_AcceptsResultParameter()
     {
         // Result<T,E> now supported — passes through via UnsafeRawPointer transport
         var (moduleDecl, typeDb) = CreateTestEnvironment("MyType");
@@ -1705,21 +1689,6 @@ public class MethodWrapperEmitterTests
     }
 
     [Fact]
-    public void ShouldEmitWrapper_DynamicSelfReturn_ClassParent_ReturnsTrue()
-    {
-        // DynamicSelf (Self) on class parents resolves to class type — returned as class pointer
-        var (moduleDecl, typeDb) = CreateTestEnvironment("MyType");
-        typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
-
-        var parentDecl = CreateClassDecl("MyType", moduleDecl);
-        var selfReturn = new NamedTypeSpec("Self");
-        var method = CreateMethodWithReturn("configure", selfReturn, parentDecl, moduleDecl);
-        var env = new MethodEnvironment(method, typeDb);
-
-        Assert.True(MethodWrapperEmitter.ShouldEmitWrapper(env));
-    }
-
-    [Fact]
     public void ShouldEmitWrapper_DynamicSelfReturn_StructParent_ReturnsFalse()
     {
         // DynamicSelf (Self) on struct parents blocked — Unmanaged requires class type
@@ -1766,6 +1735,8 @@ public class MethodWrapperEmitterTests
             "configure",
             new NamedTypeSpec("Self"),
             isClass: true);
+
+        Assert.True(MethodWrapperEmitter.ShouldEmitWrapper(env));
 
         MethodWrapperEmitter.EmitSwiftMethodWrapper(swiftWriter, env, ctx);
 
@@ -1956,7 +1927,7 @@ public class MethodWrapperEmitterTests
     }
 
     [Fact]
-    public void EmitSwiftMethodWrapper_IndirectResult_WritesToResultPtr()
+    public void EmitSwiftMethodWrapper_InitializesIndirectResultWithConcreteType()
     {
         var (moduleDecl, typeDb) = CreateTestEnvironmentWithExtraTypes("MyType",
             ("TestModule.BigStruct", TypeRecordFlags.None, TypeRecordKind.Struct));
@@ -1977,8 +1948,12 @@ public class MethodWrapperEmitterTests
         MethodWrapperEmitter.EmitSwiftMethodWrapper(swiftWriter, env, ctx);
 
         var output = sw.ToString();
+
         Assert.Contains("_ resultPtr: Swift.UnsafeMutableRawPointer", output);
         Assert.Contains("initializeMemory", output);
+
+        Assert.Contains("TestModule.BigStruct.self", output);
+        Assert.DoesNotContain("(TestModule.BigStruct).self", output);
     }
 
     [Fact]
@@ -3579,23 +3554,6 @@ public class MethodWrapperEmitterTests
     }
 
     [Fact]
-    public void ShouldEmitWrapper_ResultParam_ReturnsTrue()
-    {
-        // Result<T,E> now supported — passes through via UnsafeRawPointer transport
-        var (moduleDecl, typeDb) = CreateTestEnvironment("MyType");
-        typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
-
-        var parentDecl = CreateClassDecl("MyType", moduleDecl);
-        var resultSpec = new NamedTypeSpec("Swift.Result");
-        resultSpec.GenericParameters.Add(new NamedTypeSpec("Swift.Int"));
-        resultSpec.GenericParameters.Add(new NamedTypeSpec("Swift.Error"));
-        var method = CreateMethodWithParam("doWork", resultSpec, "result", parentDecl, moduleDecl);
-        var env = new MethodEnvironment(method, typeDb);
-
-        Assert.True(MethodWrapperEmitter.ShouldEmitWrapper(env));
-    }
-
-    [Fact]
     public void IsSupportedCollectionType_Array_ReturnsTrue()
     {
         var arraySpec = new NamedTypeSpec("Swift.Array");
@@ -3847,34 +3805,6 @@ public class MethodWrapperEmitterTests
         var output = sw.ToString();
         // Single protocol existentials also use parenthesized form
         Assert.Contains("(any TestModule.Updatable).self", output);
-    }
-
-    [Fact]
-    public void EmitSwiftMethodWrapper_ConcreteReturn_NoParenthesization()
-    {
-        // Concrete (non-existential) return types should NOT be parenthesized.
-        var (moduleDecl, typeDb) = CreateTestEnvironmentWithExtraTypes("MyType",
-            ("TestModule.BigStruct", TypeRecordFlags.None, TypeRecordKind.Struct));
-        typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
-
-        var parentDecl = CreateClassDecl("MyType", moduleDecl);
-        var method = CreateMethodWithReturn("getBigStruct", new NamedTypeSpec("TestModule.BigStruct"), parentDecl, moduleDecl);
-
-        method.UsesCdeclMethodWrapper = true;
-        method.UsesWrapperLibrary = true;
-
-        var env = new MethodEnvironment(method, typeDb);
-        env.PromoteSymbol("SBW_TestModule_MyType_getBigStruct_abc12345");
-        var ctx = new ModuleEmissionContext();
-        var sw = new StringWriter();
-        var swiftWriter = new SwiftWriter(sw);
-
-        MethodWrapperEmitter.EmitSwiftMethodWrapper(swiftWriter, env, ctx);
-
-        var output = sw.ToString();
-        // Concrete types use direct .self without parentheses
-        Assert.Contains("TestModule.BigStruct.self", output);
-        Assert.DoesNotContain("(TestModule.BigStruct).self", output);
     }
 
     /// <summary>
@@ -5086,26 +5016,6 @@ public class MethodWrapperEmitterTests
     // alongside the existing `Optional<Any>` / `Optional<Self>` exceptions.
 
     [Fact]
-    public void ShouldEmitWrapper_GenericClass_OptionalGenericReturn_ReturnsTrue()
-    {
-        var (moduleDecl, typeDb) = CreateTestEnvironment("Mapper");
-        typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
-
-        var parentDecl = CreateClassDecl("Mapper", moduleDecl);
-        parentDecl.GenericParameters = new List<GenericArgumentDecl>
-        {
-            new("τ_0_0", "N", new List<GenericParameterConformance>(), new List<GenericParameterConformance>())
-        };
-
-        var optionalReturn = new NamedTypeSpec("Swift.Optional");
-        optionalReturn.GenericParameters.Add(new NamedTypeSpec("τ_0_0"));
-        var method = CreateMethodWithReturn("map", optionalReturn, parentDecl, moduleDecl);
-        var env = new MethodEnvironment(method, typeDb);
-
-        Assert.True(MethodWrapperEmitter.ShouldEmitWrapper(env));
-    }
-
-    [Fact]
     public void EmitSwiftMethodWrapper_GenericClass_OptionalGenericReturn_EmitsOptionalNTyped()
     {
         var (moduleDecl, typeDb) = CreateTestEnvironment("Mapper");
@@ -5120,6 +5030,9 @@ public class MethodWrapperEmitterTests
         var optionalReturn = new NamedTypeSpec("Swift.Optional");
         optionalReturn.GenericParameters.Add(new NamedTypeSpec("τ_0_0"));
         var method = CreateMethodWithReturn("map", optionalReturn, parentDecl, moduleDecl);
+
+        Assert.True(MethodWrapperEmitter.ShouldEmitWrapper(new MethodEnvironment(method, typeDb)));
+
         method.UsesCdeclMethodWrapper = true;
         method.UsesWrapperLibrary = true;
         method.UsesFreeFunctionWrapper = true;

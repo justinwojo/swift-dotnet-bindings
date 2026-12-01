@@ -32,7 +32,7 @@ public class ProtocolExtensionOptionalClosureParamTests
     private static readonly ILogger Logger = NullLogger.Instance;
 
     [Fact]
-    public void OptionalClosureParam_MethodNotInjected()
+    public void OptionalClosureParam_RefusesManagedMemberAndSwiftWrapper()
     {
         var (moduleDecl, conformingType, typeDatabase) = CreateSetup("TestModule", "MyClass", "TestProtocol");
         var extMethods = CreateExtensionMethodDict("TestModule.TestProtocol",
@@ -43,24 +43,7 @@ public class ProtocolExtensionOptionalClosureParamTests
         ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
 
         Assert.Empty(conformingType.Methods);
-    }
-
-    [Fact]
-    public void OptionalClosureParam_NoSwiftWrapperEmitted()
-    {
-        // The wrapper plane matters independently of the injected member: a wrapper rendered here
-        // would claim the @_cdecl symbol the (absent) C# side would never call with a matching
-        // signature.
-        var (moduleDecl, conformingType, typeDatabase) = CreateSetup("TestModule", "MyClass", "TestProtocol");
-        var extMethods = CreateExtensionMethodDict("TestModule.TestProtocol",
-            CreateExtMethod("notify",
-                "public func notify(_ callback: Swift.Optional<(TestModule.MyClass) -> ()>, trailing: Swift.Int32)"));
-
-        var ctx = new ModuleEmissionContext();
-        ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
-
-        var wrapperLines = string.Join("\n", ctx.ProtocolExtSwiftWrapperLines);
-        Assert.DoesNotContain("notify", wrapperLines);
+        Assert.DoesNotContain("notify", string.Join("\n", ctx.ProtocolExtSwiftWrapperLines));
     }
 
     [Fact]

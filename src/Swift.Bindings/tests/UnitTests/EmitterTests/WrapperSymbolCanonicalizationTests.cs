@@ -81,7 +81,7 @@ public class WrapperSymbolCanonicalizationTests
     }
 
     [Fact]
-    public void DifferentTypesSameMethodName_DontCollide()
+    public void SeparateTypesAndConcreteExtensionsKeepDistinctSymbols()
     {
         // Two distinct conforming classes (ClassA, ClassB) both inherit a protocol extension
         // method "ping". The protocol-extension emitter produces one wrapper per conforming
@@ -92,6 +92,15 @@ public class WrapperSymbolCanonicalizationTests
         Assert.True(ctx.TryClaimWrapperSymbol("ClassA", "ping", "$s_pingA", "SBW_ClassA_ping"));
         Assert.True(ctx.TryClaimWrapperSymbol("ClassB", "ping", "$s_pingB", "SBW_ClassB_ping"),
             "Distinct conforming types must remain distinct structural identities");
+
+        Assert.True(ctx.TryClaimWrapperSymbol("Container<Int32>", "first",
+            "ConstrainedExtension::Container<Int32>::first",
+            "SBW_CEGet_TestModule_Container_Int32_first"));
+
+        Assert.True(ctx.TryClaimWrapperSymbol("Container<String>", "first",
+            "ConstrainedExtension::Container<String>::first",
+            "SBW_CEGet_TestModule_Container_String_first"),
+            "Distinct concretizations of the same constrained-extension parent must produce distinct identities");
     }
 
     [Fact]
@@ -282,24 +291,6 @@ public class WrapperSymbolCanonicalizationTests
             "MetatypeArrayBridge structural claim must also register the surviving symbol in the unified registry");
         Assert.False(ctx.TryClaimWrapperSymbol(typeName, methodName, sourceKey, symbol),
             "Repeat metatype-array-bridge claim for the same normalized method must be rejected");
-    }
-
-    [Fact]
-    public void ConstrainedExtension_PropertyGetters_OnDifferentConcretizations_StayDistinct()
-    {
-        // ConstrainedExtensionEmitter materialises one wrapper per (parent, concrete)
-        // pair: SBW_CEGet_<Module>_<Parent>_<Concrete>_<property>. Two concretizations
-        // of the same generic parent must not collide on the structural identity.
-        var ctx = new ModuleEmissionContext();
-
-        Assert.True(ctx.TryClaimWrapperSymbol("Container<Int32>", "first",
-            "ConstrainedExtension::Container<Int32>::first",
-            "SBW_CEGet_TestModule_Container_Int32_first"));
-
-        Assert.True(ctx.TryClaimWrapperSymbol("Container<String>", "first",
-            "ConstrainedExtension::Container<String>::first",
-            "SBW_CEGet_TestModule_Container_String_first"),
-            "Distinct concretizations of the same constrained-extension parent must produce distinct identities");
     }
 
     [Fact]

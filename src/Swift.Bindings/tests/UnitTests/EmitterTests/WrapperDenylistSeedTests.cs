@@ -296,7 +296,7 @@ public class WrapperDenylistSeedTests : IDisposable
     /// fixture, not asserted by inspection.
     /// </remarks>
     [Fact]
-    public void Build_SeedsTheContainmentLoop_ToWithdrawTheDeniedUnitsHonestly()
+    public void Build_WithdrawsDeniedUnitsFromTheApiAndNamesThemInTheReport()
     {
         var methodUnit = RecoveryUnitId.Create(
             DeclIdFactory.ForMethod(RegistryMethod("register", "third")), RecoveryScope.LeafApi);
@@ -304,8 +304,8 @@ public class WrapperDenylistSeedTests : IDisposable
             DeclIdFactory.ForProperty(RegistryProperty("name")));
         var denylist = new HashSet<RecoveryUnitId> { methodUnit, propertyUnit };
 
-        var seeded = Render(WrapperDenylistSeed.Build(denylist));
-        var clean = Render(seed: null);
+        var (seeded, report) = Render(WrapperDenylistSeed.Build(denylist));
+        var (clean, _) = Render(seed: null);
 
         // Each denied unit reaches the consumer-facing tombstone under its OWN identity — not one
         // generic withdrawal comment standing in for both.
@@ -325,30 +325,6 @@ public class WrapperDenylistSeedTests : IDisposable
         // in both renders. If the seed had shifted or dropped surrounding surface, this would move.
         Assert.True(MemberCount(clean, "Count") > 0, "fixture emitted no Count member, so its survival proves nothing");
         Assert.Equal(MemberCount(clean, "Count"), MemberCount(seeded, "Count"));
-    }
-
-    /// <summary>
-    /// The same seed must also reach the machine-readable side of the contract: a withdrawn unit is a
-    /// NAMED row in the binding report, not merely a comment in the generated source and a count in the
-    /// log. That row is what a consumer reads to learn which member they lost and why, and what the
-    /// resilience gates assert against — so it must carry the member's own identity, the withdrawal
-    /// wording, and the plane that withdrew it.
-    /// </summary>
-    /// <remarks>
-    /// Both a leaf method and an accessor group are denied, because they take different recording paths
-    /// (the member-validation pipeline versus the property gate) and only asserting one would leave the
-    /// other free to regress to a silent drop.
-    /// </remarks>
-    [Fact]
-    public void Build_SeedsTheContainmentLoop_ToRecordEachWithdrawalAsANamedSkipRow()
-    {
-        var methodUnit = RecoveryUnitId.Create(
-            DeclIdFactory.ForMethod(RegistryMethod("register", "third")), RecoveryScope.LeafApi);
-        var propertyUnit = RecoveryUnitId.ForAccessorGroup(
-            DeclIdFactory.ForProperty(RegistryProperty("name")));
-
-        var report = RenderForReport(
-            WrapperDenylistSeed.Build(new HashSet<RecoveryUnitId> { methodUnit, propertyUnit }));
 
         Assert.NotNull(report);
         var withdrawn = report!.SkippedItems
@@ -399,8 +375,8 @@ public class WrapperDenylistSeedTests : IDisposable
             DeclIdFactory.ForMethod(RegistryMethod("enroll", "tag")), RecoveryScope.LeafApi);
         var seed = WrapperDenylistSeed.Build(new HashSet<RecoveryUnitId> { enrollUnit });
 
-        var clean = Render(seed: null, asyncLibraryName: wrapperLibrary);
-        var seeded = Render(seed, asyncLibraryName: wrapperLibrary);
+        var (clean, _) = Render(seed: null, asyncLibraryName: wrapperLibrary);
+        var (seeded, report) = Render(seed, asyncLibraryName: wrapperLibrary);
 
         // The fixture really does put more than one Enroll shape in a clean render, so "zero" below
         // is a withdrawal of every route to the member rather than of the only one there ever was.
@@ -410,7 +386,6 @@ public class WrapperDenylistSeedTests : IDisposable
 
         Assert.Equal(0, MemberCount(seeded, "Enroll"));
 
-        var report = RenderForReport(seed, asyncLibraryName: wrapperLibrary);
         Assert.NotNull(report);
         var row = Assert.Single(
             report!.SkippedItems,
@@ -479,16 +454,8 @@ public class WrapperDenylistSeedTests : IDisposable
         return registry.Properties.Single(p => p.Name == name);
     }
 
-    /// <summary>
-    /// Renders the shared fixture through the real containment loop and returns the concatenated C#
-    /// output. A null <paramref name="seed"/> is a clean render (the sibling-survival baseline).
-    ///
-    /// <para><paramref name="asyncLibraryName"/> puts the render in XCFramework generation mode — the
-    /// mode where members are wrapper-carried. It is not cosmetic: <c>WrapperValidation</c> answers
-    /// <c>CannotWrap</c> for every member off that mode, so a Direct-mode render never reaches the
-    /// wrapper-required arm a test about wrapper emission means to exercise.</para>
-    /// </summary>
-    private string Render(EmitterPoisonList? seed, string? asyncLibraryName = null)
+    // An async library selects XCFramework mode, which reaches wrapper-required admission.
+    private (string CSharp, BindingReport? Report) Render(EmitterPoisonList? seed, string? asyncLibraryName = null)
     {
         var scratch = NewScratchDir();
         var module = FixtureModuleFactory.BuildModule("ContainmentFixture");
@@ -505,42 +472,11 @@ public class WrapperDenylistSeedTests : IDisposable
                 NullLogger.Instance,
                 newEmitter: () => new StringEmitter(scratch, typeDatabase, new NullLoggerFactory()),
                 seed: seed);
-        }
-        finally
-        {
-            ReportCollector.Complete();
-            ReportCollector.Reset();
-        }
-
-        return string.Concat(ReadOutput(scratch)
-            .Where(f => f.Key.EndsWith(".cs", StringComparison.Ordinal))
-            .Select(f => f.Value));
-    }
-
-    /// <summary>
-    /// Renders the shared fixture through the real containment loop under <paramref name="seed"/> and
-    /// returns the completed binding report — the same object <c>Program</c> projects into
-    /// <c>binding-report.json</c>. The generated C# is discarded; <see cref="Render"/> is the view for
-    /// that side.
-    /// </summary>
-    private BindingReport? RenderForReport(EmitterPoisonList seed, string? asyncLibraryName = null)
-    {
-        var scratch = NewScratchDir();
-        var module = FixtureModuleFactory.BuildModule("ContainmentFixture");
-        var typeDatabase = FixtureModuleFactory.BuildTypeDatabase(module);
-        typeDatabase.AsyncLibraryName = asyncLibraryName;
-
-        ReportCollector.Reset();
-        try
-        {
-            ContainedModuleEmission.Run(
-                module,
-                new ModuleEmissionContext(),
-                typeDatabase,
-                NullLogger.Instance,
-                newEmitter: () => new StringEmitter(scratch, typeDatabase, new NullLoggerFactory()),
-                seed: seed);
-            return ReportCollector.Complete();
+            var report = ReportCollector.Complete();
+            var csharp = string.Concat(ReadOutput(scratch)
+                .Where(f => f.Key.EndsWith(".cs", StringComparison.Ordinal))
+                .Select(f => f.Value));
+            return (csharp, report);
         }
         finally
         {

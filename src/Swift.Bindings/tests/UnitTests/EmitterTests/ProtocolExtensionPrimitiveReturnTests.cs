@@ -19,56 +19,23 @@ public class ProtocolExtensionPrimitiveReturnTests
 {
     private static readonly ILogger Logger = NullLogger.Instance;
 
-    // ─── Int return injected ───────────────────────────────────────────
-
-    [Fact]
-    public void PrimitiveReturn_Int_MethodInjected()
+    [Theory]
+    [InlineData("count", "Swift.Int")]
+    [InlineData("isValid", "Swift.Bool")]
+    public void PrimitiveReturn_InjectsMethodAndReturnsThePrimitiveDirectly(string name, string swiftType)
     {
         var (moduleDecl, conformingType, typeDatabase) = CreateSetup("TestModule", "MyClass", "TestProtocol");
         var extMethods = CreateExtensionMethodDict("TestModule.TestProtocol",
-            CreateExtMethod("count", "public func count() -> Swift.Int"));
+            CreateExtMethod(name, $"public func {name}() -> {swiftType}"));
 
-        var ctx = new ModuleEmissionContext();
-        ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
+        var context = new ModuleEmissionContext();
+        ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, context);
 
-        Assert.Single(conformingType.Methods);
-        Assert.Equal("count", conformingType.Methods[0].Name);
-    }
-
-    // ─── Bool return injected ──────────────────────────────────────────
-
-    [Fact]
-    public void PrimitiveReturn_Bool_MethodInjected()
-    {
-        var (moduleDecl, conformingType, typeDatabase) = CreateSetup("TestModule", "MyClass", "TestProtocol");
-        var extMethods = CreateExtensionMethodDict("TestModule.TestProtocol",
-            CreateExtMethod("isValid", "public func isValid() -> Swift.Bool"));
-
-        var ctx = new ModuleEmissionContext();
-        ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
-
-        Assert.Single(conformingType.Methods);
-        Assert.Equal("isValid", conformingType.Methods[0].Name);
-    }
-
-    // ─── Swift wrapper renders primitive directly ──────────────────────
-
-    [Fact]
-    public void PrimitiveReturn_SwiftWrapper_RendersDirectReturn()
-    {
-        var (moduleDecl, conformingType, typeDatabase) = CreateSetup("TestModule", "MyClass", "TestProtocol");
-        var extMethods = CreateExtensionMethodDict("TestModule.TestProtocol",
-            CreateExtMethod("count", "public func count() -> Swift.Int"));
-
-        var ctx = new ModuleEmissionContext();
-        ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
-
-        var wrapperLines = string.Join("\n", ctx.ProtocolExtSwiftWrapperLines);
-        // Primitive return: should NOT use UnsafeMutableRawPointer or Unmanaged
-        Assert.DoesNotContain("-> Swift.UnsafeMutableRawPointer", wrapperLines);
-        Assert.DoesNotContain("Unmanaged.passRetained", wrapperLines);
-        // Should use direct return with Int type
-        Assert.Contains("-> Swift.Int", wrapperLines);
-        Assert.Contains("return instance.count()", wrapperLines);
+        Assert.Equal(name, Assert.Single(conformingType.Methods).Name);
+        var wrapper = string.Join("\n", context.ProtocolExtSwiftWrapperLines);
+        Assert.DoesNotContain("-> Swift.UnsafeMutableRawPointer", wrapper);
+        Assert.DoesNotContain("Unmanaged.passRetained", wrapper);
+        Assert.Contains($"-> {swiftType}", wrapper);
+        Assert.Contains($"return instance.{name}()", wrapper);
     }
 }

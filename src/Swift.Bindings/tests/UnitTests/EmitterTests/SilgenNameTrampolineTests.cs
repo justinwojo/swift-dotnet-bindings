@@ -303,7 +303,7 @@ public class SilgenNameTrampolineTests
     #region Closure Wrapper @_cdecl Conversion Tests
 
     [Fact]
-    public void ClosureWithCdeclWrapper_PrimitiveParam_UsesCdecl()
+    public void ClosureWithCdeclWrapper_PrimitiveParam_UsesCdeclOnBothPlanes()
     {
         // When AsyncLibraryName is set, closures go through the STANDARD method wrapper
         // path (ShouldEmitWrapper guard 8 allows them). The standard wrapper handles
@@ -333,6 +333,8 @@ public class SilgenNameTrampolineTests
         // Method gets standard wrapper flags, not closure-specific wrapper flags
         Assert.True(method.UsesCdeclMethodWrapper);
         Assert.True(method.HasClosureParams);
+
+        Assert.True(method.UsesCdeclWrapper); // Computed property
     }
 
     [Fact]
@@ -420,7 +422,7 @@ public class SilgenNameTrampolineTests
     #region Optional Pointer Wrapper @_cdecl Conversion Tests
 
     [Fact]
-    public void OptionalPointerWrapper_LargeOptionalWithPrimitive_UsesCdecl()
+    public void OptionalPointerWrapper_LargeOptionalWithPrimitive_UsesCdeclOnBothPlanes()
     {
         var typeDatabase = CreateOptionalPointerTypeDatabase();
         var moduleDecl = CreateModuleDecl("TestModule");
@@ -443,6 +445,10 @@ public class SilgenNameTrampolineTests
         // C# must use Cdecl
         PInvokeConventionAssert.CConvention(csOutput, "SBW_");
         Assert.DoesNotContain("CallConvSwift", csOutput);
+
+        Assert.True(method.UsesCdeclMethodWrapper);
+        Assert.False(method.HasOptionalPointerWrapper);
+        Assert.True(method.UsesCdeclWrapper);
     }
 
     [Fact]
@@ -848,51 +854,7 @@ public class SilgenNameTrampolineTests
     #region C# P/Invoke Convention Tests
 
     [Fact]
-    public void PInvoke_ClosureWrapperCdecl_UsesCdeclConvention()
-    {
-        var typeDatabase = CreateClosureTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("Loader", moduleDecl);
-
-        var closureType = new ClosureTypeSpec(
-            new TupleTypeSpec(new[] { new NamedTypeSpec("Swift.Int") }),
-            TupleTypeSpec.Empty);
-        closureType.Attributes.Add(new TypeSpecAttribute("escaping"));
-
-        var method = CreateMethodDecl("handlePInvoke", parentDecl, moduleDecl,
-            returnType: TupleTypeSpec.Empty, isAsync: false, throws: false,
-            methodType: MethodType.Instance);
-        method.CSSignature.Add(CreateArgument("callback", closureType, moduleDecl));
-
-        var (csOutput, _) = EmitMethod(method, typeDatabase);
-
-        Assert.Contains("CallConvCdecl", csOutput);
-        Assert.DoesNotContain("CallConvSwift", csOutput);
-    }
-
-    [Fact]
-    public void PInvoke_OptionalPointerWrapperCdecl_UsesCdeclConvention()
-    {
-        var typeDatabase = CreateOptionalPointerTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("Processor", moduleDecl);
-
-        var optStringType = new NamedTypeSpec("Swift.Optional");
-        optStringType.GenericParameters.Add(new NamedTypeSpec("Swift.String"));
-
-        var method = CreateMethodDecl("process", parentDecl, moduleDecl,
-            returnType: new NamedTypeSpec("Swift.Int"), isAsync: false, throws: false,
-            methodType: MethodType.Instance);
-        method.CSSignature.Add(CreateArgument("name", optStringType, moduleDecl));
-
-        var (csOutput, _) = EmitMethod(method, typeDatabase);
-
-        PInvokeConventionAssert.CConvention(csOutput, "SBW_");
-        Assert.DoesNotContain("CallConvSwift", csOutput);
-    }
-
-    [Fact]
-    public void PInvoke_AsyncCdecl_UsesCdeclConvention()
+    public void Emit_AsyncWithoutParameters_UsesCdeclImportAndWrapper()
     {
         var typeDatabase = CreateAsyncTypeDatabase();
         var moduleDecl = CreateModuleDecl("TestModule");
@@ -906,6 +868,9 @@ public class SilgenNameTrampolineTests
 
         Assert.Contains("CallConvCdecl", csOutput);
         Assert.DoesNotContain("CallConvSwift", csOutput);
+
+        Assert.True(method.UsesCdeclMethodWrapper);
+        Assert.True(method.UsesCdeclWrapper);
     }
 
     #endregion
@@ -967,73 +932,6 @@ public class SilgenNameTrampolineTests
     #endregion
 
     #region End-to-End Flag Tests
-
-    [Fact]
-    public void Emit_ClosureWithCdeclWrapper_SetsUsesCdeclMethodWrapper()
-    {
-        // When AsyncLibraryName is set, closures go through the standard method wrapper
-        // (ShouldEmitWrapper guard 8 allows them). HasClosureParams is set, not HasClosureCdeclWrapper.
-        var typeDatabase = CreateClosureTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("Loader", moduleDecl);
-
-        var closureType = new ClosureTypeSpec(
-            new TupleTypeSpec(new[] { new NamedTypeSpec("Swift.Int") }),
-            TupleTypeSpec.Empty);
-        closureType.Attributes.Add(new TypeSpecAttribute("escaping"));
-
-        var method = CreateMethodDecl("handleFlags", parentDecl, moduleDecl,
-            returnType: TupleTypeSpec.Empty, isAsync: false, throws: false,
-            methodType: MethodType.Instance);
-        method.CSSignature.Add(CreateArgument("callback", closureType, moduleDecl));
-
-        EmitMethod(method, typeDatabase);
-
-        Assert.True(method.UsesCdeclMethodWrapper);
-        Assert.True(method.HasClosureParams);
-        Assert.True(method.UsesCdeclWrapper); // Computed property
-    }
-
-    [Fact]
-    public void Emit_OptionalPointerWrapperCdecl_SetsUsesCdeclMethodWrapper()
-    {
-        var typeDatabase = CreateOptionalPointerTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("Processor", moduleDecl);
-
-        var optStringType = new NamedTypeSpec("Swift.Optional");
-        optStringType.GenericParameters.Add(new NamedTypeSpec("Swift.String"));
-
-        var method = CreateMethodDecl("process", parentDecl, moduleDecl,
-            returnType: new NamedTypeSpec("Swift.Int"), isAsync: false, throws: false,
-            methodType: MethodType.Instance);
-        method.CSSignature.Add(CreateArgument("name", optStringType, moduleDecl));
-
-        EmitMethod(method, typeDatabase);
-
-        // With frozen struct gate removed, ShouldEmitWrapper returns true first,
-        // so method gets standard @_cdecl wrapper (not optional pointer wrapper).
-        Assert.True(method.UsesCdeclMethodWrapper);
-        Assert.False(method.HasOptionalPointerWrapper);
-        Assert.True(method.UsesCdeclWrapper);
-    }
-
-    [Fact]
-    public void Emit_AsyncCdecl_SetsUsesCdeclMethodWrapper()
-    {
-        var typeDatabase = CreateAsyncTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("Fetcher", moduleDecl);
-
-        var method = CreateMethodDecl("fetchCount", parentDecl, moduleDecl,
-            returnType: new NamedTypeSpec("Swift.Int"), isAsync: true, throws: false,
-            methodType: MethodType.Instance);
-
-        EmitMethod(method, typeDatabase);
-
-        Assert.True(method.UsesCdeclMethodWrapper);
-        Assert.True(method.UsesCdeclWrapper);
-    }
 
     [Fact]
     public void Emit_ClosureOnGenericParent_UsesCdeclMethodWrapper()

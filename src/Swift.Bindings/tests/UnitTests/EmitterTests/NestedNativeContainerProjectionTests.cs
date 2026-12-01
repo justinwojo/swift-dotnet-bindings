@@ -21,11 +21,14 @@ public class NestedNativeContainerProjectionTests
     private static readonly string s_dbDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Swift");
     private readonly TypeProjectionFactory _factory = new();
 
+    private static readonly Lazy<Task<TypeDatabase>> Database = new(LoadDatabaseAsync);
+
     private static async Task<TypeDatabase> LoadDatabaseAsync()
     {
         var typeDatabase = new TypeDatabase();
         await typeDatabase.LoadModuleDatabaseFromFile(Path.Combine(s_dbDir, "SwiftDatabase.xml"));
         await typeDatabase.LoadModuleDatabaseFromFile(Path.Combine(s_dbDir, "FoundationDatabase.xml"));
+        typeDatabase.Freeze();
         return typeDatabase;
     }
 
@@ -69,9 +72,9 @@ public class NestedNativeContainerProjectionTests
 
     [Theory]
     [MemberData(nameof(NestedShapes))]
-    public async Task NestedContainer_IsReadAsTheCollectionSwiftStores(string shape)
+    public async Task NestedContainer_ReadsAndWritesTheCollectionSwiftUses(string shape)
     {
-        var (_, result) = Project(await LoadDatabaseAsync(), shape);
+        var (parameter, result) = Project(await Database.Value, shape);
         Assert.True(result.UsesObjCContainerBridge);
         var inner = Inner(result);
 
@@ -91,13 +94,7 @@ public class NestedNativeContainerProjectionTests
         }
         if (shape == "[URL: [Int]]")
             Assert.Contains("Foundation.NSNumber", reads[1]);
-    }
 
-    [Theory]
-    [MemberData(nameof(NestedShapes))]
-    public async Task NestedContainer_IsWrittenAsTheCollectionSwiftReads(string shape)
-    {
-        var (parameter, _) = Project(await LoadDatabaseAsync(), shape);
         Assert.True(parameter.UsesObjCContainerBridge);
         var owner = Assert.IsAssignableFrom<IObjCContainerBridgeOwnerSource>(parameter).BuildObjCBridgeOwner("groups", sourceIsNullable: false);
         var writes = new[]
@@ -140,7 +137,7 @@ public class NestedNativeContainerProjectionTests
         // Swift stores the nil of an `[Int?]` nested in a bridged dictionary as NSNull, which
         // NSArray.ArrayFromHandle hands back as null: both read as a nil element, never as an
         // NSNumber to unbox.
-        var result = _factory.Project(Dictionary(Url, Array(new NamedTypeSpec("Swift.Optional", Int))), Context(await LoadDatabaseAsync(), isParameter: false))!;
+        var result = _factory.Project(Dictionary(Url, Array(new NamedTypeSpec("Swift.Optional", Int))), Context(await Database.Value, isParameter: false))!;
         Assert.True(result.UsesObjCContainerBridge);
         var read = string.Join("\n", result.GetReturnPlan("result", ReturnStrategy.Direct).SetupStatements.Select(Render));
         Assert.Contains("Foundation.NSArray.ArrayFromHandle<Foundation.NSObject>(", read);
@@ -158,7 +155,7 @@ public class NestedNativeContainerProjectionTests
     [InlineData("Set<[String]>", "SwiftKeyComparer.Sequences<string>(global::Swift.Runtime.SwiftKeyComparer.StringKeys)")]
     public async Task SetOfCollections_ComparesItsElementsByContents(string shape, string comparer)
     {
-        var typeDatabase = await LoadDatabaseAsync();
+        var typeDatabase = await Database.Value;
         TypeSpec spec = shape switch
         {
             "Set<[URL]>" => Set(Array(Url)),
@@ -185,7 +182,7 @@ public class NestedNativeContainerProjectionTests
     [Fact]
     public async Task NestedDictionaryWrite_EnumeratesTheDictionaryOnce()
     {
-        var typeDatabase = await LoadDatabaseAsync();
+        var typeDatabase = await Database.Value;
         var parameter = (DictionaryProjection)_factory.Project(Dictionary(Str, Url), Context(typeDatabase, isParameter: true))!;
         var array = (ArrayProjection)_factory.Project(Array(Dictionary(Str, Url)), Context(typeDatabase, isParameter: true))!;
 

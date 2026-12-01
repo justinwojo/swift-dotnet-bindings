@@ -5,22 +5,14 @@
 
 using Xunit;
 
+using static BindingsGeneration.Tests.ModuleProjectionFixtures;
+
 namespace BindingsGeneration.Tests;
 
-/// <summary>
-/// Regression tests for third-party library binding compilation error fixes (B1-B9).
-/// </summary>
-public class ThirdPartyValidationFixTests
+public partial class ModuleImportAndPInvokeTests
 {
-    #region B1+B2 — Missing using statements
-
-    // These libraries failed because emitted code named Dictionary, IReadOnlyList, IEnumerable and
-    // Task without importing their namespaces. Emitted C# now imports no external namespace at all:
-    // every such name is spelled from global:: at the file boundary, so a bound member of the same
-    // name cannot capture it and no using directive is needed for it to resolve.
-
     [Fact]
-    public void ModuleHandler_ImportsNoExternalNamespace()
+    public void ModuleHandler_EmitsOnlyTheModulesOwnInteropImportIfNeeded()
     {
         var (csOutput, _) = EmitModule("TestModule");
         var usingLines = csOutput.Split('\n').Select(l => l.Trim()).Where(l => l.StartsWith("using ")).ToList();
@@ -29,13 +21,6 @@ public class ThirdPartyValidationFixTests
         Assert.DoesNotContain(usingLines, l => l.StartsWith("using Swift", StringComparison.Ordinal));
         Assert.DoesNotContain(usingLines, l => l.StartsWith("using static ", StringComparison.Ordinal));
         Assert.DoesNotContain(usingLines, l => l.Contains(" = ", StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public void ModuleHandler_OnlyUsingIsTheModulesOwnInteropNamespace()
-    {
-        var (csOutput, _) = EmitModule("TestModule");
-        var usingLines = csOutput.Split('\n').Select(l => l.Trim()).Where(l => l.StartsWith("using ")).ToList();
 
         Assert.All(usingLines, l => Assert.Equal("using TestModule.SwiftInterop;", l));
     }
@@ -43,6 +28,7 @@ public class ThirdPartyValidationFixTests
     [Fact]
     public void CollectionAndTaskNames_ResolveFromGlobalWithoutUsings()
     {
+        // Root-qualified collection and task names resolve even beside a bound type of the same name.
         var qualified = CSharpGlobalQualifier.Qualify("""
             namespace TestModule;
             public class Host
@@ -61,10 +47,6 @@ public class ThirdPartyValidationFixTests
         Assert.Contains("public global::System.Threading.Tasks.Task T() => global::System.Threading.Tasks.Task.CompletedTask;", qualified);
         Assert.Contains("public global::System.Threading.Tasks.Task<int> U() => global::System.Threading.Tasks.Task.FromResult(1);", qualified);
     }
-
-    #endregion
-
-    #region B3 — Void as generic type parameter
 
     [Fact]
     public void BoundGenerics_EmptyTupleInGeneric_MapsToSwiftVoid()
@@ -125,85 +107,6 @@ public class ThirdPartyValidationFixTests
 
         Assert.DoesNotContain("SwiftVoid", result);
     }
-
-    #endregion
-
-    #region B5 — Protocol proxy async return type + body
-
-    [Fact]
-    public void ProtocolProxy_AsyncMethodWithReturn_SignatureContainsTaskOfT()
-    {
-        // Interface declares Task<string> GetKeyAsync()
-        // Proxy must match with Task<string>, not string
-        var output = EmitAsyncProtocolProxy("generateKey", hasReturn: true);
-        Assert.Contains("Task<string>", output);
-    }
-
-    [Fact]
-    public void ProtocolProxy_AsyncVoidMethod_SignatureContainsTask()
-    {
-        // Interface declares Task RefreshAsync()
-        // Proxy must match with Task, not void
-        var output = EmitAsyncProtocolProxy("refresh", hasReturn: false);
-        // Proxy class should have Task return type
-        Assert.Contains("public Task", output);
-    }
-
-    [Fact]
-    public void ProtocolProxy_AsyncVoidMethod_BodyReturnsTask()
-    {
-        // Proxy body for async void must "return _csharpImpl.Refresh()"
-        // not "_csharpImpl.Refresh(); return;"
-        var output = EmitAsyncProtocolProxy("refresh", hasReturn: false);
-        // Should use "return _csharpImpl" delegation, not bare call + return
-        Assert.Contains("return _csharpImpl.RefreshAsync(cancellationToken)", output);
-    }
-
-    [Fact]
-    public void ProtocolProxy_AsyncMethodWithReturn_BodyReturnsDelegation()
-    {
-        var output = EmitAsyncProtocolProxy("generateKey", hasReturn: true);
-        Assert.Contains("return _csharpImpl.GenerateKeyAsync(cancellationToken)", output);
-    }
-
-    #endregion
-
-    #region B9 — Unrecognized bound generic fallback
-
-    [Fact]
-    public void ProjectTypeToCSharp_UnrecognizedBoundGeneric_ReturnsAnyType()
-    {
-        // SwiftDictionary<K,V> where neither K nor V is registered
-        // Should return AnyType, not bare "SwiftDictionary" without type args
-        var typeDatabase = CreateTypeDatabase();
-
-        var dictTypeSpec = new NamedTypeSpec("Swift.Dictionary");
-        dictTypeSpec.GenericParameters.Add(new NamedTypeSpec("Swift.String"));
-        dictTypeSpec.GenericParameters.Add(new NamedTypeSpec("UnknownModule.Foo"));
-
-        var result = ProtocolSignatureHelper.ProjectTypeToCSharp(dictTypeSpec, typeDatabase);
-
-        Assert.Contains("AnyType", result);
-    }
-
-    [Fact]
-    public void ProtocolHandler_GetCSharpTypeName_UnrecognizedBoundGeneric_ReturnsAnyType()
-    {
-        // Verify the ProtocolHandler fallback also returns AnyType
-        var typeDatabase = CreateTypeDatabaseWithString();
-
-        var dictTypeSpec = new NamedTypeSpec("Unknown.SomeGeneric");
-        dictTypeSpec.GenericParameters.Add(new NamedTypeSpec("Swift.String"));
-
-        // Use ProjectTypeToCSharp which mirrors ProtocolHandler.GetCSharpTypeName
-        var result = ProtocolSignatureHelper.ProjectTypeToCSharp(dictTypeSpec, typeDatabase);
-
-        Assert.Contains("AnyType", result);
-    }
-
-    #endregion
-
-    #region B6 — DllImport in generic parent type (PInvokeHelperContext inheritance)
 
     [Fact]
     public void PInvokeHelperContext_NonGenericNestedInGeneric_InheritsParentContext()
@@ -382,11 +285,55 @@ public class ThirdPartyValidationFixTests
         var effectiveContext = ownContext ?? parentContext;
         Assert.Null(effectiveContext);
     }
+}
 
-    #endregion
+public partial class ProxyTaskSurfaceTests
+{
+    [Theory]
+    [InlineData("generateKey", true, "Task<string>", "GenerateKeyAsync")]
+    [InlineData("refresh", false, "Task", "RefreshAsync")]
+    public void ProtocolProxy_AsyncMethodMatchesTaskSignatureAndDelegates(
+        string method, bool hasReturn, string taskType, string managedName)
+    {
+        var output = EmitAsyncProtocolProxy(method, hasReturn);
+        Assert.Contains($"public {taskType} {managedName}(", output);
+        Assert.Contains($"return _csharpImpl.{managedName}(cancellationToken)", output);
+    }
 
-    #region B7 — Nullable reference type overload collision
+    [Fact]
+    public void ProjectTypeToCSharp_UnrecognizedBoundGeneric_ReturnsAnyType()
+    {
+        // SwiftDictionary<K,V> where neither K nor V is registered
+        // Should return AnyType, not bare "SwiftDictionary" without type args
+        var typeDatabase = CreateTypeDatabase();
 
+        var dictTypeSpec = new NamedTypeSpec("Swift.Dictionary");
+        dictTypeSpec.GenericParameters.Add(new NamedTypeSpec("Swift.String"));
+        dictTypeSpec.GenericParameters.Add(new NamedTypeSpec("UnknownModule.Foo"));
+
+        var result = ProtocolSignatureHelper.ProjectTypeToCSharp(dictTypeSpec, typeDatabase);
+
+        Assert.Contains("AnyType", result);
+    }
+
+    [Fact]
+    public void ProtocolHandler_GetCSharpTypeName_UnrecognizedBoundGeneric_ReturnsAnyType()
+    {
+        // Verify the ProtocolHandler fallback also returns AnyType
+        var typeDatabase = CreateTypeDatabaseWithString();
+
+        var dictTypeSpec = new NamedTypeSpec("Unknown.SomeGeneric");
+        dictTypeSpec.GenericParameters.Add(new NamedTypeSpec("Swift.String"));
+
+        // Use ProjectTypeToCSharp which mirrors ProtocolHandler.GetCSharpTypeName
+        var result = ProtocolSignatureHelper.ProjectTypeToCSharp(dictTypeSpec, typeDatabase);
+
+        Assert.Contains("AnyType", result);
+    }
+}
+
+public partial class IdentifierAndInheritanceTests
+{
     [Fact]
     public void GetProjectedCSharpMethodKey_NullableRefType_SameAsNonNullable()
     {
@@ -420,10 +367,6 @@ public class ThirdPartyValidationFixTests
 
         Assert.NotEqual(key1, key2);
     }
-
-    #endregion
-
-    #region B7b — Enum case / nested type name collision
 
     [Fact]
     public void ComputePropertyRenames_EnumCaseCollidesWithNestedType_RenamesCase()
@@ -587,11 +530,62 @@ public class ThirdPartyValidationFixTests
         Assert.Empty(renames);
     }
 
-    #endregion
+    [Fact]
+    public void GetInterfaceName_Disposable_ReturnsISwiftDisposable()
+    {
+        // "Disposable" collides with System.IDisposable — must use ISwift prefix
+        var result = NameProvider.GetInterfaceName("Disposable", moduleName: "FixtureKit");
+        Assert.Equal("ISwiftDisposable", result);
+    }
 
-    #region Helper Methods
+    [Fact]
+    public void GetInterfaceName_Disposable_NoModule_ReturnsISwiftDisposable()
+    {
+        // Collision applies regardless of source module
+        var result = NameProvider.GetInterfaceName("Disposable", moduleName: "");
+        Assert.Equal("ISwiftDisposable", result);
+    }
 
-    private static (string csOutput, string swiftOutput) EmitModule(string moduleName)
+    [Fact]
+    public void GetInterfaceName_NonColliding_ReturnsStandardPrefix()
+    {
+        // Non-colliding protocols should still use the standard I prefix
+        var result = NameProvider.GetInterfaceName("SomethingElse", moduleName: "FixtureKit");
+        Assert.Equal("ISomethingElse", result);
+    }
+
+    [Fact]
+    public void GetPublicMethodName_Dispose_RenamedToAvoidIDisposableCollision()
+    {
+        // Swift dispose() → Dispose() collides with IDisposable.Dispose() on generated classes
+        var result = NameProvider.GetPublicMethodName("dispose", isAsync: false);
+        Assert.Equal("DisposeSwift", result);
+    }
+
+    [Fact]
+    public void GetPublicMethodName_NonColliding_NotRenamed()
+    {
+        var result = NameProvider.GetPublicMethodName("release", isAsync: false);
+        Assert.Equal("Release", result);
+    }
+
+    [Theory]
+    [InlineData("type", true, "GetTypeSwift")]            // PascalCase → Type → not a verb → Get prefix → GetType → collision suffix
+    [InlineData("getType", false, "GetTypeSwift")]        // Already starts with verb Get → name stays GetType → collision suffix
+    [InlineData("toString", true, "ToStringSwift")]       // Starts with verb "To" → no Get prefix → ToString → collision suffix
+    [InlineData("equals", true, "EqualsSwift")]           // Starts with verb "Equals" → no Get prefix → collision suffix
+    [InlineData("getHashCode", false, "GetHashCodeSwift")] // Starts with verb Get → no extra prefix → collision suffix
+    public void GetPublicMethodName_SystemObjectCollision_GetsSwiftSuffix(string swiftName, bool hasReturnValue, string expected)
+    {
+        // The suffix keeps bound Swift methods from hiding inherited System.Object members.
+        var result = NameProvider.GetPublicMethodName(swiftName, isAsync: false, hasReturnValue: hasReturnValue);
+        Assert.Equal(expected, result);
+    }
+}
+
+internal static class ModuleProjectionFixtures
+{
+    internal static (string csOutput, string swiftOutput) EmitModule(string moduleName)
     {
         var typeDatabase = CreateTypeDatabaseWithString();
         var moduleDecl = CreateModuleDecl(moduleName);
@@ -614,7 +608,7 @@ public class ThirdPartyValidationFixTests
         return (csStringWriter.ToString(), swiftStringWriter.ToString());
     }
 
-    private static string EmitAsyncProtocolProxy(string methodName, bool hasReturn)
+    internal static string EmitAsyncProtocolProxy(string methodName, bool hasReturn)
     {
         var typeDatabase = CreateTypeDatabaseWithString();
         var emitter = new ProtocolProxyEmitter(typeDatabase,
@@ -670,7 +664,7 @@ public class ThirdPartyValidationFixTests
         return stringWriter.ToString();
     }
 
-    private static TypeDatabase CreateTypeDatabase()
+    internal static TypeDatabase CreateTypeDatabase()
     {
         var typeDatabase = new TypeDatabase();
         var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");
@@ -691,7 +685,7 @@ public class ThirdPartyValidationFixTests
         return typeDatabase;
     }
 
-    private static TypeDatabase CreateTypeDatabaseWithString()
+    internal static TypeDatabase CreateTypeDatabaseWithString()
     {
         var typeDatabase = new TypeDatabase();
         var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");
@@ -722,7 +716,7 @@ public class ThirdPartyValidationFixTests
         return typeDatabase;
     }
 
-    private static TypeDatabase CreateTypeDatabaseWithResult()
+    internal static TypeDatabase CreateTypeDatabaseWithResult()
     {
         var typeDatabase = new TypeDatabase();
         var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");
@@ -773,7 +767,7 @@ public class ThirdPartyValidationFixTests
         return typeDatabase;
     }
 
-    private static TypeDatabase CreateTypeDatabaseWithClassType()
+    internal static TypeDatabase CreateTypeDatabaseWithClassType()
     {
         var typeDatabase = new TypeDatabase();
         var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");
@@ -814,7 +808,7 @@ public class ThirdPartyValidationFixTests
         return typeDatabase;
     }
 
-    private static ModuleDecl CreateModuleDecl(string name)
+    internal static ModuleDecl CreateModuleDecl(string name)
     {
         return new ModuleDecl
         {
@@ -829,7 +823,7 @@ public class ThirdPartyValidationFixTests
         };
     }
 
-    private static MethodDecl CreateMethodWithOptionalParam(
+    internal static MethodDecl CreateMethodWithOptionalParam(
         string name, string paramTypeName, bool optional, ModuleDecl moduleDecl)
     {
         TypeSpec paramTypeSpec;
@@ -874,7 +868,7 @@ public class ThirdPartyValidationFixTests
         };
     }
 
-    private static ClassDecl CreateGenericClassDecl(string name, string typeParamName)
+    internal static ClassDecl CreateGenericClassDecl(string name, string typeParamName)
     {
         return new ClassDecl
         {
@@ -900,7 +894,7 @@ public class ThirdPartyValidationFixTests
         };
     }
 
-    private static StructDecl CreateStructDecl(string name)
+    internal static StructDecl CreateStructDecl(string name)
     {
         return new StructDecl
         {
@@ -921,85 +915,7 @@ public class ThirdPartyValidationFixTests
         };
     }
 
-    #endregion
-
-    #region Fix 7 — ReactiveStreams: Protocol name collision with System.IDisposable
-
-    [Fact]
-    public void GetInterfaceName_Disposable_ReturnsISwiftDisposable()
-    {
-        // "Disposable" collides with System.IDisposable — must use ISwift prefix
-        var result = NameProvider.GetInterfaceName("Disposable", moduleName: "ReactiveStreams");
-        Assert.Equal("ISwiftDisposable", result);
-    }
-
-    [Fact]
-    public void GetInterfaceName_Disposable_NoModule_ReturnsISwiftDisposable()
-    {
-        // Collision applies regardless of source module
-        var result = NameProvider.GetInterfaceName("Disposable", moduleName: "");
-        Assert.Equal("ISwiftDisposable", result);
-    }
-
-    [Fact]
-    public void GetInterfaceName_NonColliding_ReturnsStandardPrefix()
-    {
-        // Non-colliding protocols should still use the standard I prefix
-        var result = NameProvider.GetInterfaceName("SomethingElse", moduleName: "ReactiveStreams");
-        Assert.Equal("ISomethingElse", result);
-    }
-
-    [Fact]
-    public void GetPublicMethodName_Dispose_RenamedToAvoidIDisposableCollision()
-    {
-        // Swift dispose() → Dispose() collides with IDisposable.Dispose() on generated classes
-        var result = NameProvider.GetPublicMethodName("dispose", isAsync: false);
-        Assert.Equal("DisposeSwift", result);
-    }
-
-    [Fact]
-    public void GetPublicMethodName_NonColliding_NotRenamed()
-    {
-        var result = NameProvider.GetPublicMethodName("release", isAsync: false);
-        Assert.Equal("Release", result);
-    }
-
-    [Theory]
-    [InlineData("type", true, "GetTypeSwift")]            // PascalCase → Type → not a verb → Get prefix → GetType → collision suffix
-    [InlineData("getType", false, "GetTypeSwift")]        // Already starts with verb Get → name stays GetType → collision suffix
-    [InlineData("toString", true, "ToStringSwift")]       // Starts with verb "To" → no Get prefix → ToString → collision suffix
-    [InlineData("equals", true, "EqualsSwift")]           // Starts with verb "Equals" → no Get prefix → collision suffix
-    [InlineData("getHashCode", false, "GetHashCodeSwift")] // Starts with verb Get → no extra prefix → collision suffix
-    public void GetPublicMethodName_SystemObjectCollision_GetsSwiftSuffix(string swiftName, bool hasReturnValue, string expected)
-    {
-        // Generated classes inherit System.Object, so Swift methods that PascalCase to
-        // GetType / ToString / Equals / GetHashCode shadow inherited members. The
-        // Firestore Expression.type() symptom (~117 sites of GetType().Name) drives
-        // this list — anything that lands on a System.Object virtual must be renamed.
-        var result = NameProvider.GetPublicMethodName(swiftName, isAsync: false, hasReturnValue: hasReturnValue);
-        Assert.Equal(expected, result);
-    }
-
-    [Theory]
-    [InlineData("Foundation.Operation.QueuePriority")]
-    public async Task GetTypeRecordOrAnyType_FoundationOperationQueuePriority_ReturnsRemappedType(string swiftType)
-    {
-        var typeDatabase = new TypeDatabase();
-        var dbPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Swift", "FoundationDatabase.xml");
-        await typeDatabase.LoadModuleDatabaseFromFile(dbPath);
-        var record = typeDatabase.GetTypeRecordOrAnyType(new NamedTypeSpec(swiftType));
-
-        Assert.NotEqual(TypeDatabaseExtensions.AnyType, record);
-        Assert.Equal("Foundation.NSOperationQueuePriority", record.CSharpTypeName.FullyQualifiedName);
-        Assert.True(record.Flags.HasFlag(TypeRecordFlags.Frozen));
-        Assert.False((record.Flags & TypeRecordFlags.ObjCBridged) != 0);
-    }
-
-    #endregion
-
-    #region Helper Methods
-
-    private static StructDecl CreateGenericStructDecl(string name, string typeParamName)
+    internal static StructDecl CreateGenericStructDecl(string name, string typeParamName)
     {
         return new StructDecl
         {
@@ -1024,6 +940,4 @@ public class ThirdPartyValidationFixTests
             MetadataAccessor = "$sMa"
         };
     }
-
-    #endregion
 }

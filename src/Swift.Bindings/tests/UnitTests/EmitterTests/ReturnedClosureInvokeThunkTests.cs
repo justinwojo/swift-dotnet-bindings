@@ -160,7 +160,7 @@ public class ReturnedClosureInvokeThunkTests
     #region Existential argument
 
     [Fact]
-    public void ExistentialArgument_Swift_LoadsTheExistentialFromTheContainerAddress()
+    public void ExistentialArgument_ThunkAndManagedCallShareAnAddressedBorrow()
     {
         var handler = new ClosureHandler(CreateTypeDatabase());
         var closure = new ClosureTypeSpec(Shape(), new NamedTypeSpec("Swift.Int32"));
@@ -169,13 +169,6 @@ public class ReturnedClosureInvokeThunkTests
 
         Assert.Contains("_ arg0: Swift.UnsafeRawPointer", swift);
         Assert.Contains("arg0.load(as: (any TestModule.Shape).self)", swift);
-    }
-
-    [Fact]
-    public void ExistentialArgument_CSharp_BuildsAndDestroysTheContainerLikeAMethodParameter()
-    {
-        var handler = new ClosureHandler(CreateTypeDatabase());
-        var closure = new ClosureTypeSpec(Shape(), new NamedTypeSpec("Swift.Int32"));
 
         var cs = EmitCSharp(closure, handler);
 
@@ -213,10 +206,12 @@ public class ReturnedClosureInvokeThunkTests
     #region Existential result
 
     [Fact]
-    public void ExistentialResult_Swift_InitializesTheInvokerOutPointer()
+    public void ExistentialResult_ThunkInitializesOutPointerAndManagedProxyAdoptsIt()
     {
-        var handler = new ClosureHandler(CreateTypeDatabase());
+        var handler = new ClosureHandler(CreateTypeDatabase()) { EmissionContext = new ModuleEmissionContext() };
         var closure = new ClosureTypeSpec(new NamedTypeSpec("Swift.Int32"), Shape());
+
+        Assert.True(ClosureEmitter.ShouldEmitReturnedClosureInvokeThunk(closure, handler, handler.EmissionContext));
 
         var swift = EmitSwift(closure, handler);
 
@@ -224,13 +219,6 @@ public class ReturnedClosureInvokeThunkTests
         Assert.Contains("_resultOut.initializeMemory(as: (any TestModule.Shape).self, repeating: _result, count: 1)", swift);
         // The thunk returns Void: the result leaves through the out-pointer.
         Assert.DoesNotContain(") -> ", swift.Substring(swift.IndexOf("public func", StringComparison.Ordinal)).Split('\n')[0]);
-    }
-
-    [Fact]
-    public void ExistentialResult_CSharp_AdoptsTheContainerThroughTheProxy()
-    {
-        var handler = new ClosureHandler(CreateTypeDatabase());
-        var closure = new ClosureTypeSpec(new NamedTypeSpec("Swift.Int32"), Shape());
 
         var cs = EmitCSharp(closure, handler);
 
@@ -311,15 +299,6 @@ public class ReturnedClosureInvokeThunkTests
 
         Assert.False(handler.IsProxyReferenceSuppressed(Shape()));
         Assert.False(ClosureEmitter.ShouldEmitReturnedClosureInvokeThunk(closure, handler, context));
-    }
-
-    [Fact]
-    public void LiveProxyResult_SwiftThunkIsEmitted()
-    {
-        var handler = new ClosureHandler(CreateTypeDatabase()) { EmissionContext = new ModuleEmissionContext() };
-        var closure = new ClosureTypeSpec(new NamedTypeSpec("Swift.Int32"), Shape());
-
-        Assert.True(ClosureEmitter.ShouldEmitReturnedClosureInvokeThunk(closure, handler, handler.EmissionContext));
     }
 
     #endregion

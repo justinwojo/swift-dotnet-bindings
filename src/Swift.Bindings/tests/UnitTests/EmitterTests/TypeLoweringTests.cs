@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Justin Wojciechowski.
 // Licensed under the MIT License.
 
+#nullable enable annotations
+
 using Xunit;
 
 namespace BindingsGeneration.Tests
@@ -1031,107 +1033,49 @@ namespace BindingsGeneration.Tests
         #region ABI Field Layout Round-Trip (ModuleDatabase)
 
         [Fact]
-        public async Task AbiFieldLayout_PersistsAndRoundTrips()
+        public async Task AbiFieldLayout_RoundTripsIntegerMixedAndAbsentLayouts()
         {
+            var module = new ModuleTypeDatabase("Geometry", "/fake/Geometry.dylib");
+            var shapes = new (string Name, TypeRecordFlags Flags, int? Size, string? Layout)[]
+            {
+                ("Point", TypeRecordFlags.Frozen, 16, "i,i"),
+                ("Particle", TypeRecordFlags.Frozen | TypeRecordFlags.HasFloatFields, 32, "f,f,i,i"),
+                ("Dynamic", TypeRecordFlags.None, null, null),
+            };
+            foreach (var (name, flags, size, layout) in shapes)
+            {
+                var key = SwiftTypeName.FromModuleQualifiedName($"Geometry.{name}");
+                module.RegisterType(key, new TypeRecord
+                {
+                    CSharpTypeName = CSharpTypeName.FromNamespaceAndName("Geometry", name),
+                    SwiftTypeName = key,
+                    MetadataAccessor = $"$s8Geometry{name.Length}{name}V",
+                    Flags = flags,
+                    Kind = TypeRecordKind.Struct,
+                    InlineSize = size,
+                    AbiFieldLayout = layout,
+                });
+            }
+
             var dir = Path.Combine(Path.GetTempPath(), $"abi_layout_test_{Guid.NewGuid():N}");
             Directory.CreateDirectory(dir);
             try
             {
-                var module = new ModuleTypeDatabase("TestLib", "/fake/TestLib.dylib");
-                var swiftName = SwiftTypeName.FromModuleQualifiedName("TestLib.Point");
-                var record = new TypeRecord
-                {
-                    CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestLib", "Point"),
-                    SwiftTypeName = swiftName,
-                    MetadataAccessor = "$s7TestLib5PointV",
-                    Flags = TypeRecordFlags.Frozen,
-                    Kind = TypeRecordKind.Struct,
-                    InlineSize = 16,
-                    AbiFieldLayout = "i,i"
-                };
-                module.RegisterType(swiftName, record);
-
                 var path = ModuleDatabaseEmitter.Emit(module, dir, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
                 Assert.NotNull(path);
-
-                var typeDatabase = new TypeDatabase();
-                await typeDatabase.LoadModuleDatabaseFromFile(path!);
-
-                Assert.True(typeDatabase.TryGetTypeRecord(swiftName, out var loaded));
-                Assert.Equal("i,i", loaded!.AbiFieldLayout);
-
-                // Verify the loaded layout can be used for type lowering
-                var typeSpec = new NamedTypeSpec("TestLib.Point");
-                var result = TypeLowering.LowerReturnType(typeSpec, typeDatabase);
-
-                Assert.NotNull(result);
-                Assert.False(result!.IsIndirect);
-                Assert.Equal(2, result.Slots.Count);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public async Task AbiFieldLayout_MixedIntFloat_RoundTrips()
-        {
-            var dir = Path.Combine(Path.GetTempPath(), $"abi_mixed_test_{Guid.NewGuid():N}");
-            Directory.CreateDirectory(dir);
-            try
-            {
-                var module = new ModuleTypeDatabase("TestLib", "/fake/TestLib.dylib");
-                var swiftName = SwiftTypeName.FromModuleQualifiedName("TestLib.Particle");
-                var record = new TypeRecord
+                var database = new TypeDatabase();
+                await database.LoadModuleDatabaseFromFile(path);
+                foreach (var (name, _, _, layout) in shapes)
                 {
-                    CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestLib", "Particle"),
-                    SwiftTypeName = swiftName,
-                    MetadataAccessor = "$s7TestLib8ParticleV",
-                    Flags = TypeRecordFlags.Frozen | TypeRecordFlags.HasFloatFields,
-                    Kind = TypeRecordKind.Struct,
-                    InlineSize = 32,
-                    AbiFieldLayout = "f,f,i,i"
-                };
-                module.RegisterType(swiftName, record);
+                    var key = SwiftTypeName.FromModuleQualifiedName($"Geometry.{name}");
+                    Assert.True(database.TryGetTypeRecord(key, out var loaded), name);
+                    Assert.Equal((name, layout), (name, loaded!.AbiFieldLayout));
+                }
 
-                var path = ModuleDatabaseEmitter.Emit(module, dir, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
-                Assert.NotNull(path);
-
-                var typeDatabase = new TypeDatabase();
-                await typeDatabase.LoadModuleDatabaseFromFile(path!);
-
-                Assert.True(typeDatabase.TryGetTypeRecord(swiftName, out var loaded));
-                Assert.Equal("f,f,i,i", loaded!.AbiFieldLayout);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public async Task AbiFieldLayout_NullForNonFrozen_NoAttribute()
-        {
-            var dir = Path.Combine(Path.GetTempPath(), $"abi_nonfrozen_test_{Guid.NewGuid():N}");
-            Directory.CreateDirectory(dir);
-            try
-            {
-                var module = new ModuleTypeDatabase("TestLib", "/fake/TestLib.dylib");
-                var swiftName = SwiftTypeName.FromModuleQualifiedName("TestLib.DynObj");
-                var record = new TypeRecord
-                {
-                    CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestLib", "DynObj"),
-                    SwiftTypeName = swiftName,
-                    MetadataAccessor = "$s7TestLib6DynObjV",
-                    Flags = TypeRecordFlags.None,
-                    Kind = TypeRecordKind.Struct,
-                    AbiFieldLayout = null // Not frozen, no layout
-                };
-                module.RegisterType(swiftName, record);
-
-                var path = ModuleDatabaseEmitter.Emit(module, dir, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
-                Assert.NotNull(path);
-
-                var typeDatabase = new TypeDatabase();
-                await typeDatabase.LoadModuleDatabaseFromFile(path!);
-
-                Assert.True(typeDatabase.TryGetTypeRecord(swiftName, out var loaded));
-                Assert.Null(loaded!.AbiFieldLayout);
+                var point = TypeLowering.LowerReturnType(new NamedTypeSpec("Geometry.Point"), database);
+                Assert.NotNull(point);
+                Assert.False(point!.IsIndirect, "Point");
+                Assert.Equal(2, point.Slots.Count);
             }
             finally { Directory.Delete(dir, true); }
         }

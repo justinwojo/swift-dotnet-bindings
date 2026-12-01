@@ -300,7 +300,7 @@ public class ProtocolExtensionClosureBridgeTests
     #region Throw-window: escaping closure pre-declares GCHandle and __transferred
 
     [Fact]
-    public void TryEmit_EscapingClosure_PreDeclaresGCHandleAndTransferredFlag()
+    public void TryEmit_EscapingClosureTransfersContextAndFreesItIfTheCallFails()
     {
         var (csWriter, swiftWriter, csOutput) = CreateWriters();
         var closureSpec = new ClosureTypeSpec(new NamedTypeSpec("Swift.Int"), TupleTypeSpec.Empty);
@@ -314,27 +314,12 @@ public class ProtocolExtensionClosureBridgeTests
         var result = csOutput.ToString();
         // Pre-declared GCHandle so finally can free it after a throw between alloc and the
         // P/Invoke returning successfully.
+
         Assert.Contains("GCHandle __gcHandle = default;", result);
         // Transferred flag is set only after a successful P/Invoke return so the finally
         // skips Free() on the happy path (Swift owns the handle via the _SBClosureCtx box).
         Assert.Contains("bool __transferred = false;", result);
-    }
 
-    [Fact]
-    public void TryEmit_EscapingClosure_WrapsCallInTryFinally()
-    {
-        var (csWriter, swiftWriter, csOutput) = CreateWriters();
-        var closureSpec = new ClosureTypeSpec(new NamedTypeSpec("Swift.Int"), TupleTypeSpec.Empty);
-        closureSpec.Attributes.Add(new TypeSpecAttribute("escaping"));
-        var method = CreateProtocolExtMethodWithClosure("observe", closureSpec);
-        var env = CreateMethodEnvironment(method);
-        var parentDecl = CreateClassDecl("MyProtocol");
-
-        ProtocolExtensionClosureBridge.TryEmit(csWriter, swiftWriter, env, parentDecl);
-
-        var result = csOutput.ToString();
-        // Try/finally wraps the P/Invoke section. The finally only frees when ownership
-        // transfer never moved into Swift (e.g. throw before/during the P/Invoke).
         Assert.Contains("try", result);
         Assert.Contains("finally", result);
         Assert.Contains("__transferred = true;", result);

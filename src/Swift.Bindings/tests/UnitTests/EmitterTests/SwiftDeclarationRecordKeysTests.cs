@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Justin Wojciechowski.
 // Licensed under the MIT License.
 
+#nullable enable annotations
+
 using System.Collections.Generic;
 using System.Linq;
 using Xunit;
@@ -42,32 +44,47 @@ public class SwiftDeclarationRecordKeysTests
         }
         """;
 
+    private static readonly byte[] Image = SwiftTransitionManifestTests.Compile("Kit", Api);
+
     private static SwiftDeclarationRecordKeys.AssemblyIndex Index() =>
-        SwiftDeclarationRecordKeys.Index(SwiftTransitionManifestTests.Compile("Kit", Api), "Kit");
+        SwiftDeclarationRecordKeys.Index(Image, "Kit");
 
     [Theory]
     [InlineData("Box.Box(string?)", "Box..ctor(String~)")]
     [InlineData("Box.this[int?,string?]", "Box.Item[Int32?,String~]")]
     [InlineData("Box.this[int,string]", "Box.Item[Int32,String~]")]
-    [InlineData("Box.Load(string?,int?)", "Box.Load(String~,Int32?)")]
+    [InlineData("Box.Load(string?,int?)", "Box.Load(String~,Int32?)",
+        "System.String,System.Int32?")]
     [InlineData("Box.Load(string,int?)", "Box.Load(String~,Int32?)")]
     [InlineData("Box.Load(string,int)", "Box.Load(String~,Int32)")]
-    [InlineData("Box.Take(ref string?,out int)", "Box.Take(&String~,&Int32)")]
-    [InlineData("Box.Pairs((int a, string? b),(int, int, int, int, int, int, int, int))", "Box.Pairs(ValueTuple<Int32,String~>,ValueTuple<Int32,Int32,Int32,Int32,Int32,Int32,Int32,Int32>)")]
-    [InlineData("Box.Fill(System.Collections.Generic.IReadOnlyList<int?>?,Kit.Point?[],Point[]?)", "Box.Fill(IReadOnlyList<Int32?>~,Point?[]~,Point[]~)")]
-    [InlineData("Box.Echo(T?)`1", "Box.Echo(T~)`1")]
-    [InlineData("Box.Raw(delegate* unmanaged<nint, int>,byte*)", "Box.Raw(fnptr<IntPtr,Int32>,Byte*)")]
+    [InlineData("Box.Take(ref string?,out int)", "Box.Take(&String~,&Int32)",
+        "&System.String,&System.Int32")]
+    [InlineData("Box.Pairs((int a, string? b),(int, int, int, int, int, int, int, int))", "Box.Pairs(ValueTuple<Int32,String~>,ValueTuple<Int32,Int32,Int32,Int32,Int32,Int32,Int32,Int32>)",
+        "System.ValueTuple`2<System.Int32,System.String>,System.ValueTuple`8<System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32>")]
+    [InlineData("Box.Fill(System.Collections.Generic.IReadOnlyList<int?>?,Kit.Point?[],Point[]?)", "Box.Fill(IReadOnlyList<Int32?>~,Point?[]~,Point[]~)",
+        "System.Collections.Generic.IReadOnlyList`1<System.Int32?>,Kit.Point?[],Kit.Point[]")]
+    [InlineData("Box.Echo(T?)`1", "Box.Echo(T~)`1",
+        "!!0")]
+    [InlineData("Box.Raw(delegate* unmanaged<nint, int>,byte*)", "Box.Raw(fnptr<IntPtr,Int32>,Byte*)",
+        "fnptr<System.IntPtr,System.Int32>,System.Byte*")]
     [InlineData("Box.Inner.Ping(global::System.Action<long, long>?)", "Box.Inner.Ping(Action<Int64,Int64>~)")]
     [InlineData("BoxExtensions.Size(this Box,params nint[])", "BoxExtensions.Size(Box~,IntPtr[]~)")]
     [InlineData("IListener.OnEvent(int)", "IListener.OnEvent(Int32)")]
     [InlineData("Box.Guarded()", "Box.Guarded()")]
     // A type nested in a generic one carries the outer type's arguments, as metadata does.
-    [InlineData("NestUse.Hold(Kit.Nest<int>.Inner)", "NestUse.Hold(Inner<Int32>~)")]
-    public void AKey_ResolvesToTheOneMemberItSpells(string key, string member)
+    [InlineData("NestUse.Hold(Kit.Nest<int>.Inner)", "NestUse.Hold(Inner<Int32>~)",
+        "Kit.Nest`1+Inner<System.Int32>")]
+    public void AKey_ResolvesToTheOneMemberItSpells(string key, string expectedMember, string? parameters = null)
     {
         var parsed = SwiftDeclarationRecordKeys.Parse(key);
         Assert.NotNull(parsed);
-        Assert.Equal(member, Assert.Single(Index().Resolve(parsed!)).ToString());
+        var member = Assert.Single(Index().Resolve(parsed));
+        Assert.Equal(expectedMember, member.ToString());
+        if (parameters is not null)
+        {
+            Assert.Equal(parameters, string.Join(",", member.QualifiedParameters));
+            Assert.Equal("Kit." + member.ParentPath, member.QualifiedParent);
+        }
     }
 
     [Theory]
@@ -88,31 +105,6 @@ public class SwiftDeclarationRecordKeysTests
         string Signature(string key) => SwiftDeclarationRecordKeys.ClrSignature(Assert.Single(index.Resolve(SwiftDeclarationRecordKeys.Parse(key)!)).Parameters);
         Assert.Equal(Signature("Box.Load(string?,int?)"), Signature("Box.Load(string,int?)"));
         Assert.NotEqual(Signature("Box.Load(string,int?)"), Signature("Box.Load(string,int)"));
-    }
-
-    [Theory]
-    [InlineData("Box.Load(string?,int?)", "System.String,System.Int32?")]
-    [InlineData("Box.Take(ref string?,out int)", "&System.String,&System.Int32")]
-    [InlineData("Box.Pairs((int a, string? b),(int, int, int, int, int, int, int, int))",
-        "System.ValueTuple`2<System.Int32,System.String>,System.ValueTuple`8<System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32>")]
-    [InlineData("Box.Fill(System.Collections.Generic.IReadOnlyList<int?>?,Kit.Point?[],Point[]?)", "System.Collections.Generic.IReadOnlyList`1<System.Int32?>,Kit.Point?[],Kit.Point[]")]
-    [InlineData("Box.Echo(T?)`1", "!!0")]
-    [InlineData("Box.Raw(delegate* unmanaged<nint, int>,byte*)", "fnptr<System.IntPtr,System.Int32>,System.Byte*")]
-    [InlineData("NestUse.Hold(Kit.Nest<int>.Inner)", "Kit.Nest`1+Inner<System.Int32>")]
-    public void AMember_ListsItsParametersByFullName(string key, string parameters)
-    {
-        var member = Assert.Single(Index().Resolve(SwiftDeclarationRecordKeys.Parse(key)!));
-        Assert.Equal(parameters, string.Join(",", member.QualifiedParameters));
-        Assert.Equal("Kit." + member.ParentPath, member.QualifiedParent);
-    }
-
-    [Fact]
-    public void TheIndex_ListsEachTypeByFullName_WithItsOwnArity()
-    {
-        var types = Index().QualifiedTypes;
-        Assert.Contains("Kit.Box+Inner", types);
-        Assert.Contains("Kit.Nest`1+Inner", types);
-        Assert.DoesNotContain("Kit.Nest", types);
     }
 
     [Theory]
@@ -177,12 +169,16 @@ public class SwiftDeclarationRecordKeysTests
     public void AKeyThatDoesNotRead_IsNotParsed(string key) => Assert.Null(SwiftDeclarationRecordKeys.Parse(key));
 
     [Fact]
-    public void TheIndex_ListsPublicAndProtectedMembers_NotInternalOnes()
+    public void TheIndex_ListsVisibleMembersAndQualifiedNestedTypes()
     {
-        var members = Index().Members.Select(m => m.ToString()).ToList();
+        var index = Index();
+        var members = index.Members.Select(m => m.ToString()).ToList();
         Assert.Contains("Box.Guarded()", members);
         Assert.DoesNotContain(members, m => m.Contains("Hidden"));
-        Assert.Contains(Index().Types, t => t == "Box.Inner");
+        Assert.Contains("Box.Inner", index.Types);
+        Assert.Contains("Kit.Box+Inner", index.QualifiedTypes);
+        Assert.Contains("Kit.Nest`1+Inner", index.QualifiedTypes);
+        Assert.DoesNotContain("Kit.Nest", index.QualifiedTypes);
     }
 
     [Fact]

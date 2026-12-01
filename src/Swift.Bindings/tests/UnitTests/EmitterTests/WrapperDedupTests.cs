@@ -124,26 +124,7 @@ public class WrapperDedupTests
     }
 
     [Fact]
-    public void EmissionContext_DeduplicatesWrapperSymbols()
-    {
-        // ModuleEmissionContext should reject duplicate symbols
-        var ctx = new ModuleEmissionContext();
-
-        var methodSymbol = MethodWrapperEmitter.GetMethodSymbolName("TestModule", "Foo", "bar", "$s_bar_0");
-        Assert.True(ctx.TryAddMethodWrapperSymbol(methodSymbol));
-        Assert.False(ctx.TryAddMethodWrapperSymbol(methodSymbol), "Duplicate method symbol should be rejected");
-
-        var propertySymbol = PropertyWrapperEmitter.GetAccessorSymbolName("TestModule", "Foo", "baz", isGetter: true);
-        Assert.True(ctx.TryAddPropertyWrapperSymbol(propertySymbol));
-        Assert.False(ctx.TryAddPropertyWrapperSymbol(propertySymbol), "Duplicate property symbol should be rejected");
-
-        var ctorSymbol = ConstructorWrapperEmitter.GetConstructorSymbolName("TestModule", "Foo", "$s_init_0");
-        Assert.True(ctx.TryAddConstructorWrapperSymbol(ctorSymbol));
-        Assert.False(ctx.TryAddConstructorWrapperSymbol(ctorSymbol), "Duplicate constructor symbol should be rejected");
-    }
-
-    [Fact]
-    public void EmissionContext_DifferentWrapperTypes_IndependentNamespaces()
+    public void EmissionContext_AcceptsEachDistinctWrapperSymbolOnce()
     {
         // Symbols for different wrapper types (method vs property vs constructor) are tracked separately
         var ctx = new ModuleEmissionContext();
@@ -153,14 +134,14 @@ public class WrapperDedupTests
         var propertySymbol = PropertyWrapperEmitter.GetAccessorSymbolName("TestModule", "Foo", "bar", isGetter: true);
         var ctorSymbol = ConstructorWrapperEmitter.GetConstructorSymbolName("TestModule", "Foo", "$s_bar_0");
 
-        Assert.True(ctx.TryAddMethodWrapperSymbol(methodSymbol));
-        Assert.True(ctx.TryAddPropertyWrapperSymbol(propertySymbol));
-        Assert.True(ctx.TryAddConstructorWrapperSymbol(ctorSymbol));
+        Assert.Equal(3, new[] { methodSymbol, propertySymbol, ctorSymbol }.Distinct().Count());
+        Assert.True(ctx.TryAddMethodWrapperSymbol(methodSymbol), methodSymbol);
+        Assert.True(ctx.TryAddPropertyWrapperSymbol(propertySymbol), propertySymbol);
+        Assert.True(ctx.TryAddConstructorWrapperSymbol(ctorSymbol), ctorSymbol);
 
-        // But duplicates within same type are still rejected
-        Assert.False(ctx.TryAddMethodWrapperSymbol(methodSymbol));
-        Assert.False(ctx.TryAddPropertyWrapperSymbol(propertySymbol));
-        Assert.False(ctx.TryAddConstructorWrapperSymbol(ctorSymbol));
+        Assert.False(ctx.TryAddMethodWrapperSymbol(methodSymbol), methodSymbol);
+        Assert.False(ctx.TryAddPropertyWrapperSymbol(propertySymbol), propertySymbol);
+        Assert.False(ctx.TryAddConstructorWrapperSymbol(ctorSymbol), ctorSymbol);
     }
 
     [Fact]

@@ -28,24 +28,12 @@ public class TextEditJournalTests
     }
 
     [Fact]
-    public void MapOffset_BeforeAnyEdit_IsUnchanged()
+    public void MapOffset_AroundAReplacement_PreservesThePrefixAndShiftsTheSuffix()
     {
         var journal = new TextEditJournal();
         journal.Record(start: 10, oldLength: 5, newLength: 9);
 
-        Assert.Equal(0, journal.MapOffset(0));
-        Assert.Equal(9, journal.MapOffset(9));
-        Assert.Equal(10, journal.MapOffset(10));
-    }
-
-    [Fact]
-    public void MapOffset_AfterAnEdit_ShiftsByTheLengthDelta()
-    {
-        var journal = new TextEditJournal();
-        journal.Record(start: 10, oldLength: 5, newLength: 9);   // +4
-
-        Assert.Equal(19, journal.MapOffset(15));
-        Assert.Equal(24, journal.MapOffset(20));
+        Assert.Equal(new[] { 0, 9, 10, 19, 24 }, new[] { 0, 9, 10, 15, 20 }.Select(journal.MapOffset));
     }
 
     [Fact]
@@ -256,15 +244,21 @@ public class TextEditJournalTests
             var composed = new TextEditJournal();
             TextEditJournal.Compose(first, second, composed);
 
-            var context = $"trial {trial}: \"{source}\" -> \"{middle}\" -> \"{final}\"";
             Assert.Equal(final.Length - source.Length, composed.Edits.Sum(e => e.NewLength - e.OldLength));
             for (int x = 0; x <= source.Length; x++)
             {
                 if (composed.Edits.Any(e => e.Start < x && x < e.Start + e.OldLength))
                     continue;
-                Assert.True(second.MapOffset(first.MapOffset(x)) == composed.MapOffset(x), $"{context}: offset {x}");
+                var expectedOffset = second.MapOffset(first.MapOffset(x));
+                var actualOffset = composed.MapOffset(x);
+                if (expectedOffset != actualOffset)
+                    Assert.Fail($"Seed {seed}, trial {trial}, offset {x} in {source} → {middle} → {final}: expected {expectedOffset}, got {actualOffset}.");
                 if (x < source.Length && !composed.Edits.Any(e => e.Start <= x && x < e.Start + e.OldLength))
-                    Assert.True(source[x] == final[composed.MapOffset(x + 1) - 1], $"{context}: character {x}");
+                {
+                    var actualCharacter = final[composed.MapOffset(x + 1) - 1];
+                    if (source[x] != actualCharacter)
+                        Assert.Fail($"Seed {seed}, trial {trial}, character {x} in {source} → {middle} → {final}: expected {source[x]}, got {actualCharacter}.");
+                }
             }
         }
     }

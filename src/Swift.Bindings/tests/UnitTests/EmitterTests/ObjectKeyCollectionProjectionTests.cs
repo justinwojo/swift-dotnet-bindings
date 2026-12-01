@@ -23,6 +23,13 @@ public class ObjectKeyCollectionProjectionTests
     private static readonly string s_dbDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Swift");
     private readonly TypeProjectionFactory _factory = new();
 
+    private static readonly Lazy<Task<TypeDatabase>> AppleDatabase = new(async () =>
+    {
+        var database = await LoadAppleDatabaseAsync();
+        database.Freeze();
+        return database;
+    });
+
     private static async Task<TypeDatabase> LoadAppleDatabaseAsync()
     {
         var typeDatabase = new TypeDatabase();
@@ -45,7 +52,7 @@ public class ObjectKeyCollectionProjectionTests
     {
         var emission = new ModuleEmissionContext();
         var projection = Assert.IsType<DictionaryProjection>(_factory.Project(
-            Dictionary(new NamedTypeSpec(keyType), new NamedTypeSpec("Swift.Int")), Context(await LoadAppleDatabaseAsync(), emission)));
+            Dictionary(new NamedTypeSpec(keyType), new NamedTypeSpec("Swift.Int")), Context(await AppleDatabase.Value, emission)));
 
         var carrier = $"global::Swift.Runtime.SwiftObjectKey<__SwiftObjectKeys.{identityName}>";
         // The public surface is unchanged: the key is still the NSString a consumer holds.
@@ -233,7 +240,7 @@ public class ObjectKeyCollectionProjectionTests
     }
 
     [Fact]
-    public async Task SwiftClassSetElementAndDictionaryKey_CarryTheWrapperAndRecordItsHashableConformance()
+    public async Task SwiftClassKeys_UseTheSameWrapperInProjectionAndRawTranslation()
     {
         // A set over the bare handle is a Set<Int>: hashed by address, its elements unretained. The
         // element is carried as its wrapper, whose Hashable witness the module initializer
@@ -262,6 +269,16 @@ public class ObjectKeyCollectionProjectionTests
         _factory.Project(new NamedTypeSpec("Swift.Array", node), Context(typeDatabase, unhashed));
         _factory.Project(Dictionary(new NamedTypeSpec("Swift.String"), node), Context(typeDatabase, unhashed));
         Assert.Empty(unhashed.HashedSwiftClasses);
+
+        var handler = new BoundGenericsHandler(typeDatabase);
+        var translated = handler.TranslateBoundGenericTypeToCSharp(new NamedTypeSpec("Swift.Set", node), GenericContext.Empty);
+        Assert.EndsWith("TestModule.Node>", translated);
+        Assert.DoesNotContain("IntPtr", translated);
+
+        var rawHashable = handler.HashedSwiftClassArgument(node);
+        Assert.NotNull(rawHashable);
+        Assert.Equal("global::TestModule.Node", rawHashable!.WrapperType);
+        Assert.Null(handler.HashedSwiftClassArgument(new NamedTypeSpec("Swift.Int")));
     }
 
     [Fact]
@@ -281,23 +298,6 @@ public class ObjectKeyCollectionProjectionTests
         var handler = new BoundGenericsHandler(typeDatabase);
         Assert.EndsWith($"SwiftSet<{carrier}>", handler.TranslateBoundGenericTypeToCSharp(
             new NamedTypeSpec("Swift.Set", optionalNode), GenericContext.Empty));
-    }
-
-    [Fact]
-    public async Task RawTranslation_SwiftClassSetElementIsTheWrapperAndNamesItsHashableClass()
-    {
-        // A closure parameter's set is spelled by the raw translator: the element is the wrapper, and
-        // the handler names the class the module initializer registers a Hashable witness for.
-        var handler = new BoundGenericsHandler(NodeDatabase(await LoadAppleDatabaseAsync()));
-        var node = new NamedTypeSpec("TestModule.Node");
-        var translated = handler.TranslateBoundGenericTypeToCSharp(new NamedTypeSpec("Swift.Set", node), GenericContext.Empty);
-        Assert.EndsWith("TestModule.Node>", translated);
-        Assert.DoesNotContain("IntPtr", translated);
-
-        var hashed = handler.HashedSwiftClassArgument(node);
-        Assert.NotNull(hashed);
-        Assert.Equal("global::TestModule.Node", hashed!.WrapperType);
-        Assert.Null(handler.HashedSwiftClassArgument(new NamedTypeSpec("Swift.Int")));
     }
 
     [Fact]
@@ -339,7 +339,7 @@ public class ObjectKeyCollectionProjectionTests
     {
         var projection = Assert.IsType<DictionaryProjection>(_factory.Project(
             Dictionary(new NamedTypeSpec("UIKit.UIApplication.LaunchOptionsKey"), new NamedTypeSpec("Swift.Int")),
-            Context(await LoadAppleDatabaseAsync(), new ModuleEmissionContext())));
+            Context(await AppleDatabase.Value, new ModuleEmissionContext())));
         var key = projection.KeyProjection;
 
         // Into Swift: the carrier borrows the live object; marshalling it copies (+1) through the
@@ -356,7 +356,7 @@ public class ObjectKeyCollectionProjectionTests
         // way Swift does.
         var returned = Assert.IsType<DictionaryProjection>(_factory.Project(
             Dictionary(new NamedTypeSpec("UIKit.UIApplication.LaunchOptionsKey"), new NamedTypeSpec("Swift.Int")),
-            Context(await LoadAppleDatabaseAsync(), new ModuleEmissionContext(), isParameter: false)));
+            Context(await AppleDatabase.Value, new ModuleEmissionContext(), isParameter: false)));
         var plan = returned.GetReturnPlan("result", ReturnStrategy.IndirectResult);
         Assert.Contains($"SwiftDictionary<{LaunchOptionsCarrier}, nint>", plan.PInvokeExpression);
         Assert.Contains($"k => new {LaunchOptionsCarrier}(", plan.PInvokeExpression);
@@ -365,7 +365,7 @@ public class ObjectKeyCollectionProjectionTests
     [Fact]
     public async Task NestedAndOptionalContainers_CarryTheIdentityOnTheInnerKey()
     {
-        var typeDatabase = await LoadAppleDatabaseAsync();
+        var typeDatabase = await AppleDatabase.Value;
         var emission = new ModuleEmissionContext();
         var inner = Dictionary(new NamedTypeSpec("Foundation.NSAttributedString.Key"), new NamedTypeSpec("Swift.Int"));
         const string carrier = "global::Swift.Runtime.SwiftObjectKey<__SwiftObjectKeys.Foundation_NSAttributedString_Key>";
@@ -385,7 +385,7 @@ public class ObjectKeyCollectionProjectionTests
     {
         // A closure parameter's collection is spelled by the raw translator, not a projection: every
         // collection slot must name the same carrier the projections use.
-        var handler = new BoundGenericsHandler(await LoadAppleDatabaseAsync());
+        var handler = new BoundGenericsHandler(await AppleDatabase.Value);
 
         const string carrier = "global::Swift.Runtime.SwiftObjectKey<__SwiftObjectKeys.UIKit_UIImage>";
         const string colorCarrier = "global::Swift.Runtime.SwiftObjectKey<__SwiftObjectKeys.UIKit_UIColor>";
@@ -487,7 +487,7 @@ public class ObjectKeyCollectionProjectionTests
         var emission = new ModuleEmissionContext();
         var array = Assert.IsType<ArrayProjection>(_factory.Project(
             new NamedTypeSpec("Swift.Array", Optional(new NamedTypeSpec("Foundation.NSUUID"))),
-            Context(await LoadAppleDatabaseAsync(), emission, isParameter)));
+            Context(await AppleDatabase.Value, emission, isParameter)));
 
         Assert.Equal($"SwiftArray<{OptionalUuidCarrier}>", array.SwiftContainerGenericType);
         var element = Assert.IsType<OptionalProjection>(array.ElementProjection);
@@ -534,23 +534,20 @@ public class ObjectKeyCollectionProjectionTests
     }
 
     [Fact]
-    public async Task OptionalObjCSetElement_IsHashedAsTheOptionalType()
+    public async Task OptionalObjCSlots_UseMatchingCarriersAndSetRecordsHashability()
     {
+        var database = await AppleDatabase.Value;
         var emission = new ModuleEmissionContext();
         var set = Assert.IsType<SetProjection>(_factory.Project(
             new NamedTypeSpec("Swift.Set", Optional(new NamedTypeSpec("Foundation.NSUUID"))),
-            Context(await LoadAppleDatabaseAsync(), emission)));
+            Context(database, emission)));
 
         Assert.Equal($"SwiftSet<{OptionalUuidCarrier}>", set.SwiftContainerGenericType);
         Assert.True(emission.IsHashedObjectKey(Assert.Single(emission.ObjectKeyIdentities)));
-    }
 
-    [Fact]
-    public async Task RawTranslation_OptionalObjectSlotsCarryTheOptionalTypeIdentity()
-    {
         // A closure parameter or accessor spells the collection raw: the optional's slot must name the
         // projection's carrier, not SwiftOptional<IntPtr> (an Optional<Int>, nine bytes wide).
-        var handler = new BoundGenericsHandler(await LoadAppleDatabaseAsync());
+        var handler = new BoundGenericsHandler(database);
         Assert.EndsWith($"SwiftArray<{OptionalUuidCarrier}>", handler.TranslateBoundGenericTypeToCSharp(
             new NamedTypeSpec("Swift.Array", Optional(new NamedTypeSpec("Foundation.NSUUID"))), GenericContext.Empty));
         Assert.EndsWith($"SwiftSet<{OptionalUuidCarrier}>", handler.TranslateBoundGenericTypeToCSharp(
@@ -569,7 +566,7 @@ public class ObjectKeyCollectionProjectionTests
         // NSCache<NSString, NSUUID> is one object reference whose generic arguments .NET's NSCache does
         // not carry: it projects as NSCache, and its slot carries the identity spelled with them, in
         // the projection and the raw translation alike.
-        var typeDatabase = await LoadAppleDatabaseAsync();
+        var typeDatabase = await AppleDatabase.Value;
         var cache = new NamedTypeSpec("Foundation.NSCache", new NamedTypeSpec("Foundation.NSString"), new NamedTypeSpec("Foundation.NSUUID"));
         var carrier = new ObjectKeyIdentity("Foundation.NSCache<Foundation.NSString, Foundation.NSUUID>").CarrierType;
 
@@ -588,7 +585,7 @@ public class ObjectKeyCollectionProjectionTests
     {
         // [NSCache<NSString, NSUUID>?]: the optional of the class's projection, its slot carrying the
         // optional type's identity, never the class spelled with Swift generic arguments C# lacks.
-        var typeDatabase = await LoadAppleDatabaseAsync();
+        var typeDatabase = await AppleDatabase.Value;
         var optionalCache = Optional(new NamedTypeSpec("Foundation.NSCache",
             new NamedTypeSpec("Foundation.NSString"), new NamedTypeSpec("Foundation.NSUUID")));
         var carrier = new ObjectKeyIdentity("Swift.Optional<Foundation.NSCache<Foundation.NSString, Foundation.NSUUID>>").CarrierType;
@@ -622,7 +619,7 @@ public class ObjectKeyCollectionProjectionTests
     {
         // A dictionary whose values are Swift collections, and an array of optional arrays, build
         // temporaries Swift only copies: each is disposed once copied, not left to its finalizer.
-        var typeDatabase = await LoadAppleDatabaseAsync();
+        var typeDatabase = await AppleDatabase.Value;
         var uuids = new NamedTypeSpec("Swift.Array", new NamedTypeSpec("Foundation.NSUUID"));
 
         var groups = Assert.IsType<DictionaryProjection>(_factory.Project(

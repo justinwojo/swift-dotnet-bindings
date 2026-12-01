@@ -21,11 +21,14 @@ public class OptionSetOperatorEmitterTests
 {
     private const string Module = "TestModule";
 
+    private static readonly Lazy<Task<TypeDatabase>> Database = new(CreateDatabaseAsync);
+
     private static async Task<TypeDatabase> CreateDatabaseAsync()
     {
         var typeDatabase = new TypeDatabase();
         await typeDatabase.LoadModuleDatabaseFromFile(
             Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Swift", "SwiftDatabase.xml"));
+        typeDatabase.Freeze();
         return typeDatabase;
     }
 
@@ -50,7 +53,7 @@ public class OptionSetOperatorEmitterTests
     [Fact]
     public async Task EmitIfOptionSet_Int32RawValue_EmitsFullBitwiseSurface()
     {
-        var db = await CreateDatabaseAsync();
+        var db = await Database.Value;
         var decl = MakeOptionSet("TextStyle", "Swift.Int32");
 
         var output = Emit(decl, db);
@@ -64,17 +67,18 @@ public class OptionSetOperatorEmitterTests
     }
 
     [Fact]
-    public async Task EmitIfOptionSet_NarrowRawValue_CastsBackToTheRawType()
+    public async Task EmitIfOptionSet_NarrowValueType_CastsToRawTypeWithoutNullGuards()
     {
         // C# promotes byte operands to int, so the combined expression has to be cast back down —
         // and `unchecked` so a complement that overflows the narrow type wraps instead of throwing.
-        var db = await CreateDatabaseAsync();
+        var db = await Database.Value;
         var decl = MakeOptionSet("AccessFlags", "Swift.UInt8");
 
         var output = Emit(decl, db);
 
         Assert.Contains("unchecked((byte)(left.RawValue | right.RawValue))", output);
         Assert.Contains("unchecked((byte)(~value.RawValue))", output);
+        Assert.DoesNotContain("ThrowIfNull", output);
     }
 
     [Fact]
@@ -84,7 +88,7 @@ public class OptionSetOperatorEmitterTests
         // parameter stays `nint`. Casting to the property's narrowed type and relying on the
         // implicit widening makes `new T(int)` ambiguous with the projection's own
         // `T(SwiftHandle)` constructor, so the cast has to name the parameter's type instead.
-        var db = await CreateDatabaseAsync();
+        var db = await Database.Value;
         var decl = MakeOptionSet("PermissionMask", "Swift.Int");
 
         var output = Emit(decl, db);
@@ -101,7 +105,7 @@ public class OptionSetOperatorEmitterTests
         // option set through one of those would run a different initializer than the raw value the
         // operands were read from, so the overload whose parameter is the property's type wins
         // regardless of declaration order.
-        var db = await CreateDatabaseAsync();
+        var db = await Database.Value;
         var decl = MakeOptionSet("TextStyle", "Swift.Int32");
         var widerOverload = MakeConstructor("Swift.Int64");
         widerOverload.MarkEmitted();
@@ -115,22 +119,11 @@ public class OptionSetOperatorEmitterTests
     }
 
     [Fact]
-    public async Task EmitIfOptionSet_ValueTypeProjection_EmitsNoNullGuards()
-    {
-        var db = await CreateDatabaseAsync();
-        var decl = MakeOptionSet("AccessFlags", "Swift.UInt8");
-
-        var output = Emit(decl, db, isReferenceType: false);
-
-        Assert.DoesNotContain("ThrowIfNull", output);
-    }
-
-    [Fact]
     public async Task EmitIfOptionSet_ClassProjection_GuardsEveryOperand()
     {
         // A non-frozen OptionSet projects as a C# class, so an operand can be null and the body
         // would dereference it for RawValue.
-        var db = await CreateDatabaseAsync();
+        var db = await Database.Value;
         var decl = MakeOptionSet("OptionsInfo", "Swift.Int32");
 
         var output = Emit(decl, db, isReferenceType: true);
@@ -146,7 +139,7 @@ public class OptionSetOperatorEmitterTests
     [Fact]
     public async Task EmitIfOptionSet_NotAnOptionSet_EmitsNothing()
     {
-        var db = await CreateDatabaseAsync();
+        var db = await Database.Value;
         var decl = MakeOptionSet("Plain", "Swift.Int32", conformances: new[] { "Swift.Equatable" });
 
         Assert.Equal(string.Empty, Emit(decl, db));
@@ -158,7 +151,7 @@ public class OptionSetOperatorEmitterTests
         // A library is free to declare its own protocol called `OptionSet`. It promises none of
         // the bitwise semantics the standard library's does, so a bare name match would synthesize
         // operators the type never claimed.
-        var db = await CreateDatabaseAsync();
+        var db = await Database.Value;
         var decl = MakeOptionSet("Impostor", "Swift.Int32", conformances: new[] { $"{Module}.OptionSet" });
 
         Assert.Equal(string.Empty, Emit(decl, db));
@@ -169,7 +162,7 @@ public class OptionSetOperatorEmitterTests
     {
         // Swift permits a generic OptionSet; declining it is a deliberate surface omission until a
         // fixture exercises that shape end to end, not a claim that it cannot exist.
-        var db = await CreateDatabaseAsync();
+        var db = await Database.Value;
         var decl = MakeOptionSet("Generic", "Swift.Int32");
         decl.GenericParameters.Add(new GenericArgumentDecl(
             TypeName: "T",
@@ -184,7 +177,7 @@ public class OptionSetOperatorEmitterTests
     public async Task EmitIfOptionSet_RawValuePropertyNotEmitted_EmitsNothing()
     {
         // Without a bound RawValue there is nothing to combine — the bodies would not compile.
-        var db = await CreateDatabaseAsync();
+        var db = await Database.Value;
         var decl = MakeOptionSet("Skipped", "Swift.Int32", rawValueEmitted: false);
 
         Assert.Equal(string.Empty, Emit(decl, db));
@@ -194,7 +187,7 @@ public class OptionSetOperatorEmitterTests
     public async Task EmitIfOptionSet_RawValueInitializerNotEmitted_EmitsNothing()
     {
         // `new T(raw)` is the only way these bodies produce a value.
-        var db = await CreateDatabaseAsync();
+        var db = await Database.Value;
         var decl = MakeOptionSet("NoInit", "Swift.Int32", initializerEmitted: false);
 
         Assert.Equal(string.Empty, Emit(decl, db));
@@ -204,7 +197,7 @@ public class OptionSetOperatorEmitterTests
     public async Task EmitIfOptionSet_NonIntegralRawValue_EmitsNothing()
     {
         // A String-backed RawRepresentable conforming to OptionSet has no bitwise meaning.
-        var db = await CreateDatabaseAsync();
+        var db = await Database.Value;
         var decl = MakeOptionSet("StringBacked", "Swift.String");
 
         Assert.Equal(string.Empty, Emit(decl, db));
@@ -213,7 +206,7 @@ public class OptionSetOperatorEmitterTests
     [Fact]
     public async Task EmitIfOptionSet_UnresolvableRawValue_EmitsNothing()
     {
-        var db = await CreateDatabaseAsync();
+        var db = await Database.Value;
         var decl = MakeOptionSet("Unresolved", $"{Module}.MysteryRaw");
 
         Assert.Equal(string.Empty, Emit(decl, db));
@@ -222,7 +215,7 @@ public class OptionSetOperatorEmitterTests
     [Fact]
     public async Task EmitIfOptionSet_OperatorAlreadyEmitted_SkipsOnlyThatOperator()
     {
-        var db = await CreateDatabaseAsync();
+        var db = await Database.Value;
         var decl = MakeOptionSet("TextStyle", "Swift.Int32");
 
         var output = Emit(decl, db,
@@ -237,7 +230,7 @@ public class OptionSetOperatorEmitterTests
     public async Task EmitIfOptionSet_OperatorDeclaredInSwift_SkipsOnlyThatOperator()
     {
         // A Swift type may declare its own `|`; re-synthesizing it is a CS0111 duplicate.
-        var db = await CreateDatabaseAsync();
+        var db = await Database.Value;
         var decl = MakeOptionSet("TextStyle", "Swift.Int32");
         decl.Operators.Add(new OperatorDecl
         {
@@ -259,7 +252,7 @@ public class OptionSetOperatorEmitterTests
     [Fact]
     public async Task EmitIfOptionSet_ContainsNameReserved_SkipsContainsButKeepsOperators()
     {
-        var db = await CreateDatabaseAsync();
+        var db = await Database.Value;
         var decl = MakeOptionSet("TextStyle", "Swift.Int32");
 
         var output = Emit(decl, db,
@@ -272,7 +265,7 @@ public class OptionSetOperatorEmitterTests
     [Fact]
     public async Task EmitIfOptionSet_SwiftContainsMethodBound_SkipsSynthesizedContains()
     {
-        var db = await CreateDatabaseAsync();
+        var db = await Database.Value;
         var decl = MakeOptionSet("TextStyle", "Swift.Int32");
         var contains = MakeMethod("contains", "Swift.Bool");
         contains.MarkEmitted();
@@ -289,7 +282,7 @@ public class OptionSetOperatorEmitterTests
     public async Task EmitIfOptionSet_StaticRawValue_EmitsNothing()
     {
         // A static `rawValue` is not the instance storage the bodies read.
-        var db = await CreateDatabaseAsync();
+        var db = await Database.Value;
         var decl = MakeOptionSet("StaticRaw", "Swift.Int32");
         decl.Properties[0].IsStatic = true;
 

@@ -978,56 +978,6 @@ public class NestedClosureBridgeTests
     // ─── TryEmit: Swift Wrapper ───────────────────────────────────────
 
     [Fact]
-    public void TryEmit_EmitsSwiftSilgenName()
-    {
-        var (method, typeDatabase) = CreateMethodWithNestedClosure();
-        var env = new MethodEnvironment(method, typeDatabase);
-        var csWriter = new CSharpWriter(new StringWriter());
-        var swiftOutput = new StringWriter();
-        var swiftWriter = new SwiftWriter(swiftOutput);
-
-        var result = NestedClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl);
-
-        Assert.True(result);
-        var swift = swiftOutput.ToString();
-        Assert.Contains("@_cdecl(\"SBW_NCB_", swift);
-    }
-
-    [Fact]
-    public void TryEmit_EmitsInnerConventionCTrampoline()
-    {
-        var (method, typeDatabase) = CreateMethodWithNestedClosure();
-        var env = new MethodEnvironment(method, typeDatabase);
-        var csWriter = new CSharpWriter(new StringWriter());
-        var swiftOutput = new StringWriter();
-        var swiftWriter = new SwiftWriter(swiftOutput);
-
-        NestedClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl);
-
-        var swift = swiftOutput.ToString();
-        Assert.Contains("@convention(c)", swift);
-        Assert.Contains("innerTrampoline", swift);
-        // Verify trampoline uses parameter names (__ip0, __closureBox), not type names
-        Assert.Contains("__ip0, __closureBox in", swift);
-    }
-
-    [Fact]
-    public void TryEmit_EmitsUnmanagedPassRetainedBoxing()
-    {
-        var (method, typeDatabase) = CreateMethodWithNestedClosure();
-        var env = new MethodEnvironment(method, typeDatabase);
-        var csWriter = new CSharpWriter(new StringWriter());
-        var swiftOutput = new StringWriter();
-        var swiftWriter = new SwiftWriter(swiftOutput);
-
-        NestedClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl);
-
-        var swift = swiftOutput.ToString();
-        Assert.Contains("Swift.Unmanaged.passRetained", swift);
-        Assert.Contains("as Swift.AnyObject", swift);
-    }
-
-    [Fact]
     public void TryEmit_InnerTrampolineUsesUnretainedValue()
     {
         var (method, typeDatabase) = CreateMethodWithNestedClosure();
@@ -1055,48 +1005,7 @@ public class NestedClosureBridgeTests
     }
 
     [Fact]
-    public void TryEmit_ReleasesNonEscapingInnerBox()
-    {
-        // The inner closure in CreateMethodWithNestedClosure is non-escaping, so the +1 box
-        // retain minted in the outer adapter must be balanced by a release after cdecl() returns
-        // Without this the binding leaks one AnyObject box per outer-closure invocation.
-        var (method, typeDatabase) = CreateMethodWithNestedClosure();
-        var env = new MethodEnvironment(method, typeDatabase);
-        var csWriter = new CSharpWriter(new StringWriter());
-        var swiftOutput = new StringWriter();
-        var swiftWriter = new SwiftWriter(swiftOutput);
-
-        NestedClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl);
-
-        var swift = swiftOutput.ToString();
-        Assert.Contains("Swift.Unmanaged<Swift.AnyObject>.fromOpaque(__innerBox", swift);
-        Assert.Contains(".release()", swift);
-    }
-
-    [Fact]
-    public void TryEmit_DoesNotReleaseEscapingInnerBox()
-    {
-        // An @escaping inner closure may be invoked after the outer call returns, so releasing
-        // its box on the synchronous Swift path would be a use-after-free. The Swift side never
-        // releases __innerBox for escaping inners — the +1 ownership transfers to the C# side,
-        // whose generated box owner releases it when the managed delegate is collected (see
-        // TryEmit_EscapingInner_CallbackAdoptsBoxViaFinalizableOwner).
-        var (method, typeDatabase) = CreateMethodWithEscapingInnerClosure();
-        var env = new MethodEnvironment(method, typeDatabase);
-        var csWriter = new CSharpWriter(new StringWriter());
-        var swiftOutput = new StringWriter();
-        var swiftWriter = new SwiftWriter(swiftOutput);
-
-        NestedClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl);
-
-        var swift = swiftOutput.ToString();
-        // Box is still minted (passRetained), but never synchronously released on this path.
-        Assert.Contains("Swift.Unmanaged.passRetained", swift);
-        Assert.DoesNotContain("Swift.Unmanaged<Swift.AnyObject>.fromOpaque(__innerBox", swift);
-    }
-
-    [Fact]
-    public void TryEmit_EscapingInner_CallbackAdoptsBoxViaFinalizableOwner()
+    public void TryEmit_EscapingInner_TransfersSwiftBoxToFinalizableManagedOwner()
     {
         // The Swift adapter mints a +1 AnyObject box (passRetained) per escaping inner closure
         // and cannot release it on the synchronous path. The C# callback is the last owner that
@@ -1125,10 +1034,13 @@ public class NestedClosureBridgeTests
         var swift = swiftOutput.ToString();
         Assert.Contains("@_cdecl(\"SBW_NCB_ReleaseInnerBox_TestModule\")", swift);
         Assert.Contains("Swift.Unmanaged<Swift.AnyObject>.fromOpaque(box).release()", swift);
+
+        Assert.Contains("Swift.Unmanaged.passRetained", swift);
+        Assert.DoesNotContain("Swift.Unmanaged<Swift.AnyObject>.fromOpaque(__innerBox", swift);
     }
 
     [Fact]
-    public void TryEmit_NonEscapingInner_CallbackDoesNotAdoptBox()
+    public void TryEmit_NonEscapingInner_BalancesSwiftBoxAndDoesNotAdoptInManagedCallback()
     {
         // Non-escaping inner closures are balanced Swift-side (release after cdecl returns).
         // A C# owner here would double-release the box.
@@ -1139,7 +1051,7 @@ public class NestedClosureBridgeTests
         var swiftOutput = new StringWriter();
         var swiftWriter = new SwiftWriter(swiftOutput);
 
-        NestedClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl);
+        Assert.True(NestedClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl));
 
         var cs = csOutput.ToString();
         Assert.DoesNotContain("__innerBoxOwner", cs);
@@ -1147,6 +1059,32 @@ public class NestedClosureBridgeTests
 
         var swift = swiftOutput.ToString();
         Assert.DoesNotContain("SBW_NCB_ReleaseInnerBox", swift);
+
+        Assert.Contains("@_cdecl(\"SBW_NCB_", swift);
+
+        Assert.Contains("@convention(c)", swift);
+        Assert.Contains("innerTrampoline", swift);
+        // Verify trampoline uses parameter names (__ip0, __closureBox), not type names
+        Assert.Contains("__ip0, __closureBox in", swift);
+
+        Assert.Contains("Swift.Unmanaged.passRetained", swift);
+        Assert.Contains("as Swift.AnyObject", swift);
+
+        Assert.Contains("Swift.Unmanaged<Swift.AnyObject>.fromOpaque(__innerBox", swift);
+        Assert.Contains(".release()", swift);
+
+        Assert.Contains("_sbWrapClosureContext", swift);
+        Assert.Contains("let _box_0:", swift);
+        // The synthesized adapter closure must explicitly capture _box_0 to track its
+        // lifetime via Swift ARC.
+        Assert.Contains("[_box_0]", swift);
+        // Body observes the captured box so the optimizer cannot release it before the
+        // closure runs (capture-list values are otherwise unused locals).
+        Assert.Contains("_ = _box_0", swift);
+
+        Assert.True(method.WasEmitted);
+        Assert.True(method.UsesWrapperLibrary);
+        Assert.True(method.UsesFreeFunctionWrapper);
     }
 
     [Fact]
@@ -1205,7 +1143,7 @@ public class NestedClosureBridgeTests
     }
 
     [Fact]
-    public void TryEmit_CallbackHasInnerFuncPtrAndContext()
+    public void TryEmit_EscapingOuterTransfersManagedDelegateContextToNativeCallback()
     {
         var (method, typeDatabase) = CreateMethodWithNestedClosure();
         var env = new MethodEnvironment(method, typeDatabase);
@@ -1217,63 +1155,30 @@ public class NestedClosureBridgeTests
 
         var cs = csOutput.ToString();
         // Callback should have IntPtr params for inner funcPtr + context + outer context
+
         Assert.Contains("IntPtr innerFuncPtr", cs);
         Assert.Contains("IntPtr innerContext", cs);
         Assert.Contains("IntPtr outerContext", cs);
-    }
 
-    [Fact]
-    public void TryEmit_PublicMethodHasNestedActionDelegate()
-    {
-        var (method, typeDatabase) = CreateMethodWithNestedClosure();
-        var env = new MethodEnvironment(method, typeDatabase);
-        var csOutput = new StringWriter();
-        var csWriter = new CSharpWriter(csOutput);
-        var swiftWriter = new SwiftWriter(new StringWriter());
-
-        NestedClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl);
-
-        var cs = csOutput.ToString();
-        // Public method should have Action<..., Action<...>> parameter type
         Assert.Contains("Action<", cs);
-    }
 
-    [Fact]
-    public void TryEmit_PublicMethodConstructsInnerActionFromFuncPtr()
-    {
-        var (method, typeDatabase) = CreateMethodWithNestedClosure();
-        var env = new MethodEnvironment(method, typeDatabase);
-        var csOutput = new StringWriter();
-        var csWriter = new CSharpWriter(csOutput);
-        var swiftWriter = new SwiftWriter(new StringWriter());
-
-        NestedClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl);
-
-        var cs = csOutput.ToString();
-        // Callback should construct inner Action from delegate* unmanaged[Cdecl]
         Assert.Contains("delegate* unmanaged[Cdecl]", cs);
-    }
 
-    [Fact]
-    public void TryEmit_InstanceMethod_PassesSelfAsAPlainArgumentOfTheCImport()
-    {
-        // The wrapper is @_cdecl and takes self as its last ordinary argument, so the C import
-        // must pass it as an IntPtr. SwiftSelf is a Swift-convention register carrier: on a C
-        // import the package's transition check refuses it (SWIFTBIND133 R2).
-        var (method, typeDatabase) = CreateMethodWithNestedClosure();
-        var env = new MethodEnvironment(method, typeDatabase);
-        var csOutput = new StringWriter();
-        var csWriter = new CSharpWriter(csOutput);
-        var swiftWriter = new SwiftWriter(new StringWriter());
-
-        NestedClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl);
-
-        var cs = csOutput.ToString();
         Assert.DoesNotContain("SwiftSelf", cs);
         Assert.Matches(@"PInvoke_NCB_\w+\([^)]*IntPtr self_\);", cs);
         Assert.Contains("Payload.DangerousGetHandle())", cs);
         var report = AbiContractChecker.Validate(cs, "TestModule", NullLogger<NestedClosureBridgeTests>.Instance);
         Assert.DoesNotContain(report.Violations, v => v.RuleId == AbiContractChecker.SwiftSpecialOutsideSwiftRuleId);
+
+        Assert.Contains("GCHandle __gcHandle_0 = default;", cs);
+        // For escaping outer closures the transferred flag is set only after a successful
+        // P/Invoke return; the finally only frees handles whose ownership never moved into Swift.
+        Assert.Contains("bool __transferred_0 = false;", cs);
+
+        Assert.Contains("try", cs);
+        Assert.Contains("finally", cs);
+        Assert.Contains("__transferred_0 = true;", cs);
+        Assert.Contains("if (!__transferred_0 && __gcHandle_0.IsAllocated) __gcHandle_0.Free();", cs);
     }
 
     [Fact]
@@ -1325,61 +1230,7 @@ public class NestedClosureBridgeTests
         Assert.Contains("Unmanaged.passUnretained", swift);
     }
 
-    [Fact]
-    public void TryEmit_SetsWasEmitted()
-    {
-        var (method, typeDatabase) = CreateMethodWithNestedClosure();
-        var env = new MethodEnvironment(method, typeDatabase);
-        var csWriter = new CSharpWriter(new StringWriter());
-        var swiftWriter = new SwiftWriter(new StringWriter());
-
-        NestedClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl);
-
-        Assert.True(method.WasEmitted);
-        Assert.True(method.UsesWrapperLibrary);
-        Assert.True(method.UsesFreeFunctionWrapper);
-    }
-
     // ─── Throw-window + _SBClosureCtx Owner Token ───
-
-    [Fact]
-    public void TryEmit_EscapingOuter_PreDeclaresGCHandleAndTransferredFlag()
-    {
-        var (method, typeDatabase) = CreateMethodWithNestedClosure();
-        var env = new MethodEnvironment(method, typeDatabase);
-        var csOutput = new StringWriter();
-        var csWriter = new CSharpWriter(csOutput);
-        var swiftWriter = new SwiftWriter(new StringWriter());
-
-        NestedClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl);
-
-        var cs = csOutput.ToString();
-        // Pre-declared GCHandle at method scope so finally can free it after a throw between
-        // alloc and the P/Invoke returning successfully (e.g. ObjectDisposedException on a
-        // previous arg, DllNotFoundException on entry-point resolution).
-        Assert.Contains("GCHandle __gcHandle_0 = default;", cs);
-        // For escaping outer closures the transferred flag is set only after a successful
-        // P/Invoke return; the finally only frees handles whose ownership never moved into Swift.
-        Assert.Contains("bool __transferred_0 = false;", cs);
-    }
-
-    [Fact]
-    public void TryEmit_EscapingOuter_WrapsCallInTryFinallyWithConditionalFree()
-    {
-        var (method, typeDatabase) = CreateMethodWithNestedClosure();
-        var env = new MethodEnvironment(method, typeDatabase);
-        var csOutput = new StringWriter();
-        var csWriter = new CSharpWriter(csOutput);
-        var swiftWriter = new SwiftWriter(new StringWriter());
-
-        NestedClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl);
-
-        var cs = csOutput.ToString();
-        Assert.Contains("try", cs);
-        Assert.Contains("finally", cs);
-        Assert.Contains("__transferred_0 = true;", cs);
-        Assert.Contains("if (!__transferred_0 && __gcHandle_0.IsAllocated) __gcHandle_0.Free();", cs);
-    }
 
     [Fact]
     public void TryEmit_NonEscapingOuter_FreesGCHandleUnconditionallyInFinally()
@@ -1430,30 +1281,6 @@ public class NestedClosureBridgeTests
         Assert.True(tryIdx >= 0, "Expected try block in escaping NCB output");
         Assert.True(allocIdx >= 0, "Expected GCHandle.Alloc in NCB output");
         Assert.True(tryIdx < allocIdx, $"Expected try block (index {tryIdx}) to precede GCHandle.Alloc (index {allocIdx})");
-    }
-
-    [Fact]
-    public void TryEmit_EscapingOuter_SwiftWrapperConstructsClosureContextBox()
-    {
-        var (method, typeDatabase) = CreateMethodWithNestedClosure();
-        var env = new MethodEnvironment(method, typeDatabase);
-        var csWriter = new CSharpWriter(new StringWriter());
-        var swiftOutput = new StringWriter();
-        var swiftWriter = new SwiftWriter(swiftOutput);
-
-        NestedClosureBridge.TryEmit(csWriter, swiftWriter, env, env.ParentDecl as TypeDecl);
-
-        var swift = swiftOutput.ToString();
-        // For each escaping outer the Swift wrapper wraps the GCHandle pointer in an
-        // _SBClosureCtx box (whose deinit upcalls C# and frees the handle exactly once).
-        Assert.Contains("_sbWrapClosureContext", swift);
-        Assert.Contains("let _box_0:", swift);
-        // The synthesized adapter closure must explicitly capture _box_0 to track its
-        // lifetime via Swift ARC.
-        Assert.Contains("[_box_0]", swift);
-        // Body observes the captured box so the optimizer cannot release it before the
-        // closure runs (capture-list values are otherwise unused locals).
-        Assert.Contains("_ = _box_0", swift);
     }
 
     // ─── Helper Methods ───────────────────────────────────────────────

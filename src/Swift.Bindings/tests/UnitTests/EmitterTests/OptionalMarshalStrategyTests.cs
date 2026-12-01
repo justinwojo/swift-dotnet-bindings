@@ -325,40 +325,44 @@ public class OptionalMarshalStrategyTests
     #region Tag Byte Offset
 
     [Theory]
-    [InlineData("Swift.Bool", 1)]
-    [InlineData("Bool", 1)]
-    [InlineData("Swift.Int8", 1)]
-    [InlineData("Int8", 1)]
-    [InlineData("Swift.UInt8", 1)]
-    [InlineData("UInt8", 1)]
-    [InlineData("Swift.Int16", 2)]
-    [InlineData("Int16", 2)]
-    [InlineData("Swift.UInt16", 2)]
-    [InlineData("UInt16", 2)]
-    [InlineData("Swift.Int32", 4)]
-    [InlineData("Int32", 4)]
-    [InlineData("Swift.UInt32", 4)]
-    [InlineData("UInt32", 4)]
-    [InlineData("Swift.Float", 4)]
-    [InlineData("Float", 4)]
-    [InlineData("Swift.Int", 8)]
-    [InlineData("Int", 8)]
-    [InlineData("Swift.UInt", 8)]
-    [InlineData("UInt", 8)]
-    [InlineData("Swift.Int64", 8)]
-    [InlineData("Int64", 8)]
-    [InlineData("Swift.UInt64", 8)]
-    [InlineData("UInt64", 8)]
-    [InlineData("Swift.Double", 8)]
-    [InlineData("Double", 8)]
-    [InlineData("CoreFoundation.CGFloat", 8)]
-    [InlineData("CGFloat", 8)]
-    public void GetSwiftTagByteOffset_AllBlittablePrimitives_ReturnsCorrectOffset(string typeName, int expectedOffset)
+    [InlineData("Swift.Bool", "Bool", 1, "bool")]
+    [InlineData("Swift.Int8", "Int8", 1, "sbyte", typeof(sbyte))]
+    [InlineData("Swift.UInt8", "UInt8", 1, "byte", typeof(byte))]
+    [InlineData("Swift.Int16", "Int16", 2, "short", typeof(short))]
+    [InlineData("Swift.UInt16", "UInt16", 2, "ushort", typeof(ushort))]
+    [InlineData("Swift.Int32", "Int32", 4, "int", typeof(int))]
+    [InlineData("Swift.UInt32", "UInt32", 4, "uint", typeof(uint))]
+    [InlineData("Swift.Float", "Float", 4, "float", typeof(float))]
+    [InlineData("Swift.Int", "Int", 8, "nint", typeof(nint))]
+    [InlineData("Swift.UInt", "UInt", 8, "nuint", typeof(nuint))]
+    [InlineData("Swift.Int64", "Int64", 8, "long", typeof(long))]
+    [InlineData("Swift.UInt64", "UInt64", 8, "ulong", typeof(ulong))]
+    [InlineData("Swift.Double", "Double", 8, "double", typeof(double))]
+    [InlineData("CoreFoundation.CGFloat", "CGFloat", 8)]
+    public void PrimitiveTagOffset_AgreesAcrossEmitterSpellingsProjectionAndRuntime(
+        string qualifiedName, string bareName, int expectedOffset, string? managedName = null, Type? carrierType = null)
     {
-        var result = OptionalMarshalClassifier.GetSwiftTagByteOffset(typeName);
+        var emitterOffset = OptionalMarshalClassifier.GetSwiftTagByteOffset(qualifiedName);
+        Assert.Equal(expectedOffset, emitterOffset);
+        Assert.Equal(expectedOffset, OptionalMarshalClassifier.GetSwiftTagByteOffset(bareName));
 
-        Assert.NotNull(result);
-        Assert.Equal(expectedOffset, result.Value);
+        if (managedName is not null)
+        {
+            var projection = new BlittableProjection(managedName);
+            Assert.Equal(expectedOffset, OptionalProjection.GetBlittablePrimitiveSizePublic(projection));
+        }
+
+        if (carrierType is not null)
+        {
+            // Ask the actual runtime oracle closed over the managed carrier.
+#pragma warning disable IL2060, IL2070, IL3050
+            var oracle = typeof(Swift.SwiftOptional<>)
+                .MakeGenericType(carrierType)
+                .GetMethod("GetBlittablePrimitiveTagOffset", BindingFlags.NonPublic | BindingFlags.Static);
+#pragma warning restore IL2060, IL2070, IL3050
+            Assert.NotNull(oracle);
+            Assert.Equal(emitterOffset!.Value, (int)oracle.Invoke(null, null)!);
+        }
     }
 
     [Fact]
@@ -449,87 +453,6 @@ public class OptionalMarshalStrategyTests
         var decode = OptionalMarshalClassifier.TryGetBlittablePrimitiveOptionalDecode(optionalSpec, "p");
 
         Assert.Null(decode);
-    }
-
-    /// <summary>
-    /// Verifies that the emitter's GetSwiftTagByteOffset produces the same offsets
-    /// as the runtime's GetBlittablePrimitiveTagOffset for each corresponding type pair.
-    ///
-    /// The runtime operates on CLR types (typeof(T)), while the emitter operates on Swift type names.
-    /// This test ensures they agree on the offset for each type correspondence:
-    ///   CLR byte/sbyte (1) ↔ Swift Int8/UInt8 (1)
-    ///   CLR short/ushort (2) ↔ Swift Int16/UInt16 (2)
-    ///   CLR int/uint/float (4) ↔ Swift Int32/UInt32/Float (4)
-    ///   CLR long/ulong/double (8) ↔ Swift Int64/UInt64/Double (8)
-    ///   CLR nint/nuint (8 on arm64) ↔ Swift Int/UInt (8) / CGFloat (8)
-    /// </summary>
-    [Theory]
-    [InlineData("Swift.Int8", typeof(sbyte))]   // CLR sbyte → 1
-    [InlineData("Swift.UInt8", typeof(byte))]   // CLR byte → 1
-    [InlineData("Swift.Int16", typeof(short))]  // CLR short → 2
-    [InlineData("Swift.UInt16", typeof(ushort))]
-    [InlineData("Swift.Int32", typeof(int))]    // CLR int → 4
-    [InlineData("Swift.UInt32", typeof(uint))]
-    [InlineData("Swift.Float", typeof(float))]  // CLR float → 4
-    [InlineData("Swift.Int64", typeof(long))]   // CLR long → 8
-    [InlineData("Swift.UInt64", typeof(ulong))]
-    [InlineData("Swift.Double", typeof(double))] // CLR double → 8
-    [InlineData("Swift.Int", typeof(nint))]     // CLR nint → IntPtr.Size
-    [InlineData("Swift.UInt", typeof(nuint))]   // CLR nuint → IntPtr.Size
-    public void EmitterAndRuntime_TagOffsets_AreConsistent(string swiftType, Type clrType)
-    {
-        // Emitter side (compile-time, keyed on the Swift type name).
-        var emitterOffset = OptionalMarshalClassifier.GetSwiftTagByteOffset(swiftType);
-        Assert.NotNull(emitterOffset);
-
-        // Runtime side (keyed on typeof(T)): invoke the actual oracle the emitter mirrors, closed over
-        // the corresponding CLR type. Comparing the two live values — rather than pinning both to a
-        // literal — is what makes this a genuine emitter↔runtime consistency check: if either mapping
-        // drifts, the offsets disagree and this fails.
-        // Reflection over a closed generic (IL3050/IL2xxx) is fine here: this is a host unit test, never
-        // AOT-compiled or trimmed.
-#pragma warning disable IL2060, IL2070, IL3050
-        var oracle = typeof(Swift.SwiftOptional<>)
-            .MakeGenericType(clrType)
-            .GetMethod("GetBlittablePrimitiveTagOffset", BindingFlags.NonPublic | BindingFlags.Static);
-#pragma warning restore IL2060, IL2070, IL3050
-        Assert.NotNull(oracle);
-        var runtimeOffset = (int)oracle!.Invoke(null, null)!;
-
-        Assert.Equal(runtimeOffset, emitterOffset.Value);
-    }
-
-    /// <summary>
-    /// Verifies that the emitter's GetSwiftTagByteOffset mapping matches the projection's
-    /// GetBlittablePrimitiveSizePublic mapping for each C# ↔ Swift type correspondence.
-    /// Both must agree on the size for correct tag byte access.
-    /// </summary>
-    [Theory]
-    [InlineData("Swift.Bool", "bool", 1)]
-    [InlineData("Swift.Int8", "sbyte", 1)]
-    [InlineData("Swift.UInt8", "byte", 1)]
-    [InlineData("Swift.Int16", "short", 2)]
-    [InlineData("Swift.UInt16", "ushort", 2)]
-    [InlineData("Swift.Int32", "int", 4)]
-    [InlineData("Swift.UInt32", "uint", 4)]
-    [InlineData("Swift.Float", "float", 4)]
-    [InlineData("Swift.Int64", "long", 8)]
-    [InlineData("Swift.UInt64", "ulong", 8)]
-    [InlineData("Swift.Double", "double", 8)]
-    [InlineData("Swift.Int", "nint", 8)]
-    [InlineData("Swift.UInt", "nuint", 8)]
-    public void EmitterTagOffset_MatchesProjectionSize(string swiftType, string csharpType, int expectedSize)
-    {
-        // Emitter side
-        var emitterOffset = OptionalMarshalClassifier.GetSwiftTagByteOffset(swiftType);
-        Assert.NotNull(emitterOffset);
-        Assert.Equal(expectedSize, emitterOffset.Value);
-
-        // Projection side (uses BlittableProjection mock)
-        var mockProjection = new MockBlittableProjection(csharpType);
-        var projectionSize = OptionalProjection.GetBlittablePrimitiveSizePublic(mockProjection);
-        Assert.NotNull(projectionSize);
-        Assert.Equal(expectedSize, projectionSize.Value);
     }
 
     /// <summary>

@@ -45,20 +45,24 @@ public class ProtocolExtensionDeclineReportingTests
     }
 
     [Fact]
-    public void MemberOfAProtocolNoTypeConformsTo_IsReportedOnTheProtocol()
+    public void MembersOfAProtocolNoTypeConformsTo_AreReportedByNameAndOverload()
     {
         var (moduleDecl, conformingType, typeDatabase) = CreateSetup("TestModule", "Widget", "Gadget");
         var extMethods = CreateExtensionMethodDict("TestModule.Adoptable",
-            CreateExtMethod("shutdown", "public func shutdown()"));
+            CreateExtMethod("shutdown", "public func shutdown()"),
+            CreateExtMethod("tag", "public func tag(_ x: Swift.Int32) -> Swift.Int32"),
+            CreateExtMethod("tag", "public func tag(_ x: Swift.Int32) -> Swift.Int64"));
 
         var skipped = Inject(moduleDecl, extMethods, typeDatabase, new ModuleEmissionContext());
 
         Assert.Empty(conformingType.Methods);
-        var row = Assert.Single(skipped);
-        Assert.Equal("shutdown", row.Name);
-        Assert.Equal("TestModule.Adoptable", row.ContainingType);
-        Assert.Equal(SkipReason.ProtocolExtensionUncarried, row.Reason);
-        Assert.Contains("no type in this module conforms", row.Details);
+        Assert.Equal(new (string, string?, SkipReason)[]
+        {
+            ("shutdown", "TestModule.Adoptable", SkipReason.ProtocolExtensionUncarried),
+            ("tag", "TestModule.Adoptable", SkipReason.ProtocolExtensionUncarried),
+            ("tag", "TestModule.Adoptable", SkipReason.ProtocolExtensionUncarried),
+        }, skipped.OrderBy(row => row.Name, StringComparer.Ordinal).Select(row => (row.Name, row.ContainingType, row.Reason)));
+        Assert.All(skipped, row => Assert.Contains("no type in this module conforms", row.Details));
     }
 
     [Theory]
@@ -113,63 +117,51 @@ public class ProtocolExtensionDeclineReportingTests
         Assert.Contains("TestModule.WelcomeTip", row.Details);
     }
 
-    [Fact]
-    public void DeclinedOverloads_KeepOneRowEach()
-    {
-        var (moduleDecl, _, typeDatabase) = CreateSetup("TestModule", "Widget", "Gadget");
-        var extMethods = CreateExtensionMethodDict("TestModule.Adoptable",
-            CreateExtMethod("tag", "public func tag(_ x: Swift.Int32) -> Swift.Int32"),
-            CreateExtMethod("tag", "public func tag(_ x: Swift.Int32) -> Swift.Int64"));
-
-        var skipped = Inject(moduleDecl, extMethods, typeDatabase, new ModuleEmissionContext());
-
-        Assert.Equal(2, skipped.Count(s => s.Name == "tag" && s.ContainingType == "TestModule.Adoptable"));
-    }
-
-    [Fact]
-    public void MemberOneConformerCarries_IsReportedOnlyOnTheConformerThatDeclines()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CarriedMember_ReportsOnlyConformersThatDecline(bool includeDecliner)
     {
         var (moduleDecl, carrier, typeDatabase) = CreateSetup("TestModule", "Widget", "Gadget");
         // A second conformer the type database records as a protocol: its metatype cannot be named
         // in a wrapper, so it declines the member while the first conformer carries it.
-        var decliner = CreateClassDecl("Sprocket", moduleDecl);
-        decliner.Conformances.Add(new TypeConformance(
-            SwiftTypeName.FromModuleQualifiedName("TestModule.Sprocket"),
-            SwiftTypeName.FromModuleQualifiedName("TestModule.Gadget"),
-            ""));
-        typeDatabase.RegisterCrossModuleType(
-            SwiftTypeName.FromModuleQualifiedName("TestModule.Sprocket"),
-            new TypeRecord
-            {
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("Swift.TestModule", "ISprocket"),
-                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Sprocket"),
-                MetadataAccessor = "",
-                Flags = TypeRecordFlags.None,
-                Kind = TypeRecordKind.Protocol,
-            });
+        ClassDecl? decliner = null;
+        if (includeDecliner)
+        {
+            decliner = CreateClassDecl("Sprocket", moduleDecl);
+            decliner.Conformances.Add(new TypeConformance(
+                SwiftTypeName.FromModuleQualifiedName("TestModule.Sprocket"),
+                SwiftTypeName.FromModuleQualifiedName("TestModule.Gadget"),
+                ""));
+            typeDatabase.RegisterCrossModuleType(
+                SwiftTypeName.FromModuleQualifiedName("TestModule.Sprocket"),
+                new TypeRecord
+                {
+                    CSharpTypeName = CSharpTypeName.FromNamespaceAndName("Swift.TestModule", "ISprocket"),
+                    SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Sprocket"),
+                    MetadataAccessor = "",
+                    Flags = TypeRecordFlags.None,
+                    Kind = TypeRecordKind.Protocol,
+                });
+        }
+
         var extMethods = CreateExtensionMethodDict("TestModule.Gadget",
             CreateExtMethod("shutdown", "public func shutdown()"));
 
         var skipped = Inject(moduleDecl, extMethods, typeDatabase, new ModuleEmissionContext());
 
         Assert.Single(carrier.Methods);
-        Assert.Empty(decliner.Methods);
-        var row = Assert.Single(skipped);
-        Assert.Equal("TestModule.Sprocket", row.ContainingType);
-        Assert.Equal(SkipReason.UnsupportedType, row.Reason);
-    }
-
-    [Fact]
-    public void CarriedMember_HasNoRow()
-    {
-        var (moduleDecl, conformingType, typeDatabase) = CreateSetup("TestModule", "Widget", "Gadget");
-        var extMethods = CreateExtensionMethodDict("TestModule.Gadget",
-            CreateExtMethod("shutdown", "public func shutdown()"));
-
-        var skipped = Inject(moduleDecl, extMethods, typeDatabase, new ModuleEmissionContext());
-
-        Assert.Single(conformingType.Methods);
-        Assert.Empty(skipped);
+        if (decliner is null)
+        {
+            Assert.Empty(skipped);
+        }
+        else
+        {
+            Assert.Empty(decliner.Methods);
+            var row = Assert.Single(skipped);
+            Assert.Equal("TestModule.Sprocket", row.ContainingType);
+            Assert.Equal(SkipReason.UnsupportedType, row.Reason);
+        }
     }
 
     [Fact]

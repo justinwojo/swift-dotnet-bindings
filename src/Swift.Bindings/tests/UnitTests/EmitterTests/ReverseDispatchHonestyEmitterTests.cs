@@ -25,23 +25,16 @@ namespace BindingsGeneration.Tests;
 public class ReverseDispatchHonestyEmitterTests
 {
     [Fact]
-    public void HollowProtocol_InterfaceCarriesReverseDispatchMarker()
+    public void HollowProtocol_MarksInterfaceAndOmitsSwiftVtableRegistration()
     {
         var (csOutput, _) = EmitProtocol(HollowProtocol());
 
         // The interface still exists and still declares the requirement — forward use (a Swift-vended
         // conformer consumed through it) is unaffected, and removing it would break working code.
+
         Assert.Contains("public interface IHollowDelegate", csOutput);
         Assert.Contains("DiagnosticId = \"SB0010\"", csOutput);
-    }
 
-    [Fact]
-    public void HollowProtocol_RegistersNoVtableWithSwift()
-    {
-        var (csOutput, _) = EmitProtocol(HollowProtocol());
-
-        // Registration is what makes the null table observable to Swift. Suppressing it is the half of
-        // the fix that changes behaviour; the marker is the half that makes it visible.
         Assert.DoesNotContain("SetHollowDelegate_vtable((IntPtr)vtPtr)", csOutput);
     }
 

@@ -30,7 +30,7 @@ public class ZeroWitnessExistentialParameterEmitterTests
 
     [Theory]
     [MemberData(nameof(ZeroWitnessExistentials))]
-    public void CdeclMethod_ZeroWitnessParameter_BoxesPlainValue(string shape, ProtocolListTypeSpec parameterType)
+    public void CdeclMethod_ZeroWitnessParameter_BoxesAndDestroysOwnedContainer(string shape, ProtocolListTypeSpec parameterType)
     {
         var (csOutput, _) = EmitCdeclMethod(parameterType, isAsync: false);
 
@@ -39,17 +39,8 @@ public class ZeroWitnessExistentialParameterEmitterTests
         Assert.DoesNotContain("ISwiftExistentialConvertible", csOutput);
         // The heap buffer is sized for the container that was boxed.
         Assert.Contains("Unsafe.SizeOf<Swift.Runtime.ExistentialContainer0>()", csOutput);
-        _ = shape;
-    }
 
-    [Theory]
-    [MemberData(nameof(ZeroWitnessExistentials))]
-    public void CdeclMethod_ZeroWitnessParameter_DestroysOwnedContainerWithZeroWitnessLayout(string shape, ProtocolListTypeSpec parameterType)
-    {
-        // Box yields a +1 that the borrowing wrapper copies rather than consumes, so the finally must
-        // run the destroy (owns-bit set) with the layout of the container Box produced.
-        var (csOutput, _) = EmitCdeclMethod(parameterType, isAsync: false);
-
+        // The borrowing wrapper copies the box. The managed caller destroys the +1 with its layout.
         Assert.Matches(@"\bsenderOwns = true;", csOutput);
         Assert.Matches(@"DestroyAndFreeExistential\(senderHeap, 0, senderOwns\)", csOutput);
         _ = shape;

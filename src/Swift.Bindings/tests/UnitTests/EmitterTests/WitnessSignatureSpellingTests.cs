@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Justin Wojciechowski.
 // Licensed under the MIT License.
 
+#nullable enable
+
 using Xunit;
 
 namespace BindingsGeneration.Tests;
@@ -12,44 +14,31 @@ namespace BindingsGeneration.Tests;
 /// </summary>
 public class WitnessSignatureSpellingTests
 {
-    [Fact]
-    public void RenderThrowsClause_TypedThrows_SpellsErrorType()
-    {
-        var method = TestDecls.Method("count", throws: true);
-        method.ThrownErrorType = new NamedTypeSpec("TestModule.LoaderError");
-
-        Assert.Equal(" throws(TestModule.LoaderError)", EveryProtocolEmitter.RenderThrowsClause(method, method.Throws));
-    }
-
     [Theory]
-    [InlineData(true, " throws")]
-    [InlineData(false, "")]
-    public void RenderThrowsClause_UntypedOrNonThrowing(bool throws, string expected)
+    [InlineData(true, null, " throws")]
+    [InlineData(false, null, "")]
+    [InlineData(true, "TestModule.LoaderError", " throws(TestModule.LoaderError)")]
+    public void RenderThrowsClause_PreservesEffects(bool throws, string? errorType, string expected)
     {
         var method = TestDecls.Method("count", throws: throws);
+        if (errorType is not null)
+            method.ThrownErrorType = new NamedTypeSpec(errorType);
 
         Assert.Equal(expected, EveryProtocolEmitter.RenderThrowsClause(method, throws));
     }
 
     [Fact]
-    public void IsReturnTypeOnlyOverloadPair_SameParametersDifferentReturn_IsPair()
+    public void IsReturnTypeOnlyOverloadPair_RequiresIdenticalParametersAndDistinctReturns()
     {
         var token = TestDecls.Param("token", new NamedTypeSpec("Swift.String"));
         var code = TestDecls.Method("enroll", parameters: new[] { token }, returnType: new NamedTypeSpec("Swift.Int32"));
         var ticket = TestDecls.Method("enroll", parameters: new[] { token }, returnType: new NamedTypeSpec("TestModule.Ticket"));
 
         Assert.True(MethodWrapperEmitter.IsReturnTypeOnlyOverloadPair(code, ticket));
-        Assert.False(MethodWrapperEmitter.IsReturnTypeOnlyOverloadPair(code, code));
-    }
-
-    [Fact]
-    public void IsReturnTypeOnlyOverloadPair_DifferentArity_IsNotPair()
-    {
-        var token = TestDecls.Param("token", new NamedTypeSpec("Swift.String"));
+        Assert.False(MethodWrapperEmitter.IsReturnTypeOnlyOverloadPair(code, code), "same return");
         var email = TestDecls.Param("email", new NamedTypeSpec("Swift.String"));
-        var code = TestDecls.Method("enroll", parameters: new[] { token }, returnType: new NamedTypeSpec("Swift.Int32"));
         var withEmail = TestDecls.Method("enroll", parameters: new[] { token, email }, returnType: new NamedTypeSpec("TestModule.Ticket"));
-
-        Assert.False(MethodWrapperEmitter.IsReturnTypeOnlyOverloadPair(code, withEmail));
+        Assert.False(MethodWrapperEmitter.IsReturnTypeOnlyOverloadPair(code, withEmail), "different arity");
     }
+
 }

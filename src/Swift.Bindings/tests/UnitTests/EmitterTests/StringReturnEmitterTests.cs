@@ -11,16 +11,22 @@ namespace BindingsGeneration.Tests;
 /// </summary>
 public class StringReturnEmitterTests
 {
-    [Fact]
-    public void EmitGetterBody_ContainsSBWUtf8SlicePattern()
+    [Theory]
+    [InlineData("obj.name")]
+    [InlineData("TestModule.MyClass.staticName")]
+    public void EmitGetterBody_StoresEmptySliceOrAllocatedUtf8(string access)
     {
         var output = new StringWriter();
         var swiftWriter = new SwiftWriter(output);
 
-        StringReturnEmitter.EmitGetterBody(swiftWriter, "obj.name");
+        StringReturnEmitter.EmitGetterBody(swiftWriter, access);
 
         var result = output.ToString();
-        Assert.Contains("let result = obj.name", result);
+        Assert.Contains($"let result = {access}", result);
+        Assert.DoesNotContain("let result: String", result);
+        Assert.Contains("if utf8.isEmpty {", result);
+        Assert.Contains("resultPtr.storeBytes(of: SBW_Utf8Slice(ptr: &_sbw_emptyBuffer, len: 0), as: SBW_Utf8Slice.self)", result);
+        Assert.Contains("return", result);
         Assert.Contains("SBW_Utf8Slice", result);
         Assert.Contains("utf8.isEmpty", result);
         Assert.Contains("_sbw_emptyBuffer", result);
@@ -28,21 +34,7 @@ public class StringReturnEmitterTests
     }
 
     [Fact]
-    public void EmitGetterBody_UsesPlainLetBinding()
-    {
-        // Getter body should NOT have `: String` annotation (unlike method returns)
-        var output = new StringWriter();
-        var swiftWriter = new SwiftWriter(output);
-
-        StringReturnEmitter.EmitGetterBody(swiftWriter, "obj.title");
-
-        var result = output.ToString();
-        Assert.Contains("let result = obj.title", result);
-        Assert.DoesNotContain("let result: String", result);
-    }
-
-    [Fact]
-    public void EmitReturnBody_ContainsSBWUtf8SlicePattern()
+    public void EmitReturnBody_StoresTypedStringAsUtf8Slice()
     {
         var output = new StringWriter();
         var swiftWriter = new SwiftWriter(output);
@@ -54,60 +46,9 @@ public class StringReturnEmitterTests
         Assert.Contains("SBW_Utf8Slice", result);
         Assert.Contains("utf8.isEmpty", result);
         Assert.Contains("_sbw_emptyBuffer", result);
-    }
-
-    [Fact]
-    public void EmitReturnBody_HasExplicitStringTypeAnnotation()
-    {
-        // Method return body must include `: String` to disambiguate overloaded methods
-        var output = new StringWriter();
-        var swiftWriter = new SwiftWriter(output);
-
-        StringReturnEmitter.EmitReturnBody(swiftWriter, "obj.describe()");
-
-        var result = output.ToString();
-        Assert.Contains("let result: Swift.String = obj.describe()", result);
-    }
-
-    [Fact]
-    public void EmitGetterBody_EmptyReturnHandled()
-    {
-        // Verifies the empty string fast-path is present
-        var output = new StringWriter();
-        var swiftWriter = new SwiftWriter(output);
-
-        StringReturnEmitter.EmitGetterBody(swiftWriter, "obj.emptyProp");
-
-        var result = output.ToString();
-        Assert.Contains("if utf8.isEmpty {", result);
-        Assert.Contains("resultPtr.storeBytes(of: SBW_Utf8Slice(ptr: &_sbw_emptyBuffer, len: 0), as: SBW_Utf8Slice.self)", result);
-        Assert.Contains("return", result);
-    }
-
-    [Fact]
-    public void EmitReturnBody_NonEmptyAllocatesAndInitializes()
-    {
-        var output = new StringWriter();
-        var swiftWriter = new SwiftWriter(output);
-
-        StringReturnEmitter.EmitReturnBody(swiftWriter, "obj.toString()");
-
-        var result = output.ToString();
         Assert.Contains("let ptr = Swift.UnsafeMutablePointer<Swift.UInt8>.allocate(capacity: utf8.count)", result);
         Assert.Contains("ptr.initialize(from: utf8, count: utf8.count)", result);
         Assert.Contains("resultPtr.storeBytes(of: SBW_Utf8Slice(ptr: ptr, len: utf8.count), as: SBW_Utf8Slice.self)", result);
-    }
-
-    [Fact]
-    public void EmitGetterBody_StaticPropertyAccess()
-    {
-        var output = new StringWriter();
-        var swiftWriter = new SwiftWriter(output);
-
-        StringReturnEmitter.EmitGetterBody(swiftWriter, "TestModule.MyClass.staticName");
-
-        var result = output.ToString();
-        Assert.Contains("let result = TestModule.MyClass.staticName", result);
     }
 
     [Fact]

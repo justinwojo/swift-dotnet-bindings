@@ -36,61 +36,29 @@ public class TrimmerDescriptorEmitterTests
     }
 
     [Fact]
-    public void Emit_OpenGenerics_WritesFileWithExpectedShape()
+    public void Emit_OpenGenerics_WritesOrderedLinkerDescriptorWithQualifiedMetadataNames()
     {
         var dir = CreateTempDir();
         try
         {
-            var ctx = new ModuleEmissionContext { ResolvedNamespace = "SwiftBindingsTestLib" };
-            ctx.RecordOpenGenericISwiftObjectType("BlittableElementBuffer", arity: 1);
-            ctx.RecordOpenGenericISwiftObjectType("Pair", arity: 2);
+            var context = new ModuleEmissionContext { ResolvedNamespace = "Bindings" };
+            context.RecordOpenGenericISwiftObjectType("Pair", arity: 2);
+            context.PushTypeNesting("Outer");
+            context.RecordOpenGenericISwiftObjectType("Box", arity: 1);
+            context.PopTypeNesting();
+            context.RecordOpenGenericISwiftObjectType("BlittableElementBuffer", arity: 1);
 
-            var wrote = TrimmerDescriptorEmitter.Emit(
-                ctx, dir, "SwiftBindingsTestLib.Swift.iOS", NullLogger.Instance);
-
-            Assert.True(wrote);
-            var path = Path.Combine(dir, TrimmerDescriptorEmitter.FileName);
-            Assert.True(File.Exists(path));
-            var content = File.ReadAllText(path);
-
-            // Linker root: <linker><assembly fullname="..."> with one <type> per open generic.
-            Assert.Contains("<linker>", content);
-            Assert.Contains("<assembly fullname=\"SwiftBindingsTestLib.Swift.iOS\">", content);
-
-            // Backtick-arity is the CLR metadata convention ILC matches on; the
-            // namespace comes from ResolvedNamespace, the arity from the recorder.
-            Assert.Contains(
-                "<type fullname=\"SwiftBindingsTestLib.BlittableElementBuffer`1\" preserve=\"all\" />",
-                content);
-            Assert.Contains(
-                "<type fullname=\"SwiftBindingsTestLib.Pair`2\" preserve=\"all\" />",
-                content);
-        }
-        finally { Directory.Delete(dir, true); }
-    }
-
-    [Fact]
-    public void Emit_OrdersEntriesDeterministically()
-    {
-        // The recorder uses a SortedDictionary; deterministic emit order matters because
-        // the descriptor lands in source-controlled output (NUKE pack) and any diff churn
-        // makes review noise.
-        var dir = CreateTempDir();
-        try
-        {
-            var ctx = new ModuleEmissionContext { ResolvedNamespace = "Mod" };
-            ctx.RecordOpenGenericISwiftObjectType("Zebra", arity: 1);
-            ctx.RecordOpenGenericISwiftObjectType("Alpha", arity: 1);
-            ctx.RecordOpenGenericISwiftObjectType("Mango", arity: 1);
-
-            TrimmerDescriptorEmitter.Emit(ctx, dir, "Mod.Swift.iOS", NullLogger.Instance);
-            var content = File.ReadAllText(Path.Combine(dir, TrimmerDescriptorEmitter.FileName));
-
-            var iAlpha = content.IndexOf("Alpha", StringComparison.Ordinal);
-            var iMango = content.IndexOf("Mango", StringComparison.Ordinal);
-            var iZebra = content.IndexOf("Zebra", StringComparison.Ordinal);
-            Assert.True(iAlpha >= 0 && iMango > iAlpha && iZebra > iMango,
-                $"Expected ordinal ordering Alpha < Mango < Zebra, got indices {iAlpha}/{iMango}/{iZebra}");
+            Assert.True(TrimmerDescriptorEmitter.Emit(context, dir, "Bindings.Swift.iOS", NullLogger.Instance));
+            var descriptor = System.Xml.Linq.XDocument.Load(Path.Combine(dir, "ILLink.Descriptors.xml"));
+            Assert.Equal("linker", descriptor.Root!.Name.LocalName);
+            var assembly = Assert.Single(descriptor.Root.Elements("assembly"));
+            Assert.Equal("Bindings.Swift.iOS", (string)assembly.Attribute("fullname")!);
+            Assert.Equal(new[]
+            {
+                ("Bindings.BlittableElementBuffer`1", "all"),
+                ("Bindings.Outer/Box`1", "all"),
+                ("Bindings.Pair`2", "all"),
+            }, assembly.Elements("type").Select(type => ((string)type.Attribute("fullname")!, (string)type.Attribute("preserve")!)));
         }
         finally { Directory.Delete(dir, true); }
     }
@@ -126,42 +94,6 @@ public class TrimmerDescriptorEmitterTests
             TrimmerDescriptorEmitter.Emit(ctx, "", "asm", NullLogger.Instance));
         Assert.Throws<ArgumentNullException>(() =>
             TrimmerDescriptorEmitter.Emit(ctx, "/tmp", "", NullLogger.Instance));
-    }
-
-    [Fact]
-    public void Emit_NestedOpenGeneric_UsesMetadataSlashNotDot()
-    {
-        // ILLink reads `fullname` as a CLR metadata type identifier — nested types
-        // use '/' between outer and nested, not '.' (C# source syntax). The recorder
-        // keys nested entries as "Outer.Inner" (joined by GetQualifiedTypeName); the
-        // descriptor emitter must convert that segment to "Outer/Inner" so ILC can
-        // resolve the type. Namespace separator stays '.'.
-        var dir = CreateTempDir();
-        try
-        {
-            var ctx = new ModuleEmissionContext { ResolvedNamespace = "MyMod" };
-            ctx.PushTypeNesting("Outer");
-            ctx.RecordOpenGenericISwiftObjectType("Box", arity: 1);
-            ctx.PopTypeNesting();
-
-            TrimmerDescriptorEmitter.Emit(ctx, dir, "MyMod.Swift.iOS", NullLogger.Instance);
-            var content = File.ReadAllText(Path.Combine(dir, TrimmerDescriptorEmitter.FileName));
-
-            Assert.Contains(
-                "<type fullname=\"MyMod.Outer/Box`1\" preserve=\"all\" />",
-                content);
-            Assert.DoesNotContain("MyMod.Outer.Box`1", content);
-        }
-        finally { Directory.Delete(dir, true); }
-    }
-
-    [Fact]
-    public void Emit_FileName_IsCanonicalIlLinkDescriptorName()
-    {
-        // ILC and the trim analyzer both look for the literal file name "ILLink.Descriptors.xml"
-        // when wired via TrimmerRootDescriptor; renaming this constant in the emitter must be
-        // a deliberate change reflected in the csproj template, so pin it here.
-        Assert.Equal("ILLink.Descriptors.xml", TrimmerDescriptorEmitter.FileName);
     }
 
     private static string CreateTempDir()

@@ -15,36 +15,16 @@ namespace BindingsGeneration.Tests;
 public class ProtocolConformanceCacheTests
 {
     [Fact]
-    public void RecordConformanceDecision_EmittedTrue_WasConformanceEmittedReturnsTrue()
-    {
-        var ctx = new ModuleEmissionContext();
-        ctx.RecordConformanceDecision("TestProtocol", true, null);
-        Assert.True(ctx.WasConformanceEmitted("TestProtocol"));
-    }
-
-    [Fact]
-    public void RecordConformanceDecision_EmittedFalse_WasConformanceEmittedReturnsFalse()
-    {
-        var ctx = new ModuleEmissionContext();
-        ctx.RecordConformanceDecision("TestProtocol", false, "HasSelfRequirement");
-        Assert.False(ctx.WasConformanceEmitted("TestProtocol"));
-    }
-
-    [Fact]
-    public void WasConformanceEmitted_UnrecordedProtocol_ReturnsFalse()
-    {
-        var ctx = new ModuleEmissionContext();
-        Assert.False(ctx.WasConformanceEmitted("UnknownProtocol"));
-    }
-
-    [Fact]
-    public void ConformanceDecisions_TracksAllDecisions()
+    public void ConformanceDecisions_DistinguishAcceptedRefusedAndUnrecordedProtocols()
     {
         var ctx = new ModuleEmissionContext();
         ctx.RecordConformanceDecision("ProtoA", true, null);
         ctx.RecordConformanceDecision("ProtoB", false, "SelfTypedMembers");
         ctx.RecordConformanceDecision("ProtoC", false, "NoImplementableMembers");
 
+        Assert.True(ctx.WasConformanceEmitted("ProtoA"), "accepted ProtoA");
+        Assert.False(ctx.WasConformanceEmitted("ProtoB"), "refused ProtoB");
+        Assert.False(ctx.WasConformanceEmitted("UnknownProtocol"), "unrecorded protocol");
         Assert.Equal(3, ctx.ConformanceDecisions.Count);
         Assert.True(ctx.ConformanceDecisions["ProtoA"].Emitted);
         Assert.Null(ctx.ConformanceDecisions["ProtoA"].SkipReason);

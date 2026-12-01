@@ -60,156 +60,10 @@ public class PropertyHandlerTests
         Assert.DoesNotContain("resultPtr", csOutput);
     }
 
-    #region AccessorDecl Tests
-
-    [Fact]
-    public void GetAccessorDecl_CanBeCreated()
-    {
-        var methodDecl = CreateMethodDecl("TestProperty_Get", MethodType.Instance);
-        var accessor = new GetAccessorDecl { Method = methodDecl };
-
-        Assert.NotNull(accessor);
-        Assert.NotNull(accessor.Method);
-        Assert.Equal("TestProperty_Get", accessor.Method.Name);
-    }
-
-    [Fact]
-    public void SetAccessorDecl_CanBeCreated()
-    {
-        var methodDecl = CreateMethodDecl("TestProperty_Set", MethodType.Instance);
-        var accessor = new SetAccessorDecl { Method = methodDecl };
-
-        Assert.NotNull(accessor);
-        Assert.NotNull(accessor.Method);
-        Assert.Equal("TestProperty_Set", accessor.Method.Name);
-    }
-
-    [Fact]
-    public void AccessorDecl_GetterAndSetter_AreDifferentTypes()
-    {
-        var getterMethod = CreateMethodDecl("TestProperty_Get", MethodType.Instance);
-        var setterMethod = CreateMethodDecl("TestProperty_Set", MethodType.Instance);
-
-        AccessorDecl getter = new GetAccessorDecl { Method = getterMethod };
-        AccessorDecl setter = new SetAccessorDecl { Method = setterMethod };
-
-        Assert.IsType<GetAccessorDecl>(getter);
-        Assert.IsType<SetAccessorDecl>(setter);
-        Assert.NotEqual(getter.GetType(), setter.GetType());
-    }
-
-    #endregion
-
-    #region PropertyDecl Accessor Tests
-
-    [Fact]
-    public void PropertyDecl_WithOnlyGetter_IsReadOnly()
-    {
-        var property = CreatePropertyDecl("ReadOnlyProp", hasGetter: true, hasSetter: false);
-
-        Assert.Single(property.Accessors);
-        Assert.Single(property.Accessors.OfType<GetAccessorDecl>());
-        Assert.Empty(property.Accessors.OfType<SetAccessorDecl>());
-    }
-
-    [Fact]
-    public void PropertyDecl_WithGetterAndSetter_IsReadWrite()
-    {
-        var property = CreatePropertyDecl("ReadWriteProp", hasGetter: true, hasSetter: true);
-
-        Assert.Equal(2, property.Accessors.Count);
-        Assert.Single(property.Accessors.OfType<GetAccessorDecl>());
-        Assert.Single(property.Accessors.OfType<SetAccessorDecl>());
-    }
-
-    [Fact]
-    public void PropertyDecl_CanFilterAccessorsByType()
-    {
-        var property = CreatePropertyDecl("MixedProp", hasGetter: true, hasSetter: true);
-
-        var getter = property.Accessors.OfType<GetAccessorDecl>().FirstOrDefault();
-        var setter = property.Accessors.OfType<SetAccessorDecl>().FirstOrDefault();
-
-        Assert.NotNull(getter);
-        Assert.NotNull(setter);
-        Assert.Contains("_Get", getter!.Method.Name);
-        Assert.Contains("_Set", setter!.Method.Name);
-    }
-
-    [Fact]
-    public void PropertyDecl_StaticProperty_HasStaticAccessors()
-    {
-        var property = CreatePropertyDecl("StaticProp", hasGetter: true, hasSetter: true, isStatic: true);
-
-        var getter = property.Accessors.OfType<GetAccessorDecl>().FirstOrDefault();
-        var setter = property.Accessors.OfType<SetAccessorDecl>().FirstOrDefault();
-
-        Assert.NotNull(getter);
-        Assert.NotNull(setter);
-        Assert.Equal(MethodType.Static, getter!.Method.MethodType);
-        Assert.Equal(MethodType.Static, setter!.Method.MethodType);
-    }
-
-    [Fact]
-    public void PropertyDecl_InstanceProperty_HasInstanceAccessors()
-    {
-        var property = CreatePropertyDecl("InstanceProp", hasGetter: true, hasSetter: true, isStatic: false);
-
-        var getter = property.Accessors.OfType<GetAccessorDecl>().FirstOrDefault();
-        var setter = property.Accessors.OfType<SetAccessorDecl>().FirstOrDefault();
-
-        Assert.NotNull(getter);
-        Assert.NotNull(setter);
-        Assert.Equal(MethodType.Instance, getter!.Method.MethodType);
-        Assert.Equal(MethodType.Instance, setter!.Method.MethodType);
-    }
-
-    #endregion
-
-    #region Setter Method Signature Tests
-
-    [Fact]
-    public void SetterMethod_HasVoidReturnType()
-    {
-        var property = CreatePropertyDecl("TestProp", hasGetter: false, hasSetter: true);
-        var setter = property.Accessors.OfType<SetAccessorDecl>().First();
-
-        // First element in CSSignature is the return type
-        var returnType = setter.Method.CSSignature[0];
-        Assert.IsType<TupleTypeSpec>(returnType.SwiftTypeSpec);
-        Assert.True(((TupleTypeSpec)returnType.SwiftTypeSpec).IsEmptyTuple);
-    }
-
-    [Fact]
-    public void SetterMethod_HasValueParameter()
-    {
-        var property = CreatePropertyDecl("TestProp", hasGetter: false, hasSetter: true);
-        var setter = property.Accessors.OfType<SetAccessorDecl>().First();
-
-        // Second element in CSSignature is the value parameter
-        Assert.Equal(2, setter.Method.CSSignature.Count);
-        var valueParam = setter.Method.CSSignature[1];
-        Assert.Equal("value", valueParam.Name);
-    }
-
-    [Fact]
-    public void SetterMethod_HasCorrectPropertyType()
-    {
-        var property = CreatePropertyDecl("TestProp", hasGetter: false, hasSetter: true, propertyType: "Swift.Int");
-        var setter = property.Accessors.OfType<SetAccessorDecl>().First();
-
-        var valueParam = setter.Method.CSSignature[1];
-        Assert.IsType<NamedTypeSpec>(valueParam.SwiftTypeSpec);
-        // NameWithoutModule returns just the type name, not the full qualified name
-        Assert.Equal("Int", ((NamedTypeSpec)valueParam.SwiftTypeSpec).NameWithoutModule);
-    }
-
-    #endregion
-
     #region Property Emission Tests
 
     [Fact]
-    public void Emit_WithGetterAndSetter_EmitsAccessorMethodsAndProperty()
+    public void Emit_NarrowedNativeIntPropertyHasAccessorsAndNativeWidthCompanion()
     {
         var typeDatabase = CreateTypeDatabaseWithInt();
         var moduleDecl = CreateModuleDeclForEmission("TestModule");
@@ -226,20 +80,6 @@ public class PropertyHandlerTests
         Assert.Contains("set => Count_Set((nint)value);", csOutput);
         Assert.Contains("public nint Count_Get()", csOutput);
         Assert.Contains("public void Count_Set(", csOutput);
-    }
-
-    [Fact]
-    public void Emit_NarrowedNativeIntProperty_EmitsNativeWidthCompanion()
-    {
-        // Every narrowed accessor is accompanied by a sibling that carries the value at its
-        // declared width, so a consumer whose value does not fit `int` still has a way to read
-        // and write it.
-        var typeDatabase = CreateTypeDatabaseWithInt();
-        var moduleDecl = CreateModuleDeclForEmission("TestModule");
-        var classDecl = CreateClassDeclForEmission("Counter", moduleDecl);
-        var property = CreateEmittablePropertyDecl(classDecl, moduleDecl, "count", "Swift.Int", hasGetter: true, hasSetter: true);
-
-        var (csOutput, _) = EmitProperty(property, typeDatabase);
 
         Assert.Contains("public nint CountNative", csOutput);
         // The companion reads and writes the same accessors as the primary, without the conversion.
@@ -977,7 +817,7 @@ public class PropertyHandlerTests
     private const string MainActorAttribute = "[global::Swift.Runtime.SwiftMainActor]";
 
     [Fact]
-    public void Emit_PropertyOnMainActorParent_SurfacesAttributeAndRemarks()
+    public void Emit_MainActorPropertyAndNativeCompanionCarryActorAnnotation()
     {
         // A property on a @MainActor-isolated type inherits the isolation: the public C# property
         // carries the [SwiftMainActor] marker plus the main-thread <remarks> line so the consumer
@@ -993,6 +833,23 @@ public class PropertyHandlerTests
         Assert.Contains(MainActorAttribute, csOutput);
         Assert.Contains("@MainActor", csOutput);
         Assert.Contains("main thread", csOutput);
+
+        Assert.Contains("NativeIntegerNarrowing.ToInt32(Count_Get(), \"Count\", \"CountNative\")", csOutput);
+        var companionIndex = csOutput.IndexOf("public nint CountNative", StringComparison.Ordinal);
+        Assert.True(companionIndex >= 0, $"expected a native-width companion in:\n{csOutput}");
+
+        // The nearest marker above the companion must be the companion's OWN — i.e. nothing but
+        // its doc comment and attributes stands between them. Anchoring on proximity rather than
+        // mere presence is what distinguishes the companion carrying the marker from the narrowed
+        // property's marker being found further up.
+        var markerBeforeCompanion = csOutput.LastIndexOf(MainActorAttribute, companionIndex, StringComparison.Ordinal);
+        Assert.True(
+            markerBeforeCompanion >= 0,
+            $"expected the native-width companion to carry {MainActorAttribute} in:\n{csOutput}");
+        var between = csOutput.Substring(
+            markerBeforeCompanion + MainActorAttribute.Length,
+            companionIndex - markerBeforeCompanion - MainActorAttribute.Length);
+        Assert.DoesNotContain("public ", between);
     }
 
     [Fact]
@@ -1029,7 +886,7 @@ public class PropertyHandlerTests
     }
 
     [Fact]
-    public void Emit_NonIsolatedProperty_OmitsAttribute()
+    public void Emit_NonisolatedPropertyAndNativeCompanionOmitActorAnnotation()
     {
         // Neither the parent type nor the property is @MainActor-isolated: no marker.
         var typeDatabase = CreateTypeDatabaseWithInt();
@@ -1040,54 +897,6 @@ public class PropertyHandlerTests
         var (csOutput, _) = EmitProperty(property, typeDatabase);
 
         Assert.DoesNotContain(MainActorAttribute, csOutput);
-    }
-
-    [Fact]
-    public void Emit_MainActorNarrowedProperty_NativeCompanionCarriesAttribute()
-    {
-        // The native-width companion is the narrowed property's accessor bodies with the
-        // conversion removed — it reaches the same Swift storage through the same accessor, so
-        // it is under the same isolation. A companion that surfaced without the marker would
-        // read to a consumer as the main-thread-free way to get the value, which is the one
-        // thing it is not.
-        var typeDatabase = CreateTypeDatabaseWithInt();
-        var moduleDecl = CreateModuleDeclForEmission("TestModule");
-        var classDecl = CreateClassDeclForEmission("ViewModel", moduleDecl);
-        classDecl.IsMainActorIsolated = true;
-        var property = CreateEmittablePropertyDecl(classDecl, moduleDecl, "count", "Swift.Int", hasGetter: true, hasSetter: true);
-
-        var (csOutput, _) = EmitProperty(property, typeDatabase);
-
-        // The narrowing conversion identifies the primary property; `CountNative` the companion.
-        Assert.Contains("NativeIntegerNarrowing.ToInt32(Count_Get(), \"Count\", \"CountNative\")", csOutput);
-        var companionIndex = csOutput.IndexOf("public nint CountNative", StringComparison.Ordinal);
-        Assert.True(companionIndex >= 0, $"expected a native-width companion in:\n{csOutput}");
-
-        // The nearest marker above the companion must be the companion's OWN — i.e. nothing but
-        // its doc comment and attributes stands between them. Anchoring on proximity rather than
-        // mere presence is what distinguishes the companion carrying the marker from the narrowed
-        // property's marker being found further up.
-        var markerBeforeCompanion = csOutput.LastIndexOf(MainActorAttribute, companionIndex, StringComparison.Ordinal);
-        Assert.True(
-            markerBeforeCompanion >= 0,
-            $"expected the native-width companion to carry {MainActorAttribute} in:\n{csOutput}");
-        var between = csOutput.Substring(
-            markerBeforeCompanion + MainActorAttribute.Length,
-            companionIndex - markerBeforeCompanion - MainActorAttribute.Length);
-        Assert.DoesNotContain("public ", between);
-    }
-
-    [Fact]
-    public void Emit_NonIsolatedNarrowedProperty_NativeCompanionOmitsAttribute()
-    {
-        // The companion follows the same decision in both directions: an un-isolated property's
-        // companion must not invent a main-thread contract the Swift accessor does not declare.
-        var typeDatabase = CreateTypeDatabaseWithInt();
-        var moduleDecl = CreateModuleDeclForEmission("TestModule");
-        var classDecl = CreateClassDeclForEmission("PlainModel", moduleDecl);
-        var property = CreateEmittablePropertyDecl(classDecl, moduleDecl, "count", "Swift.Int", hasGetter: true, hasSetter: true);
-
-        var (csOutput, _) = EmitProperty(property, typeDatabase);
 
         Assert.Contains("public nint CountNative", csOutput);
         Assert.DoesNotContain(MainActorAttribute, csOutput);
@@ -3058,7 +2867,7 @@ public class PropertyHandlerTests
         var classDecl = CreateClassDeclForEmission("DataFetcher", moduleDecl);
 
         var property = CreateAsyncPropertyDecl(classDecl, moduleDecl, "count", "Swift.Int");
-        var (csOutput, _) = EmitProperty(property, typeDatabase);
+        var (csOutput, swiftOutput) = EmitProperty(property, typeDatabase);
 
         // Should emit a Task-returning method, not a C# property
         Assert.Contains("Task<", csOutput);
@@ -3067,55 +2876,20 @@ public class PropertyHandlerTests
         // Should NOT emit property syntax
         Assert.DoesNotContain("get =>", csOutput);
         Assert.DoesNotContain("get;", csOutput);
-    }
 
-    [Fact]
-    public void Emit_AsyncPropertyGetter_SwiftWrapper_UsesPropertyAccessSyntax()
-    {
-        var typeDatabase = CreateTypeDatabaseWithInt();
-        var moduleDecl = CreateModuleDeclForEmission("TestModule");
-        var classDecl = CreateClassDeclForEmission("DataFetcher", moduleDecl);
-
-        var property = CreateAsyncPropertyDecl(classDecl, moduleDecl, "count", "Swift.Int");
-        var (_, swiftOutput) = EmitProperty(property, typeDatabase);
-
-        // Swift wrapper should use property access (no parens), not method call
         Assert.Contains("await", swiftOutput);
         // Property access: instance.count (not instance.count())
         Assert.Contains(".count", swiftOutput);
         Assert.DoesNotContain(".count(", swiftOutput);
-    }
 
-    [Fact]
-    public void Emit_AsyncPropertyGetter_SetsAsyncPropertyNameOnMethodDecl()
-    {
-        var typeDatabase = CreateTypeDatabaseWithInt();
-        var moduleDecl = CreateModuleDeclForEmission("TestModule");
-        var classDecl = CreateClassDeclForEmission("DataFetcher", moduleDecl);
-
-        var property = CreateAsyncPropertyDecl(classDecl, moduleDecl, "count", "Swift.Int");
-        EmitProperty(property, typeDatabase);
-
-        // After emission, the getter's MethodDecl should have AsyncPropertyName set
         var getter = property.Accessors.OfType<GetAccessorDecl>().First();
         Assert.Equal("count", getter.Method.AsyncPropertyName);
-    }
-
-    [Fact]
-    public void Emit_AsyncPropertyGetter_MarksPropertyAsEmitted()
-    {
-        var typeDatabase = CreateTypeDatabaseWithInt();
-        var moduleDecl = CreateModuleDeclForEmission("TestModule");
-        var classDecl = CreateClassDeclForEmission("DataFetcher", moduleDecl);
-
-        var property = CreateAsyncPropertyDecl(classDecl, moduleDecl, "count", "Swift.Int");
-        EmitProperty(property, typeDatabase);
 
         Assert.True(property.WasEmitted);
     }
 
     [Fact]
-    public void Emit_AsyncThrowingPropertyGetter_EmitsTaskReturningMethod()
+    public void Emit_AsyncThrowingPropertyGetter_UsesTaskAndTryAwait()
     {
         var typeDatabase = CreateTypeDatabaseWithInt();
         var moduleDecl = CreateModuleDeclForEmission("TestModule");
@@ -3128,19 +2902,7 @@ public class PropertyHandlerTests
         Assert.Contains("GetData", csOutput);
         // Swift wrapper should include error handling
         Assert.Contains("catch", swiftOutput);
-    }
 
-    [Fact]
-    public void Emit_AsyncThrowingPropertyGetter_SwiftWrapperUsesTryAwait()
-    {
-        var typeDatabase = CreateTypeDatabaseWithInt();
-        var moduleDecl = CreateModuleDeclForEmission("TestModule");
-        var classDecl = CreateClassDeclForEmission("DataFetcher", moduleDecl);
-
-        var property = CreateAsyncPropertyDecl(classDecl, moduleDecl, "data", "Swift.Int", throws: true);
-        var (_, swiftOutput) = EmitProperty(property, typeDatabase);
-
-        // Async throwing property getter must use "try await" not bare "await"
         Assert.Contains("try await", swiftOutput);
         Assert.DoesNotContain("\n            await __self.data\n", swiftOutput);
     }

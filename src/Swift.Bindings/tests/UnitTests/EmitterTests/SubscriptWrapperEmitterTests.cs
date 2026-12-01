@@ -16,24 +16,6 @@ public class SubscriptWrapperEmitterTests
     #region ShouldEmitSubscriptWrapper Guard Tests
 
     [Fact]
-    public void ShouldEmit_ValidClassSubscript_ReturnsTrue()
-    {
-        var (moduleDecl, typeDb) = CreateTestEnvironment("MyType");
-        typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
-
-        var parentDecl = CreateClassDecl("MyType", moduleDecl);
-        var accessor = new GetAccessorDecl { Method = CreateAccessorMethod("getter:subscript", true, parentDecl, moduleDecl) };
-        var subscriptDecl = CreateSubscriptDecl(
-            new NamedTypeSpec("Swift.Int"),
-            new[] { CreateIndexParam("key", new NamedTypeSpec("Swift.Int"), moduleDecl) },
-            new AccessorDecl[] { accessor },
-            parentDecl, moduleDecl);
-
-        var env = new MethodEnvironment(accessor.Method, typeDb);
-        Assert.True(SubscriptWrapperEmitter.ShouldEmitSubscriptWrapper(subscriptDecl, accessor, env));
-    }
-
-    [Fact]
     public void ShouldEmit_NoAsyncLibraryName_ReturnsFalse()
     {
         var (moduleDecl, typeDb) = CreateTestEnvironment("MyType");
@@ -716,12 +698,15 @@ public class SubscriptWrapperEmitterTests
     #region Getter Emission Tests
 
     [Fact]
-    public void EmitGetterWrapper_ClassSelf_UsesUnmanaged()
+    public void EmitGetterWrapper_AdmitsClassSubscriptAndBorrowsSelf()
     {
         var (swiftWriter, sw, subscriptDecl, env, ctx) = CreateGetterTestSetup(
             new NamedTypeSpec("Swift.Int"),
             new[] { CreateIndexParam("key", new NamedTypeSpec("Swift.Int"), env: null) },
             isClass: true);
+
+        var getter = Assert.IsType<GetAccessorDecl>(Assert.Single(subscriptDecl.Accessors));
+        Assert.True(SubscriptWrapperEmitter.ShouldEmitSubscriptWrapper(subscriptDecl, getter, env));
 
         var symbol = "SBW_SubGet_TestModule_MyType_abc12345";
         SubscriptWrapperEmitter.EmitSwiftSubscriptGetterWrapper(swiftWriter, subscriptDecl, symbol, env, ctx);

@@ -68,7 +68,7 @@ public class WrapperSymbolOwnershipTests
     }
 
     [Fact]
-    public void UnthreadedCallSite_RegistersTheSymbolButLeavesItUnowned()
+    public void UnthreadedRegistrationAndAbsentSymbol_HaveNoOwner()
     {
         // Missing attribution is the designed failure mode; the symbol still has to register or the
         // duplicate-symbol protection would regress.
@@ -78,12 +78,6 @@ public class WrapperSymbolOwnershipTests
 
         Assert.Contains("SBW_anonymous", ctx.RegisteredWrapperSymbols);
         Assert.False(ctx.TryGetWrapperSymbolOwner("SBW_anonymous", out _));
-    }
-
-    [Fact]
-    public void UnregisteredSymbol_HasNoOwner()
-    {
-        var ctx = new ModuleEmissionContext();
 
         Assert.False(ctx.TryGetWrapperSymbolOwner("SBW_never_seen", out _));
         Assert.False(ctx.TryGetWrapperSymbolOwner("", out _));

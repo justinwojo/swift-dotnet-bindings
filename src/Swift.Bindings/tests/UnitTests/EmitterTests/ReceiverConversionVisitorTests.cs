@@ -30,24 +30,27 @@ public class ReceiverConversionVisitorTests
     #region Getter — active arms (C# idiomatic value → Swift ABI carrier)
 
     [Fact]
-    public void Getter_String_WrapsInSwiftString()
+    public void StringCarrier_ConvertsBetweenSwiftStringAndString()
     {
-        var result = new StringProjection().Accept(Getter("v"));
-        Assert.Equal("new SwiftString(v)", result);
+        var projection = new StringProjection();
+        Assert.Equal("new SwiftString(v)", projection.Accept(Getter("v")));
+        Assert.Equal("v.ToString()", projection.Accept(Setter("v")));
     }
 
     [Fact]
-    public void Getter_Data_UsesFromByteArray()
+    public void DataCarrier_ConvertsBetweenDataAndBytes()
     {
-        var result = new DataProjection().Accept(Getter("v"));
-        Assert.Equal("Swift.Foundation.Data.FromByteArray(v)", result);
+        var projection = new DataProjection();
+        Assert.Equal("Swift.Foundation.Data.FromByteArray(v)", projection.Accept(Getter("v")));
+        Assert.Equal("v.ToByteArray()", projection.Accept(Setter("v")));
     }
 
     [Fact]
-    public void Getter_Date_OffsetsFromSwiftEpoch()
+    public void DateCarrier_ConvertsSecondsRelativeToSwiftEpoch()
     {
-        var result = new DateProjection().Accept(Getter("v"));
-        Assert.Equal($"(v - {DateProjection.SwiftEpoch}).TotalSeconds", result);
+        var projection = new DateProjection();
+        Assert.Equal($"(v - {DateProjection.SwiftEpoch}).TotalSeconds", projection.Accept(Getter("v")));
+        Assert.Equal($"{DateProjection.SwiftEpoch}.AddSeconds(v)", projection.Accept(Setter("v")));
     }
 
     [Fact]
@@ -100,10 +103,14 @@ public class ReceiverConversionVisitorTests
     }
 
     [Fact]
-    public void Getter_ObjCRootedClass_TransfersRetainedHandle()
+    public void ObjCRootedClass_TransfersRetainedGetterAndPassesThroughSetter()
     {
-        var result = new ObjCRootedClassProjection("MyNSObject").Accept(Getter("v"));
+        var projection = new ObjCRootedClassProjection("MyNSObject");
+        var result = projection.Accept(Getter("v"));
         AssertRetainsHeldObject("v", result);
+
+        // ObjCRootedClass setter is passthrough (the handle round-trips directly).
+        Assert.Null(projection.Accept(Setter("v")));
     }
 
     #endregion
@@ -111,9 +118,12 @@ public class ReceiverConversionVisitorTests
     #region Getter — passthrough arms (no whole-value conversion)
 
     [Fact]
-    public void Getter_Class_IsPassthrough()
+    public void Class_PassesThroughGetterAndSetter()
     {
-        Assert.Null(new ClassProjection("MyClass").Accept(Getter("v")));
+        var projection = new ClassProjection("MyClass");
+        Assert.Null(projection.Accept(Getter("v")));
+
+        Assert.Null(projection.Accept(Setter("v")));
     }
 
     [Fact]
@@ -131,27 +141,6 @@ public class ReceiverConversionVisitorTests
     #endregion
 
     #region Setter — active arms (Swift ABI value → C# idiomatic form)
-
-    [Fact]
-    public void Setter_String_CallsToString()
-    {
-        var result = new StringProjection().Accept(Setter("v"));
-        Assert.Equal("v.ToString()", result);
-    }
-
-    [Fact]
-    public void Setter_Data_CallsToByteArray()
-    {
-        var result = new DataProjection().Accept(Setter("v"));
-        Assert.Equal("v.ToByteArray()", result);
-    }
-
-    [Fact]
-    public void Setter_Date_AddsSecondsToSwiftEpoch()
-    {
-        var result = new DateProjection().Accept(Setter("v"));
-        Assert.Equal($"{DateProjection.SwiftEpoch}.AddSeconds(v)", result);
-    }
 
     [Fact]
     public void Setter_NativeRemapped_CallsToConversionMethod()
@@ -174,19 +163,6 @@ public class ReceiverConversionVisitorTests
     {
         var result = new ObjCBridgeableProjection("Foundation.NSUrl").Accept(Setter("v"));
         Assert.Equal(MarshallingHelpers.FormatObjCBridgeCall("Foundation.NSUrl", "v", nonNull: true), result);
-    }
-
-    [Fact]
-    public void Setter_ObjCRootedClass_IsPassthrough()
-    {
-        // ObjCRootedClass setter is passthrough (the handle round-trips directly).
-        Assert.Null(new ObjCRootedClassProjection("MyNSObject").Accept(Setter("v")));
-    }
-
-    [Fact]
-    public void Setter_Class_IsPassthrough()
-    {
-        Assert.Null(new ClassProjection("MyClass").Accept(Setter("v")));
     }
 
     #endregion

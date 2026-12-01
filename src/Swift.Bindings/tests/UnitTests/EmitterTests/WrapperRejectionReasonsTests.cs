@@ -23,7 +23,7 @@ public class WrapperRejectionReasonsTests
         // and it is added in the emitter, not here. An identifier-shaped token has to be in the
         // table; a site that already rejects with prose (one carries a SWIFTBIND code and a
         // sentence) is self-describing and passes through Describe untouched.
-        var tokens = LiveRejectionTokens();
+        var tokens = LiveRejectionTokens.Value;
         var unexplained = tokens
             .Where(t => !t.Contains(' ') && !WrapperRejectionReasons.KnownReasons.Contains(t))
             .ToList();
@@ -50,7 +50,7 @@ public class WrapperRejectionReasonsTests
         // sharing a sentence is exactly that condition: the table already says they mean the same
         // thing. Retired spellings are excluded because no emitter produces them — they exist only
         // so an older report still describes.
-        var live = LiveRejectionTokens();
+        var live = LiveRejectionTokens.Value;
         var bySentence = live
             .Where(WrapperRejectionReasons.KnownReasons.Contains)
             .GroupBy(WrapperRejectionReasons.Describe, StringComparer.Ordinal)
@@ -68,10 +68,13 @@ public class WrapperRejectionReasonsTests
     /// Every give-up token the wrapper emitters actually produce today, gathered the same way the
     /// coverage test gathers them.
     /// </summary>
-    private static SortedSet<string> LiveRejectionTokens()
+    private static readonly Lazy<SortedSet<string>> LiveRejectionTokens = new(ScanLiveRejectionTokens);
+
+    private static SortedSet<string> ScanLiveRejectionTokens()
     {
         var sourceRoot = FindEmitterSourceRoot();
         var tokens = new SortedSet<string>(StringComparer.Ordinal);
+        var foundProducers = new HashSet<string>(StringComparer.Ordinal);
         foreach (var file in Directory.EnumerateFiles(sourceRoot, "*.cs", SearchOption.AllDirectories))
         {
             var text = File.ReadAllText(file);
@@ -84,11 +87,16 @@ public class WrapperRejectionReasonsTests
             foreach (var producer in SharedReasonProducers)
             {
                 foreach (var token in ReturnedStringLiterals(text, producer))
+                {
+                    foundProducers.Add(producer);
                     tokens.Add(token);
+                }
             }
         }
 
         Assert.NotEmpty(tokens);
+        foreach (var producer in SharedReasonProducers)
+            Assert.True(foundProducers.Contains(producer), $"No returned reason tokens found in '{producer}'");
         return tokens;
     }
 
@@ -148,21 +156,6 @@ public class WrapperRejectionReasonsTests
         "GetMemberRejectionReason",
         "GetUnsupportedTypeSignatureReason",
     };
-
-    [Fact]
-    public void SharedReasonProducers_AreStillFoundByTheScanner()
-    {
-        // Guards the scan above: if either producer is renamed or moved, the extraction silently
-        // finds nothing and the completeness test passes for the wrong reason.
-        var sourceRoot = FindEmitterSourceRoot();
-        foreach (var producer in SharedReasonProducers)
-        {
-            var found = Directory.EnumerateFiles(sourceRoot, "*.cs", SearchOption.AllDirectories)
-                .SelectMany(f => ReturnedStringLiterals(File.ReadAllText(f), producer))
-                .ToList();
-            Assert.True(found.Count > 0, $"No returned reason tokens found in '{producer}'");
-        }
-    }
 
     /// <summary>
     /// The string literals returned from the body of <paramref name="methodName"/>. Takes the text

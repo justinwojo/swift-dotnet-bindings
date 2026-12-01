@@ -35,70 +35,26 @@ public class VtableLayoutBuilderTests
     }
 
     [Fact]
-    public void Build_SimpleInstanceMethod_GetsSlotZero()
-    {
-        var proto = CreateProtocol("P");
-        proto.Methods.Add(CreateMethod("foo"));
-
-        var layout = _builder.Build(proto);
-
-        var slot = Assert.Single(layout.IncludedMethods);
-        Assert.Equal(0, slot.SlotIndex);
-        Assert.True(slot.Included);
-        Assert.Equal(SlotVerdict.Included, slot.Verdict);
-    }
-
-    [Fact]
-    public void Build_Constructor_IsPreSkippedAndConsumesNoIndex()
-    {
-        // A constructor is pre-skipped (no slot index); the following instance method must still
-        // land at slot 0, proving the constructor consumed nothing.
-        var proto = CreateProtocol("P");
-        proto.Methods.Add(CreateMethod("init", isConstructor: true));
-        proto.Methods.Add(CreateMethod("foo"));
-
-        var layout = _builder.Build(proto);
-
-        var ctor = layout.Slots.Single(s => s.AsMethod!.IsConstructor);
-        Assert.Equal(SlotVerdict.ExcludedConstructor, ctor.Verdict);
-        Assert.False(ctor.Included);
-        Assert.Equal(-1, ctor.SlotIndex);
-
-        var foo = layout.Slots.Single(s => s.AsMethod!.Name == "foo");
-        Assert.Equal(0, foo.SlotIndex);
-        Assert.True(foo.Included);
-    }
-
-    [Fact]
-    public void Build_StaticMethod_IsPreSkippedAndConsumesNoIndex()
-    {
-        var proto = CreateProtocol("P");
-        proto.Methods.Add(CreateMethod("staticThing", methodType: MethodType.Static));
-        proto.Methods.Add(CreateMethod("foo"));
-
-        var layout = _builder.Build(proto);
-
-        var stat = layout.Slots.Single(s => s.AsMethod!.Name == "staticThing");
-        Assert.Equal(SlotVerdict.ExcludedStatic, stat.Verdict);
-        Assert.Equal(-1, stat.SlotIndex);
-        Assert.Equal(0, layout.Slots.Single(s => s.AsMethod!.Name == "foo").SlotIndex);
-    }
-
-    [Fact]
-    public void Build_ObjCOptionalMethod_IsPreSkippedAndConsumesNoIndex()
+    public void Build_ConstructorStaticAndObjCOptionalMethods_LeaveFirstInstanceMethodAtSlotZero()
     {
         var proto = CreateProtocol("P");
         var optional = CreateMethod("maybe");
         optional.IsObjCOptional = true;
+        proto.Methods.Add(CreateMethod("init", isConstructor: true));
+        proto.Methods.Add(CreateMethod("staticThing", methodType: MethodType.Static));
         proto.Methods.Add(optional);
         proto.Methods.Add(CreateMethod("foo"));
 
         var layout = _builder.Build(proto);
 
-        var opt = layout.Slots.Single(s => s.AsMethod!.Name == "maybe");
-        Assert.Equal(SlotVerdict.ExcludedObjCOptional, opt.Verdict);
-        Assert.Equal(-1, opt.SlotIndex);
-        Assert.Equal(0, layout.Slots.Single(s => s.AsMethod!.Name == "foo").SlotIndex);
+        Assert.Equal(new[]
+        {
+            ("init", SlotVerdict.ExcludedConstructor, -1, false),
+            ("staticThing", SlotVerdict.ExcludedStatic, -1, false),
+            ("maybe", SlotVerdict.ExcludedObjCOptional, -1, false),
+            ("foo", SlotVerdict.Included, 0, true),
+        }, layout.Slots.Select(slot => (slot.AsMethod!.Name, slot.Verdict, slot.SlotIndex, slot.Included)));
+        Assert.Equal("foo", Assert.Single(layout.IncludedMethods).AsMethod!.Name);
     }
 
     [Fact]

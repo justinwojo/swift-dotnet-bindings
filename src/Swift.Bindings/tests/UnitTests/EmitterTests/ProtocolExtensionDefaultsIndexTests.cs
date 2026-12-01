@@ -13,7 +13,7 @@ namespace BindingsGeneration.Tests;
 public class ProtocolExtensionDefaultsIndexTests
 {
     [Fact]
-    public void HasMethodDefault_DirectProtocol_ReturnsTrue()
+    public void HasMethodDefault_LooksUpOnlyMatchingMethodKey()
     {
         // Extension on VectorAnimation.AnyInterpolatable provides _interpolate default (direct protocol lookup)
         var extensionMethods = new Dictionary<string, List<ProtocolExtensionMethodDecl>>
@@ -27,19 +27,6 @@ public class ProtocolExtensionDefaultsIndexTests
 
         Assert.True(index.HasMethodDefault("VectorAnimation.AnyInterpolatable",
             "_interpolate(to:amount:spatialOutTangent:spatialInTangent:)"));
-    }
-
-    [Fact]
-    public void HasMethodDefault_NoMatch_ReturnsFalse()
-    {
-        var extensionMethods = new Dictionary<string, List<ProtocolExtensionMethodDecl>>
-        {
-            ["VectorAnimation.AnyInterpolatable"] = new()
-            {
-                CreateExtensionMethod("_interpolate", "_interpolate(to:amount:spatialOutTangent:spatialInTangent:)")
-            }
-        };
-        var index = new ProtocolExtensionDefaultsIndex(extensionMethods, new List<ProtocolDecl>());
 
         Assert.False(index.HasMethodDefault("VectorAnimation.AnyInterpolatable", "nonExistent()"));
     }
@@ -199,7 +186,7 @@ public class ProtocolExtensionDefaultsIndexTests
     }
 
     [Fact]
-    public void HasPropertyDefault_DirectProtocol_ReturnsTrue()
+    public void HasPropertyDefault_DirectProtocolMatchesOnlyTheIndexedProperty()
     {
         var extensionMethods = new Dictionary<string, List<ProtocolExtensionMethodDecl>>
         {
@@ -213,6 +200,9 @@ public class ProtocolExtensionDefaultsIndexTests
         var conformances = new HashSet<string> { "TestModule.Configurable" };
         Assert.True(index.HasPropertyDefault("TestModule.Configurable", "defaultConfig", conformances));
         Assert.False(index.HasPropertyDefault("TestModule.Configurable", "nonExistent", conformances));
+
+        Assert.True(index.HasDirectPropertyDefault("TestModule.Configurable", "defaultConfig"));
+        Assert.False(index.HasDirectPropertyDefault("TestModule.Configurable", "nonExistent"));
     }
 
     [Fact]
@@ -258,29 +248,14 @@ public class ProtocolExtensionDefaultsIndexTests
     }
 
     [Fact]
-    public void HasDirectPropertyDefault_DirectProtocol_ReturnsTrue()
-    {
-        var extensionMethods = new Dictionary<string, List<ProtocolExtensionMethodDecl>>
-        {
-            ["TestModule.Themed"] = new()
-            {
-                CreateExtensionProperty("color")
-            }
-        };
-        var index = new ProtocolExtensionDefaultsIndex(extensionMethods, new List<ProtocolDecl>());
-
-        Assert.True(index.HasDirectPropertyDefault("TestModule.Themed", "color"));
-        Assert.False(index.HasDirectPropertyDefault("TestModule.Themed", "nonExistent"));
-    }
-
-    [Fact]
-    public void HasPropertyDefault_GetterOnlyDefault_SatisfiesGetterRequirement()
+    public void HasPropertyDefault_RequiresTheRequestedAccessor()
     {
         var extensionMethods = new Dictionary<string, List<ProtocolExtensionMethodDecl>>
         {
             ["TestModule.Readable"] = new()
             {
-                CreateExtensionProperty("value") // getter-only default
+                CreateExtensionProperty("value"),
+                CreateExtensionProperty("writable", hasSetter: true)
             }
         };
         var index = new ProtocolExtensionDefaultsIndex(extensionMethods, new List<ProtocolDecl>());
@@ -288,42 +263,9 @@ public class ProtocolExtensionDefaultsIndexTests
         var conformances = new HashSet<string> { "TestModule.Readable" };
         // Getter-only requirement → satisfied by getter-only default
         Assert.True(index.HasPropertyDefault("TestModule.Readable", "value", conformances, requiresSetter: false));
-    }
-
-    [Fact]
-    public void HasPropertyDefault_GetterOnlyDefault_DoesNotSatisfySetterRequirement()
-    {
-        var extensionMethods = new Dictionary<string, List<ProtocolExtensionMethodDecl>>
-        {
-            ["TestModule.ReadWrite"] = new()
-            {
-                CreateExtensionProperty("value") // getter-only default
-            }
-        };
-        var index = new ProtocolExtensionDefaultsIndex(extensionMethods, new List<ProtocolDecl>());
-
-        var conformances = new HashSet<string> { "TestModule.ReadWrite" };
-        // { get set } requirement → NOT satisfied by getter-only default
-        Assert.False(index.HasPropertyDefault("TestModule.ReadWrite", "value", conformances, requiresSetter: true));
-    }
-
-    [Fact]
-    public void HasPropertyDefault_GetSetDefault_SatisfiesSetterRequirement()
-    {
-        var extensionMethods = new Dictionary<string, List<ProtocolExtensionMethodDecl>>
-        {
-            ["TestModule.ReadWrite"] = new()
-            {
-                CreateExtensionProperty("value", hasSetter: true) // { get set } default
-            }
-        };
-        var index = new ProtocolExtensionDefaultsIndex(extensionMethods, new List<ProtocolDecl>());
-
-        var conformances = new HashSet<string> { "TestModule.ReadWrite" };
-        // { get set } requirement → satisfied by { get set } default
-        Assert.True(index.HasPropertyDefault("TestModule.ReadWrite", "value", conformances, requiresSetter: true));
-        // { get } requirement → also satisfied
-        Assert.True(index.HasPropertyDefault("TestModule.ReadWrite", "value", conformances, requiresSetter: false));
+        Assert.False(index.HasPropertyDefault("TestModule.Readable", "value", conformances, requiresSetter: true));
+        Assert.True(index.HasPropertyDefault("TestModule.Readable", "writable", conformances, requiresSetter: false));
+        Assert.True(index.HasPropertyDefault("TestModule.Readable", "writable", conformances, requiresSetter: true));
     }
 
     #region Phantom Defaults Detection
@@ -928,7 +870,7 @@ public class ProtocolExtensionDefaultsIndexTests
     #region Self-Constraint Attribution Tests
 
     [Fact]
-    public void SelfConstraint_PropertyDefault_AttributedToConstrainedProtocol()
+    public void SelfConstraint_AttributesPropertyAndNarrowOverloadToConstrainedProtocol()
     {
         // `extension TaggedModel where Self : SectionTagging { var sectionTag }` is how Swift
         // supplies SectionTagging's witness to every type conforming to both. The member is
@@ -954,6 +896,9 @@ public class ProtocolExtensionDefaultsIndexTests
         Assert.True(index.HasPropertyDefault("TestModule.SectionTagging", "sectionTag"));
         // Still indexed under the extended protocol as well — attribution adds, never moves.
         Assert.True(index.HasPropertyDefault("TestModule.TaggedModel", "sectionTag"));
+
+        Assert.True(index.HasPropertyDefault("TestModule.SectionTagging", "sectionTag",
+            new HashSet<string> { "TestModule.SectionTagging" }));
     }
 
     [Fact]
@@ -1156,31 +1101,6 @@ public class ProtocolExtensionDefaultsIndexTests
         var index = new ProtocolExtensionDefaultsIndex(extensionMethods, protocols);
 
         Assert.True(index.HasPropertyDefault("TestModule.RowHeighting", "rowHeight"));
-    }
-
-    [Fact]
-    public void SelfConstraint_NarrowOverload_AcceptsAttributedDefault()
-    {
-        // The conformance-set-aware overload consults the same attributed entry, so a conformer
-        // that only declares the constrained protocol still clears the validator.
-        var protocols = new List<ProtocolDecl>
-        {
-            CreateProtocolDecl("SectionTagging", "TestModule"),
-            CreateProtocolDecl("TaggedModel", "TestModule")
-        };
-
-        var extensionMethods = new Dictionary<string, List<ProtocolExtensionMethodDecl>>
-        {
-            ["TestModule.TaggedModel"] = new()
-            {
-                CreateExtensionProperty("sectionTag",
-                    whereConstraints: new() { "Self : TestModule.SectionTagging" })
-            }
-        };
-        var index = new ProtocolExtensionDefaultsIndex(extensionMethods, protocols);
-
-        Assert.True(index.HasPropertyDefault("TestModule.SectionTagging", "sectionTag",
-            new HashSet<string> { "TestModule.SectionTagging" }));
     }
 
     #endregion

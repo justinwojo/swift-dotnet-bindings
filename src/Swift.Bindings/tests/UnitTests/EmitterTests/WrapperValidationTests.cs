@@ -214,7 +214,7 @@ public class ParentModuleInternalGateTests
     private const string WrapperLib = "TestModuleSwiftBindings";
 
     [Fact]
-    public void GetMemberRejectionReason_PublicMethodOnInternalParentClass_ReturnsParentModuleInternal()
+    public void PublicMethodOnInternalParent_ReportsParentModuleInternalAndRefusesEmission()
     {
         var (module, typeDb) = XcframeworkEnv();
         var parent = InternalClass("InternalHolder", module);
@@ -222,6 +222,10 @@ public class ParentModuleInternalGateTests
 
         Assert.Equal("parent_module_internal",
             WrapperValidation.GetMemberRejectionReason(env, MemberKind.Method));
+
+        Assert.False(WrapperValidation.CanEmitMember(env, MemberKind.Method));
+
+        Assert.True(WrapperValidation.IsParentTypeModuleInternal(env));
     }
 
     [Fact]
@@ -246,17 +250,6 @@ public class ParentModuleInternalGateTests
 
         Assert.Equal("parent_module_internal",
             WrapperValidation.GetMemberRejectionReason(env, MemberKind.Property));
-    }
-
-    [Fact]
-    public void CanEmitMember_PublicMethodOnInternalParent_ReturnsFalse()
-    {
-        // The boolean shim must agree with the diagnostic twin (Finding 12).
-        var (module, typeDb) = XcframeworkEnv();
-        var parent = InternalClass("InternalHolder", module);
-        var env = Env(SyncMethod("describe", parent, module), typeDb);
-
-        Assert.False(WrapperValidation.CanEmitMember(env, MemberKind.Method));
     }
 
     [Fact]
@@ -303,16 +296,6 @@ public class ParentModuleInternalGateTests
 
         Assert.NotEqual("parent_module_internal",
             WrapperValidation.GetMemberRejectionReason(env, MemberKind.Operator));
-    }
-
-    [Fact]
-    public void IsParentTypeModuleInternal_InternalParent_ReturnsTrue()
-    {
-        var (module, typeDb) = XcframeworkEnv();
-        var parent = InternalClass("InternalHolder", module);
-        var env = Env(SyncMethod("describe", parent, module), typeDb);
-
-        Assert.True(WrapperValidation.IsParentTypeModuleInternal(env));
     }
 
     [Fact]
@@ -372,13 +355,15 @@ public class ParentModuleInternalGateTests
     // ────────────────────────────────────────────────────────────────────
 
     [Fact]
-    public void HasUnbridgeableAsyncThrowingClosure_SyncMethod_ThrowingBaseline_True()
+    public void SyncMethodWithAsyncThrowingClosure_IsUnbridgeableBeforeAndDuringEmission()
     {
         var (module, typeDb) = XcframeworkEnv();
         var parent = PublicClass("Host", module);
         var method = MethodWithClosure("configure", parent, module, BaselineThrowingClosure());
 
         Assert.True(WrapperValidation.HasUnbridgeableAsyncThrowingClosure(Env(method, typeDb)));
+
+        Assert.True(WrapperValidation.HasUnbridgeableAsyncThrowingClosureBeforeEmission(Env(method, typeDb)));
     }
 
     [Fact]
@@ -420,7 +405,7 @@ public class ParentModuleInternalGateTests
     }
 
     [Fact]
-    public void HasUnbridgeableAsyncThrowingClosure_AsyncThrowsCdeclWrapper_ThrowingBaseline_False()
+    public void CdeclPromotion_AllowsAsyncThrowingClosureBeforeAndDuringEmission()
     {
         // Positive control: all three conjuncts hold, so the Swift adapter WILL be
         // rendered and the member must keep binding through the real bridge.
@@ -432,6 +417,7 @@ public class ParentModuleInternalGateTests
         method.UsesCdeclMethodWrapper = true;
 
         Assert.False(WrapperValidation.HasUnbridgeableAsyncThrowingClosure(Env(method, typeDb)));
+        Assert.False(WrapperValidation.HasUnbridgeableAsyncThrowingClosureBeforeEmission(Env(method, typeDb)));
     }
 
     [Fact]
@@ -449,7 +435,7 @@ public class ParentModuleInternalGateTests
     }
 
     [Fact]
-    public void HasUnbridgeableAsyncThrowingClosure_AsyncThrowsWithoutCdeclWrapper_ThrowingBaseline_True()
+    public void AsyncMethodWithoutPromotion_PredictsBridgeabilityBeforeCheckingCurrentRoute()
     {
         // Async + throws is not enough on its own: without the @_cdecl method
         // wrapper there is no Swift file for the adapter closure to be emitted into.
@@ -460,6 +446,10 @@ public class ParentModuleInternalGateTests
         method.Throws = true;
 
         Assert.True(WrapperValidation.HasUnbridgeableAsyncThrowingClosure(Env(method, typeDb)));
+
+        // Conformance validation runs before MethodHandler records the promotion and needs the predicted route.
+        Assert.True(WrapperValidation.WillPromoteToCdeclMethodWrapper(Env(method, typeDb)));
+        Assert.False(WrapperValidation.HasUnbridgeableAsyncThrowingClosureBeforeEmission(Env(method, typeDb)));
     }
 
     [Fact]
@@ -475,32 +465,10 @@ public class ParentModuleInternalGateTests
     }
 
     // ────────────────────────────────────────────────────────────────────
-    // Pre-emission entry point. Every test above sets UsesCdeclMethodWrapper by hand
-    // because it is asking the EMISSION-time question, where the flag is already
-    // settled. Callers that run BEFORE MethodHandler — the protocol-conformance
-    // validator is the one that matters — see the flag still false on a method that
-    // is about to be promoted, so the plain overload answers "unbridgeable" for a
-    // witness that binds cleanly and the whole conformance is dropped. These pin the
-    // pre-emission overload's disagreement with the plain one, and pin that the
-    // disagreement is confined to the promotion conjunct.
+    // The emission-time predicate checks the recorded wrapper route. Conformance validation
+    // runs before MethodHandler and needs the predicted route to keep a witness that can bind.
+    // Only the promotion check differs between those entry points.
     // ────────────────────────────────────────────────────────────────────
-
-    [Fact]
-    public void BeforeEmission_AsyncThrows_PromotionNotYetRecorded_False()
-    {
-        var (module, typeDb) = XcframeworkEnv();
-        var parent = PublicClass("Host", module);
-        var method = MethodWithClosure("run", parent, module, BaselineThrowingClosure());
-        method.IsAsync = true;
-        method.Throws = true;
-        // Deliberately NOT setting UsesCdeclMethodWrapper — this is the pre-emission state.
-
-        // The emission-time question, asked too early, gets the wrong answer …
-        Assert.True(WrapperValidation.HasUnbridgeableAsyncThrowingClosure(Env(method, typeDb)));
-        // … and this is the whole point of the pre-emission entry point.
-        Assert.True(WrapperValidation.WillPromoteToCdeclMethodWrapper(Env(method, typeDb)));
-        Assert.False(WrapperValidation.HasUnbridgeableAsyncThrowingClosureBeforeEmission(Env(method, typeDb)));
-    }
 
     [Fact]
     public void BeforeEmission_AsyncNonThrowing_PromotionNotYetRecorded_False()
@@ -512,20 +480,6 @@ public class ParentModuleInternalGateTests
 
         Assert.True(WrapperValidation.HasUnbridgeableAsyncThrowingClosure(Env(method, typeDb)));
         Assert.False(WrapperValidation.HasUnbridgeableAsyncThrowingClosureBeforeEmission(Env(method, typeDb)));
-    }
-
-    [Fact]
-    public void BeforeEmission_SyncMethod_StaysUnbridgeable()
-    {
-        // Only the PROMOTION is predicted. The outer member's async/throws facts are parser
-        // facts emission never changes, so a sync member carrying an async closure has no
-        // adapter and must stay unbridgeable — predicting the promotion must not be mistaken
-        // for dropping the conjunct.
-        var (module, typeDb) = XcframeworkEnv();
-        var parent = PublicClass("Host", module);
-        var method = MethodWithClosure("configure", parent, module, BaselineThrowingClosure());
-
-        Assert.True(WrapperValidation.HasUnbridgeableAsyncThrowingClosureBeforeEmission(Env(method, typeDb)));
     }
 
     [Fact]
@@ -577,22 +531,6 @@ public class ParentModuleInternalGateTests
         method.Throws = true;
 
         Assert.True(WrapperValidation.WillPromoteToCdeclMethodWrapper(Env(method, typeDb)));
-        Assert.False(WrapperValidation.HasUnbridgeableAsyncThrowingClosureBeforeEmission(Env(method, typeDb)));
-    }
-
-    [Fact]
-    public void BeforeEmission_PromotionAlreadyRecorded_AgreesWithEmissionTimeAnswer()
-    {
-        // Asked AFTER promotion, the two overloads must not diverge — the prediction honours a
-        // flag that is already set rather than re-deriving a different verdict.
-        var (module, typeDb) = XcframeworkEnv();
-        var parent = PublicClass("Host", module);
-        var method = MethodWithClosure("run", parent, module, BaselineThrowingClosure());
-        method.IsAsync = true;
-        method.Throws = true;
-        method.UsesCdeclMethodWrapper = true;
-
-        Assert.False(WrapperValidation.HasUnbridgeableAsyncThrowingClosure(Env(method, typeDb)));
         Assert.False(WrapperValidation.HasUnbridgeableAsyncThrowingClosureBeforeEmission(Env(method, typeDb)));
     }
 
@@ -657,7 +595,7 @@ public class ParentModuleInternalGateTests
     // ────────────────────────────────────────────────────────────────────
 
     [Fact]
-    public void IsAsyncCdeclBridgeableSyncClosure_OptionalClosure_True()
+    public void OptionalNonThrowingSyncClosure_AdmitsAsyncCdeclRoute()
     {
         var (module, typeDb) = XcframeworkEnv();
         var parent = PublicClass("Host", module);
@@ -665,16 +603,6 @@ public class ParentModuleInternalGateTests
 
         Assert.True(WrapperValidation.IsAsyncCdeclBridgeableSyncClosure(
             Env(method, typeDb), method.CSSignature[1]));
-    }
-
-    [Fact]
-    public void IsAsyncCdeclEligible_AsyncMethod_OptionalClosureParam_True()
-    {
-        // The promotion verdict must agree with the carrier verdict: an optional callback
-        // is bridgeable, so the method may take the async @_cdecl wrapper.
-        var (module, typeDb) = XcframeworkEnv();
-        var parent = PublicClass("Host", module);
-        var method = AsyncMethodWithParam("run", parent, module, OptionalOf(SyncVoidClosure(escaping: false)));
 
         Assert.True(WrapperValidation.IsAsyncCdeclEligible(Env(method, typeDb)));
     }

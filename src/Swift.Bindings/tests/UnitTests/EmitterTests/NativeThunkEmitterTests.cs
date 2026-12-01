@@ -13,12 +13,13 @@ namespace BindingsGeneration.Tests
         #region ShouldEmitThunk — Eligible Cases
 
         [Fact]
-        public void ShouldEmitThunk_SyncStaticMethod_ReturnsTrue()
+        public void ShouldEmitThunk_StaticMethodWithoutExportInventory_IsEligible()
         {
             var env = CreateMethodEnv(
                 methodType: MethodType.Static,
                 parentDecl: CreateClassDecl());
 
+            Assert.Null(env.MethodDecl.ModuleDecl!.ExportedSymbols);
             Assert.True(NativeThunkEmitter.ShouldEmitThunk(env));
         }
 
@@ -1112,7 +1113,7 @@ namespace BindingsGeneration.Tests
         #region EmitThunk — Basic Integration
 
         [Fact]
-        public void EmitThunk_VoidStaticMethod_ProducesAssembly()
+        public void EmitThunk_VoidStaticMethod_ProducesAssemblyWithMangledName()
         {
             var db = new ThunkMockTypeDatabase(xcframeworkMode: true);
             db.AddType("Test.MyClass", new TypeRecord
@@ -1139,6 +1140,8 @@ namespace BindingsGeneration.Tests
             var asm = asmBuilder.ToString();
             Assert.Contains(".globl", asm);
             Assert.Contains("_thunk_", asm);
+
+            Assert.Contains("_$s4Test7MyClass6doWorkyyFZ", asm);
         }
 
         [Fact]
@@ -1414,37 +1417,6 @@ namespace BindingsGeneration.Tests
             // The thunk symbol should be the exported .globl symbol
             var expectedThunkSymbol = ThunkAssemblyEmitter.GenerateThunkSymbol("Test", originalName);
             Assert.Contains(expectedThunkSymbol, asm);
-        }
-
-        [Fact]
-        public void EmitThunk_WithoutOriginalName_FallsBackToMangledName()
-        {
-            // Backward compatibility: when originalSwiftMangledName is null,
-            // EmitThunk should use methodDecl.MangledName (for tests and legacy paths).
-            var db = new ThunkMockTypeDatabase(xcframeworkMode: true);
-            db.AddType("Test.MyClass", new TypeRecord
-            {
-                Kind = TypeRecordKind.Class,
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("Test", "MyClass"),
-                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("Test.MyClass"),
-                MetadataAccessor = "$s4Test7MyClassCMa",
-                Flags = TypeRecordFlags.None
-            });
-
-            var parentDecl = CreateClassDecl();
-            var method = CreateMethodDecl(
-                methodType: MethodType.Static,
-                parentDecl: parentDecl,
-                mangledName: "$s4Test7MyClass6doWorkyyFZ");
-
-            var env = new MethodEnvironment(method, db);
-            var asmBuilder = new System.Text.StringBuilder();
-
-            // Don't pass originalSwiftMangledName — should still work
-            var result = NativeThunkEmitter.EmitThunk(env, "Test", asmBuilder);
-
-            Assert.True(result);
-            Assert.Contains("_$s4Test7MyClass6doWorkyyFZ", asmBuilder.ToString());
         }
 
         #endregion
@@ -2447,18 +2419,6 @@ namespace BindingsGeneration.Tests
             var db = new ThunkMockTypeDatabase(xcframeworkMode: true);
             var env = new MethodEnvironment(method, db);
 
-            Assert.True(NativeThunkEmitter.ShouldEmitThunk(env));
-        }
-
-        [Fact]
-        public void ShouldEmitThunk_NullExportedSymbols_ReturnsTrue()
-        {
-            // No TBD available — optimistically allow thunk emission.
-            var env = CreateMethodEnv(
-                methodType: MethodType.Static,
-                parentDecl: CreateClassDecl());
-
-            // TestModule has ExportedSymbols = null (default)
             Assert.True(NativeThunkEmitter.ShouldEmitThunk(env));
         }
 

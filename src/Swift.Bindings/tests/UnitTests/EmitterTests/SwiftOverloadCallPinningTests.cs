@@ -14,7 +14,7 @@ namespace BindingsGeneration.Tests;
 public class SwiftOverloadCallPinningTests
 {
     [Fact]
-    public void DisfavoredTarget_FavoredSiblingTakesTheReducedCall_SpellsOutTheDefault()
+    public void ReducedCall_PinsTheDisfavoredOverloadAndLeavesTheFavoredOneUnchanged()
     {
         // @_disfavoredOverload create(grid:ifNotExists:using:) beside the favored
         // create(grid:options:using:). Leaving ifNotExists out makes the call create(grid:using:),
@@ -31,23 +31,10 @@ public class SwiftOverloadCallPinningTests
         Assert.False(plan.IsRefused);
         Assert.Equal("ifNotExists: false", plan.PinFor(target.CSSignature[2]));
         Assert.Equal(1, plan.PinCount);
-    }
 
-    [Fact]
-    public void FavoredTarget_DisfavoredSiblingTakesTheReducedCall_NeedsNoPin()
-    {
-        // The same pair seen from the favored side: Swift prefers the favored declaration, so its
-        // reduced call is already unambiguous.
-        var target = Method("create", disfavored: false,
-            Arg("grid", "Swift.String"), Arg("options", "TestLib.Options", "[]"), Arg("using", "τ_0_0", generic: true));
-        var disfavored = Method("create", disfavored: true,
-            Arg("grid", "Swift.String"), Arg("ifNotExists", "Swift.Bool", "false"), Arg("using", "τ_0_0", generic: true));
-        Host(target, disfavored);
-
-        var plan = SwiftOverloadCallPinning.Plan(target, arg => !arg.IsGeneric, typeDatabase: null);
-
-        Assert.False(plan.IsRefused);
-        Assert.Equal(0, plan.PinCount);
+        var favoredPlan = SwiftOverloadCallPinning.Plan(favored, arg => !arg.IsGeneric, typeDatabase: null);
+        Assert.False(favoredPlan.IsRefused, "favored overload");
+        Assert.Equal(0, favoredPlan.PinCount);
     }
 
     [Fact]
@@ -642,35 +629,21 @@ public class SwiftOverloadCallPinningTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void SynchronousTarget_OutranksEveryAsyncSibling(bool targetDisfavored)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void SynchronousTarget_OutranksAsyncSibling(bool targetDisfavored, bool siblingIsVariadic)
     {
-        // log(_:line: = #line) beside log(_:) async: every wrapper calls a synchronous target from
-        // a synchronous body, where an async declaration cannot be called; Swift picks the
-        // synchronous one even when it is disfavored.
+        // A synchronous wrapper cannot call the async sibling, even when that sibling
+        // would accept the call without its variadic argument or the target is disfavored.
         var target = Method("log", targetDisfavored,
             Arg("", "Swift.Int"), Arg("line", "Swift.UInt", "#line"));
-        var sibling = Method("log", disfavored: false, Arg("", "Swift.Int")) with { IsAsync = true };
-        Host(target, sibling);
-
-        var plan = SwiftOverloadCallPinning.Plan(target, arg => arg.HasDefaultArg, typeDatabase: null);
-
-        Assert.Same(SwiftCallPinPlan.Unchanged, plan);
-    }
-
-    [Fact]
-    public void SynchronousTarget_OutranksAnAsyncVariadicSibling()
-    {
-        // log(_:line: = #line) beside log(_:values: Int...) async: the variadic sibling may take
-        // log(x), but a synchronous body cannot call it, so the variadic ranking caveat never comes
-        // into play. #line cannot be spelled out, so treating the sibling as a rival refuses a call
-        // Swift resolves to the target.
-        var target = Method("log", disfavored: false,
-            Arg("", "Swift.Int"), Arg("line", "Swift.UInt", "#line"));
-        var values = Arg("values", "Swift.Int");
-        values.SwiftTypeSpec = new NamedTypeSpec("Swift.Array", new NamedTypeSpec("Swift.Int") { IsVariadic = true });
-        var sibling = Method("log", disfavored: false, Arg("", "Swift.Int"), values) with { IsAsync = true };
+        var leading = Arg("", "Swift.Int");
+        var variadic = Arg("values", "Swift.Int");
+        variadic.SwiftTypeSpec = new NamedTypeSpec("Swift.Array", new NamedTypeSpec("Swift.Int") { IsVariadic = true });
+        var sibling = (siblingIsVariadic
+            ? Method("log", disfavored: false, leading, variadic)
+            : Method("log", disfavored: false, leading)) with { IsAsync = true };
         Host(target, sibling);
 
         var plan = SwiftOverloadCallPinning.Plan(target, arg => arg.HasDefaultArg, typeDatabase: null);

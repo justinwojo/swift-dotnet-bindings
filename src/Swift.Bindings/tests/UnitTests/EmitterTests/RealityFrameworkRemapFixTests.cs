@@ -400,145 +400,41 @@ public class RealityFrameworkRemapFixTests
 
     // --- Fix F: Dictionary<Int, URL> NSDictionary integer-key unboxing ------
 
-    [Fact]
-    public void DictionaryIntUrl_ObjCBridgeReturn_UnboxesIntKeyViaNSNumber()
-    {
-        // Reproduces RealityFoundation `[Int: URL]` returns. Before the fix, FromNSObject for the
-        // BlittableProjection key emitted `(nint)_nsKey` — invalid because NSDictionary.Keys is
-        // NSObject[] and Swift Int values are stored boxed as NSNumber. The fix routes BlittableProjection
-        // through NSNumberUnboxExpression which emits `((Foundation.NSNumber)_nsKey).NIntValue`
-        // for nint, mirroring NSNumber's typed accessors per public-type keyword.
-        var keyProj = new BlittableProjection("nint");
-        var valueProj = new ObjCBridgeableProjection("Foundation.NSUrl");
-        var dictProj = new DictionaryProjection(keyProj, valueProj, isParameter: false);
-
-        Assert.True(dictProj.UsesObjCContainerBridge,
-            "ObjCBridgeable value forces NSDictionary bridge; otherwise the integer-key path is unreachable.");
-
-        var plan = dictProj.GetReturnPlan("urlsBySample", ReturnStrategy.Direct);
-
-        // Find the dictionary-population foreach line.
-        var lines = plan.SetupStatements.OfType<MarshalStatement.Line>().Select(l => l.Code).ToList();
-        var assignLine = Assert.Single(lines, l => l.Contains("foreach (var _nsKey in"));
-
-        // Key must unbox via NSNumber — never via the broken (nint)_nsKey cast.
-        Assert.Contains("((Foundation.NSNumber)_nsKey).NIntValue", assignLine);
-        Assert.DoesNotContain("(nint)_nsKey", assignLine);
-
-        // Value must continue to use the ObjC bridge call; the fix does not regress that path.
-        Assert.Contains(".Handle", assignLine);
-    }
-
     [Theory]
-    [InlineData("nint", ".NIntValue")]
-    [InlineData("nuint", ".NUIntValue")]
-    [InlineData("long", ".Int64Value")]
-    [InlineData("ulong", ".UInt64Value")]
-    [InlineData("int", ".Int32Value")]
-    [InlineData("uint", ".UInt32Value")]
-    [InlineData("short", ".Int16Value")]
-    [InlineData("ushort", ".UInt16Value")]
-    [InlineData("byte", ".ByteValue")]
-    [InlineData("sbyte", ".SByteValue")]
-    [InlineData("float", ".FloatValue")]
-    [InlineData("double", ".DoubleValue")]
-    public void DictionaryBlittableKey_ObjCBridgeReturn_UsesMatchingNSNumberAccessor(
-        string keyPublicType, string expectedAccessor)
+    [InlineData("nint", "NIntValue", "FromNInt")]
+    [InlineData("nuint", "NUIntValue", "FromNUInt")]
+    [InlineData("long", "Int64Value", "FromInt64")]
+    [InlineData("ulong", "UInt64Value", "FromUInt64")]
+    [InlineData("int", "Int32Value", "FromInt32")]
+    [InlineData("uint", "UInt32Value", "FromUInt32")]
+    [InlineData("short", "Int16Value", "FromInt16")]
+    [InlineData("ushort", "UInt16Value", "FromUInt16")]
+    [InlineData("byte", "ByteValue", "FromByte")]
+    [InlineData("sbyte", "SByteValue", "FromSByte")]
+    [InlineData("float", "FloatValue", "FromFloat")]
+    [InlineData("double", "DoubleValue", "FromDouble")]
+    [InlineData("bool", "BoolValue", "FromBoolean")]
+    public void DictionaryUrlBridge_UsesTheMatchingNSNumberFactoryAndAccessor(
+        string keyType, string accessor, string factory)
     {
-        // Verifies the NSNumber accessor table covers every blittable-keyed ObjC bridge dictionary
-        // shape we expect to encounter. Each public-type keyword resolves to the Foundation.NSNumber
-        // property whose return type matches that keyword (no implicit narrowing, no wrong sign).
-        // (Bool is exercised separately because it projects through BoolProjection, not BlittableProjection.)
-        var keyProj = new BlittableProjection(keyPublicType);
-        var valueProj = new ObjCBridgeableProjection("Foundation.NSUrl");
-        var dictProj = new DictionaryProjection(keyProj, valueProj, isParameter: false);
+        ITypeProjection key = keyType == "bool" ? new BoolProjection() : new BlittableProjection(keyType);
+        var value = new ObjCBridgeableProjection("Foundation.NSUrl");
+        var returned = new DictionaryProjection(key, value, isParameter: false);
+        Assert.True(returned.UsesObjCContainerBridge, "A URL value forces NSDictionary bridging.");
 
-        var plan = dictProj.GetReturnPlan("dict", ReturnStrategy.Direct);
-        var foreachLine = plan.SetupStatements
-            .OfType<MarshalStatement.Line>()
-            .Select(l => l.Code)
-            .Single(l => l.Contains("foreach (var _nsKey in"));
+        var read = returned.GetReturnPlan("dict", ReturnStrategy.Direct).SetupStatements
+            .OfType<MarshalStatement.Line>().Select(line => line.Code)
+            .Single(code => code.Contains("foreach (var _nsKey in"));
+        Assert.Contains($"((Foundation.NSNumber)_nsKey).{accessor}", read);
+        Assert.DoesNotContain($"({keyType})_nsKey", read);
+        Assert.Contains(".Handle", read);
 
-        Assert.Contains($"((Foundation.NSNumber)_nsKey){expectedAccessor}", foreachLine);
-        Assert.DoesNotContain($"({keyPublicType})_nsKey", foreachLine);
-    }
-
-    [Fact]
-    public void DictionaryBoolKey_ObjCBridgeReturn_UnboxesViaBoolValue()
-    {
-        // Swift.Bool projects as BoolProjection (its own class
-        // distinct from BlittableProjection) because the P/Invoke side requires
-        // [MarshalAs(UnmanagedType.U1)]. The NSNumber unbox path must include BoolProjection
-        // alongside BlittableProjection so a real [Bool: URL] NSDictionary bridge return
-        // emits ((Foundation.NSNumber)_nsKey).BoolValue instead of the broken (bool)_nsKey
-        // NSObject cast.
-        var keyProj = new BoolProjection();
-        var valueProj = new ObjCBridgeableProjection("Foundation.NSUrl");
-        var dictProj = new DictionaryProjection(keyProj, valueProj, isParameter: false);
-
-        var plan = dictProj.GetReturnPlan("dict", ReturnStrategy.Direct);
-        var foreachLine = plan.SetupStatements
-            .OfType<MarshalStatement.Line>()
-            .Select(l => l.Code)
-            .Single(l => l.Contains("foreach (var _nsKey in"));
-
-        Assert.Contains("((Foundation.NSNumber)_nsKey).BoolValue", foreachLine);
-        Assert.DoesNotContain("(bool)_nsKey", foreachLine);
-    }
-
-    [Theory]
-    [InlineData("nint", "Foundation.NSNumber.FromNInt(kvp.Key)")]
-    [InlineData("nuint", "Foundation.NSNumber.FromNUInt(kvp.Key)")]
-    [InlineData("long", "Foundation.NSNumber.FromInt64(kvp.Key)")]
-    [InlineData("ulong", "Foundation.NSNumber.FromUInt64(kvp.Key)")]
-    [InlineData("int", "Foundation.NSNumber.FromInt32(kvp.Key)")]
-    [InlineData("uint", "Foundation.NSNumber.FromUInt32(kvp.Key)")]
-    [InlineData("short", "Foundation.NSNumber.FromInt16(kvp.Key)")]
-    [InlineData("ushort", "Foundation.NSNumber.FromUInt16(kvp.Key)")]
-    [InlineData("byte", "Foundation.NSNumber.FromByte(kvp.Key)")]
-    [InlineData("sbyte", "Foundation.NSNumber.FromSByte(kvp.Key)")]
-    [InlineData("float", "Foundation.NSNumber.FromFloat(kvp.Key)")]
-    [InlineData("double", "Foundation.NSNumber.FromDouble(kvp.Key)")]
-    public void DictionaryBlittableKey_ObjCBridgeParameter_BoxesViaNSNumberFactory(
-        string keyPublicType, string expectedBox)
-    {
-        // The parameter-side ToNSObject fall-through emitted
-        // (Foundation.NSObject)kvp.Key, which is an invalid primitive-to-NSObject cast.
-        // The fix mirrors the return-side NSNumber unbox table — primitive blittable keys
-        // are boxed via the matching Foundation.NSNumber.FromXxx factory before being
-        // collected into the NSDictionary's keys array.
-        var keyProj = new BlittableProjection(keyPublicType);
-        var valueProj = new ObjCBridgeableProjection("Foundation.NSUrl");
-        var dictProj = new DictionaryProjection(keyProj, valueProj, isParameter: true);
-
-        var plan = dictProj.GetParameterPlan("urlsByKey");
-        var keysLine = plan.SetupStatements
-            .OfType<MarshalStatement.Line>()
-            .Select(l => l.Code)
-            .Single(l => l.Contains("urlsByKeyKeys ="));
-
-        Assert.Contains(expectedBox, keysLine);
-        Assert.DoesNotContain("(Foundation.NSObject)kvp.Key", keysLine);
-    }
-
-    [Fact]
-    public void DictionaryBoolKey_ObjCBridgeParameter_BoxesViaFromBoolean()
-    {
-        // Same parameter-side fix for the BoolProjection arm: a [Bool: URL] parameter
-        // bridge must wrap the bool key in Foundation.NSNumber.FromBoolean(...) — never
-        // cast bool directly to NSObject.
-        var keyProj = new BoolProjection();
-        var valueProj = new ObjCBridgeableProjection("Foundation.NSUrl");
-        var dictProj = new DictionaryProjection(keyProj, valueProj, isParameter: true);
-
-        var plan = dictProj.GetParameterPlan("urlsByFlag");
-        var keysLine = plan.SetupStatements
-            .OfType<MarshalStatement.Line>()
-            .Select(l => l.Code)
-            .Single(l => l.Contains("urlsByFlagKeys ="));
-
-        Assert.Contains("Foundation.NSNumber.FromBoolean(kvp.Key)", keysLine);
-        Assert.DoesNotContain("(Foundation.NSObject)kvp.Key", keysLine);
+        var parameter = new DictionaryProjection(key, value, isParameter: true);
+        var write = parameter.GetParameterPlan("urlsByKey").SetupStatements
+            .OfType<MarshalStatement.Line>().Select(line => line.Code)
+            .Single(code => code.Contains("urlsByKeyKeys ="));
+        Assert.Contains($"Foundation.NSNumber.{factory}(kvp.Key)", write);
+        Assert.DoesNotContain("(Foundation.NSObject)kvp.Key", write);
     }
 
     [Fact]

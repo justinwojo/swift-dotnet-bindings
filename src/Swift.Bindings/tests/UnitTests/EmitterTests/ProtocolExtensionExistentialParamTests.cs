@@ -24,7 +24,7 @@ public class ProtocolExtensionExistentialParamTests
     // ─── Known single-protocol existential param injected ──────────────
 
     [Fact]
-    public void ExistentialParam_KnownProtocol_MethodInjected()
+    public void ExistentialParam_KnownProtocolPassesItsSwiftExistentialDirectly()
     {
         var (moduleDecl, conformingType, typeDatabase) = CreateSetupWithAdditionalProtocol("TestModule", "MyClass", "TestProtocol", "OtherProtocol");
         var extMethods = CreateExtensionMethodDict("TestModule.TestProtocol",
@@ -35,42 +35,15 @@ public class ProtocolExtensionExistentialParamTests
 
         Assert.Single(conformingType.Methods);
         Assert.Equal("accept", conformingType.Methods[0].Name);
-    }
-
-    // ─── Wrapper renders "any Protocol" by value ───────────────────────
-
-    [Fact]
-    public void ExistentialParam_SwiftWrapper_RendersAnyProtocol()
-    {
-        var (moduleDecl, conformingType, typeDatabase) = CreateSetupWithAdditionalProtocol("TestModule", "MyClass", "TestProtocol", "OtherProtocol");
-        var extMethods = CreateExtensionMethodDict("TestModule.TestProtocol",
-            CreateExtMethod("accept", "public func accept(_ item: any TestModule.OtherProtocol)"));
-
-        var ctx = new ModuleEmissionContext();
-        ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
 
         var wrapperLines = string.Join("\n", ctx.ProtocolExtSwiftWrapperLines);
         // Existential param: "any TestModule.OtherProtocol" (by value, module-qualified to avoid
         // ambiguity with Foundation/UIKit protocols of the same leaf name), NOT "UnsafeMutableRawPointer"
+
         Assert.Contains("any TestModule.OtherProtocol", wrapperLines);
         // Should NOT have Unmanaged.fromOpaque for existential param
         Assert.DoesNotContain("Unmanaged<OtherProtocol>", wrapperLines);
-    }
 
-    // ─── Existential param passed directly (no Unmanaged conversion) ───
-
-    [Fact]
-    public void ExistentialParam_PassedDirectly_NoConversion()
-    {
-        var (moduleDecl, conformingType, typeDatabase) = CreateSetupWithAdditionalProtocol("TestModule", "MyClass", "TestProtocol", "OtherProtocol");
-        var extMethods = CreateExtensionMethodDict("TestModule.TestProtocol",
-            CreateExtMethod("accept", "public func accept(_ item: any TestModule.OtherProtocol)"));
-
-        var ctx = new ModuleEmissionContext();
-        ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
-
-        var wrapperLines = string.Join("\n", ctx.ProtocolExtSwiftWrapperLines);
-        // The param should be passed directly — no "let __otherProtocol = ..." conversion
         Assert.Contains("instance.accept(otherProtocol)", wrapperLines);
     }
 

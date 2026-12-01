@@ -896,59 +896,49 @@ public class NativeIntOverloadEmitterTests
     }
 
     [Fact]
-    public void TryGetAbiWideningType_SwiftInt_ReturnsNint()
+    public void SwiftInt_WidensAtBoundaryAndNarrowsForPublicOverload()
     {
         var typeSpec = new NamedTypeSpec("Swift.Int");
+
         Assert.True(NativeIntOverloadEmitter.TryGetAbiWideningType(typeSpec, out var abiType));
         Assert.Equal("nint", abiType);
-    }
 
-    [Fact]
-    public void TryGetAbiWideningType_SwiftUInt_ReturnsNuint()
-    {
-        var typeSpec = new NamedTypeSpec("Swift.UInt");
-        Assert.True(NativeIntOverloadEmitter.TryGetAbiWideningType(typeSpec, out var abiType));
-        Assert.Equal("nuint", abiType);
-    }
-
-    [Fact]
-    public void TryGetAbiWideningType_OptionalSwiftInt_ReturnsFalse()
-    {
-        var typeSpec = new NamedTypeSpec("Swift.Optional");
-        typeSpec.GenericParameters.Add(new NamedTypeSpec("Swift.Int"));
-        Assert.False(NativeIntOverloadEmitter.TryGetAbiWideningType(typeSpec, out _));
-    }
-
-    [Fact]
-    public void TryGetAbiWideningType_NonNint_ReturnsFalse()
-    {
-        var typeSpec = new NamedTypeSpec("Swift.String");
-        Assert.False(NativeIntOverloadEmitter.TryGetAbiWideningType(typeSpec, out _));
-    }
-
-    [Fact]
-    public void TryGetNarrowedType_SwiftInt_ReturnsInt()
-    {
-        var typeSpec = new NamedTypeSpec("Swift.Int");
         Assert.True(NativeIntOverloadEmitter.TryGetNarrowedType(typeSpec, out var narrowed));
         Assert.Equal("int", narrowed);
     }
 
     [Fact]
-    public void TryGetNarrowedType_SwiftUInt_ReturnsUint()
+    public void SwiftUInt_WidensAtBoundaryAndNarrowsForPublicOverload()
     {
         var typeSpec = new NamedTypeSpec("Swift.UInt");
+
+        Assert.True(NativeIntOverloadEmitter.TryGetAbiWideningType(typeSpec, out var abiType));
+        Assert.Equal("nuint", abiType);
+
         Assert.True(NativeIntOverloadEmitter.TryGetNarrowedType(typeSpec, out var narrowed));
         Assert.Equal("uint", narrowed);
     }
 
     [Fact]
-    public void TryGetNarrowedType_OptionalSwiftInt_ReturnsNullableInt()
+    public void OptionalSwiftInt_NarrowsForPublicOverloadWithoutDirectWidening()
     {
         var typeSpec = new NamedTypeSpec("Swift.Optional");
         typeSpec.GenericParameters.Add(new NamedTypeSpec("Swift.Int"));
+
+        Assert.False(NativeIntOverloadEmitter.TryGetAbiWideningType(typeSpec, out _));
+
         Assert.True(NativeIntOverloadEmitter.TryGetNarrowedType(typeSpec, out var narrowed));
         Assert.Equal("int?", narrowed);
+    }
+
+    [Fact]
+    public void SwiftString_RequiresNeitherNativeIntConversion()
+    {
+        var typeSpec = new NamedTypeSpec("Swift.String");
+
+        Assert.False(NativeIntOverloadEmitter.TryGetAbiWideningType(typeSpec, out _));
+
+        Assert.False(NativeIntOverloadEmitter.TryGetNarrowedType(typeSpec, out _));
     }
 
     [Fact]
@@ -958,13 +948,6 @@ public class NativeIntOverloadEmitterTests
         typeSpec.GenericParameters.Add(new NamedTypeSpec("Swift.UInt"));
         Assert.True(NativeIntOverloadEmitter.TryGetNarrowedType(typeSpec, out var narrowed));
         Assert.Equal("uint?", narrowed);
-    }
-
-    [Fact]
-    public void TryGetNarrowedType_NonNint_ReturnsFalse()
-    {
-        var typeSpec = new NamedTypeSpec("Swift.String");
-        Assert.False(NativeIntOverloadEmitter.TryGetNarrowedType(typeSpec, out _));
     }
 
     #endregion

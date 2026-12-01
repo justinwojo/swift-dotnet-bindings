@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Justin Wojciechowski.
 // Licensed under the MIT License.
 
+#nullable enable annotations
+
 using Xunit;
 
 namespace BindingsGeneration.Tests;
@@ -13,40 +15,32 @@ public class SwiftBuilderTests
     #region Type Map Tests
 
     [Theory]
-    [InlineData("Swift.Int", "nint")]
-    [InlineData("Swift.UInt", "nuint")]
-    [InlineData("Swift.Int8", "sbyte")]
-    [InlineData("Swift.UInt8", "byte")]
-    [InlineData("Swift.Int16", "short")]
-    [InlineData("Swift.UInt16", "ushort")]
-    [InlineData("Swift.Int32", "int")]
-    [InlineData("Swift.UInt32", "uint")]
-    [InlineData("Swift.Int64", "long")]
-    [InlineData("Swift.UInt64", "ulong")]
-    [InlineData("Swift.Float", "float")]
-    [InlineData("Swift.Double", "double")]
-    [InlineData("Swift.Bool", "bool")]
-    public void SwiftToCSharpType_MapsCorrectly(string swiftType, string expectedCSharp)
+    [InlineData("Swift.Int", "nint", true)]
+    [InlineData("Swift.UInt", "nuint", true)]
+    [InlineData("Swift.Int8", "sbyte", false)]
+    [InlineData("Swift.UInt8", "byte", false)]
+    [InlineData("Swift.Int16", "short", false)]
+    [InlineData("Swift.UInt16", "ushort", false)]
+    [InlineData("Swift.Int32", "int", true)]
+    [InlineData("Swift.UInt32", "uint", false)]
+    [InlineData("Swift.Int64", "long", true)]
+    [InlineData("Swift.UInt64", "ulong", false)]
+    [InlineData("Swift.Float", "float", true)]
+    [InlineData("Swift.Double", "double", true)]
+    [InlineData("Swift.Bool", "bool", true)]
+    public void PrimitiveTypeMapping_PreservesManagedWidthAndRoundTripsKnownSpellings(
+        string swiftType, string managedType, bool checkReverse)
     {
-        Assert.True(SwiftBuilder.SwiftToCSharpType.TryGetValue(swiftType, out var result));
-        Assert.Equal(expectedCSharp, result);
+        Assert.Equal(managedType, SwiftBuilder.SwiftToCSharpType[swiftType]);
+        if (checkReverse)
+            Assert.Equal(swiftType, SwiftBuilder.CSharpToSwiftType[managedType]);
     }
 
     [Theory]
-    [InlineData("bool", "Swift.Bool")]
     [InlineData("System.Boolean", "Swift.Bool")]
-    [InlineData("nint", "Swift.Int")]
     [InlineData("System.IntPtr", "Swift.Int")]
-    [InlineData("nuint", "Swift.UInt")]
-    [InlineData("float", "Swift.Float")]
-    [InlineData("double", "Swift.Double")]
-    [InlineData("int", "Swift.Int32")]
-    [InlineData("long", "Swift.Int64")]
-    public void CSharpToSwiftType_MapsCorrectly(string csharpType, string expectedSwift)
-    {
-        Assert.True(SwiftBuilder.CSharpToSwiftType.TryGetValue(csharpType, out var result));
-        Assert.Equal(expectedSwift, result);
-    }
+    public void CSharpToSwiftType_RecognizesQualifiedAliases(string managedType, string expectedSwift) =>
+        Assert.Equal(expectedSwift, SwiftBuilder.CSharpToSwiftType[managedType]);
 
     [Fact]
     public void SwiftToCSharpType_UnknownKey_ReturnsFalse()
@@ -75,21 +69,12 @@ public class SwiftBuilderTests
     [InlineData("Swift.UnsafeMutableRawPointer", "Swift.UnsafeMutableRawPointer")]
     [InlineData("Swift.OpaquePointer", "Swift.OpaquePointer")]
     [InlineData("MyModule.MyStruct", "Swift.UnsafeMutableRawPointer")]
-    public void GetSwiftCdeclParamType_MapsCorrectly(string swiftTypeName, string expectedCdecl)
+    [InlineData("MyModule.MyClass", "Swift.UnsafeMutableRawPointer")]
+    public void GetSwiftCdeclParamType_MapsNamedParametersInBothOverloads(string swiftTypeName, string expectedCdecl)
     {
         var named = new NamedTypeSpec(swiftTypeName);
         Assert.Equal(expectedCdecl, SwiftBuilder.GetSwiftCdeclParamType(named));
-    }
-
-    [Theory]
-    [InlineData("Swift.Int", "Swift.Int")]
-    [InlineData("Swift.Bool", "Swift.UInt8")]
-    [InlineData("Swift.Double", "Swift.Double")]
-    [InlineData("MyModule.MyClass", "Swift.UnsafeMutableRawPointer")]
-    public void GetSwiftCdeclParamType_TypeSpec_NamedDelegatesToOverload(string name, string expected)
-    {
-        TypeSpec spec = new NamedTypeSpec(name);
-        Assert.Equal(expected, SwiftBuilder.GetSwiftCdeclParamType(spec));
+        Assert.Equal(expectedCdecl, SwiftBuilder.GetSwiftCdeclParamType((TypeSpec)named));
     }
 
     [Fact]
@@ -112,52 +97,18 @@ public class SwiftBuilderTests
 
     #region SanitizeIdentifier Tests
 
-    [Fact]
-    public void SanitizeIdentifier_CleanName_ReturnsUnchanged()
+    [Theory]
+    [InlineData("myParam", "myParam")]
+    [InlineData("foo[bar]", "foobar")]
+    [InlineData("foo(bar)", "foobar")]
+    [InlineData("Array<Int>", "ArrayInt")]
+    [InlineData("a<b>c[d]e(f)", "abcdef")]
+    [InlineData("", "")]
+    [InlineData(null, null)]
+    [InlineData("my_param_name", "my_param_name")]
+    public void SanitizeIdentifier_RemovesTypeSyntaxAndPreservesIdentifierCharacters(string? input, string? expected)
     {
-        Assert.Equal("myParam", SwiftBuilder.SanitizeIdentifier("myParam"));
-    }
-
-    [Fact]
-    public void SanitizeIdentifier_Brackets_Stripped()
-    {
-        Assert.Equal("foobar", SwiftBuilder.SanitizeIdentifier("foo[bar]"));
-    }
-
-    [Fact]
-    public void SanitizeIdentifier_Parens_Stripped()
-    {
-        Assert.Equal("foobar", SwiftBuilder.SanitizeIdentifier("foo(bar)"));
-    }
-
-    [Fact]
-    public void SanitizeIdentifier_AngleBrackets_Stripped()
-    {
-        Assert.Equal("ArrayInt", SwiftBuilder.SanitizeIdentifier("Array<Int>"));
-    }
-
-    [Fact]
-    public void SanitizeIdentifier_MixedSyntaxChars_AllStripped()
-    {
-        Assert.Equal("abcdef", SwiftBuilder.SanitizeIdentifier("a<b>c[d]e(f)"));
-    }
-
-    [Fact]
-    public void SanitizeIdentifier_EmptyString_ReturnsEmpty()
-    {
-        Assert.Equal("", SwiftBuilder.SanitizeIdentifier(""));
-    }
-
-    [Fact]
-    public void SanitizeIdentifier_Null_ReturnsNull()
-    {
-        Assert.Null(SwiftBuilder.SanitizeIdentifier(null!));
-    }
-
-    [Fact]
-    public void SanitizeIdentifier_UnderscoresPreserved()
-    {
-        Assert.Equal("my_param_name", SwiftBuilder.SanitizeIdentifier("my_param_name"));
+        Assert.Equal(expected, SwiftBuilder.SanitizeIdentifier(input!));
     }
 
     #endregion

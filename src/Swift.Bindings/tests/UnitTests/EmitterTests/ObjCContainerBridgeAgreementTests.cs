@@ -18,6 +18,8 @@ public class ObjCContainerBridgeAgreementTests
 {
     private static readonly string s_dbDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Swift");
 
+    private static readonly Lazy<Task<TypeDatabase>> Database = new(LoadDatabaseAsync);
+
     private static async Task<TypeDatabase> LoadDatabaseAsync()
     {
         var typeDatabase = new TypeDatabase();
@@ -27,6 +29,7 @@ public class ObjCContainerBridgeAgreementTests
         Register(typeDatabase, "Choice", TypeRecordKind.Enum, TypeRecordFlags.Frozen, inlineSize: 1);
         Register(typeDatabase, "Node", TypeRecordKind.Class, TypeRecordFlags.None, inlineSize: null);
         Register(typeDatabase, "RootedNode", TypeRecordKind.Class, TypeRecordFlags.ObjCRooted, inlineSize: null);
+        typeDatabase.Freeze();
         return typeDatabase;
     }
 
@@ -94,7 +97,7 @@ public class ObjCContainerBridgeAgreementTests
     [InlineData("[URL: Set<Node>]", "TestModule.Node")]
     public async Task BridgedCollection_HoldingAValueSwiftBoxes_IsRefusedWithTheElementNamed(string shape, string element)
     {
-        var typeDatabase = await LoadDatabaseAsync();
+        var typeDatabase = await Database.Value;
 
         foreach (var isParameter in new[] { true, false })
         {
@@ -115,7 +118,7 @@ public class ObjCContainerBridgeAgreementTests
     [InlineData("[URL]")]
     public async Task BridgedCollection_EveryElementOfWhichCSharpConverts_IsAccepted(string shape)
     {
-        var typeDatabase = await LoadDatabaseAsync();
+        var typeDatabase = await Database.Value;
 
         foreach (var isParameter in new[] { true, false })
             Assert.False(ObjCContainerBridgeAgreement.Disagrees(Shape(shape), typeDatabase, null, isParameter, out var detail), $"{shape}: {detail}");
@@ -124,7 +127,7 @@ public class ObjCContainerBridgeAgreementTests
     [Fact]
     public async Task NativeCollection_IsNotThisGatesToJudge()
     {
-        var typeDatabase = await LoadDatabaseAsync();
+        var typeDatabase = await Database.Value;
 
         Assert.False(ObjCContainerBridgeAgreement.Disagrees(Shape("[Int: Point]"), typeDatabase, null, isParameter: true, out _));
     }
@@ -162,7 +165,7 @@ public class ObjCContainerBridgeAgreementTests
     [InlineData("subscript")]
     public async Task ProtocolRequirement_WithABridgedCollectionCSharpCannotConvert_IsRefused(string position)
     {
-        var typeDatabase = await LoadDatabaseAsync();
+        var typeDatabase = await Database.Value;
         var shape = Shape("[URL: Point]");
         var gate = new MemberGateEvaluator(typeDatabase);
         var proto = Protocol();
@@ -201,7 +204,7 @@ public class ObjCContainerBridgeAgreementTests
     [Fact]
     public async Task BridgedCollection_OfDates_ConvertsEachToAndFromNSDate()
     {
-        var typeDatabase = await LoadDatabaseAsync();
+        var typeDatabase = await Database.Value;
         var factory = new TypeProjectionFactory();
         ProjectionContext Context(bool isParameter) => new() { TypeDatabase = typeDatabase, IsParameter = isParameter, EmissionContext = new ModuleEmissionContext(), CurrentModuleName = "TestModule" };
 

@@ -12,20 +12,15 @@ public class SwiftUIViewDetectorTests
 {
     #region IsSwiftUIView — StructDecl
 
-    [Fact]
-    public void IsSwiftUIView_True_SwiftUI_View()
+    [Theory]
+    [InlineData("SwiftUI.View")]
+    [InlineData("SwiftUICore.View")]
+    public void IsSwiftUIView_RecognizesBothFrameworks(string protocol)
     {
-        var structDecl = CreateStructWithConformances("NoInternetView", new[] { "SwiftUI.View" });
+        var view = CreateStructWithConformances("ViewStruct", new[] { protocol });
 
-        Assert.True(SwiftUIViewDetector.IsSwiftUIView(structDecl));
-    }
-
-    [Fact]
-    public void IsSwiftUIView_True_SwiftUICore_View()
-    {
-        var structDecl = CreateStructWithConformances("NoInternetView", new[] { "SwiftUICore.View" });
-
-        Assert.True(SwiftUIViewDetector.IsSwiftUIView(structDecl));
+        Assert.True(SwiftUIViewDetector.IsSwiftUIView(view), protocol);
+        Assert.True(SwiftUIViewDetector.IsSwiftUIView((TypeDecl)view), protocol);
     }
 
     [Fact]
@@ -71,6 +66,7 @@ public class SwiftUIViewDetectorTests
         var classDecl = CreateClassWithConformances("ViewClass", new[] { "SwiftUI.View" });
 
         Assert.True(SwiftUIViewDetector.IsSwiftUIView(classDecl));
+        Assert.True(SwiftUIViewDetector.IsSwiftUIView((TypeDecl)classDecl));
     }
 
     [Fact]
@@ -84,22 +80,6 @@ public class SwiftUIViewDetectorTests
     #endregion
 
     #region IsSwiftUIView — TypeDecl dispatch
-
-    [Fact]
-    public void IsSwiftUIView_TypeDecl_DispatchesToStruct()
-    {
-        TypeDecl typeDecl = CreateStructWithConformances("ViewStruct", new[] { "SwiftUI.View" });
-
-        Assert.True(SwiftUIViewDetector.IsSwiftUIView(typeDecl));
-    }
-
-    [Fact]
-    public void IsSwiftUIView_TypeDecl_DispatchesToClass()
-    {
-        TypeDecl typeDecl = CreateClassWithConformances("ViewClass", new[] { "SwiftUI.View" });
-
-        Assert.True(SwiftUIViewDetector.IsSwiftUIView(typeDecl));
-    }
 
     [Fact]
     public void IsSwiftUIView_TypeDecl_ReturnsFalse_ForEnum()
@@ -128,7 +108,7 @@ public class SwiftUIViewDetectorTests
     #region SwiftUIBridgeCollector
 
     [Fact]
-    public void BridgeCollector_CollectsViews()
+    public void BridgeCollector_PreservesViewOrderAndIsolatesModules()
     {
         var ctx = new ModuleEmissionContext();
 
@@ -141,61 +121,17 @@ public class SwiftUIViewDetectorTests
         Assert.Equal(2, collected.Count);
         Assert.Equal("View1", collected[0].Name);
         Assert.Equal("View2", collected[1].Name);
-    }
 
-    [Fact]
-    public void BridgeCollector_FreshContextStartsEmpty()
-    {
-        var ctx = new ModuleEmissionContext();
-
-        var view = CreateStructWithConformances("View1", new[] { "SwiftUI.View" });
-        SwiftUIBridgeCollector.Collect(view, ctx);
-        Assert.Single(SwiftUIBridgeCollector.GetCollectedViews(ctx));
-
-        // A new context has its own independent state — no cross-run bleed.
-        Assert.Empty(SwiftUIBridgeCollector.GetCollectedViews(new ModuleEmissionContext()));
-    }
-
-    [Fact]
-    public void BridgeCollector_CollectsViews_IsolatedPerContext()
-    {
-        // Module 1
-        var ctx1 = new ModuleEmissionContext();
-        var view1 = CreateStructWithConformances("ViewA", new[] { "SwiftUI.View" });
-        SwiftUIBridgeCollector.Collect(view1, ctx1);
-        Assert.Single(SwiftUIBridgeCollector.GetCollectedViews(ctx1));
-
-        // Module 2 — a separate context does not see module 1's views.
-        var ctx2 = new ModuleEmissionContext();
-        var view2 = CreateStructWithConformances("ViewB", new[] { "SwiftUI.View" });
-        SwiftUIBridgeCollector.Collect(view2, ctx2);
-        Assert.Single(SwiftUIBridgeCollector.GetCollectedViews(ctx2));
-        Assert.Equal("ViewB", SwiftUIBridgeCollector.GetCollectedViews(ctx2)[0].Name);
+        var otherContext = new ModuleEmissionContext();
+        Assert.Empty(SwiftUIBridgeCollector.GetCollectedViews(otherContext));
+        SwiftUIBridgeCollector.Collect(CreateStructWithConformances("OtherView", new[] { "SwiftUI.View" }), otherContext);
+        Assert.Equal("OtherView", Assert.Single(SwiftUIBridgeCollector.GetCollectedViews(otherContext)).Name);
+        Assert.Equal(new[] { "View1", "View2" }, SwiftUIBridgeCollector.GetCollectedViews(ctx).Select(view => view.Name));
     }
 
     #endregion
 
     #region BindingReport Schema
-
-    [Fact]
-    public void BindingReport_ContainsBridgedViewsList()
-    {
-        var report = new BindingReport { ModuleName = "TestModule" };
-
-        report.BridgedViews.Add(new BridgedViewItem
-        {
-            ViewName = "NoInternetView",
-            ModuleName = "DocScanUX",
-            InitClassification = "Simple",
-            BridgeStatus = "TemplatePending",
-        });
-
-        Assert.Single(report.BridgedViews);
-        Assert.Equal("NoInternetView", report.BridgedViews[0].ViewName);
-        Assert.Equal("DocScanUX", report.BridgedViews[0].ModuleName);
-        Assert.Equal("Simple", report.BridgedViews[0].InitClassification);
-        Assert.Equal("TemplatePending", report.BridgedViews[0].BridgeStatus);
-    }
 
     [Fact]
     public void BindingReport_SerializesSwiftUIView_SkipReason()
@@ -204,7 +140,7 @@ public class SwiftUIViewDetectorTests
         report.SkippedItems.Add(new SkippedItem
         {
             Kind = BindingItemKind.Type,
-            Name = "NoInternetView",
+            Name = "NetworkUnavailableView",
             Reason = SkipReason.SwiftUIView,
             Details = "Type conforms to SwiftUI.View.",
         });
@@ -213,7 +149,7 @@ public class SwiftUIViewDetectorTests
             new Newtonsoft.Json.Converters.StringEnumConverter());
 
         Assert.Contains("SwiftUIView", json);
-        Assert.Contains("NoInternetView", json);
+        Assert.Contains("NetworkUnavailableView", json);
     }
 
     #endregion

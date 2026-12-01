@@ -18,37 +18,7 @@ namespace BindingsGeneration.Tests;
 public class Utf8SliceEmitterTests
 {
     [Fact]
-    public void EmitIfNeeded_FirstCall_EmitsStruct_ReturnsTrue()
-    {
-        var ctx = new ModuleEmissionContext();
-        var output = new StringWriter();
-        var swiftWriter = new SwiftWriter(output);
-
-        var result = Utf8SliceEmitter.EmitIfNeeded(swiftWriter, ctx);
-
-        Assert.True(result);
-        Assert.Contains("SBW_Utf8Slice", output.ToString());
-        Assert.True(Utf8SliceEmitter.IsStructEmitted(ctx));
-    }
-
-    [Fact]
-    public void EmitIfNeeded_SecondCall_SkipsStruct_ReturnsFalse()
-    {
-        var ctx = new ModuleEmissionContext();
-        var output1 = new StringWriter();
-        var swiftWriter1 = new SwiftWriter(output1);
-        Utf8SliceEmitter.EmitIfNeeded(swiftWriter1, ctx);
-
-        var output2 = new StringWriter();
-        var swiftWriter2 = new SwiftWriter(output2);
-        var result = Utf8SliceEmitter.EmitIfNeeded(swiftWriter2, ctx);
-
-        Assert.False(result);
-        Assert.Equal(string.Empty, output2.ToString());
-    }
-
-    [Fact]
-    public void EmitFreeIfNeeded_FirstCall_EmitsFree_ReturnsTrue()
+    public void EmitFreeIfNeeded_EmitsDeallocationOncePerContext()
     {
         var ctx = new ModuleEmissionContext();
         var output = new StringWriter();
@@ -60,22 +30,10 @@ public class Utf8SliceEmitterTests
         Assert.Contains("SBW_Free", output.ToString());
         Assert.Contains("deallocate()", output.ToString());
         Assert.True(Utf8SliceEmitter.IsFreeEmitted(ctx));
-    }
 
-    [Fact]
-    public void EmitFreeIfNeeded_SecondCall_SkipsFree_ReturnsFalse()
-    {
-        var ctx = new ModuleEmissionContext();
-        var output1 = new StringWriter();
-        var swiftWriter1 = new SwiftWriter(output1);
-        Utf8SliceEmitter.EmitFreeIfNeeded(swiftWriter1, "TestModule", ctx);
-
-        var output2 = new StringWriter();
-        var swiftWriter2 = new SwiftWriter(output2);
-        var result = Utf8SliceEmitter.EmitFreeIfNeeded(swiftWriter2, "TestModule", ctx);
-
-        Assert.False(result);
-        Assert.Equal(string.Empty, output2.ToString());
+        var repeated = new StringWriter();
+        Assert.False(Utf8SliceEmitter.EmitFreeIfNeeded(new SwiftWriter(repeated), "TestModule", ctx));
+        Assert.Empty(repeated.ToString());
     }
 
     [Fact]
@@ -131,6 +89,7 @@ public class Utf8SliceEmitterTests
         var result2 = Utf8SliceEmitter.EmitIfNeeded(new SwiftWriter(output2), ctx);
 
         Assert.True(result1, "First call should emit");
+        Assert.True(Utf8SliceEmitter.IsStructEmitted(ctx));
         Assert.False(result2, "Second call with same context should skip");
         Assert.Contains("SBW_Utf8Slice", output1.ToString());
         Assert.Equal(string.Empty, output2.ToString());
@@ -145,7 +104,8 @@ public class Utf8SliceEmitterTests
         // own callers thread context.GetEmissionContext() rather than passing null.
         var ctx = new ModuleEmissionContext();
         var output1 = new StringWriter();
-        Utf8SliceEmitter.EmitIfNeeded(new SwiftWriter(output1), ctx);
+        Assert.True(Utf8SliceEmitter.EmitIfNeeded(new SwiftWriter(output1), ctx));
+        Assert.Contains("SBW_Utf8Slice", output1.ToString());
         Assert.True(Utf8SliceEmitter.IsStructEmitted(ctx));
 
         // A different fresh context should NOT see the first context's state
@@ -156,27 +116,7 @@ public class Utf8SliceEmitterTests
         var output2 = new StringWriter();
         var result2 = Utf8SliceEmitter.EmitIfNeeded(new SwiftWriter(output2), ctx2);
         Assert.True(result2, "Fresh context should emit even though another context already did");
-    }
-
-    [Fact]
-    public void EmitIfNeeded_DifferentContexts_BothEmit()
-    {
-        // Two different ModuleEmissionContext instances should each get their own emission.
-        // This simulates the scenario where the main emitter and a closure emitter
-        // CORRECTLY share the same context (after the fix).
-        var ctxA = new ModuleEmissionContext();
-        var ctxB = new ModuleEmissionContext();
-
-        var outputA = new StringWriter();
-        var resultA = Utf8SliceEmitter.EmitIfNeeded(new SwiftWriter(outputA), ctxA);
-
-        var outputB = new StringWriter();
-        var resultB = Utf8SliceEmitter.EmitIfNeeded(new SwiftWriter(outputB), ctxB);
-
-        Assert.True(resultA);
-        Assert.True(resultB, "Different contexts should each emit independently");
-        Assert.Contains("SBW_Utf8Slice", outputA.ToString());
-        Assert.Contains("SBW_Utf8Slice", outputB.ToString());
+        Assert.Contains("SBW_Utf8Slice", output2.ToString());
     }
 
     [Fact]

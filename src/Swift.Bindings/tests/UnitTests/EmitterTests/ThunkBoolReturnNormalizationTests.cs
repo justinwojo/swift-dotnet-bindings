@@ -68,22 +68,21 @@ public class ThunkBoolReturnNormalizationTests
 
     // ---- x86_64 ----
 
-    [Fact]
-    public void X64_FreeFunctionBoolReturn_FramesTheCallAndMasksEax()
+    [Theory]
+    [InlineData(true, "jmp", "retq", "callq   _$sTarget", "andl    $1, %eax")]
+    [InlineData(false, "b       _$sTarget", "ret", "bl      _$sTarget", "and     w0, w0, #0x1")]
+    public void BoolReturn_MasksTheRegisterAfterFreeAndInstanceCalls(
+        bool x64, string tailBranch, string returnInstruction, string call, string mask)
     {
-        var asm = Emit(Free(BoolReturn()), ThunkTargetArch.X86_64);
+        var target = x64 ? ThunkTargetArch.X86_64 : ThunkTargetArch.Arm64;
+        var lowering = BoolReturn();
+        var free = Emit(Free(lowering), target);
+        var instance = Emit(Instance(lowering) with { ThunkSymbol = "thunk_t_instance_bool" }, target);
 
-        Assert.DoesNotContain("jmp", asm);
-        AssertAfterCall(asm, "callq   _$sTarget", "andl    $1, %eax");
-        Assert.Contains("retq", asm);
-    }
-
-    [Fact]
-    public void X64_InstanceBoolReturn_MasksEaxAfterTheCall()
-    {
-        var asm = Emit(Instance(BoolReturn()), ThunkTargetArch.X86_64);
-
-        AssertAfterCall(asm, "callq   _$sTarget", "andl    $1, %eax");
+        Assert.DoesNotContain(tailBranch, free);
+        Assert.Contains(returnInstruction, free);
+        AssertAfterCall(free, call, mask);
+        AssertAfterCall(instance, call, mask);
     }
 
     [Fact]
@@ -132,24 +131,6 @@ public class ThunkBoolReturnNormalizationTests
     }
 
     // ---- arm64 ----
-
-    [Fact]
-    public void Arm64_FreeFunctionBoolReturn_FramesTheCallAndMasksW0()
-    {
-        var asm = Emit(Free(BoolReturn()), ThunkTargetArch.Arm64);
-
-        Assert.DoesNotContain("b       _$sTarget", asm);
-        AssertAfterCall(asm, "bl      _$sTarget", "and     w0, w0, #0x1");
-        Assert.Contains("ret", asm);
-    }
-
-    [Fact]
-    public void Arm64_InstanceBoolReturn_MasksW0AfterTheCall()
-    {
-        var asm = Emit(Instance(BoolReturn()), ThunkTargetArch.Arm64);
-
-        AssertAfterCall(asm, "bl      _$sTarget", "and     w0, w0, #0x1");
-    }
 
     [Fact]
     public void Arm64_StructReturnWithALoneBoolEightbyte_MasksOnlyThatRegister()

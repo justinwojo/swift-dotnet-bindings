@@ -28,53 +28,49 @@ public class ProtocolProxyEmitterTests
     #region Proxy Class Structure Tests
 
     [Fact]
-    public void EmitProxyClass_GeneratesClassDeclaration()
+    public void EmitProxyClass_ReadOnlyPropertyDeclaresProxyAndInitializesVtables()
     {
         var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
         var output = EmitProxyClass(protocolDecl);
 
         Assert.Contains("public unsafe partial class TestProtocolProxy", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_ImplementsInterface()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
 
         Assert.Contains(": ITestProtocol, ISwiftObject, IDisposable", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_GeneratesSwiftVtableStruct()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
 
         Assert.Contains("private struct TestProtocolSwiftVTable", output);
         Assert.Contains("[global::System.Runtime.InteropServices.StructLayout(global::System.Runtime.InteropServices.LayoutKind.Sequential)]", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_GeneratesLocalVtableStruct()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
 
         Assert.Contains("private struct TestProtocolLocalVTable", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_HasEditorBrowsableNever()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
 
         Assert.Contains("[global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]", output);
         // Attribute should appear before the class declaration
         var attrIdx = output.IndexOf("EditorBrowsable");
         var classIdx = output.IndexOf("public unsafe partial class");
         Assert.True(attrIdx < classIdx, "EditorBrowsable attribute should appear before class declaration");
+
+        Assert.Contains("private static IntPtr _protocolWitnessTable;", output);
+
+        Assert.Contains("private static TestProtocolSwiftVTable _swiftVTable;", output);
+
+        Assert.Contains("private static TestProtocolLocalVTable _localVTable;", output);
+
+        Assert.Contains("static TestProtocolProxy()", output);
+
+        Assert.Contains("private static void InitializeVtable()", output);
+
+        Assert.Contains("if (_vtableInitialized) return;", output);
+
+        Assert.Contains("private static partial class NativeMethods", output);
+
+        Assert.Contains("LibraryImport(\"/fake/path\"", output);
+        Assert.Contains("EntryPoint = \"SBW_SetTestProtocol_vtable\"", output);
+
+        Assert.DoesNotContain("LibraryImport(\"SwiftBindings\"", output);
+
+        Assert.Contains("EntryPoint = \"SBW_Get_EveryProtocol_TestProtocol_WitnessTable\"", output);
+        Assert.Contains("public static partial IntPtr GetWitnessTable()", output);
+
+        Assert.Contains("return NativeMethods.GetWitnessTable()", output);
     }
 
     [Fact]
@@ -309,12 +305,13 @@ public class ProtocolProxyEmitterTests
     }
 
     [Fact]
-    public void EmitProxyClass_MemberIntroducedAfterProtocol_CarriesTheStricterFloorOnMemberAndPInvoke()
+    public void EmitProxyClass_NewerMethodsAndSettersCarryTheirOwnAvailability()
     {
         RegisterSwiftInt32();
         var output = EmitProxyClass(CreateStaggeredProtocol());
 
         // The proxy member advertises the member's own floor, not just the protocol's…
+
         Assert.Contains("ios17.0", AttributesOn(output, "public void NewerDidChange()"));
         // …and so does the P/Invoke, which is what the @_cdecl forwarder is exported at.
         Assert.Contains(
@@ -326,17 +323,7 @@ public class ProtocolProxyEmitterTests
         Assert.DoesNotContain(
             "SupportedOSPlatform",
             AttributesOn(output, "public static partial void SBW_StaggeredProtocol_method_olderDidChange_1("));
-    }
 
-    [Fact]
-    public void EmitProxyClass_MemberIntroducedAfterProtocol_SuppressesCa1416OnItsReceiverOnly()
-    {
-        RegisterSwiftInt32();
-        var output = EmitProxyClass(CreateStaggeredProtocol());
-
-        // The Swift-invoked trampoline is filled at the protocol's floor and can only be reached
-        // through witness dispatch of the later requirement, so its impl call is analyzer-gated
-        // rather than reachable — the suppression belongs on that receiver…
         Assert.Contains(
             "#pragma warning disable CA1416",
             AttributesOn(output, "private static void Receive_newerDidChange_0("));
@@ -344,6 +331,21 @@ public class ProtocolProxyEmitterTests
         Assert.DoesNotContain(
             "#pragma warning disable CA1416",
             AttributesOn(output, "private static void Receive_olderDidChange_1("));
+
+        Assert.Contains(
+            "ios17.0",
+            AttributesOn(output, "public static partial void SBW_StaggeredProtocol_set_value_0("));
+        Assert.DoesNotContain(
+            "ios17.0",
+            AttributesOn(output, "public static partial IntPtr SBW_StaggeredProtocol_get_value_0("));
+
+        Assert.Contains(
+            "#pragma warning disable CA1416",
+            AttributesOn(output, "private static void Receive_value_set("));
+        // …while the getter, still at the property's floor, must not be bracketed.
+        Assert.DoesNotContain(
+            "#pragma warning disable CA1416",
+            AttributesOn(output, "private static IntPtr Receive_value_get("));
     }
 
     [Fact]
@@ -390,40 +392,6 @@ public class ProtocolProxyEmitterTests
     }
 
     [Fact]
-    public void EmitProxyClass_SetterIntroducedAfterProperty_GatesTheSetterPInvokeNotTheGetter()
-    {
-        RegisterSwiftInt32();
-        var output = EmitProxyClass(CreateStaggeredProtocol());
-
-        // The Swift setter forwarder is exported at the setter's floor, so the C# P/Invoke that
-        // names it has to advertise the same floor — otherwise the attribute a consumer sees
-        // disagrees with the symbol's availability.
-        Assert.Contains(
-            "ios17.0",
-            AttributesOn(output, "public static partial void SBW_StaggeredProtocol_set_value_0("));
-        Assert.DoesNotContain(
-            "ios17.0",
-            AttributesOn(output, "public static partial IntPtr SBW_StaggeredProtocol_get_value_0("));
-    }
-
-    [Fact]
-    public void EmitProxyClass_SetterIntroducedAfterProperty_SuppressesCa1416OnTheSetReceiverOnly()
-    {
-        RegisterSwiftInt32();
-        var output = EmitProxyClass(CreateStaggeredProtocol());
-
-        // The set trampoline calls the interface's `set` accessor, which carries the setter's
-        // later floor — so the trampoline, filled at the protocol's floor, needs the suppression…
-        Assert.Contains(
-            "#pragma warning disable CA1416",
-            AttributesOn(output, "private static void Receive_value_set("));
-        // …while the getter, still at the property's floor, must not be bracketed.
-        Assert.DoesNotContain(
-            "#pragma warning disable CA1416",
-            AttributesOn(output, "private static IntPtr Receive_value_get("));
-    }
-
-    [Fact]
     public void EmitProxyClass_PropertyIntroducedAfterProtocol_SuppressesCa1416OnBothReceivers()
     {
         RegisterSwiftInt32();
@@ -465,41 +433,10 @@ public class ProtocolProxyEmitterTests
 
     #endregion
 
-    #region Static Fields Tests
-
-    [Fact]
-    public void EmitProxyClass_GeneratesProtocolWitnessTableField()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
-
-        Assert.Contains("private static IntPtr _protocolWitnessTable;", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_GeneratesSwiftVTableField()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
-
-        Assert.Contains("private static TestProtocolSwiftVTable _swiftVTable;", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_GeneratesLocalVTableField()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
-
-        Assert.Contains("private static TestProtocolLocalVTable _localVTable;", output);
-    }
-
-    #endregion
-
     #region Instance Fields Tests
 
     [Fact]
-    public void EmitProxyClass_GeneratesCSharpImplField()
+    public void EmitProxyClass_ReadOnlyPropertyDistinguishesImplementationAndContainerLifetimes()
     {
         var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
         var output = EmitProxyClass(protocolDecl);
@@ -509,20 +446,11 @@ public class ProtocolProxyEmitterTests
         // the impl-anchor cycle is closed and neither side is ever collected. When the consumer
         // owns the carrier the proxy holds the implementation strongly (_csharpImplStrong) so a
         // callback arriving while the proxy sits on the finalizer queue can still resolve it.
+
         Assert.Contains("private readonly WeakReference<ITestProtocol>? _csharpImplRef;", output);
         Assert.Contains("private readonly ITestProtocol? _csharpImplStrong;", output);
         Assert.Contains("private ITestProtocol? _csharpImpl", output);
-    }
 
-    [Fact]
-    public void EmitProxyClass_ImplConstructor_DefaultsToSwiftRootedOwnership()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
-
-        // The one-argument constructor stays the public shape every existing call site uses and
-        // must keep meaning "Swift roots the implementation" — the lane that applies to a strong
-        // stored property, a borrowed parameter, or a collection element.
         Assert.Contains("public unsafe TestProtocolProxy(ITestProtocol implementation)", output);
         Assert.Contains(": this(implementation, global::Swift.Runtime.ProxyImplOwnership.SwiftRooted)", output);
         // The ownership-taking overload is what a non-retaining sink's marshalling reaches for.
@@ -534,59 +462,52 @@ public class ProtocolProxyEmitterTests
         Assert.Contains("_csharpImplStrong = __consumerOwned ? implementation : null;", output);
         Assert.Contains("ProxyLifetimeTracker.TrackConsumerOwned(implementation, _everyProtocolHandle)", output);
         Assert.Contains("ProxyLifetimeTracker.Track(implementation, _everyProtocolHandle)", output);
-    }
 
-    [Fact]
-    public void EmitProxyClass_GeneratesEveryProtocolHandleField()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
-
-        // The proxy holds a plain IntPtr now — ProxyLifetimeTracker owns the +1 release.
         Assert.Contains("private readonly IntPtr _everyProtocolHandle;", output);
         Assert.DoesNotContain("private readonly EveryProtocol? _everyProtocol;", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_GeneratesSwiftContainerField()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
 
         Assert.Contains("private ExistentialContainer1 _swiftContainer;", output);
         Assert.DoesNotContain("private readonly ExistentialContainer1 _swiftContainer;", output);
+
+
+        Assert.Contains("public TestProtocolProxy(ExistentialContainer1 container, bool ownsContainer = false)", output);
+
+        Assert.Contains("SwiftObjectRegistry.Register(_everyProtocolHandle, this)", output);
+        Assert.DoesNotContain("SwiftObjectRegistry.RegisterStrong(_everyProtocolHandle, this)", output);
+
+        Assert.Contains("NativeMethods.SetEveryProtocolDeinitCallback", output);
+        Assert.Contains("Swift.Runtime.ProxyLifetimeTracker.OnEveryProtocolDeinit", output);
+        Assert.Contains("Swift.Runtime.ProxyLifetimeTracker.Track(implementation, _everyProtocolHandle)", output);
+
+        Assert.Contains("<remarks>", output);
+        Assert.Contains("blittable and String", output);
+        Assert.Contains("witness table accessors", output);
+
+        Assert.Contains("private bool _disposed;", output);
+
+        Assert.Contains("SwiftObjectRegistry.Unregister(_everyProtocolHandle)", output);
+
+        Assert.Contains("if (_disposed) return;", output);
+
+        Assert.Contains("~TestProtocolProxy()", output);
+        Assert.Contains("ReleaseAdoptedSwiftContainer", output);
+        // The release is gated on ownership: borrowed parameter/payload wraps and zeroed
+        // containers are never value-witness Destroyed (doing so would crash).
+        Assert.Contains("if (!_ownsContainer)", output);
+        // Non-owning constructions suppress finalization in the constructor, so the finalizer
+        // only ever runs for proxies that actually own a +1 — preserving the original
+        // impl-anchored model's guarantee that a C#-impl-backed proxy never finalizes its
+        // Swift instance out from under in-flight Swift dispatch.
+        Assert.Contains("if (!ownsContainer)", output);
+        Assert.Contains("GC.SuppressFinalize(this)", output);
+        // Still no eager "finalized without Dispose" leak warning — a missed Dispose on an
+        // owned proxy is recovered by the finalizer, not flagged.
+        Assert.DoesNotContain("was finalized without Dispose()", output);
     }
 
     #endregion
 
     #region Static Constructor Tests
-
-    [Fact]
-    public void EmitProxyClass_GeneratesStaticConstructor()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
-
-        Assert.Contains("static TestProtocolProxy()", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_GeneratesInitializeVtableMethod()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
-
-        Assert.Contains("private static void InitializeVtable()", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_GeneratesVtableInitializationCheck()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
-
-        Assert.Contains("if (_vtableInitialized) return;", output);
-    }
 
     [Fact]
     public void EmitProxyClass_NoSetVtableTrampoline_EmitsNoOpInitializeVtable()
@@ -653,31 +574,70 @@ public class ProtocolProxyEmitterTests
     #region Receiver Method Tests
 
     [Fact]
-    public void EmitProxyClass_GeneratesPropertyGetterReceiver()
+    public void EmitProxyClass_ReadOnlyPropertyRoutesManagedReceiverAndDiagnosesUnavailableSwiftDispatch()
     {
         var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
         var output = EmitProxyClass(protocolDecl);
 
         Assert.Contains("[global::System.Runtime.InteropServices.UnmanagedCallersOnly(CallConvs = new[] { typeof(global::System.Runtime.CompilerServices.CallConvCdecl) })]", output);
         Assert.Contains("private static IntPtr Receive_value_get(", output);
+
+        Assert.Contains("var handle = *(IntPtr*)selfContainer;", output);
+        Assert.Contains("Swift.Runtime.ProxyLifetimeTracker.ResolveImpl<ITestProtocol>(handle)", output);
+        Assert.DoesNotContain("SwiftObjectRegistry.TryGetProxy<Swift.Runtime.IProtocolProxyImpl<ITestProtocol>>(handle", output);
+
+        Assert.Contains("public Swift.AnyType Value", output);
+        Assert.Contains("if (_csharpImpl != null)", output);
+        Assert.Contains("return _csharpImpl.Value;", output);
+
+        Assert.Contains("Cannot get property 'Value'", output);
+        Assert.DoesNotContain("NativeMethods.SBW_TestProtocol_get_value_0((IntPtr)containerPtr)", output);
+
+        Assert.Contains("SB0003", output);
+
+        Assert.DoesNotContain("private struct Utf8Slice", output);
     }
 
     [Fact]
-    public void EmitProxyClass_GeneratesPropertySetterReceiver()
+    public void EmitProxyClass_WritablePropertyRoutesManagedSetterAndGuardsUnsupportedDispatch()
     {
         var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: true);
         var output = EmitProxyClass(protocolDecl);
 
         Assert.Contains("private static void Receive_value_set(", output);
+
+        Assert.Contains("var impl = Swift.Runtime.ProxyLifetimeTracker.ResolveImpl<ITestProtocol>(handle);", output);
+        Assert.Contains("if (impl is null)", output);
+        Assert.Contains("throw global::Swift.Runtime.SwiftClosureMarshaller.FailFastDeadProxyImpl(", output);
+        // Never the bare (non-throw) form that fails CS0161.
+        Assert.DoesNotContain("global::System.Environment.FailFast(", output);
+        // Dispatch uses the rooted local `impl` — never the proxy's weak field (the bang-deref
+        // and the proxy.UserImpl read are both gone on the canonical path).
+        Assert.DoesNotContain("proxy._csharpImpl!", output);
+        Assert.DoesNotContain("var impl = proxy.UserImpl;", output);
+
+        Assert.Contains("_csharpImpl.Value = value;", output);
+
+        Assert.Contains("Cannot set property 'Value'", output);
+
+        Assert.DoesNotContain("NotImplementedException", output);
     }
 
     [Fact]
-    public void EmitProxyClass_GeneratesMethodReceiver()
+    public void EmitProxyClass_VoidMethodEmitsReceiverAndVoidWitnessDispatch()
     {
         var protocolDecl = CreateProtocolWithMethod("TestProtocol", "doSomething");
         var output = EmitProxyClass(protocolDecl);
 
         Assert.Contains("private static void Receive_doSomething_0(", output);
+
+        Assert.Contains("public void DoSomething()", output);
+        Assert.Contains("_csharpImpl.DoSomething();", output);
+
+        Assert.Contains("NativeMethods.SBW_TestProtocol_method_doSomething_0", output);
+        Assert.DoesNotContain("Cannot call method 'DoSomething'", output);
+
+        Assert.DoesNotContain("SBW_TestProtocol_free_method_doSomething_0", output);
     }
 
     [Fact]
@@ -994,54 +954,6 @@ public class ProtocolProxyEmitterTests
         // Setter: simple nullable cast, no redundant MarshalFromSwift
         Assert.Contains("Receive_config_set", output);
         Assert.DoesNotContain("MarshalFromSwift<TestModule.MyConfig>", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_ReceiverResolvesImplFromTracker()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
-
-        // Receivers read only the first existential word (handle) — the sole field the
-        // lookup uses. Reading the full ExistentialContainer1 (5 words) over-reads stack
-        // memory when Swift passes a class-bound (2-word) existential for EveryObjCProtocol.
-        //
-        // Design B2 change 2: on the canonical (no-sibling) path the impl is resolved from
-        // ProxyLifetimeTracker's strong root via ResolveImpl<IInterface>(handle) — alive for
-        // exactly as long as Swift holds the proxy — NOT from a SwiftObjectRegistry.TryGetProxy
-        // proxy lookup (that primitive survives only on the sibling-fan-out / cross-module-parent
-        // paths). ResolveImpl<IFace>(handle) has the identical truth value: it succeeds iff the
-        // rooted impl implements IFace.
-        Assert.Contains("var handle = *(IntPtr*)selfContainer;", output);
-        Assert.Contains("Swift.Runtime.ProxyLifetimeTracker.ResolveImpl<ITestProtocol>(handle)", output);
-        Assert.DoesNotContain("SwiftObjectRegistry.TryGetProxy<Swift.Runtime.IProtocolProxyImpl<ITestProtocol>>(handle", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_ReceiverGuardsAgainstDeadImpl()
-    {
-        // Design B2: the impl is strong-rooted by ProxyLifetimeTracker for exactly as long as
-        // Swift holds the proxy, so on the canonical (no-sibling) path a null resolve is an
-        // invariant violation — not a recoverable "GC'd while Swift held it" state. The receiver
-        // therefore trips the LOUD backstop via `throw FailFastDeadProxyImpl(...)` (naming the member
-        // + handle) rather than fabricating a default and silently corrupting the boundary. The
-        // fabrication branch is DELETED on this path (the carrier-sized fallback survives only on the
-        // sibling-fan-out path, a genuine cross-protocol miss). The backstop is reached via `throw`,
-        // not a bare call: C#'s definite-return analysis (CS0161) is purely syntactic and does NOT
-        // consult [DoesNotReturn], so a bare call would leave the value-returning receiver short a
-        // terminal return.
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: true);
-        var output = EmitProxyClass(protocolDecl);
-
-        Assert.Contains("var impl = Swift.Runtime.ProxyLifetimeTracker.ResolveImpl<ITestProtocol>(handle);", output);
-        Assert.Contains("if (impl is null)", output);
-        Assert.Contains("throw global::Swift.Runtime.SwiftClosureMarshaller.FailFastDeadProxyImpl(", output);
-        // Never the bare (non-throw) form that fails CS0161.
-        Assert.DoesNotContain("global::System.Environment.FailFast(", output);
-        // Dispatch uses the rooted local `impl` — never the proxy's weak field (the bang-deref
-        // and the proxy.UserImpl read are both gone on the canonical path).
-        Assert.DoesNotContain("proxy._csharpImpl!", output);
-        Assert.DoesNotContain("var impl = proxy.UserImpl;", output);
     }
 
     [Fact]
@@ -1764,143 +1676,28 @@ public class ProtocolProxyEmitterTests
 
     #endregion
 
-    #region Constructor Tests
-
-    [Fact]
-    public void EmitProxyClass_GeneratesCSharpImplConstructor()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
-
-        // The ctor is unsafe because it takes a function-pointer address for the
-        // EveryProtocol deinit callback (&ProxyLifetimeTracker.OnEveryProtocolDeinit).
-        Assert.Contains("public unsafe TestProtocolProxy(ITestProtocol implementation)", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_GeneratesExistentialContainerConstructor()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
-
-        Assert.Contains("public TestProtocolProxy(ExistentialContainer1 container, bool ownsContainer = false)", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_ConstructorRegistersWithSwiftObjectRegistry()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
-
-        // Design B2 change 3: the C#-impl proxy registers WEAKLY (Register, not RegisterStrong)
-        // so the consumer dropping it lets the proxy be collected — that collection is the signal
-        // that releases R0. A strong registry root would pin the proxy for the EveryProtocol's
-        // whole lifetime and break the release-on-drop story.
-        Assert.Contains("SwiftObjectRegistry.Register(_everyProtocolHandle, this)", output);
-        Assert.DoesNotContain("SwiftObjectRegistry.RegisterStrong(_everyProtocolHandle, this)", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_ConstructorWiresDeinitCallbackAndTracksImpl()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
-
-        // The proxy must wire the deinit callback AND anchor the +1 to impl lifetime.
-        Assert.Contains("NativeMethods.SetEveryProtocolDeinitCallback", output);
-        Assert.Contains("Swift.Runtime.ProxyLifetimeTracker.OnEveryProtocolDeinit", output);
-        Assert.Contains("Swift.Runtime.ProxyLifetimeTracker.Track(implementation, _everyProtocolHandle)", output);
-    }
-
-    #endregion
-
-    #region Interface Implementation Tests
-
-    [Fact]
-    public void EmitProxyClass_ImplementsPropertyGetter()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
-
-        // Property type comes from Swift.Int which maps to Swift.AnyType in the default translation
-        Assert.Contains("public Swift.AnyType Value", output);
-        Assert.Contains("if (_csharpImpl != null)", output);
-        Assert.Contains("return _csharpImpl.Value;", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_ImplementsPropertySetter()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: true);
-        var output = EmitProxyClass(protocolDecl);
-
-        Assert.Contains("_csharpImpl.Value = value;", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_ImplementsMethod()
-    {
-        var protocolDecl = CreateProtocolWithMethod("TestProtocol", "doSomething");
-        var output = EmitProxyClass(protocolDecl);
-
-        Assert.Contains("public void DoSomething()", output);
-        Assert.Contains("_csharpImpl.DoSomething();", output);
-    }
-
-    #endregion
-
     #region ISwiftObject Implementation Tests
 
     [Fact]
-    public void EmitProxyClass_ImplementsGetTypeMetadata()
+    public void EmitProxyClass_SwiftObjectSurfaceProvidesMetadataPayloadAndMarshalling()
     {
         var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
         var output = EmitProxyClass(protocolDecl);
 
         Assert.Contains("public static TypeMetadata GetTypeMetadata()", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_ImplementsNewFromPayload()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
 
         Assert.Contains("public static ISwiftObject NewFromPayload(IntPtr payload)", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_ImplementsMarshalToSwift()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
 
         Assert.Contains("public int MarshalToSwift(ref Span<byte> swiftDestSpan)", output);
+
+        Assert.Contains("throw new NotSupportedException(", output);
+        Assert.Contains("Protocol conformance descriptor is not available for proxy types", output);
+        Assert.Contains("EveryProtocol's witness table", output);
     }
 
     #endregion
 
     #region NativeMethods Tests
-
-    [Fact]
-    public void EmitProxyClass_GeneratesNativeMethodsClass()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
-
-        Assert.Contains("private static partial class NativeMethods", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_GeneratesSetVtablePInvoke()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
-
-        // P/Invoke should target the module library path (fallback when AsyncLibraryName is null)
-        Assert.Contains("LibraryImport(\"/fake/path\"", output);
-        Assert.Contains("EntryPoint = \"SBW_SetTestProtocol_vtable\"", output);
-    }
 
     [Fact]
     public void EmitProxyClass_DllImportUsesAsyncLibraryName()
@@ -1910,17 +1707,6 @@ public class ProtocolProxyEmitterTests
         var output = EmitProxyClass(protocolDecl);
 
         Assert.Contains("LibraryImport(\"DocScanSwiftBindings\"", output);
-        Assert.DoesNotContain("LibraryImport(\"SwiftBindings\"", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_DllImportFallsBackToModuleLibrary()
-    {
-        // No AsyncLibraryName set — should fall back to module library path
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
-
-        Assert.Contains("LibraryImport(\"/fake/path\"", output);
         Assert.DoesNotContain("LibraryImport(\"SwiftBindings\"", output);
     }
 
@@ -2015,7 +1801,7 @@ public class ProtocolProxyEmitterTests
     }
 
     [Fact]
-    public void EmitProxyClass_WithSubscript_EmitsSubscriptReceiversAndIndexer()
+    public void EmitProxyClass_SubscriptEmitsReceiversAndGuardedIndexer()
     {
         var protocolDecl = CreateSimpleProtocol("IndexedProtocol");
         protocolDecl.Subscripts.Add(new SubscriptDecl
@@ -2051,6 +1837,9 @@ public class ProtocolProxyEmitterTests
         Assert.Contains("private static IntPtr Receive_subscript_0_get(", output);
         Assert.Contains("private static void Receive_subscript_0_set(", output);
         Assert.Contains("public Swift.AnyType this[Swift.AnyType index]", output);
+
+        Assert.Contains("Cannot get subscript", output);
+        Assert.Contains("Cannot set subscript", output);
     }
 
     [Fact]
@@ -2941,7 +2730,7 @@ public class ProtocolProxyEmitterTests
     #region Swift Existential Degradation Tests
 
     [Fact]
-    public void EmitProxyClass_BlittablePropertyGetter_RegisteredType_EmitsWitnessDispatch()
+    public void EmitProxyClass_BlittableGetterPinsContainerAndFreesWitnessResult()
     {
         // With a properly registered type, the projected type is blittable (int)
         // and dispatch should be enabled.
@@ -2950,25 +2739,23 @@ public class ProtocolProxyEmitterTests
         var output = EmitProxyClass(protocolDecl);
 
         // Blittable property getter should dispatch via P/Invoke, not throw
+
         Assert.Contains("NativeMethods.SBW_TestProtocol_get_value_0", output);
         Assert.Contains("MarshalFromSwift<", output);
         Assert.Contains("NativeMethods.SBW_TestProtocol_free_get_value_0", output);
         Assert.Contains("fixed (ExistentialContainer1*", output);
-    }
 
-    [Fact]
-    public void EmitProxyClass_BlittableSwiftProperty_ProjectedNonBlittable_DisablesDispatch()
-    {
-        // When TypeDatabase is incomplete, Swift.Int projects to Swift.AnyType in C#.
-        // Even though the Swift type is blittable, returning MarshalFromSwift<nint>
-        // from a Swift.AnyType property would be a type mismatch.
-        // Dispatch must be disabled — fall back to NotSupportedException.
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
+        Assert.Contains("EntryPoint = \"SBW_TestProtocol_get_value_0\"", output);
+        Assert.Contains("public static partial IntPtr SBW_TestProtocol_get_value_0(IntPtr containerPtr)", output);
 
-        // Projected type is Swift.AnyType (not blittable) — dispatch disabled
-        Assert.Contains("Cannot get property 'Value'", output);
-        Assert.DoesNotContain("NativeMethods.SBW_TestProtocol_get_value_0((IntPtr)containerPtr)", output);
+        Assert.Contains("EntryPoint = \"SBW_TestProtocol_free_get_value_0\"", output);
+        Assert.Contains("public static partial void SBW_TestProtocol_free_get_value_0(IntPtr ptr)", output);
+
+        Assert.Contains("fixed (ExistentialContainer1* containerPtr = &_swiftContainer)", output);
+        Assert.Contains("(IntPtr)containerPtr", output);
+
+        Assert.Contains("try {", output);
+        Assert.Contains("finally {", output);
     }
 
     [Fact]
@@ -3536,7 +3323,7 @@ public class ProtocolProxyEmitterTests
     }
 
     [Fact]
-    public void EmitProxyClass_StringPropertyGetter_RegisteredType_EmitsUtf8SliceDispatch()
+    public void EmitProxyClass_StringGetterUsesUtf8SliceWitnessImport()
     {
         RegisterSwiftString();
         var protocolDecl = CreateProtocolWithProperty("TestProtocol", "name", hasGetter: true, hasSetter: false, new NamedTypeSpec("Swift.String"));
@@ -3547,6 +3334,9 @@ public class ProtocolProxyEmitterTests
         Assert.Contains("Encoding.UTF8.GetString", output);
         Assert.Contains("return str;", output);
         Assert.DoesNotContain("Cannot get property 'Name'", output);
+
+        Assert.Contains("SBW_TestProtocol_get_name_0", output);
+        Assert.Contains("SBW_TestProtocol_free_get_name_0", output);
     }
 
     [Fact]
@@ -3559,17 +3349,6 @@ public class ProtocolProxyEmitterTests
 
         Assert.Contains("Encoding.UTF8.GetString", output);
         Assert.Contains("return str;", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_PropertySetter_BlittableSwift_EmitsNotSupportedWithoutTypeDB()
-    {
-        // Without TypeDatabase registration, Swift.Int projects to Swift.AnyType (non-blittable)
-        // so setter dispatch is disabled — falls back to NotSupportedException
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: true);
-        var output = EmitProxyClass(protocolDecl);
-
-        Assert.Contains("Cannot set property 'Value'", output);
     }
 
     [Fact]
@@ -3615,7 +3394,7 @@ public class ProtocolProxyEmitterTests
     }
 
     [Fact]
-    public void EmitProxyClass_BlittableSwiftMethodReturn_ProjectedNonBlittable_DisablesDispatch()
+    public void EmitProxyClass_NonBlittableProjectionReportsUnavailableWitnessDispatch()
     {
         // When TypeDatabase is incomplete, Swift.Int projects to Swift.AnyType.
         // Even though the Swift return type is blittable, the C# method signature
@@ -3651,8 +3430,15 @@ public class ProtocolProxyEmitterTests
         var output = EmitProxyClass(protocolDecl);
 
         // Projected return type is Swift.AnyType (not blittable) — dispatch disabled
+
         Assert.Contains("Cannot call method 'GetValue'", output);
         Assert.DoesNotContain("NativeMethods.SBW_TestProtocol_method_getValue", output);
+
+        Assert.Contains("EntryPoint = \"SBW_TestProtocol_method_getValue_0\"", output);
+        Assert.Contains("EntryPoint = \"SBW_TestProtocol_free_method_getValue_0\"", output);
+
+        Assert.Contains("SB0003", output);
+        Assert.Contains("cannot be called on protocol-typed values", output);
     }
 
     [Fact]
@@ -3694,110 +3480,9 @@ public class ProtocolProxyEmitterTests
         Assert.DoesNotContain("Cannot call method 'GetName'", output);
     }
 
-    [Fact]
-    public void EmitProxyClass_VoidMethod_EmitsWitnessDispatch()
-    {
-        var protocolDecl = CreateProtocolWithMethod("TestProtocol", "doSomething");
-        var output = EmitProxyClass(protocolDecl);
-
-        // Void method with no params is dispatchable (all types are blittable — there are none)
-        Assert.Contains("NativeMethods.SBW_TestProtocol_method_doSomething_0", output);
-        Assert.DoesNotContain("Cannot call method 'DoSomething'", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_SubscriptGetterSetter_EmitsNotSupportedException()
-    {
-        var protocolDecl = CreateSimpleProtocol("IndexedProtocol");
-        protocolDecl.Subscripts.Add(new SubscriptDecl
-        {
-            Name = "subscript",
-            MangledName = "$s7IndexedP9subscriptS2icig",
-            ReturnTypeSpec = new NamedTypeSpec("Swift.Int"),
-            IndexParameters = new List<ArgumentDecl>
-            {
-                new()
-                {
-                    Name = "index",
-                    PrivateName = "index",
-                    SwiftTypeSpec = new NamedTypeSpec("Swift.Int"),
-                    IsInOut = false,
-                    IsGeneric = false,
-                    ParentDecl = null,
-                    ModuleDecl = null
-                }
-            },
-            IsStatic = false,
-            Accessors = new List<AccessorDecl>
-            {
-                new GetAccessorDecl { Method = CreateMethodDecl("subscript_get") },
-                new SetAccessorDecl { Method = CreateMethodDecl("subscript_set") }
-            },
-            ParentDecl = null,
-            ModuleDecl = null
-        });
-        var output = EmitProxyClass(protocolDecl);
-
-        Assert.Contains("Cannot get subscript", output);
-        Assert.Contains("Cannot set subscript", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_ConformanceDescriptor_EmitsNotSupportedException()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
-
-        Assert.Contains("throw new NotSupportedException(", output);
-        Assert.Contains("Protocol conformance descriptor is not available for proxy types", output);
-        Assert.Contains("EveryProtocol's witness table", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_ZeroNotImplementedExceptions()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: true);
-        var output = EmitProxyClass(protocolDecl);
-
-        Assert.DoesNotContain("NotImplementedException", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_ExistentialConstructorXmlDoc_MentionsDispatchCapabilities()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
-
-        Assert.Contains("<remarks>", output);
-        Assert.Contains("blittable and String", output);
-        Assert.Contains("witness table accessors", output);
-    }
-
     #endregion
 
     #region Dispose and Lifecycle Tests
-
-    [Fact]
-    public void EmitProxyClass_HasDisposedField()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
-
-        Assert.Contains("private bool _disposed;", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_DisposeUnregistersFromSwiftObjectRegistry()
-    {
-        // Dispose unregisters the proxy from the strong registry. The concern that
-        // subsequent Swift callbacks may throw through [UnmanagedCallersOnly]
-        // is mitigated by the null-safe receiver guards added in the same fix —
-        // see EmitProxyClass_ReceiverGuardsAgainstDeadImpl.
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
-
-        Assert.Contains("SwiftObjectRegistry.Unregister(_everyProtocolHandle)", output);
-    }
 
     [Fact]
     public void EmitProxyClass_DisposeDoesNotReleaseEveryProtocolHandle()
@@ -3814,15 +3499,6 @@ public class ProtocolProxyEmitterTests
         var disposeBody = output.Substring(disposeIndex, Math.Min(1200, output.Length - disposeIndex));
         Assert.DoesNotContain("Arc.Release(_everyProtocolHandle)", disposeBody);
         Assert.DoesNotContain("_everyProtocol.Dispose()", disposeBody);
-    }
-
-    [Fact]
-    public void EmitProxyClass_DisposeIsIdempotent()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
-
-        Assert.Contains("if (_disposed) return;", output);
     }
 
     [Fact]
@@ -4016,28 +3692,6 @@ public class ProtocolProxyEmitterTests
     #region Witness Dispatch P/Invoke Tests
 
     [Fact]
-    public void EmitProxyClass_BlittableGetter_GeneratesPInvokeDeclaration()
-    {
-        RegisterSwiftInt32();
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false, new NamedTypeSpec("Swift.Int32"));
-        var output = EmitProxyClass(protocolDecl);
-
-        Assert.Contains("EntryPoint = \"SBW_TestProtocol_get_value_0\"", output);
-        Assert.Contains("public static partial IntPtr SBW_TestProtocol_get_value_0(IntPtr containerPtr)", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_BlittableGetter_GeneratesFreePInvoke()
-    {
-        RegisterSwiftInt32();
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false, new NamedTypeSpec("Swift.Int32"));
-        var output = EmitProxyClass(protocolDecl);
-
-        Assert.Contains("EntryPoint = \"SBW_TestProtocol_free_get_value_0\"", output);
-        Assert.Contains("public static partial void SBW_TestProtocol_free_get_value_0(IntPtr ptr)", output);
-    }
-
-    [Fact]
     public void EmitProxyClass_BlittableGetter_UsesCdeclCallingConvention()
     {
         RegisterSwiftInt32();
@@ -4059,76 +3713,7 @@ public class ProtocolProxyEmitterTests
     }
 
     [Fact]
-    public void EmitProxyClass_BlittableMethod_GeneratesPInvokeDeclaration()
-    {
-        var protocolDecl = CreateSimpleProtocol("TestProtocol");
-        protocolDecl.Methods.Add(new MethodDecl
-        {
-            Name = "getValue",
-            MangledName = "$sgetValue",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            CSSignature = new List<ArgumentDecl>
-            {
-                new()
-                {
-                    Name = string.Empty,
-                    PrivateName = string.Empty,
-                    SwiftTypeSpec = new NamedTypeSpec("Swift.Int"),
-                    IsInOut = false,
-                    IsGeneric = false,
-                    ParentDecl = null,
-                    ModuleDecl = null
-                }
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null,
-            Throws = false,
-            IsAsync = false,
-            IsSynthesizedAccessor = false
-        });
-        var output = EmitProxyClass(protocolDecl);
-
-        Assert.Contains("EntryPoint = \"SBW_TestProtocol_method_getValue_0\"", output);
-        Assert.Contains("EntryPoint = \"SBW_TestProtocol_free_method_getValue_0\"", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_BlittableGetter_UsesFixedContainerPattern()
-    {
-        RegisterSwiftInt32();
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false, new NamedTypeSpec("Swift.Int32"));
-        var output = EmitProxyClass(protocolDecl);
-
-        Assert.Contains("fixed (ExistentialContainer1* containerPtr = &_swiftContainer)", output);
-        Assert.Contains("(IntPtr)containerPtr", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_BlittableGetter_UsesTryFinally()
-    {
-        RegisterSwiftInt32();
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false, new NamedTypeSpec("Swift.Int32"));
-        var output = EmitProxyClass(protocolDecl);
-
-        Assert.Contains("try {", output);
-        Assert.Contains("finally {", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_StringGetter_RegisteredType_GeneratesPInvoke()
-    {
-        RegisterSwiftString();
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "name", hasGetter: true, hasSetter: false, new NamedTypeSpec("Swift.String"));
-        var output = EmitProxyClass(protocolDecl);
-
-        Assert.Contains("SBW_TestProtocol_get_name_0", output);
-        Assert.Contains("SBW_TestProtocol_free_get_name_0", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_BlittableSetter_RegisteredType_EmitsDispatch()
+    public void EmitProxyClass_BlittableSetterDispatchesThroughWitnessImport()
     {
         // With a properly registered type, setters should dispatch
         RegisterSwiftInt32();
@@ -4137,6 +3722,9 @@ public class ProtocolProxyEmitterTests
 
         Assert.Contains("NativeMethods.SBW_TestProtocol_set_value_0", output);
         Assert.DoesNotContain("Cannot set property 'Value'", output);
+
+        Assert.Contains("EntryPoint = \"SBW_TestProtocol_set_value_0\"", output);
+        Assert.Contains("public static partial void SBW_TestProtocol_set_value_0(IntPtr containerPtr, IntPtr valuePtr)", output);
     }
 
     [Fact]
@@ -4150,28 +3738,6 @@ public class ProtocolProxyEmitterTests
         Assert.Contains("Encoding.UTF8.GetBytes", output);
         Assert.Contains("Utf8Slice", output);
         Assert.DoesNotContain("Cannot set property 'Name'", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_SetterPInvoke_GeneratesDeclaration()
-    {
-        RegisterSwiftInt32();
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: true, new NamedTypeSpec("Swift.Int32"));
-        var output = EmitProxyClass(protocolDecl);
-
-        Assert.Contains("EntryPoint = \"SBW_TestProtocol_set_value_0\"", output);
-        Assert.Contains("public static partial void SBW_TestProtocol_set_value_0(IntPtr containerPtr, IntPtr valuePtr)", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_VoidMethodDispatch_NoPInvokeReturn()
-    {
-        var protocolDecl = CreateProtocolWithMethod("TestProtocol", "doSomething");
-        var output = EmitProxyClass(protocolDecl);
-
-        // The void method dispatch should call NativeMethods directly, no resultPtr
-        Assert.Contains("NativeMethods.SBW_TestProtocol_method_doSomething_0", output);
-        Assert.DoesNotContain("SBW_TestProtocol_free_method_doSomething_0", output);
     }
 
     [Fact]
@@ -4483,38 +4049,6 @@ public class ProtocolProxyEmitterTests
     }
 
     [Fact]
-    public void EmitProxyClass_NonDispatchableMethod_EmitsSB0003()
-    {
-        // Without TypeDB registration, Swift.Int returns AnyType → non-dispatchable
-        var protocolDecl = CreateSimpleProtocol("TestProtocol");
-        protocolDecl.Methods.Add(new MethodDecl
-        {
-            Name = "getValue",
-            MangledName = "$sgetValue",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            CSSignature = new List<ArgumentDecl>
-            {
-                new()
-                {
-                    Name = string.Empty, PrivateName = string.Empty,
-                    SwiftTypeSpec = new NamedTypeSpec("Swift.Int"),
-                    IsInOut = false, IsGeneric = false,
-                    ParentDecl = null, ModuleDecl = null
-                }
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = null, ModuleDecl = null,
-            Throws = false, IsAsync = false,
-            IsSynthesizedAccessor = false
-        });
-        var output = EmitProxyClass(protocolDecl);
-
-        Assert.Contains("SB0003", output);
-        Assert.Contains("cannot be called on protocol-typed values", output);
-    }
-
-    [Fact]
     public void EmitProxyClass_DispatchableMethod_DoesNotEmitSB0003()
     {
         RegisterSwiftInt32();
@@ -4705,16 +4239,6 @@ public class ProtocolProxyEmitterTests
     }
 
     [Fact]
-    public void EmitProxyClass_NonDispatchableProperty_EmitsSB0003()
-    {
-        // Without TypeDB, property is non-dispatchable → SB0003
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
-
-        Assert.Contains("SB0003", output);
-    }
-
-    [Fact]
     public void EmitProxyClass_DispatchablePropertyGetter_NoSB0003()
     {
         RegisterSwiftInt32();
@@ -4782,43 +4306,6 @@ public class ProtocolProxyEmitterTests
         Assert.True(subscriptIdx >= 0, "Expected subscript indexer in output");
         var preText = output.Substring(Math.Max(0, subscriptIdx - 300), Math.Min(300, subscriptIdx));
         Assert.Contains("SB0003", preText);
-    }
-
-    #endregion
-
-    #region Utf8Slice Struct Tests
-
-    [Fact]
-    public void EmitProxyClass_DoesNotEmitPrivateUtf8Slice()
-    {
-        // E9: Utf8Slice is now shared at module level, not per-class
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
-
-        Assert.DoesNotContain("private struct Utf8Slice", output);
-    }
-
-    #endregion
-
-    #region Witness Table Lookup Tests
-
-    [Fact]
-    public void EmitProxyClass_GeneratesWitnessTablePInvoke()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
-
-        Assert.Contains("EntryPoint = \"SBW_Get_EveryProtocol_TestProtocol_WitnessTable\"", output);
-        Assert.Contains("public static partial IntPtr GetWitnessTable()", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_GetWitnessTableFromSwiftCallsNativeMethod()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
-
-        Assert.Contains("return NativeMethods.GetWitnessTable()", output);
     }
 
     #endregion
@@ -5048,7 +4535,7 @@ public class ProtocolProxyEmitterTests
     #region Existential Parameter Receiver Tests
 
     [Fact]
-    public void EmitProxyClass_ExistentialParam_EmitsReceiver()
+    public void EmitProxyClass_ExistentialParameterReceiverConnectsVtableAndManagedImpl()
     {
         // Protocol methods with existential parameters should emit receivers
         // (not NotSupportedException stubs). The receiver unmarshals ExistentialContainer1
@@ -5089,55 +4576,23 @@ public class ProtocolProxyEmitterTests
         var output = EmitProxyClass(protocolDecl);
 
         // Receiver should be emitted (not skipped)
+
         Assert.Contains("Receive_handle_0", output);
         Assert.Contains("Swift.Runtime.ExistentialContainer1", output);
         // Should create a proxy from the existential container
         Assert.Contains("SourceProtocolProxy(", output);
         // Should NOT emit NotSupportedException for this method
         Assert.DoesNotContain("Existential parameters cannot be marshalled", output);
-    }
 
-    [Fact]
-    public void EmitProxyClass_ExistentialParam_EmitsVtableAssignment()
-    {
-        // Vtable should include the function pointer for the existential-param method
-        RegisterProtocol("SourceProtocol");
-        var protocolDecl = CreateSimpleProtocol("DelegateProtocol");
-        var existentialType = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("TestModule.SourceProtocol") });
-
-        protocolDecl.Methods.Add(new MethodDecl
-        {
-            Name = "handle",
-            MangledName = "$shandle",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            CSSignature = new List<ArgumentDecl>
-            {
-                new()
-                {
-                    Name = string.Empty, PrivateName = string.Empty,
-                    SwiftTypeSpec = TupleTypeSpec.Empty,
-                    IsInOut = false, IsGeneric = false,
-                    ParentDecl = null, ModuleDecl = null
-                },
-                new()
-                {
-                    Name = "source", PrivateName = "source",
-                    SwiftTypeSpec = existentialType,
-                    IsInOut = false, IsGeneric = false,
-                    ParentDecl = null, ModuleDecl = null
-                }
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = null, ModuleDecl = null,
-            Throws = false, IsAsync = false,
-            IsSynthesizedAccessor = false
-        });
-
-        var output = EmitProxyClass(protocolDecl);
-
-        // Vtable should have the function pointer assignment
         Assert.Contains("&Receive_handle_0", output);
+
+        Assert.Contains("_csharpImpl", output);
+        // The Handle method should contain a dispatch call (not NotSupportedException)
+        var methodIdx = output.IndexOf("public void Handle(");
+        Assert.True(methodIdx >= 0, "Expected to find 'public void Handle(' in output");
+        var methodSection = output.Substring(methodIdx, Math.Min(500, output.Length - methodIdx));
+        Assert.Contains("_csharpImpl", methodSection);
+        // Should NOT have "Cannot call method 'Handle'" (non-dispatchable fallback is OK, but existential shouldn't block)
     }
 
     [Fact]
@@ -5271,56 +4726,6 @@ public class ProtocolProxyEmitterTests
         // Both should get proxy wrapping
         Assert.Contains("SourceProtocolProxy(", output);
         Assert.Contains("TargetProtocolProxy(", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_ExistentialParam_DispatchesToCSharpImpl()
-    {
-        // The method implementation in the proxy should dispatch to _csharpImpl,
-        // not throw NotSupportedException
-        RegisterProtocol("SourceProtocol");
-        var protocolDecl = CreateSimpleProtocol("DelegateProtocol");
-        var existentialType = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("TestModule.SourceProtocol") });
-
-        protocolDecl.Methods.Add(new MethodDecl
-        {
-            Name = "handle",
-            MangledName = "$shandle",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            CSSignature = new List<ArgumentDecl>
-            {
-                new()
-                {
-                    Name = string.Empty, PrivateName = string.Empty,
-                    SwiftTypeSpec = TupleTypeSpec.Empty,
-                    IsInOut = false, IsGeneric = false,
-                    ParentDecl = null, ModuleDecl = null
-                },
-                new()
-                {
-                    Name = "source", PrivateName = "source",
-                    SwiftTypeSpec = existentialType,
-                    IsInOut = false, IsGeneric = false,
-                    ParentDecl = null, ModuleDecl = null
-                }
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = null, ModuleDecl = null,
-            Throws = false, IsAsync = false,
-            IsSynthesizedAccessor = false
-        });
-
-        var output = EmitProxyClass(protocolDecl);
-
-        // Interface implementation should dispatch to _csharpImpl
-        Assert.Contains("_csharpImpl", output);
-        // The Handle method should contain a dispatch call (not NotSupportedException)
-        var methodIdx = output.IndexOf("public void Handle(");
-        Assert.True(methodIdx >= 0, "Expected to find 'public void Handle(' in output");
-        var methodSection = output.Substring(methodIdx, Math.Min(500, output.Length - methodIdx));
-        Assert.Contains("_csharpImpl", methodSection);
-        // Should NOT have "Cannot call method 'Handle'" (non-dispatchable fallback is OK, but existential shouldn't block)
     }
 
     [Fact]
@@ -6618,7 +6023,7 @@ public class ProtocolProxyEmitterTests
     #region Existential Return Dispatch Tests
 
     [Fact]
-    public void EmitProxyClass_ExistentialReturnMethod_NonThrowing_EmitsProxyConstruction()
+    public void EmitProxyClass_NonThrowingExistentialResultConstructsProxyAndFreesWitnessResult()
     {
         // Non-throwing method returning existential (any TargetProtocol) should dispatch
         // through witness table and construct proxy from existential container
@@ -6651,6 +6056,7 @@ public class ProtocolProxyEmitterTests
         var output = EmitProxyClass(protocolDecl);
 
         // Should construct proxy from existential container
+
         Assert.Contains("new TargetProtocolProxy(container, ownsContainer: true)", output);
         // Should use Unsafe.Read to recover the container (fully qualified type name)
         Assert.Contains("Unsafe.Read<Swift.Runtime.ExistentialContainer1>", output);
@@ -6659,49 +6065,33 @@ public class ProtocolProxyEmitterTests
         // Should free in finally block
         Assert.Contains("NativeMethods.SBW_SourceProtocol_free_method_getTarget_0(resultPtr)", output);
         Assert.Contains("finally", output);
-    }
 
-    [Fact]
-    public void EmitProxyClass_ExistentialReturnMethod_NonThrowing_NoErrorHandling()
-    {
-        // Non-throwing existential return should NOT emit error handling code
-        RegisterProtocol("TargetProtocol");
-        var protocolDecl = CreateSimpleProtocol("SourceProtocol");
-        var existentialReturn = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("TestModule.TargetProtocol") });
-
-        protocolDecl.Methods.Add(new MethodDecl
-        {
-            Name = "getTarget",
-            MangledName = "$sgetTarget",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            CSSignature = new List<ArgumentDecl>
-            {
-                new()
-                {
-                    Name = string.Empty, PrivateName = string.Empty,
-                    SwiftTypeSpec = existentialReturn,
-                    IsInOut = false, IsGeneric = false,
-                    ParentDecl = null, ModuleDecl = null
-                }
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = null, ModuleDecl = null,
-            Throws = false, IsAsync = false,
-            IsSynthesizedAccessor = false
-        });
-
-        var output = EmitProxyClass(protocolDecl);
-
-        // Non-throwing should NOT have error handling
         Assert.DoesNotContain("SBW_GetErrorDescription", output);
         Assert.DoesNotContain("SBW_ReleaseError", output);
         Assert.DoesNotContain("SwiftException", output);
         Assert.DoesNotContain("errorOut", output);
+
+        Assert.Contains("_csharpImpl != null", output);
+        Assert.Contains("_csharpImpl.GetTarget()", output);
+
+        Assert.DoesNotContain("SBW_GetErrorDescription", output);
+        Assert.DoesNotContain("SBW_ReleaseError", output);
+        Assert.DoesNotContain("errorOut", output);
+
+        Assert.Contains("SBW_SourceProtocol_method_getTarget_0", output);
+        // NativeMethods should contain free P/Invoke
+        Assert.Contains("SBW_SourceProtocol_free_method_getTarget_0", output);
+        // Both should be in NativeMethods section
+        var nativeMethodsIdx = output.IndexOf("class NativeMethods", StringComparison.Ordinal);
+        Assert.True(nativeMethodsIdx >= 0, "Expected NativeMethods class in output");
+        var accessorIdx = output.IndexOf("SBW_SourceProtocol_method_getTarget_0", nativeMethodsIdx, StringComparison.Ordinal);
+        var freeIdx = output.IndexOf("SBW_SourceProtocol_free_method_getTarget_0", nativeMethodsIdx, StringComparison.Ordinal);
+        Assert.True(accessorIdx >= 0, "Accessor P/Invoke must be inside NativeMethods");
+        Assert.True(freeIdx >= 0, "Free P/Invoke must be inside NativeMethods");
     }
 
     [Fact]
-    public void EmitProxyClass_ExistentialReturnMethod_Throwing_EmitsErrorOutParam()
+    public void EmitProxyClass_ThrowingExistentialResultRoutesErrorOutToThrowSwiftError()
     {
         // Throwing method returning existential should use error out-parameter pattern
         RegisterProtocol("TargetProtocol");
@@ -6733,52 +6123,13 @@ public class ProtocolProxyEmitterTests
         var output = EmitProxyClass(protocolDecl);
 
         // Should have error out-parameter
+
         Assert.Contains("IntPtr errorOut = IntPtr.Zero", output);
         // Should check null result for error
         Assert.Contains("resultPtr == IntPtr.Zero", output);
         // Should still construct proxy on success
         Assert.Contains("new TargetProtocolProxy(container, ownsContainer: true)", output);
-    }
 
-    [Fact]
-    public void EmitProxyClass_ExistentialReturnMethod_Throwing_RoutesThroughThrowSwiftError()
-    {
-        // Throwing existential: the throw routes through the single-source SwiftMarshal.ThrowSwiftError
-        // carriage like every other proxy throw path. ThrowSwiftError reads + frees the description
-        // (SBW_GetErrorDescription(errorOut) passed as its desc arg) and transfers ownership of the error
-        // box to the surfaced SwiftException (released on finalization), so the old "free description
-        // before releasing the error box" ordering is preserved by construction — the box is never
-        // eagerly released here at all.
-        RegisterProtocol("TargetProtocol");
-        var protocolDecl = CreateSimpleProtocol("SourceProtocol");
-        var existentialReturn = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("TestModule.TargetProtocol") });
-
-        protocolDecl.Methods.Add(new MethodDecl
-        {
-            Name = "connect",
-            MangledName = "$sconnect",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            CSSignature = new List<ArgumentDecl>
-            {
-                new()
-                {
-                    Name = string.Empty, PrivateName = string.Empty,
-                    SwiftTypeSpec = existentialReturn,
-                    IsInOut = false, IsGeneric = false,
-                    ParentDecl = null, ModuleDecl = null
-                }
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = null, ModuleDecl = null,
-            Throws = true, IsAsync = false,
-            IsSynthesizedAccessor = false
-        });
-
-        var output = EmitProxyClass(protocolDecl);
-
-        // Single-source carriage: the description is read+freed inside ThrowSwiftError (its desc arg is
-        // SBW_GetErrorDescription(errorOut)) and the error box is carried, not eagerly released.
         Assert.Contains("SwiftMarshal.ThrowSwiftError(errorOut, NativeMethods.SBW_GetErrorDescription(errorOut), NativeMethods.SBW_ReleaseError)", output);
         // The old eager-release shape (manual description free + message-only SwiftException) is gone.
         Assert.DoesNotContain("SBW_Free(_descPtr)", output);
@@ -6968,43 +6319,6 @@ public class ProtocolProxyEmitterTests
     }
 
     [Fact]
-    public void EmitProxyClass_ExistentialReturnMethod_DelegatesToCSharpImpl()
-    {
-        // Existential-returning dispatch should check _csharpImpl first
-        RegisterProtocol("TargetProtocol");
-        var protocolDecl = CreateSimpleProtocol("SourceProtocol");
-        var existentialReturn = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("TestModule.TargetProtocol") });
-
-        protocolDecl.Methods.Add(new MethodDecl
-        {
-            Name = "getTarget",
-            MangledName = "$sgetTarget",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            CSSignature = new List<ArgumentDecl>
-            {
-                new()
-                {
-                    Name = string.Empty, PrivateName = string.Empty,
-                    SwiftTypeSpec = existentialReturn,
-                    IsInOut = false, IsGeneric = false,
-                    ParentDecl = null, ModuleDecl = null
-                }
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = null, ModuleDecl = null,
-            Throws = false, IsAsync = false,
-            IsSynthesizedAccessor = false
-        });
-
-        var output = EmitProxyClass(protocolDecl);
-
-        // _csharpImpl delegation must come first (before Swift dispatch)
-        Assert.Contains("_csharpImpl != null", output);
-        Assert.Contains("_csharpImpl.GetTarget()", output);
-    }
-
-    [Fact]
     public void EmitProxyClass_ExistentialReturnMethod_WithStringParam_EmitsPinHandle()
     {
         // Existential return with string param should marshal string via GCHandle
@@ -7096,89 +6410,6 @@ public class ProtocolProxyEmitterTests
         Assert.Contains("SBW_GetErrorDescription", nativeMethodsSection);
         Assert.Contains("SBW_ReleaseError", nativeMethodsSection);
         Assert.Contains("SBW_Free", nativeMethodsSection);
-    }
-
-    [Fact]
-    public void EmitProxyClass_NonThrowingExistentialReturn_PInvokeHasNoErrorOut()
-    {
-        // P/Invoke declaration for non-throwing existential method should NOT include errorOut
-        RegisterProtocol("TargetProtocol");
-        var protocolDecl = CreateSimpleProtocol("SourceProtocol");
-        var existentialReturn = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("TestModule.TargetProtocol") });
-
-        protocolDecl.Methods.Add(new MethodDecl
-        {
-            Name = "getTarget",
-            MangledName = "$sgetTarget",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            CSSignature = new List<ArgumentDecl>
-            {
-                new()
-                {
-                    Name = string.Empty, PrivateName = string.Empty,
-                    SwiftTypeSpec = existentialReturn,
-                    IsInOut = false, IsGeneric = false,
-                    ParentDecl = null, ModuleDecl = null
-                }
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = null, ModuleDecl = null,
-            Throws = false, IsAsync = false,
-            IsSynthesizedAccessor = false
-        });
-
-        var output = EmitProxyClass(protocolDecl);
-
-        // Non-throwing should not have error infrastructure
-        Assert.DoesNotContain("SBW_GetErrorDescription", output);
-        Assert.DoesNotContain("SBW_ReleaseError", output);
-        Assert.DoesNotContain("errorOut", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_ExistentialReturnMethod_PInvokeEmitsAccessorAndFree()
-    {
-        // P/Invoke declarations should include both accessor and free function
-        RegisterProtocol("TargetProtocol");
-        var protocolDecl = CreateSimpleProtocol("SourceProtocol");
-        var existentialReturn = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("TestModule.TargetProtocol") });
-
-        protocolDecl.Methods.Add(new MethodDecl
-        {
-            Name = "getTarget",
-            MangledName = "$sgetTarget",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            CSSignature = new List<ArgumentDecl>
-            {
-                new()
-                {
-                    Name = string.Empty, PrivateName = string.Empty,
-                    SwiftTypeSpec = existentialReturn,
-                    IsInOut = false, IsGeneric = false,
-                    ParentDecl = null, ModuleDecl = null
-                }
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = null, ModuleDecl = null,
-            Throws = false, IsAsync = false,
-            IsSynthesizedAccessor = false
-        });
-
-        var output = EmitProxyClass(protocolDecl);
-
-        // NativeMethods should contain accessor P/Invoke
-        Assert.Contains("SBW_SourceProtocol_method_getTarget_0", output);
-        // NativeMethods should contain free P/Invoke
-        Assert.Contains("SBW_SourceProtocol_free_method_getTarget_0", output);
-        // Both should be in NativeMethods section
-        var nativeMethodsIdx = output.IndexOf("class NativeMethods", StringComparison.Ordinal);
-        Assert.True(nativeMethodsIdx >= 0, "Expected NativeMethods class in output");
-        var accessorIdx = output.IndexOf("SBW_SourceProtocol_method_getTarget_0", nativeMethodsIdx, StringComparison.Ordinal);
-        var freeIdx = output.IndexOf("SBW_SourceProtocol_free_method_getTarget_0", nativeMethodsIdx, StringComparison.Ordinal);
-        Assert.True(accessorIdx >= 0, "Accessor P/Invoke must be inside NativeMethods");
-        Assert.True(freeIdx >= 0, "Free P/Invoke must be inside NativeMethods");
     }
 
     #endregion
@@ -8097,7 +7328,7 @@ public class ProtocolProxyEmitterTests
     #region ClassReturn / StructReturn C# Emission Tests
 
     [Fact]
-    public void EmitProxyClass_ClassReturnMethod_EmitsArcReleaseInCatch()
+    public void EmitProxyClass_ClassMethodResultAdoptsPointerAndReleasesOnFailure()
     {
         // ClassReturn catch block must release the retained Swift object
         RegisterClass("ResponseAPDU");
@@ -8122,13 +7353,20 @@ public class ProtocolProxyEmitterTests
         var output = EmitProxyClass(protocolDecl);
 
         // Direct MarshalFromSwift — no buffer classPayload allocation/free
+
         Assert.Contains("Arc.Release(resultPtr)", output);
         Assert.DoesNotContain("classPayload", output);
         Assert.Contains("MarshalFromSwift", output);
+
+        Assert.Contains("Swift.Runtime.InteropServices.SwiftMarshal.MarshalFromSwift<TestModule.ResponseAPDU>", output);
+
+        Assert.Contains("partial IntPtr SBW_CardChannel_method_transmit_0", output);
+        // No free function (SafeHandle handles ARC release)
+        Assert.DoesNotContain("SBW_CardChannel_free_method_transmit_0", output);
     }
 
     [Fact]
-    public void EmitProxyClass_ClassReturnPropertyGetter_DirectMarshalWithArcReleaseCatch()
+    public void EmitProxyClass_ClassPropertyResultAdoptsPointerAndReleasesOnFailure()
     {
         // ClassReturn: direct MarshalFromSwift — no buffer allocation needed.
         // Arc.Release in catch prevents leaks if MarshalFromSwift throws.
@@ -8139,45 +7377,22 @@ public class ProtocolProxyEmitterTests
         var output = EmitProxyClass(protocolDecl);
 
         // No classPayload buffer — direct MarshalFromSwift
+
         Assert.DoesNotContain("classPayload", output);
         Assert.Contains("MarshalFromSwift", output);
-        // Arc.Release in catch only (on success, retained reference consumed by SafeHandle)
-        // global::-qualified: a library type named `Arc` in the generated namespace (e.g. Macaw.Arc)
-        // would otherwise shadow Swift.Runtime.Arc — CS0117.
+        // SafeHandle adopts the retain on success. Use a root-qualified Arc.Release in the catch
+        // so a binding's own Arc type cannot shadow it.
         Assert.Contains("catch { global::Swift.Runtime.Arc.Release(resultPtr); throw; }", output);
-    }
 
-    [Fact]
-    public void EmitProxyClass_ClassReturnMethod_UsesFullyQualifiedSwiftMarshal()
-    {
-        // Must use Swift.Runtime.InteropServices.SwiftMarshal, not local MarshalFromSwift
-        RegisterClass("ResponseAPDU");
-        var protocolDecl = CreateSimpleProtocol("CardChannel");
-        protocolDecl.Methods.Add(new MethodDecl
-        {
-            Name = "transmit",
-            MangledName = "$stransmit",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            CSSignature = new List<ArgumentDecl>
-            {
-                new() { Name = string.Empty, PrivateName = string.Empty,
-                    SwiftTypeSpec = new NamedTypeSpec("TestModule.ResponseAPDU"),
-                    IsInOut = false, IsGeneric = false, ParentDecl = null, ModuleDecl = null }
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = null, ModuleDecl = null,
-            Throws = false, IsAsync = false, IsSynthesizedAccessor = false
-        });
-
-        var output = EmitProxyClass(protocolDecl);
-
-        // Type is fully qualified in the generated code
         Assert.Contains("Swift.Runtime.InteropServices.SwiftMarshal.MarshalFromSwift<TestModule.ResponseAPDU>", output);
+        // Should NOT be marked as SB0003
+        Assert.DoesNotContain("DiagnosticId = \"SB0003\"", output);
+
+        Assert.Contains("SBW_CardChannel_get_lastResponse_0", output);
     }
 
     [Fact]
-    public void EmitProxyClass_StructReturnMethod_NonFrozen_UsesCatchNotFinally()
+    public void EmitProxyClass_NonFrozenStructResultUsesIndirectBufferAndCleansUpOnFailure()
     {
         // Non-frozen struct: SafeHandle takes buffer ownership, catch-only cleanup
         RegisterNonFrozenStruct("CardStatus");
@@ -8204,6 +7419,14 @@ public class ProtocolProxyEmitterTests
         Assert.Contains("SwiftIndirectResult", output);
         Assert.Contains("catch { NativeMemory.Free((void*)buffer); throw; }", output);
         Assert.DoesNotContain("finally { NativeMemory.Free((void*)buffer); }", output);
+
+        Assert.Contains("SwiftObjectHelper<TestModule.CardStatus>.GetTypeMetadata()", output);
+        Assert.Contains("Swift.Runtime.InteropServices.SwiftMarshal.MarshalFromSwift<TestModule.CardStatus>", output);
+
+        Assert.Contains("partial void SBW_Card_method_getStatus_0", output);
+        Assert.Contains("IntPtr resultBuf", output);
+        // No free function (SafeHandle owns buffer)
+        Assert.DoesNotContain("SBW_Card_free_method_getStatus_0", output);
     }
 
     [Fact]
@@ -8218,99 +7441,6 @@ public class ProtocolProxyEmitterTests
 
         Assert.Contains("finally { NativeMemory.Free((void*)buffer); }", output);
         Assert.DoesNotContain("catch { NativeMemory.Free((void*)buffer); throw; }", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_StructReturnMethod_EmitsSwiftIndirectResult()
-    {
-        // StructReturn must use SwiftIndirectResult + SwiftMarshal.MarshalFromSwift
-        RegisterNonFrozenStruct("CardStatus");
-        var protocolDecl = CreateSimpleProtocol("Card");
-        protocolDecl.Methods.Add(new MethodDecl
-        {
-            Name = "getStatus",
-            MangledName = "$sgetStatus",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            CSSignature = new List<ArgumentDecl>
-            {
-                new() { Name = string.Empty, PrivateName = string.Empty,
-                    SwiftTypeSpec = new NamedTypeSpec("TestModule.CardStatus"),
-                    IsInOut = false, IsGeneric = false, ParentDecl = null, ModuleDecl = null }
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = null, ModuleDecl = null,
-            Throws = false, IsAsync = false, IsSynthesizedAccessor = false
-        });
-
-        var output = EmitProxyClass(protocolDecl);
-
-        Assert.Contains("SwiftIndirectResult", output);
-        Assert.Contains("SwiftObjectHelper<TestModule.CardStatus>.GetTypeMetadata()", output);
-        Assert.Contains("Swift.Runtime.InteropServices.SwiftMarshal.MarshalFromSwift<TestModule.CardStatus>", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_ClassReturnMethod_PInvokeReturnsIntPtr()
-    {
-        // ClassReturn P/Invoke should return IntPtr, no free function
-        RegisterClass("ResponseAPDU");
-        var protocolDecl = CreateSimpleProtocol("CardChannel");
-        protocolDecl.Methods.Add(new MethodDecl
-        {
-            Name = "transmit",
-            MangledName = "$stransmit",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            CSSignature = new List<ArgumentDecl>
-            {
-                new() { Name = string.Empty, PrivateName = string.Empty,
-                    SwiftTypeSpec = new NamedTypeSpec("TestModule.ResponseAPDU"),
-                    IsInOut = false, IsGeneric = false, ParentDecl = null, ModuleDecl = null }
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = null, ModuleDecl = null,
-            Throws = false, IsAsync = false, IsSynthesizedAccessor = false
-        });
-
-        var output = EmitProxyClass(protocolDecl);
-
-        // P/Invoke returns IntPtr (public static partial)
-        Assert.Contains("partial IntPtr SBW_CardChannel_method_transmit_0", output);
-        // No free function (SafeHandle handles ARC release)
-        Assert.DoesNotContain("SBW_CardChannel_free_method_transmit_0", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_StructReturnMethod_PInvokeReturnsVoidWithResultBuf()
-    {
-        // StructReturn P/Invoke should return void and have resultBuf param
-        RegisterNonFrozenStruct("CardStatus");
-        var protocolDecl = CreateSimpleProtocol("Card");
-        protocolDecl.Methods.Add(new MethodDecl
-        {
-            Name = "getStatus",
-            MangledName = "$sgetStatus",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            CSSignature = new List<ArgumentDecl>
-            {
-                new() { Name = string.Empty, PrivateName = string.Empty,
-                    SwiftTypeSpec = new NamedTypeSpec("TestModule.CardStatus"),
-                    IsInOut = false, IsGeneric = false, ParentDecl = null, ModuleDecl = null }
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = null, ModuleDecl = null,
-            Throws = false, IsAsync = false, IsSynthesizedAccessor = false
-        });
-
-        var output = EmitProxyClass(protocolDecl);
-
-        // P/Invoke returns void with resultBuf param (public static partial)
-        Assert.Contains("partial void SBW_Card_method_getStatus_0", output);
-        Assert.Contains("IntPtr resultBuf", output);
-        // No free function (SafeHandle owns buffer)
-        Assert.DoesNotContain("SBW_Card_free_method_getStatus_0", output);
     }
 
     [Fact]
@@ -8485,45 +7615,6 @@ public class ProtocolProxyEmitterTests
     }
 
     [Fact]
-    public void EmitProxyClass_ClassReturnProperty_StillUsesClassReturnGetterPath()
-    {
-        // Regression test: class/struct properties should still use ClassReturn/StructReturn
-        // getter path, not be treated as blittable dispatch
-        RegisterClass("ResponseAPDU");
-        var protocolDecl = CreateProtocolWithProperty("CardChannel", "lastResponse",
-            hasGetter: true, hasSetter: false, new NamedTypeSpec("TestModule.ResponseAPDU"));
-
-        var output = EmitProxyClass(protocolDecl);
-
-        // Should use ClassReturn getter path with SwiftMarshal
-        Assert.Contains("Swift.Runtime.InteropServices.SwiftMarshal.MarshalFromSwift<TestModule.ResponseAPDU>", output);
-        // Should NOT be marked as SB0003
-        Assert.DoesNotContain("DiagnosticId = \"SB0003\"", output);
-    }
-
-    [Fact]
-    public void EmitProxyClass_ClassReturnPropertyGetter_EmitsPInvokeInNativeMethods()
-    {
-        // Regression test for Finding 1: class/struct property getters must have
-        // matching P/Invoke declarations in NativeMethods. Previously, IsPropertyGetterDispatchable
-        // returned true for class types (because IsTypeDispatchable was widened), causing the
-        // property to enter the blittable P/Invoke branch where it was rejected by the
-        // string/blittable filter → no P/Invoke emitted → missing NativeMethods members.
-        RegisterClass("ResponseAPDU");
-        var protocolDecl = CreateProtocolWithProperty("CardChannel", "lastResponse",
-            hasGetter: true, hasSetter: false, new NamedTypeSpec("TestModule.ResponseAPDU"));
-
-        var output = EmitProxyClass(protocolDecl);
-
-        // ClassReturn getter P/Invoke must be present in NativeMethods
-        Assert.Contains("SBW_CardChannel_get_lastResponse_0", output);
-        // Should use ClassReturn getter path (returns IntPtr, no free function)
-        Assert.Contains("Swift.Runtime.InteropServices.SwiftMarshal.MarshalFromSwift<TestModule.ResponseAPDU>", output);
-        // No SB0003
-        Assert.DoesNotContain("DiagnosticId = \"SB0003\"", output);
-    }
-
-    [Fact]
     public void EmitProxyClass_ClassReturnMethodWithClassParam_BothDispatch()
     {
         // Method with class return AND class param should both dispatch correctly
@@ -8601,7 +7692,7 @@ public class ProtocolProxyEmitterTests
     #region BoundGenericReturn (F4) Tests
 
     [Fact]
-    public void EmitProxyClass_ArrayReturnMethod_EmitsMarshalFromSwiftWithAsProjected()
+    public void EmitProxyClass_ArrayResultProjectsTheCollectionReturnedByTheWitness()
     {
         RegisterSwiftString();
         var protocolDecl = CreateSimpleProtocol("TestProtocol");
@@ -8630,12 +7721,13 @@ public class ProtocolProxyEmitterTests
         var output = EmitProxyClass(protocolDecl);
 
         // Should contain MarshalFromSwift with SwiftArray container type
+
         Assert.Contains("SwiftMarshal.MarshalFromSwift<SwiftArray<SwiftString>>(resultPtr)", output);
         // Should contain AsProjected conversion
         Assert.Contains(".AsProjected(", output);
         // Should NOT have NotSupportedException for this method
         Assert.DoesNotContain("Cannot call method 'GetItems'", output);
-        // Should have free function call
+        Assert.Contains("SBW_TestProtocol_method_getItems_0", output);
         Assert.Contains("SBW_TestProtocol_free_method_getItems_0", output);
     }
 
@@ -8780,41 +7872,6 @@ public class ProtocolProxyEmitterTests
         Assert.Contains("SBW_TestProtocol_free_get_items_0", output);
     }
 
-    [Fact]
-    public void EmitProxyClass_CollectionReturnMethod_HasPInvokeDeclaration()
-    {
-        RegisterSwiftString();
-        var protocolDecl = CreateSimpleProtocol("TestProtocol");
-        RegisterProtocol("TestProtocol");
-
-        var arrayType = new NamedTypeSpec("Swift.Array");
-        arrayType.GenericParameters.Add(new NamedTypeSpec("Swift.String"));
-
-        protocolDecl.Methods.Add(new MethodDecl
-        {
-            Name = "getItems",
-            MangledName = "$sgetItems",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            CSSignature = new List<ArgumentDecl>
-            {
-                new() { Name = "", PrivateName = "",
-                    SwiftTypeSpec = arrayType,
-                    IsInOut = false, IsGeneric = false, ParentDecl = null, ModuleDecl = null }
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = null, ModuleDecl = null,
-            Throws = false, IsAsync = false, IsSynthesizedAccessor = false
-        });
-
-        var output = EmitProxyClass(protocolDecl);
-
-        // P/Invoke accessor declaration
-        Assert.Contains("SBW_TestProtocol_method_getItems_0", output);
-        // P/Invoke free function declaration
-        Assert.Contains("SBW_TestProtocol_free_method_getItems_0", output);
-    }
-
     // ---- ObjC-bridgeable-element containers: whole-container NS* bridge (design b) ----------
     //
     // When a witness-dispatched collection's ELEMENT is ObjC-bridgeable (e.g. Set<Foundation.URL>,
@@ -8935,37 +7992,6 @@ public class ProtocolProxyEmitterTests
         // NSDictionary bridge, adopting the +1 (owns: true).
         Assert.Contains("ObjCRuntime.Runtime.GetINativeObject<Foundation.NSDictionary>(resultPtr, true)", output);
         Assert.DoesNotContain("SBW_TestProtocol_free_method_provideMap_0", output);
-    }
-
-    #endregion
-
-    #region Proxy Lifetime Ownership Tests
-
-    [Fact]
-    public void Proxy_OwnedContainerFinalizer_ReleasesAdoptedExistentialButIsSuppressedOtherwise()
-    {
-        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "value", hasGetter: true, hasSetter: false);
-        var output = EmitProxyClass(protocolDecl);
-
-        // An owned-return proxy (constructed with ownsContainer: true) adopts a Swift-returned
-        // existential at +1, so it owns the container's value-witness retains and needs a
-        // finalizer to release them if the consumer never calls Dispose. Unlike the
-        // C#-impl-backed proxies (whose +1 is anchored by ProxyLifetimeTracker), an adopted
-        // return value has no tracker — Dispose or the finalizer is its only release path.
-        Assert.Contains("~TestProtocolProxy()", output);
-        Assert.Contains("ReleaseAdoptedSwiftContainer", output);
-        // The release is gated on ownership: borrowed parameter/payload wraps and zeroed
-        // containers are never value-witness Destroyed (doing so would crash).
-        Assert.Contains("if (!_ownsContainer)", output);
-        // Non-owning constructions suppress finalization in the constructor, so the finalizer
-        // only ever runs for proxies that actually own a +1 — preserving the original
-        // impl-anchored model's guarantee that a C#-impl-backed proxy never finalizes its
-        // Swift instance out from under in-flight Swift dispatch.
-        Assert.Contains("if (!ownsContainer)", output);
-        Assert.Contains("GC.SuppressFinalize(this)", output);
-        // Still no eager "finalized without Dispose" leak warning — a missed Dispose on an
-        // owned proxy is recovered by the finalizer, not flagged.
-        Assert.DoesNotContain("was finalized without Dispose()", output);
     }
 
     #endregion

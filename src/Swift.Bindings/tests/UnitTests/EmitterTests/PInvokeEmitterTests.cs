@@ -558,7 +558,7 @@ public class PInvokeEmitterTests
     #region Self Parameter
 
     [Fact]
-    public void Self_StaticMethod_NoSelfParam()
+    public void PInvoke_StaticMethodHasNeitherSelfNorAsyncParameters()
     {
         var moduleDecl = CreateModuleDecl();
         var classDecl = CreateClassDecl("Loader", moduleDecl);
@@ -568,6 +568,9 @@ public class PInvokeEmitterTests
         var sig = GetPInvokeSignature(method, typeDb);
 
         Assert.DoesNotContain(sig.Parameters, p => p.Name == "self" || p.Name == "_self" || p.Name == "_selfClass");
+
+        Assert.DoesNotContain(sig.Parameters, p => p.Type is MarshalledType.AsyncCallbackType);
+        Assert.DoesNotContain(sig.Parameters, p => p.Name == "self");
     }
 
     [Fact]
@@ -660,7 +663,7 @@ public class PInvokeEmitterTests
     #region Library Selection + Entry Point
 
     [Fact]
-    public void EmitPInvoke_NonFinalClassInstanceMethod_AppendsTjSuffix()
+    public void PInvoke_NonFinalInstanceMethodComputesAndImportsTheDispatchSymbol()
     {
         var moduleDecl = CreateModuleDecl();
         var classDecl = CreateClassDecl("Loader", moduleDecl);
@@ -668,21 +671,27 @@ public class PInvokeEmitterTests
         var method = CreateMethod("doWork", classDecl, moduleDecl);
         method.IsFinal = false;
 
+        var (entryPoint, _) = PInvokeEmitter.ComputeEntryPoint(method, method.MangledName);
         var emitted = EmitPInvokeToString(method, CreateBasicTypeDatabase("Loader"));
+        Assert.Equal(method.MangledName + "Tj", entryPoint);
+        Assert.Contains($"EntryPoint = \"{entryPoint}\"", emitted);
 
         Assert.Contains("Tj\"", emitted); // EntryPoint ends with Tj
         Assert.Contains("LibraryImport(\"/tmp/TestModule.dylib\"", emitted); // module library path
     }
 
     [Fact]
-    public void EmitPInvoke_FinalClass_NoTjSuffix()
+    public void PInvoke_FinalClassComputesAndImportsTheDirectSymbol()
     {
         var moduleDecl = CreateModuleDecl();
         var classDecl = CreateClassDecl("Loader", moduleDecl);
         classDecl.IsFinal = true;
         var method = CreateMethod("doWork", classDecl, moduleDecl);
 
+        var (entryPoint, _) = PInvokeEmitter.ComputeEntryPoint(method, method.MangledName);
         var emitted = EmitPInvokeToString(method, CreateBasicTypeDatabase("Loader"));
+        Assert.Equal(method.MangledName, entryPoint);
+        Assert.Contains($"EntryPoint = \"{entryPoint}\"", emitted);
 
         Assert.DoesNotContain("Tj\"", emitted);
         Assert.Contains("LibraryImport(\"/tmp/TestModule.dylib\"", emitted);
@@ -750,7 +759,7 @@ public class PInvokeEmitterTests
     }
 
     [Fact]
-    public void EmitPInvoke_ExtensionMethodOnNonFinalClass_NoTjSuffix()
+    public void PInvoke_ExtensionMethodComputesAndImportsTheDirectSymbol()
     {
         // Extension methods use static dispatch — no vtable entry, no Tj thunk symbol.
         // This is critical for cross-module extensions where Tj thunks don't exist in any binary.
@@ -761,51 +770,12 @@ public class PInvokeEmitterTests
         method.IsFinal = false;
         method.IsExtensionMethod = true;
 
+        var (entryPoint, _) = PInvokeEmitter.ComputeEntryPoint(method, method.MangledName);
         var emitted = EmitPInvokeToString(method, CreateBasicTypeDatabase("Loader"));
+        Assert.Equal(method.MangledName, entryPoint);
+        Assert.Contains($"EntryPoint = \"{entryPoint}\"", emitted);
 
         Assert.DoesNotContain("Tj\"", emitted); // extension methods use direct dispatch
-    }
-
-    [Fact]
-    public void ComputeEntryPoint_RegularInstanceMethod_AppendsTj()
-    {
-        var moduleDecl = CreateModuleDecl();
-        var classDecl = CreateClassDecl("Loader", moduleDecl);
-        classDecl.IsFinal = false;
-        var method = CreateMethod("doWork", classDecl, moduleDecl);
-        method.IsFinal = false;
-
-        var (entryPoint, _) = PInvokeEmitter.ComputeEntryPoint(method, method.MangledName);
-
-        Assert.EndsWith("Tj", entryPoint);
-    }
-
-    [Fact]
-    public void ComputeEntryPoint_ExtensionMethod_NoTj()
-    {
-        var moduleDecl = CreateModuleDecl();
-        var classDecl = CreateClassDecl("Loader", moduleDecl);
-        classDecl.IsFinal = false;
-        var method = CreateMethod("doWork", classDecl, moduleDecl);
-        method.IsFinal = false;
-        method.IsExtensionMethod = true;
-
-        var (entryPoint, _) = PInvokeEmitter.ComputeEntryPoint(method, method.MangledName);
-
-        Assert.DoesNotContain("Tj", entryPoint);
-    }
-
-    [Fact]
-    public void ComputeEntryPoint_FinalClass_NoTj()
-    {
-        var moduleDecl = CreateModuleDecl();
-        var classDecl = CreateClassDecl("Loader", moduleDecl);
-        classDecl.IsFinal = true;
-        var method = CreateMethod("doWork", classDecl, moduleDecl);
-
-        var (entryPoint, _) = PInvokeEmitter.ComputeEntryPoint(method, method.MangledName);
-
-        Assert.DoesNotContain("Tj", entryPoint);
     }
 
     [Fact]
@@ -932,20 +902,6 @@ public class PInvokeEmitterTests
         var typeDb = CreateBasicTypeDatabase("Loader");
         var sig = GetPInvokeSignature(method, typeDb);
 
-        Assert.DoesNotContain(sig.Parameters, p => p.Name == "self");
-    }
-
-    [Fact]
-    public void Constructor_StaticMethod_NoAsyncParams()
-    {
-        var moduleDecl = CreateModuleDecl();
-        var classDecl = CreateClassDecl("Loader", moduleDecl);
-        var method = CreateMethod("doWork", classDecl, moduleDecl, isStatic: true);
-
-        var typeDb = CreateBasicTypeDatabase("Loader");
-        var sig = GetPInvokeSignature(method, typeDb);
-
-        Assert.DoesNotContain(sig.Parameters, p => p.Type is MarshalledType.AsyncCallbackType);
         Assert.DoesNotContain(sig.Parameters, p => p.Name == "self");
     }
 

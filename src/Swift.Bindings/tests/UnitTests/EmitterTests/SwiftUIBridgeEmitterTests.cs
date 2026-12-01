@@ -30,7 +30,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     #region File Creation
 
     [Fact]
-    public void EmitBridgeFiles_CreatesSwiftFile_InOutputDir()
+    public void EmitBridgeFiles_WritesSwiftAndCSharpArtifacts()
     {
         var views = new List<TypeDecl> { CreateSimpleViewStruct("TestView") };
 
@@ -38,15 +38,6 @@ public class SwiftUIBridgeEmitterTests : IDisposable
             NullLogger.Instance);
 
         Assert.True(File.Exists(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift")));
-    }
-
-    [Fact]
-    public void EmitBridgeFiles_CreatesCSharpFile_InOutputDir()
-    {
-        var views = new List<TypeDecl> { CreateSimpleViewStruct("TestView") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
 
         Assert.True(File.Exists(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs")));
     }
@@ -210,15 +201,8 @@ public class SwiftUIBridgeEmitterTests : IDisposable
         Assert.EndsWith("#endif // canImport(UIKit)" + Environment.NewLine, swiftContent);
     }
 
-    // The C# .SwiftUIBridge.cs ships to every Apple TFM. Session classes call into
-    // Swift @_cdecl symbols that only exist when the Swift bridge actually compiled
-    // (UIKit platforms). On native macOS the Swift file is an empty translation unit,
-    // so a consumer calling Session.Create would hit DllNotFoundException at runtime
-    // — and unit tests can't catch that. Gate the namespace body with
-    // `#if __IOS__ || __TVOS__ || __MACCATALYST__` so the session API doesn't even
-    // exist for the macOS consumer to call.
     [Fact]
-    public void EmitBridgeFiles_FunctionalCSharpBridge_IsGatedToUIKitTFMs()
+    public void EmitSimpleViewBridge_CSharpSessionOwnsItsCallbacksAndViewController()
     {
         var views = new List<TypeDecl> { CreateViewWithVoidClosureInit("TestView", "retryAction") };
 
@@ -226,6 +210,9 @@ public class SwiftUIBridgeEmitterTests : IDisposable
             NullLogger.Instance);
 
         var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
+        // The C# file ships to native macOS too. Gating its session API to UIKit TFMs
+        // prevents calls into Swift entry points that are absent on native macOS.
         Assert.Contains("#if __IOS__ || __TVOS__ || __MACCATALYST__", csContent);
         Assert.Contains("#endif // __IOS__ || __TVOS__ || __MACCATALYST__", csContent);
 
@@ -240,6 +227,45 @@ public class SwiftUIBridgeEmitterTests : IDisposable
         Assert.InRange(sessionIdx, ifIdx, endifIdx);
         Assert.InRange(nativeMethodsIdx, ifIdx, endifIdx);
         Assert.InRange(helpersIdx, ifIdx, endifIdx);
+
+        Assert.Contains("public global::UIKit.UIViewController? ViewController =>", csContent);
+        // Wraps the raw IntPtr accessor via the managed-peer lookup for an unowned (+0) pointer.
+        Assert.Contains("global::ObjCRuntime.Runtime.GetNSObject<global::UIKit.UIViewController>(GetViewController());", csContent);
+
+        Assert.Contains("TestViewBridgeNativeMethods", csContent);
+        Assert.Contains("LibraryImport", csContent);
+        Assert.Contains("SBW_TestModule_TestView_Create", csContent);
+        Assert.Contains("SBW_TestModule_TestView_GetViewController", csContent);
+        Assert.Contains("SBW_TestModule_TestView_Free", csContent);
+        Assert.Contains("CallConvCdecl", csContent);
+
+        Assert.Contains("TestViewSession : IDisposable", csContent);
+        Assert.Contains("public void Dispose()", csContent);
+        Assert.Contains("_disposed = true", csContent);
+        Assert.Contains("IntPtr.Zero", csContent);
+
+        Assert.Contains("ObjectDisposedException", csContent);
+
+        Assert.Contains("Dispose(disposing: true)", csContent);
+        Assert.Contains("GC.SuppressFinalize(this)", csContent);
+        // A session abandoned without Dispose() must still release its retained native handle
+        // and the GCHandles for callback and lifecycle delegates.
+        Assert.Contains("~TestViewSession() => Dispose(disposing: false);", csContent);
+        // Protected Dispose(bool) is the single cleanup site — `unsafe` so it can
+        // take an address-of pointer to the post-release GCHandle trampoline.
+        Assert.Contains("private unsafe void Dispose(bool disposing)", csContent);
+
+        Assert.Contains("public static unsafe TestViewSession Create(", csContent);
+        Assert.Contains("Action? retryAction", csContent);
+
+        Assert.Contains("UnmanagedCallersOnly", csContent);
+        Assert.Contains("RetryActionTrampoline", csContent);
+        Assert.Contains("GCHandle.FromIntPtr", csContent);
+        Assert.Contains("is Action action", csContent);
+
+        Assert.Contains("_closureHandles", csContent);
+        Assert.Contains("h.IsAllocated", csContent);
+        Assert.Contains("h.Free()", csContent);
     }
 
     [Fact]
@@ -394,111 +420,47 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     }
 
     [Fact]
-    public void EmitBridgeFiles_NoCollisionContext_LeavesBridgeContentUnchanged()
+    public void EmitSimpleViewBridge_SwiftExportsMainActorSessionLifecycle()
     {
-        // Sanity counterpart to EmitBridgeFiles_AppliesEmissionContextCollisionRewrite —
-        // when no collision context is set, the bridge writes verbatim and DispatchQueue
-        // qualifications survive.
         var views = new List<TypeDecl> { CreateViewWithVoidClosureInit("TestView", "retryAction") };
 
         SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
             NullLogger.Instance);
 
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
+
         Assert.Contains("DispatchQueue.main.sync", swiftContent);
-    }
 
-    [Fact]
-    public void EmitBridgeFiles_MainThreadHelperRunsItsBlockOnTheMainActor()
-    {
-        // Bridge bodies run user code (a view's initializer, a theme singleton's setters) inside
-        // SBW_onMainThread. A main-actor member is an error (or, through SwiftUI's preconcurrency
-        // View, a warning) from a nonisolated block, so the block is @MainActor and runs under
-        // MainActor.assumeIsolated on the main-thread path and after the main-queue hop alike.
-        var views = new List<TypeDecl> { CreateViewWithVoidClosureInit("TestView", "retryAction") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
+        // User initializers and theme setters can be main-actor isolated. The helper runs
+        // the @MainActor block under assumeIsolated both on the main thread and after a queue hop.
         Assert.Contains("func SBW_onMainThread<T>(_ block: @MainActor () -> T) -> T {", swiftContent);
         Assert.Equal(2, swiftContent.Split("MainActor.assumeIsolated { SBW_MainThreadResult(value: block()) }.value").Length - 1);
         Assert.DoesNotContain("func SBW_onMainThread<T>(_ block: () -> T)", swiftContent);
+
+        Assert.Contains("final class SBW_TestModule_TestView_Session", swiftContent);
+        Assert.Contains("UIHostingController<SBW_TestModule_TestView_Wrapper>", swiftContent);
+
+        Assert.Contains("@_cdecl(\"SBW_TestModule_TestView_Create\")", swiftContent);
+        Assert.Contains("public func SBW_TestModule_TestView_Create(", swiftContent);
+
+        Assert.Contains("@_cdecl(\"SBW_TestModule_TestView_GetViewController\")", swiftContent);
+        Assert.Contains("hostingController", swiftContent);
+
+        Assert.Contains("@_cdecl(\"SBW_TestModule_TestView_Free\")", swiftContent);
+        Assert.Contains("SBW_TestModule_TestView_liveHandles", swiftContent);
+        Assert.Contains("Unmanaged<SBW_TestModule_TestView_Session>.fromOpaque(handle).release()", swiftContent);
+
+        Assert.Contains("SBW_onMainThread", swiftContent);
+
+        Assert.Contains("@convention(c)", swiftContent);
+        Assert.Contains("UnsafeMutableRawPointer?", swiftContent);
+        Assert.Contains("retryActionCallback", swiftContent);
+        Assert.Contains("retryActionUserData", swiftContent);
     }
 
     #endregion
 
     #region Functional Bridge Generation
-
-    [Fact]
-    public void EmitSimpleViewBridge_GeneratesSessionClass()
-    {
-        var views = new List<TypeDecl> { CreateViewWithVoidClosureInit("TestView", "retryAction") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
-        Assert.Contains("final class SBW_TestModule_TestView_Session", swiftContent);
-        Assert.Contains("UIHostingController<SBW_TestModule_TestView_Wrapper>", swiftContent);
-    }
-
-    [Fact]
-    public void EmitSimpleViewBridge_GeneratesCreateWithCdecl()
-    {
-        var views = new List<TypeDecl> { CreateViewWithVoidClosureInit("TestView", "retryAction") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
-        Assert.Contains("@_cdecl(\"SBW_TestModule_TestView_Create\")", swiftContent);
-        Assert.Contains("public func SBW_TestModule_TestView_Create(", swiftContent);
-    }
-
-    [Fact]
-    public void EmitSimpleViewBridge_GeneratesGetViewController()
-    {
-        var views = new List<TypeDecl> { CreateViewWithVoidClosureInit("TestView", "retryAction") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
-        Assert.Contains("@_cdecl(\"SBW_TestModule_TestView_GetViewController\")", swiftContent);
-        Assert.Contains("hostingController", swiftContent);
-    }
-
-    [Fact]
-    public void EmitSimpleViewBridge_GeneratesTypedViewControllerAccessor()
-    {
-        var views = new List<TypeDecl> { CreateViewWithVoidClosureInit("TestView", "retryAction") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        // Typed accessor is UIKit-family only (the hosted controller is a UIHostingController),
-        // so it must be guarded and absent on macOS.
-        Assert.Contains("#if __IOS__ || __TVOS__ || __MACCATALYST__", csContent);
-        Assert.Contains("public global::UIKit.UIViewController? ViewController =>", csContent);
-        // Wraps the raw IntPtr accessor via the managed-peer lookup for an unowned (+0) pointer.
-        Assert.Contains("global::ObjCRuntime.Runtime.GetNSObject<global::UIKit.UIViewController>(GetViewController());", csContent);
-    }
-
-    [Fact]
-    public void EmitSimpleViewBridge_GeneratesFreeWithHandleTracking()
-    {
-        var views = new List<TypeDecl> { CreateViewWithVoidClosureInit("TestView", "retryAction") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
-        Assert.Contains("@_cdecl(\"SBW_TestModule_TestView_Free\")", swiftContent);
-        Assert.Contains("SBW_TestModule_TestView_liveHandles", swiftContent);
-        Assert.Contains("Unmanaged<SBW_TestModule_TestView_Session>.fromOpaque(handle).release()", swiftContent);
-    }
 
     [Fact]
     public void EmitSimpleViewBridge_Free_DispatchesAsyncFromBackgroundCallers()
@@ -581,108 +543,6 @@ public class SwiftUIBridgeEmitterTests : IDisposable
         Assert.Contains("TestViewBridgeNativeMethods.Free(_handle, handleBuffer, totalHandles, postReleaseFreeFn);", disposeBody);
         // No more local h.Free() calls — Swift owns handle disposal now.
         Assert.DoesNotContain("h.Free()", disposeBody);
-    }
-
-    [Fact]
-    public void EmitSimpleViewBridge_GeneratesOnMainThreadHelper()
-    {
-        var views = new List<TypeDecl> { CreateViewWithVoidClosureInit("TestView", "retryAction") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
-        Assert.Contains("SBW_onMainThread", swiftContent);
-        Assert.Contains("DispatchQueue.main.sync", swiftContent);
-    }
-
-    [Fact]
-    public void EmitSimpleViewBridge_MapsVoidClosureToFunctionPointer()
-    {
-        var views = new List<TypeDecl> { CreateViewWithVoidClosureInit("TestView", "retryAction") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
-        Assert.Contains("@convention(c)", swiftContent);
-        Assert.Contains("UnsafeMutableRawPointer?", swiftContent);
-        Assert.Contains("retryActionCallback", swiftContent);
-        Assert.Contains("retryActionUserData", swiftContent);
-    }
-
-    [Fact]
-    public void EmitSimpleViewBridge_CSharp_GeneratesNativeMethods()
-    {
-        var views = new List<TypeDecl> { CreateViewWithVoidClosureInit("TestView", "retryAction") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        Assert.Contains("TestViewBridgeNativeMethods", csContent);
-        Assert.Contains("LibraryImport", csContent);
-        Assert.Contains("SBW_TestModule_TestView_Create", csContent);
-        Assert.Contains("SBW_TestModule_TestView_GetViewController", csContent);
-        Assert.Contains("SBW_TestModule_TestView_Free", csContent);
-        Assert.Contains("CallConvCdecl", csContent);
-    }
-
-    [Fact]
-    public void EmitSimpleViewBridge_CSharp_GeneratesIDisposable()
-    {
-        var views = new List<TypeDecl> { CreateViewWithVoidClosureInit("TestView", "retryAction") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        Assert.Contains("TestViewSession : IDisposable", csContent);
-        Assert.Contains("public void Dispose()", csContent);
-        Assert.Contains("_disposed = true", csContent);
-        Assert.Contains("IntPtr.Zero", csContent);
-    }
-
-    [Fact]
-    public void EmitSimpleViewBridge_CSharp_ThrowsObjectDisposedAfterDispose()
-    {
-        var views = new List<TypeDecl> { CreateViewWithVoidClosureInit("TestView", "retryAction") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        Assert.Contains("ObjectDisposedException", csContent);
-    }
-
-    /// <summary>
-    /// Regression: emitted SwiftUI bridge sessions follow the standard
-    /// .NET <c>IDisposable</c> pattern — a public <c>Dispose()</c> that calls
-    /// <c>GC.SuppressFinalize(this)</c>, a finalizer <c>~SessionName()</c>
-    /// that delegates to <c>Dispose(disposing: false)</c>, and a
-    /// <c>Dispose(bool disposing)</c> that frees the native handle and any
-    /// <c>GCHandle</c>s. Without the finalizer, a forgotten <c>Dispose()</c>
-    /// leaks the retained native pointer plus every GCHandle the session
-    /// allocated for closure parameters or the lifecycle handler.
-    /// </summary>
-    [Fact]
-    public void EmitSimpleViewBridge_CSharp_HasStandardDisposePatternWithFinalizer()
-    {
-        var views = new List<TypeDecl> { CreateViewWithVoidClosureInit("TestView", "retryAction") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        // Public Dispose() suppresses finalizer and delegates to Dispose(true)
-        Assert.Contains("public void Dispose()", csContent);
-        Assert.Contains("Dispose(disposing: true)", csContent);
-        Assert.Contains("GC.SuppressFinalize(this)", csContent);
-        // Finalizer delegates to Dispose(false) so a forgotten Dispose() still releases native state
-        Assert.Contains("~TestViewSession() => Dispose(disposing: false);", csContent);
-        // Protected Dispose(bool) is the single cleanup site — `unsafe` so it can
-        // take an address-of pointer to the post-release GCHandle trampoline.
-        Assert.Contains("private unsafe void Dispose(bool disposing)", csContent);
     }
 
     [Fact]
@@ -855,15 +715,16 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     }
 
     [Fact]
-    public void InitAnalyzer_PrimitiveParams_AreSupported()
+    public void InitAnalyzer_BridgesSwiftIntParameterAsNint()
     {
         var ctor = CreateConstructorWithPrimitive("count", "Swift.Int");
         var result = SwiftUIBridgeEmitter.AnalyzeInitParameters(ctor);
 
         Assert.NotNull(result);
-        Assert.Single(result);
-        Assert.Equal(BridgeParameterKind.Primitive, result[0].Kind);
-        Assert.Equal("nint", result[0].CSharpPInvokeType);
+        var parameter = Assert.Single(result);
+        Assert.Equal("count", parameter.Name);
+        Assert.Equal(BridgeParameterKind.Primitive, parameter.Kind);
+        Assert.Equal("nint", parameter.CSharpPInvokeType);
     }
 
     [Fact]
@@ -1201,49 +1062,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     #region Factory Generation
 
     [Fact]
-    public void EmitSimpleViewBridge_CSharp_GeneratesCreateFactory()
-    {
-        var views = new List<TypeDecl> { CreateViewWithVoidClosureInit("TestView", "retryAction") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        Assert.Contains("public static unsafe TestViewSession Create(", csContent);
-        Assert.Contains("Action? retryAction", csContent);
-    }
-
-    [Fact]
-    public void EmitSimpleViewBridge_CSharp_CreateFactoryHasTrampoline()
-    {
-        var views = new List<TypeDecl> { CreateViewWithVoidClosureInit("TestView", "retryAction") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        Assert.Contains("UnmanagedCallersOnly", csContent);
-        Assert.Contains("RetryActionTrampoline", csContent);
-        Assert.Contains("GCHandle.FromIntPtr", csContent);
-        Assert.Contains("is Action action", csContent);
-    }
-
-    [Fact]
-    public void EmitSimpleViewBridge_CSharp_CreateFactoryDisposesHandles()
-    {
-        var views = new List<TypeDecl> { CreateViewWithVoidClosureInit("TestView", "retryAction") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        Assert.Contains("_closureHandles", csContent);
-        Assert.Contains("h.IsAllocated", csContent);
-        Assert.Contains("h.Free()", csContent);
-    }
-
-    [Fact]
-    public void EmitSimpleViewBridge_CSharp_NoParamsFactory_HasLifecycleParams()
+    public void EmitParameterlessSession_CreateRegistersOptionalLifecycleCallbacks()
     {
         // View with no init params → factory has only lifecycle optional params
         var views = new List<TypeDecl> { CreateSimpleViewStruct("PlainView") };
@@ -1252,7 +1071,13 @@ public class SwiftUIBridgeEmitterTests : IDisposable
             NullLogger.Instance);
 
         var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
         Assert.Contains("PlainViewSession Create(Action? onAppear = null, Action? onDisappear = null)", csContent);
+
+        Assert.Contains("_lifecycleHandles", csContent);
+        Assert.Contains("GCHandle[]", csContent);
+
+        Assert.Contains("session.SetLifecycleCallbacks(onAppear, onDisappear)", csContent);
     }
 
     [Fact]
@@ -1472,7 +1297,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     }
 
     [Fact]
-    public void EmitBoundEnum_Swift_PassesRawValueToCdecl()
+    public void EmitBoundEnum_TransfersRawValueBetweenManagedAndSwiftEnums()
     {
         var typeDb = CreateEnumTypeDatabase();
         var views = new List<TypeDecl> { CreateViewWithEnumInit("EnumView", "style", "TestModule.AlertStyle") };
@@ -1481,41 +1306,27 @@ public class SwiftUIBridgeEmitterTests : IDisposable
             NullLogger.Instance, typeDb);
 
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
+        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
         Assert.Contains("_ style: Swift.Int32", swiftContent);
         // An out-of-range raw value fails creation gracefully (return nil) instead of
         // a force-unwrap SIGTRAP. The old `AlertStyle(rawValue: style)!` WAS the crash.
         Assert.Contains("guard let styleConverted = AlertStyle(rawValue: style) else { return nil }", swiftContent);
         Assert.DoesNotContain("AlertStyle(rawValue: style)!", swiftContent);
-    }
 
-    [Fact]
-    public void EmitBoundEnum_Swift_GeneratesFunctionalBridge()
-    {
-        var typeDb = CreateEnumTypeDatabase();
-        var views = new List<TypeDecl> { CreateViewWithEnumInit("EnumView", "style", "TestModule.AlertStyle") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance, typeDb);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
         Assert.Contains("@_cdecl(\"SBW_TestModule_EnumView_Create\")", swiftContent);
         Assert.Contains("SBW_TestModule_EnumView_Session", swiftContent);
         Assert.DoesNotContain("BRIDGE TEMPLATE", swiftContent);
-    }
 
-    [Fact]
-    public void EmitBoundEnum_CSharp_UsesRawValue()
-    {
-        var typeDb = CreateEnumTypeDatabase();
-        var views = new List<TypeDecl> { CreateViewWithEnumInit("EnumView", "style", "TestModule.AlertStyle") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance, typeDb);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
         Assert.Contains("AlertStyle style", csContent);
         Assert.Contains("style.RawValue", csContent); // Enum class uses .RawValue, not (int) cast
         Assert.Contains("int style", csContent); // P/Invoke param
+
+        Assert.Contains("EnumViewBridgeNativeMethods", csContent);
+        Assert.Contains("EnumViewSession : IDisposable", csContent);
+        Assert.Contains("LibraryImport", csContent);
+
+        Assert.Contains("TestModule.AlertStyle style", csContent);
     }
 
     [Fact]
@@ -1531,21 +1342,6 @@ public class SwiftUIBridgeEmitterTests : IDisposable
         Assert.Contains("AlertStyle style", csContent);       // Factory param uses C# enum type
         Assert.Contains("style.RawValue", csContent);         // Uses .RawValue property
         Assert.Contains("byte style", csContent);             // P/Invoke param uses mapped type
-    }
-
-    [Fact]
-    public void EmitBoundEnum_CSharp_GeneratesNativeMethodsAndSession()
-    {
-        var typeDb = CreateEnumTypeDatabase();
-        var views = new List<TypeDecl> { CreateViewWithEnumInit("EnumView", "style", "TestModule.AlertStyle") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance, typeDb);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        Assert.Contains("EnumViewBridgeNativeMethods", csContent);
-        Assert.Contains("EnumViewSession : IDisposable", csContent);
-        Assert.Contains("LibraryImport", csContent);
     }
 
     #endregion
@@ -1621,7 +1417,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     }
 
     [Fact]
-    public void EmitOptionalInt_Swift_UsesHasValueAndValue()
+    public void EmitOptionalInt_MapsNullableIntToPresenceFlagAndValue()
     {
         var views = new List<TypeDecl> { CreateViewWithOptionalPrimitiveInit("OptView", "count", "Swift.Int") };
 
@@ -1629,51 +1425,15 @@ public class SwiftUIBridgeEmitterTests : IDisposable
             NullLogger.Instance);
 
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
+        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
         Assert.Contains("_ countHasValue: Swift.Int32", swiftContent);
         Assert.Contains("_ countValue: Swift.Int", swiftContent);
         Assert.Contains("countHasValue != 0 ? countValue : nil", swiftContent);
-    }
 
-    [Fact]
-    public void EmitOptionalBool_Swift_ConvertsViaNonZero()
-    {
-        var views = new List<TypeDecl> { CreateViewWithOptionalPrimitiveInit("OptView", "enabled", "Swift.Bool") };
+        Assert.Contains("@_cdecl(\"SBW_TestModule_OptView_Create\")", swiftContent);
+        Assert.DoesNotContain("BRIDGE TEMPLATE", swiftContent);
 
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
-        Assert.Contains("enabledHasValue != 0 ? enabledValue != 0 : nil", swiftContent);
-    }
-
-    [Fact]
-    public void EmitOptionalEnum_Swift_ConstructsFromRawValue()
-    {
-        var typeDb = CreateEnumTypeDatabase();
-        var views = new List<TypeDecl> { CreateViewWithOptionalEnumInit("OptEnumView", "style", "TestModule.AlertStyle") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance, typeDb);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
-        Assert.Contains("_ styleHasValue: Swift.Int32", swiftContent);
-        Assert.Contains("_ styleValue: Swift.Int32", swiftContent);
-        // A present-but-out-of-range raw value fails creation gracefully (return nil)
-        // instead of a force-unwrap trap; a nil Optional (HasValue == 0) stays nil.
-        Assert.Contains("if styleHasValue != 0 {", swiftContent);
-        Assert.Contains("guard let styleCase = AlertStyle(rawValue: styleValue) else { return nil }", swiftContent);
-        Assert.DoesNotContain("AlertStyle(rawValue: styleValue)!", swiftContent);
-    }
-
-    [Fact]
-    public void EmitOptionalInt_CSharp_UsesNullableFactoryParam()
-    {
-        var views = new List<TypeDecl> { CreateViewWithOptionalPrimitiveInit("OptView", "count", "Swift.Int") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
         Assert.Contains("nint? count", csContent); // Factory param
         Assert.Contains("int countHasValue", csContent); // P/Invoke
         Assert.Contains("nint countValue", csContent); // P/Invoke
@@ -1682,7 +1442,23 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     }
 
     [Fact]
-    public void EmitOptionalEnum_CSharp_UsesNullableEnumFactoryParam()
+    public void EmitOptionalBool_MapsNullableBoolToFlagAndIntegerValue()
+    {
+        var views = new List<TypeDecl> { CreateViewWithOptionalPrimitiveInit("OptView", "enabled", "Swift.Bool") };
+
+        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
+            NullLogger.Instance);
+
+        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
+        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
+        Assert.Contains("enabledHasValue != 0 ? enabledValue != 0 : nil", swiftContent);
+
+        Assert.Contains("bool? enabled", csContent); // Factory param
+    }
+
+    [Fact]
+    public void EmitOptionalEnum_MapsNullableEnumThroughRawValue()
     {
         var typeDb = CreateEnumTypeDatabase();
         var views = new List<TypeDecl> { CreateViewWithOptionalEnumInit("OptEnumView", "style", "TestModule.AlertStyle") };
@@ -1690,7 +1466,17 @@ public class SwiftUIBridgeEmitterTests : IDisposable
         SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
             NullLogger.Instance, typeDb);
 
+        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
         var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
+        Assert.Contains("_ styleHasValue: Swift.Int32", swiftContent);
+        Assert.Contains("_ styleValue: Swift.Int32", swiftContent);
+        // A present-but-out-of-range raw value fails creation gracefully (return nil)
+        // instead of a force-unwrap trap; a nil Optional (HasValue == 0) stays nil.
+        Assert.Contains("if styleHasValue != 0 {", swiftContent);
+        Assert.Contains("guard let styleCase = AlertStyle(rawValue: styleValue) else { return nil }", swiftContent);
+        Assert.DoesNotContain("AlertStyle(rawValue: styleValue)!", swiftContent);
+
         Assert.Contains("AlertStyle? style", csContent); // Factory param
         Assert.Contains("int styleHasValue", csContent); // P/Invoke
         Assert.Contains("int styleValue", csContent); // P/Invoke
@@ -1711,31 +1497,6 @@ public class SwiftUIBridgeEmitterTests : IDisposable
         Assert.Contains("AlertStyle? style", csContent);       // Factory param
         Assert.Contains("byte styleValue", csContent);         // P/Invoke uses mapped type
         Assert.Contains("style?.RawValue ?? 0", csContent);    // Uses .RawValue, not (byte) cast
-    }
-
-    [Fact]
-    public void EmitOptionalBool_CSharp_UsesNullableBoolFactoryParam()
-    {
-        var views = new List<TypeDecl> { CreateViewWithOptionalPrimitiveInit("OptView", "enabled", "Swift.Bool") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        Assert.Contains("bool? enabled", csContent); // Factory param
-    }
-
-    [Fact]
-    public void EmitOptionalInt_GeneratesFunctionalBridge_NotTemplate()
-    {
-        var views = new List<TypeDecl> { CreateViewWithOptionalPrimitiveInit("OptView", "count", "Swift.Int") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
-        Assert.Contains("@_cdecl(\"SBW_TestModule_OptView_Create\")", swiftContent);
-        Assert.DoesNotContain("BRIDGE TEMPLATE", swiftContent);
     }
 
     #endregion
@@ -1799,7 +1560,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     }
 
     [Fact]
-    public void EmitBoundType_Swift_PassesUnsafeMutableRawPointerToCdecl()
+    public void EmitBoundType_ConnectsTypedManagedClassToSwiftSessionPointer()
     {
         var typeDb = CreateClassTypeDatabase();
         var views = new List<TypeDecl> { CreateViewWithClassInit("AnimView", "animation", "TestModule.AnimationAsset") };
@@ -1808,108 +1569,28 @@ public class SwiftUIBridgeEmitterTests : IDisposable
             NullLogger.Instance, typeDb);
 
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
+        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
         Assert.Contains("_ animationPtr: Swift.UnsafeMutableRawPointer", swiftContent);
         Assert.Contains("Swift.Unmanaged<AnimationAsset>.fromOpaque(animationPtr).takeUnretainedValue()", swiftContent);
-    }
 
-    [Fact]
-    public void EmitBoundType_Swift_GeneratesFunctionalBridge()
-    {
-        var typeDb = CreateClassTypeDatabase();
-        var views = new List<TypeDecl> { CreateViewWithClassInit("AnimView", "animation", "TestModule.AnimationAsset") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance, typeDb);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
         Assert.Contains("@_cdecl(\"SBW_TestModule_AnimView_Create\")", swiftContent);
         Assert.Contains("SBW_TestModule_AnimView_Session", swiftContent);
         Assert.DoesNotContain("BRIDGE TEMPLATE", swiftContent);
-    }
 
-    [Fact]
-    public void EmitBoundType_Swift_SessionStoresClassField()
-    {
-        var typeDb = CreateClassTypeDatabase();
-        var views = new List<TypeDecl> { CreateViewWithClassInit("AnimView", "animation", "TestModule.AnimationAsset") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance, typeDb);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
-        // With state binding, BoundType goes to State as @Published
         Assert.Contains("@Published var animation: AnimationAsset", swiftContent);
         Assert.Contains("animation: state.animation", swiftContent);
-    }
 
-    [Fact]
-    public void EmitBoundType_CSharp_UsesIntPtrPInvoke()
-    {
-        var typeDb = CreateClassTypeDatabase();
-        var views = new List<TypeDecl> { CreateViewWithClassInit("AnimView", "animation", "TestModule.AnimationAsset") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance, typeDb);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
         Assert.Contains("IntPtr animation", csContent); // P/Invoke param
-    }
 
-    [Fact]
-    public void EmitBoundType_CSharp_UsesTypedFactoryParam()
-    {
-        var typeDb = CreateClassTypeDatabase();
-        var views = new List<TypeDecl> { CreateViewWithClassInit("AnimView", "animation", "TestModule.AnimationAsset") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance, typeDb);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
         Assert.Contains("AnimationAsset animation", csContent); // Factory param
         Assert.Contains("animation.Payload.DangerousGetHandle()", csContent); // Call-site
-    }
 
-    [Fact]
-    public void EmitBoundType_CSharp_GeneratesNativeMethodsAndSession()
-    {
-        var typeDb = CreateClassTypeDatabase();
-        var views = new List<TypeDecl> { CreateViewWithClassInit("AnimView", "animation", "TestModule.AnimationAsset") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance, typeDb);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
         Assert.Contains("AnimViewBridgeNativeMethods", csContent);
         Assert.Contains("AnimViewSession : IDisposable", csContent);
         Assert.Contains("LibraryImport", csContent);
-    }
 
-    [Fact]
-    public void EmitBoundType_CSharp_UsesFullyQualifiedTypeName_ForCrossModuleSafety()
-    {
-        var typeDb = CreateClassTypeDatabase();
-        var views = new List<TypeDecl> { CreateViewWithClassInit("AnimView", "animation", "TestModule.AnimationAsset") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance, typeDb);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        // Factory param must use fully-qualified name to resolve across namespaces
         Assert.Contains("TestModule.AnimationAsset animation", csContent);
-    }
-
-    [Fact]
-    public void EmitBoundEnum_CSharp_UsesFullyQualifiedTypeName_ForCrossModuleSafety()
-    {
-        var typeDb = CreateEnumTypeDatabase();
-        var views = new List<TypeDecl> { CreateViewWithEnumInit("EnumView", "style", "TestModule.AlertStyle") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance, typeDb);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        // Factory param must use fully-qualified name to resolve across namespaces
-        Assert.Contains("TestModule.AlertStyle style", csContent);
     }
 
     [Fact]
@@ -2022,7 +1703,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     }
 
     [Fact]
-    public void EmitOptionalBoundType_Swift_UsesNullablePointer()
+    public void EmitOptionalBoundType_ConnectsNullableManagedClassToSwiftPointer()
     {
         var typeDb = CreateClassTypeDatabase();
         var views = new List<TypeDecl> { CreateViewWithOptionalClassInit("OptAnimView", "animation", "TestModule.AnimationAsset") };
@@ -2031,37 +1712,17 @@ public class SwiftUIBridgeEmitterTests : IDisposable
             NullLogger.Instance, typeDb);
 
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
+        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
         Assert.Contains("_ animationPtr: Swift.UnsafeMutableRawPointer?", swiftContent);
         Assert.Contains("Swift.Unmanaged<AnimationAsset>.fromOpaque($0).takeUnretainedValue()", swiftContent);
-    }
 
-    [Fact]
-    public void EmitOptionalBoundType_CSharp_UsesNullableFactoryParam()
-    {
-        var typeDb = CreateClassTypeDatabase();
-        var views = new List<TypeDecl> { CreateViewWithOptionalClassInit("OptAnimView", "animation", "TestModule.AnimationAsset") };
+        Assert.Contains("@_cdecl(\"SBW_TestModule_OptAnimView_Create\")", swiftContent);
+        Assert.DoesNotContain("BRIDGE TEMPLATE", swiftContent);
 
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance, typeDb);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
         Assert.Contains("AnimationAsset? animation", csContent); // Factory param
         Assert.Contains("IntPtr animation", csContent); // P/Invoke (single IntPtr, no hasValue)
         Assert.Contains("animation?.Payload.DangerousGetHandle() ?? IntPtr.Zero", csContent);
-    }
-
-    [Fact]
-    public void EmitOptionalBoundType_GeneratesFunctionalBridge_NotTemplate()
-    {
-        var typeDb = CreateClassTypeDatabase();
-        var views = new List<TypeDecl> { CreateViewWithOptionalClassInit("OptAnimView", "animation", "TestModule.AnimationAsset") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance, typeDb);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
-        Assert.Contains("@_cdecl(\"SBW_TestModule_OptAnimView_Create\")", swiftContent);
-        Assert.DoesNotContain("BRIDGE TEMPLATE", swiftContent);
     }
 
     #endregion
@@ -2114,7 +1775,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     }
 
     [Fact]
-    public void EmitBoundStruct_Swift_UsesPointeeNotUnmanaged()
+    public void EmitBoundStruct_ConnectsManagedStructToSwiftPointee()
     {
         var typeDb = CreateStructTypeDatabase();
         var views = new List<TypeDecl> { CreateViewWithClassInit("ConfigView", "config", "TestModule.Config") };
@@ -2123,50 +1784,23 @@ public class SwiftUIBridgeEmitterTests : IDisposable
             NullLogger.Instance, typeDb);
 
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
+        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
         Assert.Contains(".pointee", swiftContent);
         Assert.DoesNotContain("Unmanaged<Config>", swiftContent);
-    }
 
-    [Fact]
-    public void EmitBoundStruct_Swift_PassesUnsafeMutableRawPointerToCdecl()
-    {
-        var typeDb = CreateStructTypeDatabase();
-        var views = new List<TypeDecl> { CreateViewWithClassInit("ConfigView", "config", "TestModule.Config") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance, typeDb);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
         Assert.Contains("_ configPtr: Swift.UnsafeMutableRawPointer", swiftContent);
-    }
 
-    [Fact]
-    public void EmitBoundStruct_Swift_GeneratesFunctionalBridge()
-    {
-        var typeDb = CreateStructTypeDatabase();
-        var views = new List<TypeDecl> { CreateViewWithClassInit("ConfigView", "config", "TestModule.Config") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance, typeDb);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
         Assert.Contains("@_cdecl(\"SBW_TestModule_ConfigView_Create\")", swiftContent);
         Assert.DoesNotContain("BRIDGE TEMPLATE", swiftContent);
-    }
 
-    [Fact]
-    public void EmitBoundStruct_Swift_SessionStoresStructField()
-    {
-        var typeDb = CreateStructTypeDatabase();
-        var views = new List<TypeDecl> { CreateViewWithClassInit("ConfigView", "config", "TestModule.Config") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance, typeDb);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
-        // With state binding, BoundStruct goes to State as @Published
         Assert.Contains("@Published var config: Config", swiftContent);
         Assert.Contains("config: state.config", swiftContent);
+
+        Assert.Contains("IntPtr config", csContent);
+
+        Assert.Contains("Config config", csContent);
+        Assert.Contains("config.Payload.DangerousGetHandle()", csContent);
     }
 
     [Fact]
@@ -2182,33 +1816,6 @@ public class SwiftUIBridgeEmitterTests : IDisposable
         Assert.Contains(".pointee", swiftContent);
         Assert.Contains(".map", swiftContent);
         Assert.DoesNotContain("Unmanaged<Config>", swiftContent);
-    }
-
-    [Fact]
-    public void EmitBoundStruct_CSharp_UsesIntPtrPInvoke()
-    {
-        var typeDb = CreateStructTypeDatabase();
-        var views = new List<TypeDecl> { CreateViewWithClassInit("ConfigView", "config", "TestModule.Config") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance, typeDb);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        Assert.Contains("IntPtr config", csContent);
-    }
-
-    [Fact]
-    public void EmitBoundStruct_CSharp_UsesTypedFactoryParam()
-    {
-        var typeDb = CreateStructTypeDatabase();
-        var views = new List<TypeDecl> { CreateViewWithClassInit("ConfigView", "config", "TestModule.Config") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance, typeDb);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        Assert.Contains("Config config", csContent);
-        Assert.Contains("config.Payload.DangerousGetHandle()", csContent);
     }
 
     [Fact]
@@ -2416,7 +2023,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     }
 
     [Fact]
-    public void InitAnalyzer_TypedClosure_StringArg_IsSupported()
+    public void InitAnalyzer_TypedClosure_BridgesStringArgumentAsPointerAndLength()
     {
         var ctor = CreateConstructorWithTypedClosure("callback",
             new NamedTypeSpec("Swift.String"), TupleTypeSpec.Empty);
@@ -2428,6 +2035,11 @@ public class SwiftUIBridgeEmitterTests : IDisposable
         Assert.NotNull(result[0].ClosureArguments);
         Assert.Single(result[0].ClosureArguments!);
         Assert.Equal(BridgeParameterKind.String, result[0].ClosureArguments![0].Kind);
+
+        Assert.NotNull(result);
+        // ABI type should include ptr + Int for length
+        Assert.Contains("Swift.UnsafePointer<Swift.UInt8>?", result[0].SwiftAbiType);
+        Assert.Contains("Int", result[0].SwiftAbiType);
     }
 
     [Fact]
@@ -2459,7 +2071,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     }
 
     [Fact]
-    public void EmitTypedClosure_Swift_GeneratesConventionCCallback()
+    public void EmitTypedClosure_ConnectsSwiftAndManagedCallbacksAndOwnsHandle()
     {
         var views = new List<TypeDecl> { CreateViewWithTypedClosureInit("CbView", "callback",
             new NamedTypeSpec("Swift.Int"), TupleTypeSpec.Empty) };
@@ -2468,25 +2080,33 @@ public class SwiftUIBridgeEmitterTests : IDisposable
             NullLogger.Instance);
 
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
+        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
         Assert.Contains("@convention(c)", swiftContent);
         Assert.Contains("callbackCallback", swiftContent);
         Assert.Contains("callbackUserData", swiftContent);
         Assert.Contains("@_cdecl(\"SBW_TestModule_CbView_Create\")", swiftContent);
-    }
 
-    [Fact]
-    public void EmitTypedClosure_Swift_GeneratesTypedClosureWrapper()
-    {
-        var views = new List<TypeDecl> { CreateViewWithTypedClosureInit("CbView", "callback",
-            new NamedTypeSpec("Swift.Int"), TupleTypeSpec.Empty) };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
-        // Should generate Swift closure with typed arg
         Assert.Contains("arg0: Swift.Int", swiftContent);
         Assert.Contains("cb_callback?", swiftContent);
+
+        Assert.Contains("@_cdecl(\"SBW_TestModule_CbView_Create\")", swiftContent);
+        Assert.DoesNotContain("BRIDGE TEMPLATE", swiftContent);
+
+        Assert.Contains("UnmanagedCallersOnly", csContent);
+        Assert.Contains("CallbackTrampoline", csContent);
+        Assert.Contains("nint arg0", csContent); // Int → nint in trampoline
+        Assert.Contains("Action<nint>", csContent); // Delegate cast type
+
+        Assert.Contains("Action<nint>? callback", csContent);
+
+        Assert.Contains("delegate* unmanaged[Cdecl]<nint, IntPtr, void>", csContent);
+
+        Assert.Contains("unsafe CbViewSession Create(", csContent);
+
+        Assert.Contains("_closureHandles", csContent);
+        Assert.Contains("closureHandles.Add(h)", csContent);
+        Assert.Contains("h.IsAllocated", csContent);
     }
 
     [Fact]
@@ -2504,7 +2124,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     }
 
     [Fact]
-    public void EmitTypedClosure_Swift_ReturnBoolConvertsFromInt32()
+    public void EmitTypedClosure_BoolReturnConvertsThroughInt32BetweenDelegates()
     {
         var views = new List<TypeDecl> { CreateViewWithTypedClosureInit("CbView", "validator",
             new NamedTypeSpec("Swift.Int"), new NamedTypeSpec("Swift.Bool")) };
@@ -2513,8 +2133,16 @@ public class SwiftUIBridgeEmitterTests : IDisposable
             NullLogger.Instance);
 
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
+        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
         Assert.Contains("-> Swift.Bool", swiftContent);
         Assert.Contains("!= 0", swiftContent); // Int32 → Bool conversion
+
+        Assert.Contains("private static int ValidatorTrampoline", csContent); // Bool return → int
+        Assert.Contains("Func<nint, bool>", csContent); // Delegate type
+        Assert.Contains("result ? 1 : 0", csContent); // Bool → int conversion
+
+        Assert.Contains("Func<nint, bool>? validator", csContent);
     }
 
     [Fact]
@@ -2549,119 +2177,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     }
 
     [Fact]
-    public void EmitTypedClosure_CSharp_GeneratesTypedTrampoline()
-    {
-        var views = new List<TypeDecl> { CreateViewWithTypedClosureInit("CbView", "callback",
-            new NamedTypeSpec("Swift.Int"), TupleTypeSpec.Empty) };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        Assert.Contains("UnmanagedCallersOnly", csContent);
-        Assert.Contains("CallbackTrampoline", csContent);
-        Assert.Contains("nint arg0", csContent); // Int → nint in trampoline
-        Assert.Contains("Action<nint>", csContent); // Delegate cast type
-    }
-
-    [Fact]
-    public void EmitTypedClosure_CSharp_ReturnBoolTrampoline()
-    {
-        var views = new List<TypeDecl> { CreateViewWithTypedClosureInit("CbView", "validator",
-            new NamedTypeSpec("Swift.Int"), new NamedTypeSpec("Swift.Bool")) };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        Assert.Contains("private static int ValidatorTrampoline", csContent); // Bool return → int
-        Assert.Contains("Func<nint, bool>", csContent); // Delegate type
-        Assert.Contains("result ? 1 : 0", csContent); // Bool → int conversion
-    }
-
-    [Fact]
-    public void EmitTypedClosure_CSharp_GeneratesActionFactoryParam()
-    {
-        var views = new List<TypeDecl> { CreateViewWithTypedClosureInit("CbView", "callback",
-            new NamedTypeSpec("Swift.Int"), TupleTypeSpec.Empty) };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        Assert.Contains("Action<nint>? callback", csContent);
-    }
-
-    [Fact]
-    public void EmitTypedClosure_CSharp_GeneratesFuncFactoryParam()
-    {
-        var views = new List<TypeDecl> { CreateViewWithTypedClosureInit("CbView", "validator",
-            new NamedTypeSpec("Swift.Int"), new NamedTypeSpec("Swift.Bool")) };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        Assert.Contains("Func<nint, bool>? validator", csContent);
-    }
-
-    [Fact]
-    public void EmitTypedClosure_CSharp_GeneratesTypedFunctionPointer()
-    {
-        var views = new List<TypeDecl> { CreateViewWithTypedClosureInit("CbView", "callback",
-            new NamedTypeSpec("Swift.Int"), TupleTypeSpec.Empty) };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        Assert.Contains("delegate* unmanaged[Cdecl]<nint, IntPtr, void>", csContent);
-    }
-
-    [Fact]
-    public void EmitTypedClosure_CSharp_UnsafeFactory()
-    {
-        var views = new List<TypeDecl> { CreateViewWithTypedClosureInit("CbView", "callback",
-            new NamedTypeSpec("Swift.Int"), TupleTypeSpec.Empty) };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        Assert.Contains("unsafe CbViewSession Create(", csContent);
-    }
-
-    [Fact]
-    public void EmitTypedClosure_CSharp_HasGCHandleCleanup()
-    {
-        var views = new List<TypeDecl> { CreateViewWithTypedClosureInit("CbView", "callback",
-            new NamedTypeSpec("Swift.Int"), TupleTypeSpec.Empty) };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        Assert.Contains("_closureHandles", csContent);
-        Assert.Contains("closureHandles.Add(h)", csContent);
-        Assert.Contains("h.IsAllocated", csContent);
-    }
-
-    [Fact]
-    public void EmitTypedClosure_GeneratesFunctionalBridge_NotTemplate()
-    {
-        var views = new List<TypeDecl> { CreateViewWithTypedClosureInit("CbView", "callback",
-            new NamedTypeSpec("Swift.Int"), TupleTypeSpec.Empty) };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
-        Assert.Contains("@_cdecl(\"SBW_TestModule_CbView_Create\")", swiftContent);
-        Assert.DoesNotContain("BRIDGE TEMPLATE", swiftContent);
-    }
-
-    [Fact]
-    public void EmitTypedClosure_MultipleArgs_Swift_AllArgsInClosure()
+    public void EmitTypedClosure_MultipleArgumentsAppearInBothCallbackSignatures()
     {
         // (Int, Bool) -> Void
         var argsTuple = new TupleTypeSpec(new TypeSpec[]
@@ -2675,24 +2191,11 @@ public class SwiftUIBridgeEmitterTests : IDisposable
             NullLogger.Instance);
 
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
+        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
         Assert.Contains("arg0: Swift.Int", swiftContent);
         Assert.Contains("arg1: Swift.Bool", swiftContent);
-    }
 
-    [Fact]
-    public void EmitTypedClosure_MultipleArgs_CSharp_AllArgsInTrampoline()
-    {
-        var argsTuple = new TupleTypeSpec(new TypeSpec[]
-        {
-            new NamedTypeSpec("Swift.Int"),
-            new NamedTypeSpec("Swift.Bool"),
-        });
-        var views = new List<TypeDecl> { CreateViewWithTypedClosureInit("CbView", "handler", argsTuple, TupleTypeSpec.Empty) };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
         Assert.Contains("nint arg0", csContent);
         Assert.Contains("int arg1", csContent); // Bool → int
         Assert.Contains("Action<nint, bool>", csContent);
@@ -4210,7 +3713,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     #region Data-Driven Async Emission
 
     [Fact]
-    public void DataDrivenSwift_AsyncServiceView_EmitsCdeclCreate()
+    public void DataDrivenAsyncServiceView_GeneratesMatchingSwiftAndManagedCreate()
     {
         // Build: AsyncService(key: String) async throws → AsyncServiceView(service: AsyncService)
         var moduleDecl = CreateInferenceModuleDecl("TestModule");
@@ -4229,6 +3732,10 @@ public class SwiftUIBridgeEmitterTests : IDisposable
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
 
         // @_cdecl signature present
+        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
+        // CreateAsync factory with string parameter
+
         Assert.Contains("@_cdecl(\"SBW_TestModule_AsyncServiceView_Create\")", swiftContent);
         // String parameter pair
         Assert.Contains("keyPtr: Swift.UnsafePointer<Swift.UInt8>?", swiftContent);
@@ -4247,10 +3754,24 @@ public class SwiftUIBridgeEmitterTests : IDisposable
         Assert.Contains("let rootView = AsyncServiceView(service: service)", swiftContent);
         // Session receives pre-built hosting controller
         Assert.Contains("hostingController: hc", swiftContent);
+
+        Assert.Contains("CreateAsync(string key)", csContent);
+        // NativeMethods with P/Invoke
+        Assert.Contains("AsyncServiceViewBridgeNativeMethods", csContent);
+        Assert.Contains("EntryPoint = \"SBW_TestModule_AsyncServiceView_Create\"", csContent);
+        // TaskCompletionSource
+        Assert.Contains("TaskCompletionSource<AsyncServiceViewSession>", csContent);
+        // OnReady + OnError trampolines
+        Assert.Contains("OnReadyTrampoline", csContent);
+        Assert.Contains("OnErrorTrampoline", csContent);
+        // No result callback (data-driven never has it)
+        Assert.DoesNotContain("OnResultTrampoline", csContent);
+        // String encoding in C#
+        Assert.Contains("Encoding.UTF8.GetBytes(key", csContent);
     }
 
     [Fact]
-    public void DataDrivenSwift_DeepChainView_EmitsMultiStepChain()
+    public void DataDrivenDeepChainView_EmitsChainAndManagedParameters()
     {
         // Build: AsyncService(key: String) async throws → Processor(service: AsyncService, mode: Int32) → DeepChainView(processor: Processor)
         var moduleDecl = CreateInferenceModuleDecl("TestModule");
@@ -4276,6 +3797,10 @@ public class SwiftUIBridgeEmitterTests : IDisposable
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
 
         // Two chain steps: AsyncService first, then Processor
+        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
+        // P/Invoke has both flattened params
+
         Assert.Contains("let service = try await AsyncService(key: key)", swiftContent);
         Assert.Contains("let processor = Processor(service: service, mode: mode)", swiftContent);
         // Session has two fields
@@ -4284,41 +3809,11 @@ public class SwiftUIBridgeEmitterTests : IDisposable
         // Flattened params: key + mode
         Assert.Contains("keyPtr: Swift.UnsafePointer<Swift.UInt8>?", swiftContent);
         Assert.Contains("mode: Swift.Int32", swiftContent);
-    }
 
-    [Fact]
-    public void DataDrivenCSharp_AsyncServiceView_EmitsCreateAsync()
-    {
-        // Same setup as Swift test
-        var moduleDecl = CreateInferenceModuleDecl("TestModule");
-        var asyncService = CreateClassTypeDecl("AsyncService", "TestModule");
-        asyncService.Methods.Add(CreateAsyncThrowsCtor("key", "Swift.String"));
-        moduleDecl.Types.Add(asyncService);
-
-        var view = CreateViewStructWithNoConstructor("AsyncServiceView");
-        view.Methods.Add(CreateCtorWithNamedParam("service", "TestModule.AsyncService"));
-        moduleDecl.Types.Add(view);
-
-        var views = new List<TypeDecl> { view };
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance, moduleDecl: moduleDecl);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-
-        // CreateAsync factory with string parameter
-        Assert.Contains("CreateAsync(string key)", csContent);
-        // NativeMethods with P/Invoke
-        Assert.Contains("AsyncServiceViewBridgeNativeMethods", csContent);
-        Assert.Contains("EntryPoint = \"SBW_TestModule_AsyncServiceView_Create\"", csContent);
-        // TaskCompletionSource
-        Assert.Contains("TaskCompletionSource<AsyncServiceViewSession>", csContent);
-        // OnReady + OnError trampolines
-        Assert.Contains("OnReadyTrampoline", csContent);
-        Assert.Contains("OnErrorTrampoline", csContent);
-        // No result callback (data-driven never has it)
-        Assert.DoesNotContain("OnResultTrampoline", csContent);
-        // String encoding in C#
-        Assert.Contains("Encoding.UTF8.GetBytes(key", csContent);
+        Assert.Contains("IntPtr keyPtr", csContent);
+        Assert.Contains("int mode", csContent);
+        // CreateAsync factory
+        Assert.Contains("CreateAsync(string key, int mode)", csContent);
     }
 
     [Fact]
@@ -4406,38 +3901,6 @@ public class SwiftUIBridgeEmitterTests : IDisposable
         Assert.Contains("let service: AsyncService", swiftContent);
         Assert.DoesNotContain("let count: Int32", swiftContent);
         Assert.DoesNotContain("let enabled: Bool", swiftContent);
-    }
-
-    [Fact]
-    public void DataDrivenCSharp_DeepChain_HasBothParams()
-    {
-        // Same setup as DeepChain Swift test
-        var moduleDecl = CreateInferenceModuleDecl("TestModule");
-        var asyncService = CreateClassTypeDecl("AsyncService", "TestModule");
-        asyncService.Methods.Add(CreateAsyncThrowsCtor("key", "Swift.String"));
-        moduleDecl.Types.Add(asyncService);
-
-        var processor = CreateClassTypeDecl("Processor", "TestModule");
-        processor.Methods.Add(CreateCtorWithTwoParams(
-            "service", "TestModule.AsyncService",
-            "mode", "Swift.Int32"));
-        moduleDecl.Types.Add(processor);
-
-        var view = CreateViewStructWithNoConstructor("DeepChainView");
-        view.Methods.Add(CreateCtorWithNamedParam("processor", "TestModule.Processor"));
-        moduleDecl.Types.Add(view);
-
-        var views = new List<TypeDecl> { view };
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance, moduleDecl: moduleDecl);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-
-        // P/Invoke has both flattened params
-        Assert.Contains("IntPtr keyPtr", csContent);
-        Assert.Contains("int mode", csContent);
-        // CreateAsync factory
-        Assert.Contains("CreateAsync(string key, int mode)", csContent);
     }
 
     #endregion
@@ -4610,7 +4073,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     }
 
     [Fact]
-    public void DataDrivenSwift_CrossModule_EmitsBoundTypeParam()
+    public void DataDrivenCrossModuleView_GeneratesBoundTypeParameterOnBothSides()
     {
         // End-to-end: cross-module BoundType param appears in Swift bridge
         var moduleDecl = CreateInferenceModuleDecl("TestModule");
@@ -4646,6 +4109,10 @@ public class SwiftUIBridgeEmitterTests : IDisposable
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
 
         // Extra import for cross-module type
+        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
+        // P/Invoke has IntPtr for the cross-module type
+
         Assert.Contains("import OtherModule", swiftContent);
         // BoundType param in Create function uses Ptr suffix
         Assert.Contains("sdkPtr: Swift.UnsafeMutableRawPointer", swiftContent);
@@ -4656,45 +4123,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
         Assert.Contains("Null pointer passed for required object parameter", swiftContent);
         // Chain step uses the typed variable
         Assert.Contains("let service = try await AsyncService(sdk: sdk, key: key)", swiftContent);
-    }
 
-    [Fact]
-    public void DataDrivenCSharp_CrossModule_EmitsBoundTypeParam()
-    {
-        // End-to-end: cross-module BoundType param appears in C# bridge
-        var moduleDecl = CreateInferenceModuleDecl("TestModule");
-
-        var asyncService = CreateClassTypeDecl("AsyncService", "TestModule");
-        asyncService.Methods.Add(CreateCtorWithTwoParams(
-            "sdk", "OtherModule.ExternalSdk",
-            "key", "Swift.String"));
-        asyncService.Methods[0].IsAsync = true;
-        asyncService.Methods[0].Throws = true;
-        moduleDecl.Types.Add(asyncService);
-
-        var view = CreateViewStructWithNoConstructor("CrossModuleBridgeView");
-        view.Methods.Add(CreateCtorWithNamedParam("service", "TestModule.AsyncService"));
-        moduleDecl.Types.Add(view);
-
-        var typeDb = new BridgeTestTypeDatabase(new Dictionary<string, TypeRecord>
-        {
-            ["OtherModule.ExternalSdk"] = new TypeRecord
-            {
-                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("OtherModule.ExternalSdk"),
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("Swift.OtherModule", "ExternalSdk"),
-                MetadataAccessor = "$s11OtherModuleExternalSdkMa",
-                Flags = TypeRecordFlags.RequiresMemoryManagement,
-                Kind = TypeRecordKind.Class,
-            },
-        });
-
-        var views = new List<TypeDecl> { view };
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance, typeDatabase: typeDb, moduleDecl: moduleDecl);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-
-        // P/Invoke has IntPtr for the cross-module type
         Assert.Contains("IntPtr sdk", csContent);
         // CreateAsync factory has IntPtr parameter
         Assert.Contains("CreateAsync(IntPtr sdk, string key)", csContent);
@@ -5361,19 +4790,6 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     #region Closure String/Class Args + Optional<String/Closure>
 
     [Fact]
-    public void InitAnalyzer_TypedClosure_StringArg_AbiHasPtrAndLen()
-    {
-        var ctor = CreateConstructorWithTypedClosure("callback",
-            new NamedTypeSpec("Swift.String"), TupleTypeSpec.Empty);
-        var result = SwiftUIBridgeEmitter.AnalyzeInitParameters(ctor);
-
-        Assert.NotNull(result);
-        // ABI type should include ptr + Int for length
-        Assert.Contains("Swift.UnsafePointer<Swift.UInt8>?", result[0].SwiftAbiType);
-        Assert.Contains("Int", result[0].SwiftAbiType);
-    }
-
-    [Fact]
     public void InitAnalyzer_TypedClosure_ClassArg_IsSupported_WithTypeDatabase()
     {
         var typeDb = CreateClassTypeDatabase();
@@ -5433,7 +4849,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     }
 
     [Fact]
-    public void InitAnalyzer_TypedClosure_StringReturn_IsSupported()
+    public void InitAnalyzer_TypedClosure_BridgesStringReturnWithLengthOutParam()
     {
         var ctor = CreateConstructorWithTypedClosure("transformer",
             new NamedTypeSpec("Swift.Int32"), new NamedTypeSpec("Swift.String"));
@@ -5444,14 +4860,6 @@ public class SwiftUIBridgeEmitterTests : IDisposable
         Assert.Equal(BridgeParameterKind.TypedClosure, result[0].Kind);
         Assert.NotNull(result[0].ClosureReturn);
         Assert.Equal(BridgeParameterKind.String, result[0].ClosureReturn!.Kind);
-    }
-
-    [Fact]
-    public void InitAnalyzer_TypedClosure_StringReturn_AbiHasRetLenOutParam()
-    {
-        var ctor = CreateConstructorWithTypedClosure("transformer",
-            new NamedTypeSpec("Swift.Int32"), new NamedTypeSpec("Swift.String"));
-        var result = SwiftUIBridgeEmitter.AnalyzeInitParameters(ctor);
 
         Assert.NotNull(result);
         // ABI should include retLen out-parameter and UnsafePointer return
@@ -5542,7 +4950,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     }
 
     [Fact]
-    public void EmitStringClosureArg_Swift_ContainsUtf8Encoding()
+    public void EmitStringClosureArg_SwiftEncodesUtf8AndManagedDelegateDecodesIt()
     {
         var views = new List<TypeDecl> { CreateViewWithTypedClosureInit("CbView", "callback",
             new NamedTypeSpec("Swift.String"), TupleTypeSpec.Empty) };
@@ -5551,53 +4959,22 @@ public class SwiftUIBridgeEmitterTests : IDisposable
             NullLogger.Instance);
 
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
+        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
         Assert.Contains("Array(arg0.utf8)", swiftContent);
         Assert.Contains("withUnsafeBufferPointer", swiftContent);
-    }
 
-    [Fact]
-    public void EmitStringClosureArg_CSharp_TrampolineDecodesUtf8()
-    {
-        var views = new List<TypeDecl> { CreateViewWithTypedClosureInit("CbView", "callback",
-            new NamedTypeSpec("Swift.String"), TupleTypeSpec.Empty) };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
         Assert.Contains("Encoding.UTF8.GetString", csContent);
         Assert.Contains("arg0Ptr", csContent);
         Assert.Contains("arg0Len", csContent);
-    }
 
-    [Fact]
-    public void EmitStringClosureArg_CSharp_FnPtrHasPtrAndLen()
-    {
-        var views = new List<TypeDecl> { CreateViewWithTypedClosureInit("CbView", "callback",
-            new NamedTypeSpec("Swift.String"), TupleTypeSpec.Empty) };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
         Assert.Contains("delegate* unmanaged[Cdecl]<IntPtr, nint, IntPtr, void>", csContent);
-    }
 
-    [Fact]
-    public void EmitStringClosureArg_CSharp_DelegateUsesString()
-    {
-        var views = new List<TypeDecl> { CreateViewWithTypedClosureInit("CbView", "callback",
-            new NamedTypeSpec("Swift.String"), TupleTypeSpec.Empty) };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
         Assert.Contains("Action<string>", csContent);
     }
 
     [Fact]
-    public void EmitStringClosureWithReturn_Swift_HasReturnType()
+    public void EmitStringClosureWithReturn_EmitsMatchingSwiftAndManagedDelegate()
     {
         var views = new List<TypeDecl> { CreateViewWithTypedClosureInit("CbView", "validator",
             new NamedTypeSpec("Swift.String"), new NamedTypeSpec("Swift.Int32")) };
@@ -5607,28 +4984,19 @@ public class SwiftUIBridgeEmitterTests : IDisposable
 
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
         // Closure should have return type annotation and return expression
+        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
         Assert.Contains("-> Swift.Int32 in", swiftContent);
         Assert.Contains("return cb_validator", swiftContent);
         Assert.Contains("?? 0", swiftContent);
         // Each withUnsafeBufferPointer must have `return` prefix for non-void closures
         Assert.Contains("return arg0Bytes.withUnsafeBufferPointer", swiftContent);
-    }
 
-    [Fact]
-    public void EmitStringClosureWithReturn_CSharp_HasFuncDelegate()
-    {
-        var views = new List<TypeDecl> { CreateViewWithTypedClosureInit("CbView", "validator",
-            new NamedTypeSpec("Swift.String"), new NamedTypeSpec("Swift.Int32")) };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
         Assert.Contains("Func<string, int>", csContent);
     }
 
     [Fact]
-    public void EmitClassClosureArg_Swift_UsesUnmanagedPassRetained()
+    public void EmitClassClosureArg_RetainsSwiftClassForTypedManagedDelegate()
     {
         var typeDb = CreateClassTypeDatabase();
         var views = new List<TypeDecl> { CreateViewWithTypedClosureInit("CbView", "onModel",
@@ -5638,7 +5006,11 @@ public class SwiftUIBridgeEmitterTests : IDisposable
             NullLogger.Instance, typeDb);
 
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
+        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
         Assert.Contains("Unmanaged.passRetained(arg0).toOpaque()", swiftContent);
+
+        Assert.Contains("Action<TestModule.AnimationAsset>", csContent);
     }
 
     [Fact]
@@ -5663,26 +5035,12 @@ public class SwiftUIBridgeEmitterTests : IDisposable
         Assert.Contains("SwiftMarshal.MarshalFromSwift", csContent);
     }
 
-    [Fact]
-    public void EmitClassClosureArg_CSharp_DelegateUsesTypedClassName()
-    {
-        var typeDb = CreateClassTypeDatabase();
-        var views = new List<TypeDecl> { CreateViewWithTypedClosureInit("CbView", "onModel",
-            new NamedTypeSpec("TestModule.AnimationAsset"), TupleTypeSpec.Empty) };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance, typeDb);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        Assert.Contains("Action<TestModule.AnimationAsset>", csContent);
-    }
-
     #endregion
 
     #region Closure Non-Primitive Returns
 
     [Fact]
-    public void EmitStringReturnClosure_Swift_HasRetLenOutParameter()
+    public void EmitStringReturnClosure_AllocatesManagedBytesAndDecodesInSwift()
     {
         var views = new List<TypeDecl> { CreateViewWithTypedClosureInit("CbView", "transformer",
             new NamedTypeSpec("Swift.Int32"), new NamedTypeSpec("Swift.String")) };
@@ -5691,86 +5049,30 @@ public class SwiftUIBridgeEmitterTests : IDisposable
             NullLogger.Instance);
 
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
+        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
         Assert.Contains("Swift.UnsafeMutablePointer<Swift.Int>", swiftContent);
         Assert.Contains("Swift.UnsafePointer<Swift.UInt8>?", swiftContent);
-    }
 
-    [Fact]
-    public void EmitStringReturnClosure_Swift_DecodesReturnedBuffer()
-    {
-        var views = new List<TypeDecl> { CreateViewWithTypedClosureInit("CbView", "transformer",
-            new NamedTypeSpec("Swift.Int32"), new NamedTypeSpec("Swift.String")) };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
-        // Swift decodes the returned UTF-8 buffer
         Assert.Contains("var retLen: Swift.Int = 0", swiftContent);
         Assert.Contains("Swift.withUnsafeMutablePointer(to: &retLen)", swiftContent);
         Assert.Contains("retPtr?.deallocate()", swiftContent);
         Assert.Contains("Swift.UnsafeBufferPointer(start: retBuf, count: retLen)", swiftContent);
-    }
 
-    [Fact]
-    public void EmitStringReturnClosure_CSharp_HasNativeMemoryAlloc()
-    {
-        var views = new List<TypeDecl> { CreateViewWithTypedClosureInit("CbView", "transformer",
-            new NamedTypeSpec("Swift.Int32"), new NamedTypeSpec("Swift.String")) };
+        Assert.Contains("@_cdecl(\"SBW_TestModule_CbView_Create\")", swiftContent);
+        Assert.DoesNotContain("BRIDGE TEMPLATE", swiftContent);
 
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
         Assert.Contains("NativeMemory.Alloc", csContent);
         Assert.Contains("Encoding.UTF8.GetBytes(result", csContent);
         Assert.Contains("retLenPtr", csContent);
-    }
 
-    [Fact]
-    public void EmitStringReturnClosure_CSharp_HasFuncStringDelegate()
-    {
-        var views = new List<TypeDecl> { CreateViewWithTypedClosureInit("CbView", "transformer",
-            new NamedTypeSpec("Swift.Int32"), new NamedTypeSpec("Swift.String")) };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
         Assert.Contains("Func<int, string?>", csContent);
-    }
 
-    [Fact]
-    public void EmitStringReturnClosure_CSharp_FnPtrHasRetLenParam()
-    {
-        var views = new List<TypeDecl> { CreateViewWithTypedClosureInit("CbView", "transformer",
-            new NamedTypeSpec("Swift.Int32"), new NamedTypeSpec("Swift.String")) };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        // fn ptr type should have extra IntPtr for retLenPtr: <int, IntPtr, IntPtr, IntPtr>
-        // args: int (arg0), IntPtr (retLenPtr), IntPtr (userData), IntPtr (return)
         Assert.Contains("delegate* unmanaged[Cdecl]<int, IntPtr, IntPtr, IntPtr>", csContent);
     }
 
     [Fact]
-    public void EmitStringReturnClosure_GeneratesFunctionalBridge()
-    {
-        var views = new List<TypeDecl> { CreateViewWithTypedClosureInit("CbView", "transformer",
-            new NamedTypeSpec("Swift.Int32"), new NamedTypeSpec("Swift.String")) };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
-        Assert.Contains("@_cdecl(\"SBW_TestModule_CbView_Create\")", swiftContent);
-        Assert.DoesNotContain("BRIDGE TEMPLATE", swiftContent);
-    }
-
-    [Fact]
-    public void EmitClassReturnClosure_Swift_UsesUnmanagedTakeRetainedValue()
+    public void EmitClassReturnClosure_ManagedRetainsResultAndSwiftAdoptsIt()
     {
         var typeDb = CreateClassTypeDatabase();
         var views = new List<TypeDecl> { CreateViewWithTypedClosureInit("CbView", "factory",
@@ -5780,102 +5082,31 @@ public class SwiftUIBridgeEmitterTests : IDisposable
             NullLogger.Instance, typeDb);
 
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
+        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
         Assert.Contains("Unmanaged<AnimationAsset>.fromOpaque(retPtr).takeRetainedValue()", swiftContent);
-    }
 
-    [Fact]
-    public void EmitClassReturnClosure_Swift_HasNullGuard()
-    {
-        var typeDb = CreateClassTypeDatabase();
-        var views = new List<TypeDecl> { CreateViewWithTypedClosureInit("CbView", "factory",
-            new NamedTypeSpec("Swift.Int32"), new NamedTypeSpec("TestModule.AnimationAsset")) };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance, typeDb);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
         Assert.Contains("guard let retPtr", swiftContent);
         Assert.Contains("fatalError", swiftContent);
-    }
 
-    [Fact]
-    public void EmitClassReturnClosure_CSharp_UsesArcRetain()
-    {
-        var typeDb = CreateClassTypeDatabase();
-        var views = new List<TypeDecl> { CreateViewWithTypedClosureInit("CbView", "factory",
-            new NamedTypeSpec("Swift.Int32"), new NamedTypeSpec("TestModule.AnimationAsset")) };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance, typeDb);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        Assert.Contains("Arc.Retain(ptr)", csContent);
-        Assert.Contains("Payload.DangerousGetHandle()", csContent);
-    }
-
-    [Fact]
-    public void EmitClassReturnClosure_CSharp_HasFuncClassDelegate()
-    {
-        var typeDb = CreateClassTypeDatabase();
-        var views = new List<TypeDecl> { CreateViewWithTypedClosureInit("CbView", "factory",
-            new NamedTypeSpec("Swift.Int32"), new NamedTypeSpec("TestModule.AnimationAsset")) };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance, typeDb);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        Assert.Contains("Func<int, TestModule.AnimationAsset>", csContent);
-    }
-
-    [Fact]
-    public void EmitClassReturnClosure_CSharp_SpellsSwiftRuntimeFromGlobal()
-    {
-        var typeDb = CreateClassTypeDatabase();
-        var views = new List<TypeDecl> { CreateViewWithTypedClosureInit("CbView", "factory",
-            new NamedTypeSpec("Swift.Int32"), new NamedTypeSpec("TestModule.AnimationAsset")) };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance, typeDb);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        Assert.Contains("global::Swift.Runtime.", csContent);
-        Assert.DoesNotContain("using Swift.Runtime;", csContent);
-    }
-
-    [Fact]
-    public void EmitClassReturnClosure_GeneratesFunctionalBridge()
-    {
-        var typeDb = CreateClassTypeDatabase();
-        var views = new List<TypeDecl> { CreateViewWithTypedClosureInit("CbView", "factory",
-            new NamedTypeSpec("Swift.Int32"), new NamedTypeSpec("TestModule.AnimationAsset")) };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance, typeDb);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
         Assert.Contains("@_cdecl(\"SBW_TestModule_CbView_Create\")", swiftContent);
         Assert.DoesNotContain("BRIDGE TEMPLATE", swiftContent);
-    }
 
-    [Fact]
-    public void EmitClassReturnClosure_Swift_AbiHasNullableReturnPointer()
-    {
-        var typeDb = CreateClassTypeDatabase();
-        var views = new List<TypeDecl> { CreateViewWithTypedClosureInit("CbView", "factory",
-            new NamedTypeSpec("Swift.Int32"), new NamedTypeSpec("TestModule.AnimationAsset")) };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance, typeDb);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
-        // ABI return type should be nullable to handle nil from C#
         Assert.Contains("UnsafeMutableRawPointer?)", swiftContent);
+
+        Assert.Contains("Arc.Retain(ptr)", csContent);
+        Assert.Contains("Payload.DangerousGetHandle()", csContent);
+
+        Assert.Contains("Func<int, TestModule.AnimationAsset>", csContent);
+
+        Assert.Contains("global::Swift.Runtime.", csContent);
+        Assert.DoesNotContain("using Swift.Runtime;", csContent);
     }
 
     #endregion
 
     [Fact]
-    public void EmitOptionalString_Swift_HasNilCheckBranching()
+    public void EmitOptionalString_TransfersNullableStringAsPointerAndLength()
     {
         var views = new List<TypeDecl> { CreateViewWithOptionalPrimitiveInit("OptView", "title", "Swift.String") };
 
@@ -5883,86 +5114,28 @@ public class SwiftUIBridgeEmitterTests : IDisposable
             NullLogger.Instance);
 
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
+        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
         Assert.Contains("titlePtr == nil", swiftContent);
         // With state binding, optional string conversion uses "Converted" suffix
         Assert.Contains("titleConverted = nil", swiftContent);
         Assert.Contains("title: titleConverted", swiftContent);
-    }
 
-    [Fact]
-    public void EmitOptionalString_CSharp_HasNullableStringParam()
-    {
-        var views = new List<TypeDecl> { CreateViewWithOptionalPrimitiveInit("OptView", "title", "Swift.String") };
+        Assert.Contains("@_cdecl(\"SBW_TestModule_OptView_Create\")", swiftContent);
+        Assert.DoesNotContain("BRIDGE TEMPLATE", swiftContent);
 
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
+        Assert.Contains("_ titlePtr: Swift.UnsafePointer<Swift.UInt8>?", swiftContent);
+        Assert.Contains("_ titleLen: Swift.Int", swiftContent);
 
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
         Assert.Contains("string? title", csContent);
         Assert.Contains("titlePtr", csContent);
         Assert.Contains("titleLen", csContent);
-    }
 
-    [Fact]
-    public void EmitOptionalString_CSharp_HasNullHandling()
-    {
-        var views = new List<TypeDecl> { CreateViewWithOptionalPrimitiveInit("OptView", "title", "Swift.String") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
         Assert.Contains("title == null ? IntPtr.Zero", csContent);
-    }
 
-    [Fact]
-    public void EmitOptionalString_GeneratesFunctionalBridge_NotTemplate()
-    {
-        var views = new List<TypeDecl> { CreateViewWithOptionalPrimitiveInit("OptView", "title", "Swift.String") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
-        Assert.Contains("@_cdecl(\"SBW_TestModule_OptView_Create\")", swiftContent);
-        Assert.DoesNotContain("BRIDGE TEMPLATE", swiftContent);
-    }
-
-    [Fact]
-    public void EmitOptionalString_Swift_CreateParamsHavePtrAndLen()
-    {
-        var views = new List<TypeDecl> { CreateViewWithOptionalPrimitiveInit("OptView", "title", "Swift.String") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
-        Assert.Contains("_ titlePtr: Swift.UnsafePointer<Swift.UInt8>?", swiftContent);
-        Assert.Contains("_ titleLen: Swift.Int", swiftContent);
-    }
-
-    [Fact]
-    public void EmitOptionalString_CSharp_PInvokeHasPtrAndLen()
-    {
-        var views = new List<TypeDecl> { CreateViewWithOptionalPrimitiveInit("OptView", "title", "Swift.String") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
         Assert.Contains("IntPtr titlePtr", csContent);
         Assert.Contains("nint titleLen", csContent);
-    }
 
-    [Fact]
-    public void EmitOptionalString_CSharp_DefaultValueIsNull()
-    {
-        var views = new List<TypeDecl> { CreateViewWithOptionalPrimitiveInit("OptView", "title", "Swift.String") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
         Assert.Contains("string? title = null", csContent);
     }
 
@@ -6724,7 +5897,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     }
 
     [Fact]
-    public void GenericViewBridge_SwiftOutput_HasConcreteTypeArgs()
+    public void GenericViewBridge_SwiftUsesConcreteTypeArgumentsAndBridgesOtherParameters()
     {
         var view = CreateGenericViewWithViewConstraint("GenericPlaceholderView");
         var views = new List<TypeDecl> { view };
@@ -6734,7 +5907,14 @@ public class SwiftUIBridgeEmitterTests : IDisposable
 
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
         // With state binding (title: String is updatable), the hosted view is the Wrapper
+
         Assert.Contains("UIHostingController<SBW_TestModule_GenericPlaceholderView_Wrapper>", swiftContent);
+
+        Assert.Contains("title:", swiftContent);
+        // C# side should have the title parameter (String → string? in C#)
+        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+        Assert.Contains("string?", csContent);
+        Assert.Contains("title", csContent);
     }
 
     [Fact]
@@ -6748,24 +5928,6 @@ public class SwiftUIBridgeEmitterTests : IDisposable
 
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
         Assert.Contains("content: { EmptyView() }", swiftContent);
-    }
-
-    [Fact]
-    public void GenericViewBridge_NonClosureParamsBridgedNormally()
-    {
-        var view = CreateGenericViewWithViewConstraint("GenericPlaceholderView");
-        var views = new List<TypeDecl> { view };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
-        // title param is a String, should be bridged normally
-        Assert.Contains("title:", swiftContent);
-        // C# side should have the title parameter (String → string? in C#)
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        Assert.Contains("string?", csContent);
-        Assert.Contains("title", csContent);
     }
 
     [Fact]
@@ -6938,20 +6100,6 @@ public class SwiftUIBridgeEmitterTests : IDisposable
 
         Assert.Equal(ViewInitClassification.Unsupported, info.Classification);
         Assert.Contains("No bridgeable constructor", info.UnsupportedReason);
-    }
-
-    [Fact]
-    public void AnalyzeInitParameters_BackwardCompatible_NoGenericAnalysis()
-    {
-        // Existing 2-param overload should still work
-        var ctor = CreateConstructorWithPrimitive("count", "Swift.Int");
-
-        var result = SwiftUIBridgeEmitter.AnalyzeInitParameters(ctor);
-
-        Assert.NotNull(result);
-        Assert.Single(result);
-        Assert.Equal("count", result[0].Name);
-        Assert.Equal(BridgeParameterKind.Primitive, result[0].Kind);
     }
 
     [Fact]
@@ -7311,7 +6459,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     #region Two-Way State Binding
 
     [Fact]
-    public void StateBinding_Swift_EmitsStateClass_ForUpdatableParams()
+    public void StateBinding_ManagedObservationsUpdateSwiftViewState()
     {
         var views = new List<TypeDecl> { CreateViewWithPrimitiveAndStringInit("CounterView", "count", "Swift.Int32", "label") };
 
@@ -7319,103 +6467,64 @@ public class SwiftUIBridgeEmitterTests : IDisposable
             NullLogger.Instance);
 
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
+        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
         Assert.Contains("final class SBW_TestModule_CounterView_State: ObservableObject", swiftContent);
         Assert.Contains("@Published var count: Swift.Int32", swiftContent);
         Assert.Contains("@Published var label: Swift.String", swiftContent);
-    }
 
-    [Fact]
-    public void StateBinding_Swift_EmitsWrapperView_WithObservedObject()
-    {
-        var views = new List<TypeDecl> { CreateViewWithPrimitiveAndStringInit("CounterView", "count", "Swift.Int32", "label") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
         Assert.Contains("struct SBW_TestModule_CounterView_Wrapper: View", swiftContent);
         Assert.Contains("@ObservedObject var state: SBW_TestModule_CounterView_State", swiftContent);
-    }
 
-    [Fact]
-    public void StateBinding_Swift_WrapperBody_UsesStateProperties()
-    {
-        var views = new List<TypeDecl> { CreateViewWithPrimitiveAndStringInit("CounterView", "count", "Swift.Int32", "label") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
         Assert.Contains("CounterView(count: state.count, label: state.label)", swiftContent);
-    }
 
-    [Fact]
-    public void StateBinding_Swift_SessionHoldsState()
-    {
-        var views = new List<TypeDecl> { CreateViewWithPrimitiveAndStringInit("CounterView", "count", "Swift.Int32", "label") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
         Assert.Contains("let state: SBW_TestModule_CounterView_State", swiftContent);
         Assert.Contains("UIHostingController<SBW_TestModule_CounterView_Wrapper>", swiftContent);
-    }
 
-    [Fact]
-    public void StateBinding_Swift_EmitsUpdateFunctions()
-    {
-        var views = new List<TypeDecl> { CreateViewWithPrimitiveAndStringInit("CounterView", "count", "Swift.Int32", "label") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
         Assert.Contains("@_cdecl(\"SBW_TestModule_CounterView_UpdateCount\")", swiftContent);
         Assert.Contains("@_cdecl(\"SBW_TestModule_CounterView_UpdateLabel\")", swiftContent);
         Assert.Contains("session.state.count = newValue", swiftContent);
-    }
 
-    [Fact]
-    public void StateBinding_Swift_UpdateStringFunction_DecodesUtf8()
-    {
-        var views = new List<TypeDecl> { CreateViewWithPrimitiveAndStringInit("CounterView", "count", "Swift.Int32", "label") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
         Assert.Contains("session.state.label = Swift.String(bytes:", swiftContent);
-    }
 
-    [Fact]
-    public void StateBinding_CSharp_EmitsUpdatePInvoke()
-    {
-        var views = new List<TypeDecl> { CreateViewWithPrimitiveAndStringInit("CounterView", "count", "Swift.Int32", "label") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
         Assert.Contains("SBW_TestModule_CounterView_UpdateCount", csContent);
         Assert.Contains("SBW_TestModule_CounterView_UpdateLabel", csContent);
-    }
 
-    [Fact]
-    public void StateBinding_CSharp_EmitsUpdateMethods()
-    {
-        var views = new List<TypeDecl> { CreateViewWithPrimitiveAndStringInit("CounterView", "count", "Swift.Int32", "label") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
         Assert.Contains("public void UpdateCount(int newValue)", csContent);
         Assert.Contains("public unsafe void UpdateLabel(string? newValue)", csContent);
+
+        Assert.Contains("public void BindTo<", csContent);
+        Assert.Contains("DynamicallyAccessedMembers", csContent);
+        Assert.Contains("PublicProperties", csContent);
+        // The namespace-qualified spelling the emitter actually writes: the bridge shares a
+        // namespace with the bound module's types, so a Swift type projected as `System` would
+        // otherwise capture the root identifier of this constraint.
+        Assert.Contains("where T : global::System.ComponentModel.INotifyPropertyChanged", csContent);
+
+        Assert.Contains("public void Unbind()", csContent);
+
+        Assert.Contains("OnBoundPropertyChanged", csContent);
+        Assert.Contains("PropertyChangedEventArgs", csContent);
+
+        Assert.Contains("viewModel.GetType().GetProperty(\"Count\")", csContent);
+        Assert.Contains("viewModel.GetType().GetProperty(\"Label\")", csContent);
+        Assert.Contains("UpdateCount(", csContent);
+        Assert.Contains("UpdateLabel(", csContent);
+
+        Assert.Contains("Unbind();", csContent);
+
+        Assert.Contains("string.IsNullOrEmpty(e.PropertyName)", csContent);
+        Assert.Contains("foreach (var kvp in _propertyDispatchers) kvp.Value()", csContent);
+
+        Assert.Contains("viewModel.GetType().GetProperty(", csContent);
+        // Handler has zero reflection — dispatchers are pre-built closures
+        Assert.DoesNotContain("sender.GetType()", csContent);
+        // Scoped IL2075 pragma around BindTo property resolution (known .NET trimming gap)
+        Assert.Contains("#pragma warning disable IL2075", csContent);
     }
 
     [Fact]
-    public void StateBinding_ClosuresExcluded_FromUpdates()
+    public void StateBinding_MixedViewKeepsCallbacksOutsideObservableState()
     {
         // Mixed view: title + isEnabled (updatable) + onTap (closure, NOT updatable)
         var views = new List<TypeDecl> { CreateViewWithMixedUpdatableInit("MixedView") };
@@ -7424,25 +6533,22 @@ public class SwiftUIBridgeEmitterTests : IDisposable
             NullLogger.Instance);
 
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
-        // onTap should NOT have an Update function
+        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
+        // Only title and isEnabled participate in state updates. The callback stays outside state.
         Assert.DoesNotContain("UpdateOnTap", swiftContent);
-        // But title and isEnabled should
         Assert.Contains("@_cdecl(\"SBW_TestModule_MixedView_UpdateTitle\")", swiftContent);
         Assert.Contains("@_cdecl(\"SBW_TestModule_MixedView_UpdateIsEnabled\")", swiftContent);
-    }
 
-    [Fact]
-    public void StateBinding_ClosureOnWrapper_NotOnState()
-    {
-        var views = new List<TypeDecl> { CreateViewWithMixedUpdatableInit("MixedView") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
-        // Closure is on Wrapper as let, not on State as @Published
         Assert.Contains("let onTap: () -> Swift.Void", swiftContent);
         Assert.DoesNotContain("@Published var onTap", swiftContent);
+
+        Assert.Contains("public void BindTo<", csContent);
+        // Dispatchers should include updatable params only (resolved via viewModel.GetType().GetProperty)
+        Assert.Contains("GetProperty(\"Title\")", csContent);
+        Assert.Contains("GetProperty(\"IsEnabled\")", csContent);
+        // Closure should NOT be in dispatchers
+        Assert.DoesNotContain("GetProperty(\"OnTap\")", csContent);
     }
 
     [Fact]
@@ -7461,7 +6567,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     }
 
     [Fact]
-    public void StateBinding_AlwaysWrapper_ForParameterlessView()
+    public void StateBinding_ParameterlessViewUsesWrapperWithoutBindTo()
     {
         // Even parameterless views use State+Wrapper
         var views = new List<TypeDecl> { CreateSimpleViewStruct("EmptyView") };
@@ -7470,12 +6576,17 @@ public class SwiftUIBridgeEmitterTests : IDisposable
             NullLogger.Instance);
 
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
+        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+        // No updatable params → no BindTo
+
         Assert.Contains("SBW_TestModule_EmptyView_State", swiftContent);
         Assert.Contains("SBW_TestModule_EmptyView_Wrapper", swiftContent);
+
+        Assert.DoesNotContain("BindTo", csContent);
     }
 
     [Fact]
-    public void StateBinding_Swift_BoolPrimitive_UpdateUsesConversion()
+    public void StateBinding_BoolUpdatesConvertOnBothSides()
     {
         var views = new List<TypeDecl> { CreateViewWithMixedUpdatableInit("BoolView") };
 
@@ -7483,21 +6594,16 @@ public class SwiftUIBridgeEmitterTests : IDisposable
             NullLogger.Instance);
 
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
+        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
         Assert.Contains("@Published var isEnabled: Swift.Bool", swiftContent);
         Assert.Contains("!= 0", swiftContent);
-    }
 
-    [Fact]
-    public void StateBinding_CSharp_BoolUpdate_UsesConversion()
-    {
-        var views = new List<TypeDecl> { CreateViewWithMixedUpdatableInit("BoolView") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
         Assert.Contains("public void UpdateIsEnabled(bool newValue)", csContent);
         Assert.Contains("? 1 : 0", csContent);
+
+        Assert.Contains("GetProperty(\"IsEnabled\")", csContent);
+        Assert.Contains("(bool)", csContent);
     }
 
     [Fact]
@@ -7556,7 +6662,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     }
 
     [Fact]
-    public void StateBinding_CSharp_NoUpdateMethods_ForClosureOnlyView()
+    public void StateBinding_CSharpOmitsUpdateAndBindForClosureOnlyView()
     {
         var views = new List<TypeDecl> { CreateViewWithVoidClosureInit("ActionView", "doSomething") };
 
@@ -7564,7 +6670,12 @@ public class SwiftUIBridgeEmitterTests : IDisposable
             NullLogger.Instance);
 
         var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
         Assert.DoesNotContain("public void Update", csContent);
+
+        Assert.DoesNotContain("BindTo", csContent);
+        Assert.DoesNotContain("Unbind", csContent);
+        Assert.DoesNotContain("_boundViewModel", csContent);
     }
 
     // --- Test Helpers ---
@@ -7776,20 +6887,13 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     #region View Modifier Chain
 
     [Fact]
-    public void Modifier_Detection_FindsParameterlessSelfReturning()
+    public void Modifier_DetectionFindsSelfReturningOverloads()
     {
         var view = CreateViewWithModifierMethods("TestView");
         var modifiers = SwiftUIBridgeEmitter.AnalyzeModifiers(view, "TestModule");
 
         Assert.NotNull(modifiers);
         Assert.Contains(modifiers, m => m.MethodName == "highlighted" && m.IsParameterless);
-    }
-
-    [Fact]
-    public void Modifier_Detection_FindsSingleParamSelfReturning()
-    {
-        var view = CreateViewWithModifierMethods("TestView");
-        var modifiers = SwiftUIBridgeEmitter.AnalyzeModifiers(view, "TestModule");
 
         Assert.NotNull(modifiers);
         Assert.Contains(modifiers, m => m.MethodName == "animationSpeed" && !m.IsParameterless);
@@ -7934,74 +7038,47 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     }
 
     [Fact]
-    public void Modifier_Swift_EmitsStateVars()
+    public void Modifier_ManagedMethodsSetSwiftModifierState()
     {
         var views = new List<TypeDecl> { CreateViewWithModifierMethods("ModView") };
         SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views, NullLogger.Instance);
 
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
+        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
         Assert.Contains("@Published var mod_highlighted: Swift.Bool = false", swiftContent);
         Assert.Contains("@Published var mod_animationSpeed: Swift.Double? = nil", swiftContent);
-    }
 
-    [Fact]
-    public void Modifier_Swift_EmitsApplyModifiers()
-    {
-        var views = new List<TypeDecl> { CreateViewWithModifierMethods("ModView") };
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views, NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
         Assert.Contains("applyModifiers(ModView(", swiftContent);
         Assert.Contains("private func applyModifiers(_ view: ModView) -> ModView", swiftContent);
         Assert.Contains("if state.mod_highlighted { result = result.highlighted() }", swiftContent);
         Assert.Contains("if let val = state.mod_animationSpeed { result = result.animationSpeed(speed: val) }", swiftContent);
-    }
 
-    [Fact]
-    public void Modifier_Swift_EmitsSetFunctions()
-    {
-        var views = new List<TypeDecl> { CreateViewWithModifierMethods("ModView") };
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views, NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
         Assert.Contains("@_cdecl(\"SBW_TestModule_ModView_SetHighlighted\")", swiftContent);
         Assert.Contains("@_cdecl(\"SBW_TestModule_ModView_SetAnimationSpeed\")", swiftContent);
         Assert.Contains("session.state.mod_highlighted = enabled != 0", swiftContent);
         Assert.Contains("session.state.mod_animationSpeed = hasValue != 0 ? value : nil", swiftContent);
-    }
 
-    [Fact]
-    public void Modifier_CSharp_EmitsPInvoke()
-    {
-        var views = new List<TypeDecl> { CreateViewWithModifierMethods("ModView") };
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views, NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
         Assert.Contains("SBW_TestModule_ModView_SetHighlighted", csContent);
         Assert.Contains("SBW_TestModule_ModView_SetAnimationSpeed", csContent);
-    }
 
-    [Fact]
-    public void Modifier_CSharp_EmitsPublicMethods()
-    {
-        var views = new List<TypeDecl> { CreateViewWithModifierMethods("ModView") };
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views, NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
         Assert.Contains("public void Highlighted(bool enabled = true)", csContent);
         Assert.Contains("public void AnimationSpeed(double? value)", csContent);
     }
 
     [Fact]
-    public void Modifier_NoModifiers_NoExtraEmission()
+    public void Modifier_SwiftAppliesUniversalModifiersWithoutCustomModifiers()
     {
         // View with no self-returning methods → no modifier emission
         var views = new List<TypeDecl> { CreateSimpleViewStruct("PlainView") };
         SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views, NullLogger.Instance);
 
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
+
         Assert.DoesNotContain("applyModifiers", swiftContent);
         Assert.DoesNotContain("mod_", swiftContent);
+
+        Assert.Contains("applyUniversalModifiers(PlainView())", swiftContent);
     }
 
     [Fact]
@@ -8860,7 +7937,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     }
 
     [Fact]
-    public void GenericView_HashableParam_SwiftOutput_HasStringTypeArg()
+    public void GenericView_HashableParameterSpecializesToStringOnBothSides()
     {
         var view = CreateGenericViewWithConstraint("HashableView", "Swift.Hashable");
         var views = new List<TypeDecl> { view };
@@ -8870,23 +7947,14 @@ public class SwiftUIBridgeEmitterTests : IDisposable
 
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
         // The view type should be specialized with <String>
+        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+        // C# should have both "value" and "title" as string? parameters
+
         Assert.Contains("HashableView<String>", swiftContent);
         // The "value" param should be bridged as a String ptr+len, not synthesized
         Assert.Contains("valuePtr", swiftContent);
         Assert.Contains("valueLen", swiftContent);
-    }
 
-    [Fact]
-    public void GenericView_HashableParam_CSharpOutput_HasStringParam()
-    {
-        var view = CreateGenericViewWithConstraint("HashableView", "Swift.Hashable");
-        var views = new List<TypeDecl> { view };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        // C# should have both "value" and "title" as string? parameters
         Assert.Contains("string? value", csContent);
         Assert.Contains("string? title", csContent);
     }
@@ -9017,7 +8085,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     #region Lifecycle Callbacks
 
     [Fact]
-    public void Lifecycle_Swift_StateHasLifecycleVars()
+    public void Lifecycle_ManagedCreationRegistersCallbacksForSwiftLifecycle()
     {
         var views = new List<TypeDecl> { CreateSimpleViewStruct("LifeView") };
 
@@ -9025,99 +8093,30 @@ public class SwiftUIBridgeEmitterTests : IDisposable
             NullLogger.Instance);
 
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
+        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
         Assert.Contains("var lifecycleOnAppear: (() -> Swift.Void)? = nil", swiftContent);
         Assert.Contains("var lifecycleOnDisappear: (() -> Swift.Void)? = nil", swiftContent);
-    }
 
-    [Fact]
-    public void Lifecycle_Swift_HasSetLifecycleFunction()
-    {
-        var views = new List<TypeDecl> { CreateSimpleViewStruct("LifeView") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
         Assert.Contains("@_cdecl(\"SBW_TestModule_LifeView_SetLifecycle\")", swiftContent);
         Assert.Contains("_ onAppearCb: (@convention(c) (Swift.UnsafeMutableRawPointer?) -> Swift.Void)?", swiftContent);
         Assert.Contains("_ onDisappearCb: (@convention(c) (Swift.UnsafeMutableRawPointer?) -> Swift.Void)?", swiftContent);
-    }
 
-    [Fact]
-    public void Lifecycle_Swift_WrapperHasLifecycleModifiers()
-    {
-        var views = new List<TypeDecl> { CreateSimpleViewStruct("LifeView") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
         Assert.Contains(".onAppear { [state] in state.lifecycleOnAppear?() }", swiftContent);
         Assert.Contains(".onDisappear { [state] in state.lifecycleOnDisappear?() }", swiftContent);
-    }
 
-    [Fact]
-    public void Lifecycle_Swift_CreateSignatureUnchanged()
-    {
-        // Lifecycle uses SetLifecycle, not Create params — verify Create doesn't have lifecycle params
-        var views = new List<TypeDecl> { CreateSimpleViewStruct("LifeView") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
         Assert.DoesNotContain("SBW_TestModule_LifeView_Create(onAppearCb", swiftContent);
-    }
 
-    [Fact]
-    public void Lifecycle_CSharp_HasTrampolines()
-    {
-        var views = new List<TypeDecl> { CreateSimpleViewStruct("LifeView") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
         Assert.Contains("OnAppearTrampoline", csContent);
         Assert.Contains("OnDisappearTrampoline", csContent);
         Assert.Contains("[global::System.Runtime.InteropServices.UnmanagedCallersOnly(", csContent);
-    }
 
-    [Fact]
-    public void Lifecycle_CSharp_CreateHasOptionalActionParams()
-    {
-        var views = new List<TypeDecl> { CreateSimpleViewStruct("LifeView") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
         Assert.Contains("Action? onAppear = null", csContent);
         Assert.Contains("Action? onDisappear = null", csContent);
-    }
 
-    [Fact]
-    public void Lifecycle_CSharp_HasSetLifecyclePInvoke()
-    {
-        var views = new List<TypeDecl> { CreateSimpleViewStruct("LifeView") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
         Assert.Contains("SBW_TestModule_LifeView_SetLifecycle", csContent);
         Assert.Contains("SetLifecycleCallbacks", csContent);
-    }
 
-    [Fact]
-    public void Lifecycle_CSharp_SessionHasLifecycleHandlesField()
-    {
-        var views = new List<TypeDecl> { CreateSimpleViewStruct("LifeView") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
         Assert.Contains("_lifecycleHandles", csContent);
     }
 
@@ -9126,7 +8125,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     #region Universal Modifiers
 
     [Fact]
-    public void UniversalModifiers_Swift_StateHasModifierVars()
+    public void UniversalModifiers_ManagedMethodsUpdateSwiftModifierState()
     {
         var views = new List<TypeDecl> { CreateSimpleViewStruct("ModView") };
 
@@ -9134,6 +8133,8 @@ public class SwiftUIBridgeEmitterTests : IDisposable
             NullLogger.Instance);
 
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
+        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
         Assert.Contains("@Published var u_frameWidth: CGFloat? = nil", swiftContent);
         Assert.Contains("@Published var u_frameHeight: CGFloat? = nil", swiftContent);
         Assert.Contains("@Published var u_padding: CGFloat? = nil", swiftContent);
@@ -9142,29 +8143,9 @@ public class SwiftUIBridgeEmitterTests : IDisposable
         Assert.Contains("@Published var u_cornerRadius: CGFloat? = nil", swiftContent);
         Assert.Contains("@Published var u_opacity: Swift.Double? = nil", swiftContent);
         Assert.Contains("@Published var u_font: SwiftUI.Font? = nil", swiftContent);
-    }
 
-    [Fact]
-    public void UniversalModifiers_Swift_HasApplyHelper()
-    {
-        var views = new List<TypeDecl> { CreateSimpleViewStruct("ModView") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
         Assert.Contains("func applyUniversalModifiers<V: View>(_ view: V) -> AnyView", swiftContent);
-    }
 
-    [Fact]
-    public void UniversalModifiers_Swift_EmitsSetFunctions()
-    {
-        var views = new List<TypeDecl> { CreateSimpleViewStruct("ModView") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
         Assert.Contains("@_cdecl(\"SBW_TestModule_ModView_SetFrame\")", swiftContent);
         Assert.Contains("@_cdecl(\"SBW_TestModule_ModView_SetPadding\")", swiftContent);
         Assert.Contains("@_cdecl(\"SBW_TestModule_ModView_SetBackground\")", swiftContent);
@@ -9172,41 +8153,11 @@ public class SwiftUIBridgeEmitterTests : IDisposable
         Assert.Contains("@_cdecl(\"SBW_TestModule_ModView_SetCornerRadius\")", swiftContent);
         Assert.Contains("@_cdecl(\"SBW_TestModule_ModView_SetOpacity\")", swiftContent);
         Assert.Contains("@_cdecl(\"SBW_TestModule_ModView_SetFont\")", swiftContent);
-    }
 
-    [Fact]
-    public void UniversalModifiers_Swift_SetBackground_UsesRGBA()
-    {
-        var views = new List<TypeDecl> { CreateSimpleViewStruct("ModView") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
         Assert.Contains("SwiftUI.Color(red: r, green: g, blue: b, opacity: a)", swiftContent);
-    }
 
-    [Fact]
-    public void UniversalModifiers_Swift_SetFont_UsesSystemSize()
-    {
-        var views = new List<TypeDecl> { CreateSimpleViewStruct("ModView") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
         Assert.Contains("SwiftUI.Font.system(size: CGFloat(size))", swiftContent);
-    }
 
-    [Fact]
-    public void UniversalModifiers_CSharp_HasPInvokes()
-    {
-        var views = new List<TypeDecl> { CreateSimpleViewStruct("ModView") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
         Assert.Contains("SBW_TestModule_ModView_SetFrame", csContent);
         Assert.Contains("SBW_TestModule_ModView_SetPadding", csContent);
         Assert.Contains("SBW_TestModule_ModView_SetBackground", csContent);
@@ -9214,17 +8165,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
         Assert.Contains("SBW_TestModule_ModView_SetCornerRadius", csContent);
         Assert.Contains("SBW_TestModule_ModView_SetOpacity", csContent);
         Assert.Contains("SBW_TestModule_ModView_SetFont", csContent);
-    }
 
-    [Fact]
-    public void UniversalModifiers_CSharp_HasPublicMethods()
-    {
-        var views = new List<TypeDecl> { CreateSimpleViewStruct("ModView") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
         Assert.Contains("public void SetFrame(double? width = null, double? height = null)", csContent);
         Assert.Contains("public void SetPadding(double? value)", csContent);
         Assert.Contains("public void SetBackground(double r, double g, double b, double a = 1.0)", csContent);
@@ -9241,7 +8182,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     #region Presentation Helpers
 
     [Fact]
-    public void Presentation_Swift_EmitsPresentDismissFunctions()
+    public void Presentation_ManagedMethodsReachSwiftSheetPushAndDismiss()
     {
         var views = new List<TypeDecl> { CreateSimpleViewStruct("PresView") };
 
@@ -9249,72 +8190,24 @@ public class SwiftUIBridgeEmitterTests : IDisposable
             NullLogger.Instance);
 
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
+        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
         Assert.Contains("@_cdecl(\"SBW_TestModule_PresView_PresentAsSheet\")", swiftContent);
         Assert.Contains("@_cdecl(\"SBW_TestModule_PresView_PushOnNav\")", swiftContent);
         Assert.Contains("@_cdecl(\"SBW_TestModule_PresView_Dismiss\")", swiftContent);
-    }
 
-    [Fact]
-    public void Presentation_Swift_PresentAsSheet_UsesUIViewController()
-    {
-        var views = new List<TypeDecl> { CreateSimpleViewStruct("PresView") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
         Assert.Contains("Unmanaged<UIViewController>.fromOpaque(fromVC).takeUnretainedValue()", swiftContent);
         Assert.Contains("parent.present(session.hostingController, animated: true)", swiftContent);
-    }
 
-    [Fact]
-    public void Presentation_Swift_PushOnNav_UsesUINavigationController()
-    {
-        var views = new List<TypeDecl> { CreateSimpleViewStruct("PresView") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
         Assert.Contains("Unmanaged<UINavigationController>.fromOpaque(navVC).takeUnretainedValue()", swiftContent);
         Assert.Contains("nav.pushViewController(session.hostingController, animated: true)", swiftContent);
-    }
 
-    [Fact]
-    public void Presentation_Swift_Dismiss_DismissesHostingController()
-    {
-        var views = new List<TypeDecl> { CreateSimpleViewStruct("PresView") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
         Assert.Contains("session.hostingController.dismiss(animated: true)", swiftContent);
-    }
 
-    [Fact]
-    public void Presentation_CSharp_HasPInvokes()
-    {
-        var views = new List<TypeDecl> { CreateSimpleViewStruct("PresView") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
         Assert.Contains("SBW_TestModule_PresView_PresentAsSheet", csContent);
         Assert.Contains("SBW_TestModule_PresView_PushOnNav", csContent);
         Assert.Contains("SBW_TestModule_PresView_Dismiss", csContent);
-    }
 
-    [Fact]
-    public void Presentation_CSharp_HasPublicMethods()
-    {
-        var views = new List<TypeDecl> { CreateSimpleViewStruct("PresView") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
         Assert.Contains("public void PresentAsSheet(IntPtr fromViewController)", csContent);
         Assert.Contains("public void PushOnNavigationStack(IntPtr navigationController)", csContent);
         Assert.Contains("public void Dismiss()", csContent);
@@ -9323,45 +8216,6 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     #endregion
 
     #region Always-Wrapper & Closure Handle Integration
-
-    [Fact]
-    public void AlwaysWrapper_CSharp_SessionAlwaysHasLifecycleHandles()
-    {
-        // All views get _lifecycleHandles (for lifecycle GCHandles)
-        var views = new List<TypeDecl> { CreateSimpleViewStruct("PlainView") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        Assert.Contains("_lifecycleHandles", csContent);
-        Assert.Contains("GCHandle[]", csContent);
-    }
-
-    [Fact]
-    public void AlwaysWrapper_CSharp_CreateCallsSetLifecycle()
-    {
-        // Create factory calls SetLifecycleCallbacks on the session
-        var views = new List<TypeDecl> { CreateSimpleViewStruct("PlainView") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        Assert.Contains("session.SetLifecycleCallbacks(onAppear, onDisappear)", csContent);
-    }
-
-    [Fact]
-    public void AlwaysWrapper_Swift_WrapperBodyUsesUniversalModifiers()
-    {
-        var views = new List<TypeDecl> { CreateSimpleViewStruct("PlainView") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
-        Assert.Contains("applyUniversalModifiers(PlainView())", swiftContent);
-    }
 
     [Fact]
     public void UniversalModifier_Dedup_SkipsSetOpacityWhenViewHasOpacityModifier()
@@ -9419,112 +8273,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     #region Observable Binding
 
     [Fact]
-    public void ObservableBinding_EmitsBindToMethod()
-    {
-        var views = new List<TypeDecl> { CreateViewWithPrimitiveAndStringInit("CounterView", "count", "Swift.Int32", "label") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        Assert.Contains("public void BindTo<", csContent);
-        Assert.Contains("DynamicallyAccessedMembers", csContent);
-        Assert.Contains("PublicProperties", csContent);
-        // The namespace-qualified spelling the emitter actually writes: the bridge shares a
-        // namespace with the bound module's types, so a Swift type projected as `System` would
-        // otherwise capture the root identifier of this constraint.
-        Assert.Contains("where T : global::System.ComponentModel.INotifyPropertyChanged", csContent);
-    }
-
-    [Fact]
-    public void ObservableBinding_EmitsUnbindMethod()
-    {
-        var views = new List<TypeDecl> { CreateViewWithPrimitiveAndStringInit("CounterView", "count", "Swift.Int32", "label") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        Assert.Contains("public void Unbind()", csContent);
-    }
-
-    [Fact]
-    public void ObservableBinding_EmitsPropertyChangedHandler()
-    {
-        var views = new List<TypeDecl> { CreateViewWithPrimitiveAndStringInit("CounterView", "count", "Swift.Int32", "label") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        Assert.Contains("OnBoundPropertyChanged", csContent);
-        Assert.Contains("PropertyChangedEventArgs", csContent);
-    }
-
-    [Fact]
-    public void ObservableBinding_EmitsPropertyDispatchers()
-    {
-        var views = new List<TypeDecl> { CreateViewWithPrimitiveAndStringInit("CounterView", "count", "Swift.Int32", "label") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        // Property dispatchers built in BindTo using viewModel.GetType().GetProperty (runtime type)
-        Assert.Contains("viewModel.GetType().GetProperty(\"Count\")", csContent);
-        Assert.Contains("viewModel.GetType().GetProperty(\"Label\")", csContent);
-        Assert.Contains("UpdateCount(", csContent);
-        Assert.Contains("UpdateLabel(", csContent);
-    }
-
-    [Fact]
-    public void ObservableBinding_DisposeCallsUnbind()
-    {
-        var views = new List<TypeDecl> { CreateViewWithPrimitiveAndStringInit("CounterView", "count", "Swift.Int32", "label") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        // Dispose should call Unbind before releasing native handle
-        Assert.Contains("Unbind();", csContent);
-    }
-
-    [Fact]
-    public void ObservableBinding_ClosureOnlyView_NoBindTo()
-    {
-        var views = new List<TypeDecl> { CreateViewWithVoidClosureInit("ActionView", "doSomething") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        // Closure-only views have no updatable params → no BindTo
-        Assert.DoesNotContain("BindTo", csContent);
-        Assert.DoesNotContain("Unbind", csContent);
-        Assert.DoesNotContain("_boundViewModel", csContent);
-    }
-
-    [Fact]
-    public void ObservableBinding_MixedView_BindsOnlyUpdatableParams()
-    {
-        var views = new List<TypeDecl> { CreateViewWithMixedUpdatableInit("MixedView") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        // BindTo should be present (view has updatable params: title, isEnabled)
-        Assert.Contains("public void BindTo<", csContent);
-        // Dispatchers should include updatable params only (resolved via viewModel.GetType().GetProperty)
-        Assert.Contains("GetProperty(\"Title\")", csContent);
-        Assert.Contains("GetProperty(\"IsEnabled\")", csContent);
-        // Closure should NOT be in dispatchers
-        Assert.DoesNotContain("GetProperty(\"OnTap\")", csContent);
-    }
-
-    [Fact]
-    public void ObservableBinding_BindToThrowsIfAlreadyBound()
+    public void ObservableBinding_BindToRejectsDuplicateBindingsAndDisposal()
     {
         var views = new List<TypeDecl> { CreateViewWithPrimitiveAndStringInit("TestView", "count", "Swift.Int32", "label") };
 
@@ -9532,78 +8281,10 @@ public class SwiftUIBridgeEmitterTests : IDisposable
             NullLogger.Instance);
 
         var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
         Assert.Contains("Already bound to a view model", csContent);
-    }
 
-    [Fact]
-    public void ObservableBinding_BindToThrowsIfDisposed()
-    {
-        var views = new List<TypeDecl> { CreateViewWithPrimitiveAndStringInit("TestView", "count", "Swift.Int32", "label") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
         Assert.Contains("ObjectDisposedException.ThrowIf(_disposed, this)", csContent);
-    }
-
-    [Fact]
-    public void ObservableBinding_BoolParam_DispatcherUsesBoolCast()
-    {
-        var views = new List<TypeDecl> { CreateViewWithMixedUpdatableInit("BoolView") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        // Bool dispatcher should cast reflected value to bool
-        Assert.Contains("GetProperty(\"IsEnabled\")", csContent);
-        Assert.Contains("(bool)", csContent);
-    }
-
-    [Fact]
-    public void ObservableBinding_AllPropertiesChanged_DispatchesAll()
-    {
-        var views = new List<TypeDecl> { CreateViewWithPrimitiveAndStringInit("CounterView", "count", "Swift.Int32", "label") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        // null or empty PropertyName should iterate all dispatchers
-        Assert.Contains("string.IsNullOrEmpty(e.PropertyName)", csContent);
-        Assert.Contains("foreach (var kvp in _propertyDispatchers) kvp.Value()", csContent);
-    }
-
-    [Fact]
-    public void ObservableBinding_TrimSafety_DamPlusRuntimeTypeReflection()
-    {
-        var views = new List<TypeDecl> { CreateViewWithPrimitiveAndStringInit("CounterView", "count", "Swift.Int32", "label") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        // DAM on BindTo<T> for best-effort trim hint; viewModel.GetType() for runtime type resolution
-        Assert.Contains("DynamicallyAccessedMembers", csContent);
-        Assert.Contains("viewModel.GetType().GetProperty(", csContent);
-        // Handler has zero reflection — dispatchers are pre-built closures
-        Assert.DoesNotContain("sender.GetType()", csContent);
-        // Scoped IL2075 pragma around BindTo property resolution (known .NET trimming gap)
-        Assert.Contains("#pragma warning disable IL2075", csContent);
-    }
-
-    [Fact]
-    public void ObservableBinding_ParameterlessView_NoBindTo()
-    {
-        var views = new List<TypeDecl> { CreateSimpleViewStruct("EmptyView") };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        // No updatable params → no BindTo
-        Assert.DoesNotContain("BindTo", csContent);
     }
 
     #endregion
@@ -10070,7 +8751,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     }
 
     [Fact]
-    public void SwiftUIImage_Wrapper_ConstructsImageFromSystemName()
+    public void SwiftUIImage_ManagedStringNamesSystemImageInSwift()
     {
         var view = CreateViewStructWithNoConstructor("MenuView");
         view.Methods.Add(CreateConstructorWithNamedType("icon", "SwiftUI.Image"));
@@ -10080,19 +8761,10 @@ public class SwiftUIBridgeEmitterTests : IDisposable
 
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
         // The Wrapper should construct Image(systemName:) from the stored string
-        Assert.Contains("Image(systemName: state.icon)", swiftContent);
-    }
-
-    [Fact]
-    public void SwiftUIImage_CSharp_FactoryAcceptsString()
-    {
-        var view = CreateViewStructWithNoConstructor("MenuView");
-        view.Methods.Add(CreateConstructorWithNamedType("icon", "SwiftUI.Image"));
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule",
-            new List<TypeDecl> { view }, NullLogger.Instance);
-
         var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
+        Assert.Contains("Image(systemName: state.icon)", swiftContent);
+
         Assert.Contains("string? icon", csContent);
     }
 
@@ -10180,7 +8852,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     }
 
     [Fact]
-    public void ArrayOfInt_Swift_EmitsLetPropertyOnWrapper()
+    public void ArrayOfInt_ConnectsManagedFactoryToSwiftArrayState()
     {
         var view = CreateViewStructWithNoConstructor("ListView");
         view.Methods.Add(CreateConstructorWithArray("items", "Swift.Int"));
@@ -10190,13 +8862,18 @@ public class SwiftUIBridgeEmitterTests : IDisposable
 
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
         // Array stored as let property on Wrapper
+        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
         Assert.Contains("let items: [Swift.Int]", swiftContent);
         // Array reconstructed from buffer pointer in Session init
         Assert.Contains("Swift.UnsafeBufferPointer(start: ptr, count: itemsCount)", swiftContent);
+
+        Assert.Contains("nint[] items", csContent);
+        Assert.Contains("GCHandle.Alloc(items, GCHandleType.Pinned)", csContent);
     }
 
     [Fact]
-    public void ArrayOfBoundEnum_Swift_EmitsArrayReconstruction()
+    public void ArrayOfBoundEnum_ManagedExtractsRawValuesAndSwiftReconstructsElements()
     {
         var view = CreateViewStructWithNoConstructor("MenuView");
         view.Methods.Add(CreateConstructorWithArray("formats", "TestModule.AlertStyle"));
@@ -10206,25 +8883,17 @@ public class SwiftUIBridgeEmitterTests : IDisposable
             new List<TypeDecl> { view }, NullLogger.Instance, typeDb);
 
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
+        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+        // Should extract raw values into an array and pin it
+
         Assert.Contains("let formats: [AlertStyle]", swiftContent);
         // Each element decodes via a failable init; a single out-of-range raw value fails
         // reconstruction gracefully (return nil) instead of the old `rawValue: $0)!` force-unwrap.
         Assert.Contains("guard let formatsElement = AlertStyle(rawValue: formatsRaw) else { return nil }", swiftContent);
         Assert.DoesNotContain("AlertStyle(rawValue: $0)!", swiftContent);
-    }
 
-    [Fact]
-    public void ArrayOfInt_CSharp_EmitsArrayFactoryParam()
-    {
-        var view = CreateViewStructWithNoConstructor("ListView");
-        view.Methods.Add(CreateConstructorWithArray("items", "Swift.Int"));
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule",
-            new List<TypeDecl> { view }, NullLogger.Instance);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        Assert.Contains("nint[] items", csContent);
-        Assert.Contains("GCHandle.Alloc(items, GCHandleType.Pinned)", csContent);
+        Assert.Contains("formats[i].RawValue", csContent);
+        Assert.Contains("GCHandle.Alloc(formatsRaw, GCHandleType.Pinned)", csContent);
     }
 
     /// <summary>
@@ -10259,22 +8928,6 @@ public class SwiftUIBridgeEmitterTests : IDisposable
         var verdict = CdeclAbiParity.Evaluate(swift, pinvokes, minimumPairs: 1,
             new[] { new CdeclPositiveControl("TestModuleBridge", create, "array-parameter view") });
         Assert.True(verdict.Passed, string.Join("\n", verdict.Failures));
-    }
-
-    [Fact]
-    public void ArrayOfBoundEnum_CSharp_EmitsRawValueExtraction()
-    {
-        var view = CreateViewStructWithNoConstructor("MenuView");
-        view.Methods.Add(CreateConstructorWithArray("formats", "TestModule.AlertStyle"));
-
-        var typeDb = CreateEnumTypeDatabase();
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule",
-            new List<TypeDecl> { view }, NullLogger.Instance, typeDb);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
-        // Should extract raw values into an array and pin it
-        Assert.Contains("formats[i].RawValue", csContent);
-        Assert.Contains("GCHandle.Alloc(formatsRaw, GCHandleType.Pinned)", csContent);
     }
 
     [Theory]
@@ -10426,7 +9079,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     }
 
     [Fact]
-    public void NonRawValueEnum_Wrapper_UsesAssumingMemoryBound()
+    public void NonRawValueEnum_ManagedPassesPayloadAndSwiftReconstructsIt()
     {
         var typeDb = CreateNonRawValueEnumWithMemoryTypeDatabase();
         var view = CreateViewStructWithNoConstructor("MenuView");
@@ -10436,20 +9089,10 @@ public class SwiftUIBridgeEmitterTests : IDisposable
             new List<TypeDecl> { view }, NullLogger.Instance, typeDb);
 
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
-        Assert.Contains("assumingMemoryBound(to: DataFormat.self).pointee", swiftContent);
-    }
-
-    [Fact]
-    public void NonRawValueEnum_CSharp_UsesPayloadDangerousGetHandle()
-    {
-        var typeDb = CreateNonRawValueEnumWithMemoryTypeDatabase();
-        var view = CreateViewStructWithNoConstructor("MenuView");
-        view.Methods.Add(CreateConstructorWithNamedType("format", "TestModule.DataFormat"));
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule",
-            new List<TypeDecl> { view }, NullLogger.Instance, typeDb);
-
         var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
+        Assert.Contains("assumingMemoryBound(to: DataFormat.self).pointee", swiftContent);
+
         Assert.Contains("Payload.DangerousGetHandle()", csContent);
     }
 
@@ -10497,7 +9140,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     }
 
     [Fact]
-    public void ClosureWithNonRawValueEnumArg_Swift_UsesAllocateAndInitializeMemory()
+    public void ClosureWithNonRawValueEnumArg_SwiftAllocatesAndManagedReadsPayload()
     {
         var typeDb = CreateNonRawValueEnumWithMemoryTypeDatabase();
         var view = CreateViewWithTypedClosureInit("MenuView", "onFormat",
@@ -10508,24 +9151,14 @@ public class SwiftUIBridgeEmitterTests : IDisposable
 
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
         // Must use allocate + initializeMemory pattern (not Unmanaged for the closure arg)
+        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+
         Assert.Contains("Swift.UnsafeMutableRawPointer.allocate(byteCount: Swift.MemoryLayout<DataFormat>.size", swiftContent);
         Assert.Contains("initializeMemory(as: DataFormat.self", swiftContent);
         // The closure callback should NOT use Unmanaged for the BoundStruct arg
         // (Unmanaged.passRetained elsewhere is fine — it's used for session handle management)
         Assert.DoesNotContain("Unmanaged.passRetained(arg0)", swiftContent);
-    }
 
-    [Fact]
-    public void ClosureWithNonRawValueEnumArg_CSharp_UsesMarshalFromSwift()
-    {
-        var typeDb = CreateNonRawValueEnumWithMemoryTypeDatabase();
-        var view = CreateViewWithTypedClosureInit("MenuView", "onFormat",
-            new NamedTypeSpec("TestModule.DataFormat"), TupleTypeSpec.Empty);
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule",
-            new List<TypeDecl> { view }, NullLogger.Instance, typeDb);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
         Assert.Contains("SwiftMarshal.MarshalFromSwift", csContent);
         Assert.Contains("Action<TestModule.DataFormat>", csContent);
     }
@@ -10591,7 +9224,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     // --- Multi-String Fixed Statement Bug Fix ---
 
     [Fact]
-    public void DualStringInit_CSharp_FixedStatement_DoesNotRepeatBytePointerType()
+    public void DualStringInit_ManagedPinsBothStringsAndSwiftReceivesBoth()
     {
         // Regression: views with two string init params generated invalid C#:
         //   fixed (byte* titlePtr = titleBytes, byte* subtitlePtr = subtitleBytes)
@@ -10604,20 +9237,12 @@ public class SwiftUIBridgeEmitterTests : IDisposable
 
         var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
         // Verify the correct fixed statement pattern (single byte* prefix)
+        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
+
         Assert.Contains("fixed (byte* titlePtr = titleBytes, subtitlePtr = subtitleBytes)", csContent);
         // Ensure the invalid pattern with repeated byte* is NOT present
         Assert.DoesNotContain("byte* titlePtr = titleBytes, byte* subtitlePtr", csContent);
-    }
 
-    [Fact]
-    public void DualStringInit_Swift_GeneratesBothStringParams()
-    {
-        var view = CreateViewWithDualStringInit("ToolbarView", "title", "subtitle");
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule",
-            new List<TypeDecl> { view }, NullLogger.Instance);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
         Assert.Contains("_ titlePtr: Swift.UnsafePointer<Swift.UInt8>", swiftContent);
         Assert.Contains("_ subtitlePtr: Swift.UnsafePointer<Swift.UInt8>", swiftContent);
         Assert.Contains("_ titleLen: Swift.Int", swiftContent);
@@ -10948,7 +9573,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     #region Optional<ExternalClass> Init Param Gate
 
     [Fact]
-    public void MapOptionalBoundType_ReturnsOptionalWrapped_WhenClassInTypeDatabase()
+    public void MapOptionalBoundType_PreservesClassAndUsesNullablePointerAbi()
     {
         var typeDb = CreateClassTypeDatabase();
         var context = new BridgeContext(typeDb);
@@ -10962,6 +9587,10 @@ public class SwiftUIBridgeEmitterTests : IDisposable
         Assert.NotNull(result[0].InnerParameter);
         Assert.Equal(BridgeParameterKind.BoundType, result[0].InnerParameter!.Kind);
         Assert.Equal("AnimationAsset", result[0].InnerParameter!.BridgeTypeName);
+
+        Assert.NotNull(result);
+        Assert.Equal("Swift.UnsafeMutableRawPointer?", result![0].SwiftAbiType);
+        Assert.Equal("IntPtr", result[0].CSharpPInvokeType);
     }
 
     [Fact]
@@ -10976,19 +9605,6 @@ public class SwiftUIBridgeEmitterTests : IDisposable
         Assert.Single(result);
         Assert.Equal(BridgeParameterKind.OptionalWrapped, result[0].Kind);
         Assert.True(result[0].InnerParameter!.IsObjCBridgeable);
-    }
-
-    [Fact]
-    public void MapOptionalBoundType_EmitsNullablePointerSwiftAbi()
-    {
-        var typeDb = CreateClassTypeDatabase();
-        var context = new BridgeContext(typeDb);
-        var ctor = CreateConstructorWithOptionalType("device", "TestModule.AnimationAsset");
-        var result = SwiftUIBridgeEmitter.AnalyzeInitParameters(ctor, context);
-
-        Assert.NotNull(result);
-        Assert.Equal("Swift.UnsafeMutableRawPointer?", result![0].SwiftAbiType);
-        Assert.Equal("IntPtr", result[0].CSharpPInvokeType);
     }
 
     [Fact]
@@ -11025,7 +9641,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     #region Result<T,E> Closure Param Gate
 
     [Fact]
-    public void MapResultClosure_ReturnsResultClosure_WithTwoBoundTypes()
+    public void MapResultClosure_MapsSuccessAndErrorPayloadsWithoutUpdates()
     {
         var typeDb = CreateResultClosureTypeDatabase();
         var context = new BridgeContext(typeDb);
@@ -11037,16 +9653,6 @@ public class SwiftUIBridgeEmitterTests : IDisposable
         Assert.Single(result);
         Assert.Equal(BridgeParameterKind.ResultClosure, result[0].Kind);
         Assert.Equal("completion", result[0].Name);
-    }
-
-    [Fact]
-    public void MapResultClosure_SetsSuccessAndErrorParams()
-    {
-        var typeDb = CreateResultClosureTypeDatabase();
-        var context = new BridgeContext(typeDb);
-        var ctor = CreateConstructorWithResultClosure("completion",
-            "TestModule.ScanResult", "TestModule.ScanError");
-        var result = SwiftUIBridgeEmitter.AnalyzeInitParameters(ctor, context);
 
         Assert.NotNull(result);
         var param = result![0];
@@ -11056,6 +9662,9 @@ public class SwiftUIBridgeEmitterTests : IDisposable
         Assert.Equal(BridgeParameterKind.BoundType, param.ResultErrorParam!.Kind);
         Assert.Equal("ScanResult", param.ResultSuccessParam.BridgeTypeName);
         Assert.Equal("ScanError", param.ResultErrorParam.BridgeTypeName);
+
+        Assert.NotNull(result);
+        Assert.False(result![0].IsUpdatable);
     }
 
     [Fact]
@@ -11121,19 +9730,6 @@ public class SwiftUIBridgeEmitterTests : IDisposable
         var result = SwiftUIBridgeEmitter.AnalyzeInitParameters(ctor, context);
 
         Assert.Null(result);
-    }
-
-    [Fact]
-    public void MapResultClosure_IsNotUpdatable()
-    {
-        var typeDb = CreateResultClosureTypeDatabase();
-        var context = new BridgeContext(typeDb);
-        var ctor = CreateConstructorWithResultClosure("completion",
-            "TestModule.ScanResult", "TestModule.ScanError");
-        var result = SwiftUIBridgeEmitter.AnalyzeInitParameters(ctor, context);
-
-        Assert.NotNull(result);
-        Assert.False(result![0].IsUpdatable);
     }
 
     // Regression guard for the Result-closure fall-through fix.
@@ -11217,7 +9813,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     }
 
     [Fact]
-    public void EmitResultClosure_SwiftContainsSwitchStatement()
+    public void EmitResultClosure_SwiftRoutesEachCaseToItsCallback()
     {
         var typeDb = CreateResultClosureTypeDatabase();
         var context = new BridgeContext(typeDb);
@@ -11230,26 +9826,12 @@ public class SwiftUIBridgeEmitterTests : IDisposable
             NullLogger.Instance, typeDb);
 
         var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
+
         Assert.Contains("case .success(let value):", swiftContent);
         Assert.Contains("case .failure(let error):", swiftContent);
         Assert.Contains("cb_completionSuccess?", swiftContent);
         Assert.Contains("cb_completionError?", swiftContent);
-    }
 
-    [Fact]
-    public void EmitResultClosure_SwiftHasFourCallbackParams()
-    {
-        var typeDb = CreateResultClosureTypeDatabase();
-        var context = new BridgeContext(typeDb);
-        var view = CreateViewStructWithNoConstructor("ScannerView");
-        view.Methods.Add(CreateConstructorWithResultClosure("completion",
-            "TestModule.ScanResult", "TestModule.ScanError"));
-        var views = new List<TypeDecl> { view };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance, typeDb);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
         Assert.Contains("completionSuccessCallback", swiftContent);
         Assert.Contains("completionSuccessUserData", swiftContent);
         Assert.Contains("completionErrorCallback", swiftContent);
@@ -11257,7 +9839,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     }
 
     [Fact]
-    public void EmitResultClosure_CSharpHasTwoActionParams()
+    public void EmitResultClosure_GeneratesManagedDelegatesAndSwiftProperty()
     {
         var typeDb = CreateResultClosureTypeDatabase();
         var view = CreateViewStructWithNoConstructor("ScannerView");
@@ -11269,41 +9851,15 @@ public class SwiftUIBridgeEmitterTests : IDisposable
             NullLogger.Instance, typeDb);
 
         var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
+
         Assert.Contains("Action<TestModule.ScanResult>? completionSuccess = null", csContent);
         Assert.Contains("Action<TestModule.ScanError>? completionError = null", csContent);
-    }
 
-    [Fact]
-    public void EmitResultClosure_CSharpHasTwoTrampolines()
-    {
-        var typeDb = CreateResultClosureTypeDatabase();
-        var view = CreateViewStructWithNoConstructor("ScannerView");
-        view.Methods.Add(CreateConstructorWithResultClosure("completion",
-            "TestModule.ScanResult", "TestModule.ScanError"));
-        var views = new List<TypeDecl> { view };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance, typeDb);
-
-        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
         Assert.Contains("CompletionSuccessTrampoline", csContent);
         Assert.Contains("CompletionErrorTrampoline", csContent);
         Assert.Contains("[global::System.Runtime.InteropServices.UnmanagedCallersOnly", csContent);
-    }
 
-    [Fact]
-    public void EmitResultClosure_WrapperHasResultClosureProperty()
-    {
-        var typeDb = CreateResultClosureTypeDatabase();
-        var view = CreateViewStructWithNoConstructor("ScannerView");
-        view.Methods.Add(CreateConstructorWithResultClosure("completion",
-            "TestModule.ScanResult", "TestModule.ScanError"));
-        var views = new List<TypeDecl> { view };
-
-        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
-            NullLogger.Instance, typeDb);
-
-        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
         Assert.Contains("let completion: (Swift.Result<ScanResult, ScanError>) -> Swift.Void", swiftContent);
     }
 
@@ -11540,7 +10096,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
     }
 
     [Fact]
-    public void AsyncResultClassPayload_CSharpAdoptsTheRetainedObject()
+    public void AsyncResultClassPayload_AdoptsDeliveredResultAndReleasesUndeliveredResult()
     {
         var cs = EmitAsyncPatternCSharp("ClassResultView", ClassPayload);
 
@@ -11550,6 +10106,10 @@ public class SwiftUIBridgeEmitterTests : IDisposable
         // The typed channel is additive: the scalar Action<int> callback survives unchanged.
         Assert.Contains("Action<int>? onResult = null", cs);
         Assert.Contains("Action<int, global::TestModule.ClassPayload?>? onResultPayload = null", cs);
+
+        // The result is adopted before state lookup. Dispose it if the state is gone to balance
+        // the +1 retain taken by the Swift trampoline.
+        Assert.Contains("(resultPayload as IDisposable)?.Dispose();", cs);
     }
 
     [Fact]
@@ -11570,16 +10130,6 @@ public class SwiftUIBridgeEmitterTests : IDisposable
         // Sized from the type's own value witness — a resilient struct has no size this side may assume.
         Assert.Contains("payloadMetadata.Size", cs);
         Assert.Contains("SwiftObjectHelper<global::TestModule.StructPayload>.GetTypeMetadata()", cs);
-    }
-
-    [Fact]
-    public void AsyncResultPayload_UndeliveredPayloadIsReleased()
-    {
-        var cs = EmitAsyncPatternCSharp("ClassResultView", ClassPayload);
-
-        // The payload is adopted before the state lookup, so a missing/collected state must not
-        // silently drop the +1 the trampoline already took.
-        Assert.Contains("(resultPayload as IDisposable)?.Dispose();", cs);
     }
 
     [Fact]

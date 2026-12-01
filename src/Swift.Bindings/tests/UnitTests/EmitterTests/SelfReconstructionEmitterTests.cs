@@ -11,16 +11,19 @@ namespace BindingsGeneration.Tests;
 /// </summary>
 public class SelfReconstructionEmitterTests
 {
-    [Fact]
-    public void Emit_Class_EmitsUnmanagedFromOpaque()
+    [Theory]
+    [InlineData(false, "TestModule.MyClass")]
+    [InlineData(true, "TestModule.MyClass")]
+    [InlineData(false, "TestModule.Outer.Inner.Priority")]
+    public void Emit_Class_BorrowsQualifiedReceiverRegardlessOfMutatingFlag(bool isMutating, string swiftType)
     {
         var output = new StringWriter();
         var swiftWriter = new SwiftWriter(output);
 
-        SelfReconstructionEmitter.Emit(swiftWriter, isClass: true, isMutating: false, "TestModule.MyClass");
+        SelfReconstructionEmitter.Emit(swiftWriter, isClass: true, isMutating, swiftType);
 
         var result = output.ToString();
-        Assert.Contains("let obj = Swift.Unmanaged<TestModule.MyClass>.fromOpaque(self_).takeUnretainedValue()", result);
+        Assert.Contains($"let obj = Swift.Unmanaged<{swiftType}>.fromOpaque(self_).takeUnretainedValue()", result);
     }
 
     [Fact]
@@ -45,19 +48,6 @@ public class SelfReconstructionEmitterTests
 
         var result = output.ToString();
         Assert.Equal(string.Empty, result);
-    }
-
-    [Fact]
-    public void Emit_ClassIgnoresMutating()
-    {
-        // For classes, isMutating is irrelevant — classes always use Unmanaged
-        var output = new StringWriter();
-        var swiftWriter = new SwiftWriter(output);
-
-        SelfReconstructionEmitter.Emit(swiftWriter, isClass: true, isMutating: true, "TestModule.MyClass");
-
-        var result = output.ToString();
-        Assert.Contains("Unmanaged<TestModule.MyClass>.fromOpaque(self_).takeUnretainedValue()", result);
     }
 
     [Fact]
@@ -97,15 +87,4 @@ public class SelfReconstructionEmitterTests
         Assert.StartsWith("let ", result.TrimStart());
     }
 
-    [Fact]
-    public void Emit_NestedType_PreservesModuleQualification()
-    {
-        var output = new StringWriter();
-        var swiftWriter = new SwiftWriter(output);
-
-        SelfReconstructionEmitter.Emit(swiftWriter, isClass: true, isMutating: false, "ImagePipeline.ImageRequest.Priority");
-
-        var result = output.ToString();
-        Assert.Contains("Unmanaged<ImagePipeline.ImageRequest.Priority>", result);
-    }
 }

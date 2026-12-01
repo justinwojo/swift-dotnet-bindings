@@ -183,37 +183,21 @@ public class SwiftDeclarationRecordCompletenessTests
     }
 
     [Fact]
-    public void AModuleFunctionKey_NamesOnlyTheFunctionsHoldersMember()
-    {
-        var report = Check(Record.Replace("\"Widget.Answer()\": \"static func Kit.Widget.answer()\",", ""));
-        Assert.False(report.Passed);
-        Assert.Equal("Widget.Answer()", Assert.Single(report.Uncovered).ToString());
-    }
-
-    [Fact]
-    public void ASwiftPropertyNamedLikeRuntimePlumbing_IsNotCoveredByThePlumbingRule()
-    {
-        // Widget implements no runtime interface, so its Int32 Handle is a Swift property.
-        var report = Check(Record.Replace("\"Widget.Handle\": \"var Kit.Widget.handle\",", ""));
-        Assert.False(report.Passed);
-        Assert.Equal("Widget.Handle", Assert.Single(report.Uncovered).ToString());
-    }
-
-    [Fact]
-    public void ASwiftClassNamedLikeTheFunctionHolder_IsNotTakenForIt()
+    public void FunctionHolderAndPlumbingRules_LeaveUnrecordedSwiftDeclarationsUncovered()
     {
         var report = Check(Record
-            .Replace("\"GlobalFunctions\": \"type Kit.GlobalFunctions\"", "\"Mode\": \"type Kit.Mode\"")
-            .Replace("\"Mode\": \"type Kit.Mode\",", "")
-            .Replace("\"GlobalFunctions.GlobalFunctions()\": \"init Kit.GlobalFunctions.init()\",", ""));
-        Assert.Equal(new[] { "GlobalFunctions", "GlobalFunctions..ctor()" }, report.Uncovered.Select(m => m.ToString()).Order());
-    }
+            .Replace("\"Widget.Answer()\": \"static func Kit.Widget.answer()\",", "")
+            .Replace("\"Widget.Handle\": \"var Kit.Widget.handle\",", "")
+            .Replace(",\n    \"GlobalFunctions\": \"type Kit.GlobalFunctions\"", "")
+            .Replace("\"GlobalFunctions.GlobalFunctions()\": \"init Kit.GlobalFunctions.init()\",", "")
+            .Replace("\"MarshalToSwift(int)\": \"func Kit.marshalToSwift(_:)\",", ""));
 
-    [Fact]
-    public void AModuleFunctionNamedLikeRuntimePlumbing_IsNotCoveredByThePlumbingRule()
-    {
-        var report = Check(Record.Replace("\"MarshalToSwift(int)\": \"func Kit.marshalToSwift(_:)\",", ""));
-        Assert.Equal("Functions.MarshalToSwift(Int32)", Assert.Single(report.Uncovered).ToString());
+        Assert.False(report.Passed);
+        Assert.Equal(new[]
+        {
+            "Functions.MarshalToSwift(Int32)", "GlobalFunctions", "GlobalFunctions..ctor()",
+            "Widget.Answer()", "Widget.Handle",
+        }, report.Uncovered.Select(m => m.ToString()).Order());
     }
 
     [Fact]

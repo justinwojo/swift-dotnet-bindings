@@ -20,34 +20,6 @@ public class UcoGuardEmitterTests
     }
 
     [Fact]
-    public void EmitOpen_EmitsTryBlockAndIndents()
-    {
-        var (w, sink) = NewWriter();
-        UcoGuardEmitter.EmitOpen(w);
-        w.WriteLine("body();");
-
-        var output = sink.ToString();
-        Assert.Contains("try", output);
-        Assert.Contains("{", output);
-        // Body emitted after EmitOpen is indented one level deeper than the `try`.
-        Assert.Contains("    body();", output);
-    }
-
-    [Fact]
-    public void EmitFailFastCatch_DefaultShape_IsFullyQualifiedUcoVariant()
-    {
-        var (w, sink) = NewWriter();
-        UcoGuardEmitter.EmitFailFastCatch(w);
-
-        var output = sink.ToString();
-        Assert.Contains("catch (global::System.Exception __uco_ex)", output);
-        Assert.Contains(
-            "global::Swift.Runtime.SwiftClosureMarshaller.FailFastUnhandledClosureException(__uco_ex);",
-            output);
-        Assert.Contains("throw;", output);
-    }
-
-    [Fact]
     public void EmitFailFastCatch_UnqualifiedVariant_MatchesClosureBridgeShimByteForByte()
     {
         // The closure-bridge sites historically emit an unqualified marshaller reference and the
@@ -65,7 +37,7 @@ public class UcoGuardEmitterTests
     }
 
     [Fact]
-    public void EmitClose_FailFast_ClosesTryThenEmitsCatch()
+    public void EmitOpenAndClose_FailFast_EnclosesBodyInTryAndEmitsQualifiedCatch()
     {
         var (w, sink) = NewWriter();
         UcoGuardEmitter.EmitOpen(w);
@@ -73,9 +45,12 @@ public class UcoGuardEmitterTests
         UcoGuardEmitter.EmitClose(w, UcoGuardEmitter.UcoFaultPolicy.FailFast);
 
         var output = sink.ToString();
-        Assert.Contains("body();", output);
+        Assert.Contains("try", output);
+        Assert.Contains("{", output);
+        Assert.Contains("    body();", output);
         Assert.Contains("catch (global::System.Exception __uco_ex)", output);
-        Assert.Contains("FailFastUnhandledClosureException(__uco_ex);", output);
+        Assert.Contains("global::Swift.Runtime.SwiftClosureMarshaller.FailFastUnhandledClosureException(__uco_ex);", output);
+        Assert.Contains("throw;", output);
         // The catch follows the closing brace of the try, not before it.
         var braceIdx = output.IndexOf("}", System.StringComparison.Ordinal);
         var catchIdx = output.IndexOf("catch", System.StringComparison.Ordinal);

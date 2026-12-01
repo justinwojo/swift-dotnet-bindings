@@ -41,15 +41,20 @@ public class WitnessTableArityFloorTests
     private const string ProjectedPlusMarker = "$s1M4bothyyxAA1PRzs8SendableRzlF";
 
     [Fact]
-    public void Floor_ConstraintToUnprojectedProtocol_Fires()
+    public void Floor_ConstraintToUnprojectedProtocol_FiresUntilWrapped()
     {
         // The Euclid/CoreStore shape. Swift.Sequence is in no type database, so the conformance is
         // dropped from the P/Invoke — while the entry point still expects its witness table.
         var (moduleDecl, typeDb) = CreateEnvironment();
         var method = GenericMethod(UnknownProtocol, moduleDecl, Conformance("Swift.Sequence"));
 
-        Assert.True(WrapperValidation.HasWitnessTableArityMismatch(new MethodEnvironment(method, typeDb)));
-        Assert.True(WrapperValidation.IsAbiFloorTombstoned(new MethodEnvironment(method, typeDb)));
+        var env = new MethodEnvironment(method, typeDb);
+        Assert.True(WrapperValidation.HasWitnessTableArityMismatch(env), "direct Swift call");
+        Assert.True(WrapperValidation.IsAbiFloorTombstoned(env), "direct Swift call");
+
+        method.UsesCdeclMethodWrapper = true;
+        var wrapped = new MethodEnvironment(method, typeDb);
+        Assert.False(WrapperValidation.HasWitnessTableArityMismatch(wrapped), "Cdecl wrapper call");
     }
 
     [Fact]
@@ -98,19 +103,6 @@ public class WitnessTableArityFloorTests
             ? new[] { Conformance("TestModule.MyProtocol"), Conformance("Swift.Sendable") }
             : new[] { Conformance("Swift.Sendable") };
         var method = GenericMethod(mangledName, moduleDecl, conformances);
-
-        Assert.False(WrapperValidation.HasWitnessTableArityMismatch(new MethodEnvironment(method, typeDb)));
-    }
-
-    [Fact]
-    public void Floor_CdeclWrappedMember_DoesNotFire()
-    {
-        // A @_cdecl wrapper cannot be generic: it declares exactly the slots it reads and its body
-        // has to satisfy the requirement, which swiftc checks. The floor exists for the routes no
-        // compiler sees both sides of, so it must not reach this one.
-        var (moduleDecl, typeDb) = CreateEnvironment();
-        var method = GenericMethod(UnknownProtocol, moduleDecl, Conformance("Swift.Sequence"));
-        method.UsesCdeclMethodWrapper = true;
 
         Assert.False(WrapperValidation.HasWitnessTableArityMismatch(new MethodEnvironment(method, typeDb)));
     }

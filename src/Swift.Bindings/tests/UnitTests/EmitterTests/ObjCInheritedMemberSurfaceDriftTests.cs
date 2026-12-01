@@ -28,10 +28,12 @@ public class ObjCInheritedMemberSurfaceDriftTests
     private static readonly string[] PlatformAssemblies =
         { "Microsoft.iOS", "Microsoft.tvOS", "Microsoft.MacCatalyst", "Microsoft.macOS" };
 
+    private static readonly Lazy<Dictionary<string, Surface>> Surfaces = new(LoadSurfaces);
+
     [SkippableFact]
     public void CommonTables_MatchEveryInstalledPlatform()
     {
-        var surfaces = LoadSurfaces();
+        var surfaces = Surfaces.Value;
         Skip.If(surfaces.Count == 0, "No Apple platform reference assembly installed.");
 
         var tableProperties = ObjCInheritedMemberSurface.Properties
@@ -72,7 +74,7 @@ public class ObjCInheritedMemberSurfaceDriftTests
     [SkippableFact]
     public void WorkloadSpecificMethods_MatchTheInstalledWorkloadVersion()
     {
-        var surfaces = LoadSurfaces();
+        var surfaces = Surfaces.Value;
         Skip.If(surfaces.Count == 0, "No Apple platform reference assembly installed.");
 
         var tableMethods = ObjCInheritedMemberSurface.Methods
@@ -110,7 +112,7 @@ public class ObjCInheritedMemberSurfaceDriftTests
     [SkippableFact]
     public void EveryInstalledMemberName_IsCommonOrPlatformSpecific()
     {
-        var surfaces = LoadSurfaces();
+        var surfaces = Surfaces.Value;
         Skip.If(surfaces.Count == 0, "No Apple platform reference assembly installed.");
 
         var known = ObjCInheritedMemberSurface.Properties.Select(p => p.Name)
@@ -131,7 +133,7 @@ public class ObjCInheritedMemberSurfaceDriftTests
     [SkippableFact]
     public void PlatformSpecificNames_AreDeclaredSomewhereButNotEverywhere()
     {
-        var surfaces = LoadSurfaces();
+        var surfaces = Surfaces.Value;
         Skip.If(surfaces.Count < PlatformAssemblies.Length, "Needs every Apple platform reference assembly.");
 
         foreach (var name in ObjCInheritedMemberSurface.PlatformSpecificMemberNames)

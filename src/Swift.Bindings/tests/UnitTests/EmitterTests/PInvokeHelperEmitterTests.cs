@@ -1233,7 +1233,7 @@ public class PInvokeHelperEmitterTests
     }
 
     [Fact]
-    public void AddMetadataAccessorDeclaration_ThinMode_EmitsStandardPInvoke()
+    public void Emit_ThinModeMetadataAccessorKeepsOrderedMetadataAndWitnessArguments()
     {
         // <= 3 metadata/PWT args: route to the existing thin-mode PInvokeDeclaration
         // path. No raw code block should be emitted.
@@ -1246,6 +1246,7 @@ public class PInvokeHelperEmitterTests
             .WithProtocol("TestModule", "Describable", "$s10TestModule11DescribableMp");
 
         var ctx = PInvokeHelperContext.CreateIfGeneric(structDecl, typeDb)!;
+
         Assert.False(ctx.ExceedsRegisterArgumentThreshold);
 
         ctx.AddMetadataAccessorDeclaration("/tmp/TestModule.dylib", "$s10TestModule4PairVMa");
@@ -1259,10 +1260,18 @@ public class PInvokeHelperEmitterTests
         Assert.NotNull(decl.MetadataParameters);
         Assert.Equal(3, decl.MetadataParameters!.Count);
         Assert.Empty(ctx.RawCodeBlocks);
+
+        Assert.False(ctx.ExceedsRegisterArgumentThreshold);
+
+        var parameters = ctx.GetTypeMetadataAccessorParameterDeclarations();
+        Assert.Equal(3, parameters.Count);
+        Assert.Equal("IntPtr aMetadata", parameters[0]);
+        Assert.Equal("IntPtr bMetadata", parameters[1]);
+        Assert.Equal("IntPtr bDescribablePWT", parameters[2]);
     }
 
     [Fact]
-    public void AddMetadataAccessorDeclaration_BufferMode_EmitsBufferPInvokeAndWrapper()
+    public void AddMetadataAccessorDeclaration_BufferMode_EmitsOneBufferPInvokeAndWrapper()
     {
         // > 3 metadata/PWT args: indirect-buffer ABI. Expect a single raw code
         // block containing both a private PInvoke_getMetadata_buffer declaration
@@ -1312,58 +1321,9 @@ public class PInvokeHelperEmitterTests
         Assert.Contains("buffer[0] = tMetadata;", block);
         Assert.Contains("buffer[7] =", block); // last slot assigned
         Assert.Contains("PInvoke_getMetadata_buffer(request, (global::System.IntPtr)buffer)", block);
-    }
-
-    [Fact]
-    public void AddMetadataAccessorDeclaration_BufferMode_IdempotentForSameSymbol()
-    {
-        // Re-entry with the same metadata symbol must not emit a second block.
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var classDecl = CreateConstrainedGenericClass(
-            moduleDecl,
-            "Quad",
-            paramConstraints: new[]
-            {
-                new[] { ("TestModule", "Alpha") },
-                new[] { ("TestModule", "Beta") },
-                new[] { ("TestModule", "Gamma") },
-                new[] { ("TestModule", "Delta") },
-            });
-        var typeDb = new ConstrainedGenericMockTypeDatabase()
-            .WithProtocol("TestModule", "Alpha", "$s10TestModule5AlphaMp")
-            .WithProtocol("TestModule", "Beta", "$s10TestModule4BetaMp")
-            .WithProtocol("TestModule", "Gamma", "$s10TestModule5GammaMp")
-            .WithProtocol("TestModule", "Delta", "$s10TestModule5DeltaMp");
-
-        var ctx = PInvokeHelperContext.CreateIfGeneric(classDecl, typeDb)!;
 
         ctx.AddMetadataAccessorDeclaration("/tmp/TestModule.dylib", "$s10TestModule4QuadCMa");
-        ctx.AddMetadataAccessorDeclaration("/tmp/TestModule.dylib", "$s10TestModule4QuadCMa");
-
-        Assert.Single(ctx.RawCodeBlocks);
-    }
-
-    [Fact]
-    public void Emit_GenericFrozenStruct_TwoMetadataOnePwt_DoesNotExceedThreshold()
-    {
-        // 2 metadata + 1 PWT = 3 args → exactly at the threshold (not exceeding).
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var structDecl = CreateConstrainedGenericFrozenStructTwoParams(
-            moduleDecl,
-            "Pair",
-            secondParamConstraints: new[] { ("TestModule", "Describable") });
-        var typeDb = new ConstrainedGenericMockTypeDatabase()
-            .WithProtocol("TestModule", "Describable", "$s10TestModule11DescribableMp");
-
-        var ctx = PInvokeHelperContext.CreateIfGeneric(structDecl, typeDb)!;
-
-        Assert.False(ctx.ExceedsRegisterArgumentThreshold);
-
-        var parameters = ctx.GetTypeMetadataAccessorParameterDeclarations();
-        Assert.Equal(3, parameters.Count);
-        Assert.Equal("IntPtr aMetadata", parameters[0]);
-        Assert.Equal("IntPtr bMetadata", parameters[1]);
-        Assert.Equal("IntPtr bDescribablePWT", parameters[2]);
+        Assert.Equal(block, Assert.Single(ctx.RawCodeBlocks));
     }
 
     #region Constrained-generic test helpers

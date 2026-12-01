@@ -679,7 +679,7 @@ public class ProtocolHandlerOutputTests
     #region AnyType Generic Argument Skip Tests
 
     [Fact]
-    public void Emit_MethodWithAnyTypeGenericReturnArg_SkipsMethodOnInterface()
+    public void Emit_MethodWithUnknownGenericReturn_OmitsManagedMemberButPreservesVtableSlot()
     {
         var typeDatabase = CreateTypeDatabase();
         var moduleDecl = CreateModuleDecl("TestModule");
@@ -731,53 +731,6 @@ public class ProtocolHandlerOutputTests
         Assert.DoesNotContain("Batched", csOutput.Split("class")[0]); // only check interface part
         // Interface should still contain ToArray (no AnyType issue)
         Assert.Contains("void ToArray();", csOutput);
-    }
-
-    [Fact]
-    public void Emit_MethodWithAnyTypeGenericReturnArg_SkipsMethodOnProxy()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-
-        typeDatabase.AddOutOfModuleTypes(new[]
-        {
-            (SwiftTypeName.FromModuleQualifiedName("TestModule.BatchedCollection"), new TypeRecord
-            {
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", "BatchedCollection"),
-                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.BatchedCollection"),
-                MetadataAccessor = "$s10TestModule17BatchedCollectionVMa",
-                Flags = TypeRecordFlags.None,
-                Kind = TypeRecordKind.Struct
-            })
-        });
-
-        var returnTypeSpec = new NamedTypeSpec("TestModule.BatchedCollection");
-        returnTypeSpec.GenericParameters.Add(new NamedTypeSpec("SomeUnknownProtocol"));
-
-        var protocolDecl = new ProtocolDecl
-        {
-            Name = "SwiftCollection",
-            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.SwiftCollection"),
-            MangledName = "$s10TestModule15SwiftCollectionP",
-            Types = new List<TypeDecl>(),
-            Operators = new List<OperatorDecl>(),
-            GenericSignature = null,
-            AssociatedTypes = new List<AssociatedTypeDecl>(),
-            InheritedProtocols = new List<NamedTypeSpec>(),
-            IsClassBound = false,
-            HasSelfRequirement = false,
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>
-            {
-                CreateMethodDeclWithReturn("batched", returnTypeSpec, moduleDecl),
-                CreateMethodDecl("toArray", moduleDecl)
-            },
-            Subscripts = new List<SubscriptDecl>(),
-            ParentDecl = moduleDecl,
-            ModuleDecl = moduleDecl
-        };
-
-        var (csOutput, _) = EmitProtocol(protocolDecl, typeDatabase);
 
         // Proxy class should NOT contain a public Batched method
         var proxyPart = csOutput.Substring(csOutput.IndexOf("class SwiftCollectionProxy"));
@@ -786,53 +739,6 @@ public class ProtocolHandlerOutputTests
         Assert.DoesNotContain("Receive_batched", proxyPart);
         // Proxy should still contain ToArray
         Assert.Contains("public void ToArray()", proxyPart);
-    }
-
-    [Fact]
-    public void Emit_MethodWithAnyTypeGenericReturnArg_PreservesVtableField()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-
-        typeDatabase.AddOutOfModuleTypes(new[]
-        {
-            (SwiftTypeName.FromModuleQualifiedName("TestModule.BatchedCollection"), new TypeRecord
-            {
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", "BatchedCollection"),
-                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.BatchedCollection"),
-                MetadataAccessor = "$s10TestModule17BatchedCollectionVMa",
-                Flags = TypeRecordFlags.None,
-                Kind = TypeRecordKind.Struct
-            })
-        });
-
-        var returnTypeSpec = new NamedTypeSpec("TestModule.BatchedCollection");
-        returnTypeSpec.GenericParameters.Add(new NamedTypeSpec("SomeUnknownProtocol"));
-
-        var protocolDecl = new ProtocolDecl
-        {
-            Name = "SwiftCollection",
-            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.SwiftCollection"),
-            MangledName = "$s10TestModule15SwiftCollectionP",
-            Types = new List<TypeDecl>(),
-            Operators = new List<OperatorDecl>(),
-            GenericSignature = null,
-            AssociatedTypes = new List<AssociatedTypeDecl>(),
-            InheritedProtocols = new List<NamedTypeSpec>(),
-            IsClassBound = false,
-            HasSelfRequirement = false,
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>
-            {
-                CreateMethodDeclWithReturn("batched", returnTypeSpec, moduleDecl),
-                CreateMethodDecl("toArray", moduleDecl)
-            },
-            Subscripts = new List<SubscriptDecl>(),
-            ParentDecl = moduleDecl,
-            ModuleDecl = moduleDecl
-        };
-
-        var (csOutput, _) = EmitProtocol(protocolDecl, typeDatabase);
 
         // Vtable struct fields must still exist (Swift layout preservation)
         Assert.Contains("func_batched_0", csOutput);
@@ -1964,58 +1870,6 @@ public class ProtocolHandlerOutputTests
     #region Protocol Async CancellationToken Tests
 
     [Fact]
-    public void Emit_ProtocolAsyncMethod_InterfaceHasCancellationTokenParam()
-    {
-        // Protocol interface async method must include CancellationToken to match WrapperEmitter emission.
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var protocolDecl = new ProtocolDecl
-        {
-            Name = "KeyGenerator",
-            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.KeyGenerator"),
-            MangledName = "$s10TestModule12KeyGeneratorP",
-            Types = new List<TypeDecl>(),
-            Operators = new List<OperatorDecl>(),
-            GenericSignature = null,
-            AssociatedTypes = new List<AssociatedTypeDecl>(),
-            InheritedProtocols = new List<NamedTypeSpec>(),
-            IsClassBound = false,
-            HasSelfRequirement = false,
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>
-            {
-                new()
-                {
-                    Name = "generateKey",
-                    MangledName = "$s10TestModule12KeyGeneratorP11generateKeySiyYaKF",
-                    MethodType = MethodType.Instance,
-                    IsConstructor = false,
-                    CSSignature = new List<ArgumentDecl>
-                    {
-                        CreateArgument(string.Empty, new NamedTypeSpec("Swift.Int"), moduleDecl)
-                    },
-                    GenericParameters = new List<GenericArgumentDecl>(),
-                    ParentDecl = null,
-                    ModuleDecl = moduleDecl,
-                    Throws = true,
-                    IsAsync = true,
-                    IsSynthesizedAccessor = false
-                }
-            },
-            Subscripts = new List<SubscriptDecl>(),
-            ParentDecl = moduleDecl,
-            ModuleDecl = moduleDecl
-        };
-
-        var (csOutput, _) = EmitProtocol(protocolDecl, typeDatabase);
-
-        // Interface method must have CancellationToken
-        Assert.Contains("global::System.Threading.CancellationToken cancellationToken = default", csOutput);
-        // Should be on the interface line
-        Assert.Contains("GenerateKeyAsync(global::System.Threading.CancellationToken cancellationToken = default)", csOutput);
-    }
-
-    [Fact]
     public void Emit_ProtocolSyncMethod_InterfaceDoesNotHaveCancellationTokenParam()
     {
         // Sync protocol methods should NOT have CancellationToken.
@@ -2065,7 +1919,7 @@ public class ProtocolHandlerOutputTests
     }
 
     [Fact]
-    public void Emit_ProtocolAsyncMethod_ProxyPassesCancellationTokenToImpl()
+    public void Emit_ProtocolAsyncMethod_DeclaresAndPassesCancellationToken()
     {
         // Protocol proxy implementation must pass cancellationToken to _csharpImpl delegation.
         var typeDatabase = new TypeDatabase();
@@ -2137,10 +1991,12 @@ public class ProtocolHandlerOutputTests
 
         var (csOutput, _) = EmitProtocol(protocolDecl, typeDatabase);
 
-        // Proxy class should have CancellationToken in method signature
-        Assert.Contains("FetcherProxy", csOutput);
-        // The proxy delegation should pass cancellationToken to _csharpImpl
-        Assert.Contains("cancellationToken", csOutput);
+        var proxy = csOutput.IndexOf("class FetcherProxy", StringComparison.Ordinal);
+        Assert.True(proxy >= 0, "FetcherProxy must be emitted.");
+        const string declaration = "FetchAsync(global::System.Threading.CancellationToken cancellationToken = default)";
+        Assert.Contains(declaration, csOutput[..proxy]);
+        Assert.Contains(declaration, csOutput[proxy..]);
+        Assert.Contains("FetchAsync(cancellationToken)", csOutput[proxy..]);
     }
 
     #endregion
@@ -3424,28 +3280,6 @@ public class ProtocolHandlerOutputTests
     }
 
     [Fact]
-    public void Emit_SetterIntroducedAfterProperty_GatesTheInterfaceSetAccessorOnly()
-    {
-        var (csOutput, _) = EmitProtocol(
-            CreateStaggeredSetterProtocol(CreateModuleDecl("TestModule")), CreateTypeDatabase());
-
-        var interfaceIdx = IndexAfter(csOutput, "public interface IStaggeredSetter", 0);
-        var getIdx = IndexAfter(csOutput, "get;", interfaceIdx);
-        var setIdx = IndexAfter(csOutput, "set;", getIdx);
-
-        // The interface itself keeps the protocol's floor…
-        Assert.Contains("ios16.0", csOutput.Substring(0, interfaceIdx));
-        // …the property and its getter add nothing…
-        Assert.DoesNotContain("ios17.0", csOutput.Substring(interfaceIdx, getIdx - interfaceIdx));
-        // …and only the `set` accessor advertises the setter's later floor.
-        Assert.Contains("ios17.0", csOutput.Substring(getIdx, setIdx - getIdx));
-
-        // A bodiless interface accessor has no backing call to suppress, so no pragma leaks in.
-        Assert.DoesNotContain(
-            "#pragma warning disable CA1416", csOutput.Substring(interfaceIdx, setIdx - interfaceIdx));
-    }
-
-    [Fact]
     public void Emit_InterfaceProperty_RecordsTheSwiftDeclarationBehindItsName()
     {
         // Interface members carry no API-manifest entry, but a case-only rename can give their names
@@ -3721,7 +3555,7 @@ public class ProtocolHandlerOutputTests
     };
 
     [Fact]
-    public void Emit_SetterIntroducedAfterProperty_InterfaceProxyAndPInvokeAgreeOnTheSetterFloor()
+    public void Emit_StaggeredSetter_SharesAvailabilityFloorAndChecksItAtRuntime()
     {
         var (csOutput, _) = EmitProtocol(
             CreateStaggeredSetterProtocol(CreateModuleDecl("TestModule")), CreateTypeDatabase());
@@ -3745,16 +3579,7 @@ public class ProtocolHandlerOutputTests
         // Those three are the whole consumer-facing surface for the setter floor — in particular
         // the getter walk still carries the property's floor.
         Assert.Equal(3, CountOccurrences(csOutput, setterFloor));
-    }
 
-    [Fact]
-    public void Emit_SetterIntroducedAfterProperty_ProxySetterGuardsAtRuntime()
-    {
-        var (csOutput, _) = EmitProtocol(
-            CreateStaggeredSetterProtocol(CreateModuleDecl("TestModule")), CreateTypeDatabase());
-
-        // Below the setter's floor the Swift-backed path would reach a setter forwarder that is
-        // not exported yet, so the accessor throws rather than relying on CA1416 alone.
         var setterIdx = IndexAfter(csOutput, "SupportedOSPlatform(\"ios17.0\")",
             IndexAfter(csOutput, "public int Setting", 0));
         var implAssign = IndexAfter(csOutput, "_csharpImpl.Setting = value;", setterIdx);
@@ -3762,6 +3587,21 @@ public class ProtocolHandlerOutputTests
 
         Assert.Contains("global::System.PlatformNotSupportedException", setterHead);
         Assert.Contains("17", setterHead);
+
+        var interfaceIdx = IndexAfter(csOutput, "public interface IStaggeredSetter", 0);
+        var getIdx = IndexAfter(csOutput, "get;", interfaceIdx);
+        var setIdx = IndexAfter(csOutput, "set;", getIdx);
+
+        // The interface itself keeps the protocol's floor…
+        Assert.Contains("ios16.0", csOutput.Substring(0, interfaceIdx));
+        // …the property and its getter add nothing…
+        Assert.DoesNotContain("ios17.0", csOutput.Substring(interfaceIdx, getIdx - interfaceIdx));
+        // …and only the `set` accessor advertises the setter's later floor.
+        Assert.Contains("ios17.0", csOutput.Substring(getIdx, setIdx - getIdx));
+
+        // A bodiless interface accessor has no backing call to suppress, so no pragma leaks in.
+        Assert.DoesNotContain(
+            "#pragma warning disable CA1416", csOutput.Substring(interfaceIdx, setIdx - interfaceIdx));
     }
 
     private static (string csOutput, string swiftOutput) EmitProtocol(ProtocolDecl protocolDecl, TypeDatabase typeDatabase)
@@ -3787,7 +3627,7 @@ public class ProtocolHandlerOutputTests
     #region Extension Default DIM Emission
 
     [Fact]
-    public void Emit_MethodWithDirectExtensionDefault_EmitsAsDIM()
+    public void Emit_MethodWithDirectExtensionDefaultEmitsDIMWithoutPoisonDiagnostic()
     {
         // Protocol with a method that has a direct extension default → DIM with throw body
         var typeDatabase = CreateTypeDatabase();
@@ -3845,74 +3685,10 @@ public class ProtocolHandlerOutputTests
         var (csOutput, _) = EmitProtocol(protocolDecl, typeDatabase, context);
 
         // Should emit as DIM with throw body, NOT as abstract interface member
+
         Assert.Contains("=> throw new global::System.NotSupportedException(", csOutput);
         Assert.DoesNotContain("void Configure();", csOutput);
-    }
 
-    [Fact]
-    public void Emit_MethodDIMDefault_ThrowingBodyCarriesNoObsoletePoison()
-    {
-        // A protocol-extension DIM default is a PARTIAL failure: a conformer that overrides
-        // the member (including the Swift extension default the generator injects onto every
-        // conformer) succeeds at runtime through this same interface slot. C# binds `x.Member()`
-        // against the interface member, so an [Obsolete] here would flag every legitimate
-        // override-dispatch call site — the opposite of a suppressed-proxy always-throw read.
-        // The throwing DIM body must therefore stay bare. This locks that decision.
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-
-        var protocolDecl = new ProtocolDecl
-        {
-            Name = "Configurable",
-            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Configurable"),
-            MangledName = "$s10TestModule12ConfigurableP",
-            Types = new List<TypeDecl>(),
-            Operators = new List<OperatorDecl>(),
-            GenericSignature = null,
-            AssociatedTypes = new List<AssociatedTypeDecl>(),
-            InheritedProtocols = new List<NamedTypeSpec>(),
-            IsClassBound = false,
-            HasSelfRequirement = false,
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>
-            {
-                CreateMethodDecl("configure", moduleDecl)
-            },
-            Subscripts = new List<SubscriptDecl>(),
-            ParentDecl = moduleDecl,
-            ModuleDecl = moduleDecl
-        };
-
-        var extensionMethods = new Dictionary<string, List<ProtocolExtensionMethodDecl>>
-        {
-            ["TestModule.Configurable"] = new()
-            {
-                new ProtocolExtensionMethodDecl
-                {
-                    ProtocolQualifiedName = "TestModule.Configurable",
-                    MethodName = "configure",
-                    PrintedName = "configure()",
-                    RawSignature = "func configure()",
-                    ReturnsSelf = false,
-                    IsMainActorIsolated = false,
-                    IsStatic = false,
-                    IsProperty = false,
-                    HasSetter = false,
-                    IsDeprecated = false,
-                    IsMutating = false,
-                    WhereConstraints = new List<string>()
-                }
-            }
-        };
-        var index = new ProtocolExtensionDefaultsIndex(extensionMethods, new List<ProtocolDecl>());
-        var emissionContext = new ModuleEmissionContext();
-        emissionContext.ExtensionDefaultsIndex = index;
-        var context = TypeHandlerContext.Empty with { EmissionContext = emissionContext };
-
-        var (csOutput, _) = EmitProtocol(protocolDecl, typeDatabase, context);
-
-        // The bare throw is present…
-        Assert.Contains("=> throw new global::System.NotSupportedException(", csOutput);
         // …and it is NOT poisoned with any Obsolete/diagnostic attribute.
         Assert.DoesNotContain("[Obsolete", csOutput);
         Assert.DoesNotContain("DiagnosticId", csOutput);
@@ -3920,7 +3696,7 @@ public class ProtocolHandlerOutputTests
     }
 
     [Fact]
-    public void Emit_PropertyDIMDefault_ThrowingBodyCarriesNoObsoletePoison()
+    public void Emit_PropertyWithDirectExtensionDefaultEmitsDIMWithoutPoisonDiagnostic()
     {
         // Same partial-failure reasoning as the method DIM case, for a property default.
         var typeDatabase = CreateTypeDatabase();
@@ -4011,6 +3787,9 @@ public class ProtocolHandlerOutputTests
         Assert.DoesNotContain("[Obsolete", csOutput);
         Assert.DoesNotContain("DiagnosticId", csOutput);
         Assert.DoesNotContain("SB0007", csOutput);
+
+        Assert.Contains("=> throw new global::System.NotSupportedException(", csOutput);
+        Assert.DoesNotContain("{ get; }", csOutput);
     }
 
     [Fact]
@@ -4256,100 +4035,6 @@ public class ProtocolHandlerOutputTests
         // Worker provides an extension default. This prevents CS0535 for types that conform
         // to AnyWorker via ISQLSpecificExpressible-style transitive interface inheritance.
         Assert.Contains("This method uses a Swift protocol extension default", csOutput);
-    }
-
-    [Fact]
-    public void Emit_PropertyWithDirectExtensionDefault_EmitsAsDIM()
-    {
-        // Protocol with a property that has a direct extension default → DIM with throw body
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-
-        var protocolDecl = new ProtocolDecl
-        {
-            Name = "Themed",
-            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Themed"),
-            MangledName = "$s10TestModule6ThemedP",
-            Types = new List<TypeDecl>(),
-            Operators = new List<OperatorDecl>(),
-            GenericSignature = null,
-            AssociatedTypes = new List<AssociatedTypeDecl>(),
-            InheritedProtocols = new List<NamedTypeSpec>(),
-            IsClassBound = false,
-            HasSelfRequirement = false,
-            Properties = new List<PropertyDecl>
-            {
-                new()
-                {
-                    Name = "defaultColor",
-                    SwiftTypeSpec = new NamedTypeSpec("Swift.Int"),
-                    IsStatic = false,
-                    HasStorage = false,
-                    Accessors = new List<AccessorDecl>
-                    {
-                        new GetAccessorDecl
-                        {
-                            Method = new MethodDecl
-                            {
-                                Name = "defaultColor_Get",
-                                MangledName = "$sGet",
-                                MethodType = MethodType.Instance,
-                                IsConstructor = false,
-                                CSSignature = new List<ArgumentDecl>
-                                {
-                                    CreateArgument(string.Empty, new NamedTypeSpec("Swift.Int"), moduleDecl)
-                                },
-                                GenericParameters = new List<GenericArgumentDecl>(),
-                                ParentDecl = null,
-                                ModuleDecl = moduleDecl,
-                                Throws = false,
-                                IsAsync = false,
-                                IsSynthesizedAccessor = false
-                            }
-                        }
-                    },
-                    ParentDecl = null,
-                    ModuleDecl = moduleDecl
-                }
-            },
-            Methods = new List<MethodDecl>(),
-            Subscripts = new List<SubscriptDecl>(),
-            ParentDecl = moduleDecl,
-            ModuleDecl = moduleDecl
-        };
-
-        // Extension on Themed provides defaultColor default
-        var extensionMethods = new Dictionary<string, List<ProtocolExtensionMethodDecl>>
-        {
-            ["TestModule.Themed"] = new()
-            {
-                new ProtocolExtensionMethodDecl
-                {
-                    ProtocolQualifiedName = "TestModule.Themed",
-                    MethodName = "defaultColor",
-                    PrintedName = "defaultColor",
-                    RawSignature = "var defaultColor: Int { get }",
-                    ReturnsSelf = false,
-                    IsMainActorIsolated = false,
-                    IsStatic = false,
-                    IsProperty = true,
-                    HasSetter = false,
-                    IsDeprecated = false,
-                    IsMutating = false,
-                    WhereConstraints = new List<string>()
-                }
-            }
-        };
-        var index = new ProtocolExtensionDefaultsIndex(extensionMethods, new List<ProtocolDecl>());
-        var emissionContext = new ModuleEmissionContext();
-        emissionContext.ExtensionDefaultsIndex = index;
-        var context = TypeHandlerContext.Empty with { EmissionContext = emissionContext };
-
-        var (csOutput, _) = EmitProtocol(protocolDecl, typeDatabase, context);
-
-        // Should emit property with DIM throw body, NOT abstract { get; }
-        Assert.Contains("=> throw new global::System.NotSupportedException(", csOutput);
-        Assert.DoesNotContain("{ get; }", csOutput);
     }
 
     [Fact]

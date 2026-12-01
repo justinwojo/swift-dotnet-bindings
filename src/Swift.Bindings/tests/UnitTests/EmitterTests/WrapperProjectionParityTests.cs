@@ -16,23 +16,25 @@ public class WrapperProjectionParityTests
     #region Getter Visitor — Conversion Cases
 
     [Fact]
-    public void GetterVisitor_String_ReturnsToString()
+    public void StringProjection_AccessorConversionsOwnOnlyTheirRequiredTemporaries()
     {
-        var proj = new StringProjection();
-        var (conversion, disposal) = proj.Accept(new AccessorGetterConversionVisitor("result"));
+        var projection = new StringProjection();
+        var getter = projection.Accept(new AccessorGetterConversionVisitor("result"));
+        var setter = projection.Accept(new AccessorSetterConversionVisitor("value"));
 
-        Assert.Equal("result.ToString()", conversion);
-        Assert.True(disposal);
+        Assert.Equal(("getter", "result.ToString()", true), ("getter", getter.Item1, getter.Item2));
+        Assert.Equal(("setter", "new SwiftString(value)", true), ("setter", setter.Item1, setter.Item2));
     }
 
     [Fact]
-    public void GetterVisitor_Data_ReturnsToByteArray()
+    public void DataProjection_AccessorConversionsOwnOnlyTheirRequiredTemporaries()
     {
-        var proj = new DataProjection();
-        var (conversion, disposal) = proj.Accept(new AccessorGetterConversionVisitor("result"));
+        var projection = new DataProjection();
+        var getter = projection.Accept(new AccessorGetterConversionVisitor("result"));
+        var setter = projection.Accept(new AccessorSetterConversionVisitor("value"));
 
-        Assert.Equal("result.ToByteArray()", conversion);
-        Assert.False(disposal);
+        Assert.Equal(("getter", "result.ToByteArray()", false), ("getter", getter.Item1, getter.Item2));
+        Assert.Equal(("setter", "Swift.Foundation.Data.FromByteArray(value)", false), ("setter", setter.Item1, setter.Item2));
     }
 
     [Fact]
@@ -95,7 +97,7 @@ public class WrapperProjectionParityTests
     }
 
     [Fact]
-    public void GetterVisitor_ArrayWithStringElement_ReturnsAsProjected()
+    public void StringArray_UsesProjectedGetterAndDisposableSetter()
     {
         var elem = new StringProjection();
         var proj = new ArrayProjection(elem, isParameter: false);
@@ -103,10 +105,17 @@ public class WrapperProjectionParityTests
 
         Assert.NotNull(conversion);
         Assert.Contains("AsProjected", conversion);
+
+        var (setterConversion, setterDisposal) = proj.Accept(new AccessorSetterConversionVisitor("value"));
+
+        Assert.NotNull(setterConversion);
+        Assert.Contains("SwiftArray", setterConversion);
+        Assert.Contains("FromEnumerable", setterConversion);
+        Assert.True(setterDisposal);
     }
 
     [Fact]
-    public void GetterVisitor_ArrayWithBlittableElement_ReturnsNull()
+    public void BlittableArray_PassesThroughGetterAndDisposesSetterCarrier()
     {
         var elem = new BlittableProjection("Int64");
         var proj = new ArrayProjection(elem, isParameter: false);
@@ -114,6 +123,12 @@ public class WrapperProjectionParityTests
 
         Assert.Null(conversion);
         Assert.False(disposal);
+
+        var (setterConversion, setterDisposal) = proj.Accept(new AccessorSetterConversionVisitor("value"));
+
+        Assert.NotNull(setterConversion);
+        Assert.Contains("FromEnumerable(value)", setterConversion);
+        Assert.True(setterDisposal);
     }
 
     [Fact]
@@ -226,26 +241,6 @@ public class WrapperProjectionParityTests
     #region Setter Visitor — Conversion Cases
 
     [Fact]
-    public void SetterVisitor_String_ReturnsNewSwiftString()
-    {
-        var proj = new StringProjection();
-        var (conversion, disposal) = proj.Accept(new AccessorSetterConversionVisitor("value"));
-
-        Assert.Equal("new SwiftString(value)", conversion);
-        Assert.True(disposal);
-    }
-
-    [Fact]
-    public void SetterVisitor_Data_ReturnsFromByteArray()
-    {
-        var proj = new DataProjection();
-        var (conversion, disposal) = proj.Accept(new AccessorSetterConversionVisitor("value"));
-
-        Assert.Equal("Swift.Foundation.Data.FromByteArray(value)", conversion);
-        Assert.False(disposal);
-    }
-
-    [Fact]
     public void SetterVisitor_NativeRemapped_WithFactory_ReturnsFactoryCall()
     {
         var proj = new NativeRemappedProjection("NSUrl", "Swift.Foundation.Data", isFrozen: true,
@@ -263,31 +258,6 @@ public class WrapperProjectionParityTests
         var (conversion, _) = proj.Accept(new AccessorSetterConversionVisitor("value"));
 
         Assert.Equal("new Swift.Foundation.Data(value)", conversion);
-    }
-
-    [Fact]
-    public void SetterVisitor_ArrayOfStrings_ReturnsFromEnumerable()
-    {
-        var elem = new StringProjection();
-        var proj = new ArrayProjection(elem, isParameter: false);
-        var (conversion, disposal) = proj.Accept(new AccessorSetterConversionVisitor("value"));
-
-        Assert.NotNull(conversion);
-        Assert.Contains("SwiftArray", conversion);
-        Assert.Contains("FromEnumerable", conversion);
-        Assert.True(disposal);
-    }
-
-    [Fact]
-    public void SetterVisitor_ArrayOfBlittable_ReturnsFromEnumerableNoConversion()
-    {
-        var elem = new BlittableProjection("Int64");
-        var proj = new ArrayProjection(elem, isParameter: false);
-        var (conversion, disposal) = proj.Accept(new AccessorSetterConversionVisitor("value"));
-
-        Assert.NotNull(conversion);
-        Assert.Contains("FromEnumerable(value)", conversion);
-        Assert.True(disposal);
     }
 
     #endregion
@@ -321,7 +291,7 @@ public class WrapperProjectionParityTests
     }
 
     [Fact]
-    public void OptionalGetter_BlittableInner_ReturnsNullableCast()
+    public void OptionalBlittable_UsesNullableGetterAndSwiftOptionalSetter()
     {
         var inner = new BlittableProjection("Int64");
         var proj = new OptionalProjection(inner);
@@ -330,6 +300,12 @@ public class WrapperProjectionParityTests
         Assert.NotNull(conversion);
         Assert.Contains("Int64?", conversion);
         Assert.True(disposal);
+
+        var (setterConversion, setterDisposal) = proj.Accept(new AccessorSetterConversionVisitor("value"));
+
+        Assert.NotNull(setterConversion);
+        Assert.Contains("SwiftOptional", setterConversion);
+        Assert.True(setterDisposal);
     }
 
     [Fact]
@@ -391,18 +367,6 @@ public class WrapperProjectionParityTests
         Assert.Contains("SwiftOptional", conversion);
         Assert.Contains("NewSome", conversion);
         Assert.Contains("NewNone", conversion);
-        Assert.True(disposal);
-    }
-
-    [Fact]
-    public void OptionalSetter_BlittableInner_ReturnsSwiftOptionalWrapping()
-    {
-        var inner = new BlittableProjection("Int64");
-        var proj = new OptionalProjection(inner);
-        var (conversion, disposal) = proj.Accept(new AccessorSetterConversionVisitor("value"));
-
-        Assert.NotNull(conversion);
-        Assert.Contains("SwiftOptional", conversion);
         Assert.True(disposal);
     }
 

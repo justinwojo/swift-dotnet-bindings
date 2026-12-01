@@ -15,10 +15,13 @@ public class ParameterSignatureTests
     #region SignatureString() Tests
 
     [Fact]
-    public void SignatureString_AsyncCallback_ReturnsVoidPointer()
+    public void AsyncCallback_PublicAndImportSignaturesUseVoidPointer()
     {
         var param = new Parameter(MarshalledType.AsyncCallback, "onComplete");
+
         Assert.Equal(" void* onComplete", param.SignatureString());
+
+        Assert.Equal(param.SignatureString(), param.PInvokeSignatureString());
     }
 
     [Fact]
@@ -50,10 +53,13 @@ public class ParameterSignatureTests
     }
 
     [Fact]
-    public void SignatureString_ObjCBridged_ReturnsIntPtr()
+    public void ObjCBridgedParameter_PublicAndImportSignaturesUseIntPtr()
     {
         var param = new Parameter(new MarshalledType.ObjCBridged("UIImage"), "image");
+
         Assert.Equal(" IntPtr image", param.SignatureString());
+
+        Assert.Equal(param.SignatureString(), param.PInvokeSignatureString());
     }
 
     [Fact]
@@ -64,10 +70,14 @@ public class ParameterSignatureTests
     }
 
     [Fact]
-    public void SignatureString_SimpleEnum_ReturnsUnderlyingType()
+    public void SimpleEnumParameter_UsesUnderlyingTypeForSignaturesAndEnumTypeForCall()
     {
         var param = new Parameter(new MarshalledType.SimpleEnum("Int64", "Direction"), "direction");
+
         Assert.Equal(" Int64 direction", param.SignatureString());
+
+        Assert.Equal(param.SignatureString(), param.PInvokeSignatureString());
+        Assert.Equal("Direction direction", param.CallString());
     }
 
     [Fact]
@@ -78,10 +88,14 @@ public class ParameterSignatureTests
     }
 
     [Fact]
-    public void SignatureString_Existential_ReturnsPublicType()
+    public void ExistentialParameter_UsesPublicTypeForCallAndContainerForImport()
     {
         var param = new Parameter(new MarshalledType.Existential("ExistentialContainer1", "IMyProtocol"), "handler");
+
         Assert.Equal(" IMyProtocol handler", param.SignatureString());
+
+        Assert.Equal(" ExistentialContainer1 handler", param.PInvokeSignatureString());
+        Assert.Equal("IMyProtocol handler", param.CallString());
     }
 
     [Fact]
@@ -136,10 +150,13 @@ public class ParameterSignatureTests
     }
 
     [Fact]
-    public void SignatureString_PlainType_ReturnsTypeAndName()
+    public void PlainParameter_PublicAndImportSignaturesUseTheManagedType()
     {
         var param = new Parameter(new MarshalledType.Simple("Int64"), "count");
+
         Assert.Equal(" Int64 count", param.SignatureString());
+
+        Assert.Equal(param.SignatureString(), param.PInvokeSignatureString());
     }
 
     [Fact]
@@ -164,10 +181,11 @@ public class ParameterSignatureTests
     }
 
     [Fact]
-    public void SignatureString_FrozenBuffer_ReturnsBufferType()
+    public void FrozenBufferParameter_UsesBufferTypeForSignatureAndCall()
     {
         var param = new Parameter(new MarshalledType.FrozenBuffer("Point"), "point");
         Assert.Equal(" Point.Buffer point", param.SignatureString());
+        Assert.Equal("Point.Buffer point", param.CallString());
     }
 
     [Fact]
@@ -192,61 +210,22 @@ public class ParameterSignatureTests
     }
 
     [Fact]
-    public void SignatureString_Bool_ReturnsBool()
+    public void BoolParameter_ImportMarshalsAsU1AndCallUsesManagedValue()
     {
         var param = new Parameter(MarshalledType.Bool, "flag");
+
         Assert.Equal(" bool flag", param.SignatureString());
+
+        Assert.Equal(
+            "[global::System.Runtime.InteropServices.MarshalAs(global::System.Runtime.InteropServices.UnmanagedType.U1)]  bool flag",
+            param.PInvokeSignatureString());
+
+        Assert.Equal("bool flag", param.CallString());
     }
 
     #endregion
 
     #region PInvokeSignatureString() Tests
-
-    [Fact]
-    public void PInvokeSignatureString_Existential_UsesContainerType()
-    {
-        var param = new Parameter(new MarshalledType.Existential("ExistentialContainer1", "IMyProtocol"), "handler");
-        Assert.Equal(" ExistentialContainer1 handler", param.PInvokeSignatureString());
-    }
-
-    [Fact]
-    public void PInvokeSignatureString_Bool_AddsMarshalAs()
-    {
-        var param = new Parameter(MarshalledType.Bool, "flag");
-        // Qualified: the signature is emitted into `namespace <SwiftModule>`, where a bound
-        // library's own `MarshalAs`/`UnmanagedType` would otherwise capture it.
-        Assert.Equal(
-            "[global::System.Runtime.InteropServices.MarshalAs(global::System.Runtime.InteropServices.UnmanagedType.U1)]  bool flag",
-            param.PInvokeSignatureString());
-    }
-
-    [Fact]
-    public void PInvokeSignatureString_PlainType_DelegatesToSignatureString()
-    {
-        var param = new Parameter(new MarshalledType.Simple("Int64"), "count");
-        Assert.Equal(param.SignatureString(), param.PInvokeSignatureString());
-    }
-
-    [Fact]
-    public void PInvokeSignatureString_AsyncCallback_DelegatesToSignatureString()
-    {
-        var param = new Parameter(MarshalledType.AsyncCallback, "onComplete");
-        Assert.Equal(param.SignatureString(), param.PInvokeSignatureString());
-    }
-
-    [Fact]
-    public void PInvokeSignatureString_SimpleEnum_DelegatesToSignatureString()
-    {
-        var param = new Parameter(new MarshalledType.SimpleEnum("Int64", "Direction"), "direction");
-        Assert.Equal(param.SignatureString(), param.PInvokeSignatureString());
-    }
-
-    [Fact]
-    public void PInvokeSignatureString_ObjCBridged_DelegatesToSignatureString()
-    {
-        var param = new Parameter(new MarshalledType.ObjCBridged("UIImage"), "image");
-        Assert.Equal(param.SignatureString(), param.PInvokeSignatureString());
-    }
 
     [Fact]
     public void PInvokeSignatureString_WithModifier_Existential()
@@ -307,34 +286,6 @@ public class ParameterSignatureTests
     {
         var param = new Parameter(new MarshalledType.Simple("int"), "x");
         Assert.Equal("int x", param.CallString());
-    }
-
-    [Fact]
-    public void CallString_ExistentialType_ReturnsPublicType()
-    {
-        var param = new Parameter(new MarshalledType.Existential("ExistentialContainer1", "IProto"), "arg");
-        Assert.Equal("IProto arg", param.CallString());
-    }
-
-    [Fact]
-    public void CallString_SimpleEnum_ReturnsEnumTypeName()
-    {
-        var param = new Parameter(new MarshalledType.SimpleEnum("Int64", "Direction"), "dir");
-        Assert.Equal("Direction dir", param.CallString());
-    }
-
-    [Fact]
-    public void CallString_Bool_ReturnsBool()
-    {
-        var param = new Parameter(MarshalledType.Bool, "flag");
-        Assert.Equal("bool flag", param.CallString());
-    }
-
-    [Fact]
-    public void CallString_FrozenBuffer_ReturnsBufferType()
-    {
-        var param = new Parameter(new MarshalledType.FrozenBuffer("Point"), "p");
-        Assert.Equal("Point.Buffer p", param.CallString());
     }
 
     #endregion

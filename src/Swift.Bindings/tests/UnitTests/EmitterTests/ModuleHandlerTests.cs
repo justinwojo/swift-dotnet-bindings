@@ -16,17 +16,11 @@ public class ModuleHandlerTests
     #region Swift Import Emission Tests
 
     [Fact]
-    public void EmitSwiftImports_AlwaysImportsModuleName()
+    public void EmitSwiftImports_IncludeTheModuleAndFoundation()
     {
         var (_, swiftOutput) = EmitModuleWithDependencies("TestModule", new List<string>());
 
         Assert.Contains("import TestModule", swiftOutput);
-    }
-
-    [Fact]
-    public void EmitSwiftImports_AlwaysImportsFoundation()
-    {
-        var (_, swiftOutput) = EmitModuleWithDependencies("TestModule", new List<string>());
 
         Assert.Contains("import Foundation", swiftOutput);
     }
@@ -1896,11 +1890,29 @@ public class ModuleHandlerTests
     #region Namespace Emission Tests
 
     [Fact]
-    public void Emit_UsesDefaultNamespacePattern()
+    public void Emit_ModuleInitializerRegistersResolverAndChecksRuntimeContract()
     {
         var (csOutput, _) = EmitModuleWithDependencies("TestModule", new List<string>());
 
         Assert.Contains("namespace TestModule", csOutput);
+
+        Assert.Contains("internal static class __SwiftFrameworkResolver_TestModule", csOutput);
+
+        Assert.Contains("[global::System.Runtime.CompilerServices.ModuleInitializer]", csOutput);
+
+        Assert.Contains("SwiftFrameworkResolver.RegisterForAssembly", csOutput);
+
+        Assert.Contains("SwiftFrameworkResolver.RegisterForAssembly", csOutput);
+        Assert.DoesNotContain("NativeLibrary.SetDllImportResolver", csOutput);
+
+        Assert.Contains("global::Swift.Runtime.SwiftFrameworkResolver", csOutput);
+
+        Assert.Contains("typeof(__SwiftFrameworkResolver_TestModule).Assembly", csOutput);
+
+        Assert.Contains("#pragma warning disable CA2255", csOutput);
+        Assert.Contains("#pragma warning restore CA2255", csOutput);
+
+        Assert.Contains("global::Swift.Runtime.RuntimeContract.AssertCompatible(", csOutput);
     }
 
     [Fact]
@@ -2536,30 +2548,6 @@ public class ModuleHandlerTests
     #region Framework Resolver Emission Tests
 
     [Fact]
-    public void Emit_ContainsFrameworkResolverClass()
-    {
-        var (csOutput, _) = EmitModuleWithDependencies("TestModule", new List<string>());
-
-        Assert.Contains("internal static class __SwiftFrameworkResolver_TestModule", csOutput);
-    }
-
-    [Fact]
-    public void Emit_ContainsModuleInitializerAttribute()
-    {
-        var (csOutput, _) = EmitModuleWithDependencies("TestModule", new List<string>());
-
-        Assert.Contains("[global::System.Runtime.CompilerServices.ModuleInitializer]", csOutput);
-    }
-
-    [Fact]
-    public void Emit_ContainsSwiftFrameworkResolverCall()
-    {
-        var (csOutput, _) = EmitModuleWithDependencies("TestModule", new List<string>());
-
-        Assert.Contains("SwiftFrameworkResolver.RegisterForAssembly", csOutput);
-    }
-
-    [Fact]
     public void Emit_FrameworkResolverIsInsideNamespace()
     {
         var (csOutput, _) = EmitModuleWithDependencies("TestModule", new List<string>());
@@ -2572,23 +2560,6 @@ public class ModuleHandlerTests
         Assert.True(namespaceStart >= 0, "namespace not found");
         Assert.True(resolverStart > namespaceStart, "resolver should be inside namespace");
         Assert.True(resolverStart < lastBrace, "resolver should be before closing brace");
-    }
-
-    [Fact]
-    public void Emit_FrameworkResolverCallsSwiftFrameworkResolver()
-    {
-        var (csOutput, _) = EmitModuleWithDependencies("TestModule", new List<string>());
-
-        Assert.Contains("SwiftFrameworkResolver.RegisterForAssembly", csOutput);
-        Assert.DoesNotContain("NativeLibrary.SetDllImportResolver", csOutput);
-    }
-
-    [Fact]
-    public void Emit_FrameworkResolverUsesGlobalQualification()
-    {
-        var (csOutput, _) = EmitModuleWithDependencies("TestModule", new List<string>());
-
-        Assert.Contains("global::Swift.Runtime.SwiftFrameworkResolver", csOutput);
     }
 
     [Fact]
@@ -2632,33 +2603,6 @@ public class ModuleHandlerTests
     }
 
     [Fact]
-    public void Emit_FrameworkResolverUsesTypeofForAssembly()
-    {
-        var (csOutput, _) = EmitModuleWithDependencies("TestModule", new List<string>());
-
-        Assert.Contains("typeof(__SwiftFrameworkResolver_TestModule).Assembly", csOutput);
-    }
-
-    [Fact]
-    public void Emit_FrameworkResolverSuppressesCA2255()
-    {
-        var (csOutput, _) = EmitModuleWithDependencies("TestModule", new List<string>());
-
-        Assert.Contains("#pragma warning disable CA2255", csOutput);
-        Assert.Contains("#pragma warning restore CA2255", csOutput);
-    }
-
-    [Fact]
-    public void Emit_ModuleInitializer_AssertsRuntimeContractVersion()
-    {
-        // Finding 32: the module initializer must perform the runtime-contract handshake
-        // so a binding generated against an incompatible runtime fails loudly at load.
-        var (csOutput, _) = EmitModuleWithDependencies("TestModule", new List<string>());
-
-        Assert.Contains("global::Swift.Runtime.RuntimeContract.AssertCompatible(", csOutput);
-    }
-
-    [Fact]
     public void Emit_ModuleInitializer_ContractCheckPrecedesRegistrations()
     {
         // The contract check is the single unconditional guard BEFORE the best-effort
@@ -2680,7 +2624,7 @@ public class ModuleHandlerTests
     #region Witness Table Registration Emission Tests
 
     [Fact]
-    public void Emit_EmitsRegisterWitnessTableForHashableConformance()
+    public void Emit_HashableConformanceRegistersWitnessAndFactory()
     {
         // When a type has an ISwiftHashable conformance recorded on the emission context,
         // the emitted [ModuleInitializer] should contain a RegisterWitnessTable call.
@@ -2689,6 +2633,9 @@ public class ModuleHandlerTests
             swiftObjectTypes: new[] { "MyStruct" },
             conformances: new[] { ("MyStruct", "ISwiftHashable") });
 
+        Assert.Contains("RegisterWitnessTable<MyStruct, ISwiftHashable>()", csOutput);
+
+        Assert.Contains("RegisterConformanceFactory<MyStruct, ISwiftHashable>()", csOutput);
         Assert.Contains("RegisterWitnessTable<MyStruct, ISwiftHashable>()", csOutput);
     }
 
@@ -2703,20 +2650,6 @@ public class ModuleHandlerTests
             conformances: new[] { ("MyStruct", "IEquatable<MyStruct>") });
 
         Assert.Contains("RegisterWitnessTable<MyStruct, IEquatable<MyStruct>>()", csOutput);
-    }
-
-    [Fact]
-    public void Emit_EmitsRegisterWitnessTableAlongsideConformanceFactory()
-    {
-        // When a type conforms to ISwiftHashable, both RegisterConformanceFactory and
-        // RegisterWitnessTable should be emitted.
-        var csOutput = EmitModuleWithPrePopulatedConformances(
-            "TestModule",
-            swiftObjectTypes: new[] { "MyStruct" },
-            conformances: new[] { ("MyStruct", "ISwiftHashable") });
-
-        Assert.Contains("RegisterConformanceFactory<MyStruct, ISwiftHashable>()", csOutput);
-        Assert.Contains("RegisterWitnessTable<MyStruct, ISwiftHashable>()", csOutput);
     }
 
     [Fact]

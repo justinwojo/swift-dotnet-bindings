@@ -47,29 +47,8 @@ public class WrapperSymbolReconciliationTests
 
     #region Adversarial negative controls (pure, no corpus)
 
-    /// <summary>
-    /// The detector's reason for existing: an expected symbol that the Swift side never defined is
-    /// named. Without this direction a member that lost its wrapper reads as a clean pass.
-    /// </summary>
     [Fact]
-    public void ExpectedSymbolWithNoSwiftDefinition_IsReported()
-    {
-        var swift = """
-            @_cdecl("SBW_Get_Demo_Holder_present")
-            public func SBW_Get_Demo_Holder_present(_ self_: UnsafeRawPointer) -> Int32 { 0 }
-            """;
-
-        var defined = WrapperSymbolReconciliation.ParseDefinitions(swift);
-        var expected = new[] { "SBW_Get_Demo_Holder_present", "SBW_Get_Demo_Holder_absent" };
-
-        var missing = WrapperSymbolReconciliation.FindUndefined(expected, defined);
-
-        Assert.Equal(new[] { "SBW_Get_Demo_Holder_absent" }, missing);
-    }
-
-    /// <summary>Positive control for the same detector: a complete definition set reports nothing.</summary>
-    [Fact]
-    public void ExpectedSymbolsAllDefined_ReportNothing()
+    public void FindUndefined_ReportsOnlyExpectedSymbolsWithoutSwiftDefinitions()
     {
         var swift = """
             @_cdecl("SBW_Get_Demo_Holder_present")
@@ -83,6 +62,9 @@ public class WrapperSymbolReconciliationTests
 
         Assert.Empty(WrapperSymbolReconciliation.FindUndefined(
             new[] { "SBW_Get_Demo_Holder_present", "SBSW_Demo_Holder_describe_1A2B3C4D" }, defined));
+
+        Assert.Equal(new[] { "SBW_Get_Demo_Holder_absent" }, WrapperSymbolReconciliation.FindUndefined(
+            new[] { "SBW_Get_Demo_Holder_present", "SBW_Get_Demo_Holder_absent" }, defined));
     }
 
     /// <summary>

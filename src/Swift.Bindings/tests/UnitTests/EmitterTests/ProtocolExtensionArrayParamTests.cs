@@ -22,7 +22,7 @@ public class ProtocolExtensionArrayParamTests
     // ─── Int array param injected ──────────────────────────────────────
 
     [Fact]
-    public void ArrayParam_IntArray_MethodInjected()
+    public void ArrayParam_IntArrayInjectionPreservesTypeAndBitCastsItsCarrier()
     {
         var (moduleDecl, conformingType, typeDatabase) = CreateSetup("TestModule", "MyClass", "TestProtocol");
         var extMethods = CreateExtensionMethodDict("TestModule.TestProtocol",
@@ -33,6 +33,23 @@ public class ProtocolExtensionArrayParamTests
 
         Assert.Single(conformingType.Methods);
         Assert.Equal("setItems", conformingType.Methods[0].Name);
+
+        // CSSignature[1] is the first param (CSSignature[0] is return type)
+        var paramTypeSpec = conformingType.Methods[0].CSSignature[1].SwiftTypeSpec;
+        Assert.IsType<NamedTypeSpec>(paramTypeSpec);
+        var namedParam = (NamedTypeSpec)paramTypeSpec;
+        Assert.Equal("Swift.Array", namedParam.Name);
+        Assert.Single(namedParam.GenericParameters);
+
+        var wrapperLines = string.Join("\n", ctx.ProtocolExtSwiftWrapperLines);
+        // Array param should be UnsafeMutableRawPointer in the wrapper signature
+        Assert.Contains("UnsafeMutableRawPointer", wrapperLines);
+        // Conversion via unsafeBitCast to module-qualified [Swift.Int].self
+        // (Module-qualified to avoid leaf-name ambiguity when the wrapper compiles against
+        // multiple modules that declare the same protocol/type name — e.g.
+        // Foundation.Expression vs a same-named type from another module.)
+        Assert.Contains("unsafeBitCast(", wrapperLines);
+        Assert.Contains("[Swift.Int].self", wrapperLines);
     }
 
     // ─── Class array param injected ────────────────────────────────────
@@ -48,50 +65,6 @@ public class ProtocolExtensionArrayParamTests
         ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
 
         Assert.Single(conformingType.Methods);
-    }
-
-    // ─── Wrapper uses unsafeBitCast ────────────────────────────────────
-
-    [Fact]
-    public void ArrayParam_SwiftWrapper_UsesUnsafeBitCast()
-    {
-        var (moduleDecl, conformingType, typeDatabase) = CreateSetup("TestModule", "MyClass", "TestProtocol");
-        var extMethods = CreateExtensionMethodDict("TestModule.TestProtocol",
-            CreateExtMethod("setItems", "public func setItems(_ items: Swift.Array<Swift.Int>)"));
-
-        var ctx = new ModuleEmissionContext();
-        ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
-
-        var wrapperLines = string.Join("\n", ctx.ProtocolExtSwiftWrapperLines);
-        // Array param should be UnsafeMutableRawPointer in the wrapper signature
-        Assert.Contains("UnsafeMutableRawPointer", wrapperLines);
-        // Conversion via unsafeBitCast to module-qualified [Swift.Int].self
-        // (Module-qualified to avoid leaf-name ambiguity when the wrapper compiles against
-        // multiple modules that declare the same protocol/type name — e.g.
-        // Foundation.Expression vs a same-named type from another module.)
-        Assert.Contains("unsafeBitCast(", wrapperLines);
-        Assert.Contains("[Swift.Int].self", wrapperLines);
-    }
-
-    // ─── TypeSpec preserved in MethodDecl ──────────────────────────────
-
-    [Fact]
-    public void ArrayParam_SyntheticMethodDecl_PreservesTypeSpec()
-    {
-        var (moduleDecl, conformingType, typeDatabase) = CreateSetup("TestModule", "MyClass", "TestProtocol");
-        var extMethods = CreateExtensionMethodDict("TestModule.TestProtocol",
-            CreateExtMethod("setItems", "public func setItems(_ items: Swift.Array<Swift.Int>)"));
-
-        var ctx = new ModuleEmissionContext();
-        ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
-
-        Assert.Single(conformingType.Methods);
-        // CSSignature[1] is the first param (CSSignature[0] is return type)
-        var paramTypeSpec = conformingType.Methods[0].CSSignature[1].SwiftTypeSpec;
-        Assert.IsType<NamedTypeSpec>(paramTypeSpec);
-        var namedParam = (NamedTypeSpec)paramTypeSpec;
-        Assert.Equal("Swift.Array", namedParam.Name);
-        Assert.Single(namedParam.GenericParameters);
     }
 
     // ─── Optional<Array<Int>> blocked ──────────────────────────────────

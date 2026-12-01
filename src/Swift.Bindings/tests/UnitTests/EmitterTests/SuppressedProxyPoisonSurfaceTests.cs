@@ -28,7 +28,7 @@ public class SuppressedProxyPoisonSurfaceTests
     }
 
     [Fact]
-    public void EmitSuppressedProxyReadPoison_EmitsObsoleteErrorMarker()
+    public void EmitSuppressedProxyReadPoison_EmitsTargetedAndEscapedObsoleteError()
     {
         var poison = EmitPoison();
 
@@ -37,44 +37,15 @@ public class SuppressedProxyPoisonSurfaceTests
         // BUILD error, not a suppressible warning. Assert it is present as its own argument
         // (", true," — not ", true)]" which the ConsumerSafetyAttribute path deliberately avoids).
         Assert.Contains(", true, DiagnosticId =", poison);
-    }
-
-    [Fact]
-    public void EmitSuppressedProxyReadPoison_CarriesSb0006DiagnosticId()
-    {
-        var poison = EmitPoison();
 
         Assert.Contains("DiagnosticId = \"SB0006\"", poison);
         Assert.Equal("SB0006", WrapperEmitter.ProxySuppressedDiagnosticId);
-    }
-
-    [Fact]
-    public void EmitSuppressedProxyReadPoison_LinksTroubleshootingUrl()
-    {
-        var poison = EmitPoison();
 
         Assert.Contains("UrlFormat = \"https://github.com/justinwojo/swift-dotnet-bindings/wiki/Troubleshooting\"", poison);
-    }
 
-    [Fact]
-    public void EmitSuppressedProxyReadPoison_MessageMentionsSetterStaysUsable()
-    {
-        var poison = EmitPoison();
-
-        // The consumer-facing text steers a caller to the assign-only surface: the read is gone,
-        // but a setter (where the member has one) still works. This is the whole point of the
-        // produce-throw / consume-degrade split, so the guidance must survive.
         Assert.Contains("setter", WrapperEmitter.ProxySuppressedObsoleteMessage);
         Assert.Contains(WrapperEmitter.ProxySuppressedObsoleteMessage.Substring(0, 20), poison);
-    }
 
-    [Fact]
-    public void EmitSuppressedProxyReadPoison_EscapesMessageAsStringLiteral()
-    {
-        var poison = EmitPoison();
-
-        // The emitted attribute must be a single well-formed C# string literal — no raw newlines
-        // that would split the [Obsolete(...)] across lines and fail to compile.
         Assert.DoesNotContain("\n\"", poison.TrimEnd());
         Assert.EndsWith(")]", poison.TrimEnd());
     }
@@ -88,7 +59,7 @@ public class SuppressedProxyPoisonSurfaceTests
     }
 
     [Fact]
-    public void EmitConsumeDegradedWarning_EmitsObsoleteWarningMarker()
+    public void EmitConsumeDegradedWarning_EmitsTargetedAndEscapedObsoleteWarning()
     {
         var warning = EmitConsumeDegrade();
 
@@ -98,44 +69,19 @@ public class SuppressedProxyPoisonSurfaceTests
         // wrongly forbid a legitimate use. Distinct from SB0006's ", true,".
         Assert.Contains(", false, DiagnosticId =", warning);
         Assert.DoesNotContain(", true, DiagnosticId =", warning);
-    }
-
-    [Fact]
-    public void EmitConsumeDegradedWarning_CarriesSb0008DiagnosticId()
-    {
-        var warning = EmitConsumeDegrade();
 
         Assert.Contains("DiagnosticId = \"SB0008\"", warning);
         Assert.Equal("SB0008", WrapperEmitter.ProxyConsumeDegradedDiagnosticId);
         // SB0008 must not collide with the produce-throw id — the two arms are distinct diagnostics.
         Assert.NotEqual(WrapperEmitter.ProxySuppressedDiagnosticId, WrapperEmitter.ProxyConsumeDegradedDiagnosticId);
-    }
-
-    [Fact]
-    public void EmitConsumeDegradedWarning_LinksTroubleshootingUrl()
-    {
-        var warning = EmitConsumeDegrade();
 
         Assert.Contains("UrlFormat = \"https://github.com/justinwojo/swift-dotnet-bindings/wiki/Troubleshooting\"", warning);
-    }
 
-    [Fact]
-    public void EmitConsumeDegradedWarning_MessageExplainsCSharpConformerNeverFires()
-    {
-        var warning = EmitConsumeDegrade();
-
-        // The guidance a warning gives (C# has no per-parameter [Obsolete]): a C#-authored conformer
-        // handed here silently no-fires, while a Swift-vended value round-trips.
         Assert.Contains("C#-authored conformer", WrapperEmitter.ProxyConsumeDegradedObsoleteMessage);
         Assert.Contains(WrapperEmitter.ProxyConsumeDegradedObsoleteMessage.Substring(0, 20), warning);
-    }
-
-    [Fact]
-    public void EmitConsumeDegradedWarning_EscapesMessageAsStringLiteral()
-    {
-        var warning = EmitConsumeDegrade();
 
         Assert.DoesNotContain("\n\"", warning.TrimEnd());
         Assert.EndsWith(")]", warning.TrimEnd());
     }
+
 }

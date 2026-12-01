@@ -1,6 +1,9 @@
 // Copyright (c) 2026 Justin Wojciechowski.
 // Licensed under the MIT License.
 
+#nullable enable annotations
+
+using System.Xml.Linq;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -9,105 +12,62 @@ namespace BindingsGeneration.Tests
     public class ModuleDatabaseEmitterTests
     {
         [Fact]
-        public async Task Emit_StructRecords_RoundTrips()
+        public async Task Emit_MixedTypeRecords_PreservesEachRecordsIdentityAndFlags()
         {
+            var module = new ModuleTypeDatabase("Shapes", "/fake/Shapes.dylib");
+            var widget = MakeRecord("Widget", "Widget", TypeRecordKind.Struct, TypeRecordFlags.Frozen);
+            var manager = MakeRecord("Manager", "Manager", TypeRecordKind.Class,
+                TypeRecordFlags.RequiresMemoryManagement | TypeRecordFlags.ObjCBridged);
+            var color = MakeRecord("Color", "Color", TypeRecordKind.Enum,
+                TypeRecordFlags.Frozen | TypeRecordFlags.SimpleEnum) with { RawValueTypeName = "Int" };
+            var options = MakeRecord("Flags", "Flags", TypeRecordKind.Enum,
+                TypeRecordFlags.Frozen | TypeRecordFlags.SimpleEnum | TypeRecordFlags.OptionSet) with { RawValueTypeName = "UInt" };
+            var configurable = MakeRecord("Configurable", "IConfigurable", TypeRecordKind.Protocol, TypeRecordFlags.HasAssociatedTypes);
+            var native = MakeRecord("Url", "Url", TypeRecordKind.Struct, TypeRecordFlags.None) with
+            {
+                NativeTypeName = CSharpTypeName.FromNamespaceAndName("Foundation", "NSUrl"),
+            };
+            var nested = MakeRecord("Request.InfoKey", "Request_InfoKey", TypeRecordKind.Struct, TypeRecordFlags.Frozen);
+            var existential = MakeRecord("AnyHashable", "AnyHashable", TypeRecordKind.Existential, TypeRecordFlags.Frozen);
+            var inherited = MakeRecord("Describable", "IDescribable", TypeRecordKind.Protocol, TypeRecordFlags.InheritedRequirementsOnly);
+            var handle = MakeRecord("UniqueHandle", "UniqueHandle", TypeRecordKind.Struct,
+                TypeRecordFlags.Frozen | TypeRecordFlags.NonCopyable);
+            var words = MakeRecord("TwoWords", "TwoWords", TypeRecordKind.Struct,
+                TypeRecordFlags.Frozen | TypeRecordFlags.RequiresMemoryManagement) with { InlineSize = 16 };
+
+            var records = new[] { widget, manager, color, options, configurable, native, nested, existential, inherited, handle, words };
+            foreach (var record in records)
+                module.RegisterType(record.SwiftTypeName, record);
+
             var dir = CreateTempDir();
             try
             {
-                var module = new ModuleTypeDatabase("TestModule", "/fake/TestModule.dylib");
-                var swiftName = SwiftTypeName.FromModuleQualifiedName("TestModule.Widget");
-                var record = new TypeRecord
-                {
-                    CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", "Widget"),
-                    SwiftTypeName = swiftName,
-                    MetadataAccessor = "$s10TestModule6WidgetV",
-                    Flags = TypeRecordFlags.Frozen,
-                    Kind = TypeRecordKind.Struct
-                };
-                module.RegisterType(swiftName, record);
-
                 var path = ModuleDatabaseEmitter.Emit(module, dir, NullLogger.Instance);
-
                 Assert.NotNull(path);
                 Assert.True(File.Exists(path));
+                var xml = XDocument.Load(path);
+                AssertRecordAttribute(xml, inherited, "inheritedRequirementsOnly", "true");
+                AssertRecordAttribute(xml, configurable, "inheritedRequirementsOnly", null);
+                AssertRecordAttribute(xml, handle, "nonCopyable", "true");
+                AssertRecordAttribute(xml, widget, "nonCopyable", null);
+                AssertRecordAttribute(xml, words, "inlineSize", "16");
+                AssertRecordAttribute(xml, widget, "inlineSize", null);
+                AssertRecordAttribute(xml, options, "optionSet", "true");
+                AssertRecordAttribute(xml, color, "optionSet", null);
 
-                // Round-trip: load the emitted file
-                var typeDatabase = new TypeDatabase();
-                await typeDatabase.LoadModuleDatabaseFromFile(path);
-
-                Assert.True(typeDatabase.IsModuleProcessed("TestModule"));
-                Assert.True(typeDatabase.TryGetTypeRecord(swiftName, out var loaded));
-                Assert.Equal("Widget", loaded!.CSharpTypeName.Name);
-                Assert.Equal("TestModule", loaded.CSharpTypeName.Namespace);
-                Assert.Equal("$s10TestModule6WidgetV", loaded.MetadataAccessor);
-                Assert.Equal(TypeRecordKind.Struct, loaded.Kind);
-                Assert.True((loaded.Flags & TypeRecordFlags.Frozen) != 0);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public async Task Emit_ClassRecords_PreservesFlags()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                var module = new ModuleTypeDatabase("MyLib", "/fake/MyLib.dylib");
-                var swiftName = SwiftTypeName.FromModuleQualifiedName("MyLib.Manager");
-                var record = new TypeRecord
+                var database = new TypeDatabase();
+                await database.LoadModuleDatabaseFromFile(path);
+                Assert.True(database.IsModuleProcessed("Shapes"));
+                foreach (var expected in records)
                 {
-                    CSharpTypeName = CSharpTypeName.FromNamespaceAndName("MyLib", "Manager"),
-                    SwiftTypeName = swiftName,
-                    MetadataAccessor = "$s5MyLib7ManagerC",
-                    Flags = TypeRecordFlags.RequiresMemoryManagement | TypeRecordFlags.ObjCBridged,
-                    Kind = TypeRecordKind.Class
-                };
-                module.RegisterType(swiftName, record);
-
-                var path = ModuleDatabaseEmitter.Emit(module, dir, NullLogger.Instance);
-                Assert.NotNull(path);
-
-                var typeDatabase = new TypeDatabase();
-                await typeDatabase.LoadModuleDatabaseFromFile(path);
-
-                Assert.True(typeDatabase.TryGetTypeRecord(swiftName, out var loaded));
-                Assert.Equal(TypeRecordKind.Class, loaded!.Kind);
-                Assert.True((loaded.Flags & TypeRecordFlags.RequiresMemoryManagement) != 0);
-                Assert.True((loaded.Flags & TypeRecordFlags.ObjCBridged) != 0);
-                Assert.False((loaded.Flags & TypeRecordFlags.Frozen) != 0);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public async Task Emit_EnumRecords_PreservesRawValueType()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                var module = new ModuleTypeDatabase("MyLib", "/fake/MyLib.dylib");
-                var swiftName = SwiftTypeName.FromModuleQualifiedName("MyLib.Color");
-                var record = new TypeRecord
-                {
-                    CSharpTypeName = CSharpTypeName.FromNamespaceAndName("MyLib", "Color"),
-                    SwiftTypeName = swiftName,
-                    MetadataAccessor = "$s5MyLib5ColorO",
-                    Flags = TypeRecordFlags.Frozen | TypeRecordFlags.SimpleEnum,
-                    Kind = TypeRecordKind.Enum,
-                    RawValueTypeName = "Int"
-                };
-                module.RegisterType(swiftName, record);
-
-                var path = ModuleDatabaseEmitter.Emit(module, dir, NullLogger.Instance);
-                Assert.NotNull(path);
-
-                var typeDatabase = new TypeDatabase();
-                await typeDatabase.LoadModuleDatabaseFromFile(path);
-
-                Assert.True(typeDatabase.TryGetTypeRecord(swiftName, out var loaded));
-                Assert.Equal(TypeRecordKind.Enum, loaded!.Kind);
-                Assert.True((loaded.Flags & TypeRecordFlags.SimpleEnum) != 0);
-                Assert.Equal("Int", loaded.RawValueTypeName);
+                    var key = expected.SwiftTypeName;
+                    Assert.True(database.TryGetTypeRecord(key, out var loaded), key.ModuleQualifiedName);
+                    Assert.Equal(
+                        (key, expected.CSharpTypeName.FullyQualifiedName, expected.MetadataAccessor, expected.Kind,
+                            expected.Flags, expected.RawValueTypeName, expected.NativeTypeName?.FullyQualifiedName, expected.InlineSize),
+                        (loaded!.SwiftTypeName, loaded.CSharpTypeName.FullyQualifiedName, loaded.MetadataAccessor, loaded.Kind,
+                            loaded.Flags, loaded.RawValueTypeName, loaded.NativeTypeName?.FullyQualifiedName, loaded.InlineSize));
+                }
             }
             finally { Directory.Delete(dir, true); }
         }
@@ -194,7 +154,7 @@ namespace BindingsGeneration.Tests
         [Theory]
         [InlineData(null)]
         [InlineData("bitPattern")]
-        public async Task Load_SimpleEnumWithoutAKnownStorage_ReadsUnknown(string storedAs)
+        public async Task Load_SimpleEnumWithoutAKnownStorage_ReadsUnknown(string? storedAs)
         {
             // A database written before the field, or by a later version with a value this one does
             // not know, leaves the storage unknown, which the payload read treats as it always did.
@@ -312,107 +272,6 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
-        public async Task Emit_OptionSetEnum_PreservesOptionSetFlag()
-        {
-            // An OptionSet (bridged NS_OPTIONS) SimpleEnum must round-trip its OptionSet flag through
-            // the module-database XML, or a cross-module consumer would reconstruct it with the failable
-            // guard form and fail to compile against the non-failable OptionSet init(rawValue:).
-            var dir = CreateTempDir();
-            try
-            {
-                var module = new ModuleTypeDatabase("MyLib", "/fake/MyLib.dylib");
-                var swiftName = SwiftTypeName.FromModuleQualifiedName("MyLib.ShareOptions");
-                var record = new TypeRecord
-                {
-                    CSharpTypeName = CSharpTypeName.FromNamespaceAndName("MyLib", "ShareOptions"),
-                    SwiftTypeName = swiftName,
-                    MetadataAccessor = "$s5MyLib12ShareOptionsV",
-                    Flags = TypeRecordFlags.Frozen | TypeRecordFlags.SimpleEnum | TypeRecordFlags.OptionSet,
-                    Kind = TypeRecordKind.Enum,
-                    RawValueTypeName = "UInt"
-                };
-                module.RegisterType(swiftName, record);
-
-                var path = ModuleDatabaseEmitter.Emit(module, dir, NullLogger.Instance);
-                Assert.NotNull(path);
-
-                var typeDatabase = new TypeDatabase();
-                await typeDatabase.LoadModuleDatabaseFromFile(path);
-
-                Assert.True(typeDatabase.TryGetTypeRecord(swiftName, out var loaded));
-                Assert.True(loaded!.Flags.HasFlag(TypeRecordFlags.SimpleEnum));
-                Assert.True(loaded.Flags.HasFlag(TypeRecordFlags.OptionSet));
-                Assert.Equal("UInt", loaded.RawValueTypeName);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public async Task Emit_ProtocolRecords_PreservesKindAndFlags()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                var module = new ModuleTypeDatabase("MyLib", "/fake/MyLib.dylib");
-                var swiftName = SwiftTypeName.FromModuleQualifiedName("MyLib.Configurable");
-                var record = new TypeRecord
-                {
-                    CSharpTypeName = CSharpTypeName.FromNamespaceAndName("MyLib", "IConfigurable"),
-                    SwiftTypeName = swiftName,
-                    MetadataAccessor = "$s5MyLib12ConfigurableP",
-                    Flags = TypeRecordFlags.HasAssociatedTypes,
-                    Kind = TypeRecordKind.Protocol
-                };
-                module.RegisterType(swiftName, record);
-
-                var path = ModuleDatabaseEmitter.Emit(module, dir, NullLogger.Instance);
-                Assert.NotNull(path);
-
-                var typeDatabase = new TypeDatabase();
-                await typeDatabase.LoadModuleDatabaseFromFile(path);
-
-                Assert.True(typeDatabase.TryGetTypeRecord(swiftName, out var loaded));
-                Assert.Equal(TypeRecordKind.Protocol, loaded!.Kind);
-                Assert.True((loaded.Flags & TypeRecordFlags.HasAssociatedTypes) != 0);
-                Assert.Equal("IConfigurable", loaded.CSharpTypeName.Name);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public async Task Emit_NativeTypeName_Preserved()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                var module = new ModuleTypeDatabase("Foundation", "/System/lib/Foundation.dylib");
-                var swiftName = SwiftTypeName.FromModuleQualifiedName("Foundation.URL");
-                var record = new TypeRecord
-                {
-                    CSharpTypeName = CSharpTypeName.FromNamespaceAndName("Swift", "URL"),
-                    SwiftTypeName = swiftName,
-                    MetadataAccessor = "$s10Foundation3URLV",
-                    Flags = TypeRecordFlags.None,
-                    Kind = TypeRecordKind.Struct,
-                    NativeTypeName = CSharpTypeName.FromNamespaceAndName("Foundation", "NSUrl")
-                };
-                module.RegisterType(swiftName, record);
-
-                var path = ModuleDatabaseEmitter.Emit(module, dir, NullLogger.Instance);
-                Assert.NotNull(path);
-
-                var typeDatabase = new TypeDatabase();
-                await typeDatabase.LoadModuleDatabaseFromFile(path);
-
-                Assert.True(typeDatabase.TryGetTypeRecord(swiftName, out var loaded));
-                Assert.NotNull(loaded!.NativeTypeName);
-                Assert.Equal("Foundation", loaded.NativeTypeName!.Namespace);
-                Assert.Equal("NSUrl", loaded.NativeTypeName.Name);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
         public void Emit_EmptyModule_ReturnsNull()
         {
             var dir = CreateTempDir();
@@ -425,66 +284,6 @@ namespace BindingsGeneration.Tests
                 Assert.Null(path);
                 // Verify no file was written
                 Assert.Empty(Directory.GetFiles(dir, "*.xml"));
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public async Task Emit_NestedType_PreservesFullName()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                var module = new ModuleTypeDatabase("ImagePipeline", "/fake/ImagePipeline.dylib");
-                var swiftName = SwiftTypeName.FromModuleQualifiedName("ImagePipeline.ImageRequest.UserInfoKey");
-                var record = new TypeRecord
-                {
-                    CSharpTypeName = CSharpTypeName.FromNamespaceAndName("ImagePipeline", "ImageRequest_UserInfoKey"),
-                    SwiftTypeName = swiftName,
-                    MetadataAccessor = "$s13ImagePipeline12ImageRequestV11UserInfoKeyV",
-                    Flags = TypeRecordFlags.Frozen,
-                    Kind = TypeRecordKind.Struct
-                };
-                module.RegisterType(swiftName, record);
-
-                var path = ModuleDatabaseEmitter.Emit(module, dir, NullLogger.Instance);
-                Assert.NotNull(path);
-
-                var typeDatabase = new TypeDatabase();
-                await typeDatabase.LoadModuleDatabaseFromFile(path);
-
-                Assert.True(typeDatabase.TryGetTypeRecord(swiftName, out var loaded));
-                Assert.Equal("ImageRequest_UserInfoKey", loaded!.CSharpTypeName.Name);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public async Task Emit_ExistentialKind_RoundTrips()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                var module = new ModuleTypeDatabase("MyLib", "/fake/MyLib.dylib");
-                var swiftName = SwiftTypeName.FromModuleQualifiedName("MyLib.AnyHashable");
-                var record = new TypeRecord
-                {
-                    CSharpTypeName = CSharpTypeName.FromNamespaceAndName("MyLib", "AnyHashable"),
-                    SwiftTypeName = swiftName,
-                    MetadataAccessor = "$s5MyLib11AnyHashableV",
-                    Flags = TypeRecordFlags.Frozen,
-                    Kind = TypeRecordKind.Existential
-                };
-                module.RegisterType(swiftName, record);
-
-                var path = ModuleDatabaseEmitter.Emit(module, dir, NullLogger.Instance);
-                Assert.NotNull(path);
-
-                var typeDatabase = new TypeDatabase();
-                await typeDatabase.LoadModuleDatabaseFromFile(path);
-
-                Assert.True(typeDatabase.TryGetTypeRecord(swiftName, out var loaded));
-                Assert.Equal(TypeRecordKind.Existential, loaded!.Kind);
             }
             finally { Directory.Delete(dir, true); }
         }
@@ -528,215 +327,6 @@ namespace BindingsGeneration.Tests
                 var zebraIdx = content1.IndexOf("\"Zebra\"", StringComparison.Ordinal);
                 Assert.True(appleIdx < mangoIdx, "Apple should appear before Mango");
                 Assert.True(mangoIdx < zebraIdx, "Mango should appear before Zebra");
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public async Task Emit_ProtocolWithInheritedRequirementsOnly_RoundTrips()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                var module = new ModuleTypeDatabase("MyLib", "/fake/MyLib.dylib");
-                var swiftName = SwiftTypeName.FromModuleQualifiedName("MyLib.Describable");
-                var record = new TypeRecord
-                {
-                    CSharpTypeName = CSharpTypeName.FromNamespaceAndName("MyLib", "IDescribable"),
-                    SwiftTypeName = swiftName,
-                    MetadataAccessor = "",
-                    Flags = TypeRecordFlags.InheritedRequirementsOnly,
-                    Kind = TypeRecordKind.Protocol
-                };
-                module.RegisterType(swiftName, record);
-
-                var path = ModuleDatabaseEmitter.Emit(module, dir, NullLogger.Instance);
-                Assert.NotNull(path);
-
-                // Verify the XML contains the attribute
-                var xml = File.ReadAllText(path!);
-                Assert.Contains("inheritedRequirementsOnly=\"true\"", xml);
-
-                // Round-trip: load and verify flag survives
-                var typeDatabase = new TypeDatabase();
-                await typeDatabase.LoadModuleDatabaseFromFile(path);
-
-                Assert.True(typeDatabase.TryGetTypeRecord(swiftName, out var loaded));
-                Assert.Equal(TypeRecordKind.Protocol, loaded!.Kind);
-                Assert.True(loaded.Flags.HasFlag(TypeRecordFlags.InheritedRequirementsOnly));
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public async Task Emit_ProtocolWithoutInheritedRequirementsOnly_DoesNotSetFlag()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                var module = new ModuleTypeDatabase("MyLib", "/fake/MyLib.dylib");
-                var swiftName = SwiftTypeName.FromModuleQualifiedName("MyLib.Renderable");
-                var record = new TypeRecord
-                {
-                    CSharpTypeName = CSharpTypeName.FromNamespaceAndName("MyLib", "IRenderable"),
-                    SwiftTypeName = swiftName,
-                    MetadataAccessor = "",
-                    Flags = TypeRecordFlags.None,
-                    Kind = TypeRecordKind.Protocol
-                };
-                module.RegisterType(swiftName, record);
-
-                var path = ModuleDatabaseEmitter.Emit(module, dir, NullLogger.Instance);
-                Assert.NotNull(path);
-
-                // Verify the XML does NOT contain the attribute
-                var xml = File.ReadAllText(path!);
-                Assert.DoesNotContain("inheritedRequirementsOnly", xml);
-
-                // Round-trip: flag should not be set
-                var typeDatabase = new TypeDatabase();
-                await typeDatabase.LoadModuleDatabaseFromFile(path);
-
-                Assert.True(typeDatabase.TryGetTypeRecord(swiftName, out var loaded));
-                Assert.False(loaded!.Flags.HasFlag(TypeRecordFlags.InheritedRequirementsOnly));
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public async Task Emit_NonCopyableStruct_RoundTrips()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                var module = new ModuleTypeDatabase("MyLib", "/fake/MyLib.dylib");
-                var swiftName = SwiftTypeName.FromModuleQualifiedName("MyLib.UniqueHandle");
-                var record = new TypeRecord
-                {
-                    CSharpTypeName = CSharpTypeName.FromNamespaceAndName("MyLib", "UniqueHandle"),
-                    SwiftTypeName = swiftName,
-                    MetadataAccessor = "$s5MyLib12UniqueHandleVMa",
-                    Flags = TypeRecordFlags.Frozen | TypeRecordFlags.NonCopyable,
-                    Kind = TypeRecordKind.Struct
-                };
-                module.RegisterType(swiftName, record);
-
-                var path = ModuleDatabaseEmitter.Emit(module, dir, NullLogger.Instance);
-                Assert.NotNull(path);
-
-                var xml = File.ReadAllText(path!);
-                Assert.Contains("nonCopyable=\"true\"", xml);
-
-                // Round-trip: load and verify NonCopyable flag survives
-                var typeDatabase = new TypeDatabase();
-                await typeDatabase.LoadModuleDatabaseFromFile(path);
-
-                Assert.True(typeDatabase.TryGetTypeRecord(swiftName, out var loaded));
-                Assert.Equal(TypeRecordKind.Struct, loaded!.Kind);
-                Assert.True(loaded.Flags.HasFlag(TypeRecordFlags.NonCopyable));
-                Assert.True(loaded.Flags.HasFlag(TypeRecordFlags.Frozen));
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public async Task Emit_CopyableStruct_DoesNotSetNonCopyableFlag()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                var module = new ModuleTypeDatabase("MyLib", "/fake/MyLib.dylib");
-                var swiftName = SwiftTypeName.FromModuleQualifiedName("MyLib.Point");
-                var record = new TypeRecord
-                {
-                    CSharpTypeName = CSharpTypeName.FromNamespaceAndName("MyLib", "Point"),
-                    SwiftTypeName = swiftName,
-                    MetadataAccessor = "$s5MyLib5PointVMa",
-                    Flags = TypeRecordFlags.Frozen,
-                    Kind = TypeRecordKind.Struct
-                };
-                module.RegisterType(swiftName, record);
-
-                var path = ModuleDatabaseEmitter.Emit(module, dir, NullLogger.Instance);
-                Assert.NotNull(path);
-
-                var xml = File.ReadAllText(path!);
-                Assert.DoesNotContain("nonCopyable", xml);
-
-                var typeDatabase = new TypeDatabase();
-                await typeDatabase.LoadModuleDatabaseFromFile(path);
-
-                Assert.True(typeDatabase.TryGetTypeRecord(swiftName, out var loaded));
-                Assert.False(loaded!.Flags.HasFlag(TypeRecordFlags.NonCopyable));
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public async Task Emit_InlineSize_RoundTrips()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                var module = new ModuleTypeDatabase("MyLib", "/fake/MyLib.dylib");
-                var swiftName = SwiftTypeName.FromModuleQualifiedName("MyLib.TwoWordStruct");
-                var record = new TypeRecord
-                {
-                    CSharpTypeName = CSharpTypeName.FromNamespaceAndName("MyLib", "TwoWordStruct"),
-                    SwiftTypeName = swiftName,
-                    MetadataAccessor = "$s5MyLib14TwoWordStructV",
-                    Flags = TypeRecordFlags.Frozen | TypeRecordFlags.RequiresMemoryManagement,
-                    Kind = TypeRecordKind.Struct,
-                    InlineSize = 16
-                };
-                module.RegisterType(swiftName, record);
-
-                var path = ModuleDatabaseEmitter.Emit(module, dir, NullLogger.Instance);
-                Assert.NotNull(path);
-
-                var xml = File.ReadAllText(path!);
-                Assert.Contains("inlineSize=\"16\"", xml);
-
-                // Round-trip: load and verify InlineSize survives
-                var typeDatabase = new TypeDatabase();
-                await typeDatabase.LoadModuleDatabaseFromFile(path);
-
-                Assert.True(typeDatabase.TryGetTypeRecord(swiftName, out var loaded));
-                Assert.Equal(16, loaded!.InlineSize);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public async Task Emit_WithoutInlineSize_DoesNotEmitAttribute()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                var module = new ModuleTypeDatabase("MyLib", "/fake/MyLib.dylib");
-                var swiftName = SwiftTypeName.FromModuleQualifiedName("MyLib.SimpleStruct");
-                var record = new TypeRecord
-                {
-                    CSharpTypeName = CSharpTypeName.FromNamespaceAndName("MyLib", "SimpleStruct"),
-                    SwiftTypeName = swiftName,
-                    MetadataAccessor = "$s5MyLib12SimpleStructV",
-                    Flags = TypeRecordFlags.Frozen,
-                    Kind = TypeRecordKind.Struct
-                    // No InlineSize
-                };
-                module.RegisterType(swiftName, record);
-
-                var path = ModuleDatabaseEmitter.Emit(module, dir, NullLogger.Instance);
-                Assert.NotNull(path);
-
-                var xml = File.ReadAllText(path!);
-                Assert.DoesNotContain("inlineSize", xml);
-
-                var typeDatabase = new TypeDatabase();
-                await typeDatabase.LoadModuleDatabaseFromFile(path);
-
-                Assert.True(typeDatabase.TryGetTypeRecord(swiftName, out var loaded));
-                Assert.Null(loaded!.InlineSize);
             }
             finally { Directory.Delete(dir, true); }
         }
@@ -1404,177 +994,81 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
-        public async Task Emit_DeclaredLayout_RoundTripsSizeAndAlignment()
+        public async Task Emit_DeclaredLayout_PreservesKnownUnknownAndAbsentEvidence()
         {
-            // A frozen struct's derived inline layout is what lets a containing struct's blitted
-            // Buffer reserve the nested field's real width, so both numbers have to survive the
-            // database file — a size that round-trips without its alignment still mis-pads.
+            var module = new ModuleTypeDatabase("Shapes", "/fake/Shapes.dylib");
+            var known = MakeRecord("Known", "Known", TypeRecordKind.Struct, TypeRecordFlags.Frozen) with
+            {
+                DeclaredLayout = new DeclaredValueLayout(20, 8),
+            };
+            var unknown = MakeRecord("Unknown", "Unknown", TypeRecordKind.Struct, TypeRecordFlags.Frozen) with
+            {
+                DeclaredLayoutIndeterminate = true,
+            };
+            var absent = MakeRecord("Absent", "Absent", TypeRecordKind.Struct, TypeRecordFlags.Frozen);
+            var unplaceable = known with
+            {
+                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("Shapes.Unplaceable"),
+                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("Shapes", "Unplaceable"),
+                HasUnknownCustomAlignment = true,
+            };
+            var records = new[]
+            {
+                (Record: known, Layout: "20:8", Alignment: (string?)null),
+                (Record: unknown, Layout: "unknown", Alignment: (string?)null),
+                (Record: absent, Layout: (string?)null, Alignment: (string?)null),
+                (Record: unplaceable, Layout: "20:8", Alignment: "true"),
+            };
+            foreach (var (record, _, _) in records)
+                module.RegisterType(record.SwiftTypeName, record);
+
             var dir = CreateTempDir();
             try
             {
-                var path = EmitWithDeclaredLayout(dir, new DeclaredValueLayout(20, 8), out var swiftName);
-
-                var typeDatabase = new TypeDatabase();
-                await typeDatabase.LoadModuleDatabaseFromFile(path);
-
-                Assert.True(typeDatabase.TryGetTypeRecord(swiftName, out var loaded));
-                Assert.Equal(new DeclaredValueLayout(20, 8), loaded!.DeclaredLayout);
-                Assert.False(loaded.DeclaredLayoutIndeterminate);
+                var path = ModuleDatabaseEmitter.Emit(module, dir, NullLogger.Instance);
+                Assert.NotNull(path);
+                var xml = XDocument.Load(path);
+                var database = new TypeDatabase();
+                await database.LoadModuleDatabaseFromFile(path);
+                foreach (var (record, layout, alignment) in records)
+                {
+                    AssertRecordAttribute(xml, record, "declaredLayout", layout);
+                    AssertRecordAttribute(xml, record, "unknownCustomAlignment", alignment);
+                    var key = record.SwiftTypeName;
+                    Assert.True(database.TryGetTypeRecord(key, out var loaded), key.ModuleQualifiedName);
+                    Assert.Equal(
+                        (key, record.DeclaredLayout, record.DeclaredLayoutIndeterminate, record.HasUnknownCustomAlignment),
+                        (loaded!.SwiftTypeName, loaded.DeclaredLayout, loaded.DeclaredLayoutIndeterminate, loaded.HasUnknownCustomAlignment));
+                }
             }
             finally { Directory.Delete(dir, true); }
         }
 
         [Fact]
-        public async Task Emit_IndeterminateDeclaredLayout_RoundTripsAsIndeterminate()
+        public async Task LoadModuleDatabase_MalformedDeclaredLayout_IsTreatedAsIndeterminate()
         {
-            // "Derivation ran and failed" must stay distinguishable from "never attempted": the
-            // first makes a containing Buffer fail closed, the second leaves historical behaviour
-            // alone. Collapsing them would either skip working bindings or resurrect the bad guess.
-            var dir = CreateTempDir();
-            try
+            // Bad alignment would corrupt the offset of a field in a containing struct.
+            string[] invalid = ["-4:8", "16:0", "16:6", "16:-8", "16", "16:8:4", "sixteen:8", "", "2147483647:8", "16:8192"];
+            var loaded = await LoadMalformedLayouts("declaredLayout", invalid);
+            foreach (var (spelling, record) in loaded)
             {
-                var path = EmitWithDeclaredLayout(dir, declaredLayout: null, out var swiftName,
-                    declaredLayoutIndeterminate: true);
-                Assert.Contains("declaredLayout=\"unknown\"", await File.ReadAllTextAsync(path));
-
-                var typeDatabase = new TypeDatabase();
-                await typeDatabase.LoadModuleDatabaseFromFile(path);
-
-                Assert.True(typeDatabase.TryGetTypeRecord(swiftName, out var loaded));
-                Assert.Null(loaded!.DeclaredLayout);
-                Assert.True(loaded.DeclaredLayoutIndeterminate);
+                Assert.True(record.DeclaredLayout is null && record.DeclaredLayoutIndeterminate,
+                    $"declaredLayout='{spelling}' must load with an indeterminate layout");
             }
-            finally { Directory.Delete(dir, true); }
         }
 
         [Fact]
-        public async Task Emit_NoDeclaredLayout_LoadsAsNeitherDerivedNorIndeterminate()
+        public async Task LoadModuleDatabase_MalformedUnknownCustomAlignment_LoadsAsUnplaceable()
         {
-            // A record that never attempted the derivation (a hand-written database, an older
-            // generator's output) writes no attribute at all and must load as the untouched third
-            // state, not as a fail-closed signal that would start skipping existing bindings.
-            var dir = CreateTempDir();
-            try
+            // An unrecognized alignment marker still forbids inline placement even with a known layout.
+            var loaded = await LoadMalformedLayouts("unknownCustomAlignment", ["1", "yes", "ture", ""],
+                declaredLayout: "16:8");
+            foreach (var (spelling, record) in loaded)
             {
-                var path = EmitWithDeclaredLayout(dir, declaredLayout: null, out var swiftName);
-                Assert.DoesNotContain("declaredLayout", await File.ReadAllTextAsync(path));
-
-                var typeDatabase = new TypeDatabase();
-                await typeDatabase.LoadModuleDatabaseFromFile(path);
-
-                Assert.True(typeDatabase.TryGetTypeRecord(swiftName, out var loaded));
-                Assert.Null(loaded!.DeclaredLayout);
-                Assert.False(loaded.DeclaredLayoutIndeterminate);
+                Assert.True(record.DeclaredLayout == new DeclaredValueLayout(16, 8),
+                    $"unknownCustomAlignment='{spelling}' must preserve the known size and alignment");
+                Assert.True(record.HasUnknownCustomAlignment, $"unknownCustomAlignment='{spelling}' must keep the field unplaceable");
             }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Theory]
-        [InlineData("-4:8")]     // negative size
-        [InlineData("16:0")]     // zero alignment — align-up would divide by zero
-        [InlineData("16:6")]     // not a power of two
-        [InlineData("16:-8")]    // negative alignment
-        [InlineData("16")]       // missing alignment
-        [InlineData("16:8:4")]   // extra component
-        [InlineData("sixteen:8")]
-        [InlineData("")]
-        [InlineData("2147483647:8")] // a size the round-up arithmetic would wrap negative on
-        [InlineData("16:8192")]      // an alignment far past anything Swift lays out under
-        public async Task LoadModuleDatabase_MalformedDeclaredLayout_IsTreatedAsIndeterminate(string attributeValue)
-        {
-            // A value the arithmetic cannot use has to fail closed rather than be fed into the
-            // align-up math, where a zero or non-power-of-two alignment produces a plausible-looking
-            // but wrong offset instead of an obviously wrong one.
-            var dir = CreateTempDir();
-            try
-            {
-                var path = EmitWithDeclaredLayout(dir, new DeclaredValueLayout(20, 8), out var swiftName);
-                var xml = await File.ReadAllTextAsync(path);
-                await File.WriteAllTextAsync(path,
-                    xml.Replace("declaredLayout=\"20:8\"", $"declaredLayout=\"{attributeValue}\""));
-
-                var typeDatabase = new TypeDatabase();
-                await typeDatabase.LoadModuleDatabaseFromFile(path);
-
-                Assert.True(typeDatabase.TryGetTypeRecord(swiftName, out var loaded));
-                Assert.Null(loaded!.DeclaredLayout);
-                Assert.True(loaded.DeclaredLayoutIndeterminate);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public async Task Emit_UnknownCustomAlignment_RoundTripsAlongsideAKnownSize()
-        {
-            // The alignment unknown has to survive into a downstream module's database independently
-            // of the size attributes: a consumer that reads this record knows the type's exact width
-            // and still must refuse to place it in a Buffer.
-            var dir = CreateTempDir();
-            try
-            {
-                var path = EmitWithDeclaredLayout(dir, new DeclaredValueLayout(16, 8), out var swiftName,
-                    hasUnknownCustomAlignment: true);
-                var xml = await File.ReadAllTextAsync(path);
-                Assert.Contains("unknownCustomAlignment=\"true\"", xml);
-
-                var typeDatabase = new TypeDatabase();
-                await typeDatabase.LoadModuleDatabaseFromFile(path);
-
-                Assert.True(typeDatabase.TryGetTypeRecord(swiftName, out var loaded));
-                Assert.True(loaded!.HasUnknownCustomAlignment);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public async Task Emit_NoCustomAlignment_OmitsTheAttributeAndLoadsAsPlaceable()
-        {
-            // The overwhelmingly common case writes nothing, so an older database that predates the
-            // attribute loads with the same meaning a new one does.
-            var dir = CreateTempDir();
-            try
-            {
-                var path = EmitWithDeclaredLayout(dir, new DeclaredValueLayout(16, 8), out var swiftName);
-                var xml = await File.ReadAllTextAsync(path);
-                Assert.DoesNotContain("unknownCustomAlignment", xml);
-
-                var typeDatabase = new TypeDatabase();
-                await typeDatabase.LoadModuleDatabaseFromFile(path);
-
-                Assert.True(typeDatabase.TryGetTypeRecord(swiftName, out var loaded));
-                Assert.False(loaded!.HasUnknownCustomAlignment);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Theory]
-        [InlineData("1")]
-        [InlineData("yes")]
-        [InlineData("ture")]
-        [InlineData("")]
-        public async Task LoadModuleDatabase_MalformedUnknownCustomAlignment_LoadsAsUnplaceable(string attributeValue)
-        {
-            // The marker is only ever written to say "do not place this type", so a present value the
-            // reader does not recognize — a corrupt database, or a future dialect — has to keep that
-            // meaning. Reading anything-but-"true" as false silently clears the one guard that keeps
-            // an over-aligned type out of a blitted Buffer, which is the opposite of how the
-            // malformed-size sibling above behaves.
-            var dir = CreateTempDir();
-            try
-            {
-                var path = EmitWithDeclaredLayout(dir, new DeclaredValueLayout(16, 8), out var swiftName,
-                    hasUnknownCustomAlignment: true);
-                var xml = await File.ReadAllTextAsync(path);
-                await File.WriteAllTextAsync(path,
-                    xml.Replace("unknownCustomAlignment=\"true\"", $"unknownCustomAlignment=\"{attributeValue}\""));
-
-                var typeDatabase = new TypeDatabase();
-                await typeDatabase.LoadModuleDatabaseFromFile(path);
-
-                Assert.True(typeDatabase.TryGetTypeRecord(swiftName, out var loaded));
-                Assert.True(loaded!.HasUnknownCustomAlignment);
-            }
-            finally { Directory.Delete(dir, true); }
         }
 
         [Fact]
@@ -1596,6 +1090,59 @@ namespace BindingsGeneration.Tests
 
                 Assert.True(typeDatabase.TryGetTypeRecord(swiftName, out var loaded));
                 Assert.False(loaded!.HasUnknownCustomAlignment);
+            }
+            finally { Directory.Delete(dir, true); }
+        }
+
+        private static TypeRecord MakeRecord(string swiftName, string managedName, TypeRecordKind kind, TypeRecordFlags flags) =>
+            new()
+            {
+                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName($"Shapes.{swiftName}"),
+                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("Bindings", managedName),
+                MetadataAccessor = $"$s6Shapes{swiftName.Length}{swiftName}",
+                Kind = kind,
+                Flags = flags,
+            };
+
+        private static void AssertRecordAttribute(XDocument xml, TypeRecord record, string attribute, string? expected)
+        {
+            var swiftName = record.SwiftTypeName.ModuleQualifiedName;
+            var declaration = Assert.Single(xml.Descendants("typedeclaration"),
+                element => $"{(string?)element.Attribute("module")}.{(string?)element.Attribute("name")}" == swiftName);
+            Assert.Equal((swiftName, attribute, expected), (swiftName, attribute, (string?)declaration.Attribute(attribute)));
+        }
+
+        private static async Task<IReadOnlyList<(string Spelling, TypeRecord Record)>> LoadMalformedLayouts(
+            string attribute, IReadOnlyList<string> spellings, string? declaredLayout = null)
+        {
+            var dir = CreateTempDir();
+            try
+            {
+                var path = Path.Combine(dir, "Shapes.xml");
+                var entities = new XElement("entities");
+                for (var i = 0; i < spellings.Count; i++)
+                {
+                    entities.Add(new XElement("entity", new XAttribute("managedNameSpace", "Bindings"),
+                        new XAttribute("managedTypeName", $"Shape{i}"),
+                        new XElement("typedeclaration", new XAttribute("kind", "struct"), new XAttribute("module", "Shapes"),
+                            new XAttribute("name", $"Shape{i}"), new XAttribute("frozen", "true"),
+                            new XAttribute("requiresMemoryManagement", "false"), new XAttribute(attribute, spellings[i]),
+                            declaredLayout is null ? null : new XAttribute("declaredLayout", declaredLayout))));
+                }
+                var xml = new XDocument(new XElement("swifttypedatabase", new XAttribute("version", "1.0"),
+                    new XAttribute("moduleName", "Shapes"), new XAttribute("modulePath", "/fake/Shapes.dylib"), entities));
+                xml.Save(path);
+
+                var database = new TypeDatabase();
+                await database.LoadModuleDatabaseFromFile(path);
+                var loaded = new List<(string, TypeRecord)>();
+                for (var i = 0; i < spellings.Count; i++)
+                {
+                    Assert.True(database.TryGetTypeRecord(SwiftTypeName.FromModuleQualifiedName($"Shapes.Shape{i}"), out var record),
+                        $"{attribute}='{spellings[i]}'");
+                    loaded.Add((spellings[i], record!));
+                }
+                return loaded;
             }
             finally { Directory.Delete(dir, true); }
         }

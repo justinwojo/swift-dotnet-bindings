@@ -25,13 +25,26 @@ public class ModuleEmissionContextCollisionTests
     }
 
     [Fact]
-    public void Collision_StripsTopLevelTypePrefix()
+    public void Collision_RewritesCompleteQualifiedIdentifiersAndClearsOnReset()
     {
         var ctx = new ModuleEmissionContext();
         ctx.SetCollisionContext("NetworkMonitor", nestedTypesInCollidingClass: null);
 
         Assert.Equal("Connection", ctx.QualifyForWrapperSource("NetworkMonitor.Connection"));
         Assert.Equal("Foo.Bar", ctx.QualifyForWrapperSource("NetworkMonitor.Foo.Bar"));
+
+        Assert.Equal("Optional<Connection>", ctx.QualifyForWrapperSource("Optional<NetworkMonitor.Connection>"));
+        Assert.Equal("(Int, Connection)", ctx.QualifyForWrapperSource("(Int, NetworkMonitor.Connection)"));
+        Assert.Equal("Array<Optional<Connection>>",
+            ctx.QualifyForWrapperSource("Array<Optional<NetworkMonitor.Connection>>"));
+
+        Assert.Equal("NetworkMonitorKit.Foo", ctx.QualifyForWrapperSource("NetworkMonitorKit.Foo"));
+        Assert.Equal("MyNetworkMonitor.Foo", ctx.QualifyForWrapperSource("MyNetworkMonitor.Foo"));
+
+        Assert.Equal("Connection", ctx.QualifyForWrapperSource("NetworkMonitor.Connection"));
+
+        ctx.SetCollisionContext(null, nestedTypesInCollidingClass: null);
+        Assert.Equal("NetworkMonitor.Connection", ctx.QualifyForWrapperSource("NetworkMonitor.Connection"));
     }
 
     [Fact]
@@ -51,33 +64,6 @@ public class ModuleEmissionContextCollisionTests
     }
 
     [Fact]
-    public void Collision_RewritesEmbeddedReferences()
-    {
-        // Pattern 5 ran line-by-line over the wrapper file, so embedded module-qualified
-        // references inside type specs were also stripped. The emission-time helper must
-        // mirror this regex behaviour.
-        var ctx = new ModuleEmissionContext();
-        ctx.SetCollisionContext("NetworkMonitor", nestedTypesInCollidingClass: null);
-
-        Assert.Equal("Optional<Connection>", ctx.QualifyForWrapperSource("Optional<NetworkMonitor.Connection>"));
-        Assert.Equal("(Int, Connection)", ctx.QualifyForWrapperSource("(Int, NetworkMonitor.Connection)"));
-        Assert.Equal("Array<Optional<Connection>>",
-            ctx.QualifyForWrapperSource("Array<Optional<NetworkMonitor.Connection>>"));
-    }
-
-    [Fact]
-    public void Collision_DoesNotMatchPartialIdentifier()
-    {
-        // Word-boundary anchored: a module name that is a prefix of a longer identifier
-        // (e.g. "Foo" inside "FooKit") must NOT match — "Kit" is part of a larger identifier.
-        var ctx = new ModuleEmissionContext();
-        ctx.SetCollisionContext("NetworkMonitor", nestedTypesInCollidingClass: null);
-
-        Assert.Equal("NetworkMonitorKit.Foo", ctx.QualifyForWrapperSource("NetworkMonitorKit.Foo"));
-        Assert.Equal("MyNetworkMonitor.Foo", ctx.QualifyForWrapperSource("MyNetworkMonitor.Foo"));
-    }
-
-    [Fact]
     public void Collision_EmptyOrNullInputsAreSafe()
     {
         var ctx = new ModuleEmissionContext();
@@ -87,20 +73,7 @@ public class ModuleEmissionContextCollisionTests
     }
 
     [Fact]
-    public void Collision_RoundTripsThroughSetCollisionContext()
-    {
-        // Re-setting collision context to null clears the rewriter so the helper goes back
-        // to passthrough behaviour. Confirms there's no leftover regex state.
-        var ctx = new ModuleEmissionContext();
-        ctx.SetCollisionContext("NetworkMonitor", nestedTypesInCollidingClass: null);
-        Assert.Equal("Connection", ctx.QualifyForWrapperSource("NetworkMonitor.Connection"));
-
-        ctx.SetCollisionContext(null, nestedTypesInCollidingClass: null);
-        Assert.Equal("NetworkMonitor.Connection", ctx.QualifyForWrapperSource("NetworkMonitor.Connection"));
-    }
-
-    [Fact]
-    public void Collision_ScopedImportSurvivesWhileTopLevelReferenceIsStripped()
+    public void Collision_PreservesScopedImportsAcrossSwiftDeclarationKinds()
     {
         // Scoped imports (`import class Foo.Bar`) are the one place a "Foo." prefix must
         // survive: they are not type references to rewrite but the declarations that make
@@ -111,13 +84,6 @@ public class ModuleEmissionContextCollisionTests
 
         Assert.Equal("import class Foo.Bar", ctx.QualifyForWrapperSource("import class Foo.Bar"));
         Assert.Equal("Baz", ctx.QualifyForWrapperSource("Foo.Baz"));
-    }
-
-    [Fact]
-    public void Collision_ScopedImportSurvivesForAllKindKeywords()
-    {
-        var ctx = new ModuleEmissionContext();
-        ctx.SetCollisionContext("Foo", nestedTypesInCollidingClass: null);
 
         Assert.Equal("import class Foo.Bar", ctx.QualifyForWrapperSource("import class Foo.Bar"));
         Assert.Equal("import struct Foo.S", ctx.QualifyForWrapperSource("import struct Foo.S"));

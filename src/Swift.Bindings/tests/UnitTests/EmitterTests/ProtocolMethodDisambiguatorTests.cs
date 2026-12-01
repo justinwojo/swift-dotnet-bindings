@@ -114,7 +114,7 @@ public class ProtocolMethodDisambiguatorTests
     // ===================================================================
 
     [Fact]
-    public void Compute_LabelOnlyCollision_NamesEachRequirementFromItsOwnLabels()
+    public void Compute_LabelOnlyCollisionPreservesDistinctNamesAndSlotKeys()
     {
         var db = CreateTypeDatabase();
         var activate = IntRequirement("conversationManager", "_", "didActivate");
@@ -123,6 +123,7 @@ public class ProtocolMethodDisambiguatorTests
 
         // Precondition: this pair really is one C# overload once labels are erased — otherwise the test
         // would be asserting against a group that never collided.
+
         Assert.Equal(
             ProtocolSignatureHelper.GetProjectedCSharpMethodKey(activate, db, protocolDecl, propertyNames: null),
             ProtocolSignatureHelper.GetProjectedCSharpMethodKey(deactivate, db, protocolDecl, propertyNames: null));
@@ -131,6 +132,24 @@ public class ProtocolMethodDisambiguatorTests
 
         Assert.Equal("conversationManagerDidActivate", NameFor(map, activate));
         Assert.Equal("conversationManagerDidDeactivate", NameFor(map, deactivate));
+
+        Assert.NotEqual(
+            ProtocolMethodDisambiguator.EffectiveProjectedKey(activate, protocolDecl, db, propertyNames: null),
+            ProtocolMethodDisambiguator.EffectiveProjectedKey(deactivate, protocolDecl, db, propertyNames: null));
+
+        Assert.Equal(
+            EveryProtocolEmitter.GetMethodKey(activate),
+            ProtocolMethodDisambiguator.EffectiveRawKey(activate, protocolDecl, db));
+        Assert.NotEqual(
+            ProtocolMethodDisambiguator.EffectiveRawKey(activate, protocolDecl, db),
+            ProtocolMethodDisambiguator.EffectiveRawKey(deactivate, protocolDecl, db));
+
+        Assert.Equal(
+            WitnessDispatchEmitter.GetMethodKey(activate),
+            WitnessDispatchEmitter.GetMethodKey(deactivate));
+        Assert.NotEqual(
+            ProtocolMethodDisambiguator.EffectiveWitnessSlotKey(activate, protocolDecl, db),
+            ProtocolMethodDisambiguator.EffectiveWitnessSlotKey(deactivate, protocolDecl, db));
     }
 
     [Theory]
@@ -261,7 +280,7 @@ public class ProtocolMethodDisambiguatorTests
     }
 
     [Fact]
-    public void Compute_NoCollision_ReturnsAnEmptyMap()
+    public void Compute_NoCollisionLeavesAllKeysUnchanged()
     {
         var db = CreateTypeDatabase();
         var byInt = Requirement("handle", ("value", "Swift.Int"));
@@ -270,7 +289,19 @@ public class ProtocolMethodDisambiguatorTests
 
         // Distinct projected C# overloads never share a group, so the common case costs nothing and
         // every Effective* helper falls through to the pre-existing key/name.
+
         Assert.Empty(ProtocolMethodDisambiguator.Compute(protocolDecl, db));
+
+        Assert.Equal("handle", ProtocolMethodDisambiguator.EffectiveNameInput(byInt, protocolDecl, db));
+        Assert.Equal(
+            ProtocolSignatureHelper.GetMethodSignatureKey(byInt, db, protocolDecl),
+            ProtocolMethodDisambiguator.EffectiveRawKey(byInt, protocolDecl, db));
+        Assert.Equal(
+            ProtocolSignatureHelper.GetProjectedCSharpMethodKey(byInt, db, protocolDecl, propertyNames: null),
+            ProtocolMethodDisambiguator.EffectiveProjectedKey(byInt, protocolDecl, db, propertyNames: null));
+        Assert.Equal(
+            WitnessDispatchEmitter.GetMethodKey(byInt),
+            ProtocolMethodDisambiguator.EffectiveWitnessSlotKey(byInt, protocolDecl, db));
     }
 
     [Fact]
@@ -614,79 +645,6 @@ public class ProtocolMethodDisambiguatorTests
     // ===================================================================
     //  One map, four axes
     // ===================================================================
-
-    [Fact]
-    public void EffectiveProjectedKey_DisambiguatedSiblings_AreDistinct()
-    {
-        var db = CreateTypeDatabase();
-        var activate = IntRequirement("conversationManager", "_", "didActivate");
-        var deactivate = IntRequirement("conversationManager", "_", "didDeactivate");
-        var protocolDecl = TestDecls.Protocol("ConversationManagerDelegate", activate, deactivate);
-
-        // The whole point: the projected keys the member dedup runs on must separate, or the second
-        // requirement is dropped before it can be named.
-        Assert.NotEqual(
-            ProtocolMethodDisambiguator.EffectiveProjectedKey(activate, protocolDecl, db, propertyNames: null),
-            ProtocolMethodDisambiguator.EffectiveProjectedKey(deactivate, protocolDecl, db, propertyNames: null));
-    }
-
-    [Fact]
-    public void EffectiveRawKey_DisambiguatedSiblings_TakeTheirLabelInclusiveSlotKey()
-    {
-        var db = CreateTypeDatabase();
-        var activate = IntRequirement("conversationManager", "_", "didActivate");
-        var deactivate = IntRequirement("conversationManager", "_", "didDeactivate");
-        var protocolDecl = TestDecls.Protocol("ConversationManagerDelegate", activate, deactivate);
-
-        // The fillability axis has to see two requirements, so both fill their own vtable slot.
-        Assert.Equal(
-            EveryProtocolEmitter.GetMethodKey(activate),
-            ProtocolMethodDisambiguator.EffectiveRawKey(activate, protocolDecl, db));
-        Assert.NotEqual(
-            ProtocolMethodDisambiguator.EffectiveRawKey(activate, protocolDecl, db),
-            ProtocolMethodDisambiguator.EffectiveRawKey(deactivate, protocolDecl, db));
-    }
-
-    [Fact]
-    public void EffectiveWitnessSlotKey_DisambiguatedSiblings_EarnSeparateForwardSlots()
-    {
-        var db = CreateTypeDatabase();
-        var activate = IntRequirement("conversationManager", "_", "didActivate");
-        var deactivate = IntRequirement("conversationManager", "_", "didDeactivate");
-        var protocolDecl = TestDecls.Protocol("ConversationManagerDelegate", activate, deactivate);
-
-        // Forward (SBW) dispatch is label-BLIND by default, which collapses this pair onto one slot —
-        // correct only while they also collapse to one C# member. Now that both survive, a Swift-backed
-        // proxy has to be able to forward each to its own witness.
-        Assert.Equal(
-            WitnessDispatchEmitter.GetMethodKey(activate),
-            WitnessDispatchEmitter.GetMethodKey(deactivate));
-        Assert.NotEqual(
-            ProtocolMethodDisambiguator.EffectiveWitnessSlotKey(activate, protocolDecl, db),
-            ProtocolMethodDisambiguator.EffectiveWitnessSlotKey(deactivate, protocolDecl, db));
-    }
-
-    [Fact]
-    public void Effective_NonDisambiguatedMethod_FallsThroughToTheUnchangedKeys()
-    {
-        var db = CreateTypeDatabase();
-        var byInt = Requirement("handle", ("value", "Swift.Int"));
-        var byString = Requirement("handle", ("value", "Swift.String"));
-        var protocolDecl = TestDecls.Protocol("Handler", byInt, byString);
-
-        // A protocol with no label collision must produce byte-identical output to the pre-disambiguator
-        // generator, which means every axis reads exactly the key it read before.
-        Assert.Equal("handle", ProtocolMethodDisambiguator.EffectiveNameInput(byInt, protocolDecl, db));
-        Assert.Equal(
-            ProtocolSignatureHelper.GetMethodSignatureKey(byInt, db, protocolDecl),
-            ProtocolMethodDisambiguator.EffectiveRawKey(byInt, protocolDecl, db));
-        Assert.Equal(
-            ProtocolSignatureHelper.GetProjectedCSharpMethodKey(byInt, db, protocolDecl, propertyNames: null),
-            ProtocolMethodDisambiguator.EffectiveProjectedKey(byInt, protocolDecl, db, propertyNames: null));
-        Assert.Equal(
-            WitnessDispatchEmitter.GetMethodKey(byInt),
-            ProtocolMethodDisambiguator.EffectiveWitnessSlotKey(byInt, protocolDecl, db));
-    }
 
     [Fact]
     public void Effective_NullProtocol_IsANoOp()

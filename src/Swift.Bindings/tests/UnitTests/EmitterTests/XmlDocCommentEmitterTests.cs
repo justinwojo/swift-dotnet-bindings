@@ -447,7 +447,7 @@ public class XmlDocCommentEmitterTests
     }
 
     [Fact]
-    public void EmitDocComment_FullDocComment()
+    public void EmitMethodDocComment_EscapesAndDocumentsTheEntireSignature()
     {
         var (csWriter, stringWriter) = CreateWriter();
         var methodDecl = CreateMethodDecl(
@@ -456,7 +456,7 @@ public class XmlDocCommentEmitterTests
                 Summary = "Fetches data from a `URL`.",
                 Parameters = new Dictionary<string, string>
                 {
-                    { "url", "The `URL` to fetch." }
+                    { "url", "The `URL` to fetch. Accepts path & query." }
                 },
                 Returns = "The fetched `Data`.",
                 Throws = "`NetworkError` if the request fails.",
@@ -468,8 +468,10 @@ public class XmlDocCommentEmitterTests
 
         var output = stringWriter.ToString();
         Assert.Contains("/// <summary>", output);
+        Assert.Contains("/// <remarks>", output);
+        Assert.Contains("/// </remarks>", output);
         Assert.Contains("Fetches data from a <c>URL</c>.", output);
-        Assert.Contains("<param name=\"url\">The <c>URL</c> to fetch.</param>", output);
+        Assert.Contains("<param name=\"url\">The <c>URL</c> to fetch. Accepts path &amp; query.</param>", output);
         Assert.Contains("<returns>The fetched <c>Data</c>.</returns>", output);
         Assert.Contains("Throws: <c>NetworkError</c> if the request fails.", output);
         Assert.Contains("Note: Requires network access.", output);

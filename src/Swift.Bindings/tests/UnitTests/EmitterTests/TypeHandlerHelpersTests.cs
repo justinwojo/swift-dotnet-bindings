@@ -15,7 +15,7 @@ public class TypeHandlerHelpersTests
     #region GetImplementedInterfaces Tests
 
     [Fact]
-    public void GetImplementedInterfaces_MinimalType_IncludesISwiftObjectAndIDisposable()
+    public void GetImplementedInterfaces_MinimalTypeHasLifetimeInterfacesWithoutExistentialBoxing()
     {
         var typeDatabase = CreateTypeDatabase();
         var moduleDecl = CreateModuleDecl("TestModule");
@@ -26,10 +26,12 @@ public class TypeHandlerHelpersTests
 
         Assert.Contains("ISwiftObject", interfaces);
         Assert.Contains("IDisposable", interfaces);
+
+        Assert.DoesNotContain("Swift.Runtime.IExistentialBoxable", interfaces);
     }
 
     [Fact]
-    public void GetImplementedInterfaces_EquatableType_IncludesIEquatable()
+    public void GetImplementedInterfaces_EquatableConformanceSupportsEqualityAndExistentialBoxing()
     {
         var typeDatabase = CreateTypeDatabase();
         var moduleDecl = CreateModuleDecl("TestModule");
@@ -43,6 +45,8 @@ public class TypeHandlerHelpersTests
             structDecl, "Point", "TestModule", typeDatabase);
 
         Assert.Contains("IEquatable<Point>", interfaces);
+
+        Assert.Contains("Swift.Runtime.IExistentialBoxable", interfaces);
     }
 
     [Fact]
@@ -64,43 +68,9 @@ public class TypeHandlerHelpersTests
     }
 
     [Fact]
-    public void GetImplementedInterfaces_GenericTypeConditionalEquatable_OmitsIEquatable()
-    {
-        // Regression: A Swift generic struct/class whose Equatable conformance is conditional
-        // (`extension Foo : Equatable where T : Equatable`) must NOT emit IEquatable<Foo<T>>
-        // when the C# generic-parameter constraints don't guarantee T's witness.
-        // Without this gate, the witness-bound P/Invoke crashes at runtime.
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("MusicKit");
-        var structDecl = CreateStructDeclWithConformances("MusicItemCollection", moduleDecl,
-            new TypeConformance(
-                SwiftTypeName.FromModuleQualifiedName("MusicKit.MusicItemCollection"),
-                SwiftTypeName.FromModuleQualifiedName("Swift.Equatable"),
-                "$sMc"));
-        // T constrained to MusicItem (a non-Equatable protocol) — conformance is conditional.
-        structDecl.GenericParameters.Add(new GenericArgumentDecl(
-            "τ_0_0",
-            "MusicItemType",
-            new List<GenericParameterConformance>
-            {
-                new(
-                    new[] { "τ_0_0" },
-                    SwiftTypeName.FromModuleQualifiedName("MusicKit.MusicItem"),
-                    ConformanceKind.Protocol)
-            },
-            new List<GenericParameterConformance>()));
-
-        var interfaces = ProtocolConformanceHelper.GetImplementedInterfaces(
-            structDecl, "MusicItemCollection<TMusicItemType>", "MusicKit", typeDatabase);
-
-        Assert.DoesNotContain(interfaces, i => i.Contains("IEquatable"));
-    }
-
-    [Fact]
     public void GetImplementedInterfaces_GenericTypeConditionalEquatable_ReportsTheDroppedConformance()
     {
-        // The omission above is correct but invisible: the consumer sees a type that is Equatable in
-        // Swift and not IEquatable in C#, with nothing in the binding explaining why. Report it.
+        // The report explains why the binding omits IEquatable for a conditional Swift conformance.
         var typeDatabase = CreateTypeDatabase();
         var moduleDecl = CreateModuleDecl("MusicKit");
         var structDecl = CreateStructDeclWithConformances("MusicItemCollection", moduleDecl,
@@ -121,10 +91,11 @@ public class TypeHandlerHelpersTests
             new List<GenericParameterConformance>()));
 
         BindingReport report;
+        List<string> interfaces;
         ReportCollector.Start(moduleDecl);
         try
         {
-            ProtocolConformanceHelper.GetImplementedInterfaces(
+            interfaces = ProtocolConformanceHelper.GetImplementedInterfaces(
                 structDecl, "MusicItemCollection<TMusicItemType>", "MusicKit", typeDatabase);
             report = ReportCollector.Complete()!;
         }
@@ -132,6 +103,8 @@ public class TypeHandlerHelpersTests
         {
             ReportCollector.Reset();
         }
+
+        Assert.DoesNotContain(interfaces, i => i.Contains("IEquatable"));
 
         var row = Assert.Single(
             report.SkippedItems, i => i.Reason == SkipReason.ConformanceNotFullyImplementable);
@@ -357,7 +330,7 @@ public class TypeHandlerHelpersTests
     }
 
     [Fact]
-    public void GetImplementedInterfaces_UmbrellaProtocol_ConformerInDeclaringModule_Included()
+    public void UmbrellaProtocol_DeclaringModuleConformerHasInterfaceAndDescriptor()
     {
         // RealityKit re-exports RealityFoundation. The Swift ABI mangler stamps
         // RealityFoundation.HasAnchoring as `$s10RealityKit12HasAnchoringP`, so the
@@ -382,30 +355,9 @@ public class TypeHandlerHelpersTests
             classDecl, "AnchorEntity", "RealityFoundation", typeDatabase);
 
         Assert.Contains(interfaces, i => i.Contains("HasAnchoring"));
-    }
-
-    [Fact]
-    public void ConformanceDescriptor_UmbrellaProtocol_ConformerInDeclaringModule_Included()
-    {
-        // Sibling of the interface test above: the descriptor MUST also land in the
-        // dictionary so swift_getWitnessTable resolves at runtime when the C# proxy
-        // wraps an IHasAnchoring for existential boxing. Without the dictionary entry
-        // the interface alone is dead weight (Scene.AddAnchor(IHasAnchoring) would
-        // throw at the marshalling layer).
-        var typeDatabase = CreateTypeDatabaseWithUmbrellaProtocol(
-            umbrellaModule: "RealityKit",
-            declaringModule: "RealityFoundation",
-            name: "HasAnchoring",
-            emittedMemberCount: 4);
-        var conformances = new[] {
-            new TypeConformance(
-                SwiftTypeName.FromModuleQualifiedName("RealityFoundation.AnchorEntity"),
-                SwiftTypeName.FromModuleQualifiedName("RealityKit.HasAnchoring"),
-                "$s16RealityFoundation12AnchorEntityCAA12HasAnchoringAAMc")
-        };
 
         var result = ProtocolConformanceHelper.GenerateProtocolConformanceDictionaryEntries(
-            conformances, "RealityFoundation", "AnchorEntity", typeDatabase);
+            classDecl.Conformances, "RealityFoundation", "AnchorEntity", typeDatabase);
 
         // Bare IHasAnchoring (no namespace prefix) is correct here — the conformer's
         // module file is RealityFoundation, same as the resolved declaring namespace.
@@ -562,39 +514,6 @@ public class TypeHandlerHelpersTests
         Assert.DoesNotContain(interfaces, i => i.Contains("IHashFunction"));
     }
 
-    [Fact]
-    public void GetImplementedInterfaces_OpenPAT_GenericParameterBinding_DoesNotIncludeClosedGenericInterface()
-    {
-        // Open-PAT exclusion gate: when the conformer is itself generic and binds the PAT to its own
-        // type parameter (e.g. GenericContainer<U>: LabelledContainer where Label == U),
-        // the closed interface depends on a conformer-side parameter and must NOT be emitted —
-        // open PATs still flow through the typeof(object) PAT box. Without this gate
-        // TryResolveClosedPatBindings would emit IIterable<U> in the implements list,
-        // which is an un-referenceable C# generic-parameter type at the type-decl scope.
-        var typeDatabase = CreateTypeDatabaseWithPAT();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var protocolDecl = CreatePATProtocolDecl(moduleDecl, "Iterable", "Element");
-        moduleDecl.Protocols.Add(protocolDecl);
-
-        var structDecl = CreateStructDeclWithConformances("GenericIterator", moduleDecl,
-            new TypeConformance(
-                SwiftTypeName.FromModuleQualifiedName("TestModule.GenericIterator"),
-                SwiftTypeName.FromModuleQualifiedName("TestModule.Iterable"),
-                "$s10TestModule15GenericIteratorVIterableMc"));
-
-        // Open binding: Element == U (the conformer's own generic parameter).
-        moduleDecl.ConformanceGraph.AddWitness(
-            "TestModule.GenericIterator", "TestModule.Iterable", "Element",
-            new NamedTypeSpec("U"));
-
-        var validator = new ProtocolConformanceValidator(moduleDecl, typeDatabase);
-        var interfaces = ProtocolConformanceHelper.GetImplementedInterfaces(
-            structDecl, "GenericIterator<U>", "TestModule", typeDatabase, validator);
-
-        // Open PAT must NOT surface as a closed generic interface.
-        Assert.DoesNotContain(interfaces, i => i.Contains("Iterable"));
-    }
-
     // ==================== Dropped-conformance reporting ====================
 
     [Fact]
@@ -705,9 +624,12 @@ public class TypeHandlerHelpersTests
             new NamedTypeSpec("U"));
 
         var validator = new ProtocolConformanceValidator(moduleDecl, typeDatabase);
+        var interfaces = new List<string>();
         var report = RunWithReport(moduleDecl, () =>
-            ProtocolConformanceHelper.GetImplementedInterfaces(
+            interfaces = ProtocolConformanceHelper.GetImplementedInterfaces(
                 structDecl, "GenericIterator<U>", "TestModule", typeDatabase, validator));
+
+        Assert.DoesNotContain(interfaces, i => i.Contains("Iterable"));
 
         var row = Assert.Single(report.SkippedItems, i => i.Name == "TestModule.Iterable");
         Assert.Equal(SkipReason.ConformanceProtocolHasAssociatedTypes, row.Reason);
@@ -922,7 +844,7 @@ public class TypeHandlerHelpersTests
     }
 
     [Fact]
-    public void GetImplementedInterfaces_SameModuleProtocol_Included()
+    public void GetImplementedInterfaces_SameModuleConformanceAddsProtocolAndExistentialBoxing()
     {
         var typeDatabase = CreateTypeDatabaseWithProtocol("TestModule", "Describable");
         var moduleDecl = CreateModuleDecl("TestModule");
@@ -936,6 +858,8 @@ public class TypeHandlerHelpersTests
             structDecl, "Point", "TestModule", typeDatabase);
 
         Assert.Contains(interfaces, i => i.Contains("Describable"));
+
+        Assert.Contains("Swift.Runtime.IExistentialBoxable", interfaces);
     }
 
     #endregion
@@ -1009,39 +933,6 @@ public class TypeHandlerHelpersTests
     #region IExistentialBoxable Interface Tests
 
     [Fact]
-    public void GetImplementedInterfaces_WithProtocolConformance_IncludesIExistentialBoxable()
-    {
-        // Types with at least one emitted protocol conformance should get IExistentialBoxable
-        // so they can be passed where protocol existentials are expected.
-        var typeDatabase = CreateTypeDatabaseWithProtocol("TestModule", "Describable");
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var structDecl = CreateStructDeclWithConformances("Point", moduleDecl,
-            new TypeConformance(
-                SwiftTypeName.FromModuleQualifiedName("TestModule.Point"),
-                SwiftTypeName.FromModuleQualifiedName("TestModule.Describable"),
-                "$s10TestModule5PointVDescribableMc"));
-
-        var interfaces = ProtocolConformanceHelper.GetImplementedInterfaces(
-            structDecl, "Point", "TestModule", typeDatabase);
-
-        Assert.Contains("Swift.Runtime.IExistentialBoxable", interfaces);
-    }
-
-    [Fact]
-    public void GetImplementedInterfaces_WithNoProtocolConformance_DoesNotIncludeIExistentialBoxable()
-    {
-        // Types without any protocol conformances should NOT get IExistentialBoxable.
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var classDecl = CreateClassDecl("Loader", moduleDecl);
-
-        var interfaces = ProtocolConformanceHelper.GetImplementedInterfaces(
-            classDecl, "Loader", "TestModule", typeDatabase);
-
-        Assert.DoesNotContain("Swift.Runtime.IExistentialBoxable", interfaces);
-    }
-
-    [Fact]
     public void GetImplementedInterfaces_OnlyHashable_DoesNotIncludeIExistentialBoxable()
     {
         // Hashable alone is a marker interface (not emitted as a C# interface),
@@ -1058,24 +949,6 @@ public class TypeHandlerHelpersTests
             structDecl, "Token", "TestModule", typeDatabase);
 
         Assert.DoesNotContain("Swift.Runtime.IExistentialBoxable", interfaces);
-    }
-
-    [Fact]
-    public void GetImplementedInterfaces_EquatableConformance_IncludesIExistentialBoxable()
-    {
-        // Equatable IS emitted as IEquatable<T>, so it triggers IExistentialBoxable.
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var structDecl = CreateStructDeclWithConformances("Point", moduleDecl,
-            new TypeConformance(
-                SwiftTypeName.FromModuleQualifiedName("TestModule.Point"),
-                SwiftTypeName.FromModuleQualifiedName("Swift.Equatable"),
-                "$s10TestModule5PointVSQAAMc"));
-
-        var interfaces = ProtocolConformanceHelper.GetImplementedInterfaces(
-            structDecl, "Point", "TestModule", typeDatabase);
-
-        Assert.Contains("Swift.Runtime.IExistentialBoxable", interfaces);
     }
 
     [Fact]
@@ -1399,7 +1272,7 @@ public class TypeHandlerHelpersTests
     #region EqualityMethodsWriter Tests
 
     [Fact]
-    public void WriteSwiftEquatable_Equatable_EmitsEquals()
+    public void WriteSwiftEquatable_EmitsEqualityAndHashStubForEquatableOnlyType()
     {
         var output = new StringWriter();
         var csWriter = new CSharpWriter(output);
@@ -1413,7 +1286,13 @@ public class TypeHandlerHelpersTests
         writer.WriteSwiftEquatableImplementation();
 
         var result = output.ToString();
+
         Assert.Contains("SwiftEquatable.Equals", result);
+
+        // Equal Swift values can have different marshalled bytes. A constant hash preserves
+        // the Equals/GetHashCode contract for types with only an Equatable witness.
+        Assert.DoesNotContain("SwiftHashable.GetHashCode(this)", result);
+        Assert.Contains("return 0;", result);
     }
 
     [Fact]
@@ -1436,33 +1315,6 @@ public class TypeHandlerHelpersTests
 
         var result = output.ToString();
         Assert.Contains("SwiftHashable.GetHashCode(this)", result);
-    }
-
-    [Fact]
-    public void WriteSwiftEquatable_EquatableOnly_NonGeneric_EmitsZeroHashStub()
-    {
-        // Equatable-only types — without an explicit Hashable conformance in the ABI —
-        // must NOT route through SwiftHashable.GetHashCode. Swift's synthesised Equatable
-        // compares stored properties semantically (e.g. String uses NFC-normalised value
-        // comparison), while the runtime's structural-byte FNV-1a fallback hashes the
-        // marshalled bytes. Equal values with reference-typed fields (String, Array, class
-        // storage) can marshal to different bytes and produce different hashes, breaking
-        // the Equals/GetHashCode contract. The conservative `return 0;` stub is contract-
-        // correct (all values hash the same, lookups degrade to O(n)).
-        var output = new StringWriter();
-        var csWriter = new CSharpWriter(output);
-        var structDecl = CreateStructDeclWithConformances("Point", CreateModuleDecl("TestModule"),
-            new TypeConformance(
-                SwiftTypeName.FromModuleQualifiedName("TestModule.Point"),
-                SwiftTypeName.FromModuleQualifiedName("Swift.Equatable"),
-                "$sMc"));
-
-        var writer = new EqualityMethodsWriter(csWriter, structDecl, true, "Point");
-        writer.WriteSwiftEquatableImplementation();
-
-        var result = output.ToString();
-        Assert.DoesNotContain("SwiftHashable.GetHashCode(this)", result);
-        Assert.Contains("return 0;", result);
     }
 
     [Fact]
@@ -1535,7 +1387,7 @@ public class TypeHandlerHelpersTests
     }
 
     [Fact]
-    public void WriteSwiftEquatable_ExplicitEqualityOperator_SkipsOperator()
+    public void WriteSwiftEquatable_ExplicitEqualityPreservesOperatorAndDoesNotInferHashable()
     {
         var output = new StringWriter();
         var csWriter = new CSharpWriter(output);
@@ -1550,32 +1402,11 @@ public class TypeHandlerHelpersTests
         writer.WriteSwiftEquatableImplementation();
 
         var result = output.ToString();
+
         Assert.DoesNotContain("operator ==(", result);
         // != should still be emitted since only == is explicit
         Assert.Contains("operator !=(", result);
-    }
 
-    [Fact]
-    public void WriteSwiftEquatable_EquatableWithCustomEqualityOperator_DoesNotInferHashable()
-    {
-        // Swift only synthesises Hashable when `==` is also synthesised — a custom `==`
-        // opts out of the synthesised conformance, so equal values may not be byte-identical
-        // and the runtime's structural-hash fallback would break the Equals/GetHashCode
-        // contract. With `hasExplicitEqualityOperator: true` the emitter must NOT infer
-        // Hashable from Equatable.
-        var output = new StringWriter();
-        var csWriter = new CSharpWriter(output);
-        var structDecl = CreateStructDeclWithConformances("Point", CreateModuleDecl("TestModule"),
-            new TypeConformance(
-                SwiftTypeName.FromModuleQualifiedName("TestModule.Point"),
-                SwiftTypeName.FromModuleQualifiedName("Swift.Equatable"),
-                "$sMc"));
-
-        var writer = new EqualityMethodsWriter(csWriter, structDecl, true, "Point",
-            hasExplicitEqualityOperator: true, hasExplicitInequalityOperator: false);
-        writer.WriteSwiftEquatableImplementation();
-
-        var result = output.ToString();
         Assert.DoesNotContain("SwiftHashable.GetHashCode(this)", result);
         Assert.Contains("return 0;", result);
     }

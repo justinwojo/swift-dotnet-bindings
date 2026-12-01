@@ -39,7 +39,7 @@ public class StaticNativeMergeLibraryNamingTests
     // ── The type-database choke point ───────────────────────────────────────────────────────────
 
     [Fact]
-    public void GetLibraryPath_StaticMergedModule_NamesTheWrapper()
+    public void StaticMergedModule_UsesWrapperAndKeepsDeclaredLibraryIdentity()
     {
         // The whole point: every emission site that bakes a library name for this module's symbols
         // goes through GetLibraryPath, so redirecting here is what stops the binding importing a
@@ -48,6 +48,8 @@ public class StaticNativeMergeLibraryNamingTests
         db.AddModuleDatabase(new ModuleTypeDatabase(Vendor, VendorDylib));
 
         Assert.Equal(Wrapper, db.GetLibraryPath(Vendor));
+
+        Assert.Equal(VendorDylib, db.GetDeclaredLibraryPath(Vendor));
     }
 
     [Fact]
@@ -87,26 +89,6 @@ public class StaticNativeMergeLibraryNamingTests
         Assert.Equal(VendorDylib, db.GetLibraryPath(Vendor));
     }
 
-    [Fact]
-    public void GetDeclaredLibraryPath_StaticMergedModule_StillNamesTheVendorLibrary()
-    {
-        // The deliberate opt-out the metadata accessor's recovery arm uses. That arm runs only from
-        // the catch around the wrapper-bound primary — i.e. precisely when the wrapper is missing —
-        // so it must keep naming the source. Redirecting it would make both arms identical and turn
-        // a recovery path into a no-op.
-        var db = new TypeDatabase { AsyncLibraryName = Wrapper, StaticallyMergedModules = Merged(Vendor) };
-        db.AddModuleDatabase(new ModuleTypeDatabase(Vendor, VendorDylib));
-
-        Assert.Equal(VendorDylib, db.GetDeclaredLibraryPath(Vendor));
-    }
-
-    [Fact]
-    public void StaticallyMergedModules_DefaultsToEmpty()
-    {
-        // Fail-safe default: a database nobody told about a static merge redirects nothing.
-        Assert.Empty(new TypeDatabase().StaticallyMergedModules);
-    }
-
     // ── The load-bearing safety property: an empty merged set changes NOTHING ────────────────────
     //
     // Every binding whose source native is dynamic — the overwhelming majority, and the entire
@@ -115,12 +97,13 @@ public class StaticNativeMergeLibraryNamingTests
     // asserted here directly rather than argued in prose, at each of the three decision points.
 
     [Fact]
-    public void EmptyMergedSet_GetLibraryPath_IsIdentityOverEveryRegisteredModule()
+    public void DefaultMergedSet_PreservesDeclaredLibraryPaths()
     {
         // At the choke point: with nothing merged, the redirect is the identity function, so every
         // emission site that resolves a library through it sees exactly the declared name it saw
         // before the redirect existed — even with a wrapper configured.
-        var db = new TypeDatabase { AsyncLibraryName = Wrapper, StaticallyMergedModules = NothingMerged };
+        var db = new TypeDatabase { AsyncLibraryName = Wrapper };
+        Assert.Empty(db.StaticallyMergedModules);
         db.AddModuleDatabase(new ModuleTypeDatabase(Vendor, VendorDylib));
         db.AddModuleDatabase(new ModuleTypeDatabase("SideKit", "@rpath/SideKit.framework/SideKit"));
         db.AddModuleDatabase(new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib"));

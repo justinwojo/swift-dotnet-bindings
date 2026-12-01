@@ -57,16 +57,6 @@ public class ReverseSwiftCallbackOrderTests
     }
 
     [Fact]
-    public void SwiftLane_IndirectReturn_ReadsTheBufferFromTheIndirectResultRegister()
-    {
-        var (callback, _) = Emit("indirect", useCdecl: false);
-
-        var types = ParameterTypes(UcoParameters(callback, out _)).ToList();
-        Assert.Equal(new[] { "SwiftIndirectResult", "nint", "SwiftSelf" }, types);
-        Assert.Contains(ReverseSwiftCallbackSignature.IndirectResultBuffer, callback);
-    }
-
-    [Fact]
     public void CdeclLane_IndirectReturn_KeepsTheAdapterBufferArgument()
     {
         // The @_cdecl adapter passes the buffer as its first C argument; that lane must not move.
@@ -107,16 +97,25 @@ public class ReverseSwiftCallbackOrderTests
 
     [Theory]
     [MemberData(nameof(SwiftLaneEmitters))]
-    public void SwiftLane_CallbackAndItsPointerType_FollowTheRule(string shape)
+    public void SwiftLane_CallbackPointerAndCorpusPattern_FollowTheRule(string shape)
     {
         var (callback, pointerField) = Emit(shape, useCdecl: false);
 
-        var types = ParameterTypes(UcoParameters(callback, out var convention)).ToList();
+        var parameters = UcoParameters(callback, out var convention);
+        var types = ParameterTypes(parameters).ToList();
         Assert.Equal("CallConvSwift", convention);
         Assert.Equal("SwiftSelf", types[^1]);
         Assert.Equal(1, types.Count(t => t == "SwiftSelf"));
         if (shape == "throwing")
+        {
             Assert.Equal("SwiftError*", types[0]);
+            Assert.Equal(new[] { "errorOut", "arg0", "arg1", "context" }, parameters.Select(parameter => parameter.Split(' ')[^1]));
+        }
+        if (shape == "indirect")
+        {
+            Assert.Equal(new[] { "SwiftIndirectResult", "nint", "SwiftSelf" }, types);
+            Assert.Contains(ReverseSwiftCallbackSignature.IndirectResultBuffer, callback);
+        }
         Assert.True(types.Count(t => t == "SwiftError*") == (shape == "throwing" ? 1 : 0));
         Assert.True(types.Count(t => t == "SwiftIndirectResult") == (shape == "indirect" ? 1 : 0));
 
@@ -124,15 +123,12 @@ public class ReverseSwiftCallbackOrderTests
         var pointerArgs = PointerTypeArguments(pointerField, "Swift")
             .Select(t => t.Replace(SwiftInteropNamespace, "", System.StringComparison.Ordinal)).ToList();
         Assert.Equal(types, pointerArgs.Take(pointerArgs.Count - 1));
-    }
 
-    [Fact]
-    public void SwiftLane_Throwing_KeepsOrdinaryArgumentsInSwiftOrderBetweenTheSpecialOnes()
-    {
-        var (callback, _) = Emit("throwing", useCdecl: false);
-
-        var names = UcoParameters(callback, out _).Select(p => p.Split(' ')[^1]).ToList();
-        Assert.Equal(new[] { "errorOut", "arg0", "arg1", "context" }, names);
+        var match = Assert.Single(SwiftUcoPattern.Matches(callback));
+        var corpusTypes = ParameterTypes(SplitTopLevel(match.Groups["params"].Value)).ToList();
+        Assert.Equal(types, corpusTypes);
+        Assert.Null(CorpusOrderProblem(corpusTypes));
+        Assert.NotNull(CorpusOrderProblem(corpusTypes.Skip(1).Append(corpusTypes[0]).ToList()));
     }
 
     [Fact]
@@ -145,6 +141,7 @@ public class ReverseSwiftCallbackOrderTests
         Assert.Equal("CallConvCdecl", convention);
         Assert.Equal(new[] { "nint", "nint", "SwiftError*", "IntPtr" }, ParameterTypes(parameters));
         Assert.Equal(new[] { "nint", "nint", "SwiftError*", "IntPtr", "nint" }, PointerTypeArguments(pointerField, "Cdecl"));
+        Assert.Empty(SwiftUcoPattern.Matches(callback));
     }
 
     [Theory]
@@ -205,34 +202,13 @@ public class ReverseSwiftCallbackOrderTests
         // (ReverseCallbackShapes.swift). What must hold is that the scan read real callbacks, and
         // that every Swift-convention one it finds was parsed and checked. Whether the
         // signature pattern still matches what the Swift-lane emitters render is pinned on their own
-        // output (CorpusPattern_MatchesEverySwiftLaneEmitter), so a return of the lane cannot slip
+        // output (SwiftLane_CallbackPointerAndCorpusPattern_FollowTheRule), so a return of the lane cannot slip
         // past this check unparsed.
         Assert.True(declared + otherCallbacks > 0, "The corpus declares no UnmanagedCallersOnly callback at all; the scan read nothing.");
         Assert.True(total == declared,
             $"Parsed {total} of the {declared} Swift-convention callbacks declared in the corpus; the signature pattern drifted.");
         Assert.True(violations.Count == 0,
             $"Swift-convention callbacks out of the reverse order ({violations.Count}):\n  " + string.Join("\n  ", violations));
-    }
-
-    [Theory]
-    [MemberData(nameof(SwiftLaneEmitters))]
-    public void CorpusPattern_MatchesEverySwiftLaneEmitter(string shape)
-    {
-        var (callback, _) = Emit(shape, useCdecl: false);
-
-        var match = Assert.Single(SwiftUcoPattern.Matches(callback));
-        var types = ParameterTypes(SplitTopLevel(match.Groups["params"].Value)).ToList();
-        Assert.Null(CorpusOrderProblem(types));
-        Assert.Equal(shape == "throwing", types.Contains("SwiftError*"));
-        // A callback out of order must be one the corpus check reports.
-        Assert.NotNull(CorpusOrderProblem(types.Skip(1).Append(types[0]).ToList()));
-    }
-
-    [Fact]
-    public void CorpusPattern_IgnoresTheCdeclLane()
-    {
-        var (callback, _) = Emit("throwing", useCdecl: true);
-        Assert.Empty(SwiftUcoPattern.Matches(callback));
     }
 
     private static string? CorpusOrderProblem(List<string> types)

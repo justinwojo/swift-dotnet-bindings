@@ -19,7 +19,7 @@ namespace BindingsGeneration.Tests
         #region File Header / Symbol Declaration
 
         [Fact]
-        public void EmitFileHeader_ContainsX86Section()
+        public void EmitFileHeader_IdentifiesTheSysVTarget()
         {
             var sb = new System.Text.StringBuilder();
             ThunkTargetArch.X86_64.EmitFileHeader(sb, "TestModule");
@@ -27,38 +27,27 @@ namespace BindingsGeneration.Tests
 
             Assert.Contains("Native x86_64 thunks for TestModule", header);
             Assert.Contains(".text", header);
-        }
 
-        [Fact]
-        public void ArchTag_IsX86_64()
-        {
             Assert.Equal("x86_64", ThunkTargetArch.X86_64.ArchTag);
         }
 
         [Fact]
-        public void EmitThunk_SymbolDecl_UsesX86Alignment()
+        public void EmitThunk_TrivialForwardUsesX86AlignmentAndJump()
         {
             var asm = EmitX64(FreeVoid("thunk_t_simple", "_$s4Test6simpleyyF"));
 
             Assert.Contains(".globl _thunk_t_simple", asm);
             Assert.Contains(".p2align 4, 0x90", asm);
             Assert.Contains("_thunk_t_simple:", asm);
+
+            Assert.Contains("jmp     _$s4Test6simpleyyF", asm);
+            Assert.DoesNotContain("callq", asm);
+            Assert.DoesNotContain("pushq   %rbp", asm);
         }
 
         #endregion
 
         #region Tail Call
-
-        [Fact]
-        public void EmitThunk_TrivialForward_EmitsJmp()
-        {
-            var asm = EmitX64(FreeVoid("thunk_t_simple", "_$s4Test6simpleyyF"));
-
-            // No bridging → jump straight to the Swift symbol; no frame.
-            Assert.Contains("jmp     _$s4Test6simpleyyF", asm);
-            Assert.DoesNotContain("callq", asm);
-            Assert.DoesNotContain("pushq   %rbp", asm);
-        }
 
         [Fact]
         public void EmitThunk_IndirectReturnNoSelf_BridgesBufferThenJmps()

@@ -35,7 +35,7 @@ namespace BindingsGeneration.Tests
         #region Tail Call (Trivial Forward)
 
         [Fact]
-        public void EmitThunk_TrivialForward_EmitsTailCall()
+        public void EmitThunk_TrivialForward_DeclaresAlignedTailCall()
         {
             // Free function, return ≤ 16 bytes, no self, no throws → tail call (b instruction)
             var descriptor = new ThunkDescriptor(
@@ -59,6 +59,8 @@ namespace BindingsGeneration.Tests
             // Tail call should NOT have ret, stp, ldp
             Assert.DoesNotContain("ret", asm);
             Assert.DoesNotContain("stp", asm);
+
+            Assert.Contains(".p2align 2", asm);
         }
 
         [Fact]
@@ -1396,27 +1398,6 @@ namespace BindingsGeneration.Tests
         #region Edge Cases
 
         [Fact]
-        public void EmitThunk_VoidReturnNoParams_TailCall()
-        {
-            var descriptor = new ThunkDescriptor(
-                ThunkSymbol: "thunk_test_noop",
-                SwiftSymbol: "_$s4Test4noopyyF",
-                ReturnLowering: null,
-                SelfLowering: null,
-                ParameterCount: 0,
-                FloatParameterCount: 0,
-                IsInstanceMethod: false,
-                IsStaticMethod: false,
-                IsConstructor: false,
-                Throws: false,
-                MetadataAccessorSymbol: null);
-
-            var asm = ThunkAssemblyEmitter.EmitThunk(descriptor);
-
-            Assert.Contains("b       _$s4Test4noopyyF", asm);
-        }
-
-        [Fact]
         public void EmitThunk_ConstructorNoMetadataSymbol_SkipsMetatypeSetup()
         {
             // Edge case: constructor without metadata accessor symbol (shouldn't happen,
@@ -1474,28 +1455,6 @@ namespace BindingsGeneration.Tests
             // 16 bytes with 2 float slots → tail call (no bridge needed)
             Assert.Contains("b       ", asm);
             Assert.DoesNotContain("str     d0", asm);
-        }
-
-        [Fact]
-        public void EmitThunk_SymbolAlignment_HasP2Align()
-        {
-            // All thunks should have .p2align 2 for ARM64 instruction alignment
-            var descriptor = new ThunkDescriptor(
-                ThunkSymbol: "thunk_test_aligned",
-                SwiftSymbol: "_$s4Test7alignedyyF",
-                ReturnLowering: null,
-                SelfLowering: null,
-                ParameterCount: 0,
-                FloatParameterCount: 0,
-                IsInstanceMethod: false,
-                IsStaticMethod: false,
-                IsConstructor: false,
-                Throws: false,
-                MetadataAccessorSymbol: null);
-
-            var asm = ThunkAssemblyEmitter.EmitThunk(descriptor);
-
-            Assert.Contains(".p2align 2", asm);
         }
 
         #endregion

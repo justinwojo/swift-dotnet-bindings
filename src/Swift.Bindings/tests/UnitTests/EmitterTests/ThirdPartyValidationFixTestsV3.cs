@@ -5,72 +5,78 @@
 
 using Xunit;
 
+using static BindingsGeneration.Tests.ExistentialEligibilityFixtures;
+
 namespace BindingsGeneration.Tests;
 
-/// <summary>
-/// Regression tests for third-party library binding compilation error fixes (B5-B19).
-/// Validation Pass 3: 228 generator-caused errors across 15 bug patterns.
-/// </summary>
-public class ThirdPartyValidationFixTestsV3
+public class ParameterNameDeduplicationTests
 {
-    #region B14 — PInvoke parameter name dedup
-
-    [Fact]
-    public void PInvokeParamName_Dedup_WhenDuplicate_AppendsSuffix()
+    [Theory]
+    [InlineData("result,result", "result,result_1")]
+    [InlineData("value,value_1,value", "value,value_1,value_2")]
+    [InlineData("result,value,count", "result,value,count")]
+    public void PInvokeParamName_Dedup_PreservesNamesAndAvoidsExistingSuffixes(string names, string expected)
     {
-        // Two parameters named "result" should be deduplicated
-        var parameters = new List<Parameter>
-        {
-            new(new MarshalledType.Simple("IntPtr"), "result"),
-            new(new MarshalledType.Simple("nint"), "result")
-        };
+        var parameters = names.Split(',')
+            .Select(name => new Parameter(new MarshalledType.Simple("nint"), name)).ToList();
 
         SignatureBuilderBase.DeduplicateParameterNames(parameters);
 
-        Assert.Equal("result", parameters[0].Name);
-        Assert.Equal("result_1", parameters[1].Name);
+        Assert.Equal(expected.Split(','), parameters.Select(parameter => parameter.Name));
+    }
+}
+
+public partial class ProjectedOverloadIdentityTests
+{
+    [Fact]
+    public void HandleBaseDecl_DuplicateAsyncMethodName_SkipsSecond()
+    {
+        // Two async methods with different Swift param names but same projected C# name
+        // Both produce the same C# public method name after normalization
+        var typeDatabase = CreateTypeDatabaseWithString();
+
+        var method1 = CreateMethodDecl("fetchSecret", "TestModule.TestType",
+            returnType: new NamedTypeSpec("Swift.String"),
+            parameters: new[] { ("secret", new NamedTypeSpec("Swift.String") as TypeSpec) });
+        method1.IsAsync = true;
+
+        var method2 = CreateMethodDecl("fetchSecret", "TestModule.TestType",
+            returnType: new NamedTypeSpec("Swift.String"),
+            parameters: new[] { ("clientSecret", new NamedTypeSpec("Swift.String") as TypeSpec) });
+        method2.IsAsync = true;
+
+        // Both methods should have the same projected key
+        // (GetPublicMethodName + parameter types resolve to the same thing)
+        // We can't easily test HandleBaseDecl directly, so test the projected key
+        var key1 = GetProjectedKeyViaReflection(method1, typeDatabase);
+        var key2 = GetProjectedKeyViaReflection(method2, typeDatabase);
+
+        // Both have same return type, same param type (String), same method name
+        Assert.Equal(key1, key2);
     }
 
     [Fact]
-    public void PInvokeParamName_Dedup_WithExistingCollision_SkipsToNextSuffix()
+    public void HandleBaseDecl_DifferentParamTypes_KeepsBoth()
     {
-        // [value, value_1, value] must NOT produce [value, value_1, value_1]
-        // The dedup should skip _1 (already taken) and use _2 instead
-        var parameters = new List<Parameter>
-        {
-            new(new MarshalledType.Simple("IntPtr"), "value"),
-            new(new MarshalledType.Simple("nint"), "value_1"),
-            new(new MarshalledType.Simple("nint"), "value")
-        };
+        var typeDatabase = CreateTypeDatabaseWithString();
 
-        SignatureBuilderBase.DeduplicateParameterNames(parameters);
+        var method1 = CreateMethodDecl("process", "TestModule.TestType",
+            returnType: TupleTypeSpec.Empty,
+            parameters: new[] { ("input", new NamedTypeSpec("Swift.String") as TypeSpec) });
 
-        Assert.Equal("value", parameters[0].Name);
-        Assert.Equal("value_1", parameters[1].Name);  // Existing name preserved
-        Assert.Equal("value_2", parameters[2].Name);   // Skipped _1, used _2
+        var method2 = CreateMethodDecl("process", "TestModule.TestType",
+            returnType: TupleTypeSpec.Empty,
+            parameters: new[] { ("input", new NamedTypeSpec("Swift.Int") as TypeSpec) });
+
+        var key1 = GetProjectedKeyViaReflection(method1, typeDatabase);
+        var key2 = GetProjectedKeyViaReflection(method2, typeDatabase);
+
+        Assert.NotEqual(key1, key2);
     }
+}
 
-    [Fact]
-    public void PInvokeParamName_Dedup_NoDuplicates_Unchanged()
-    {
-        var parameters = new List<Parameter>
-        {
-            new(new MarshalledType.Simple("IntPtr"), "result"),
-            new(new MarshalledType.Simple("nint"), "value"),
-            new(new MarshalledType.Simple("nint"), "count")
-        };
-
-        SignatureBuilderBase.DeduplicateParameterNames(parameters);
-
-        Assert.Equal("result", parameters[0].Name);
-        Assert.Equal("value", parameters[1].Name);
-        Assert.Equal("count", parameters[2].Name);
-    }
-
-    #endregion
-
-    #region B18 — Non-simple enum return type (gate lifted)
-
+public partial class ClosureAndExistentialEligibilityTests
+{
     [Fact]
     public void CanEmitMethod_NonSimpleEnumReturn_NotSkipped()
     {
@@ -137,10 +143,6 @@ public class ThirdPartyValidationFixTestsV3
         Assert.Null(result);
     }
 
-    #endregion
-
-    #region B8 — Void as generic type arg in closure context
-
     [Fact]
     public void ClosureHandler_TranslateBoundGeneric_VoidInResult_UsesSwiftVoid()
     {
@@ -169,60 +171,6 @@ public class ThirdPartyValidationFixTestsV3
 
         Assert.Equal("void", result);
     }
-
-    #endregion
-
-    #region B15 — Duplicate async method name dedup
-
-    [Fact]
-    public void HandleBaseDecl_DuplicateAsyncMethodName_SkipsSecond()
-    {
-        // Two async methods with different Swift param names but same projected C# name
-        // Both produce the same C# public method name after normalization
-        var typeDatabase = CreateTypeDatabaseWithString();
-
-        var method1 = CreateMethodDecl("fetchSecret", "TestModule.TestType",
-            returnType: new NamedTypeSpec("Swift.String"),
-            parameters: new[] { ("secret", new NamedTypeSpec("Swift.String") as TypeSpec) });
-        method1.IsAsync = true;
-
-        var method2 = CreateMethodDecl("fetchSecret", "TestModule.TestType",
-            returnType: new NamedTypeSpec("Swift.String"),
-            parameters: new[] { ("clientSecret", new NamedTypeSpec("Swift.String") as TypeSpec) });
-        method2.IsAsync = true;
-
-        // Both methods should have the same projected key
-        // (GetPublicMethodName + parameter types resolve to the same thing)
-        // We can't easily test HandleBaseDecl directly, so test the projected key
-        var key1 = GetProjectedKeyViaReflection(method1, typeDatabase);
-        var key2 = GetProjectedKeyViaReflection(method2, typeDatabase);
-
-        // Both have same return type, same param type (String), same method name
-        Assert.Equal(key1, key2);
-    }
-
-    [Fact]
-    public void HandleBaseDecl_DifferentParamTypes_KeepsBoth()
-    {
-        var typeDatabase = CreateTypeDatabaseWithString();
-
-        var method1 = CreateMethodDecl("process", "TestModule.TestType",
-            returnType: TupleTypeSpec.Empty,
-            parameters: new[] { ("input", new NamedTypeSpec("Swift.String") as TypeSpec) });
-
-        var method2 = CreateMethodDecl("process", "TestModule.TestType",
-            returnType: TupleTypeSpec.Empty,
-            parameters: new[] { ("input", new NamedTypeSpec("Swift.Int") as TypeSpec) });
-
-        var key1 = GetProjectedKeyViaReflection(method1, typeDatabase);
-        var key2 = GetProjectedKeyViaReflection(method2, typeDatabase);
-
-        Assert.NotEqual(key1, key2);
-    }
-
-    #endregion
-
-    #region B16 — Non-blittable enum in closure callback
 
     [Fact]
     public void IsSupportedClosureParameterType_SimpleEnum_ReturnsTrue()
@@ -268,10 +216,6 @@ public class ThirdPartyValidationFixTestsV3
         Assert.True(handler.IsSupportedClosure(closureTypeSpec));
     }
 
-    #endregion
-
-    #region B5 — Optional tuple with existential element
-
     [Fact]
     public void HasNonSwiftObjectGenericArg_OptionalTupleWithExistential_ReturnsTrue()
     {
@@ -309,10 +253,6 @@ public class ThirdPartyValidationFixTestsV3
         Assert.False(handler.HasNonSwiftObjectGenericArg(optionalTypeSpec));
     }
 
-    #endregion
-
-    #region B7 — Closure return type void* vs frozen struct
-
     [Fact]
     public void IsSupportedClosureReturnType_OptionalSwiftString_ReturnsFalse()
     {
@@ -343,10 +283,6 @@ public class ThirdPartyValidationFixTestsV3
         Assert.True(handler.IsSupportedClosure(closureTypeSpec));
     }
 
-    #endregion
-
-    #region B11 — DateTimeOffset in SwiftObjectHelper
-
     [Fact]
     public void HasNonSwiftObjectGenericArg_FoundationDate_ReturnsTrue()
     {
@@ -359,10 +295,6 @@ public class ThirdPartyValidationFixTestsV3
 
         Assert.True(handler.HasNonSwiftObjectGenericArg(arrayTypeSpec));
     }
-
-    #endregion
-
-    #region B13 — Async closure arg/return shape gates
 
     [Fact]
     public void IsBaselineAsyncThrowingClosure_StringArgBlittableReturn_ReturnsTrue()
@@ -459,25 +391,21 @@ public class ThirdPartyValidationFixTestsV3
         Assert.False(handler.IsSupportedClosure(closureTypeSpec));
     }
 
-    #endregion
-
-    #region B17 — INSObject composition for ObjC root type
-
     [Fact]
     public void GetCompositionInterfaceName_WithNSObject_FiltersObjCRoot()
     {
         var typeDatabase = CreateTypeDatabaseWithProtocol();
         var handler = new ExistentialHandler(typeDatabase);
 
-        // Composition: NSObject & PaymentSdkFormEncodable → should filter NSObject, return IPaymentSdkFormEncodable
+        // Composition: NSObject & RequestEncodable → should filter NSObject, return IRequestEncodable
         var nsObject = new NamedTypeSpec("ObjectiveC.NSObject");
-        var formEncodable = new NamedTypeSpec("TestModule.PaymentSdkFormEncodable");
+        var formEncodable = new NamedTypeSpec("TestModule.RequestEncodable");
         var protocolList = new ProtocolListTypeSpec(new[] { nsObject, formEncodable });
 
         var result = handler.GetCompositionInterfaceName(protocolList);
 
         Assert.DoesNotContain("NSObject", result);
-        Assert.Contains("PaymentSdkFormEncodable", result);
+        Assert.Contains("RequestEncodable", result);
     }
 
     [Fact]
@@ -496,10 +424,6 @@ public class ThirdPartyValidationFixTestsV3
         Assert.Contains("Decodable", result);
         Assert.Contains("Encodable", result);
     }
-
-    #endregion
-
-    #region B6 — Dictionary/container existential generic arg
 
     [Fact]
     public void CanEmitMethod_DictionaryWithKnownExistentialArg_Allowed()
@@ -867,10 +791,6 @@ public class ThirdPartyValidationFixTestsV3
         Assert.DoesNotContain("AnyType", csType);
     }
 
-    #endregion
-
-    #region B19 — SwiftUI namespace isolation
-
     [Fact]
     public void CanEmitMethod_WithSwiftUIParam_ReturnsSwiftUIConstraint()
     {
@@ -884,6 +804,7 @@ public class ThirdPartyValidationFixTestsV3
         Assert.NotNull(result);
         Assert.Equal(SkipReason.SwiftUIConstraint, result);
         Assert.Contains("unsupported module", details!);
+        Assert.Equal(SkipReason.SwiftUIConstraint, MemberEmissionValidator.ShouldSkipMethodEmission(method, typeDatabase, out _));
     }
 
     [Fact]
@@ -934,6 +855,7 @@ public class ThirdPartyValidationFixTestsV3
         var result = MemberEmissionValidator.CanEmitMethod(method, typeDatabase, out _, out _);
 
         Assert.Null(result);
+        Assert.Null(MemberEmissionValidator.ShouldSkipMethodEmission(method, typeDatabase, out _));
     }
 
     [Fact]
@@ -966,10 +888,6 @@ public class ThirdPartyValidationFixTestsV3
         Assert.NotNull(result);
         Assert.Equal(SkipReason.SwiftUIConstraint, result);
     }
-
-    #endregion
-
-    #region B9 — Protocol methods with existential params skipped
 
     [Fact]
     public void ProtocolInterface_MethodWithExistentialParam_IsSkipped()
@@ -1020,12 +938,11 @@ public class ThirdPartyValidationFixTestsV3
 
         Assert.False(hasExistentialParam);
     }
+}
 
-    #endregion
-
-    #region Helper Methods
-
-    private static MethodDecl CreateMethodDecl(string name, string parentTypeName,
+internal static class ExistentialEligibilityFixtures
+{
+    internal static MethodDecl CreateMethodDecl(string name, string parentTypeName,
         TypeSpec? returnType = null, (string name, TypeSpec type)[]? parameters = null)
     {
         var moduleDecl = CreateModuleDecl();
@@ -1077,7 +994,7 @@ public class ThirdPartyValidationFixTestsV3
         };
     }
 
-    private static ModuleDecl CreateModuleDecl()
+    internal static ModuleDecl CreateModuleDecl()
     {
         return new ModuleDecl
         {
@@ -1092,7 +1009,7 @@ public class ThirdPartyValidationFixTestsV3
         };
     }
 
-    private static StructDecl CreateStructDecl(string name)
+    internal static StructDecl CreateStructDecl(string name)
     {
         return new StructDecl
         {
@@ -1113,7 +1030,7 @@ public class ThirdPartyValidationFixTestsV3
         };
     }
 
-    private static GetAccessorDecl CreateGetAccessor(TypeSpec returnType)
+    internal static GetAccessorDecl CreateGetAccessor(TypeSpec returnType)
     {
         var method = new MethodDecl
         {
@@ -1144,7 +1061,7 @@ public class ThirdPartyValidationFixTestsV3
         return new GetAccessorDecl { Method = method };
     }
 
-    private static TypeDatabase CreateTypeDatabase()
+    internal static TypeDatabase CreateTypeDatabase()
     {
         var typeDatabase = new TypeDatabase();
         var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");
@@ -1165,7 +1082,7 @@ public class ThirdPartyValidationFixTestsV3
         return typeDatabase;
     }
 
-    private static TypeDatabase CreateTypeDatabaseWithString()
+    internal static TypeDatabase CreateTypeDatabaseWithString()
     {
         var typeDatabase = new TypeDatabase();
         var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");
@@ -1196,7 +1113,7 @@ public class ThirdPartyValidationFixTestsV3
         return typeDatabase;
     }
 
-    private static TypeDatabase CreateTypeDatabaseWithResult()
+    internal static TypeDatabase CreateTypeDatabaseWithResult()
     {
         var typeDatabase = new TypeDatabase();
         var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");
@@ -1247,7 +1164,7 @@ public class ThirdPartyValidationFixTestsV3
         return typeDatabase;
     }
 
-    private static TypeDatabase CreateTypeDatabaseWithOptional()
+    internal static TypeDatabase CreateTypeDatabaseWithOptional()
     {
         var typeDatabase = new TypeDatabase();
         var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");
@@ -1278,7 +1195,7 @@ public class ThirdPartyValidationFixTestsV3
         return typeDatabase;
     }
 
-    private static TypeDatabase CreateTypeDatabaseWithEnum(bool isSimple, bool requiresMemMgmt)
+    internal static TypeDatabase CreateTypeDatabaseWithEnum(bool isSimple, bool requiresMemMgmt)
     {
         var typeDatabase = new TypeDatabase();
         var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");
@@ -1315,7 +1232,7 @@ public class ThirdPartyValidationFixTestsV3
         return typeDatabase;
     }
 
-    private static TypeDatabase CreateTypeDatabaseWithFrozenStruct()
+    internal static TypeDatabase CreateTypeDatabaseWithFrozenStruct()
     {
         var typeDatabase = new TypeDatabase();
         var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");
@@ -1346,7 +1263,7 @@ public class ThirdPartyValidationFixTestsV3
         return typeDatabase;
     }
 
-    private static TypeDatabase CreateTypeDatabaseWithFoundationDate()
+    internal static TypeDatabase CreateTypeDatabaseWithFoundationDate()
     {
         var typeDatabase = new TypeDatabase();
         var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");
@@ -1391,7 +1308,7 @@ public class ThirdPartyValidationFixTestsV3
         return typeDatabase;
     }
 
-    private static TypeDatabase CreateTypeDatabaseWithProtocol()
+    internal static TypeDatabase CreateTypeDatabaseWithProtocol()
     {
         var typeDatabase = new TypeDatabase();
         var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");
@@ -1409,11 +1326,11 @@ public class ThirdPartyValidationFixTestsV3
 
         var testModule = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
         testModule.RegisterType(
-            SwiftTypeName.FromModuleQualifiedName("TestModule.PaymentSdkFormEncodable"),
+            SwiftTypeName.FromModuleQualifiedName("TestModule.RequestEncodable"),
             new TypeRecord
             {
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", "PaymentSdkFormEncodable"),
-                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.PaymentSdkFormEncodable"),
+                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", "RequestEncodable"),
+                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.RequestEncodable"),
                 MetadataAccessor = "$sMa",
                 Flags = TypeRecordFlags.None,
                 Kind = TypeRecordKind.Protocol
@@ -1422,7 +1339,7 @@ public class ThirdPartyValidationFixTestsV3
         return typeDatabase;
     }
 
-    private static TypeDatabase CreateTypeDatabaseWithDictionary()
+    internal static TypeDatabase CreateTypeDatabaseWithDictionary()
     {
         var typeDatabase = new TypeDatabase();
         var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");
@@ -1463,7 +1380,7 @@ public class ThirdPartyValidationFixTestsV3
         return typeDatabase;
     }
 
-    private static TypeDatabase CreateTypeDatabaseWithDictionaryAndProtocol()
+    internal static TypeDatabase CreateTypeDatabaseWithDictionaryAndProtocol()
     {
         var typeDatabase = new TypeDatabase();
         var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");
@@ -1537,7 +1454,7 @@ public class ThirdPartyValidationFixTestsV3
     /// <summary>
     /// Uses reflection to access the private GetProjectedCSharpMethodKey to test dedup.
     /// </summary>
-    private static string GetProjectedKeyViaReflection(MethodDecl method, ITypeDatabase typeDatabase)
+    internal static string GetProjectedKeyViaReflection(MethodDecl method, ITypeDatabase typeDatabase)
     {
         var baseHandlerType = typeof(BaseHandler);
         var methodInfo = baseHandlerType.GetMethod("GetProjectedCSharpMethodKey",
@@ -1547,6 +1464,4 @@ public class ThirdPartyValidationFixTestsV3
         // Args: method, typeDatabase, logger, siblingPropertyNames, treatAsClosureTombstone, nameOverride.
         return (string)methodInfo.Invoke(null, new object?[] { method, typeDatabase, null, null, false, null })!;
     }
-
-    #endregion
 }

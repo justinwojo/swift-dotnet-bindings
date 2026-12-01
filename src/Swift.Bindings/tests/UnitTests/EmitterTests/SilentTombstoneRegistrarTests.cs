@@ -158,7 +158,7 @@ public class SilentTombstoneRegistrarTests
     }
 
     [Fact]
-    public void Precompute_UnderscoreSuppressedStruct_NotRegistered()
+    public void Precompute_LeavesSuppressedAndSpiProtectedStructsOutOfTheLedger()
     {
         // HandleBaseDecl suppresses underscore-prefixed types registered via
         // ModuleEmissionContext.SetUnderscoreSuppressedNames. The pre-pass must
@@ -167,11 +167,16 @@ public class SilentTombstoneRegistrarTests
         var structDecl = BuildStruct(moduleDecl, "_Hidden", withSkippedMember: true);
         moduleDecl.Types.Add(structDecl);
 
+        var spiOnly = BuildStruct(moduleDecl, "SpiOnly", withSkippedMember: true);
+        spiOnly.IsSpiProtected = true;
+        moduleDecl.Types.Add(spiOnly);
+
         var ctx = new ModuleEmissionContext();
         ctx.SetUnderscoreSuppressedNames(new HashSet<string> { "TestModule._Hidden" });
         SilentTombstoneRegistrar.Precompute(moduleDecl, new StubTypeDatabase(), ctx);
 
-        Assert.False(ctx.IsSilentTombstone("TestModule._Hidden"));
+        Assert.False(ctx.IsSilentTombstone("TestModule._Hidden"), "underscore-suppressed struct");
+        Assert.False(ctx.IsSilentTombstone("TestModule.SpiOnly"), "SPI-protected struct");
     }
 
     [Fact]
@@ -258,22 +263,6 @@ public class SilentTombstoneRegistrarTests
         SilentTombstoneRegistrar.Precompute(moduleDecl, new StubTypeDatabase(), ctx);
 
         Assert.True(ctx.IsSilentTombstone("OwnerModule.Holder.Inner"));
-    }
-
-    [Fact]
-    public void Precompute_SpiProtectedStruct_NotRegistered()
-    {
-        // HandleBaseDecl suppresses @_spi types — they never emit a C# type,
-        // so they must never be registered as silent tombstones.
-        var moduleDecl = BuildModule();
-        var structDecl = BuildStruct(moduleDecl, "SpiOnly", withSkippedMember: true);
-        structDecl.IsSpiProtected = true;
-        moduleDecl.Types.Add(structDecl);
-
-        var ctx = new ModuleEmissionContext();
-        SilentTombstoneRegistrar.Precompute(moduleDecl, new StubTypeDatabase(), ctx);
-
-        Assert.False(ctx.IsSilentTombstone("TestModule.SpiOnly"));
     }
 
     [Fact]

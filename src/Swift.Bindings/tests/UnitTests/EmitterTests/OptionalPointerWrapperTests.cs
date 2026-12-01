@@ -20,7 +20,7 @@ public class OptionalPointerWrapperTests
     #region Detection Tests (IsLargeOptionalParam / HasLargeOptionalParams)
 
     [Fact]
-    public void IsLargeOptionalParam_OptionalString_ReturnsTrue()
+    public void OptionalString_UsesLargeValueSlotAndNotProtocolSlot()
     {
         var typeDatabase = CreateTypeDatabase();
         var handler = new BoundGenericsHandler(typeDatabase);
@@ -28,6 +28,8 @@ public class OptionalPointerWrapperTests
         typeSpec.GenericParameters.Add(new NamedTypeSpec("Swift.String"));
 
         Assert.True(handler.IsLargeOptionalParam(typeSpec));
+
+        Assert.False(handler.IsLargeOptionalProtocolParam(typeSpec));
     }
 
     [Fact]
@@ -88,7 +90,7 @@ public class OptionalPointerWrapperTests
     }
 
     [Fact]
-    public void IsLargeOptionalParam_OptionalProtocol_ReturnsFalse()
+    public void OptionalProtocol_UsesProtocolSlotAndNotLargeValueSlot()
     {
         // Optional<Protocol> returns false for IsLargeOptionalParam because the return
         // path uses ExistentialContainer1 projection. The separate IsLargeOptionalProtocolParam
@@ -99,36 +101,12 @@ public class OptionalPointerWrapperTests
         typeSpec.GenericParameters.Add(new NamedTypeSpec("TestModule.MyProtocol"));
 
         Assert.False(handler.IsLargeOptionalParam(typeSpec));
-    }
-
-    [Fact]
-    public void IsLargeOptionalProtocolParam_OptionalProtocol_ReturnsTrue()
-    {
-        // Protocol existentials use ExistentialContainer (40+ bytes on arm64).
-        // Optional<Protocol> parameters must use DangerousGetHandle (buffer address),
-        // not PayloadBuffer<IntPtr>.Buffer which truncates to 8 bytes → crash.
-        var typeDatabase = CreateTypeDatabaseWithProtocol();
-        var handler = new BoundGenericsHandler(typeDatabase);
-        var typeSpec = new NamedTypeSpec("Swift.Optional");
-        typeSpec.GenericParameters.Add(new NamedTypeSpec("TestModule.MyProtocol"));
 
         Assert.True(handler.IsLargeOptionalProtocolParam(typeSpec));
     }
 
     [Fact]
-    public void IsLargeOptionalProtocolParam_OptionalString_ReturnsFalse()
-    {
-        // Only protocol existentials trigger the protocol-specific check.
-        var typeDatabase = CreateTypeDatabase();
-        var handler = new BoundGenericsHandler(typeDatabase);
-        var typeSpec = new NamedTypeSpec("Swift.Optional");
-        typeSpec.GenericParameters.Add(new NamedTypeSpec("Swift.String"));
-
-        Assert.False(handler.IsLargeOptionalProtocolParam(typeSpec));
-    }
-
-    [Fact]
-    public void IsLargeOptionalProtocolParam_OptionalClass_ReturnsFalse()
+    public void OptionalClass_UsesNeitherLargeOptionalSlot()
     {
         // Classes are reference types, not protocol existentials.
         var typeDatabase = CreateTypeDatabase();
@@ -137,16 +115,6 @@ public class OptionalPointerWrapperTests
         typeSpec.GenericParameters.Add(new NamedTypeSpec("TestModule.Foo"));
 
         Assert.False(handler.IsLargeOptionalProtocolParam(typeSpec));
-    }
-
-    [Fact]
-    public void IsLargeOptionalParam_OptionalClass_ReturnsFalse()
-    {
-        // Classes are reference types — Optional is pointer-sized.
-        var typeDatabase = CreateTypeDatabase();
-        var handler = new BoundGenericsHandler(typeDatabase);
-        var typeSpec = new NamedTypeSpec("Swift.Optional");
-        typeSpec.GenericParameters.Add(new NamedTypeSpec("TestModule.Foo"));
 
         Assert.False(handler.IsLargeOptionalParam(typeSpec));
     }
@@ -493,7 +461,7 @@ public class OptionalPointerWrapperTests
     #region C# Marshalling Output Tests
 
     [Fact]
-    public void Emit_LargeOptional_UsesPayloadDangerousGetHandle()
+    public void Emit_LargeOptional_PassesPayloadHandleWithoutExtraBuffer()
     {
         var typeDatabase = CreateTypeDatabase();
         var moduleDecl = CreateModuleDecl("TestModule");
@@ -510,26 +478,7 @@ public class OptionalPointerWrapperTests
         var (csOutput, _) = EmitMethod(method, typeDatabase);
 
         Assert.Contains("Payload.DangerousGetHandle()", csOutput);
-    }
 
-    [Fact]
-    public void Emit_LargeOptional_DoesNotEmitPayloadBuffer()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("Foo", moduleDecl);
-
-        var optStringType = new NamedTypeSpec("Swift.Optional");
-        optStringType.GenericParameters.Add(new NamedTypeSpec("Swift.String"));
-
-        var method = CreateMethodDecl("describe", parentDecl, moduleDecl,
-            returnType: new NamedTypeSpec("Swift.String"), isAsync: false, throws: false,
-            methodType: MethodType.Static);
-        method.CSSignature.Add(CreateArgument("value", optStringType, moduleDecl));
-
-        var (csOutput, _) = EmitMethod(method, typeDatabase);
-
-        // The old PayloadBuffer<IntPtr> path should NOT appear for Optional<String>
         Assert.DoesNotContain("PayloadBuffer<IntPtr>", csOutput);
     }
 
@@ -586,7 +535,7 @@ public class OptionalPointerWrapperTests
     #region Swift Wrapper Output Tests
 
     [Fact]
-    public void Emit_SwiftWrapper_UsesSilgenNameWithOptbufSuffix()
+    public void Emit_SwiftWrapper_DecodesOptionalStringFromRawPointerInOptbufExport()
     {
         var typeDatabase = CreateTypeDatabase();
         var moduleDecl = CreateModuleDecl("TestModule");
@@ -604,6 +553,13 @@ public class OptionalPointerWrapperTests
 
         Assert.Contains("@_silgen_name(\"", swiftOutput);
         Assert.Contains("_optbuf", swiftOutput);
+
+        Assert.Contains("UnsafeRawPointer", swiftOutput);
+
+        Assert.Contains("assumingMemoryBound(to: (Swift.String)?.self).pointee", swiftOutput);
+
+        Assert.DoesNotContain("`value`", swiftOutput);
+        Assert.Contains("_ value:", swiftOutput);
     }
 
     [Fact]
@@ -628,46 +584,6 @@ public class OptionalPointerWrapperTests
         Assert.Contains(wrapper.Parameters, p => p.SwiftType.Contains("UnsafeRawPointer"));
         Assert.Equal("Swift.String", wrapper.ResultType);
         SyntheticRegistration.AssertBoundWithFacts(ctx, csOutput, SwiftWrapperSynthesizer.OptionalBuffer);
-    }
-
-    [Fact]
-    public void Emit_SwiftWrapper_UsesUnsafeRawPointer()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("Foo", moduleDecl);
-
-        var optStringType = new NamedTypeSpec("Swift.Optional");
-        optStringType.GenericParameters.Add(new NamedTypeSpec("Swift.String"));
-
-        var method = CreateMethodDecl("describe", parentDecl, moduleDecl,
-            returnType: new NamedTypeSpec("Swift.String"), isAsync: false, throws: false,
-            methodType: MethodType.Static);
-        method.CSSignature.Add(CreateArgument("value", optStringType, moduleDecl));
-
-        var (_, swiftOutput) = EmitMethod(method, typeDatabase);
-
-        Assert.Contains("UnsafeRawPointer", swiftOutput);
-    }
-
-    [Fact]
-    public void Emit_SwiftWrapper_AssumingMemoryBoundToOptionalString()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("Foo", moduleDecl);
-
-        var optStringType = new NamedTypeSpec("Swift.Optional");
-        optStringType.GenericParameters.Add(new NamedTypeSpec("Swift.String"));
-
-        var method = CreateMethodDecl("describe", parentDecl, moduleDecl,
-            returnType: new NamedTypeSpec("Swift.String"), isAsync: false, throws: false,
-            methodType: MethodType.Static);
-        method.CSSignature.Add(CreateArgument("value", optStringType, moduleDecl));
-
-        var (_, swiftOutput) = EmitMethod(method, typeDatabase);
-
-        Assert.Contains("assumingMemoryBound(to: (Swift.String)?.self).pointee", swiftOutput);
     }
 
     [Fact]
@@ -937,7 +853,7 @@ public class OptionalPointerWrapperTests
     }
 
     [Fact]
-    public void Emit_Setter_SwiftWrapper_EmitsPropertyAssignment()
+    public void Emit_Setter_SwiftWrapper_AssignsThroughBitCastClassSelf()
     {
         var typeDatabase = CreateTypeDatabase();
         var moduleDecl = CreateModuleDecl("TestModule");
@@ -955,27 +871,9 @@ public class OptionalPointerWrapperTests
         var (_, swiftOutput) = EmitMethod(method, typeDatabase);
 
         // Should emit property assignment, not method call
+
         Assert.Contains(".title = ", swiftOutput);
         Assert.DoesNotContain("title_Set(", swiftOutput);
-    }
-
-    [Fact]
-    public void Emit_Setter_Class_SwiftWrapper_UsesBitCast()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("Foo", moduleDecl);
-
-        var optStringType = new NamedTypeSpec("Swift.Optional");
-        optStringType.GenericParameters.Add(new NamedTypeSpec("Swift.String"));
-
-        var method = CreateMethodDecl("title_Set", parentDecl, moduleDecl,
-            returnType: TupleTypeSpec.Empty, isAsync: false, throws: false,
-            methodType: MethodType.Instance);
-        method.CSSignature.Add(CreateArgument("arg0", optStringType, moduleDecl));
-        method.IsAccessor = true;
-
-        var (_, swiftOutput) = EmitMethod(method, typeDatabase);
 
         Assert.Contains("Swift.unsafeBitCast(Swift.OpaquePointer(_self)", swiftOutput);
         Assert.Contains("__self.title = ", swiftOutput);
@@ -1058,7 +956,7 @@ public class OptionalPointerWrapperTests
     #region Swift Keyword Escaping Tests
 
     [Fact]
-    public void Emit_SwiftWrapper_KeywordParam_RenamedToNonKeyword()
+    public void Emit_SwiftWrapper_RenamesKeywordAndUsesRenamedPointer()
     {
         // Regression: some libraries have a parameter named "protocol" which is a Swift keyword.
         // The emitted Swift wrapper renames it to a non-keyword identifier ("protocolParam") via
@@ -1082,6 +980,7 @@ public class OptionalPointerWrapperTests
         var (_, swiftOutput) = EmitMethod(method, typeDatabase);
 
         // The Swift wrapper DECLARES the renamed, non-keyword parameter.
+
         Assert.Contains("_ protocolParam:", swiftOutput);
         // Never a bare keyword parameter declaration, and never the old backtick-escaped declaration.
         Assert.DoesNotContain("_ protocol:", swiftOutput);
@@ -1092,49 +991,7 @@ public class OptionalPointerWrapperTests
         // argument list" once per emitted call. (`inout` is the sole label that still needs them.)
         Assert.Contains("configure(protocol: protocolParamVal", swiftOutput);
         Assert.DoesNotContain("`protocol`: protocolParamVal", swiftOutput);
-    }
 
-    [Fact]
-    public void Emit_SwiftWrapper_NonKeywordParam_NoBackticks()
-    {
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("Foo", moduleDecl);
-
-        var optStringType = new NamedTypeSpec("Swift.Optional");
-        optStringType.GenericParameters.Add(new NamedTypeSpec("Swift.String"));
-
-        var method = CreateMethodDecl("describe", parentDecl, moduleDecl,
-            returnType: new NamedTypeSpec("Swift.String"), isAsync: false, throws: false,
-            methodType: MethodType.Static);
-        method.CSSignature.Add(CreateArgument("value", optStringType, moduleDecl));
-
-        var (_, swiftOutput) = EmitMethod(method, typeDatabase);
-
-        // Non-keyword params should NOT have backticks
-        Assert.DoesNotContain("`value`", swiftOutput);
-        Assert.Contains("_ value:", swiftOutput);
-    }
-
-    [Fact]
-    public void Emit_SwiftWrapper_KeywordParam_DerefUsesRenamedName()
-    {
-        // The dereference code uses the renamed, non-keyword parameter name on both sides.
-        var typeDatabase = CreateTypeDatabase();
-        var moduleDecl = CreateModuleDecl("TestModule");
-        var parentDecl = CreateClassDecl("Foo", moduleDecl);
-
-        var optStringType = new NamedTypeSpec("Swift.Optional");
-        optStringType.GenericParameters.Add(new NamedTypeSpec("Swift.String"));
-
-        var method = CreateMethodDecl("configure", parentDecl, moduleDecl,
-            returnType: new NamedTypeSpec("Swift.String"), isAsync: false, throws: false,
-            methodType: MethodType.Static);
-        method.CSSignature.Add(CreateArgument("protocol", optStringType, moduleDecl));
-
-        var (_, swiftOutput) = EmitMethod(method, typeDatabase);
-
-        // Dereference line reads through the renamed parameter; the local binding is suffixed.
         Assert.Contains("protocolParam.assumingMemoryBound", swiftOutput);
         Assert.Contains("let protocolParamVal = ", swiftOutput);
         // The deref reads the renamed param, never the old backtick-escaped keyword form.
