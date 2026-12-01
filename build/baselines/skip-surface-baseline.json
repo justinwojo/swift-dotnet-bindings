@@ -1,5 +1,5 @@
 {
-  "git_sha": "d2c2d3aa5",
+  "git_sha": "5671e1dd0",
   "entries": [
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
@@ -484,6 +484,12 @@
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
+      "reason": "method \u0027MainActorSignal.init?(rawValue:)\u0027 \u2014 no handler for this declaration kind (Swift initializer \u0027init?(rawValue:)\u0027 reaches C# only through the enum\u0027s raw-value conversion, which is withheld: the enum\u0027s raw value is Swift\u0027s to report, and a main-actor enum gets no raw-value helpers (their wrapper would run the enum\u0027s members off the main actor).)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
       "reason": "method \u0027MemberBitwiseCtorBox.init\u0027 \u2014 NonBlittableCallConvSwift (generic-type constructor inadmissible for open dispatch (CSM emits concrete forms))",
       "count": 1
     },
@@ -527,6 +533,36 @@
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
       "reason": "method \u0027ParentContextChoice.Seeded\u0027 \u2014 GenericEnumCaseConstructor (generic-enum payload-case constructor has no exported function symbol and no @_cdecl wrapper route; a direct mangled-symbol P/Invoke would throw EntryPointNotFoundException on first use.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027PayloadInitEvent.init(_:)\u0027 \u2014 no handler for this declaration kind (Swift initializer \u0027init(_:)\u0027 is not bound: the constructor path serves struct and class parents, not an enum.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027PayloadInitEvent.init(from:)\u0027 \u2014 no handler for this declaration kind (Swift initializer \u0027init(from:)\u0027 is not bound: the constructor path serves struct and class parents, not an enum.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027PayloadInitEvent.init(parsing:)\u0027 \u2014 no handler for this declaration kind (Swift initializer \u0027init(parsing:)\u0027 is not bound: the constructor path serves struct and class parents, not an enum.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027PayloadInitEvent.init(rawValue:)\u0027 \u2014 no handler for this declaration kind (Swift initializer \u0027init(rawValue:)\u0027 is not bound: the constructor path serves struct and class parents, not an enum.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027PayloadInitEvent.init?(code:)\u0027 \u2014 no handler for this declaration kind (Swift initializer \u0027init?(code:)\u0027 is not bound: the constructor path serves struct and class parents, not an enum.)",
       "count": 1
     },
     {
