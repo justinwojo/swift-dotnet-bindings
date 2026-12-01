@@ -123,54 +123,32 @@ public class GeneratedLocalNameTests
 
     [Theory]
     [MemberData(nameof(BundleSpellings))]
-    public void NoCollidingParameter_LocalKeepsItsPreferredSpelling(string spelling)
+    public void BodyLocalPreservesItsSpellingUnlessAParameterClaimsIt(string spelling)
     {
-        var locals = SyntheticLocalNames.Resolve(MethodWithParameters("count", "other"));
-        Assert.Equal(spelling, locals.Local(spelling));
-    }
+        var unshadowed = SyntheticLocalNames.Resolve(MethodWithParameters("count", "other"));
+        Assert.Equal(spelling, unshadowed.Local(spelling));
 
-    [Theory]
-    [MemberData(nameof(BundleSpellings))]
-    public void CollidingParameter_LocalMovesAsideAndParameterKeepsItsName(string spelling)
-    {
         var method = MethodWithParameters(spelling);
         var locals = SyntheticLocalNames.Resolve(method);
-
-        Assert.NotEqual(spelling, locals.Local(spelling));
-        // The user's parameter is never the one that moves.
+        var resolved = locals.Local(spelling);
+        Assert.NotEqual(spelling, resolved);
         Assert.Equal(spelling, NameProvider.GetCSharpParameterName(method.CSSignature[1]));
-    }
+        Assert.Equal(resolved, locals.Local(spelling));
 
-    [Theory]
-    [MemberData(nameof(BundleSpellings))]
-    public void LocalIsIdempotentWithinAMember(string spelling)
-    {
-        var locals = SyntheticLocalNames.Resolve(MethodWithParameters(spelling));
-        Assert.Equal(locals.Local(spelling), locals.Local(spelling));
-    }
-
-    [Theory]
-    [MemberData(nameof(BundleSpellings))]
-    public void BundleSpellingIsFixedBeforeAnyAdHocLocalCanTakeIt(string spelling)
-    {
-        // The declaring site and every reading site must agree, whichever runs first. The bundle's
-        // own spellings are resolved together in the constructor, so nothing about their order is
-        // observable — but the ad-hoc spellings a body mints along the way are minted lazily, and
-        // one of those asking for the escaped form of a bundle name is a real race. Each variant
-        // below mints the whole bundle AND its escaped forms in a different order first; the answer
-        // for the spelling under test has to come out the same every time.
-        var askedFirst = SyntheticLocalNames.Resolve(MethodWithParameters(spelling)).Local(spelling);
-
+        // Ad hoc names are minted lazily. Changing their order must never take a spelling
+        // already assigned to a bundle local, even when they ask for its escaped form.
         foreach (var order in AskOrders())
         {
-            var late = SyntheticLocalNames.Resolve(MethodWithParameters(spelling));
+            var late = SyntheticLocalNames.Resolve(method);
             foreach (var other in order)
             {
                 late.Local(other);
                 late.Local("__" + other);
             }
 
-            Assert.Equal(askedFirst, late.Local(spelling));
+            var actual = late.Local(spelling);
+            Assert.True(resolved == actual,
+                $"'{spelling}' resolved to '{actual}' instead of '{resolved}' with order [{string.Join(", ", order)}].");
         }
     }
 
@@ -325,17 +303,8 @@ public class GeneratedLocalNameTests
         Assert.NotEqual("cancellationToken", resolved);
         // The user's parameter keeps its projected name — the appended one is what moves.
         Assert.Equal("cancellationToken", NameProvider.GetCSharpParameterName(method.CSSignature[1]));
-    }
-
-    [Fact]
-    public void ResolvedTokenNameIsStableAcrossCalls()
-    {
-        // Independent emitters resolve it separately (signature builder, body, proxy receiver), so
-        // the function must be pure in the decl.
-        var method = MethodWithParameters("cancellationToken");
-        Assert.Equal(
-            NameProvider.ResolveCancellationTokenName(method),
-            NameProvider.ResolveCancellationTokenName(method));
+        // Independent emitters resolve the name from the same declaration.
+        Assert.Equal(resolved, NameProvider.ResolveCancellationTokenName(method));
     }
 
     [Fact]
@@ -421,20 +390,19 @@ public class GeneratedLocalNameTests
 
     [Theory]
     [MemberData(nameof(ExtensionBodySpellings))]
-    public void ExtensionBodyLocalKeepsItsPreferredSpellingWhenNothingCollides(string spelling)
+    public void ExtensionBodyLocalAvoidsParametersAndReceiver(string spelling)
     {
-        // Nothing may move without a collision to justify it — otherwise the change would rewrite
-        // the spelling of these locals across every extension member in the corpus.
-        var scope = ExtensionMarshallingHelper.BuildReceiverScope(new[] { "count", "label" }).BodyScope;
-        Assert.Equal(spelling, scope.Mint(spelling));
-    }
+        var unshadowed = ExtensionMarshallingHelper.BuildReceiverScope(new[] { "count", "label" });
+        Assert.Equal(spelling, unshadowed.BodyScope.Mint(spelling));
 
-    [Theory]
-    [MemberData(nameof(ExtensionBodySpellings))]
-    public void ExtensionParameterSpellingABodyLocalMovesTheLocalAside(string spelling)
-    {
-        var scope = ExtensionMarshallingHelper.BuildReceiverScope(new[] { spelling }).BodyScope;
-        Assert.NotEqual(spelling, scope.Mint(spelling));
+        foreach (var parameters in new[] { new[] { spelling }, new[] { "self", spelling } })
+        {
+            var receiver = ExtensionMarshallingHelper.BuildReceiverScope(parameters);
+            var local = receiver.BodyScope.Mint(spelling);
+            var context = $"'{spelling}' with parameters [{string.Join(", ", parameters)}]";
+            Assert.True(local != spelling, $"{context} collided with its parameter.");
+            Assert.True(local != receiver.ReceiverName, $"{context} collided with the receiver.");
+        }
     }
 
     [Fact]
@@ -464,19 +432,6 @@ public class GeneratedLocalNameTests
         var receiver = ExtensionMarshallingHelper.BuildReceiverScope(Array.Empty<string>());
         Assert.True(receiver.BodyScope.IsReserved(receiver.ReceiverName));
         Assert.NotEqual(receiver.ReceiverName, receiver.BodyScope.Reserve(receiver.ReceiverName));
-    }
-
-    [Theory]
-    [MemberData(nameof(ExtensionBodySpellings))]
-    public void ExtensionBodyLocalNeverLandsOnTheReceiverName(string spelling)
-    {
-        // Holds whether or not a `self` parameter pushed the receiver off its preferred spelling —
-        // a body local colliding with the receiver would read the receiver instead of the call.
-        foreach (var parameters in new[] { new[] { spelling }, new[] { "self", spelling } })
-        {
-            var receiver = ExtensionMarshallingHelper.BuildReceiverScope(parameters);
-            Assert.NotEqual(receiver.ReceiverName, receiver.BodyScope.Mint(spelling));
-        }
     }
 
     [Theory]
@@ -533,6 +488,7 @@ public class GeneratedLocalNameTests
         var metadata = DeclaredLocalOnLineContaining(body, "GetTypeMetadata()");
         var buffer = DeclaredLocalOnLineContaining(body, "NativeMemory.Alloc");
         var declaredIndirect = DeclaredLocalOnLineContaining(body, "new SwiftIndirectResult");
+        Assert.Equal(indirectResult, declaredIndirect);
 
         foreach (var local in new[] { metadata, buffer, declaredIndirect })
             Assert.DoesNotContain(local, new[] { "metadata", "buffer", "indirectResult" }, StringComparer.Ordinal);
@@ -542,23 +498,6 @@ public class GeneratedLocalNameTests
         Assert.Contains($"SwiftIndirectResult((void*){buffer})", body, StringComparison.Ordinal);
         Assert.Contains($"MarshalFromSwift<Mod.Summary>({buffer})", body, StringComparison.Ordinal);
         Assert.Contains($"NativeMemory.Free((void*){buffer})", body, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheIndirectResultArgumentAndItsDeclarationAreOneLocal()
-    {
-        // The argument goes into the native call by one emitter and the declaration is written by
-        // another. They share only the scope, so the mint has to be idempotent per spelling or the
-        // body would pass an identifier it never declared.
-        var scope = ExtensionMarshallingHelper.BuildReceiverScope(
-            new[] { ExtensionMarshallingHelper.IndirectResultLocalName }).BodyScope;
-        var argument = scope.Mint(ExtensionMarshallingHelper.IndirectResultLocalName);
-
-        var body = EmitReturn(w => ExtensionMarshallingHelper.EmitReturnValueMarshalling(
-            w, ExtensionMarshallingHelper.ReturnKind.NonFrozenStruct,
-            $"NativeMethods.Call({argument}, self)", "Mod.Summary", scope));
-
-        Assert.Equal(argument, DeclaredLocalOnLineContaining(body, "new SwiftIndirectResult"));
     }
 
     [Fact]

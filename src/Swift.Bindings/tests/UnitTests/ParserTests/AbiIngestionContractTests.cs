@@ -92,7 +92,7 @@ public class AbiIngestionContractTests
     // ---- unknown-kind census (SWIFTBIND034) ----
 
     [Fact]
-    public void ParseModule_UnknownNodeKind_WarnsSwiftbind034_CensusCountsIt_RecordsDegradation()
+    public void ParseModule_UnknownNodeKind_WarnsAndRecordsCensusDegradationAndLedger()
     {
         InputResolutionReport.Reset();
         var logger = new CapturingLogger();
@@ -100,40 +100,22 @@ public class AbiIngestionContractTests
         // Import/AssociatedType/OperatorDecl). Synthetic so it can never become a real allowlist entry.
         using var fixture = CreateParser(
             jsonFormatVersion: ExpectedVersion, logger,
-            CreateNode("__UnmodeledFutureKind", name: "ghost", moduleName: "TestModule"));
+            CreateNode("__UnmodeledFutureKind", name: "ghost", moduleName: "TestModule",
+                mangledName: "$s10TestModule5ghostV"));
 
         var result = fixture.Parser.ParseModule();
 
         Assert.Contains(logger.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("SWIFTBIND034"));
         Assert.NotNull(result.Reconciliation.UnknownNodeKinds);
         Assert.Equal(1, result.Reconciliation.UnknownNodeKinds!["__UnmodeledFutureKind"]);
-        Assert.True(result.Reconciliation.DroppedWithError >= 1);
+        Assert.Equal(1, result.Reconciliation.DroppedWithError);
         Assert.Contains(
             InputResolutionReport.Decisions,
             d => d.Category == InputResolutionCategory.AbiJson
                  && d.Severity == InputResolutionSeverity.Degradation
                  && d.Detail.Contains("__UnmodeledFutureKind"));
-    }
 
-    /// <summary>
-    /// The drop-with-error census is backed by a structured ledger entry, not just a warning + a
-    /// degradation decision: an unrecognized ABI node kind records an <see cref="IngestionPlane.Ingest"/>
-    /// / <see cref="IngestionCause.UnrecognizedNodeKind"/> / <see cref="IngestionDisposition.ReportOnly"/>
-    /// / <see cref="IngestionStatus.Dropped"/> entry. This is the machine-readable half of "no parser
-    /// loss is ever silent" — every <c>DroppedWithError</c> increment routes through <c>RecordDropLedger</c>.
-    /// </summary>
-    [Fact]
-    public void ParseModule_UnknownNodeKind_RecordsIngestPlaneDropLedgerEntry()
-    {
-        InputResolutionReport.Reset();
-        var logger = new CapturingLogger();
-        using var fixture = CreateParser(
-            jsonFormatVersion: ExpectedVersion, logger,
-            CreateNode("__UnmodeledFutureKind", name: "ghost", moduleName: "TestModule",
-                mangledName: "$s10TestModule5ghostV"));
-
-        fixture.Parser.ParseModule();
-
+        // The warning and census are backed by one machine-readable ingest entry.
         var entry = Assert.Single(
             InputResolutionReport.Ledger,
             e => e.Cause == IngestionCause.UnrecognizedNodeKind);

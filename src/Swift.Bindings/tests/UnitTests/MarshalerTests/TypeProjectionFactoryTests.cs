@@ -332,39 +332,19 @@ public class TypeProjectionFactoryTests
         Assert.IsType<ClassProjection>(projection);
         Assert.Equal("TestModule.MyClass", projection.PublicType);
         Assert.Equal("IntPtr", projection.PInvokeType);
-    }
 
-    #endregion
+        var parameterPlan = projection.GetParameterPlan("myParam");
 
-    #region ClassProjection
+        Assert.Equal("global::Swift.Runtime.SwiftHandleGuard.GetLiveArgumentHandle(myParam, \"myParam\")", parameterPlan.PInvokeExpression);
+        Assert.Empty(parameterPlan.SetupStatements);
+        Assert.Empty(parameterPlan.CleanupStatements);
 
-    [Fact]
-    public void ClassProjection_ParameterPlan_UsesDangerousGetHandle()
-    {
-        var projection = new ClassProjection("TestModule.MyClass");
-        var plan = projection.GetParameterPlan("myParam");
-
-        Assert.Equal("global::Swift.Runtime.SwiftHandleGuard.GetLiveArgumentHandle(myParam, \"myParam\")", plan.PInvokeExpression);
-        Assert.Empty(plan.SetupStatements);
-        Assert.Empty(plan.CleanupStatements);
-    }
-
-    [Fact]
-    public void ClassProjection_ReturnPlan_EmitsDirectMarshalFromSwift()
-    {
-        var projection = new ClassProjection("TestModule.MyClass");
-        var plan = projection.GetReturnPlan("result", ReturnStrategy.Direct);
+        var returnPlan = projection.GetReturnPlan("result", ReturnStrategy.Direct);
 
         // ARC bridge: no buffer allocation, direct MarshalFromSwift
-        Assert.False(plan.RequiresUnsafe);
-        Assert.Equal("(TestModule.MyClass)SwiftMarshal.MarshalFromSwiftObject<TestModule.MyClass>(result)", plan.PInvokeExpression);
-        Assert.Empty(plan.SetupStatements);
-    }
-
-    [Fact]
-    public void ClassProjection_ElementConversions()
-    {
-        var projection = new ClassProjection("TestModule.MyClass");
+        Assert.False(returnPlan.RequiresUnsafe);
+        Assert.Equal("(TestModule.MyClass)SwiftMarshal.MarshalFromSwiftObject<TestModule.MyClass>(result)", returnPlan.PInvokeExpression);
+        Assert.Empty(returnPlan.SetupStatements);
 
         Assert.Equal("global::Swift.Runtime.SwiftHandleGuard.GetLiveHandle((global::Swift.Runtime.ISwiftObject)e)", projection.GetParameterElementConversion("e"));
         // Return element conversion is null — when used inside Optional, ToNullable() handles
@@ -386,36 +366,12 @@ public class TypeProjectionFactoryTests
         Assert.Single(plan.SetupStatements);
         var line = Assert.IsType<MarshalStatement.Line>(plan.SetupStatements[0]);
         Assert.Equal("var urlHandle = global::Swift.Runtime.SwiftHandleGuard.GetLiveObjCArgumentHandle(url, \"url\");", line.Code);
-    }
 
-    [Fact]
-    public void ObjCBridgeableProjection_ReturnPlan_UsesObjCBridgeCall()
-    {
-        var projection = new ObjCBridgeableProjection("Foundation.NSUrl");
-        var plan = projection.GetReturnPlan("result", ReturnStrategy.Direct);
+        var returnPlan = projection.GetReturnPlan("result", ReturnStrategy.Direct);
 
         // Should use FormatObjCBridgeCall — wraps IntPtr via GetNSObject/GetINativeObject
-        Assert.Contains("result", plan.PInvokeExpression);
-        Assert.Contains("NSUrl", plan.PInvokeExpression);
-    }
-
-    [Fact]
-    public void ObjCBridgeableProjection_Properties()
-    {
-        var projection = new ObjCBridgeableProjection("Foundation.NSUrl");
-
-        Assert.Equal("Foundation.NSUrl", projection.PublicType);
-        Assert.Equal("IntPtr", projection.PInvokeType);
-        Assert.Null(projection.PInvokeAttribute);
-        Assert.True(projection.UsesObjCContainerBridge);
-        Assert.False(projection.RequiresSwiftWrapper);
-        Assert.False(projection.ElementRequiresDisposal);
-    }
-
-    [Fact]
-    public void ObjCBridgeableProjection_ElementConversions()
-    {
-        var projection = new ObjCBridgeableProjection("Foundation.NSUrl");
+        Assert.Contains("result", returnPlan.PInvokeExpression);
+        Assert.Contains("NSUrl", returnPlan.PInvokeExpression);
 
         // Parameter element: extract Handle for container bridging
         Assert.Equal("e.Handle", projection.GetParameterElementConversion("e"));
@@ -424,6 +380,13 @@ public class TypeProjectionFactoryTests
         var returnConv = projection.GetReturnElementConversion("e");
         Assert.NotNull(returnConv);
         Assert.Contains("NSUrl", returnConv!);
+
+        Assert.Equal("Foundation.NSUrl", projection.PublicType);
+        Assert.Equal("IntPtr", projection.PInvokeType);
+        Assert.Null(projection.PInvokeAttribute);
+        Assert.True(projection.UsesObjCContainerBridge);
+        Assert.False(projection.RequiresSwiftWrapper);
+        Assert.False(projection.ElementRequiresDisposal);
     }
 
     [Fact]
@@ -635,15 +598,10 @@ public class TypeProjectionFactoryTests
 
         Assert.False(plan.RequiresUnsafe);
         Assert.Equal("SwiftMarshal.MarshalFromSwiftObject<TestModule.ManagedFrozen>(result)", plan.PInvokeExpression);
-    }
 
-    [Fact]
-    public void FrozenWithMemoryProjection_ReturnPlan_OutBuffer_MarshalFromSwiftDirect()
-    {
-        var projection = new FrozenWithMemoryProjection("TestModule.ManagedFrozen");
-        var plan = projection.GetReturnPlan("_optRetPtr", ReturnStrategy.OutBuffer);
+        var outBufferPlan = projection.GetReturnPlan("_optRetPtr", ReturnStrategy.OutBuffer);
 
-        Assert.Equal("SwiftMarshal.MarshalFromSwiftObject<TestModule.ManagedFrozen>(_optRetPtr)", plan.PInvokeExpression);
+        Assert.Equal("SwiftMarshal.MarshalFromSwiftObject<TestModule.ManagedFrozen>(_optRetPtr)", outBufferPlan.PInvokeExpression);
     }
 
     [Fact]
@@ -652,19 +610,8 @@ public class TypeProjectionFactoryTests
         var projection = new FrozenWithMemoryProjection("TestModule.ManagedFrozen");
         Assert.Equal("TestModule.ManagedFrozen.Buffer", projection.ContainerTypeName);
         Assert.Equal("TestModule.ManagedFrozen", projection.SwiftContainerGenericType);
-    }
 
-    [Fact]
-    public void FrozenWithMemoryProjection_MarshalFromSwiftType_UsesTypeName()
-    {
-        var projection = new FrozenWithMemoryProjection("TestModule.ManagedFrozen");
         Assert.Equal("TestModule.ManagedFrozen", projection.MarshalFromSwiftType);
-    }
-
-    [Fact]
-    public void FrozenWithMemoryProjection_ElementConversions()
-    {
-        var projection = new FrozenWithMemoryProjection("TestModule.ManagedFrozen");
 
         // Generic containers take the metadata-bearing wrapper directly. Extracting a nested
         // .Buffer would both lose the Swift metadata and require a pin lifetime inside the Select.
@@ -706,29 +653,6 @@ public class TypeProjectionFactoryTests
     }
 
     [Fact]
-    public void ResultProjection_PublicType_ContainsBothTypes()
-    {
-        var success = new BlittableProjection("int");
-        var failure = new BlittableProjection("nint");
-        var proj = new ResultProjection(success, failure);
-
-        Assert.Contains("SwiftResult<", proj.PublicType);
-        Assert.Contains("int", proj.PublicType);
-        Assert.Contains("nint", proj.PublicType);
-    }
-
-    [Fact]
-    public void ResultProjection_PInvokeType_IsIntPtr()
-    {
-        var success = new BlittableProjection("int");
-        var failure = new BlittableProjection("nint");
-        var proj = new ResultProjection(success, failure);
-
-        Assert.Equal("IntPtr", proj.PInvokeType);
-        Assert.Null(proj.PInvokeAttribute);
-    }
-
-    [Fact]
     public void ResultProjection_ReturnPlan_UsesMarshalFromSwift()
     {
         var success = new StringProjection();
@@ -747,16 +671,13 @@ public class TypeProjectionFactoryTests
         var proj = new ResultProjection(success, failure);
 
         Assert.Throws<NotSupportedException>(() => proj.GetParameterPlan("myResult"));
-    }
 
-    [Fact]
-    public void ResultProjection_DoesNotRequireSwiftWrapper()
-    {
-        var success = new BlittableProjection("int");
-        var failure = new BlittableProjection("nint");
-        var proj = new ResultProjection(success, failure);
+        Assert.Equal("IntPtr", proj.PInvokeType);
+        Assert.Null(proj.PInvokeAttribute);
 
         Assert.False(proj.RequiresSwiftWrapper);
+
+        Assert.Equal("SwiftResult<int, nint>", proj.PublicType);
     }
 
     [Fact]

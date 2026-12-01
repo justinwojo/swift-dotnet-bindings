@@ -15,58 +15,22 @@ namespace BindingsGeneration.Tests;
 /// </summary>
 public class OpaqueParameterSynthesisTests
 {
-    [Fact]
-    public void SingleProtocol_AddsOneConformance()
+    [Theory]
+    [InlineData("some TestModule.MyProtocol", new[] { "TestModule.MyProtocol" })]
+    [InlineData("some TestModule.P1 & TestModule.P2", new[] { "TestModule.P1", "TestModule.P2" })]
+    [InlineData("some TestModule.P1 & TestModule.P2 & TestModule.P3", new[] { "TestModule.P1", "TestModule.P2", "TestModule.P3" })]
+    public void Constraint_AddsOneConformancePerProtocol(string printedName, string[] expectedProtocols)
     {
         var (parser, capture) = CreateParserWithOpaqueCapture();
-        var node = CreateNode("TypeNominal", "GenericTypeParam", "some TestModule.MyProtocol");
+        var node = CreateNode("TypeNominal", "GenericTypeParam", printedName);
 
-        var result = parser.CreateTypeSpec(node);
-
-        var named = Assert.IsType<NamedTypeSpec>(result);
+        var named = Assert.IsType<NamedTypeSpec>(parser.CreateTypeSpec(node));
         Assert.StartsWith("τ_opaque_", named.Name);
-
         var synth = Assert.Single(capture);
-        var conformance = Assert.Single(synth.GenericConformances);
-        Assert.Equal(ConformanceKind.Protocol, conformance.Kind);
-        Assert.Equal("TestModule.MyProtocol", conformance.ConformanceTarget.ModuleQualifiedName);
-    }
-
-    [Fact]
-    public void ProtocolComposition_AddsOneConformancePerProtocol()
-    {
-        // `some P1 & P2` parses to a ProtocolListTypeSpec; SynthesizeOpaqueParameter
-        // must emit one GenericParameterConformance per protocol so the C# and Swift
-        // where-clause emitters produce `where T : P1, P2`.
-        var (parser, capture) = CreateParserWithOpaqueCapture();
-        var node = CreateNode("TypeNominal", "GenericTypeParam",
-            "some TestModule.P1 & TestModule.P2");
-
-        var result = parser.CreateTypeSpec(node);
-
-        Assert.IsType<NamedTypeSpec>(result);
-        var synth = Assert.Single(capture);
-        Assert.Equal(2, synth.GenericConformances.Count);
-
-        var targetNames = synth.GenericConformances
-            .Select(c => c.ConformanceTarget.ModuleQualifiedName)
-            .OrderBy(n => n)
-            .ToList();
-        Assert.Equal(new[] { "TestModule.P1", "TestModule.P2" }, targetNames);
+        // The generated where clause needs every protocol in the composition.
+        Assert.Equal(expectedProtocols,
+            synth.GenericConformances.Select(c => c.ConformanceTarget.ModuleQualifiedName).OrderBy(n => n, StringComparer.Ordinal));
         Assert.All(synth.GenericConformances, c => Assert.Equal(ConformanceKind.Protocol, c.Kind));
-    }
-
-    [Fact]
-    public void ProtocolComposition_ThreeProtocols_AddsAllThree()
-    {
-        var (parser, capture) = CreateParserWithOpaqueCapture();
-        var node = CreateNode("TypeNominal", "GenericTypeParam",
-            "some TestModule.P1 & TestModule.P2 & TestModule.P3");
-
-        parser.CreateTypeSpec(node);
-
-        var synth = Assert.Single(capture);
-        Assert.Equal(3, synth.GenericConformances.Count);
     }
 
     [Fact]

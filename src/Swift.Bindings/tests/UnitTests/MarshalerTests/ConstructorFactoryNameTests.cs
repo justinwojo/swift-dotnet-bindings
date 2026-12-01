@@ -93,32 +93,20 @@ public class ConstructorFactoryNameTests
     }
 
     [Fact]
-    public void ResolveConstructorFactories_SinglePositionalMember_KeepsThePlainConstructor()
-    {
-        // The positional init has no label a factory could be named from, so it is the one member that
-        // MUST keep the constructor. Its labeled sibling recovers.
-        var positional = Init(("_", "Swift.String"), ("_", "Swift.Int"));
-        var labeled = Init(("host", "Swift.String"), ("port", "Swift.Int"));
-
-        var map = Resolve(positional, labeled);
-
-        Assert.False(map.ContainsKey(positional));
-        Assert.True(map.ContainsKey(labeled));
-    }
-
-    [Fact]
     public void ResolveConstructorFactories_OwnershipDoesNotFollowDeclarationOrder()
     {
-        // The audit's core requirement: a re-ordered .swiftinterface must not swap which init the plain
-        // `new T(...)` call reaches. Ownership is content-based, so reversing the walk changes nothing.
+        // The unlabeled initializer always owns the plain constructor.
         var positional = Init(("_", "Swift.String"), ("_", "Swift.Int"));
         var labeled = Init(("host", "Swift.String"), ("port", "Swift.Int"));
 
-        var forward = Resolve(positional, labeled);
-        var reversed = Resolve(labeled, positional);
-
-        Assert.False(reversed.ContainsKey(positional));
-        Assert.Equal(forward[labeled].FactoryName, reversed[labeled].FactoryName);
+        foreach (var order in new[] { new[] { positional, labeled }, new[] { labeled, positional } })
+        {
+            var map = Resolve(order);
+            Assert.False(map.ContainsKey(positional));
+            var assignment = Assert.Single(map);
+            Assert.Same(labeled, assignment.Key);
+            Assert.Equal("CreateWithHostPort", assignment.Value.FactoryName);
+        }
     }
 
     [Fact]
@@ -190,42 +178,24 @@ public class ConstructorFactoryNameTests
     [Fact]
     public void ResolveConstructorFactories_LabelNameOwnedByASiblingProperty_IsNotEmittedAgainstIt()
     {
-        // A C# type cannot hold a property and a method of one name (CS0102), and no parameter list
-        // keeps them apart — so a label rung whose name a sibling PROPERTY owns is refused outright, not
-        // just when a sibling method carries the same projected signature. Both initializers erase to
-        // one C# parameter type, so the type rung has nothing to tell them apart with either: the family
-        // stays unrecovered rather than emitting `CreateWithFoo` against the property.
+        // A property reserves its name across all signatures. Both initializers use Int32,
+        // so the type-derived rung cannot recover the family when one label name is occupied.
         var foo = Init(("foo", "Swift.Int32"));
         var bar = Init(("bar", "Swift.Int32"));
-        var siblingMembers = new HashSet<string>(StringComparer.Ordinal) { "CreateWithFoo" };
+        var family = new[] { (foo, "ctor(int)"), (bar, "ctor(int)") };
+        var methodKeys = new HashSet<string>(StringComparer.Ordinal);
 
-        var map = OverloadNameDisambiguator.ResolveConstructorFactories(
-            new[] { (foo, "ctor(int)"), (bar, "ctor(int)") },
-            new HashSet<string>(StringComparer.Ordinal),
-            siblingMembers);
+        var propertyCollision = OverloadNameDisambiguator.ResolveConstructorFactories(
+            family, methodKeys, new HashSet<string> { "CreateWithFoo" });
+        Assert.Empty(propertyCollision);
 
-        Assert.Empty(map);
-    }
-
-    [Fact]
-    public void ResolveConstructorFactories_SiblingMemberNamesThatDoNotCollide_LeaveTheLabelRungInPlace()
-    {
-        // The control for the refusal above: the same family next to a property whose name is not one
-        // the label rung would produce recovers exactly as it does with no sibling members at all.
-        var foo = Init(("foo", "Swift.Int32"));
-        var bar = Init(("bar", "Swift.Int32"));
-        var siblingMembers = new HashSet<string>(StringComparer.Ordinal) { "Unrelated" };
-
-        var map = OverloadNameDisambiguator.ResolveConstructorFactories(
-            new[] { (foo, "ctor(int)"), (bar, "ctor(int)") },
-            new HashSet<string>(StringComparer.Ordinal),
-            siblingMembers);
-
-        Assert.Equal(2, map.Count);
-        Assert.Equal("CreateWithFoo", map[foo].FactoryName);
-        Assert.Equal("CreateWithBar", map[bar].FactoryName);
-        Assert.All(map.Values, v => Assert.Equal(OverloadNameOutcome.LabelDerived, v.Outcome));
-        AssertNoNumericSuffix(map);
+        var unrelatedProperty = OverloadNameDisambiguator.ResolveConstructorFactories(
+            family, methodKeys, new HashSet<string> { "Unrelated" });
+        Assert.Equal(2, unrelatedProperty.Count);
+        Assert.Equal("CreateWithFoo", unrelatedProperty[foo].FactoryName);
+        Assert.Equal("CreateWithBar", unrelatedProperty[bar].FactoryName);
+        Assert.All(unrelatedProperty.Values, v => Assert.Equal(OverloadNameOutcome.LabelDerived, v.Outcome));
+        AssertNoNumericSuffix(unrelatedProperty);
     }
 
     private static MethodDecl Init(params (string label, string type)[] labels)

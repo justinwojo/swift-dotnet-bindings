@@ -29,26 +29,10 @@ public class ModuleProcessorCycleTests
         var structA = CreateStructDecl("A", typeSpecA, ("b", typeSpecB));
         var structB = CreateStructDecl("B", typeSpecB, ("a", typeSpecA));
 
-        var typeDecls = new Dictionary<NamedTypeSpec, TypeDecl>
-        {
-            { typeSpecA, structA },
-            { typeSpecB, structB },
-        };
+        var records = Process(new TypeDatabase(), "TestModule", structA, structB);
 
-        var typeDatabase = new TypeDatabase();
-        var processor = new ModuleProcessor(
-            "TestModule",
-            "/tmp/TestModule.dylib",
-            "TestModule",
-            typeDecls,
-            typeDatabase,
-            NullLogger.Instance);
-
-        // This should complete without StackOverflowException
-        var result = processor.FinalizeTypeProcessingAndCreateModuleDatabase();
-
-        Assert.NotNull(result);
-        Assert.NotNull(result.ModuleDatabase);
+        Assert.True(records.TryGetTypeRecord(structA.SwiftTypeName, out _));
+        Assert.True(records.TryGetTypeRecord(structB.SwiftTypeName, out _));
     }
 
     [Fact]
@@ -59,23 +43,9 @@ public class ModuleProcessorCycleTests
 
         var structNode = CreateStructDecl("Node", typeSpecNode, ("next", typeSpecNode));
 
-        var typeDecls = new Dictionary<NamedTypeSpec, TypeDecl>
-        {
-            { typeSpecNode, structNode },
-        };
+        var records = Process(new TypeDatabase(), "TestModule", structNode);
 
-        var typeDatabase = new TypeDatabase();
-        var processor = new ModuleProcessor(
-            "TestModule",
-            "/tmp/TestModule.dylib",
-            "TestModule",
-            typeDecls,
-            typeDatabase,
-            NullLogger.Instance);
-
-        var result = processor.FinalizeTypeProcessingAndCreateModuleDatabase();
-
-        Assert.NotNull(result);
+        Assert.True(records.TryGetTypeRecord(structNode.SwiftTypeName, out _));
     }
 
     [Fact]
@@ -92,24 +62,8 @@ public class ModuleProcessorCycleTests
         var protocolA = CreateProtocolDecl("ProtocolA", typeSpecA,
             inherited: new[] { new NamedTypeSpec("TestModule.ProtocolB") });
 
-        // A before B — exercises the declaration order issue
-        var typeDecls = new Dictionary<NamedTypeSpec, TypeDecl>
-        {
-            { typeSpecA, protocolA },
-            { typeSpecB, protocolB },
-        };
-
         var typeDatabase = new TypeDatabase();
-        var processor = new ModuleProcessor(
-            "TestModule",
-            "/tmp/TestModule.dylib",
-            "TestModule",
-            typeDecls,
-            typeDatabase,
-            NullLogger.Instance);
-
-        var result = processor.FinalizeTypeProcessingAndCreateModuleDatabase();
-        typeDatabase.AddModuleDatabase(result.ModuleDatabase);
+        typeDatabase.AddModuleDatabase(Process(typeDatabase, "TestModule", protocolA, protocolB));
 
         // Both should have InheritsCodable
         Assert.True(typeDatabase.TryGetTypeRecord(
@@ -138,19 +92,7 @@ public class ModuleProcessorCycleTests
         var externalParentSpec = new NamedTypeSpec("External.Parent");
         var externalParent = CreateProtocolDecl("Parent", externalParentSpec,
             classBound: true, moduleName: "External");
-        var externalDecls = new Dictionary<NamedTypeSpec, TypeDecl>
-        {
-            { externalParentSpec, externalParent },
-        };
-        var externalProcessor = new ModuleProcessor(
-            "External",
-            "/tmp/External.dylib",
-            "External",
-            externalDecls,
-            typeDatabase,
-            NullLogger.Instance);
-        var externalResult = externalProcessor.FinalizeTypeProcessingAndCreateModuleDatabase();
-        typeDatabase.AddModuleDatabase(externalResult.ModuleDatabase);
+        typeDatabase.AddModuleDatabase(Process(typeDatabase, "External", externalParent));
 
         // Sanity: External.Parent picked up ClassBound at parse time.
         Assert.True(typeDatabase.TryGetTypeRecord(
@@ -162,20 +104,7 @@ public class ModuleProcessorCycleTests
         var localParent = CreateProtocolDecl("Parent", localParentSpec);
         var child = CreateProtocolDecl("Child", childSpec,
             inherited: new[] { externalParentSpec });
-        var testDecls = new Dictionary<NamedTypeSpec, TypeDecl>
-        {
-            { localParentSpec, localParent },
-            { childSpec, child },
-        };
-        var processor = new ModuleProcessor(
-            "TestModule",
-            "/tmp/TestModule.dylib",
-            "TestModule",
-            testDecls,
-            typeDatabase,
-            NullLogger.Instance);
-        var result = processor.FinalizeTypeProcessingAndCreateModuleDatabase();
-        typeDatabase.AddModuleDatabase(result.ModuleDatabase);
+        typeDatabase.AddModuleDatabase(Process(typeDatabase, "TestModule", localParent, child));
 
         Assert.True(typeDatabase.TryGetTypeRecord(
             SwiftTypeName.FromModuleQualifiedName("TestModule.Child"), out var childRecord));
@@ -206,22 +135,8 @@ public class ModuleProcessorCycleTests
             ("first", bareGenericParam),
             ("second", bareGenericParam));
 
-        var typeDecls = new Dictionary<NamedTypeSpec, TypeDecl>
-        {
-            { typeSpecPair, structPair },
-        };
-
         var typeDatabase = new TypeDatabase();
-        var processor = new ModuleProcessor(
-            "TestModule",
-            "/tmp/TestModule.dylib",
-            "TestModule",
-            typeDecls,
-            typeDatabase,
-            NullLogger.Instance);
-
-        var result = processor.FinalizeTypeProcessingAndCreateModuleDatabase();
-        typeDatabase.AddModuleDatabase(result.ModuleDatabase);
+        typeDatabase.AddModuleDatabase(Process(typeDatabase, "TestModule", structPair));
 
         // The struct was processed (no throw) and a record exists. Because the property
         // type could not be resolved, the Frozen flag was cleared and RequiresMemoryManagement
@@ -246,14 +161,9 @@ public class ModuleProcessorCycleTests
         var optionalBool = new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("Swift.Bool"));
         var structS = CreateStructDecl("OptBoolHolder", typeSpecS, ("flag", optionalBool));
 
-        var typeDecls = new Dictionary<NamedTypeSpec, TypeDecl> { { typeSpecS, structS } };
         var typeDatabase = new TypeDatabase();
         RegisterSwiftOptional(typeDatabase);
-        var processor = new ModuleProcessor(
-            "TestModule", "/tmp/TestModule.dylib", "TestModule", typeDecls, typeDatabase, NullLogger.Instance);
-
-        var result = processor.FinalizeTypeProcessingAndCreateModuleDatabase();
-        typeDatabase.AddModuleDatabase(result.ModuleDatabase);
+        typeDatabase.AddModuleDatabase(Process(typeDatabase, "TestModule", structS));
 
         Assert.True(typeDatabase.TryGetTypeRecord(
             SwiftTypeName.FromModuleQualifiedName("TestModule.OptBoolHolder"), out var record));
@@ -274,14 +184,9 @@ public class ModuleProcessorCycleTests
         var optionalInt32 = new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("Swift.Int32"));
         var structS = CreateStructDecl("OptInt32Holder", typeSpecS, ("count", optionalInt32));
 
-        var typeDecls = new Dictionary<NamedTypeSpec, TypeDecl> { { typeSpecS, structS } };
         var typeDatabase = new TypeDatabase();
         RegisterSwiftOptional(typeDatabase);
-        var processor = new ModuleProcessor(
-            "TestModule", "/tmp/TestModule.dylib", "TestModule", typeDecls, typeDatabase, NullLogger.Instance);
-
-        var result = processor.FinalizeTypeProcessingAndCreateModuleDatabase();
-        typeDatabase.AddModuleDatabase(result.ModuleDatabase);
+        typeDatabase.AddModuleDatabase(Process(typeDatabase, "TestModule", structS));
 
         Assert.True(typeDatabase.TryGetTypeRecord(
             SwiftTypeName.FromModuleQualifiedName("TestModule.OptInt32Holder"), out var record));
@@ -303,14 +208,9 @@ public class ModuleProcessorCycleTests
         var optionalFloat = new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("Swift.Float"));
         var structS = CreateStructDecl("OptFloatHolder", typeSpecS, ("value", optionalFloat));
 
-        var typeDecls = new Dictionary<NamedTypeSpec, TypeDecl> { { typeSpecS, structS } };
         var typeDatabase = new TypeDatabase();
         RegisterSwiftOptional(typeDatabase);
-        var processor = new ModuleProcessor(
-            "TestModule", "/tmp/TestModule.dylib", "TestModule", typeDecls, typeDatabase, NullLogger.Instance);
-
-        var result = processor.FinalizeTypeProcessingAndCreateModuleDatabase();
-        typeDatabase.AddModuleDatabase(result.ModuleDatabase);
+        typeDatabase.AddModuleDatabase(Process(typeDatabase, "TestModule", structS));
 
         Assert.True(typeDatabase.TryGetTypeRecord(
             SwiftTypeName.FromModuleQualifiedName("TestModule.OptFloatHolder"), out var record));
@@ -345,17 +245,19 @@ public class ModuleProcessorCycleTests
 
         var typeSpecS = new NamedTypeSpec("TestModule.ModeHolder");
         var structS = CreateStructDecl("ModeHolder", typeSpecS, ("mode", new NamedTypeSpec("Dep.Mode")));
-        var typeDecls = new Dictionary<NamedTypeSpec, TypeDecl> { { typeSpecS, structS } };
-        var processor = new ModuleProcessor(
-            "TestModule", "/tmp/TestModule.dylib", "TestModule", typeDecls, typeDatabase, NullLogger.Instance);
-
-        var result = processor.FinalizeTypeProcessingAndCreateModuleDatabase();
-        typeDatabase.AddModuleDatabase(result.ModuleDatabase);
+        typeDatabase.AddModuleDatabase(Process(typeDatabase, "TestModule", structS));
 
         Assert.True(typeDatabase.TryGetTypeRecord(
             SwiftTypeName.FromModuleQualifiedName("TestModule.ModeHolder"), out var record));
         Assert.True(record!.Flags.HasFlag(TypeRecordFlags.Frozen));
         Assert.Null(record.AbiFieldLayout);
+    }
+
+    private static ModuleTypeDatabase Process(TypeDatabase database, string module, params TypeDecl[] declarations)
+    {
+        var types = declarations.ToDictionary(decl => new NamedTypeSpec(decl.SwiftTypeName.ModuleQualifiedName));
+        var processor = new ModuleProcessor(module, $"/tmp/{module}.dylib", module, types, database, NullLogger.Instance);
+        return processor.FinalizeTypeProcessingAndCreateModuleDatabase().ModuleDatabase;
     }
 
     private static ProtocolDecl CreateProtocolDecl(string name, NamedTypeSpec typeSpec,

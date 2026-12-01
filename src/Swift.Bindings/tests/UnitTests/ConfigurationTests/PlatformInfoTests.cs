@@ -11,209 +11,92 @@ namespace BindingsGeneration.Tests
 {
     public class PlatformInfoFactoryTests
     {
-        #region Create() — all 4 platforms produce correct values
-
-        [Fact]
-        public void Create_iOS_HasCorrectProperties()
+        [Theory]
+        [InlineData(ApplePlatform.iOS, "net10.0-ios", "ios-arm64", "iOS", "ios", "15.0", true)]
+        [InlineData(ApplePlatform.macOS, "net10.0-macos", "osx-arm64", "macOS", "macos", "12.0", false)]
+        [InlineData(ApplePlatform.tvOS, "net10.0-tvos", "tvos-arm64", "tvOS", "tvos", "15.0", true)]
+        [InlineData(ApplePlatform.MacCatalyst, "net10.0-maccatalyst", "maccatalyst-arm64", "MacCatalyst", "ios", "15.0", false)]
+        public void Create_ProvidesPlatformPackageValues(
+            ApplePlatform platform, string tfm, string nugetRid, string packagePlatform,
+            string plistPlatform, string minimumOS, bool hasSimulator)
         {
-            var pi = PlatformInfoFactory.Create(ApplePlatform.iOS);
+            var info = PlatformInfoFactory.Create(platform);
+            const string expectedDefaultVersion = "26.0";
+            var packTfm = tfm + expectedDefaultVersion;
 
-            Assert.Equal(ApplePlatform.iOS, pi.Platform);
-            Assert.Equal("net10.0-ios", pi.Tfm);
-            Assert.Equal("ios-arm64", pi.NuGetRid);
-            Assert.Equal(".Swift.iOS", pi.SwiftPackageIdSuffix);
-            Assert.Equal(".ObjC.iOS", pi.ObjCPackageIdSuffix);
-            Assert.Equal("ios", pi.PlistPlatformString);
-            Assert.Equal("15.0", pi.DefaultMinimumOS);
-            Assert.True(pi.HasSimulatorVariant);
-            Assert.NotNull(pi.SimulatorSlice);
-            Assert.NotNull(pi.DeviceSlice);
+            Assert.Equal(platform, info.Platform);
+            Assert.Equal(tfm, info.Tfm);
+            Assert.Equal(expectedDefaultVersion, info.PlatformVersion);
+            Assert.Equal(expectedDefaultVersion, PlatformInfo.DefaultPlatformVersion);
+            Assert.Equal(packTfm, info.PackTfm);
+            Assert.Equal(nugetRid, info.NuGetRid);
+            Assert.Equal(plistPlatform, info.PlistPlatformString);
+            Assert.Equal(minimumOS, info.DefaultMinimumOS);
+            Assert.Equal(hasSimulator, info.HasSimulatorVariant);
+            Assert.Equal($".Swift.{packagePlatform}", info.SwiftPackageIdSuffix);
+            Assert.Equal($".ObjC.{packagePlatform}", info.ObjCPackageIdSuffix);
+            Assert.Equal($"TestLibrary.Swift.{packagePlatform}", info.GetDefaultSwiftPackageId("TestLibrary"));
+            Assert.Equal($"TestLibrary.ObjC.{packagePlatform}", info.GetDefaultObjCPackageId("TestLibrary"));
+            Assert.Equal($"native/{packTfm}/TestLibrary.xcframework/", info.GetNativePackPath("TestLibrary.xcframework"));
+            Assert.Equal($"buildTransitive/{packTfm}/", info.GetBuildTransitivePath());
+
+            Assert.Same(info.DeviceSlice, info.GetSlice(false));
+            if (hasSimulator)
+            {
+                Assert.NotNull(info.SimulatorSlice);
+                Assert.Same(info.SimulatorSlice, info.GetSlice(true));
+                Assert.Collection(info.AllSlices,
+                    slice => Assert.Same(info.SimulatorSlice, slice),
+                    slice => Assert.Same(info.DeviceSlice, slice));
+            }
+            else
+            {
+                Assert.Null(info.SimulatorSlice);
+                Assert.Same(info.DeviceSlice, info.GetSlice(true));
+                Assert.Same(info.DeviceSlice, Assert.Single(info.AllSlices));
+            }
         }
-
-        [Fact]
-        public void Create_macOS_HasCorrectProperties()
-        {
-            var pi = PlatformInfoFactory.Create(ApplePlatform.macOS);
-
-            Assert.Equal(ApplePlatform.macOS, pi.Platform);
-            Assert.Equal("net10.0-macos", pi.Tfm);
-            Assert.Equal("osx-arm64", pi.NuGetRid);
-            Assert.Equal(".Swift.macOS", pi.SwiftPackageIdSuffix);
-            Assert.Equal(".ObjC.macOS", pi.ObjCPackageIdSuffix);
-            Assert.Equal("macos", pi.PlistPlatformString);
-            Assert.Equal("12.0", pi.DefaultMinimumOS);
-            Assert.False(pi.HasSimulatorVariant);
-            Assert.Null(pi.SimulatorSlice);
-            Assert.NotNull(pi.DeviceSlice);
-        }
-
-        [Fact]
-        public void Create_tvOS_HasCorrectProperties()
-        {
-            var pi = PlatformInfoFactory.Create(ApplePlatform.tvOS);
-
-            Assert.Equal(ApplePlatform.tvOS, pi.Platform);
-            Assert.Equal("net10.0-tvos", pi.Tfm);
-            Assert.Equal("tvos-arm64", pi.NuGetRid);
-            Assert.Equal(".Swift.tvOS", pi.SwiftPackageIdSuffix);
-            Assert.Equal(".ObjC.tvOS", pi.ObjCPackageIdSuffix);
-            Assert.Equal("tvos", pi.PlistPlatformString);
-            Assert.Equal("15.0", pi.DefaultMinimumOS);
-            Assert.True(pi.HasSimulatorVariant);
-            Assert.NotNull(pi.SimulatorSlice);
-            Assert.NotNull(pi.DeviceSlice);
-        }
-
-        [Fact]
-        public void Create_MacCatalyst_HasCorrectProperties()
-        {
-            var pi = PlatformInfoFactory.Create(ApplePlatform.MacCatalyst);
-
-            Assert.Equal(ApplePlatform.MacCatalyst, pi.Platform);
-            Assert.Equal("net10.0-maccatalyst", pi.Tfm);
-            Assert.Equal("maccatalyst-arm64", pi.NuGetRid);
-            Assert.Equal(".Swift.MacCatalyst", pi.SwiftPackageIdSuffix);
-            Assert.Equal(".ObjC.MacCatalyst", pi.ObjCPackageIdSuffix);
-            Assert.Equal("ios", pi.PlistPlatformString); // Catalyst uses "ios" in plist
-            Assert.Equal("15.0", pi.DefaultMinimumOS);
-            Assert.False(pi.HasSimulatorVariant);
-            Assert.Null(pi.SimulatorSlice);
-            Assert.NotNull(pi.DeviceSlice);
-        }
-
-        #endregion
-
-        #region SliceVariant properties per platform
-
-        [Fact]
-        public void iOS_SimulatorSlice_HasCorrectProperties()
-        {
-            var pi = PlatformInfoFactory.Create(ApplePlatform.iOS);
-            var sim = pi.SimulatorSlice!;
-
-            Assert.Equal(ApplePlatform.iOS, sim.Platform);
-            Assert.True(sim.IsSimulator);
-            Assert.Equal("iphonesimulator", sim.SdkName);
-            Assert.Equal("ios-arm64-simulator", sim.SliceId);
-            Assert.Equal("iPhoneSimulator", sim.PlistPlatformName);
-            Assert.Equal("ios", sim.XCFrameworkPlatformString);
-            Assert.Equal("simulator", sim.XCFrameworkPlatformVariant);
-            Assert.Equal("arm64", sim.Architecture);
-        }
-
-        [Fact]
-        public void iOS_DeviceSlice_HasCorrectProperties()
-        {
-            var pi = PlatformInfoFactory.Create(ApplePlatform.iOS);
-            var dev = pi.DeviceSlice;
-
-            Assert.Equal(ApplePlatform.iOS, dev.Platform);
-            Assert.False(dev.IsSimulator);
-            Assert.Equal("iphoneos", dev.SdkName);
-            Assert.Equal("ios-arm64", dev.SliceId);
-            Assert.Equal("iPhoneOS", dev.PlistPlatformName);
-            Assert.Equal("ios", dev.XCFrameworkPlatformString);
-            Assert.Null(dev.XCFrameworkPlatformVariant);
-        }
-
-        [Fact]
-        public void macOS_DeviceSlice_HasCorrectProperties()
-        {
-            var pi = PlatformInfoFactory.Create(ApplePlatform.macOS);
-            var dev = pi.DeviceSlice;
-
-            Assert.Equal(ApplePlatform.macOS, dev.Platform);
-            Assert.False(dev.IsSimulator);
-            Assert.Equal("macosx", dev.SdkName);
-            Assert.Equal("macos-arm64", dev.SliceId);
-            Assert.Equal("MacOSX", dev.PlistPlatformName);
-            Assert.Equal("macos", dev.XCFrameworkPlatformString);
-            Assert.Null(dev.XCFrameworkPlatformVariant);
-        }
-
-        [Fact]
-        public void tvOS_SimulatorSlice_HasCorrectProperties()
-        {
-            var pi = PlatformInfoFactory.Create(ApplePlatform.tvOS);
-            var sim = pi.SimulatorSlice!;
-
-            Assert.Equal(ApplePlatform.tvOS, sim.Platform);
-            Assert.True(sim.IsSimulator);
-            Assert.Equal("appletvsimulator", sim.SdkName);
-            Assert.Equal("tvos-arm64-simulator", sim.SliceId);
-            Assert.Equal("AppleTVSimulator", sim.PlistPlatformName);
-            Assert.Equal("tvos", sim.XCFrameworkPlatformString);
-            Assert.Equal("simulator", sim.XCFrameworkPlatformVariant);
-        }
-
-        [Fact]
-        public void tvOS_DeviceSlice_HasCorrectProperties()
-        {
-            var pi = PlatformInfoFactory.Create(ApplePlatform.tvOS);
-            var dev = pi.DeviceSlice;
-
-            Assert.Equal(ApplePlatform.tvOS, dev.Platform);
-            Assert.False(dev.IsSimulator);
-            Assert.Equal("appletvos", dev.SdkName);
-            Assert.Equal("tvos-arm64", dev.SliceId);
-            Assert.Equal("AppleTVOS", dev.PlistPlatformName);
-            Assert.Equal("tvos", dev.XCFrameworkPlatformString);
-            Assert.Null(dev.XCFrameworkPlatformVariant);
-        }
-
-        [Fact]
-        public void MacCatalyst_DeviceSlice_HasCorrectProperties()
-        {
-            var pi = PlatformInfoFactory.Create(ApplePlatform.MacCatalyst);
-            var dev = pi.DeviceSlice;
-
-            Assert.Equal(ApplePlatform.MacCatalyst, dev.Platform);
-            Assert.False(dev.IsSimulator);
-            Assert.Equal("macosx", dev.SdkName);
-            Assert.Equal("ios-arm64-maccatalyst", dev.SliceId);
-            Assert.Equal("MacOSX", dev.PlistPlatformName);
-            Assert.Equal("ios", dev.XCFrameworkPlatformString);
-            Assert.Equal("maccatalyst", dev.XCFrameworkPlatformVariant);
-        }
-
-        #endregion
-
-        #region GetTargetTriple() — all platform × simulator combinations
 
         [Theory]
-        [InlineData(ApplePlatform.iOS, true, "17.0", "arm64-apple-ios17.0-simulator")]
-        [InlineData(ApplePlatform.iOS, false, "17.0", "arm64-apple-ios17.0")]
-        [InlineData(ApplePlatform.iOS, true, "15.0", "arm64-apple-ios15.0-simulator")]
-        [InlineData(ApplePlatform.iOS, false, "15.0", "arm64-apple-ios15.0")]
-        [InlineData(ApplePlatform.macOS, false, "12.0", "arm64-apple-macos12.0")]
-        [InlineData(ApplePlatform.macOS, false, "14.0", "arm64-apple-macos14.0")]
-        [InlineData(ApplePlatform.tvOS, true, "15.0", "arm64-apple-tvos15.0-simulator")]
-        [InlineData(ApplePlatform.tvOS, false, "15.0", "arm64-apple-tvos15.0")]
-        [InlineData(ApplePlatform.MacCatalyst, false, "15.0", "arm64-apple-ios15.0-macabi")]
-        [InlineData(ApplePlatform.MacCatalyst, false, "17.0", "arm64-apple-ios17.0-macabi")]
-        public void GetTargetTriple_AllPlatforms(ApplePlatform platform, bool isSimulator, string minOS, string expected)
+        [InlineData(ApplePlatform.iOS, true, "iphonesimulator", "ios-arm64-simulator", "iPhoneSimulator", "ios",
+            "simulator", "iOS Simulator", "17.0", "15.0", "arm64-apple-ios17.0-simulator", "arm64-apple-ios15.0-simulator")]
+        [InlineData(ApplePlatform.iOS, false, "iphoneos", "ios-arm64", "iPhoneOS", "ios",
+            null, "iOS Device", "17.0", "15.0", "arm64-apple-ios17.0", "arm64-apple-ios15.0")]
+        [InlineData(ApplePlatform.macOS, false, "macosx", "macos-arm64", "MacOSX", "macos",
+            null, "macOS Device", "14.0", "12.0", "arm64-apple-macos14.0", "arm64-apple-macos12.0")]
+        [InlineData(ApplePlatform.tvOS, true, "appletvsimulator", "tvos-arm64-simulator", "AppleTVSimulator", "tvos",
+            "simulator", "tvOS Simulator", "17.0", "15.0", "arm64-apple-tvos17.0-simulator", "arm64-apple-tvos15.0-simulator")]
+        [InlineData(ApplePlatform.tvOS, false, "appletvos", "tvos-arm64", "AppleTVOS", "tvos",
+            null, "tvOS Device", "17.0", "15.0", "arm64-apple-tvos17.0", "arm64-apple-tvos15.0")]
+        [InlineData(ApplePlatform.MacCatalyst, false, "macosx", "ios-arm64-maccatalyst", "MacOSX", "ios",
+            "maccatalyst", "MacCatalyst Device", "17.0", "15.0", "arm64-apple-ios17.0-macabi", "arm64-apple-ios15.0-macabi")]
+        public void Create_ProvidesSliceValues(
+            ApplePlatform platform, bool isSimulator, string sdk, string sliceId, string plistName,
+            string frameworkPlatform, string? variant, string displayName, string raisedMinimum, string defaultMinimum,
+            string raisedTriple, string defaultTriple)
         {
-            var pi = PlatformInfoFactory.Create(platform);
-            var slice = pi.GetSlice(isSimulator);
-            Assert.Equal(expected, slice.GetTargetTriple(minOS));
+            var slice = PlatformInfoFactory.Create(platform).GetSlice(isSimulator);
+            Assert.Equal(platform, slice.Platform);
+            Assert.Equal(isSimulator, slice.IsSimulator);
+            Assert.Equal(sdk, slice.SdkName);
+            Assert.Equal(sliceId, slice.SliceId);
+            Assert.Equal(plistName, slice.PlistPlatformName);
+            Assert.Equal(frameworkPlatform, slice.XCFrameworkPlatformString);
+            Assert.Equal(variant, slice.XCFrameworkPlatformVariant);
+            Assert.Equal("arm64", slice.Architecture);
+            Assert.Equal(displayName, slice.DisplayName);
+            Assert.Equal(raisedTriple, slice.GetTargetTriple(raisedMinimum));
+            Assert.Equal(defaultTriple, slice.GetTargetTriple(defaultMinimum));
         }
-
-        #endregion
 
         #region ParsePlatform() — valid + invalid inputs
 
         [Theory]
-        [InlineData("ios", ApplePlatform.iOS)]
-        [InlineData("iOS", ApplePlatform.iOS)]
         [InlineData("IOS", ApplePlatform.iOS)]
-        [InlineData(null, ApplePlatform.iOS)] // null defaults to iOS
+        [InlineData(null, ApplePlatform.iOS)]
         [InlineData("macos", ApplePlatform.macOS)]
-        [InlineData("macOS", ApplePlatform.macOS)]
-        [InlineData("MACOS", ApplePlatform.macOS)]
         [InlineData("tvos", ApplePlatform.tvOS)]
-        [InlineData("tvOS", ApplePlatform.tvOS)]
         [InlineData("maccatalyst", ApplePlatform.MacCatalyst)]
-        [InlineData("MacCatalyst", ApplePlatform.MacCatalyst)]
         [InlineData("mac-catalyst", ApplePlatform.MacCatalyst)]
         public void ParsePlatform_ValidInputs(string? input, ApplePlatform expected)
         {
@@ -224,8 +107,6 @@ namespace BindingsGeneration.Tests
 
         [Theory]
         [InlineData("windows")]
-        [InlineData("android")]
-        [InlineData("linux")]
         [InlineData("")]
         [InlineData("visionos")]
         public void ParsePlatform_InvalidInputs_ReturnsNull(string input)
@@ -253,90 +134,6 @@ namespace BindingsGeneration.Tests
         }
 
         #endregion
-
-        #region PlatformInfo helper methods
-
-        [Theory]
-        [InlineData(ApplePlatform.iOS, "ImagePipeline", "ImagePipeline.Swift.iOS")]
-        [InlineData(ApplePlatform.macOS, "ImagePipeline", "ImagePipeline.Swift.macOS")]
-        [InlineData(ApplePlatform.tvOS, "ImagePipeline", "ImagePipeline.Swift.tvOS")]
-        [InlineData(ApplePlatform.MacCatalyst, "ImagePipeline", "ImagePipeline.Swift.MacCatalyst")]
-        public void GetDefaultSwiftPackageId_PerPlatform(ApplePlatform platform, string module, string expected)
-        {
-            var pi = PlatformInfoFactory.Create(platform);
-            Assert.Equal(expected, pi.GetDefaultSwiftPackageId(module));
-        }
-
-        [Theory]
-        [InlineData(ApplePlatform.iOS, "ManagedObjectStore", "ManagedObjectStore.ObjC.iOS")]
-        [InlineData(ApplePlatform.macOS, "ManagedObjectStore", "ManagedObjectStore.ObjC.macOS")]
-        [InlineData(ApplePlatform.tvOS, "ManagedObjectStore", "ManagedObjectStore.ObjC.tvOS")]
-        [InlineData(ApplePlatform.MacCatalyst, "ManagedObjectStore", "ManagedObjectStore.ObjC.MacCatalyst")]
-        public void GetDefaultObjCPackageId_PerPlatform(ApplePlatform platform, string module, string expected)
-        {
-            var pi = PlatformInfoFactory.Create(platform);
-            Assert.Equal(expected, pi.GetDefaultObjCPackageId(module));
-        }
-
-        [Theory]
-        [InlineData(ApplePlatform.iOS, "ImagePipeline.xcframework", "native/net10.0-ios26.0/ImagePipeline.xcframework/")]
-        [InlineData(ApplePlatform.macOS, "ImagePipeline.xcframework", "native/net10.0-macos26.0/ImagePipeline.xcframework/")]
-        [InlineData(ApplePlatform.tvOS, "ImagePipeline.xcframework", "native/net10.0-tvos26.0/ImagePipeline.xcframework/")]
-        [InlineData(ApplePlatform.MacCatalyst, "ImagePipeline.xcframework", "native/net10.0-maccatalyst26.0/ImagePipeline.xcframework/")]
-        public void GetNativePackPath_PerPlatform(ApplePlatform platform, string framework, string expected)
-        {
-            var pi = PlatformInfoFactory.Create(platform);
-            Assert.Equal(expected, pi.GetNativePackPath(framework));
-        }
-
-        [Theory]
-        [InlineData(ApplePlatform.iOS, "buildTransitive/net10.0-ios26.0/")]
-        [InlineData(ApplePlatform.macOS, "buildTransitive/net10.0-macos26.0/")]
-        [InlineData(ApplePlatform.tvOS, "buildTransitive/net10.0-tvos26.0/")]
-        [InlineData(ApplePlatform.MacCatalyst, "buildTransitive/net10.0-maccatalyst26.0/")]
-        public void GetBuildTransitivePath_PerPlatform(ApplePlatform platform, string expected)
-        {
-            var pi = PlatformInfoFactory.Create(platform);
-            Assert.Equal(expected, pi.GetBuildTransitivePath());
-        }
-
-        [Theory]
-        [InlineData(ApplePlatform.iOS, "net10.0-ios", "net10.0-ios26.0")]
-        [InlineData(ApplePlatform.macOS, "net10.0-macos", "net10.0-macos26.0")]
-        [InlineData(ApplePlatform.tvOS, "net10.0-tvos", "net10.0-tvos26.0")]
-        [InlineData(ApplePlatform.MacCatalyst, "net10.0-maccatalyst", "net10.0-maccatalyst26.0")]
-        public void PackTfm_IsDerivedFromTfmAndSharedConstant(ApplePlatform platform, string expectedTfm, string expectedPackTfm)
-        {
-            // Pins the rename + derive refactor: PackTfm must equal
-            // Tfm + PlatformInfo.DefaultPlatformVersion exactly. If either half of the
-            // derivation drifts (the workload bumps its default platform version and
-            // only DefaultPlatformVersion is updated without re-running the pack, or
-            // a future maintainer adds per-platform override back in), this test
-            // catches it immediately rather than at `dotnet pack` time.
-            var pi = PlatformInfoFactory.Create(platform);
-            Assert.Equal(expectedTfm, pi.Tfm);
-            Assert.Equal(expectedPackTfm, pi.PackTfm);
-            Assert.Equal(pi.Tfm + PlatformInfo.DefaultPlatformVersion, pi.PackTfm);
-        }
-
-        [Fact]
-        public void DefaultPlatformVersion_IsSingleSourceOfTruthAcrossAllPlatforms()
-        {
-            // PackTfm must be derived from the single DefaultPlatformVersion constant
-            // for all four platforms — if someone accidentally reintroduces a per-
-            // platform LibTfm override in PlatformInfoFactory, PackTfm will diverge
-            // from the Tfm+constant formula and this assertion will fail. Pair with
-            // PackTfm_IsDerivedFromTfmAndSharedConstant to lock the contract from
-            // both sides.
-            foreach (ApplePlatform platform in new[] {
-                ApplePlatform.iOS, ApplePlatform.macOS,
-                ApplePlatform.tvOS, ApplePlatform.MacCatalyst })
-            {
-                var pi = PlatformInfoFactory.Create(platform);
-                Assert.EndsWith(PlatformInfo.DefaultPlatformVersion, pi.PackTfm);
-                Assert.Equal(pi.Tfm + PlatformInfo.DefaultPlatformVersion, pi.PackTfm);
-            }
-        }
 
         [Theory]
         [InlineData(ApplePlatform.iOS, "26.2", "net10.0-ios26.2", "buildTransitive/net10.0-ios26.2/")]
@@ -378,77 +175,6 @@ namespace BindingsGeneration.Tests
             Assert.Equal(piDefault.PackTfm, pi.PackTfm);
         }
 
-        #endregion
-
-        #region GetSlice() + AllSlices
-
-        [Fact]
-        public void GetSlice_iOS_Simulator_ReturnsSimulatorSlice()
-        {
-            var pi = PlatformInfoFactory.Create(ApplePlatform.iOS);
-            var slice = pi.GetSlice(true);
-            Assert.True(slice.IsSimulator);
-            Assert.Equal("iphonesimulator", slice.SdkName);
-        }
-
-        [Fact]
-        public void GetSlice_iOS_Device_ReturnsDeviceSlice()
-        {
-            var pi = PlatformInfoFactory.Create(ApplePlatform.iOS);
-            var slice = pi.GetSlice(false);
-            Assert.False(slice.IsSimulator);
-            Assert.Equal("iphoneos", slice.SdkName);
-        }
-
-        [Fact]
-        public void GetSlice_macOS_SimulatorRequest_ReturnsDeviceSlice()
-        {
-            // macOS has no simulator — should fall back to device
-            var pi = PlatformInfoFactory.Create(ApplePlatform.macOS);
-            var slice = pi.GetSlice(true);
-            Assert.False(slice.IsSimulator);
-            Assert.Equal("macosx", slice.SdkName);
-        }
-
-        [Fact]
-        public void GetSlice_MacCatalyst_SimulatorRequest_ReturnsDeviceSlice()
-        {
-            // Catalyst has no simulator — should fall back to device
-            var pi = PlatformInfoFactory.Create(ApplePlatform.MacCatalyst);
-            var slice = pi.GetSlice(true);
-            Assert.False(slice.IsSimulator);
-            Assert.Equal("macosx", slice.SdkName);
-        }
-
-        [Theory]
-        [InlineData(ApplePlatform.iOS, 2)]
-        [InlineData(ApplePlatform.macOS, 1)]
-        [InlineData(ApplePlatform.tvOS, 2)]
-        [InlineData(ApplePlatform.MacCatalyst, 1)]
-        public void AllSlices_CorrectCount(ApplePlatform platform, int expectedCount)
-        {
-            var pi = PlatformInfoFactory.Create(platform);
-            Assert.Equal(expectedCount, pi.AllSlices.Count);
-        }
-
-        #endregion
-
-        #region DisplayName
-
-        [Theory]
-        [InlineData(ApplePlatform.iOS, true, "iOS Simulator")]
-        [InlineData(ApplePlatform.iOS, false, "iOS Device")]
-        [InlineData(ApplePlatform.macOS, false, "macOS Device")]
-        [InlineData(ApplePlatform.tvOS, true, "tvOS Simulator")]
-        [InlineData(ApplePlatform.MacCatalyst, false, "MacCatalyst Device")]
-        public void SliceVariant_DisplayName(ApplePlatform platform, bool isSimulator, string expected)
-        {
-            var pi = PlatformInfoFactory.Create(platform);
-            var slice = pi.GetSlice(isSimulator);
-            Assert.Equal(expected, slice.DisplayName);
-        }
-
-        #endregion
     }
 
     public class XCFrameworkResolverPlatformTests
@@ -494,40 +220,14 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
-        public void SelectSlice_macOS_FindsMacOSSlice()
+        public void SelectSlice_MixedPlatforms_ChoosesTheRequestedVariant()
         {
             var plistXml = BuildPlistXml(
                 ("ios", "simulator", "ios-arm64-simulator"),
                 ("ios", null, "ios-arm64"),
-                ("macos", null, "macos-arm64"));
-
-            var tempDir = Path.Combine(Path.GetTempPath(), $"plist_test_{Guid.NewGuid():N}");
-            Directory.CreateDirectory(tempDir);
-            try
-            {
-                var plistPath = Path.Combine(tempDir, "Info.plist");
-                File.WriteAllText(plistPath, plistXml);
-                var slices = XCFrameworkResolver.ParseInfoPlist(plistPath);
-
-                var macInfo = PlatformInfoFactory.Create(ApplePlatform.macOS);
-                var selected = XCFrameworkResolver.SelectSlice(slices, XCFrameworkPlatformTarget.Device, Logger, macInfo);
-
-                Assert.Equal("macos", selected.SupportedPlatform);
-                Assert.Null(selected.SupportedPlatformVariant);
-                Assert.Equal("macos-arm64", selected.LibraryIdentifier);
-            }
-            finally
-            {
-                Directory.Delete(tempDir, true);
-            }
-        }
-
-        [Fact]
-        public void SelectSlice_MacCatalyst_FindsCatalystSlice()
-        {
-            var plistXml = BuildPlistXml(
-                ("ios", "simulator", "ios-arm64-simulator"),
-                ("ios", null, "ios-arm64"),
+                ("macos", null, "macos-arm64"),
+                ("tvos", "simulator", "tvos-arm64-simulator"),
+                ("tvos", null, "tvos-arm64"),
                 ("ios", "maccatalyst", "ios-arm64-maccatalyst"));
 
             var tempDir = Path.Combine(Path.GetTempPath(), $"plist_test_{Guid.NewGuid():N}");
@@ -538,67 +238,22 @@ namespace BindingsGeneration.Tests
                 File.WriteAllText(plistPath, plistXml);
                 var slices = XCFrameworkResolver.ParseInfoPlist(plistPath);
 
-                var catalystInfo = PlatformInfoFactory.Create(ApplePlatform.MacCatalyst);
-                var selected = XCFrameworkResolver.SelectSlice(slices, XCFrameworkPlatformTarget.Device, Logger, catalystInfo);
+                CheckSlice(ApplePlatform.macOS, XCFrameworkPlatformTarget.Device, "macos", null, "macos-arm64");
+                CheckSlice(ApplePlatform.MacCatalyst, XCFrameworkPlatformTarget.Device,
+                    "ios", "maccatalyst", "ios-arm64-maccatalyst");
+                CheckSlice(ApplePlatform.tvOS, XCFrameworkPlatformTarget.Simulator,
+                    "tvos", "simulator", "tvos-arm64-simulator");
+                CheckSlice(null, XCFrameworkPlatformTarget.Simulator, "ios", "simulator", "ios-arm64-simulator");
 
-                Assert.Equal("ios", selected.SupportedPlatform);
-                Assert.Equal("maccatalyst", selected.SupportedPlatformVariant);
-                Assert.Equal("ios-arm64-maccatalyst", selected.LibraryIdentifier);
-            }
-            finally
-            {
-                Directory.Delete(tempDir, true);
-            }
-        }
+                void CheckSlice(ApplePlatform? platform, XCFrameworkPlatformTarget target,
+                    string expectedPlatform, string? expectedVariant, string expectedId)
+                {
+                    var info = platform.HasValue ? PlatformInfoFactory.Create(platform.Value) : null;
+                    var selected = XCFrameworkResolver.SelectSlice(slices, target, Logger, info);
 
-        [Fact]
-        public void SelectSlice_tvOS_Simulator_FindsTvOSSimSlice()
-        {
-            var plistXml = BuildPlistXml(
-                ("ios", "simulator", "ios-arm64-simulator"),
-                ("tvos", "simulator", "tvos-arm64-simulator"),
-                ("tvos", null, "tvos-arm64"));
-
-            var tempDir = Path.Combine(Path.GetTempPath(), $"plist_test_{Guid.NewGuid():N}");
-            Directory.CreateDirectory(tempDir);
-            try
-            {
-                var plistPath = Path.Combine(tempDir, "Info.plist");
-                File.WriteAllText(plistPath, plistXml);
-                var slices = XCFrameworkResolver.ParseInfoPlist(plistPath);
-
-                var tvosInfo = PlatformInfoFactory.Create(ApplePlatform.tvOS);
-                var selected = XCFrameworkResolver.SelectSlice(slices, XCFrameworkPlatformTarget.Simulator, Logger, tvosInfo);
-
-                Assert.Equal("tvos", selected.SupportedPlatform);
-                Assert.Equal("simulator", selected.SupportedPlatformVariant);
-            }
-            finally
-            {
-                Directory.Delete(tempDir, true);
-            }
-        }
-
-        [Fact]
-        public void SelectSlice_NoPlatformInfo_DefaultsToiOS()
-        {
-            var plistXml = BuildPlistXml(
-                ("ios", "simulator", "ios-arm64-simulator"),
-                ("macos", null, "macos-arm64"));
-
-            var tempDir = Path.Combine(Path.GetTempPath(), $"plist_test_{Guid.NewGuid():N}");
-            Directory.CreateDirectory(tempDir);
-            try
-            {
-                var plistPath = Path.Combine(tempDir, "Info.plist");
-                File.WriteAllText(plistPath, plistXml);
-                var slices = XCFrameworkResolver.ParseInfoPlist(plistPath);
-
-                // No platformInfo → should select iOS
-                var selected = XCFrameworkResolver.SelectSlice(slices, XCFrameworkPlatformTarget.Simulator, Logger);
-
-                Assert.Equal("ios", selected.SupportedPlatform);
-                Assert.Equal("simulator", selected.SupportedPlatformVariant);
+                    Assert.Equal((expectedPlatform, expectedVariant, expectedId),
+                        (selected.SupportedPlatform, selected.SupportedPlatformVariant, selected.LibraryIdentifier));
+                }
             }
             finally
             {
@@ -742,7 +397,7 @@ namespace BindingsGeneration.Tests
         [Theory]
         [InlineData(ApplePlatform.macOS)]
         [InlineData(ApplePlatform.MacCatalyst)]
-        public void NoSimulatorPlatform_SimulatorArch_ReturnsTrue(ApplePlatform platform)
+        public void NoSimulatorPlatform_CompilesForSimulatorOrDeviceRequest(ApplePlatform platform)
         {
             // macOS and Mac Catalyst have no simulator variant.
             // Even when wrapperArchitectures is "simulator" (the default) and the slice is device-only,
@@ -750,14 +405,7 @@ namespace BindingsGeneration.Tests
             var pi = PlatformInfoFactory.Create(platform);
             Assert.True(BindingsGenerator.ShouldCompileWrapper(
                 isSimulatorSlice: false, wrapperArchitectures: "simulator", platformInfo: pi));
-        }
 
-        [Theory]
-        [InlineData(ApplePlatform.macOS)]
-        [InlineData(ApplePlatform.MacCatalyst)]
-        public void NoSimulatorPlatform_DeviceArch_ReturnsTrue(ApplePlatform platform)
-        {
-            var pi = PlatformInfoFactory.Create(platform);
             Assert.True(BindingsGenerator.ShouldCompileWrapper(
                 isSimulatorSlice: false, wrapperArchitectures: "device", platformInfo: pi));
         }

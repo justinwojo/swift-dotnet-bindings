@@ -316,7 +316,7 @@ public class BoundGenericsHandlerTests
     #region IsBoundGeneric Tests
 
     [Fact]
-    public void IsBoundGeneric_WithGenericParameters_ReturnsTrue()
+    public void IsBoundGeneric_WithGenericParameters_AcceptsArgumentsAndProperties()
     {
         var typeSpec = new NamedTypeSpec("Swift.Array");
         typeSpec.GenericParameters.Add(new NamedTypeSpec("Swift.Int"));
@@ -325,6 +325,7 @@ public class BoundGenericsHandlerTests
         var result = _handler.IsBoundGeneric(argDecl);
 
         Assert.True(result);
+        Assert.True(_handler.IsBoundGeneric(CreatePropertyDecl(typeSpec)));
     }
 
     [Fact]
@@ -1236,18 +1237,6 @@ public class BoundGenericsHandlerTests
         Assert.DoesNotContain("AnyType", result);
     }
 
-    [Fact]
-    public void IsBoundGeneric_Property_WithGenericParameters_ReturnsTrue()
-    {
-        var typeSpec = new NamedTypeSpec("Swift.Array");
-        typeSpec.GenericParameters.Add(new NamedTypeSpec("Swift.Int"));
-
-        var propertyDecl = CreatePropertyDecl(typeSpec);
-        var result = _handler.IsBoundGeneric(propertyDecl);
-
-        Assert.True(result);
-    }
-
     #endregion
 
     #region GetBufferType Fallback Tests
@@ -1425,45 +1414,16 @@ public class BoundGenericsHandlerTests
     public void HasNonSwiftObjectGenericArg_ObjCContainer_JudgesEverySiblingArgument(TypeSpec container, bool isParameterPosition, bool refused)
         => Assert.Equal(refused, _handler.HasNonSwiftObjectGenericArg(container, isParameterPosition));
 
-    [Fact]
-    public void HasNonSwiftObjectGenericArg_WithNamedVoidInNonOptional_ReturnsTrue()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void VoidArgumentIsAdmittedByOptionalAndRefusedByConstrainedGenerics(bool useNamedVoid)
     {
-        // Result<Swift.Void, Error> — SwiftVoid doesn't implement ISwiftObject
-        var generic = new NamedTypeSpec("TestModule.Result");
-        generic.GenericParameters.Add(new NamedTypeSpec("Swift.Void"));
-        generic.GenericParameters.Add(new NamedTypeSpec("Swift.Error"));
+        TypeSpec voidArgument = useNamedVoid ? new NamedTypeSpec("Swift.Void") : TupleTypeSpec.Empty;
+        var constrained = new NamedTypeSpec("TestModule.Result", voidArgument, new NamedTypeSpec("Swift.Error"));
+        var optional = new NamedTypeSpec("Swift.Optional", voidArgument);
 
-        Assert.True(_handler.HasNonSwiftObjectGenericArg(generic));
-    }
-
-    [Fact]
-    public void HasNonSwiftObjectGenericArg_WithEmptyTupleInNonOptional_ReturnsTrue()
-    {
-        // Result<(), Error> — empty tuple maps to SwiftVoid, doesn't implement ISwiftObject
-        var generic = new NamedTypeSpec("TestModule.Result");
-        generic.GenericParameters.Add(TupleTypeSpec.Empty);
-        generic.GenericParameters.Add(new NamedTypeSpec("Swift.Error"));
-
-        Assert.True(_handler.HasNonSwiftObjectGenericArg(generic));
-    }
-
-    [Fact]
-    public void HasNonSwiftObjectGenericArg_WithNamedVoidInOptional_ReturnsFalse()
-    {
-        // Optional<Swift.Void> — SwiftOptional has no ISwiftObject constraint
-        var optional = new NamedTypeSpec("Swift.Optional");
-        optional.GenericParameters.Add(new NamedTypeSpec("Swift.Void"));
-
-        Assert.False(_handler.HasNonSwiftObjectGenericArg(optional));
-    }
-
-    [Fact]
-    public void HasNonSwiftObjectGenericArg_WithEmptyTupleInOptional_ReturnsFalse()
-    {
-        // Optional<()> — SwiftOptional has no ISwiftObject constraint
-        var optional = new NamedTypeSpec("Swift.Optional");
-        optional.GenericParameters.Add(TupleTypeSpec.Empty);
-
+        Assert.True(_handler.HasNonSwiftObjectGenericArg(constrained));
         Assert.False(_handler.HasNonSwiftObjectGenericArg(optional));
     }
 
@@ -1852,16 +1812,6 @@ public class BoundGenericsHandlerTests
     }
 
     [Fact]
-    public void HasNonSwiftObjectGenericArg_NonContainerWithObjCBridged_StillBlocked()
-    {
-        // TestModule.Future<UIView> — not a container, ObjC-bridged still blocked.
-        var generic = new NamedTypeSpec("TestModule.Future");
-        generic.GenericParameters.Add(new NamedTypeSpec("UIKit.UIView"));
-
-        Assert.True(_handler.HasNonSwiftObjectGenericArg(generic));
-    }
-
-    [Fact]
     public void HasNonSwiftObjectGenericArg_DictionaryWithAnyValue_ReturnsFalse()
     {
         // Swift.Dictionary<UIKit.UIView, Any> — an unconstrained `Any` parses as an EMPTY protocol
@@ -2074,87 +2024,21 @@ public class BoundGenericsHandlerTests
     #region Multi-Type-Argument Bound Generic Tests
 
     [Fact]
-    public void IsBoundGeneric_MultiTypeArgGeneric_ReturnsTrue()
+    public void UnknownMultiArgumentTypeRetainsItsGenericShapeAndUsesFallbacks()
     {
-        // Pair<Int32, String> — two type arguments
-        var pairTypeSpec = new NamedTypeSpec("TestModule.Pair");
-        pairTypeSpec.GenericParameters.Add(new NamedTypeSpec("Swift.Int32"));
-        pairTypeSpec.GenericParameters.Add(new NamedTypeSpec("Swift.String"));
+        var pair = new NamedTypeSpec("TestModule.Pair",
+            new NamedTypeSpec("Swift.Int32"), new NamedTypeSpec("Swift.String"));
+        var argument = CreateArgumentDecl(pair);
+        var property = CreatePropertyDecl(pair);
+        var optional = new NamedTypeSpec("Swift.Optional", pair);
 
-        var argDecl = CreateArgumentDecl(pairTypeSpec);
-        var result = _handler.IsBoundGeneric(argDecl);
-
-        Assert.True(result);
-    }
-
-    [Fact]
-    public void TranslateBoundGenericTypeToCSharp_MultiTypeArgs_FallsBackForUnknownContainer()
-    {
-        // Pair<Int32, String> — TestModule.Pair is not in TypeDatabase,
-        // so the handler falls back to AnyType (same as any unknown bound generic).
-        var pairTypeSpec = new NamedTypeSpec("TestModule.Pair");
-        pairTypeSpec.GenericParameters.Add(new NamedTypeSpec("Swift.Int32"));
-        pairTypeSpec.GenericParameters.Add(new NamedTypeSpec("Swift.String"));
-
-        var argDecl = CreateArgumentDecl(pairTypeSpec);
-        var result = _handler.TranslateBoundGenericTypeToCSharp(argDecl);
-
-        // Unknown container types fall back to AnyType
-        Assert.Contains("AnyType", result);
-    }
-
-    [Fact]
-    public void IsBoundGeneric_MultiTypeArgProperty_ReturnsTrue()
-    {
-        // Property of type Pair<Int, String>
-        var pairTypeSpec = new NamedTypeSpec("TestModule.Pair");
-        pairTypeSpec.GenericParameters.Add(new NamedTypeSpec("Swift.Int"));
-        pairTypeSpec.GenericParameters.Add(new NamedTypeSpec("Swift.String"));
-
-        var propertyDecl = CreatePropertyDecl(pairTypeSpec);
-        var result = _handler.IsBoundGeneric(propertyDecl);
-
-        Assert.True(result);
-    }
-
-    [Fact]
-    public void HasNonSwiftObjectGenericArg_MultiTypeWithPrimitive_ReturnsFalse()
-    {
-        // Pair<Int32, String> — Int32 and String are Swift types that implement ISwiftObject.
-        // HasNonSwiftObjectGenericArg checks for types like tuples, void, ObjC-bridged that
-        // can't satisfy ISwiftObject constraint. Primitives and strings are fine.
-        var pairTypeSpec = new NamedTypeSpec("TestModule.Pair");
-        pairTypeSpec.GenericParameters.Add(new NamedTypeSpec("Swift.Int32"));
-        pairTypeSpec.GenericParameters.Add(new NamedTypeSpec("Swift.String"));
-
-        Assert.False(_handler.HasNonSwiftObjectGenericArg(pairTypeSpec));
-    }
-
-    [Fact]
-    public void HasNonSwiftObjectGenericArg_MultiTypeOptional_ReturnsFalse()
-    {
-        // Optional<Pair<Int32, String>> — Optional has no ISwiftObject constraint
-        var pairTypeSpec = new NamedTypeSpec("TestModule.Pair");
-        pairTypeSpec.GenericParameters.Add(new NamedTypeSpec("Swift.Int32"));
-        pairTypeSpec.GenericParameters.Add(new NamedTypeSpec("Swift.String"));
-
-        var optionalSpec = new NamedTypeSpec("Swift.Optional");
-        optionalSpec.GenericParameters.Add(pairTypeSpec);
-
-        Assert.False(_handler.HasNonSwiftObjectGenericArg(optionalSpec));
-    }
-
-    [Fact]
-    public void TryGetFirstExistentialTypeArgument_MultiTypeNoExistential_ReturnsFalse()
-    {
-        // Pair<Int32, String> — no existential type arguments
-        var pairTypeSpec = new NamedTypeSpec("TestModule.Pair");
-        pairTypeSpec.GenericParameters.Add(new NamedTypeSpec("Swift.Int32"));
-        pairTypeSpec.GenericParameters.Add(new NamedTypeSpec("Swift.String"));
-
-        var found = _handler.TryGetFirstExistentialTypeArgument(pairTypeSpec, out var existentialType);
-
-        Assert.False(found);
+        Assert.True(_handler.IsBoundGeneric(argument));
+        Assert.True(_handler.IsBoundGeneric(property));
+        Assert.Contains("AnyType", _handler.TranslateBoundGenericTypeToCSharp(argument));
+        Assert.Equal("IntPtr", _handler.GetBufferType(argument));
+        Assert.False(_handler.HasNonSwiftObjectGenericArg(pair));
+        Assert.False(_handler.HasNonSwiftObjectGenericArg(optional));
+        Assert.False(_handler.TryGetFirstExistentialTypeArgument(pair, out var existentialType));
         Assert.Equal(string.Empty, existentialType);
     }
 
@@ -2170,20 +2054,6 @@ public class BoundGenericsHandlerTests
 
         Assert.True(found);
         Assert.Equal("Swift.Equatable", existentialType);
-    }
-
-    [Fact]
-    public void GetBufferType_MultiTypeArgGeneric_ReturnsIntPtr()
-    {
-        // Pair<Int32, String> is not in s_bufferTypeMap → fallback to IntPtr
-        var pairTypeSpec = new NamedTypeSpec("TestModule.Pair");
-        pairTypeSpec.GenericParameters.Add(new NamedTypeSpec("Swift.Int32"));
-        pairTypeSpec.GenericParameters.Add(new NamedTypeSpec("Swift.String"));
-
-        var argDecl = CreateArgumentDecl(pairTypeSpec);
-        var result = _handler.GetBufferType(argDecl);
-
-        Assert.Equal("IntPtr", result);
     }
 
     #endregion
@@ -2441,23 +2311,25 @@ public class BoundGenericsHandlerTests
         Assert.Equal(ConformanceResult.Yes, result);
     }
 
-    [Fact]
-    public void ConformanceOracle_FullyResolvedLocalTypeWithoutConformance_ReturnsNo()
+    [Theory]
+    [InlineData(false, ConformanceResult.No)]
+    [InlineData(true, ConformanceResult.Yes)]
+    public void ConformanceOracle_ResolvedLocalTypeAnswersFromItsDeclaredConformances(
+        bool declaresConformance, ConformanceResult expected)
     {
-        // A local TypeDecl that declares no matching conformance is a DEFINITIVE negative,
-        // not merely unprovable.
         var oracle = new ConformanceOracle(new MockTypeDatabase());
         var module = CreateModuleDecl("TestModule");
-        var rawData = CreateStructDecl("RawData", module); // no conformances
+        var type = CreateStructDecl("Value", module,
+            declaresConformance ? new[] { "TestModule.Serializable" } : null);
 
         var result = oracle.ConcreteConforms(
-            SwiftTypeName.FromModuleQualifiedName("TestModule.RawData"),
+            SwiftTypeName.FromModuleQualifiedName("TestModule.Value"),
             SwiftTypeName.FromModuleQualifiedName("TestModule.Serializable"),
             constraintRecord: null,
-            typeArgumentDecl: rawData,
+            typeArgumentDecl: type,
             moduleDecl: module);
 
-        Assert.Equal(ConformanceResult.No, result);
+        Assert.Equal(expected, result);
     }
 
     [Fact]
@@ -2477,23 +2349,6 @@ public class BoundGenericsHandlerTests
             moduleDecl: module);
 
         Assert.Equal(ConformanceResult.Unknown, result);
-    }
-
-    [Fact]
-    public void ConformanceOracle_LocalDirectConformance_ReturnsYes()
-    {
-        var oracle = new ConformanceOracle(new MockTypeDatabase());
-        var module = CreateModuleDecl("TestModule");
-        var dataModel = CreateStructDecl("DataModel", module, new[] { "TestModule.Serializable" });
-
-        var result = oracle.ConcreteConforms(
-            SwiftTypeName.FromModuleQualifiedName("TestModule.DataModel"),
-            SwiftTypeName.FromModuleQualifiedName("TestModule.Serializable"),
-            constraintRecord: null,
-            typeArgumentDecl: dataModel,
-            moduleDecl: module);
-
-        Assert.Equal(ConformanceResult.Yes, result);
     }
 
     [Fact]

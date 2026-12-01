@@ -13,99 +13,26 @@ namespace BindingsGeneration.Tests;
 /// </summary>
 public class MarshallingHelpersTests
 {
-    #region MethodIsSetter Tests
-
     [Fact]
-    public void MethodIsSetter_ReturnsTrueForSetterMethod()
+    public void MethodIsSetter_RequiresTheCaseSensitiveSuffix()
     {
-        var method = CreateMethodDecl("myProperty_Set");
-        Assert.True(MarshallingHelpers.MethodIsSetter(method));
+        foreach (var name in new[] { "myProperty_Set", "my_Property_Set" })
+            Assert.True(MarshallingHelpers.MethodIsSetter(CreateMethodDecl(name)), $"{name} should be a setter");
+
+        foreach (var name in new[] { "myProperty_Get", "doSomething", "resetSet", "set_something", "myProperty_set" })
+            Assert.False(MarshallingHelpers.MethodIsSetter(CreateMethodDecl(name)), $"{name} should not be a setter");
     }
 
     [Fact]
-    public void MethodIsSetter_ReturnsTrueForSetterWithUnderscoreInName()
+    public void IsObjCBridged_RequiresTheBridgeFlag()
     {
-        var method = CreateMethodDecl("my_Property_Set");
-        Assert.True(MarshallingHelpers.MethodIsSetter(method));
+        foreach (var flags in new[] { TypeRecordFlags.ObjCBridged,
+                     TypeRecordFlags.ObjCBridged | TypeRecordFlags.RequiresMemoryManagement })
+            Assert.True(MarshallingHelpers.IsObjCBridged(CreateTypeRecord(flags)), $"{flags} should use the ObjC bridge");
+
+        foreach (var flags in new[] { TypeRecordFlags.None, TypeRecordFlags.Frozen, TypeRecordFlags.RequiresMemoryManagement })
+            Assert.False(MarshallingHelpers.IsObjCBridged(CreateTypeRecord(flags)), $"{flags} should not use the ObjC bridge");
     }
-
-    [Fact]
-    public void MethodIsSetter_ReturnsFalseForGetterMethod()
-    {
-        var method = CreateMethodDecl("myProperty_Get");
-        Assert.False(MarshallingHelpers.MethodIsSetter(method));
-    }
-
-    [Fact]
-    public void MethodIsSetter_ReturnsFalseForRegularMethod()
-    {
-        var method = CreateMethodDecl("doSomething");
-        Assert.False(MarshallingHelpers.MethodIsSetter(method));
-    }
-
-    [Fact]
-    public void MethodIsSetter_ReturnsFalseForMethodEndingInSet()
-    {
-        // "Set" without underscore is not a setter
-        var method = CreateMethodDecl("resetSet");
-        Assert.False(MarshallingHelpers.MethodIsSetter(method));
-    }
-
-    [Fact]
-    public void MethodIsSetter_ReturnsFalseForMethodContainingSetInMiddle()
-    {
-        var method = CreateMethodDecl("set_something");
-        Assert.False(MarshallingHelpers.MethodIsSetter(method));
-    }
-
-    [Fact]
-    public void MethodIsSetter_IsCaseSensitive()
-    {
-        // "_set" (lowercase) should not match
-        var method = CreateMethodDecl("myProperty_set");
-        Assert.False(MarshallingHelpers.MethodIsSetter(method));
-    }
-
-    #endregion
-
-    #region IsObjCBridged Tests
-
-    [Fact]
-    public void IsObjCBridged_ReturnsTrueWhenFlagIsSet()
-    {
-        var typeRecord = CreateTypeRecord(TypeRecordFlags.ObjCBridged);
-        Assert.True(MarshallingHelpers.IsObjCBridged(typeRecord));
-    }
-
-    [Fact]
-    public void IsObjCBridged_ReturnsFalseWhenFlagIsNotSet()
-    {
-        var typeRecord = CreateTypeRecord(TypeRecordFlags.None);
-        Assert.False(MarshallingHelpers.IsObjCBridged(typeRecord));
-    }
-
-    [Fact]
-    public void IsObjCBridged_ReturnsTrueWhenObjCBridgedCombinedWithOtherFlags()
-    {
-        var typeRecord = CreateTypeRecord(TypeRecordFlags.ObjCBridged | TypeRecordFlags.RequiresMemoryManagement);
-        Assert.True(MarshallingHelpers.IsObjCBridged(typeRecord));
-    }
-
-    [Fact]
-    public void IsObjCBridged_ReturnsFalseForFrozenType()
-    {
-        var typeRecord = CreateTypeRecord(TypeRecordFlags.Frozen);
-        Assert.False(MarshallingHelpers.IsObjCBridged(typeRecord));
-    }
-
-    [Fact]
-    public void IsObjCBridged_ReturnsFalseForRequiresMemoryManagement()
-    {
-        var typeRecord = CreateTypeRecord(TypeRecordFlags.RequiresMemoryManagement);
-        Assert.False(MarshallingHelpers.IsObjCBridged(typeRecord));
-    }
-
-    #endregion
 
     #region UsesHandleAccessor Tests
 
@@ -187,17 +114,6 @@ public class MarshallingHelpersTests
     }
 
     [Fact]
-    public void MethodRequiresIndirectResult_FrozenStructConstructor_ReturnsFalse()
-    {
-        // Frozen struct constructors return in-register
-        var env = CreateMethodEnv(
-            returnType: new NamedTypeSpec("Swift.Int"),
-            isConstructor: true,
-            parentDecl: CreateFrozenStructParent());
-        Assert.False(MarshallingHelpers.MethodRequiresIndirectResult(env));
-    }
-
-    [Fact]
     public void MethodRequiresIndirectResult_CdeclFrozenStructConstructor_ReturnsTrue()
     {
         // @_cdecl frozen struct constructors write to resultPtr, not return by value.
@@ -208,6 +124,11 @@ public class MarshallingHelpersTests
             usesCdeclConstructorWrapper: true,
             parentDecl: CreateFrozenStructParent());
         Assert.True(MarshallingHelpers.MethodRequiresIndirectResult(env));
+
+        // The Swift-convention initializer can return this frozen value in registers.
+        var swift = CreateMethodEnv(new NamedTypeSpec("Swift.Int"), isConstructor: true,
+            parentDecl: CreateFrozenStructParent());
+        Assert.False(MarshallingHelpers.MethodRequiresIndirectResult(swift), "Swift-convention frozen initializer returns directly");
     }
 
     [Fact]
@@ -220,17 +141,11 @@ public class MarshallingHelpersTests
             usesCdeclConstructorWrapper: true,
             parentDecl: CreateClassParent());
         Assert.False(MarshallingHelpers.MethodRequiresIndirectResult(env));
-    }
 
-    [Fact]
-    public void MethodRequiresIndirectResult_ClassConstructor_ReturnsFalse()
-    {
-        // Class constructors return a pointer in-register, not via indirect result
-        var env = CreateMethodEnv(
-            returnType: new NamedTypeSpec("TestModule.MyClass"),
-            isConstructor: true,
+        // Both routes return the retained class reference in a register.
+        var swift = CreateMethodEnv(new NamedTypeSpec("TestModule.MyClass"), isConstructor: true,
             parentDecl: CreateClassParent());
-        Assert.False(MarshallingHelpers.MethodRequiresIndirectResult(env));
+        Assert.False(MarshallingHelpers.MethodRequiresIndirectResult(swift), "Swift-convention class initializer returns directly");
     }
 
     [Fact]
@@ -252,19 +167,6 @@ public class MarshallingHelpersTests
     }
 
     [Fact]
-    public void MethodRequiresIndirectResult_NonGenericTupleReturn_ReturnsFalse()
-    {
-        // Non-generic tuples are handled by TupleHandler, not via indirect result
-        var tupleReturn = new TupleTypeSpec(new List<TypeSpec>
-        {
-            new NamedTypeSpec("Swift.Int"),
-            new NamedTypeSpec("Swift.Bool")
-        });
-        var env = CreateMethodEnv(returnType: tupleReturn);
-        Assert.False(MarshallingHelpers.MethodRequiresIndirectResult(env));
-    }
-
-    [Fact]
     public void MethodRequiresIndirectResult_TupleWithGenericElements_ReturnsTrue()
     {
         // Tuples with generic type parameter elements require indirect result
@@ -275,16 +177,6 @@ public class MarshallingHelpersTests
         });
         var env = CreateMethodEnv(returnType: tupleReturn);
         Assert.True(MarshallingHelpers.MethodRequiresIndirectResult(env));
-    }
-
-    [Fact]
-    public void MethodRequiresIndirectResult_BoundGenericWithMarshalling_ReturnsFalse()
-    {
-        // Bound generics that require marshalling (SwiftArray, SwiftOptional) return IntPtr directly
-        var arrayReturn = new NamedTypeSpec("Swift.Array");
-        arrayReturn.GenericParameters.Add(new NamedTypeSpec("Swift.Int"));
-        var env = CreateMethodEnv(returnType: arrayReturn);
-        Assert.False(MarshallingHelpers.MethodRequiresIndirectResult(env));
     }
 
     [Fact]
@@ -320,20 +212,6 @@ public class MarshallingHelpersTests
     }
 
     [Fact]
-    public void MethodRequiresIndirectResult_DynamicSelfReturn_ReturnsTrue()
-    {
-        // A1 DynamicSelf hardening: "Self" return type always requires indirect result.
-        // The explicit IsDynamicSelf guard fires early (before GetTypeRecordOrThrow).
-        // Companion test TryGetAnyTypeFallbackInfo_DynamicSelf_IsNotFallback verifies
-        // DynamicSelf is NOT classified as an existential — that test would fail if
-        // the explicit guard were removed.
-        var selfReturn = new NamedTypeSpec("Self");
-        Assert.True(selfReturn.IsDynamicSelf);
-        var env = CreateMethodEnv(returnType: selfReturn);
-        Assert.True(MarshallingHelpers.MethodRequiresIndirectResult(env));
-    }
-
-    [Fact]
     public void MethodRequiresIndirectResult_CdeclDynamicSelfReturn_ReturnsFalse()
     {
         // @_cdecl wrapper returns DynamicSelf as retained class pointer (UnsafeMutableRawPointer).
@@ -342,6 +220,11 @@ public class MarshallingHelpersTests
         var env = CreateMethodEnv(returnType: selfReturn);
         env.MethodDecl.UsesCdeclMethodWrapper = true;
         Assert.False(MarshallingHelpers.MethodRequiresIndirectResult(env));
+
+        // With no class parent and no Cdecl wrapper, Dynamic Self has an unknown layout.
+        Assert.True(selfReturn.IsDynamicSelf);
+        env.MethodDecl.UsesCdeclMethodWrapper = false;
+        Assert.True(MarshallingHelpers.MethodRequiresIndirectResult(env), "Swift-convention Self with no class parent is indirect");
     }
 
     [Fact]
@@ -357,6 +240,10 @@ public class MarshallingHelpersTests
         var env = CreateMethodEnv(returnType: tupleReturn);
         env.MethodDecl.UsesCdeclMethodWrapper = true;
         Assert.True(MarshallingHelpers.MethodRequiresIndirectResult(env));
+
+        env.MethodDecl.UsesCdeclMethodWrapper = false;
+        Assert.False(MarshallingHelpers.MethodRequiresIndirectResult(env), "Swift-convention concrete tuple uses the tuple route");
+        Assert.False(MarshallingHelpers.IsUnmodeledMixedGenericTupleReturn(env), "Concrete tuple does not carry generic parameters");
     }
 
     [Fact]
@@ -371,17 +258,9 @@ public class MarshallingHelpersTests
         var env = CreateMethodEnv(returnType: arrayReturn);
         env.MethodDecl.UsesCdeclMethodWrapper = true;
         Assert.True(MarshallingHelpers.MethodRequiresIndirectResult(env));
-    }
 
-    [Fact]
-    public void MethodRequiresIndirectResult_NonCdeclArrayReturn_ReturnsFalse()
-    {
-        // Inverse: non-@_cdecl Array returns use IntPtr directly (bound generic path).
-        var arrayReturn = new NamedTypeSpec("Swift.Array");
-        arrayReturn.GenericParameters.Add(new NamedTypeSpec("Swift.Int"));
-        var env = CreateMethodEnv(returnType: arrayReturn);
-        // No UsesCdeclMethodWrapper set — falls through to bound generic path
-        Assert.False(MarshallingHelpers.MethodRequiresIndirectResult(env));
+        env.MethodDecl.UsesCdeclMethodWrapper = false;
+        Assert.False(MarshallingHelpers.MethodRequiresIndirectResult(env), "Swift-convention array uses the bound-generic route");
     }
 
     [Fact]
@@ -402,74 +281,50 @@ public class MarshallingHelpersTests
 
     #endregion
 
-    #region IsCoreFoundationType Tests
-
-    [Theory]
-    [InlineData("CoreText.CTFont", true)]
-    [InlineData("CoreGraphics.CGColor", true)]
-    [InlineData("CoreImage.CIFilter", true)]
-    [InlineData("CoreAnimation.CALayer", true)]
-    [InlineData("CoreMedia.CMTime", true)]
-    [InlineData("CoreVideo.CVPixelBuffer", true)]
-    [InlineData("Security.SecKey", true)]
-    [InlineData("CoreFoundation.CFString", true)]
-    [InlineData("UIKit.UIImage", false)]
-    [InlineData("Foundation.NSObject", false)]
-    [InlineData("AppKit.NSView", false)]
-    public void IsCoreFoundationType_CategorizesCorrectly(string typeName, bool expected)
-    {
-        Assert.Equal(expected, MarshallingHelpers.IsCoreFoundationType(typeName));
-    }
-
-    #endregion
-
-    #region FormatObjCBridgeCall Tests
-
     [Fact]
-    public void FormatObjCBridgeCall_NSObjectType_UsesGetNSObject()
+    public void IsCoreFoundationType_CategorizesFrameworkTypes()
     {
-        var result = MarshallingHelpers.FormatObjCBridgeCall("UIKit.UIImage", "result", nonNull: true);
-        Assert.Equal("ObjCRuntime.Runtime.GetNSObject<UIKit.UIImage>(result)!", result);
+        string[] nativeObjects = [
+            "CoreText.CTFont", "CoreGraphics.CGColor", "CoreImage.CIFilter",
+            "CoreAnimation.CALayer", "CoreMedia.CMTime", "CoreVideo.CVPixelBuffer",
+            "Security.SecKey", "CoreFoundation.CFString"
+        ];
+        foreach (var type in nativeObjects)
+            Assert.True(MarshallingHelpers.IsCoreFoundationType(type), $"{type} should use the native-object route");
+
+        foreach (var type in new[] { "UIKit.UIImage", "Foundation.NSObject", "AppKit.NSView" })
+            Assert.False(MarshallingHelpers.IsCoreFoundationType(type), $"{type} should use the NSObject route");
     }
 
     [Fact]
-    public void FormatObjCBridgeCall_CoreFoundationType_UsesGetINativeObject()
+    public void FormatObjCBridgeCall_BorrowedNSObject_UsesGetNSObject()
     {
-        var result = MarshallingHelpers.FormatObjCBridgeCall("CoreText.CTFont", "result", nonNull: false);
-        Assert.Equal("ObjCRuntime.Runtime.GetINativeObject<CoreText.CTFont>(result, false)", result);
+        Assert.Equal("ObjCRuntime.Runtime.GetNSObject<UIKit.UIImage>(result)!",
+            MarshallingHelpers.FormatObjCBridgeCall("UIKit.UIImage", "result", nonNull: true));
+        Assert.Equal("ObjCRuntime.Runtime.GetNSObject<Foundation.NSData>(result)",
+            MarshallingHelpers.FormatObjCBridgeCall("Foundation.NSData", "result"));
     }
 
     [Fact]
-    public void FormatObjCBridgeCall_CoreFoundationType_WithNonNull_AppendsExclamation()
+    public void FormatObjCBridgeCall_CoreFoundation_UsesGetINativeObjectWithOwnership()
     {
-        var result = MarshallingHelpers.FormatObjCBridgeCall("CoreGraphics.CGColor", "ptr", nonNull: true);
-        Assert.Equal("ObjCRuntime.Runtime.GetINativeObject<CoreGraphics.CGColor>(ptr, false)!", result);
-    }
-
-    [Fact]
-    public void FormatObjCBridgeCall_NSObjectType_WithoutNonNull_NoExclamation()
-    {
-        var result = MarshallingHelpers.FormatObjCBridgeCall("Foundation.NSData", "result");
-        Assert.Equal("ObjCRuntime.Runtime.GetNSObject<Foundation.NSData>(result)", result);
+        Assert.Equal("ObjCRuntime.Runtime.GetINativeObject<CoreText.CTFont>(result, false)",
+            MarshallingHelpers.FormatObjCBridgeCall("CoreText.CTFont", "result", nonNull: false));
+        Assert.Equal("ObjCRuntime.Runtime.GetINativeObject<CoreGraphics.CGColor>(ptr, false)!",
+            MarshallingHelpers.FormatObjCBridgeCall("CoreGraphics.CGColor", "ptr", nonNull: true));
+        Assert.Equal("ObjCRuntime.Runtime.GetINativeObject<CoreText.CTFont>(result, true)",
+            MarshallingHelpers.FormatObjCBridgeCall("CoreText.CTFont", "result", ownsReference: true));
     }
 
     [Fact]
     public void FormatObjCBridgeCall_NSObjectType_OwnsReference_UsesGetINativeObject()
     {
-        // ownsReference=true on NSObject types should use GetINativeObject (not GetNSObject)
-        // to transfer +1 ownership without adding an extra DangerousRetain
-        var result = MarshallingHelpers.FormatObjCBridgeCall("UIKit.UIImage", "ptr", ownsReference: true);
-        Assert.Equal("ObjCRuntime.Runtime.GetINativeObject<UIKit.UIImage>(ptr, true)", result);
+        // GetINativeObject adopts the +1 reference without an extra retain.
+        Assert.Equal("ObjCRuntime.Runtime.GetINativeObject<UIKit.UIImage>(ptr, true)",
+            MarshallingHelpers.FormatObjCBridgeCall("UIKit.UIImage", "ptr", ownsReference: true));
+        Assert.Equal("ObjCRuntime.Runtime.GetINativeObject<Foundation.NSData>(ptr, true)!",
+            MarshallingHelpers.FormatObjCBridgeCall("Foundation.NSData", "ptr", nonNull: true, ownsReference: true));
     }
-
-    [Fact]
-    public void FormatObjCBridgeCall_NSObjectType_OwnsReference_WithNonNull_AppendsExclamation()
-    {
-        var result = MarshallingHelpers.FormatObjCBridgeCall("Foundation.NSData", "ptr", nonNull: true, ownsReference: true);
-        Assert.Equal("ObjCRuntime.Runtime.GetINativeObject<Foundation.NSData>(ptr, true)!", result);
-    }
-
-    #endregion
 
     #region IsOptionalObjCBridged — System Framework Fallback Tests
 
@@ -577,45 +432,13 @@ public class MarshallingHelpersTests
 
     #endregion
 
-    #region SwiftModule → .NET Namespace Mapping
-
     [Fact]
-    public void MapSwiftModuleToNetNamespace_QuartzCore_ReturnsCoreAnimation()
+    public void MapQualifiedTypeToNet_UsesTheRegistryAndPreservesUnmappedNames()
     {
         Assert.Equal("CoreAnimation", MarshallingHelpers.MapSwiftModuleToNetNamespace("QuartzCore"));
-    }
-
-    [Fact]
-    public void MapSwiftModuleToNetNamespace_Dispatch_ReturnsCoreFoundation()
-    {
-        Assert.Equal("CoreFoundation", MarshallingHelpers.MapSwiftModuleToNetNamespace("Dispatch"));
-    }
-
-    [Fact]
-    public void MapSwiftModuleToNetNamespace_AVFAudio_ReturnsAVFoundation()
-    {
-        Assert.Equal("AVFoundation", MarshallingHelpers.MapSwiftModuleToNetNamespace("AVFAudio"));
-    }
-
-    [Fact]
-    public void MapSwiftModuleToNetNamespace_UnmappedModule_ReturnsPassthrough()
-    {
-        Assert.Equal("UIKit", MarshallingHelpers.MapSwiftModuleToNetNamespace("UIKit"));
-    }
-
-    [Fact]
-    public void MapQualifiedTypeToNet_MapsModulePrefix()
-    {
         Assert.Equal("CoreAnimation.CALayer", MarshallingHelpers.MapQualifiedTypeToNet("QuartzCore.CALayer"));
-    }
-
-    [Fact]
-    public void MapQualifiedTypeToNet_UnmappedModule_ReturnsUnchanged()
-    {
         Assert.Equal("UIKit.UIView", MarshallingHelpers.MapQualifiedTypeToNet("UIKit.UIView"));
     }
-
-    #endregion
 
     #region IsUnmodeledMixedGenericTupleReturn Tests
 
@@ -663,14 +486,6 @@ public class MarshallingHelpersTests
         var env = CreateMethodEnv(returnType: Tuple(new NamedTypeSpec("τ_0_0"), new NamedTypeSpec("τ_0_1")));
         Assert.False(MarshallingHelpers.IsUnmodeledMixedGenericTupleReturn(env));
         Assert.True(MarshallingHelpers.IsMultiElementGenericTupleIndirectReturn(env));
-    }
-
-    [Fact]
-    public void IsUnmodeledMixedGenericTupleReturn_NonGenericTuple_ReturnsFalse()
-    {
-        // (Int, Bool) carries no generic parameters — handled by the concrete tuple path.
-        var env = CreateMethodEnv(returnType: Tuple(new NamedTypeSpec("Swift.Int"), new NamedTypeSpec("Swift.Bool")));
-        Assert.False(MarshallingHelpers.IsUnmodeledMixedGenericTupleReturn(env));
     }
 
     [Fact]
@@ -1067,12 +882,8 @@ public class MarshallingHelpersTests
         result.GenericParameters.Add(new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Error") }));
 
         Assert.True(MarshallingHelpers.IsSwiftResult(result));
-    }
 
-    [Fact]
-    public void IsSwiftResult_BareResult_ReturnsTrue()
-    {
-        Assert.True(MarshallingHelpers.IsSwiftResult(new NamedTypeSpec("Swift.Result")));
+        Assert.True(MarshallingHelpers.IsSwiftResult(new NamedTypeSpec("Swift.Result")), "Bare Swift.Result");
     }
 
     [Fact]
@@ -1080,18 +891,9 @@ public class MarshallingHelpersTests
     {
         // Sibling stdlib generic — must not be mistaken for Result.
         Assert.False(MarshallingHelpers.IsSwiftResult(new NamedTypeSpec("Swift.Optional")));
-    }
 
-    [Fact]
-    public void IsSwiftResult_UnrelatedNamedType_ReturnsFalse()
-    {
-        Assert.False(MarshallingHelpers.IsSwiftResult(new NamedTypeSpec("Swift.Int")));
-    }
-
-    [Fact]
-    public void IsSwiftResult_NullSpec_ReturnsFalse()
-    {
-        Assert.False(MarshallingHelpers.IsSwiftResult(null));
+        Assert.False(MarshallingHelpers.IsSwiftResult(new NamedTypeSpec("Swift.Int")), "Swift.Int is not a result");
+        Assert.False(MarshallingHelpers.IsSwiftResult(null), "An absent type is not a result");
     }
 
     #endregion

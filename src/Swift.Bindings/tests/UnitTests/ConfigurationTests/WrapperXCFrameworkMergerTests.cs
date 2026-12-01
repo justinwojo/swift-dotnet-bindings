@@ -39,8 +39,8 @@ namespace BindingsGeneration.Tests
                 var secondary = Path.Combine(tmp, "Secondary.xcframework");
 
                 // Primary (arm64 pass): one simulator slice + one device slice, both arm64.
-                WriteSliceBinary(runner, primary, SimSliceId, "arm64");
-                WriteSliceBinary(runner, primary, DeviceSliceId, "arm64");
+                WriteSliceBinary(primary, SimSliceId, "arm64");
+                WriteSliceBinary(primary, DeviceSliceId, "arm64");
                 WritePlist(primary, new[]
                 {
                     (SimSliceId, "ios", (string?)"simulator", new[] { "arm64" }),
@@ -48,7 +48,7 @@ namespace BindingsGeneration.Tests
                 });
 
                 // Secondary (x86_64 pass): only the simulator slice (no Intel device exists).
-                WriteSliceBinary(runner, secondary, SimSliceId, "x86_64");
+                WriteSliceBinary(secondary, SimSliceId, "x86_64");
                 WritePlist(secondary, new[]
                 {
                     (SimSliceId, "ios", (string?)"simulator", new[] { "x86_64" }),
@@ -106,15 +106,15 @@ namespace BindingsGeneration.Tests
                 var primary = Path.Combine(tmp, "Primary.xcframework");
                 var secondary = Path.Combine(tmp, "Secondary.xcframework");
 
-                WriteSliceBinary(runner, primary, primarySimSliceId, "arm64");
-                WriteSliceBinary(runner, primary, DeviceSliceId, "arm64");
+                WriteSliceBinary(primary, primarySimSliceId, "arm64");
+                WriteSliceBinary(primary, DeviceSliceId, "arm64");
                 WritePlist(primary, new[]
                 {
                     (primarySimSliceId, "ios", (string?)"simulator", new[] { "arm64" }),
                     (DeviceSliceId, "ios", (string?)null, new[] { "arm64" }),
                 });
 
-                WriteSliceBinary(runner, secondary, secondarySimSliceId, "x86_64");
+                WriteSliceBinary(secondary, secondarySimSliceId, "x86_64");
                 WritePlist(secondary, new[]
                 {
                     (secondarySimSliceId, "ios", (string?)"simulator", new[] { "x86_64" }),
@@ -174,8 +174,8 @@ namespace BindingsGeneration.Tests
                 var secondary = Path.Combine(tmp, "Secondary.xcframework");
 
                 // Primary: arm64 sim slice (the fold target) + arm64-only device slice.
-                WriteSliceBinary(real, primary, SimSliceId, "arm64");
-                WriteSliceBinary(real, primary, DeviceSliceId, "arm64");
+                WriteSliceBinary(primary, SimSliceId, "arm64");
+                WriteSliceBinary(primary, DeviceSliceId, "arm64");
                 WritePlist(primary, new[]
                 {
                     (SimSliceId, "ios", (string?)"simulator", new[] { "arm64" }),
@@ -185,8 +185,8 @@ namespace BindingsGeneration.Tests
                 // Secondary: the matching x86_64 sim slice (folds into primary's sim slice) PLUS an
                 // unmatched slice that lands in the secondary-only ditto path — which we force to fail
                 // so the throw happens strictly after the sim slice was already fattened.
-                WriteSliceBinary(real, secondary, SimSliceId, "x86_64");
-                WriteSliceBinary(real, secondary, secondaryOnlySliceId, "x86_64");
+                WriteSliceBinary(secondary, SimSliceId, "x86_64");
+                WriteSliceBinary(secondary, secondaryOnlySliceId, "x86_64");
                 WritePlist(secondary, new[]
                 {
                     (SimSliceId, "ios", (string?)"simulator", new[] { "x86_64" }),
@@ -244,8 +244,8 @@ namespace BindingsGeneration.Tests
                 var secondary = Path.Combine(tmp, "Secondary.xcframework");
 
                 // Original (pre-merge) primary: arm64 sim slice + arm64 device slice.
-                WriteSliceBinary(runner, primary, SimSliceId, "arm64");
-                WriteSliceBinary(runner, primary, DeviceSliceId, "arm64");
+                WriteSliceBinary(primary, SimSliceId, "arm64");
+                WriteSliceBinary(primary, DeviceSliceId, "arm64");
                 WritePlist(primary, new[]
                 {
                     (SimSliceId, "ios", (string?)"simulator", new[] { "arm64" }),
@@ -254,7 +254,7 @@ namespace BindingsGeneration.Tests
 
                 // Secondary (x86_64 sim) — still on disk because the prior run was killed before it
                 // reached the post-swap secondary cleanup.
-                WriteSliceBinary(runner, secondary, SimSliceId, "x86_64");
+                WriteSliceBinary(secondary, SimSliceId, "x86_64");
                 WritePlist(secondary, new[]
                 {
                     (SimSliceId, "ios", (string?)"simulator", new[] { "x86_64" }),
@@ -320,14 +320,14 @@ namespace BindingsGeneration.Tests
                 var runner = new SystemCommandRunner();
                 var primary = Path.Combine(tmp, "Primary.xcframework");
                 var secondary = Path.Combine(tmp, "Secondary.xcframework");
-                WriteSliceBinary(runner, primary, SimSliceId, "arm64");
-                WriteSliceBinary(runner, primary, DeviceSliceId, "arm64");
+                WriteSliceBinary(primary, SimSliceId, "arm64");
+                WriteSliceBinary(primary, DeviceSliceId, "arm64");
                 WritePlist(primary, new[]
                 {
                     (SimSliceId, "ios", (string?)"simulator", new[] { "arm64" }),
                     (DeviceSliceId, "ios", (string?)null, new[] { "arm64" }),
                 });
-                WriteSliceBinary(runner, secondary, "ios-x86_64-simulator", "x86_64");
+                WriteSliceBinary(secondary, "ios-x86_64-simulator", "x86_64");
                 WritePlist(secondary, new[] { ("ios-x86_64-simulator", "ios", (string?)"simulator", new[] { "x86_64" }) });
                 WrapperXCFrameworkMerger.MergeFatSlices(primary, secondary, NullLogger.Instance, runner);
 
@@ -385,26 +385,42 @@ namespace BindingsGeneration.Tests
         private static string BinaryPath(string xcfw, string sliceId) =>
             Path.Combine(xcfw, sliceId, "Lib.framework", "Lib");
 
-        private static void WriteSliceBinary(ICommandRunner runner, string xcfw, string sliceId, string arch)
-        {
-            var bin = BinaryPath(xcfw, sliceId);
-            Directory.CreateDirectory(Path.GetDirectoryName(bin)!);
+        private static readonly Lazy<byte[]> Arm64Seed = new(() => CompileSeed("arm64"));
+        private static readonly Lazy<byte[]> X64Seed = new(() => CompileSeed("x86_64"));
 
-            // Compile a trivial single-arch dylib. The platform load command is irrelevant to
-            // `lipo -create`, which merges purely on CPU arch — so plain clang targets suffice.
-            var src = Path.Combine(Path.GetTempPath(), "lib-" + Guid.NewGuid().ToString("N") + ".c");
-            File.WriteAllText(src, "int swift_bindings_merger_probe(void){return 0;}\n");
+        private static void WriteSliceBinary(string xcfw, string sliceId, string arch)
+        {
+            var binary = BinaryPath(xcfw, sliceId);
+            Directory.CreateDirectory(Path.GetDirectoryName(binary)!);
+            var seed = arch switch
+            {
+                "arm64" => Arm64Seed.Value,
+                "x86_64" => X64Seed.Value,
+                _ => throw new ArgumentOutOfRangeException(nameof(arch))
+            };
+            File.WriteAllBytes(binary, seed);
+        }
+
+        private static byte[] CompileSeed(string arch)
+        {
+            var root = Directory.CreateTempSubdirectory("merger-seed-");
             try
             {
-                var (exit, _, stderr) = runner.Run(
+                var source = Path.Combine(root.FullName, "probe.c");
+                var binary = Path.Combine(root.FullName, "Lib");
+                File.WriteAllText(source, "int swift_bindings_merger_probe(void){return 0;}\n");
+
+                // A stable install name makes the binary independent of its scratch path.
+                var (exit, _, stderr) = new SystemCommandRunner().Run(
                     "xcrun",
-                    $"clang -arch {arch} -dynamiclib -o \"{bin}\" \"{src}\"",
+                    $"clang -arch {arch} -dynamiclib -install_name @rpath/Lib.framework/Lib -o \"{binary}\" \"{source}\"",
                     timeoutMs: 60_000);
                 Assert.True(exit == 0, $"clang failed building {arch} dylib: {stderr}");
+                return File.ReadAllBytes(binary);
             }
             finally
             {
-                try { File.Delete(src); } catch { /* best effort */ }
+                root.Delete(recursive: true);
             }
         }
 

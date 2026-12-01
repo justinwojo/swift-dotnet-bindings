@@ -14,114 +14,37 @@ namespace BindingsGeneration.Tests;
 /// </summary>
 public class SwiftTypeListTextTests
 {
-    // --- SplitTopLevelParameters: the robust parameter splitter ---
-
-    [Fact]
-    public void SplitTopLevelParameters_ClosureParam_DoesNotMergeTrailingParams()
+    [Theory]
+    // The closure arrow must leave top-level comma depth unchanged.
+    [InlineData("value: T, transform: (T) -> U, flag: Bool", new[] { "value: T", "transform: (T) -> U", "flag: Bool" })]
+    [InlineData("a: Swift.Dictionary<Swift.String, Swift.Int>, b: Bool", new[] { "a: Swift.Dictionary<Swift.String, Swift.Int>", "b: Bool" })]
+    [InlineData("handler: (Swift.Int, Swift.String) -> Swift.Bool, value: [Swift.Int]", new[] { "handler: (Swift.Int, Swift.String) -> Swift.Bool", "value: [Swift.Int]" })]
+    [InlineData("a: Swift.String = \"x, y\", b: Swift.Int", new[] { "a: Swift.String = \"x, y\"", "b: Swift.Int" })]
+    [InlineData("x: Swift.Int", new[] { "x: Swift.Int" })]
+    [InlineData("", new[] { "" })]
+    public void SplitTopLevelParameters_KeepsNestedAndQuotedCommasInTheirParameter(string input, string[] expected)
     {
-        // The regression the arrow guard fixes: without it, the '>' in '->' drives depth
-        // negative and the trailing parameters get merged into the closure parameter.
-        var parts = SwiftTypeListText.SplitTopLevelParameters("value: T, transform: (T) -> U, flag: Bool");
-        Assert.Equal(3, parts.Count);
-        Assert.Equal("value: T", parts[0].Trim());
-        Assert.Equal("transform: (T) -> U", parts[1].Trim());
-        Assert.Equal("flag: Bool", parts[2].Trim());
+        Assert.Equal(expected, SwiftTypeListText.SplitTopLevelParameters(input).Select(part => part.Trim()));
     }
-
-    [Fact]
-    public void SplitTopLevelParameters_CommaInsideAngleBrackets_NotSplit()
-    {
-        var parts = SwiftTypeListText.SplitTopLevelParameters("a: Swift.Dictionary<Swift.String, Swift.Int>, b: Bool");
-        Assert.Equal(2, parts.Count);
-        Assert.Equal("a: Swift.Dictionary<Swift.String, Swift.Int>", parts[0].Trim());
-        Assert.Equal("b: Bool", parts[1].Trim());
-    }
-
-    [Fact]
-    public void SplitTopLevelParameters_CommaInsideParensAndBrackets_NotSplit()
-    {
-        var parts = SwiftTypeListText.SplitTopLevelParameters("handler: (Swift.Int, Swift.String) -> Swift.Bool, value: [Swift.Int]");
-        Assert.Equal(2, parts.Count);
-        Assert.Equal("handler: (Swift.Int, Swift.String) -> Swift.Bool", parts[0].Trim());
-        Assert.Equal("value: [Swift.Int]", parts[1].Trim());
-    }
-
-    [Fact]
-    public void SplitTopLevelParameters_CommaInsideStringLiteralDefault_NotSplit()
-    {
-        var parts = SwiftTypeListText.SplitTopLevelParameters("a: Swift.String = \"x, y\", b: Swift.Int");
-        Assert.Equal(2, parts.Count);
-        Assert.Equal("a: Swift.String = \"x, y\"", parts[0].Trim());
-        Assert.Equal("b: Swift.Int", parts[1].Trim());
-    }
-
-    [Fact]
-    public void SplitTopLevelParameters_SingleParam_ReturnsOnePart()
-    {
-        var parts = SwiftTypeListText.SplitTopLevelParameters("x: Swift.Int");
-        Assert.Single(parts);
-        Assert.Equal("x: Swift.Int", parts[0].Trim());
-    }
-
-    [Fact]
-    public void SplitTopLevelParameters_EmptyString_ReturnsSingleEmptyPart()
-    {
-        var parts = SwiftTypeListText.SplitTopLevelParameters("");
-        Assert.Single(parts);
-        Assert.Equal("", parts[0]);
-    }
-
-    // --- IndexOfTopLevelArrow: guarded return-arrow finder ---
 
     [Theory]
-    [InlineData("(Swift.Int) -> Swift.Bool", 12)] // arrow after the closing paren
-    [InlineData("-> Swift.Int", 0)]               // leading return arrow
-    [InlineData("async throws -> Swift.Int", 13)] // arrow after effects keywords
-    public void IndexOfTopLevelArrow_FindsTopLevelArrow(string input, int expected)
+    [InlineData("(Swift.Int) -> Swift.Bool", 12)]
+    [InlineData("-> Swift.Int", 0)]
+    [InlineData("async throws -> Swift.Int", 13)]
+    [InlineData("Swift.Int", -1)]
+    [InlineData("Swift.Dictionary<Swift.String, () -> Swift.Int>", -1)]
+    [InlineData("(A) -> (B) -> C", 4)]
+    public void IndexOfTopLevelArrow_FindsFirstUnnestedArrow(string input, int expected)
     {
         Assert.Equal(expected, SwiftTypeListText.IndexOfTopLevelArrow(input));
     }
 
-    [Fact]
-    public void IndexOfTopLevelArrow_NoArrow_ReturnsMinusOne()
+    [Theory]
+    [InlineData("KeyPath<Intent, Parameter>, Foo", new[] { "KeyPath<Intent, Parameter>", "Foo" })]
+    // The where-clause splitter tracks only angle brackets.
+    [InlineData("(A, B), C", new[] { "(A", "B)", "C" })]
+    public void SplitTopLevelCommas_KeepsCommasOnlyInsideAngleBrackets(string input, string[] expected)
     {
-        Assert.Equal(-1, SwiftTypeListText.IndexOfTopLevelArrow("Swift.Int"));
-    }
-
-    [Fact]
-    public void IndexOfTopLevelArrow_NestedArrowOnly_ReturnsMinusOne()
-    {
-        // The only "->" is nested inside the generic arguments — not a top-level return arrow.
-        Assert.Equal(-1, SwiftTypeListText.IndexOfTopLevelArrow("Swift.Dictionary<Swift.String, () -> Swift.Int>"));
-    }
-
-    [Fact]
-    public void IndexOfTopLevelArrow_CurriedReturn_FindsFirstTopLevelArrow()
-    {
-        // For "(A) -> (B) -> C" the first top-level arrow (index 4) is the function's own
-        // return arrow; the second arrow belongs to the returned closure type.
-        Assert.Equal(4, SwiftTypeListText.IndexOfTopLevelArrow("(A) -> (B) -> C"));
-    }
-
-    // --- SplitTopLevelCommas: the narrow angle-only where-clause splitter (intentionally unchanged) ---
-
-    [Fact]
-    public void SplitTopLevelCommas_AngleBracketDepth_KeepsConstructedGenericIntact()
-    {
-        var parts = SwiftTypeListText.SplitTopLevelCommas("KeyPath<Intent, Parameter>, Foo");
-        Assert.Equal(2, parts.Count);
-        Assert.Equal("KeyPath<Intent, Parameter>", parts[0].Trim());
-        Assert.Equal("Foo", parts[1].Trim());
-    }
-
-    [Fact]
-    public void SplitTopLevelCommas_TracksAnglesOnly_ByDesign()
-    {
-        // Documents the deliberate scope boundary: the where-clause splitter tracks ONLY angle
-        // brackets (constraint lists never carry top-level parens), so it WOULD split commas
-        // inside parentheses. That is why parameter lists use SplitTopLevelParameters instead and
-        // why the where-clause consumers were intentionally not migrated.
-        var parts = SwiftTypeListText.SplitTopLevelCommas("(A, B), C");
-        Assert.Equal(3, parts.Count);
+        Assert.Equal(expected, SwiftTypeListText.SplitTopLevelCommas(input).Select(part => part.Trim()));
     }
 }

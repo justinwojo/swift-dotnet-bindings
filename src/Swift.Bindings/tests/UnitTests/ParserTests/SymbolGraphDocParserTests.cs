@@ -22,21 +22,6 @@ public class SymbolGraphDocParserTests
     }
 
     [Fact]
-    public void ParseDocCommentLines_SingularParameter()
-    {
-        var lines = new List<string>
-        {
-            "Encodes a value.",
-            "",
-            "- Parameter value: The value to encode."
-        };
-        var result = SymbolGraphDocParser.ParseDocCommentLines(lines);
-        Assert.Equal("Encodes a value.", result.Summary);
-        Assert.Single(result.Parameters);
-        Assert.Equal("The value to encode.", result.Parameters["value"]);
-    }
-
-    [Fact]
     public void ParseDocCommentLines_PluralParameters()
     {
         var lines = new List<string>
@@ -52,32 +37,6 @@ public class SymbolGraphDocParserTests
         Assert.Equal(2, result.Parameters.Count);
         Assert.Equal("The left operand.", result.Parameters["left"]);
         Assert.Equal("The right operand.", result.Parameters["right"]);
-    }
-
-    [Fact]
-    public void ParseDocCommentLines_Returns()
-    {
-        var lines = new List<string>
-        {
-            "Gets the count.",
-            "",
-            "- Returns: The number of elements."
-        };
-        var result = SymbolGraphDocParser.ParseDocCommentLines(lines);
-        Assert.Equal("The number of elements.", result.Returns);
-    }
-
-    [Fact]
-    public void ParseDocCommentLines_Throws()
-    {
-        var lines = new List<string>
-        {
-            "Parses input.",
-            "",
-            "- Throws: `ParseError` if input is invalid."
-        };
-        var result = SymbolGraphDocParser.ParseDocCommentLines(lines);
-        Assert.Equal("`ParseError` if input is invalid.", result.Throws);
     }
 
     [Fact]
@@ -232,6 +191,7 @@ public class SymbolGraphDocParserTests
         };
         var result = SymbolGraphDocParser.ParseDocCommentLines(lines);
         Assert.Equal("Converts a value to a string.", result.Summary);
+        Assert.Single(result.Parameters);
         Assert.Equal("The value to convert.", result.Parameters["value"]);
         Assert.Equal("A string representation.", result.Returns);
         Assert.Equal("`ConversionError` on failure.", result.Throws);

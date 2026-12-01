@@ -174,11 +174,13 @@ public class CrossModuleContainerQualificationTests
     }
 
     [Fact]
-    public void Factory_ArrayOfCrossModuleExistential_QualifiesElement()
+    public void Factory_ArrayOfCrossModuleExistential_QualifiesBothParameterAndReturn()
     {
-        var publicType = ProjectPublicType(ArrayOfExistential(), ConsumingModule, isParameter: false);
+        var array = ArrayOfExistential();
+        var interfaceName = $"{OwningModule}.I{ProtocolName}";
 
-        Assert.Contains($"{OwningModule}.I{ProtocolName}", publicType);
+        Assert.Equal($"IReadOnlyList<{interfaceName}>", ProjectPublicType(array, ConsumingModule, isParameter: false));
+        Assert.Equal($"IEnumerable<{interfaceName}>", ProjectPublicType(array, ConsumingModule, isParameter: true));
     }
 
     [Fact]
@@ -188,16 +190,6 @@ public class CrossModuleContainerQualificationTests
 
         Assert.DoesNotContain($"{OwningModule}.I{ProtocolName}", publicType);
         Assert.Contains($"I{ProtocolName}", publicType);
-    }
-
-    [Fact]
-    public void Factory_ArrayOfCrossModuleExistential_QualifiesElementInParameterPosition()
-    {
-        // The setter direction takes the parameter-position projection; it must qualify identically
-        // or a property's getter and setter disagree on the element type.
-        var publicType = ProjectPublicType(ArrayOfExistential(), ConsumingModule, isParameter: true);
-
-        Assert.Contains($"{OwningModule}.I{ProtocolName}", publicType);
     }
 
     // ==================== The per-module context wires all of them ====================

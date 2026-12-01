@@ -61,22 +61,12 @@ public class BoundGenericTranslationTests
         Assert.DoesNotContain("<", csharp); // the alias is non-generic — never re-append the arg
     }
 
-    [Fact]
-    public void TryResolveSimdAliasCSharp_NonAliasBoundGeneric_ReturnsFalseAndNull()
+    [Theory]
+    [InlineData("Swift.Array", "Swift.Int")] // Non-SIMD type.
+    [InlineData("Swift.SIMD3", "Swift.Int")] // SIMD base with no mapping for Int.
+    public void TryResolveSimdAliasCSharp_WithoutAlias_ReturnsFalseAndNull(string swiftName, string element)
     {
-        var spec = BoundGeneric("Swift.Array", new NamedTypeSpec("Swift.Int"));
-
-        var resolved = BoundGenericTranslation.TryResolveSimdAliasCSharp(_typeDatabase, spec, out var csharp);
-
-        Assert.False(resolved);
-        Assert.Null(csharp);
-    }
-
-    [Fact]
-    public void TryResolveSimdAliasCSharp_SimdBaseButUnmappedElement_ReturnsFalse()
-    {
-        // Swift.SIMD3<Swift.Int> is not in the alias table (only the Float variants are).
-        var spec = BoundGeneric("Swift.SIMD3", new NamedTypeSpec("Swift.Int"));
+        var spec = BoundGeneric(swiftName, new NamedTypeSpec(element));
 
         var resolved = BoundGenericTranslation.TryResolveSimdAliasCSharp(_typeDatabase, spec, out var csharp);
 

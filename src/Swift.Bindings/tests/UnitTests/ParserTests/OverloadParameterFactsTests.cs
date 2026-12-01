@@ -21,7 +21,7 @@ namespace BindingsGeneration.Tests;
 public class OverloadParameterFactsTests
 {
     [Fact]
-    public void ParameterNames_EachOverloadTakesItsOwnNames()
+    public void EachOverloadTakesItsOwnParameterNamesAndDefaults()
     {
         var result = Parse(SwiftInterfaceFacts.Empty with
         {
@@ -31,12 +31,20 @@ public class OverloadParameterFactsTests
                 [Refined("Worker.work(_:)", "Swift.Int32")] = new() { "number" },
                 [Refined("Worker.work(_:)", "Swift.String")] = new() { "text" },
             },
-        });
+            DefaultParameterValues = new Dictionary<string, List<string>>
+            {
+                ["Worker.work(_:)"] = new() { "\"text\"" },
+                [Refined("Worker.work(_:)", "Swift.Int32")] = new() { "7" },
+                [Refined("Worker.work(_:)", "Swift.String")] = new() { "\"text\"" },
+            },
+        }, hasDefaultArg: true);
 
         Assert.Equal("number", Overload(result, "Swift.Int32").CSSignature[1].PrivateName);
         Assert.Equal("text", Overload(result, "Swift.String").CSSignature[1].PrivateName);
         // An overload the producer recorded no refinement for keeps the label-only entry.
         Assert.Equal("last", Overload(result, "Swift.Bool").CSSignature[1].PrivateName);
+        Assert.Equal("7", Overload(result, "Swift.Int32").CSSignature[1].SwiftDefaultExpression);
+        Assert.Equal("\"text\"", Overload(result, "Swift.String").CSSignature[1].SwiftDefaultExpression);
     }
 
     [Fact]
@@ -79,23 +87,6 @@ public class OverloadParameterFactsTests
 
         Assert.Equal("number", FreeFunction(result, "Swift.Int32").CSSignature[1].PrivateName);
         Assert.Equal("text", FreeFunction(result, "Swift.String").CSSignature[1].PrivateName);
-    }
-
-    [Fact]
-    public void DefaultValues_EachOverloadTakesItsOwnDefault()
-    {
-        var result = Parse(SwiftInterfaceFacts.Empty with
-        {
-            DefaultParameterValues = new Dictionary<string, List<string>>
-            {
-                ["Worker.work(_:)"] = new() { "\"text\"" },
-                [Refined("Worker.work(_:)", "Swift.Int32")] = new() { "7" },
-                [Refined("Worker.work(_:)", "Swift.String")] = new() { "\"text\"" },
-            },
-        }, hasDefaultArg: true);
-
-        Assert.Equal("7", Overload(result, "Swift.Int32").CSSignature[1].SwiftDefaultExpression);
-        Assert.Equal("\"text\"", Overload(result, "Swift.String").CSSignature[1].SwiftDefaultExpression);
     }
 
     [SkippableFact]

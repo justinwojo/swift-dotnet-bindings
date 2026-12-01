@@ -16,15 +16,16 @@ namespace BindingsGeneration.Tests;
 /// <summary>
 /// Unit coverage for <see cref="SwiftSyntaxInterfaceFactsProducer"/>, the sole
 /// interface-facts producer.
-/// Each test shells out to the SwiftInterfaceParser host binary and asserts the
-/// fact it extracts from a hand-written .swiftinterface.
+/// These tests exercise the SwiftInterfaceParser host binary on hand-written
+/// interfaces. Compatible declarations share a parsed input.
 /// <para/>
 /// SKIP BEHAVIOR: when the host binary isn't built, every test is skipped instead of
 /// failing — <c>dotnet test</c> is a no-op in environments without a Swift toolchain.
 /// CI runs <c>nuke compile</c> first, which produces the binary; local devs hit a
 /// <c>Skip</c> reason telling them how to fix it.
 /// </summary>
-public class SwiftSyntaxInterfaceFactsProducerTests
+public class SwiftSyntaxInterfaceFactsProducerTests(SwiftSyntaxInterfaceFactsProducerTests.CompatibleInterfaces interfaces)
+    : IClassFixture<SwiftSyntaxInterfaceFactsProducerTests.CompatibleInterfaces>
 {
     [SkippableTheory]
     [InlineData(".")]
@@ -1364,55 +1365,39 @@ public class SwiftSyntaxInterfaceFactsProducerTests
     [SkippableFact]
     public void FreeFunction_TypedThrows_KeyedByPrintedName_PreservesQualifiedErrorType()
     {
-        var errors = ProduceTypedThrows(
-            "import Swift\n" +
-            "public func parseNumber(_ s: Swift.String) throws(SwiftBindingsTestLib.ParseError) -> Swift.Int\n",
-            out var path);
-        try
-        {
-            Assert.True(errors.TryGetValue("parseNumber(_:)", out var errorType),
-                "A free function with typed throws keys by its bare printed name.");
-            // The fully-qualified error type spelling is preserved verbatim — not stripped to `ParseError`.
-            Assert.Equal("SwiftBindingsTestLib.ParseError", errorType);
-        }
-        finally { File.Delete(path); }
+        var result = interfaces.TypedThrows;
+        Assert.Contains(InterfaceFactKind.TypedThrowsErrors, result.CoveredFacts);
+        var errors = result.Facts.TypedThrowsErrors;
+        Assert.NotNull(errors);
+        Assert.True(errors.TryGetValue("parseNumber(_:)", out var errorType),
+            "A free function with typed throws keys by its bare printed name.");
+        // The fully-qualified error type spelling is preserved verbatim — not stripped to `ParseError`.
+        Assert.Equal("SwiftBindingsTestLib.ParseError", errorType);
     }
 
     [SkippableFact]
     public void InstanceMethod_TypedThrows_KeyedByTypeDotPrintedName()
     {
-        var errors = ProduceTypedThrows(
-            "import Swift\n" +
-            "public class TypedThrowingParser {\n" +
-            "  public func parse(_ s: Swift.String) throws(SwiftBindingsTestLib.ParseError) -> Swift.Int\n" +
-            "}\n",
-            out var path);
-        try
-        {
-            Assert.True(errors.TryGetValue("TypedThrowingParser.parse(_:)", out var errorType),
-                "An instance method keys by the enclosing type's simple name + printed name.");
-            Assert.Equal("SwiftBindingsTestLib.ParseError", errorType);
-        }
-        finally { File.Delete(path); }
+        var result = interfaces.TypedThrows;
+        Assert.Contains(InterfaceFactKind.TypedThrowsErrors, result.CoveredFacts);
+        var errors = result.Facts.TypedThrowsErrors;
+        Assert.NotNull(errors);
+        Assert.True(errors.TryGetValue("TypedThrowingParser.parse(_:)", out var errorType),
+            "An instance method keys by the enclosing type's simple name + printed name.");
+        Assert.Equal("SwiftBindingsTestLib.ParseError", errorType);
     }
 
     [SkippableFact]
     public void ExtensionMethod_TypedThrows_KeyedBySimpleExtendedTypeName()
     {
-        var errors = ProduceTypedThrows(
-            "import Swift\n" +
-            "extension SwiftBindingsTestLib.NumberBox {\n" +
-            "  public func validate(_ x: Swift.Int) throws(SwiftBindingsTestLib.ParseError)\n" +
-            "}\n",
-            out var path);
-        try
-        {
-            // The module prefix is removed while nested owner components are preserved.
-            Assert.True(errors.TryGetValue("NumberBox.validate(_:)", out var errorType),
-                "An extension member keys by the extended type's simple (last-component) name.");
-            Assert.Equal("SwiftBindingsTestLib.ParseError", errorType);
-        }
-        finally { File.Delete(path); }
+        var result = interfaces.TypedThrows;
+        Assert.Contains(InterfaceFactKind.TypedThrowsErrors, result.CoveredFacts);
+        var errors = result.Facts.TypedThrowsErrors;
+        Assert.NotNull(errors);
+        // The module prefix is removed while nested owner components are preserved.
+        Assert.True(errors.TryGetValue("NumberBox.validate(_:)", out var errorType),
+            "An extension member keys by the extended type's simple (last-component) name.");
+        Assert.Equal("SwiftBindingsTestLib.ParseError", errorType);
     }
 
     [SkippableFact]
@@ -1440,19 +1425,12 @@ public class SwiftSyntaxInterfaceFactsProducerTests
     [SkippableFact]
     public void MultipleTypedThrowingMethods_AreAllExtracted()
     {
-        var errors = ProduceTypedThrows(
-            "import Swift\n" +
-            "public enum Codec {\n" +
-            "  public func encode(_ s: Swift.String) throws(SwiftBindingsTestLib.EncodeError) -> Swift.Int\n" +
-            "  public func decode(_ n: Swift.Int) throws(SwiftBindingsTestLib.DecodeError) -> Swift.String\n" +
-            "}\n",
-            out var path);
-        try
-        {
-            Assert.Equal("SwiftBindingsTestLib.EncodeError", Assert.Contains("Codec.encode(_:)", errors));
-            Assert.Equal("SwiftBindingsTestLib.DecodeError", Assert.Contains("Codec.decode(_:)", errors));
-        }
-        finally { File.Delete(path); }
+        var result = interfaces.TypedThrows;
+        Assert.Contains(InterfaceFactKind.TypedThrowsErrors, result.CoveredFacts);
+        var errors = result.Facts.TypedThrowsErrors;
+        Assert.NotNull(errors);
+        Assert.Equal("SwiftBindingsTestLib.EncodeError", Assert.Contains("Codec.encode(_:)", errors));
+        Assert.Equal("SwiftBindingsTestLib.DecodeError", Assert.Contains("Codec.decode(_:)", errors));
     }
 
     // The four guards below re-home the structural-immunity coverage that the deleted
@@ -1522,21 +1500,12 @@ public class SwiftSyntaxInterfaceFactsProducerTests
     {
         // A signature split across lines, and an `async throws(T)` extension member, both
         // key — the structured walker is neither line- nor async-sensitive for extraction.
-        var errors = ProduceTypedThrows(
-            "import Swift\n" +
-            "public func transform(\n" +
-            "  _ input: Swift.String\n" +
-            ") throws(SwiftBindingsTestLib.ParseError) -> Swift.Int\n" +
-            "extension SwiftBindingsTestLib.NumberBox {\n" +
-            "  public func validateAsync(_ x: Swift.Int) async throws(SwiftBindingsTestLib.ParseError) -> Swift.Int\n" +
-            "}\n",
-            out var path);
-        try
-        {
-            Assert.Equal("SwiftBindingsTestLib.ParseError", Assert.Contains("transform(_:)", errors));
-            Assert.Equal("SwiftBindingsTestLib.ParseError", Assert.Contains("NumberBox.validateAsync(_:)", errors));
-        }
-        finally { File.Delete(path); }
+        var result = interfaces.TypedThrows;
+        Assert.Contains(InterfaceFactKind.TypedThrowsErrors, result.CoveredFacts);
+        var errors = result.Facts.TypedThrowsErrors;
+        Assert.NotNull(errors);
+        Assert.Equal("SwiftBindingsTestLib.ParseError", Assert.Contains("transform(_:)", errors));
+        Assert.Equal("SwiftBindingsTestLib.ParseError", Assert.Contains("NumberBox.validateAsync(_:)", errors));
     }
 
     #endregion
@@ -1560,60 +1529,24 @@ public class SwiftSyntaxInterfaceFactsProducerTests
     [SkippableFact]
     public void AsyncAccessors_ExtractedWithFullyQualifiedKeys()
     {
-        var binaryPath = ResolveBinaryOrSkip(nameof(AsyncAccessors_ExtractedWithFullyQualifiedKeys));
-        var path = WriteTempFile(
-            "import Swift\n" +
-            "public class Analyzer {\n" +
-            "  public var subjects: Swift.Int32 {\n" +
-            "    get async\n" +
-            "  }\n" +
-            "  public var plain: Swift.Int32 {\n" +
-            "    get\n" +
-            "  }\n" +
-            "  public var checked: Swift.Int32 {\n" +
-            "    get throws\n" +
-            "  }\n" +
-            "  public struct Subject {\n" +
-            "    public var image: Swift.String {\n" +
-            "      get async throws\n" +
-            "    }\n" +
-            "  }\n" +
-            "}\n" +
-            "extension TestModule.Analyzer {\n" +
-            "  public var extended: Swift.String {\n" +
-            "    get async\n" +
-            "  }\n" +
-            "}\n" +
-            "extension TestModule.Analyzer.Subject {\n" +
-            "  public var extra: Swift.String {\n" +
-            "    get async\n" +
-            "  }\n" +
-            "}\n" +
-            "public var topLevelAsync: Swift.Int32 {\n" +
-            "  get async\n" +
-            "}\n");
-        try
-        {
-            var result = new SwiftSyntaxInterfaceFactsProducer(binaryPath).Produce(path, NullLogger.Instance);
-            Assert.Contains(InterfaceFactKind.AsyncAccessorMembers, result.CoveredFacts);
+        var result = interfaces.AsyncAccessors;
+        Assert.Contains(InterfaceFactKind.AsyncAccessorMembers, result.CoveredFacts);
 
-            var members = result.Facts.AsyncAccessorMembers;
-            Assert.NotNull(members);
+        var members = result.Facts.AsyncAccessorMembers;
+        Assert.NotNull(members);
 
-            Assert.Contains("Analyzer.subjects", members!);
-            Assert.Contains("Analyzer.Subject.image", members!);
-            Assert.Contains("Analyzer.extended", members!);
-            Assert.Contains("topLevelAsync", members!);
+        Assert.Contains("Analyzer.subjects", members!);
+        Assert.Contains("Analyzer.Subject.image", members!);
+        Assert.Contains("Analyzer.extended", members!);
+        Assert.Contains("topLevelAsync", members!);
 
-            // Only the module segment comes off the extension target: a last-dot reading
-            // would key this "Subject.extra", which no BuildTypeQualifiedPath ever produces.
-            Assert.Contains("Analyzer.Subject.extra", members!);
-            Assert.DoesNotContain("Subject.extra", members!);
+        // Only the module segment comes off the extension target: a last-dot reading
+        // would key this "Subject.extra", which no BuildTypeQualifiedPath ever produces.
+        Assert.Contains("Analyzer.Subject.extra", members!);
+        Assert.DoesNotContain("Subject.extra", members!);
 
-            Assert.DoesNotContain("Analyzer.plain", members!);
-            Assert.DoesNotContain("Analyzer.checked", members!);
-        }
-        finally { File.Delete(path); }
+        Assert.DoesNotContain("Analyzer.plain", members!);
+        Assert.DoesNotContain("Analyzer.checked", members!);
     }
 
     /// <summary>
@@ -1627,38 +1560,15 @@ public class SwiftSyntaxInterfaceFactsProducerTests
     [SkippableFact]
     public void AsyncAccessors_SeparateStaticAndEscapedNamespaces()
     {
-        var binaryPath = ResolveBinaryOrSkip(nameof(AsyncAccessors_SeparateStaticAndEscapedNamespaces));
-        var path = WriteTempFile(
-            "import Swift\n" +
-            "public struct Holder {\n" +
-            "  public static var value: Swift.Int32 {\n" +
-            "    get async\n" +
-            "  }\n" +
-            "  public var value: Swift.Int32 {\n" +
-            "    get\n" +
-            "  }\n" +
-            "  public var `switch`: Swift.Int32 {\n" +
-            "    get async\n" +
-            "  }\n" +
-            "}\n" +
-            "public struct `class` {\n" +
-            "  public var thing: Swift.Int32 {\n" +
-            "    get async\n" +
-            "  }\n" +
-            "}\n");
-        try
-        {
-            var result = new SwiftSyntaxInterfaceFactsProducer(binaryPath).Produce(path, NullLogger.Instance);
-            var members = result.Facts.AsyncAccessorMembers;
-            Assert.NotNull(members);
+        var result = interfaces.AsyncAccessors;
+        var members = result.Facts.AsyncAccessorMembers;
+        Assert.NotNull(members);
 
-            Assert.Contains("static Holder.value", members!);
-            Assert.DoesNotContain("Holder.value", members!);
+        Assert.Contains("static Holder.value", members!);
+        Assert.DoesNotContain("Holder.value", members!);
 
-            Assert.Contains("Holder.switch", members!);
-            Assert.Contains("class.thing", members!);
-        }
-        finally { File.Delete(path); }
+        Assert.Contains("Holder.switch", members!);
+        Assert.Contains("class.thing", members!);
     }
 
     /// <summary>
@@ -1671,57 +1581,136 @@ public class SwiftSyntaxInterfaceFactsProducerTests
     [SkippableFact]
     public void AsyncAccessors_SubscriptKeys()
     {
-        var binaryPath = ResolveBinaryOrSkip(nameof(AsyncAccessors_SubscriptKeys));
-        var path = WriteTempFile(
-            "import Swift\n" +
-            "public struct Table {\n" +
-            "  public subscript(index: Swift.Int32) -> Swift.Int32 {\n" +
-            "    get async\n" +
-            "  }\n" +
-            "  public subscript(named name: Swift.String) -> Swift.Int32 {\n" +
-            "    get async throws\n" +
-            "  }\n" +
-            "  public static subscript(_ index: Swift.Int32) -> Swift.Int32 {\n" +
-            "    get async\n" +
-            "  }\n" +
-            "  public subscript(row: Swift.Int32, column: Swift.Int32) -> Swift.Int32 {\n" +
-            "    get\n" +
-            "    set\n" +
-            "  }\n" +
-            "  public struct Row {\n" +
-            "    public subscript(index: Swift.Int32) -> Swift.Int32 {\n" +
-            "      get async\n" +
-            "    }\n" +
-            "  }\n" +
-            "}\n" +
-            "public protocol Source {\n" +
-            "  subscript(offset: Swift.Int32) -> Swift.Int32 { get async }\n" +
-            "}\n" +
-            "extension Table {\n" +
-            "  public subscript(at a: Swift.Int32, and b: Swift.Int32) -> Swift.Int32 {\n" +
-            "    get async\n" +
-            "  }\n" +
-            "}\n");
-        try
-        {
-            var result = new SwiftSyntaxInterfaceFactsProducer(binaryPath).Produce(path, NullLogger.Instance);
-            var members = result.Facts.AsyncAccessorMembers;
-            Assert.NotNull(members);
+        var result = interfaces.AsyncAccessors;
+        var members = result.Facts.AsyncAccessorMembers;
+        Assert.NotNull(members);
 
-            Assert.Contains("Table.subscript(_:)", members!);
-            Assert.Contains("Table.subscript(named:)", members!);
-            Assert.Contains("static Table.subscript(_:)", members!);
-            Assert.Contains("Table.Row.subscript(_:)", members!);
-            Assert.Contains("Source.subscript(_:)", members!);
-            Assert.Contains("Table.subscript(at:and:)", members!);
+        Assert.Contains("Table.subscript(_:)", members!);
+        Assert.Contains("Table.subscript(named:)", members!);
+        Assert.Contains("static Table.subscript(_:)", members!);
+        Assert.Contains("Table.Row.subscript(_:)", members!);
+        Assert.Contains("Source.subscript(_:)", members!);
+        Assert.Contains("Table.subscript(at:and:)", members!);
 
-            Assert.DoesNotContain("Table.subscript(_:_:)", members!);
-            Assert.DoesNotContain("Table.subscript(index:)", members!);
-        }
-        finally { File.Delete(path); }
+        Assert.DoesNotContain("Table.subscript(_:_:)", members!);
+        Assert.DoesNotContain("Table.subscript(index:)", members!);
     }
 
     #endregion
+
+    public sealed class CompatibleInterfaces
+    {
+        private readonly Lazy<ProducerResult> _typedThrows = new(() => Parse("""
+            import Swift
+            public func parseNumber(_ s: Swift.String) throws(SwiftBindingsTestLib.ParseError) -> Swift.Int
+            public class TypedThrowingParser {
+              public func parse(_ s: Swift.String) throws(SwiftBindingsTestLib.ParseError) -> Swift.Int
+            }
+            public enum Codec {
+              public func encode(_ s: Swift.String) throws(SwiftBindingsTestLib.EncodeError) -> Swift.Int
+              public func decode(_ n: Swift.Int) throws(SwiftBindingsTestLib.DecodeError) -> Swift.String
+            }
+            public func transform(
+              _ input: Swift.String
+            ) throws(SwiftBindingsTestLib.ParseError) -> Swift.Int
+            extension SwiftBindingsTestLib.NumberBox {
+              public func validate(_ x: Swift.Int) throws(SwiftBindingsTestLib.ParseError)
+              public func validateAsync(_ x: Swift.Int) async throws(SwiftBindingsTestLib.ParseError) -> Swift.Int
+            }
+            """, nameof(TypedThrows)));
+
+        internal ProducerResult TypedThrows => _typedThrows.Value;
+
+        private readonly Lazy<ProducerResult> _asyncAccessors = new(() => Parse("""
+            import Swift
+            public class Analyzer {
+              public var subjects: Swift.Int32 {
+                get async
+              }
+              public var plain: Swift.Int32 {
+                get
+              }
+              public var checked: Swift.Int32 {
+                get throws
+              }
+              public struct Subject {
+                public var image: Swift.String {
+                  get async throws
+                }
+              }
+            }
+            extension TestModule.Analyzer {
+              public var extended: Swift.String {
+                get async
+              }
+            }
+            extension TestModule.Analyzer.Subject {
+              public var extra: Swift.String {
+                get async
+              }
+            }
+            public var topLevelAsync: Swift.Int32 {
+              get async
+            }
+            public struct Holder {
+              public static var value: Swift.Int32 {
+                get async
+              }
+              public var value: Swift.Int32 {
+                get
+              }
+              public var `switch`: Swift.Int32 {
+                get async
+              }
+            }
+            public struct `class` {
+              public var thing: Swift.Int32 {
+                get async
+              }
+            }
+            public struct Table {
+              public subscript(index: Swift.Int32) -> Swift.Int32 {
+                get async
+              }
+              public subscript(named name: Swift.String) -> Swift.Int32 {
+                get async throws
+              }
+              public static subscript(_ index: Swift.Int32) -> Swift.Int32 {
+                get async
+              }
+              public subscript(row: Swift.Int32, column: Swift.Int32) -> Swift.Int32 {
+                get
+                set
+              }
+              public struct Row {
+                public subscript(index: Swift.Int32) -> Swift.Int32 {
+                  get async
+                }
+              }
+            }
+            public protocol Source {
+              subscript(offset: Swift.Int32) -> Swift.Int32 { get async }
+            }
+            extension Table {
+              public subscript(at a: Swift.Int32, and b: Swift.Int32) -> Swift.Int32 {
+                get async
+              }
+            }
+            """, nameof(AsyncAccessors)));
+
+        internal ProducerResult AsyncAccessors => _asyncAccessors.Value;
+
+        private static ProducerResult Parse(string source, string label)
+        {
+            var binaryPath = ResolveBinaryOrSkip(label);
+            var path = WriteTempFile(source);
+            try
+            {
+                return new SwiftSyntaxInterfaceFactsProducer(binaryPath).Produce(path, NullLogger.Instance);
+            }
+            finally { File.Delete(path); }
+        }
+    }
 
     #region Helpers
 

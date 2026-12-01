@@ -332,15 +332,15 @@ namespace BindingsGeneration.Tests
             var slices = ParsePlistString(ImagePipelineStylePlist);
             Assert.Equal(2, slices.Count);
 
-            var sim = slices.First(s => s.SupportedPlatformVariant == "simulator");
+            var sim = Assert.Single(slices, s => s.LibraryIdentifier == "ios-arm64_x86_64-simulator");
+            Assert.Equal("simulator", sim.SupportedPlatformVariant);
             Assert.Equal("ImagePipeline.framework/ImagePipeline", sim.BinaryPath);
-            Assert.Equal("ios-arm64_x86_64-simulator", sim.LibraryIdentifier);
             Assert.Equal("ImagePipeline.framework", sim.LibraryPath);
             Assert.Equal(new[] { "arm64", "x86_64" }, sim.SupportedArchitectures);
             Assert.Equal("ios", sim.SupportedPlatform);
 
-            var device = slices.First(s => s.SupportedPlatformVariant == null);
-            Assert.Equal("ios-arm64", device.LibraryIdentifier);
+            var device = Assert.Single(slices, s => s.LibraryIdentifier == "ios-arm64");
+            Assert.Null(device.SupportedPlatformVariant);
             Assert.Single(device.SupportedArchitectures);
         }
 
@@ -358,29 +358,8 @@ namespace BindingsGeneration.Tests
         {
             var slices = ParsePlistString(VectorAnimationStylePlist);
             Assert.Equal(8, slices.Count);
-        }
 
-        [Fact]
-        public void ParsePlist_DeviceSlice_NullVariant()
-        {
-            var slices = ParsePlistString(ImagePipelineStylePlist);
-            var device = slices.First(s => s.LibraryIdentifier == "ios-arm64");
-            Assert.Null(device.SupportedPlatformVariant);
-        }
-
-        [Fact]
-        public void ParsePlist_SimulatorSlice_HasSimulatorVariant()
-        {
-            var slices = ParsePlistString(ImagePipelineStylePlist);
-            var sim = slices.First(s => s.LibraryIdentifier == "ios-arm64_x86_64-simulator");
-            Assert.Equal("simulator", sim.SupportedPlatformVariant);
-        }
-
-        [Fact]
-        public void ParsePlist_MaccatalystSlice_HasMaccatalystVariant()
-        {
-            var slices = ParsePlistString(VectorAnimationStylePlist);
-            var catalyst = slices.First(s => s.LibraryIdentifier == "ios-arm64_x86_64-maccatalyst");
+            var catalyst = Assert.Single(slices, s => s.LibraryIdentifier == "ios-arm64_x86_64-maccatalyst");
             Assert.Equal("maccatalyst", catalyst.SupportedPlatformVariant);
         }
 
@@ -701,6 +680,8 @@ namespace BindingsGeneration.Tests
                 XCFrameworkPlatformTarget.Simulator, NullLogger.Instance, runner);
 
             Assert.Equal("TestLib", result.ModuleName);
+            Assert.EndsWith("arm64-apple-ios-simulator.abi.json", result.AbiJsonPath);
+            Assert.True(File.Exists(result.AbiJsonPath));
         }
 
         [Fact]
@@ -847,27 +828,6 @@ namespace BindingsGeneration.Tests
     public class XCFrameworkAbiJsonTests
     {
         [Fact]
-        public void Resolve_AbiJsonExists_Found()
-        {
-            using var fixture = new XCFrameworkFixture();
-            fixture.WriteInfoPlist(XCFrameworkModuleDiscoveryTests.MakeSimplePlist("Lib"));
-            var sliceDir = fixture.CreateSlice("ios-arm64-simulator", "Lib.framework", "Lib.framework/Lib");
-            var moduleDir = fixture.CreateSwiftModule(sliceDir, "Lib.framework", "Lib");
-            fixture.CreateAbiJson(moduleDir, "arm64-apple-ios-simulator");
-            fixture.CreateTbd(moduleDir, "Lib");
-
-            var runner = new MockCommandRunner();
-            runner.SetResponse("file", 0, "dynamically linked shared library");
-
-            var result = XCFrameworkResolver.Resolve(
-                fixture.RootPath, fixture.OutputPath,
-                XCFrameworkPlatformTarget.Simulator, NullLogger.Instance, runner);
-
-            Assert.EndsWith("arm64-apple-ios-simulator.abi.json", result.AbiJsonPath);
-            Assert.True(File.Exists(result.AbiJsonPath));
-        }
-
-        [Fact]
         public void Resolve_X86OnlySimSlice_SelectsX86AbiJson()
         {
             using var fixture = new XCFrameworkFixture();
@@ -998,29 +958,6 @@ namespace BindingsGeneration.Tests
     public class XCFrameworkTbdTests
     {
         [Fact]
-        public void Resolve_TbdExistsInSwiftModule_UsedDirectly()
-        {
-            using var fixture = new XCFrameworkFixture();
-            fixture.WriteInfoPlist(XCFrameworkModuleDiscoveryTests.MakeSimplePlist("Lib"));
-            var sliceDir = fixture.CreateSlice("ios-arm64-simulator", "Lib.framework", "Lib.framework/Lib");
-            var moduleDir = fixture.CreateSwiftModule(sliceDir, "Lib.framework", "Lib");
-            fixture.CreateAbiJson(moduleDir, "arm64-apple-ios-simulator");
-            fixture.CreateTbd(moduleDir, "Lib");
-
-            var runner = new MockCommandRunner();
-            runner.SetResponse("file", 0, "dynamically linked shared library");
-
-            var result = XCFrameworkResolver.Resolve(
-                fixture.RootPath, fixture.OutputPath,
-                XCFrameworkPlatformTarget.Simulator, NullLogger.Instance, runner);
-
-            Assert.EndsWith(".tbd", result.TbdPath);
-            Assert.Contains("Lib.tbd", result.TbdPath);
-            // tapi should NOT have been invoked
-            Assert.DoesNotContain(runner.Invocations, i => i.Arguments.Contains("tapi"));
-        }
-
-        [Fact]
         public void Resolve_MultipleTbds_PicksOrdinalFirst_Deterministically_AndRecordsDegradation()
         {
             // Finding 50: the previous unsorted Directory.GetFiles()[0] could pick a different
@@ -1073,9 +1010,12 @@ namespace BindingsGeneration.Tests
             runner.SetResponse("file", 0, "dynamically linked shared library");
 
             InputResolutionReport.Reset();
-            XCFrameworkResolver.Resolve(
+            var result = XCFrameworkResolver.Resolve(
                 fixture.RootPath, fixture.OutputPath,
                 XCFrameworkPlatformTarget.Simulator, NullLogger.Instance, runner);
+
+            Assert.Equal(Path.Combine(moduleDir, "Lib.tbd"), result.TbdPath);
+            Assert.DoesNotContain(runner.Invocations, i => i.Arguments.Contains("tapi"));
 
             var tbdDecisions = InputResolutionReport.Decisions
                 .Where(d => d.Category == InputResolutionCategory.Tbd)
@@ -1438,7 +1378,7 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
-        public void ResolveSiblingFrameworkSearchPaths_FindsSiblingXCFrameworks()
+        public void ResolveSiblingFrameworkSearchPaths_ExcludesSelfAndFindsSibling()
         {
             // Create a parent dir with two sibling xcframeworks
             var tempDir = Path.Combine(Path.GetTempPath(), $"sibling_test_{Guid.NewGuid():N}");
@@ -1451,6 +1391,9 @@ namespace BindingsGeneration.Tests
                 Directory.CreateDirectory(mainXcfw);
                 WriteSiblingPlist(mainXcfw, "Main");
 
+                Assert.Empty(XCFrameworkResolver.ResolveSiblingFrameworkSearchPaths(
+                    mainXcfw, XCFrameworkPlatformTarget.Simulator, NullLogger.Instance));
+
                 // Sibling framework
                 var siblingXcfw = Path.Combine(tempDir, "Sibling.xcframework");
                 Directory.CreateDirectory(siblingXcfw);
@@ -1462,28 +1405,6 @@ namespace BindingsGeneration.Tests
                 Assert.Single(paths);
                 Assert.Contains("Sibling.xcframework", paths[0]);
                 Assert.Contains("ios-arm64-simulator", paths[0]);
-            }
-            finally
-            {
-                Directory.Delete(tempDir, true);
-            }
-        }
-
-        [Fact]
-        public void ResolveSiblingFrameworkSearchPaths_ExcludesSelf()
-        {
-            var tempDir = Path.Combine(Path.GetTempPath(), $"sibling_self_test_{Guid.NewGuid():N}");
-            try
-            {
-                Directory.CreateDirectory(tempDir);
-                var mainXcfw = Path.Combine(tempDir, "Main.xcframework");
-                Directory.CreateDirectory(mainXcfw);
-                WriteSiblingPlist(mainXcfw, "Main");
-
-                var paths = XCFrameworkResolver.ResolveSiblingFrameworkSearchPaths(
-                    mainXcfw, XCFrameworkPlatformTarget.Simulator, NullLogger.Instance);
-
-                Assert.Empty(paths);
             }
             finally
             {
@@ -2329,7 +2250,7 @@ namespace BindingsGeneration.Tests
         private static readonly ILogger Logger = NullLogger.Instance;
 
         [Fact]
-        public void ExplicitPaths_NoSiblings_PreservedAndFullPathed()
+        public void ExplicitPaths_NoSiblings_NullOrUniqueFullPaths()
         {
             var root = CreateTempDir();
             try
@@ -2337,52 +2258,19 @@ namespace BindingsGeneration.Tests
                 // A primary whose parent dir has no other *.xcframework -> no siblings.
                 var primary = Path.Combine(root, "Primary.xcframework");
                 Directory.CreateDirectory(primary);
+                Assert.Null(XCFrameworkResolver.MergeWrapperDependencySearchPaths(
+                    null, primary, XCFrameworkPlatformTarget.Simulator, Logger));
+
                 var dep = CreateTempDir();
                 try
                 {
+                    var relativeDep = Path.GetRelativePath(Directory.GetCurrentDirectory(), dep);
                     var merged = XCFrameworkResolver.MergeWrapperDependencySearchPaths(
-                        new[] { dep }, primary, XCFrameworkPlatformTarget.Simulator, Logger);
+                        new[] { relativeDep, relativeDep }, primary, XCFrameworkPlatformTarget.Simulator, Logger);
 
                     Assert.NotNull(merged);
                     Assert.Single(merged!);
                     Assert.Equal(Path.GetFullPath(dep), merged![0]);
-                }
-                finally { Directory.Delete(dep, true); }
-            }
-            finally { Directory.Delete(root, true); }
-        }
-
-        [Fact]
-        public void NoExplicit_NoSiblings_ReturnsNull()
-        {
-            // Null preserves the historical "no additional -F" behavior for the common case.
-            var root = CreateTempDir();
-            try
-            {
-                var primary = Path.Combine(root, "Primary.xcframework");
-                Directory.CreateDirectory(primary);
-                var merged = XCFrameworkResolver.MergeWrapperDependencySearchPaths(
-                    null, primary, XCFrameworkPlatformTarget.Simulator, Logger);
-                Assert.Null(merged);
-            }
-            finally { Directory.Delete(root, true); }
-        }
-
-        [Fact]
-        public void DuplicateExplicitPaths_Deduped()
-        {
-            var root = CreateTempDir();
-            try
-            {
-                var primary = Path.Combine(root, "Primary.xcframework");
-                Directory.CreateDirectory(primary);
-                var dep = CreateTempDir();
-                try
-                {
-                    var merged = XCFrameworkResolver.MergeWrapperDependencySearchPaths(
-                        new[] { dep, dep }, primary, XCFrameworkPlatformTarget.Simulator, Logger);
-                    Assert.NotNull(merged);
-                    Assert.Single(merged!);
                 }
                 finally { Directory.Delete(dep, true); }
             }

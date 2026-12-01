@@ -114,98 +114,30 @@ public class SwiftDefaultValueMapperTests
 
     #endregion
 
-    #region Bool literals
-
     [Fact]
-    public void True_ReturnsTrue()
+    public void BoolLiteral_KeepsItsSpelling()
     {
-        var result = SwiftDefaultValueMapper.TryMapToCSharpDefault("true", MakeNamedType("Swift.Bool"), new EmptyTypeDatabase());
-        Assert.Equal("true", result);
+        AssertLiteralMappings("Swift.Bool", ("true", "true"), ("false", "false"));
     }
 
     [Fact]
-    public void False_ReturnsFalse()
+    public void IntegerLiteral_PreservesSignAndRemovesSeparators()
     {
-        var result = SwiftDefaultValueMapper.TryMapToCSharpDefault("false", MakeNamedType("Swift.Bool"), new EmptyTypeDatabase());
-        Assert.Equal("false", result);
-    }
-
-    #endregion
-
-    #region Integer literals
-
-    [Fact]
-    public void PositiveInt_ReturnsSame()
-    {
-        var result = SwiftDefaultValueMapper.TryMapToCSharpDefault("10", MakeNamedType("Swift.Int"), new EmptyTypeDatabase());
-        Assert.Equal("10", result);
+        AssertLiteralMappings("Swift.Int", ("10", "10"), ("0", "0"), ("-1", "-1"), ("1_000_000", "1000000"));
     }
 
     [Fact]
-    public void Zero_ReturnsSame()
+    public void FloatingPointLiteral_AddsTheFloatSuffixAndRemovesSeparators()
     {
-        var result = SwiftDefaultValueMapper.TryMapToCSharpDefault("0", MakeNamedType("Swift.Int"), new EmptyTypeDatabase());
-        Assert.Equal("0", result);
+        AssertLiteralMappings("Swift.Double", ("0.02", "0.02"), ("1_000.5", "1000.5"));
+        AssertLiteralMappings("Swift.Float", ("0.8", "0.8f"));
     }
 
     [Fact]
-    public void NegativeInt_ReturnsSame()
+    public void StringLiteral_KeepsTheQuotedValue()
     {
-        var result = SwiftDefaultValueMapper.TryMapToCSharpDefault("-1", MakeNamedType("Swift.Int"), new EmptyTypeDatabase());
-        Assert.Equal("-1", result);
+        AssertLiteralMappings("Swift.String", ("\"Hello\"", "\"Hello\""), ("\"\"", "\"\""));
     }
-
-    [Fact]
-    public void UnderscoreInt_StripsUnderscores()
-    {
-        var result = SwiftDefaultValueMapper.TryMapToCSharpDefault("1_000_000", MakeNamedType("Swift.Int"), new EmptyTypeDatabase());
-        Assert.Equal("1000000", result);
-    }
-
-    #endregion
-
-    #region Float literals
-
-    [Fact]
-    public void Double_ReturnsSame()
-    {
-        var result = SwiftDefaultValueMapper.TryMapToCSharpDefault("0.02", MakeNamedType("Swift.Double"), new EmptyTypeDatabase());
-        Assert.Equal("0.02", result);
-    }
-
-    [Fact]
-    public void Float_AddsFSuffix()
-    {
-        var result = SwiftDefaultValueMapper.TryMapToCSharpDefault("0.8", MakeNamedType("Swift.Float"), new EmptyTypeDatabase());
-        Assert.Equal("0.8f", result);
-    }
-
-    [Fact]
-    public void Float_UnderscoreStripped()
-    {
-        var result = SwiftDefaultValueMapper.TryMapToCSharpDefault("1_000.5", MakeNamedType("Swift.Double"), new EmptyTypeDatabase());
-        Assert.Equal("1000.5", result);
-    }
-
-    #endregion
-
-    #region String literals
-
-    [Fact]
-    public void String_ReturnsSame()
-    {
-        var result = SwiftDefaultValueMapper.TryMapToCSharpDefault("\"Hello\"", MakeNamedType("Swift.String"), new EmptyTypeDatabase());
-        Assert.Equal("\"Hello\"", result);
-    }
-
-    [Fact]
-    public void EmptyString_ReturnsSame()
-    {
-        var result = SwiftDefaultValueMapper.TryMapToCSharpDefault("\"\"", MakeNamedType("Swift.String"), new EmptyTypeDatabase());
-        Assert.Equal("\"\"", result);
-    }
-
-    #endregion
 
     #region Enum dot syntax
 
@@ -440,6 +372,17 @@ public class SwiftDefaultValueMapperTests
     #endregion
 
     #region Helpers
+
+    private static void AssertLiteralMappings(string type, params (string Literal, string Expected)[] cases)
+    {
+        var db = new EmptyTypeDatabase();
+        var spec = MakeNamedType(type);
+        foreach (var (literal, expected) in cases)
+        {
+            var result = SwiftDefaultValueMapper.TryMapToCSharpDefault(literal, spec, db);
+            Assert.True(result == expected, $"{type} literal '{literal}' should map to '{expected}', got '{result}'");
+        }
+    }
 
     private static NamedTypeSpec MakeNamedType(string name)
     {

@@ -19,65 +19,6 @@ namespace BindingsGeneration.Tests
     public class ProgramSdkModeTests
     {
         [Fact]
-        public void Help_IncludesSdkModeOption()
-        {
-            var output = CaptureHelp();
-            Assert.Contains("--sdk-mode", output);
-        }
-
-        [Fact]
-        public void Help_IncludesPackageIdOption()
-        {
-            var output = CaptureHelp();
-            Assert.Contains("--package-id", output);
-        }
-
-        [Fact]
-        public void Help_IncludesWrapperArchitecturesOption()
-        {
-            var output = CaptureHelp();
-            Assert.Contains("--wrapper-architectures", output);
-        }
-
-        [Fact]
-        public void SdkModeOption_DefaultsFalse()
-        {
-            // Verify that --sdk-mode is a recognized option that defaults to false
-            // System.CommandLine auto-generates help mentioning the option description
-            var output = CaptureHelp();
-            Assert.Contains("--sdk-mode", output);
-            Assert.Contains("SDK mode", output);
-        }
-
-        [Fact]
-        public void WrapperArchitecturesOption_DefaultsToSimulator()
-        {
-            var output = CaptureHelp();
-            Assert.Contains("--wrapper-architectures", output);
-            Assert.Contains("simulator", output);
-        }
-
-        [Fact]
-        public void PackageIdOption_DescribesOverride()
-        {
-            var output = CaptureHelp();
-            Assert.Contains("--package-id", output);
-        }
-
-        [Fact]
-        public void Help_IncludesSwiftRuntimeVersionOption()
-        {
-            // Locks the CLI plumbing for --swift-runtime-version. Without it, the
-            // emitter would default to the local-dev sentinel "0.0.0-dev" on every
-            // generator invocation and produce IsPackable=false projects, breaking
-            // 'dotnet pack' for normal users who never go through the SDK pipeline.
-            // This is the registration check; emitter behavior is covered by
-            // BindingProjectBasicTests.Emit_IsPackable_True_WhenPublishedRuntimeVersion.
-            var output = CaptureHelp();
-            Assert.Contains("--swift-runtime-version", output);
-        }
-
-        [Fact]
         public void SwiftRuntimeVersionOption_ParsesWithoutCrashing()
         {
             // Smoke test: verifies the option string is accepted by the parser.
@@ -171,12 +112,26 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
-        public void Help_ReturnsZeroExitCode()
+        public void Help_ReturnsZeroAndDescribesSdkOptions()
         {
             using (var capture = ConsoleCapture.Begin())
             {
                 var exitCode = BindingsGenerator.Main(new[] { "-h" });
                 Assert.Equal(0, exitCode);
+                var output = capture.Out;
+                Assert.Contains("--sdk-mode", output);
+                Assert.Contains("SDK mode", output);
+                Assert.Contains("--package-id", output);
+                Assert.Contains("--wrapper-architectures", output);
+                Assert.Contains("simulator", output);
+                // Registration is required for projects targeting a published runtime to be packable.
+                Assert.Contains("--swift-runtime-version", output);
+                Assert.Contains("--skip-wrapper-compilation", output);
+                Assert.Contains("--compile-wrapper-only", output);
+                Assert.Contains("--framework-dependency", output);
+                Assert.Contains("Requires --xcframework", output);
+                Assert.Contains("--module-database", output);
+                Assert.Contains("cross-module", output);
             }
         }
 
@@ -228,15 +183,6 @@ namespace BindingsGeneration.Tests
             }
             finally { Directory.Delete(dir, true); }
         }
-
-        private static string CaptureHelp()
-        {
-            using (var capture = ConsoleCapture.Begin())
-            {
-                BindingsGenerator.Main(new[] { "-h" });
-                return capture.Out;
-            }
-        }
     }
 
     /// <summary>
@@ -245,20 +191,6 @@ namespace BindingsGeneration.Tests
     [Collection("ConsoleCapture")]
     public class TwoPassBuildCliTests
     {
-        [Fact]
-        public void Help_IncludesSkipWrapperCompilationOption()
-        {
-            var output = CaptureHelp();
-            Assert.Contains("--skip-wrapper-compilation", output);
-        }
-
-        [Fact]
-        public void Help_IncludesCompileWrapperOnlyOption()
-        {
-            var output = CaptureHelp();
-            Assert.Contains("--compile-wrapper-only", output);
-        }
-
         [Fact]
         public void MutuallyExclusiveFlags_ReturnsNonZeroExitCode()
         {
@@ -300,15 +232,6 @@ namespace BindingsGeneration.Tests
             }
             finally { Directory.Delete(dir, true); }
         }
-
-        private static string CaptureHelp()
-        {
-            using (var capture = ConsoleCapture.Begin())
-            {
-                BindingsGenerator.Main(new[] { "-h" });
-                return capture.Out;
-            }
-        }
     }
 
     /// <summary>
@@ -331,60 +254,12 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
-        public void RoundTrip_PreservesInternalTypeNames()
-        {
-            var internalTypes = new HashSet<string> { "InternalFoo", "Caches", "Module.InternalBar" };
-            BindingsGenerator.SaveWrapperContext(_tempDir, internalTypes, null, null, EmptyCollisions, _logger);
-
-            var (loaded, _, _, _) = BindingsGenerator.LoadWrapperContext(_tempDir, _logger);
-
-            Assert.NotNull(loaded);
-            Assert.Equal(internalTypes, loaded);
-        }
-
-        [Fact]
-        public void RoundTrip_PreservesModuleNameForCollision()
-        {
-            BindingsGenerator.SaveWrapperContext(_tempDir, null, "MyModule", null, EmptyCollisions, _logger);
-
-            var (_, moduleNameForCollision, _, _) = BindingsGenerator.LoadWrapperContext(_tempDir, _logger);
-
-            Assert.Equal("MyModule", moduleNameForCollision);
-        }
-
-        [Fact]
-        public void RoundTrip_PreservesNestedTypesInCollidingClass()
-        {
-            var nested = new HashSet<string> { "NestedA", "NestedB" };
-            BindingsGenerator.SaveWrapperContext(_tempDir, null, "Mod", nested, EmptyCollisions, _logger);
-
-            var (_, _, loadedNested, _) = BindingsGenerator.LoadWrapperContext(_tempDir, _logger);
-
-            Assert.NotNull(loadedNested);
-            Assert.Equal(nested, loadedNested);
-        }
-
-        [Fact]
-        public void RoundTrip_PreservesDepModuleNamesForCollision()
-        {
-            var sim = new List<string> { "SimDep", "SharedDep" };
-            var device = new List<string> { "DeviceDep", "SharedDep" };
-            var collisions = new DepModuleCollisionDetector.SlicedCollisionResult(sim, device);
-            BindingsGenerator.SaveWrapperContext(_tempDir, null, null, null, collisions, _logger);
-
-            var (_, _, _, loaded) = BindingsGenerator.LoadWrapperContext(_tempDir, _logger);
-
-            Assert.Equal(sim.OrderBy(n => n), loaded.Simulator.OrderBy(n => n));
-            Assert.Equal(device.OrderBy(n => n), loaded.Device.OrderBy(n => n));
-        }
-
-        [Fact]
         public void RoundTrip_AllFieldsTogether()
         {
-            var internalTypes = new HashSet<string> { "TypeA" };
-            var nested = new HashSet<string> { "NestedX" };
+            var internalTypes = new HashSet<string> { "TypeA", "TypeB", "Module.TypeC" };
+            var nested = new HashSet<string> { "NestedX", "NestedY" };
             var collisions = new DepModuleCollisionDetector.SlicedCollisionResult(
-                new List<string> { "DepA" }, new List<string> { "DepB" });
+                new List<string> { "SimulatorDep", "SharedDep" }, new List<string> { "DeviceDep", "SharedDep" });
             BindingsGenerator.SaveWrapperContext(_tempDir, internalTypes, "Collision", nested, collisions, _logger);
 
             var (loadedInternal, loadedCollision, loadedNested, loadedDep) =
@@ -393,8 +268,8 @@ namespace BindingsGeneration.Tests
             Assert.Equal(internalTypes, loadedInternal);
             Assert.Equal("Collision", loadedCollision);
             Assert.Equal(nested, loadedNested);
-            Assert.Equal(new[] { "DepA" }, loadedDep.Simulator);
-            Assert.Equal(new[] { "DepB" }, loadedDep.Device);
+            Assert.Equal(new[] { "SharedDep", "SimulatorDep" }, loadedDep.Simulator.OrderBy(name => name));
+            Assert.Equal(new[] { "DeviceDep", "SharedDep" }, loadedDep.Device.OrderBy(name => name));
         }
 
         [Fact]
@@ -787,55 +662,6 @@ namespace BindingsGeneration.Tests
     /// </summary>
     public class ShouldCompileWrapperTests
     {
-        // ── simulator slice (--platform-target simulator, the default) ──
-
-        [Fact]
-        public void SimulatorSlice_SimulatorArch_ReturnsTrue()
-        {
-            Assert.True(BindingsGenerator.ShouldCompileWrapper(
-                isSimulatorSlice: true, wrapperArchitectures: "simulator"));
-        }
-
-        [Fact]
-        public void SimulatorSlice_DeviceArch_ReturnsTrue()
-        {
-            Assert.True(BindingsGenerator.ShouldCompileWrapper(
-                isSimulatorSlice: true, wrapperArchitectures: "device"));
-        }
-
-        [Fact]
-        public void SimulatorSlice_AllArch_ReturnsTrue()
-        {
-            Assert.True(BindingsGenerator.ShouldCompileWrapper(
-                isSimulatorSlice: true, wrapperArchitectures: "all"));
-        }
-
-        // ── device slice (--platform-target device) ──
-
-        [Fact]
-        public void DeviceSlice_SimulatorArch_ReturnsFalse()
-        {
-            // No simulator slice + requesting simulator-only wrapper → skip
-            Assert.False(BindingsGenerator.ShouldCompileWrapper(
-                isSimulatorSlice: false, wrapperArchitectures: "simulator"));
-        }
-
-        [Fact]
-        public void DeviceSlice_DeviceArch_ReturnsTrue()
-        {
-            Assert.True(BindingsGenerator.ShouldCompileWrapper(
-                isSimulatorSlice: false, wrapperArchitectures: "device"));
-        }
-
-        [Fact]
-        public void DeviceSlice_AllArch_ReturnsTrue()
-        {
-            Assert.True(BindingsGenerator.ShouldCompileWrapper(
-                isSimulatorSlice: false, wrapperArchitectures: "all"));
-        }
-
-        // ── full matrix (Theory-based) ──
-
         [Theory]
         [InlineData(true, "simulator", true)]
         [InlineData(true, "device", true)]
@@ -890,21 +716,6 @@ namespace BindingsGeneration.Tests
     [Collection("ConsoleCapture")]
     public class FrameworkDependencyCLITests
     {
-        [Fact]
-        public void Help_IncludesFrameworkDependencyOption()
-        {
-            var output = CaptureHelp();
-            Assert.Contains("--framework-dependency", output);
-        }
-
-        [Fact]
-        public void Help_DescribesDependencyRequiresXcframework()
-        {
-            var output = CaptureHelp();
-            Assert.Contains("--framework-dependency", output);
-            Assert.Contains("Requires --xcframework", output);
-        }
-
         [Fact]
         public void FrameworkDependency_WithoutXcframework_ErrorsGracefully()
         {
@@ -1413,15 +1224,6 @@ namespace BindingsGeneration.Tests
                 """;
         }
 
-        private static string CaptureHelp()
-        {
-            using (var capture = ConsoleCapture.Begin())
-            {
-                BindingsGenerator.Main(new[] { "-h" });
-                return capture.Out;
-            }
-        }
-
         // ─────────────────────────────────────────────────────────────────────
         // ParseTargetArchitectures
         // ─────────────────────────────────────────────────────────────────────
@@ -1837,80 +1639,25 @@ namespace BindingsGeneration.Tests
         // StoreKit/WeatherKit/etc. — including device-first (SwiftPlatformTarget=device), where
         // the SDK packs the fat sim slice as the second wrapper slice.
 
-        [Fact]
-        public void ResolveAppleFrameworkAutoArchBasis_iOS_ReturnsFatFromSimSlice()
+        [Theory]
+        [InlineData(ApplePlatform.iOS, "ios-arm64-simulator", true)]
+        [InlineData(ApplePlatform.tvOS, "tvos-arm64-simulator", true)]
+        [InlineData(ApplePlatform.macOS, "macos-arm64", false)]
+        [InlineData(ApplePlatform.MacCatalyst, "ios-arm64-maccatalyst", false)]
+        public void AppleFrameworkArchitectures_UsesNaturalArchesOfTheFatSlice(
+            ApplePlatform platform, string expectedSliceId, bool hasSimulator)
         {
-            var platformInfo = PlatformInfoFactory.Create(ApplePlatform.iOS);
-            var (archs, sliceId) = BindingsGenerator.ResolveAppleFrameworkAutoArchBasis(platformInfo);
-            Assert.Equal(new[] { "arm64", "x86_64" }, archs);
-            Assert.Equal(platformInfo.SimulatorSlice!.SliceId, sliceId);
-        }
+            var platformInfo = PlatformInfoFactory.Create(platform);
+            var fatSlice = platformInfo.GetSlice(hasSimulator);
+            var (autoArchitectures, sliceId) = BindingsGenerator.ResolveAppleFrameworkAutoArchBasis(platformInfo);
 
-        [Fact]
-        public void ResolveAppleFrameworkAutoArchBasis_tvOS_ReturnsFatFromSimSlice()
-        {
-            var platformInfo = PlatformInfoFactory.Create(ApplePlatform.tvOS);
-            var (archs, sliceId) = BindingsGenerator.ResolveAppleFrameworkAutoArchBasis(platformInfo);
-            Assert.Equal(new[] { "arm64", "x86_64" }, archs);
-            Assert.Equal(platformInfo.SimulatorSlice!.SliceId, sliceId);
-        }
+            Assert.Equal(expectedSliceId, sliceId);
+            Assert.Equal(new[] { "arm64", "x86_64" }, autoArchitectures);
+            Assert.Equal(new[] { "arm64", "x86_64" }, BindingsGenerator.GetAppleFrameworkSliceNaturalArchs(fatSlice));
 
-        [Fact]
-        public void ResolveAppleFrameworkAutoArchBasis_macOS_ReturnsFatFromDeviceSlice()
-        {
-            var platformInfo = PlatformInfoFactory.Create(ApplePlatform.macOS);
-            var (archs, sliceId) = BindingsGenerator.ResolveAppleFrameworkAutoArchBasis(platformInfo);
-            Assert.Equal(new[] { "arm64", "x86_64" }, archs);
-            Assert.Equal(platformInfo.DeviceSlice.SliceId, sliceId);
-        }
-
-        [Fact]
-        public void ResolveAppleFrameworkAutoArchBasis_MacCatalyst_ReturnsFatFromDeviceSlice()
-        {
-            var platformInfo = PlatformInfoFactory.Create(ApplePlatform.MacCatalyst);
-            var (archs, sliceId) = BindingsGenerator.ResolveAppleFrameworkAutoArchBasis(platformInfo);
-            Assert.Equal(new[] { "arm64", "x86_64" }, archs);
-            Assert.Equal(platformInfo.DeviceSlice.SliceId, sliceId);
-        }
-
-        // GetAppleFrameworkSliceNaturalArchs — per-slice arch query used to filter generator
-        // extra-arch compiles down to what the active slice can produce. Caller drops arches
-        // the active slice can't compile (e.g. x86_64 against iOS/tvOS device) so the SDK's
-        // fat-sim second-slice path can cover them without a malformed-xcframework break.
-
-        [Fact]
-        public void GetAppleFrameworkSliceNaturalArchs_iOSSimulator_Fat()
-        {
-            var slice = PlatformInfoFactory.Create(ApplePlatform.iOS).SimulatorSlice!;
-            Assert.Equal(new[] { "arm64", "x86_64" }, BindingsGenerator.GetAppleFrameworkSliceNaturalArchs(slice));
-        }
-
-        [Fact]
-        public void GetAppleFrameworkSliceNaturalArchs_iOSDevice_ArmOnly()
-        {
-            var slice = PlatformInfoFactory.Create(ApplePlatform.iOS).DeviceSlice;
-            Assert.Equal(new[] { "arm64" }, BindingsGenerator.GetAppleFrameworkSliceNaturalArchs(slice));
-        }
-
-        [Fact]
-        public void GetAppleFrameworkSliceNaturalArchs_tvOSDevice_ArmOnly()
-        {
-            var slice = PlatformInfoFactory.Create(ApplePlatform.tvOS).DeviceSlice;
-            Assert.Equal(new[] { "arm64" }, BindingsGenerator.GetAppleFrameworkSliceNaturalArchs(slice));
-        }
-
-        [Fact]
-        public void GetAppleFrameworkSliceNaturalArchs_macOS_Fat()
-        {
-            var slice = PlatformInfoFactory.Create(ApplePlatform.macOS).DeviceSlice;
-            Assert.Equal(new[] { "arm64", "x86_64" }, BindingsGenerator.GetAppleFrameworkSliceNaturalArchs(slice));
-        }
-
-        [Fact]
-        public void GetAppleFrameworkSliceNaturalArchs_MacCatalyst_Fat()
-        {
-            var slice = PlatformInfoFactory.Create(ApplePlatform.MacCatalyst).DeviceSlice;
-            Assert.Equal(new[] { "arm64", "x86_64" }, BindingsGenerator.GetAppleFrameworkSliceNaturalArchs(slice));
+            // The extra-arch compile filters the active device slice even when auto chooses the simulator.
+            var expectedDeviceArchitectures = hasSimulator ? new[] { "arm64" } : new[] { "arm64", "x86_64" };
+            Assert.Equal(expectedDeviceArchitectures, BindingsGenerator.GetAppleFrameworkSliceNaturalArchs(platformInfo.DeviceSlice));
         }
     }
 }

@@ -14,38 +14,6 @@ namespace BindingsGeneration.Tests
     public class NativeThunkFileCollectionTests
     {
         [Fact]
-        public void CollectAssemblyFiles_FindsArm64SFiles()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                File.WriteAllText(Path.Combine(dir, "ImagePipeline.arm64.s"), ".globl _thunk_test\n_thunk_test:\n  ret");
-                File.WriteAllText(Path.Combine(dir, "ImagePipeline2.arm64.s"), ".globl _thunk_test2\n_thunk_test2:\n  ret");
-                var files = NativeThunkCompiler.CollectAssemblyFiles(dir);
-                Assert.Equal(2, files.Count);
-                Assert.All(files, f => Assert.EndsWith(".arm64.s", f));
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public void CollectAssemblyFiles_IgnoresNonArm64SFiles()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                File.WriteAllText(Path.Combine(dir, "ImagePipeline.arm64.s"), "thunk code");
-                File.WriteAllText(Path.Combine(dir, "ImagePipeline.swift"), "swift code");
-                File.WriteAllText(Path.Combine(dir, "ImagePipeline.cs"), "csharp code");
-                File.WriteAllText(Path.Combine(dir, "ImagePipeline.s"), "other asm");
-                var files = NativeThunkCompiler.CollectAssemblyFiles(dir);
-                Assert.Single(files);
-                Assert.Contains("ImagePipeline.arm64.s", files[0]);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
         public void CollectAssemblyFiles_EmptyDirectory_ReturnsEmpty()
         {
             var dir = CreateTempDir();
@@ -62,24 +30,6 @@ namespace BindingsGeneration.Tests
         {
             var files = NativeThunkCompiler.CollectAssemblyFiles("/nonexistent/path");
             Assert.Empty(files);
-        }
-
-        [Fact]
-        public void CollectAssemblyFiles_ReturnsSorted()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                File.WriteAllText(Path.Combine(dir, "Zebra.arm64.s"), "code");
-                File.WriteAllText(Path.Combine(dir, "Alpha.arm64.s"), "code");
-                File.WriteAllText(Path.Combine(dir, "Middle.arm64.s"), "code");
-                var files = NativeThunkCompiler.CollectAssemblyFiles(dir);
-                Assert.Equal(3, files.Count);
-                Assert.Contains("Alpha.arm64.s", files[0]);
-                Assert.Contains("Middle.arm64.s", files[1]);
-                Assert.Contains("Zebra.arm64.s", files[2]);
-            }
-            finally { Directory.Delete(dir, true); }
         }
 
         private static string CreateTempDir()
@@ -111,75 +61,36 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
-        public void CompileThunkObjects_InvokesClangPerFile()
+        public void CompileThunkObjects_CollectsAndCompilesOnlyTargetAssemblyInOrder()
         {
             var dir = CreateTempDir();
             try
             {
-                File.WriteAllText(Path.Combine(dir, "Module.arm64.s"), ".globl _thunk\n_thunk:\n  ret");
-                File.WriteAllText(Path.Combine(dir, "Module2.arm64.s"), ".globl _thunk2\n_thunk2:\n  ret");
+                foreach (var name in new[] { "Zeta.arm64.s", "Alpha.x86_64.s", "Alpha.swift", "Alpha.cs", "Alpha.s", "Alpha.arm64.s" })
+                    File.WriteAllText(Path.Combine(dir, name), "");
 
-                var mockRunner = new MockCommandRunner();
-                mockRunner.SetResponse("clang -c", 0, "", "");
+                var sources = new[] { Path.Combine(dir, "Alpha.arm64.s"), Path.Combine(dir, "Zeta.arm64.s") };
+                var objects = new[] { Path.Combine(dir, "Alpha.arm64.o"), Path.Combine(dir, "Zeta.arm64.o") };
+                Assert.Equal(sources, NativeThunkCompiler.CollectAssemblyFiles(dir));
 
-                var result = NativeThunkCompiler.CompileThunkObjects(
-                    dir, "arm64-apple-ios17.0-simulator", "/sdk/path",
-                    NullLogger.Instance, mockRunner);
+                const string target = "arm64-apple-ios17.0-simulator";
+                const string sdk = "/path with spaces/sdk";
+                var runner = new MockCommandRunner();
+                runner.SetResponse("clang -c", 0, "");
+
+                var result = NativeThunkCompiler.CompileThunkObjects(dir, target, sdk, NullLogger.Instance, runner);
 
                 Assert.NotNull(result);
                 Assert.Equal(2, result!.CompiledFileCount);
-
-                // Verify clang was invoked for each file
-                var clangCalls = mockRunner.Invocations.Where(
-                    i => i.Arguments.Contains("clang -c")).ToList();
-                Assert.Equal(2, clangCalls.Count);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public void CompileThunkObjects_PassesCorrectTargetTriple()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                File.WriteAllText(Path.Combine(dir, "Test.arm64.s"), ".globl _thunk\n_thunk:\n  ret");
-
-                var mockRunner = new MockCommandRunner();
-                mockRunner.SetResponse("clang -c", 0, "", "");
-
-                var targetTriple = "arm64-apple-ios17.0-simulator";
-                NativeThunkCompiler.CompileThunkObjects(
-                    dir, targetTriple, "/sdk/path",
-                    NullLogger.Instance, mockRunner);
-
-                var call = mockRunner.Invocations.First(i => i.Arguments.Contains("clang -c"));
-                Assert.Contains($"-target {targetTriple}", call.Arguments);
-                Assert.Contains("-isysroot \"/sdk/path\"", call.Arguments);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public void CompileThunkObjects_OutputsCorrectObjectFilePaths()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                File.WriteAllText(Path.Combine(dir, "Module.arm64.s"), "asm");
-
-                var mockRunner = new MockCommandRunner();
-                mockRunner.SetResponse("clang -c", 0, "", "");
-
-                var result = NativeThunkCompiler.CompileThunkObjects(
-                    dir, "arm64-apple-ios17.0-simulator", "/sdk/path",
-                    NullLogger.Instance, mockRunner);
-
-                Assert.NotNull(result);
-                Assert.Single(result!.ObjectFiles);
-                Assert.EndsWith(".o", result.ObjectFiles[0]);
-                // Object file should be derived from source: Module.arm64.o
-                Assert.Contains("Module.arm64.o", result.ObjectFiles[0]);
+                Assert.Equal(2, result.ThunkObjectCount);
+                Assert.Equal(objects, result.ObjectFiles);
+                Assert.Equal(
+                    new[]
+                    {
+                        ("xcrun", $"clang -c \"{sources[0]}\" -o \"{objects[0]}\" -target {target} -isysroot \"{sdk}\""),
+                        ("xcrun", $"clang -c \"{sources[1]}\" -o \"{objects[1]}\" -target {target} -isysroot \"{sdk}\""),
+                    },
+                    runner.Invocations);
             }
             finally { Directory.Delete(dir, true); }
         }
@@ -242,6 +153,7 @@ namespace BindingsGeneration.Tests
             Assert.Contains("-o \"/tmp/output/binary\"", call.Arguments);
             Assert.Contains("/tmp/thunk1.o", call.Arguments);
             Assert.Contains("/tmp/thunk2.o", call.Arguments);
+            Assert.DoesNotContain("-force_load", call.Arguments);
         }
 
         [Fact]
@@ -298,25 +210,6 @@ namespace BindingsGeneration.Tests
             }
         }
 
-        [Fact]
-        public void LinkWithClang_NoForceLoadBinaries_NoForceLoadFlag()
-        {
-            var mockRunner = new MockCommandRunner();
-            mockRunner.SetResponse("clang -shared", 0, "", "");
-
-            NativeThunkCompiler.LinkWithClang(
-                new[] { "/tmp/thunk.o" },
-                "/tmp/output/binary",
-                "TestSwiftBindings",
-                "arm64-apple-ios17.0-simulator",
-                "/sdk/path",
-                mockRunner,
-                NullLogger.Instance,
-                forceLoadBinaries: null);
-
-            var call = mockRunner.Invocations.First(i => i.Arguments.Contains("clang -shared"));
-            Assert.DoesNotContain("-force_load", call.Arguments);
-        }
     }
 
     #endregion
@@ -370,13 +263,11 @@ namespace BindingsGeneration.Tests
                     slice, NullLogger.Instance,
                     commandRunner: mockRunner);
 
-                // Should have invoked clang for thunk compilation
-                Assert.Contains(mockRunner.Invocations, i => i.Arguments.Contains("clang -c"));
-                // Should have invoked swiftc for wrapper compilation
-                Assert.Contains(mockRunner.Invocations, i => i.Arguments.Contains("swiftc"));
-                // The swiftc call should include the .o file
-                var swiftcCall = mockRunner.Invocations.First(i => i.Arguments.Contains("swiftc"));
-                Assert.Contains(".o", swiftcCall.Arguments);
+                Assert.NotNull(result);
+                var clang = mockRunner.Invocations.FindIndex(i => i.Arguments.StartsWith("clang -c ", StringComparison.Ordinal));
+                var swiftc = mockRunner.Invocations.FindIndex(i => i.Arguments.StartsWith("swiftc ", StringComparison.Ordinal));
+                Assert.True(clang >= 0 && swiftc > clang, "Thunk compilation must precede the Swift wrapper compile.");
+                Assert.Contains($"\"{Path.Combine(dir, "Module.arm64.o")}\"", mockRunner.Invocations[swiftc].Arguments);
             }
             finally { Directory.Delete(dir, true); }
         }

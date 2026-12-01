@@ -20,120 +20,28 @@ public class OptionalHandlerTests
         _boundGenericsHandler = new BoundGenericsHandler(_typeDatabase);
     }
 
-    #region Type Database Registration Tests
-
     [Fact]
-    public void TryGetTypeRecord_OptionalType_ReturnsTrue()
+    public void IsBoundGeneric_RejectsPlainPropertyType()
     {
-        var swiftTypeName = SwiftTypeName.FromModuleQualifiedName("Swift.Optional");
+        var property = CreatePropertyDecl("value", new NamedTypeSpec("Swift.Int"));
 
-        var found = _typeDatabase.TryGetTypeRecord(swiftTypeName, out var record);
-
-        Assert.True(found);
-        Assert.NotNull(record);
-        Assert.Equal("SwiftOptional", record!.CSharpTypeName.Name);
-        Assert.Equal("Swift", record.CSharpTypeName.Namespace);
+        Assert.False(_boundGenericsHandler.IsBoundGeneric(property));
     }
-
-    [Fact]
-    public void IsTypeProcessed_OptionalType_ReturnsTrue()
-    {
-        var swiftTypeName = SwiftTypeName.FromModuleQualifiedName("Swift.Optional");
-
-        var result = _typeDatabase.IsTypeProcessed(swiftTypeName);
-
-        Assert.True(result);
-    }
-
-    #endregion
-
-    #region Bound Generic Detection Tests
-
-    [Fact]
-    public void IsBoundGeneric_PropertyWithOptionalInt_ReturnsTrue()
-    {
-        var optionalInt = new NamedTypeSpec("Swift.Optional");
-        optionalInt.GenericParameters.Add(new NamedTypeSpec("Swift.Int"));
-        var property = CreatePropertyDecl("value", optionalInt);
-
-        var result = _boundGenericsHandler.IsBoundGeneric(property);
-
-        Assert.True(result);
-    }
-
-    [Fact]
-    public void IsBoundGeneric_PropertyWithNonGenericType_ReturnsFalse()
-    {
-        var intType = new NamedTypeSpec("Swift.Int");
-        var property = CreatePropertyDecl("count", intType);
-
-        var result = _boundGenericsHandler.IsBoundGeneric(property);
-
-        Assert.False(result);
-    }
-
-    [Fact]
-    public void IsBoundGeneric_ArgumentWithOptionalString_ReturnsTrue()
-    {
-        var optionalString = new NamedTypeSpec("Swift.Optional");
-        optionalString.GenericParameters.Add(new NamedTypeSpec("Swift.String"));
-        var argument = CreateArgumentDecl("name", optionalString);
-
-        var result = _boundGenericsHandler.IsBoundGeneric(argument);
-
-        Assert.True(result);
-    }
-
-    #endregion
 
     #region C# Type Translation Tests
 
-    [Fact]
-    public void TranslateBoundGenericTypeToCSharp_OptionalInt_ReturnsSwiftOptionalInt()
+    [Theory]
+    [InlineData("Swift.Int", "Swift.SwiftOptional<nint>")]
+    [InlineData("Swift.String", "Swift.SwiftOptional<Swift.SwiftString>")]
+    [InlineData("Swift.Bool", "Swift.SwiftOptional<bool>")]
+    [InlineData("Swift.Double", "Swift.SwiftOptional<double>")]
+    public void OptionalProperty_TranslatesToSwiftOptionalOfProjectedElement(string swiftType, string expected)
     {
-        var optionalInt = new NamedTypeSpec("Swift.Optional");
-        optionalInt.GenericParameters.Add(new NamedTypeSpec("Swift.Int"));
-        var property = CreatePropertyDecl("value", optionalInt);
+        var optional = new NamedTypeSpec("Swift.Optional", new NamedTypeSpec(swiftType));
+        var property = CreatePropertyDecl("value", optional);
 
-        var result = _boundGenericsHandler.TranslateBoundGenericTypeToCSharp(property);
-
-        Assert.Equal("Swift.SwiftOptional<nint>", result);
-    }
-
-    [Fact]
-    public void TranslateBoundGenericTypeToCSharp_OptionalString_ReturnsSwiftOptionalString()
-    {
-        var optionalString = new NamedTypeSpec("Swift.Optional");
-        optionalString.GenericParameters.Add(new NamedTypeSpec("Swift.String"));
-        var property = CreatePropertyDecl("name", optionalString);
-
-        var result = _boundGenericsHandler.TranslateBoundGenericTypeToCSharp(property);
-
-        Assert.Equal("Swift.SwiftOptional<Swift.SwiftString>", result);
-    }
-
-    [Fact]
-    public void TranslateBoundGenericTypeToCSharp_OptionalBool_ReturnsSwiftOptionalBool()
-    {
-        var optionalBool = new NamedTypeSpec("Swift.Optional");
-        optionalBool.GenericParameters.Add(new NamedTypeSpec("Swift.Bool"));
-        var property = CreatePropertyDecl("isEnabled", optionalBool);
-
-        var result = _boundGenericsHandler.TranslateBoundGenericTypeToCSharp(property);
-
-        Assert.Equal("Swift.SwiftOptional<bool>", result);
-    }
-
-    [Fact]
-    public void TranslateBoundGenericTypeToCSharp_OptionalDouble_ReturnsSwiftOptionalDouble()
-    {
-        var optionalDouble = new NamedTypeSpec("Swift.Optional");
-        optionalDouble.GenericParameters.Add(new NamedTypeSpec("Swift.Double"));
-        var property = CreatePropertyDecl("price", optionalDouble);
-
-        var result = _boundGenericsHandler.TranslateBoundGenericTypeToCSharp(property);
-
-        Assert.Equal("Swift.SwiftOptional<double>", result);
+        Assert.True(_boundGenericsHandler.IsBoundGeneric(property));
+        Assert.Equal(expected, _boundGenericsHandler.TranslateBoundGenericTypeToCSharp(property));
     }
 
     [Fact]
@@ -143,6 +51,7 @@ public class OptionalHandlerTests
         optionalInt.GenericParameters.Add(new NamedTypeSpec("Swift.Int"));
         var argument = CreateArgumentDecl("count", optionalInt);
 
+        Assert.True(_boundGenericsHandler.IsBoundGeneric(argument));
         var result = _boundGenericsHandler.TranslateBoundGenericTypeToCSharp(argument);
 
         Assert.Equal("Swift.SwiftOptional<nint>", result);

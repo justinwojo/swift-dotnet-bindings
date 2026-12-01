@@ -10,7 +10,6 @@ using System.Linq;
 using System.Reflection;
 using BindingsGeneration.Demangling;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 using Newtonsoft.Json;
 using Xunit;
 
@@ -33,36 +32,28 @@ namespace BindingsGeneration.Tests;
 public class HandleConformanceRobustnessTests
 {
     [Fact]
-    public void ParseModule_ConformanceWithUnparseableMangledName_ParentTypeStillEmitted()
+    public void ParseModule_MultipleConformances_OneUnparseable_OthersStillCarried()
     {
-        // Outer class with a single conformance whose MangledName the demangler can't handle.
-        // Before the fix, this would throw and the class would be dropped entirely.
-        // (Class is used here instead of struct to avoid the unrelated GetMetadataAccessor
-        // assertion in the empty test DemanglingResults — the HandleConformance path is
-        // shared between StructDecl and ClassDecl, so the regression coverage is identical.)
-        var classNode = CreateNode(kind: "TypeDecl", declKind: "Class", name: "Outer",
+        var node = CreateNode(kind: "TypeDecl", declKind: "Class", name: "Outer",
             mangledName: "$s10TestModule5OuterCN");
-        classNode.Conformances = new[]
-        {
+        node.Conformances =
+        [
             CreateConformanceNode("AsyncSequence", "$sScz"),
-        };
+            CreateConformanceNode("Sendable", "$ss8SendableP"),
+        ];
 
         var logger = new CapturingLogger();
-        using var fixture = CreateParserWithNodes(logger, classNode);
-        var result = fixture.Parser.ParseModule();
+        var parsed = ParseModule(logger, node);
+        var log = string.Join("\n", logger.Messages);
+        Assert.True(parsed.Types.Count == 1, $"Expected 1 enclosing type, got {parsed.Types.Count}. Logs:\n{log}");
+        var outer = Assert.IsType<ClassDecl>(parsed.Types[0]);
 
-        // Parent type must still be present despite the unparseable conformance.
-        Assert.True(result.ModuleDecl.Types.Count == 1,
-            $"Expected 1 type, got {result.ModuleDecl.Types.Count}. Logs:\n{string.Join("\n", logger.Messages)}");
-        var outer = Assert.IsType<ClassDecl>(result.ModuleDecl.Types.Single());
         Assert.Equal("Outer", outer.Name);
-
-        // Conformance must still be carried (with a fallback protocol name) — not dropped.
-        var conf = Assert.Single(outer.Conformances);
-        Assert.NotNull(conf.Protocol);
-
-        // Demangler fallback must have actually fired — confirms my fix executed.
-        Assert.Contains(logger.Messages, m => m.Contains("Failed to demangle conformance") && m.Contains("$sScz"));
+        Assert.Equal(2, outer.Conformances.Count);
+        Assert.Contains(outer.Conformances, c => c.Protocol.ModuleQualifiedName == "Swift.AsyncSequence");
+        Assert.Contains(outer.Conformances, c => c.Protocol.ModuleQualifiedName == "Swift.Sendable");
+        Assert.True(logger.Messages.Any(m => m.Contains("Failed to demangle conformance") && m.Contains("$sScz")),
+            $"Expected a demangling warning for '$sScz'. Logs:\n{log}");
     }
 
     [Fact]
@@ -83,10 +74,7 @@ public class HandleConformanceRobustnessTests
         outerNode.Children = new[] { nestedNode };
 
         var logger = new CapturingLogger();
-        using var fixture = CreateParserWithNodes(logger, outerNode);
-        var result = fixture.Parser.ParseModule();
-
-        var outer = Assert.IsType<ClassDecl>(Assert.Single(result.ModuleDecl.Types));
+        var outer = Assert.IsType<ClassDecl>(Assert.Single(ParseModule(logger, outerNode).Types));
         Assert.Equal("Transaction", outer.Name);
 
         // The whole point of the regression: the nested type must NOT be silently dropped.
@@ -94,7 +82,7 @@ public class HandleConformanceRobustnessTests
             $"Nested type was dropped. Logs:\n{string.Join("\n", logger.Messages)}");
         var nested = Assert.IsType<ClassDecl>(outer.Types.Single());
         Assert.Equal("Transactions", nested.Name);
-        Assert.Single(nested.Conformances);
+        Assert.Equal("Swift.AsyncSequence", Assert.Single(nested.Conformances).Protocol.ModuleQualifiedName);
     }
 
     [Fact]
@@ -112,12 +100,10 @@ public class HandleConformanceRobustnessTests
         };
 
         var logger = new CapturingLogger();
-        using var fixture = CreateParserWithNodes(logger, protocolNode);
-        var result = fixture.Parser.ParseModule();
-
-        Assert.True(result.ModuleDecl.Protocols.Count == 1,
+        var module = ParseModule(logger, protocolNode);
+        Assert.True(module.Protocols.Count == 1,
             $"Expected protocol to be present. Logs:\n{string.Join("\n", logger.Messages)}");
-        var proto = result.ModuleDecl.Protocols.Single();
+        var proto = module.Protocols.Single();
         Assert.Equal("MyProtocol", proto.Name);
 
         // The fallback path must have actually fired in CreateProtocolDecl.
@@ -125,86 +111,32 @@ public class HandleConformanceRobustnessTests
             m.Contains("Failed to demangle inherited protocol") && m.Contains("$sScz"));
 
         // The inherited protocol must still be carried (with the fallback identity).
-        Assert.Single(proto.InheritedProtocols);
-    }
-
-    [Fact]
-    public void ParseModule_MultipleConformances_OneUnparseable_OthersStillCarried()
-    {
-        // The fallback path must kick in for the broken conformance without dropping siblings.
-        var classNode = CreateNode(kind: "TypeDecl", declKind: "Class", name: "Outer",
-            mangledName: "$s10TestModule5OuterCN");
-        classNode.Conformances = new[]
-        {
-            CreateConformanceNode("AsyncSequence", "$sScz"),  // unknown Sc-substitution
-            CreateConformanceNode("Sendable", "$ss8SendableP"),
-        };
-
-        using var fixture = CreateParserWithNodes(classNode);
-        var result = fixture.Parser.ParseModule();
-
-        var outer = Assert.IsType<ClassDecl>(Assert.Single(result.ModuleDecl.Types));
-        // Both conformances must be present — not dropped on the first failure.
-        Assert.Equal(2, outer.Conformances.Count);
+        Assert.Equal("Swift.AsyncSequence", Assert.Single(proto.InheritedProtocols).Name);
     }
 
     #region Test Helpers
 
-    private static Node CreateConformanceNode(string protocolName, string mangledName)
-    {
-        return new Node
-        {
-            Kind = "Conformance",
-            DeclKind = "",
-            Name = protocolName,
-            MangledName = mangledName,
-            PrintedName = protocolName,
-            ModuleName = "_Concurrency",
-            DeclAttributes = [],
-            @static = false,
-            IsInternal = false,
-            GenericSig = null,
-            sugared_genericSig = null,
-            throwing = false,
-            AccessorKind = null,
-            EnumRawTypeName = null,
-            paramValueOwnership = null,
-            hasDefaultArg = null,
-            Children = [],
-            Conformances = [],
-            Accessors = []
-        };
-    }
+    private static Node CreateConformanceNode(string protocolName, string mangledName) =>
+        CreateNode(kind: "Conformance", name: protocolName, moduleName: "_Concurrency", mangledName: mangledName);
 
-    private static ParserFixture CreateParserWithNodes(params Node[] nodes)
-    {
-        return CreateParserWithNodes(NullLogger.Instance, nodes);
-    }
-
-    private static ParserFixture CreateParserWithNodes(ILogger logger, params Node[] nodes)
+    private static ModuleDecl ParseModule(ILogger logger, Node node)
     {
         var root = new ABIRootNode
         {
-            ABIRoot = new RootNode
-            {
-                Kind = "Root",
-                Name = "Root",
-                PrintedName = "Root",
-                Children = nodes
-            }
+            ABIRoot = new RootNode { Kind = "Root", Name = "Root", PrintedName = "Root", Children = [node] }
         };
-
-        var filePath = Path.GetTempFileName();
-        File.WriteAllText(filePath, JsonConvert.SerializeObject(root));
-
-        var parser = new SwiftABIParser(
-            filePath,
-            new TypeDatabase(),
-            CreateEmptyDemanglingResults(),
-            logger,
-            SwiftInterfaceFacts.Empty);
-
-        return new ParserFixture(parser, filePath);
+        var path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, JsonConvert.SerializeObject(root));
+            var parser = new SwiftABIParser(path, new TypeDatabase(), CreateEmptyDemanglingResults(),
+                logger, SwiftInterfaceFacts.Empty);
+            return parser.ParseModule().ModuleDecl;
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     private sealed class CapturingLogger : ILogger
@@ -266,26 +198,6 @@ public class HandleConformanceRobustnessTests
             Conformances = [],
             Accessors = []
         };
-    }
-
-    private sealed class ParserFixture : System.IDisposable
-    {
-        public ParserFixture(SwiftABIParser parser, string filePath)
-        {
-            Parser = parser;
-            _filePath = filePath;
-        }
-
-        public SwiftABIParser Parser { get; }
-        private readonly string _filePath;
-
-        public void Dispose()
-        {
-            if (File.Exists(_filePath))
-            {
-                File.Delete(_filePath);
-            }
-        }
     }
 
     #endregion

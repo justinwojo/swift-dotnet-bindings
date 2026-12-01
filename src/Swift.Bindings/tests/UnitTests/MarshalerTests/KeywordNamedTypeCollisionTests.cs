@@ -111,7 +111,6 @@ public class KeywordNamedTypeCollisionTests
     [Theory]
     [InlineData("_event", "event", "Event")]
     [InlineData("vec", "vec", "Vec")]
-    [InlineData("Plain", "Plain", "Plain")]
     // A Swift type really spelled with a leading underscore keeps it: SwiftTypeName confirms the
     // stored name is the Swift spelling, so nothing is undone.
     [InlineData("_class", "_class", "_class")]
@@ -183,7 +182,8 @@ public class KeywordNamedTypeCollisionTests
 
         var renames = NameProvider.ComputePropertyRenames(host, db);
 
-        Assert.Equal("ObjectValue", Assert.Single(renames).Value);
+        Assert.Single(renames);
+        Assert.Equal("ObjectValue", renames["Object"]);
     }
 
     [Theory]

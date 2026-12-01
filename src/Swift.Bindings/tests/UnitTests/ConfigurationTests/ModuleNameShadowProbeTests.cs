@@ -46,24 +46,20 @@ public class ModuleNameShadowProbeTests
             i.Command == "xcrun" && i.Arguments.Contains("swift-frontend -typecheck", StringComparison.Ordinal));
     }
 
-    [Theory]
-    [InlineData("Foo-Bar")]
-    [InlineData("1Foo")]
-    [InlineData("")]
-    [InlineData("Foo.Bar")]
-    public void IsModuleNameShadowedBySdk_NonSwiftIdentifier_ReturnsFalseWithoutTypecheck(string moduleName)
+    [Fact]
+    public void IsModuleNameShadowedBySdk_InvalidNames_AreRejectedBeforeRunningTools()
     {
         var runner = new MockCommandRunner();
-        // If these were ever consulted, a successful typecheck would incorrectly report shadowing.
         runner.SetResponse("--show-sdk-path", 0, "/fake/sdk/path");
         runner.SetResponse("swift-frontend -typecheck", 0, "");
-
         var platformInfo = PlatformInfoFactory.Create(ApplePlatform.iOS);
-        var result = ModuleNameShadowProbe.IsModuleNameShadowedBySdk(
-            moduleName, platformInfo, runner, NullLogger.Instance);
 
-        Assert.False(result);
-        Assert.Empty(runner.Invocations);
+        foreach (var name in new[] { "Foo-Bar", "1Foo", "", "Foo.Bar" })
+        {
+            Assert.False(ModuleNameShadowProbe.IsModuleNameShadowedBySdk(name, platformInfo, runner, NullLogger.Instance),
+                $"Invalid Swift module name '{name}' was treated as shadowed.");
+            Assert.True(runner.Invocations.Count == 0, $"Invalid Swift module name '{name}' launched a tool.");
+        }
     }
 
     [Fact]

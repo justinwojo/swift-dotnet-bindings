@@ -16,43 +16,17 @@ public class ComplexProjectionTests
     #region ExistentialProjection
 
     [Fact]
-    public void Existential_WellKnown_Types()
-    {
-        var proj = new ExistentialProjection("Swift.Runtime.ExistentialContainer1", "Swift.Foundation.AnyError", proxyClassName: null);
-        Assert.Equal("Swift.Foundation.AnyError", proj.PublicType);
-        Assert.Equal("Swift.Runtime.ExistentialContainer1", proj.PInvokeType);
-    }
-
-    [Fact]
-    public void Existential_ProxyWrapped_Types()
-    {
-        var proj = new ExistentialProjection("Swift.Runtime.ExistentialContainer1", "IImageProcessing", "ImageProcessingProxy");
-        Assert.Equal("IImageProcessing", proj.PublicType);
-        Assert.Equal("Swift.Runtime.ExistentialContainer1", proj.PInvokeType);
-    }
-
-    [Fact]
-    public void Existential_Unknown_Types()
-    {
-        var proj = new ExistentialProjection("Swift.Runtime.ExistentialContainer0", "object", proxyClassName: null);
-        Assert.Equal("object", proj.PublicType);
-        Assert.Equal("Swift.Runtime.ExistentialContainer0", proj.PInvokeType);
-    }
-
-    [Fact]
-    public void Existential_ParameterPlan_ExtractsContainer()
-    {
-        var proj = new ExistentialProjection("Swift.Runtime.ExistentialContainer1", "IDescribable", "DescribableProxy");
-        var plan = proj.GetParameterPlan("item");
-        Assert.Contains("ExistentialContainerFactory.GetOrCreate<IDescribable>", plan.PInvokeExpression);
-    }
-
-    [Fact]
     public void Existential_ReturnPlan_Proxy_ConstructsProxy()
     {
         var proj = new ExistentialProjection("Swift.Runtime.ExistentialContainer1", "IDescribable", "DescribableProxy");
         var plan = proj.GetReturnPlan("result", ReturnStrategy.Direct);
         Assert.Equal("new DescribableProxy(result, ownsContainer: true)", plan.PInvokeExpression);
+
+        Assert.Equal("IDescribable", proj.PublicType);
+        Assert.Equal("Swift.Runtime.ExistentialContainer1", proj.PInvokeType);
+        Assert.False(proj.RequiresSwiftWrapper, "A proxied existential requires no Swift wrapper");
+        Assert.Contains("ExistentialContainerFactory.GetOrCreate<IDescribable>",
+            proj.GetParameterPlan("item").PInvokeExpression);
     }
 
     [Fact]
@@ -63,6 +37,9 @@ public class ComplexProjectionTests
         var proj = new ExistentialProjection("Swift.Runtime.ExistentialContainer1", "Swift.Foundation.AnyError", proxyClassName: null);
         var plan = proj.GetReturnPlan("result", ReturnStrategy.Direct);
         Assert.Equal("new Swift.Foundation.AnyError(result, ownsContainer: true)", plan.PInvokeExpression);
+
+        Assert.Equal("Swift.Foundation.AnyError", proj.PublicType);
+        Assert.Equal("Swift.Runtime.ExistentialContainer1", proj.PInvokeType);
     }
 
     [Fact]
@@ -72,23 +49,9 @@ public class ComplexProjectionTests
         var proj = new ExistentialProjection("Swift.Runtime.ExistentialContainer0", "object", proxyClassName: null);
         var plan = proj.GetReturnPlan("result", ReturnStrategy.Direct);
         Assert.Equal("new Swift.Runtime.SwiftExistential<Swift.Runtime.ExistentialContainer0>(result, classBound: false)", plan.PInvokeExpression);
-    }
 
-    [Fact]
-    public void Existential_ElementConversion_Proxy()
-    {
-        var proj = new ExistentialProjection("Swift.Runtime.ExistentialContainer1", "IDescribable", "DescribableProxy");
-        var paramConv = proj.GetParameterElementConversion("e");
-        Assert.NotNull(paramConv);
-        Assert.Contains("ExistentialContainerFactory.GetOrCreate<IDescribable>", paramConv);
-
-        // Element conversion stays NON-owning: it is reused by GetReceiverExistentialSetterConversion
-        // to wrap borrowed Swift->C# callback parameters (+0 guaranteed). Stamping it ownsContainer:true
-        // would give a borrowed-parameter proxy a value-witness Destroy on finalize -> over-release/UAF.
-        // Scalar owned returns balance their +1 via GetReturnPlan (asserted above), not here.
-        var retConv = proj.GetReturnElementConversion("e");
-        Assert.NotNull(retConv);
-        Assert.Equal("(IDescribable)new DescribableProxy(e)", retConv);
+        Assert.Equal("object", proj.PublicType);
+        Assert.Equal("Swift.Runtime.ExistentialContainer0", proj.PInvokeType);
     }
 
     [Fact]
@@ -102,6 +65,9 @@ public class ComplexProjectionTests
         var proj = new ExistentialProjection("Swift.Runtime.ExistentialContainer1", "IDescribable", "DescribableProxy");
         Assert.Equal("(IDescribable)new DescribableProxy(e, ownsContainer: true)", proj.GetOwnedReturnElementConversion("e"));
         Assert.Equal("(IDescribable)new DescribableProxy(e)", proj.GetReturnElementConversion("e"));
+
+        Assert.Contains("ExistentialContainerFactory.GetOrCreate<IDescribable>",
+            proj.GetParameterElementConversion("e"));
     }
 
     [Fact]
@@ -127,6 +93,10 @@ public class ComplexProjectionTests
         Assert.Equal("global::Swift.Runtime.ExistentialContainer0.UnboxOwned(e)", bareAny.GetOwnedReturnElementConversion("e"));
         Assert.Equal("ExistentialContainer0.Unbox(e)", bareAny.GetReturnElementConversion("e"));
         Assert.False(bareAny.AdoptsOwnedReturn, "an Optional<Any> read borrows its buffer, so the frame still destroys it");
+
+        Assert.Equal("ExistentialContainer0.Box(value)", bareAny.GetParameterPlan("value").PInvokeExpression);
+        Assert.Equal("ExistentialContainer0.Unbox(result)", bareAny.GetReturnPlan("result", ReturnStrategy.Direct).PInvokeExpression);
+        Assert.Equal("ExistentialContainer0.Box(item)", bareAny.GetParameterElementConversion("item"));
     }
 
     [Fact]
@@ -181,13 +151,6 @@ public class ComplexProjectionTests
     }
 
     [Fact]
-    public void Existential_DoesNotRequireSwiftWrapper()
-    {
-        var proj = new ExistentialProjection("Swift.Runtime.ExistentialContainer1", "IDescribable", "DescribableProxy");
-        Assert.False(proj.RequiresSwiftWrapper);
-    }
-
-    [Fact]
     public void Existential_ParameterPlan_GetOrCreate_UsesPublicTypeAsGenericArg()
     {
         // GetParameterPlan must use ExistentialContainerFactory.GetOrCreate<PublicType>(param, wrapFallback)
@@ -223,6 +186,8 @@ public class ComplexProjectionTests
 
         Assert.Contains("ISwiftExistentialConvertible", plan.PInvokeExpression);
         Assert.Contains("GetExistentialContainer()", plan.PInvokeExpression);
+
+        Assert.DoesNotContain("Box", plan.PInvokeExpression);
     }
 
     [Fact]
@@ -238,55 +203,6 @@ public class ComplexProjectionTests
         Assert.Equal(
             "ExistentialContainerFactory.GetOrCreate<IRenderable>(item, static __v => new RenderableProxy(__v))",
             conv);
-    }
-
-    [Fact]
-    public void Existential_BareAny_ParameterPlan_UsesBox()
-    {
-        var proj = new ExistentialProjection("Swift.Runtime.ExistentialContainer0", "object", proxyClassName: null, isBareAny: true);
-        var plan = proj.GetParameterPlan("value");
-
-        Assert.Equal("ExistentialContainer0.Box(value)", plan.PInvokeExpression);
-    }
-
-    [Fact]
-    public void Existential_BareAny_ReturnPlan_UsesUnbox()
-    {
-        var proj = new ExistentialProjection("Swift.Runtime.ExistentialContainer0", "object", proxyClassName: null, isBareAny: true);
-        var plan = proj.GetReturnPlan("result", ReturnStrategy.Direct);
-
-        Assert.Equal("ExistentialContainer0.Unbox(result)", plan.PInvokeExpression);
-    }
-
-    [Fact]
-    public void Existential_BareAny_ParameterElementConversion_UsesBox()
-    {
-        var proj = new ExistentialProjection("Swift.Runtime.ExistentialContainer0", "object", proxyClassName: null, isBareAny: true);
-        var conv = proj.GetParameterElementConversion("item");
-
-        Assert.NotNull(conv);
-        Assert.Equal("ExistentialContainer0.Box(item)", conv);
-    }
-
-    [Fact]
-    public void Existential_BareAny_ReturnElementConversion_UsesUnbox()
-    {
-        var proj = new ExistentialProjection("Swift.Runtime.ExistentialContainer0", "object", proxyClassName: null, isBareAny: true);
-        var conv = proj.GetReturnElementConversion("item");
-
-        Assert.NotNull(conv);
-        Assert.Equal("ExistentialContainer0.Unbox(item)", conv);
-    }
-
-    [Fact]
-    public void Existential_NonBareAny_Object_StillUsesLegacyPath()
-    {
-        // Non-bare-Any object projection (unknown protocol) should NOT use Box/Unbox
-        var proj = new ExistentialProjection("Swift.Runtime.ExistentialContainer0", "object", proxyClassName: null, isBareAny: false);
-        var plan = proj.GetParameterPlan("value");
-
-        Assert.Contains("ISwiftExistentialConvertible", plan.PInvokeExpression);
-        Assert.DoesNotContain("Box", plan.PInvokeExpression);
     }
 
     #endregion
@@ -505,31 +421,6 @@ public class ComplexProjectionTests
     #region ArrayProjection
 
     [Fact]
-    public void Array_BlittableElement_ReturnType()
-    {
-        var elem = new BlittableProjection("Int64");
-        var proj = new ArrayProjection(elem, isParameter: false);
-        Assert.Equal("IReadOnlyList<Int64>", proj.PublicType);
-        Assert.Equal("IntPtr", proj.PInvokeType);
-    }
-
-    [Fact]
-    public void Array_BlittableElement_ParamType()
-    {
-        var elem = new BlittableProjection("Int64");
-        var proj = new ArrayProjection(elem, isParameter: true);
-        Assert.Equal("IEnumerable<Int64>", proj.PublicType);
-    }
-
-    [Fact]
-    public void Array_StringElement_Types()
-    {
-        var elem = new StringProjection();
-        var proj = new ArrayProjection(elem, isParameter: false);
-        Assert.Equal("IReadOnlyList<string>", proj.PublicType);
-    }
-
-    [Fact]
     public void Array_ParamPlan_NoConversion_HasUsing()
     {
         var elem = new BlittableProjection("Int64");
@@ -539,6 +430,8 @@ public class ComplexProjectionTests
         Assert.Equal("itemsBuffer", plan.PInvokeExpression);
         // Should have Using for SwiftArray and PayloadBuffer
         Assert.True(plan.SetupStatements.Count >= 2);
+
+        Assert.Equal("IEnumerable<Int64>", proj.PublicType);
     }
 
     [Fact]
@@ -625,18 +518,20 @@ public class ComplexProjectionTests
         Assert.Contains("MarshalFromSwiftObjectConsuming", plan.PInvokeExpression);
         Assert.Contains("&result", plan.PInvokeExpression);
         Assert.Contains(".AsProjected(e => e)", plan.PInvokeExpression);
-    }
 
-    [Fact]
-    public void Array_ReturnPlan_IndirectResult_NoUnsafe()
-    {
-        var elem = new BlittableProjection("Int64");
-        var proj = new ArrayProjection(elem, isParameter: false);
-        var plan = proj.GetReturnPlan("result", ReturnStrategy.IndirectResult);
+        Assert.Equal("IReadOnlyList<Int64>", proj.PublicType);
+        Assert.Equal("IntPtr", proj.PInvokeType);
 
-        Assert.False(plan.RequiresUnsafe);
-        Assert.Contains("MarshalFromSwift", plan.PInvokeExpression);
-        Assert.DoesNotContain("new IntPtr(&", plan.PInvokeExpression);
+        var indirectPlan = proj.GetReturnPlan("result", ReturnStrategy.IndirectResult);
+
+        Assert.False(indirectPlan.RequiresUnsafe);
+        Assert.Contains("MarshalFromSwift", indirectPlan.PInvokeExpression);
+        Assert.DoesNotContain("new IntPtr(&", indirectPlan.PInvokeExpression);
+
+        var asyncPlan = proj.GetReturnPlan("result", ReturnStrategy.AsyncCallback);
+        Assert.Equal("result", asyncPlan.PInvokeExpression);
+
+        Assert.False(proj.RequiresSwiftWrapper);
     }
 
     [Fact]
@@ -648,29 +543,9 @@ public class ComplexProjectionTests
 
         Assert.Contains(".AsProjected(e =>", plan.PInvokeExpression);
         Assert.Contains("ToString()", plan.PInvokeExpression);
-    }
 
-    [Fact]
-    public void Array_ReturnPlan_AsyncCallback_IsPassThrough()
-    {
-        var elem = new BlittableProjection("Int64");
-        var proj = new ArrayProjection(elem, isParameter: false);
-        var plan = proj.GetReturnPlan("result", ReturnStrategy.AsyncCallback);
-        Assert.Equal("result", plan.PInvokeExpression);
-    }
+        Assert.Equal("IReadOnlyList<string>", proj.PublicType);
 
-    [Fact]
-    public void Array_DoesNotRequireSwiftWrapper()
-    {
-        var proj = new ArrayProjection(new BlittableProjection("Int64"), false);
-        Assert.False(proj.RequiresSwiftWrapper);
-    }
-
-    [Fact]
-    public void Array_ExposesElementProjection()
-    {
-        var elem = new StringProjection();
-        var proj = new ArrayProjection(elem, false);
         Assert.Same(elem, proj.ElementProjection);
     }
 
@@ -769,20 +644,6 @@ public class ComplexProjectionTests
     }
 
     [Fact]
-    public void Dictionary_StringString_ParamPlan_HasConversionAndDisposal()
-    {
-        var key = new StringProjection();
-        var val = new StringProjection();
-        var proj = new DictionaryProjection(key, val, isParameter: true);
-        var plan = proj.GetParameterPlan("dict");
-
-        Assert.Equal("dictBuffer", plan.PInvokeExpression);
-        var firstLine = Assert.IsType<MarshalStatement.Line>(plan.SetupStatements[0]);
-        Assert.Contains(".Select(", firstLine.Code);
-        Assert.Contains("new SwiftString", firstLine.Code);
-    }
-
-    [Fact]
     public void Dictionary_ReturnPlan_Direct_RequiresUnsafe()
     {
         var key = new BlittableProjection("Int64");
@@ -836,23 +697,6 @@ public class ComplexProjectionTests
     #region OptionalProjection
 
     [Fact]
-    public void Optional_Blittable_Types()
-    {
-        var inner = new BlittableProjection("Int64");
-        var proj = new OptionalProjection(inner);
-        Assert.Equal("Int64?", proj.PublicType);
-        Assert.Equal("IntPtr", proj.PInvokeType);
-    }
-
-    [Fact]
-    public void Optional_String_Types()
-    {
-        var inner = new StringProjection();
-        var proj = new OptionalProjection(inner);
-        Assert.Equal("string?", proj.PublicType);
-    }
-
-    [Fact]
     public void Optional_ParamPlan_SimpleInner_InlineTernary()
     {
         var inner = new BlittableProjection("Int64");
@@ -866,6 +710,11 @@ public class ComplexProjectionTests
         Assert.Contains("SwiftOptional", usingStmt.Type);
         Assert.Contains("NewSome", usingStmt.InitExpression);
         Assert.Contains("NewNone", usingStmt.InitExpression);
+
+        Assert.Equal("Int64?", proj.PublicType);
+        Assert.Equal("IntPtr", proj.PInvokeType);
+
+        Assert.Same(inner, proj.InnerProjection);
     }
 
     [Fact]
@@ -879,6 +728,8 @@ public class ComplexProjectionTests
         // Complex inner (has element conversion) → Block if/else
         Assert.Contains(plan.SetupStatements, s => s is MarshalStatement.Block b && b.Header.Contains("if ("));
         Assert.Contains(plan.SetupStatements, s => s is MarshalStatement.Block b && b.Header == "else");
+
+        Assert.Equal("string?", proj.PublicType);
     }
 
     [Fact]
@@ -895,18 +746,12 @@ public class ComplexProjectionTests
         Assert.Contains("SwiftOptional", setupLine.Code);
         Assert.Contains("_swiftOpt.HasValue", plan.PInvokeExpression);
         Assert.DoesNotContain("ToNullable", plan.PInvokeExpression);
-    }
 
-    [Fact]
-    public void Optional_ReturnPlan_IndirectResult_NoUnsafe()
-    {
-        var inner = new BlittableProjection("Int64");
-        var proj = new OptionalProjection(inner);
-        var plan = proj.GetReturnPlan("result", ReturnStrategy.IndirectResult);
+        var indirectPlan = proj.GetReturnPlan("result", ReturnStrategy.IndirectResult);
 
-        Assert.False(plan.RequiresUnsafe);
-        Assert.Contains("_swiftOpt.HasValue", plan.PInvokeExpression);
-        Assert.DoesNotContain("ToNullable", plan.PInvokeExpression);
+        Assert.False(indirectPlan.RequiresUnsafe);
+        Assert.Contains("_swiftOpt.HasValue", indirectPlan.PInvokeExpression);
+        Assert.DoesNotContain("ToNullable", indirectPlan.PInvokeExpression);
     }
 
     [Fact]
@@ -938,14 +783,6 @@ public class ComplexProjectionTests
         Assert.Contains("== IntPtr.Zero", plan.PInvokeExpression);
         Assert.Contains("new DescribableProxy", plan.PInvokeExpression);
         Assert.DoesNotContain("GetEnumTag", plan.PInvokeExpression);
-    }
-
-    [Fact]
-    public void Optional_ExposesInnerProjection()
-    {
-        var inner = new BlittableProjection("Int64");
-        var proj = new OptionalProjection(inner);
-        Assert.Same(inner, proj.InnerProjection);
     }
 
     [Fact]
@@ -1057,6 +894,9 @@ public class ComplexProjectionTests
         // Some-arg passes the typed wrapper directly — no DangerousGetHandle in
         // the container-element path.
         Assert.DoesNotContain("Payload.DangerousGetHandle()", conv);
+
+        Assert.Equal("SwiftOptional<Tips.Rule>", proj.SwiftContainerGenericType);
+        Assert.True(proj.ElementRequiresDisposal, "Tagged optional elements allocate disposable wrappers");
     }
 
     [Fact]
@@ -1072,29 +912,9 @@ public class ComplexProjectionTests
         Assert.Contains("IntPtr.Zero", conv);
         Assert.Contains("SwiftHandleGuard.GetLiveHandle((global::System.Runtime.InteropServices.SafeHandle)(__v_e.Payload))", conv);
         Assert.DoesNotContain("SwiftOptional<", conv);
-    }
 
-    [Fact]
-    public void Optional_SwiftContainerGenericType_ClassInner_IsBareIntPtr()
-    {
-        // For Swift class refs inside Optional, the container element type is bare IntPtr
-        // (nil-pointer-optimized). SwiftOptional<IntPtr> would be 9 bytes — wrong ABI.
-        var proj = new OptionalProjection(new ClassProjection("MyLoader"));
         Assert.Equal("IntPtr", proj.SwiftContainerGenericType);
-    }
-
-    [Fact]
-    public void Optional_SwiftContainerGenericType_NonFrozenStructInner_IsTaggedSwiftOptional()
-    {
-        // For non-frozen structs inside Optional, the container element type is the
-        // tagged SwiftOptional<TStruct> over the typed wrapper — NOT SwiftOptional<IntPtr>.
-        // SwiftArray<SwiftOptional<TStruct>>'s per-slot storage routes through
-        // ISwiftObject.MarshalToSwift / VWT.InitializeWithCopy, which expects the typed
-        // wrapper so the struct's payload bytes are copied by value into the contiguous
-        // Array<Optional<TStruct>> slot the @_cdecl wrapper maps with
-        // assumingMemoryBound(to: Array<Optional<TStruct>>.self).
-        var proj = new OptionalProjection(new NonFrozenStructProjection("Tips.Rule"));
-        Assert.Equal("SwiftOptional<Tips.Rule>", proj.SwiftContainerGenericType);
+        Assert.False(proj.ElementRequiresDisposal, "Nil-pointer-optimized elements allocate no wrapper");
     }
 
     [Fact]
@@ -1115,52 +935,9 @@ public class ComplexProjectionTests
         Assert.DoesNotContain("__v_kv_Value", keyConv);
     }
 
-    [Fact]
-    public void Optional_ElementRequiresDisposal_TaggedPath_IsTrue()
-    {
-        // Tagged optional path allocates SwiftOptional<T> wrappers per element — container
-        // parameter plans must dispose them in the finally block to avoid leaking native buffers.
-        var proj = new OptionalProjection(new NonFrozenStructProjection("Tips.Rule"));
-        Assert.True(proj.ElementRequiresDisposal);
-    }
-
-    [Fact]
-    public void Optional_ElementRequiresDisposal_NilPointerPath_IsFalse()
-    {
-        // Nil-pointer-optimized paths (classes, ObjC types) emit bare IntPtr element conversions
-        // with no allocation, so disposal is not required.
-        Assert.False(new OptionalProjection(new ClassProjection("MyLoader")).ElementRequiresDisposal);
-    }
-
     #endregion
 
     #region TupleProjection
-
-    [Fact]
-    public void Tuple_AllBlittable_Types()
-    {
-        var proj = new TupleProjection(new ITypeProjection[]
-        {
-            new BlittableProjection("Int64"),
-            new BlittableProjection("double")
-        });
-
-        Assert.Equal("(Int64, double)", proj.PublicType);
-        Assert.Equal("ValueTuple<Int64, double>", proj.PInvokeType);
-    }
-
-    [Fact]
-    public void Tuple_MixedTypes()
-    {
-        var proj = new TupleProjection(new ITypeProjection[]
-        {
-            new StringProjection(),
-            new BlittableProjection("Int64")
-        });
-
-        Assert.Equal("(string, Int64)", proj.PublicType);
-        Assert.Equal("ValueTuple<SwiftString, Int64>", proj.PInvokeType);
-    }
 
     [Fact]
     public void Tuple_AllBlittable_ParamPlan_IsPassThrough()
@@ -1173,6 +950,12 @@ public class ComplexProjectionTests
         var plan = proj.GetParameterPlan("t");
         Assert.Equal("t", plan.PInvokeExpression);
         Assert.Empty(plan.SetupStatements);
+
+        Assert.Equal("(Int64, double)", proj.PublicType);
+        Assert.Equal("ValueTuple<Int64, double>", proj.PInvokeType);
+
+        var returnPlan = proj.GetReturnPlan("result", ReturnStrategy.Direct);
+        Assert.Equal("result", returnPlan.PInvokeExpression);
     }
 
     [Fact]
@@ -1189,18 +972,9 @@ public class ComplexProjectionTests
         Assert.NotEmpty(plan.SetupStatements);
         var firstLine = Assert.IsType<MarshalStatement.Line>(plan.SetupStatements[0]);
         Assert.Contains("new SwiftString", firstLine.Code);
-    }
 
-    [Fact]
-    public void Tuple_AllBlittable_ReturnPlan_IsPassThrough()
-    {
-        var proj = new TupleProjection(new ITypeProjection[]
-        {
-            new BlittableProjection("Int64"),
-            new BlittableProjection("double")
-        });
-        var plan = proj.GetReturnPlan("result", ReturnStrategy.Direct);
-        Assert.Equal("result", plan.PInvokeExpression);
+        Assert.Equal("(string, Int64)", proj.PublicType);
+        Assert.Equal("ValueTuple<SwiftString, Int64>", proj.PInvokeType);
     }
 
     [Fact]
@@ -1262,6 +1036,8 @@ public class ComplexProjectionTests
 
         Assert.Equal("global::System.Action", proj.PublicType);
         Assert.Equal("SwiftClosureData", proj.PInvokeType);
+
+        Assert.False(proj.RequiresSwiftWrapper);
     }
 
     [Fact]
@@ -1326,6 +1102,13 @@ public class ComplexProjectionTests
         // Escaping closures: GCHandle intentionally leaked — Swift may store the closure
         // beyond the P/Invoke return. The callback also does NOT free (may fire multiple times).
         Assert.Empty(plan.CleanupStatements);
+
+        var callbacks = proj.CallbackDeclarations;
+        Assert.Single(callbacks);
+        Assert.Equal("testCallback", callbacks[0].MethodName);
+        Assert.Equal("CallConvCdecl", callbacks[0].CallingConvention);
+        Assert.NotNull(callbacks[0].StaticFieldDeclaration);
+        Assert.Contains("s_testCallback", callbacks[0].StaticFieldDeclaration!);
     }
 
     [Fact]
@@ -1345,25 +1128,6 @@ public class ComplexProjectionTests
         // Should check for null function pointer
         var firstLine = Assert.IsType<MarshalStatement.Line>(plan.SetupStatements[0]);
         Assert.Contains("FunctionPointer == IntPtr.Zero", firstLine.Code);
-    }
-
-    [Fact]
-    public void Closure_Escaping_HasCallbackDeclarations()
-    {
-        var proj = new ClosureProjection(
-            new ITypeProjection[] { new BlittableProjection("Int64") },
-            returnProjection: null,
-            isEscaping: true,
-            throws: false,
-            isAsync: false,
-            callbackName: "testCallback");
-
-        var callbacks = proj.CallbackDeclarations;
-        Assert.Single(callbacks);
-        Assert.Equal("testCallback", callbacks[0].MethodName);
-        Assert.Equal("CallConvCdecl", callbacks[0].CallingConvention);
-        Assert.NotNull(callbacks[0].StaticFieldDeclaration);
-        Assert.Contains("s_testCallback", callbacks[0].StaticFieldDeclaration!);
     }
 
     [Fact]
@@ -1455,26 +1219,9 @@ public class ComplexProjectionTests
         Assert.Contains("= &boolCb;", callback.StaticFieldDeclaration!);
     }
 
-    [Fact]
-    public void Closure_DoesNotRequireSwiftWrapper()
-    {
-        var proj = new ClosureProjection(
-            Array.Empty<ITypeProjection>(), null, true, false, false, "cb");
-        Assert.False(proj.RequiresSwiftWrapper);
-    }
-
     #endregion
 
     #region AsyncProjection
-
-    [Fact]
-    public void Async_TaskT_Types()
-    {
-        var inner = new StringProjection();
-        var proj = new AsyncProjection(inner, throws: true, callbackPrefix: "test");
-        Assert.Equal("global::System.Threading.Tasks.Task<string>", proj.PublicType);
-        Assert.Equal("void", proj.PInvokeType);
-    }
 
     [Fact]
     public void Async_Task_VoidReturn_Types()
@@ -1571,27 +1318,9 @@ public class ComplexProjectionTests
 
         var holderLine = Assert.IsType<MarshalStatement.Line>(plan.SetupStatements[1]);
         Assert.Contains("new object[]", holderLine.Code);
-    }
 
-    [Fact]
-    public void Async_CallbackDeclarations_Throwing_HasSuccessAndError()
-    {
-        var proj = new AsyncProjection(new StringProjection(), throws: true, callbackPrefix: "test");
-        var callbacks = proj.CallbackDeclarations;
-
-        Assert.Equal(2, callbacks.Count);
-        Assert.Equal("testSuccessCallback", callbacks[0].MethodName);
-        Assert.Equal("testErrorCallback", callbacks[1].MethodName);
-    }
-
-    [Fact]
-    public void Async_CallbackDeclarations_NonThrowing_SuccessOnly()
-    {
-        var proj = new AsyncProjection(new StringProjection(), throws: false, callbackPrefix: "test");
-        var callbacks = proj.CallbackDeclarations;
-
-        Assert.Single(callbacks);
-        Assert.Equal("testSuccessCallback", callbacks[0].MethodName);
+        Assert.Equal("global::System.Threading.Tasks.Task<string>", proj.PublicType);
+        Assert.Equal("void", proj.PInvokeType);
     }
 
     [Fact]
@@ -1604,6 +1333,11 @@ public class ComplexProjectionTests
         var bodyCode = string.Join("\n", callback.Body.OfType<MarshalStatement.Line>().Select(l => l.Code));
         Assert.Contains("TrySetResult", bodyCode);
         Assert.Contains("ToString()", bodyCode);
+
+        var callbacks = proj.CallbackDeclarations;
+
+        Assert.Single(callbacks);
+        Assert.Equal("testSuccessCallback", callbacks[0].MethodName);
     }
 
     [Fact]
@@ -1624,6 +1358,12 @@ public class ComplexProjectionTests
         Assert.Contains("TrySetException", bodyCode);
         Assert.Contains("PtrToStringUTF8", bodyCode);
         Assert.Contains("SwiftException(errorMessage)", bodyCode);
+
+        var callbacks = proj.CallbackDeclarations;
+
+        Assert.Equal(2, callbacks.Count);
+        Assert.Equal("testSuccessCallback", callbacks[0].MethodName);
+        Assert.Equal("testErrorCallback", callbacks[1].MethodName);
     }
 
     [Fact]

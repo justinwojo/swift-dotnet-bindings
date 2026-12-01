@@ -21,60 +21,43 @@ public class KeyPathProjectionTests
     #region Arity & PublicType — all five KeyPath shapes
 
     [Fact]
-    public void AnyKeyPath_HasNoGenericArgs_AndUnqualifiedPublicType()
+    public void AnyKeyPath_NativeShapeAndArity()
     {
         var proj = new KeyPathProjection("AnyKeyPath", []);
         Assert.Equal("AnyKeyPath", proj.ShortName);
         Assert.Empty(proj.GenericArgPublicTypes);
-        Assert.Equal("Swift.AnyKeyPath", proj.PublicType);
+        AssertNativeShape(proj, "Swift.AnyKeyPath");
     }
 
     [Fact]
-    public void PartialKeyPath_HasOneGenericArg()
+    public void PartialKeyPath_NativeShapeAndArity()
     {
         var proj = new KeyPathProjection("PartialKeyPath", ["MyApp.Point"]);
         Assert.Single(proj.GenericArgPublicTypes);
-        Assert.Equal("Swift.PartialKeyPath<MyApp.Point>", proj.PublicType);
+        AssertNativeShape(proj, "Swift.PartialKeyPath<MyApp.Point>");
     }
 
     [Theory]
     [InlineData("KeyPath", "Swift.KeyPath<MyApp.Point, nint>")]
     [InlineData("WritableKeyPath", "Swift.WritableKeyPath<MyApp.Point, nint>")]
     [InlineData("ReferenceWritableKeyPath", "Swift.ReferenceWritableKeyPath<MyApp.Point, nint>")]
-    public void TypedKeyPath_HasTwoGenericArgs_AndQualifiedPublicType(string shortName, string expected)
+    public void TypedKeyPath_NativeShapeAndArity(string shortName, string expected)
     {
         var proj = new KeyPathProjection(shortName, ["MyApp.Point", "nint"]);
         Assert.Equal(shortName, proj.ShortName);
         Assert.Equal(2, proj.GenericArgPublicTypes.Count);
-        Assert.Equal(expected, proj.PublicType);
+        AssertNativeShape(proj, expected);
     }
 
-    #endregion
-
-    #region P/Invoke shape — single-pointer ABI
-
-    [Fact]
-    public void PInvokeType_IsIntPtr_ForAllArities()
+    private static void AssertNativeShape(KeyPathProjection projection, string publicType)
     {
-        Assert.Equal("IntPtr", new KeyPathProjection("AnyKeyPath", []).PInvokeType);
-        Assert.Equal("IntPtr", new KeyPathProjection("PartialKeyPath", ["Root"]).PInvokeType);
-        Assert.Equal("IntPtr", new KeyPathProjection("KeyPath", ["Root", "Value"]).PInvokeType);
-    }
-
-    [Fact]
-    public void PInvokeAttribute_IsNull()
-    {
-        var proj = new KeyPathProjection("KeyPath", ["Root", "Value"]);
-        Assert.Null(proj.PInvokeAttribute);
-    }
-
-    [Fact]
-    public void MarshalFromSwiftType_UsesPublicType_ForFactoryDispatch()
-    {
-        // SwiftMarshal.MarshalFromSwiftObject<T> resolves NewFromPayload off T;
-        // T must be the concrete typed wrapper, not the SafeHandle base.
-        var proj = new KeyPathProjection("KeyPath", ["MyApp.Point", "nint"]);
-        Assert.Equal("Swift.KeyPath<MyApp.Point, nint>", proj.MarshalFromSwiftType);
+        Assert.Equal(publicType, projection.PublicType);
+        Assert.Equal("IntPtr", projection.PInvokeType);
+        Assert.Null(projection.PInvokeAttribute);
+        // MarshalFromSwiftObject<T> resolves NewFromPayload on the concrete wrapper.
+        Assert.Equal(publicType, projection.MarshalFromSwiftType);
+        Assert.False(projection.RequiresSwiftWrapper);
+        Assert.Null(projection.GetSwiftWrapperCode(new SwiftWrapperContext()));
     }
 
     #endregion
@@ -132,20 +115,6 @@ public class KeyPathProjectionTests
         var proj = new KeyPathProjection("AnyKeyPath", []);
         var plan = proj.GetReturnPlan("result", ReturnStrategy.Direct);
         Assert.Contains("MarshalFromSwiftObject<Swift.AnyKeyPath>", plan.PInvokeExpression);
-    }
-
-    #endregion
-
-    #region SwiftWrapper — foundation pass-through, no wrapper
-
-    [Fact]
-    public void RequiresSwiftWrapper_IsFalse_ForFoundationPath()
-    {
-        // Currently covers opaque pass-through only; typed-singleton trampolines
-        // may flip this in future.
-        var proj = new KeyPathProjection("KeyPath", ["Root", "Value"]);
-        Assert.False(proj.RequiresSwiftWrapper);
-        Assert.Null(proj.GetSwiftWrapperCode(new SwiftWrapperContext()));
     }
 
     #endregion

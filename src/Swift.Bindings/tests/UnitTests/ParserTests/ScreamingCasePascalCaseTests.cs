@@ -15,43 +15,29 @@ namespace BindingsGeneration.Tests;
 /// </summary>
 public class ScreamingCasePascalCaseTests
 {
-    [Fact]
-    public void RegisterStructType_ScreamingCase_ConvertsToPascalCase()
+    [Theory]
+    [InlineData(TypeRecordKind.Struct, "CAMERA_DIRECTION", "CameraDirection")]
+    [InlineData(TypeRecordKind.Enum, "PIXEL_FORMAT", "PixelFormat")]
+    [InlineData(TypeRecordKind.Class, "HTTP_CLIENT", "HttpClient")]
+    [InlineData(TypeRecordKind.Struct, "ImageRequest", "ImageRequest")]
+    [InlineData(TypeRecordKind.Enum, "pixelFormat", "PixelFormat")]
+    [InlineData(TypeRecordKind.Struct, "URL", "URL")]
+    public void RegisterType_UsesExpectedManagedName(TypeRecordKind kind, string swiftName, string expected)
     {
-        var typeSpec = new NamedTypeSpec("TestModule.CAMERA_DIRECTION");
-        var structDecl = CreateStructDecl("CAMERA_DIRECTION", typeSpec);
+        var typeSpec = new NamedTypeSpec($"TestModule.{swiftName}");
+        TypeDecl declaration = kind switch
+        {
+            TypeRecordKind.Struct => CreateStructDecl(swiftName, typeSpec),
+            TypeRecordKind.Enum => CreateEnumDecl(swiftName, typeSpec),
+            TypeRecordKind.Class => CreateClassDecl(swiftName, typeSpec),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        };
 
-        var result = ProcessSingleType(typeSpec, structDecl);
+        var result = ProcessSingleType(typeSpec, declaration);
 
-        var swiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.CAMERA_DIRECTION");
-        Assert.True(result.ModuleDatabase.TryGetTypeRecord(swiftTypeName, out var record));
-        Assert.Equal("CameraDirection", record.CSharpTypeName.Name);
-    }
-
-    [Fact]
-    public void RegisterEnumType_ScreamingCase_ConvertsToPascalCase()
-    {
-        var typeSpec = new NamedTypeSpec("TestModule.PIXEL_FORMAT");
-        var enumDecl = CreateEnumDecl("PIXEL_FORMAT", typeSpec);
-
-        var result = ProcessSingleType(typeSpec, enumDecl);
-
-        var swiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.PIXEL_FORMAT");
-        Assert.True(result.ModuleDatabase.TryGetTypeRecord(swiftTypeName, out var record));
-        Assert.Equal("PixelFormat", record.CSharpTypeName.Name);
-    }
-
-    [Fact]
-    public void RegisterClassType_ScreamingCase_ConvertsToPascalCase()
-    {
-        var typeSpec = new NamedTypeSpec("TestModule.HTTP_CLIENT");
-        var classDecl = CreateClassDecl("HTTP_CLIENT", typeSpec);
-
-        var result = ProcessSingleType(typeSpec, classDecl);
-
-        var swiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.HTTP_CLIENT");
-        Assert.True(result.ModuleDatabase.TryGetTypeRecord(swiftTypeName, out var record));
-        Assert.Equal("HttpClient", record.CSharpTypeName.Name);
+        Assert.True(result.ModuleDatabase.TryGetTypeRecord(
+            SwiftTypeName.FromModuleQualifiedName($"TestModule.{swiftName}"), out var record));
+        Assert.Equal(expected, record.CSharpTypeName.Name);
     }
 
     [Fact]
@@ -67,46 +53,6 @@ public class ScreamingCasePascalCaseTests
         var swiftTypeName = SwiftTypeName.FromTypeSpec(typeSpec);
         Assert.True(result.ModuleDatabase.TryGetTypeRecord(swiftTypeName, out var record));
         Assert.Equal("Outer.ScreamingName", record.CSharpTypeName.Name);
-    }
-
-    [Fact]
-    public void RegisterStructType_AlreadyPascalCase_Unchanged()
-    {
-        var typeSpec = new NamedTypeSpec("TestModule.ImageRequest");
-        var structDecl = CreateStructDecl("ImageRequest", typeSpec);
-
-        var result = ProcessSingleType(typeSpec, structDecl);
-
-        var swiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.ImageRequest");
-        Assert.True(result.ModuleDatabase.TryGetTypeRecord(swiftTypeName, out var record));
-        Assert.Equal("ImageRequest", record.CSharpTypeName.Name);
-    }
-
-    [Fact]
-    public void RegisterEnumType_AlreadyCamelCase_ConvertsToPascalCase()
-    {
-        var typeSpec = new NamedTypeSpec("TestModule.pixelFormat");
-        var enumDecl = CreateEnumDecl("pixelFormat", typeSpec);
-
-        var result = ProcessSingleType(typeSpec, enumDecl);
-
-        var swiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.pixelFormat");
-        Assert.True(result.ModuleDatabase.TryGetTypeRecord(swiftTypeName, out var record));
-        Assert.Equal("PixelFormat", record.CSharpTypeName.Name);
-    }
-
-    [Fact]
-    public void RegisterStructType_AllCapsAbbreviation_Unchanged()
-    {
-        // All-caps without underscores (abbreviation/acronym like URL, F9S1) should stay unchanged
-        var typeSpec = new NamedTypeSpec("TestModule.URL");
-        var structDecl = CreateStructDecl("URL", typeSpec);
-
-        var result = ProcessSingleType(typeSpec, structDecl);
-
-        var swiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.URL");
-        Assert.True(result.ModuleDatabase.TryGetTypeRecord(swiftTypeName, out var record));
-        Assert.Equal("URL", record.CSharpTypeName.Name);
     }
 
     #region Helper Methods

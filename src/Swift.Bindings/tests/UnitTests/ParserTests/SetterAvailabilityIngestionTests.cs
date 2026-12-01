@@ -38,7 +38,7 @@ public class SetterAvailabilityIngestionTests
     private const int AbiFormatVersion = 8; // mirrors SwiftABIParser.ExpectedAbiFormatVersion (internal)
 
     [Fact]
-    public void ParseModule_SetAccessorIntroducedLater_PopulatesSetterAvailability()
+    public void ParseModule_SetAccessorIntroducedLater_UpdatesTheSetterAndLeavesGetterAtPropertyFloor()
     {
         using var fixture = CreateParser(ProtocolWithStaggeredSetter(setterIntroIos: "17.0"));
 
@@ -48,14 +48,6 @@ public class SetterAvailabilityIngestionTests
         var annotation = Assert.Single(property.SetterAvailabilityAnnotations!);
         Assert.Equal("iOS", annotation.Platform);
         Assert.Equal("17.0", annotation.IntroducedVersion);
-    }
-
-    [Fact]
-    public void ParseModule_SetAccessorIntroducedLater_RetargetsOnlyTheSetterMethod()
-    {
-        using var fixture = CreateParser(ProtocolWithStaggeredSetter(setterIntroIos: "17.0"));
-
-        var property = SingleProperty(fixture);
 
         var setter = Assert.Single(property.Accessors.OfType<SetAccessorDecl>());
         Assert.Contains(

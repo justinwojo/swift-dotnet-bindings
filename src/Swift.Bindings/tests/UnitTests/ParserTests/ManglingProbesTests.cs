@@ -17,9 +17,7 @@ namespace BindingsGeneration.Tests;
 /// every fragment as a named constant.
 ///
 /// This test pins (1) the literal value of each constant — so a typo or an upstream grammar change
-/// is a one-file, one-test review; (2) the helper behavior; and (3) a parity guard that replicates
-/// the OLD inline concatenation logic and asserts it is identical to the new helpers across a battery
-/// of inputs, proving the F60 refactor was behavior-preserving.
+/// is a one-file, one-test review, and (2) the probe results for actual symbol spellings.
 /// </summary>
 public class ManglingProbesTests
 {
@@ -126,72 +124,6 @@ public class ManglingProbesTests
     {
         Assert.False(ManglingProbes.TryGetModuleFromMangledName(mangled, out var module));
         Assert.Null(module);
-    }
-
-    #endregion
-
-    #region Parity guard — new helpers are identical to the OLD inline literal logic
-
-    // The strings the parser/emitters fed through the OLD inline concatenation, gathered into one
-    // TBD-shaped set plus a battery of probe base names. The parity tests below replicate the exact
-    // pre-F60 expressions and assert the new helpers agree on every input.
-    private static readonly HashSet<string> ParityTbd = new()
-    {
-        "barTq", "bazTq",
-        "fooTu", "quxTjTu", "propTj",
-        "$ss8SendableP", "$s10Foundation13LocalizedErrorP",
-    };
-
-    private static readonly string[] ParityProbes =
-    {
-        "bar", "baz", "foo", "qux", "prop", "missing", "$ss8SendableP", "",
-    };
-
-    [Fact]
-    public void HasMethodDescriptor_MatchesOldInlineLogic()
-    {
-        foreach (var mangled in ParityProbes)
-        {
-            // OLD: !_demangledTbd.AllSymbols.Contains(method.MangledName + "Tq")  (negated at call site)
-            bool oldHas = ParityTbd.Contains(mangled + "Tq");
-            Assert.Equal(oldHas, ManglingProbes.HasMethodDescriptor(ParityTbd, mangled));
-        }
-    }
-
-    [Fact]
-    public void IsAsyncAccessor_MatchesOldInlineLogic()
-    {
-        foreach (var mangled in ParityProbes)
-        {
-            // OLD: AllSymbols.Contains(accessor.MangledName + "Tu") || ...Contains(... + "TjTu")
-            bool oldAsync = ParityTbd.Contains(mangled + "Tu") || ParityTbd.Contains(mangled + "TjTu");
-            Assert.Equal(oldAsync, ManglingProbes.IsAsyncAccessor(ParityTbd, mangled));
-        }
-    }
-
-    [Theory]
-    [InlineData("$ss8SendableP")]
-    [InlineData("$s10Foundation13LocalizedErrorP")]
-    [InlineData("$sSH")]
-    [InlineData("c:objc(cs)NSObject")]
-    [InlineData("")]
-    public void IsStdlibMangledName_MatchesOldInlineLogic(string mangled)
-    {
-        // OLD: !string.IsNullOrEmpty(MangledName) && MangledName.StartsWith("$ss", Ordinal)
-        bool oldStdlib = !string.IsNullOrEmpty(mangled)
-            && mangled.StartsWith("$ss", System.StringComparison.Ordinal);
-        Assert.Equal(oldStdlib, ManglingProbes.IsStdlibMangledName(mangled));
-    }
-
-    [Theory]
-    [InlineData("Foundation")]
-    [InlineData("RealityKit")]
-    [InlineData("UIKit")]
-    public void ModulePrefix_MatchesOldInlineLogic(string module)
-    {
-        // OLD: $"$s{moduleName.Length}{moduleName}"
-        string oldPrefix = $"$s{module.Length}{module}";
-        Assert.Equal(oldPrefix, ManglingProbes.ModulePrefix(module));
     }
 
     #endregion

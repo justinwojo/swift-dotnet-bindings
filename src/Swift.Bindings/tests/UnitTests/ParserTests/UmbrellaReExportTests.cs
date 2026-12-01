@@ -27,58 +27,6 @@ namespace BindingsGeneration.Tests;
 public class UmbrellaReExportTests
 {
     [Fact]
-    public void ParseModule_NestedStructInClass_NotInTbd_IsRegistered()
-    {
-        var nestedStruct = CreateNode(
-            kind: "TypeDecl",
-            declKind: "Struct",
-            name: "Nested",
-            mangledName: "$s10Re-export5OuterC6NestedV");
-
-        var outerClass = CreateNode(
-            kind: "TypeDecl",
-            declKind: "Class",
-            name: "Outer",
-            mangledName: "$s10Re-export5OuterC",
-            children: new[] { nestedStruct });
-
-        using var fixture = CreateParserWithNodes(outerClass);
-        var result = fixture.Parser.ParseModule();
-
-        var outer = Assert.Single(result.ModuleDecl.Types);
-        var nested = Assert.Single(outer.Types);
-        Assert.IsType<StructDecl>(nested);
-        Assert.Equal("Nested", nested.Name);
-        Assert.Equal("$s10Re-export5OuterC6NestedVMa", ((StructDecl)nested).MetadataAccessor);
-    }
-
-    [Fact]
-    public void ParseModule_NestedEnumInClass_NotInTbd_IsRegistered()
-    {
-        var nestedEnum = CreateNode(
-            kind: "TypeDecl",
-            declKind: "Enum",
-            name: "Mode",
-            mangledName: "$s10Re-export5OuterC4ModeO");
-
-        var outerClass = CreateNode(
-            kind: "TypeDecl",
-            declKind: "Class",
-            name: "Outer",
-            mangledName: "$s10Re-export5OuterC",
-            children: new[] { nestedEnum });
-
-        using var fixture = CreateParserWithNodes(outerClass);
-        var result = fixture.Parser.ParseModule();
-
-        var outer = Assert.Single(result.ModuleDecl.Types);
-        var nested = Assert.Single(outer.Types);
-        Assert.IsType<EnumDecl>(nested);
-        Assert.Equal("Mode", nested.Name);
-        Assert.Equal("$s10Re-export5OuterC4ModeOMa", ((EnumDecl)nested).MetadataAccessor);
-    }
-
-    [Fact]
     public void ParseModule_NestedStructAndEnumAndClassInClass_NotInTbd_AllRegistered()
     {
         // Mirrors RealityFoundation.TextureResource: a re-exported class with nested
@@ -112,9 +60,12 @@ public class UmbrellaReExportTests
 
         var outer = Assert.Single(result.ModuleDecl.Types);
         Assert.Equal(3, outer.Types.Count);
-        Assert.Contains(outer.Types, t => t is StructDecl && t.Name == "CreateOptions");
-        Assert.Contains(outer.Types, t => t is EnumDecl && t.Name == "Semantic");
-        Assert.Contains(outer.Types, t => t is ClassDecl && t.Name == "Drawable");
+        var options = Assert.IsType<StructDecl>(Assert.Single(outer.Types, t => t.Name == "CreateOptions"));
+        Assert.Equal("$s10Re-export5OuterC13CreateOptionsVMa", options.MetadataAccessor);
+        var semantic = Assert.IsType<EnumDecl>(Assert.Single(outer.Types, t => t.Name == "Semantic"));
+        Assert.Equal("$s10Re-export5OuterC8SemanticOMa", semantic.MetadataAccessor);
+        var drawable = Assert.IsType<ClassDecl>(Assert.Single(outer.Types, t => t.Name == "Drawable"));
+        Assert.Equal("$s10Re-export5OuterC8DrawableC", drawable.MangledName);
     }
 
     [Fact]

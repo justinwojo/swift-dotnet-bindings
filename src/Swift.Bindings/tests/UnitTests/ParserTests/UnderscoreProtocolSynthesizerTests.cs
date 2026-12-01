@@ -26,7 +26,7 @@ public class UnderscoreProtocolSynthesizerTests
     {
         var module = CreateEmptyModule("AppIntents");
         var moduleTypes = new Dictionary<NamedTypeSpec, TypeDecl>();
-        var path = WriteInterface(
+        var synthesized = Synthesize(module,
             """
             public protocol _IntentValue {
                 associatedtype DisplayName
@@ -34,57 +34,37 @@ public class UnderscoreProtocolSynthesizerTests
                 associatedtype EditableValueType
                 static var defaultValue: Self { get }
             }
-            """);
+            """, moduleTypes);
 
-        try
-        {
-            var synthesized = UnderscoreProtocolSynthesizer.Synthesize(
-                "AppIntents", path, module, moduleTypes, new TypeDatabase(), NullLogger.Instance);
-
-            Assert.Contains("AppIntents._IntentValue", synthesized);
-            var decl = Assert.Single(module.Protocols, p => p.Name == "_IntentValue");
-            Assert.Equal("$s10AppIntents12_IntentValueP", decl.MangledName);
-            // Descriptor symbol mirrors ModuleProcessor.ConvertProtocolTypeToDescriptorSymbol:
-            // EndsWith('P') ? [..^1] + "Mp" : + "Mp". With our mangled name that yields
-            // "$s10AppIntents12_IntentValueMp", which the runtime descriptor lookup needs.
-            Assert.EndsWith("P", decl.MangledName);
-            Assert.Equal(3, decl.AssociatedTypes.Count);
-            // Method-level Self usage (`static var defaultValue: Self`) is NOT a Self
-            // requirement under the parser's tight rule — matches SwiftABIParser:1695-1697.
-            // PAT projection still fires on AssociatedTypes.Count > 0 alone.
-            Assert.False(decl.HasSelfRequirement);
-            Assert.True(decl.IsModuleInternal);
-            Assert.False(decl.IsSpiProtected);
-            Assert.Same(module, decl.ModuleDecl);
-            Assert.Contains(decl, module.Types);
-            Assert.True(moduleTypes.ContainsKey(new NamedTypeSpec("AppIntents._IntentValue")));
-        }
-        finally
-        {
-            File.Delete(path);
-        }
+        Assert.Contains("AppIntents._IntentValue", synthesized);
+        var decl = Assert.Single(module.Protocols, p => p.Name == "_IntentValue");
+        Assert.Equal("$s10AppIntents12_IntentValueP", decl.MangledName);
+        // Descriptor symbol mirrors ModuleProcessor.ConvertProtocolTypeToDescriptorSymbol:
+        // EndsWith('P') ? [..^1] + "Mp" : + "Mp". With our mangled name that yields
+        // "$s10AppIntents12_IntentValueMp", which the runtime descriptor lookup needs.
+        Assert.EndsWith("P", decl.MangledName);
+        Assert.Equal(3, decl.AssociatedTypes.Count);
+        // Method-level Self usage (`static var defaultValue: Self`) is NOT a Self
+        // requirement under the parser's tight rule — matches SwiftABIParser:1695-1697.
+        // PAT projection still fires on AssociatedTypes.Count > 0 alone.
+        Assert.False(decl.HasSelfRequirement);
+        Assert.True(decl.IsModuleInternal);
+        Assert.False(decl.IsSpiProtected);
+        Assert.Same(module, decl.ModuleDecl);
+        Assert.Contains(decl, module.Types);
+        Assert.True(moduleTypes.ContainsKey(new NamedTypeSpec("AppIntents._IntentValue")));
     }
 
     [Fact]
     public void Synthesize_NotOnAllowlist_IsNoOp()
     {
-        var module = CreateEmptyModule("SomeRandomFramework");
+        var module = CreateEmptyModule("OtherModule");
         var moduleTypes = new Dictionary<NamedTypeSpec, TypeDecl>();
-        var path = WriteInterface("public protocol _IntentValue { associatedtype X }");
+        var synthesized = Synthesize(module, "public protocol _IntentValue { associatedtype X }", moduleTypes);
 
-        try
-        {
-            var synthesized = UnderscoreProtocolSynthesizer.Synthesize(
-                "SomeRandomFramework", path, module, moduleTypes, new TypeDatabase(), NullLogger.Instance);
-
-            Assert.Empty(synthesized);
-            Assert.Empty(module.Protocols);
-            Assert.Empty(moduleTypes);
-        }
-        finally
-        {
-            File.Delete(path);
-        }
+        Assert.Empty(synthesized);
+        Assert.Empty(module.Protocols);
+        Assert.Empty(moduleTypes);
     }
 
     [Fact]
@@ -110,22 +90,11 @@ public class UnderscoreProtocolSynthesizerTests
             ModuleDecl = module,
         };
         module.Protocols.Add(existing);
-        var moduleTypes = new Dictionary<NamedTypeSpec, TypeDecl>();
-        var path = WriteInterface("public protocol _IntentValue { associatedtype X }");
+        var synthesized = Synthesize(module, "public protocol _IntentValue { associatedtype X }");
 
-        try
-        {
-            var synthesized = UnderscoreProtocolSynthesizer.Synthesize(
-                "AppIntents", path, module, moduleTypes, new TypeDatabase(), NullLogger.Instance);
-
-            Assert.Empty(synthesized);
-            Assert.Single(module.Protocols);
-            Assert.Same(existing, module.Protocols[0]);
-        }
-        finally
-        {
-            File.Delete(path);
-        }
+        Assert.Empty(synthesized);
+        Assert.Single(module.Protocols);
+        Assert.Same(existing, module.Protocols[0]);
     }
 
     [Fact]
@@ -149,31 +118,19 @@ public class UnderscoreProtocolSynthesizerTests
         // is allowlisted but not present. The synthesizer must produce one decl
         // and warn (but not throw) about the missing one.
         var module = CreateEmptyModule("AppIntents");
-        var moduleTypes = new Dictionary<NamedTypeSpec, TypeDecl>();
-        var path = WriteInterface(
+        var synthesized = Synthesize(module,
             "public protocol _IntentValue { associatedtype Value }");
 
-        try
-        {
-            var synthesized = UnderscoreProtocolSynthesizer.Synthesize(
-                "AppIntents", path, module, moduleTypes, new TypeDatabase(), NullLogger.Instance);
-
-            Assert.Contains("AppIntents._IntentValue", synthesized);
-            Assert.DoesNotContain("AppIntents._ParameterSummarySwitchCase", synthesized);
-            Assert.Single(module.Protocols);
-        }
-        finally
-        {
-            File.Delete(path);
-        }
+        Assert.Contains("AppIntents._IntentValue", synthesized);
+        Assert.DoesNotContain("AppIntents._ParameterSummarySwitchCase", synthesized);
+        Assert.Single(module.Protocols);
     }
 
     [Fact]
     public void Synthesize_ProtocolWithInheritance_CapturesInheritedProtocols()
     {
         var module = CreateEmptyModule("AppIntents");
-        var moduleTypes = new Dictionary<NamedTypeSpec, TypeDecl>();
-        var path = WriteInterface(
+        Synthesize(module,
             """
             public protocol _IntentValue : Swift.Hashable, Swift.Sendable {
                 associatedtype Value
@@ -181,24 +138,14 @@ public class UnderscoreProtocolSynthesizerTests
             }
             """);
 
-        try
-        {
-            UnderscoreProtocolSynthesizer.Synthesize(
-                "AppIntents", path, module, moduleTypes, new TypeDatabase(), NullLogger.Instance);
-
-            var decl = Assert.Single(module.Protocols);
-            Assert.Equal(2, decl.InheritedProtocols.Count);
-            var names = decl.InheritedProtocols
-                .OfType<NamedTypeSpec>()
-                .Select(n => n.Name)
-                .ToList();
-            Assert.Contains("Swift.Hashable", names);
-            Assert.Contains("Swift.Sendable", names);
-        }
-        finally
-        {
-            File.Delete(path);
-        }
+        var decl = Assert.Single(module.Protocols);
+        Assert.Equal(2, decl.InheritedProtocols.Count);
+        var names = decl.InheritedProtocols
+            .OfType<NamedTypeSpec>()
+            .Select(n => n.Name)
+            .ToList();
+        Assert.Contains("Swift.Hashable", names);
+        Assert.Contains("Swift.Sendable", names);
     }
 
     [Fact]
@@ -208,8 +155,7 @@ public class UnderscoreProtocolSynthesizerTests
         // trigger from SwiftABIParser:1695-1697. Same-type constraints
         // (`where Self == Foo`) are the other trigger.
         var module = CreateEmptyModule("AppIntents");
-        var moduleTypes = new Dictionary<NamedTypeSpec, TypeDecl>();
-        var path = WriteInterface(
+        Synthesize(module,
             """
             public protocol _IntentValue {
                 associatedtype Value
@@ -217,18 +163,8 @@ public class UnderscoreProtocolSynthesizerTests
             }
             """);
 
-        try
-        {
-            UnderscoreProtocolSynthesizer.Synthesize(
-                "AppIntents", path, module, moduleTypes, new TypeDatabase(), NullLogger.Instance);
-
-            var decl = Assert.Single(module.Protocols);
-            Assert.True(decl.HasSelfRequirement);
-        }
-        finally
-        {
-            File.Delete(path);
-        }
+        var decl = Assert.Single(module.Protocols);
+        Assert.True(decl.HasSelfRequirement);
     }
 
     [Fact]
@@ -237,8 +173,7 @@ public class UnderscoreProtocolSynthesizerTests
         // Plain associated types alone do not force Self into the requirement.
         // Only `Self.` member access or `Self ==` equality flips the flag.
         var module = CreateEmptyModule("AppIntents");
-        var moduleTypes = new Dictionary<NamedTypeSpec, TypeDecl>();
-        var path = WriteInterface(
+        Synthesize(module,
             """
             public protocol _IntentValue {
                 associatedtype Value
@@ -246,19 +181,9 @@ public class UnderscoreProtocolSynthesizerTests
             }
             """);
 
-        try
-        {
-            UnderscoreProtocolSynthesizer.Synthesize(
-                "AppIntents", path, module, moduleTypes, new TypeDatabase(), NullLogger.Instance);
-
-            var decl = Assert.Single(module.Protocols);
-            Assert.False(decl.HasSelfRequirement);
-            Assert.Single(decl.AssociatedTypes);
-        }
-        finally
-        {
-            File.Delete(path);
-        }
+        var decl = Assert.Single(module.Protocols);
+        Assert.False(decl.HasSelfRequirement);
+        Assert.Single(decl.AssociatedTypes);
     }
 
     [Fact]
@@ -270,23 +195,12 @@ public class UnderscoreProtocolSynthesizerTests
         // lines to terminate in `\n` before the `public protocol` keyword, which
         // silently skipped this shape in production while passing every test.
         var module = CreateEmptyModule("AppIntents");
-        var moduleTypes = new Dictionary<NamedTypeSpec, TypeDecl>();
-        var path = WriteInterface(
+        Synthesize(module,
             "@_alwaysEmitConformanceMetadata public protocol _IntentValue { associatedtype Value }");
 
-        try
-        {
-            UnderscoreProtocolSynthesizer.Synthesize(
-                "AppIntents", path, module, moduleTypes, new TypeDatabase(), NullLogger.Instance);
-
-            var decl = Assert.Single(module.Protocols);
-            Assert.Equal("_IntentValue", decl.Name);
-            Assert.Single(decl.AssociatedTypes);
-        }
-        finally
-        {
-            File.Delete(path);
-        }
+        var decl = Assert.Single(module.Protocols);
+        Assert.Equal("_IntentValue", decl.Name);
+        Assert.Single(decl.AssociatedTypes);
     }
 
     [Fact]
@@ -297,22 +211,11 @@ public class UnderscoreProtocolSynthesizerTests
         // exist across Apple SDKs, and the brace-counter must not eat the `}`
         // from a future attribute string before depth reaches zero.
         var module = CreateEmptyModule("AppIntents");
-        var moduleTypes = new Dictionary<NamedTypeSpec, TypeDecl>();
-        var path = WriteInterface(
+        Synthesize(module,
             "@available(iOS 26, *) public protocol _IntentValue { associatedtype Value }");
 
-        try
-        {
-            UnderscoreProtocolSynthesizer.Synthesize(
-                "AppIntents", path, module, moduleTypes, new TypeDatabase(), NullLogger.Instance);
-
-            var decl = Assert.Single(module.Protocols);
-            Assert.Equal("_IntentValue", decl.Name);
-        }
-        finally
-        {
-            File.Delete(path);
-        }
+        var decl = Assert.Single(module.Protocols);
+        Assert.Equal("_IntentValue", decl.Name);
     }
 
     [Fact]
@@ -322,8 +225,7 @@ public class UnderscoreProtocolSynthesizerTests
         // message here has a `}` that would otherwise close the protocol body
         // prematurely and yield a malformed/truncated capture.
         var module = CreateEmptyModule("AppIntents");
-        var moduleTypes = new Dictionary<NamedTypeSpec, TypeDecl>();
-        var path = WriteInterface(
+        Synthesize(module,
             """
             public protocol _IntentValue {
                 @available(*, deprecated, message: "use Foo { bar }")
@@ -331,46 +233,25 @@ public class UnderscoreProtocolSynthesizerTests
             }
             """);
 
-        try
-        {
-            UnderscoreProtocolSynthesizer.Synthesize(
-                "AppIntents", path, module, moduleTypes, new TypeDatabase(), NullLogger.Instance);
-
-            var decl = Assert.Single(module.Protocols);
-            Assert.Single(decl.AssociatedTypes);
-        }
-        finally
-        {
-            File.Delete(path);
-        }
+        var decl = Assert.Single(module.Protocols);
+        Assert.Single(decl.AssociatedTypes);
     }
 
     [Fact]
     public void Synthesize_AssociatedTypeWithBound_RecordsConstraint()
     {
         var module = CreateEmptyModule("AppIntents");
-        var moduleTypes = new Dictionary<NamedTypeSpec, TypeDecl>();
-        var path = WriteInterface(
+        Synthesize(module,
             """
             public protocol _IntentValue {
                 associatedtype DisplayName : Swift.CustomStringConvertible
             }
             """);
 
-        try
-        {
-            UnderscoreProtocolSynthesizer.Synthesize(
-                "AppIntents", path, module, moduleTypes, new TypeDatabase(), NullLogger.Instance);
-
-            var decl = Assert.Single(module.Protocols);
-            var at = Assert.Single(decl.AssociatedTypes);
-            Assert.Equal("DisplayName", at.Name);
-            Assert.Contains("Swift.CustomStringConvertible", at.Constraints);
-        }
-        finally
-        {
-            File.Delete(path);
-        }
+        var decl = Assert.Single(module.Protocols);
+        var at = Assert.Single(decl.AssociatedTypes);
+        Assert.Equal("DisplayName", at.Name);
+        Assert.Contains("Swift.CustomStringConvertible", at.Constraints);
     }
 
     // ---- Gap A: re-attaching digester-stripped conformance records --------------
@@ -384,29 +265,18 @@ public class UnderscoreProtocolSynthesizerTests
         var module = CreateEmptyModule("AppIntents");
         var intentFile = AddStruct(module, "IntentFile", isFrozen: false);
         var someClass = AddClass(module, "SomeReferenceType");
-        var moduleTypes = new Dictionary<NamedTypeSpec, TypeDecl>();
-        var path = WriteInterface(
+        Synthesize(module,
             """
             public protocol _IntentValue { associatedtype Value }
             extension AppIntents.IntentFile : AppIntents._IntentValue {}
             extension AppIntents.SomeReferenceType : AppIntents._IntentValue {}
             """);
 
-        try
-        {
-            UnderscoreProtocolSynthesizer.Synthesize(
-                "AppIntents", path, module, moduleTypes, new TypeDatabase(), NullLogger.Instance);
-
-            Assert.Contains(intentFile.Conformances, c => c.Protocol.ModuleQualifiedName == "AppIntents._IntentValue");
-            Assert.Contains(someClass.Conformances, c => c.Protocol.ModuleQualifiedName == "AppIntents._IntentValue");
-            // Empty descriptor: the conformance is a type-database fact only; every
-            // runtime-conformance emission path skips empty-descriptor / PAT entries.
-            Assert.All(intentFile.Conformances, c => Assert.Equal(string.Empty, c.ProtocolConformanceDescriptor));
-        }
-        finally
-        {
-            File.Delete(path);
-        }
+        Assert.Contains(intentFile.Conformances, c => c.Protocol.ModuleQualifiedName == "AppIntents._IntentValue");
+        Assert.Contains(someClass.Conformances, c => c.Protocol.ModuleQualifiedName == "AppIntents._IntentValue");
+        // Empty descriptor: the conformance is a type-database fact only; every
+        // runtime-conformance emission path skips empty-descriptor / PAT entries.
+        Assert.All(intentFile.Conformances, c => Assert.Equal(string.Empty, c.ProtocolConformanceDescriptor));
     }
 
     [Fact]
@@ -418,26 +288,15 @@ public class UnderscoreProtocolSynthesizerTests
         // satisfying the constraint enables a usable binding rather than a dead one.
         var module = CreateEmptyModule("AppIntents");
         var frozen = AddStruct(module, "FrozenValue", isFrozen: true);
-        var moduleTypes = new Dictionary<NamedTypeSpec, TypeDecl>();
-        var path = WriteInterface(
+        Synthesize(module,
             """
             public protocol _IntentValue { associatedtype Value }
             extension AppIntents.FrozenValue : AppIntents._IntentValue {}
             """);
 
-        try
-        {
-            UnderscoreProtocolSynthesizer.Synthesize(
-                "AppIntents", path, module, moduleTypes, new TypeDatabase(), NullLogger.Instance);
-
-            Assert.Contains(frozen.Conformances, c => c.Protocol.ModuleQualifiedName == "AppIntents._IntentValue");
-            // Type-database fact only: empty descriptor, never emitted as runtime conformance.
-            Assert.All(frozen.Conformances, c => Assert.Equal(string.Empty, c.ProtocolConformanceDescriptor));
-        }
-        finally
-        {
-            File.Delete(path);
-        }
+        Assert.Contains(frozen.Conformances, c => c.Protocol.ModuleQualifiedName == "AppIntents._IntentValue");
+        // Type-database fact only: empty descriptor, never emitted as runtime conformance.
+        Assert.All(frozen.Conformances, c => Assert.Equal(string.Empty, c.ProtocolConformanceDescriptor));
     }
 
     [Fact]
@@ -449,24 +308,14 @@ public class UnderscoreProtocolSynthesizerTests
         // reference-typed conformer.
         var module = CreateEmptyModule("AppIntents");
         var box = AddStruct(module, "Box", isFrozen: false);
-        var moduleTypes = new Dictionary<NamedTypeSpec, TypeDecl>();
-        var path = WriteInterface(
+        var synthesized = Synthesize(module,
             """
             public protocol _IntentValue { associatedtype Value }
             extension AppIntents.Box : AppIntents._IntentValue where Element : AppIntents._IntentValue {}
             """);
 
-        try
-        {
-            UnderscoreProtocolSynthesizer.Synthesize(
-                "AppIntents", path, module, moduleTypes, new TypeDatabase(), NullLogger.Instance);
-
-            Assert.Empty(box.Conformances);
-        }
-        finally
-        {
-            File.Delete(path);
-        }
+        Assert.Contains("AppIntents._IntentValue", synthesized);
+        Assert.Empty(box.Conformances);
     }
 
     [Fact]
@@ -479,35 +328,24 @@ public class UnderscoreProtocolSynthesizerTests
         // The local reference-typed conformer still gets the conformance attached to its decl.
         var module = CreateEmptyModule("AppIntents");
         var intentFile = AddStruct(module, "IntentFile", isFrozen: false);
-        var moduleTypes = new Dictionary<NamedTypeSpec, TypeDecl>();
         var typeDatabase = new TypeDatabase();
-        var path = WriteInterface(
+        Synthesize(module,
             """
             public protocol _IntentValue { associatedtype Value }
             extension Swift.Int : AppIntents._IntentValue {}
             extension Foundation.Date : AppIntents._IntentValue {}
             extension AppIntents.IntentFile : AppIntents._IntentValue {}
-            """);
+            """, database: typeDatabase);
 
-        try
-        {
-            UnderscoreProtocolSynthesizer.Synthesize(
-                "AppIntents", path, module, moduleTypes, typeDatabase, NullLogger.Instance);
-
-            var protocolName = SwiftTypeName.FromModuleQualifiedName("AppIntents._IntentValue");
-            // Foreign conformers land in the fact table, not on any local decl.
-            Assert.True(typeDatabase.HasStrippedConformance(
-                SwiftTypeName.FromModuleQualifiedName("Swift.Int"), protocolName));
-            Assert.True(typeDatabase.HasStrippedConformance(
-                SwiftTypeName.FromModuleQualifiedName("Foundation.Date"), protocolName));
-            // The local conformer is attached to its decl, NOT the foreign fact table.
-            Assert.Contains(intentFile.Conformances, c => c.Protocol.ModuleQualifiedName == "AppIntents._IntentValue");
-            Assert.False(typeDatabase.HasStrippedConformance(intentFile.SwiftTypeName, protocolName));
-        }
-        finally
-        {
-            File.Delete(path);
-        }
+        var protocolName = SwiftTypeName.FromModuleQualifiedName("AppIntents._IntentValue");
+        // Foreign conformers land in the fact table, not on any local decl.
+        Assert.True(typeDatabase.HasStrippedConformance(
+            SwiftTypeName.FromModuleQualifiedName("Swift.Int"), protocolName));
+        Assert.True(typeDatabase.HasStrippedConformance(
+            SwiftTypeName.FromModuleQualifiedName("Foundation.Date"), protocolName));
+        // The local conformer is attached to its decl, NOT the foreign fact table.
+        Assert.Contains(intentFile.Conformances, c => c.Protocol.ModuleQualifiedName == "AppIntents._IntentValue");
+        Assert.False(typeDatabase.HasStrippedConformance(intentFile.SwiftTypeName, protocolName));
     }
 
     [Fact]
@@ -522,26 +360,15 @@ public class UnderscoreProtocolSynthesizerTests
         var innerQualified = AddNestedClass(outerQualified, module, "Inner");
         var outerRelative = AddClass(module, "OuterRelative");
         var innerRelative = AddNestedClass(outerRelative, module, "Inner");
-        var moduleTypes = new Dictionary<NamedTypeSpec, TypeDecl>();
-        var path = WriteInterface(
+        Synthesize(module,
             """
             public protocol _IntentValue { associatedtype Value }
             extension AppIntents.OuterQualified.Inner : AppIntents._IntentValue {}
             extension OuterRelative.Inner : AppIntents._IntentValue {}
             """);
 
-        try
-        {
-            UnderscoreProtocolSynthesizer.Synthesize(
-                "AppIntents", path, module, moduleTypes, new TypeDatabase(), NullLogger.Instance);
-
-            Assert.Contains(innerQualified.Conformances, c => c.Protocol.ModuleQualifiedName == "AppIntents._IntentValue");
-            Assert.Contains(innerRelative.Conformances, c => c.Protocol.ModuleQualifiedName == "AppIntents._IntentValue");
-        }
-        finally
-        {
-            File.Delete(path);
-        }
+        Assert.Contains(innerQualified.Conformances, c => c.Protocol.ModuleQualifiedName == "AppIntents._IntentValue");
+        Assert.Contains(innerRelative.Conformances, c => c.Protocol.ModuleQualifiedName == "AppIntents._IntentValue");
     }
 
     [Fact]
@@ -557,9 +384,8 @@ public class UnderscoreProtocolSynthesizerTests
         var outer = AddClass(module, "Outer");
         var inner = AddNestedClass(outer, module, "Inner");
         var box = AddStruct(module, "Box", isFrozen: false);
-        var moduleTypes = new Dictionary<NamedTypeSpec, TypeDecl>();
         var typeDatabase = new TypeDatabase();
-        var path = WriteInterface(
+        Synthesize(module,
             """
             @_alwaysEmitConformanceMetadata public protocol _IntentValue : Swift::Sendable {
               associatedtype ValueType : AppIntents::_IntentValue = Self
@@ -573,32 +399,22 @@ public class UnderscoreProtocolSynthesizerTests
             extension AppIntents::Outer.AppIntents::Inner : AppIntents::_IntentValue {}
             extension Swift::Duration : @retroactive Foundation::CustomLocalizedStringResourceConvertible, AppIntents::_IntentValue {}
             extension AppIntents::Box : AppIntents::_IntentValue where Element : AppIntents::_IntentValue {}
-            """);
+            """, database: typeDatabase);
 
-        try
-        {
-            UnderscoreProtocolSynthesizer.Synthesize(
-                "AppIntents", path, module, moduleTypes, typeDatabase, NullLogger.Instance);
+        var decl = Assert.Single(module.Protocols);
+        Assert.Equal(
+            new[] { "Swift.Sendable" },
+            decl.InheritedProtocols.OfType<NamedTypeSpec>().Select(n => n.Name).ToArray());
+        var specification = Assert.Single(decl.AssociatedTypes, a => a.Name == "Specification");
+        Assert.Contains("AppIntents.ResolverSpecification", specification.Constraints);
 
-            var decl = Assert.Single(module.Protocols);
-            Assert.Equal(
-                new[] { "Swift.Sendable" },
-                decl.InheritedProtocols.OfType<NamedTypeSpec>().Select(n => n.Name).ToArray());
-            var specification = Assert.Single(decl.AssociatedTypes, a => a.Name == "Specification");
-            Assert.Contains("AppIntents.ResolverSpecification", specification.Constraints);
-
-            Assert.Contains(entityIdentifier.Conformances, c => c.Protocol.ModuleQualifiedName == "AppIntents._IntentValue");
-            Assert.Contains(inner.Conformances, c => c.Protocol.ModuleQualifiedName == "AppIntents._IntentValue");
-            Assert.Empty(outer.Conformances);
-            Assert.Empty(box.Conformances);
-            var protocolName = SwiftTypeName.FromModuleQualifiedName("AppIntents._IntentValue");
-            Assert.True(typeDatabase.HasStrippedConformance(
-                SwiftTypeName.FromModuleQualifiedName("Swift.Duration"), protocolName));
-        }
-        finally
-        {
-            File.Delete(path);
-        }
+        Assert.Contains(entityIdentifier.Conformances, c => c.Protocol.ModuleQualifiedName == "AppIntents._IntentValue");
+        Assert.Contains(inner.Conformances, c => c.Protocol.ModuleQualifiedName == "AppIntents._IntentValue");
+        Assert.Empty(outer.Conformances);
+        Assert.Empty(box.Conformances);
+        var protocolName = SwiftTypeName.FromModuleQualifiedName("AppIntents._IntentValue");
+        Assert.True(typeDatabase.HasStrippedConformance(
+            SwiftTypeName.FromModuleQualifiedName("Swift.Duration"), protocolName));
     }
 
     [Fact]
@@ -608,25 +424,14 @@ public class UnderscoreProtocolSynthesizerTests
         // duplicate _IntentValue conformance.
         var module = CreateEmptyModule("AppIntents");
         var intentFile = AddStruct(module, "IntentFile", isFrozen: false);
-        var moduleTypes = new Dictionary<NamedTypeSpec, TypeDecl>();
-        var path = WriteInterface(
+        Synthesize(module,
             """
             public protocol _IntentValue { associatedtype Value }
             extension AppIntents.IntentFile : Swift.Sendable, AppIntents._IntentValue {}
             extension AppIntents.IntentFile : AppIntents._IntentValue {}
             """);
 
-        try
-        {
-            UnderscoreProtocolSynthesizer.Synthesize(
-                "AppIntents", path, module, moduleTypes, new TypeDatabase(), NullLogger.Instance);
-
-            Assert.Single(intentFile.Conformances, c => c.Protocol.ModuleQualifiedName == "AppIntents._IntentValue");
-        }
-        finally
-        {
-            File.Delete(path);
-        }
+        Assert.Single(intentFile.Conformances, c => c.Protocol.ModuleQualifiedName == "AppIntents._IntentValue");
     }
 
     // ---- Gap B: decoupling synthesized names from the internal-type-name set ----
@@ -775,11 +580,19 @@ public class UnderscoreProtocolSynthesizerTests
         };
     }
 
-    private static string WriteInterface(string body)
+    private static HashSet<string> Synthesize(ModuleDecl module, string source,
+        Dictionary<NamedTypeSpec, TypeDecl>? moduleTypes = null, TypeDatabase? database = null)
     {
-        var path = Path.Combine(Path.GetTempPath(),
-            $"underscore-synth-test-{Guid.NewGuid():N}.swiftinterface");
-        File.WriteAllText(path, body);
-        return path;
+        var path = Path.Combine(Path.GetTempPath(), $"underscore-synth-test-{Guid.NewGuid():N}.swiftinterface");
+        try
+        {
+            File.WriteAllText(path, source);
+            return UnderscoreProtocolSynthesizer.Synthesize(module.Name, path, module, moduleTypes ?? [],
+                database ?? new TypeDatabase(), NullLogger.Instance);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 }

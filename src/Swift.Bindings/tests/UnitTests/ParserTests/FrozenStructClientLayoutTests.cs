@@ -66,8 +66,7 @@ public class FrozenStructClientLayoutTests
     {
         // The resilient payload is processed first and reaches the holder through a computed
         // property, so the holder is judged while the payload has no record yet.
-        var payload = CreateStructDecl("Payload", ("count", IntSpec));
-        payload.IsFrozen = false;
+        var payload = CreateResilientPayload();
         payload.Properties.Add(CreateProperty("holder", Spec("Holder"), hasStorage: false));
         var holder = CreateStructDecl("Holder",
             ("payload", new NamedTypeSpec("Swift.Optional", Spec("Payload"))), ("count", IntSpec));
@@ -82,10 +81,8 @@ public class FrozenStructClientLayoutTests
     {
         // A computed property of a resilient type clears the inner struct's record flag, but its
         // stored layout is one Int, so an Optional of it is as loadable as the Int.
-        var payload = CreateStructDecl("Payload", ("count", IntSpec));
-        payload.IsFrozen = false;
-        var inner = CreateStructDecl("Inner", ("count", IntSpec));
-        inner.Properties.Add(CreateProperty("payload", Spec("Payload"), hasStorage: false));
+        var payload = CreateResilientPayload();
+        var inner = CounterWithProperty("Inner", CreateProperty("payload", Spec("Payload"), hasStorage: false));
         var holder = CreateStructDecl("Holder",
             ("inner", new NamedTypeSpec("Swift.Optional", Spec("Inner"))), ("count", IntSpec));
 
@@ -224,8 +221,7 @@ public class FrozenStructClientLayoutTests
     {
         // Only stored fields sit in the value; a computed property's type says nothing about it.
         var mode = CreateEnumDecl("Mode", isFrozen: false);
-        var holder = CreateStructDecl("Holder", ("count", IntSpec));
-        holder.Properties.Add(CreateProperty("mode", Spec("Mode"), hasStorage: false));
+        var holder = CounterWithProperty("Holder", CreateProperty("mode", Spec("Mode"), hasStorage: false));
 
         var records = Process(("TestModule.Mode", mode), ("TestModule.Holder", holder));
 
@@ -266,10 +262,8 @@ public class FrozenStructClientLayoutTests
     {
         // Swift takes `@frozen struct Holder { var count: Int; var payload: Payload { … } }` as one
         // i64 and returns it in x0, whatever the computed property's type.
-        var payload = CreateStructDecl("Payload", ("count", IntSpec));
-        payload.IsFrozen = false;
-        var holder = CreateStructDecl("Holder", ("count", IntSpec));
-        holder.Properties.Add(CreateProperty("payload", Spec("Payload"), hasStorage: false));
+        var payload = CreateResilientPayload();
+        var holder = CounterWithProperty("Holder", CreateProperty("payload", Spec("Payload"), hasStorage: false));
 
         var records = Process(("TestModule.Payload", payload), ("TestModule.Holder", holder));
 
@@ -280,9 +274,8 @@ public class FrozenStructClientLayoutTests
     [Fact]
     public void AComputedPropertyOfAnUnregisteredType_DoesNotTouchTheLayout()
     {
-        var holder = CreateStructDecl("Holder", ("count", IntSpec));
-        holder.Properties.Add(CreateProperty("path",
-            new NamedTypeSpec("Swift.KeyPath", Spec("Holder"), IntSpec), hasStorage: false));
+        var path = CreateProperty("path", new NamedTypeSpec("Swift.KeyPath", Spec("Holder"), IntSpec), hasStorage: false);
+        var holder = CounterWithProperty("Holder", path);
 
         var records = Process(("TestModule.Holder", holder));
 
@@ -292,10 +285,8 @@ public class FrozenStructClientLayoutTests
     [Fact]
     public void AStoredFrozenStructWhoseComputedPropertyIsResilient_KeepsTheHolderLoadable()
     {
-        var payload = CreateStructDecl("Payload", ("count", IntSpec));
-        payload.IsFrozen = false;
-        var inner = CreateStructDecl("Inner", ("count", IntSpec));
-        inner.Properties.Add(CreateProperty("payload", Spec("Payload"), hasStorage: false));
+        var payload = CreateResilientPayload();
+        var inner = CounterWithProperty("Inner", CreateProperty("payload", Spec("Payload"), hasStorage: false));
         var holder = CreateStructDecl("Holder", ("inner", Spec("Inner")), ("tag", IntSpec));
 
         var records = Process(("TestModule.Payload", payload), ("TestModule.Inner", inner), ("TestModule.Holder", holder));
@@ -308,12 +299,9 @@ public class FrozenStructClientLayoutTests
     public void AStaticPropertyOfANonFrozenStruct_DoesNotTouchTheLayout()
     {
         // A static stored property lives outside every value, though the descriptor marks its storage.
-        var payload = CreateStructDecl("Payload", ("count", IntSpec));
-        payload.IsFrozen = false;
-        var holder = CreateStructDecl("Holder", ("count", IntSpec));
-        var shared = CreateProperty("shared", Spec("Payload"));
-        shared.IsStatic = true;
-        holder.Properties.Add(shared);
+        var payload = CreateResilientPayload();
+        var shared = CreateProperty("shared", Spec("Payload")) with { IsStatic = true };
+        var holder = CounterWithProperty("Holder", shared);
 
         var records = Process(("TestModule.Payload", payload), ("TestModule.Holder", holder));
 
@@ -325,8 +313,7 @@ public class FrozenStructClientLayoutTests
     {
         // `lazy var payload: Payload` is computed; the descriptor lists its storage as a hidden
         // `Payload?`, which the struct stores inline.
-        var payload = CreateStructDecl("Payload", ("count", IntSpec));
-        payload.IsFrozen = false;
+        var payload = CreateResilientPayload();
         var holder = CreateStructDecl("Holder", ("count", IntSpec));
         var lazy = CreateProperty("payload", Spec("Payload"), hasStorage: false);
         lazy.IsLazy = true;
@@ -344,8 +331,7 @@ public class FrozenStructClientLayoutTests
     public void APropertyWrappersBackingStorage_DecidesTheLayout(bool wrapsInt, bool expectFrozen)
     {
         // `@Box var value: T` is computed; its backing `_value: Box<T>` is the stored field.
-        var payload = CreateStructDecl("Payload", ("count", IntSpec));
-        payload.IsFrozen = false;
+        var payload = CreateResilientPayload();
         var box = MakeGeneric(CreateStructDecl("Box", ("wrappedValue", new NamedTypeSpec("τ_0_0"))), "τ_0_0");
         TypeSpec wrapped = wrapsInt ? IntSpec : Spec("Payload");
         var holder = CreateStructDecl("Holder", ("count", IntSpec));
@@ -368,8 +354,7 @@ public class FrozenStructClientLayoutTests
         // Swift moves `@frozen enum Choice { case value(Payload); case none }` through memory when
         // Payload is resilient or an Any existential, and in registers when the payload is an Int or
         // sits in an indirect case's box. A frozen struct storing the enum follows it.
-        var payload = CreateStructDecl("Payload", ("count", IntSpec));
-        payload.IsFrozen = false;
+        var payload = CreateResilientPayload();
         var choice = CreateEnumDecl("Choice", isFrozen: true);
         choice.Cases[0].AssociatedValues.Add(payloadShape switch
         {
@@ -810,6 +795,16 @@ public class FrozenStructClientLayoutTests
             }));
         }
         typeDatabase.AddOutOfModuleTypes(seeded);
+    }
+
+    private static StructDecl CreateResilientPayload() =>
+        CreateStructDecl("Payload", ("count", IntSpec)) with { IsFrozen = false };
+
+    private static StructDecl CounterWithProperty(string name, PropertyDecl property)
+    {
+        var decl = CreateStructDecl(name, ("count", IntSpec));
+        decl.Properties.Add(property);
+        return decl;
     }
 
     private static PropertyDecl CreateProperty(string name, TypeSpec type, bool hasStorage = true)

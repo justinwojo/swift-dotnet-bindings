@@ -19,19 +19,16 @@ namespace BindingsGeneration.Tests;
 public sealed class AppleFrameworkSlicesTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), $"afs_{Guid.NewGuid():N}");
-    private readonly string _simSdk;
-    private readonly string _deviceSdk;
-    private readonly string _abi;
+    private string SimSdk => Path.Combine(_dir, "iPhoneSimulator26.2.sdk");
+    private string DeviceSdk => Path.Combine(_dir, "iPhoneOS26.2.sdk");
+    private string Abi => Path.Combine(_dir, "AppleKit.abi.json");
 
-    public AppleFrameworkSlicesTests()
+    private void PrepareSdkFixture()
     {
-        _simSdk = Path.Combine(_dir, "iPhoneSimulator26.2.sdk");
-        _deviceSdk = Path.Combine(_dir, "iPhoneOS26.2.sdk");
         // A simulator SDK ships both simulator architectures' interfaces; a device SDK ships arm64e's alone.
-        WriteFramework(_simSdk, "AppleKit", "arm64-apple-ios-simulator", "x86_64-apple-ios-simulator");
-        WriteFramework(_deviceSdk, "AppleKit", "arm64e-apple-ios");
-        _abi = Path.Combine(_dir, "AppleKit.abi.json");
-        File.WriteAllText(_abi, "{}");
+        WriteFramework(SimSdk, "AppleKit", "arm64-apple-ios-simulator", "x86_64-apple-ios-simulator");
+        WriteFramework(DeviceSdk, "AppleKit", "arm64e-apple-ios");
+        File.WriteAllText(Abi, "{}");
     }
 
     public void Dispose()
@@ -59,68 +56,76 @@ public sealed class AppleFrameworkSlicesTests : IDisposable
     [Fact]
     public void MapIntoSdk_KeepsThePathInsideTheSdk_ThroughItsUnversionedLinkToo()
     {
-        Assert.Equal(Tbd(_deviceSdk), AppleFrameworkSlices.MapIntoSdk(Tbd(_simSdk), _simSdk, _deviceSdk));
+        PrepareSdkFixture();
+
+        Assert.Equal(Tbd(DeviceSdk), AppleFrameworkSlices.MapIntoSdk(Tbd(SimSdk), SimSdk, DeviceSdk));
 
         var link = Path.Combine(_dir, "iPhoneSimulator.sdk");
         Directory.CreateSymbolicLink(link, "iPhoneSimulator26.2.sdk");
-        Assert.Equal(Tbd(_deviceSdk), AppleFrameworkSlices.MapIntoSdk(Tbd(link), _simSdk, _deviceSdk));
-        Assert.Equal(Tbd(_deviceSdk), AppleFrameworkSlices.MapIntoSdk(Tbd(_simSdk), link, _deviceSdk));
+        Assert.Equal(Tbd(DeviceSdk), AppleFrameworkSlices.MapIntoSdk(Tbd(link), SimSdk, DeviceSdk));
+        Assert.Equal(Tbd(DeviceSdk), AppleFrameworkSlices.MapIntoSdk(Tbd(SimSdk), link, DeviceSdk));
 
-        Assert.Null(AppleFrameworkSlices.MapIntoSdk(Path.Combine(_dir, "elsewhere", "AppleKit.tbd"), _simSdk, _deviceSdk));
+        Assert.Null(AppleFrameworkSlices.MapIntoSdk(Path.Combine(_dir, "elsewhere", "AppleKit.tbd"), SimSdk, DeviceSdk));
     }
 
     [Fact]
     public void Resolve_FindsEachSlicesOwnCopy_AndItsInterface()
     {
-        var sim = AppleFrameworkSlices.Resolve("AppleKit", _abi, Tbd(_simSdk), _simSdk, IOS.GetSlice(true), _simSdk, out var why);
+        PrepareSdkFixture();
+
+        var sim = AppleFrameworkSlices.Resolve("AppleKit", Abi, Tbd(SimSdk), SimSdk, IOS.GetSlice(true), SimSdk, out var why);
         Assert.NotNull(sim);
         Assert.Null(why);
-        Assert.Equal(Tbd(_simSdk), sim!.TbdPath);
-        Assert.Equal(Path.Combine(_simSdk, "System", "Library", "Frameworks"), sim.FrameworkSearchPath);
+        Assert.Equal(Tbd(SimSdk), sim!.TbdPath);
+        Assert.Equal(Path.Combine(SimSdk, "System", "Library", "Frameworks"), sim.FrameworkSearchPath);
         Assert.EndsWith("arm64-apple-ios-simulator.swiftinterface", sim.SwiftInterfacePath);
         Assert.True(sim.IsSimulatorSlice);
 
-        var x64 = AppleFrameworkSlices.Resolve("AppleKit", _abi, Tbd(_simSdk), _simSdk, IOS.GetSlice(true).WithArchitecture("x86_64"), _simSdk, out _);
+        var x64 = AppleFrameworkSlices.Resolve("AppleKit", Abi, Tbd(SimSdk), SimSdk, IOS.GetSlice(true).WithArchitecture("x86_64"), SimSdk, out _);
         Assert.EndsWith("x86_64-apple-ios-simulator.swiftinterface", x64!.SwiftInterfacePath);
         Assert.Equal("x86_64", x64.SelectedArchitecture);
 
         // The device SDK ships arm64e's interface, which swiftc reads for an arm64 compile.
-        var device = AppleFrameworkSlices.Resolve("AppleKit", _abi, Tbd(_simSdk), _simSdk, IOS.DeviceSlice, _deviceSdk, out why);
+        var device = AppleFrameworkSlices.Resolve("AppleKit", Abi, Tbd(SimSdk), SimSdk, IOS.DeviceSlice, DeviceSdk, out why);
         Assert.NotNull(device);
-        Assert.Equal(Tbd(_deviceSdk), device!.DylibPath);
+        Assert.Equal(Tbd(DeviceSdk), device!.DylibPath);
         Assert.EndsWith("arm64e-apple-ios.swiftinterface", device.SwiftInterfacePath);
         Assert.False(device.IsSimulatorSlice);
         Assert.Equal(IOS.DeviceSlice.SliceId, device.LibraryIdentifier);
 
         // Every slice reads the one descriptor the run bound, so none sees a simulator-only member.
-        Assert.Equal(_abi, sim.AbiJsonPath);
-        Assert.Equal(_abi, device.AbiJsonPath);
+        Assert.Equal(Abi, sim.AbiJsonPath);
+        Assert.Equal(Abi, device.AbiJsonPath);
     }
 
     [Fact]
     public void Resolve_RefusesAFrameworkOutsideTheSdk_OrMissingFromTheSlicesSdk()
     {
+        PrepareSdkFixture();
+
         var outside = WriteFramework(Path.Combine(_dir, "local"), "AppleKit", "arm64-apple-ios-simulator");
-        Assert.Null(AppleFrameworkSlices.Resolve("AppleKit", _abi, outside, _simSdk, IOS.DeviceSlice, _deviceSdk, out var why));
+        Assert.Null(AppleFrameworkSlices.Resolve("AppleKit", Abi, outside, SimSdk, IOS.DeviceSlice, DeviceSdk, out var why));
         Assert.Contains("is not inside the SDK", why);
 
         var emptySdk = Path.Combine(_dir, "AppleTVOS26.2.sdk");
         Directory.CreateDirectory(emptySdk);
-        Assert.Null(AppleFrameworkSlices.Resolve("AppleKit", _abi, Tbd(_simSdk), _simSdk, IOS.DeviceSlice, emptySdk, out why));
+        Assert.Null(AppleFrameworkSlices.Resolve("AppleKit", Abi, Tbd(SimSdk), SimSdk, IOS.DeviceSlice, emptySdk, out why));
         Assert.Contains("has no", why);
 
         WriteFramework(emptySdk, "AppleKit");
-        Assert.Null(AppleFrameworkSlices.Resolve("AppleKit", _abi, Tbd(_simSdk), _simSdk, IOS.DeviceSlice, emptySdk, out why));
+        Assert.Null(AppleFrameworkSlices.Resolve("AppleKit", Abi, Tbd(SimSdk), SimSdk, IOS.DeviceSlice, emptySdk, out why));
         Assert.Contains("module interface", why);
     }
 
     [Fact]
     public void ResolveAppleFrameworkSlices_ResolvesTheSimulatorAndDeviceSlices_FromEitherGivenSlice()
     {
-        string? Root(string sdk) => sdk switch { "iphonesimulator" => _simSdk, "iphoneos" => _deviceSdk, _ => null };
+        PrepareSdkFixture();
+
+        string? Root(string sdk) => sdk switch { "iphonesimulator" => SimSdk, "iphoneos" => DeviceSdk, _ => null };
 
         var fromSim = BindingsGeneratorCommand.ResolveAppleFrameworkSlices(
-            "AppleKit", _abi, Tbd(_simSdk), IOS.GetSlice(true), IOS, NullLogger.Instance, out var why, Root);
+            "AppleKit", Abi, Tbd(SimSdk), IOS.GetSlice(true), IOS, NullLogger.Instance, out var why, Root);
         Assert.NotNull(fromSim);
         Assert.Null(why);
         Assert.True(fromSim!.Value.Sim.IsSimulatorSlice);
@@ -130,12 +135,12 @@ public sealed class AppleFrameworkSlicesTests : IDisposable
 
         // A device-first build hands over the device SDK's copy.
         var fromDevice = BindingsGeneratorCommand.ResolveAppleFrameworkSlices(
-            "AppleKit", _abi, Tbd(_deviceSdk), IOS.DeviceSlice, IOS, NullLogger.Instance, out why, Root);
-        Assert.Equal(Tbd(_simSdk), fromDevice!.Value.Sim.TbdPath);
+            "AppleKit", Abi, Tbd(DeviceSdk), IOS.DeviceSlice, IOS, NullLogger.Instance, out why, Root);
+        Assert.Equal(Tbd(SimSdk), fromDevice!.Value.Sim.TbdPath);
 
         // An SDK that cannot be found resolves nothing.
         Assert.Null(BindingsGeneratorCommand.ResolveAppleFrameworkSlices(
-            "AppleKit", _abi, Tbd(_simSdk), IOS.GetSlice(true), IOS, NullLogger.Instance, out why, sdk => sdk == "iphoneos" ? null : Root(sdk)));
+            "AppleKit", Abi, Tbd(SimSdk), IOS.GetSlice(true), IOS, NullLogger.Instance, out why, sdk => sdk == "iphoneos" ? null : Root(sdk)));
         Assert.Contains("SDK path", why);
     }
 

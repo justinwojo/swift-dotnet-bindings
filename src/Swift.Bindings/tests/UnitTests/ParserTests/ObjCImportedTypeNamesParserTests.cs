@@ -37,29 +37,16 @@ public class ObjCImportedTypeNamesParserTests
         Assert.Equal("Greeter", swiftName);
     }
 
-    [Fact]
-    public void Captures_ObjCEnum_FromArrayEnumUsr()
-    {
-        // NS_ENUM identity is c:@EA@<Name> (or c:@E@<Name>); here raw name == Swift name (no rename).
-        var parser = CreateMinimalParser();
-        var node = Nominal(name: "MLevel", printedName: "TestModule.MLevel", usr: "c:@EA@MLevel");
-
-        parser.CreateTypeSpec(node);
-
-        Assert.True(parser.ObjCImportedTypeNames.TryGetValue("MLevel", out var swiftName));
-        Assert.Equal("MLevel", swiftName);
-    }
-
-    [Fact]
-    public void Captures_ObjCEnum_FromPlainEnumUsr()
+    [Theory]
+    [InlineData("MLevel", "c:@EA@MLevel", "MLevel")]
+    [InlineData("Behavior", "c:@E@MBehavior", "MBehavior")]
+    [InlineData("Behavior", "c:@T@MBehavior", "MBehavior")]
+    public void Captures_ObjCEnumAndBuiltinTypedefUsrs(string swiftName, string usr, string rawName)
     {
         var parser = CreateMinimalParser();
-        var node = Nominal(name: "Behavior", printedName: "TestModule.Behavior", usr: "c:@E@MBehavior");
+        parser.CreateTypeSpec(Nominal(name: swiftName, printedName: $"TestModule.{swiftName}", usr: usr));
 
-        parser.CreateTypeSpec(node);
-
-        Assert.True(parser.ObjCImportedTypeNames.TryGetValue("MBehavior", out var swiftName));
-        Assert.Equal("Behavior", swiftName);
+        Assert.Equal(swiftName, Assert.Contains(rawName, parser.ObjCImportedTypeNames));
     }
 
     [Fact]
@@ -83,20 +70,6 @@ public class ObjCImportedTypeNamesParserTests
     }
 
     [Fact]
-    public void Captures_ObjCTypedef_FromBuiltinTypedefUsr()
-    {
-        // A typedef declared without an owning file (builtin/compiler-provided) drops the file segment:
-        // c:@T@<RawName>. The @T@ decode must still recover the raw name from the file-less form.
-        var parser = CreateMinimalParser();
-        var node = Nominal(name: "Behavior", printedName: "TestModule.Behavior", usr: "c:@T@MBehavior");
-
-        parser.CreateTypeSpec(node);
-
-        Assert.True(parser.ObjCImportedTypeNames.TryGetValue("MBehavior", out var swiftName));
-        Assert.Equal("Behavior", swiftName);
-    }
-
-    [Fact]
     public void Captures_ObjCTypedef_AnchorsOnTrailingIdentifier_WhenEarlierMarkerPresent()
     {
         // A compound/multi-segment USR can carry the "@T@" marker more than once (e.g. a file component
@@ -116,89 +89,17 @@ public class ObjCImportedTypeNamesParserTests
         Assert.Equal("LoginAuthType", swiftName);
     }
 
-    [Fact]
-    public void Ignores_ObjCTypedef_WhenTrailingNameIsNotPlainIdentifier()
+    [Theory]
+    [InlineData("Bad", "TestModule.Bad", "c:foo.h@T@Bad@Suffix")] // Typedef USRs must end in a plain identifier.
+    [InlineData("OtherType", "Dep.OtherType", "c:Dep.h@T@DepType")] // Typedef from a dependency.
+    [InlineData("SwiftClass", "TestModule.SwiftClass", "c:@M@M@objc(cs)MSwiftClass")] // Swift-owned @objc class.
+    [InlineData("OtherThing", "Dep.OtherThing", "c:objc(cs)DepThing")] // Class imported by a dependency.
+    [InlineData("Mode", "TestModule.Parent.Mode", "c:@E@Mode")] // Nested NS_SWIFT_NAME.
+    [InlineData("String", "Swift.String", "s:SS")] // Native Swift nominal.
+    public void Ignores_UsrOutsideOwnFlatObjCImports(string name, string printedName, string usr)
     {
-        // After anchoring on the last "@T@", the remainder must be a pure C identifier. A residual
-        // segment marker or other punctuation means a malformed/compound USR — skip rather than seed a
-        // decorated key that can never be matched (mirrors the own-name identifier guard the class/enum
-        // capture path applies to the Swift-side name).
         var parser = CreateMinimalParser();
-        var node = Nominal(
-            name: "Bad",
-            printedName: "TestModule.Bad",
-            usr: "c:foo.h@T@Bad@Suffix");
-
-        parser.CreateTypeSpec(node);
-
-        Assert.Empty(parser.ObjCImportedTypeNames);
-    }
-
-    [Fact]
-    public void Ignores_DependencyModuleTypedef()
-    {
-        // A typedef imported from a DEPENDENCY (printedName leads with the dependency module) is filtered
-        // by the same this-module guard the class/enum paths use — cross-module bridging is out of scope,
-        // and recording it could mis-key this module's own raw name (e.g. UIKit's CGPathRef / launch keys).
-        var parser = CreateMinimalParser();
-        var node = Nominal(name: "OtherType", printedName: "Dep.OtherType", usr: "c:Dep.h@T@DepType");
-
-        parser.CreateTypeSpec(node);
-
-        Assert.Empty(parser.ObjCImportedTypeNames);
-    }
-
-    [Fact]
-    public void Ignores_SwiftObjCClass_NotPureObjC()
-    {
-        // An @objc SWIFT class has usr c:@M@<module>@objc(cs)<Name> — it is Swift-owned, not an imported
-        // ObjC type, and must NOT be captured (a Swift-wins record already exists for it).
-        var parser = CreateMinimalParser();
-        var node = Nominal(name: "SwiftClass", printedName: "TestModule.SwiftClass", usr: "c:@M@M@objc(cs)MSwiftClass");
-
-        parser.CreateTypeSpec(node);
-
-        Assert.Empty(parser.ObjCImportedTypeNames);
-    }
-
-    [Fact]
-    public void Ignores_DependencyModuleImport()
-    {
-        // An ObjC type imported by a DEPENDENCY (e.g. Dep.OtherThing) carries a different module
-        // prefix. Harvesting it would seed a rename under raw name DepThing that could collide with
-        // THIS module's own raw name and mis-key its bridge record — cross-module bridging is out of
-        // scope, so only THIS module's own imports are recorded.
-        var parser = CreateMinimalParser();
-        var node = Nominal(name: "OtherThing", printedName: "Dep.OtherThing", usr: "c:objc(cs)DepThing");
-
-        parser.CreateTypeSpec(node);
-
-        Assert.Empty(parser.ObjCImportedTypeNames);
-    }
-
-    [Fact]
-    public void Ignores_NestedRename_NotFlatIdentifier()
-    {
-        // A nested NS_SWIFT_NAME(Parent.Mode) imports the ObjC type as TestModule.Parent.Mode. The
-        // companion does not emit a nested type in Phase 1, so recording a truncated "Mode" key would
-        // point at nothing (and could collide with a real flat Mode) — the remaining dot means it is
-        // skipped rather than seeding a bogus key.
-        var parser = CreateMinimalParser();
-        var node = Nominal(name: "Mode", printedName: "TestModule.Parent.Mode", usr: "c:@E@Mode");
-
-        parser.CreateTypeSpec(node);
-
-        Assert.Empty(parser.ObjCImportedTypeNames);
-    }
-
-    [Fact]
-    public void Ignores_NativeSwiftType()
-    {
-        // A native Swift nominal has an s: mangled usr — not an ObjC import.
-        var parser = CreateMinimalParser();
-        var node = Nominal(name: "String", printedName: "Swift.String", usr: "s:SS");
-
-        parser.CreateTypeSpec(node);
+        parser.CreateTypeSpec(Nominal(name: name, printedName: printedName, usr: usr));
 
         Assert.Empty(parser.ObjCImportedTypeNames);
     }

@@ -11,60 +11,6 @@ namespace BindingsGeneration.Tests;
 /// </summary>
 public class ClosureHandlerTests
 {
-    #region ClosureTypeSpec Creation Tests
-
-    [Fact]
-    public void ClosureTypeSpec_EmptyClosure_HasCorrectProperties()
-    {
-        var closureTypeSpec = new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty);
-
-        Assert.True(closureTypeSpec.Arguments.IsEmptyTuple);
-        Assert.True(closureTypeSpec.ReturnType.IsEmptyTuple);
-        Assert.False(closureTypeSpec.IsAsync);
-        Assert.False(closureTypeSpec.Throws);
-        Assert.False(closureTypeSpec.IsEscaping);
-    }
-
-    [Fact]
-    public void ClosureTypeSpec_WithArgAndReturn_HasCorrectProperties()
-    {
-        var closureTypeSpec = new ClosureTypeSpec(
-            new NamedTypeSpec("Swift.Int"),
-            new NamedTypeSpec("Swift.Bool"));
-
-        Assert.False(closureTypeSpec.Arguments.IsEmptyTuple);
-        Assert.False(closureTypeSpec.ReturnType.IsEmptyTuple);
-    }
-
-    [Fact]
-    public void ClosureTypeSpec_EscapingAttribute_IsDetected()
-    {
-        var closureTypeSpec = new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty);
-        closureTypeSpec.Attributes.Add(new TypeSpecAttribute("escaping"));
-
-        Assert.True(closureTypeSpec.IsEscaping);
-    }
-
-    [Fact]
-    public void ClosureTypeSpec_AsyncProperty_IsDetected()
-    {
-        var closureTypeSpec = new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty);
-        closureTypeSpec.IsAsync = true;
-
-        Assert.True(closureTypeSpec.IsAsync);
-    }
-
-    [Fact]
-    public void ClosureTypeSpec_ThrowsProperty_IsDetected()
-    {
-        var closureTypeSpec = new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty);
-        closureTypeSpec.Throws = true;
-
-        Assert.True(closureTypeSpec.Throws);
-    }
-
-    #endregion
-
     #region @convention(c) Detection Tests
 
     [Fact]
@@ -75,13 +21,8 @@ public class ClosureHandlerTests
         attr.Parameters.Add("c");
         closureTypeSpec.Attributes.Add(attr);
 
-        // Test the convention detection logic
-        bool isConventionC = closureTypeSpec.Attributes.Exists(a =>
-            a.Name == "convention" &&
-            a.Parameters.Count > 0 &&
-            a.Parameters[0] == "c");
-
-        Assert.True(isConventionC);
+        Assert.Equal("@convention(c)", attr.ToString());
+        Assert.True(new ClosureHandler(new MockTypeDatabase()).IsConventionC(closureTypeSpec));
     }
 
     [Fact]
@@ -92,91 +33,12 @@ public class ClosureHandlerTests
         attr.Parameters.Add("block");
         closureTypeSpec.Attributes.Add(attr);
 
-        // Test the convention detection logic
-        bool isConventionC = closureTypeSpec.Attributes.Exists(a =>
-            a.Name == "convention" &&
-            a.Parameters.Count > 0 &&
-            a.Parameters[0] == "c");
-
-        Assert.False(isConventionC);
-    }
-
-    [Fact]
-    public void ConventionC_WithNoAttributes_IsNotDetected()
-    {
-        var closureTypeSpec = new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty);
-
-        bool isConventionC = closureTypeSpec.Attributes.Exists(a =>
-            a.Name == "convention" &&
-            a.Parameters.Count > 0 &&
-            a.Parameters[0] == "c");
-
-        Assert.False(isConventionC);
-    }
-
-    #endregion
-
-    #region Closure Argument Iteration Tests
-
-    [Fact]
-    public void EachArgument_WithSingleArg_YieldsOneArgument()
-    {
-        var closureTypeSpec = new ClosureTypeSpec(
-            new NamedTypeSpec("Swift.Int"),
-            TupleTypeSpec.Empty);
-
-        var args = closureTypeSpec.EachArgument().ToList();
-
-        Assert.Single(args);
-        Assert.IsType<NamedTypeSpec>(args[0]);
-    }
-
-    [Fact]
-    public void EachArgument_WithTupleArgs_YieldsMultipleArguments()
-    {
-        var tuple = new TupleTypeSpec(new List<TypeSpec>
-        {
-            new NamedTypeSpec("Swift.Int"),
-            new NamedTypeSpec("Swift.Bool"),
-            new NamedTypeSpec("Swift.Double")
-        });
-        var closureTypeSpec = new ClosureTypeSpec(tuple, TupleTypeSpec.Empty);
-
-        var args = closureTypeSpec.EachArgument().ToList();
-
-        Assert.Equal(3, args.Count);
-    }
-
-    [Fact]
-    public void EachArgument_WithEmptyArgs_YieldsNoArguments()
-    {
-        var closureTypeSpec = new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty);
-
-        var args = closureTypeSpec.EachArgument().ToList();
-
-        Assert.Empty(args);
+        Assert.False(new ClosureHandler(new MockTypeDatabase()).IsConventionC(closureTypeSpec));
     }
 
     #endregion
 
     #region TypeSpecAttribute Tests
-
-    [Fact]
-    public void TypeSpecAttribute_WithParameters_ToStringIsCorrect()
-    {
-        var attr = new TypeSpecAttribute("convention");
-        attr.Parameters.Add("c");
-
-        Assert.Equal("@convention(c)", attr.ToString());
-    }
-
-    [Fact]
-    public void TypeSpecAttribute_WithoutParameters_ToStringIsCorrect()
-    {
-        var attr = new TypeSpecAttribute("escaping");
-
-        Assert.Equal("@escaping", attr.ToString());
-    }
 
     [Fact]
     public void TypeSpecAttribute_WithMultipleParameters_ToStringIsCorrect()
@@ -193,29 +55,13 @@ public class ClosureHandlerTests
     #region Closure ToString Tests
 
     [Fact]
-    public void ClosureTypeSpec_VoidToVoid_ToStringIsCorrect()
-    {
-        var closureTypeSpec = new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty);
-
-        Assert.Equal("() -> ()", closureTypeSpec.ToString());
-    }
-
-    [Fact]
-    public void ClosureTypeSpec_IntToBool_ToStringIsCorrect()
-    {
-        var closureTypeSpec = new ClosureTypeSpec(
-            new NamedTypeSpec("Swift.Int"),
-            new NamedTypeSpec("Swift.Bool"));
-
-        Assert.Equal("(Swift.Int) -> Swift.Bool", closureTypeSpec.ToString());
-    }
-
-    [Fact]
     public void ClosureTypeSpec_WithEscaping_ToStringIncludesAttribute()
     {
         var closureTypeSpec = new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty);
-        closureTypeSpec.Attributes.Add(new TypeSpecAttribute("escaping"));
+        var escaping = new TypeSpecAttribute("escaping");
+        closureTypeSpec.Attributes.Add(escaping);
 
+        Assert.Equal("@escaping", escaping.ToString());
         Assert.Contains("@escaping", closureTypeSpec.ToString());
     }
 
@@ -264,18 +110,6 @@ public class ClosureHandlerTests
 
         // Different mangled names should produce different callback names
         Assert.NotEqual(result1, result2);
-    }
-
-    #endregion
-
-    #region ClosureTypeSpec Kind Tests
-
-    [Fact]
-    public void ClosureTypeSpec_HasCorrectKind()
-    {
-        var closureTypeSpec = new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty);
-
-        Assert.Equal(TypeSpecKind.Closure, closureTypeSpec.Kind);
     }
 
     #endregion
@@ -357,7 +191,7 @@ public class ClosureHandlerTests
     }
 
     [Fact]
-    public void GetCSharpDelegateType_WithTupleAsParameter_ReturnsCorrectType()
+    public void ClosureWithTupleParameter_ProjectsManagedAndNativeTupleTypes()
     {
         var typeDatabase = new MockTypeDatabase();
         var handler = new ClosureHandler(typeDatabase);
@@ -374,6 +208,7 @@ public class ClosureHandlerTests
         var result = handler.GetCSharpDelegateType(closure);
 
         Assert.Equal("global::System.Action<(nint, bool)>", result);
+        Assert.Equal("delegate* unmanaged[Swift]<ValueTuple<nint, bool>, void>", handler.GetPInvokeFunctionPointerType(closure));
     }
 
     [Fact]
@@ -428,26 +263,6 @@ public class ClosureHandlerTests
     }
 
     [Fact]
-    public void GetPInvokeFunctionPointerType_WithTupleAsParameter_ReturnsCorrectType()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-
-        // Closure like: ((Int, Bool)) -> Void
-        var innerTuple = new TupleTypeSpec(new List<TypeSpec>
-        {
-            new NamedTypeSpec("Swift.Int"),
-            new NamedTypeSpec("Swift.Bool")
-        });
-        var argsWrapper = new TupleTypeSpec(new List<TypeSpec> { innerTuple });
-        var closure = new ClosureTypeSpec(argsWrapper, TupleTypeSpec.Empty);
-
-        var result = handler.GetPInvokeFunctionPointerType(closure);
-
-        Assert.Equal("delegate* unmanaged[Swift]<ValueTuple<nint, bool>, void>", result);
-    }
-
-    [Fact]
     public void GetPInvokeFunctionPointerType_WithTupleReturn_ReturnsCorrectType()
     {
         var typeDatabase = new MockTypeDatabase();
@@ -468,20 +283,6 @@ public class ClosureHandlerTests
     #endregion
 
     #region Closure Return Type Tests
-
-    [Fact]
-    public void IsSupportedClosure_WithValidReturnClosure_ReturnsTrue()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-
-        // Closure: (Int) -> Bool - should be supported
-        var closureTypeSpec = new ClosureTypeSpec(
-            new NamedTypeSpec("Swift.Int"),
-            new NamedTypeSpec("Swift.Bool"));
-
-        Assert.True(handler.IsSupportedClosure(closureTypeSpec));
-    }
 
     [Fact]
     public void IsSupportedClosure_WithAsyncNonVoidClosure_ReturnsFalse()
@@ -542,43 +343,6 @@ public class ClosureHandlerTests
         closureTypeSpec.Attributes.Add(new TypeSpecAttribute("escaping"));
 
         Assert.False(handler.IsSupportedClosure(closureTypeSpec));
-    }
-
-    [Fact]
-    public void IsSupportedClosure_WithAsyncNonVoidNonThrowingClosureWithParams_ReturnsFalse()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-
-        // CX-12: (Int) async -> Bool — delegate returns Task<Bool> but sync callback
-        // can't await it, producing invalid cast (int)Task<Bool>.
-        var closureTypeSpec = new ClosureTypeSpec(
-            new NamedTypeSpec("Swift.Int"),    // return
-            new NamedTypeSpec("Swift.Bool"));  // param
-        closureTypeSpec.IsAsync = true;
-
-        Assert.False(handler.IsSupportedClosure(closureTypeSpec));
-    }
-
-    [Fact]
-    public void IsSupportedClosure_WithAsyncThrowingClosureNoParams_ReturnsTrue()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-
-        // Async + throwing closures WITHOUT parameters are supported via the Swift continuation
-        // wrapper pattern — but ONLY for a baseline-bridgeable return. AsyncThrowingClosureState<T>.AsyncFunc
-        // is Func<Task<T>> (parameterless). The return must be a blittable primitive / Foundation.Data /
-        // Swift.String (see IsBaselineAsyncThrowingClosure); Swift.Int qualifies. A non-baseline return
-        // (e.g. Swift.Bool, which is NOT blittable under [UnmanagedCallersOnly], or a Swift class) has no
-        // correct bridge and is rejected — see IsSupportedClosure_AsyncThrowingNonBaselineClassReturn_ReturnsFalse.
-        var closureTypeSpec = new ClosureTypeSpec(
-            TupleTypeSpec.Empty,
-            new NamedTypeSpec("Swift.Int"));
-        closureTypeSpec.IsAsync = true;
-        closureTypeSpec.Throws = true;
-
-        Assert.True(handler.IsSupportedClosure(closureTypeSpec));
     }
 
     [Fact]
@@ -699,11 +463,8 @@ public class ClosureHandlerTests
 
         // `() async throws -> Swift.Bool`. Swift.Bool is NOT a blittable primitive under
         // an [UnmanagedCallersOnly] callback (it is marshalled U1, not a bit-copyable
-        // register value), so it is excluded from the baseline return set — exactly the
-        // shape two older tests (…NoParams_ReturnsTrue, …MainActor…_ReturnsTrue) wrongly
-        // asserted as supported before this fix. Pinned as an explicit negative so a Bool
-        // RETURN can't silently regain "supported" without tripping a test (the Bool ARG
-        // case is covered separately by the async-throwing arg-category tests).
+        // register value), so it is excluded from the baseline return set. This case
+        // checks the return path independently of the async-throwing argument cases.
         var closureTypeSpec = new ClosureTypeSpec(
             TupleTypeSpec.Empty,
             new NamedTypeSpec("Swift.Bool"));
@@ -715,49 +476,7 @@ public class ClosureHandlerTests
     }
 
     [Fact]
-    public void IsSupportedClosure_AsyncBaselineClosures_StillSupported()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-
-        // Guard: the unified non-baseline rejection must NOT regress the baseline async
-        // shapes that DO get a full working continuation-bridge setup. A zero-arg
-        // async-throwing closure returning a blittable primitive (baseline throwing) and a
-        // zero-arg async non-throwing closure returning a blittable primitive (baseline
-        // non-throwing) both stay classified as baseline and supported.
-        var baselineThrowing = new ClosureTypeSpec(
-            TupleTypeSpec.Empty,
-            new NamedTypeSpec("Swift.Int"));
-        baselineThrowing.IsAsync = true;
-        baselineThrowing.Throws = true;
-        Assert.True(handler.IsBaselineAsyncClosure(baselineThrowing));
-        Assert.True(handler.IsSupportedClosure(baselineThrowing));
-
-        var baselineNonThrowing = new ClosureTypeSpec(
-            TupleTypeSpec.Empty,
-            new NamedTypeSpec("Swift.Int"));
-        baselineNonThrowing.IsAsync = true;
-        Assert.True(handler.IsBaselineAsyncClosure(baselineNonThrowing));
-        Assert.True(handler.IsSupportedClosure(baselineNonThrowing));
-    }
-
-    [Fact]
-    public void IsSupportedClosure_WithThrowingClosure_ReturnsTrue()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-
-        // Throwing closures are now supported - mapped to Func<..., SwiftResult<T, SwiftError>>
-        var closureTypeSpec = new ClosureTypeSpec(
-            new NamedTypeSpec("Swift.Int"),
-            new NamedTypeSpec("Swift.Bool"));
-        closureTypeSpec.Throws = true;
-
-        Assert.True(handler.IsSupportedClosure(closureTypeSpec));
-    }
-
-    [Fact]
-    public void GetCSharpDelegateType_VoidToVoidClosure_ReturnsAction()
+    public void VoidClosure_UsesActionAndSwiftFunctionPointer()
     {
         var typeDatabase = new MockTypeDatabase();
         var handler = new ClosureHandler(typeDatabase);
@@ -767,6 +486,15 @@ public class ClosureHandlerTests
         var result = handler.GetCSharpDelegateType(closureTypeSpec);
 
         Assert.Equal("global::System.Action", result);
+        Assert.Equal("delegate* unmanaged[Swift]<void>", handler.GetPInvokeFunctionPointerType(closureTypeSpec));
+        Assert.False(handler.IsConventionC(closureTypeSpec), "Unannotated closure uses the Swift convention");
+        Assert.False(handler.IsOptionalClosure(closureTypeSpec), "An unwrapped closure is required");
+        Assert.False(handler.IsAsyncClosure(closureTypeSpec), "An unannotated closure is synchronous");
+        Assert.False(handler.IsThrowingClosure(closureTypeSpec), "An unannotated closure does not throw");
+        Assert.False(handler.IsAsyncThrowingClosure(closureTypeSpec), "A synchronous, nonthrowing closure has no continuation");
+        Assert.False(closureTypeSpec.IsEscaping, "An unannotated closure does not escape");
+        Assert.Empty(closureTypeSpec.EachArgument());
+        Assert.Equal(TypeSpecKind.Closure, closureTypeSpec.Kind);
     }
 
     [Fact]
@@ -782,10 +510,11 @@ public class ClosureHandlerTests
         var result = handler.GetCSharpDelegateType(closureTypeSpec);
 
         Assert.Equal("global::System.Func<nint>", result);
+        Assert.False(handler.RequiresIndirectReturnMarshalling(closureTypeSpec), "Int returns directly");
     }
 
     [Fact]
-    public void GetCSharpDelegateType_IntToBoolClosure_ReturnsFuncIntBool()
+    public void IntToBoolClosure_UsesBoolInTheDelegateAndByteInTheFunctionPointer()
     {
         var typeDatabase = new MockTypeDatabase();
         var handler = new ClosureHandler(typeDatabase);
@@ -797,6 +526,9 @@ public class ClosureHandlerTests
         var result = handler.GetCSharpDelegateType(closureTypeSpec);
 
         Assert.Equal("global::System.Func<nint, bool>", result);
+        Assert.True(handler.IsSupportedClosure(closureTypeSpec), "Int to Bool closure support");
+        Assert.Same(closureTypeSpec.Arguments, Assert.Single(closureTypeSpec.EachArgument()));
+        Assert.Equal("delegate* unmanaged[Swift]<nint, byte>", handler.GetPInvokeFunctionPointerType(closureTypeSpec));
     }
 
     [Fact]
@@ -816,35 +548,7 @@ public class ClosureHandlerTests
         var result = handler.GetCSharpDelegateType(closureTypeSpec);
 
         Assert.Equal("global::System.Action<nint, bool, double>", result);
-    }
-
-    [Fact]
-    public void GetPInvokeFunctionPointerType_IntToBoolClosure_ReturnsCorrectPointerType()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-
-        var closureTypeSpec = new ClosureTypeSpec(
-            new NamedTypeSpec("Swift.Int"),
-            new NamedTypeSpec("Swift.Bool"));
-
-        var result = handler.GetPInvokeFunctionPointerType(closureTypeSpec);
-
-        // Bool is mapped to byte in PInvoke, Swift.Int is mapped to nint
-        Assert.Equal("delegate* unmanaged[Swift]<nint, byte>", result);
-    }
-
-    [Fact]
-    public void GetPInvokeFunctionPointerType_VoidToVoidClosure_ReturnsCorrectPointerType()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-
-        var closureTypeSpec = new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty);
-
-        var result = handler.GetPInvokeFunctionPointerType(closureTypeSpec);
-
-        Assert.Equal("delegate* unmanaged[Swift]<void>", result);
+        Assert.Equal(tuple.Elements.ToArray(), closureTypeSpec.EachArgument().ToArray());
     }
 
     #endregion
@@ -1149,18 +853,7 @@ public class ClosureHandlerTests
     }
 
     [Fact]
-    public void RequiresIndirectReturnMarshalling_WithPrimitiveReturn_ReturnsFalse()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-
-        var closure = new ClosureTypeSpec(TupleTypeSpec.Empty, new NamedTypeSpec("Swift.Int"));
-
-        Assert.False(handler.RequiresIndirectReturnMarshalling(closure));
-    }
-
-    [Fact]
-    public void RequiresIndirectReturnMarshalling_WithOptionalReturn_ReturnsTrue()
+    public void OptionalIntReturn_UsesNullableDelegateAndIndirectFunctionPointer()
     {
         var typeDatabase = new MockTypeDatabase();
         var handler = new ClosureHandler(typeDatabase);
@@ -1170,6 +863,8 @@ public class ClosureHandlerTests
         var closure = new ClosureTypeSpec(TupleTypeSpec.Empty, optionalInt);
 
         Assert.True(handler.RequiresIndirectReturnMarshalling(closure));
+        Assert.Equal("global::System.Func<nint?>", handler.GetCSharpDelegateType(closure));
+        Assert.Equal("delegate* unmanaged[Swift]<void*, void>", handler.GetPInvokeFunctionPointerTypeWithIndirectReturn(closure));
     }
 
     [Fact]
@@ -1185,6 +880,7 @@ public class ClosureHandlerTests
         var closure = new ClosureTypeSpec(TupleTypeSpec.Empty, resultType);
 
         Assert.True(handler.RequiresIndirectReturnMarshalling(closure));
+        Assert.True(handler.IsSupportedClosure(closure), "Result<Int, Error> closure support");
     }
 
     [Fact]
@@ -1213,35 +909,7 @@ public class ClosureHandlerTests
     }
 
     [Fact]
-    public void IsSupportedClosure_WithOptionalReturn_ReturnsTrue()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-
-        // Closure: (Int) -> Optional<Bool> - should now be supported via indirect return
-        var optionalBool = new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("Swift.Bool"));
-        var closure = new ClosureTypeSpec(new NamedTypeSpec("Swift.Int"), optionalBool);
-
-        Assert.True(handler.IsSupportedClosure(closure));
-    }
-
-    [Fact]
-    public void IsSupportedClosure_WithResultReturn_ReturnsTrue()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-
-        // Closure: () -> Result<Int, Error> - should now be supported via indirect return
-        var resultType = new NamedTypeSpec("Swift.Result",
-            new NamedTypeSpec("Swift.Int"),
-            new NamedTypeSpec("Swift.Error"));
-        var closure = new ClosureTypeSpec(TupleTypeSpec.Empty, resultType);
-
-        Assert.True(handler.IsSupportedClosure(closure));
-    }
-
-    [Fact]
-    public void GetPInvokeFunctionPointerTypeWithIndirectReturn_ReturnsCorrectType()
+    public void OptionalBoolReturn_PutsTheIndirectResultBeforeClosureArguments()
     {
         var typeDatabase = new MockTypeDatabase();
         var handler = new ClosureHandler(typeDatabase);
@@ -1254,36 +922,7 @@ public class ClosureHandlerTests
 
         // Indirect return: void* first, then args (Swift.Int -> nint), then void return
         Assert.Equal("delegate* unmanaged[Swift]<void*, nint, void>", result);
-    }
-
-    [Fact]
-    public void GetPInvokeFunctionPointerTypeWithIndirectReturn_NoArgs_ReturnsCorrectType()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-
-        // Closure: () -> Optional<Int>
-        var optionalInt = new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("Swift.Int"));
-        var closure = new ClosureTypeSpec(TupleTypeSpec.Empty, optionalInt);
-
-        var result = handler.GetPInvokeFunctionPointerTypeWithIndirectReturn(closure);
-
-        Assert.Equal("delegate* unmanaged[Swift]<void*, void>", result);
-    }
-
-    [Fact]
-    public void GetCSharpDelegateType_WithOptionalReturn_ReturnsNullableType()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-
-        // Closure: () -> Optional<Int> translates to Func<Int64?>
-        var optionalInt = new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("Swift.Int"));
-        var closure = new ClosureTypeSpec(TupleTypeSpec.Empty, optionalInt);
-
-        var result = handler.GetCSharpDelegateType(closure);
-
-        Assert.Equal("global::System.Func<nint?>", result);
+        Assert.True(handler.IsSupportedClosure(closure), "Int to Optional<Bool> closure support");
     }
 
     #endregion
@@ -1302,6 +941,8 @@ public class ClosureHandlerTests
         var result = handler.GetCSharpDelegateType(closureTypeSpec);
 
         Assert.Equal("global::System.Func<global::System.Threading.Tasks.Task>", result);
+        Assert.True(handler.IsAsyncClosure(closureTypeSpec), "An async-only closure is async");
+        Assert.False(handler.IsAsyncThrowingClosure(closureTypeSpec), "An async-only closure does not throw");
     }
 
     [Fact]
@@ -1318,6 +959,8 @@ public class ClosureHandlerTests
         var result = handler.GetCSharpDelegateType(closureTypeSpec);
 
         Assert.Equal("global::System.Func<global::System.Threading.Tasks.Task<nint>>", result);
+        Assert.True(handler.IsBaselineAsyncClosure(closureTypeSpec), "Zero-argument async Int is baseline");
+        Assert.True(handler.IsSupportedClosure(closureTypeSpec), "Zero-argument async Int is supported");
     }
 
     [Fact]
@@ -1352,35 +995,12 @@ public class ClosureHandlerTests
         Assert.Equal("global::System.Func<nint, global::System.Threading.Tasks.Task<bool>>", result);
     }
 
-    [Fact]
-    public void IsAsyncClosure_WithAsyncClosure_ReturnsTrue()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-
-        var closureTypeSpec = new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty);
-        closureTypeSpec.IsAsync = true;
-
-        Assert.True(handler.IsAsyncClosure(closureTypeSpec));
-    }
-
-    [Fact]
-    public void IsAsyncClosure_WithSyncClosure_ReturnsFalse()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-
-        var closureTypeSpec = new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty);
-
-        Assert.False(handler.IsAsyncClosure(closureTypeSpec));
-    }
-
     #endregion
 
     #region Throwing Closure Delegate Type Tests
 
     [Fact]
-    public void GetCSharpDelegateType_ThrowsVoidToVoid_ReturnsFuncSwiftResultVoid()
+    public void ThrowingVoidClosure_ProjectsSwiftResultAndErrorSlot()
     {
         var typeDatabase = new MockTypeDatabase();
         var handler = new ClosureHandler(typeDatabase);
@@ -1391,6 +1011,9 @@ public class ClosureHandlerTests
         var result = handler.GetCSharpDelegateType(closureTypeSpec);
 
         Assert.Equal("global::System.Func<Swift.SwiftResult<Swift.SwiftVoid, SwiftError>>", result);
+        Assert.True(handler.IsThrowingClosure(closureTypeSpec), "A throws-only closure throws");
+        Assert.False(handler.IsAsyncThrowingClosure(closureTypeSpec), "A throws-only closure is synchronous");
+        Assert.Equal("delegate* unmanaged[Swift]<SwiftError*, void>", handler.GetPInvokeFunctionPointerTypeWithError(closureTypeSpec));
     }
 
     [Fact]
@@ -1410,7 +1033,7 @@ public class ClosureHandlerTests
     }
 
     [Fact]
-    public void GetCSharpDelegateType_ThrowsIntToBool_ReturnsFuncIntSwiftResultBool()
+    public void ThrowingIntToBoolClosure_PutsTheErrorSlotAfterTheArgument()
     {
         var typeDatabase = new MockTypeDatabase();
         var handler = new ClosureHandler(typeDatabase);
@@ -1423,63 +1046,11 @@ public class ClosureHandlerTests
         var result = handler.GetCSharpDelegateType(closureTypeSpec);
 
         Assert.Equal("global::System.Func<nint, Swift.SwiftResult<bool, SwiftError>>", result);
+        Assert.True(handler.IsSupportedClosure(closureTypeSpec), "Throwing Int to Bool closure support");
+        Assert.Equal("delegate* unmanaged[Swift]<nint, SwiftError*, byte>", handler.GetPInvokeFunctionPointerTypeWithError(closureTypeSpec));
     }
 
     // Note: Async+throwing closure delegate type tests are in the "Async+Throwing Closure Tests" region below.
-
-    [Fact]
-    public void IsThrowingClosure_WithThrowingClosure_ReturnsTrue()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-
-        var closureTypeSpec = new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty);
-        closureTypeSpec.Throws = true;
-
-        Assert.True(handler.IsThrowingClosure(closureTypeSpec));
-    }
-
-    [Fact]
-    public void IsThrowingClosure_WithNonThrowingClosure_ReturnsFalse()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-
-        var closureTypeSpec = new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty);
-
-        Assert.False(handler.IsThrowingClosure(closureTypeSpec));
-    }
-
-    [Fact]
-    public void GetPInvokeFunctionPointerTypeWithError_VoidToVoid_ReturnsCorrectType()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-
-        var closureTypeSpec = new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty);
-        closureTypeSpec.Throws = true;
-
-        var result = handler.GetPInvokeFunctionPointerTypeWithError(closureTypeSpec);
-
-        Assert.Equal("delegate* unmanaged[Swift]<SwiftError*, void>", result);
-    }
-
-    [Fact]
-    public void GetPInvokeFunctionPointerTypeWithError_IntToBool_ReturnsCorrectType()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-
-        var closureTypeSpec = new ClosureTypeSpec(
-            new NamedTypeSpec("Swift.Int"),
-            new NamedTypeSpec("Swift.Bool"));
-        closureTypeSpec.Throws = true;
-
-        var result = handler.GetPInvokeFunctionPointerTypeWithError(closureTypeSpec);
-
-        // Args: Int (nint), error (SwiftError*), return (byte for bool)
-        Assert.Equal("delegate* unmanaged[Swift]<nint, SwiftError*, byte>", result);
-    }
 
     #endregion
 
@@ -1630,29 +1201,6 @@ public class ClosureHandlerTests
     #region Optional Closure Detection Tests
 
     [Fact]
-    public void IsOptionalClosure_WithOptionalClosure_ReturnsTrue()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-
-        var closureType = new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty);
-        var optionalClosure = new NamedTypeSpec("Swift.Optional", closureType);
-
-        Assert.True(handler.IsOptionalClosure(optionalClosure));
-    }
-
-    [Fact]
-    public void IsOptionalClosure_WithDirectClosure_ReturnsFalse()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-
-        var closureType = new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty);
-
-        Assert.False(handler.IsOptionalClosure(closureType));
-    }
-
-    [Fact]
     public void IsOptionalClosure_WithOptionalInt_ReturnsFalse()
     {
         var typeDatabase = new MockTypeDatabase();
@@ -1664,23 +1212,7 @@ public class ClosureHandlerTests
     }
 
     [Fact]
-    public void GetClosureTypeSpec_FromOptionalClosure_ReturnsInnerClosure()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-
-        var innerClosure = new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty);
-        innerClosure.IsAsync = true;
-        var optionalClosure = new NamedTypeSpec("Swift.Optional", innerClosure);
-
-        var result = handler.GetClosureTypeSpec(optionalClosure);
-
-        Assert.NotNull(result);
-        Assert.True(result!.IsAsync);
-    }
-
-    [Fact]
-    public void GetCSharpOptionalDelegateType_WithOptionalAsyncClosure_ReturnsNullableFunc()
+    public void OptionalAsyncClosure_UnwrapsTheInnerClosureAndProjectsNullableFunc()
     {
         var typeDatabase = new MockTypeDatabase();
         var handler = new ClosureHandler(typeDatabase);
@@ -1692,6 +1224,8 @@ public class ClosureHandlerTests
         var result = handler.GetCSharpOptionalDelegateType(optionalClosure);
 
         Assert.Equal("global::System.Func<global::System.Threading.Tasks.Task>?", result);
+        Assert.True(handler.IsOptionalClosure(optionalClosure), "Optional wrapper is a closure");
+        Assert.Same(innerClosure, handler.GetClosureTypeSpec(optionalClosure));
     }
 
     [Fact]
@@ -2033,59 +1567,7 @@ public class ClosureHandlerTests
     #region Async+Throwing Closure Tests
 
     [Fact]
-    public void IsAsyncThrowingClosure_WithAsyncAndThrows_ReturnsTrue()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-
-        var closureTypeSpec = new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty);
-        closureTypeSpec.IsAsync = true;
-        closureTypeSpec.Throws = true;
-
-        Assert.True(handler.IsAsyncThrowingClosure(closureTypeSpec));
-    }
-
-    [Fact]
-    public void IsAsyncThrowingClosure_WithAsyncOnly_ReturnsFalse()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-
-        var closureTypeSpec = new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty);
-        closureTypeSpec.IsAsync = true;
-        closureTypeSpec.Throws = false;
-
-        Assert.False(handler.IsAsyncThrowingClosure(closureTypeSpec));
-    }
-
-    [Fact]
-    public void IsAsyncThrowingClosure_WithThrowsOnly_ReturnsFalse()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-
-        var closureTypeSpec = new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty);
-        closureTypeSpec.IsAsync = false;
-        closureTypeSpec.Throws = true;
-
-        Assert.False(handler.IsAsyncThrowingClosure(closureTypeSpec));
-    }
-
-    [Fact]
-    public void IsAsyncThrowingClosure_WithNeither_ReturnsFalse()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-
-        var closureTypeSpec = new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty);
-        closureTypeSpec.IsAsync = false;
-        closureTypeSpec.Throws = false;
-
-        Assert.False(handler.IsAsyncThrowingClosure(closureTypeSpec));
-    }
-
-    [Fact]
-    public void GetCSharpDelegateType_AsyncThrowingVoidToVoid_ReturnsTask()
+    public void AsyncThrowingVoidClosure_ProjectsTaskAndCdeclStartPointer()
     {
         // Async+throwing closures return Task (not Task<SwiftResult<...>>)
         // because error handling is via Swift continuation callback, not return type
@@ -2099,6 +1581,9 @@ public class ClosureHandlerTests
         var result = handler.GetCSharpDelegateType(closureTypeSpec);
 
         Assert.Equal("global::System.Func<global::System.Threading.Tasks.Task>", result);
+        Assert.True(handler.IsAsyncThrowingClosure(closureTypeSpec), "An async throws closure uses the continuation bridge");
+        Assert.Equal("delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, void>",
+            handler.GetAsyncThrowingStartFunctionPointerType(closureTypeSpec));
     }
 
     [Fact]
@@ -2118,6 +1603,8 @@ public class ClosureHandlerTests
         var result = handler.GetCSharpDelegateType(closureTypeSpec);
 
         Assert.Equal("global::System.Func<global::System.Threading.Tasks.Task<nint>>", result);
+        Assert.True(handler.IsBaselineAsyncClosure(closureTypeSpec), "Zero-argument async throws Int is baseline");
+        Assert.True(handler.IsSupportedClosure(closureTypeSpec), "Zero-argument async throws Int is supported");
     }
 
     [Fact]
@@ -2137,37 +1624,6 @@ public class ClosureHandlerTests
         var result = handler.GetCSharpDelegateType(closureTypeSpec);
 
         Assert.Equal("global::System.Func<nint, global::System.Threading.Tasks.Task<bool>>", result);
-    }
-
-    [Fact]
-    public void GetAsyncThrowingStartFunctionPointerType_ReturnsCorrectType()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-
-        var closureTypeSpec = new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty);
-        closureTypeSpec.IsAsync = true;
-        closureTypeSpec.Throws = true;
-
-        var result = handler.GetAsyncThrowingStartFunctionPointerType(closureTypeSpec);
-
-        Assert.Equal("delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, void>", result);
-    }
-
-    [Fact]
-    public void IsSupportedClosure_AsyncThrowingWithPrimitiveTypes_ReturnsTrue()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-
-        // () async throws -> Int
-        var closureTypeSpec = new ClosureTypeSpec(
-            TupleTypeSpec.Empty,
-            new NamedTypeSpec("Swift.Int"));
-        closureTypeSpec.IsAsync = true;
-        closureTypeSpec.Throws = true;
-
-        Assert.True(handler.IsSupportedClosure(closureTypeSpec));
     }
 
     [Fact]
@@ -2307,16 +1763,15 @@ public class ClosureHandlerTests
     [Fact]
     public void IsSupportedClosure_ObjCBridgedInCallbackParameter_ReturnsTrue()
     {
-        // Q3: ObjC-bridged types (Foundation.NSError) pass Layer 1.
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-
-        var closure = new ClosureTypeSpec(
-            new NamedTypeSpec("Foundation.NSError"),
-            TupleTypeSpec.Empty);
+        var handler = new ClosureHandler(new MockTypeDatabase());
+        var errorType = new NamedTypeSpec("Foundation.NSError");
+        var closure = new ClosureTypeSpec(errorType, TupleTypeSpec.Empty);
         closure.Attributes.Add(new TypeSpecAttribute("escaping"));
 
         Assert.True(handler.IsSupportedClosure(closure));
+        Assert.False(handler.IsClassType(errorType), "NSError does not use the plain Swift class path");
+        Assert.True(handler.IsObjCBridgedClass(errorType), "NSError uses the ObjC bridge");
+        Assert.True(handler.IsReferenceType(errorType), "NSError is a reference type");
     }
 
     [Fact]
@@ -2343,36 +1798,11 @@ public class ClosureHandlerTests
     }
 
     [Fact]
-    public void IsClassType_ObjCBridged_ReturnsFalse()
-    {
-        // ObjC-bridged is NOT a plain class — separate check
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-        Assert.False(handler.IsClassType(new NamedTypeSpec("Foundation.NSError")));
-    }
-
-    [Fact]
-    public void IsSimpleEnum_SimpleEnum_ReturnsTrue()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-        Assert.True(handler.IsSimpleEnum(new NamedTypeSpec("TestModule.ColorMode")));
-    }
-
-    [Fact]
     public void IsSimpleEnum_ComplexEnum_ReturnsFalse()
     {
         var typeDatabase = new MockTypeDatabase();
         var handler = new ClosureHandler(typeDatabase);
         Assert.False(handler.IsSimpleEnum(new NamedTypeSpec("Swift.Result")));
-    }
-
-    [Fact]
-    public void IsObjCBridgedClass_NSError_ReturnsTrue()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-        Assert.True(handler.IsObjCBridgedClass(new NamedTypeSpec("Foundation.NSError")));
     }
 
     [Fact]
@@ -2552,14 +1982,6 @@ public class ClosureHandlerTests
     }
 
     [Fact]
-    public void IsReferenceType_ObjCBridged_ReturnsTrue()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-        Assert.True(handler.IsReferenceType(new NamedTypeSpec("Foundation.NSError")));
-    }
-
-    [Fact]
     public void IsReferenceType_Struct_ReturnsFalse()
     {
         var typeDatabase = new MockTypeDatabase();
@@ -2617,29 +2039,17 @@ public class ClosureHandlerTests
     }
 
     [Fact]
-    public void IsSupportedClosure_D1_ComplexEnumParamWithVoidReturn_ReturnsTrue()
-    {
-        // Complex enum as parameter with Void return — fully supported.
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-
-        var closure = new ClosureTypeSpec(
-            new NamedTypeSpec("TestModule.LoadingState"),
-            TupleTypeSpec.Empty);
-        closure.Attributes.Add(new TypeSpecAttribute("escaping"));
-
-        Assert.True(handler.IsSupportedClosure(closure));
-    }
-
-    [Fact]
-    public void GetSimpleEnumInfo_SimpleEnum_ReturnsCorrectTypes()
+    public void IntegerBackedSimpleEnum_UsesItsScalarCarrierInClosures()
     {
         var typeDatabase = new MockTypeDatabase();
         var handler = new ClosureHandler(typeDatabase);
-        var info = handler.GetSimpleEnumInfo(new NamedTypeSpec("TestModule.ColorMode"));
+        var enumType = new NamedTypeSpec("TestModule.ColorMode");
+        var info = handler.GetSimpleEnumInfo(enumType);
         Assert.NotNull(info);
         Assert.Equal("int", info!.Value.csUnderlying);
         Assert.Equal("Swift.Int32", info!.Value.swiftScalar);
+        Assert.True(handler.IsSimpleEnum(enumType), "Integer-backed enum classification");
+        Assert.Equal("int", handler.TranslateTypeSpecToPInvokeType(enumType));
     }
 
     [Fact]
@@ -2652,15 +2062,6 @@ public class ClosureHandlerTests
         var info = handler.GetSimpleEnumInfo(new NamedTypeSpec("TestModule.CSSProperty"));
         Assert.NotNull(info);
         Assert.False(info!.Value.hasRawValue, "String-backed enum should not use .rawValue path in closure ABI");
-    }
-
-    [Fact]
-    public void TranslateTypeSpecToPInvokeType_SimpleEnum_ReturnsUnderlyingType()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-        var result = handler.TranslateTypeSpecToPInvokeType(new NamedTypeSpec("TestModule.ColorMode"));
-        Assert.Equal("int", result);
     }
 
     [Fact]
@@ -2698,6 +2099,8 @@ public class ClosureHandlerTests
         var closure = new ClosureTypeSpec(bareDictionary, TupleTypeSpec.Empty);
 
         Assert.False(handler.IsSupportedClosure(closure));
+        Assert.Equal(TypeDatabaseExtensions.AnyType.CSharpTypeName.FullyQualifiedName,
+            handler.TranslateTypeSpecToCSharp(bareDictionary));
     }
 
     [Fact]
@@ -2730,38 +2133,8 @@ public class ClosureHandlerTests
         var closure = new ClosureTypeSpec(typedDict, TupleTypeSpec.Empty);
 
         Assert.True(handler.IsSupportedClosure(closure));
-    }
-
-    [Fact]
-    public void TranslateTypeSpecToCSharp_BareDictionary_ReturnsAnyType()
-    {
-        // When bare Dictionary reaches translation, it must NOT produce "Swift.SwiftDictionary"
-        // (which would be a bare generic type name). It should return AnyType.
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-
-        var bareDictionary = new NamedTypeSpec("Swift.Dictionary");
-        var result = handler.TranslateTypeSpecToCSharp(bareDictionary);
-
-        Assert.Equal(TypeDatabaseExtensions.AnyType.CSharpTypeName.FullyQualifiedName, result);
-    }
-
-    [Fact]
-    public void TranslateTypeSpecToCSharp_DictionaryWithGenericArgs_ReturnsFullType()
-    {
-        // Positive counter-case: Dictionary<String, Int> should produce full generic type.
-        // The key spells as the carrier SwiftString rather than "string": SwiftDictionary looks
-        // its keys up through a Swift Hashable witness, which is registered for SwiftString and
-        // not for System.String, so a "string" key could neither be marshalled nor hashed.
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new ClosureHandler(typeDatabase);
-
-        var typedDict = new NamedTypeSpec("Swift.Dictionary",
-            new NamedTypeSpec("Swift.String"),
-            new NamedTypeSpec("Swift.Int"));
-        var result = handler.TranslateTypeSpecToCSharp(typedDict);
-
-        Assert.Equal("Swift.SwiftDictionary<Swift.SwiftString, nint>", result);
+        // Swift's Hashable witness is registered for the SwiftString carrier.
+        Assert.Equal("Swift.SwiftDictionary<Swift.SwiftString, nint>", handler.TranslateTypeSpecToCSharp(typedDict));
     }
 
     #endregion

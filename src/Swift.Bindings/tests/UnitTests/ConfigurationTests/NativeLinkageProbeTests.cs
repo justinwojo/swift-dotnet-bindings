@@ -34,48 +34,32 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
-        public void Detect_Dynamic_ForDylibFileOutput()
+        public void Detect_FileOutputAndMagicFallback_ClassifyArchiveAndNonArchivePayloads()
         {
-            using var f = new TempFile();
-            var runner = new MockCommandRunner();
-            runner.SetResponse(f.Path, 0, "Mach-O 64-bit dynamically linked shared library arm64");
+            var archiveMagic = new byte[] { 0x21, 0x3C, 0x61, 0x72, 0x63, 0x68, 0x3E, 0x0A, 0xFF };
+            var machOMagic = new byte[] { 0xCF, 0xFA, 0xED, 0xFE, 0x0C, 0x00, 0x00, 0x01, 0x00 };
+            var cases = new (string Label, int Exit, string Output, byte[]? Bytes, NativeLinkage Expected)[]
+            {
+                ("dylib", 0, "Mach-O 64-bit dynamically linked shared library arm64", null, NativeLinkage.Dynamic),
+                ("thin archive", 0, "current ar archive", null, NativeLinkage.Static),
+                ("universal archive", 0, "Mach-O universal binary with 2 architectures: " +
+                    "[x86_64:current ar archive] [arm64:current ar archive]", null, NativeLinkage.Static),
+                ("text stub", 0, "JSON data", null, NativeLinkage.Dynamic),
+                ("unavailable file command with archive magic", 1, "", archiveMagic, NativeLinkage.Static),
+                ("unavailable file command with Mach-O magic", 1, "", machOMagic, NativeLinkage.Dynamic),
+            };
 
-            Assert.Equal(NativeLinkage.Dynamic, NativeLinkageProbe.Detect(f.Path, runner, Logger));
-        }
+            foreach (var (label, exit, output, bytes, expected) in cases)
+            {
+                using var fixture = new TempFile(bytes);
+                var runner = new MockCommandRunner();
+                runner.SetResponse(fixture.Path, exit, output, exit == 0 ? "" : "file: command failed");
 
-        [Fact]
-        public void Detect_Static_ForThinArArchive()
-        {
-            using var f = new TempFile();
-            var runner = new MockCommandRunner();
-            runner.SetResponse(f.Path, 0, $"{f.Path}: current ar archive");
+                var actual = NativeLinkageProbe.Detect(fixture.Path, runner, Logger);
 
-            Assert.Equal(NativeLinkage.Static, NativeLinkageProbe.Detect(f.Path, runner, Logger));
-        }
-
-        [Fact]
-        public void Detect_Static_ForFatArArchive()
-        {
-            // The universal-binary form must still classify as Static (each member is an archive).
-            using var f = new TempFile();
-            var runner = new MockCommandRunner();
-            runner.SetResponse(f.Path, 0,
-                "Mach-O universal binary with 2 architectures: " +
-                "[x86_64:current ar archive] [arm64:current ar archive]");
-
-            Assert.Equal(NativeLinkage.Static, NativeLinkageProbe.Detect(f.Path, runner, Logger));
-        }
-
-        [Fact]
-        public void Detect_Dynamic_ForTbdJsonStub()
-        {
-            // The Apple/direct path passes a .tbd (JSON text) where a binary would go. It must
-            // NOT be force-loaded — "JSON data" is neither dylib nor archive → Dynamic.
-            using var f = new TempFile();
-            var runner = new MockCommandRunner();
-            runner.SetResponse(f.Path, 0, $"{f.Path}: JSON data");
-
-            Assert.Equal(NativeLinkage.Dynamic, NativeLinkageProbe.Detect(f.Path, runner, Logger));
+                Assert.True(expected == actual, $"{label}: expected {expected}, got {actual}.");
+                Assert.Equal(("file", $"\"{fixture.Path}\""), Assert.Single(runner.Invocations));
+            }
         }
 
         [Fact]
@@ -92,32 +76,8 @@ namespace BindingsGeneration.Tests
             Assert.Equal(NativeLinkage.Dynamic, NativeLinkageProbe.Detect("", new MockCommandRunner(), Logger));
         }
 
-        [Fact]
-        public void Detect_Static_ByMagicFallback_WhenFileCommandFails()
-        {
-            // file(1) unavailable (non-zero exit) → magic-byte sniff. "!<arch>\n" → Static.
-            var arMagic = new byte[] { 0x21, 0x3C, 0x61, 0x72, 0x63, 0x68, 0x3E, 0x0A, 0xFF };
-            using var f = new TempFile(arMagic);
-            var runner = new MockCommandRunner();
-            runner.SetResponse(f.Path, 1, "", "file: command failed");
-
-            Assert.Equal(NativeLinkage.Static, NativeLinkageProbe.Detect(f.Path, runner, Logger));
-        }
-
-        [Fact]
-        public void Detect_Dynamic_ByMagicFallback_ForNonArchive()
-        {
-            // file(1) fails AND the bytes are not the ar magic → Dynamic (don't force_load).
-            var machOMagic = new byte[] { 0xCF, 0xFA, 0xED, 0xFE, 0x0C, 0x00, 0x00, 0x01, 0x00 };
-            using var f = new TempFile(machOMagic);
-            var runner = new MockCommandRunner();
-            runner.SetResponse(f.Path, 1, "");
-
-            Assert.Equal(NativeLinkage.Dynamic, NativeLinkageProbe.Detect(f.Path, runner, Logger));
-        }
-
         // ─────────────────────────────────────────────────────────────────────
-        // Real-toolchain checks: every mocked test above assumes file(1) emits the
+        // Real-toolchain checks: the mocked fixture above assumes file(1) emits the
         // literal "current ar archive" / "dynamically linked shared library" strings.
         // The entire Gap 2 force_load decision rests on that assumption, so pin it
         // against the real `file`+`clang`+`ar` toolchain (macOS only).

@@ -80,39 +80,25 @@ public class MixedFrameworkDetectionTests
     }
 
     [Fact]
-    public void SwiftOnly_NoModulemap_ReturnsNull()
+    public void SwiftOnly_WithOrWithoutModulemap_ReturnsNull()
     {
         var tmpDir = Path.Combine(Path.GetTempPath(), $"mixed_test_{Guid.NewGuid():N}");
         try
         {
-            // Swift-only pattern: no module.modulemap at all
-            var xcfwPath = BuildSwiftResolution(tmpDir, "NetClient",
-                new[] { "NetClient-Swift.h" }, includeModulemap: false);
-            var swiftRes = CreateSwiftResolution(xcfwPath, "NetClient");
+            const string moduleName = "TestLibrary";
+            var xcfwPath = BuildSwiftResolution(tmpDir, moduleName,
+                new[] { $"{moduleName}-Swift.h" }, includeModulemap: false);
+            var swiftRes = CreateSwiftResolution(xcfwPath, moduleName);
 
-            var result = XCFrameworkResolver.DetectMixedFrameworkObjC(
-                swiftRes, XCFrameworkPlatformTarget.Simulator, Logger);
+            Assert.Null(XCFrameworkResolver.DetectMixedFrameworkObjC(
+                swiftRes, XCFrameworkPlatformTarget.Simulator, Logger));
 
-            Assert.Null(result);
-        }
-        finally { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true); }
-    }
+            var modulemapPath = Path.Combine(swiftRes.FrameworkSearchPath,
+                $"{moduleName}.framework", "Modules", "module.modulemap");
+            File.WriteAllText(modulemapPath, $"framework module {moduleName} {{ export * }}");
 
-    [Fact]
-    public void SwiftOnly_ModulemapWithOnlySwiftHeader_ReturnsNull()
-    {
-        var tmpDir = Path.Combine(Path.GetTempPath(), $"mixed_test_{Guid.NewGuid():N}");
-        try
-        {
-            // Swift-only-header pattern: modulemap but only {Module}-Swift.h
-            var xcfwPath = BuildSwiftResolution(tmpDir, "ImageLoader",
-                new[] { "ImageLoader-Swift.h" });
-            var swiftRes = CreateSwiftResolution(xcfwPath, "ImageLoader");
-
-            var result = XCFrameworkResolver.DetectMixedFrameworkObjC(
-                swiftRes, XCFrameworkPlatformTarget.Simulator, Logger);
-
-            Assert.Null(result);
+            Assert.Null(XCFrameworkResolver.DetectMixedFrameworkObjC(
+                swiftRes, XCFrameworkPlatformTarget.Simulator, Logger));
         }
         finally { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true); }
     }

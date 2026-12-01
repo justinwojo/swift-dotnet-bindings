@@ -19,30 +19,18 @@ namespace BindingsGeneration.Tests;
 public class UnderscorePrefixSuppressionTests
 {
     [Fact]
-    public void UnreferencedUnderscoreType_IsSuppressed()
-    {
-        var module = CreateModule("TestModule",
-            CreateStruct("_InternalHelper", "TestModule._InternalHelper"),
-            CreateStruct("PublicWidget", "TestModule.PublicWidget"));
-
-        var result = BindingsGenerator.CollectUnderscoreSuppressedTypeNames(module);
-
-        Assert.Contains("TestModule._InternalHelper", result);
-        Assert.DoesNotContain("TestModule.PublicWidget", result);
-    }
-
-    [Fact]
     public void UnderscoreBaseClass_IsNotSuppressed()
     {
         var baseClass = CreateClass("_AbstractBase", "TestModule._AbstractBase");
         var derivedClass = CreateClass("ConcreteWidget", "TestModule.ConcreteWidget",
             superclassName: "TestModule._AbstractBase");
 
-        var module = CreateModule("TestModule", baseClass, derivedClass);
+        var hidden = CreateStruct("_InternalHelper", "TestModule._InternalHelper");
+        var module = CreateModule("TestModule", baseClass, derivedClass, hidden);
 
         var result = BindingsGenerator.CollectUnderscoreSuppressedTypeNames(module);
 
-        Assert.DoesNotContain("TestModule._AbstractBase", result);
+        Assert.Equal("TestModule._InternalHelper", Assert.Single(result));
     }
 
     [Fact]
@@ -129,30 +117,18 @@ public class UnderscorePrefixSuppressionTests
     }
 
     [Fact]
-    public void ModuleEmissionContext_IsUnderscoreSuppressed_ReturnsTrueForSuppressed()
+    public void ModuleEmissionContext_UsesTheCollectedSuppressionNames()
     {
-        var ctx = new ModuleEmissionContext();
-        ctx.SetUnderscoreSuppressedNames(new HashSet<string> { "TestModule._Foo", "TestModule._Bar" });
+        var context = new ModuleEmissionContext();
+        Assert.False(context.IsUnderscoreSuppressed("TestModule._Helper"));
 
-        Assert.True(ctx.IsUnderscoreSuppressed("TestModule._Foo"));
-        Assert.True(ctx.IsUnderscoreSuppressed("TestModule._Bar"));
-        Assert.False(ctx.IsUnderscoreSuppressed("TestModule.PublicType"));
-    }
+        var module = CreateModule("TestModule",
+            CreateStruct("_Helper", "TestModule._Helper"),
+            CreateStruct("Widget", "TestModule.Widget"));
+        context.SetUnderscoreSuppressedNames(BindingsGenerator.CollectUnderscoreSuppressedTypeNames(module));
 
-    [Fact]
-    public void ModuleEmissionContext_FreshlyConstructed_NothingSuppressed()
-    {
-        var ctx = new ModuleEmissionContext();
-
-        Assert.False(ctx.IsUnderscoreSuppressed("TestModule._Anything"));
-    }
-
-    [Fact]
-    public void SkipReason_UnderscorePrefixInternal_Exists()
-    {
-        // Verify the enum value is accessible
-        var reason = SkipReason.UnderscorePrefixInternal;
-        Assert.Equal(SkipReason.UnderscorePrefixInternal, reason);
+        Assert.True(context.IsUnderscoreSuppressed("TestModule._Helper"));
+        Assert.False(context.IsUnderscoreSuppressed("TestModule.Widget"));
     }
 
     [Fact]
@@ -234,27 +210,13 @@ public class UnderscorePrefixSuppressionTests
         MetadataAccessor = "",
     };
 
-    private static StructDecl CreateStructWithConformance(string name, string qualifiedName, string protocolQualifiedName) => new()
+    private static StructDecl CreateStructWithConformance(string name, string qualifiedName, string protocolQualifiedName)
     {
-        Name = name,
-        ParentDecl = null,
-        ModuleDecl = null,
-        SwiftTypeName = SwiftTypeName.FromModuleQualifiedName(qualifiedName),
-        MangledName = $"s{name}",
-        Properties = new(),
-        Methods = new(),
-        Types = new(),
-        Operators = new(),
-        IsFrozen = true,
-        Conformances = new()
-        {
-            new TypeConformance(
-                SwiftTypeName.FromModuleQualifiedName(qualifiedName),
-                SwiftTypeName.FromModuleQualifiedName(protocolQualifiedName),
-                "")
-        },
-        MetadataAccessor = "",
-    };
+        var decl = CreateStruct(name, qualifiedName);
+        decl.Conformances.Add(new TypeConformance(
+            decl.SwiftTypeName, SwiftTypeName.FromModuleQualifiedName(protocolQualifiedName), ""));
+        return decl;
+    }
 
     private static ClassDecl CreateClass(string name, string qualifiedName, string? superclassName = null) => new()
     {
@@ -271,20 +233,12 @@ public class UnderscorePrefixSuppressionTests
         SuperclassNames = superclassName != null ? new() { superclassName } : new(),
     };
 
-    private static ClassDecl CreateClassWithNestedType(string name, string qualifiedName, TypeDecl nested) => new()
+    private static ClassDecl CreateClassWithNestedType(string name, string qualifiedName, TypeDecl nested)
     {
-        Name = name,
-        ParentDecl = null,
-        ModuleDecl = null,
-        SwiftTypeName = SwiftTypeName.FromModuleQualifiedName(qualifiedName),
-        MangledName = $"s{name}",
-        Properties = new(),
-        Methods = new(),
-        Types = new() { nested },
-        Operators = new(),
-        Conformances = new(),
-        SuperclassNames = new(),
-    };
+        var decl = CreateClass(name, qualifiedName);
+        decl.Types.Add(nested);
+        return decl;
+    }
 
     private static ProtocolDecl CreateProtocol(string name, string qualifiedName) => new()
     {

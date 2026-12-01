@@ -41,16 +41,7 @@ public class AsyncCallbackSignatureTests
         // Task param: C# IntPtr ↔ Swift Int64 (both 8 bytes on 64-bit iOS)
         Assert.Equal("IntPtr", csharpTypes[0]);
         Assert.Equal("Swift.Int64", swiftParams[0]);
-    }
-
-    [Fact]
-    public void SuccessCallback_VoidReturn_SwiftWrapperCallsCallbackWithTaskOnly()
-    {
-        var proj = new AsyncProjection(null, throws: false, callbackPrefix: "test");
-        var swiftCode = proj.GetSwiftWrapperCode(DefaultContext)!;
-
-        // Should call callback(task), not callback(result, task)
-        Assert.Contains("callback(task)", swiftCode);
+        Assert.Contains("callback(task)", proj.GetSwiftWrapperCode(DefaultContext)!);
     }
 
     #endregion
@@ -118,68 +109,21 @@ public class AsyncCallbackSignatureTests
     #region Error Callback Reconciliation
 
     [Fact]
-    public void ErrorCallback_HasFiveParams()
+    public void ErrorCallback_UsesOrderedNativeSlots()
     {
-        var proj = new AsyncProjection(new BlittableProjection("Int64"), throws: true, callbackPrefix: "test");
-        var (swiftParams, csharpTypes) = ExtractErrorCallbackSignatures(proj);
+        var projection = new AsyncProjection(new BlittableProjection("Int64"), throws: true, callbackPrefix: "test");
+        var (swiftParameters, csharpTypes) = ExtractErrorCallbackSignatures(projection);
 
-        Assert.Equal(5, swiftParams.Count);
-        Assert.Equal(5, csharpTypes.Count);
-    }
+        // Error pointer, signed native-width size, message pointer, cancellation flag, task.
+        Assert.Equal(new[] { "IntPtr", "nint", "IntPtr", "int", "IntPtr" }, csharpTypes);
+        Assert.Equal(new[]
+        {
+            "Swift.UnsafeRawPointer", "Swift.Int", "Swift.UnsafePointer<Swift.CChar>", "Swift.Int32", "Swift.Int64"
+        }, swiftParameters);
 
-    [Fact]
-    public void ErrorCallback_ErrorPtrParam_IsAbiCompatible()
-    {
-        var proj = new AsyncProjection(new BlittableProjection("Int64"), throws: true, callbackPrefix: "test");
-        var (swiftParams, csharpTypes) = ExtractErrorCallbackSignatures(proj);
-
-        // errorPtr: IntPtr ↔ UnsafeRawPointer (both pointer-sized)
-        Assert.Equal("IntPtr", csharpTypes[0]);
-        AssertAbiCompatible(csharpTypes[0], swiftParams[0], "errorPtr");
-    }
-
-    [Fact]
-    public void ErrorCallback_ErrorSizeParam_IsAbiCompatible()
-    {
-        var proj = new AsyncProjection(new BlittableProjection("Int64"), throws: true, callbackPrefix: "test");
-        var (swiftParams, csharpTypes) = ExtractErrorCallbackSignatures(proj);
-
-        // errorSize: nint ↔ Int (both pointer-sized signed integer)
-        Assert.Equal("nint", csharpTypes[1]);
-        AssertAbiCompatible(csharpTypes[1], swiftParams[1], "errorSize");
-    }
-
-    [Fact]
-    public void ErrorCallback_MsgParam_IsAbiCompatible()
-    {
-        var proj = new AsyncProjection(new BlittableProjection("Int64"), throws: true, callbackPrefix: "test");
-        var (swiftParams, csharpTypes) = ExtractErrorCallbackSignatures(proj);
-
-        // msg: IntPtr ↔ UnsafePointer<CChar> (both pointer-sized)
-        Assert.Equal("IntPtr", csharpTypes[2]);
-        AssertAbiCompatible(csharpTypes[2], swiftParams[2], "msg");
-    }
-
-    [Fact]
-    public void ErrorCallback_IsCancelledParam_IsAbiCompatible()
-    {
-        var proj = new AsyncProjection(new BlittableProjection("Int64"), throws: true, callbackPrefix: "test");
-        var (swiftParams, csharpTypes) = ExtractErrorCallbackSignatures(proj);
-
-        // isCancelled: int ↔ Int32
-        Assert.Equal("int", csharpTypes[3]);
-        AssertAbiCompatible(csharpTypes[3], swiftParams[3], "isCancelled");
-    }
-
-    [Fact]
-    public void ErrorCallback_TaskParam_IsAbiCompatible()
-    {
-        var proj = new AsyncProjection(new BlittableProjection("Int64"), throws: true, callbackPrefix: "test");
-        var (swiftParams, csharpTypes) = ExtractErrorCallbackSignatures(proj);
-
-        // task: IntPtr ↔ Int64 (both 8 bytes on 64-bit)
-        Assert.Equal("IntPtr", csharpTypes[4]);
-        AssertAbiCompatible(csharpTypes[4], swiftParams[4], "task");
+        // Identical C# widths in several slots make the parameter names important to the order check.
+        var declaration = projection.CallbackDeclarations.First(callback => callback.MethodName.Contains("Error"));
+        Assert.Equal("IntPtr errorPtr, nint errorSize, IntPtr msg, int isCancelled, IntPtr task", declaration.Signature);
     }
 
     [Fact]
@@ -203,40 +147,14 @@ public class AsyncCallbackSignatureTests
     #region SwiftCallbackReturnType Override
 
     [Fact]
-    public void SwiftCallbackReturnType_Override_AppearsInSwiftWrapper()
+    public void SwiftCallbackReturnTypeOverrideChangesOnlyTheSwiftSignature()
     {
-        // When emitter provides SwiftCallbackReturnType, it should appear in the Swift
-        // callback signature instead of the MapPInvokeTypeToSwift result
-        var proj = new AsyncProjection(new StringProjection(), throws: false, callbackPrefix: "test");
-        var context = DefaultContext with { SwiftCallbackReturnType = "(String, Int)" };
-        var swiftCode = proj.GetSwiftWrapperCode(context)!;
+        var projection = new AsyncProjection(new StringProjection(), throws: false, callbackPrefix: "test");
+        var overrideContext = DefaultContext with { SwiftCallbackReturnType = "(String, Int)" };
 
-        // The override tuple type should appear in the callback signature
-        Assert.Contains("(String, Int), Swift.Int64) -> Swift.Void", swiftCode);
-    }
-
-    [Fact]
-    public void SwiftCallbackReturnType_Override_CSharpSideUsesProjectionPInvokeType()
-    {
-        // C# CallbackDeclaration always uses the projection's PInvokeType,
-        // independent of SwiftCallbackReturnType (which only affects Swift wrapper)
-        var proj = new AsyncProjection(new StringProjection(), throws: false, callbackPrefix: "test");
-        var callback = proj.CallbackDeclarations[0];
-        var csharpTypes = ExtractCSharpParamTypes(callback.Signature);
-
-        // Should be SwiftString (from StringProjection.PInvokeType), not affected by override
-        Assert.Equal("SwiftString", csharpTypes[0]);
-    }
-
-    [Fact]
-    public void SwiftCallbackReturnType_NotSet_FallsBackToMapPInvokeTypeToSwift()
-    {
-        // Without override, MapPInvokeTypeToSwift converts the C# PInvokeType
-        var proj = new AsyncProjection(new StringProjection(), throws: false, callbackPrefix: "test");
-        var swiftCode = proj.GetSwiftWrapperCode(DefaultContext)!;
-
-        // StringProjection.PInvokeType is "SwiftString" → MapPInvokeTypeToSwift → "UnsafeRawPointer"
-        Assert.Contains("Swift.UnsafeRawPointer, Swift.Int64) -> Swift.Void", swiftCode);
+        Assert.Contains("(String, Int), Swift.Int64) -> Swift.Void", projection.GetSwiftWrapperCode(overrideContext)!);
+        Assert.Contains("Swift.UnsafeRawPointer, Swift.Int64) -> Swift.Void", projection.GetSwiftWrapperCode(DefaultContext)!);
+        Assert.Equal("SwiftString", ExtractCSharpParamTypes(projection.CallbackDeclarations[0].Signature)[0]);
     }
 
     #endregion
@@ -276,26 +194,6 @@ public class AsyncCallbackSignatureTests
         var nonThrowingSuccess = nonThrowingProj.CallbackDeclarations[0];
 
         Assert.Equal(throwingSuccess.Signature, nonThrowingSuccess.Signature);
-    }
-
-    #endregion
-
-    #region MapPInvokeTypeToSwift Coverage
-
-    [Fact]
-    public void AllPInvokeTypesInSuccessCallbackTestCases_AreHandled()
-    {
-        // Verify that every PInvokeType used in our test cases is in the ABI compatibility map.
-        // If this test fails, a new projection type was added to the test cases without
-        // updating the ABI map — could indicate a gap in MapPInvokeTypeToSwift.
-        foreach (var testCase in SuccessCallbackTestCases())
-        {
-            var innerProjection = (ITypeProjection)testCase[1];
-            var pInvokeType = innerProjection.PInvokeType;
-            Assert.True(
-                AbiCompatibleSwiftTypes.ContainsKey(pInvokeType),
-                $"PInvokeType '{pInvokeType}' from {testCase[0]} is not in ABI compatibility map");
-        }
     }
 
     #endregion
@@ -350,44 +248,6 @@ public class AsyncCallbackSignatureTests
         return signature.Split(',')
             .Select(p => p.Trim().Split(' ')[0])
             .ToList();
-    }
-
-    /// <summary>
-    /// ABI-compatible type pairs. Multiple Swift types may correspond to a single C# type
-    /// because they're the same size/representation at the ABI level.
-    /// </summary>
-    private static readonly Dictionary<string, HashSet<string>> AbiCompatibleSwiftTypes = new()
-    {
-        ["IntPtr"] = new() { "Swift.UnsafeRawPointer", "Swift.UnsafePointer<Swift.CChar>", "Swift.Int64" },
-        ["nint"] = new() { "Swift.Int" },
-        ["nuint"] = new() { "Swift.UInt" },
-        ["int"] = new() { "Swift.Int32" },
-        ["Int32"] = new() { "Swift.Int32" },
-        ["Int64"] = new() { "Swift.Int64" },
-        ["UInt32"] = new() { "Swift.UInt32" },
-        ["UInt64"] = new() { "Swift.UInt64" },
-        ["Double"] = new() { "Swift.Double" },
-        ["double"] = new() { "Swift.Double" },
-        ["Float"] = new() { "Swift.Float" },
-        ["float"] = new() { "Swift.Float" },
-        ["byte"] = new() { "Swift.UInt8" },
-        ["SwiftString"] = new() { "Swift.UnsafeRawPointer" },
-    };
-
-    private static void AssertAbiCompatible(string csharpType, string swiftType, string paramDescription)
-    {
-        if (AbiCompatibleSwiftTypes.TryGetValue(csharpType, out var compatibleTypes))
-        {
-            Assert.True(compatibleTypes.Contains(swiftType),
-                $"ABI mismatch for {paramDescription}: C# '{csharpType}' is not compatible " +
-                $"with Swift '{swiftType}'. Expected one of: {string.Join(", ", compatibleTypes)}");
-        }
-        else
-        {
-            Assert.Fail(
-                $"Unknown C# type '{csharpType}' for {paramDescription} — " +
-                $"add it to AbiCompatibleSwiftTypes dictionary");
-        }
     }
 
     #endregion

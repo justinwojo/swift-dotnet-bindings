@@ -57,13 +57,6 @@ public class ExistentialHandlerTests
         Assert.True(_handler.IsExistential(namedType));
     }
 
-    [Fact]
-    public void IsExistential_WithNamedTypeSpecNotAny_ReturnsFalse()
-    {
-        var namedType = new NamedTypeSpec("Swift.Equatable") { IsAny = false };
-        Assert.False(_handler.IsExistential(namedType));
-    }
-
     [Theory]
     [InlineData("any TestModule.Shape.Type")]
     [InlineData("any TestModule.ClassBound.Type")]
@@ -86,6 +79,7 @@ public class ExistentialHandlerTests
         var argDecl = CreateArgumentDecl(protocolList);
 
         Assert.True(_handler.IsExistential(argDecl));
+        Assert.Same(protocolList, _handler.GetProtocolListTypeSpec(argDecl));
     }
 
     [Fact]
@@ -95,349 +89,66 @@ public class ExistentialHandlerTests
         var argDecl = CreateArgumentDecl(namedType);
 
         Assert.False(_handler.IsExistential(argDecl));
+        Assert.Null(_handler.GetProtocolListTypeSpec(argDecl));
     }
 
     #endregion
 
-    #region IsBareAny Tests
-
-    [Fact]
-    public void IsBareAny_EmptyProtocolList_ReturnsTrue()
+    [Theory]
+    [InlineData("", 0, 0)]
+    [InlineData("Swift.Equatable", 1, 1)]
+    [InlineData("Swift.Equatable Swift.Hashable", 2, 2)]
+    [InlineData("P1 P2 P3", 3, 3)]
+    [InlineData("P1 P2 P3 P4 P5", 5, 5)]
+    [InlineData("P1 P2 P3 P4 P5 P6 P7 P8", 8, 8)]
+    [InlineData("Swift.Sendable", 1, 0)]
+    [InlineData("Swift.Copyable Swift.Sendable", 2, 0)]
+    [InlineData("Swift.Codable Swift.Sendable", 2, 1)]
+    [InlineData("Swift.Sendable Swift.Codable", 2, 1)]
+    [InlineData("Foundation.NSObjectProtocol", 1, 1)]
+    [InlineData("Foundation.NSObjectProtocol Swift.Sendable", 2, 1)]
+    public void ExistentialContainer_RawProtocolsAndWitnessesDetermineTheCarrier(
+        string protocols, int rawCount, int witnessCount)
     {
-        // bare Any: 0 protocols
-        var protocolList = new ProtocolListTypeSpec();
-        Assert.True(_handler.IsBareAny(protocolList));
+        var members = protocols.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var protocolList = new ProtocolListTypeSpec(members.Select(name => new NamedTypeSpec(name)));
+        var carrier = $"Swift.Runtime.ExistentialContainer{witnessCount}";
+        var description = protocols.Length == 0 ? "Any" : protocols;
+
+        Assert.Equal(members.Order(StringComparer.Ordinal), _handler.GetProtocols(protocolList).Select(p => p.Name));
+        Assert.Equal(rawCount, _handler.GetProtocolCount(protocolList));
+        Assert.True(_handler.IsBareAny(protocolList) == (rawCount == 0), $"{description} bare Any");
+        Assert.True(_handler.IsAnyType(protocolList) == (rawCount == 0), $"{description} Any type");
+        Assert.True(ExistentialHandler.IsZeroWitnessExistential(protocolList, _typeDatabase) == (witnessCount == 0),
+            $"{description} zero-witness layout");
+        Assert.True(_handler.IsSupportedExistential(protocolList), $"{description} support");
+        Assert.Equal(4 + witnessCount, _handler.GetExistentialContainerSizeInWords(protocolList));
+        Assert.Equal((4 + witnessCount) * 8, _handler.GetExistentialContainerSizeInBytes(protocolList));
+        Assert.Equal(carrier, _handler.GetCSharpExistentialType(protocolList));
+        Assert.Equal(carrier, _handler.GetPInvokeExistentialType(protocolList));
     }
 
-    [Fact]
-    public void IsBareAny_PureMarkerProtocol_ReturnsFalse()
+    [Theory]
+    [InlineData("", "Swift.Runtime.ExistentialContainer0")]
+    [InlineData("Swift.Equatable", "Swift.Runtime.ExistentialContainer1")]
+    [InlineData("Swift.Equatable Swift.Hashable", "Swift.Runtime.ExistentialContainer2")]
+    public void ExistentialTypeRecord_DescribesTheFrozenContainer(string protocols, string carrier)
     {
-        // 'any Sendable' has 1 raw protocol — not bare Any (semantically distinct from 'Any')
-        var protocolList = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Sendable") });
-        Assert.False(_handler.IsBareAny(protocolList));
-    }
+        var protocolList = new ProtocolListTypeSpec(protocols.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Select(name => new NamedTypeSpec(name)));
+        var record = _typeDatabase.GetTypeRecordOrAnyType(protocolList);
 
-    [Fact]
-    public void IsBareAny_SingleProtocol_ReturnsFalse()
-    {
-        var protocolList = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
-        Assert.False(_handler.IsBareAny(protocolList));
-    }
-
-    [Fact]
-    public void IsBareAny_MultipleProtocols_ReturnsFalse()
-    {
-        var protocolList = new ProtocolListTypeSpec(new[]
-        {
-            new NamedTypeSpec("Swift.Equatable"),
-            new NamedTypeSpec("Swift.Hashable")
-        });
-        Assert.False(_handler.IsBareAny(protocolList));
-    }
-
-    #endregion
-
-    #region IsZeroWitnessExistential Tests
-
-    // IsZeroWitnessExistential is the container/projection-relevant notion of "bare Any":
-    // an existential whose ABI container is the zero-witness-table ExistentialContainer0,
-    // marshalled via Box/Unbox. It must be TRUE for bare Any AND any marker-only composition
-    // (the two are distinct in Swift source but ABI-identical), and FALSE the moment any
-    // witness-table-bearing protocol (a real Swift protocol OR an ObjC protocol) participates.
-
-    [Fact]
-    public void IsZeroWitnessExistential_BareAny_ReturnsTrue()
-    {
-        // bare Any: 0 protocols, 0 witness tables → Container0.
-        Assert.True(ExistentialHandler.IsZeroWitnessExistential(new ProtocolListTypeSpec(), _typeDatabase));
-    }
-
-    [Fact]
-    public void IsZeroWitnessExistential_PureMarker_ReturnsTrue()
-    {
-        // `any Sendable` filters to zero non-marker protocols → ABI-identical to bare Any.
-        var protocolList = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Sendable") });
-        Assert.True(ExistentialHandler.IsZeroWitnessExistential(protocolList, _typeDatabase));
-    }
-
-    [Fact]
-    public void IsZeroWitnessExistential_MultipleMarkers_ReturnsTrue()
-    {
-        // `any Sendable & Copyable` — every participant is a marker → still zero-witness.
-        var protocolList = new ProtocolListTypeSpec(new[]
-        {
-            new NamedTypeSpec("Swift.Sendable"),
-            new NamedTypeSpec("Swift.Copyable")
-        });
-        Assert.True(ExistentialHandler.IsZeroWitnessExistential(protocolList, _typeDatabase));
-    }
-
-    [Fact]
-    public void IsZeroWitnessExistential_SingleRealProtocol_ReturnsFalse()
-    {
-        // `any Equatable` carries a witness table → Container1, not zero-witness.
-        var protocolList = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
-        Assert.False(ExistentialHandler.IsZeroWitnessExistential(protocolList, _typeDatabase));
-    }
-
-    [Fact]
-    public void IsZeroWitnessExistential_MarkerPlusRealProtocol_ReturnsFalse()
-    {
-        // `any Sendable & Codable` — the marker is filtered but Codable's witness table remains.
-        var protocolList = new ProtocolListTypeSpec(new[]
-        {
-            new NamedTypeSpec("Swift.Sendable"),
-            new NamedTypeSpec("Swift.Codable")
-        });
-        Assert.False(ExistentialHandler.IsZeroWitnessExistential(protocolList, _typeDatabase));
-    }
-
-    [Fact]
-    public void IsZeroWitnessExistential_ObjCOnly_ReturnsFalse()
-    {
-        // An ObjC protocol contributes a witness table (Container1) — deliberately NOT
-        // zero-witness, so it has no Box/Unbox path.
-        var protocolList = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Foundation.NSObjectProtocol") });
-        Assert.False(ExistentialHandler.IsZeroWitnessExistential(protocolList, _typeDatabase));
-    }
-
-    [Fact]
-    public void IsZeroWitnessExistential_ObjCPlusMarker_ReturnsFalse()
-    {
-        // Marker filtered, ObjC witness table remains → not zero-witness.
-        var protocolList = new ProtocolListTypeSpec(new[]
-        {
-            new NamedTypeSpec("Foundation.NSObjectProtocol"),
-            new NamedTypeSpec("Swift.Sendable")
-        });
-        Assert.False(ExistentialHandler.IsZeroWitnessExistential(protocolList, _typeDatabase));
-    }
-
-    [Fact]
-    public void IsZeroWitnessExistential_AgreesWithContainer0Arity()
-    {
-        // Cross-check: zero-witness ⟺ GetCSharpExistentialType == ExistentialContainer0.
-        var marker = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Sendable") });
-        Assert.True(ExistentialHandler.IsZeroWitnessExistential(marker, _typeDatabase));
-        Assert.Equal("Swift.Runtime.ExistentialContainer0", _handler.GetCSharpExistentialType(marker));
-
-        var real = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
-        Assert.False(ExistentialHandler.IsZeroWitnessExistential(real, _typeDatabase));
-        Assert.Equal("Swift.Runtime.ExistentialContainer1", _handler.GetCSharpExistentialType(real));
-    }
-
-    #endregion
-
-    #region GetProtocolListTypeSpec Tests
-
-    [Fact]
-    public void GetProtocolListTypeSpec_WithProtocolList_ReturnsProtocolList()
-    {
-        var protocolList = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
-        var argDecl = CreateArgumentDecl(protocolList);
-
-        var result = _handler.GetProtocolListTypeSpec(argDecl);
-
-        Assert.NotNull(result);
-        Assert.Single(result!.Protocols);
-    }
-
-    [Fact]
-    public void GetProtocolListTypeSpec_WithNamedType_ReturnsNull()
-    {
-        var namedType = new NamedTypeSpec("Swift.Int");
-        var argDecl = CreateArgumentDecl(namedType);
-
-        var result = _handler.GetProtocolListTypeSpec(argDecl);
-
-        Assert.Null(result);
-    }
-
-    #endregion
-
-    #region GetProtocolCount Tests
-
-    [Fact]
-    public void GetProtocolCount_WithEmptyProtocolList_ReturnsZero()
-    {
-        var protocolList = new ProtocolListTypeSpec();
-
-        Assert.Equal(0, _handler.GetProtocolCount(protocolList));
-    }
-
-    [Fact]
-    public void GetProtocolCount_WithSingleProtocol_ReturnsOne()
-    {
-        var protocolList = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
-
-        Assert.Equal(1, _handler.GetProtocolCount(protocolList));
-    }
-
-    [Fact]
-    public void GetProtocolCount_WithMultipleProtocols_ReturnsCorrectCount()
-    {
-        var protocolList = new ProtocolListTypeSpec(new[]
-        {
-            new NamedTypeSpec("Swift.Equatable"),
-            new NamedTypeSpec("Swift.Hashable"),
-            new NamedTypeSpec("Swift.Comparable")
-        });
-
-        Assert.Equal(3, _handler.GetProtocolCount(protocolList));
-    }
-
-    #endregion
-
-    #region IsAnyType Tests
-
-    [Fact]
-    public void IsAnyType_WithEmptyProtocolList_ReturnsTrue()
-    {
-        var protocolList = new ProtocolListTypeSpec();
-
-        Assert.True(_handler.IsAnyType(protocolList));
-    }
-
-    [Fact]
-    public void IsAnyType_WithProtocols_ReturnsFalse()
-    {
-        var protocolList = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
-
-        Assert.False(_handler.IsAnyType(protocolList));
-    }
-
-    #endregion
-
-    #region IsSupportedExistential Tests
-
-    [Fact]
-    public void IsSupportedExistential_WithEmptyProtocolList_ReturnsTrue()
-    {
-        var protocolList = new ProtocolListTypeSpec();
-
-        Assert.True(_handler.IsSupportedExistential(protocolList));
-    }
-
-    [Fact]
-    public void IsSupportedExistential_WithOneProtocol_ReturnsTrue()
-    {
-        var protocolList = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
-
-        Assert.True(_handler.IsSupportedExistential(protocolList));
-    }
-
-    [Fact]
-    public void IsSupportedExistential_WithEightProtocols_ReturnsTrue()
-    {
-        var protocols = Enumerable.Range(1, 8)
-            .Select(i => new NamedTypeSpec($"Protocol{i}"))
-            .ToArray();
-        var protocolList = new ProtocolListTypeSpec(protocols);
-
-        Assert.True(_handler.IsSupportedExistential(protocolList));
+        Assert.Equal(TypeRecordKind.Existential, record.Kind);
+        Assert.True(record.Flags.HasFlag(TypeRecordFlags.Frozen), $"Frozen record for {carrier}");
+        Assert.Equal(carrier, record.CSharpTypeName.FullyQualifiedName);
     }
 
     [Fact]
     public void IsSupportedExistential_WithNineProtocols_ReturnsFalse()
     {
-        var protocols = Enumerable.Range(1, 9)
-            .Select(i => new NamedTypeSpec($"Protocol{i}"))
-            .ToArray();
-        var protocolList = new ProtocolListTypeSpec(protocols);
-
-        Assert.False(_handler.IsSupportedExistential(protocolList));
+        var protocols = Enumerable.Range(1, 9).Select(i => new NamedTypeSpec($"Protocol{i}"));
+        Assert.False(_handler.IsSupportedExistential(new ProtocolListTypeSpec(protocols)));
     }
-
-    #endregion
-
-    #region GetCSharpExistentialType Tests
-
-    [Fact]
-    public void GetCSharpExistentialType_WithZeroProtocols_ReturnsExistentialContainer0()
-    {
-        var protocolList = new ProtocolListTypeSpec();
-
-        var result = _handler.GetCSharpExistentialType(protocolList);
-
-        Assert.Equal("Swift.Runtime.ExistentialContainer0", result);
-    }
-
-    [Fact]
-    public void GetCSharpExistentialType_WithOneProtocol_ReturnsExistentialContainer1()
-    {
-        var protocolList = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
-
-        var result = _handler.GetCSharpExistentialType(protocolList);
-
-        Assert.Equal("Swift.Runtime.ExistentialContainer1", result);
-    }
-
-    [Fact]
-    public void GetCSharpExistentialType_WithFiveProtocols_ReturnsExistentialContainer5()
-    {
-        var protocols = Enumerable.Range(1, 5)
-            .Select(i => new NamedTypeSpec($"Protocol{i}"))
-            .ToArray();
-        var protocolList = new ProtocolListTypeSpec(protocols);
-
-        var result = _handler.GetCSharpExistentialType(protocolList);
-
-        Assert.Equal("Swift.Runtime.ExistentialContainer5", result);
-    }
-
-    #endregion
-
-    #region GetExistentialContainerSize Tests
-
-    [Fact]
-    public void GetExistentialContainerSizeInWords_WithZeroProtocols_Returns4()
-    {
-        var protocolList = new ProtocolListTypeSpec();
-
-        // 3 payload + 1 metadata + 0 witness tables = 4 words
-        Assert.Equal(4, _handler.GetExistentialContainerSizeInWords(protocolList));
-    }
-
-    [Fact]
-    public void GetExistentialContainerSizeInWords_WithOneProtocol_Returns5()
-    {
-        var protocolList = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
-
-        // 3 payload + 1 metadata + 1 witness table = 5 words
-        Assert.Equal(5, _handler.GetExistentialContainerSizeInWords(protocolList));
-    }
-
-    [Fact]
-    public void GetExistentialContainerSizeInWords_WithThreeProtocols_Returns7()
-    {
-        var protocols = Enumerable.Range(1, 3)
-            .Select(i => new NamedTypeSpec($"Protocol{i}"))
-            .ToArray();
-        var protocolList = new ProtocolListTypeSpec(protocols);
-
-        // 3 payload + 1 metadata + 3 witness tables = 7 words
-        Assert.Equal(7, _handler.GetExistentialContainerSizeInWords(protocolList));
-    }
-
-    [Fact]
-    public void GetExistentialContainerSizeInBytes_WithZeroProtocols_Returns32()
-    {
-        var protocolList = new ProtocolListTypeSpec();
-
-        // 4 words * 8 bytes = 32 bytes
-        Assert.Equal(32, _handler.GetExistentialContainerSizeInBytes(protocolList));
-    }
-
-    [Fact]
-    public void GetExistentialContainerSizeInBytes_WithOneProtocol_Returns40()
-    {
-        var protocolList = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
-
-        // 5 words * 8 bytes = 40 bytes
-        Assert.Equal(40, _handler.GetExistentialContainerSizeInBytes(protocolList));
-    }
-
-    #endregion
 
     #region GetExistentialDescription Tests
 
@@ -479,34 +190,6 @@ public class ExistentialHandlerTests
 
     #endregion
 
-    #region GetProtocols Tests
-
-    [Fact]
-    public void GetProtocols_WithProtocolList_ReturnsAllProtocols()
-    {
-        var protocolList = new ProtocolListTypeSpec(new[]
-        {
-            new NamedTypeSpec("Swift.Equatable"),
-            new NamedTypeSpec("Swift.Hashable")
-        });
-
-        var result = _handler.GetProtocols(protocolList);
-
-        Assert.Equal(2, result.Count);
-    }
-
-    [Fact]
-    public void GetProtocols_WithEmptyProtocolList_ReturnsEmptyList()
-    {
-        var protocolList = new ProtocolListTypeSpec();
-
-        var result = _handler.GetProtocols(protocolList);
-
-        Assert.Empty(result);
-    }
-
-    #endregion
-
     #region Helper Methods
 
     private static ArgumentDecl CreateArgumentDecl(TypeSpec typeSpec)
@@ -521,70 +204,6 @@ public class ExistentialHandlerTests
             ParentDecl = null,
             ModuleDecl = null
         };
-    }
-
-    #endregion
-
-    #region TypeRecordKind Tests
-
-    [Fact]
-    public void GetExistentialTypeRecord_SetsKindToExistential()
-    {
-        // Use the TypeDatabaseExtensions to get a type record for an existential
-        var protocolList = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
-
-        var typeRecord = _typeDatabase.GetTypeRecordOrAnyType(protocolList);
-
-        Assert.Equal(TypeRecordKind.Existential, typeRecord.Kind);
-    }
-
-    [Fact]
-    public void GetExistentialTypeRecord_ForEmptyProtocolList_SetsKindToExistential()
-    {
-        var protocolList = new ProtocolListTypeSpec();
-
-        var typeRecord = _typeDatabase.GetTypeRecordOrAnyType(protocolList);
-
-        Assert.Equal(TypeRecordKind.Existential, typeRecord.Kind);
-    }
-
-    [Fact]
-    public void GetExistentialTypeRecord_HasFrozenFlag()
-    {
-        var protocolList = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
-
-        var typeRecord = _typeDatabase.GetTypeRecordOrAnyType(protocolList);
-
-        Assert.True(typeRecord.Flags.HasFlag(TypeRecordFlags.Frozen));
-    }
-
-    [Fact]
-    public void GetExistentialTypeRecord_MapsToCSharpExistentialContainer()
-    {
-        var protocolList = new ProtocolListTypeSpec(new[]
-        {
-            new NamedTypeSpec("Swift.Equatable"),
-            new NamedTypeSpec("Swift.Hashable")
-        });
-
-        var typeRecord = _typeDatabase.GetTypeRecordOrAnyType(protocolList);
-
-        Assert.Equal("Swift.Runtime.ExistentialContainer2", typeRecord.CSharpTypeName.FullyQualifiedName);
-    }
-
-    #endregion
-
-    #region GetPInvokeExistentialType Tests
-
-    [Fact]
-    public void GetPInvokeExistentialType_MatchesCSharpType()
-    {
-        var protocolList = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") });
-
-        var csType = _handler.GetCSharpExistentialType(protocolList);
-        var pinvokeType = _handler.GetPInvokeExistentialType(protocolList);
-
-        Assert.Equal(csType, pinvokeType);
     }
 
     #endregion
@@ -611,6 +230,7 @@ public class ExistentialHandlerTests
         Assert.NotNull(result);
         Assert.Single(result!.Protocols);
         Assert.Equal("Swift.Equatable", result.Protocols.Keys.First().Name);
+        Assert.Equal("Swift.Runtime.ExistentialContainer1", _handler.GetCSharpExistentialType(result));
     }
 
     [Fact]
@@ -620,6 +240,7 @@ public class ExistentialHandlerTests
 
         var result = _handler.ToProtocolListTypeSpec(namedType);
 
+        Assert.False(_handler.IsExistential(namedType));
         Assert.Null(result);
     }
 
@@ -631,17 +252,6 @@ public class ExistentialHandlerTests
         var result = _handler.ToProtocolListTypeSpec(tuple);
 
         Assert.Null(result);
-    }
-
-    [Fact]
-    public void ToProtocolListTypeSpec_SingleProtocolExistential_GeneratesExistentialContainer1()
-    {
-        var namedType = new NamedTypeSpec("ImagePipeline.DataLoading") { IsAny = true };
-
-        var protocolList = _handler.ToProtocolListTypeSpec(namedType);
-        var csType = _handler.GetCSharpExistentialType(protocolList!);
-
-        Assert.Equal("Swift.Runtime.ExistentialContainer1", csType);
     }
 
     #endregion
@@ -658,54 +268,12 @@ public class ExistentialHandlerTests
             "Swift.Optional",
             new ProtocolListTypeSpec(new[] { new NamedTypeSpec("ImagePipeline.ImageDecoding") }));
 
+        Assert.True(_handler.IsOptionalExistential(optionalExistential));
         var protocolList = _handler.UnwrapOptionalExistential(optionalExistential);
 
         Assert.NotNull(protocolList);
         Assert.Single(protocolList!.Protocols);
         Assert.Equal("Swift.Runtime.ExistentialContainer1", _handler.GetCSharpExistentialType(protocolList));
-    }
-
-    [Fact]
-    public void IsOptionalExistential_WithWrappedProtocolList_ReturnsTrue()
-    {
-        var optionalExistential = new NamedTypeSpec(
-            "Swift.Optional",
-            new ProtocolListTypeSpec(new[] { new NamedTypeSpec("ImagePipeline.ImageDecoding") }));
-
-        Assert.True(_handler.IsOptionalExistential(optionalExistential));
-    }
-
-    #endregion
-
-    #region Existential Parameter Detection
-
-    [Fact]
-    public void IsExistential_ProtocolListTypeSpec_ReturnsTrue()
-    {
-        // Async method filter must exclude existential parameters.
-        // This test validates that IsExistential correctly identifies ProtocolListTypeSpec
-        // (the existential type form used in protocol-typed method signatures).
-        var protocolList = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("VectorAnimation.VectorAnimationURLSession") });
-
-        Assert.True(_handler.IsExistential(protocolList));
-    }
-
-    [Fact]
-    public void IsExistential_NamedTypeSpecWithIsAny_ReturnsTrue()
-    {
-        // Existential parameter expressed as NamedTypeSpec with IsAny=true
-        var existentialType = new NamedTypeSpec("VectorAnimation.VectorAnimationURLSession") { IsAny = true };
-
-        Assert.True(_handler.IsExistential(existentialType));
-    }
-
-    [Fact]
-    public void IsExistential_RegularNamedTypeSpec_ReturnsFalse()
-    {
-        // Non-existential types should not be filtered
-        var regularType = new NamedTypeSpec("Swift.Int");
-
-        Assert.False(_handler.IsExistential(regularType));
     }
 
     #endregion
@@ -1425,45 +993,6 @@ public class ExistentialHandlerTests
     }
 
     [Fact]
-    public void GetCSharpExistentialType_AnySendable_ReturnsEC0()
-    {
-        var protocolList = new ProtocolListTypeSpec(new[]
-        {
-            new NamedTypeSpec("Swift.Sendable")
-        });
-
-        var result = _handler.GetCSharpExistentialType(protocolList);
-
-        Assert.Equal("Swift.Runtime.ExistentialContainer0", result);
-    }
-
-    [Fact]
-    public void GetCSharpExistentialType_SendableAndCodable_ReturnsEC1()
-    {
-        var protocolList = new ProtocolListTypeSpec(new[]
-        {
-            new NamedTypeSpec("Swift.Sendable"),
-            new NamedTypeSpec("Swift.Codable")
-        });
-
-        var result = _handler.GetCSharpExistentialType(protocolList);
-
-        Assert.Equal("Swift.Runtime.ExistentialContainer1", result);
-    }
-
-    [Fact]
-    public void GetExistentialContainerSizeInWords_AnySendable_Returns4()
-    {
-        var protocolList = new ProtocolListTypeSpec(new[]
-        {
-            new NamedTypeSpec("Swift.Sendable")
-        });
-
-        // 3 payload + 1 metadata + 0 witness tables = 4 words
-        Assert.Equal(4, _handler.GetExistentialContainerSizeInWords(protocolList));
-    }
-
-    [Fact]
     public void GetPublicExistentialType_AnySendable_ReturnsObject()
     {
         var protocolList = new ProtocolListTypeSpec(new[]
@@ -1588,21 +1117,6 @@ public class ExistentialHandlerTests
     }
 
     [Fact]
-    public void GetCSharpExistentialType_ObjCAndMarker_IncludesObjCInCount()
-    {
-        // any NSObjectProtocol & Sendable → EC1 (NSObjectProtocol has a witness table)
-        var protocolList = new ProtocolListTypeSpec(new[]
-        {
-            new NamedTypeSpec("Foundation.NSObjectProtocol"),
-            new NamedTypeSpec("Swift.Sendable")
-        });
-
-        var result = _handler.GetCSharpExistentialType(protocolList);
-
-        Assert.Equal("Swift.Runtime.ExistentialContainer1", result);
-    }
-
-    [Fact]
     public void GetCSharpExistentialType_ObjCAndSwift_IncludesBothInCount()
     {
         // any NSObjectProtocol & MyProtocol → EC2 (both have witness tables)
@@ -1615,18 +1129,6 @@ public class ExistentialHandlerTests
         var result = _handler.GetCSharpExistentialType(protocolList);
 
         Assert.Equal("Swift.Runtime.ExistentialContainer2", result);
-    }
-
-    [Fact]
-    public void GetExistentialContainerSizeInWords_ObjCProtocol_IncludesWitnessTable()
-    {
-        // any NSObjectProtocol → 4 + 1 = 5 words (ObjC has witness table)
-        var protocolList = new ProtocolListTypeSpec(new[]
-        {
-            new NamedTypeSpec("Foundation.NSObjectProtocol")
-        });
-
-        Assert.Equal(5, _handler.GetExistentialContainerSizeInWords(protocolList));
     }
 
     [Fact]
@@ -1781,6 +1283,7 @@ public class ExistentialHandlerTests
         var handler = new ExistentialHandler(db);
         var protocolList = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("TestModule.BoundProto") });
 
+        Assert.True(handler.IsClassBoundArity1Existential(protocolList));
         Assert.Equal("Swift.Runtime.ClassExistentialContainer1", handler.GetSwiftConventionExistentialCarrier(protocolList));
     }
 
@@ -1793,7 +1296,8 @@ public class ExistentialHandlerTests
         var protocolList = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("TestModule.OpaqueProto") });
 
         Assert.False(ExistentialHandler.IsBoxedErrorExistential(protocolList));
-        Assert.Equal(handler.GetPInvokeExistentialType(protocolList), handler.GetSwiftConventionExistentialCarrier(protocolList));
+        Assert.False(handler.IsClassBoundArity1Existential(protocolList));
+        Assert.Equal("Swift.Runtime.ExistentialContainer1", handler.GetSwiftConventionExistentialCarrier(protocolList));
     }
 
     [Fact]
@@ -1814,30 +1318,6 @@ public class ExistentialHandlerTests
     // ClassExistentialContainer1 read instead of the 5-word opaque ExistentialContainer1.
     // A wrong answer here over-reads 24 bytes past a 16-byte allocation (SIGSEGV / heap
     // corruption), so it is exercised directly here in addition to the end-to-end BindingTests.
-
-    [Fact]
-    public void IsClassBoundArity1Existential_SingleClassBoundProtocol_ReturnsTrue()
-    {
-        var db = new ClassBoundCompositionMockDatabase();
-        db.Register("TestModule.BoundProto", TypeRecordKind.Protocol,
-            TypeRecordFlags.Frozen | TypeRecordFlags.ClassBound);
-        var handler = new ExistentialHandler(db);
-        var protocolList = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("TestModule.BoundProto") });
-
-        Assert.True(handler.IsClassBoundArity1Existential(protocolList));
-    }
-
-    [Fact]
-    public void IsClassBoundArity1Existential_SingleOpaqueProtocol_ReturnsFalse()
-    {
-        // Same arity-1 shape but WITHOUT the ClassBound flag: the opaque 5-word path must win.
-        var db = new ClassBoundCompositionMockDatabase();
-        db.Register("TestModule.OpaqueProto", TypeRecordKind.Protocol);
-        var handler = new ExistentialHandler(db);
-        var protocolList = new ProtocolListTypeSpec(new[] { new NamedTypeSpec("TestModule.OpaqueProto") });
-
-        Assert.False(handler.IsClassBoundArity1Existential(protocolList));
-    }
 
     [Fact]
     public void IsClassBoundArity1Existential_ClassBoundPlusMarker_ReturnsTrue()

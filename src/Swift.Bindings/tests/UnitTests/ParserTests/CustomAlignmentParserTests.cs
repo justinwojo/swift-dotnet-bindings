@@ -27,196 +27,83 @@ namespace BindingsGeneration.Tests;
 /// </summary>
 public class CustomAlignmentParserTests
 {
-    [Fact]
-    public void ParseModule_AlignmentAttribute_SetsHasCustomAlignment()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ParseModule_StructPreservesFactsWithAndWithoutAlignment(bool hasAlignment)
     {
-        var structDecl = ParseSingleStruct(["Frozen", "AccessControl", "Alignment"]);
+        var type = CreateNode("TypeNominal", "", "Int64", "$ss5Int64V", [], "Swift", "Swift.Int64");
+        var property = CreateNode("Var", "Var", "value", "$s10TestModule7AlignedV5values5Int64Vvp",
+            ["HasStorage", "AccessControl"]) with { Children = [type] };
+        var node = CreateNode("TypeDecl", "Struct", "Aligned", "$s10TestModule7AlignedVN",
+            AlignmentAttributes(hasAlignment)) with { Children = [property] };
 
-        Assert.True(structDecl.HasCustomAlignment);
+        var decl = Assert.IsType<StructDecl>(Assert.Single(ParseModule(node).Types));
+
+        Assert.Equal(hasAlignment, decl.HasCustomAlignment);
+        Assert.True(decl.IsFrozen);
+        Assert.Equal("Aligned", decl.Name);
+        Assert.Contains(decl.Properties, p => p.Name == "value");
     }
 
-    [Fact]
-    public void ParseModule_NoAlignmentAttribute_LeavesHasCustomAlignmentFalse()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ParseModule_EnumReadsAlignmentAttributePresence(bool hasAlignment)
     {
-        // The overwhelmingly common shape. Reading it as custom-aligned would mark every ordinary
-        // frozen struct's layout indeterminate and skip the Buffer projections that work today.
-        var structDecl = ParseSingleStruct(["Frozen", "AccessControl"]);
+        var node = CreateNode("TypeDecl", "Enum", "AlignedEnum", "$s10TestModule11AlignedEnumON",
+            AlignmentAttributes(hasAlignment));
 
-        Assert.False(structDecl.HasCustomAlignment);
+        var decl = Assert.IsType<EnumDecl>(Assert.Single(ParseModule(node).Types));
+
+        Assert.Equal(hasAlignment, decl.HasCustomAlignment);
     }
 
-    [Fact]
-    public void ParseModule_AlignmentAttribute_LeavesTheStructsOtherFactsIntact()
+    private static string[] AlignmentAttributes(bool hasAlignment) =>
+        hasAlignment ? ["Frozen", "AccessControl", "Alignment"] : ["Frozen", "AccessControl"];
+
+    private static Node CreateNode(string kind, string declKind, string name, string mangledName,
+        string[] attributes, string moduleName = "TestModule", string? printedName = null) => new()
     {
-        // The read must be additive: a custom-aligned struct is still frozen and still parses its
-        // name and stored property the same way as its ordinary sibling.
-        var structDecl = ParseSingleStruct(["Frozen", "AccessControl", "Alignment"]);
+        Kind = kind,
+        DeclKind = declKind,
+        Name = name,
+        PrintedName = printedName ?? name,
+        ModuleName = moduleName,
+        MangledName = mangledName,
+        DeclAttributes = attributes,
+        @static = false,
+        IsInternal = false,
+        GenericSig = null,
+        sugared_genericSig = null,
+        throwing = false,
+        AccessorKind = null,
+        EnumRawTypeName = null,
+        paramValueOwnership = null,
+        hasDefaultArg = null,
+        Children = [],
+        Conformances = [],
+        Accessors = []
+    };
 
-        Assert.True(structDecl.IsFrozen);
-        Assert.Equal("Aligned", structDecl.Name);
-        Assert.Contains(structDecl.Properties, p => p.Name == "value");
-    }
-
-    [Fact]
-    public void ParseModule_EnumAlignmentAttribute_SetsHasCustomAlignment()
-    {
-        // `@_alignment` is spelled the same way on an enum, and an over-aligned payload enum stored
-        // in a frozen struct mis-places exactly as an over-aligned struct does — so the enum path
-        // reads the attribute too rather than relying on the struct path alone.
-        var enumDecl = ParseSingleEnum(["Frozen", "AccessControl", "Alignment"]);
-
-        Assert.True(enumDecl.HasCustomAlignment);
-    }
-
-    [Fact]
-    public void ParseModule_EnumNoAlignmentAttribute_LeavesHasCustomAlignmentFalse()
-    {
-        var enumDecl = ParseSingleEnum(["Frozen", "AccessControl"]);
-
-        Assert.False(enumDecl.HasCustomAlignment);
-    }
-
-    #region Test Helpers
-
-    /// <summary>
-    /// Parses a single case-less enum with the given <c>declAttributes</c>.
-    /// </summary>
-    private static EnumDecl ParseSingleEnum(string[] declAttributes)
-    {
-        var enumNode = new Node
-        {
-            Kind = "TypeDecl",
-            DeclKind = "Enum",
-            Name = "AlignedEnum",
-            PrintedName = "AlignedEnum",
-            ModuleName = "TestModule",
-            MangledName = "$s10TestModule11AlignedEnumON",
-            DeclAttributes = declAttributes,
-            @static = false,
-            IsInternal = false,
-            GenericSig = null,
-            sugared_genericSig = null,
-            throwing = false,
-            AccessorKind = null,
-            EnumRawTypeName = null,
-            paramValueOwnership = null,
-            hasDefaultArg = null,
-            Children = [],
-            Conformances = [],
-            Accessors = []
-        };
-
-        using var fixture = CreateParserWithNodes(enumNode);
-        var result = fixture.Parser.ParseModule();
-
-        return Assert.IsType<EnumDecl>(Assert.Single(result.ModuleDecl.Types));
-    }
-
-    /// <summary>
-    /// Parses a single struct carrying one stored <c>Int64</c> property, with the given
-    /// <c>declAttributes</c>, and returns its declaration.
-    /// </summary>
-    private static StructDecl ParseSingleStruct(string[] declAttributes)
-    {
-        var propertyType = new Node
-        {
-            Kind = "TypeNominal",
-            DeclKind = "",
-            Name = "Int64",
-            PrintedName = "Swift.Int64",
-            ModuleName = "Swift",
-            MangledName = "$ss5Int64V",
-            DeclAttributes = [],
-            @static = false,
-            IsInternal = false,
-            GenericSig = null,
-            sugared_genericSig = null,
-            throwing = false,
-            AccessorKind = null,
-            EnumRawTypeName = null,
-            paramValueOwnership = null,
-            hasDefaultArg = null,
-            Children = [],
-            Conformances = [],
-            Accessors = []
-        };
-
-        var varNode = new Node
-        {
-            Kind = "Var",
-            DeclKind = "Var",
-            Name = "value",
-            PrintedName = "value",
-            ModuleName = "TestModule",
-            MangledName = "$s10TestModule7AlignedV5values5Int64Vvp",
-            DeclAttributes = ["HasStorage", "AccessControl"],
-            @static = false,
-            IsInternal = false,
-            GenericSig = null,
-            sugared_genericSig = null,
-            throwing = false,
-            AccessorKind = null,
-            EnumRawTypeName = null,
-            paramValueOwnership = null,
-            hasDefaultArg = null,
-            Children = new[] { propertyType },
-            Conformances = [],
-            Accessors = []
-        };
-
-        var structNode = new Node
-        {
-            Kind = "TypeDecl",
-            DeclKind = "Struct",
-            Name = "Aligned",
-            PrintedName = "Aligned",
-            ModuleName = "TestModule",
-            MangledName = "$s10TestModule7AlignedVN",
-            DeclAttributes = declAttributes,
-            @static = false,
-            IsInternal = false,
-            GenericSig = null,
-            sugared_genericSig = null,
-            throwing = false,
-            AccessorKind = null,
-            EnumRawTypeName = null,
-            paramValueOwnership = null,
-            hasDefaultArg = null,
-            Children = new[] { varNode },
-            Conformances = [],
-            Accessors = []
-        };
-
-        using var fixture = CreateParserWithNodes(structNode);
-        var result = fixture.Parser.ParseModule();
-
-        return Assert.IsType<StructDecl>(Assert.Single(result.ModuleDecl.Types));
-    }
-
-    private static ParserFixture CreateParserWithNodes(params Node[] nodes)
+    private static ModuleDecl ParseModule(Node node)
     {
         var root = new ABIRootNode
         {
-            ABIRoot = new RootNode
-            {
-                Kind = "Root",
-                Name = "Root",
-                PrintedName = "Root",
-                Children = nodes
-            }
+            ABIRoot = new RootNode { Kind = "Root", Name = "Root", PrintedName = "Root", Children = [node] }
         };
-
-        var filePath = Path.GetTempFileName();
-        File.WriteAllText(filePath, JsonConvert.SerializeObject(root));
-
-        var parser = new SwiftABIParser(
-            filePath,
-            new TypeDatabase(),
-            CreateEmptyDemanglingResults(),
-            NullLogger.Instance,
-            SwiftInterfaceFacts.Empty);
-
-        return new ParserFixture(parser, filePath);
+        var path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, JsonConvert.SerializeObject(root));
+            var parser = new SwiftABIParser(path, new TypeDatabase(), CreateEmptyDemanglingResults(),
+                NullLogger.Instance, SwiftInterfaceFacts.Empty);
+            return parser.ParseModule().ModuleDecl;
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     private static DemanglingResults CreateEmptyDemanglingResults()
@@ -229,26 +116,4 @@ public class CustomAlignmentParserTests
 
         return (DemanglingResults)ctor.Invoke([System.Array.Empty<IReduction>(), null]);
     }
-
-    private sealed class ParserFixture : System.IDisposable
-    {
-        public ParserFixture(SwiftABIParser parser, string filePath)
-        {
-            Parser = parser;
-            _filePath = filePath;
-        }
-
-        public SwiftABIParser Parser { get; }
-        private readonly string _filePath;
-
-        public void Dispose()
-        {
-            if (File.Exists(_filePath))
-            {
-                File.Delete(_filePath);
-            }
-        }
-    }
-
-    #endregion
 }

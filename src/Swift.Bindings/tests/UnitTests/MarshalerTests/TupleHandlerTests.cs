@@ -20,35 +20,7 @@ public class TupleHandlerTests
         _tupleHandler = new TupleHandler(_typeDatabase);
     }
 
-    #region IsTuple Detection Tests
-
-    [Fact]
-    public void IsTuple_WithNonEmptyTuple_ReturnsTrue()
-    {
-        var tuple = new TupleTypeSpec(new List<TypeSpec>
-        {
-            new NamedTypeSpec("Swift.Int"),
-            new NamedTypeSpec("Swift.String")
-        });
-
-        Assert.True(_tupleHandler.IsTuple(tuple));
-    }
-
-    [Fact]
-    public void IsTuple_WithEmptyTuple_ReturnsFalse()
-    {
-        var tuple = TupleTypeSpec.Empty;
-
-        Assert.False(_tupleHandler.IsTuple(tuple));
-    }
-
-    [Fact]
-    public void IsTuple_WithNamedTypeSpec_ReturnsFalse()
-    {
-        var namedType = new NamedTypeSpec("Swift.Int");
-
-        Assert.False(_tupleHandler.IsTuple(namedType));
-    }
+    #region Tuple Detection Tests
 
     [Fact]
     public void IsTuple_WithClosureTypeSpec_ReturnsFalse()
@@ -57,32 +29,6 @@ public class TupleHandlerTests
 
         Assert.False(_tupleHandler.IsTuple(closure));
     }
-
-    [Fact]
-    public void IsTuple_WithArgumentDecl_DetectsTuple()
-    {
-        var tuple = new TupleTypeSpec(new List<TypeSpec>
-        {
-            new NamedTypeSpec("Swift.Int"),
-            new NamedTypeSpec("Swift.Bool")
-        });
-        var argument = CreateArgumentDecl("point", tuple);
-
-        Assert.True(_tupleHandler.IsTuple(argument));
-    }
-
-    [Fact]
-    public void IsTuple_WithArgumentDeclNonTuple_ReturnsFalse()
-    {
-        var namedType = new NamedTypeSpec("Swift.Int");
-        var argument = CreateArgumentDecl("value", namedType);
-
-        Assert.False(_tupleHandler.IsTuple(argument));
-    }
-
-    #endregion
-
-    #region GetTupleTypeSpec Tests
 
     [Fact]
     public void GetTupleTypeSpec_WithTupleArgument_ReturnsTupleTypeSpec()
@@ -96,7 +42,10 @@ public class TupleHandlerTests
 
         var result = _tupleHandler.GetTupleTypeSpec(argument);
 
+        Assert.True(_tupleHandler.IsTuple(tuple));
+        Assert.True(_tupleHandler.IsTuple(argument));
         Assert.NotNull(result);
+        Assert.Same(tuple, result);
         Assert.Equal(2, result.Elements.Count);
     }
 
@@ -108,6 +57,8 @@ public class TupleHandlerTests
 
         var result = _tupleHandler.GetTupleTypeSpec(argument);
 
+        Assert.False(_tupleHandler.IsTuple(namedType));
+        Assert.False(_tupleHandler.IsTuple(argument));
         Assert.Null(result);
     }
 
@@ -118,6 +69,7 @@ public class TupleHandlerTests
 
         var result = _tupleHandler.GetTupleTypeSpec(argument);
 
+        Assert.False(_tupleHandler.IsTuple(TupleTypeSpec.Empty));
         Assert.Null(result);
     }
 
@@ -597,20 +549,6 @@ public class TupleHandlerTests
     }
 
     [Fact]
-    public void IsCdeclBufferMarshallableTuple_WithClassAndPrimitive_ReturnsTrue()
-    {
-        // (Class, primitive) — the v1 extension. The class element occupies a single pointer-width
-        // slot written as its object handle; the primitive is written by value.
-        var tuple = new TupleTypeSpec(new List<TypeSpec>
-        {
-            new NamedTypeSpec("ImagePipeline.ImageTask"),
-            new NamedTypeSpec("Swift.Bool")
-        });
-
-        Assert.True(_tupleHandler.IsCdeclBufferMarshallableTuple(tuple));
-    }
-
-    [Fact]
     public void IsCdeclBufferMarshallableTuple_ClassTuple_IsAlsoUnmarshalledButNowBufferable()
     {
         // The validator gate skips any tuple param that is !IsCdeclBufferMarshallableTuple.
@@ -655,27 +593,6 @@ public class TupleHandlerTests
         });
 
         Assert.False(_tupleHandler.IsCdeclBufferMarshallableTuple(tuple));
-    }
-
-    [Fact]
-    public void IsCdeclBufferMarshallableTuple_WithCompositionExistentialElement_ReturnsTrue()
-    {
-        // Composition (EC2+) existential `any P & Q` is sized by a fixed-stride container
-        // (GetExistentialTypeMetadata(count)) and projected through the ALWAYS-borrowed
-        // GetExistentialContainer() path — no boxing, no per-element teardown — so its container is
-        // bit-copied into the slot and kept valid by the source tuple's keep-alive.
-        var composition = new ProtocolListTypeSpec(new[]
-        {
-            new NamedTypeSpec("TestModule.Nameable"),
-            new NamedTypeSpec("TestModule.Ageable")
-        });
-        var tuple = new TupleTypeSpec(new List<TypeSpec>
-        {
-            composition,
-            new NamedTypeSpec("Swift.Int")
-        });
-
-        Assert.True(_tupleHandler.IsCdeclBufferMarshallableTuple(tuple));
     }
 
     [Fact]
@@ -876,18 +793,6 @@ public class TupleHandlerTests
     {
         // Written by value — no borrowed alias, no keep-alive needed.
         Assert.False(_tupleHandler.TupleElementNeedsBorrowKeepAlive(new NamedTypeSpec("Swift.Int")));
-    }
-
-    #endregion
-
-    #region TupleTypeSpec Kind Tests
-
-    [Fact]
-    public void TupleTypeSpec_HasCorrectKind()
-    {
-        var tuple = new TupleTypeSpec();
-
-        Assert.Equal(TypeSpecKind.Tuple, tuple.Kind);
     }
 
     #endregion

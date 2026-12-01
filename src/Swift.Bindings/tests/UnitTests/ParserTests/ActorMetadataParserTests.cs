@@ -8,9 +8,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Threading.Tasks;
 using BindingsGeneration.Demangling;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Newtonsoft.Json;
 using Xunit;
@@ -56,10 +54,7 @@ public class ActorMetadataParserTests
             CreateConformanceNode("SendableMetatype", "$ss16SendableMetatypeP"),
         };
 
-        using var fixture = CreateParserWithNodes(actorNode);
-        var result = fixture.Parser.ParseModule();
-
-        var actor = Assert.IsType<ClassDecl>(Assert.Single(result.ModuleDecl.Types));
+        var actor = ParseClass(actorNode);
         Assert.Equal("MyActor", actor.Name);
         Assert.True(actor.IsActor, "Actor protocol conformance ($sScA) must set ClassDecl.IsActor.");
 
@@ -101,10 +96,7 @@ public class ActorMetadataParserTests
             CreateConformanceNode("Sendable", "$ss8SendableP"),
         };
 
-        using var fixture = CreateParserWithNodes(classNode);
-        var result = fixture.Parser.ParseModule();
-
-        var cls = Assert.IsType<ClassDecl>(Assert.Single(result.ModuleDecl.Types));
+        var cls = ParseClass(classNode);
         Assert.False(cls.IsActor);
         var protocolNames = cls.Conformances
             .Select(c => c.Protocol.Name)
@@ -122,50 +114,10 @@ public class ActorMetadataParserTests
         // emission with SkipReason.UnsupportedType. This test asserts the parser-level
         // reachability invariant: the PropertyDecl exists in classDecl.Properties with
         // its return type set, regardless of whether the emitter chooses to project it.
-        var executorReturn = new Node
-        {
-            Kind = "TypeNominal",
-            DeclKind = "",
-            Name = "UnownedSerialExecutor",
-            PrintedName = "_Concurrency.UnownedSerialExecutor",
-            ModuleName = "_Concurrency",
-            MangledName = "$sSce",
-            DeclAttributes = [],
-            @static = false,
-            IsInternal = false,
-            GenericSig = null,
-            sugared_genericSig = null,
-            throwing = false,
-            AccessorKind = null,
-            EnumRawTypeName = null,
-            paramValueOwnership = null,
-            hasDefaultArg = null,
-            Children = [],
-            Conformances = [],
-            Accessors = []
-        };
-        var unownedExecutorVar = new Node
-        {
-            Kind = "Var",
-            DeclKind = "Var",
-            Name = "unownedExecutor",
-            PrintedName = "unownedExecutor",
-            ModuleName = "TestModule",
-            MangledName = "$s10TestModule7MyActorC15unownedExecutorScevp",
-            DeclAttributes = [],
-            @static = false,
-            IsInternal = false,
-            GenericSig = null,
-            sugared_genericSig = null,
-            throwing = false,
-            AccessorKind = null,
-            EnumRawTypeName = null,
-            paramValueOwnership = null,
-            hasDefaultArg = null,
-            Children = new[] { executorReturn },
-            Conformances = [],
-            Accessors = []
-        };
+        var executorReturn = CreateNode(kind: "TypeNominal", name: "UnownedSerialExecutor",
+            moduleName: "_Concurrency", mangledName: "$sSce") with { PrintedName = "_Concurrency.UnownedSerialExecutor" };
+        var unownedExecutorVar = CreateNode(kind: "Var", declKind: "Var", name: "unownedExecutor",
+            mangledName: "$s10TestModule7MyActorC15unownedExecutorScevp", children: [executorReturn]);
         var actorNode = CreateNode(kind: "TypeDecl", declKind: "Class", name: "MyActor",
             mangledName: "$s10TestModule7MyActorCN", children: new[] { unownedExecutorVar });
         actorNode.Conformances = new[]
@@ -173,10 +125,7 @@ public class ActorMetadataParserTests
             CreateConformanceNode("Actor", "$sScA"),
         };
 
-        using var fixture = CreateParserWithNodes(actorNode);
-        var result = fixture.Parser.ParseModule();
-
-        var actor = Assert.IsType<ClassDecl>(Assert.Single(result.ModuleDecl.Types));
+        var actor = ParseClass(actorNode);
         Assert.True(actor.IsActor);
         var executorProp = Assert.Single(actor.Properties, p => p.Name == "unownedExecutor");
 
@@ -189,61 +138,30 @@ public class ActorMetadataParserTests
 
     #region Test Helpers
 
-    private static Node CreateConformanceNode(string protocolName, string mangledName)
-    {
-        return new Node
-        {
-            Kind = "Conformance",
-            DeclKind = "",
-            Name = protocolName,
-            MangledName = mangledName,
-            PrintedName = protocolName,
-            ModuleName = "Swift",
-            DeclAttributes = [],
-            @static = false,
-            IsInternal = false,
-            GenericSig = null,
-            sugared_genericSig = null,
-            throwing = false,
-            AccessorKind = null,
-            EnumRawTypeName = null,
-            paramValueOwnership = null,
-            hasDefaultArg = null,
-            Children = [],
-            Conformances = [],
-            Accessors = []
-        };
-    }
+    private static Node CreateConformanceNode(string protocolName, string mangledName) =>
+        CreateNode(kind: "Conformance", name: protocolName, moduleName: "Swift", mangledName: mangledName);
 
-    private static ParserFixture CreateParserWithNodes(params Node[] nodes)
-    {
-        return CreateParserWithNodes(NullLogger.Instance, nodes);
-    }
+    private static ClassDecl ParseClass(Node node) =>
+        Assert.IsType<ClassDecl>(Assert.Single(ParseModule(node).Types));
 
-    private static ParserFixture CreateParserWithNodes(ILogger logger, params Node[] nodes)
+    private static ModuleDecl ParseModule(Node node)
     {
         var root = new ABIRootNode
         {
-            ABIRoot = new RootNode
-            {
-                Kind = "Root",
-                Name = "Root",
-                PrintedName = "Root",
-                Children = nodes
-            }
+            ABIRoot = new RootNode { Kind = "Root", Name = "Root", PrintedName = "Root", Children = [node] }
         };
-
-        var filePath = Path.GetTempFileName();
-        File.WriteAllText(filePath, JsonConvert.SerializeObject(root));
-
-        var parser = new SwiftABIParser(
-            filePath,
-            new TypeDatabase(),
-            CreateEmptyDemanglingResults(),
-            logger,
-            SwiftInterfaceFacts.Empty);
-
-        return new ParserFixture(parser, filePath);
+        var path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, JsonConvert.SerializeObject(root));
+            var parser = new SwiftABIParser(path, new TypeDatabase(), CreateEmptyDemanglingResults(),
+                NullLogger.Instance, SwiftInterfaceFacts.Empty);
+            return parser.ParseModule().ModuleDecl;
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     private static DemanglingResults CreateEmptyDemanglingResults()
@@ -287,26 +205,6 @@ public class ActorMetadataParserTests
             Conformances = [],
             Accessors = []
         };
-    }
-
-    private sealed class ParserFixture : System.IDisposable
-    {
-        public ParserFixture(SwiftABIParser parser, string filePath)
-        {
-            Parser = parser;
-            _filePath = filePath;
-        }
-
-        public SwiftABIParser Parser { get; }
-        private readonly string _filePath;
-
-        public void Dispose()
-        {
-            if (File.Exists(_filePath))
-            {
-                File.Delete(_filePath);
-            }
-        }
     }
 
     #endregion

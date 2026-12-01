@@ -135,7 +135,7 @@ namespace BindingsGeneration.Tests
         // ── Link-list channel ────────────────────────────────────────────────
 
         [Fact]
-        public void ResolveToFixpoint_TransitiveLinkDependency_DiscoveredInLaterRound()
+        public void ResolveToFixpoint_SeesTransitiveLinkThatSinglePassMisses()
         {
             var (primaryXcfw, primaryDylib) = CreateModule("Primary");
             var (_, middleDylib) = CreateModule("Middle");
@@ -145,40 +145,19 @@ namespace BindingsGeneration.Tests
             SetLinkList(runner, primaryDylib, "Middle");
             SetLinkList(runner, middleDylib, "Leaf");
 
-            var result = Run(runner, new CapturingLogger(), primaryXcfw, primaryDylib, "Primary");
+            var singlePass = BinaryDependencyAnalyzer.Analyze(
+                primaryDylib, primaryXcfw, "Primary", XCFrameworkPlatformTarget.Simulator,
+                "simulator", new CapturingLogger(), runner);
+            Assert.NotNull(singlePass);
+            Assert.Equal("Middle", Assert.Single(singlePass!.ResolvedDependencies).ModuleName);
 
-            Assert.NotNull(result);
-            Assert.Equal(
-                new[] { "Leaf", "Middle" },
-                result!.ResolvedDependencies.Select(d => d.ModuleName).OrderBy(n => n, StringComparer.Ordinal));
-            Assert.Empty(result.UnresolvedDependencies);
-            Assert.Equal(
-                new[] { "Leaf", "Middle" },
-                result.AllDetected.Select(d => d.FrameworkName).OrderBy(n => n, StringComparer.Ordinal));
-        }
-
-        /// <summary>
-        /// The control for the test above: one pass over the primary genuinely cannot see Leaf. This is
-        /// the defect shape, pinned so a future "simplification" back to a single Analyze call fails here
-        /// rather than only in a corpus run.
-        /// </summary>
-        [Fact]
-        public void Analyze_SinglePass_DoesNotSeeTheTransitiveDependency()
-        {
-            var (primaryXcfw, primaryDylib) = CreateModule("Primary");
-            var (_, middleDylib) = CreateModule("Middle");
-            CreateModule("Leaf");
-
-            var runner = NewRunner();
-            SetLinkList(runner, primaryDylib, "Middle");
-            SetLinkList(runner, middleDylib, "Leaf");
-
-            var result = BinaryDependencyAnalyzer.Analyze(
-                primaryDylib, primaryXcfw, "Primary",
-                XCFrameworkPlatformTarget.Simulator, "simulator", new CapturingLogger(), runner);
-
-            Assert.NotNull(result);
-            Assert.Equal("Middle", Assert.Single(result!.ResolvedDependencies).ModuleName);
+            var closure = Run(runner, new CapturingLogger(), primaryXcfw, primaryDylib, "Primary");
+            Assert.NotNull(closure);
+            Assert.Equal(new[] { "Leaf", "Middle" },
+                closure!.ResolvedDependencies.Select(dep => dep.ModuleName).OrderBy(name => name, StringComparer.Ordinal));
+            Assert.Empty(closure.UnresolvedDependencies);
+            Assert.Equal(new[] { "Leaf", "Middle" },
+                closure.AllDetected.Select(dep => dep.FrameworkName).OrderBy(name => name, StringComparer.Ordinal));
         }
 
         [Fact]
@@ -254,16 +233,21 @@ namespace BindingsGeneration.Tests
         // ── Import-edge channel ──────────────────────────────────────────────
 
         [Fact]
-        public void ResolveToFixpoint_ImportOnlyDependency_DiscoveredFromSwiftInterface()
+        public void ResolveToFixpoint_PrimaryInterface_ResolvesPublicAndNonPublicSiblings()
         {
             // No link entry at all — the module is a compile-import obligation only, which is exactly
             // the shape the link list cannot see.
             var (primaryXcfw, primaryDylib) = CreateModule("Primary", """
                 // swift-interface-format-version: 1.0
+                import Swift
                 @_exported import ReExported
+                import Foundation
+                @_implementationOnly import Hidden
+                import UIKit
                 public struct Thing {}
                 """);
             CreateModule("ReExported");
+            CreateModule("Hidden");
 
             var runner = NewRunner();
             SetLinkList(runner, primaryDylib);
@@ -275,8 +259,12 @@ namespace BindingsGeneration.Tests
             var result = Run(runner, new CapturingLogger(), primaryXcfw, primaryDylib, "Primary", interfacePath);
 
             Assert.NotNull(result);
-            Assert.Equal("ReExported", Assert.Single(result!.ResolvedDependencies).ModuleName);
-            Assert.Equal("swiftinterface-import", Assert.Single(result.AllDetected).Source);
+            Assert.Equal(new[] { "Hidden", "ReExported" },
+                result!.ResolvedDependencies.Select(dep => dep.ModuleName).OrderBy(name => name, StringComparer.Ordinal));
+            Assert.Equal(new[] { ("Hidden", "swiftinterface-import"), ("ReExported", "swiftinterface-import") },
+                result.AllDetected.OrderBy(dep => dep.FrameworkName, StringComparer.Ordinal)
+                    .Select(dep => (dep.FrameworkName, dep.Source)));
+            Assert.Empty(result.UnresolvedDependencies);
         }
 
         [Fact]
@@ -301,58 +289,6 @@ namespace BindingsGeneration.Tests
             Assert.Equal(
                 new[] { "Hub", "Spoke" },
                 result!.ResolvedDependencies.Select(d => d.ModuleName).OrderBy(n => n, StringComparer.Ordinal));
-        }
-
-        [Fact]
-        public void ResolveToFixpoint_SdkImports_AreNotProposedAsDependencies()
-        {
-            // Foundation/UIKit/Swift resolve from the SDK, not from a co-located artifact — so no sibling
-            // exists and they must never enter the unresolved list as a dependency degradation.
-            var (primaryXcfw, primaryDylib) = CreateModule("Primary", """
-                // swift-interface-format-version: 1.0
-                import Swift
-                import Foundation
-                import UIKit
-                """);
-
-            var runner = NewRunner();
-            SetLinkList(runner, primaryDylib);
-
-            var interfacePath = Path.Combine(
-                primaryXcfw, SliceId, "Primary.framework", "Modules", "Primary.swiftmodule",
-                "arm64-apple-ios-simulator.swiftinterface");
-
-            var result = Run(runner, new CapturingLogger(), primaryXcfw, primaryDylib, "Primary", interfacePath);
-
-            Assert.NotNull(result);
-            Assert.Empty(result!.ResolvedDependencies);
-            Assert.Empty(result.UnresolvedDependencies);
-            Assert.Empty(result.AllDetected);
-        }
-
-        [Fact]
-        public void ResolveToFixpoint_NonPublicImportWithSibling_IsStillProposed()
-        {
-            // A non-public import still means this binding's dylib links the module, so it must be
-            // present — matching AppleFrameworkImportDetector.Detect rather than the wrapper-re-emission
-            // filter, which drops the same edges for a different reason.
-            var (primaryXcfw, primaryDylib) = CreateModule("Primary", """
-                // swift-interface-format-version: 1.0
-                @_implementationOnly import Hidden
-                """);
-            CreateModule("Hidden");
-
-            var runner = NewRunner();
-            SetLinkList(runner, primaryDylib);
-
-            var interfacePath = Path.Combine(
-                primaryXcfw, SliceId, "Primary.framework", "Modules", "Primary.swiftmodule",
-                "arm64-apple-ios-simulator.swiftinterface");
-
-            var result = Run(runner, new CapturingLogger(), primaryXcfw, primaryDylib, "Primary", interfacePath);
-
-            Assert.NotNull(result);
-            Assert.Equal("Hidden", Assert.Single(result!.ResolvedDependencies).ModuleName);
         }
 
         // ── Failure handling ─────────────────────────────────────────────────

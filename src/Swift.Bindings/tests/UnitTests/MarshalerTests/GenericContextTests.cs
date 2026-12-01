@@ -13,17 +13,11 @@ public class GenericContextTests
     #region Empty Context
 
     [Fact]
-    public void Empty_HasNoMappings()
+    public void Empty_HasNoMappingsOrResolvableParameters()
     {
         var ctx = GenericContext.Empty;
         Assert.True(ctx.IsEmpty);
         Assert.Empty(ctx.Mapping);
-    }
-
-    [Fact]
-    public void Empty_TryResolve_ReturnsFalse()
-    {
-        var ctx = GenericContext.Empty;
         Assert.False(ctx.TryResolve("τ_0_0", out var csName));
         Assert.Equal("", csName);
     }
@@ -212,64 +206,30 @@ public class GenericContextTests
     }
 
     [Fact]
-    public void IsSupportedTuple_WithGenericContext_AcceptsGenericElements()
+    public void TupleWithGenericElements_ResolvesPublicAndNativeTypes()
     {
         var tuple = new TupleTypeSpec();
         tuple.Elements.Add(new NamedTypeSpec("τ_0_0"));
         tuple.Elements.Add(new NamedTypeSpec("τ_0_1"));
-
         var type = CreateGenericTypeDecl("Pair", new[] { "τ_0_0", "τ_0_1" });
-        var ctx = GenericContext.FromType(type);
-
+        var context = GenericContext.FromType(type);
         var handler = new TupleHandler(new MockTypeDatabase());
-        Assert.True(handler.IsSupportedTuple(tuple, ctx));
+
+        Assert.True(handler.IsSupportedTuple(tuple, context));
+        Assert.Equal("(T0, T1)", handler.GetCSharpTupleType(tuple, context));
+        Assert.Equal("ValueTuple<IntPtr, IntPtr>", handler.GetPInvokeTupleType(tuple, context));
     }
 
     [Fact]
     public void IsSupportedTuple_WithoutGenericContext_ResolvesGenericElementsAsAnyType()
     {
-        // Without a generic context, generic type parameters are resolved to AnyType
-        // by TryGetTypeRecord (which returns AnyType for IsGenericTypeParameter names).
-        // The tuple is technically "supported" but elements become AnyType.
+        // Without a context, TryGetTypeRecord falls back to AnyType for generic parameters.
         var tuple = new TupleTypeSpec();
         tuple.Elements.Add(new NamedTypeSpec("τ_0_0"));
         tuple.Elements.Add(new NamedTypeSpec("τ_0_1"));
 
         var handler = new TupleHandler(new MockTypeDatabase());
-        // Returns true because TryGetTypeRecord maps generic params to AnyType
         Assert.True(handler.IsSupportedTuple(tuple));
-    }
-
-    [Fact]
-    public void GetCSharpTupleType_WithGenericContext_ResolvesParams()
-    {
-        var tuple = new TupleTypeSpec();
-        tuple.Elements.Add(new NamedTypeSpec("τ_0_0"));
-        tuple.Elements.Add(new NamedTypeSpec("τ_0_1"));
-
-        var type = CreateGenericTypeDecl("Pair", new[] { "τ_0_0", "τ_0_1" });
-        var ctx = GenericContext.FromType(type);
-
-        var handler = new TupleHandler(new MockTypeDatabase());
-        var result = handler.GetCSharpTupleType(tuple, ctx);
-
-        Assert.Equal("(T0, T1)", result);
-    }
-
-    [Fact]
-    public void GetPInvokeTupleType_WithGenericContext_ResolvesToIntPtr()
-    {
-        var tuple = new TupleTypeSpec();
-        tuple.Elements.Add(new NamedTypeSpec("τ_0_0"));
-        tuple.Elements.Add(new NamedTypeSpec("τ_0_1"));
-
-        var type = CreateGenericTypeDecl("Pair", new[] { "τ_0_0", "τ_0_1" });
-        var ctx = GenericContext.FromType(type);
-
-        var handler = new TupleHandler(new MockTypeDatabase());
-        var result = handler.GetPInvokeTupleType(tuple, ctx);
-
-        Assert.Equal("ValueTuple<IntPtr, IntPtr>", result);
     }
 
     #endregion

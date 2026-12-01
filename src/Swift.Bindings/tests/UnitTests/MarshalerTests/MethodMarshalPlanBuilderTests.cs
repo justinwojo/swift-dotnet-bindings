@@ -46,6 +46,7 @@ public class MethodMarshalPlanBuilderTests
         Assert.NotNull(plan.SwiftSelf);
         Assert.Equal(SwiftSelfKind.Class, plan.SwiftSelf!.Kind);
         Assert.Contains("(void*)_handle.DangerousGetHandle()", plan.SwiftSelf.CreationCode);
+        Assert.True(plan.RequiresUnsafe);
     }
 
     [Fact]
@@ -84,6 +85,9 @@ public class MethodMarshalPlanBuilderTests
         Assert.NotNull(plan.SwiftSelf);
         Assert.Equal(SwiftSelfKind.FixedBlock, plan.SwiftSelf!.Kind);
         Assert.Contains("__self", plan.SwiftSelf.CreationCode);
+        Assert.NotNull(plan.FixedBlockHeader);
+        Assert.Contains("fixed (", plan.FixedBlockHeader);
+        Assert.Contains("__self", plan.FixedBlockHeader);
     }
 
     [Fact]
@@ -117,14 +121,6 @@ public class MethodMarshalPlanBuilderTests
         env.MethodDecl.WrapperStrategy = strategy;
         var plan = BuildPlan(env, wrapperSig, pInvokeSig, requiresSwiftError: true);
         Assert.Equal(condition, plan.SwiftError!.SuccessCondition);
-    }
-
-    [Fact]
-    public void SwiftError_NonThrowing_ReturnsNull()
-    {
-        var (env, wrapperSig, pInvokeSig) = CreateMethodSetup("fetch", parentKind: ParentKind.Class);
-        var plan = BuildPlan(env, wrapperSig, pInvokeSig, requiresSwiftError: false);
-        Assert.Null(plan.SwiftError);
     }
 
     [Fact]
@@ -263,16 +259,6 @@ public class MethodMarshalPlanBuilderTests
     #region IndirectResult Tests
 
     [Fact]
-    public void IndirectResult_NotRequired_BothNull()
-    {
-        var (env, wrapperSig, pInvokeSig) = CreateMethodSetup("fetch", parentKind: ParentKind.Class);
-        var plan = BuildPlan(env, wrapperSig, pInvokeSig, requiresIndirectResult: false);
-
-        Assert.Null(plan.IndirectResultConstructor);
-        Assert.Null(plan.IndirectResultMethod);
-    }
-
-    [Fact]
     public void IndirectResult_Constructor_ContainsSwiftSafeHandle()
     {
         var (env, wrapperSig, pInvokeSig) = CreateMethodSetup(
@@ -286,7 +272,7 @@ public class MethodMarshalPlanBuilderTests
     }
 
     [Fact]
-    public void IndirectResult_Method_ContainsTypeMetadata()
+    public void IndirectResult_SwiftClassReturn_AllocatesAndFreesTemporarySlot()
     {
         var (env, wrapperSig, pInvokeSig) = CreateMethodSetup(
             "compute", parentKind: ParentKind.Class,
@@ -301,6 +287,7 @@ public class MethodMarshalPlanBuilderTests
         Assert.False(plan.IndirectResultMethod!.IsConstructor);
         Assert.Contains("TypeMetadata.GetTypeMetadataOrThrow", plan.IndirectResultMethod.AllocationCode);
         Assert.Contains("NativeMemory.Alloc", plan.IndirectResultMethod.AllocationCode);
+        Assert.Equal("NativeMemory.Free(_cdeclBuf);", plan.IndirectResultMethod.CleanupCode);
     }
 
     [Fact]
@@ -604,266 +591,95 @@ public class MethodMarshalPlanBuilderTests
         Assert.Contains("_cdeclBuf", plan.IndirectResultMethod.AllocationCode);
     }
 
-    [Fact]
-    public void IndirectResult_CdeclUtf8SliceReturn_StackAllocsNoCleanup()
+    [Theory]
+    [InlineData("Utf8Slice")]
+    [InlineData("string")]
+    public void IndirectResult_CdeclStringReturn_UsesStackAllocatedUtf8Slice(string projectedType)
     {
-        // Finding 56c: a @_cdecl method returning Swift.String (lowered to SBW_Utf8Slice) has its
-        // two words read out via ReadUtf8Slice before the wrapper returns, so the fixed 2-word
-        // scratch buffer never escapes the frame. It is now stackalloc'd (StackAllocByteCount set),
-        // NOT NativeMemory.Alloc'd — so there is NO CleanupCode. The stack reclaims the container on
-        // frame exit, exactly as the former NativeMemory.Free reclaimed the heap container. The
-        // observable return value (the marshalled string) is unchanged.
-        var moduleDecl = CreateModuleDecl();
-        var classDecl = CreateClassDecl("Fetcher", moduleDecl);
-        var method = new MethodDecl
-        {
-            Name = "getName",
-            MangledName = "SBW_TestModule_Fetcher_getName",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            UsesCdeclMethodWrapper = true,
-            CSSignature = new List<ArgumentDecl>
-            {
-                CreateArg("", new NamedTypeSpec("Swift.String"), moduleDecl)
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = classDecl,
-            ModuleDecl = moduleDecl,
-            Throws = false,
-            IsAsync = false,
-            IsSynthesizedAccessor = false
-        };
-
+        // The wrapper reads the pointer and length before returning.
         var (typeDb, _) = CreateTypeDatabaseWithModule("Fetcher");
-        var env = new MethodEnvironment(method, typeDb);
-
-        var wrapperSig = new Signature("Utf8Slice", Array.Empty<Parameter>());
-        var pInvokeSig = new Signature("void", Array.Empty<Parameter>());
-        var plan = BuildPlan(env, wrapperSig, pInvokeSig, requiresIndirectResult: true);
+        var plan = BuildCdeclReturnPlan(typeDb, "Fetcher", "getName", new NamedTypeSpec("Swift.String"), projectedType);
 
         Assert.NotNull(plan.IndirectResultMethod);
-        Assert.Equal("nint.Size * 2", plan.IndirectResultMethod!.StackAllocByteCount);
-        Assert.Null(plan.IndirectResultMethod.CleanupCode);
-        // AllocationCode only derives resultPtr from the stack buffer — no heap allocation.
-        Assert.DoesNotContain("NativeMemory.Alloc", plan.IndirectResultMethod.AllocationCode);
-        Assert.Contains("(IntPtr)_cdeclBuf", plan.IndirectResultMethod.AllocationCode);
-    }
-
-    [Fact]
-    public void IndirectResult_CdeclClosureReturn_StackAllocsNoCleanup()
-    {
-        // Finding 56c (closure-return arm): a @_cdecl method returning a closure lowers to a fixed
-        // 2-word SwiftClosureData (funcPtr + context) written into the result buffer. The wrapper
-        // reads both words out into a managed delegate before returning, so the scratch buffer never
-        // escapes the frame. It is now stackalloc'd (StackAllocByteCount set), NOT NativeMemory.Alloc'd
-        // — no CleanupCode. The two-word size and the observable returned delegate are unchanged.
-        var plan = BuildClosureReturnPlan(
-            new ClosureTypeSpec(TupleTypeSpec.Empty, new NamedTypeSpec("Swift.Int32")),
-            "Func<int>");
-
-        Assert.NotNull(plan.IndirectResultMethod);
-        Assert.Equal("SwiftClosureData", plan.IndirectResultMethod!.ReturnTypeName);
         Assert.Equal("nint.Size * 2", plan.IndirectResultMethod.StackAllocByteCount);
         Assert.Null(plan.IndirectResultMethod.CleanupCode);
-        // resultPtr is derived from the stack buffer only — no heap allocation, no value-witness free.
-        Assert.DoesNotContain("NativeMemory.Alloc", plan.IndirectResultMethod.AllocationCode);
-        Assert.Contains("(IntPtr)_cdeclBuf", plan.IndirectResultMethod.AllocationCode);
-    }
-
-    [Fact]
-    public void IndirectResult_CdeclOptionalClosureReturn_StackAllocsNoCleanup()
-    {
-        // Optional<Closure> return uses extra-inhabitant encoding (nil = zero funcPtr), so it has the
-        // SAME fixed 2-word layout as a plain closure return — it takes the same stackalloc arm (the
-        // gate ORs ClosureTypeSpec with IsOptionalClosure). Assert the optional path also stackallocs
-        // and frees nothing, so neither closure form regresses to a per-call NativeMemory.Alloc/Free.
-        var optionalClosure = new NamedTypeSpec(
-            "Swift.Optional",
-            new ClosureTypeSpec(TupleTypeSpec.Empty, new NamedTypeSpec("Swift.Int32")));
-        var plan = BuildClosureReturnPlan(optionalClosure, "Func<int>?");
-
-        Assert.NotNull(plan.IndirectResultMethod);
-        Assert.Equal("SwiftClosureData", plan.IndirectResultMethod!.ReturnTypeName);
-        Assert.Equal("nint.Size * 2", plan.IndirectResultMethod.StackAllocByteCount);
-        Assert.Null(plan.IndirectResultMethod.CleanupCode);
-        Assert.DoesNotContain("NativeMemory.Alloc", plan.IndirectResultMethod.AllocationCode);
-        Assert.Contains("(IntPtr)_cdeclBuf", plan.IndirectResultMethod.AllocationCode);
-    }
-
-    private static SyncMethodPlan BuildClosureReturnPlan(TypeSpec returnSpec, string wrapperReturnType)
-    {
-        var moduleDecl = CreateModuleDecl();
-        var classDecl = CreateClassDecl("Factory", moduleDecl);
-        var method = new MethodDecl
-        {
-            Name = "makeCallback",
-            MangledName = "SBW_TestModule_Factory_makeCallback",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            UsesCdeclMethodWrapper = true,
-            CSSignature = new List<ArgumentDecl>
-            {
-                CreateArg("", returnSpec, moduleDecl)
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = classDecl,
-            ModuleDecl = moduleDecl,
-            Throws = false,
-            IsAsync = false,
-            IsSynthesizedAccessor = false
-        };
-
-        var (typeDb, _) = CreateTypeDatabaseWithModule("Factory");
-        var env = new MethodEnvironment(method, typeDb);
-
-        var wrapperSig = new Signature(wrapperReturnType, Array.Empty<Parameter>());
-        var pInvokeSig = new Signature("void", Array.Empty<Parameter>());
-        return BuildPlan(env, wrapperSig, pInvokeSig, requiresIndirectResult: true);
-    }
-
-    [Fact]
-    public void IndirectResult_CdeclStringReturn_UsesUtf8SliceAllocation()
-    {
-        // String return via @_cdecl wrapper: the Swift wrapper converts the String to
-        // SBW_Utf8Slice (ptr + len), so C# must allocate fixed 2-pointer size.
-        // Using the projected C# type "string" with TypeMetadata.GetTypeMetadataOrThrow
-        // crashes at runtime because C# string has no Swift type metadata.
-        var moduleDecl = CreateModuleDecl();
-        var classDecl = CreateClassDecl("Fetcher", moduleDecl);
-        var method = new MethodDecl
-        {
-            Name = "getName",
-            MangledName = "SBW_TestModule_Fetcher_getName",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            UsesCdeclMethodWrapper = true,
-            CSSignature = new List<ArgumentDecl>
-            {
-                CreateArg("", new NamedTypeSpec("Swift.String"), moduleDecl)
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = classDecl,
-            ModuleDecl = moduleDecl,
-            Throws = false,
-            IsAsync = false,
-            IsSynthesizedAccessor = false
-        };
-
-        var (typeDb, _) = CreateTypeDatabaseWithModule("Fetcher");
-        var env = new MethodEnvironment(method, typeDb);
-
-        // Wrapper signature says "string" (the projected C# type), NOT "Utf8Slice"
-        var wrapperSig = new Signature("string", Array.Empty<Parameter>());
-        var pInvokeSig = new Signature("void", Array.Empty<Parameter>());
-        var plan = BuildPlan(env, wrapperSig, pInvokeSig, requiresIndirectResult: true);
-
-        Assert.NotNull(plan.IndirectResultMethod);
-        // Must use the fixed 2-pointer (Utf8Slice) size, NOT TypeMetadata.GetTypeMetadataOrThrow<string>()
-        // (C# string has no Swift type metadata — that would crash at runtime). Finding 56c stackallocs
-        // this fixed buffer: the 2-word size lives in StackAllocByteCount and there is no per-call free.
-        Assert.Equal("nint.Size * 2", plan.IndirectResultMethod!.StackAllocByteCount);
         Assert.DoesNotContain("TypeMetadata.GetTypeMetadataOrThrow", plan.IndirectResultMethod.AllocationCode);
         Assert.DoesNotContain("NativeMemory.Alloc", plan.IndirectResultMethod.AllocationCode);
+        Assert.Contains("(IntPtr)_cdeclBuf", plan.IndirectResultMethod.AllocationCode);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void IndirectResult_CdeclClosureReturn_UsesStackAllocatedCarrier(bool optional)
+    {
+        // Optional closures use a zero function pointer for nil and have the same carrier.
+        var closure = new ClosureTypeSpec(TupleTypeSpec.Empty, new NamedTypeSpec("Swift.Int32"));
+        TypeSpec returnSpec = optional ? new NamedTypeSpec("Swift.Optional", closure) : closure;
+        var (typeDb, _) = CreateTypeDatabaseWithModule("Factory");
+        var plan = BuildCdeclReturnPlan(typeDb, "Factory", "makeCallback", returnSpec,
+            optional ? "Func<int>?" : "Func<int>");
+
+        Assert.NotNull(plan.IndirectResultMethod);
+        Assert.Equal("SwiftClosureData", plan.IndirectResultMethod.ReturnTypeName);
+        Assert.Equal("nint.Size * 2", plan.IndirectResultMethod.StackAllocByteCount);
         Assert.Null(plan.IndirectResultMethod.CleanupCode);
+        Assert.DoesNotContain("NativeMemory.Alloc", plan.IndirectResultMethod.AllocationCode);
+        Assert.Contains("(IntPtr)_cdeclBuf", plan.IndirectResultMethod.AllocationCode);
     }
 
-    [Fact]
-    public void IndirectResult_CdeclArrayReturn_UsesSwiftArrayAllocation()
+    [Theory]
+    [InlineData("Store", "getKeys", "Swift.Array", "IReadOnlyList<string>", "SwiftArray<SwiftString>")]
+    [InlineData("Config", "getAll", "Swift.Dictionary", "IReadOnlyDictionary<string, string>", "SwiftDictionary<SwiftString, SwiftString>")]
+    public void IndirectResult_CdeclCollectionReturn_UsesWireMetadataAndDestroysBeforeFree(
+        string owner, string methodName, string swiftType, string projectedType, string wireType)
     {
-        // Array return via @_cdecl wrapper: the Swift wrapper writes the full Swift.Array
-        // value to the result buffer. C# must allocate using SwiftArray<T> metadata, not
-        // the projected IReadOnlyList<T> which has no Swift type metadata.
+        var text = new NamedTypeSpec("Swift.String");
+        var returnSpec = swiftType == "Swift.Array"
+            ? new NamedTypeSpec(swiftType, text)
+            : new NamedTypeSpec(swiftType, text, new NamedTypeSpec("Swift.String"));
+        var (typeDb, _) = CreateTypeDatabaseWithModule(owner);
+        var plan = BuildCdeclReturnPlan(typeDb, owner, methodName, returnSpec, projectedType);
+
+        Assert.NotNull(plan.IndirectResultMethod);
+        Assert.Contains(wireType, plan.IndirectResultMethod.AllocationCode);
+        Assert.DoesNotContain("IReadOnly", plan.IndirectResultMethod.AllocationCode);
+
+        // The managed wrapper copies the value. Destroy the retained wire value with its
+        // cached metadata before freeing the temporary storage.
+        var cleanup = plan.IndirectResultMethod.CleanupCode;
+        Assert.NotNull(cleanup);
+        Assert.Contains($"TryGetTypeMetadata<{wireType}>", cleanup);
+        Assert.DoesNotContain("DestroyWireBufferRetains<", cleanup);
+        var destroy = cleanup.IndexOf("DestroyWireBufferRetains((IntPtr)_cdeclBuf,", StringComparison.Ordinal);
+        var free = cleanup.IndexOf("NativeMemory.Free(_cdeclBuf);", StringComparison.Ordinal);
+        Assert.True(destroy >= 0 && free > destroy, $"{swiftType}: expected value-witness destroy before free");
+    }
+
+    private static SyncMethodPlan BuildCdeclReturnPlan(
+        TypeDatabase typeDb, string owner, string methodName, TypeSpec returnSpec, string projectedType)
+    {
         var moduleDecl = CreateModuleDecl();
-        var classDecl = CreateClassDecl("Store", moduleDecl);
+        var classDecl = CreateClassDecl(owner, moduleDecl);
         var method = new MethodDecl
         {
-            Name = "getKeys",
-            MangledName = "SBW_TestModule_Store_getKeys",
+            Name = methodName,
+            MangledName = $"SBW_TestModule_{owner}_{methodName}",
             MethodType = MethodType.Instance,
             IsConstructor = false,
             UsesCdeclMethodWrapper = true,
-            CSSignature = new List<ArgumentDecl>
-            {
-                CreateArg("", new NamedTypeSpec("Swift.Array", new NamedTypeSpec("Swift.String")), moduleDecl)
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
+            CSSignature = [CreateArg("", returnSpec, moduleDecl)],
+            GenericParameters = [],
             ParentDecl = classDecl,
             ModuleDecl = moduleDecl,
             Throws = false,
             IsAsync = false,
             IsSynthesizedAccessor = false
         };
-
-        var (typeDb, _) = CreateTypeDatabaseWithModule("Store");
         var env = new MethodEnvironment(method, typeDb);
-
-        // Wrapper signature says "IReadOnlyList<string>" (the projected C# type)
-        var wrapperSig = new Signature("IReadOnlyList<string>", Array.Empty<Parameter>());
+        var wrapperSig = new Signature(projectedType, Array.Empty<Parameter>());
         var pInvokeSig = new Signature("void", Array.Empty<Parameter>());
-        var plan = BuildPlan(env, wrapperSig, pInvokeSig, requiresIndirectResult: true);
-
-        Assert.NotNull(plan.IndirectResultMethod);
-        // Must use SwiftArray metadata, not IReadOnlyList<string>
-        Assert.Contains("SwiftArray<SwiftString>", plan.IndirectResultMethod!.AllocationCode);
-        Assert.DoesNotContain("IReadOnlyList", plan.IndirectResultMethod.AllocationCode);
-        // Copy-out carrier: the from-handle ctor InitializeWithCopy's the wire buffer into a
-        // fresh SafeHandle-owned buffer, so the temp must be value-witness Destroyed (with the
-        // SwiftArray wire metadata) before free, or the source's +1 is orphaned every call.
-        // Resolve via the cached TryGetTypeMetadata<wireType> and destroy through the non-generic
-        // overload — never the generic DestroyWireBufferRetains<wireType> (a new generic
-        // instantiation in a generic wrapper's finally crashes Mono JIT, jit-info.c:918).
-        Assert.Contains("TryGetTypeMetadata<SwiftArray<SwiftString>>", plan.IndirectResultMethod.CleanupCode);
-        Assert.Contains("DestroyWireBufferRetains((IntPtr)_cdeclBuf,", plan.IndirectResultMethod.CleanupCode);
-        Assert.DoesNotContain("DestroyWireBufferRetains<", plan.IndirectResultMethod.CleanupCode);
-        Assert.Contains("NativeMemory.Free(_cdeclBuf);", plan.IndirectResultMethod.CleanupCode);
-    }
-
-    [Fact]
-    public void IndirectResult_CdeclDictionaryReturn_UsesSwiftDictionaryAllocation()
-    {
-        // Dictionary return via @_cdecl wrapper: allocation must use SwiftDictionary<K,V>,
-        // not the projected IReadOnlyDictionary<K,V>.
-        var moduleDecl = CreateModuleDecl();
-        var classDecl = CreateClassDecl("Config", moduleDecl);
-        var method = new MethodDecl
-        {
-            Name = "getAll",
-            MangledName = "SBW_TestModule_Config_getAll",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            UsesCdeclMethodWrapper = true,
-            CSSignature = new List<ArgumentDecl>
-            {
-                CreateArg("", new NamedTypeSpec("Swift.Dictionary",
-                    new NamedTypeSpec("Swift.String"), new NamedTypeSpec("Swift.String")), moduleDecl)
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = classDecl,
-            ModuleDecl = moduleDecl,
-            Throws = false,
-            IsAsync = false,
-            IsSynthesizedAccessor = false
-        };
-
-        var (typeDb, _) = CreateTypeDatabaseWithModule("Config");
-        var env = new MethodEnvironment(method, typeDb);
-
-        // Wrapper signature says "IReadOnlyDictionary<string, string>" (projected type)
-        var wrapperSig = new Signature("IReadOnlyDictionary<string, string>", Array.Empty<Parameter>());
-        var pInvokeSig = new Signature("void", Array.Empty<Parameter>());
-        var plan = BuildPlan(env, wrapperSig, pInvokeSig, requiresIndirectResult: true);
-
-        Assert.NotNull(plan.IndirectResultMethod);
-        // Must use SwiftDictionary metadata, not IReadOnlyDictionary
-        Assert.Contains("SwiftDictionary<SwiftString, SwiftString>", plan.IndirectResultMethod!.AllocationCode);
-        Assert.DoesNotContain("IReadOnlyDictionary", plan.IndirectResultMethod.AllocationCode);
-        // Copy-out carrier: Destroy the temp wire buffer (with the SwiftDictionary wire metadata)
-        // before free so the source's +1 retain isn't orphaned every call. Resolve via the cached
-        // TryGetTypeMetadata<wireType> + non-generic destroy overload (not the generic form).
-        Assert.Contains("TryGetTypeMetadata<SwiftDictionary<SwiftString, SwiftString>>", plan.IndirectResultMethod.CleanupCode);
-        Assert.Contains("DestroyWireBufferRetains((IntPtr)_cdeclBuf,", plan.IndirectResultMethod.CleanupCode);
-        Assert.DoesNotContain("DestroyWireBufferRetains<", plan.IndirectResultMethod.CleanupCode);
-        Assert.Contains("NativeMemory.Free(_cdeclBuf);", plan.IndirectResultMethod.CleanupCode);
+        return BuildPlan(env, wrapperSig, pInvokeSig, requiresIndirectResult: true);
     }
 
     [Fact]
@@ -872,27 +688,6 @@ public class MethodMarshalPlanBuilderTests
         // @_cdecl method returning frozen blittable struct (like CGSize) must use
         // Unsafe.SizeOf instead of TypeMetadata.GetTypeMetadataOrThrow. Frozen blittable
         // structs are plain C# value types with no ISwiftObject implementation.
-        var moduleDecl = CreateModuleDecl();
-        var classDecl = CreateClassDecl("Canvas", moduleDecl);
-        var method = new MethodDecl
-        {
-            Name = "getSize",
-            MangledName = "SBW_TestModule_Canvas_getSize",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            UsesCdeclMethodWrapper = true,
-            CSSignature = new List<ArgumentDecl>
-            {
-                CreateArg("", new NamedTypeSpec("CoreFoundation.CGSize"), moduleDecl)
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = classDecl,
-            ModuleDecl = moduleDecl,
-            Throws = false,
-            IsAsync = false,
-            IsSynthesizedAccessor = false
-        };
-
         var typeDb = new TypeDatabase();
         var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");
         RegisterPrimitive(swiftModule, "Swift.Int", "System", "Int64", "$sSiMa");
@@ -914,11 +709,8 @@ public class MethodMarshalPlanBuilderTests
                 Kind = TypeRecordKind.Class
             });
         typeDb.AddModuleDatabase(canvasModule);
-        var env = new MethodEnvironment(method, typeDb);
-
-        var wrapperSig = new Signature("Swift.CGSize", Array.Empty<Parameter>());
-        var pInvokeSig = new Signature("void", Array.Empty<Parameter>());
-        var plan = BuildPlan(env, wrapperSig, pInvokeSig, requiresIndirectResult: true);
+        var plan = BuildCdeclReturnPlan(typeDb, "Canvas", "getSize",
+            new NamedTypeSpec("CoreFoundation.CGSize"), "Swift.CGSize");
 
         Assert.NotNull(plan.IndirectResultMethod);
         Assert.Contains("Unsafe.SizeOf<Swift.CGSize>", plan.IndirectResultMethod!.AllocationCode);
@@ -931,34 +723,10 @@ public class MethodMarshalPlanBuilderTests
     {
         // Inverse case: Frozen struct WITH RequiresMemoryManagement (e.g., URL) must still
         // use TypeMetadata — it's not a plain blittable struct.
-        var moduleDecl = CreateModuleDecl();
-        var classDecl = CreateClassDecl("Fetcher", moduleDecl);
-        var method = new MethodDecl
-        {
-            Name = "getUrl",
-            MangledName = "SBW_TestModule_Fetcher_getUrl",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            UsesCdeclMethodWrapper = true,
-            CSSignature = new List<ArgumentDecl>
-            {
-                CreateArg("", new NamedTypeSpec("TestModule.UrlWrapper"), moduleDecl)
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = classDecl,
-            ModuleDecl = moduleDecl,
-            Throws = false,
-            IsAsync = false,
-            IsSynthesizedAccessor = false
-        };
-
         var (typeDb, _) = CreateTypeDatabaseWithModule("Fetcher", structName: "UrlWrapper",
             frozen: true, requiresMemoryManagement: true);
-        var env = new MethodEnvironment(method, typeDb);
-
-        var wrapperSig = new Signature("TestModule.UrlWrapper", Array.Empty<Parameter>());
-        var pInvokeSig = new Signature("void", Array.Empty<Parameter>());
-        var plan = BuildPlan(env, wrapperSig, pInvokeSig, requiresIndirectResult: true);
+        var plan = BuildCdeclReturnPlan(typeDb, "Fetcher", "getUrl",
+            new NamedTypeSpec("TestModule.UrlWrapper"), "TestModule.UrlWrapper");
 
         Assert.NotNull(plan.IndirectResultMethod);
         // Must use real type name (UrlWrapper), NOT the .Buffer ABI struct.
@@ -1018,15 +786,7 @@ public class MethodMarshalPlanBuilderTests
     #region DeclarationLines Tests
 
     [Fact]
-    public void DeclarationLines_NoGenericsNoClosures_Empty()
-    {
-        var (env, wrapperSig, pInvokeSig) = CreateMethodSetup("fetch", parentKind: ParentKind.Class);
-        var plan = BuildPlan(env, wrapperSig, pInvokeSig);
-        Assert.Empty(plan.DeclarationLines);
-    }
-
-    [Fact]
-    public void DeclarationLines_GenericParam_ContainsMetadataAndPayload()
+    public void GenericArgument_DeclaresMetadataAndInitializesPayload()
     {
         var (env, wrapperSig, pInvokeSig) = CreateGenericMethodSetup();
         var plan = BuildPlan(env, wrapperSig, pInvokeSig);
@@ -1034,6 +794,10 @@ public class MethodMarshalPlanBuilderTests
         Assert.True(plan.DeclarationLines.Count >= 2);
         Assert.Contains(plan.DeclarationLines, l => l.Contains("TypeMetadata"));
         Assert.Contains(plan.DeclarationLines, l => l.Contains("IntPtr") && l.Contains("IntPtr.Zero"));
+
+        Assert.True(plan.GenericArgumentMarshallingLines.Count >= 3);
+        Assert.Contains(plan.GenericArgumentMarshallingLines, line => line.Contains("stackalloc"));
+        Assert.Contains(plan.GenericArgumentMarshallingLines, line => line.Contains("MarshalToSwift"));
     }
 
     [Fact]
@@ -1200,12 +964,20 @@ public class MethodMarshalPlanBuilderTests
     #region PInvokeCall Tests
 
     [Fact]
-    public void PInvokeCall_VoidReturn_NoResultPrefix()
+    public void PlainVoidMethod_EmitsCallWithoutSetupOrWriteback()
     {
         var (env, wrapperSig, pInvokeSig) = CreateMethodSetup("doWork", parentKind: ParentKind.Class);
         var plan = BuildPlan(env, wrapperSig, pInvokeSig);
 
         Assert.DoesNotContain("var result = ", plan.PInvokeCallStatement);
+        Assert.Null(plan.SwiftError);
+        Assert.Null(plan.IndirectResultConstructor);
+        Assert.Null(plan.IndirectResultMethod);
+        Assert.Null(plan.FixedBlockHeader);
+        Assert.Empty(plan.DeclarationLines);
+        Assert.Empty(plan.GenericArgumentMarshallingLines);
+        Assert.Empty(plan.GenericInoutWritebackLines);
+        Assert.Empty(plan.WitnessTableStatements);
     }
 
     [Fact]
@@ -1327,38 +1099,7 @@ public class MethodMarshalPlanBuilderTests
 
     #endregion
 
-    #region GenericArgumentMarshalling Tests
-
-    [Fact]
-    public void GenericArgMarshalling_NoGenerics_Empty()
-    {
-        var (env, wrapperSig, pInvokeSig) = CreateMethodSetup("fetch", parentKind: ParentKind.Class);
-        var plan = BuildPlan(env, wrapperSig, pInvokeSig);
-        Assert.Empty(plan.GenericArgumentMarshallingLines);
-    }
-
-    [Fact]
-    public void GenericArgMarshalling_HasGeneric_ContainsStackallocAndMarshal()
-    {
-        var (env, wrapperSig, pInvokeSig) = CreateGenericMethodSetup();
-        var plan = BuildPlan(env, wrapperSig, pInvokeSig);
-
-        Assert.True(plan.GenericArgumentMarshallingLines.Count >= 3);
-        Assert.Contains(plan.GenericArgumentMarshallingLines, l => l.Contains("stackalloc"));
-        Assert.Contains(plan.GenericArgumentMarshallingLines, l => l.Contains("MarshalToSwift"));
-    }
-
-    #endregion
-
     #region WitnessTable Tests
-
-    [Fact]
-    public void WitnessTable_NoGenerics_Empty()
-    {
-        var (env, wrapperSig, pInvokeSig) = CreateMethodSetup("fetch", parentKind: ParentKind.Class);
-        var plan = BuildPlan(env, wrapperSig, pInvokeSig);
-        Assert.Empty(plan.WitnessTableStatements);
-    }
 
     [Fact]
     public void WitnessTable_MultipleConformances_OrderedOrdinallyNotByCulture()
@@ -1459,14 +1200,6 @@ public class MethodMarshalPlanBuilderTests
     #region GenericInoutWriteback Tests
 
     [Fact]
-    public void InoutWriteback_NoInout_Empty()
-    {
-        var (env, wrapperSig, pInvokeSig) = CreateMethodSetup("fetch", parentKind: ParentKind.Class);
-        var plan = BuildPlan(env, wrapperSig, pInvokeSig);
-        Assert.Empty(plan.GenericInoutWritebackLines);
-    }
-
-    [Fact]
     public void InoutWriteback_GenericInout_CopiesOutOfTheSlotTheFinallyDestroys()
     {
         // The stack slot stays owned by the plan's finally, which value-witness-Destroys it. The
@@ -1485,28 +1218,6 @@ public class MethodMarshalPlanBuilderTests
     #endregion
 
     #region FixedBlock Tests
-
-    [Fact]
-    public void FixedBlock_NotRequired_NullHeader()
-    {
-        var (env, wrapperSig, pInvokeSig) = CreateMethodSetup("fetch", parentKind: ParentKind.Class);
-        var plan = BuildPlan(env, wrapperSig, pInvokeSig, requiresFixedBlock: false);
-        Assert.Null(plan.FixedBlockHeader);
-
-    }
-
-    [Fact]
-    public void FixedBlock_Required_ContainsFixedKeyword()
-    {
-        var (env, wrapperSig, pInvokeSig) = CreateMethodSetup(
-            "setValue", parentKind: ParentKind.FrozenStruct);
-        var plan = BuildPlan(env, wrapperSig, pInvokeSig, requiresFixedBlock: true);
-
-        Assert.NotNull(plan.FixedBlockHeader);
-        Assert.Contains("fixed (", plan.FixedBlockHeader!);
-        Assert.Contains("__self", plan.FixedBlockHeader);
-
-    }
 
     [Fact]
     public void FixedBlock_GenericFrozenStruct_UsesFullyConstructedParentType()
@@ -1547,15 +1258,6 @@ public class MethodMarshalPlanBuilderTests
         var plan = BuildPlan(env, wrapperSig, pInvokeSig,
             requiresSwiftSelf: false, requiresSwiftError: false);
         Assert.False(plan.RequiresUnsafe);
-    }
-
-    [Fact]
-    public void RequiresUnsafe_InstanceMethod_True()
-    {
-        var (env, wrapperSig, pInvokeSig) = CreateMethodSetup(
-            "fetch", parentKind: ParentKind.Class);
-        var plan = BuildPlan(env, wrapperSig, pInvokeSig, requiresSwiftSelf: true);
-        Assert.True(plan.RequiresUnsafe);
     }
 
     [Fact]
@@ -2202,24 +1904,6 @@ public class MethodMarshalPlanBuilderTests
     #endregion
 
     #region Non-Cdecl SwiftIndirectResult Cleanup Tests
-
-    [Fact]
-    public void IndirectResult_NonCdeclClassReturn_HasCleanupCode()
-    {
-        // Non-cdecl SwiftIndirectResult path: NativeMemory.Alloc must be freed.
-        // Class returns copy the pointer out — the temp buffer must be freed.
-        var (env, wrapperSig, pInvokeSig) = CreateMethodSetup(
-            "compute", parentKind: ParentKind.Class,
-            returnType: new NamedTypeSpec("TestModule.Widget"));
-        var (typeDb, testModule) = CreateTypeDatabaseWithModule("Loader");
-        RegisterType(testModule, "TestModule.Widget", "TestModule", "Widget",
-            TypeRecordFlags.RequiresMemoryManagement, TypeRecordKind.Class);
-        var env2 = new MethodEnvironment(env.MethodDecl, typeDb);
-        var plan = BuildPlan(env2, wrapperSig, pInvokeSig, requiresIndirectResult: true);
-
-        Assert.NotNull(plan.IndirectResultMethod);
-        Assert.Equal("NativeMemory.Free(_cdeclBuf);", plan.IndirectResultMethod!.CleanupCode);
-    }
 
     [Fact]
     public void IndirectResult_CdeclOptionalRenderableReturn_AdoptsPayload_FreesWithoutDestroy()

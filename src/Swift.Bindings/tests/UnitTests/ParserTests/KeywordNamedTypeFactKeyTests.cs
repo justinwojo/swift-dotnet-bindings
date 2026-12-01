@@ -24,25 +24,16 @@ namespace BindingsGeneration.Tests;
 public class KeywordNamedTypeFactKeyTests
 {
     [Fact]
-    public void KeywordNamedType_IsPublic_WhenTheInterfaceListsItsSwiftSpelling()
+    public void KeywordNamedTypeAndMember_ArePublic_WhenTheInterfaceListsTheirSwiftSpelling()
     {
         using var fixture = CreateFixture(SwiftInterfaceFacts.Empty with
         {
             PublicTypeNames = new HashSet<string> { "event", "Analyzer" },
+            PublicMemberNames = new HashSet<string> { "event.handler", "Analyzer.label" },
         });
 
         Assert.False(EventType(fixture).IsModuleInternal,
             "A public keyword-named type keys the public type set by its Swift spelling.");
-    }
-
-    [Fact]
-    public void KeywordNamedTypesMember_IsPublic_WhenTheInterfaceListsItsSwiftSpelling()
-    {
-        using var fixture = CreateFixture(SwiftInterfaceFacts.Empty with
-        {
-            PublicMemberNames = new HashSet<string> { "event.handler", "Analyzer.label" },
-        });
-
         Assert.False(EventType(fixture).Properties.Single(p => p.Name == "handler").IsModuleInternal,
             "A public member of a keyword-named type keys the public member set by the type's Swift spelling.");
     }

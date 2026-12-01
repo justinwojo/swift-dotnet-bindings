@@ -34,6 +34,9 @@ public class ClassHierarchyResolutionTests
         Assert.True(uploadRequest.HasResolvedSuperclass);
         Assert.True(dataRequest.HasResolvedSuperclass);
         Assert.False(request.HasResolvedSuperclass);
+        Assert.Null(request.DirectSuperclassName);
+        Assert.False(request.HasExternalSuperclass);
+        Assert.False(dataRequest.HasExternalSuperclass);
     }
 
     [Fact]
@@ -63,19 +66,6 @@ public class ClassHierarchyResolutionTests
     }
 
     [Fact]
-    public void ResolveClassHierarchy_RootClass_HasNoSuperclass()
-    {
-        var cls = CreateClassDecl("RootClass", "TestModule");
-
-        RunResolution(cls);
-
-        Assert.Null(cls.ResolvedSuperclass);
-        Assert.Null(cls.DirectSuperclassName);
-        Assert.False(cls.HasResolvedSuperclass);
-        Assert.False(cls.HasExternalSuperclass);
-    }
-
-    [Fact]
     public void ResolveClassHierarchy_MultipleIndependentHierarchies_ResolvesCorrectly()
     {
         // Two independent hierarchies in the same module
@@ -93,20 +83,6 @@ public class ClassHierarchyResolutionTests
         Assert.Same(vehicleBase, car.ResolvedSuperclass);
         Assert.Null(animalBase.ResolvedSuperclass);
         Assert.Null(vehicleBase.ResolvedSuperclass);
-    }
-
-    [Fact]
-    public void ResolveClassHierarchy_SameModuleBase_Resolves()
-    {
-        var baseClass = CreateClassDecl("Base", "TestModule");
-        var derived = CreateClassDecl("Derived", "TestModule",
-            superclassNames: new[] { "TestModule.Base" });
-
-        RunResolution(baseClass, derived);
-
-        Assert.Same(baseClass, derived.ResolvedSuperclass);
-        Assert.True(derived.HasResolvedSuperclass);
-        Assert.False(derived.HasExternalSuperclass);
     }
 
     [Fact]

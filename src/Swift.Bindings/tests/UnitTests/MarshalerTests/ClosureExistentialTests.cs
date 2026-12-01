@@ -26,6 +26,11 @@ public class ClosureExistentialTests
         var result = handler.TranslateTypeSpecToCSharp(existentialSpec);
 
         Assert.Equal("IImageProcessing", result);
+
+        Assert.Equal("IImageProcessing", handler.TranslateTypeSpecToCSharp(existentialSpec, isReturnType: true));
+        Assert.Equal("Swift.Runtime.ExistentialContainer1", handler.TranslateTypeSpecToPInvokeType(existentialSpec));
+        Assert.Equal("Swift.Runtime.ExistentialContainer1", handler.GetPInvokeExistentialType(existentialSpec));
+        Assert.False(handler.IsExistentialParam(existentialSpec), "The known protocol has a proxy");
     }
 
     [Fact]
@@ -92,19 +97,6 @@ public class ClosureExistentialTests
         var result = handler.TranslateTypeSpecToCSharp(optionalSpec);
 
         // Should contain ExistentialContainer (via the bound generic path, line 858-863)
-        Assert.Contains("ExistentialContainer", result);
-    }
-
-    [Fact]
-    public void TranslateTypeSpecToPInvokeType_ExistentialParam_StillReturnsContainer()
-    {
-        // P/Invoke type must always be the blittable ExistentialContainer, never the interface
-        var typeDatabase = CreateTypeDatabaseWithProtocol("TestModule.ImageProcessing");
-        var handler = new ClosureHandler(typeDatabase);
-
-        var existentialSpec = new NamedTypeSpec("TestModule.ImageProcessing") { IsAny = true };
-        var result = handler.TranslateTypeSpecToPInvokeType(existentialSpec);
-
         Assert.Contains("ExistentialContainer", result);
     }
 
@@ -219,19 +211,6 @@ public class ClosureExistentialTests
     #endregion
 
     #region Return type existentials (Step 2b)
-
-    [Fact]
-    public void TranslateTypeSpecToCSharp_ExistentialReturn_KnownProtocol_ReturnsInterface()
-    {
-        var typeDatabase = CreateTypeDatabaseWithProtocol("TestModule.ImageProcessing");
-        var handler = new ClosureHandler(typeDatabase);
-
-        // any ImageProcessing as return type → should return IImageProcessing (not ExistentialContainer1)
-        var existentialSpec = new NamedTypeSpec("TestModule.ImageProcessing") { IsAny = true };
-        var result = handler.TranslateTypeSpecToCSharp(existentialSpec, isReturnType: true);
-
-        Assert.Equal("IImageProcessing", result);
-    }
 
     [Fact]
     public void TranslateTypeSpecToCSharp_ExistentialReturn_UnknownProtocol_ReturnsObject()
@@ -383,7 +362,7 @@ public class ClosureExistentialTests
 
     #endregion
 
-    #region IsExistentialParam and GetPInvokeExistentialType helpers
+    #region IsExistentialParam
 
     [Fact]
     public void IsExistentialParam_UnknownProtocol_ReturnsTrue()
@@ -393,16 +372,6 @@ public class ClosureExistentialTests
 
         var existentialSpec = new NamedTypeSpec("TestModule.UnknownProtocol") { IsAny = true };
         Assert.True(handler.IsExistentialParam(existentialSpec));
-    }
-
-    [Fact]
-    public void IsExistentialParam_KnownProtocol_ReturnsFalse()
-    {
-        var typeDatabase = CreateTypeDatabaseWithProtocol("TestModule.ImageProcessing");
-        var handler = new ClosureHandler(typeDatabase);
-
-        var existentialSpec = new NamedTypeSpec("TestModule.ImageProcessing") { IsAny = true };
-        Assert.False(handler.IsExistentialParam(existentialSpec));
     }
 
     [Fact]
@@ -424,18 +393,6 @@ public class ClosureExistentialTests
 
         var intSpec = new NamedTypeSpec("Swift.Int");
         Assert.False(handler.IsExistentialParam(intSpec));
-    }
-
-    [Fact]
-    public void GetPInvokeExistentialType_SingleProtocol_ReturnsContainer1()
-    {
-        var typeDatabase = CreateTypeDatabaseWithProtocol("TestModule.ImageProcessing");
-        var handler = new ClosureHandler(typeDatabase);
-
-        var existentialSpec = new NamedTypeSpec("TestModule.ImageProcessing") { IsAny = true };
-        var result = handler.GetPInvokeExistentialType(existentialSpec);
-
-        Assert.Equal("Swift.Runtime.ExistentialContainer1", result);
     }
 
     #endregion

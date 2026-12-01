@@ -27,21 +27,6 @@ public class SwiftABIParserRuntimeTests
     }
 
     [Fact]
-    public void ParseModule_WithUnsupportedNodeKind_DoesNotThrowAndSkipsNode()
-    {
-        using var fixture = CreateParserWithNodes(
-            CreateNode(kind: "UnknownKind", moduleName: "TestModule", name: "Mystery"));
-        var parser = fixture.Parser;
-
-        var result = parser.ParseModule();
-
-        Assert.Equal("TestModule", result.ModuleDecl.Name);
-        Assert.Empty(result.ModuleDecl.Types);
-        Assert.Empty(result.ModuleDecl.Methods);
-        Assert.Empty(result.ModuleDecl.Properties);
-    }
-
-    [Fact]
     public void ParseModule_WithKeywordModuleName_EscapesModuleName()
     {
         using var fixture = CreateParserWithNodes(
@@ -159,73 +144,32 @@ public class SwiftABIParserRuntimeTests
     #region SPI Suppression Tests
 
     [Fact]
-    public void ParseModule_TypeWithSPIAccessControl_IsMarkedInternal()
+    public void ParseModule_SpiAndInlineAttributes_SetTheExpectedClassFlags()
     {
-        // E15: @_spi types have SPIAccessControl in DeclAttributes and should be treated as internal
-        var classNode = CreateNode(
-            kind: "TypeDecl",
-            declKind: "Class",
-            name: "InternalSPIType",
-            mangledName: "$s10TestModule15InternalSPITypeCN");
-        classNode.DeclAttributes = new[] { "SPIAccessControl", "AccessControl" };
+        var cases = new (string Name, string[] Attributes, string[]? Groups, bool Internal, bool Spi)[]
+        {
+            ("ByAttribute", ["SPIAccessControl", "AccessControl"], null, true, true),
+            ("Ordinary", ["AccessControl"], null, false, false),
+            ("InlineOnly", ["UsableFromInline"], null, true, false),
+            // Some compilers put SPI in spi_group_names instead of declAttributes.
+            ("ByGroup", ["AccessControl"], ["Restricted"], true, true),
+            ("EmptyGroups", ["AccessControl"], [], false, false),
+        };
+        var nodes = cases.Select(row =>
+        {
+            var node = CreateClassNode(row.Name, row.Attributes);
+            node.spi_group_names = row.Groups;
+            return node;
+        }).ToArray();
+        using var fixture = CreateParserWithNodes(nodes);
+        var types = fixture.Parser.ParseModule().ModuleDecl.Types.ToDictionary(t => t.Name);
 
-        using var fixture = CreateParserWithNodes(classNode);
-        var result = fixture.Parser.ParseModule();
-
-        var spiType = Assert.Single(result.ModuleDecl.Types);
-        Assert.True(spiType.IsModuleInternal, "@_spi type should be marked as module internal");
-    }
-
-    [Fact]
-    public void ParseModule_TypeWithoutSPIAccessControl_IsNotInternal()
-    {
-        var classNode = CreateNode(
-            kind: "TypeDecl",
-            declKind: "Class",
-            name: "PublicType",
-            mangledName: "$s10TestModule10PublicTypeCN");
-        classNode.DeclAttributes = new[] { "AccessControl" };
-
-        using var fixture = CreateParserWithNodes(classNode);
-        var result = fixture.Parser.ParseModule();
-
-        var pubType = Assert.Single(result.ModuleDecl.Types);
-        Assert.False(pubType.IsModuleInternal, "Public type should not be marked as internal");
-    }
-
-    [Fact]
-    public void ParseModule_TypeWithSPIAccessControl_IsSpiProtected()
-    {
-        var classNode = CreateNode(
-            kind: "TypeDecl",
-            declKind: "Class",
-            name: "SPIProtectedType",
-            mangledName: "$s10TestModule16SPIProtectedTypeCN");
-        classNode.DeclAttributes = new[] { "SPIAccessControl", "AccessControl" };
-
-        using var fixture = CreateParserWithNodes(classNode);
-        var result = fixture.Parser.ParseModule();
-
-        var spiType = Assert.Single(result.ModuleDecl.Types);
-        Assert.True(spiType.IsSpiProtected, "@_spi type should have IsSpiProtected = true");
-    }
-
-    [Fact]
-    public void ParseModule_TypeWithUsableFromInline_IsNotSpiProtected()
-    {
-        var classNode = CreateNode(
-            kind: "TypeDecl",
-            declKind: "Class",
-            name: "InlineableType",
-            mangledName: "$s10TestModule14InlineableTypeCN");
-        classNode.DeclAttributes = new[] { "UsableFromInline" };
-
-        using var fixture = CreateParserWithNodes(classNode);
-        var result = fixture.Parser.ParseModule();
-
-        var inlineType = Assert.Single(result.ModuleDecl.Types);
-        Assert.True(inlineType.IsModuleInternal, "@usableFromInline should be module internal");
-        Assert.False(inlineType.IsSpiProtected, "@usableFromInline should NOT be SPI protected");
+        foreach (var row in cases)
+        {
+            var type = types[row.Name];
+            Assert.True(type.IsModuleInternal == row.Internal, $"{row.Name} should have IsModuleInternal={row.Internal}.");
+            Assert.True(type.IsSpiProtected == row.Spi, $"{row.Name} should have IsSpiProtected={row.Spi}.");
+        }
     }
 
     #endregion
@@ -233,64 +177,20 @@ public class SwiftABIParserRuntimeTests
     #region funcSelfKind → IsMutating Tests
 
     [Fact]
-    public void ParseModule_FuncWithMutatingFuncSelfKind_SetsIsMutatingTrue()
+    public void ParseModule_FuncSelfKind_FlagsOnlyMutatingFunctions()
     {
-        // A function node with funcSelfKind = "Mutating"
-        var returnTypeNode = CreateNode(kind: "TypeNominal", name: "Void", mangledName: "$s");
-        returnTypeNode.PrintedName = "()";
+        var voidNode = CreateNode(kind: "TypeNominal", name: "Void");
+        voidNode.PrintedName = "()";
+        var intNode = CreateNode(kind: "TypeNominal", name: "Int");
+        using var fixture = CreateParserWithNodes(
+            CreateFunctionNode("update", "update(_:)", "Mutating", [voidNode, intNode]),
+            CreateFunctionNode("read", "read()", "NonMutating", [voidNode]),
+            CreateFunctionNode("process", "process()", null, [voidNode]));
+        var methods = fixture.Parser.ParseModule().ModuleDecl.Methods.ToDictionary(m => m.Name);
 
-        var paramNode = CreateNode(kind: "TypeNominal", name: "Int", mangledName: "$s");
-        paramNode.PrintedName = "Int";
-
-        var funcNode = CreateFunctionNode(
-            name: "update",
-            printedName: "update(_:)",
-            funcSelfKind: "Mutating",
-            children: new[] { returnTypeNode, paramNode });
-
-        using var fixture = CreateParserWithNodes(funcNode);
-        var result = fixture.Parser.ParseModule();
-
-        var method = Assert.Single(result.ModuleDecl.Methods);
-        Assert.True(method.IsMutating);
-    }
-
-    [Fact]
-    public void ParseModule_FuncWithNonMutatingFuncSelfKind_SetsIsMutatingFalse()
-    {
-        var returnTypeNode = CreateNode(kind: "TypeNominal", name: "Void", mangledName: "$s");
-        returnTypeNode.PrintedName = "()";
-
-        var funcNode = CreateFunctionNode(
-            name: "read",
-            printedName: "read()",
-            funcSelfKind: "NonMutating",
-            children: new[] { returnTypeNode });
-
-        using var fixture = CreateParserWithNodes(funcNode);
-        var result = fixture.Parser.ParseModule();
-
-        var method = Assert.Single(result.ModuleDecl.Methods);
-        Assert.False(method.IsMutating);
-    }
-
-    [Fact]
-    public void ParseModule_FuncWithNullFuncSelfKind_SetsIsMutatingFalse()
-    {
-        var returnTypeNode = CreateNode(kind: "TypeNominal", name: "Void", mangledName: "$s");
-        returnTypeNode.PrintedName = "()";
-
-        var funcNode = CreateFunctionNode(
-            name: "process",
-            printedName: "process()",
-            funcSelfKind: null,
-            children: new[] { returnTypeNode });
-
-        using var fixture = CreateParserWithNodes(funcNode);
-        var result = fixture.Parser.ParseModule();
-
-        var method = Assert.Single(result.ModuleDecl.Methods);
-        Assert.False(method.IsMutating);
+        Assert.True(methods["update"].IsMutating, "The Mutating function should be marked mutating.");
+        Assert.False(methods["read"].IsMutating, "The NonMutating function should not be marked mutating.");
+        Assert.False(methods["process"].IsMutating, "A missing funcSelfKind should default to nonmutating.");
     }
 
     #endregion
@@ -663,79 +563,26 @@ public class SwiftABIParserRuntimeTests
     #region IsFinal Parsing Tests
 
     [Fact]
-    public void ParseModule_ClassWithFinalAttribute_SetsIsFinalTrue()
+    public void ParseModule_FinalAttribute_FlagsClassesAndFunctionsIndependently()
     {
-        var classNode = CreateNode(
-            kind: "TypeDecl",
-            declKind: "Class",
-            name: "FinalHandler",
-            mangledName: "$s10TestModule12FinalHandlerCN");
-        classNode.DeclAttributes = new[] { "Final", "AccessControl" };
+        var voidNode = CreateNode(kind: "TypeNominal", name: "Void");
+        voidNode.PrintedName = "()";
+        var finalFunction = CreateFunctionNode("getKey", "getKey()", null, [voidNode]);
+        finalFunction.DeclAttributes = ["Final", "AccessControl"];
+        var ordinaryFunction = CreateFunctionNode("speak", "speak()", null, [voidNode]);
+        ordinaryFunction.DeclAttributes = ["AccessControl"];
+        using var fixture = CreateParserWithNodes(
+            CreateClassNode("FinalHandler", "Final", "AccessControl"),
+            CreateClassNode("Animal", "AccessControl"),
+            finalFunction, ordinaryFunction);
+        var module = fixture.Parser.ParseModule().ModuleDecl;
+        var types = module.Types.ToDictionary(t => t.Name);
+        var methods = module.Methods.ToDictionary(m => m.Name);
 
-        using var fixture = CreateParserWithNodes(classNode);
-        var result = fixture.Parser.ParseModule();
-
-        var classDecl = Assert.Single(result.ModuleDecl.Types);
-        Assert.IsType<ClassDecl>(classDecl);
-        Assert.True(((ClassDecl)classDecl).IsFinal);
-    }
-
-    [Fact]
-    public void ParseModule_ClassWithoutFinalAttribute_SetsIsFinalFalse()
-    {
-        var classNode = CreateNode(
-            kind: "TypeDecl",
-            declKind: "Class",
-            name: "Animal",
-            mangledName: "$s10TestModule6AnimalCN");
-        classNode.DeclAttributes = new[] { "AccessControl" };
-
-        using var fixture = CreateParserWithNodes(classNode);
-        var result = fixture.Parser.ParseModule();
-
-        var classDecl = Assert.Single(result.ModuleDecl.Types);
-        Assert.IsType<ClassDecl>(classDecl);
-        Assert.False(((ClassDecl)classDecl).IsFinal);
-    }
-
-    [Fact]
-    public void ParseModule_MethodWithFinalAttribute_SetsIsFinalTrue()
-    {
-        var returnTypeNode = CreateNode(kind: "TypeNominal", name: "Void", mangledName: "$s");
-        returnTypeNode.PrintedName = "()";
-
-        var funcNode = CreateFunctionNode(
-            name: "getKey",
-            printedName: "getKey()",
-            funcSelfKind: null,
-            children: new[] { returnTypeNode });
-        funcNode.DeclAttributes = new[] { "Final", "AccessControl" };
-
-        using var fixture = CreateParserWithNodes(funcNode);
-        var result = fixture.Parser.ParseModule();
-
-        var method = Assert.Single(result.ModuleDecl.Methods);
-        Assert.True(method.IsFinal);
-    }
-
-    [Fact]
-    public void ParseModule_MethodWithoutFinalAttribute_SetsIsFinalFalse()
-    {
-        var returnTypeNode = CreateNode(kind: "TypeNominal", name: "Void", mangledName: "$s");
-        returnTypeNode.PrintedName = "()";
-
-        var funcNode = CreateFunctionNode(
-            name: "speak",
-            printedName: "speak()",
-            funcSelfKind: null,
-            children: new[] { returnTypeNode });
-        funcNode.DeclAttributes = new[] { "AccessControl" };
-
-        using var fixture = CreateParserWithNodes(funcNode);
-        var result = fixture.Parser.ParseModule();
-
-        var method = Assert.Single(result.ModuleDecl.Methods);
-        Assert.False(method.IsFinal);
+        Assert.True(Assert.IsType<ClassDecl>(types["FinalHandler"]).IsFinal, "FinalHandler should be final.");
+        Assert.False(Assert.IsType<ClassDecl>(types["Animal"]).IsFinal, "Animal should remain nonfinal.");
+        Assert.True(methods["getKey"].IsFinal, "getKey() should be final.");
+        Assert.False(methods["speak"].IsFinal, "speak() should remain nonfinal.");
     }
 
     [Fact]
@@ -1502,88 +1349,6 @@ public class SwiftABIParserRuntimeTests
     #region spi_group_names Detection Tests
 
     [Fact]
-    public void ParseModule_TypeWithSpiGroupNames_IsMarkedSpiProtected()
-    {
-        // Some Swift compiler versions emit spi_group_names instead of SPIAccessControl
-        // in declAttributes. The parser must detect both paths.
-        var classNode = CreateNode(
-            kind: "TypeDecl",
-            declKind: "Class",
-            name: "PaymentApiClient",
-            mangledName: "$s10TestModule16PaymentApiClientCN");
-        classNode.DeclAttributes = new[] { "AccessControl" }; // NO SPIAccessControl
-        classNode.spi_group_names = new[] { "PaymentSdk" };
-
-        using var fixture = CreateParserWithNodes(classNode);
-        var result = fixture.Parser.ParseModule();
-
-        var spiType = Assert.Single(result.ModuleDecl.Types);
-        Assert.True(spiType.IsSpiProtected, "Type with spi_group_names should have IsSpiProtected = true");
-        Assert.True(spiType.IsModuleInternal, "Type with spi_group_names should be marked as module internal");
-    }
-
-    [Fact]
-    public void ParseModule_TypeWithSpiGroupNames_ButNoSPIAccessControl_IsInternal()
-    {
-        // Regression test: spi_group_names alone (without SPIAccessControl in declAttributes)
-        // must be sufficient to mark a type as SPI-protected
-        var classNode = CreateNode(
-            kind: "TypeDecl",
-            declKind: "Class",
-            name: "InternalConfig",
-            mangledName: "$s10TestModule14InternalConfigCN");
-        classNode.DeclAttributes = new[] { "AccessControl" };
-        classNode.spi_group_names = new[] { "Internal" };
-
-        using var fixture = CreateParserWithNodes(classNode);
-        var result = fixture.Parser.ParseModule();
-
-        var classType = Assert.Single(result.ModuleDecl.Types);
-        Assert.True(classType.IsSpiProtected);
-        Assert.True(classType.IsModuleInternal);
-    }
-
-    [Fact]
-    public void ParseModule_TypeWithEmptySpiGroupNames_IsNotSpiProtected()
-    {
-        // Empty spi_group_names array should NOT trigger SPI protection
-        var classNode = CreateNode(
-            kind: "TypeDecl",
-            declKind: "Class",
-            name: "PublicClient",
-            mangledName: "$s10TestModule12PublicClientCN");
-        classNode.DeclAttributes = new[] { "AccessControl" };
-        classNode.spi_group_names = Array.Empty<string>();
-
-        using var fixture = CreateParserWithNodes(classNode);
-        var result = fixture.Parser.ParseModule();
-
-        var pubType = Assert.Single(result.ModuleDecl.Types);
-        Assert.False(pubType.IsSpiProtected, "Type with empty spi_group_names should not be SPI protected");
-        Assert.False(pubType.IsModuleInternal, "Type with empty spi_group_names should not be internal");
-    }
-
-    [Fact]
-    public void ParseModule_TypeWithNullSpiGroupNames_IsNotSpiProtected()
-    {
-        // Null spi_group_names (not present in JSON) should NOT trigger SPI protection
-        var classNode = CreateNode(
-            kind: "TypeDecl",
-            declKind: "Class",
-            name: "RegularType",
-            mangledName: "$s10TestModule11RegularTypeCN");
-        classNode.DeclAttributes = new[] { "AccessControl" };
-        // spi_group_names is null by default (not set)
-
-        using var fixture = CreateParserWithNodes(classNode);
-        var result = fixture.Parser.ParseModule();
-
-        var regType = Assert.Single(result.ModuleDecl.Types);
-        Assert.False(regType.IsSpiProtected);
-        Assert.False(regType.IsModuleInternal);
-    }
-
-    [Fact]
     public void ParseModule_MethodWithSpiGroupNames_IsMarkedSpiProtected()
     {
         // Methods can also have spi_group_names (e.g., from @_spi extensions)
@@ -1610,72 +1375,20 @@ public class SwiftABIParserRuntimeTests
     #region Underscore-Prefix Internal Suppression Tests
 
     [Fact]
-    public void ParseModule_UnderscorePrefixedMethodWithoutAccessControl_IsModuleInternal()
+    public void ParseModule_UnderscoreMethods_RequireAccessControlToRemainPublic()
     {
-        // Swift convention: _-prefixed methods without explicit AccessControl are internal.
-        // The ABI JSON includes them for binary compat but they're not callable externally.
-        var returnTypeNode = CreateNode(kind: "TypeNominal", name: "Void", mangledName: "$s");
-        returnTypeNode.PrintedName = "()";
+        var voidNode = CreateNode(kind: "TypeNominal", name: "Void");
+        voidNode.PrintedName = "()";
+        var hidden = CreateFunctionNode("_hidden", "_hidden()", null, [voidNode]);
+        var explicitlyPublic = CreateFunctionNode("_visible", "_visible()", null, [voidNode]);
+        explicitlyPublic.DeclAttributes = ["AccessControl"];
+        var ordinary = CreateFunctionNode("ordinary", "ordinary()", null, [voidNode]);
+        using var fixture = CreateParserWithNodes(hidden, explicitlyPublic, ordinary);
+        var methods = fixture.Parser.ParseModule().ModuleDecl.Methods.ToDictionary(m => m.Name);
 
-        var funcNode = CreateFunctionNode(
-            name: "_convertFromCapitalized",
-            printedName: "_convertFromCapitalized()",
-            funcSelfKind: null,
-            children: new[] { returnTypeNode });
-        funcNode.DeclAttributes = Array.Empty<string>(); // no AccessControl
-
-        using var fixture = CreateParserWithNodes(funcNode);
-        var result = fixture.Parser.ParseModule();
-
-        var method = Assert.Single(result.ModuleDecl.Methods);
-        Assert.True(method.IsModuleInternal,
-            "_-prefixed method without AccessControl should be marked as module internal");
-    }
-
-    [Fact]
-    public void ParseModule_UnderscorePrefixedMethodWithAccessControl_IsNotModuleInternal()
-    {
-        // Explicitly public _-prefixed APIs (like _NIOFileSystem) have AccessControl
-        // and should be preserved — they are intentionally public.
-        var returnTypeNode = CreateNode(kind: "TypeNominal", name: "Void", mangledName: "$s");
-        returnTypeNode.PrintedName = "()";
-
-        var funcNode = CreateFunctionNode(
-            name: "_publicHelper",
-            printedName: "_publicHelper()",
-            funcSelfKind: null,
-            children: new[] { returnTypeNode });
-        funcNode.DeclAttributes = new[] { "AccessControl" };
-
-        using var fixture = CreateParserWithNodes(funcNode);
-        var result = fixture.Parser.ParseModule();
-
-        var method = Assert.Single(result.ModuleDecl.Methods);
-        Assert.False(method.IsModuleInternal,
-            "_-prefixed method WITH AccessControl should NOT be marked as internal");
-    }
-
-    [Fact]
-    public void ParseModule_NonUnderscoreMethodWithoutAccessControl_IsNotModuleInternal()
-    {
-        // Non-underscore methods should not be affected by the underscore suppression,
-        // even if they lack AccessControl (they might be implicitly public).
-        var returnTypeNode = CreateNode(kind: "TypeNominal", name: "Void", mangledName: "$s");
-        returnTypeNode.PrintedName = "()";
-
-        var funcNode = CreateFunctionNode(
-            name: "processData",
-            printedName: "processData()",
-            funcSelfKind: null,
-            children: new[] { returnTypeNode });
-        funcNode.DeclAttributes = Array.Empty<string>();
-
-        using var fixture = CreateParserWithNodes(funcNode);
-        var result = fixture.Parser.ParseModule();
-
-        var method = Assert.Single(result.ModuleDecl.Methods);
-        Assert.False(method.IsModuleInternal,
-            "Non-underscore method should not be marked as internal regardless of AccessControl");
+        Assert.True(methods["_hidden"].IsModuleInternal, "_hidden() lacks AccessControl.");
+        Assert.False(methods["_visible"].IsModuleInternal, "_visible() has AccessControl.");
+        Assert.False(methods["ordinary"].IsModuleInternal, "ordinary() has no underscore prefix.");
     }
 
     #endregion
@@ -1806,23 +1519,26 @@ public class SwiftABIParserRuntimeTests
     }
 
     [Theory]
-    [InlineData("<Self : AnyObject>", "<τ_0_0 : AnyObject>")]
-    [InlineData("<Self where Self : AnyObject>", "<τ_0_0 where τ_0_0 : AnyObject>")]
-    [InlineData("<Self : Swift.AnyObject>", "<τ_0_0 : Swift.AnyObject>")]
+    [InlineData("<Self : AnyObject>", "<τ_0_0 : AnyObject>", true)]
+    [InlineData("<Self where Self : AnyObject>", "<τ_0_0 where τ_0_0 : AnyObject>", true)]
+    [InlineData("<Self : Swift.AnyObject>", "<τ_0_0 : Swift.AnyObject>", true)]
     [InlineData("<Self : AnyObject, Self : Swift.Sendable>",
-                "<τ_0_0 : AnyObject, τ_0_0 : Swift.Sendable>")]
-    [InlineData("<Self : Swift.Sendable>", "<τ_0_0 : Swift.Sendable>")]
+                "<τ_0_0 : AnyObject, τ_0_0 : Swift.Sendable>", true)]
+    [InlineData("<Self where Self : P & AnyObject>",
+                "<τ_0_0 where τ_0_0 : P & AnyObject>", true)]
+    [InlineData("<Self where Self : P, Self.Element : AnyObject>",
+                "<τ_0_0 where τ_0_0 : P, τ_0_0.Element : AnyObject>", false)]
+    [InlineData("<Self : Swift.Sendable>", "<τ_0_0 : Swift.Sendable>", false)]
     [InlineData("<Self where Self.Element : AnyObject>",
-                "<τ_0_0 where τ_0_0.Element : AnyObject>")]
-    [InlineData("<Self>", "<τ_0_0>")]
+                "<τ_0_0 where τ_0_0.Element : AnyObject>", false)]
+    [InlineData("<Self>", "<τ_0_0>", false)]
     public void ParseModule_SugaredAndDesugaredSpellings_GradeClassBoundIdentically(
-        string sugaredSig, string desugaredSig)
+        string sugaredSig, string desugaredSig, bool classBound)
     {
         // The two dialects describe the same protocol; whichever toolchain produced the ABI JSON
-        // must not change the existential layout the binding marshals through. Includes negative
-        // pairs (marker-only, associated-type-only AnyObject, unconstrained) so the parity is a
-        // real equivalence rather than "both happen to be true".
-        Assert.Equal(GradeClassBound(sugaredSig), GradeClassBound(desugaredSig));
+        // must not change the existential layout the binding marshals through.
+        Assert.Equal((sugaredSig, classBound), (sugaredSig, GradeClassBound(sugaredSig)));
+        Assert.Equal((desugaredSig, classBound), (desugaredSig, GradeClassBound(desugaredSig)));
     }
 
     private static bool GradeClassBound(string genericSig)
@@ -1834,6 +1550,10 @@ public class SwiftABIParserRuntimeTests
             mangledName: "$s10TestModule21DialectParityProtocolP",
             genericSig: genericSig);
 
+        // In the P rows, P is an inherited protocol. The ABI lists it among the conformances.
+        if (genericSig.Contains(" : P", StringComparison.Ordinal))
+            protocolNode.Conformances = [CreateNode(kind: "Conformance", name: "P", mangledName: "$s10TestModule1PP")];
+
         using var fixture = CreateParserWithNodes(protocolNode);
         var result = fixture.Parser.ParseModule();
         return Assert.Single(result.ModuleDecl.Types.OfType<ProtocolDecl>()).IsClassBound;
@@ -1844,116 +1564,27 @@ public class SwiftABIParserRuntimeTests
     #region Cross-Module Re-Export Detection Tests
 
     [Fact]
-    public void ParseModule_ThirdPartyReExport_SkipsType()
+    public void ParseModule_ReExports_KeepCurrentAndSystemDeclarations_AndSkipOtherModules()
     {
-        // When a type's ModuleName differs from the module being parsed and the
-        // source is a third-party module, it should be skipped (a third-party module
-        // re-exporting a type from another module).
-        var importNode = CreateNode(kind: "Import", moduleName: "TestModule", name: "TestModule");
-        var reExportedNode = CreateNode(
-            kind: "TypeDecl",
-            declKind: "Class",
-            name: "PaymentApiClient",
-            moduleName: "PaymentSdkPayments",
-            mangledName: "$s18PaymentSdkPayments16PaymentApiClientCN");
+        var importNode = CreateNode(kind: "Import", name: "TestModule");
+        var localClass = CreateClassNode("LocalType");
+        var foreignClass = CreateNode(kind: "TypeDecl", declKind: "Class", name: "ForeignType",
+            moduleName: "ForeignKit", mangledName: "$s10ForeignKit11ForeignTypeCN");
+        var otherForeignClass = CreateNode(kind: "TypeDecl", declKind: "Class", name: "OtherType",
+            moduleName: "OtherKit", mangledName: "$s8OtherKit9OtherTypeCN");
+        var swiftError = CreateNode(kind: "TypeDecl", declKind: "Protocol", name: "Error",
+            moduleName: "Swift", mangledName: "$ss5ErrorP");
+        var swiftKeyPath = CreateNode(kind: "TypeDecl", declKind: "Class", name: "KeyPath",
+            moduleName: "Swift", mangledName: "$ss7KeyPathCyxq_G");
 
-        using var fixture = CreateParserWithNodes(importNode, reExportedNode);
-        var result = fixture.Parser.ParseModule();
+        using var fixture = CreateParserWithNodes(importNode, localClass, foreignClass, otherForeignClass,
+            swiftError, swiftKeyPath);
+        var module = fixture.Parser.ParseModule().ModuleDecl;
 
-        Assert.Empty(result.ModuleDecl.Types);
-    }
-
-    [Fact]
-    public void ParseModule_SystemModuleReExport_IsKept()
-    {
-        // Re-exports from Apple/system modules (Swift, Foundation, etc.) should be
-        // kept because the generated code legitimately extends or conforms to them.
-        var importNode = CreateNode(kind: "Import", moduleName: "TestModule", name: "TestModule");
-        var swiftErrorNode = CreateNode(
-            kind: "TypeDecl",
-            declKind: "Protocol",
-            name: "Error",
-            moduleName: "Swift",
-            mangledName: "$ss5ErrorP");
-
-        using var fixture = CreateParserWithNodes(importNode, swiftErrorNode);
-        var result = fixture.Parser.ParseModule();
-
-        Assert.Single(result.ModuleDecl.Protocols);
-    }
-
-    [Fact]
-    public void ParseModule_TypeWithMatchingModuleName_IsNotSkipped()
-    {
-        // Types where ModuleName matches the module being parsed should be kept
-        var importNode = CreateNode(kind: "Import", moduleName: "TestModule", name: "TestModule");
-        var ownNode = CreateNode(
-            kind: "TypeDecl",
-            declKind: "Class",
-            name: "OnrampConfig",
-            moduleName: "TestModule",
-            mangledName: "$s10TestModule12OnrampConfigCN");
-
-        using var fixture = CreateParserWithNodes(importNode, ownNode);
-        var result = fixture.Parser.ParseModule();
-
-        var type = Assert.Single(result.ModuleDecl.Types);
-        Assert.Equal("OnrampConfig", type.Name);
-    }
-
-    [Fact]
-    public void ParseModule_MixOfOwnAndThirdPartyReExports_OnlyKeepsOwnTypes()
-    {
-        // Module with both own types and third-party re-exports should only bind its own types
-        var importNode = CreateNode(kind: "Import", moduleName: "TestModule", name: "TestModule");
-        var ownType = CreateNode(
-            kind: "TypeDecl",
-            declKind: "Class",
-            name: "CryptoOnrampView",
-            moduleName: "TestModule",
-            mangledName: "$s10TestModule16CryptoOnrampViewCN");
-
-        var reExported1 = CreateNode(
-            kind: "TypeDecl",
-            declKind: "Class",
-            name: "PaymentApiClient",
-            moduleName: "PaymentSdkPayments",
-            mangledName: "$s18PaymentSdkPayments16PaymentApiClientCN");
-
-        var reExported2 = CreateNode(
-            kind: "TypeDecl",
-            declKind: "Class",
-            name: "PaymentIntent",
-            moduleName: "PaymentSdkCore",
-            mangledName: "$s14PaymentSdkCore13PaymentIntentCN");
-
-        using var fixture = CreateParserWithNodes(importNode, ownType, reExported1, reExported2);
-        var result = fixture.Parser.ParseModule();
-
-        var type = Assert.Single(result.ModuleDecl.Types);
-        Assert.Equal("CryptoOnrampView", type.Name);
-    }
-
-    [Fact]
-    public void ParseModule_SystemModuleReExport_UsesCorrectModuleQualification()
-    {
-        // When a Swift stdlib type (e.g., KeyPath) appears in another module's ABI,
-        // its SwiftTypeName should use the type's actual module (Swift), not the
-        // containing module. This prevents emitting "extension ContainingModule.KeyPath"
-        // which doesn't exist.
-        var importNode = CreateNode(kind: "Import", moduleName: "TestModule", name: "TestModule");
-        var swiftKeyPathNode = CreateNode(
-            kind: "TypeDecl",
-            declKind: "Class",
-            name: "KeyPath",
-            moduleName: "Swift",
-            mangledName: "$ss7KeyPathCyxq_G");
-
-        using var fixture = CreateParserWithNodes(importNode, swiftKeyPathNode);
-        var result = fixture.Parser.ParseModule();
-
-        var type = Assert.Single(result.ModuleDecl.Types);
-        Assert.Equal("Swift.KeyPath", type.SwiftTypeName.ModuleQualifiedName);
+        Assert.Equal("Swift.Error", Assert.Single(module.Protocols).SwiftTypeName.ModuleQualifiedName);
+        Assert.Equal(new[] { "Swift.KeyPath", "TestModule.LocalType" },
+            module.Types.OfType<ClassDecl>().Select(t => t.SwiftTypeName.ModuleQualifiedName).OrderBy(n => n, StringComparer.Ordinal));
+        Assert.DoesNotContain(module.Types, t => t.Name is "ForeignType" or "OtherType");
     }
 
     [Fact]
@@ -2444,7 +2075,12 @@ public class SwiftABIParserRuntimeTests
             kind: "UnknownKind", moduleName: "TestModule", name: "Mystery");
 
         using var fixture = CreateParserWithNodes(emitted, skipped, dropped);
-        var recon = fixture.Parser.ParseModule().Reconciliation;
+        var result = fixture.Parser.ParseModule();
+        Assert.Equal("Good", Assert.Single(result.ModuleDecl.Types).Name);
+        Assert.Empty(result.ModuleDecl.Operators);
+
+        var recon = result.Reconciliation;
+        Assert.Equal(1, Assert.Contains("UnknownKind", recon.UnknownNodeKinds!));
 
         Assert.True(recon.IsBalanced,
             $"Parsed({recon.Parsed}) must equal Emitted({recon.Emitted}) + " +
@@ -2456,14 +2092,20 @@ public class SwiftABIParserRuntimeTests
     }
 
     [Fact]
-    public void ParseModule_UnsupportedNodeKind_CountsAsDroppedWithError()
+    public void ParseModule_UnsupportedNodeKind_LeavesModuleEmptyAndCountsAsDropped()
     {
         // HandleNode's catch-all is the silent-failure channel this finding exists to expose:
         // an unsupported node throws NotImplementedException, is swallowed, and must be counted
         // as dropped-with-error (not a deliberate skip).
         using var fixture = CreateParserWithNodes(
             CreateNode(kind: "UnknownKind", moduleName: "TestModule", name: "Mystery"));
-        var recon = fixture.Parser.ParseModule().Reconciliation;
+        var result = fixture.Parser.ParseModule();
+        Assert.Equal("TestModule", result.ModuleDecl.Name);
+        Assert.Empty(result.ModuleDecl.Types);
+        Assert.Empty(result.ModuleDecl.Methods);
+        Assert.Empty(result.ModuleDecl.Properties);
+
+        var recon = result.Reconciliation;
 
         Assert.Equal(1, recon.DroppedWithError);
         Assert.Equal(0, recon.Emitted);
@@ -2486,21 +2128,6 @@ public class SwiftABIParserRuntimeTests
         Assert.Equal(0, recon.DroppedWithError);
         Assert.Equal(0, recon.Emitted);
         Assert.True(recon.IsBalanced);
-    }
-
-    [Fact]
-    public void ParseModule_ValidType_CountsAsEmitted()
-    {
-        using var fixture = CreateParserWithNodes(
-            CreateNode(
-                kind: "TypeDecl", declKind: "Class", moduleName: "TestModule",
-                name: "Good", mangledName: "$s10TestModule4GoodCN"));
-        var result = fixture.Parser.ParseModule();
-
-        Assert.Single(result.ModuleDecl.Types);
-        Assert.Equal(1, result.Reconciliation.Emitted);
-        Assert.Equal(0, result.Reconciliation.DroppedWithError);
-        Assert.True(result.Reconciliation.IsBalanced);
     }
 
     #endregion
@@ -2647,6 +2274,10 @@ public class SwiftABIParserRuntimeTests
             Accessors = []
         };
     }
+
+    private static Node CreateClassNode(string name, params string[] attributes)
+        => CreateNode("TypeDecl", "Class", name, mangledName: $"$s10TestModule{name.Length}{name}CN",
+            declAttributes: attributes);
 
     private static Node CreateFunctionNode(
         string name,

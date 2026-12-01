@@ -47,189 +47,62 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
-        public void ResolvableSibling_EmitsProjRefWithAbsolutePath()
+        public void ProbeOrder_UsesEachCandidateAndStopsAtFirstMatch()
         {
-            // grandparent = /root, parent = /root/sheet
-            // candidate 1 (parent/PKG.csproj) hits.
-            var spec = "Core|Core.Swift.iOS|1.0.0|/root/sheet/Sheet.xcframework";
-            var hit = "/root/sheet/Core.Swift.iOS.csproj";
+            const string spec = "Core|Core.Swift.iOS|1.0.0|/root/sheet/Sheet.xcframework";
+            var candidates = new[]
+            {
+                "/root/sheet/Core.Swift.iOS.csproj",
+                "/root/Core.Swift.iOS/Core.Swift.iOS.csproj",
+                "/root/Core/Core.Swift.iOS.csproj",
+                "/root/Core.Swift.iOS.csproj",
+            };
 
-            var result = Resolve(spec, "", Exists(hit));
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                var present = Exists(candidates.Skip(i).ToArray());
+                var visited = new List<string>();
+                var result = Resolve(spec, "", path =>
+                {
+                    visited.Add(path);
+                    return present(path);
+                });
 
-            Assert.Equal(new[] { "PROJREF|" + hit }, result);
-        }
-
-        [Theory]
-        // candidate 1: <parent>/<pkg>.csproj
-        [InlineData("/root/sheet/Core.Swift.iOS.csproj")]
-        // candidate 2: <grandparent>/<pkg>/<pkg>.csproj
-        [InlineData("/root/Core.Swift.iOS/Core.Swift.iOS.csproj")]
-        // candidate 3: <grandparent>/<module>/<pkg>.csproj
-        [InlineData("/root/Core/Core.Swift.iOS.csproj")]
-        // candidate 4: <grandparent>/<pkg>.csproj
-        [InlineData("/root/Core.Swift.iOS.csproj")]
-        public void EachCandidatePath_IsProbed(string existingPath)
-        {
-            var spec = "Core|Core.Swift.iOS|1.0.0|/root/sheet/Sheet.xcframework";
-
-            var result = Resolve(spec, "", Exists(existingPath));
-
-            Assert.Equal(new[] { "PROJREF|" + existingPath }, result);
+                Assert.Equal(new[] { "PROJREF|" + candidates[i] }, result);
+                Assert.Equal(candidates.Take(i + 1), visited);
+            }
         }
 
         [Fact]
-        public void ProbeOrder_FirstMatchWins()
+        public void Resolve_MixedRecords_PreservesOrderAndRawWarningFields()
         {
-            // All four candidates exist; candidate 1 (parent/PKG.csproj) must win.
-            var spec = "Core|Core.Swift.iOS|1.0.0|/root/sheet/Sheet.xcframework";
-            var c1 = "/root/sheet/Core.Swift.iOS.csproj";
-            var c2 = "/root/Core.Swift.iOS/Core.Swift.iOS.csproj";
-            var c3 = "/root/Core/Core.Swift.iOS.csproj";
-            var c4 = "/root/Core.Swift.iOS.csproj";
+            const string root = "/root/sheet/Sheet.xcframework";
+            var spec = string.Join(';', "", $"|NoModule|1.0.0|{root}",
+                $"Core|Core.Swift.iOS|1.0.0|{root}",
+                $"CoreExtras|CoreExtras.Swift.iOS|1.0.0|{root}",
+                $"Missing|Missing.Pkg|2.3.4|{root}",
+                "Mod%7CName|Pkg%3BId|1%250|/no/where/Z.xcframework",
+                "Short", "Long|Pkg|1.0.0|/root/a|b.xcframework",
+                $"Pipe|Weird%7CPkg|1.0.0|{root}",
+                $"Percent|Pkg%257C|1.0.0|{root}");
+            var explicitCore = "/root/sheet/Core.Swift.iOS.csproj";
+            var prefix = "/root/sheet/CoreExtras.Swift.iOS.csproj";
+            var pipe = "/root/sheet/Weird|Pkg.csproj";
+            var percent = "/root/sheet/Pkg%7C.csproj";
 
-            var result = Resolve(spec, "", Exists(c1, c2, c3, c4));
-
-            Assert.Equal(new[] { "PROJREF|" + c1 }, result);
-        }
-
-        [Fact]
-        public void ProbeOrder_SkipsMissingEarlierCandidates()
-        {
-            // Only candidate 3 exists; 1 and 2 miss, so 3 is selected over 4.
-            var spec = "Core|Core.Swift.iOS|1.0.0|/root/sheet/Sheet.xcframework";
-            var c3 = "/root/Core/Core.Swift.iOS.csproj";
-            var c4 = "/root/Core.Swift.iOS.csproj";
-
-            var result = Resolve(spec, "", Exists(c3, c4));
-
-            Assert.Equal(new[] { "PROJREF|" + c3 }, result);
-        }
-
-        [Fact]
-        public void Unresolved_EmitsWarnWithRawFields()
-        {
-            var spec = "Missing|Missing.Pkg|2.3.4|/root/sheet/X.xcframework";
-
-            var result = Resolve(spec, "", Exists(/* nothing */));
-
-            Assert.Equal(new[] { "WARN|Missing|Missing.Pkg|2.3.4|/root/sheet/X.xcframework" }, result);
-        }
-
-        [Fact]
-        public void Warn_PreservesOriginalPercentEncodedFields()
-        {
-            // The four trailing WARN fields must round-trip the ORIGINAL encoded text so
-            // SWIFTBIND080 can reconstruct the user's values; they are NOT decoded.
-            var spec = "Mod%7CName|Pkg%3BId|1%250|/no/where/Z.xcframework";
-
-            var result = Resolve(spec, "", Exists());
-
-            Assert.Equal(new[] { "WARN|Mod%7CName|Pkg%3BId|1%250|/no/where/Z.xcframework" }, result);
-        }
-
-        [Fact]
-        public void Decode_TranslatesPipeSemicolonPercent_ForProbing()
-        {
-            // Encoded module/pkg/xcfw decode before probing. A pipe-bearing package id
-            // "Weird|Pkg" encodes as "Weird%7CPkg" and must probe with the literal pipe.
-            var spec = "Mod|Weird%7CPkg|1.0.0|/root/sheet/Sheet.xcframework";
-            var hit = "/root/sheet/Weird|Pkg.csproj"; // parent/<decoded-pkg>.csproj
-
-            var result = Resolve(spec, "", Exists(hit));
-
-            Assert.Equal(new[] { "PROJREF|" + hit }, result);
-        }
-
-        [Fact]
-        public void Decode_PercentLast_So_DoubleEncodedPipe_StaysLiteral()
-        {
-            // "%257C" must decode to the literal text "%7C" (i.e. %25 -> % applied LAST),
-            // NOT to a pipe. Probe a package id whose decoded form is "Pkg%7C".
-            var spec = "Mod|Pkg%257C|1.0.0|/root/sheet/Sheet.xcframework";
-            var hit = "/root/sheet/Pkg%7C.csproj";
-
-            var result = Resolve(spec, "", Exists(hit));
-
-            Assert.Equal(new[] { "PROJREF|" + hit }, result);
-        }
-
-        [Fact]
-        public void Dedup_SkipsModuleAlreadyDeclaredExplicitly()
-        {
-            var spec = "Core|Core.Swift.iOS|1.0.0|/root/sheet/Sheet.xcframework";
-            var hit = "/root/sheet/Core.Swift.iOS.csproj";
-
-            // Even though the sibling exists, an explicit "Core" dep suppresses injection.
-            var result = Resolve(spec, explicitDeps: "Core", Exists(hit));
-
-            Assert.Empty(result);
-        }
-
-        [Fact]
-        public void Dedup_WholeNameOnly_DoesNotSuppressPrefix()
-        {
-            // An explicit "Core" must not suppress a different module "CoreExtras".
-            var spec = "CoreExtras|CoreExtras.Swift.iOS|1.0.0|/root/sheet/Sheet.xcframework";
-            var hit = "/root/sheet/CoreExtras.Swift.iOS.csproj";
-
-            var result = Resolve(spec, explicitDeps: "Core;Other", Exists(hit));
-
-            Assert.Equal(new[] { "PROJREF|" + hit }, result);
-        }
-
-        [Fact]
-        public void EmptyModuleField_RecordIsSkipped()
-        {
-            // Leading ';' produces an empty record; a record whose module field is empty
-            // is skipped (mirrors the shell's `[ -z "$MOD_NAME" ] && continue`).
-            var spec = ";|Pkg|1.0.0|/root/x.xcframework;Core|Core.Swift.iOS|1.0.0|/root/sheet/Sheet.xcframework";
-            var hit = "/root/sheet/Core.Swift.iOS.csproj";
-
-            var result = Resolve(spec, "", Exists(hit));
-
-            Assert.Equal(new[] { "PROJREF|" + hit }, result);
-        }
-
-        [Fact]
-        public void MultipleRecords_PreserveInputOrder()
-        {
-            var a = "A|A.Swift.iOS|1.0.0|/root/sheet/Sheet.xcframework";
-            var b = "Bmissing|B.Pkg|1.0.0|/root/sheet/Sheet.xcframework";
-            var c = "C|C.Swift.iOS|1.0.0|/root/sheet/Sheet.xcframework";
-            var spec = $"{a};{b};{c}";
-            var aHit = "/root/sheet/A.Swift.iOS.csproj";
-            var cHit = "/root/sheet/C.Swift.iOS.csproj";
-
-            var result = Resolve(spec, "", Exists(aHit, cHit));
+            var result = Resolve(spec, explicitDeps: "Core;Other",
+                Exists(explicitCore, prefix, pipe, percent));
 
             Assert.Equal(new[]
             {
-                "PROJREF|" + aHit,
-                "WARN|Bmissing|B.Pkg|1.0.0|/root/sheet/Sheet.xcframework",
-                "PROJREF|" + cHit,
+                "PROJREF|" + prefix,
+                $"WARN|Missing|Missing.Pkg|2.3.4|{root}",
+                "WARN|Mod%7CName|Pkg%3BId|1%250|/no/where/Z.xcframework",
+                "WARN|Short|||",
+                "WARN|Long|Pkg|1.0.0|/root/a|b.xcframework",
+                "PROJREF|" + pipe,
+                "PROJREF|" + percent,
             }, result);
-        }
-
-        [Fact]
-        public void FewerThanFourFields_TreatsMissingAsEmpty()
-        {
-            // "Mod" alone: pkg/ver/xcfw empty. xcfw="" -> dirname is empty -> no probe hits.
-            var result = Resolve("Mod", "", Exists());
-
-            Assert.Equal(new[] { "WARN|Mod|||" }, result);
-        }
-
-        [Fact]
-        public void OverlongRecord_PutsRemainderInXcframeworkField()
-        {
-            // Mirrors `read -r a b c d` putting the unsplit tail (incl. '|') into the last var.
-            // Field 4 keeps "/root/a|b.xcframework"; decoded that path won't probe-hit, so WARN
-            // echoes the raw tail verbatim.
-            var spec = "Mod|Pkg|1.0.0|/root/a|b.xcframework";
-
-            var result = Resolve(spec, "", Exists());
-
-            Assert.Equal(new[] { "WARN|Mod|Pkg|1.0.0|/root/a|b.xcframework" }, result);
         }
 
         [Fact]
@@ -308,22 +181,6 @@ namespace BindingsGeneration.Tests
         {
             var map = files.ToDictionary(f => f.Path, f => f.Text, StringComparer.Ordinal);
             return path => map.TryGetValue(path, out var text) ? text : null;
-        }
-
-        [Fact]
-        public void Probe5_FindsDifferentlyNamedSiblingBindingProject()
-        {
-            // The synthesized package id (FBAEMKit.Swift.iOS) matches nothing on disk; the project
-            // that actually binds this xcframework is named after its NuGet package instead.
-            var spec = "FBAEMKit|FBAEMKit.Swift.iOS|0.0.0|/repo/FBAEMKit/FBAEMKit.xcframework";
-            var real = "/repo/FBAEMKit/SwiftBindings.Facebook.AEM.csproj";
-
-            var result = AutoDepResolver.Resolve(
-                spec, "", Exists(), Identity,
-                Listing(("/repo/FBAEMKit", new[] { real })),
-                Contents((real, BindingProjectXml))).ToList();
-
-            Assert.Equal(new[] { "PROJREF|" + real }, result);
         }
 
         [Fact]
@@ -434,17 +291,17 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
-        public void Probe5_ResultIsNormalizedThroughToAbsolutePath()
+        public void Probe5_DifferentlyNamedSibling_IsNormalizedThroughToAbsolutePath()
         {
-            var spec = "FBAEMKit|FBAEMKit.Swift.iOS|0.0.0|/repo/FBAEMKit/FBAEMKit.xcframework";
-            var real = "/repo/FBAEMKit/SwiftBindings.Facebook.AEM.csproj";
+            const string spec = "Support|Support.Swift.iOS|0.0.0|/repo/addons/Support.xcframework";
+            const string sibling = "/repo/addons/SwiftBindings.AddonSupport.csproj";
 
             var result = AutoDepResolver.Resolve(
-                spec, "", Exists(), _ => "/ABS/AEM.csproj",
-                Listing(("/repo/FBAEMKit", new[] { real })),
-                Contents((real, BindingProjectXml))).ToList();
+                spec, "", Exists(), path => path == sibling ? "/abs/AddonSupport.csproj" : path,
+                Listing(("/repo/addons", new[] { sibling })),
+                Contents((sibling, BindingProjectXml)));
 
-            Assert.Equal(new[] { "PROJREF|/ABS/AEM.csproj" }, result);
+            Assert.Equal(new[] { "PROJREF|/abs/AddonSupport.csproj" }, result);
         }
 
         [Theory]

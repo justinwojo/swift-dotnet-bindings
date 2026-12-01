@@ -69,38 +69,60 @@ namespace BindingsGeneration.Tests
             Assert.Empty(result.Errors);
         }
 
-        [Theory]
-        [InlineData(26, 0, false)]
-        [InlineData(26, 2, false)]
-        [InlineData(26, 3, true)]
-        [InlineData(99, 0, true)]
-        public void AGuardRefusesOnlyBelowItsFloor(int major, int minor, bool passes)
+        [Fact]
+        public void ReleaseGuards_AreJudgedByFloorPlatformAndWorkBeforeThrow()
         {
-            var result = Check($$"""
-                public static int Guarded()
+            var cases = new[]
+            {
+                (Name: "OlderFloor", Platform: "ios", Major: 26, Minor: 0, Passes: false),
+                (Name: "AtFloor", Platform: "ios", Major: 26, Minor: 2, Passes: false),
+                (Name: "AboveFloor", Platform: "ios", Major: 26, Minor: 3, Passes: true),
+                (Name: "FarAboveFloor", Platform: "ios", Major: 99, Minor: 0, Passes: true),
+                (Name: "OtherPlatform", Platform: "tvos", Major: 27, Minor: 2, Passes: false)
+            };
+            var guards = cases.Select(item => $$"""
+                public static int {{item.Name}}()
                 {
-                    if (OperatingSystem.IsOSPlatform("ios") && !OperatingSystem.IsOSPlatformVersionAtLeast("ios", {{major}}, {{minor}}, 0, 0))
+                    if (OperatingSystem.IsOSPlatform("{{item.Platform}}") &&
+                        !OperatingSystem.IsOSPlatformVersionAtLeast("{{item.Platform}}", {{item.Major}}, {{item.Minor}}, 0, 0))
                         throw new PlatformNotSupportedException("floor");
                     return Floored();
                 }
-                """, OptimizationLevel.Release);
+                """);
+            var result = Check(string.Join("\n", guards) + $$"""
 
-            Assert.Equal(passes, result.Violations.IsEmpty);
-        }
-
-        [Fact]
-        public void AGuardForAnotherPlatformDoesNotRefuseOnTheFlooredOne()
-        {
-            var result = Check("""
-                public static int Guarded()
+                public static int WorkBeforeGuard(int x)
                 {
-                    if (OperatingSystem.IsOSPlatform("tvos") && !OperatingSystem.IsOSPlatformVersionAtLeast("tvos", 27, 2, 0, 0))
-                        throw new PlatformNotSupportedException("floor");
+                    Console.WriteLine(x);
+                {{Guard27}}
+                    return Floored();
+                }
+
+                public static async System.Threading.Tasks.Task<int> GuardedAsync()
+                {
+                {{Guard27}}
+                    await System.Threading.Tasks.Task.Yield();
                     return Floored();
                 }
                 """, OptimizationLevel.Release, Ios262);
 
-            Assert.Equal(OsFloorGuardCheck.UnguardedRule, Assert.Single(result.Violations).Rule);
+            Assert.Empty(result.Errors);
+            var hazard = Assert.Single(result.Hazards);
+            foreach (var item in cases)
+                Assert.Contains($"Fixture::{item.Name}", hazard.Leaves);
+            Assert.Contains("Fixture::WorkBeforeGuard", hazard.Leaves);
+            Assert.Contains("Fixture::GuardedAsync", hazard.Leaves);
+            Assert.Equal(cases.Count(item => item.Passes), result.RefusingLeaves);
+
+            var rejected = cases.Where(item => !item.Passes).Select(item => $"Fixture::{item.Name}")
+                .Append("Fixture::WorkBeforeGuard").Append("Fixture::GuardedAsync");
+            Assert.Equal(rejected.OrderBy(name => name, StringComparer.Ordinal),
+                result.Violations.Select(violation => violation.Member).OrderBy(name => name, StringComparer.Ordinal));
+            Assert.All(result.Violations, violation =>
+                Assert.True(violation.Rule == OsFloorGuardCheck.UnguardedRule,
+                    $"{violation.Member}: expected {OsFloorGuardCheck.UnguardedRule}, got {violation.Rule}"));
+            Assert.Contains("Call without throwing",
+                Assert.Single(result.Violations, violation => violation.Member == "Fixture::WorkBeforeGuard").Reason);
         }
 
         [Fact]
@@ -116,24 +138,6 @@ namespace BindingsGeneration.Tests
                 """, OptimizationLevel.Debug, Ios262, Catalyst262);
 
             Assert.True(result.Passed, string.Join("\n", result.Violations));
-        }
-
-        [Fact]
-        public void WorkBeforeTheGuard_FailsEvenWhenTheGuardFollows()
-        {
-            var result = Check($$"""
-                public static int Guarded(int x)
-                {
-                    Console.WriteLine(x);
-                {{Guard27}}
-                    return Floored();
-                }
-                """, OptimizationLevel.Release);
-
-            var violation = Assert.Single(result.Violations);
-            Assert.Equal("Fixture::Guarded", violation.Member);
-            // The run stops at the call that precedes the guard.
-            Assert.Contains("Call without throwing", violation.Reason);
         }
 
         [Theory]
@@ -286,33 +290,21 @@ namespace BindingsGeneration.Tests
             Assert.Equal(OsFloorGuardCheck.ExposedRule, Assert.Single(result.Violations).Rule);
         }
 
-        [Fact]
-        public void AnAsyncMethodsGuardRunsInItsStateMachine_SoItsKickoffDoesNotRefuseAtEntry()
+        private static readonly Lazy<MetadataReference[]> References = new(() =>
         {
-            // An async method's body, guard included, runs in MoveNext: its caller gets a faulted task,
-            // not a refusal, and the check names the async method rather than accepting it.
-            var result = Check($$"""
-                public static async System.Threading.Tasks.Task<int> GuardedAsync()
-                {
-                {{Guard27}}
-                    await System.Threading.Tasks.Task.Yield();
-                    return Floored();
-                }
-                """, OptimizationLevel.Release);
-
-            Assert.Equal("Fixture::GuardedAsync", Assert.Single(result.Violations).Member);
-        }
+            var frameworkDir = System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory();
+            return ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? "")
+                .Split(Path.PathSeparator)
+                .Where(p => p.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+                    && File.Exists(p) && p.StartsWith(frameworkDir, StringComparison.Ordinal))
+                .Select(p => (MetadataReference)MetadataReference.CreateFromFile(p)).ToArray();
+        });
 
         private static byte[] Compile(string source, OptimizationLevel level)
         {
-            var frameworkDir = System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory();
-            var references = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? "")
-                .Split(Path.PathSeparator)
-                .Where(p => p.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) && File.Exists(p) && p.StartsWith(frameworkDir, StringComparison.Ordinal))
-                .Select(p => (MetadataReference)MetadataReference.CreateFromFile(p));
             var compilation = CSharpCompilation.Create("Fixture",
                 new[] { CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(LanguageVersion.Latest)) },
-                references,
+                References.Value,
                 new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true, optimizationLevel: level));
             using var stream = new MemoryStream();
             var emitted = compilation.Emit(stream);

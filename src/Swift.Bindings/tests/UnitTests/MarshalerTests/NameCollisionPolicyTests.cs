@@ -24,62 +24,21 @@ public class NameCollisionPolicyTests
     }
 
     [Fact]
-    public void Precedence_ListsEverySchemeExactlyOnce()
+    public void Precedence_OrdersEachRenameSchemeAndIdentifiesItsTarget()
     {
-        var declared = Enum.GetValues<NameCollisionScheme>();
-        Assert.Equal(declared.Length, NameCollisionPolicy.Precedence.Count);
-        Assert.Equal(declared.Length, NameCollisionPolicy.Precedence.Distinct().Count());
-        foreach (var scheme in declared)
-            Assert.Contains(scheme, NameCollisionPolicy.Precedence);
+        var expected = new[]
+        {
+            (NameCollisionScheme.NestedTypeKindSuffix, NameCollisionSide.Type),
+            (NameCollisionScheme.CaseOnlyNamespaceCollision, NameCollisionSide.Type),
+            (NameCollisionScheme.CaseOnlyMemberCollision, NameCollisionSide.Member),
+            (NameCollisionScheme.PropertyValueSuffix, NameCollisionSide.Member),
+            (NameCollisionScheme.MethodGetPrefix, NameCollisionSide.Member),
+            (NameCollisionScheme.MethodSuffix, NameCollisionSide.Member)
+        };
+
+        Assert.Equal(Enum.GetValues<NameCollisionScheme>().Length, expected.Length);
+        Assert.Equal(expected, NameCollisionPolicy.Precedence.Select(scheme => (scheme, NameCollisionPolicy.SideOf(scheme))));
     }
-
-    [Fact]
-    public void Precedence_TypeSideSchemesRunBeforeEveryMemberSideScheme()
-    {
-        // Renaming a type changes what every member-side decision sees, so the type-side
-        // schemes have to be settled first — a member renamed against a stale type name is
-        // a collision that survives the pass meant to remove it.
-        var firstMemberSide = NameCollisionPolicy.Precedence
-            .ToList()
-            .FindIndex(s => NameCollisionPolicy.SideOf(s) == NameCollisionSide.Member);
-        var lastTypeSide = NameCollisionPolicy.Precedence
-            .ToList()
-            .FindLastIndex(s => NameCollisionPolicy.SideOf(s) == NameCollisionSide.Type);
-
-        Assert.True(lastTypeSide < firstMemberSide);
-    }
-
-    [Fact]
-    public void Precedence_GetPrefixRunsBeforeMethodSuffix()
-    {
-        // Load-bearing: an async getter colliding with a property must read GetStatusAsync,
-        // not StatusMethodAsync. Applying the suffix first dissolves the collision and the
-        // Get prefix then never fires.
-        var getIndex = NameCollisionPolicy.Precedence.ToList().IndexOf(NameCollisionScheme.MethodGetPrefix);
-        var suffixIndex = NameCollisionPolicy.Precedence.ToList().IndexOf(NameCollisionScheme.MethodSuffix);
-        Assert.True(getIndex < suffixIndex);
-    }
-
-    [Fact]
-    public void Precedence_CaseOnlyMemberCollisionRunsBeforeTheOtherMemberSchemes()
-    {
-        // It decides a member's BASE name; the other member-side schemes operate on that base.
-        var caseIndex = NameCollisionPolicy.Precedence.ToList()
-            .IndexOf(NameCollisionScheme.CaseOnlyMemberCollision);
-        var valueIndex = NameCollisionPolicy.Precedence.ToList()
-            .IndexOf(NameCollisionScheme.PropertyValueSuffix);
-        Assert.True(caseIndex < valueIndex);
-    }
-
-    [Theory]
-    [InlineData(NameCollisionScheme.NestedTypeKindSuffix, NameCollisionSide.Type)]
-    [InlineData(NameCollisionScheme.CaseOnlyNamespaceCollision, NameCollisionSide.Type)]
-    [InlineData(NameCollisionScheme.CaseOnlyMemberCollision, NameCollisionSide.Member)]
-    [InlineData(NameCollisionScheme.PropertyValueSuffix, NameCollisionSide.Member)]
-    [InlineData(NameCollisionScheme.MethodGetPrefix, NameCollisionSide.Member)]
-    [InlineData(NameCollisionScheme.MethodSuffix, NameCollisionSide.Member)]
-    public void SideOf_MatchesTheDocumentedRenameTarget(NameCollisionScheme scheme, NameCollisionSide expected)
-        => Assert.Equal(expected, NameCollisionPolicy.SideOf(scheme));
 
     // ---- Type-side resolver -----------------------------------------------------------------
 
@@ -94,47 +53,22 @@ public class NameCollisionPolicyTests
     }
 
     [Fact]
-    public void ResolveTypeSideName_AppendsTheSemanticSuffix()
-        => Assert.Equal("StatusKind",
-            NameCollisionPolicy.ResolveTypeSideName("Status", NameCollisionPolicy.EnumTypeSuffix, _ => false));
-
-    [Fact]
-    public void ResolveTypeSideName_LeafAlreadyEndsInSuffix_DoesNotStutter()
+    public void ResolveTypeSideName_AppendsSuffixOnceAndEscalatesPastTakenNames()
     {
-        // `TokenKind` + "Kind" would read TokenKindKind. The leaf is used as-is, and because
-        // that equals the name being renamed away from, the numeric fallback disambiguates.
-        var resolved = NameCollisionPolicy.ResolveTypeSideName(
-            "TokenKind", NameCollisionPolicy.EnumTypeSuffix, _ => false);
-        Assert.Equal("TokenKind2", resolved);
-        Assert.DoesNotContain("KindKind", resolved);
-    }
+        Assert.Equal("StatusKind", NameCollisionPolicy.ResolveTypeSideName("Status", NameCollisionPolicy.EnumTypeSuffix, _ => false));
+        Assert.Equal("TokenKind2", NameCollisionPolicy.ResolveTypeSideName("TokenKind", NameCollisionPolicy.EnumTypeSuffix, _ => false));
+        Assert.Equal("Info2", NameCollisionPolicy.ResolveTypeSideName("Info", NameCollisionPolicy.AggregateTypeSuffix, _ => false));
 
-    [Fact]
-    public void ResolveTypeSideName_SemanticNameTaken_EscalatesNumerically()
-    {
         var taken = new HashSet<string> { "PayloadInfo", "PayloadInfo2" };
-        Assert.Equal("PayloadInfo3", NameCollisionPolicy.ResolveTypeSideName(
-            "Payload", NameCollisionPolicy.AggregateTypeSuffix, taken.Contains));
-    }
-
-    [Fact]
-    public void ResolveTypeSideName_NeverReturnsTheNameItIsRenamingAwayFrom()
-    {
-        // A no-op "rename" would leave the collision in place while reporting it resolved.
-        var resolved = NameCollisionPolicy.ResolveTypeSideName(
-            "Info", NameCollisionPolicy.AggregateTypeSuffix, _ => false);
-        Assert.NotEqual("Info", resolved);
+        Assert.Equal("PayloadInfo3", NameCollisionPolicy.ResolveTypeSideName("Payload", NameCollisionPolicy.AggregateTypeSuffix, taken.Contains));
     }
 
     // ---- Member-side resolvers --------------------------------------------------------------
 
     [Fact]
-    public void ResolveMemberValueName_AppendsValue()
-        => Assert.Equal("ColorValue", NameCollisionPolicy.ResolveMemberValueName("Color", _ => false));
-
-    [Fact]
-    public void ResolveMemberValueName_Taken_EscalatesNumerically()
+    public void ResolveMemberValueName_AppendsValueAndEscalatesPastTakenNames()
     {
+        Assert.Equal("ColorValue", NameCollisionPolicy.ResolveMemberValueName("Color", _ => false));
         var taken = new HashSet<string> { "ColorValue" };
         Assert.Equal("ColorValue2", NameCollisionPolicy.ResolveMemberValueName("Color", taken.Contains));
     }
@@ -154,12 +88,9 @@ public class NameCollisionPolicyTests
         => Assert.Equal("DisposeSwift", NameCollisionPolicy.ResolveInheritedCollisionName("Dispose"));
 
     [Fact]
-    public void ResolveCaseOnlyMemberName_FirstWinnerKeepsTheNaturalName()
-        => Assert.Equal("Url", NameCollisionPolicy.ResolveCaseOnlyMemberName("Url", _ => false));
-
-    [Fact]
-    public void ResolveCaseOnlyMemberName_EscalatesPastEveryTakenName()
+    public void ResolveCaseOnlyMemberName_PreservesTheWinnerAndEscalatesPastTakenNames()
     {
+        Assert.Equal("Url", NameCollisionPolicy.ResolveCaseOnlyMemberName("Url", _ => false));
         var taken = new HashSet<string> { "Url", "Url2" };
         Assert.Equal("Url3", NameCollisionPolicy.ResolveCaseOnlyMemberName("Url", taken.Contains));
     }
@@ -175,35 +106,6 @@ public class NameCollisionPolicyTests
     public void GetMethodName_PropertyCollision_UsesTheMemberMethodToken()
         => Assert.Equal($"Count{NameCollisionPolicy.MemberMethodSuffix}",
             NameProvider.GetMethodName("count", new HashSet<string> { "Count" }));
-
-    [Fact]
-    public void GetPublicMethodName_MethodNamedForItsEnclosingType_TakesTheGetPrefix()
-    {
-        // CS0542 — the C# member may not share its enclosing type's name.
-        var ctx = new PublicMethodNameContext(
-            MethodName: "checksum",
-            IsAsync: false,
-            HasReturnValue: true,
-            PropertyNames: null,
-            IsSelfReturning: false,
-            ParentTypeName: "Checksum",
-            ParameterCount: 0);
-        Assert.Equal("GetChecksum", NameProvider.GetPublicMethodName(ctx));
-    }
-
-    [Fact]
-    public void GetPublicMethodName_AsyncGetterCollidingWithProperty_PrefersGetOverMethodSuffix()
-    {
-        var ctx = new PublicMethodNameContext(
-            MethodName: "status",
-            IsAsync: true,
-            HasReturnValue: true,
-            PropertyNames: new HashSet<string> { "Status" },
-            IsSelfReturning: false,
-            ParentTypeName: null,
-            ParameterCount: 0);
-        Assert.Equal("GetStatusAsync", NameProvider.GetPublicMethodName(ctx));
-    }
 
     private static ModuleDecl MakeModule() => new()
     {

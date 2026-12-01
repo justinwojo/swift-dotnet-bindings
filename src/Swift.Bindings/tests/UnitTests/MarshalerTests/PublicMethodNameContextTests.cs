@@ -58,70 +58,10 @@ public class PublicMethodNameContextTests
         ModuleDecl = null,
     };
 
-    #region Context overload — parent-name collision axis (step 4c)
+    #region ForMethod — derives fields from a MethodDecl
 
     [Fact]
-    public void Context_ParentNameCollision_PrefixesGet()
-    {
-        // databaseRegion() on type DatabaseRegion would emit a member named identically to the
-        // enclosing type (CS0542); step 4c rewrites it. ParameterCount=1 keeps step 3 from firing,
-        // isolating the parent-name axis.
-        var ctx = new PublicMethodNameContext(
-            MethodName: "databaseRegion",
-            IsAsync: false,
-            HasReturnValue: true,
-            PropertyNames: null,
-            IsSelfReturning: false,
-            ParentTypeName: "DatabaseRegion",
-            ParameterCount: 1);
-
-        Assert.Equal("GetDatabaseRegion", NameProvider.GetPublicMethodName(in ctx));
-    }
-
-    [Fact]
-    public void Context_NoParentNameCollision_KeepsName()
-    {
-        var ctx = new PublicMethodNameContext(
-            MethodName: "databaseRegion",
-            IsAsync: false,
-            HasReturnValue: true,
-            PropertyNames: null,
-            IsSelfReturning: false,
-            ParentTypeName: null,
-            ParameterCount: 1);
-
-        Assert.Equal("DatabaseRegion", NameProvider.GetPublicMethodName(in ctx));
-    }
-
-    #endregion
-
-    #region Shim ≡ context overload
-
-    [Fact]
-    public void PositionalShim_EqualsContextOverload_ForParentCollision()
-    {
-        var ctx = new PublicMethodNameContext(
-            MethodName: "databaseRegion",
-            IsAsync: false,
-            HasReturnValue: true,
-            PropertyNames: null,
-            IsSelfReturning: false,
-            ParentTypeName: "DatabaseRegion",
-            ParameterCount: 1);
-
-        var viaShim = NameProvider.GetPublicMethodName(
-            "databaseRegion", isAsync: false, hasReturnValue: true, propertyNames: null,
-            isSelfReturning: false, parentTypeName: "DatabaseRegion", parameterCount: 1);
-
-        Assert.Equal(NameProvider.GetPublicMethodName(in ctx), viaShim);
-    }
-
-    #endregion
-
-    #region ForMethod — derives all seven fields from a MethodDecl
-
-    [Fact]
-    public void ForMethod_DerivesAllFields()
+    public void ForMethod_DerivesAllFieldsAndMatchesPositionalNaming()
     {
         var module = TestModelFactory.CreateModuleDecl();
         var cls = MakeClass("DatabaseRegion", module);
@@ -140,6 +80,13 @@ public class PublicMethodNameContextTests
         Assert.False(ctx.IsSelfReturning);
         Assert.Equal("DatabaseRegion", ctx.ParentTypeName);
         Assert.Equal(1, ctx.ParameterCount);       // Skip(1) → one real param
+
+        Assert.Equal("GetDatabaseRegion", NameProvider.GetPublicMethodName(in ctx));
+        Assert.Equal("GetDatabaseRegion", NameProvider.GetPublicMethodName(
+            "databaseRegion", isAsync: false, hasReturnValue: true, parentTypeName: "DatabaseRegion", parameterCount: 1));
+
+        var noCollision = ctx with { ParentTypeName = null };
+        Assert.Equal("DatabaseRegion", NameProvider.GetPublicMethodName(in noCollision));
     }
 
     [Fact]
@@ -199,12 +146,8 @@ public class PublicMethodNameContextTests
     }
 
     [Fact]
-    public void ForMethod_ParentTypeName_ComesFromTypeParent_AndProtocolKeyPathSuppressesIt()
+    public void ForMethod_ProtocolParentSuppliesItsNameWithoutClassGenericParameters()
     {
-        // ForMethod reads ParentTypeName from a TypeDecl parent — including a ProtocolDecl (which is a
-        // TypeDecl). ProtocolSignatureHelper deliberately overrides it to null (`with { ParentTypeName
-        // = null }`) to preserve the protocol-interface key's historical omission; reproduce that here
-        // so the suppression is observably load-bearing (the raw ForMethod value is non-null).
         var module = TestModelFactory.CreateModuleDecl();
         var protocol = (ProtocolDecl)module.Protocols[0];   // "IThing" from the factory
         var method = TestModelFactory.CreateMethod(
@@ -212,129 +155,36 @@ public class PublicMethodNameContextTests
             parent: protocol,
             args: new[] { ("", "Swift.Int"), ("v", "Swift.String") });
 
-        var raw = PublicMethodNameContext.ForMethod(method, siblingPropertyNames: null);
-        Assert.Equal(protocol.Name, raw.ParentTypeName);            // protocol parent IS a TypeDecl
-
-        var suppressed = raw with { ParentTypeName = null };
-        Assert.Null(suppressed.ParentTypeName);
-    }
-
-    [Fact]
-    public void ForMethod_ThroughGetPublicMethodName_MatchesPositional_IncludingParentCollision()
-    {
-        var module = TestModelFactory.CreateModuleDecl();
-        var cls = MakeClass("DatabaseRegion", module);
-        var method = TestModelFactory.CreateMethod(
-            "databaseRegion",
-            parent: cls,
-            args: new[] { ("", "Swift.Int"), ("other", "Swift.String") });
-
         var ctx = PublicMethodNameContext.ForMethod(method, siblingPropertyNames: null);
-        var viaContext = NameProvider.GetPublicMethodName(in ctx);
 
-        // The legacy positional call shaped from the same decl's fields must agree — and the
-        // parent-name collision must be present (proving ForMethod carries ParentTypeName).
-        var viaPositional = NameProvider.GetPublicMethodName(
-            ctx.MethodName, ctx.IsAsync, ctx.HasReturnValue, ctx.PropertyNames,
-            ctx.IsSelfReturning, ctx.ParentTypeName, ctx.ParameterCount);
-
-        Assert.Equal("GetDatabaseRegion", viaContext);
-        Assert.Equal(viaContext, viaPositional);
+        Assert.Equal(protocol.Name, ctx.ParentTypeName);
+        Assert.Null(ctx.ParentGenericParameterNames);
     }
 
     #endregion
 
     #region Generic-parameter collision axis (CS0102: member named like a declaring-type type parameter)
 
-    [Fact]
-    public void Context_GenericParamCollision_AppendsMethod()
-    {
-        // A Swift method `t(duration:)` on `AnimationDescription<T>` PascalCases to `T` — identical
-        // to the declaring type's generic parameter, which C# rejects (CS0102: the type already
-        // contains a definition for 'T'). Non-self-returning members take the same `{name}Method`
-        // shape as the property-collision rename.
-        var ctx = new PublicMethodNameContext(
-            MethodName: "t",
-            IsAsync: false,
-            HasReturnValue: true,
-            PropertyNames: null,
-            IsSelfReturning: false,
-            ParentTypeName: "AnimationDescription",
-            ParameterCount: 1,
-            ParentGenericParameterNames: new HashSet<string> { "T" });
-
-        Assert.Equal("TMethod", NameProvider.GetPublicMethodName(in ctx));
-    }
-
-    [Fact]
-    public void Context_GenericParamCollision_SelfReturning_PrefixesWith()
-    {
-        // Fluent/builder members keep the fluent read: With{name}, mirroring the property-collision arm.
-        var ctx = new PublicMethodNameContext(
-            MethodName: "t",
-            IsAsync: false,
-            HasReturnValue: true,
-            PropertyNames: null,
-            IsSelfReturning: true,
-            ParentTypeName: "AnimationDescription",
-            ParameterCount: 1,
-            ParentGenericParameterNames: new HashSet<string> { "T" });
-
-        Assert.Equal("WithT", NameProvider.GetPublicMethodName(in ctx));
-    }
-
-    [Fact]
-    public void Context_NoGenericParamCollision_KeepsName()
+    [Theory]
+    [InlineData(false, false, "T", "TMethod")]
+    [InlineData(false, true, "T", "WithT")]
+    [InlineData(false, false, "TElement", "T")]
+    [InlineData(true, false, "T", "TAsync")]
+    [InlineData(true, false, "TAsync", "TAsyncMethod")]
+    public void Context_GenericParamCollision_UsesTheFinalMemberName(
+        bool isAsync, bool isSelfReturning, string genericParameter, string expected)
     {
         var ctx = new PublicMethodNameContext(
             MethodName: "t",
-            IsAsync: false,
+            IsAsync: isAsync,
             HasReturnValue: true,
             PropertyNames: null,
-            IsSelfReturning: false,
-            ParentTypeName: "AnimationDescription",
-            ParameterCount: 1,
-            ParentGenericParameterNames: new HashSet<string> { "TElement" });
-
-        Assert.Equal("T", NameProvider.GetPublicMethodName(in ctx));
-    }
-
-    [Fact]
-    public void Context_GenericParamCollision_AsyncSuffixAlreadyDisambiguates_NoRename()
-    {
-        // The collision check runs on the FINAL name (after the Async suffix): an async `t()`
-        // on `Box<T>` becomes `TAsync`, which no longer collides with the `T` type parameter —
-        // no rename needed (a pre-suffix check would emit the uglier `TMethodAsync`).
-        var ctx = new PublicMethodNameContext(
-            MethodName: "t",
-            IsAsync: true,
-            HasReturnValue: true,
-            PropertyNames: null,
-            IsSelfReturning: false,
+            IsSelfReturning: isSelfReturning,
             ParentTypeName: "Box",
             ParameterCount: 1,
-            ParentGenericParameterNames: new HashSet<string> { "T" });
+            ParentGenericParameterNames: new HashSet<string> { genericParameter });
 
-        Assert.Equal("TAsync", NameProvider.GetPublicMethodName(in ctx));
-    }
-
-    [Fact]
-    public void Context_GenericParamCollision_SuffixedNameCollides_AppendsMethod()
-    {
-        // The suffixed form itself can collide: a type parameter literally named `TAsync` plus an
-        // async `t()` produces `TAsync` after the suffix — checking the pre-suffix name (`T`)
-        // would miss it (CS0102). The final-name check catches it and renames to `TAsyncMethod`.
-        var ctx = new PublicMethodNameContext(
-            MethodName: "t",
-            IsAsync: true,
-            HasReturnValue: true,
-            PropertyNames: null,
-            IsSelfReturning: false,
-            ParentTypeName: "Box",
-            ParameterCount: 1,
-            ParentGenericParameterNames: new HashSet<string> { "TAsync" });
-
-        Assert.Equal("TAsyncMethod", NameProvider.GetPublicMethodName(in ctx));
+        Assert.Equal(expected, NameProvider.GetPublicMethodName(in ctx));
     }
 
     [Fact]
@@ -357,25 +207,6 @@ public class PublicMethodNameContextTests
         Assert.NotNull(ctx.ParentGenericParameterNames);
         Assert.Contains("T", ctx.ParentGenericParameterNames!);
         Assert.Equal("TMethod", NameProvider.GetPublicMethodName(in ctx));
-    }
-
-    [Fact]
-    public void ForMethod_ProtocolParent_DoesNotDeriveGenericParameterNames()
-    {
-        // Protocol-interface generic params derive from ASSOCIATED TYPES via
-        // MapAssociatedTypeToGenericParam, not GetCSharpGenericParameterName — deriving this axis
-        // from a ProtocolDecl parent could rename a requirement that the interface emission sites
-        // (which shape names positionally, without the axis) would not rename → CS0535 drift.
-        var module = TestModelFactory.CreateModuleDecl();
-        var protocol = (ProtocolDecl)module.Protocols[0];
-        var method = TestModelFactory.CreateMethod(
-            "doWork",
-            parent: protocol,
-            args: new[] { ("", "Swift.Int"), ("v", "Swift.String") });
-
-        var ctx = PublicMethodNameContext.ForMethod(method, siblingPropertyNames: null);
-
-        Assert.Null(ctx.ParentGenericParameterNames);
     }
 
     #endregion

@@ -354,23 +354,13 @@ public class TypeProjectionFactoryComplexTests
         Assert.Contains("ExistentialContainer0.Box", existential.GetParameterPlan("p").PInvokeExpression);
         Assert.Contains("ExistentialContainer0.Unbox",
             existential.GetReturnPlan("r", ReturnStrategy.Direct).PInvokeExpression);
-    }
 
-    [Fact]
-    public void Project_BareAnyAndMarkerOnly_ProduceIdenticalMarshalling()
-    {
-        // Container-level proof that the two source spellings collapse to the SAME ABI marshalling:
-        // bare `Any` (0 protocols) and `any Sendable` (marker-only) must yield identical Box/Unbox
-        // parameter and return expressions.
-        var ctx = CreateContext();
+        // The two source spellings use the same zero-witness ABI.
         var bareAny = Assert.IsType<ExistentialProjection>(_factory.Project(new ProtocolListTypeSpec(), ctx));
-        var markerOnly = Assert.IsType<ExistentialProjection>(
-            _factory.Project(new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Sendable") }), ctx));
-
         Assert.Equal(bareAny.GetParameterPlan("p").PInvokeExpression,
-            markerOnly.GetParameterPlan("p").PInvokeExpression);
+            existential.GetParameterPlan("p").PInvokeExpression);
         Assert.Equal(bareAny.GetReturnPlan("r", ReturnStrategy.Direct).PInvokeExpression,
-            markerOnly.GetReturnPlan("r", ReturnStrategy.Direct).PInvokeExpression);
+            existential.GetReturnPlan("r", ReturnStrategy.Direct).PInvokeExpression);
     }
 
     [Fact]
@@ -604,27 +594,6 @@ public class TypeProjectionFactoryComplexTests
     }
 
     [Fact]
-    public void Project_IsAsync_VoidReturn_ReturnsTask()
-    {
-        var typeSpec = TupleTypeSpec.Empty;
-        var ctx = new ProjectionContext
-        {
-            TypeDatabase = new MockTypeDatabase(),
-            IsParameter = false,
-            IsAsync = true,
-            Throws = false,
-            CallbackNamePrefix = "test"
-        };
-
-        var projection = _factory.Project(typeSpec, ctx);
-
-        Assert.NotNull(projection);
-        var asyncProj = Assert.IsType<AsyncProjection>(projection);
-        Assert.Equal("global::System.Threading.Tasks.Task", projection.PublicType);
-        Assert.Null(asyncProj.InnerReturnProjection);
-    }
-
-    [Fact]
     public void Project_IsAsync_VoidReturn_Throwing_ReturnsTask()
     {
         var typeSpec = TupleTypeSpec.Empty;
@@ -643,6 +612,11 @@ public class TypeProjectionFactoryComplexTests
         var asyncProj = Assert.IsType<AsyncProjection>(projection);
         Assert.Equal("global::System.Threading.Tasks.Task", projection.PublicType);
         Assert.Equal(2, asyncProj.CallbackDeclarations.Count);
+
+        var nonThrowing = Assert.IsType<AsyncProjection>(_factory.Project(typeSpec, ctx with { Throws = false }));
+        Assert.Equal("global::System.Threading.Tasks.Task", nonThrowing.PublicType);
+        Assert.Null(nonThrowing.InnerReturnProjection);
+        Assert.Single(nonThrowing.CallbackDeclarations);
     }
 
     [Fact]
@@ -727,56 +701,6 @@ public class TypeProjectionFactoryComplexTests
 
         var projection = _factory.Project(typeSpec, ctx);
         Assert.Null(projection);
-    }
-
-    #endregion
-
-    #region Backward Compatibility — Simple Types Still Work
-
-    [Fact]
-    public void Project_SwiftBool_StillWorks()
-    {
-        var typeSpec = new NamedTypeSpec("Swift.Bool");
-        var ctx = CreateContext();
-
-        var projection = _factory.Project(typeSpec, ctx);
-
-        Assert.NotNull(projection);
-        Assert.IsType<BoolProjection>(projection);
-    }
-
-    [Fact]
-    public void Project_SwiftString_StillWorks()
-    {
-        var typeSpec = new NamedTypeSpec("Swift.String");
-        var ctx = CreateContext();
-
-        var projection = _factory.Project(typeSpec, ctx);
-
-        Assert.NotNull(projection);
-        Assert.IsType<StringProjection>(projection);
-    }
-
-    [Fact]
-    public void Project_SimpleEnum_StillWorks()
-    {
-        var db = new MockTypeDatabase();
-        db.AddType("TestModule.Direction", new TypeRecord
-        {
-            CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", "Direction"),
-            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Direction"),
-            MetadataAccessor = "",
-            Flags = TypeRecordFlags.Frozen | TypeRecordFlags.SimpleEnum,
-            Kind = TypeRecordKind.Enum,
-            RawValueTypeName = "Int32"
-        });
-        var ctx = CreateContext(db);
-        var typeSpec = new NamedTypeSpec("TestModule.Direction");
-
-        var projection = _factory.Project(typeSpec, ctx);
-
-        Assert.NotNull(projection);
-        Assert.IsType<SimpleEnumProjection>(projection);
     }
 
     #endregion

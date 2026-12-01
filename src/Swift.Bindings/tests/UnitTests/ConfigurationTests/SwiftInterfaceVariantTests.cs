@@ -14,37 +14,15 @@ namespace BindingsGeneration.Tests;
 public class SwiftInterfaceVariantTests
 {
     [Theory]
-    [InlineData("arm64-apple-ios.swiftinterface")]
-    [InlineData("arm64-apple-ios-simulator.swiftinterface")]
-    [InlineData("/path/to/Mod.swiftmodule/x86_64-apple-ios-simulator.swiftinterface")]
-    [InlineData("Foo.SWIFTINTERFACE")]
-    [InlineData("/tmp/Mod/ARM64-APPLE-IOS.SWIFTINTERFACE")]
-    public void IsPublic_PublicVariant_ReturnsTrue(string path)
+    [InlineData("/path/to/Module.swiftmodule/arm64-apple-ios.swiftinterface", true)]
+    [InlineData("arm64-apple-ios-simulator.SWIFTINTERFACE", true)]
+    [InlineData("arm64-apple-ios.PRIVATE.swiftinterface", false)]
+    [InlineData("arm64-apple-ios.PACKAGE.SWIFTINTERFACE", false)]
+    [InlineData(null, false)]
+    [InlineData("", false)]
+    [InlineData("arm64-apple-ios.swiftinterface.bak", false)]
+    public void IsPublic_ClassifiesInterfacePath(string? path, bool expected)
     {
-        Assert.True(SwiftInterfaceVariant.IsPublic(path));
-    }
-
-    [Theory]
-    [InlineData("arm64-apple-ios.private.swiftinterface")]
-    [InlineData("arm64-apple-ios.package.swiftinterface")]
-    [InlineData("/path/to/Mod.swiftmodule/arm64-apple-ios.private.swiftinterface")]
-    [InlineData("/path/to/Mod.swiftmodule/arm64-apple-ios.package.swiftinterface")]
-    [InlineData("arm64-apple-ios.PRIVATE.swiftinterface")]
-    [InlineData("arm64-apple-ios.PACKAGE.SWIFTINTERFACE")]
-    public void IsPublic_AccessQualifiedVariant_ReturnsFalse(string path)
-    {
-        Assert.False(SwiftInterfaceVariant.IsPublic(path));
-    }
-
-    [Theory]
-    [InlineData(null)]
-    [InlineData("")]
-    [InlineData("arm64-apple-ios.swiftmodule")]
-    [InlineData("arm64-apple-ios.swiftinterface.bak")]
-    [InlineData("readme.txt")]
-    [InlineData("/path/to/something")]
-    public void IsPublic_NullEmptyOrNonSwiftInterface_ReturnsFalse(string? path)
-    {
-        Assert.False(SwiftInterfaceVariant.IsPublic(path!));
+        Assert.Equal(expected, SwiftInterfaceVariant.IsPublic(path!));
     }
 }

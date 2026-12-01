@@ -61,12 +61,6 @@ public class OriginallyDefinedInConformanceTests
         // fallback must recover it — this is the core of the fix.
         var protocolModuleQualified = DemangleProtocolModuleQualifiedName(ProtocolMangledName);
 
-        var classNode = CreateNode(
-            kind: "TypeDecl", declKind: "Class", name: "AnchorEntity",
-            moduleName: "RealityFoundation",
-            mangledName: "$s10RealityKit12AnchorEntityCN");
-        classNode.Conformances = new[] { CreateConformanceNode("HasAnchoring", ProtocolMangledName) };
-
         var reduction = new ProtocolConformanceDescriptorReduction
         {
             Symbol = OriginalModuleDescriptorSymbol,
@@ -75,10 +69,7 @@ public class OriginallyDefinedInConformanceTests
             Module = "RealityKit",
         };
 
-        using var fixture = CreateParserWithReductions(new IReduction[] { reduction }, classNode);
-        var result = fixture.Parser.ParseModule();
-
-        var entity = Assert.IsType<ClassDecl>(Assert.Single(result.ModuleDecl.Types));
+        var entity = ParseAnchorEntity("$s10RealityKit12AnchorEntityCN", [reduction]);
         Assert.Equal("AnchorEntity", entity.Name);
         Assert.Equal("RealityFoundation", entity.SwiftTypeName.Module);
 
@@ -95,12 +86,6 @@ public class OriginallyDefinedInConformanceTests
         // fallback never fires. Guards against the fix regressing the normal path.
         var protocolModuleQualified = DemangleProtocolModuleQualifiedName(ProtocolMangledName);
 
-        var classNode = CreateNode(
-            kind: "TypeDecl", declKind: "Class", name: "AnchorEntity",
-            moduleName: "RealityFoundation",
-            mangledName: "$s17RealityFoundation12AnchorEntityCN");
-        classNode.Conformances = new[] { CreateConformanceNode("HasAnchoring", ProtocolMangledName) };
-
         var reduction = new ProtocolConformanceDescriptorReduction
         {
             Symbol = CurrentModuleDescriptorSymbol,
@@ -109,10 +94,7 @@ public class OriginallyDefinedInConformanceTests
             Module = "RealityFoundation",
         };
 
-        using var fixture = CreateParserWithReductions(new IReduction[] { reduction }, classNode);
-        var result = fixture.Parser.ParseModule();
-
-        var entity = Assert.IsType<ClassDecl>(Assert.Single(result.ModuleDecl.Types));
+        var entity = ParseAnchorEntity("$s17RealityFoundation12AnchorEntityCN", [reduction]);
         var conformance = Assert.Single(entity.Conformances);
         Assert.Equal(CurrentModuleDescriptorSymbol, conformance.ProtocolConformanceDescriptor);
     }
@@ -125,16 +107,7 @@ public class OriginallyDefinedInConformanceTests
         // degrade gracefully: empty descriptor, conformance still carried, type not dropped.
         var protocolModuleQualified = DemangleProtocolModuleQualifiedName(ProtocolMangledName);
 
-        var classNode = CreateNode(
-            kind: "TypeDecl", declKind: "Class", name: "AnchorEntity",
-            moduleName: "RealityFoundation",
-            mangledName: "$s10RealityKit12AnchorEntityCN");
-        classNode.Conformances = new[] { CreateConformanceNode("HasAnchoring", ProtocolMangledName) };
-
-        using var fixture = CreateParserWithReductions(Array.Empty<IReduction>(), classNode);
-        var result = fixture.Parser.ParseModule();
-
-        var entity = Assert.IsType<ClassDecl>(Assert.Single(result.ModuleDecl.Types));
+        var entity = ParseAnchorEntity("$s10RealityKit12AnchorEntityCN", []);
         var conformance = Assert.Single(entity.Conformances);
         Assert.Equal(protocolModuleQualified, conformance.Protocol.ModuleQualifiedName);
         Assert.Equal(string.Empty, conformance.ProtocolConformanceDescriptor);
@@ -154,30 +127,11 @@ public class OriginallyDefinedInConformanceTests
         return SwiftTypeName.FromTypeSpec(spec).ModuleQualifiedName;
     }
 
-    private static Node CreateConformanceNode(string protocolName, string mangledName)
+    private static ClassDecl ParseAnchorEntity(string mangledName, IReduction[] reductions)
     {
-        return new Node
-        {
-            Kind = "Conformance",
-            DeclKind = "",
-            Name = protocolName,
-            MangledName = mangledName,
-            PrintedName = protocolName,
-            ModuleName = "RealityFoundation",
-            DeclAttributes = [],
-            @static = false,
-            IsInternal = false,
-            GenericSig = null,
-            sugared_genericSig = null,
-            throwing = false,
-            AccessorKind = null,
-            EnumRawTypeName = null,
-            paramValueOwnership = null,
-            hasDefaultArg = null,
-            Children = [],
-            Conformances = [],
-            Accessors = [],
-        };
+        var node = CreateNode(kind: "TypeDecl", declKind: "Class", name: "AnchorEntity", mangledName: mangledName);
+        node.Conformances = [CreateNode(kind: "Conformance", name: "HasAnchoring", mangledName: ProtocolMangledName)];
+        return Assert.IsType<ClassDecl>(Assert.Single(ParseModule(reductions, node).Types));
     }
 
     private static Node CreateNode(
@@ -211,30 +165,24 @@ public class OriginallyDefinedInConformanceTests
         };
     }
 
-    private static ParserFixture CreateParserWithReductions(IReduction[] reductions, params Node[] nodes)
+    private static ModuleDecl ParseModule(IReduction[] reductions, Node node)
     {
         var root = new ABIRootNode
         {
-            ABIRoot = new RootNode
-            {
-                Kind = "Root",
-                Name = "Root",
-                PrintedName = "Root",
-                Children = nodes,
-            },
+            ABIRoot = new RootNode { Kind = "Root", Name = "Root", PrintedName = "Root", Children = [node] }
         };
-
-        var filePath = Path.GetTempFileName();
-        File.WriteAllText(filePath, JsonConvert.SerializeObject(root));
-
-        var parser = new SwiftABIParser(
-            filePath,
-            new TypeDatabase(),
-            CreateDemanglingResults(reductions),
-            NullLogger<SwiftABIParser>.Instance,
-            SwiftInterfaceFacts.Empty);
-
-        return new ParserFixture(parser, filePath);
+        var path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, JsonConvert.SerializeObject(root));
+            var parser = new SwiftABIParser(path, new TypeDatabase(), CreateDemanglingResults(reductions),
+                NullLogger<SwiftABIParser>.Instance, SwiftInterfaceFacts.Empty);
+            return parser.ParseModule().ModuleDecl;
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     private static DemanglingResults CreateDemanglingResults(IReduction[] reductions)
@@ -246,24 +194,6 @@ public class OriginallyDefinedInConformanceTests
             modifiers: null)!;
 
         return (DemanglingResults)ctor.Invoke([reductions, null]);
-    }
-
-    private sealed class ParserFixture : IDisposable
-    {
-        public ParserFixture(SwiftABIParser parser, string filePath)
-        {
-            Parser = parser;
-            _filePath = filePath;
-        }
-
-        public SwiftABIParser Parser { get; }
-        private readonly string _filePath;
-
-        public void Dispose()
-        {
-            if (File.Exists(_filePath))
-                File.Delete(_filePath);
-        }
     }
 
     #endregion

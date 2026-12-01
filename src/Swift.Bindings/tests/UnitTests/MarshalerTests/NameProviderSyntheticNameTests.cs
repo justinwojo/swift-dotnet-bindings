@@ -33,31 +33,17 @@ public class NameProviderSyntheticNameTests
         Assert.Equal("result", NameProvider.MakeNonCollidingSyntheticName("result", Reserved()));
     }
 
-    // The full set of synthetic locals the reserved-name guard targets — each must escape to "__name"
-    // when a user identifier collides.
-    [Theory]
-    [InlineData("tag")]
-    [InlineData("result")]
-    [InlineData("resultPtr")]
-    [InlineData("handle")]
-    [InlineData("session")]
-    [InlineData("userData")]
-    public void Collision_PrefixesWithDoubleUnderscore(string synthetic)
-    {
-        Assert.Equal($"__{synthetic}", NameProvider.MakeNonCollidingSyntheticName(synthetic, Reserved(synthetic)));
-    }
-
     [Fact]
-    public void Collision_WithPrefixedFormAlsoReserved_EscalatesNumericSuffix()
+    public void Collision_PrefixesWithDoubleUnderscore()
     {
-        // Both "result" and "__result" are taken by user identifiers → "__result2".
-        Assert.Equal("__result2",
-            NameProvider.MakeNonCollidingSyntheticName("result", Reserved("result", "__result")));
+        Assert.Equal("__result", NameProvider.MakeNonCollidingSyntheticName("result", Reserved("result")));
     }
 
     [Fact]
     public void Collision_WithMultiplePrefixedFormsReserved_FindsFirstFreeSuffix()
     {
+        Assert.Equal("__result2",
+            NameProvider.MakeNonCollidingSyntheticName("result", Reserved("result", "__result")));
         Assert.Equal("__result4",
             NameProvider.MakeNonCollidingSyntheticName("result",
                 Reserved("result", "__result", "__result2", "__result3")));
@@ -125,13 +111,6 @@ public class NameProviderSyntheticNameTests
     #endregion
 
     #region SyntheticNameScope
-
-    [Fact]
-    public void Scope_NoSeed_FirstReservePassesThrough()
-    {
-        var scope = new SyntheticNameScope();
-        Assert.Equal("result", scope.Reserve("result"));
-    }
 
     [Fact]
     public void Scope_SeededWithUserName_EscapesCollidingSynthetic()

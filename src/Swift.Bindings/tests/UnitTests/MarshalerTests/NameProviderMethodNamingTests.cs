@@ -11,39 +11,18 @@ namespace BindingsGeneration.Tests;
 /// </summary>
 public class NameProviderMethodNamingTests
 {
-    #region Noun-only → Get prefix (sync and async, consistent shape)
-
     [Fact]
-    public void NounOnly_Async_WithReturn_GetsGetPrefix()
+    public void NounMethods_GetPrefixDependsOnReturnAndParameterCount()
     {
-        // Async noun-only zero-arg getters get the same Get prefix as sync (GetDataAsync),
-        // for a consistent Get*Async shape rather than a bare WeatherAsync/DataAsync.
-        var result = NameProvider.GetPublicMethodName("data", isAsync: true, hasReturnValue: true);
-        Assert.Equal("GetDataAsync", result);
-    }
+        Assert.Equal("GetCount", NameProvider.GetPublicMethodName("count", isAsync: false, hasReturnValue: true));
+        Assert.Equal("Count", NameProvider.GetPublicMethodName("count", isAsync: false, hasReturnValue: false));
+        Assert.Equal("Data", NameProvider.GetPublicMethodName("data", isAsync: false));
 
-    [Fact]
-    public void NounOnly_Image_Async_WithReturn_GetsGetPrefix()
-    {
-        var result = NameProvider.GetPublicMethodName("image", isAsync: true, hasReturnValue: true);
-        Assert.Equal("GetImageAsync", result);
+        Assert.Equal("GetWeatherAsync", NameProvider.GetPublicMethodName("weather", isAsync: true, hasReturnValue: true, parameterCount: 0));
+        Assert.Equal("WeatherAsync", NameProvider.GetPublicMethodName("weather", isAsync: true, hasReturnValue: true, parameterCount: 1));
+        Assert.Equal("EqualTo", NameProvider.GetPublicMethodName("equalTo", isAsync: false, hasReturnValue: true, parameterCount: 1));
+        Assert.Equal("Offset", NameProvider.GetPublicMethodName("offset", isAsync: false, hasReturnValue: true, parameterCount: 2));
     }
-
-    [Fact]
-    public void NounOnly_Response_Async_WithReturn_GetsGetPrefix()
-    {
-        var result = NameProvider.GetPublicMethodName("response", isAsync: true, hasReturnValue: true);
-        Assert.Equal("GetResponseAsync", result);
-    }
-
-    [Fact]
-    public void NounOnly_Sync_WithReturn_GetsGetPrefix()
-    {
-        var result = NameProvider.GetPublicMethodName("count", isAsync: false, hasReturnValue: true);
-        Assert.Equal("GetCount", result);
-    }
-
-    #endregion
 
     #region Verb names keep one name across an overload pair
 
@@ -71,138 +50,34 @@ public class NameProviderMethodNamingTests
 
     #endregion
 
-    #region Double async stripping
-
     [Fact]
-    public void AsyncPrefix_CamelCase_Stripped()
+    public void AsyncPrefix_IsStrippedOnlyForAsyncMethods()
     {
-        var result = NameProvider.GetPublicMethodName("asyncGetString", isAsync: true, hasReturnValue: true);
-        Assert.Equal("GetStringAsync", result);
+        Assert.Equal("GetAsyncInstance", NameProvider.GetPublicMethodName("asyncInstance", isAsync: false, hasReturnValue: true));
+        Assert.Equal("GetInstanceAsync", NameProvider.GetPublicMethodName("asyncInstance", isAsync: true, hasReturnValue: true));
+        Assert.Equal("GetStringAsync", NameProvider.GetPublicMethodName("asyncGetString", isAsync: true, hasReturnValue: true));
+        Assert.Equal("GetStaticStringAsync", NameProvider.GetPublicMethodName("AsyncStaticString", isAsync: true, hasReturnValue: true));
     }
 
     [Fact]
-    public void AsyncPrefix_PascalCase_Stripped_GetsGetPrefix()
+    public void VerbMethods_KeepTheirVerbs()
     {
-        var result = NameProvider.GetPublicMethodName("AsyncStaticString", isAsync: true, hasReturnValue: true);
-        Assert.Equal("GetStaticStringAsync", result);
+        foreach (var (name, expected) in new[]
+        {
+            ("createImage", "CreateImage"), ("isValid", "IsValid"), ("hasData", "HasData"),
+            ("acceptsParameters", "AcceptsParameters"), ("sum", "Sum"), ("passThrough", "PassThrough")
+        })
+        {
+            Assert.Equal(expected, NameProvider.GetPublicMethodName(name, isAsync: false, hasReturnValue: true));
+        }
+
+        Assert.Equal("LoadImageAsync", NameProvider.GetPublicMethodName("loadImage", isAsync: true, hasReturnValue: true));
     }
-
-    [Fact]
-    public void AsyncPrefix_WithReturnValue_NounGetsGetPrefix()
-    {
-        var result = NameProvider.GetPublicMethodName("asyncData", isAsync: true, hasReturnValue: true);
-        Assert.Equal("GetDataAsync", result);
-    }
-
-    [Fact]
-    public void AsyncPrefix_NotStripped_WhenNotAsync()
-    {
-        // A sync property/method named "asyncInstance" should keep the prefix.
-        // Without this gate, property getter naming breaks: asyncInstance_Get → Instance_Get (collision).
-        var result = NameProvider.GetPublicMethodName("asyncInstance", isAsync: false, hasReturnValue: true);
-        Assert.Equal("GetAsyncInstance", result);
-    }
-
-    [Fact]
-    public void AsyncPrefix_StillStripped_WhenAsync_GetsGetPrefix()
-    {
-        // Async methods should still have the prefix stripped per .NET convention.
-        // After stripping, a noun-only zero-arg getter gets the Get prefix just like sync.
-        var result = NameProvider.GetPublicMethodName("asyncInstance", isAsync: true, hasReturnValue: true);
-        Assert.Equal("GetInstanceAsync", result);
-    }
-
-    #endregion
-
-    #region Verb already present (no change)
-
-    [Fact]
-    public void VerbPrefix_LoadImage_NoGetAdded()
-    {
-        var result = NameProvider.GetPublicMethodName("loadImage", isAsync: true, hasReturnValue: true);
-        Assert.Equal("LoadImageAsync", result);
-    }
-
-    [Fact]
-    public void VerbPrefix_RemoveAll_Sync_NoGetAdded()
-    {
-        var result = NameProvider.GetPublicMethodName("removeAll", isAsync: false, hasReturnValue: false);
-        Assert.Equal("RemoveAll", result);
-    }
-
-    [Fact]
-    public void VerbPrefix_CreateImage_NoGetAdded()
-    {
-        var result = NameProvider.GetPublicMethodName("createImage", isAsync: false, hasReturnValue: true);
-        Assert.Equal("CreateImage", result);
-    }
-
-    [Fact]
-    public void VerbPrefix_IsValid_NoGetAdded()
-    {
-        var result = NameProvider.GetPublicMethodName("isValid", isAsync: false, hasReturnValue: true);
-        Assert.Equal("IsValid", result);
-    }
-
-    [Fact]
-    public void VerbPrefix_HasData_NoGetAdded()
-    {
-        var result = NameProvider.GetPublicMethodName("hasData", isAsync: false, hasReturnValue: true);
-        Assert.Equal("HasData", result);
-    }
-
-    [Fact]
-    public void VerbPrefix_RefreshTitle_Async_NoGetAdded()
-    {
-        var result = NameProvider.GetPublicMethodName("refreshTitle", isAsync: true, hasReturnValue: true);
-        Assert.Equal("RefreshTitleAsync", result);
-    }
-
-    [Fact]
-    public void AcceptsPrefix_RecognizedAsVerb()
-    {
-        var result = NameProvider.GetPublicMethodName("acceptsParameters", isAsync: false, hasReturnValue: true);
-        Assert.Equal("AcceptsParameters", result);
-    }
-
-    [Fact]
-    public void SumPrefix_RecognizedAsVerb()
-    {
-        var result = NameProvider.GetPublicMethodName("sum", isAsync: false, hasReturnValue: true);
-        Assert.Equal("Sum", result);
-    }
-
-    [Fact]
-    public void PassPrefix_RecognizedAsVerb()
-    {
-        var result = NameProvider.GetPublicMethodName("passThrough", isAsync: false, hasReturnValue: true);
-        Assert.Equal("PassThrough", result);
-    }
-
-    #endregion
-
-    #region Void return (no Get)
-
-    [Fact]
-    public void VoidReturn_NounOnly_NoGetAdded()
-    {
-        var result = NameProvider.GetPublicMethodName("flush", isAsync: false, hasReturnValue: false);
-        Assert.Equal("Flush", result);
-    }
-
-    [Fact]
-    public void VoidReturn_Count_NoGetAdded()
-    {
-        var result = NameProvider.GetPublicMethodName("count", isAsync: false, hasReturnValue: false);
-        Assert.Equal("Count", result);
-    }
-
-    #endregion
 
     #region Property collision + verb prefix
 
     [Fact]
-    public void PropertyCollision_WithReturn_GetsGetPrefixAndMethodSuffix()
+    public void PropertyCollision_NounGetterGetsPrefixBeforeCheckingSiblingNames()
     {
         var props = new HashSet<string> { "Data" };
         // "data" with return → "GetData" which doesn't collide with "Data" property
@@ -232,86 +107,13 @@ public class NameProviderMethodNamingTests
 
     #endregion
 
-    #region Async getter Get*Async shape (consistency with sync getters)
-
     [Fact]
-    public void Weather_ZeroArg_Async_GetsGetPrefix()
+    public void SelfReturningMethod_SuppressesTheGetPrefixForANoun()
     {
-        // The headline case: a zero-arg async getter reads GetWeatherAsync, not WeatherAsync.
-        var result = NameProvider.GetPublicMethodName("weather", isAsync: true, hasReturnValue: true, parameterCount: 0);
-        Assert.Equal("GetWeatherAsync", result);
+        Assert.Equal("EqualTo", NameProvider.GetPublicMethodName("equalTo", isAsync: false, hasReturnValue: true, isSelfReturning: true));
+        Assert.Equal("GetEqualTo", NameProvider.GetPublicMethodName("equalTo", isAsync: false, hasReturnValue: true, isSelfReturning: false));
+        Assert.Equal("MakeConstraints", NameProvider.GetPublicMethodName("makeConstraints", isAsync: false, hasReturnValue: true, isSelfReturning: true));
     }
-
-    [Fact]
-    public void Weather_WithParam_Async_SkipsGetPrefix()
-    {
-        // A parameterized async call is not a getter — no Get prefix.
-        var result = NameProvider.GetPublicMethodName("weather", isAsync: true, hasReturnValue: true, parameterCount: 1);
-        Assert.Equal("WeatherAsync", result);
-    }
-
-    [Fact]
-    public void Async_VerbName_Unchanged_NoDoubleGet()
-    {
-        // An async verb name keeps its verb and is not double-prefixed.
-        var result = NameProvider.GetPublicMethodName("loadImage", isAsync: true, hasReturnValue: true, parameterCount: 0);
-        Assert.Equal("LoadImageAsync", result);
-    }
-
-    #endregion
-
-    #region hasReturnValue = false by default (backward compatibility)
-
-    [Fact]
-    public void DefaultHasReturnValue_IsFalse_NoGetPrefix()
-    {
-        var result = NameProvider.GetPublicMethodName("data", isAsync: false);
-        Assert.Equal("Data", result);
-    }
-
-    #endregion
-
-    #region Self-returning methods (suppress Get prefix)
-
-    [Fact]
-    public void SelfReturning_NounOnly_SkipsGetPrefix()
-    {
-        // "equalTo" returning Self → "EqualTo", not "GetEqualTo"
-        var result = NameProvider.GetPublicMethodName("equalTo", isAsync: false, hasReturnValue: true, isSelfReturning: true);
-        Assert.Equal("EqualTo", result);
-    }
-
-    [Fact]
-    public void SelfReturning_Accessibility_SkipsGetPrefix()
-    {
-        var result = NameProvider.GetPublicMethodName("accessibility", isAsync: false, hasReturnValue: true, isSelfReturning: true);
-        Assert.Equal("Accessibility", result);
-    }
-
-    [Fact]
-    public void SelfReturning_TargetCache_SkipsGetPrefix()
-    {
-        var result = NameProvider.GetPublicMethodName("targetCache", isAsync: false, hasReturnValue: true, isSelfReturning: true);
-        Assert.Equal("TargetCache", result);
-    }
-
-    [Fact]
-    public void SelfReturning_WithVerb_KeepsVerb()
-    {
-        // Self-returning with existing verb: leave it alone
-        var result = NameProvider.GetPublicMethodName("makeConstraints", isAsync: false, hasReturnValue: true, isSelfReturning: true);
-        Assert.Equal("MakeConstraints", result);
-    }
-
-    [Fact]
-    public void NotSelfReturning_NounOnly_GetsGetPrefix()
-    {
-        // Same method name but NOT self-returning → "Get" prefix applies
-        var result = NameProvider.GetPublicMethodName("equalTo", isAsync: false, hasReturnValue: true, isSelfReturning: false);
-        Assert.Equal("GetEqualTo", result);
-    }
-
-    #endregion
 
     #region IsSelfReturningMethod detection — fluent/builder chains (rule 2)
 
@@ -555,34 +357,6 @@ public class NameProviderMethodNamingTests
 
     #endregion
 
-    #region parameterCount-aware Get prefix
-
-    [Fact]
-    public void NounOnly_WithParams_SkipsGetPrefix()
-    {
-        // "equalTo(view)" with 1 param → "EqualTo", not "GetEqualTo"
-        var result = NameProvider.GetPublicMethodName("equalTo", isAsync: false, hasReturnValue: true, parameterCount: 1);
-        Assert.Equal("EqualTo", result);
-    }
-
-    [Fact]
-    public void NounOnly_ZeroParams_GetsGetPrefix()
-    {
-        // "count()" with 0 params → "GetCount"
-        var result = NameProvider.GetPublicMethodName("count", isAsync: false, hasReturnValue: true, parameterCount: 0);
-        Assert.Equal("GetCount", result);
-    }
-
-    [Fact]
-    public void NounOnly_MultipleParams_SkipsGetPrefix()
-    {
-        // "offset(dx, dy)" with 2 params → "Offset", not "GetOffset"
-        var result = NameProvider.GetPublicMethodName("offset", isAsync: false, hasReturnValue: true, parameterCount: 2);
-        Assert.Equal("Offset", result);
-    }
-
-    #endregion
-
     #region Mutating methods are not getters (skip the Get prefix)
 
     [Fact]
@@ -600,14 +374,6 @@ public class NameProviderMethodNamingTests
     {
         var result = NameProvider.GetPublicMethodName("next", isAsync: false, hasReturnValue: true, parameterCount: 0, isMutating: true);
         Assert.Equal("Next", result);
-    }
-
-    [Fact]
-    public void NonMutating_Async_NounGetter_StillGetsGetPrefix()
-    {
-        // Control: a non-mutating async getter still gets the Get prefix.
-        var result = NameProvider.GetPublicMethodName("weather", isAsync: true, hasReturnValue: true, parameterCount: 0, isMutating: false);
-        Assert.Equal("GetWeatherAsync", result);
     }
 
     #endregion

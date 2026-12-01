@@ -50,26 +50,9 @@ public class EnumCasePayloadParserTests
         // simple Int32 enum. Without the fix this case carries zero associated values and the
         // enum reports HasAssociatedValueCases == false (the undersized-buffer crash shape).
         Assert.True(customCase.HasAssociatedValues);
-        Assert.NotEmpty(customCase.AssociatedValues);
+        // The parsed payload must be a real ClosureTypeSpec.
+        Assert.IsType<ClosureTypeSpec>(Assert.Single(customCase.AssociatedValues));
         Assert.True(enumDecl.HasAssociatedValueCases);
-    }
-
-    [Fact]
-    public void ParseModule_EnumCaseWithClosurePayload_PayloadIsClosureTypeSpec()
-    {
-        // The parseable closure printedName routes through CreateTypeSpec (not the catch-path
-        // placeholder), so the recorded payload is a real ClosureTypeSpec — proving the payload
-        // type is modelled, not merely counted.
-        var enumNode = BuildPayloadEnum(
-            BuildCaseWithPayload("custom", payloadKind: "TypeFunc",
-                payloadPrintedName: "(Swift.String, Swift.Int) -> Swift.String"));
-
-        using var fixture = CreateParserWithNodes(enumNode);
-        var result = fixture.Parser.ParseModule();
-
-        var enumDecl = Assert.IsType<EnumDecl>(result.ModuleDecl.Types.Single());
-        var payload = Assert.Single(Assert.Single(enumDecl.Cases).AssociatedValues);
-        Assert.IsType<ClosureTypeSpec>(payload);
     }
 
     [Fact]

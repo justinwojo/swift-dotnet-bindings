@@ -18,22 +18,15 @@ public class IndirectResultDecompositionTests
     #region IsCdeclNonSetterWrapper Tests
 
     [Fact]
-    public void IsCdeclNonSetterWrapper_CdeclProperty_ReturnsTrue()
-    {
-        // UsesCdeclPropertyWrapper=true, method name doesn't end with "_Set"
-        var env = CreateMethodEnv(returnType: new NamedTypeSpec("Swift.Int"));
-        env.MethodDecl.UsesCdeclPropertyWrapper = true;
-        env.MethodDecl.Name = "myProperty_Get";
-        Assert.True(MarshallingHelpers.IsCdeclNonSetterWrapper(env));
-    }
-
-    [Fact]
     public void IsCdeclNonSetterWrapper_CdeclMethod_ReturnsTrue()
     {
         // UsesCdeclMethodWrapper=true
         var env = CreateMethodEnv(returnType: new NamedTypeSpec("Swift.Int"));
         env.MethodDecl.UsesCdeclMethodWrapper = true;
         Assert.True(MarshallingHelpers.IsCdeclNonSetterWrapper(env));
+
+        env.MethodDecl.UsesCdeclMethodWrapper = false;
+        Assert.False(MarshallingHelpers.IsCdeclNonSetterWrapper(env), "The same declaration with no Cdecl wrapper");
     }
 
     [Fact]
@@ -44,16 +37,9 @@ public class IndirectResultDecompositionTests
         env.MethodDecl.UsesCdeclPropertyWrapper = true;
         env.MethodDecl.Name = "myProperty_Set";
         Assert.False(MarshallingHelpers.IsCdeclNonSetterWrapper(env));
-    }
 
-    [Fact]
-    public void IsCdeclNonSetterWrapper_NoCdecl_ReturnsFalse()
-    {
-        // Neither UsesCdeclPropertyWrapper nor UsesCdeclMethodWrapper is true
-        var env = CreateMethodEnv(returnType: new NamedTypeSpec("Swift.Int"));
-        Assert.False(env.MethodDecl.UsesCdeclPropertyWrapper);
-        Assert.False(env.MethodDecl.UsesCdeclMethodWrapper);
-        Assert.False(MarshallingHelpers.IsCdeclNonSetterWrapper(env));
+        env.MethodDecl.Name = "myProperty_Get";
+        Assert.True(MarshallingHelpers.IsCdeclNonSetterWrapper(env), "The getter is a Cdecl non-setter wrapper");
     }
 
     #endregion
@@ -158,14 +144,6 @@ public class IndirectResultDecompositionTests
 
     #region DynamicSelf Tests
 
-    [Fact]
-    public void IsTypeInherentlyIndirect_DynamicSelfOfClass_ReturnsFalse()
-    {
-        // A class member's Self is one class reference, returned directly in x0.
-        var env = CreateMethodEnv(returnType: new NamedTypeSpec("Self"), parentDecl: CreateClassParent());
-        Assert.False(MarshallingHelpers.IsTypeInherentlyIndirect(env));
-    }
-
     [Theory]
     [InlineData(false)] // the library's own entry point or dispatch thunk
     [InlineData(true)]  // a generated @_silgen_name shim (trimmed default-argument overload)
@@ -174,7 +152,8 @@ public class IndirectResultDecompositionTests
         var env = CreateMethodEnv(returnType: new NamedTypeSpec("Self"), parentDecl: CreateClassParent());
         env.MethodDecl.UsesWrapperLibrary = viaGeneratedShim;
         Assert.False(env.MethodDecl.UsesCdeclMethodWrapper);
-        Assert.False(MarshallingHelpers.MethodRequiresIndirectResult(env));
+        Assert.False(MarshallingHelpers.IsTypeInherentlyIndirect(env), "Class Self is one class reference");
+        Assert.False(MarshallingHelpers.MethodRequiresIndirectResult(env), "Swift-convention class Self returns directly");
     }
 
     [Fact]

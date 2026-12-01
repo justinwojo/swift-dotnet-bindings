@@ -81,23 +81,19 @@ public class CrossModuleFactResolverTests
     // ---- Fact kind 2: metadata accessor (reverse-supply order) -------------------------------
 
     [Fact]
-    public void MetadataAccessor_LegacyWithoutDependency_Throws_Red()
+    public void MetadataAccessor_IndexRecoversRealSymbolOnLegacyMiss()
     {
+        // GREEN: the composite recovers the dependency's REAL accessor symbol from the preloaded
+        // index instead of throwing — order-independent, and a recovery (not a synthesized {mangled}Ma).
         // RED baseline: the foreign accessor is absent from the current TBD and the type is not
         // registered, so the legacy terminal throws — the loss that kills the enclosing TypeDecl.
         var legacy = new LegacyCrossModuleFactResolver(new TypeDatabase(), EmptyTbd());
         Assert.False(legacy.TryGetMetadataAccessor(ForeignType(), out _));
         Assert.Throws<Exception>(() => legacy.GetMetadataAccessor(ForeignType()));
-    }
 
-    [Fact]
-    public void MetadataAccessor_CompositeRecoversRealSymbolFromIndex_Green()
-    {
-        // GREEN: the composite recovers the dependency's REAL accessor symbol from the preloaded
-        // index instead of throwing — order-independent, and a recovery (not a synthesized {mangled}Ma).
         var composite = new IndexBackedCrossModuleFactResolver(
             IndexOfDependencyModule(),
-            new LegacyCrossModuleFactResolver(new TypeDatabase(), EmptyTbd()));
+            legacy);
         Assert.Equal(ForeignAccessorSymbol, composite.GetMetadataAccessor(ForeignType()));
     }
 
@@ -150,21 +146,17 @@ public class CrossModuleFactResolverTests
     // ---- Fact kind 3: protocol conformance descriptor (reverse-supply order) -----------------
 
     [Fact]
-    public void Conformance_LegacyWithoutDependency_ReturnsFalse_Red()
+    public void Conformance_IndexRecoversDescriptorOnLegacyMiss()
     {
+        // GREEN: the composite recovers the descriptor from the preloaded graph-wide index.
         // RED baseline: the descriptor lives in the dependency's TBD, absent here, so legacy
         // returns false and the caller emits an empty descriptor (a dropped witness).
         var legacy = new LegacyCrossModuleFactResolver(new TypeDatabase(), EmptyTbd());
         Assert.False(legacy.TryGetProtocolConformanceDescriptor(ForeignType(), ProtocolType(), out _));
-    }
 
-    [Fact]
-    public void Conformance_CompositeRecoversDescriptorFromIndex_Green()
-    {
-        // GREEN: the composite recovers the descriptor from the preloaded graph-wide index.
         var composite = new IndexBackedCrossModuleFactResolver(
             IndexOfDependencyModule(),
-            new LegacyCrossModuleFactResolver(new TypeDatabase(), EmptyTbd()));
+            legacy);
 
         Assert.True(composite.TryGetProtocolConformanceDescriptor(ForeignType(), ProtocolType(), out var symbol));
         Assert.Equal(ConformanceDescriptorSymbol, symbol);

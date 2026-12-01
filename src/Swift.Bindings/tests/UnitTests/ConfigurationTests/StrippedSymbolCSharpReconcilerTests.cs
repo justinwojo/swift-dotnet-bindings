@@ -33,83 +33,44 @@ namespace BindingsGeneration.Tests
     public class ReconcilerPInvokeDetectionTests
     {
         [Fact]
-        public void Process_StrippedPInvoke_RemovesPInvokeDeclaration()
+        public void Process_MixedTrampolines_StripsWrappersWithoutReportingPrivateMembers()
         {
-            // The P/Invoke is a private trampoline with no public caller, so it
-            // disappears from the file but contributes nothing to the public-API
-            // skip count — the reconciler only records public surface that vanished.
-            var input =
-                "namespace Test {\n" +
-                "public partial class Foo {\n" +
-                "    [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]\n" +
-                "    [LibraryImport(\"SwiftBindings\", EntryPoint = \"SBW_broken_method\")]\n" +
-                "    private static partial void PInvoke_broken_ABC123(IntPtr ptr);\n" +
-                "}\n" +
-                "}\n";
-            var stripped = new HashSet<string> { "SBW_broken_method" };
-            var result = StrippedSymbolCSharpReconciler.Process(input, stripped);
-            Assert.DoesNotContain("PInvoke_broken_ABC123", result.Content);
-            Assert.DoesNotContain("SBW_broken_method", result.Content);
-            Assert.Equal(0, result.StrippedMemberCount);
-        }
+            var input = """
+                public partial class Holder
+                {
+                    [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]
+                    [LibraryImport("SwiftBindings", EntryPoint = "SBW_broken_method")]
+                    private static partial void PInvoke_broken(IntPtr ptr);
+                    [global::System.Runtime.InteropServices.LibraryImport("SwiftBindings", EntryPoint = "SBW_eq_broken")]
+                    internal static partial int PInvoke_eq(IntPtr a, IntPtr b);
+                    [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]
+                    [LibraryImport("SwiftBindings", EntryPoint = "SBW_GetMetadata_broken")]
+                    internal static partial TypeMetadata PInvoke_getMetadata(TypeMetadataRequest req);
+                    [LibraryImport("SwiftBindingsSampleLib", EntryPoint = "$s22SwiftBindingsSampleLib_call")]
+                    private static partial int PInvoke_native(IntPtr ptr);
+                    [LibraryImport("SwiftBindings", EntryPoint = "SBW_Free_TestLib")]
+                    private static partial void SBW_Free(IntPtr ptr);
+                }
+                """;
+            var stripped = new HashSet<string>
+            {
+                "SBW_broken_method", "SBW_eq_broken", "SBW_GetMetadata_broken",
+                "$s22SwiftBindingsSampleLib_call", "SBW_Free_TestLib",
+            };
 
-        [Fact]
-        public void Process_FullyQualifiedAttribute_DetectsCorrectly()
-        {
-            // Trampoline-only stripping: detection works regardless of attribute form
-            // (fully qualified or not), but with no public caller there is no public
-            // API surface to record, so StrippedMemberCount remains 0.
-            var input =
-                "public partial class Foo {\n" +
-                "    [global::System.Runtime.InteropServices.LibraryImport(\"SwiftBindings\", EntryPoint = \"SBW_eq_broken\")]\n" +
-                "    internal static partial int PInvoke_eq_DEADBEEF(IntPtr a, IntPtr b);\n" +
-                "}\n";
-            var stripped = new HashSet<string> { "SBW_eq_broken" };
             var result = StrippedSymbolCSharpReconciler.Process(input, stripped);
-            Assert.DoesNotContain("PInvoke_eq_DEADBEEF", result.Content);
-            Assert.Equal(0, result.StrippedMemberCount);
-        }
 
-        [Fact]
-        public void Process_NativeLibraryPInvoke_NotAffected()
-        {
-            var input =
-                "public partial class Foo {\n" +
-                "    [LibraryImport(\"SwiftBindingsTestLib\", EntryPoint = \"$s20SwiftBindingsTestLib_mangled\")]\n" +
-                "    private static partial int PInvoke_native_123(IntPtr ptr);\n" +
-                "}\n";
-            var stripped = new HashSet<string> { "$s20SwiftBindingsTestLib_mangled" };
-            var result = StrippedSymbolCSharpReconciler.Process(input, stripped);
-            Assert.Contains("PInvoke_native_123", result.Content);
-            Assert.Equal(0, result.StrippedMemberCount);
-        }
-
-        [Fact]
-        public void Process_SBWFree_NeverStripped()
-        {
-            var input =
-                "public partial class Foo {\n" +
-                "    [LibraryImport(\"SwiftBindings\", EntryPoint = \"SBW_Free_TestLib\")]\n" +
-                "    private static partial void SBW_Free(IntPtr ptr);\n" +
-                "}\n";
-            var stripped = new HashSet<string> { "SBW_Free_TestLib" };
-            var result = StrippedSymbolCSharpReconciler.Process(input, stripped);
-            Assert.Contains("SBW_Free", result.Content);
-            Assert.Equal(0, result.StrippedMemberCount);
-        }
-
-        [Fact]
-        public void Process_InternalVisibility_DetectsCorrectly()
-        {
-            var input =
-                "public partial class Foo {\n" +
-                "    [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]\n" +
-                "    [LibraryImport(\"SwiftBindings\", EntryPoint = \"SBW_GetMetadata_broken\")]\n" +
-                "    internal static partial TypeMetadata PInvoke_getMetadata(TypeMetadataRequest req);\n" +
-                "}\n";
-            var stripped = new HashSet<string> { "SBW_GetMetadata_broken" };
-            var result = StrippedSymbolCSharpReconciler.Process(input, stripped);
-            Assert.DoesNotContain("PInvoke_getMetadata", result.Content);
+            foreach (var absent in new[]
+            {
+                "PInvoke_broken", "PInvoke_eq", "PInvoke_getMetadata", "UnmanagedCallConv",
+                "SBW_broken_method", "SBW_eq_broken", "SBW_GetMetadata_broken",
+            })
+                Assert.DoesNotContain(absent, result.Content);
+            foreach (var present in new[] { "PInvoke_native", "$s22SwiftBindingsSampleLib_call", "SBW_Free(IntPtr", "SBW_Free_TestLib" })
+                Assert.Contains(present, result.Content);
+            Assert.True(result.ContentChanged);
+            Assert.Empty(result.StrippedMembers);
+            ReconciledSyntax.AssertParses(result.Content);
         }
     }
 
@@ -120,101 +81,98 @@ namespace BindingsGeneration.Tests
     public class ReconcilerConstructorStrippingTests
     {
         [Fact]
-        public void Process_ConstructorCallingStrippedPInvoke_Removed()
+        public void Process_MixedCascade_ReportsExactPublicMembersAndKeepsUnrelatedCallers()
         {
-            // Acceptance bar: a stripped wrapper symbol that takes out a public
-            // constructor must produce a SkippedItem keyed on the constructor
-            // (name = type name, kind = Method) — *not* on the internal P/Invoke
-            // trampoline. The trampoline disappears too, but it's implementation
-            // noise; the public report should describe what the consumer lost.
-            var input =
-                "public partial class MyClass {\n" +
-                "    [LibraryImport(\"SwiftBindings\", EntryPoint = \"SBW_init_broken\")]\n" +
-                "    private static partial void PInvoke_init_ABC123(IntPtr resultPtr, int value);\n" +
-                "\n" +
-                "    public MyClass(int value)\n" +
-                "    {\n" +
-                "        unsafe\n" +
-                "        {\n" +
-                "            PInvoke_init_ABC123(resultPtr, value);\n" +
-                "        }\n" +
-                "    }\n" +
-                "}\n";
-            var stripped = new HashSet<string> { "SBW_init_broken" };
-            var result = StrippedSymbolCSharpReconciler.Process(input, stripped);
-            Assert.DoesNotContain("PInvoke_init_ABC123", result.Content);
-            Assert.DoesNotContain("public MyClass(int value)", result.Content);
-            Assert.Equal(1, result.StrippedMemberCount);
-            var member = Assert.Single(result.StrippedMembers);
-            Assert.Equal("MyClass", member.Name);
-            Assert.Equal(BindingItemKind.Method, member.Kind);
-            Assert.Equal(IdentityConfidence.Heuristic, member.Confidence);
-            Assert.DoesNotContain(result.StrippedMembers, m => m.Name.StartsWith("PInvoke_", System.StringComparison.Ordinal));
-        }
+            var input = """
+                public partial class Holder : ISwiftObject
+                {
+                    [LibraryImport("SwiftBindings", EntryPoint = "SBW_init_broken")]
+                    private static partial void PInvoke_init(IntPtr resultPtr, int value);
+                    [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]
+                    [LibraryImport("SwiftBindings", EntryPoint = "SBW_static_broken")]
+                    private static partial void PInvoke_static(IntPtr ptr, int arg);
+                    [LibraryImport("SwiftBindings", EntryPoint = "SBW_virtual_broken")]
+                    private static partial void PInvoke_virtual(IntPtr ptr, int arg);
+                    [LibraryImport("SwiftBindings", EntryPoint = "SBW_Get_value_broken")]
+                    private static partial int PInvoke_value_Get(IntPtr self);
+                    [LibraryImport("SwiftBindings", EntryPoint = "SBW_live")]
+                    private static partial void PInvoke_live(IntPtr ptr);
 
-        [Fact]
-        public void Process_PropertyHelperStripped_RecordsPublicProperty()
-        {
-            // Acceptance bar: when a property helper (private trampoline) is
-            // stripped in Step B and its public property forwarder follows in
-            // Step C, the report records the property — not the helper, not the
-            // P/Invoke. Helpers are filtered by the public-only Add gate.
-            var input =
-                "public partial class MyClass : ISwiftObject {\n" +
-                "    [LibraryImport(\"SwiftBindings\", EntryPoint = \"SBW_Get_value_broken\")]\n" +
-                "    private static partial void PInvoke_value_Get_AAA(IntPtr resultPtr, IntPtr self);\n" +
-                "\n" +
-                "    private int Value_Get()\n" +
-                "    {\n" +
-                "        PInvoke_value_Get_AAA(resultPtr, selfPtr);\n" +
-                "        return result;\n" +
-                "    }\n" +
-                "\n" +
-                "    public int Value\n" +
-                "    {\n" +
-                "        get => Value_Get();\n" +
-                "    }\n" +
-                "}\n";
-            var stripped = new HashSet<string> { "SBW_Get_value_broken" };
-            var result = StrippedSymbolCSharpReconciler.Process(input, stripped);
-            Assert.DoesNotContain("PInvoke_value_Get_AAA", result.Content);
-            Assert.DoesNotContain("Value_Get", result.Content);
-            Assert.DoesNotContain("public int Value", result.Content);
-            Assert.Equal(1, result.StrippedMemberCount);
-            var member = Assert.Single(result.StrippedMembers);
-            Assert.Equal("Value", member.Name);
-            Assert.Equal(BindingItemKind.Property, member.Kind);
-        }
+                    public Holder(int value)
+                    {
+                        unsafe
+                        {
+                            PInvoke_init(resultPtr, value);
+                        }
+                    }
 
-        [Fact]
-        public void Process_CascadeWithTwoPublicMembers_RecordsBoth()
-        {
-            // Acceptance bar: a cascade that takes out two distinct public
-            // members must increment SkippedMembers by two. Independent
-            // constructor and method, two stripped wrapper symbols.
-            var input =
-                "public partial class MyClass {\n" +
-                "    [LibraryImport(\"SwiftBindings\", EntryPoint = \"SBW_init_broken\")]\n" +
-                "    private static partial void PInvoke_init_AAA(IntPtr resultPtr, int value);\n" +
-                "    [LibraryImport(\"SwiftBindings\", EntryPoint = \"SBW_doStuff_broken\")]\n" +
-                "    private static partial void PInvoke_doStuff_BBB(IntPtr ptr, int arg);\n" +
-                "\n" +
-                "    public MyClass(int value)\n" +
-                "    {\n" +
-                "        PInvoke_init_AAA(resultPtr, value);\n" +
-                "    }\n" +
-                "\n" +
-                "    public static string DoStuff(int arg)\n" +
-                "    {\n" +
-                "        PInvoke_doStuff_BBB(resultPtr, arg);\n" +
-                "        return result;\n" +
-                "    }\n" +
-                "}\n";
-            var stripped = new HashSet<string> { "SBW_init_broken", "SBW_doStuff_broken" };
+                    [global::Swift.UnsupportedSwiftType("fallback", "any Proto")]
+                    /// <summary>
+                    /// Description of the stripped member.
+                    /// </summary>
+                    public static string StaticCall(int arg)
+                    {
+                        unsafe
+                        {
+                            PInvoke_static(resultPtr, arg);
+                            return result;
+                        }
+                    }
+
+                    public virtual string VirtualCall(int arg)
+                    {
+                        PInvoke_virtual(resultPtr, arg);
+                        return result;
+                    }
+
+                    private int Value_Get()
+                    {
+                        unsafe
+                        {
+                            return PInvoke_value_Get(selfPtr);
+                        }
+                    }
+
+                    public int Value
+                    {
+                        get => Value_Get();
+                    }
+
+                    public void LiveCall()
+                    {
+                        PInvoke_live(ptr);
+                    }
+                }
+                """;
+            var stripped = new HashSet<string>
+            {
+                "SBW_init_broken", "SBW_static_broken", "SBW_virtual_broken", "SBW_Get_value_broken",
+            };
+
             var result = StrippedSymbolCSharpReconciler.Process(input, stripped);
-            Assert.Equal(2, result.StrippedMemberCount);
-            Assert.Contains(result.StrippedMembers, m => m.Name == "MyClass" && m.Kind == BindingItemKind.Method);
-            Assert.Contains(result.StrippedMembers, m => m.Name == "DoStuff" && m.Kind == BindingItemKind.Method);
+
+            foreach (var absent in new[]
+            {
+                "PInvoke_init", "public Holder(int value)", "PInvoke_static", "StaticCall", "UnsupportedSwiftType",
+                "Description of the stripped member", "PInvoke_virtual", "VirtualCall", "PInvoke_value_Get",
+                "Value_Get", "public int Value",
+            })
+                Assert.DoesNotContain(absent, result.Content);
+            Assert.Contains("EntryPoint = \"SBW_live\"", result.Content);
+            Assert.Contains("public void LiveCall()", result.Content);
+            Assert.Contains("PInvoke_live(ptr);", result.Content);
+            Assert.Equal(
+                new[]
+                {
+                    ("Holder", BindingItemKind.Method), ("StaticCall", BindingItemKind.Method),
+                    ("Value", BindingItemKind.Property), ("VirtualCall", BindingItemKind.Method),
+                },
+                result.StrippedMembers.OrderBy(member => member.Name, StringComparer.Ordinal)
+                    .Select(member => (member.Name, member.Kind)));
+            Assert.All(result.StrippedMembers, member => Assert.Equal("Holder", member.ContainingType));
+            Assert.Equal(IdentityConfidence.Heuristic,
+                Assert.Single(result.StrippedMembers, member => member.Name == "Holder").Confidence);
+            ReconciledSyntax.AssertParses(result.Content);
         }
     }
 
@@ -225,55 +183,7 @@ namespace BindingsGeneration.Tests
     public class ReconcilerMethodStrippingTests
     {
         [Fact]
-        public void Process_StaticMethodCallingStrippedPInvoke_Removed()
-        {
-            // Non-virtual static methods are safe to strip
-            var input =
-                "public partial class MyClass {\n" +
-                "    [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]\n" +
-                "    [LibraryImport(\"SwiftBindings\", EntryPoint = \"SBW_doStuff_broken\")]\n" +
-                "    private static partial void PInvoke_doStuff_DEF456(IntPtr ptr, int arg);\n" +
-                "\n" +
-                "    public static string DoStuff(int arg)\n" +
-                "    {\n" +
-                "        unsafe\n" +
-                "        {\n" +
-                "            PInvoke_doStuff_DEF456(resultPtr, arg);\n" +
-                "            return result;\n" +
-                "        }\n" +
-                "    }\n" +
-                "}\n";
-            var stripped = new HashSet<string> { "SBW_doStuff_broken" };
-            var result = StrippedSymbolCSharpReconciler.Process(input, stripped);
-            Assert.DoesNotContain("PInvoke_doStuff_DEF456", result.Content);
-            Assert.DoesNotContain("DoStuff", result.Content);
-        }
-
-        [Fact]
-        public void Process_VirtualMethodNotInInterface_Stripped()
-        {
-            // Virtual methods that don't implement any interface CAN be stripped
-            var input =
-                "public partial class MyClass {\n" +
-                "    [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]\n" +
-                "    [LibraryImport(\"SwiftBindings\", EntryPoint = \"SBW_doStuff_broken\")]\n" +
-                "    private static partial void PInvoke_doStuff_DEF456(IntPtr ptr, int arg);\n" +
-                "\n" +
-                "    public virtual string DoStuff(int arg)\n" +
-                "    {\n" +
-                "        PInvoke_doStuff_DEF456(resultPtr, arg);\n" +
-                "        return result;\n" +
-                "    }\n" +
-                "}\n";
-            var stripped = new HashSet<string> { "SBW_doStuff_broken" };
-            var result = StrippedSymbolCSharpReconciler.Process(input, stripped);
-            Assert.DoesNotContain("PInvoke_doStuff_DEF456", result.Content);
-            Assert.DoesNotContain("DoStuff", result.Content);
-            Assert.Equal(1, result.StrippedMemberCount);
-        }
-
-        [Fact]
-        public void Process_InterfaceMethodCallingStrippedPInvoke_BecomesThrowingStub()
+        public void Process_InterfaceMethodCallingStrippedPInvoke_ReportsAndThrowsForMissingMember()
         {
             // A member implementing an interface cannot be deleted (CS0535), but keeping its
             // P/Invoke alive after the wrapper symbol was stripped ships a dead native call that
@@ -296,11 +206,16 @@ namespace BindingsGeneration.Tests
             var result = StrippedSymbolCSharpReconciler.Process(input, stripped);
 
             // The conformance still compiles: the member is still declared.
-            Assert.Contains("DidReceive", result.Content);
+            Assert.Contains("public virtual void DidReceive(ServerEvent @event)", result.Content);
             // But the dead native call is gone, replaced by a loud, attributable throw.
             Assert.DoesNotContain("PInvoke_didReceive_AAA", result.Content);
             Assert.Contains("SwiftBindingUnavailableException", result.Content);
+            Assert.Contains("WebSocketServer.DidReceive\"", result.Content);
             Assert.Contains("SBW_didReceive_broken", result.Content);
+            Assert.DoesNotContain("EntryPoint = \"SBW_didReceive_broken\"", result.Content);
+            var reported = Assert.Single(result.StrippedMembers);
+            Assert.Equal(("DidReceive", "WebSocketServer", BindingItemKind.Method),
+                (reported.Name, reported.ContainingType, reported.Kind));
             ReconciledSyntax.AssertParses(result.Content);
         }
 
@@ -335,39 +250,15 @@ namespace BindingsGeneration.Tests
             // The property and its forwarding accessor are untouched — conformance holds.
             Assert.Contains("public virtual string ModeName", result.Content);
             Assert.Contains("get => ModeName_Get();", result.Content);
-            Assert.Contains("ModeName_Get", result.Content);
-            // The helper no longer calls into a wrapper symbol that does not exist.
+            Assert.Contains("private string ModeName_Get()", result.Content);
             Assert.DoesNotContain("PInvoke_modeName_Get_BBB", result.Content);
             Assert.Contains("SwiftBindingUnavailableException", result.Content);
+            Assert.Contains("SimpleMode.ModeName\"", result.Content);
+            Assert.DoesNotContain("SimpleMode.ModeName_Get\"", result.Content);
+            var reported = Assert.Single(result.StrippedMembers);
+            Assert.Equal(("ModeName", "SimpleMode", BindingItemKind.Property),
+                (reported.Name, reported.ContainingType, reported.Kind));
             ReconciledSyntax.AssertParses(result.Content);
-        }
-
-        [Fact]
-        public void Process_InterfaceExemption_LeavesNoPInvokeForAStrippedSymbol()
-        {
-            // The load-bearing invariant for the whole reconciler: whatever survives, it must
-            // never be a declaration bound to a symbol the wrapper compile stripped.
-            var input =
-                "public interface IConnectionDelegate {\n" +
-                "    void DidReceive(ServerEvent @event);\n" +
-                "}\n" +
-                "public partial class WebSocketServer : ISwiftObject, IConnectionDelegate {\n" +
-                "    [LibraryImport(\"SwiftBindings\", EntryPoint = \"SBW_didReceive_broken\")]\n" +
-                "    private static partial void PInvoke_didReceive_AAA(IntPtr evt, IntPtr self);\n" +
-                "\n" +
-                "    public virtual void DidReceive(ServerEvent @event)\n" +
-                "    {\n" +
-                "        PInvoke_didReceive_AAA(@event.Handle, selfPtr);\n" +
-                "    }\n" +
-                "}\n";
-            var stripped = new HashSet<string> { "SBW_didReceive_broken" };
-            var result = StrippedSymbolCSharpReconciler.Process(input, stripped);
-
-            foreach (var line in result.Content.Split('\n'))
-            {
-                if (line.Contains("EntryPoint"))
-                    Assert.DoesNotContain("SBW_didReceive_broken", line);
-            }
         }
 
         [Fact]
@@ -417,66 +308,14 @@ namespace BindingsGeneration.Tests
             var stripped = new HashSet<string> { "SBW_count_broken" };
             var result = StrippedSymbolCSharpReconciler.Process(input, stripped);
 
-            Assert.Contains("Count", result.Content);
+            Assert.Contains("public virtual int Count", result.Content);
             Assert.DoesNotContain("PInvoke_count_DDD", result.Content);
-            Assert.Contains("SwiftBindingUnavailableException", result.Content);
-            // Both accessors must remain declared or the property no longer satisfies ICounter.
-            Assert.Contains("get", result.Content);
-            Assert.Contains("set", result.Content);
+            Assert.Contains("get => throw new global::Swift.Runtime.SwiftBindingUnavailableException(\"Counter.Count\"", result.Content);
+            Assert.Contains("set => throw new global::Swift.Runtime.SwiftBindingUnavailableException(\"Counter.Count\"", result.Content);
+            var reported = Assert.Single(result.StrippedMembers);
+            Assert.Equal(("Count", "Counter", BindingItemKind.Property),
+                (reported.Name, reported.ContainingType, reported.Kind));
             ReconciledSyntax.AssertParses(result.Content);
-        }
-
-        [Fact]
-        public void Process_MethodStub_IsReportedAsCoGatedMember()
-        {
-            // A stub is a degradation, not a silent survival: the thrown exception tells the
-            // consumer to consult the binding report, so a stubbed member absent from that
-            // report would make the exception message false.
-            var input =
-                "public interface IConnectionDelegate {\n" +
-                "    void DidReceive(ServerEvent @event);\n" +
-                "}\n" +
-                "public partial class WebSocketServer : ISwiftObject, IConnectionDelegate {\n" +
-                "    [LibraryImport(\"SwiftBindings\", EntryPoint = \"SBW_didReceive_broken\")]\n" +
-                "    private static partial void PInvoke_didReceive_AAA(IntPtr evt, IntPtr self);\n" +
-                "\n" +
-                "    public virtual void DidReceive(ServerEvent @event)\n" +
-                "    {\n" +
-                "        PInvoke_didReceive_AAA(@event.Handle, selfPtr);\n" +
-                "    }\n" +
-                "}\n";
-            var stripped = new HashSet<string> { "SBW_didReceive_broken" };
-            var result = StrippedSymbolCSharpReconciler.Process(input, stripped);
-
-            var reported = Assert.Single(result.StrippedMembers);
-            Assert.Equal("DidReceive", reported.Name);
-            Assert.Equal("WebSocketServer", reported.ContainingType);
-            Assert.Equal(BindingItemKind.Method, reported.Kind);
-        }
-
-        [Fact]
-        public void Process_PropertyStub_IsReportedAsProperty()
-        {
-            var input =
-                "public interface ICounter {\n" +
-                "    int Count { get; set; }\n" +
-                "}\n" +
-                "public partial class Counter : ISwiftObject, ICounter {\n" +
-                "    [LibraryImport(\"SwiftBindings\", EntryPoint = \"SBW_count_broken\")]\n" +
-                "    private static partial int PInvoke_count_DDD(IntPtr self);\n" +
-                "\n" +
-                "    public virtual int Count\n" +
-                "    {\n" +
-                "        get { return PInvoke_count_DDD(selfPtr); }\n" +
-                "        set { PInvoke_count_DDD(selfPtr); }\n" +
-                "    }\n" +
-                "}\n";
-            var stripped = new HashSet<string> { "SBW_count_broken" };
-            var result = StrippedSymbolCSharpReconciler.Process(input, stripped);
-
-            var reported = Assert.Single(result.StrippedMembers);
-            Assert.Equal("Count", reported.Name);
-            Assert.Equal(BindingItemKind.Property, reported.Kind);
         }
 
         [Fact]
@@ -503,47 +342,9 @@ namespace BindingsGeneration.Tests
             var result = StrippedSymbolCSharpReconciler.Process(input, stripped);
 
             var reported = Assert.Single(result.StrippedMembers);
-            Assert.Equal("Count", reported.Name);
-            Assert.DoesNotContain("Exception", reported.Name);
+            Assert.Equal(("Count", "Counter", BindingItemKind.Property),
+                (reported.Name, reported.ContainingType, reported.Kind));
             ReconciledSyntax.AssertParses(result.Content);
-        }
-
-        [Fact]
-        public void Process_StubbedPropertyHelper_ReportsThePublicPropertyItBacks()
-        {
-            // The rewritten declaration is the private helper, but a consumer never calls that —
-            // they call ModeName, and that is what now throws. Both the report and the thrown
-            // message must name the property; naming the helper points the reader at an internal
-            // detail that does not appear in the binding's public surface.
-            var input =
-                "public interface IProcessingMode {\n" +
-                "    string ModeName { get; }\n" +
-                "}\n" +
-                "public partial class SimpleMode : ISwiftObject, IProcessingMode {\n" +
-                "    [LibraryImport(\"SwiftBindings\", EntryPoint = \"SBW_Get_modeName_broken\")]\n" +
-                "    private static partial void PInvoke_modeName_Get_BBB(IntPtr resultPtr, IntPtr self);\n" +
-                "\n" +
-                "    private string ModeName_Get()\n" +
-                "    {\n" +
-                "        PInvoke_modeName_Get_BBB(resultPtr, selfPtr);\n" +
-                "        return result;\n" +
-                "    }\n" +
-                "\n" +
-                "    public virtual string ModeName\n" +
-                "    {\n" +
-                "        get => ModeName_Get();\n" +
-                "    }\n" +
-                "}\n";
-            var stripped = new HashSet<string> { "SBW_Get_modeName_broken" };
-            var result = StrippedSymbolCSharpReconciler.Process(input, stripped);
-
-            var reported = Assert.Single(result.StrippedMembers);
-            Assert.Equal("ModeName", reported.Name);
-            Assert.Equal("SimpleMode", reported.ContainingType);
-            Assert.Equal(BindingItemKind.Property, reported.Kind);
-            // The runtime failure is attributed the same way.
-            Assert.Contains("SimpleMode.ModeName\"", result.Content);
-            Assert.DoesNotContain("SimpleMode.ModeName_Get\"", result.Content);
         }
 
         [Fact]
@@ -779,38 +580,6 @@ namespace BindingsGeneration.Tests
 
     public class ReconcilerPropertyStrippingTests
     {
-        [Fact]
-        public void Process_PropertyGetterStripped_HelperAndForwarderRemoved()
-        {
-            var input =
-                "public partial class MyClass {\n" +
-                "    [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]\n" +
-                "    [LibraryImport(\"SwiftBindings\", EntryPoint = \"SBW_Get_count_broken\")]\n" +
-                "    private static partial int PInvoke_count_Get_AAA(IntPtr self);\n" +
-                "\n" +
-                "    private int Count_Get()\n" +
-                "    {\n" +
-                "        unsafe\n" +
-                "        {\n" +
-                "            return PInvoke_count_Get_AAA(selfPtr);\n" +
-                "        }\n" +
-                "    }\n" +
-                "\n" +
-                "    public int Count\n" +
-                "    {\n" +
-                "        get => Count_Get();\n" +
-                "    }\n" +
-                "}\n";
-            var stripped = new HashSet<string> { "SBW_Get_count_broken" };
-            var result = StrippedSymbolCSharpReconciler.Process(input, stripped);
-            // P/Invoke removed
-            Assert.DoesNotContain("PInvoke_count_Get_AAA", result.Content);
-            // Level 1 helper removed
-            Assert.DoesNotContain("Count_Get", result.Content);
-            // Level 2 property forwarder removed
-            Assert.DoesNotContain("public int Count", result.Content);
-        }
-
         [Fact]
         public void Process_PropertySetterStripped_PropertyEntirelyRemoved()
         {
@@ -1087,66 +856,12 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
-        public void Process_DocCommentsAndAttributes_IncludedInRemoval()
-        {
-            var input =
-                "public partial class Foo {\n" +
-                "    [LibraryImport(\"SwiftBindings\", EntryPoint = \"SBW_method_broken\")]\n" +
-                "    private static partial void PInvoke_method_CCC(IntPtr ptr);\n" +
-                "\n" +
-                "    [global::Swift.UnsupportedSwiftType(\"fallback\", \"any Proto\")]\n" +
-                "    /// <summary>\n" +
-                "    /// Does the broken thing.\n" +
-                "    /// </summary>\n" +
-                "    public static string BrokenMethod(int arg)\n" +
-                "    {\n" +
-                "        PInvoke_method_CCC(ptr);\n" +
-                "        return result;\n" +
-                "    }\n" +
-                "}\n";
-            var stripped = new HashSet<string> { "SBW_method_broken" };
-            var result = StrippedSymbolCSharpReconciler.Process(input, stripped);
-            Assert.DoesNotContain("BrokenMethod", result.Content);
-            Assert.DoesNotContain("Does the broken thing", result.Content);
-            Assert.DoesNotContain("UnsupportedSwiftType", result.Content);
-        }
-
-        [Fact]
-        public void Process_PreservesUnrelatedMembers()
-        {
-            var input =
-                "public partial class Foo {\n" +
-                "    [LibraryImport(\"SwiftBindings\", EntryPoint = \"SBW_broken\")]\n" +
-                "    private static partial void PInvoke_broken_111(IntPtr ptr);\n" +
-                "\n" +
-                "    [LibraryImport(\"SwiftBindings\", EntryPoint = \"SBW_good\")]\n" +
-                "    private static partial void PInvoke_good_222(IntPtr ptr);\n" +
-                "\n" +
-                "    public void GoodMethod()\n" +
-                "    {\n" +
-                "        PInvoke_good_222(ptr);\n" +
-                "    }\n" +
-                "\n" +
-                "    public void BrokenMethod()\n" +
-                "    {\n" +
-                "        PInvoke_broken_111(ptr);\n" +
-                "    }\n" +
-                "}\n";
-            var stripped = new HashSet<string> { "SBW_broken" };
-            var result = StrippedSymbolCSharpReconciler.Process(input, stripped);
-            Assert.DoesNotContain("PInvoke_broken_111", result.Content);
-            Assert.DoesNotContain("BrokenMethod", result.Content);
-            Assert.Contains("PInvoke_good_222", result.Content);
-            Assert.Contains("GoodMethod", result.Content);
-        }
-
-        [Fact]
         public void Process_ModuleSpecificWrapperLibrary_DetectsCorrectly()
         {
             // Issue #2: Wrapper library name is "{ModuleName}SwiftBindings" in SDK mode.
             var input =
                 "public partial class Foo {\n" +
-                "    [LibraryImport(\"ImagePipelineSwiftBindings\", EntryPoint = \"SBW_broken_func\")]\n" +
+                "    [LibraryImport(\"SourceLibSwiftBindings\", EntryPoint = \"SBW_broken_func\")]\n" +
                 "    private static partial void PInvoke_broken_AAA(IntPtr ptr);\n" +
                 "\n" +
                 "    public void BrokenMethod()\n" +
@@ -1280,19 +995,11 @@ namespace BindingsGeneration.Tests
 
             ctx.RecordSuppressedProxy("FooProxy");
             ctx.RecordSuppressedProxy("BarProxy");
+            ctx.RecordSuppressedProxy("FooProxy");
 
             Assert.Equal(2, ctx.SuppressedProxyClassNames.Count);
             Assert.Contains("FooProxy", ctx.SuppressedProxyClassNames);
             Assert.Contains("BarProxy", ctx.SuppressedProxyClassNames);
-        }
-
-        [Fact]
-        public void SuppressedProxyClassNames_DeduplicatesEntries()
-        {
-            var ctx = new ModuleEmissionContext();
-            ctx.RecordSuppressedProxy("FooProxy");
-            ctx.RecordSuppressedProxy("FooProxy");
-            Assert.Single(ctx.SuppressedProxyClassNames);
         }
 
         [Fact]
@@ -1346,6 +1053,9 @@ namespace BindingsGeneration.Tests
                 "    public int Value { get; set; }\n" +
                 "}\n" +
                 "}\n";
+            var unrelated = StrippedSymbolCSharpReconciler.Process(input, new HashSet<string> { "SBW_unrelated_method" });
+            Assert.Equal(input, unrelated.Content);
+
             var stripped = new HashSet<string> { "SBW_Get_BoolBox_description" };
             var result = StrippedSymbolCSharpReconciler.Process(input, stripped);
 
@@ -1357,39 +1067,6 @@ namespace BindingsGeneration.Tests
 
             // Unrelated property should survive
             Assert.Contains("Value", result.Content);
-        }
-
-        [Fact]
-        public void Process_NonStrippedDescription_PreservesToString()
-        {
-            // When Description property is NOT stripped, ToString should be preserved
-            var input =
-                "namespace Test {\n" +
-                "public partial class GoodBox {\n" +
-                "    [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]\n" +
-                "    [LibraryImport(\"SwiftBindings\", EntryPoint = \"SBW_Get_GoodBox_description\")]\n" +
-                "    private static partial IntPtr PInvoke_Get_GoodBox_description_ABC(IntPtr self);\n" +
-                "\n" +
-                "    private string Description_Get()\n" +
-                "    {\n" +
-                "        var result = PInvoke_Get_GoodBox_description_ABC(Payload);\n" +
-                "        return SwiftString.FromPayload(result);\n" +
-                "    }\n" +
-                "\n" +
-                "    public string Description\n" +
-                "    {\n" +
-                "        get => Description_Get();\n" +
-                "    }\n" +
-                "\n" +
-                "    public override string ToString() => Description;\n" +
-                "}\n" +
-                "}\n";
-            // Different symbol stripped — not related to Description
-            var stripped = new HashSet<string> { "SBW_unrelated_method" };
-            var result = StrippedSymbolCSharpReconciler.Process(input, stripped);
-
-            Assert.Contains("Description", result.Content);
-            Assert.Contains("ToString", result.Content);
         }
 
         [Fact]
@@ -1563,41 +1240,15 @@ namespace BindingsGeneration.Tests
                 "    }\n" +
                 "}\n" +
                 "}\n";
+            var unrelated = StrippedSymbolCSharpReconciler.Process(input, new HashSet<string> { "SBW_unrelated_symbol" });
+            Assert.Equal(input, unrelated.Content);
+
             var stripped = new HashSet<string> { "SBW_Widget_init_ABC" };
             var result = StrippedSymbolCSharpReconciler.Process(input, stripped);
 
             Assert.DoesNotContain("PInvoke_init_ABC", result.Content);
             Assert.DoesNotContain("CreateSwiftInstance_", result.Content);
             Assert.DoesNotContain("public Widget(", result.Content);
-        }
-
-        [Fact]
-        public void Process_ValidConstructorHelper_Preserved()
-        {
-            // When the helper's P/Invoke is NOT stripped, everything is preserved.
-            var input =
-                "namespace Test {\n" +
-                "public partial class Widget : Base {\n" +
-                "    [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]\n" +
-                "    [LibraryImport(\"SwiftBindings\", EntryPoint = \"SBW_Widget_init_ABC\")]\n" +
-                "    private static partial IntPtr PInvoke_init_ABC(IntPtr arg);\n" +
-                "\n" +
-                "    private static IntPtr CreateSwiftInstance_PInvoke_init_ABC(int arg)\n" +
-                "    {\n" +
-                "        return PInvoke_init_ABC(IntPtr.Zero);\n" +
-                "    }\n" +
-                "\n" +
-                "    public Widget(int arg) : base(CreateSwiftInstance_PInvoke_init_ABC(arg))\n" +
-                "    {\n" +
-                "    }\n" +
-                "}\n" +
-                "}\n";
-            var stripped = new HashSet<string> { "SBW_unrelated_symbol" };
-            var result = StrippedSymbolCSharpReconciler.Process(input, stripped);
-
-            Assert.Contains("PInvoke_init_ABC", result.Content);
-            Assert.Contains("CreateSwiftInstance_", result.Content);
-            Assert.Contains("public Widget(", result.Content);
         }
     }
 
@@ -2501,16 +2152,55 @@ namespace BindingsGeneration.Tests
                     public void Run(string value) { PInvoke_run_string(default); }
                 }
                 """);
+            var otherPath = Path.Combine(temp.Path, "Other.cs");
+            File.WriteAllText(otherPath, """
+                using System.Runtime.InteropServices;
+                namespace Demo;
+                public partial class Other
+                {
+                    [LibraryImport("SwiftBindings", EntryPoint = "SBW_reset_broken")]
+                    private static partial void PInvoke_reset();
+                    public void Reset()
+                    {
+                        PInvoke_reset();
+                    }
+                    public void Keep() { }
+                }
+                """);
+            var unchangedPath = Path.Combine(temp.Path, "Unchanged.cs");
+            const string unchanged = "namespace Demo; public class Unchanged { public void Keep() { } }";
+            File.WriteAllText(unchangedPath, unchanged);
+
             var before = GeneratedSwiftCallReader.Scan([filePath], temp.Path).Observations;
             var strippedKey = before.Single(item => item.NativeCall.EntryPoint == "$sRunInt").PublicApiKey;
             var survivorKey = before.Single(item => item.NativeCall.EntryPoint == "$sRunString").PublicApiKey;
 
             var aggregate = StrippedSymbolCSharpReconciler.ProcessDirectory(
-                temp.Path, new HashSet<string> { "SBW_run_broken" });
+                temp.Path, new HashSet<string> { "SBW_run_broken", "SBW_reset_broken" });
 
-            var stripped = Assert.Single(aggregate);
+            Assert.Equal(
+                new (string Name, string? ContainingType, BindingItemKind Kind, string? SourceFile)[]
+                {
+                    ("Run", "Holder", BindingItemKind.Method, "Holder.cs"),
+                    ("Reset", "Other", BindingItemKind.Method, "Other.cs"),
+                },
+                aggregate.OrderBy(member => member.SourceFile, StringComparer.Ordinal)
+                    .Select(member => (member.Name, member.ContainingType, member.Kind, member.SourceFile)));
+            var stripped = aggregate.Single(member => member.SourceFile == "Holder.cs");
             Assert.Equal(strippedKey, stripped.PublicApiKey);
             Assert.NotEqual(survivorKey, stripped.PublicApiKey);
+            var written = File.ReadAllText(filePath);
+            Assert.DoesNotContain("SBW_run_broken", written);
+            Assert.DoesNotContain("public void Run(int value)", written);
+            Assert.Contains("public void Run(string value) { PInvoke_run_string(default); }", written);
+            ReconciledSyntax.AssertParses(written);
+
+            var otherWritten = File.ReadAllText(otherPath);
+            Assert.DoesNotContain("SBW_reset_broken", otherWritten);
+            Assert.DoesNotContain("public void Reset()", otherWritten);
+            Assert.Contains("public void Keep() { }", otherWritten);
+            ReconciledSyntax.AssertParses(otherWritten);
+            Assert.Equal(unchanged, File.ReadAllText(unchangedPath));
         }
 
         [Fact]
@@ -2862,35 +2552,33 @@ namespace BindingsGeneration.Tests
     public class ReconcilerDllImportShapeTests
     {
         [Fact]
-        public void Process_DllImportStaticExtern_StrippedSymbol_RemovesDeclaration()
+        public void Process_DllImportArgumentOrders_RemoveWrapperDeclarationsAndKeepNativeImport()
         {
-            // KeyPath/AppEntity singleton shape: EntryPoint before CallingConvention,
-            // wrapper lib "libSwiftBindings", body is `private static extern`.
-            var input =
-                "public partial class Foo {\n" +
-                "    [System.Runtime.InteropServices.DllImport(\"libSwiftBindings\", EntryPoint = \"SBW_singleton_broken\", CallingConvention = System.Runtime.InteropServices.CallingConvention.Cdecl)]\n" +
-                "    private static extern IntPtr PInvoke_singleton_ABC();\n" +
-                "}\n";
-            var stripped = new HashSet<string> { "SBW_singleton_broken" };
-            var result = StrippedSymbolCSharpReconciler.Process(input, stripped);
-            Assert.DoesNotContain("PInvoke_singleton_ABC", result.Content);
-            Assert.DoesNotContain("SBW_singleton_broken", result.Content);
-        }
+            var input = """
+                public partial class Holder
+                {
+                    [System.Runtime.InteropServices.DllImport("libSwiftBindings", EntryPoint = "SBW_singleton_broken", CallingConvention = System.Runtime.InteropServices.CallingConvention.Cdecl)]
+                    private static extern IntPtr PInvoke_singleton();
+                    [System.Runtime.InteropServices.DllImport("SourceLibSwiftBindings", CallingConvention = System.Runtime.InteropServices.CallingConvention.Cdecl, EntryPoint = "SBW_GetEnumMetadata_broken")]
+                    private static extern IntPtr __GetEnumMetadata_Bar();
+                    [System.Runtime.InteropServices.DllImport("SwiftBindingsSampleLib", EntryPoint = "$s22SwiftBindingsSampleLib_call", CallingConvention = System.Runtime.InteropServices.CallingConvention.Cdecl)]
+                    private static extern int PInvoke_native(IntPtr ptr);
+                    [LibraryImport("SwiftBindings", EntryPoint = "SBW_lib_live")]
+                    private static partial IntPtr PInvoke_live();
+                }
+                """;
+            var stripped = new HashSet<string> { "SBW_singleton_broken", "SBW_GetEnumMetadata_broken", "$s22SwiftBindingsSampleLib_call" };
 
-        [Fact]
-        public void Process_DllImportEntryPointAfterCallingConvention_RemovesDeclaration()
-        {
-            // ModuleHandler enum-metadata shape: CallingConvention before EntryPoint,
-            // module-qualified wrapper lib "{Module}SwiftBindings".
-            var input =
-                "public partial class Foo {\n" +
-                "    [System.Runtime.InteropServices.DllImport(\"MyLibSwiftBindings\", CallingConvention = System.Runtime.InteropServices.CallingConvention.Cdecl, EntryPoint = \"SBW_GetEnumMetadata_broken\")]\n" +
-                "    private static extern IntPtr __GetEnumMetadata_Bar();\n" +
-                "}\n";
-            var stripped = new HashSet<string> { "SBW_GetEnumMetadata_broken" };
             var result = StrippedSymbolCSharpReconciler.Process(input, stripped);
-            Assert.DoesNotContain("__GetEnumMetadata_Bar", result.Content);
-            Assert.DoesNotContain("SBW_GetEnumMetadata_broken", result.Content);
+
+            foreach (var absent in new[] { "PInvoke_singleton", "__GetEnumMetadata_Bar", "SBW_singleton_broken", "SBW_GetEnumMetadata_broken" })
+                Assert.DoesNotContain(absent, result.Content);
+            Assert.Contains("extern int PInvoke_native", result.Content);
+            Assert.Contains("EntryPoint = \"$s22SwiftBindingsSampleLib_call\"", result.Content);
+            Assert.Contains("partial IntPtr PInvoke_live()", result.Content);
+            Assert.Contains("EntryPoint = \"SBW_lib_live\"", result.Content);
+            Assert.Empty(result.StrippedMembers);
+            ReconciledSyntax.AssertParses(result.Content);
         }
 
         [Fact]
@@ -2917,21 +2605,6 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
-        public void Process_DllImportNativeLib_NotAffected()
-        {
-            // A DllImport against the native source library (not the wrapper) must survive
-            // even when its mangled symbol happens to be in the stripped set.
-            var input =
-                "public partial class Foo {\n" +
-                "    [System.Runtime.InteropServices.DllImport(\"SwiftBindingsTestLib\", EntryPoint = \"$s20SwiftBindingsTestLib_mangled\", CallingConvention = System.Runtime.InteropServices.CallingConvention.Cdecl)]\n" +
-                "    private static extern int PInvoke_native_123(IntPtr ptr);\n" +
-                "}\n";
-            var stripped = new HashSet<string> { "$s20SwiftBindingsTestLib_mangled" };
-            var result = StrippedSymbolCSharpReconciler.Process(input, stripped);
-            Assert.Contains("PInvoke_native_123", result.Content);
-        }
-
-        [Fact]
         public void Process_DllImportStaticExtern_AmbiguousAcrossTypes_SkippedEntirely()
         {
             // Same extern P/Invoke name in two type scopes; only TypeA's symbol is stripped.
@@ -2955,25 +2628,6 @@ namespace BindingsGeneration.Tests
             Assert.Contains("TypeA", result.Content);
             Assert.Contains("TypeB", result.Content);
             Assert.Equal(0, result.StrippedMemberCount);
-        }
-
-        [Fact]
-        public void Process_DllImportAndLibraryImportMixed_BothShapesStripped()
-        {
-            // A file can carry both shapes; a stripped symbol behind either must be removed
-            // while the other shape's unrelated, live P/Invoke is preserved.
-            var input =
-                "public partial class Foo {\n" +
-                "    [System.Runtime.InteropServices.DllImport(\"libSwiftBindings\", EntryPoint = \"SBW_dll_broken\", CallingConvention = System.Runtime.InteropServices.CallingConvention.Cdecl)]\n" +
-                "    private static extern IntPtr PInvoke_dll_X();\n" +
-                "\n" +
-                "    [LibraryImport(\"SwiftBindings\", EntryPoint = \"SBW_lib_live\")]\n" +
-                "    private static partial IntPtr PInvoke_lib_Y();\n" +
-                "}\n";
-            var stripped = new HashSet<string> { "SBW_dll_broken" };
-            var result = StrippedSymbolCSharpReconciler.Process(input, stripped);
-            Assert.DoesNotContain("PInvoke_dll_X", result.Content);
-            Assert.Contains("PInvoke_lib_Y", result.Content);
         }
 
         [Fact]
@@ -3134,9 +2788,8 @@ namespace BindingsGeneration.Tests
         // The attribute spelling is an input-only variation: the generator emits the qualified form
         // (generated code shares a namespace with the bound module's types, so a Swift type named
         // `ModuleInitializer` would otherwise capture the reference), and the reconciler must locate
-        // the aggregator either way. Anchoring these fixtures on one spelling would let a reconciler
-        // that silently matches nothing still pass every assertion below — the whole method would be
-        // left untouched, which most of these tests read as success.
+        // the aggregator either way. Missing the emitted initializer would leave a dangling
+        // registration after its extern is removed.
         public const string QualifiedAttribute = "[global::System.Runtime.CompilerServices.ModuleInitializer]";
         public const string BareAttribute = "[ModuleInitializer]";
 
@@ -3169,7 +2822,7 @@ namespace BindingsGeneration.Tests
 
         [Theory]
         [MemberData(nameof(AttributeSpellings))]
-        public void Process_StrippedEnumMetadata_PreservesInitializerAndSiblingRegistrations(string attribute)
+        public void Process_StrippedEnumMetadata_RemovesOnlyItsRegistrationAndExtern(string attribute)
         {
             // Only Block.Error's metadata accessor is stripped.
             var stripped = new HashSet<string> { "SBW_GetMetadata_MyLib_Block_Error_BBBB" };
@@ -3181,18 +2834,10 @@ namespace BindingsGeneration.Tests
             Assert.Contains("RegisterSwiftObjectFactory<BigNum>", result.Content);
             Assert.Contains("RegisterPayloadSemantics(typeof(BigNum)", result.Content);
             // The sibling enum-metadata registration whose symbol was NOT stripped survives.
-            Assert.Contains("__GetEnumMetadata_Cipher_Mode()", result.Content);
-        }
+            Assert.Contains("RegisterMetadata(typeof(Cipher.Mode)", result.Content);
+            Assert.Contains("extern IntPtr __GetEnumMetadata_Cipher_Mode()", result.Content);
 
-        [Theory]
-        [MemberData(nameof(AttributeSpellings))]
-        public void Process_StrippedEnumMetadata_RemovesOnlyOffendingRegistrationAndExtern(string attribute)
-        {
-            var stripped = new HashSet<string> { "SBW_GetMetadata_MyLib_Block_Error_BBBB" };
-            var result = StrippedSymbolCSharpReconciler.Process(ResolverWithStrippedEnumMetadata(attribute), stripped);
-
-            // The stripped accessor's registration line, its extern, and the dead symbol all vanish,
-            // with no dangling reference left behind to fail the C# compile.
+            Assert.True(result.ContentChanged);
             Assert.DoesNotContain("__GetEnumMetadata_Block_Error", result.Content);
             Assert.DoesNotContain("SBW_GetMetadata_MyLib_Block_Error_BBBB", result.Content);
             Assert.DoesNotContain("typeof(Block.Error)", result.Content);
@@ -3208,25 +2853,6 @@ namespace BindingsGeneration.Tests
             Assert.False(result.ContentChanged);
             Assert.Contains("__GetEnumMetadata_Block_Error()", result.Content);
             Assert.Contains("__GetEnumMetadata_Cipher_Mode()", result.Content);
-        }
-
-        /// <summary>
-        /// The aggregator-protection tests above all assert on what SURVIVES, so a reconciler that
-        /// failed to recognize the attribute at all — and therefore stripped nothing — would pass
-        /// every one of them. This asserts the qualified spelling the generator actually emits is
-        /// positively located: the offending registration is removed, which can only happen if the
-        /// walk found the initializer.
-        /// </summary>
-        [Fact]
-        public void Process_QualifiedAttributeSpelling_IsRecognizedAndReconciled()
-        {
-            var stripped = new HashSet<string> { "SBW_GetMetadata_MyLib_Block_Error_BBBB" };
-            var result = StrippedSymbolCSharpReconciler.Process(
-                ResolverWithStrippedEnumMetadata(QualifiedAttribute), stripped);
-
-            Assert.True(result.ContentChanged);
-            Assert.DoesNotContain("typeof(Block.Error)", result.Content);
-            Assert.Contains("internal static void Initialize()", result.Content);
         }
     }
 

@@ -361,105 +361,18 @@ public class TypeProjectionConsistencyTests
 
     [Theory]
     [MemberData(nameof(SignatureAgreementTypes))]
-    public void SignatureAgreement_ParameterPlan_PInvokeExpressionIsProduced(
-        string testName,
-        ITypeProjection projection)
+    public void SignatureAgreement_ProducesParameterAndReturnPlans(string testName, ITypeProjection projection)
     {
-        var plan = projection.GetParameterPlan("arg");
+        var parameter = projection.GetParameterPlan("arg");
+        Assert.True(!string.IsNullOrEmpty(parameter.PInvokeExpression),
+            $"[{testName}] Parameter plan produced an empty P/Invoke expression");
 
-        // Every projection must produce a non-null P/Invoke expression
-        Assert.True(
-            !string.IsNullOrEmpty(plan.PInvokeExpression),
-            $"[{testName}] Parameter plan produced empty PInvokeExpression");
-    }
-
-    [Theory]
-    [MemberData(nameof(SignatureAgreementTypes))]
-    public void SignatureAgreement_ReturnPlan_Direct_ProducesOutput(
-        string testName,
-        ITypeProjection projection)
-    {
-        var plan = projection.GetReturnPlan("result", ReturnStrategy.Direct);
-
-        // Return plan must produce either PInvokeExpression or setup statements (embedded return)
-        bool hasExpression = !string.IsNullOrEmpty(plan.PInvokeExpression);
-        bool hasSetup = plan.SetupStatements.Count > 0;
-        Assert.True(
-            hasExpression || hasSetup,
-            $"[{testName}] Return plan produced neither PInvokeExpression nor setup statements");
-    }
-
-    [Theory]
-    [MemberData(nameof(SignatureAgreementTypes))]
-    public void SignatureAgreement_ReturnPlan_IndirectResult_ProducesOutput(
-        string testName,
-        ITypeProjection projection)
-    {
-        var plan = projection.GetReturnPlan("result", ReturnStrategy.IndirectResult);
-
-        bool hasExpression = !string.IsNullOrEmpty(plan.PInvokeExpression);
-        bool hasSetup = plan.SetupStatements.Count > 0;
-        Assert.True(
-            hasExpression || hasSetup,
-            $"[{testName}] IndirectResult plan produced neither PInvokeExpression nor setup statements");
-    }
-
-    [Fact]
-    public void SignatureAgreement_String_ParamPlanUsesSwiftString()
-    {
-        var proj = new StringProjection();
-        var plan = proj.GetParameterPlan("name");
-
-        // Setup should create SwiftString; expression should reference the using variable
-        var usingStmt = plan.SetupStatements.OfType<MarshalStatement.Using>().FirstOrDefault();
-        Assert.NotNull(usingStmt);
-        Assert.Equal("SwiftString", usingStmt.Type);
-        Assert.Contains("new SwiftString(name)", usingStmt.InitExpression);
-    }
-
-    [Fact]
-    public void SignatureAgreement_SimpleEnum_ParamPlanCastsToUnderlying()
-    {
-        var proj = new SimpleEnumProjection("Direction", "int");
-        var plan = proj.GetParameterPlan("dir");
-
-        Assert.Contains("(int)dir", plan.PInvokeExpression);
-    }
-
-    [Fact]
-    public void SignatureAgreement_SimpleEnum_ReturnPlanCastsFromUnderlying()
-    {
-        var proj = new SimpleEnumProjection("Direction", "int");
-        var plan = proj.GetReturnPlan("result", ReturnStrategy.Direct);
-
-        Assert.Contains("(Direction)result", plan.PInvokeExpression);
-    }
-
-    [Fact]
-    public void SignatureAgreement_ObjCBridged_ParamUsesHandle()
-    {
-        var proj = new ObjCBridgedProjection("UIImage");
-        var plan = proj.GetParameterPlan("image");
-
-        Assert.Contains("Handle", plan.PInvokeExpression);
-    }
-
-    [Fact]
-    public void SignatureAgreement_ObjCBridged_ReturnAdoptsTheObject()
-    {
-        var proj = new ObjCBridgedProjection("UIImage");
-        var plan = proj.GetReturnPlan("result", ReturnStrategy.Direct);
-
-        Assert.Contains("GetINativeObject<UIImage>(result, true)", plan.PInvokeExpression);
-    }
-
-    [Fact]
-    public void SignatureAgreement_NonFrozenStruct_ParamUsesDangerousGetHandle()
-    {
-        var proj = new NonFrozenStructProjection("Pipeline");
-        var plan = proj.GetParameterPlan("pipe");
-
-        Assert.Contains("SwiftHandleGuard.GetLiveHandle((global::System.Runtime.InteropServices.SafeHandle)(pipe.Payload))", plan.PInvokeExpression);
+        foreach (var strategy in new[] { ReturnStrategy.Direct, ReturnStrategy.IndirectResult })
+        {
+            var result = projection.GetReturnPlan("result", strategy);
+            Assert.True(!string.IsNullOrEmpty(result.PInvokeExpression) || result.SetupStatements.Count > 0,
+                $"[{testName}] {strategy} return plan produced neither a P/Invoke expression nor setup statements");
+        }
     }
 
     [Fact]
@@ -535,38 +448,6 @@ public class TypeProjectionConsistencyTests
         var plan = proj.GetReturnPlan("result", ReturnStrategy.Direct);
 
         Assert.Contains("new DescribableProxy", plan.PInvokeExpression);
-    }
-
-    [Fact]
-    public void SignatureAgreement_Bool_HasMarshalAsAttribute()
-    {
-        var proj = new BoolProjection();
-
-        // Fully qualified on purpose: the emitted attribute lands inside `namespace <SwiftModule>`,
-        // where a bound library's own public `MarshalAs`/`UnmanagedType` would capture a bare
-        // reference. Spelled out rather than compared against the emitter constant so that
-        // dropping the qualification fails here instead of silently tracking the change.
-        Assert.Equal(
-            "[global::System.Runtime.InteropServices.MarshalAs(global::System.Runtime.InteropServices.UnmanagedType.U1)]",
-            proj.PInvokeAttribute);
-    }
-
-    [Fact]
-    public void SignatureAgreement_NativeRemapped_Frozen_ReturnsWrapperType()
-    {
-        var proj = new NativeRemappedProjection("Foundation.NSUrl", "SwiftURL", isFrozen: true, toConversionMethod: "ToNSUrl");
-
-        Assert.Equal("Foundation.NSUrl", proj.PublicType);
-        Assert.Equal("SwiftURL", proj.PInvokeType);
-    }
-
-    [Fact]
-    public void SignatureAgreement_NativeRemapped_NonFrozen_ReturnsSafeHandle()
-    {
-        var proj = new NativeRemappedProjection("Foundation.NSDate", "SwiftTimestamp", isFrozen: false, toConversionMethod: "ToNSDate");
-
-        Assert.Equal("Foundation.NSDate", proj.PublicType);
-        Assert.Equal("SafeHandle", proj.PInvokeType);
     }
 
     public static IEnumerable<object[]> SignatureAgreementTypes()

@@ -10,127 +10,42 @@ using Xunit;
 namespace BindingsGeneration.Tests;
 
 /// <summary>
-/// Tests for BaseHandler dedup key generation methods (GetProjectedCSharpMethodKey, GetMethodSignatureKey).
-/// Verifies that:
-/// 1. Known types produce correct resolved C# names in keys
-/// 2. Unknown types fall back to AnyType via GetTypeRecordOrAnyType's default path
-/// 3. Non-empty tuples resolve to AnyType via the `_ => AnyType` default (not the catch block)
-/// 4. The catch blocks handle edge cases where ITypeDatabase.TryGetTypeRecord itself throws (H1+H1b fix),
-///    using a ThrowingTypeDatabase to trigger the exception path
+/// Covers both Swift signature identity and projected C# overload identity.
 /// </summary>
 public class BaseHandlerDedupTests
 {
-    #region GetProjectedCSharpMethodKey Tests
-
     [Fact]
-    public void GetProjectedCSharpMethodKey_KnownType_UsesIdiomaticType()
+    public void MethodKeys_ResolveKnownTypesAndDistinguishUnknownTypesFromLookupFailures()
     {
-        // Swift.Int is converted to "nint" via idiomatic type conversion
         var typeDatabase = new BasicTypeDatabase();
-        var method = CreateMethod("doSomething", new NamedTypeSpec("Swift.Int"));
+        var known = CreateMethod("process", new NamedTypeSpec("Swift.Int"));
+        var unknown = CreateMethod("process", new NamedTypeSpec("Unknown.Module.SomeType"));
+        var failedLookup = CreateMethod("process", new NamedTypeSpec("Crashing.Module.BadType"));
 
-        var result = InvokeGetProjectedCSharpMethodKey(method, typeDatabase);
+        Assert.Contains("nint", InvokeGetProjectedCSharpMethodKey(known, typeDatabase));
+        var knownSignature = InvokeGetMethodSignatureKey(known, typeDatabase);
+        Assert.StartsWith("method:", knownSignature);
+        Assert.Contains("nint", knownSignature);
 
-        Assert.NotNull(result);
-        Assert.Contains("nint", result);
+        Assert.Contains("Swift.AnyType", InvokeGetProjectedCSharpMethodKey(unknown, typeDatabase));
+        Assert.Contains("Swift.AnyType", InvokeGetMethodSignatureKey(unknown, typeDatabase));
+
+        var throwingDatabase = new ThrowingTypeDatabase();
+        Assert.Contains("Crashing.Module.BadType", InvokeGetProjectedCSharpMethodKey(failedLookup, throwingDatabase));
+        var fallbackSignature = InvokeGetMethodSignatureKey(failedLookup, throwingDatabase);
+        Assert.StartsWith("method:", fallbackSignature);
+        Assert.Contains("Crashing.Module.BadType", fallbackSignature);
     }
 
     [Fact]
-    public void GetProjectedCSharpMethodKey_UnknownType_FallsBackToAnyType()
+    public void MethodKeys_ResolveBothTupleElements()
     {
-        // Unknown types go through GetTypeRecordOrAnyType which returns AnyType (Swift.AnyType)
+        var tuple = new TupleTypeSpec(new List<TypeSpec> { new NamedTypeSpec("Swift.Int"), new NamedTypeSpec("Swift.Bool") });
+        var method = CreateMethod("process", tuple);
         var typeDatabase = new BasicTypeDatabase();
-        var method = CreateMethod("doSomething", new NamedTypeSpec("Unknown.Module.SomeType"));
 
-        var result = InvokeGetProjectedCSharpMethodKey(method, typeDatabase);
-
-        // Should not throw; unknown types resolve to AnyType
-        Assert.NotNull(result);
-        Assert.Contains("Swift.AnyType", result);
-    }
-
-    [Fact]
-    public void GetProjectedCSharpMethodKey_NonEmptyTuple_ResolvesToProjectedTuple()
-    {
-        // Factory resolves tuple elements (Swift.Int → long, Swift.Bool → bool),
-        // producing a concrete projected tuple type in the dedup key.
-        var typeDatabase = new BasicTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
-
-        var tupleParam = new TupleTypeSpec(new List<TypeSpec>
-        {
-            new NamedTypeSpec("Swift.Int"),
-            new NamedTypeSpec("Swift.Bool")
-        });
-        var method = new MethodDecl
-        {
-            Name = "mixedMethod",
-            MangledName = "$sTest",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            CSSignature = new List<ArgumentDecl>
-            {
-                CreateArgDecl(TupleTypeSpec.Empty), // return type (void)
-                CreateArgDecl(tupleParam),
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = moduleDecl,
-            ModuleDecl = moduleDecl,
-            Throws = false,
-            IsAsync = false,
-            IsSynthesizedAccessor = false
-        };
-
-        var result = InvokeGetProjectedCSharpMethodKey(method, typeDatabase);
-
-        Assert.NotNull(result);
-        // Factory resolves tuple: Swift.Int from DB → nint (pointer-sized),
-        // Swift.Bool well-known → bool
-        Assert.Contains("(nint, bool)", result);
-    }
-
-    [Fact]
-    public void GetProjectedCSharpMethodKey_ThrowingTypeDatabase_CatchBlockFallsBackToString()
-    {
-        // H1 catch-path test: When TryGetTypeRecord throws, the catch block in
-        // GetProjectedCSharpMethodKey should swallow the exception and use the
-        // type's ToString() as a fallback string in the dedup key.
-        var typeDatabase = new ThrowingTypeDatabase();
-        var method = CreateMethod("doSomething", new NamedTypeSpec("Crashing.Module.BadType"));
-
-        var result = InvokeGetProjectedCSharpMethodKey(method, typeDatabase);
-
-        // Catch block should produce a string fallback containing the type name
-        Assert.NotNull(result);
-        Assert.Contains("Crashing.Module.BadType", result);
-    }
-
-    [Fact]
-    public void GetProjectedCSharpMethodKey_AsyncMethod_IncludesCancellationToken()
-    {
-        var typeDatabase = new BasicTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
-        var method = new MethodDecl
-        {
-            Name = "fetchData",
-            MangledName = "$sTest",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            CSSignature = new List<ArgumentDecl>
-            {
-                CreateArgDecl(TupleTypeSpec.Empty), // return type
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = moduleDecl,
-            ModuleDecl = moduleDecl,
-            Throws = false,
-            IsAsync = true,
-            IsSynthesizedAccessor = false
-        };
-
-        var result = InvokeGetProjectedCSharpMethodKey(method, typeDatabase);
-
-        Assert.Contains("System.Threading.CancellationToken", result);
+        Assert.Contains("(nint, bool)", InvokeGetProjectedCSharpMethodKey(method, typeDatabase));
+        Assert.Contains("(nint,bool)", InvokeGetMethodSignatureKey(method, typeDatabase));
     }
 
     [Fact]
@@ -144,25 +59,13 @@ public class BaseHandlerDedupTests
         // path too, keeping the async requirement distinct from its sync namesake.
         var typeDatabase = new BasicTypeDatabase();
         var protocolDecl = CreateProtocolDecl("Fetcher");
-        var method = new MethodDecl
+        var method = CreateMethod("fetchData", new NamedTypeSpec("Swift.Int")) with
         {
-            Name = "fetchData",
-            MangledName = "$sTest",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            CSSignature = new List<ArgumentDecl>
-            {
-                CreateArgDecl(TupleTypeSpec.Empty), // return type (void)
-                CreateArgDecl(new NamedTypeSpec("Swift.Int")),
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
             ParentDecl = protocolDecl,
-            ModuleDecl = CreateModuleDecl(),
-            Throws = false,
-            IsAsync = true,
-            IsSynthesizedAccessor = false
+            IsAsync = true
         };
 
+        Assert.Contains("System.Threading.CancellationToken", InvokeGetProjectedCSharpMethodKey(method, typeDatabase));
         var protocolKey = ProtocolSignatureHelper.GetProjectedCSharpMethodKey(method, typeDatabase, protocolDecl);
 
         // A sync sibling with the SAME name and params: identical save for IsAsync. Its key must NOT carry
@@ -190,24 +93,7 @@ public class BaseHandlerDedupTests
         // `GetKeyRegion(...)`. The KeyBuilderParentNameProtocol BindingTests fixture locks the end-to-end side.
         var typeDatabase = new BasicTypeDatabase();
         var protocolDecl = CreateProtocolDecl("KeyRegion");
-        var method = new MethodDecl
-        {
-            Name = "keyRegion",
-            MangledName = "$sTest",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            CSSignature = new List<ArgumentDecl>
-            {
-                CreateArgDecl(TupleTypeSpec.Empty), // return type (void)
-                CreateArgDecl(new NamedTypeSpec("Swift.Int")),
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = protocolDecl,
-            ModuleDecl = CreateModuleDecl(),
-            Throws = false,
-            IsAsync = false,
-            IsSynthesizedAccessor = false
-        };
+        var method = CreateMethod("keyRegion", new NamedTypeSpec("Swift.Int")) with { ParentDecl = protocolDecl };
 
         // Protocol path (IncludeParentTypeName = false): no CS0542 rename → bare member name.
         var protocolKey = ProtocolSignatureHelper.GetProjectedCSharpMethodKey(method, typeDatabase, protocolDecl);
@@ -220,102 +106,11 @@ public class BaseHandlerDedupTests
         Assert.NotEqual(protocolKey, classKey);
     }
 
-    #endregion
-
-    #region GetMethodSignatureKey Tests
-
-    [Fact]
-    public void GetMethodSignatureKey_KnownType_UsesResolvedCSharpName()
-    {
-        // Swift.Int resolves to CSharpTypeName "nint" (pointer-sized)
-        var typeDatabase = new BasicTypeDatabase();
-        var method = CreateMethod("doSomething", new NamedTypeSpec("Swift.Int"));
-
-        var result = InvokeGetMethodSignatureKey(method, typeDatabase);
-
-        Assert.NotNull(result);
-        Assert.Contains("nint", result);
-        Assert.StartsWith("method:", result);
-    }
-
-    [Fact]
-    public void GetMethodSignatureKey_UnknownType_FallsBackToAnyType()
-    {
-        var typeDatabase = new BasicTypeDatabase();
-        var method = CreateMethod("doSomething", new NamedTypeSpec("Unknown.Module.SomeType"));
-
-        var result = InvokeGetMethodSignatureKey(method, typeDatabase);
-
-        // Unknown types resolve to AnyType
-        Assert.NotNull(result);
-        Assert.Contains("Swift.AnyType", result);
-    }
-
     [Fact]
     public void GetMethodSignatureKey_Constructor_PrefixesWithCtor()
     {
-        var typeDatabase = new BasicTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
-        var method = new MethodDecl
-        {
-            Name = "init",
-            MangledName = "$sTest",
-            MethodType = MethodType.Instance,
-            IsConstructor = true,
-            CSSignature = new List<ArgumentDecl>
-            {
-                CreateArgDecl(TupleTypeSpec.Empty), // return type
-                CreateArgDecl(new NamedTypeSpec("Swift.Int")),
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = moduleDecl,
-            ModuleDecl = moduleDecl,
-            Throws = false,
-            IsAsync = false,
-            IsSynthesizedAccessor = false
-        };
-
-        var result = InvokeGetMethodSignatureKey(method, typeDatabase);
-
-        Assert.StartsWith("ctor:", result);
-    }
-
-    [Fact]
-    public void GetMethodSignatureKey_NonEmptyTuple_ResolvesToProjectedTuple()
-    {
-        // Tuple elements are recursively resolved so that overloads differing only in
-        // tuple element types stay distinct at primary dedup. This matches the projected
-        // key's tuple handling (GetProjectedCSharpMethodKey_NonEmptyTuple_ResolvesToProjectedTuple).
-        var typeDatabase = new BasicTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
-        var tupleParam = new TupleTypeSpec(new List<TypeSpec>
-        {
-            new NamedTypeSpec("Swift.Int"),
-            new NamedTypeSpec("Swift.Bool")
-        });
-        var method = new MethodDecl
-        {
-            Name = "process",
-            MangledName = "$sTest",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            CSSignature = new List<ArgumentDecl>
-            {
-                CreateArgDecl(TupleTypeSpec.Empty), // return type
-                CreateArgDecl(tupleParam),
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = moduleDecl,
-            ModuleDecl = moduleDecl,
-            Throws = false,
-            IsAsync = false,
-            IsSynthesizedAccessor = false
-        };
-
-        var result = InvokeGetMethodSignatureKey(method, typeDatabase);
-
-        Assert.NotNull(result);
-        Assert.Contains("(nint,bool)", result);
+        var constructor = CreateMethod("init", new NamedTypeSpec("Swift.Int")) with { IsConstructor = true };
+        Assert.StartsWith("ctor:", InvokeGetMethodSignatureKey(constructor, new BasicTypeDatabase()));
     }
 
     [Fact]
@@ -382,23 +177,6 @@ public class BaseHandlerDedupTests
     }
 
     [Fact]
-    public void GetMethodSignatureKey_ThrowingTypeDatabase_CatchBlockFallsBackToString()
-    {
-        // H1b catch-path test: When TryGetTypeRecord throws, the catch block in
-        // GetMethodSignatureKey should swallow the exception and use the
-        // type's ToString() as a fallback string in the dedup key.
-        var typeDatabase = new ThrowingTypeDatabase();
-        var method = CreateMethod("process", new NamedTypeSpec("Crashing.Module.BadType"));
-
-        var result = InvokeGetMethodSignatureKey(method, typeDatabase);
-
-        // Catch block should produce a string fallback containing the type name
-        Assert.NotNull(result);
-        Assert.StartsWith("method:", result);
-        Assert.Contains("Crashing.Module.BadType", result);
-    }
-
-    [Fact]
     public void GetMethodSignatureKey_DistinctLabels_ProduceDistinctKeys()
     {
         // Two methods with identical positional types but different argument labels
@@ -406,63 +184,8 @@ public class BaseHandlerDedupTests
         // different primary keys so both flow through to secondary (projected C#) dedup
         // for numeric-suffix disambiguation, instead of one being silently dropped.
         var typeDatabase = new BasicTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
-
-        var paramType = new NamedTypeSpec("Swift.Int");
-        var methodA = new MethodDecl
-        {
-            Name = "process",
-            MangledName = "$sTestA",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            CSSignature = new List<ArgumentDecl>
-            {
-                CreateArgDecl(TupleTypeSpec.Empty),
-                new ArgumentDecl
-                {
-                    Name = "valueLabel",
-                    PrivateName = "value",
-                    SwiftTypeSpec = paramType,
-                    IsInOut = false,
-                    IsGeneric = false,
-                    ParentDecl = null,
-                    ModuleDecl = moduleDecl,
-                },
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = moduleDecl,
-            ModuleDecl = moduleDecl,
-            Throws = false,
-            IsAsync = false,
-            IsSynthesizedAccessor = false,
-        };
-        var methodB = new MethodDecl
-        {
-            Name = "process",
-            MangledName = "$sTestB",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            CSSignature = new List<ArgumentDecl>
-            {
-                CreateArgDecl(TupleTypeSpec.Empty),
-                new ArgumentDecl
-                {
-                    Name = "otherLabel",
-                    PrivateName = "value",
-                    SwiftTypeSpec = paramType,
-                    IsInOut = false,
-                    IsGeneric = false,
-                    ParentDecl = null,
-                    ModuleDecl = moduleDecl,
-                },
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = moduleDecl,
-            ModuleDecl = moduleDecl,
-            Throws = false,
-            IsAsync = false,
-            IsSynthesizedAccessor = false,
-        };
+        var methodA = CreateMethod("process", new NamedTypeSpec("Swift.Int"), "valueLabel", "value");
+        var methodB = CreateMethod("process", new NamedTypeSpec("Swift.Int"), "otherLabel", "value");
 
         var keyA = InvokeGetMethodSignatureKey(methodA, typeDatabase);
         var keyB = InvokeGetMethodSignatureKey(methodB, typeDatabase);
@@ -589,11 +312,9 @@ public class BaseHandlerDedupTests
         Assert.Equal(keyA, keyB);
     }
 
-    #endregion
-
     #region Helpers
 
-    private static MethodDecl CreateMethod(string name, TypeSpec paramType)
+    private static MethodDecl CreateMethod(string name, TypeSpec paramType, string label = "arg", string privateName = "")
     {
         var moduleDecl = CreateModuleDecl();
         return new MethodDecl
@@ -605,7 +326,7 @@ public class BaseHandlerDedupTests
             CSSignature = new List<ArgumentDecl>
             {
                 CreateArgDecl(TupleTypeSpec.Empty), // return type (void)
-                CreateArgDecl(paramType), // parameter
+                CreateArgDecl(paramType) with { Name = label, PrivateName = privateName }, // parameter
             },
             GenericParameters = new List<GenericArgumentDecl>(),
             ParentDecl = moduleDecl,
@@ -768,68 +489,12 @@ public class BaseHandlerDedupTests
     [Fact]
     public void GetProjectedCSharpMethodKey_DefaultTrimmedOverload_MatchesExplicitOverload()
     {
-        // Verify that a method with defaults, when trimmed, produces the same projected key
-        // as an explicit overload with the same signature.
-        // find(query: String) should produce the same key regardless of where it came from.
+        // An explicit overload and one trimmed to the same signature reserve the same C# key.
         var typeDatabase = new BasicTypeDatabase();
-        var moduleDecl = CreateModuleDecl();
-
-        // Explicit 1-param method: find(query: String)
-        var explicitMethod = new MethodDecl
+        var explicitMethod = CreateMethod("find", new NamedTypeSpec("Swift.String"), "query", "query");
+        var trimmedMethod = CreateMethod("find", new NamedTypeSpec("Swift.String"), "query", "query") with
         {
-            Name = "find",
-            MangledName = "$sExplicit",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            CSSignature = new List<ArgumentDecl>
-            {
-                CreateArgDecl(TupleTypeSpec.Empty), // return type
-                new ArgumentDecl
-                {
-                    Name = "query",
-                    PrivateName = "query",
-                    SwiftTypeSpec = new NamedTypeSpec("Swift.String"),
-                    IsInOut = false,
-                    IsGeneric = false,
-                    ParentDecl = null,
-                    ModuleDecl = moduleDecl
-                }
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = moduleDecl,
-            ModuleDecl = moduleDecl,
-            Throws = false,
-            IsAsync = false,
-            IsSynthesizedAccessor = false
-        };
-
-        // Trimmed overload (simulated): find(query: String) — same signature
-        var trimmedMethod = new MethodDecl
-        {
-            Name = "find",
-            MangledName = "$sTrimmed",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            CSSignature = new List<ArgumentDecl>
-            {
-                CreateArgDecl(TupleTypeSpec.Empty), // return type
-                new ArgumentDecl
-                {
-                    Name = "query",
-                    PrivateName = "query",
-                    SwiftTypeSpec = new NamedTypeSpec("Swift.String"),
-                    IsInOut = false,
-                    IsGeneric = false,
-                    ParentDecl = null,
-                    ModuleDecl = moduleDecl
-                }
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = moduleDecl,
-            ModuleDecl = moduleDecl,
-            Throws = false,
-            IsAsync = false,
-            IsSynthesizedAccessor = false
+            MangledName = "$sTrimmed"
         };
 
         var key1 = InvokeGetProjectedCSharpMethodKey(explicitMethod, typeDatabase);

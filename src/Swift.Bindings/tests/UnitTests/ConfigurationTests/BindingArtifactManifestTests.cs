@@ -367,16 +367,20 @@ public class BindingArtifactManifestTests
     [Fact]
     public void JsonRoundTrip_PreservesAllSections()
     {
+        // Proxy suppression counts distinct proxy classes, including in the serialized manifest.
+        var context = new ModuleEmissionContext();
+        context.RecordSuppressedProxy("FirstProxy");
+        context.RecordSuppressedProxy("SecondProxy");
+        context.RecordSuppressedProxy("FirstProxy");
+        var emissionReport = EmissionReportEmitter.BuildReport(context, "Demo");
+        Assert.Equal(2, emissionReport.SuppressedProxyClassCount);
+
         var manifest = new BindingArtifactManifest
         {
             Module = "Demo",
             GeneratorVersion = "1.0.0",
             Generation = GenerationSection.From(NewReport()),
-            Emission = new EmissionSection
-            {
-                Status = PhaseStatus.Success,
-                SuppressedProxyClassCount = 2,
-            },
+            Emission = EmissionSection.From(emissionReport),
             Wrapper = new WrapperSection
             {
                 Status = PhaseStatus.Fatal,
@@ -422,34 +426,27 @@ public class BindingArtifactManifestTests
     }
 
     [Fact]
-    public void GenerationSection_From_ThreadsParseReconciliation()
-    {
-        // Finding 14a: the optional reconciliation flows onto the GenerationSection; omitting it
-        // (legacy callers) leaves the field null.
-        var recon = new ParseReconciliation(Parsed: 10, Emitted: 7, SkippedWithReason: 2, DroppedWithError: 1);
-
-        var with = GenerationSection.From(NewReport(), recon);
-        Assert.NotNull(with.ParseReconciliation);
-        Assert.Equal(10, with.ParseReconciliation!.Parsed);
-        Assert.Equal(1, with.ParseReconciliation.DroppedWithError);
-        Assert.True(with.ParseReconciliation.IsBalanced);
-
-        var without = GenerationSection.From(NewReport());
-        Assert.Null(without.ParseReconciliation);
-    }
-
-    [Fact]
-    public void EmissionSection_From_ThreadsAppleSupplementProvenance()
+    public async Task EmissionSection_From_ThreadsAppleSupplementProvenance()
     {
         // Finding 14c: the per-identity provenance snapshot flows onto the EmissionSection and
         // survives a JSON round-trip, so the consumer's SwiftBindings.Apple PackageReference is
         // auditable from the manifest rather than opaque.
         var emissionReport = EmissionReportEmitter.BuildReport(new ModuleEmissionContext(), "Demo");
-        var snapshot = new List<(string Identity, IReadOnlyList<string> Provenance)>
+        IReadOnlyList<(string Identity, IReadOnlyList<string> Provenance)> snapshot = [];
+        // A fresh thread exercises the tracker before its thread-local storage is initialized.
+        await RunOnDedicatedThread(() =>
         {
-            ("Foundation.AnyError", new[] { "ExistentialHandler:AnyError", "TypeDatabase.TryGetTypeRecord:SwiftError" }),
-            ("Foundation.Data", new[] { "TypeProjectionFactory:FoundationData" }),
-        };
+            Assert.False(AppleSupplementReferences.Any);
+            Assert.Empty(AppleSupplementReferences.Current);
+            AppleSupplementReferences.Reset();
+            AppleSupplementReferences.Record("Foundation.Data", "TypeProjectionFactory:FoundationData");
+            AppleSupplementReferences.Record("Foundation.AnyError", "TypeDatabase.TryGetTypeRecord:SwiftError");
+            AppleSupplementReferences.Record("Foundation.AnyError", "ExistentialHandler:AnyError");
+            Assert.True(AppleSupplementReferences.Any);
+            snapshot = AppleSupplementReferences.Snapshot();
+            AppleSupplementReferences.Reset();
+            Assert.False(AppleSupplementReferences.Any);
+        });
 
         var manifest = new BindingArtifactManifest
         {
@@ -478,24 +475,6 @@ public class BindingArtifactManifestTests
         // Omitting the snapshot (legacy callers) leaves the list empty, not null.
         var without = EmissionSection.From(emissionReport);
         Assert.Empty(without.AppleSupplementReferences);
-    }
-
-    [Fact]
-    public void EmissionSection_From_CarriesSuppressedProxyClassCount()
-    {
-        // Proxy suppression migrated out of the retired ProxyCoGating section into emission
-        // telemetry: BuildReport counts the distinct proxy classes withheld at emission and
-        // EmissionSection.From copies that count onto the manifest.
-        var ctx = new ModuleEmissionContext();
-        ctx.RecordSuppressedProxy("FooProxy");
-        ctx.RecordSuppressedProxy("BarProxy");
-        ctx.RecordSuppressedProxy("FooProxy"); // deduped — distinct count is 2
-
-        var report = EmissionReportEmitter.BuildReport(ctx, "Demo");
-        Assert.Equal(2, report.SuppressedProxyClassCount);
-
-        var section = EmissionSection.From(report);
-        Assert.Equal(2, section.SuppressedProxyClassCount);
     }
 
     [Fact]
@@ -831,6 +810,11 @@ public class BindingArtifactManifestTests
         Assert.Equal(40, parsed.Generation.ParseReconciliation.Emitted);
         Assert.Equal(1, parsed.Generation.ParseReconciliation.SkippedWithReason);
         Assert.Equal(1, parsed.Generation.ParseReconciliation.DroppedWithError);
+
+        Assert.True(parsed.Generation.ParseReconciliation.IsBalanced);
+
+        // Legacy callers omit reconciliation.
+        Assert.Null(GenerationSection.From(NewReport()).ParseReconciliation);
     }
 
     [Fact]
@@ -1038,6 +1022,9 @@ public class BindingArtifactManifestTests
         Assert.Equal("Demo", read.Module);
         Assert.Equal(ManifestStatus.Complete, read.Status);
         Assert.NotNull(read.Generation);
+
+        // The same-directory temporary file must have been renamed away.
+        Assert.Empty(Directory.GetFiles(temp.Path, "*.tmp"));
     }
 
     [Fact]
@@ -1266,19 +1253,6 @@ public class BindingArtifactManifestTests
     }
 
     [Fact]
-    public void Store_StandalonePartial_PopulatesGeneratorVersion()
-    {
-        using var temp = new TempDirectory();
-        var manifest = BindingArtifactManifestStore.ReadModifyWrite(
-            temp.Path, "Demo",
-            m => m.Wrapper = new WrapperSection { Status = PhaseStatus.Success },
-            NullLogger.Instance);
-
-        Assert.NotNull(manifest.GeneratorVersion);
-        Assert.NotEmpty(manifest.GeneratorVersion);
-    }
-
-    [Fact]
     public void Projection_PopulatesRecommendedWorkaround()
     {
         var manifest = new BindingArtifactManifest
@@ -1300,8 +1274,10 @@ public class BindingArtifactManifestTests
         Assert.NotNull(item.RecommendedWorkaround);
     }
 
-    [Fact]
-    public void Store_NoExistingFiles_TreatsAsStandalonePartial()
+    [Theory]
+    [InlineData(null, "No prior generation manifest found in this output directory.")]
+    [InlineData("standalone wrapper compile", "standalone wrapper compile")]
+    public void Store_NoExistingFiles_TreatsAsStandalonePartial(string? partialReason, string expectedReason)
     {
         using var temp = new TempDirectory();
 
@@ -1309,12 +1285,15 @@ public class BindingArtifactManifestTests
             temp.Path, "Demo",
             m => m.Wrapper = new WrapperSection { Status = PhaseStatus.Success },
             NullLogger.Instance,
-            partialReasonWhenNew: "standalone wrapper compile");
+            partialReasonWhenNew: partialReason);
 
         Assert.Equal(ManifestStatus.Partial, manifest.Status);
-        Assert.Equal("standalone wrapper compile", manifest.PartialReason);
+        Assert.Equal(expectedReason, manifest.PartialReason);
         Assert.NotNull(manifest.Wrapper);
         Assert.Null(manifest.Generation);
+
+        Assert.NotNull(manifest.GeneratorVersion);
+        Assert.NotEmpty(manifest.GeneratorVersion);
     }
 
     [Fact]
@@ -1327,23 +1306,6 @@ public class BindingArtifactManifestTests
 
         Assert.Throws<InvalidDataException>(() =>
             BindingArtifactManifestStore.TryRead(temp.Path));
-    }
-
-    [Fact]
-    public void Store_AtomicWrite_LeavesNoTempFiles()
-    {
-        using var temp = new TempDirectory();
-        var manifest = new BindingArtifactManifest
-        {
-            Module = "Demo",
-            Generation = GenerationSection.From(NewReport()),
-        };
-
-        BindingArtifactManifestStore.Write(manifest, temp.Path, NullLogger.Instance);
-
-        // No leftover .tmp files from the same-dir-temp + rename dance.
-        var stragglers = Directory.GetFiles(temp.Path, "*.tmp");
-        Assert.Empty(stragglers);
     }
 
     [Fact]

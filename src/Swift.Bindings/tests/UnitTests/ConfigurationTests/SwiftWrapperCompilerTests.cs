@@ -10,191 +10,79 @@ using Xunit;
 
 namespace BindingsGeneration.Tests
 {
-    #region A. File Collection Tests
-
     public class SwiftWrapperFileCollectionTests
     {
         [Fact]
-        public void CollectSwiftFiles_FindsSwiftFiles()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                File.WriteAllText(Path.Combine(dir, "Swift.Module.swift"), "// code");
-                File.WriteAllText(Path.Combine(dir, "SwiftBindings.swift"), "// code");
-                var files = SwiftWrapperCompiler.CollectSwiftFiles(dir);
-                Assert.Equal(2, files.Count);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public void CollectSwiftFiles_ExcludesSwiftUIBridge()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                File.WriteAllText(Path.Combine(dir, "Swift.Module.swift"), "// code");
-                File.WriteAllText(Path.Combine(dir, "Swift.Module.SwiftUIBridge.swift"), "// bridge");
-                var files = SwiftWrapperCompiler.CollectSwiftFiles(dir);
-                Assert.Single(files);
-                Assert.Contains("Swift.Module.swift", files[0]);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public void CollectSwiftFiles_EmptyDirectory_ReturnsEmpty()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                var files = SwiftWrapperCompiler.CollectSwiftFiles(dir);
-                Assert.Empty(files);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public void CollectSwiftFiles_NonexistentDirectory_ReturnsEmpty()
-        {
-            var files = SwiftWrapperCompiler.CollectSwiftFiles("/nonexistent/path");
-            Assert.Empty(files);
-        }
-
-        private static string CreateTempDir()
-        {
-            var dir = Path.Combine(Path.GetTempPath(), $"swc_test_{Guid.NewGuid():N}");
-            Directory.CreateDirectory(dir);
-            return dir;
-        }
-    }
-
-    #endregion
-
-    #region A2. Bridge File Collection Tests
-
-    public class SwiftBridgeFileCollectionTests
-    {
-        [Fact]
-        public void CollectBridgeSwiftFiles_FindsBridgeFiles()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                File.WriteAllText(Path.Combine(dir, "Module.SwiftUIBridge.swift"), "// bridge");
-                File.WriteAllText(Path.Combine(dir, "Module.swift"), "// wrapper");
-                var files = SwiftWrapperCompiler.CollectBridgeSwiftFiles(dir);
-                Assert.Single(files);
-                Assert.Contains("Module.SwiftUIBridge.swift", files[0]);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public void CollectBridgeSwiftFiles_MultipleBridgeFiles()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                File.WriteAllText(Path.Combine(dir, "ImagePipeline.SwiftUIBridge.swift"), "// bridge1");
-                File.WriteAllText(Path.Combine(dir, "VectorAnimation.SwiftUIBridge.swift"), "// bridge2");
-                var files = SwiftWrapperCompiler.CollectBridgeSwiftFiles(dir);
-                Assert.Equal(2, files.Count);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public void CollectBridgeSwiftFiles_ExcludesNonBridgeFiles()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                File.WriteAllText(Path.Combine(dir, "Module.swift"), "// wrapper");
-                File.WriteAllText(Path.Combine(dir, "Module.Wrappers.swift"), "// wrappers");
-                var files = SwiftWrapperCompiler.CollectBridgeSwiftFiles(dir);
-                Assert.Empty(files);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public void CollectBridgeSwiftFiles_EmptyDirectory_ReturnsEmpty()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                var files = SwiftWrapperCompiler.CollectBridgeSwiftFiles(dir);
-                Assert.Empty(files);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public void CollectBridgeSwiftFiles_NonexistentDirectory_ReturnsEmpty()
-        {
-            var files = SwiftWrapperCompiler.CollectBridgeSwiftFiles("/nonexistent/path");
-            Assert.Empty(files);
-        }
-
-        [Fact]
         public void CollectSwiftFiles_And_CollectBridgeSwiftFiles_AreDisjoint()
         {
-            var dir = CreateTempDir();
+            var dir = Path.Combine(Path.GetTempPath(), $"swc_test_{Guid.NewGuid():N}");
+            Assert.Empty(SwiftWrapperCompiler.CollectSwiftFiles(dir));
+            Assert.Empty(SwiftWrapperCompiler.CollectBridgeSwiftFiles(dir));
+
+            Directory.CreateDirectory(dir);
             try
             {
-                File.WriteAllText(Path.Combine(dir, "Module.swift"), "// wrapper");
-                File.WriteAllText(Path.Combine(dir, "Module.SwiftUIBridge.swift"), "// bridge");
+                Assert.Empty(SwiftWrapperCompiler.CollectSwiftFiles(dir));
+                Assert.Empty(SwiftWrapperCompiler.CollectBridgeSwiftFiles(dir));
 
-                var wrapperFiles = SwiftWrapperCompiler.CollectSwiftFiles(dir);
-                var bridgeFiles = SwiftWrapperCompiler.CollectBridgeSwiftFiles(dir);
+                var wrapper = Path.Combine(dir, "TestLibrary.swift");
+                var helpers = Path.Combine(dir, "TestLibrary.Wrappers.swift");
+                var firstBridge = Path.Combine(dir, "Alpha.SwiftUIBridge.swift");
+                var secondBridge = Path.Combine(dir, "Beta.SwiftUIBridge.swift");
 
-                Assert.Single(wrapperFiles);
-                Assert.Single(bridgeFiles);
-                Assert.DoesNotContain(wrapperFiles[0], bridgeFiles);
-                Assert.DoesNotContain(bridgeFiles[0], wrapperFiles);
+                File.WriteAllText(wrapper, "// wrapper");
+                File.WriteAllText(helpers, "// helpers");
+                File.WriteAllText(Path.Combine(dir, "Unrelated.txt"), "// unrelated");
+                Assert.Empty(SwiftWrapperCompiler.CollectBridgeSwiftFiles(dir));
+
+                File.WriteAllText(secondBridge, "// second bridge");
+                File.WriteAllText(firstBridge, "// first bridge");
+
+                Assert.Equal(new[] { helpers, wrapper }, SwiftWrapperCompiler.CollectSwiftFiles(dir));
+                Assert.Equal(new[] { firstBridge, secondBridge }, SwiftWrapperCompiler.CollectBridgeSwiftFiles(dir));
             }
             finally { Directory.Delete(dir, true); }
         }
-
-        private static string CreateTempDir()
-        {
-            var dir = Path.Combine(Path.GetTempPath(), $"swb_test_{Guid.NewGuid():N}");
-            Directory.CreateDirectory(dir);
-            return dir;
-        }
     }
-
-    #endregion
 
     #region B. Deployment Target Resolution Tests
 
     public class SwiftWrapperDeploymentTargetTests
     {
-        [Fact]
-        public void ResolveDeploymentTarget_ReadsMinimumOSVersion()
+        [Theory]
+        [InlineData(null, "16.0", "16.0")]
+        [InlineData(null, "13.0", "15.0")]
+        [InlineData(ApplePlatform.iOS, "13.0", "15.0")]
+        [InlineData(ApplePlatform.macOS, "10.15", "12.0")]
+        [InlineData(ApplePlatform.macOS, "12.0", "12.0")]
+        [InlineData(ApplePlatform.macOS, "13.0", "13.0")]
+        [InlineData(ApplePlatform.macOS, "14.0", "14.0")]
+        [InlineData(ApplePlatform.macOS, "100.0", "12.0")]
+        public void ResolveDeploymentTarget_UsesThePlistAndTargetFloor(
+            ApplePlatform? platform, string rawVersion, string expected)
         {
             var dir = CreateTempDir();
             try
             {
-                var plist = """
+                var plist = $"""
                     <?xml version="1.0" encoding="UTF-8"?>
                     <plist version="1.0">
                     <dict>
                         <key>MinimumOSVersion</key>
-                        <string>16.0</string>
+                        <string>{rawVersion}</string>
                         <key>CFBundleExecutable</key>
-                        <string>DocScan</string>
+                        <string>TestLibrary</string>
                     </dict>
                     </plist>
                     """;
                 File.WriteAllText(Path.Combine(dir, "Info.plist"), plist);
-                var dylibPath = Path.Combine(dir, "DocScan");
+                var dylibPath = Path.Combine(dir, "TestLibrary");
                 File.WriteAllText(dylibPath, "");
 
-                var result = SwiftWrapperCompiler.ResolveDeploymentTarget(dylibPath, NullLogger.Instance);
-                Assert.Equal("16.0", result);
+                // The wrapper minimum must agree with the .NET platform floor.
+                var info = platform.HasValue ? PlatformInfoFactory.Create(platform.Value) : null;
+                var result = SwiftWrapperCompiler.ResolveDeploymentTarget(dylibPath, NullLogger.Instance, null, info);
+                Assert.Equal(expected, result);
             }
             finally { Directory.Delete(dir, true); }
         }
@@ -271,35 +159,9 @@ namespace BindingsGeneration.Tests
             finally { Directory.Delete(dir, true); }
         }
 
-        [Fact]
-        public void ResolveDeploymentTarget_BelowFloor_RaisedToFloor()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                var plist = """
-                    <?xml version="1.0" encoding="UTF-8"?>
-                    <plist version="1.0">
-                    <dict>
-                        <key>MinimumOSVersion</key>
-                        <string>13.0</string>
-                    </dict>
-                    </plist>
-                    """;
-                File.WriteAllText(Path.Combine(dir, "Info.plist"), plist);
-                var dylibPath = Path.Combine(dir, "OldLib");
-                File.WriteAllText(dylibPath, "");
-
-                var result = SwiftWrapperCompiler.ResolveDeploymentTarget(dylibPath, NullLogger.Instance);
-                Assert.Equal("15.0", result);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
         [Theory]
         [InlineData("abc")]
         [InlineData("16.x")]
-        [InlineData("not-a-version")]
         [InlineData("v16.0")]
         public void ResolveDeploymentTarget_MalformedPlistValue_FallsBackToFloor(string malformed)
         {
@@ -382,67 +244,6 @@ namespace BindingsGeneration.Tests
             finally { Directory.Delete(dir, true); }
         }
 
-        // The wrapper -target deployment version must match the floor the binding advertises
-        // in <SupportedOSPlatformVersion>. macOS's .NET deployment floor is 12.0, so a macOS
-        // source deploying to 12/13/14 must compile its wrapper at that version — clamping to
-        // the iOS 15 floor would produce a wrapper binary that refuses to load on macOS 12-14.
-        [Theory]
-        [InlineData("12.0")]
-        [InlineData("13.0")]
-        [InlineData("14.0")]
-        public void ResolveDeploymentTarget_macOS_AtOrAboveMacFloor_PreservesRaw(string raw)
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                var plist = $"""
-                    <?xml version="1.0" encoding="UTF-8"?>
-                    <plist version="1.0">
-                    <dict>
-                        <key>MinimumOSVersion</key>
-                        <string>{raw}</string>
-                    </dict>
-                    </plist>
-                    """;
-                File.WriteAllText(Path.Combine(dir, "Info.plist"), plist);
-                var dylibPath = Path.Combine(dir, "MacLib");
-                File.WriteAllText(dylibPath, "");
-
-                var macOS = PlatformInfoFactory.Create(ApplePlatform.macOS);
-                var result = SwiftWrapperCompiler.ResolveDeploymentTarget(
-                    dylibPath, NullLogger.Instance, null, macOS);
-                Assert.Equal(raw, result);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public void ResolveDeploymentTarget_macOS_BelowMacFloor_RaisedTo12()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                var plist = """
-                    <?xml version="1.0" encoding="UTF-8"?>
-                    <plist version="1.0">
-                    <dict>
-                        <key>MinimumOSVersion</key>
-                        <string>10.15</string>
-                    </dict>
-                    </plist>
-                    """;
-                File.WriteAllText(Path.Combine(dir, "Info.plist"), plist);
-                var dylibPath = Path.Combine(dir, "MacLib");
-                File.WriteAllText(dylibPath, "");
-
-                var macOS = PlatformInfoFactory.Create(ApplePlatform.macOS);
-                var result = SwiftWrapperCompiler.ResolveDeploymentTarget(
-                    dylibPath, NullLogger.Instance, null, macOS);
-                Assert.Equal("12.0", result);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
         [Fact]
         public void ResolveDeploymentTarget_macOS_NoPlist_FallsBackToMacFloor12()
         {
@@ -457,61 +258,6 @@ namespace BindingsGeneration.Tests
                 var result = SwiftWrapperCompiler.ResolveDeploymentTarget(
                     dylibPath, NullLogger.Instance, null, macOS);
                 Assert.Equal("12.0", result);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public void ResolveDeploymentTarget_macOS_VendorSentinel_FallsBackToMacFloor12()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                var plist = """
-                    <?xml version="1.0" encoding="UTF-8"?>
-                    <plist version="1.0">
-                    <dict>
-                        <key>MinimumOSVersion</key>
-                        <string>100.0</string>
-                    </dict>
-                    </plist>
-                    """;
-                File.WriteAllText(Path.Combine(dir, "Info.plist"), plist);
-                var dylibPath = Path.Combine(dir, "MacLib");
-                File.WriteAllText(dylibPath, "");
-
-                var macOS = PlatformInfoFactory.Create(ApplePlatform.macOS);
-                var result = SwiftWrapperCompiler.ResolveDeploymentTarget(
-                    dylibPath, NullLogger.Instance, null, macOS);
-                Assert.Equal("12.0", result);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        // Regression guard: iOS keeps the 15.0 floor through the plist path.
-        [Fact]
-        public void ResolveDeploymentTarget_iOS_Below15_StillClampsTo15()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                var plist = """
-                    <?xml version="1.0" encoding="UTF-8"?>
-                    <plist version="1.0">
-                    <dict>
-                        <key>MinimumOSVersion</key>
-                        <string>13.0</string>
-                    </dict>
-                    </plist>
-                    """;
-                File.WriteAllText(Path.Combine(dir, "Info.plist"), plist);
-                var dylibPath = Path.Combine(dir, "IosLib");
-                File.WriteAllText(dylibPath, "");
-
-                var iOS = PlatformInfoFactory.Create(ApplePlatform.iOS);
-                var result = SwiftWrapperCompiler.ResolveDeploymentTarget(
-                    dylibPath, NullLogger.Instance, null, iOS);
-                Assert.Equal("15.0", result);
             }
             finally { Directory.Delete(dir, true); }
         }
@@ -531,81 +277,6 @@ namespace BindingsGeneration.Tests
     public class SwiftWrapperStructureTests
     {
         [Fact]
-        public void CreateXCFrameworkStructure_CreatesDirectoryTree()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                var xcfwPath = Path.Combine(dir, "TestSwiftBindings.xcframework");
-                var fwDir = Path.Combine(xcfwPath, "ios-arm64-simulator", "TestSwiftBindings.framework");
-
-                SwiftWrapperCompiler.CreateXCFrameworkStructure(xcfwPath, fwDir, "TestSwiftBindings", "15.0");
-
-                Assert.True(Directory.Exists(fwDir));
-                Assert.True(File.Exists(Path.Combine(fwDir, "Info.plist")));
-                Assert.True(File.Exists(Path.Combine(xcfwPath, "Info.plist")));
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public void CreateXCFrameworkStructure_FrameworkPlistContainsModuleName()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                var xcfwPath = Path.Combine(dir, "ImagePipelineSwiftBindings.xcframework");
-                var fwDir = Path.Combine(xcfwPath, "ios-arm64-simulator", "ImagePipelineSwiftBindings.framework");
-
-                SwiftWrapperCompiler.CreateXCFrameworkStructure(xcfwPath, fwDir, "ImagePipelineSwiftBindings", "16.0");
-
-                var fwPlist = File.ReadAllText(Path.Combine(fwDir, "Info.plist"));
-                Assert.Contains("ImagePipelineSwiftBindings", fwPlist);
-                Assert.Contains("16.0", fwPlist);
-                Assert.Contains("FMWK", fwPlist);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public void CreateXCFrameworkStructure_XCFrameworkPlistHasSimulatorSlice()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                var xcfwPath = Path.Combine(dir, "TestSwiftBindings.xcframework");
-                var fwDir = Path.Combine(xcfwPath, "ios-arm64-simulator", "TestSwiftBindings.framework");
-
-                SwiftWrapperCompiler.CreateXCFrameworkStructure(xcfwPath, fwDir, "TestSwiftBindings", "15.0");
-
-                var xcfwPlist = File.ReadAllText(Path.Combine(xcfwPath, "Info.plist"));
-                Assert.Contains("ios-arm64-simulator", xcfwPlist);
-                Assert.Contains("XFWK", xcfwPlist);
-                Assert.Contains("simulator", xcfwPlist);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public void CreateXCFrameworkStructure_XCFrameworkPlistHasBinaryPath()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                var xcfwPath = Path.Combine(dir, "TestSwiftBindings.xcframework");
-                var fwDir = Path.Combine(xcfwPath, "ios-arm64-simulator", "TestSwiftBindings.framework");
-
-                SwiftWrapperCompiler.CreateXCFrameworkStructure(xcfwPath, fwDir, "TestSwiftBindings", "15.0");
-
-                var xcfwPlist = File.ReadAllText(Path.Combine(xcfwPath, "Info.plist"));
-                // BinaryPath must be present and point to the dylib inside the .framework bundle
-                Assert.Contains("<key>BinaryPath</key>", xcfwPlist);
-                Assert.Contains("TestSwiftBindings.framework/TestSwiftBindings", xcfwPlist);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
         public void WriteXCFrameworkPlist_DualSlice_BothSlicesHaveBinaryPath()
         {
             var dir = CreateTempDir();
@@ -616,32 +287,14 @@ namespace BindingsGeneration.Tests
 
                 SwiftWrapperCompiler.WriteXCFrameworkPlist(xcfwPath, "MyLib", includeDeviceSlice: true);
 
-                var plist = File.ReadAllText(Path.Combine(xcfwPath, "Info.plist"));
-                // Both sim and device slices should contain BinaryPath
-                var binaryPathCount = plist.Split("<key>BinaryPath</key>").Length - 1;
-                Assert.Equal(2, binaryPathCount);
-                Assert.Contains("MyLib.framework/MyLib", plist);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public void WriteXCFrameworkPlist_BinaryPathParsableByResolver()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                var xcfwPath = Path.Combine(dir, "Foo.xcframework");
-                Directory.CreateDirectory(xcfwPath);
-
-                SwiftWrapperCompiler.WriteXCFrameworkPlist(xcfwPath, "Foo", includeDeviceSlice: false);
-
-                // Parse with the resolver's plist parser and verify BinaryPath is populated
-                var plistPath = Path.Combine(xcfwPath, "Info.plist");
-                var slices = XCFrameworkResolver.ParseInfoPlist(plistPath);
-                Assert.Single(slices);
-                Assert.Equal("Foo.framework/Foo", slices[0].BinaryPath);
-                Assert.Equal("Foo.framework", slices[0].LibraryPath);
+                var slices = XCFrameworkResolver.ParseInfoPlist(Path.Combine(xcfwPath, "Info.plist"));
+                Assert.Equal(2, slices.Count);
+                var simulator = Assert.Single(slices, slice => slice.LibraryIdentifier == "ios-arm64-simulator");
+                var device = Assert.Single(slices, slice => slice.LibraryIdentifier == "ios-arm64");
+                Assert.Equal("simulator", simulator.SupportedPlatformVariant);
+                Assert.Null(device.SupportedPlatformVariant);
+                Assert.Equal("MyLib.framework/MyLib", simulator.BinaryPath);
+                Assert.Equal("MyLib.framework/MyLib", device.BinaryPath);
             }
             finally { Directory.Delete(dir, true); }
         }
@@ -691,10 +344,26 @@ namespace BindingsGeneration.Tests
                 Directory.CreateDirectory(xcfwPath);
                 File.WriteAllText(Path.Combine(xcfwPath, "stale.txt"), "old");
 
-                SwiftWrapperCompiler.CreateXCFrameworkStructure(xcfwPath, fwDir, "TestSwiftBindings", "15.0");
+                SwiftWrapperCompiler.CreateXCFrameworkStructure(xcfwPath, fwDir, "TestSwiftBindings", "16.0");
 
                 Assert.False(File.Exists(Path.Combine(xcfwPath, "stale.txt")));
-                Assert.True(File.Exists(Path.Combine(xcfwPath, "Info.plist")));
+                Assert.True(Directory.Exists(fwDir));
+
+                var frameworkPlist = PlistReader.ParseXmlPlistString(File.ReadAllText(Path.Combine(fwDir, "Info.plist")));
+                Assert.NotNull(frameworkPlist);
+                Assert.Equal("TestSwiftBindings", frameworkPlist["CFBundleName"]);
+                Assert.Equal("16.0", frameworkPlist["MinimumOSVersion"]);
+                Assert.Equal("FMWK", frameworkPlist["CFBundlePackageType"]);
+
+                var containerPlistPath = Path.Combine(xcfwPath, "Info.plist");
+                var containerPlist = PlistReader.ParseXmlPlistString(File.ReadAllText(containerPlistPath));
+                Assert.NotNull(containerPlist);
+                Assert.Equal("XFWK", containerPlist["CFBundlePackageType"]);
+                var slice = Assert.Single(XCFrameworkResolver.ParseInfoPlist(containerPlistPath));
+                Assert.Equal("ios-arm64-simulator", slice.LibraryIdentifier);
+                Assert.Equal("simulator", slice.SupportedPlatformVariant);
+                Assert.Equal("TestSwiftBindings.framework/TestSwiftBindings", slice.BinaryPath);
+                Assert.Equal("TestSwiftBindings.framework", slice.LibraryPath);
             }
             finally { Directory.Delete(dir, true); }
         }
@@ -2411,44 +2080,34 @@ namespace BindingsGeneration.Tests
     public class SwiftWrapperEvaluateResultTests
     {
         [Fact]
-        public void EvaluateResult_NullResult_IsSuccess()
+        public void EvaluateResult_SuccessAndFailure_DependOnArtifactAndException()
         {
-            Assert.Equal(WrapperCompilationOutcome.Success,
-                SwiftWrapperCompiler.EvaluateResult(null));
-        }
-
-        [Fact]
-        public void EvaluateResult_SuccessfulCompilation_IsSuccess()
-        {
-            var result = new SwiftWrapperCompilationResult
+            var compiled = new SwiftWrapperCompilationResult
             {
                 XCFrameworkPath = "/tmp/out.xcframework",
                 CompiledFileCount = 2,
                 StrippedBlockCount = 1
             };
-            Assert.Equal(WrapperCompilationOutcome.Success,
-                SwiftWrapperCompiler.EvaluateResult(result));
-        }
-
-        [Fact]
-        public void EvaluateResult_AllStripped_IsFatal()
-        {
-            var result = new SwiftWrapperCompilationResult
+            var allStripped = new SwiftWrapperCompilationResult
             {
                 XCFrameworkPath = "",
                 CompiledFileCount = 0,
                 StrippedBlockCount = 5
             };
-            Assert.Equal(WrapperCompilationOutcome.Fatal,
-                SwiftWrapperCompiler.EvaluateResult(result));
-        }
-
-        [Fact]
-        public void EvaluateResult_Exception_IsFatal()
-        {
-            var ex = new InvalidOperationException("swiftc not found");
-            Assert.Equal(WrapperCompilationOutcome.Fatal,
-                SwiftWrapperCompiler.EvaluateResult(null, compilationException: ex));
+            var exception = new InvalidOperationException("swiftc not found");
+            var cases = new (string Name, SwiftWrapperCompilationResult? Result, Exception? Error, WrapperCompilationOutcome Expected)[]
+            {
+                ("no compilation attempted", null, null, WrapperCompilationOutcome.Success),
+                ("compiled with some stripped bodies", compiled, null, WrapperCompilationOutcome.Success),
+                ("all bodies stripped", allStripped, null, WrapperCompilationOutcome.Fatal),
+                ("exception without output", null, exception, WrapperCompilationOutcome.Fatal),
+                ("exception takes precedence over output", compiled, exception, WrapperCompilationOutcome.Fatal),
+            };
+            foreach (var (name, result, error, expected) in cases)
+            {
+                var actual = SwiftWrapperCompiler.EvaluateResult(result, compilationException: error);
+                Assert.True(actual == expected, $"{name}: expected {expected}, got {actual}");
+            }
         }
 
         [Fact]
@@ -2486,21 +2145,6 @@ namespace BindingsGeneration.Tests
             Assert.Equal(WrapperCompilationOutcome.Success,
                 SwiftWrapperCompiler.EvaluateResult(result));
         }
-
-        [Fact]
-        public void EvaluateResult_ExceptionTakesPrecedenceOverResult()
-        {
-            // If both exception and a result exist, exception wins
-            var result = new SwiftWrapperCompilationResult
-            {
-                XCFrameworkPath = "/tmp/out.xcframework",
-                CompiledFileCount = 2,
-                StrippedBlockCount = 0
-            };
-            var ex = new InvalidOperationException("SDK missing");
-            Assert.Equal(WrapperCompilationOutcome.Fatal,
-                SwiftWrapperCompiler.EvaluateResult(result, compilationException: ex));
-        }
     }
 
     #endregion
@@ -2509,40 +2153,14 @@ namespace BindingsGeneration.Tests
 
     public class DeploymentTargetTests
     {
-        [Fact]
-        public void EnforceMinimumDeploymentTarget_LowerVersion_RaisesToMinimum()
+        [Theory]
+        [InlineData("13.0", "15.0", "15.0")]
+        [InlineData("15.0", "15.0", "15.0")]
+        [InlineData("17.0", "15.0", "17.0")]
+        [InlineData("invalid", "15.0", "invalid")]
+        public void EnforceMinimumDeploymentTarget_ChecksVersionFloor(string source, string floor, string expected)
         {
-            var result = SwiftWrapperCompiler.EnforceMinimumDeploymentTarget("13.0", "15.0");
-            Assert.Equal("15.0", result);
-        }
-
-        [Fact]
-        public void EnforceMinimumDeploymentTarget_HigherVersion_KeepsOriginal()
-        {
-            // Source at 17.0 stays at 17.0
-            var result = SwiftWrapperCompiler.EnforceMinimumDeploymentTarget("17.0", "15.0");
-            Assert.Equal("17.0", result);
-        }
-
-        [Fact]
-        public void EnforceMinimumDeploymentTarget_EqualVersion_KeepsOriginal()
-        {
-            var result = SwiftWrapperCompiler.EnforceMinimumDeploymentTarget("15.0", "15.0");
-            Assert.Equal("15.0", result);
-        }
-
-        [Fact]
-        public void EnforceMinimumDeploymentTarget_InvalidVersion_KeepsOriginal()
-        {
-            var result = SwiftWrapperCompiler.EnforceMinimumDeploymentTarget("invalid", "15.0");
-            Assert.Equal("invalid", result);
-        }
-
-        [Fact]
-        public void EnforceMinimumDeploymentTarget_14_RaisedTo15()
-        {
-            var result = SwiftWrapperCompiler.EnforceMinimumDeploymentTarget("14.0", "15.0");
-            Assert.Equal("15.0", result);
+            Assert.Equal(expected, SwiftWrapperCompiler.EnforceMinimumDeploymentTarget(source, floor));
         }
     }
 
@@ -2685,50 +2303,27 @@ namespace BindingsGeneration.Tests
     public class ExtractMissingModulesTests
     {
         [Fact]
-        public void ExtractMissingModules_SingleModule_ReturnsSingleName()
+        public void ExtractMissingModules_MixedErrors_ReturnsDistinctModulesInDiagnosticOrder()
         {
-            var stderr = "/tmp/wrapper.swift:1:8: error: no such module 'PaymentSdk3DS2'\nimport PaymentSdk3DS2\n       ^";
-            var modules = SwiftWrapperCompiler.ExtractMissingModules(stderr);
-            Assert.Single(modules);
-            Assert.Equal("PaymentSdk3DS2", modules[0]);
+            var stderr = """
+                /tmp/wrapper.swift:1:8: error: no such module 'LoginKit'
+                import LoginKit
+                       ^
+                error: cannot find type 'LoginKit'
+                error: no such module 'StorageKit'
+                error: no such module 'LoginKit'
+                error: value of type 'Foo' has no member 'bar'
+                """;
+
+            Assert.Equal(new[] { "LoginKit", "StorageKit" }, SwiftWrapperCompiler.ExtractMissingModules(stderr));
         }
 
-        [Fact]
-        public void ExtractMissingModules_MultipleModules_ReturnsDistinctNames()
+        [Theory]
+        [InlineData("error: use of undeclared type 'SomeType'\nerror: cannot convert value")]
+        [InlineData("")]
+        public void ExtractMissingModules_NoMissingModuleDiagnostic_ReturnsEmpty(string stderr)
         {
-            var stderr = "error: no such module 'PaymentSdkCore'\nerror: no such module 'PaymentSdk3DS2'\nerror: no such module 'PaymentSdkCore'";
-            var modules = SwiftWrapperCompiler.ExtractMissingModules(stderr);
-            Assert.Equal(2, modules.Count);
-            Assert.Contains("PaymentSdkCore", modules);
-            Assert.Contains("PaymentSdk3DS2", modules);
-        }
-
-        [Fact]
-        public void ExtractMissingModules_NoMissingModules_ReturnsEmpty()
-        {
-            var stderr = "error: use of undeclared type 'SomeType'\nerror: cannot convert value";
-            var modules = SwiftWrapperCompiler.ExtractMissingModules(stderr);
-            Assert.Empty(modules);
-        }
-
-        [Fact]
-        public void ExtractMissingModules_EmptyStderr_ReturnsEmpty()
-        {
-            var modules = SwiftWrapperCompiler.ExtractMissingModules("");
-            Assert.Empty(modules);
-        }
-
-        [Fact]
-        public void ExtractMissingModules_MixedErrors_ExtractsOnlyModuleNames()
-        {
-            var stderr = "error: no such module 'CloudPlatformSdkAuth'\n" +
-                         "error: cannot find type 'CloudPlatformSdkAuth'\n" +
-                         "error: no such module 'CloudPlatformSdkCore'\n" +
-                         "error: value of type 'Foo' has no member 'bar'";
-            var modules = SwiftWrapperCompiler.ExtractMissingModules(stderr);
-            Assert.Equal(2, modules.Count);
-            Assert.Equal("CloudPlatformSdkAuth", modules[0]);
-            Assert.Equal("CloudPlatformSdkCore", modules[1]);
+            Assert.Empty(SwiftWrapperCompiler.ExtractMissingModules(stderr));
         }
     }
 
@@ -2987,17 +2582,6 @@ namespace BindingsGeneration.Tests
     public class SwiftWrapperPlatformPathTests
     {
         [Fact]
-        public void ResolvePlatformPath_Success_ReturnsPath()
-        {
-            var runner = new MockCommandRunner();
-            runner.SetResponse("--show-sdk-platform-path", 0,
-                "/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform");
-
-            var result = SwiftWrapperCompiler.ResolvePlatformPath("iphonesimulator", runner);
-            Assert.Contains("iPhoneSimulator.platform", result);
-        }
-
-        [Fact]
         public void ResolvePlatformPath_Failure_Throws()
         {
             var runner = new MockCommandRunner();
@@ -3020,15 +2604,15 @@ namespace BindingsGeneration.Tests
         }
 
         [Theory]
-        [InlineData("iphonesimulator")]
-        [InlineData("iphoneos")]
-        [InlineData("macosx")]
-        public void ResolvePlatformPath_UsesCorrectSdkName(string sdkName)
+        [InlineData("iphonesimulator", "/test/Xcode/Platforms/iPhoneSimulator.platform")]
+        [InlineData("iphoneos", "/test/Xcode/Platforms/iPhoneOS.platform")]
+        [InlineData("macosx", "/test/Xcode/Platforms/MacOSX.platform")]
+        public void ResolvePlatformPath_UsesCorrectSdkName(string sdkName, string platformPath)
         {
             var runner = new MockCommandRunner();
-            runner.SetResponse("--show-sdk-platform-path", 0, "/some/path");
+            runner.SetResponse("--show-sdk-platform-path", 0, platformPath);
 
-            SwiftWrapperCompiler.ResolvePlatformPath(sdkName, runner);
+            Assert.Equal(platformPath, SwiftWrapperCompiler.ResolvePlatformPath(sdkName, runner));
 
             Assert.Single(runner.Invocations);
             Assert.Contains($"--sdk {sdkName}", runner.Invocations[0].Arguments);
@@ -3042,80 +2626,28 @@ namespace BindingsGeneration.Tests
 
     public class XCTestDependencyDetectionTests
     {
-        [Fact]
-        public void DetectXCTestDependency_WithImport_ReturnsTrue()
+        [Theory]
+        [InlineData("import Swift\nimport XCTest\nimport Foundation\n", true)]
+        [InlineData("import Swift\n@_exported import XCTest\n", true)]
+        [InlineData("import Swift\nimport Foundation\nimport UIKit\n", false)]
+        [InlineData("import Swift\nimport XCTestUtils\n", false)]
+        public void DetectXCTestDependency_RequiresExactModuleImport(string source, bool expected)
         {
-            var dir = CreateTempDir();
+            var dir = Directory.CreateTempSubdirectory("xctest-import-");
             try
             {
-                var path = Path.Combine(dir, "Quick.swiftinterface");
-                File.WriteAllText(path, "import Swift\nimport XCTest\nimport Foundation\n");
-
-                Assert.True(SwiftWrapperCompiler.DetectXCTestDependency(path));
+                var path = Path.Combine(dir.FullName, "Fixture.swiftinterface");
+                File.WriteAllText(path, source);
+                Assert.Equal(expected, SwiftWrapperCompiler.DetectXCTestDependency(path));
             }
-            finally { Directory.Delete(dir, true); }
+            finally { dir.Delete(recursive: true); }
         }
 
         [Fact]
-        public void DetectXCTestDependency_WithExportedImport_ReturnsTrue()
+        public void DetectXCTestDependency_MissingPathOrFile_ReturnsFalse()
         {
-            var dir = CreateTempDir();
-            try
-            {
-                var path = Path.Combine(dir, "Quick.swiftinterface");
-                File.WriteAllText(path, "import Swift\n@_exported import XCTest\n");
-
-                Assert.True(SwiftWrapperCompiler.DetectXCTestDependency(path));
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public void DetectXCTestDependency_WithoutImport_ReturnsFalse()
-        {
-            var dir = CreateTempDir();
-            try
-            {
-                var path = Path.Combine(dir, "ImagePipeline.swiftinterface");
-                File.WriteAllText(path, "import Swift\nimport Foundation\nimport UIKit\n");
-
-                Assert.False(SwiftWrapperCompiler.DetectXCTestDependency(path));
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public void DetectXCTestDependency_NullPath_ReturnsFalse()
-        {
-            Assert.False(SwiftWrapperCompiler.DetectXCTestDependency(null));
-        }
-
-        [Fact]
-        public void DetectXCTestDependency_NonexistentFile_ReturnsFalse()
-        {
-            Assert.False(SwiftWrapperCompiler.DetectXCTestDependency("/nonexistent/file.swiftinterface"));
-        }
-
-        [Fact]
-        public void DetectXCTestDependency_SubstringMatch_ReturnsFalse()
-        {
-            // "import XCTestUtils" should NOT trigger detection
-            var dir = CreateTempDir();
-            try
-            {
-                var path = Path.Combine(dir, "Lib.swiftinterface");
-                File.WriteAllText(path, "import Swift\nimport XCTestUtils\n");
-
-                Assert.False(SwiftWrapperCompiler.DetectXCTestDependency(path));
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        private static string CreateTempDir()
-        {
-            var dir = Path.Combine(Path.GetTempPath(), $"xctest_det_{Guid.NewGuid():N}");
-            Directory.CreateDirectory(dir);
-            return dir;
+            Assert.False(SwiftWrapperCompiler.DetectXCTestDependency(null), "missing path");
+            Assert.False(SwiftWrapperCompiler.DetectXCTestDependency("/nonexistent/file.swiftinterface"), "missing file");
         }
     }
 
@@ -3125,57 +2657,6 @@ namespace BindingsGeneration.Tests
 
     public class ArchitecturePropagationTests
     {
-        [Fact]
-        public void SliceVariant_DefaultArchitecture_IsArm64()
-        {
-            var slice = new SliceVariant
-            {
-                Platform = ApplePlatform.iOS,
-                IsSimulator = true,
-                SdkName = "iphonesimulator",
-                SliceId = "ios-arm64-simulator",
-                PlistPlatformName = "iPhoneSimulator",
-                XCFrameworkPlatformString = "ios",
-                XCFrameworkPlatformVariant = "simulator",
-            };
-            Assert.Equal("arm64", slice.Architecture);
-        }
-
-        [Fact]
-        public void SliceVariant_WithOverride_UsesOverriddenArchitecture()
-        {
-            var slice = new SliceVariant
-            {
-                Platform = ApplePlatform.iOS,
-                IsSimulator = true,
-                SdkName = "iphonesimulator",
-                SliceId = "ios-x86_64-simulator",
-                PlistPlatformName = "iPhoneSimulator",
-                XCFrameworkPlatformString = "ios",
-                XCFrameworkPlatformVariant = "simulator",
-                Architecture = "x86_64"
-            };
-            Assert.Equal("x86_64", slice.Architecture);
-        }
-
-        [Fact]
-        public void SliceVariant_WithExpression_OverridesArchitecture()
-        {
-            var original = new SliceVariant
-            {
-                Platform = ApplePlatform.iOS,
-                IsSimulator = true,
-                SdkName = "iphonesimulator",
-                SliceId = "ios-arm64-simulator",
-                PlistPlatformName = "iPhoneSimulator",
-                XCFrameworkPlatformString = "ios",
-                XCFrameworkPlatformVariant = "simulator",
-            };
-            var overridden = original with { Architecture = "x86_64" };
-            Assert.Equal("x86_64", overridden.Architecture);
-            Assert.Equal("arm64", original.Architecture);
-        }
-
         // WithArchitecture must recompute SliceId so the wrapper xcframework slice
         // directory matches the produced binary's arch. A bare `with { Architecture }`
         // leaves SliceId stale, which mis-slices the wrapper (e.g. an x86_64 binary
@@ -3202,6 +2683,7 @@ namespace BindingsGeneration.Tests
             var result = original.WithArchitecture(arch);
 
             Assert.Equal(arch, result.Architecture);
+            Assert.StartsWith($"{arch}-apple-", result.GetTargetTriple("17.0"));
             Assert.Equal(expectedSliceId, result.SliceId);
             // Original is unchanged (record copy semantics).
             Assert.Equal("arm64", original.Architecture);
@@ -3288,25 +2770,11 @@ namespace BindingsGeneration.Tests
             Assert.True(File.Exists(Path.Combine(shadowModuleDir, "arm64-apple-ios-simulator.swiftinterface")));
             Assert.False(File.Exists(Path.Combine(shadowModuleDir, "arm64-apple-ios-simulator.private.swiftinterface")));
             Assert.True(File.Exists(Path.Combine(shadow!, "Demo.framework", "Modules", "module.modulemap")));
-        }
 
-        [Fact]
-        public void PrivateInterfacePresent_BinarySymlinkedIntoShadow()
-        {
-            var (_, publicIface, _) = BuildSliceFixture("Demo", includePrivateInterface: true, includeBinary: true);
-            var buildDir = Path.Combine(Path.GetTempPath(), $"shadow_build_{Guid.NewGuid():N}");
-            Directory.CreateDirectory(buildDir);
-
-            var shadow = SwiftWrapperCompiler.PrecompileSanitizedShadowFramework(
-                "Demo", publicIface, "arm64-apple-ios17.0-simulator", "/sdk",
-                buildDir, new MockCommandRunner(), NullLogger.Instance,
-                collisions: Array.Empty<SwiftWrapperCompiler.CollisionPatchTarget>());
-
-            Assert.NotNull(shadow);
             var shadowBinary = Path.Combine(shadow!, "Demo.framework", "Demo");
             var info = new FileInfo(shadowBinary);
             Assert.True(info.Exists || info.LinkTarget != null,
-                "Shadow framework should expose <Module> binary (symlink or copy) so ld doesn't have to fall through to the real -F.");
+                "Shadow framework should expose its binary so the linker can resolve it.");
         }
 
         [Fact]

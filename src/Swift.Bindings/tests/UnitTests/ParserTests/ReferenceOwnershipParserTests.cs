@@ -36,260 +36,107 @@ namespace BindingsGeneration.Tests;
 /// </summary>
 public class ReferenceOwnershipParserTests
 {
-    // The two producers' spelling of a non-retaining property: the integer AND the attribute.
-    // `weak var delegate: (any P)?` in a real framework dump reads exactly this way.
     [Theory]
-    [InlineData(1, SwiftReferenceOwnership.Weak)]
-    [InlineData(2, SwiftReferenceOwnership.Unowned)]
-    [InlineData(3, SwiftReferenceOwnership.Unmanaged)]
-    public void ParseModule_OwnershipIntegerWithAttribute_ReadsQualifier(
-        int ownership, SwiftReferenceOwnership expected)
+    [InlineData(1, true, false, false, SwiftReferenceOwnership.Weak)]
+    [InlineData(2, true, false, false, SwiftReferenceOwnership.Unowned)]
+    [InlineData(3, true, false, false, SwiftReferenceOwnership.Unmanaged)]
+    [InlineData(null, false, true, false, SwiftReferenceOwnership.Strong)]
+    [InlineData(0, false, false, false, SwiftReferenceOwnership.Strong)]
+    [InlineData(null, true, false, false, SwiftReferenceOwnership.Unowned)]
+    [InlineData(99, true, false, false, SwiftReferenceOwnership.Unowned)]
+    [InlineData(1, true, false, true, SwiftReferenceOwnership.Weak)]
+    [InlineData(2, true, false, true, SwiftReferenceOwnership.Unowned)]
+    [InlineData(null, false, false, true, SwiftReferenceOwnership.Strong)]
+    public void ParseModule_ReadsExplicitOwnershipAndAppliesItToAccessors(
+        int? ownership, bool hasAttribute, bool hasInitialValue, bool withAccessors, SwiftReferenceOwnership expected)
     {
-        var property = ParseSingleProperty(
-            ownership: ownership,
-            declAttributes: ["HasStorage", "AccessControl", "ReferenceOwnership"]);
+        var attributes = new List<string> { "HasStorage", "AccessControl" };
+        if (hasAttribute)
+            attributes.Add("ReferenceOwnership");
+        if (hasInitialValue)
+            attributes.Add("HasInitialValue");
 
+        var property = ParseSingleProperty(ownership, attributes.ToArray(), withAccessors);
         Assert.Equal(expected, property.ReferenceOwnership);
-    }
-
-    [Fact]
-    public void ParseModule_NoOwnershipKey_IsStrong()
-    {
-        // A plain `var delegate: (any P)?` — the producers emit no `ownership` key and no
-        // ReferenceOwnership attribute at all. This is the overwhelmingly common shape, so
-        // it must stay strong rather than degrade into a non-retaining reading.
-        var property = ParseSingleProperty(
-            ownership: null,
-            declAttributes: ["HasInitialValue", "HasStorage", "AccessControl"]);
-
-        Assert.Equal(SwiftReferenceOwnership.Strong, property.ReferenceOwnership);
-    }
-
-    [Fact]
-    public void ParseModule_ExplicitZeroOwnership_IsStrong()
-    {
-        // Zero is the enum's strong encoding. A producer that starts emitting the key
-        // unconditionally must not be read as non-retaining.
-        var property = ParseSingleProperty(
-            ownership: 0,
-            declAttributes: ["HasStorage", "AccessControl"]);
-
-        Assert.Equal(SwiftReferenceOwnership.Strong, property.ReferenceOwnership);
-    }
-
-    [Fact]
-    public void ParseModule_OwnershipAttributeWithoutInteger_IsNonRetaining()
-    {
-        // Defensive arm: the attribute alone still says the storage does not retain. Reading
-        // it as strong would drop the rooting a non-retaining sink needs, so the parser falls
-        // back to the checked-unowned reading rather than to strong.
-        var property = ParseSingleProperty(
-            ownership: null,
-            declAttributes: ["HasStorage", "AccessControl", "ReferenceOwnership"]);
-
-        Assert.NotEqual(SwiftReferenceOwnership.Strong, property.ReferenceOwnership);
-    }
-
-    [Fact]
-    public void ParseModule_UnrecognizedOwnershipValue_IsNonRetaining()
-    {
-        // Zero is the only strong encoding, so any value the Swift enum could grow is some
-        // non-retaining flavour. Fail toward "needs rooting", never toward "strong".
-        var property = ParseSingleProperty(
-            ownership: 99,
-            declAttributes: ["HasStorage", "AccessControl", "ReferenceOwnership"]);
-
-        Assert.NotEqual(SwiftReferenceOwnership.Strong, property.ReferenceOwnership);
-    }
-
-    [Fact]
-    public void ParseModule_NonRetainingProperty_KeepsItsOtherFacts()
-    {
-        // The ownership read must be additive: name and type still parse the same way, so a
-        // weak property is not otherwise degraded relative to its strong sibling.
-        var property = ParseSingleProperty(
-            ownership: 1,
-            declAttributes: ["HasStorage", "AccessControl", "ReferenceOwnership"]);
-
         Assert.Equal("delegate", property.Name);
-        var typeSpec = Assert.IsType<NamedTypeSpec>(property.SwiftTypeSpec);
-        Assert.Equal("TestModule.SomeDelegate", typeSpec.Name);
-    }
+        Assert.Equal("TestModule.SomeDelegate", Assert.IsType<NamedTypeSpec>(property.SwiftTypeSpec).Name);
 
-    [Theory]
-    [InlineData(1)]
-    [InlineData(2)]
-    public void ParseModule_NonRetainingProperty_PropagatesOwnershipToAccessors(int ownership)
-    {
-        // Marshalling arms are handed the accessor method, not the property that owns it, so a
-        // setter can only learn that its value lands in non-retaining storage if the fact is
-        // mirrored onto the accessor at parse time.
-        var property = ParseSingleProperty(
-            ownership: ownership,
-            declAttributes: ["HasStorage", "AccessControl", "ReferenceOwnership"],
-            withAccessors: true);
-
-        Assert.NotEmpty(property.Accessors);
-        Assert.All(property.Accessors, accessor =>
-            Assert.Equal(property.ReferenceOwnership, accessor.Method.SinkReferenceOwnership));
-    }
-
-    [Fact]
-    public void ParseModule_StrongProperty_LeavesAccessorSinkOwnershipStrong()
-    {
-        // The default must stay the default: an ordinary `var` writes storage that retains, and
-        // its accessors must say so rather than inherit whatever a sibling declaration carried.
-        var property = ParseSingleProperty(
-            ownership: null,
-            declAttributes: ["HasStorage", "AccessControl"],
-            withAccessors: true);
-
-        Assert.NotEmpty(property.Accessors);
-        Assert.All(property.Accessors, accessor =>
-            Assert.Equal(SwiftReferenceOwnership.Strong, accessor.Method.SinkReferenceOwnership));
-    }
-
-    #region Test Helpers
-
-    /// <summary>
-    /// Parses a class carrying exactly one stored property with the given ownership encoding
-    /// and returns that property. <paramref name="withAccessors"/> attaches a getter/setter pair
-    /// so accessor-level facts can be inspected.
-    /// </summary>
-    private static PropertyDecl ParseSingleProperty(int? ownership, string[] declAttributes, bool withAccessors = false)
-    {
-        var propertyType = new Node
+        if (withAccessors)
         {
-            Kind = "TypeNominal",
-            DeclKind = "",
-            Name = "SomeDelegate",
-            PrintedName = "TestModule.SomeDelegate",
-            ModuleName = "TestModule",
-            MangledName = "$s10TestModule12SomeDelegateP",
-            DeclAttributes = [],
-            @static = false,
-            IsInternal = false,
-            GenericSig = null,
-            sugared_genericSig = null,
-            throwing = false,
-            AccessorKind = null,
-            EnumRawTypeName = null,
-            paramValueOwnership = null,
-            hasDefaultArg = null,
-            Children = [],
-            Conformances = [],
-            Accessors = []
-        };
+            var getter = Assert.Single(property.Accessors.OfType<GetAccessorDecl>());
+            var setter = Assert.Single(property.Accessors.OfType<SetAccessorDecl>());
+            Assert.Equal(expected, getter.Method.SinkReferenceOwnership);
+            Assert.Equal(expected, setter.Method.SinkReferenceOwnership);
+        }
+    }
 
-        var varNode = new Node
+    private static PropertyDecl ParseSingleProperty(int? ownership, string[] attributes, bool withAccessors)
+    {
+        var type = CreateNode("TypeNominal", "", "SomeDelegate", "$s10TestModule12SomeDelegateP",
+            [], printedName: "TestModule.SomeDelegate");
+        var property = CreateNode("Var", "Var", "delegate", "$s10TestModule7HolderC8delegateAA04SomeC0_pSgvp",
+            attributes) with
         {
-            Kind = "Var",
-            DeclKind = "Var",
-            Name = "delegate",
-            PrintedName = "delegate",
-            ModuleName = "TestModule",
-            MangledName = "$s10TestModule7HolderC8delegateAA04SomeC0_pSgvp",
-            DeclAttributes = declAttributes,
             ownership = ownership,
-            @static = false,
-            IsInternal = false,
-            GenericSig = null,
-            sugared_genericSig = null,
-            throwing = false,
-            AccessorKind = null,
-            EnumRawTypeName = null,
-            paramValueOwnership = null,
-            hasDefaultArg = null,
-            Children = new[] { propertyType },
-            Conformances = [],
-            Accessors = withAccessors
-                ? new[] { CreateAccessorNode("get", propertyType), CreateAccessorNode("set", propertyType) }
-                : []
+            Children = [type],
+            Accessors = withAccessors ? [CreateAccessorNode("get", type), CreateAccessorNode("set", type)] : []
         };
+        var node = CreateNode("TypeDecl", "Class", "Holder", "$s10TestModule6HolderCN",
+            ["AccessControl"]) with { Children = [property] };
 
-        var classNode = new Node
-        {
-            Kind = "TypeDecl",
-            DeclKind = "Class",
-            Name = "Holder",
-            PrintedName = "Holder",
-            ModuleName = "TestModule",
-            MangledName = "$s10TestModule6HolderCN",
-            DeclAttributes = ["AccessControl"],
-            @static = false,
-            IsInternal = false,
-            GenericSig = null,
-            sugared_genericSig = null,
-            throwing = false,
-            AccessorKind = null,
-            EnumRawTypeName = null,
-            paramValueOwnership = null,
-            hasDefaultArg = null,
-            Children = new[] { varNode },
-            Conformances = [],
-            Accessors = []
-        };
-
-        using var fixture = CreateParserWithNodes(classNode);
-        var result = fixture.Parser.ParseModule();
-
-
-        var cls = Assert.IsType<ClassDecl>(Assert.Single(result.ModuleDecl.Types));
-        return Assert.Single(cls.Properties, p => p.Name == "delegate");
+        var decl = Assert.IsType<ClassDecl>(Assert.Single(ParseModule(node).Types));
+        return Assert.Single(decl.Properties, p => p.Name == "delegate");
     }
 
-    /// <summary>
-    /// A stored property's accessor node. Both accessor kinds carry the property's type as their
-    /// first child (the getter's return); the setter additionally reads its second child as the
-    /// value parameter, which for a stored property is that same type.
-    /// </summary>
-    private static Node CreateAccessorNode(string accessorKind, Node propertyType) => new Node
+    private static Node CreateAccessorNode(string kind, Node type) =>
+        CreateNode("Function", "Accessor", kind, $"$s10TestModule6HolderC8delegateAA04SomeC0_pSgv{kind[0]}",
+            ["AccessControl"], printedName: $"{kind}()") with { AccessorKind = kind, Children = [type, type] };
+
+    private static Node CreateNode(string kind, string declKind, string name, string mangledName,
+        string[] attributes, string? printedName = null) => new()
     {
-        Kind = "Function",
-        DeclKind = "Accessor",
-        Name = accessorKind,
-        PrintedName = $"{accessorKind}()",
+        Kind = kind,
+        DeclKind = declKind,
+        Name = name,
+        PrintedName = printedName ?? name,
         ModuleName = "TestModule",
-        MangledName = $"$s10TestModule6HolderC8delegateAA04SomeC0_pSgv{accessorKind[0]}",
-        DeclAttributes = ["AccessControl"],
+        MangledName = mangledName,
+        DeclAttributes = attributes,
         @static = false,
         IsInternal = false,
         GenericSig = null,
         sugared_genericSig = null,
         throwing = false,
-        AccessorKind = accessorKind,
+        AccessorKind = null,
         EnumRawTypeName = null,
         paramValueOwnership = null,
         hasDefaultArg = null,
-        Children = new[] { propertyType, propertyType },
+        Children = [],
         Conformances = [],
         Accessors = []
     };
 
-    private static ParserFixture CreateParserWithNodes(params Node[] nodes)
+    private static ModuleDecl ParseModule(Node node)
     {
         var root = new ABIRootNode
         {
-            ABIRoot = new RootNode
-            {
-                Kind = "Root",
-                Name = "Root",
-                PrintedName = "Root",
-                Children = nodes
-            }
+            ABIRoot = new RootNode { Kind = "Root", Name = "Root", PrintedName = "Root", Children = [node] }
         };
-
-        var filePath = Path.GetTempFileName();
-        File.WriteAllText(filePath, JsonConvert.SerializeObject(root));
-
-        var parser = new SwiftABIParser(
-            filePath,
-            new TypeDatabase(),
-            CreateEmptyDemanglingResults(),
-            NullLogger.Instance,
-            SwiftInterfaceFacts.Empty);
-
-        return new ParserFixture(parser, filePath);
+        var path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, JsonConvert.SerializeObject(root, new JsonSerializerSettings
+            {
+                NullValueHandling = NullValueHandling.Ignore
+            }));
+            var parser = new SwiftABIParser(path, new TypeDatabase(), CreateEmptyDemanglingResults(),
+                NullLogger.Instance, SwiftInterfaceFacts.Empty);
+            return parser.ParseModule().ModuleDecl;
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     private static DemanglingResults CreateEmptyDemanglingResults()
@@ -302,26 +149,4 @@ public class ReferenceOwnershipParserTests
 
         return (DemanglingResults)ctor.Invoke([System.Array.Empty<IReduction>(), null]);
     }
-
-    private sealed class ParserFixture : System.IDisposable
-    {
-        public ParserFixture(SwiftABIParser parser, string filePath)
-        {
-            Parser = parser;
-            _filePath = filePath;
-        }
-
-        public SwiftABIParser Parser { get; }
-        private readonly string _filePath;
-
-        public void Dispose()
-        {
-            if (File.Exists(_filePath))
-            {
-                File.Delete(_filePath);
-            }
-        }
-    }
-
-    #endregion
 }

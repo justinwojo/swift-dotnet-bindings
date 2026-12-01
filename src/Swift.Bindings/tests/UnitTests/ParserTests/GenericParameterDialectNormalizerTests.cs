@@ -26,36 +26,17 @@ public class GenericParameterDialectNormalizerTests
     [Fact]
     public void Normalize_DigesterDialect_MatchesCompilerDialectNodeForNode()
     {
-        var digester = BuildBoxModule(digesterDialect: true);
         var compiler = BuildBoxModule(digesterDialect: false);
+        var expected = Flatten(compiler);
+        Assert.Equal(0, GenericParameterDialectNormalizer.Normalize(compiler));
+        Assert.Equal(expected, Flatten(compiler));
 
-        int rewritten = GenericParameterDialectNormalizer.Normalize(digester);
-
-        Assert.True(rewritten > 0);
-        Assert.Equal(Flatten(compiler), Flatten(digester));
-    }
-
-    [Fact]
-    public void Normalize_CompilerDialect_IsLeftUntouched()
-    {
-        var compiler = BuildBoxModule(digesterDialect: false);
-        var before = Flatten(compiler);
-
-        int rewritten = GenericParameterDialectNormalizer.Normalize(compiler);
-
-        Assert.Equal(0, rewritten);
-        Assert.Equal(before, Flatten(compiler));
-    }
-
-    [Fact]
-    public void Normalize_IsIdempotent()
-    {
         var digester = BuildBoxModule(digesterDialect: true);
-        GenericParameterDialectNormalizer.Normalize(digester);
-        var once = Flatten(digester);
+        Assert.True(GenericParameterDialectNormalizer.Normalize(digester) > 0);
+        Assert.Equal(expected, Flatten(digester));
 
         Assert.Equal(0, GenericParameterDialectNormalizer.Normalize(digester));
-        Assert.Equal(once, Flatten(digester));
+        Assert.Equal(expected, Flatten(digester));
     }
 
     [Fact]

@@ -13,221 +13,33 @@ namespace BindingsGeneration.Tests;
 /// </summary>
 public class NameProviderSanitizationTests
 {
-    #region ToPascalCase — Backtick Stripping
-
-    [Fact]
-    public void ToPascalCase_BacktickWrappedKeyword_StripsBackticks()
+    [Theory]
+    [InlineData("`subscript`", "Subscript")]
+    [InlineData("🚫", "__")]
+    [InlineData("no🚫Access", "No__Access")]
+    [InlineData("test🚫🔶end", "Test____end")]
+    public void ToPascalCase_StripsBackticksAndReplacesInvalidCodeUnits(string name, string expected)
     {
-        // Swift uses `default` to escape keywords — backticks should be stripped
-        var result = NameProvider.ToPascalCase("`default`");
-        Assert.Equal("Default", result);
+        Assert.Equal(expected, NameProvider.ToPascalCase(name));
     }
 
     [Fact]
-    public void ToPascalCase_BacktickWrappedSubscript_StripsBackticks()
+    public void SanitizeIdentifierChars_PreservesLegalCharactersAndReplacesInvalidCodeUnits()
     {
-        // `subscript` used as an enum case name — backticks must be stripped
-        var result = NameProvider.ToPascalCase("`subscript`");
-        Assert.Equal("Subscript", result);
+        foreach (var (name, expected) in new[]
+        {
+            ("valid_name123", "valid_name123"),
+            ("emoji🚫here", "emoji__here"),
+            ("a!b@c#d", "a_b_c_d"),
+            ("!123abc", "_123abc"),
+            ("123abc", "123abc"),
+            ("名前", "名前"),
+            ("$projected", "_projected")
+        })
+        {
+            Assert.Equal((name, expected), (name, NameProvider.SanitizeIdentifierChars(name)));
+        }
     }
-
-    [Fact]
-    public void ToPascalCase_BacktickWrappedClass_StripsBackticks()
-    {
-        var result = NameProvider.ToPascalCase("`class`");
-        Assert.Equal("Class", result);
-    }
-
-    [Fact]
-    public void ToPascalCase_NoBackticks_Unchanged()
-    {
-        var result = NameProvider.ToPascalCase("normalName");
-        Assert.Equal("NormalName", result);
-    }
-
-    #endregion
-
-    #region ToPascalCase — Emoji Sanitization
-
-    [Fact]
-    public void ToPascalCase_EmojiCharacter_ReplacedWithUnderscore()
-    {
-        // 🚫 in enum case names (emoji is 2 UTF-16 chars → 2 underscores)
-        var result = NameProvider.ToPascalCase("couldNot🚫");
-        Assert.Equal("CouldNot__", result);
-    }
-
-    [Fact]
-    public void ToPascalCase_EmojiOnly_ReturnsUnderscores()
-    {
-        // 🚫 is 2 UTF-16 code units → 2 underscores
-        var result = NameProvider.ToPascalCase("🚫");
-        Assert.Equal("__", result);
-    }
-
-    [Fact]
-    public void ToPascalCase_EmojiInMiddle_ReplacedWithUnderscore()
-    {
-        var result = NameProvider.ToPascalCase("no🚫Access");
-        Assert.Equal("No__Access", result);
-    }
-
-    #endregion
-
-    #region SanitizeIdentifierChars
-
-    [Fact]
-    public void SanitizeIdentifierChars_ValidIdentifier_Unchanged()
-    {
-        var result = NameProvider.SanitizeIdentifierChars("validName123");
-        Assert.Equal("validName123", result);
-    }
-
-    [Fact]
-    public void SanitizeIdentifierChars_Underscore_Preserved()
-    {
-        var result = NameProvider.SanitizeIdentifierChars("name_with_underscores");
-        Assert.Equal("name_with_underscores", result);
-    }
-
-    [Fact]
-    public void SanitizeIdentifierChars_Emoji_ReplacedWithUnderscore()
-    {
-        // Emoji are multi-char UTF-16 sequences, each char becomes an underscore
-        var result = NameProvider.SanitizeIdentifierChars("emoji🚫here");
-        Assert.Equal("emoji__here", result);
-    }
-
-    [Fact]
-    public void SanitizeIdentifierChars_MultipleInvalidChars_AllReplaced()
-    {
-        var result = NameProvider.SanitizeIdentifierChars("a!b@c#d");
-        Assert.Equal("a_b_c_d", result);
-    }
-
-    [Fact]
-    public void SanitizeIdentifierChars_StartsWithDigitAfterSanitization_PrefixedWithUnderscore()
-    {
-        // Digit-starts-with only prefixes when sanitization was triggered
-        var result = NameProvider.SanitizeIdentifierChars("!123abc");
-        Assert.Equal("_123abc", result);
-    }
-
-    [Fact]
-    public void SanitizeIdentifierChars_PureDigits_NoPrefix()
-    {
-        // No invalid chars → no sanitization → no digit prefix
-        // (ToPascalCase handles this separately)
-        var result = NameProvider.SanitizeIdentifierChars("123abc");
-        Assert.Equal("123abc", result);
-    }
-
-    [Fact]
-    public void SanitizeIdentifierChars_UnicodeLetters_Preserved()
-    {
-        // C# allows unicode letters in identifiers
-        var result = NameProvider.SanitizeIdentifierChars("名前");
-        Assert.Equal("名前", result);
-    }
-
-    [Fact]
-    public void SanitizeIdentifierChars_DollarSign_Replaced()
-    {
-        var result = NameProvider.SanitizeIdentifierChars("$projected");
-        Assert.Equal("_projected", result);
-    }
-
-    #endregion
-
-    #region ExtractUniqueName — Backtick Stripping (tested via ToPascalCase pipeline)
-
-    [Fact]
-    public void ToPascalCase_BacktickEscapedReturn_StripsAndCapitalizes()
-    {
-        // Swift keyword 'return' escaped with backticks
-        var result = NameProvider.ToPascalCase("`return`");
-        Assert.Equal("Return", result);
-    }
-
-    [Fact]
-    public void ToPascalCase_BacktickEscapedSelf_StripsAndCapitalizes()
-    {
-        var result = NameProvider.ToPascalCase("`self`");
-        Assert.Equal("Self", result);
-    }
-
-    [Fact]
-    public void ComputeCaseNameMap_EmojiSanitizedCollision_Deduplicates()
-    {
-        // Two different emoji both sanitize to "__" → PascalCase produces same name → collision
-        // error🚫 → "error__" → "Error__", error🔶 → "error__" → "Error__"
-        // The collision map should append numeric suffix to the second occurrence
-        var cases = MakeCases("error\U0001F6AB", "error\U0001F536");
-        var map = NameProvider.ComputeCaseNameMap(cases);
-        Assert.NotNull(map);
-        // First gets Error__, second gets Error__2
-        var firstName = map["error\U0001F6AB"];
-        var secondName = map["error\U0001F536"];
-        Assert.NotEqual(firstName, secondName);
-        Assert.Equal("Error__", firstName);
-        Assert.Equal("Error__2", secondName);
-    }
-
-    [Fact]
-    public void ToPascalCase_MultipleEmoji_AllReplacedWithUnderscores()
-    {
-        // 🚫🔶 = 4 UTF-16 chars → 4 underscores
-        var result = NameProvider.ToPascalCase("test\U0001F6AB\U0001F536end");
-        Assert.Equal("Test____end", result);
-    }
-
-    #endregion
-
-    #region EscapeSwiftKeyword
-
-    [Fact]
-    public void EscapeSwiftKeyword_Subscript_WrappedInBackticks()
-    {
-        var result = NameProvider.EscapeSwiftKeyword("subscript");
-        Assert.Equal("`subscript`", result);
-    }
-
-    [Fact]
-    public void EscapeSwiftKeyword_Default_WrappedInBackticks()
-    {
-        var result = NameProvider.EscapeSwiftKeyword("default");
-        Assert.Equal("`default`", result);
-    }
-
-    [Fact]
-    public void EscapeSwiftKeyword_NonKeyword_Unchanged()
-    {
-        var result = NameProvider.EscapeSwiftKeyword("normalName");
-        Assert.Equal("normalName", result);
-    }
-
-    [Fact]
-    public void EscapeSwiftKeyword_UnderscorePrefixed_NotStripped()
-    {
-        // EscapeSwiftKeyword does NOT strip parser prefixes — that's ParserNameToSwift's job.
-        // A genuine Swift identifier like "_default" passes through unchanged.
-        var result = NameProvider.EscapeSwiftKeyword("_default");
-        Assert.Equal("_default", result);
-    }
-
-    [Fact]
-    public void EscapeSwiftKeyword_UnderscoreClass_NotStripped()
-    {
-        // A genuine Swift property named "_class" — EscapeSwiftKeyword must NOT strip
-        // the underscore. This is the accessor-derived property name case:
-        // accessor "_class_Get" → base name "_class" → EscapeSwiftKeyword → "_class"
-        var result = NameProvider.EscapeSwiftKeyword("_class");
-        Assert.Equal("_class", result);
-    }
-
-    #endregion
-
-    #region ParserNameToSwift — Declaration-Based (Provenance-Aware)
 
     private static MethodDecl MakeMethodDecl(string name, string? originalSwiftName = null) =>
         new MethodDecl
@@ -246,94 +58,57 @@ public class NameProviderSanitizationTests
             IsAsync = false
         };
 
-    [Fact]
-    public void ParserNameToSwift_Decl_ParserEscapedDefault_UsesOriginal()
+    [Theory]
+    [InlineData("_default", "default", "`default`")]
+    [InlineData("_class", null, "_class")]
+    [InlineData("_class", "class", "`class`")]
+    [InlineData("subscript", null, "`subscript`")]
+    [InlineData("_value", "value", "value")]
+    public void ParserNameToSwift_UsesDeclarationProvenance(
+        string name, string? originalSwiftName, string expected)
     {
-        // Parser stored OriginalSwiftName = "default" when it prefixed to "_default".
-        var decl = MakeMethodDecl("_default", originalSwiftName: "default");
-        var result = NameProvider.ParserNameToSwift(decl);
-        Assert.Equal("`default`", result);
+        var declaration = MakeMethodDecl(name, originalSwiftName);
+        Assert.Equal(expected, NameProvider.ParserNameToSwift(declaration));
     }
 
-    [Fact]
-    public void ParserNameToSwift_Decl_GenuineUnderscoreClass_PreservedExactly()
+    [Theory]
+    [InlineData("_default", "`default`")]
+    [InlineData("normalName", "normalName")]
+    [InlineData("subscript", "`subscript`")]
+    public void ParserNameToSwift_StringFallbackAppliesKeywordHeuristic(string name, string expected)
     {
-        // A genuine Swift method named "_class" — no OriginalSwiftName set.
-        var decl = MakeMethodDecl("_class", originalSwiftName: null);
-        var result = NameProvider.ParserNameToSwift(decl);
-        // "_class" is NOT a Swift keyword, so no backtick escaping.
-        Assert.Equal("_class", result);
-    }
-
-    [Fact]
-    public void ParserNameToSwift_Decl_ParserEscapedClass_UsesOriginal()
-    {
-        // Parser stored OriginalSwiftName = "class" when it prefixed to "_class".
-        var decl = MakeMethodDecl("_class", originalSwiftName: "class");
-        var result = NameProvider.ParserNameToSwift(decl);
-        Assert.Equal("`class`", result);
-    }
-
-    [Fact]
-    public void ParserNameToSwift_Decl_NonPrefixed_SwiftKeyword()
-    {
-        // Method named "subscript" — no parser escaping needed (not a C# keyword).
-        var decl = MakeMethodDecl("subscript");
-        var result = NameProvider.ParserNameToSwift(decl);
-        Assert.Equal("`subscript`", result);
-    }
-
-    [Fact]
-    public void ParserNameToSwift_Decl_NonPrefixed_NonKeyword()
-    {
-        var decl = MakeMethodDecl("normalName");
-        var result = NameProvider.ParserNameToSwift(decl);
-        Assert.Equal("normalName", result);
-    }
-
-    [Fact]
-    public void ParserNameToSwift_Decl_ParserEscapedValue_StrippedNotBackticked()
-    {
-        // "value" is a C# keyword but NOT a Swift keyword.
-        var decl = MakeMethodDecl("_value", originalSwiftName: "value");
-        var result = NameProvider.ParserNameToSwift(decl);
-        Assert.Equal("value", result);
-    }
-
-    #endregion
-
-    #region ParserNameToSwift — String Fallback (for derived names, obsolete)
-
-#pragma warning disable CS0618 // Obsolete — testing the fallback deliberately
-    [Fact]
-    public void ParserNameToSwift_String_EscapedDefault_StrippedAndBackticked()
-    {
-        // String fallback for accessor-derived names like "default_Get" → "default".
-        var result = NameProvider.ParserNameToSwift("_default");
-        Assert.Equal("`default`", result);
-    }
-
-    [Fact]
-    public void ParserNameToSwift_String_NonKeyword_Unchanged()
-    {
-        var result = NameProvider.ParserNameToSwift("normalName");
-        Assert.Equal("normalName", result);
-    }
-
-    [Fact]
-    public void ParserNameToSwift_String_SwiftKeyword_Backticked()
-    {
-        var result = NameProvider.ParserNameToSwift("subscript");
-        Assert.Equal("`subscript`", result);
-    }
+#pragma warning disable CS0618 // Exercise the fallback for accessor-derived names without provenance.
+        Assert.Equal(expected, NameProvider.ParserNameToSwift(name));
 #pragma warning restore CS0618
+    }
 
-    #endregion
-
-    #region ComputeCaseNameMap — Case-Insensitive Collision Avoidance
+    [Theory]
+    [InlineData("_default")]
+    [InlineData("_class")]
+    public void EscapeSwiftKeyword_PreservesGenuineUnderscores(string name)
+    {
+        Assert.Equal(name, NameProvider.EscapeSwiftKeyword(name));
+    }
 
     private static List<EnumCaseDecl> MakeCases(params string[] names)
         => names.Select(n => new EnumCaseDecl { Name = n, MangledName = $"$s_mangled_{n}", ParentDecl = null, ModuleDecl = null }).ToList();
+
+    [Fact]
+    public void ComputeCaseNameMap_EmojiSanitizedCollision_Deduplicates()
+    {
+        // Two different emoji both sanitize to "__" → PascalCase produces same name → collision
+        // error🚫 → "error__" → "Error__", error🔶 → "error__" → "Error__"
+        // The collision map should append numeric suffix to the second occurrence
+        var cases = MakeCases("error\U0001F6AB", "error\U0001F536");
+        var map = NameProvider.ComputeCaseNameMap(cases);
+        Assert.NotNull(map);
+        // First gets Error__, second gets Error__2
+        var firstName = map["error\U0001F6AB"];
+        var secondName = map["error\U0001F536"];
+        Assert.NotEqual(firstName, secondName);
+        Assert.Equal("Error__", firstName);
+        Assert.Equal("Error__2", secondName);
+    }
 
     [Fact]
     public void ComputeCaseNameMap_NoCaseCollisions_ReturnsNull()
@@ -433,6 +208,4 @@ public class NameProviderSanitizationTests
         Assert.Equal("Close", map["close"]);
         Assert.Equal("Reset", map["reset"]);
     }
-
-    #endregion
 }

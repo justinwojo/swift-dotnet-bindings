@@ -20,11 +20,11 @@ namespace BindingsGeneration.Tests
 
     public class AppleFrameworkImportDetectorExtractImportsTests
     {
+        private const string InterfacePath = "/tmp/Test.swiftinterface";
+
         [Fact]
-        public void ExtractImports_RealityKitSwiftinterfaceShape_ExtractsAllImports()
+        public void ImportProjections_PreserveSourceEdgesAndFilterByAccess()
         {
-            // Verbatim header shape from RealityKit's stock SDK swiftinterface
-            // — `@_exported import` and bare `import` lines must both be detected.
             var text = """
                 // swift-interface-format-version: 1.0
                 // swift-compiler-version: Apple Swift version 6.2
@@ -32,154 +32,79 @@ namespace BindingsGeneration.Tests
                 import ARKit
                 import Combine
                 import CoreGraphics
-                import Foundation
+                import struct Foundation.URL
                 @_exported import RealityFoundation
                 import Swift
                 import UIKit
                 import _Concurrency
                 import _StringProcessing
                 import simd
-                """;
 
-            var result = AppleFrameworkImportDetector.ExtractImports(text);
-
-            Assert.Contains("ARKit", result);
-            Assert.Contains("Combine", result);
-            Assert.Contains("Foundation", result);
-            Assert.Contains("RealityFoundation", result);
-            Assert.Contains("Swift", result);
-            Assert.Contains("_Concurrency", result);
-            Assert.Contains("simd", result);
-        }
-
-        [Fact]
-        public void ExtractImports_DeduplicatesRepeatedImports()
-        {
-            var text = """
-                import Foundation
-                import UIKit
-                import Foundation
-                """;
-
-            var result = AppleFrameworkImportDetector.ExtractImports(text);
-
-            Assert.Equal(2, result.Count);
-            Assert.Equal("Foundation", result[0]);
-            Assert.Equal("UIKit", result[1]);
-        }
-
-        [Fact]
-        public void ExtractImports_PreservesFirstSeenOrder()
-        {
-            // Order matters indirectly: ResolveDependencies sorts alphabetically before
-            // emission, but ExtractImports itself preserves insertion order so callers
-            // that don't go through ResolveDependencies still get a stable list.
-            var text = """
-                import Zeta
-                import Alpha
-                import Mu
-                """;
-
-            var result = AppleFrameworkImportDetector.ExtractImports(text);
-
-            Assert.Equal(new[] { "Zeta", "Alpha", "Mu" }, result);
-        }
-
-        [Fact]
-        public void ExtractImports_HandlesAttributedImports()
-        {
-            // Attribute prefixes (@_exported, @_implementationOnly, @_spi(...)) must not
-            // hide the underlying import line.
-            var text = """
-                @_exported import Foundation
-                @_implementationOnly import UIKit
-                @_spi(Internal) import CoreFoundation
-                """;
-
-            var result = AppleFrameworkImportDetector.ExtractImports(text);
-
-            Assert.Equal(new[] { "Foundation", "UIKit", "CoreFoundation" }, result);
-        }
-
-        [Fact]
-        public void ExtractImports_HandlesAccessModifierImports()
-        {
-            // SE-0409 access-controlled imports (`public import`, `private import`, etc.)
-            // are emitted in Xcode 26.2 SDK swiftinterfaces (e.g. ImagePlayground).
-            // Without modifier handling, these lines would silently miss extraction,
-            // dropping any registered packageId behind them from the nuspec dep set.
-            var text = """
-                public import CoreGraphics
-                private import Foundation
-                internal import UIKit
-                fileprivate import Combine
-                open import Metal
-                package import ARKit
-                """;
-
-            var result = AppleFrameworkImportDetector.ExtractImports(text);
-
-            Assert.Equal(
-                new[] { "CoreGraphics", "Foundation", "UIKit", "Combine", "Metal", "ARKit" },
-                result);
-        }
-
-        [Fact]
-        public void ExtractImports_HandlesAccessModifierWithSubmember()
-        {
-            // `public import PencilKit.PKDrawing` (verbatim from ImagePlayground swiftinterface)
-            // must resolve to the leading module name.
-            var text = """
+                  private import PrivateSupport
+                internal import InternalSupport
+                fileprivate import FileSupport
+                package import PackageSupport
+                @_implementationOnly import ImplementationSupport
+                open import OpenSupport
+                @_spi(Internal) import SpiSupport
                 public import PencilKit.PKDrawing
-                public import CoreImage.CIFilterBuiltins
-                """;
-
-            var result = AppleFrameworkImportDetector.ExtractImports(text);
-
-            Assert.Equal(new[] { "PencilKit", "CoreImage" }, result);
-        }
-
-        [Fact]
-        public void ExtractImports_HandlesAttributePlusAccessModifier()
-        {
-            // Both orderings of access modifier + attribute appear in real swiftinterfaces.
-            // ImagePlayground emits `@_exported public import ImagePlayground`; older
-            // shapes invert it. Both must succeed.
-            var text = """
                 @_exported public import ImagePlayground
-                public @_exported import RealityFoundation
-                @_spi(Internal) public import _MarketplaceKit_UIKit
+                public @_exported import PublicExport
+                @_spi(Internal) public import PublicSpi
+                import class ObjCSupport.View
+                import enum PublisherSupport.Publishers
+                import ARKit
                 """;
 
-            var result = AppleFrameworkImportDetector.ExtractImports(text);
-
+            var edges = AppleFrameworkImportDetector.ExtractImportEdges(text, InterfacePath);
+            Assert.All(edges, edge => Assert.Equal(InterfacePath, edge.InterfacePath));
             Assert.Equal(
-                new[] { "ImagePlayground", "RealityFoundation", "_MarketplaceKit_UIKit" },
-                result);
-        }
-
-        [Fact]
-        public void ExtractImports_HandlesSubmemberImports()
-        {
-            // `import struct Foundation.URL` should resolve to the leading module
-            // (Foundation), not the submember.
-            var text = """
-                import struct Foundation.URL
-                import class UIKit.UIView
-                import enum Combine.Publishers
-                """;
-
-            var result = AppleFrameworkImportDetector.ExtractImports(text);
-
-            Assert.Equal(new[] { "Foundation", "UIKit", "Combine" }, result);
+                new[]
+                {
+                    (4, "ARKit", ImportAccess.Plain, false, false, false),
+                    (5, "Combine", ImportAccess.Plain, false, false, false),
+                    (6, "CoreGraphics", ImportAccess.Plain, false, false, false),
+                    (7, "Foundation", ImportAccess.Plain, false, false, false),
+                    (8, "RealityFoundation", ImportAccess.Plain, true, false, false),
+                    (9, "Swift", ImportAccess.Plain, false, false, false),
+                    (10, "UIKit", ImportAccess.Plain, false, false, false),
+                    (11, "_Concurrency", ImportAccess.Plain, false, false, false),
+                    (12, "_StringProcessing", ImportAccess.Plain, false, false, false),
+                    (13, "simd", ImportAccess.Plain, false, false, false),
+                    (15, "PrivateSupport", ImportAccess.Private, false, false, true),
+                    (16, "InternalSupport", ImportAccess.Internal, false, false, true),
+                    (17, "FileSupport", ImportAccess.FilePrivate, false, false, true),
+                    (18, "PackageSupport", ImportAccess.Package, false, false, true),
+                    (19, "ImplementationSupport", ImportAccess.Plain, false, true, true),
+                    (20, "OpenSupport", ImportAccess.Public, false, false, false),
+                    (21, "SpiSupport", ImportAccess.Plain, false, false, false),
+                    (22, "PencilKit", ImportAccess.Public, false, false, false),
+                    (23, "ImagePlayground", ImportAccess.Public, true, false, false),
+                    (24, "PublicExport", ImportAccess.Public, true, false, false),
+                    (25, "PublicSpi", ImportAccess.Public, false, false, false),
+                    (26, "ObjCSupport", ImportAccess.Plain, false, false, false),
+                    (27, "PublisherSupport", ImportAccess.Plain, false, false, false),
+                    (28, "ARKit", ImportAccess.Plain, false, false, false),
+                },
+                edges.Select(edge => (edge.Line, edge.ModuleName, edge.Access, edge.IsExported,
+                    edge.IsImplementationOnly, edge.IsNonPublic)));
+            Assert.Equal(
+                edges.Take(edges.Count - 1).Select(edge => edge.ModuleName),
+                AppleFrameworkImportDetector.ExtractImports(text));
+            Assert.Equal(
+                new[] { "FileSupport", "ImplementationSupport", "InternalSupport", "PackageSupport", "PrivateSupport" },
+                AppleFrameworkImportDetector.ExtractNonPublicImports(text).OrderBy(name => name, StringComparer.Ordinal));
         }
 
         [Fact]
         public void ExtractImports_EmptyOrWhitespace_ReturnsEmpty()
         {
-            Assert.Empty(AppleFrameworkImportDetector.ExtractImports(string.Empty));
-            Assert.Empty(AppleFrameworkImportDetector.ExtractImports("   \n\t  "));
-            Assert.Empty(AppleFrameworkImportDetector.ExtractImports(null!));
+            foreach (var (label, text) in new[] { ("empty", string.Empty), ("whitespace", "   \n\t  "), ("null", null!) })
+            {
+                Assert.Equal((label, 0), (label, AppleFrameworkImportDetector.ExtractImports(text).Count));
+                Assert.Equal((label, 0), (label, AppleFrameworkImportDetector.ExtractImportEdges(text, InterfacePath).Count));
+                Assert.Equal((label, 0), (label, AppleFrameworkImportDetector.ExtractNonPublicImports(text).Count));
+            }
         }
 
         [Fact]
@@ -200,178 +125,19 @@ namespace BindingsGeneration.Tests
         }
     }
 
-    public class AppleFrameworkImportDetectorExtractImportEdgesTests
-    {
-        // ExtractImportEdges is the structured form: every import becomes an ImportEdge carrying
-        // module name, access level, @_exported / @_implementationOnly flags, interface path, and a
-        // 1-based line number. The closure preflight keys its missing-module attribution off these
-        // fields, so a regression that drops the line number or mislabels access is caught here.
-        private const string Path = "/tmp/Test.swiftinterface";
-
-        [Fact]
-        public void ExtractImportEdges_CapturesAccessExportedImplOnlyAndLine()
-        {
-            var text =
-                "// header line 1\n" +                    // line 1
-                "import Foundation\n" +                   // line 2 — Plain, public
-                "@_exported import IngestionBase\n" +     // line 3 — Plain + exported
-                "@_implementationOnly import absl\n" +    // line 4 — impl-only
-                "public import CoreGraphics\n" +          // line 5 — Public
-                "internal import grpc\n" +                // line 6 — Internal (non-public)
-                "package import leveldb\n";               // line 7 — Package (non-public)
-
-            var edges = AppleFrameworkImportDetector.ExtractImportEdges(text, Path);
-
-            ImportEdge Edge(string module) => edges.Single(e => e.ModuleName == module);
-
-            Assert.Equal(Path, Edge("Foundation").InterfacePath);
-
-            var foundation = Edge("Foundation");
-            Assert.Equal(ImportAccess.Plain, foundation.Access);
-            Assert.False(foundation.IsExported);
-            Assert.False(foundation.IsImplementationOnly);
-            Assert.False(foundation.IsNonPublic);
-            Assert.Equal(2, foundation.Line);
-
-            var baseEdge = Edge("IngestionBase");
-            Assert.True(baseEdge.IsExported);
-            Assert.False(baseEdge.IsNonPublic); // @_exported is a public compile obligation
-            Assert.Equal(3, baseEdge.Line);
-
-            var absl = Edge("absl");
-            Assert.True(absl.IsImplementationOnly);
-            Assert.True(absl.IsNonPublic);
-            Assert.Equal(4, absl.Line);
-
-            Assert.Equal(ImportAccess.Public, Edge("CoreGraphics").Access);
-            Assert.False(Edge("CoreGraphics").IsNonPublic);
-
-            Assert.Equal(ImportAccess.Internal, Edge("grpc").Access);
-            Assert.True(Edge("grpc").IsNonPublic);
-
-            Assert.Equal(ImportAccess.Package, Edge("leveldb").Access);
-            Assert.True(Edge("leveldb").IsNonPublic);
-        }
-
-        [Fact]
-        public void ExtractImportEdges_SubmemberImport_UsesLeadingModule()
-        {
-            var edges = AppleFrameworkImportDetector.ExtractImportEdges(
-                "import struct Foundation.URL\n", Path);
-            Assert.Equal("Foundation", edges.Single().ModuleName);
-        }
-
-        [Fact]
-        public void ExtractImportEdges_EachNonPublicAccessLevelClassified()
-        {
-            var text =
-                "private import a\n" +
-                "fileprivate import b\n" +
-                "internal import c\n" +
-                "package import d\n";
-
-            var edges = AppleFrameworkImportDetector.ExtractImportEdges(text, Path);
-
-            Assert.Equal(ImportAccess.Private, edges.Single(e => e.ModuleName == "a").Access);
-            Assert.Equal(ImportAccess.FilePrivate, edges.Single(e => e.ModuleName == "b").Access);
-            Assert.Equal(ImportAccess.Internal, edges.Single(e => e.ModuleName == "c").Access);
-            Assert.Equal(ImportAccess.Package, edges.Single(e => e.ModuleName == "d").Access);
-            Assert.All(edges, e => Assert.True(e.IsNonPublic));
-        }
-
-        [Fact]
-        public void ExtractImports_IsProjectionOverEdges_DedupFirstSeen()
-        {
-            // ExtractImports is a compatibility projection: same module set, first-seen order, deduped.
-            var text =
-                "import Foundation\n" +
-                "@_exported import RealityFoundation\n" +
-                "import Foundation\n";
-
-            var names = AppleFrameworkImportDetector.ExtractImports(text);
-            var edgeNames = AppleFrameworkImportDetector.ExtractImportEdges(text, Path)
-                .Select(e => e.ModuleName).Distinct().ToList();
-
-            Assert.Equal(new[] { "Foundation", "RealityFoundation" }, names);
-            Assert.Equal(names, edgeNames);
-        }
-
-        [Fact]
-        public void ExtractImportEdges_EmptyOrNull_ReturnsEmpty()
-        {
-            Assert.Empty(AppleFrameworkImportDetector.ExtractImportEdges(string.Empty, Path));
-            Assert.Empty(AppleFrameworkImportDetector.ExtractImportEdges(null!, Path));
-        }
-    }
-
-    public class AppleFrameworkImportDetectorExtractNonPublicImportsTests
-    {
-        // The non-public extractor is the negative filter that prevents the
-        // wrapper emitter from re-emitting `@_implementationOnly` / `private` /
-        // `internal` / `fileprivate` / `package` siblings. A regex regression
-        // here silently breaks the absl-style C++-only-sibling drop and the
-        // wrapper compile fails with "no such module".
-
-        [Fact]
-        public void ExtractNonPublicImports_RecognizesEachAttributeOrAccessModifier()
-        {
-            var text =
-                "@_implementationOnly import absl\n" +
-                "private import grpc\n" +
-                "internal import leveldb\n" +
-                "fileprivate import openssl_grpc\n" +
-                "package import grpcpp\n" +
-                "import Foundation\n" +
-                "public struct Marker {}\n";
-
-            var nonPublic = AppleFrameworkImportDetector.ExtractNonPublicImports(text);
-
-            Assert.Contains("absl", nonPublic);
-            Assert.Contains("grpc", nonPublic);
-            Assert.Contains("leveldb", nonPublic);
-            Assert.Contains("openssl_grpc", nonPublic);
-            Assert.Contains("grpcpp", nonPublic);
-            // `import Foundation` is plain-public — must NOT appear here.
-            Assert.DoesNotContain("Foundation", nonPublic);
-        }
-
-        [Fact]
-        public void ExtractNonPublicImports_IgnoresPublicAndExportedImports()
-        {
-            // `@_exported` and `public` are public-shape imports — they propagate
-            // to consumers and must not appear in the non-public set.
-            var text =
-                "@_exported import RealityFoundation\n" +
-                "public import UIKit\n" +
-                "import Foundation\n";
-
-            var nonPublic = AppleFrameworkImportDetector.ExtractNonPublicImports(text);
-
-            Assert.Empty(nonPublic);
-        }
-
-        [Fact]
-        public void ExtractNonPublicImports_EmptyOrNullInput_ReturnsEmpty()
-        {
-            Assert.Empty(AppleFrameworkImportDetector.ExtractNonPublicImports(string.Empty));
-            Assert.Empty(AppleFrameworkImportDetector.ExtractNonPublicImports(null!));
-        }
-    }
-
     public class AppleFrameworkImportDetectorResolveDependenciesTests
     {
         [Fact]
         public void ResolveDependencies_RealityKitImports_OnlyEmitsRealityFoundation()
         {
-            // The flagship case: RealityKit imports many modules but only RealityFoundation
-            // has a registered packageId (the rest — Foundation, UIKit, ARKit, simd, etc. —
-            // are markers or Apple SDK modules without a standalone binding package).
+            // RealityKit keeps the edge to its source module and excludes self imports,
+            // repeated edges, markers and modules without a binding package.
             var imports = new[]
             {
                 "ARKit", "Combine", "CoreGraphics", "Foundation", "GameController",
                 "GroupActivities", "Metal", "MultipeerConnectivity", "RealityFoundation",
-                "Swift", "UIKit", "_Concurrency", "_StringProcessing",
-                "_SwiftConcurrencyShims", "simd",
+                "Swift", "UIKit", "_Concurrency", "_StringProcessing", "_SwiftConcurrencyShims",
+                "simd", "__ObjC", "UnregisteredSupport", "RealityKit", "RealityFoundation",
             };
 
             var result = AppleFrameworkImportDetector.ResolveDependencies(imports, "RealityKit", "26.2.1");
@@ -380,20 +146,6 @@ namespace BindingsGeneration.Tests
             Assert.Equal("RealityFoundation", result[0].ModuleName);
             Assert.Equal("SwiftBindings.Apple.RealityFoundation", result[0].PackageId);
             Assert.Equal("[26.2.1,26.3.0)", result[0].VersionRange);
-        }
-
-        [Fact]
-        public void ResolveDependencies_FiltersSelfReference()
-        {
-            // If a swiftinterface (somehow) imports its own module, it must be dropped —
-            // the auto-injected PackageReference would create a circular dep edge in the
-            // emitted nuspec.
-            var imports = new[] { "RealityKit", "RealityFoundation" };
-
-            var result = AppleFrameworkImportDetector.ResolveDependencies(imports, "RealityKit", "26.2.1");
-
-            Assert.Single(result);
-            Assert.Equal("RealityFoundation", result[0].ModuleName);
         }
 
         [Fact]
@@ -414,39 +166,6 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
-        public void ResolveDependencies_KeepsSourceModuleWhenGeneratingTheUmbrella()
-        {
-            // The guard above is deliberately one-directional. Generating the UMBRELLA and seeing an
-            // import of one of its source modules is a real edge — they ship as separate packages and
-            // the umbrella's emitted C# genuinely names the source module's types. A symmetric filter
-            // would drop this and reintroduce the missing-reference compile break it exists to prevent.
-            var imports = new[] { "RealityFoundation" };
-
-            var result = AppleFrameworkImportDetector.ResolveDependencies(imports, "RealityKit", "26.2.1");
-
-            Assert.Single(result);
-            Assert.Equal("RealityFoundation", result[0].ModuleName);
-            Assert.Equal("SwiftBindings.Apple.RealityFoundation", result[0].PackageId);
-        }
-
-        [Fact]
-        public void ResolveDependencies_DropsMarkersAndUnregistered()
-        {
-            // Markers (Swift, _Concurrency, simd) and Apple SDK modules without a packageId
-            // (Foundation, UIKit, etc.) are silently dropped.
-            var imports = new[]
-            {
-                "Swift", "_Concurrency", "_StringProcessing", "simd", "__ObjC",
-                "Foundation", "UIKit", "ARKit",
-                "MyCustomLib", "SomeRandomThirdPartyModule",
-            };
-
-            var result = AppleFrameworkImportDetector.ResolveDependencies(imports, "RealityKit", "26.2.1");
-
-            Assert.Empty(result);
-        }
-
-        [Fact]
         public void ResolveDependencies_SortsAlphabeticallyForDeterminism()
         {
             // ResolveDependencies sorts by module name so the emitted stdout (and the
@@ -459,18 +178,6 @@ namespace BindingsGeneration.Tests
             Assert.Equal(2, result.Count);
             Assert.Equal("RealityFoundation", result[0].ModuleName);
             Assert.Equal("RealityKit", result[1].ModuleName);
-        }
-
-        [Fact]
-        public void ResolveDependencies_DeduplicatesByModuleName()
-        {
-            // ExtractImports already dedups, but ResolveDependencies must defend itself
-            // for callers that pass arbitrary IEnumerable<string>.
-            var imports = new[] { "RealityFoundation", "RealityFoundation", "RealityFoundation" };
-
-            var result = AppleFrameworkImportDetector.ResolveDependencies(imports, "RealityKit", "26.2.1");
-
-            Assert.Single(result);
         }
 
         [Fact]

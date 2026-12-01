@@ -47,168 +47,70 @@ namespace BindingsGeneration.Tests
             return "{\"kind\":\"Constructor\",\"name\":\"" + name + "\",\"mangledName\":\"" + mangledName + "\"}";
         }
 
-        /// <summary>
-        /// Computes the hash as it appears in thunk .globl lines (lowercase hex).
-        /// Applies constructor patching (c→C) when isConstructor=true.
-        /// </summary>
-        private static string ThunkHash(string mangledName, bool isConstructor = false)
-        {
-            var patched = isConstructor && mangledName.Length > 0 && mangledName[^1] == 'c'
-                ? mangledName[..^1] + "C"
-                : mangledName;
-            return EmitterUtility.DeterministicHash8(patched).ToLowerInvariant();
-        }
-
-        /// <summary>
-        /// Computes the hash as it appears in @_cdecl wrapper names (uppercase hex).
-        /// Applies constructor patching (c→C) when isConstructor=true.
-        /// </summary>
-        private static string WrapperHash(string mangledName, bool isConstructor = false)
-        {
-            var patched = isConstructor && mangledName.Length > 0 && mangledName[^1] == 'c'
-                ? mangledName[..^1] + "C"
-                : mangledName;
-            return EmitterUtility.DeterministicHash8(patched);
-        }
-
         [Fact]
-        public void Detect_FindsSimulatorOnlyFunctions()
+        public void DetectThenGuard_UsesConstructorAndOverloadHashesAndPropertyNames()
         {
-            var dir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
-            Directory.CreateDirectory(dir);
-            try
-            {
-                var sim = WriteAbiJson(dir, "sim.json", MakeAbiJson(
-                    MakeTypeDecl("MyType",
-                        MakeFunction("shared", "$s_shared"),
-                        MakeFunction("simOnly", "$s_simOnly"))));
-                var dev = WriteAbiJson(dir, "dev.json", MakeAbiJson(
-                    MakeTypeDecl("MyType",
-                        MakeFunction("shared", "$s_shared"))));
+            using var temp = new AbiFixtureDirectory();
+            const string sharedMangled = "$s_foo_Int";
+            const string simulatorMangled = "$s_foo_String";
+            var sim = WriteAbiJson(temp.Path, "sim.json", MakeAbiJson(
+                MakeTypeDecl("MyType",
+                    MakeFunction("foo", sharedMangled),
+                    MakeFunction("foo", simulatorMangled),
+                    MakeFunction("simOnly", "$s_simOnly"),
+                    MakeConstructor("init", "$s_MyType_initABc"),
+                    MakeVar("simProp", "$s_simProp"))));
+            var dev = WriteAbiJson(temp.Path, "dev.json", MakeAbiJson(
+                MakeTypeDecl("MyType", MakeFunction("foo", sharedMangled))));
 
-                var result = SimulatorOnlyMemberDetector.Detect(sim, dev, Logger);
-                Assert.Equal(1, result.Count);
-                Assert.Contains("MyType.simOnly", result.QualifiedNames);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
+            var detected = SimulatorOnlyMemberDetector.Detect(sim, dev, Logger);
 
-        [Fact]
-        public void Detect_FindsSimulatorOnlyConstructors()
-        {
-            var dir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
-            Directory.CreateDirectory(dir);
-            try
-            {
-                var sim = WriteAbiJson(dir, "sim.json", MakeAbiJson(
-                    MakeTypeDecl("MyType",
-                        MakeConstructor("init", "$s_init_Ac"),
-                        MakeFunction("shared", "$s_shared"))));
-                var dev = WriteAbiJson(dir, "dev.json", MakeAbiJson(
-                    MakeTypeDecl("MyType",
-                        MakeFunction("shared", "$s_shared"))));
+            var constructorHash = EmitterUtility.DeterministicHash8("$s_MyType_initABC");
+            var simulatorHash = EmitterUtility.DeterministicHash8(simulatorMangled);
+            var sharedHash = EmitterUtility.DeterministicHash8(sharedMangled);
+            Assert.Equal(
+                new (string Name, string? Hash)[]
+                {
+                    ("MyType.foo", simulatorHash), ("MyType.init", constructorHash),
+                    ("MyType.simOnly", EmitterUtility.DeterministicHash8("$s_simOnly")), ("MyType.simProp", null),
+                },
+                detected._entries.OrderBy(entry => entry.QualifiedName, StringComparer.Ordinal)
+                    .Select(entry => (entry.QualifiedName, entry.Hash)));
 
-                var result = SimulatorOnlyMemberDetector.Detect(sim, dev, Logger);
-                Assert.Equal(1, result.Count);
-                Assert.Contains("MyType.init", result.QualifiedNames);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
+            var shared = Wrapper("Method", "foo", $"SBW_MyModule_MyType_foo_{sharedHash}");
+            var simulator = Wrapper("Method", "foo", $"SBW_MyModule_MyType_foo_{simulatorHash}");
+            var constructor = Wrapper("Constructor", "init", $"SBW_MyModule_MyType_init_{constructorHash}");
+            var property = Wrapper("Property getter", "simProp", "SBW_Get_MyModule_MyType_simProp");
+            var content = string.Join('\n', shared, simulator, constructor, property);
 
-        [Fact]
-        public void Detect_ConstructorPatch_cToC()
-        {
-            var dir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
-            Directory.CreateDirectory(dir);
-            try
-            {
-                // Constructor mangled name ends with 'c' → should be patched to 'C'
-                var mangledName = "$s_MyType_initABc";
-                var sim = WriteAbiJson(dir, "sim.json", MakeAbiJson(
-                    MakeTypeDecl("MyType",
-                        MakeConstructor("init", mangledName))));
-                var dev = WriteAbiJson(dir, "dev.json", MakeAbiJson(
-                    MakeTypeDecl("MyType")));
+            var (guarded, count) = SimulatorOnlyMemberDetector.ApplySimulatorGuards(content, "MyModule", detected);
 
-                var result = SimulatorOnlyMemberDetector.Detect(sim, dev, Logger);
-                Assert.Equal(1, result.Count);
+            Assert.Equal(3, count);
+            Assert.Equal(string.Join('\n', shared, Guard(simulator), Guard(constructor), Guard(property)), guarded);
 
-                // Verify the hash uses the patched mangled name (C, not c)
-                var expectedHash = EmitterUtility.DeterministicHash8("$s_MyType_initABC");
-                Assert.Single(result._entries);
-                Assert.Equal(expectedHash, result._entries[0].Hash);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public void Detect_FindsSimulatorOnlyVars()
-        {
-            var dir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
-            Directory.CreateDirectory(dir);
-            try
-            {
-                var sim = WriteAbiJson(dir, "sim.json", MakeAbiJson(
-                    MakeTypeDecl("MyType",
-                        MakeVar("simProp", "$s_simProp"))));
-                var dev = WriteAbiJson(dir, "dev.json", MakeAbiJson(
-                    MakeTypeDecl("MyType")));
-
-                var result = SimulatorOnlyMemberDetector.Detect(sim, dev, Logger);
-                Assert.Equal(1, result.Count);
-                Assert.Contains("MyType.simProp", result.QualifiedNames);
-
-                // Var entries must have null hash — property @_cdecl wrappers use name-based
-                // naming (SBW_Get_/SBW_Set_), not hash-based, so hash matching would fail.
-                Assert.Single(result._entries);
-                Assert.Null(result._entries[0].Hash);
-            }
-            finally { Directory.Delete(dir, true); }
-        }
-
-        [Fact]
-        public void Detect_DistinguishesOverloadsByMangledName()
-        {
-            var dir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
-            Directory.CreateDirectory(dir);
-            try
-            {
-                var sim = WriteAbiJson(dir, "sim.json", MakeAbiJson(
-                    MakeTypeDecl("MyType",
-                        MakeFunction("foo", "$s_foo_Int"),
-                        MakeFunction("foo", "$s_foo_String"))));
-                var dev = WriteAbiJson(dir, "dev.json", MakeAbiJson(
-                    MakeTypeDecl("MyType",
-                        MakeFunction("foo", "$s_foo_Int"))));
-
-                var result = SimulatorOnlyMemberDetector.Detect(sim, dev, Logger);
-                Assert.Equal(1, result.Count);
-                Assert.Contains("MyType.foo", result.QualifiedNames);
-                // Only the sim-only overload's hash should be present
-                Assert.Single(result._entries);
-                Assert.Equal(WrapperHash("$s_foo_String"), result._entries[0].Hash);
-            }
-            finally { Directory.Delete(dir, true); }
+            static string Wrapper(string kind, string member, string export) => $$"""
+                // {{kind}} @_cdecl wrapper for MyModule.MyType.{{member}}.
+                @_cdecl("{{export}}")
+                func {{export}}() -> Int32 {
+                    return 0
+                }
+                """;
+            static string Guard(string block) => $"#if targetEnvironment(simulator)\n{block}\n#endif";
         }
 
         [Fact]
         public void Detect_NoSimOnlyWhenSlicesMatch()
         {
-            var dir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
-            Directory.CreateDirectory(dir);
-            try
-            {
-                var json = MakeAbiJson(
-                    MakeTypeDecl("MyType",
-                        MakeFunction("foo", "$s_foo"),
-                        MakeVar("bar", "$s_bar")));
-                var sim = WriteAbiJson(dir, "sim.json", json);
-                var dev = WriteAbiJson(dir, "dev.json", json);
+            using var temp = new AbiFixtureDirectory();
+            var json = MakeAbiJson(
+                MakeTypeDecl("MyType",
+                    MakeFunction("foo", "$s_foo"),
+                    MakeVar("bar", "$s_bar")));
+            var sim = WriteAbiJson(temp.Path, "sim.json", json);
+            var dev = WriteAbiJson(temp.Path, "dev.json", json);
 
-                var result = SimulatorOnlyMemberDetector.Detect(sim, dev, Logger);
-                Assert.Equal(0, result.Count);
-            }
-            finally { Directory.Delete(dir, true); }
+            var result = SimulatorOnlyMemberDetector.Detect(sim, dev, Logger);
+            Assert.Equal(0, result.Count);
         }
 
         [Fact]
@@ -216,6 +118,13 @@ namespace BindingsGeneration.Tests
         {
             var result = SimulatorOnlyMemberDetector.Detect("/nonexistent/sim.json", null, Logger);
             Assert.Equal(0, result.Count);
+        }
+
+        private sealed class AbiFixtureDirectory : IDisposable
+        {
+            public string Path { get; } = Directory.CreateTempSubdirectory("simulator-abi-").FullName;
+
+            public void Dispose() => Directory.Delete(Path, recursive: true);
         }
     }
 
@@ -231,131 +140,6 @@ namespace BindingsGeneration.Tests
             foreach (var (q, m) in members)
                 result.Add(q, m);
             return result;
-        }
-
-        [Fact]
-        public void ApplySimulatorGuards_GuardsConstructorWrappers()
-        {
-            var mangledName = "$s_MyType_initABC";
-            var hash = EmitterUtility.DeterministicHash8(mangledName);
-
-            var content = string.Join("\n", new[]
-            {
-                "// Constructor @_cdecl wrapper for MyModule.MyType.init.",
-                "@_cdecl(\"SBW_MyModule_MyType_init_" + hash + "\")",
-                "func SBW_MyModule_MyType_init_" + hash + "() -> UnsafeMutableRawPointer {",
-                "    return Unmanaged.passRetained(MyType()).toOpaque()",
-                "}",
-                "",
-                "// Method @_cdecl wrapper for MyModule.MyType.shared.",
-                "@_cdecl(\"SBW_MyModule_MyType_shared_AABBCCDD\")",
-                "func SBW_MyModule_MyType_shared_AABBCCDD() -> Int32 {",
-                "    return 0",
-                "}"
-            });
-
-            var simOnly = MakeResult(("MyType.init", mangledName));
-            var (result, count) = SimulatorOnlyMemberDetector.ApplySimulatorGuards(content, "MyModule", simOnly);
-
-            Assert.Equal(1, count);
-            Assert.Contains("#if targetEnvironment(simulator)", result);
-            Assert.Contains("#endif", result);
-        }
-
-        [Fact]
-        public void ApplySimulatorGuards_OnlyGuardsSimOnlyOverload()
-        {
-            // Two overloads of "foo": foo(Int) is shared, foo(String) is simulator-only
-            var sharedMangled = "$s_foo_Int";
-            var simOnlyMangled = "$s_foo_String";
-            var sharedHash = EmitterUtility.DeterministicHash8(sharedMangled);
-            var simOnlyHash = EmitterUtility.DeterministicHash8(simOnlyMangled);
-
-            var content = string.Join("\n", new[]
-            {
-                "// Method @_cdecl wrapper for MyModule.MyType.foo.",
-                "@_cdecl(\"SBW_MyModule_MyType_foo_" + sharedHash + "\")",
-                "func SBW_MyModule_MyType_foo_" + sharedHash + "(a: Int32) -> Int32 {",
-                "    return MyType().foo(a)",
-                "}",
-                "",
-                "// Method @_cdecl wrapper for MyModule.MyType.foo.",
-                "@_cdecl(\"SBW_MyModule_MyType_foo_" + simOnlyHash + "\")",
-                "func SBW_MyModule_MyType_foo_" + simOnlyHash + "(a: UnsafeRawPointer) -> Int32 {",
-                "    return MyType().foo(String(a))",
-                "}"
-            });
-
-            var simOnly = MakeResult(("MyType.foo", simOnlyMangled));
-            var (result, count) = SimulatorOnlyMemberDetector.ApplySimulatorGuards(content, "MyModule", simOnly);
-
-            // Only the simulator-only overload (foo_String) should be guarded
-            Assert.Equal(1, count);
-            // The shared overload's @_cdecl should NOT be guarded
-            var lines = result.Split('\n');
-            bool sharedIsGuarded = false;
-            bool inGuard = false;
-            foreach (var line in lines)
-            {
-                if (line.Contains("#if targetEnvironment(simulator)")) inGuard = true;
-                if (line.Contains("#endif")) inGuard = false;
-                if (inGuard && line.Contains(sharedHash)) sharedIsGuarded = true;
-            }
-            Assert.False(sharedIsGuarded, "Shared overload should not be guarded");
-        }
-
-        [Fact]
-        public void ApplySimulatorGuards_FallbackForPropertyWithoutHash()
-        {
-            // Property wrappers don't include hashes — should fall back to name matching
-            var content = string.Join("\n", new[]
-            {
-                "// Property getter @_cdecl wrapper for MyModule.MyType.simProp.",
-                "@_cdecl(\"SBW_Get_MyModule_MyType_simProp\")",
-                "func SBW_Get_MyModule_MyType_simProp() -> Int32 {",
-                "    return MyType().simProp",
-                "}"
-            });
-
-            // Empty mangled name → no hash, uses name-based fallback
-            var simOnly = MakeResult(("MyType.simProp", ""));
-            var (result, count) = SimulatorOnlyMemberDetector.ApplySimulatorGuards(content, "MyModule", simOnly);
-
-            Assert.Equal(1, count);
-            Assert.Contains("#if targetEnvironment(simulator)", result);
-        }
-
-        [Fact]
-        public void ApplySimulatorGuards_MixedHashedAndUnhashed()
-        {
-            // P2 regression: mixed result set — one hashed member, one unhashed property.
-            // Both should be guarded, not just the hashed one.
-            var methodMangled = "$s_foo_simOnly";
-            var methodHash = EmitterUtility.DeterministicHash8(methodMangled);
-
-            var content = string.Join("\n", new[]
-            {
-                "// Property getter @_cdecl wrapper for MyModule.MyType.simProp.",
-                "@_cdecl(\"SBW_Get_MyModule_MyType_simProp\")",
-                "func SBW_Get_MyModule_MyType_simProp() -> Int32 {",
-                "    return MyType().simProp",
-                "}",
-                "",
-                "// Method @_cdecl wrapper for MyModule.MyType.foo.",
-                "@_cdecl(\"SBW_MyModule_MyType_foo_" + methodHash + "\")",
-                "func SBW_MyModule_MyType_foo_" + methodHash + "() -> Int32 {",
-                "    return MyType().foo()",
-                "}"
-            });
-
-            var simOnly = new SimulatorOnlyResult();
-            simOnly.Add("MyType.simProp", "");           // unhashed property
-            simOnly.Add("MyType.foo", methodMangled);     // hashed method
-
-            var (result, count) = SimulatorOnlyMemberDetector.ApplySimulatorGuards(content, "MyModule", simOnly);
-
-            // BOTH should be guarded
-            Assert.Equal(2, count);
         }
 
         [Fact]
@@ -1049,7 +833,9 @@ namespace BindingsGeneration.Tests
 
                 var detected = SimulatorOnlyMemberDetector.Detect(simAbi, devAbi, NullLogger.Instance);
                 Assert.Equal(1, detected.Count);
-                Assert.Contains("Card.id", detected.QualifiedNames);
+                var property = Assert.Single(detected._entries);
+                Assert.Equal("Card.id", property.QualifiedName);
+                Assert.Null(property.Hash);
 
                 var asm = string.Join("\n", new[]
                 {

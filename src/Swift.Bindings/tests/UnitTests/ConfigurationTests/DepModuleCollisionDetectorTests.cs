@@ -13,90 +13,50 @@ namespace BindingsGeneration.Tests
     // patch the bound interface to strip `<Module>.` qualifiers); this detector is the
     // missing piece that finds which dep modules need the patch.
     //
-    // GTMSessionFetcher case: ObjC-only xcframework that exports `@interface GTMSessionFetcher`
+    // NamedSession case: ObjC-only xcframework that exports `@interface NamedSession`
     // in its umbrella header — Swift import surfaces a class with the same name as the
     // module. The detector must catch both Swift (swiftinterface) and ObjC (.h) shapes.
 
     public class DepModuleCollisionDetectorHasSwiftPublicTypeWithNameTests
     {
         [Fact]
-        public void HasSwiftPublicTypeWithName_PublicClass_Detects()
+        public void HasSwiftPublicTypeWithName_MixedDeclarations_RecognizesOnlyExactPublicNames()
         {
             var text = """
                 // swift-interface-format-version: 1.0
                 import Foundation
-                public class Foo {
-                  public var bar: Int { get }
+                public class ExportedClass {
+                  public var value: Int { get }
                 }
+                public struct ExportedStruct {}
+                public enum ExportedEnum {}
+                public actor ExportedActor {}
+                public protocol ExportedProtocol {}
+                final public class FinalFirst {}
+                indirect public enum IndirectCase {}
+                nonisolated public class NonisolatedClass {}
+                nonisolated(unsafe) public class UnsafeClass {}
+                public final class FinalLast {}
+                @objc final public class AttributedClass {}
+                public typealias ExportedAlias = ExportedClass
+                  public typealias IndentedAlias = ExportedClass
+                @available(iOS 15.0, *) public typealias AvailableAlias = ExportedClass
+                    @objc public typealias ObjCAlias = ExportedClass
+                class HiddenClass {}
+                typealias HiddenAlias = ExportedClass
                 """;
-            Assert.True(DepModuleCollisionDetector.HasSwiftPublicTypeWithName(text, "Foo"));
-        }
 
-        [Fact]
-        public void HasSwiftPublicTypeWithName_FinalPublicClass_Detects()
-        {
-            var text = "final public class GTMSessionFetcher { }";
-            Assert.True(DepModuleCollisionDetector.HasSwiftPublicTypeWithName(text, "GTMSessionFetcher"));
-        }
-
-        [Fact]
-        public void HasSwiftPublicTypeWithName_PublicStructEnumActorProtocol_Detects()
-        {
-            foreach (var kw in new[] { "struct", "enum", "actor", "protocol" })
+            var exported = new[]
             {
-                var text = $"public {kw} Mod {{ }}";
-                Assert.True(
-                    DepModuleCollisionDetector.HasSwiftPublicTypeWithName(text, "Mod"),
-                    $"Expected detection for 'public {kw}'");
-            }
-        }
+                "ExportedClass", "ExportedStruct", "ExportedEnum", "ExportedActor", "ExportedProtocol",
+                "FinalFirst", "IndirectCase", "NonisolatedClass", "UnsafeClass", "FinalLast",
+                "AttributedClass", "ExportedAlias", "IndentedAlias", "AvailableAlias", "ObjCAlias",
+            };
+            foreach (var name in exported)
+                Assert.True(DepModuleCollisionDetector.HasSwiftPublicTypeWithName(text, name), name);
 
-        [Theory]
-        // Modifier BEFORE the access keyword (the R6-5 miss): swiftc emits these forms in
-        // a .swiftinterface and the `final`-only allowance silently dropped them.
-        [InlineData("indirect public enum Modular { }", "Modular")]
-        [InlineData("nonisolated public class Noniso { }", "Noniso")]
-        [InlineData("nonisolated(unsafe) public class Noniso { }", "Noniso")]
-        // Combined / either-order modifier runs must still match.
-        [InlineData("public final class Late { }", "Late")]
-        [InlineData("@objc final public class Mixed { }", "Mixed")]
-        public void HasSwiftPublicTypeWithName_ModifierBeforeAccessKeyword_Detects(string text, string module)
-        {
-            Assert.True(
-                DepModuleCollisionDetector.HasSwiftPublicTypeWithName(text, module),
-                $"Expected detection for: {text}");
-        }
-
-        [Fact]
-        public void HasSwiftPublicTypeWithName_ModifierBeforeAccess_PrefixMatch_NoFalsePositive()
-        {
-            // The added modifier run must not weaken the trailing word-boundary guard.
-            Assert.False(
-                DepModuleCollisionDetector.HasSwiftPublicTypeWithName("indirect public enum ModularKit { }", "Modular"));
-        }
-
-        [Fact]
-        public void HasSwiftPublicTypeWithName_ModuleNameMismatch_NoDetection()
-        {
-            var text = "public class Bar { }";
-            Assert.False(DepModuleCollisionDetector.HasSwiftPublicTypeWithName(text, "Foo"));
-        }
-
-        [Fact]
-        public void HasSwiftPublicTypeWithName_PrefixMatch_NoFalsePositive()
-        {
-            // module=Foo, declaration is `public class FooBar` — word boundary must reject.
-            var text = "public class FooBar { }";
-            Assert.False(DepModuleCollisionDetector.HasSwiftPublicTypeWithName(text, "Foo"));
-        }
-
-        [Fact]
-        public void HasSwiftPublicTypeWithName_InternalType_NoDetection()
-        {
-            // No `public` modifier — must not match. The collision only happens when
-            // the dep exports the type publicly.
-            var text = "class Foo { }";
-            Assert.False(DepModuleCollisionDetector.HasSwiftPublicTypeWithName(text, "Foo"));
+            foreach (var name in new[] { "Absent", "Exported", "Indirect", "ExportedAli", "HiddenClass", "HiddenAlias" })
+                Assert.False(DepModuleCollisionDetector.HasSwiftPublicTypeWithName(text, name), name);
         }
 
         [Fact]
@@ -106,112 +66,37 @@ namespace BindingsGeneration.Tests
             Assert.False(DepModuleCollisionDetector.HasSwiftPublicTypeWithName("public class Foo {}", ""));
         }
 
-        // --- public typealias (module-level alias shadows the module name in type scope) ---
-
-        [Fact]
-        public void HasSwiftPublicTypeWithName_PublicTypealias_Detects()
-        {
-            // A module-level public alias introduces the name into type scope the same way a
-            // nominal type does, so `<Name>.X` resolves into the alias rather than the module.
-            var text = "public typealias Foo = SomeOther";
-            Assert.True(DepModuleCollisionDetector.HasSwiftPublicTypeWithName(text, "Foo"));
-        }
-
-        [Fact]
-        public void HasSwiftPublicTypeWithName_PublicTypealias_PrefixMatch_NoFalsePositive()
-        {
-            // Word boundary: `public typealias FooBar` must not match module "Foo".
-            var text = "public typealias FooBar = X";
-            Assert.False(DepModuleCollisionDetector.HasSwiftPublicTypeWithName(text, "Foo"));
-        }
-
-        [Fact]
-        public void HasSwiftPublicTypeWithName_InternalTypealias_NoDetection()
-        {
-            // Non-public typealias is not exported; collision only fires for public/open.
-            var text = "typealias Foo = X";
-            Assert.False(DepModuleCollisionDetector.HasSwiftPublicTypeWithName(text, "Foo"));
-        }
-
-        [Theory]
-        [InlineData("  public typealias Foo = Bar")]
-        [InlineData("@available(iOS 15.0, *) public typealias Foo = Bar")]
-        [InlineData("\t@objc public typealias Foo = Bar")]
-        public void HasSwiftPublicTypeWithName_PublicTypealias_LeadingAttributesOrWhitespace_Detects(string text)
-        {
-            Assert.True(
-                DepModuleCollisionDetector.HasSwiftPublicTypeWithName(text, "Foo"),
-                $"Expected detection for: {text}");
-        }
     }
 
     public class DepModuleCollisionDetectorHasObjCInterfaceInHeadersTests
     {
         [Fact]
-        public void HasObjCInterfaceInHeaders_UmbrellaHeaderInterface_Detects()
+        public void HasObjCInterfaceInHeaders_MixedHeaders_FindsInterfacesButNotForwardDeclarations()
         {
             using var headersDir = new TempDir();
-            File.WriteAllText(Path.Combine(headersDir.Path, "Foo.h"),
-                "#import <Foundation/Foundation.h>\n@interface Foo : NSObject\n@end\n");
-            Assert.True(DepModuleCollisionDetector.HasObjCInterfaceInHeaders(headersDir.Path, "Foo"));
-        }
+            File.WriteAllText(Path.Combine(headersDir.Path, "UmbrellaType.h"), """
+                #import <Foundation/Foundation.h>
+                @class ForwardOnly;
+                @interface UmbrellaType : NSObject
+                @end
+                """);
+            File.WriteAllText(Path.Combine(headersDir.Path, "SiblingType.h"), "#import \"Internals.h\"\n");
+            File.WriteAllText(Path.Combine(headersDir.Path, "Internals.h"), """
+                @interface SiblingType : NSObject
+                @end
+                @interface CategoryType (Support)
+                - (void)helper;
+                @end
+                """);
 
-        [Fact]
-        public void HasObjCInterfaceInHeaders_NonUmbrellaHeader_DetectsViaFallthrough()
-        {
-            using var headersDir = new TempDir();
-            // Umbrella exists but only #imports other headers — common Apple pattern.
-            File.WriteAllText(Path.Combine(headersDir.Path, "GTMSessionFetcher.h"),
-                "// Umbrella\n#import \"Internals.h\"\n");
-            File.WriteAllText(Path.Combine(headersDir.Path, "Internals.h"),
-                "@interface GTMSessionFetcher : NSObject\n@end\n");
-            Assert.True(DepModuleCollisionDetector.HasObjCInterfaceInHeaders(headersDir.Path, "GTMSessionFetcher"));
-        }
+            foreach (var name in new[] { "UmbrellaType", "SiblingType", "CategoryType" })
+                Assert.True(DepModuleCollisionDetector.HasObjCInterfaceInHeaders(headersDir.Path, name), name);
 
-        [Fact]
-        public void HasObjCInterfaceInHeaders_CategoryInterface_Detects()
-        {
-            // `@interface Foo (Cat)` still makes Swift import a class named Foo.
-            // Category matching is acceptable and the collision risk is real.
-            using var headersDir = new TempDir();
-            File.WriteAllText(Path.Combine(headersDir.Path, "Foo.h"),
-                "@interface Foo (DepCategory)\n- (void)bar;\n@end\n");
-            Assert.True(DepModuleCollisionDetector.HasObjCInterfaceInHeaders(headersDir.Path, "Foo"));
-        }
-
-        [Fact]
-        public void HasObjCInterfaceInHeaders_ForwardDeclOnly_NoDetection()
-        {
-            // `@class Foo;` is a forward declaration — does NOT prove the module
-            // exports a type named Foo. Must not trigger.
-            using var headersDir = new TempDir();
-            File.WriteAllText(Path.Combine(headersDir.Path, "Bar.h"),
-                "@class Foo;\n@interface Bar : NSObject\n@end\n");
-            Assert.False(DepModuleCollisionDetector.HasObjCInterfaceInHeaders(headersDir.Path, "Foo"));
-        }
-
-        [Fact]
-        public void HasObjCInterfaceInHeaders_PrefixMatch_NoFalsePositive()
-        {
-            // module=Foo, declaration is `@interface FooBar` — word boundary must reject.
-            using var headersDir = new TempDir();
-            File.WriteAllText(Path.Combine(headersDir.Path, "Foo.h"),
-                "@interface FooBar : NSObject\n@end\n");
-            Assert.False(DepModuleCollisionDetector.HasObjCInterfaceInHeaders(headersDir.Path, "Foo"));
-        }
-
-        [Fact]
-        public void HasObjCInterfaceInHeaders_NoHeadersDirectory_ReturnsFalse()
-        {
-            Assert.False(DepModuleCollisionDetector.HasObjCInterfaceInHeaders("/nonexistent/path", "Foo"));
-        }
-
-        [Fact]
-        public void HasObjCInterfaceInHeaders_EmptyModuleName_ReturnsFalse()
-        {
-            using var headersDir = new TempDir();
-            File.WriteAllText(Path.Combine(headersDir.Path, "Foo.h"), "@interface Foo @end");
-            Assert.False(DepModuleCollisionDetector.HasObjCInterfaceInHeaders(headersDir.Path, ""));
+            foreach (var name in new[] { "ForwardOnly", "Umbrella", string.Empty })
+                Assert.False(DepModuleCollisionDetector.HasObjCInterfaceInHeaders(headersDir.Path, name),
+                    $"Unexpected collision for '{name}'");
+            Assert.False(DepModuleCollisionDetector.HasObjCInterfaceInHeaders(
+                Path.Combine(headersDir.Path, "Missing"), "UmbrellaType"));
         }
     }
 
@@ -219,24 +104,24 @@ namespace BindingsGeneration.Tests
     // layout on disk and walk the public Detect()/TryDetectCollision() API.
     // Complements the inline regex tests above by exercising the path-resolution
     // (FindSwiftInterfaceForDep / FindHeadersDirForDep) logic that the inline
-    // tests bypass — this is the bug shape GTMSessionFetcher hits in production.
+    // tests bypass — this covers libraries that declare a class with the same name as their module.
     public class DepModuleCollisionDetectorIntegrationTests
     {
         [Fact]
         public void Detect_ObjCOnlyDep_UmbrellaHeaderInterfaceCollision_Flagged()
         {
-            // GTMSessionFetcher shape: ObjC-only xcframework. Headers/ dir contains
+            // An ObjC-only xcframework whose Headers directory contains
             // an umbrella header named <Module>.h whose body declares
             // `@interface <Module>`. The detector must walk into the resolved sim
             // framework dir and pick this up.
             using var tmp = new TempDir();
-            var (dep, _) = BuildObjCOnlyDepFixture(tmp.Path, "GTMSessionFetcher", umbrellaHasInterface: true);
+            var (dep, _) = BuildObjCOnlyDepFixture(tmp.Path, "NamedSession", umbrellaHasInterface: true);
 
             var collisions = DepModuleCollisionDetector.Detect(
                 new[] { dep }, PlatformInfoFactory.Create(ApplePlatform.iOS), NullLogger.Instance);
 
             Assert.Single(collisions);
-            Assert.Equal("GTMSessionFetcher", collisions[0]);
+            Assert.Equal("NamedSession", collisions[0]);
         }
 
         [Fact]

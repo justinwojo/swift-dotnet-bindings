@@ -4,9 +4,9 @@
 #nullable enable
 
 using System.Collections.Generic;
-using System.IO;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Converters;
+using Newtonsoft.Json.Linq;
 using Xunit;
 
 namespace BindingsGeneration.Tests;
@@ -31,17 +31,11 @@ public class SourceProvenanceTests
     }
 
     [Fact]
-    public void FormatPrefix_NonNull_RendersClangStylePrefix()
+    public void NonNullPosition_RendersPathLineColumnAndClangStylePrefix()
     {
         var pos = new SourcePosition("/tmp/Mod.swiftinterface", 42, 17);
+        Assert.Equal("/tmp/Mod.swiftinterface:42:17", pos.ToString());
         Assert.Equal("/tmp/Mod.swiftinterface:42:17: ", SourcePosition.FormatPrefix(pos));
-    }
-
-    [Fact]
-    public void ToString_Renders_PathLineColumn()
-    {
-        var pos = new SourcePosition("Mod.swiftinterface", 3, 5);
-        Assert.Equal("Mod.swiftinterface:3:5", pos.ToString());
     }
 
     #endregion
@@ -82,29 +76,6 @@ public class SourceProvenanceTests
     #region SkippedItem provenance round-trip
 
     [Fact]
-    public void SkippedItem_PositionField_SerializesAsStructuredJson()
-    {
-        // Provenance is a structured field on binding-report.json — not buried in Details.
-        var item = new SkippedItem
-        {
-            Kind = BindingItemKind.Type,
-            Name = "Gadget",
-            Reason = SkipReason.UnsupportedType,
-            Position = new SourcePosition("Mod.swiftinterface", 12, 4),
-        };
-
-        var json = JsonConvert.SerializeObject(item, new JsonSerializerSettings
-        {
-            Converters = new List<JsonConverter> { new StringEnumConverter() },
-        });
-
-        Assert.Contains("\"Position\":", json);
-        Assert.Contains("\"FilePath\":\"Mod.swiftinterface\"", json);
-        Assert.Contains("\"Line\":12", json);
-        Assert.Contains("\"Column\":4", json);
-    }
-
-    [Fact]
     public void SkippedItem_NullPosition_OmittedOrNullInJson()
     {
         // ABI-only diagnostics emit Position == null; the JSON shape stays valid.
@@ -123,7 +94,7 @@ public class SourceProvenanceTests
     }
 
     [Fact]
-    public void RecordTypeSkipped_WithPosition_AttachesPositionToSkippedItem()
+    public void RecordTypeSkipped_WithPosition_SerializesStructuredProvenance()
     {
         // End-to-end: a skip site that has a SourcePosition in hand passes it through
         // ReportCollector and lands in BindingReport.SkippedItems with the position
@@ -168,6 +139,14 @@ public class SourceProvenanceTests
             Assert.Equal("Skipped", item.Name);
             Assert.NotNull(item.Position);
             Assert.Equal(pos, item.Position);
+
+            var json = JObject.Parse(JsonConvert.SerializeObject(item, new StringEnumConverter()));
+            Assert.Equal("Type", (string?)json["Kind"]);
+            Assert.Equal("Skipped", (string?)json["Name"]);
+            var position = Assert.IsType<JObject>(json["Position"]);
+            Assert.Equal("Test.swiftinterface", (string?)position["FilePath"]);
+            Assert.Equal(7, (int?)position["Line"]);
+            Assert.Equal(8, (int?)position["Column"]);
         }
         finally
         {

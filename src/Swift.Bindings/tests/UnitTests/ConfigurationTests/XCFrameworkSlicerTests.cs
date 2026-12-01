@@ -12,7 +12,7 @@ using Xunit;
 
 namespace BindingsGeneration.Tests
 {
-    public class XCFrameworkSlicerTests : IDisposable
+    public class XCFrameworkSlicerTests : IClassFixture<XCFrameworkSlicerTests.SourceFixture>, IDisposable
     {
         private static readonly ILogger _logger = NullLogger.Instance;
         private readonly List<string> _tempDirs = new();
@@ -47,48 +47,26 @@ namespace BindingsGeneration.Tests
             ("watchos-arm64",            "watchos", null),
         };
 
-        private string CreateFakeXcframework(string rootDir, string moduleName = "Lib", IEnumerable<(string id, string platform, string? variant)>? slices = null)
+        private readonly SourceFixture _source;
+
+        public XCFrameworkSlicerTests(SourceFixture source) => _source = source;
+
+        public sealed class SourceFixture : IDisposable
         {
-            slices ??= SevenSlices;
-            var xcfwPath = Path.Combine(rootDir, $"{moduleName}.xcframework");
-            Directory.CreateDirectory(xcfwPath);
+            private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("slicer-source-");
+            private string? _sevenSliceSource;
 
-            var sb = new System.Text.StringBuilder();
-            sb.AppendLine("<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
-            sb.AppendLine("<plist version=\"1.0\">");
-            sb.AppendLine("<dict>");
-            sb.AppendLine("  <key>AvailableLibraries</key>");
-            sb.AppendLine("  <array>");
-            foreach (var (id, platform, variant) in slices)
-            {
-                sb.AppendLine("    <dict>");
-                sb.AppendLine($"      <key>BinaryPath</key><string>{moduleName}.framework/{moduleName}</string>");
-                sb.AppendLine($"      <key>LibraryIdentifier</key><string>{id}</string>");
-                sb.AppendLine($"      <key>LibraryPath</key><string>{moduleName}.framework</string>");
-                sb.AppendLine("      <key>SupportedArchitectures</key><array><string>arm64</string></array>");
-                sb.AppendLine($"      <key>SupportedPlatform</key><string>{platform}</string>");
-                if (variant != null)
-                    sb.AppendLine($"      <key>SupportedPlatformVariant</key><string>{variant}</string>");
-                sb.AppendLine("    </dict>");
+            public string SevenSliceSource => _sevenSliceSource ??= CreateFakeXcframework(_root.FullName);
 
-                // Stub slice contents on disk
-                var sliceFx = Path.Combine(xcfwPath, id, $"{moduleName}.framework");
-                Directory.CreateDirectory(sliceFx);
-                File.WriteAllText(Path.Combine(sliceFx, moduleName), "stub-mach-o");
-                File.WriteAllText(Path.Combine(sliceFx, $"{id}-marker.txt"), id);
-            }
-            sb.AppendLine("  </array>");
-            sb.AppendLine("  <key>CFBundlePackageType</key><string>XFWK</string>");
-            sb.AppendLine("  <key>XCFrameworkFormatVersion</key><string>1.0</string>");
-            sb.AppendLine("</dict>");
-            sb.AppendLine("</plist>");
-            File.WriteAllText(Path.Combine(xcfwPath, "Info.plist"), sb.ToString());
-            return xcfwPath;
+            public void Dispose() => _root.Delete(recursive: true);
         }
 
-        // Like CreateFakeXcframework but with per-slice architecture lists, for exercising the
-        // arch-aware Intel/x64 RID path (fat macOS slices, arm64-only fail-loud, etc.).
-        private string CreateFakeXcframeworkWithArchs(
+        private static string CreateFakeXcframework(
+            string rootDir, string moduleName = "Lib", IEnumerable<(string id, string platform, string? variant)>? slices = null) =>
+            CreateFakeXcframeworkWithArchs(rootDir, moduleName,
+                (slices ?? SevenSlices).Select(slice => (slice.id, slice.platform, slice.variant, new[] { "arm64" })));
+
+        private static string CreateFakeXcframeworkWithArchs(
             string rootDir, string moduleName,
             IEnumerable<(string id, string platform, string? variant, string[] archs)> slices)
         {
@@ -119,6 +97,7 @@ namespace BindingsGeneration.Tests
                 var sliceFx = Path.Combine(xcfwPath, id, $"{moduleName}.framework");
                 Directory.CreateDirectory(sliceFx);
                 File.WriteAllText(Path.Combine(sliceFx, moduleName), "stub-mach-o");
+                File.WriteAllText(Path.Combine(sliceFx, $"{id}-marker.txt"), id);
             }
             sb.AppendLine("  </array>");
             sb.AppendLine("  <key>CFBundlePackageType</key><string>XFWK</string>");
@@ -149,51 +128,92 @@ namespace BindingsGeneration.Tests
         // ─────────────────────────────────────────────────────────────────────
 
         [Theory]
-        [InlineData("ios-arm64",          "ios",   null,           true)]
-        [InlineData("ios-arm64",          "ios",   "simulator",    true)]
-        [InlineData("ios-arm64",          "ios",   "maccatalyst",  false)]
-        [InlineData("ios-arm64",          "tvos",  null,           false)]
-        [InlineData("ios-arm64",          "macos", null,           false)]
-        [InlineData("tvos-arm64",         "tvos",  null,           true)]
-        [InlineData("tvos-arm64",         "tvos",  "simulator",    true)]
-        [InlineData("tvos-arm64",         "ios",   null,           false)]
-        [InlineData("osx-arm64",          "macos", null,           true)]
-        [InlineData("osx-arm64",          "ios",   null,           false)]
-        [InlineData("osx-arm64",          "macos", "simulator",    false)]
-        [InlineData("maccatalyst-arm64",  "ios",   "maccatalyst",  true)]
-        [InlineData("maccatalyst-arm64",  "ios",   null,           false)]
-        [InlineData("maccatalyst-arm64",  "macos", null,           false)]
-        public void MatchesRid_PredicateTable(string rid, string platform, string? variant, bool expected)
+        [InlineData("ios-arm64")]
+        [InlineData("tvos-arm64")]
+        [InlineData("osx-arm64")]
+        [InlineData("maccatalyst-arm64")]
+        [InlineData("osx-x64")]
+        [InlineData("maccatalyst-x64")]
+        [InlineData("iossimulator-x64")]
+        [InlineData("tvossimulator-x64")]
+        public void MatchesRid_RequiresThePlatformVariantAndArchitecture(string rid)
         {
-            var slice = new XCFrameworkSlice
+            (string Platform, string? Variant, string Archs, bool Expected)[] cases = rid switch
             {
-                BinaryPath = "Lib.framework/Lib",
-                LibraryIdentifier = "test",
-                LibraryPath = "Lib.framework",
-                SupportedArchitectures = new List<string> { "arm64" },
-                SupportedPlatform = platform,
-                SupportedPlatformVariant = variant,
+                "ios-arm64" => [
+                    ("ios", null, "arm64", true),
+                    ("ios", "simulator", "arm64", true),
+                    ("ios", "maccatalyst", "arm64", false),
+                    ("tvos", null, "arm64", false),
+                    ("macos", null, "arm64", false)],
+                "tvos-arm64" => [
+                    ("tvos", null, "arm64", true),
+                    ("tvos", "simulator", "arm64", true),
+                    ("ios", null, "arm64", false)],
+                "osx-arm64" => [
+                    ("macos", null, "arm64", true),
+                    ("ios", null, "arm64", false),
+                    ("macos", "simulator", "arm64", false),
+                    ("macos", null, "arm64,x86_64", true)],
+                "maccatalyst-arm64" => [
+                    ("ios", "maccatalyst", "arm64", true),
+                    ("ios", null, "arm64", false),
+                    ("macos", null, "arm64", false)],
+                "osx-x64" => [
+                    ("macos", null, "arm64,x86_64", true),
+                    ("macos", null, "x86_64", true),
+                    ("macos", null, "arm64", false),
+                    ("ios", null, "arm64,x86_64", false)],
+                "maccatalyst-x64" => [
+                    ("ios", "maccatalyst", "arm64,x86_64", true),
+                    ("ios", "maccatalyst", "arm64", false),
+                    ("ios", null, "arm64,x86_64", false)],
+                "iossimulator-x64" => [
+                    ("ios", "simulator", "arm64,x86_64", true),
+                    ("ios", null, "arm64,x86_64", false),
+                    ("ios", "simulator", "arm64", false)],
+                "tvossimulator-x64" => [
+                    ("tvos", "simulator", "arm64,x86_64", true),
+                    ("tvos", null, "arm64,x86_64", false)],
+                _ => throw new ArgumentOutOfRangeException(nameof(rid))
             };
-            Assert.Equal(expected, XCFrameworkSlicer.MatchesRid(slice, rid));
+
+            foreach (var (platform, variant, archs, expected) in cases)
+            {
+                var slice = new XCFrameworkSlice
+                {
+                    BinaryPath = "Lib.framework/Lib",
+                    LibraryIdentifier = "test",
+                    LibraryPath = "Lib.framework",
+                    SupportedArchitectures = archs.Split(',').ToList(),
+                    SupportedPlatform = platform,
+                    SupportedPlatformVariant = variant
+                };
+                Assert.True(expected == XCFrameworkSlicer.MatchesRid(slice, rid),
+                    $"{rid}: expected match={expected} for {platform}/{variant ?? "none"} ({archs})");
+            }
         }
 
         // The RID a generation run may pack for: a supported RID of the --platform it generates for.
         [Theory]
-        [InlineData("maccatalyst-arm64", ApplePlatform.MacCatalyst, true)]
-        [InlineData("maccatalyst-x64",   ApplePlatform.MacCatalyst, true)]
-        [InlineData("osx-x64",           ApplePlatform.macOS,       true)]
-        [InlineData("ios-arm64",         ApplePlatform.iOS,         true)]
-        [InlineData("iossimulator-x64",  ApplePlatform.iOS,         true)]
-        [InlineData("tvossimulator-x64", ApplePlatform.tvOS,        true)]
-        [InlineData("maccatalyst-x64",   ApplePlatform.iOS,         false)]
-        [InlineData("osx-x64",           ApplePlatform.MacCatalyst, false)]
-        [InlineData("ios-arm64",         ApplePlatform.MacCatalyst, false)]
-        [InlineData("tvos-arm64",        ApplePlatform.iOS,         false)]
-        [InlineData("linux-x64",         ApplePlatform.macOS,       false)]
-        [InlineData("maccatalyst-arm",   ApplePlatform.MacCatalyst, false)]
-        public void IsRidOf_AcceptsOnlyTheSupportedRidsOfThePlatform(string rid, ApplePlatform platform, bool expected)
+        [InlineData(ApplePlatform.MacCatalyst)]
+        [InlineData(ApplePlatform.macOS)]
+        [InlineData(ApplePlatform.iOS)]
+        [InlineData(ApplePlatform.tvOS)]
+        public void IsRidOf_AcceptsOnlyTheSupportedRidsOfThePlatform(ApplePlatform platform)
         {
-            Assert.Equal(expected, XCFrameworkSlicer.IsRidOf(rid, platform));
+            (string Rid, bool Expected)[] cases = platform switch
+            {
+                ApplePlatform.MacCatalyst => [("maccatalyst-arm64", true), ("maccatalyst-x64", true), ("osx-x64", false), ("ios-arm64", false), ("maccatalyst-arm", false)],
+                ApplePlatform.macOS => [("osx-x64", true), ("linux-x64", false)],
+                ApplePlatform.iOS => [("ios-arm64", true), ("iossimulator-x64", true), ("maccatalyst-x64", false), ("tvos-arm64", false)],
+                ApplePlatform.tvOS => [("tvossimulator-x64", true)],
+                _ => throw new ArgumentOutOfRangeException(nameof(platform))
+            };
+
+            foreach (var (rid, expected) in cases)
+                Assert.True(expected == XCFrameworkSlicer.IsRidOf(rid, platform),
+                    $"{platform}: expected {rid} support to be {expected}");
         }
 
         [Fact]
@@ -262,41 +282,6 @@ namespace BindingsGeneration.Tests
             Assert.Equal("include", Assert.Single(reparsed).HeadersPath);
         }
 
-        // x64 RIDs are arch-aware: platform must match AND the slice's fat binary must contain
-        // the RID's CPU arch (x86_64). An arm64-only slice matches the platform but is declined
-        // on architecture, which is what makes the Intel path fail loud instead of shipping arm64.
-        [Theory]
-        // osx-x64: needs macos device slice containing x86_64.
-        [InlineData("osx-x64",          "macos", null,          "arm64,x86_64", true)]
-        [InlineData("osx-x64",          "macos", null,          "x86_64",       true)]
-        [InlineData("osx-x64",          "macos", null,          "arm64",        false)] // arch absent
-        [InlineData("osx-x64",          "ios",   null,          "arm64,x86_64", false)] // platform
-        [InlineData("osx-arm64",        "macos", null,          "arm64,x86_64", true)]  // arm64 still works on fat slice
-        // maccatalyst-x64: ios + maccatalyst variant + x86_64.
-        [InlineData("maccatalyst-x64",  "ios",   "maccatalyst", "arm64,x86_64", true)]
-        [InlineData("maccatalyst-x64",  "ios",   "maccatalyst", "arm64",        false)]
-        [InlineData("maccatalyst-x64",  "ios",   null,          "arm64,x86_64", false)]
-        // iossimulator-x64: simulator-only (no x86_64 iOS device).
-        [InlineData("iossimulator-x64", "ios",   "simulator",   "arm64,x86_64", true)]
-        [InlineData("iossimulator-x64", "ios",   null,          "arm64,x86_64", false)] // device, not sim
-        [InlineData("iossimulator-x64", "ios",   "simulator",   "arm64",        false)]
-        // tvossimulator-x64: simulator-only.
-        [InlineData("tvossimulator-x64","tvos",  "simulator",   "arm64,x86_64", true)]
-        [InlineData("tvossimulator-x64","tvos",  null,          "arm64,x86_64", false)]
-        public void MatchesRid_ArchAware(string rid, string platform, string? variant, string archs, bool expected)
-        {
-            var slice = new XCFrameworkSlice
-            {
-                BinaryPath = "Lib.framework/Lib",
-                LibraryIdentifier = "test",
-                LibraryPath = "Lib.framework",
-                SupportedArchitectures = archs.Split(',').ToList(),
-                SupportedPlatform = platform,
-                SupportedPlatformVariant = variant,
-            };
-            Assert.Equal(expected, XCFrameworkSlicer.MatchesRid(slice, rid));
-        }
-
         [Theory]
         [InlineData("osx-x64", "x86_64")]
         [InlineData("maccatalyst-x64", "x86_64")]
@@ -341,7 +326,7 @@ namespace BindingsGeneration.Tests
             if (!IsMacOS) return; // ditto-only
 
             var root = MakeTempDir();
-            var src = CreateFakeXcframework(root);
+            var src = _source.SevenSliceSource;
             var dst = Path.Combine(root, $"sliced-{rid}", "Lib.xcframework");
 
             XCFrameworkSlicer.Slice(src, rid, dst, _logger);
@@ -443,7 +428,7 @@ namespace BindingsGeneration.Tests
         [Fact]
         public void Slice_PreservesSymlinksAndExecBits()
         {
-            if (!IsMacOS) return;
+            if (!OperatingSystem.IsMacOS()) return;
 
             var root = MakeTempDir();
             var src = CreateFakeXcframework(root);
@@ -456,28 +441,19 @@ namespace BindingsGeneration.Tests
             Directory.CreateDirectory(versionsA);
             var realBinary = Path.Combine(versionsA, "Lib");
             File.WriteAllText(realBinary, "stub-mach-o");
-            // exec bit
-            Run("chmod", $"+x \"{realBinary}\"");
-            // top-level symlinks: Versions/Current -> A, Lib -> Versions/Current/Lib
-            Run("ln", $"-s A \"{Path.Combine(fxDir, "Versions", "Current")}\"");
-            Run("ln", $"-s Versions/Current/Lib \"{Path.Combine(fxDir, "Lib")}\"");
+            File.SetUnixFileMode(realBinary, File.GetUnixFileMode(realBinary) |
+                UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute);
+            Directory.CreateSymbolicLink(Path.Combine(fxDir, "Versions", "Current"), "A");
+            File.CreateSymbolicLink(Path.Combine(fxDir, "Lib"), "Versions/Current/Lib");
 
             var dst = Path.Combine(root, "sliced-osx", "Lib.xcframework");
             XCFrameworkSlicer.Slice(src, "osx-arm64", dst, _logger);
 
             var dstFx = Path.Combine(dst, "macos-arm64", "Lib.framework");
-            // exec bit preserved
-            var (statCode, statOut, _) = RunCapture("stat", $"-f %p \"{Path.Combine(dstFx, "Versions", "A", "Lib")}\"");
-            Assert.Equal(0, statCode);
-            // octal mode contains an exec bit (last digit odd or has 1/3/5/7)
-            var modeDigits = statOut.Trim();
-            var lastDigit = modeDigits[modeDigits.Length - 1] - '0';
-            Assert.True((lastDigit & 1) == 1, $"Expected exec bit on copied binary; mode = {modeDigits}");
-
-            // symlinks preserved
-            var (lsCode, lsOut, _) = RunCapture("ls", $"-l \"{Path.Combine(dstFx, "Lib")}\"");
-            Assert.Equal(0, lsCode);
-            Assert.Contains("->", lsOut);
+            var copiedMode = File.GetUnixFileMode(Path.Combine(dstFx, "Versions", "A", "Lib"));
+            Assert.True(copiedMode.HasFlag(UnixFileMode.OtherExecute), $"Expected copied exec bit, mode = {copiedMode}");
+            Assert.Equal("A", new DirectoryInfo(Path.Combine(dstFx, "Versions", "Current")).LinkTarget);
+            Assert.Equal("Versions/Current/Lib", new FileInfo(Path.Combine(dstFx, "Lib")).LinkTarget);
         }
 
         [Fact]
@@ -523,13 +499,6 @@ namespace BindingsGeneration.Tests
         // ─────────────────────────────────────────────────────────────────────
         // Helpers
         // ─────────────────────────────────────────────────────────────────────
-
-        private static void Run(string cmd, string args)
-        {
-            var (code, _, err) = RunCapture(cmd, args);
-            if (code != 0)
-                throw new InvalidOperationException($"{cmd} failed: {err}");
-        }
 
         private static (int Code, string Out, string Err) RunCapture(string cmd, string args)
         {

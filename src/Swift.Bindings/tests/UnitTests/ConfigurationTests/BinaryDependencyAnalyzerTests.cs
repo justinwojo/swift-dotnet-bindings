@@ -16,114 +16,41 @@ namespace BindingsGeneration.Tests
 
     public class OtoolParsingTests
     {
-        private const string SampleOtoolOutput = """
-            /path/to/ImagePipelineUI.framework/ImagePipelineUI:
-            	@rpath/ImagePipeline.framework/ImagePipeline (compatibility version 0.0.0, current version 0.0.0)
-            	/usr/lib/libobjc.A.dylib (compatibility version 1.0.0, current version 228.0.0)
-            	/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1311.0.0)
-            	/usr/lib/swift/libswiftCore.dylib (compatibility version 1.0.0, current version 5.9.0)
-            """;
-
         [Fact]
-        public void ParseOtoolOutput_SingleRpathDep_ExtractsCorrectly()
-        {
-            var result = BinaryDependencyAnalyzer.ParseOtoolOutput(SampleOtoolOutput, "ImagePipelineUI");
-            Assert.Single(result);
-            Assert.Equal("ImagePipeline", result[0].FrameworkName);
-            Assert.Equal("@rpath/ImagePipeline.framework/ImagePipeline", result[0].InstallName);
-        }
-
-        [Fact]
-        public void ParseOtoolOutput_MultipleRpathDeps_ExtractsAll()
+        public void ParseOtoolOutput_MixedLinkage_KeepsFirstSeenFrameworks()
         {
             var output = """
-                /path/to/PaymentSdkSheet.framework/PaymentSdkSheet:
-                	@rpath/PaymentSdkCore.framework/PaymentSdkCore (compatibility version 0.0.0, current version 0.0.0)
-                	@rpath/PaymentSdkUICore.framework/PaymentSdkUICore (compatibility version 0.0.0, current version 0.0.0)
-                	@rpath/PaymentSdkPaymentsUI.framework/PaymentSdkPaymentsUI (compatibility version 0.0.0, current version 0.0.0)
-                	/usr/lib/libobjc.A.dylib (compatibility version 1.0.0, current version 228.0.0)
+                /path/to/Primary.framework/Primary:
+                    @rpath/RenderSupport.framework/RenderSupport (compatibility version 0.0.0, current version 0.0.0)
+                    /usr/lib/libobjc.A.dylib (compatibility version 1.0.0, current version 228.0.0)
+                    @rpath/Primary.framework/Primary (compatibility version 0.0.0, current version 0.0.0)
+                    /usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1311.0.0)
+                    @rpath/BaseSupport.framework/BaseSupport (compatibility version 0.0.0, current version 0.0.0)
+                    @rpath/RenderSupport.framework/RenderSupport (compatibility version 0.0.0, current version 0.0.0, weak)
+                    /usr/lib/swift/libswiftCore.dylib (compatibility version 1.0.0, current version 5.9.0)
+                    @rpath/CacheSupport.framework/CacheSupport (compatibility version 0.0.0, current version 0.0.0)
+                    /usr/lib/swift/libswiftFoundation.dylib (compatibility version 1.0.0, current version 5.9.0)
+                    @rpath/libLocal.dylib (compatibility version 0.0.0, current version 0.0.0)
                 """;
 
-            var result = BinaryDependencyAnalyzer.ParseOtoolOutput(output, "PaymentSdkSheet");
-            Assert.Equal(3, result.Count);
-            Assert.Equal("PaymentSdkCore", result[0].FrameworkName);
-            Assert.Equal("PaymentSdkUICore", result[1].FrameworkName);
-            Assert.Equal("PaymentSdkPaymentsUI", result[2].FrameworkName);
-        }
+            var dependencies = BinaryDependencyAnalyzer.ParseOtoolOutput(output, "Primary");
 
-        [Fact]
-        public void ParseOtoolOutput_SystemDylibs_Filtered()
-        {
-            var output = """
-                /path/to/Test.framework/Test:
-                	/usr/lib/libobjc.A.dylib (compatibility version 1.0.0, current version 228.0.0)
-                	/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1311.0.0)
-                """;
-
-            var result = BinaryDependencyAnalyzer.ParseOtoolOutput(output, "Test");
-            Assert.Empty(result);
-        }
-
-        [Fact]
-        public void ParseOtoolOutput_SwiftRuntimeLibs_Filtered()
-        {
-            var output = """
-                /path/to/Test.framework/Test:
-                	/usr/lib/swift/libswiftCore.dylib (compatibility version 1.0.0, current version 5.9.0)
-                	/usr/lib/swift/libswiftFoundation.dylib (compatibility version 1.0.0, current version 5.9.0)
-                """;
-
-            var result = BinaryDependencyAnalyzer.ParseOtoolOutput(output, "Test");
-            Assert.Empty(result);
-        }
-
-        [Fact]
-        public void ParseOtoolOutput_SelfReference_Filtered()
-        {
-            var output = """
-                /path/to/ImagePipeline.framework/ImagePipeline:
-                	@rpath/ImagePipeline.framework/ImagePipeline (compatibility version 0.0.0, current version 0.0.0)
-                	@rpath/OtherLib.framework/OtherLib (compatibility version 0.0.0, current version 0.0.0)
-                """;
-
-            var result = BinaryDependencyAnalyzer.ParseOtoolOutput(output, "ImagePipeline");
-            Assert.Single(result);
-            Assert.Equal("OtherLib", result[0].FrameworkName);
+            Assert.Equal(
+                new[]
+                {
+                    ("RenderSupport", "@rpath/RenderSupport.framework/RenderSupport"),
+                    ("BaseSupport", "@rpath/BaseSupport.framework/BaseSupport"),
+                    ("CacheSupport", "@rpath/CacheSupport.framework/CacheSupport"),
+                },
+                dependencies.Select(dep => (dep.FrameworkName, dep.InstallName)));
         }
 
         [Fact]
         public void ParseOtoolOutput_EmptyOutput_ReturnsEmpty()
         {
-            var result = BinaryDependencyAnalyzer.ParseOtoolOutput("", "Test");
-            Assert.Empty(result);
+            Assert.Empty(BinaryDependencyAnalyzer.ParseOtoolOutput("", "Test"));
         }
 
-        [Fact]
-        public void ParseOtoolOutput_NoRpathEntries_ReturnsEmpty()
-        {
-            var output = """
-                /path/to/Test.framework/Test:
-                	/usr/lib/libobjc.A.dylib (compatibility version 1.0.0, current version 228.0.0)
-                """;
-
-            var result = BinaryDependencyAnalyzer.ParseOtoolOutput(output, "Test");
-            Assert.Empty(result);
-        }
-
-        [Fact]
-        public void ParseOtoolOutput_DuplicateFramework_Deduplicated()
-        {
-            // Same framework can appear as both normal and weak linkage
-            var output = """
-                /path/to/Test.framework/Test:
-                	@rpath/ImagePipeline.framework/ImagePipeline (compatibility version 0.0.0, current version 0.0.0)
-                	@rpath/ImagePipeline.framework/ImagePipeline (compatibility version 0.0.0, current version 0.0.0, weak)
-                """;
-
-            var result = BinaryDependencyAnalyzer.ParseOtoolOutput(output, "Test");
-            Assert.Single(result);
-            Assert.Equal("ImagePipeline", result[0].FrameworkName);
-        }
     }
 
     // ═══════════════════════════════════════════════════════════════════════
@@ -132,17 +59,25 @@ namespace BindingsGeneration.Tests
 
     public class FrameworkNameExtractionTests
     {
-        [Theory]
-        [InlineData("@rpath/ImagePipeline.framework/ImagePipeline", "ImagePipeline")]
-        [InlineData("@rpath/PaymentSdkCore.framework/PaymentSdkCore", "PaymentSdkCore")]
-        [InlineData("/usr/lib/libobjc.A.dylib", null)]
-        [InlineData("@rpath/libFoo.dylib", null)]
-        [InlineData("", null)]
-        public void ExtractFrameworkName_ReturnsExpected(string installName, string? expected)
+        [Fact]
+        public void ExtractFrameworkName_HandlesFrameworksAndNonFrameworkInstallNames()
         {
-            var result = BinaryDependencyAnalyzer.ExtractFrameworkName(installName);
-            Assert.Equal(expected, result);
+            (string InstallName, string? Framework)[] cases =
+            {
+                ("@rpath/RenderSupport.framework/RenderSupport", "RenderSupport"),
+                ("/usr/lib/libobjc.A.dylib", null),
+                ("@rpath/libLocal.dylib", null),
+                ("", null),
+            };
+
+            foreach (var (installName, framework) in cases)
+            {
+                var actual = BinaryDependencyAnalyzer.ExtractFrameworkName(installName);
+                Assert.True(framework == actual,
+                    $"Install name '{installName}' expected framework '{framework ?? "<none>"}', got '{actual ?? "<none>"}'.");
+            }
         }
+
     }
 
     // ═══════════════════════════════════════════════════════════════════════
@@ -160,56 +95,20 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
-        public void FindSiblingXCFramework_SameDirectory_Found()
+        public void FindSiblingXCFramework_UsesNearestCandidateAcrossSearchLocations()
         {
-            var primaryPath = Path.Combine(_tempDir, "Primary.xcframework");
-            var depPath = Path.Combine(_tempDir, "Dep.xcframework");
-            Directory.CreateDirectory(primaryPath);
-            Directory.CreateDirectory(depPath);
+            var anchorDir = Path.Combine(_tempDir, "Anchor");
+            var primary = Directory.CreateDirectory(Path.Combine(anchorDir, "Primary.xcframework")).FullName;
+            var same = Directory.CreateDirectory(Path.Combine(anchorDir, "Dep.xcframework")).FullName;
+            var parent = Directory.CreateDirectory(Path.Combine(_tempDir, "Dep.xcframework")).FullName;
+            var peer = Directory.CreateDirectory(Path.Combine(_tempDir, "Dep", "Dep.xcframework")).FullName;
 
-            var result = BinaryDependencyAnalyzer.FindSiblingXCFramework(primaryPath, "Dep");
-            Assert.NotNull(result);
-            Assert.Equal(Path.GetFullPath(depPath), result);
-        }
-
-        [Fact]
-        public void FindSiblingXCFramework_ParentDirectory_Found()
-        {
-            var subDir = Path.Combine(_tempDir, "subdir");
-            Directory.CreateDirectory(subDir);
-            var primaryPath = Path.Combine(subDir, "Primary.xcframework");
-            var depPath = Path.Combine(_tempDir, "Dep.xcframework");
-            Directory.CreateDirectory(primaryPath);
-            Directory.CreateDirectory(depPath);
-
-            var result = BinaryDependencyAnalyzer.FindSiblingXCFramework(primaryPath, "Dep");
-            Assert.NotNull(result);
-            Assert.Equal(Path.GetFullPath(depPath), result);
-        }
-
-        [Fact]
-        public void FindSiblingXCFramework_NotPresent_ReturnsNull()
-        {
-            var primaryPath = Path.Combine(_tempDir, "Primary.xcframework");
-            Directory.CreateDirectory(primaryPath);
-
-            var result = BinaryDependencyAnalyzer.FindSiblingXCFramework(primaryPath, "NonExistent");
-            Assert.Null(result);
-        }
-
-        [Fact]
-        public void FindSiblingXCFramework_CaseSensitive()
-        {
-            var primaryPath = Path.Combine(_tempDir, "Primary.xcframework");
-            var depPath = Path.Combine(_tempDir, "dep.xcframework"); // lowercase
-            Directory.CreateDirectory(primaryPath);
-            Directory.CreateDirectory(depPath);
-
-            // Search for "Dep" (uppercase D) — on case-sensitive filesystems, shouldn't find "dep"
-            // On macOS (case-insensitive by default), this will actually find it
-            // This test just verifies the method doesn't crash
-            var result = BinaryDependencyAnalyzer.FindSiblingXCFramework(primaryPath, "Dep");
-            // Result depends on filesystem — just verify no exception
+            Assert.Equal(same, BinaryDependencyAnalyzer.FindSiblingXCFramework(primary, "Dep"));
+            Directory.Delete(same);
+            Assert.Equal(parent, BinaryDependencyAnalyzer.FindSiblingXCFramework(primary, "Dep"));
+            Directory.Delete(parent);
+            Assert.Equal(peer, BinaryDependencyAnalyzer.FindSiblingXCFramework(primary, "Dep"));
+            Assert.Null(BinaryDependencyAnalyzer.FindSiblingXCFramework(primary, "Missing"));
         }
 
         public void Dispose()
@@ -258,38 +157,6 @@ namespace BindingsGeneration.Tests
             Assert.Empty(result!.ResolvedDependencies);
             Assert.Empty(result.UnresolvedDependencies);
             Assert.Empty(result.AllDetected);
-        }
-
-        [Fact]
-        public void Analyze_DepDetectedButNoXCFramework_Unresolved()
-        {
-            var tempDir = Path.Combine(Path.GetTempPath(), $"analyze_test_{Guid.NewGuid():N}");
-            var primaryXcfw = Path.Combine(tempDir, "Primary.xcframework");
-            Directory.CreateDirectory(primaryXcfw);
-
-            try
-            {
-                var runner = new MockCommandRunner();
-                runner.SetResponse("otool", 0, """
-                    /path/to/Primary.framework/Primary:
-                    	@rpath/Missing.framework/Missing (compatibility version 0.0.0, current version 0.0.0)
-                    """);
-
-                var result = BinaryDependencyAnalyzer.Analyze(
-                    "/path/to/Primary", primaryXcfw,
-                    "Primary", XCFrameworkPlatformTarget.Simulator, "simulator",
-                    _logger, runner);
-
-                Assert.NotNull(result);
-                Assert.Empty(result!.ResolvedDependencies);
-                Assert.Single(result.UnresolvedDependencies);
-                Assert.Equal("Missing", result.UnresolvedDependencies[0].FrameworkName);
-                Assert.Single(result.AllDetected);
-            }
-            finally
-            {
-                Directory.Delete(tempDir, true);
-            }
         }
 
         [Fact]
@@ -403,120 +270,35 @@ namespace BindingsGeneration.Tests
             return (xcfwPath, dylibPath);
         }
 
-        [Fact]
-        public void Analyze_AllArch_SimOnlyDep_DemotedToUnresolved()
-        {
-            // Primary has both slices (we only need it to exist for Analyze to call otool)
-            var (primaryXcfw, primaryDylib) = CreateXCFramework(
-                "Primary", "ios-arm64-simulator", SimOnlyPlist("Primary"), isSimulator: true);
-
-            // Dep has only simulator slice — requesting "all" should demote it
-            CreateXCFramework("Dep", "ios-arm64-simulator", SimOnlyPlist("Dep"), isSimulator: true);
-
-            var runner = new MockCommandRunner();
-            // otool reports Primary depends on Dep
-            runner.SetResponse("otool", 0, $"""
-                {primaryDylib}:
-                	@rpath/Dep.framework/Dep (compatibility version 0.0.0)
-                """);
-            // file command for XCFrameworkResolver binary validation
-            runner.SetResponse("file", 0, "dynamically linked shared library");
-
-            var result = BinaryDependencyAnalyzer.Analyze(
-                primaryDylib, primaryXcfw, "Primary",
-                XCFrameworkPlatformTarget.Simulator, "all",
-                _logger, runner);
-
-            Assert.NotNull(result);
-            // Dep should be unresolved because it lacks device slice for "all"
-            Assert.Empty(result!.ResolvedDependencies);
-            Assert.Single(result.UnresolvedDependencies);
-            Assert.Equal("Dep", result.UnresolvedDependencies[0].FrameworkName);
-            Assert.Equal("missing-slice", result.UnresolvedDependencies[0].UnresolvedReason);
-        }
-
-        [Fact]
-        public void Analyze_DeviceArch_SimOnlyDep_DemotedToUnresolved()
-        {
-            // Primary as simulator (Analyze will use it, but dep needs device)
-            var (primaryXcfw, primaryDylib) = CreateXCFramework(
-                "Primary", "ios-arm64-simulator", SimOnlyPlist("Primary"), isSimulator: true);
-
-            // Dep has only simulator slice — requesting "device" should demote it
-            CreateXCFramework("Dep", "ios-arm64-simulator", SimOnlyPlist("Dep"), isSimulator: true);
-
-            var runner = new MockCommandRunner();
-            runner.SetResponse("otool", 0, $"""
-                {primaryDylib}:
-                	@rpath/Dep.framework/Dep (compatibility version 0.0.0)
-                """);
-            runner.SetResponse("file", 0, "dynamically linked shared library");
-
-            var result = BinaryDependencyAnalyzer.Analyze(
-                primaryDylib, primaryXcfw, "Primary",
-                XCFrameworkPlatformTarget.Simulator, "device",
-                _logger, runner);
-
-            Assert.NotNull(result);
-            // Dep should be unresolved: resolved to sim but device required
-            Assert.Empty(result!.ResolvedDependencies);
-            Assert.Single(result.UnresolvedDependencies);
-            Assert.Equal("Dep", result.UnresolvedDependencies[0].FrameworkName);
-            Assert.Equal("missing-slice", result.UnresolvedDependencies[0].UnresolvedReason);
-        }
-
-        [Fact]
-        public void Analyze_SimArch_DeviceOnlyDep_DemotedToUnresolved()
-        {
-            // Primary as device slice
-            var (primaryXcfw, primaryDylib) = CreateXCFramework(
-                "Primary", "ios-arm64", DeviceOnlyPlist("Primary"), isSimulator: false);
-
-            // Dep has only device slice — requesting "simulator" should demote it
-            CreateXCFramework("Dep", "ios-arm64", DeviceOnlyPlist("Dep"), isSimulator: false);
-
-            var runner = new MockCommandRunner();
-            runner.SetResponse("otool", 0, $"""
-                {primaryDylib}:
-                	@rpath/Dep.framework/Dep (compatibility version 0.0.0)
-                """);
-            runner.SetResponse("file", 0, "dynamically linked shared library");
-
-            var result = BinaryDependencyAnalyzer.Analyze(
-                primaryDylib, primaryXcfw, "Primary",
-                XCFrameworkPlatformTarget.Device, "simulator",
-                _logger, runner);
-
-            Assert.NotNull(result);
-            // Dep should be unresolved: resolved to device but simulator required
-            Assert.Empty(result!.ResolvedDependencies);
-            Assert.Single(result.UnresolvedDependencies);
-            Assert.Equal("Dep", result.UnresolvedDependencies[0].FrameworkName);
-            Assert.Equal("missing-slice", result.UnresolvedDependencies[0].UnresolvedReason);
-        }
-
-        [Fact]
-        public void Analyze_NoXCFrameworkFound_ReasonIsNoXcframework()
+        [Theory]
+        [InlineData(XCFrameworkPlatformTarget.Simulator, "all", "SimDep")]
+        [InlineData(XCFrameworkPlatformTarget.Simulator, "device", "SimDep")]
+        [InlineData(XCFrameworkPlatformTarget.Device, "simulator", "DeviceDep")]
+        public void Analyze_SingleSliceDependencies_ReportDemotionSeparatelyFromMissingFrameworks(
+            XCFrameworkPlatformTarget platform, string architectures, string dependency)
         {
             var (primaryXcfw, primaryDylib) = CreateXCFramework(
                 "Primary", "ios-arm64-simulator", SimOnlyPlist("Primary"), isSimulator: true);
+            CreateXCFramework("SimDep", "ios-arm64-simulator", SimOnlyPlist("SimDep"), isSimulator: true);
+            CreateXCFramework("DeviceDep", "ios-arm64", DeviceOnlyPlist("DeviceDep"), isSimulator: false);
 
-            // No sibling "Missing.xcframework" exists
             var runner = new MockCommandRunner();
             runner.SetResponse("otool", 0, $"""
                 {primaryDylib}:
-                	@rpath/Missing.framework/Missing (compatibility version 0.0.0)
+                    @rpath/{dependency}.framework/{dependency} (compatibility version 0.0.0)
+                    @rpath/Missing.framework/Missing (compatibility version 0.0.0)
                 """);
             runner.SetResponse("file", 0, "dynamically linked shared library");
 
             var result = BinaryDependencyAnalyzer.Analyze(
-                primaryDylib, primaryXcfw, "Primary",
-                XCFrameworkPlatformTarget.Simulator, "simulator",
-                _logger, runner);
+                primaryDylib, primaryXcfw, "Primary", platform, architectures, _logger, runner);
 
             Assert.NotNull(result);
-            Assert.Single(result!.UnresolvedDependencies);
-            Assert.Equal("no-xcframework", result.UnresolvedDependencies[0].UnresolvedReason);
+            Assert.Empty(result.ResolvedDependencies);
+            Assert.Equal(new[] { dependency, "Missing" }, result.AllDetected.Select(dep => dep.FrameworkName));
+            Assert.Collection(result.UnresolvedDependencies,
+                dep => Assert.Equal((dependency, "missing-slice"), (dep.FrameworkName, dep.UnresolvedReason)),
+                dep => Assert.Equal(("Missing", "no-xcframework"), (dep.FrameworkName, dep.UnresolvedReason)));
         }
 
         public void Dispose()
@@ -561,204 +343,82 @@ namespace BindingsGeneration.Tests
             Assert.Empty(json["effectiveDependencies"]!);
             Assert.Empty(json["detectedButUnresolved"]!);
             Assert.Empty(json["detectedButOverridden"]!);
-            Assert.NotEmpty(json["buildOrder"]!);
-            Assert.Contains("ImagePipeline", json["buildOrder"]!.Select(t => t.ToString()));
+            Assert.Equal(new[] { "ImagePipeline" }, json["buildOrder"]!.Values<string>());
             Assert.Empty(json["graphWarnings"]!);
         }
 
         [Fact]
-        public void Emit_WithResolvedDeps_IncludesModuleSourceVersion()
+        public void Emit_MixedDependencies_RecordsResolutionOverrideAndBuildOrder()
         {
+            const string primaryPath = "/path/to/ZPrimary.xcframework";
+            const string overridePath = "/explicit/path/ZOverride.xcframework";
+            const string missingInstallName = "@rpath/MissingLib.framework/MissingLib";
+            const string overrideInstallName = "@rpath/ZOverride.framework/ZOverride";
             var runner = new MockCommandRunner();
-            runner.SetResponse("otool", 0, """
-                /path/to/Primary.framework/Primary:
-                	/usr/lib/libobjc.A.dylib (compatibility version 1.0.0)
+            runner.SetResponse("-L \"/path/to/ZPrimary\"", 0, $"""
+                /path/to/ZPrimary:
+                    @rpath/AutoDep.framework/AutoDep (compatibility version 0.0.0)
+                    {overrideInstallName} (compatibility version 0.0.0)
+                    {missingInstallName} (compatibility version 0.0.0)
+                """);
+            runner.SetResponse("-L \"/path/to/AutoDep\"", 0, $"""
+                /path/to/AutoDep:
+                    {overrideInstallName} (compatibility version 0.0.0)
+                """);
+            runner.SetResponse("-L \"/explicit/path/ZOverride\"", 0, """
+                /explicit/path/ZOverride:
+                    /usr/lib/libobjc.A.dylib (compatibility version 1.0.0)
                 """);
 
-            var deps = new List<FrameworkDependencyInfo>
+            var auto = new FrameworkDependencyInfo
             {
-                new FrameworkDependencyInfo
-                {
-                    XCFrameworkPath = "/path/to/Dep.xcframework",
-                    ModuleName = "Dep",
-                    PackageVersion = "2.0.0",
-                    DylibPath = "/path/to/Dep"
-                }
+                XCFrameworkPath = "/path/to/AutoDep.xcframework",
+                ModuleName = "AutoDep",
+                PackageVersion = "2.0.0",
+                DylibPath = "/path/to/AutoDep",
             };
-
-            // Also mock otool for the dependency
-            runner.SetResponse("Dep", 0, """
-                /path/to/Dep.framework/Dep:
-                	/usr/lib/libobjc.A.dylib (compatibility version 1.0.0)
-                """);
-
-            DependencyManifestEmitter.Emit(
-                _outputDir, "Primary", "/path/to/Primary.xcframework",
-                "/path/to/Primary", null, deps, null, _logger, runner);
-
-            var json = JObject.Parse(File.ReadAllText(Path.Combine(_outputDir, "dependency-manifest.json")));
-            var effectiveDeps = json["effectiveDependencies"]!;
-            Assert.Single(effectiveDeps);
-            Assert.Equal("Dep", effectiveDeps[0]!["moduleName"]!.ToString());
-            Assert.Equal("binary-linkage", effectiveDeps[0]!["source"]!.ToString());
-            Assert.Equal("2.0.0", effectiveDeps[0]!["version"]!.ToString());
-            Assert.Equal("Dep.Swift.iOS", effectiveDeps[0]!["packageId"]!.ToString());
-        }
-
-        [Fact]
-        public void Emit_WithUnresolvedDeps_IncludesFrameworkNameAndInstallName()
-        {
-            var runner = new MockCommandRunner();
-            runner.SetResponse("otool", 0, """
-                /path/to/Primary.framework/Primary:
-                	/usr/lib/libobjc.A.dylib (compatibility version 1.0.0)
-                """);
-
-            var analysisResult = new DependencyAnalysisResult
+            var manual = new FrameworkDependencyInfo
             {
-                ResolvedDependencies = new List<FrameworkDependencyInfo>(),
-                UnresolvedDependencies = new List<DetectedDependency>
+                XCFrameworkPath = overridePath,
+                ModuleName = "ZOverride",
+                PackageVersion = "1.0.0",
+                DylibPath = "/explicit/path/ZOverride",
+            };
+            var missing = new DetectedDependency { FrameworkName = "MissingLib", InstallName = missingInstallName };
+            var analysis = new DependencyAnalysisResult
+            {
+                ResolvedDependencies = new List<FrameworkDependencyInfo> { auto },
+                UnresolvedDependencies = new List<DetectedDependency> { missing },
+                AllDetected = new List<DetectedDependency>
                 {
-                    new DetectedDependency
-                    {
-                        FrameworkName = "MissingLib",
-                        InstallName = "@rpath/MissingLib.framework/MissingLib"
-                    }
+                    new DetectedDependency { FrameworkName = "AutoDep", InstallName = "@rpath/AutoDep.framework/AutoDep" },
+                    new DetectedDependency { FrameworkName = "ZOverride", InstallName = overrideInstallName },
+                    missing,
                 },
-                AllDetected = new List<DetectedDependency>
-                {
-                    new DetectedDependency
-                    {
-                        FrameworkName = "MissingLib",
-                        InstallName = "@rpath/MissingLib.framework/MissingLib"
-                    }
-                }
             };
 
-            DependencyManifestEmitter.Emit(
-                _outputDir, "Primary", "/path/to/Primary.xcframework",
-                "/path/to/Primary", analysisResult, null, null, _logger, runner);
+            DependencyManifestEmitter.Emit(_outputDir, "ZPrimary", primaryPath, "/path/to/ZPrimary",
+                analysis, new List<FrameworkDependencyInfo> { auto, manual }, new[] { overridePath }, _logger, runner);
 
             var json = JObject.Parse(File.ReadAllText(Path.Combine(_outputDir, "dependency-manifest.json")));
-            var unresolved = json["detectedButUnresolved"]!;
-            Assert.Single(unresolved);
-            Assert.Equal("MissingLib", unresolved[0]!["frameworkName"]!.ToString());
-            Assert.Equal("@rpath/MissingLib.framework/MissingLib", unresolved[0]!["installName"]!.ToString());
-        }
-
-        [Fact]
-        public void Emit_WithManualOverride_OverriddenPopulated()
-        {
-            var runner = new MockCommandRunner();
-            runner.SetResponse("otool", 0, """
-                /path/to/Primary.framework/Primary:
-                	/usr/lib/libobjc.A.dylib (compatibility version 1.0.0)
-                """);
-
-            var analysisResult = new DependencyAnalysisResult
-            {
-                ResolvedDependencies = new List<FrameworkDependencyInfo>(),
-                UnresolvedDependencies = new List<DetectedDependency>(),
-                AllDetected = new List<DetectedDependency>
+            Assert.Equal("ZPrimary", (string?)json["primary"]!["moduleName"]);
+            Assert.Equal(primaryPath, (string?)json["primary"]!["xcframeworkPath"]);
+            Assert.Equal(
+                new (string?, string?, string?, string?)[]
                 {
-                    new DetectedDependency
-                    {
-                        FrameworkName = "SomeLib",
-                        InstallName = "@rpath/SomeLib.framework/SomeLib"
-                    }
-                }
-            };
-
-            var effectiveDeps = new List<FrameworkDependencyInfo>
-            {
-                new FrameworkDependencyInfo
-                {
-                    XCFrameworkPath = "/explicit/path/SomeLib.xcframework",
-                    ModuleName = "SomeLib",
-                    PackageVersion = "1.0.0",
-                    DylibPath = "/explicit/path/SomeLib"
-                }
-            };
-
-            // Mock otool for dep
-            runner.SetResponse("SomeLib", 0, """
-                /explicit/path/SomeLib.framework/SomeLib:
-                	/usr/lib/libobjc.A.dylib (compatibility version 1.0.0)
-                """);
-
-            DependencyManifestEmitter.Emit(
-                _outputDir, "Primary", "/path/to/Primary.xcframework",
-                "/path/to/Primary", analysisResult, effectiveDeps,
-                new[] { "/explicit/path/SomeLib.xcframework" }, _logger, runner);
-
-            var json = JObject.Parse(File.ReadAllText(Path.Combine(_outputDir, "dependency-manifest.json")));
-
-            // Manual dep should be in effective deps with source "manual"
-            var effective = json["effectiveDependencies"]!;
-            Assert.Single(effective);
-            Assert.Equal("manual", effective[0]!["source"]!.ToString());
-
-            // Overridden array should have the detected dep
-            var overridden = json["detectedButOverridden"]!;
-            Assert.Single(overridden);
-            Assert.Equal("SomeLib", overridden[0]!["frameworkName"]!.ToString());
-            Assert.Equal("/explicit/path/SomeLib.xcframework", overridden[0]!["overriddenByPath"]!.ToString());
-        }
-
-        [Fact]
-        public void Emit_BuildOrderPresent_AndCorrect()
-        {
-            var runner = new MockCommandRunner();
-
-            // Primary depends on Dep
-            runner.SetResponse("Primary", 0, """
-                /path/to/Primary.framework/Primary:
-                	@rpath/Dep.framework/Dep (compatibility version 0.0.0)
-                """);
-
-            // Dep has no framework deps
-            runner.SetResponse("Dep", 0, """
-                /path/to/Dep.framework/Dep:
-                	/usr/lib/libobjc.A.dylib (compatibility version 1.0.0)
-                """);
-
-            var deps = new List<FrameworkDependencyInfo>
-            {
-                new FrameworkDependencyInfo
-                {
-                    XCFrameworkPath = "/path/to/Dep.xcframework",
-                    ModuleName = "Dep",
-                    DylibPath = "/path/to/Dep"
-                }
-            };
-
-            DependencyManifestEmitter.Emit(
-                _outputDir, "Primary", "/path/to/Primary.xcframework",
-                "/path/to/Primary", null, deps, null, _logger, runner);
-
-            var json = JObject.Parse(File.ReadAllText(Path.Combine(_outputDir, "dependency-manifest.json")));
-            var buildOrder = json["buildOrder"]!.Select(t => t.ToString()).ToList();
-
-            // Dep should come before Primary
-            var depIdx = buildOrder.IndexOf("Dep");
-            var primaryIdx = buildOrder.IndexOf("Primary");
-            Assert.True(depIdx < primaryIdx, "Dep should come before Primary in build order");
-        }
-
-        [Fact]
-        public void Emit_GraphWarnings_EmptyWhenAllSucceed()
-        {
-            var runner = new MockCommandRunner();
-            runner.SetResponse("otool", 0, """
-                /path/to/Test.framework/Test:
-                	/usr/lib/libobjc.A.dylib (compatibility version 1.0.0)
-                """);
-
-            DependencyManifestEmitter.Emit(
-                _outputDir, "Test", "/path/to/Test.xcframework",
-                "/path/to/Test", null, null, null, _logger, runner);
-
-            var json = JObject.Parse(File.ReadAllText(Path.Combine(_outputDir, "dependency-manifest.json")));
+                    ("AutoDep", "binary-linkage", "2.0.0", "AutoDep.Swift.iOS"),
+                    ("ZOverride", "manual", "1.0.0", "ZOverride.Swift.iOS")
+                },
+                json["effectiveDependencies"]!.Select(dep => ((string?)dep["moduleName"], (string?)dep["source"],
+                    (string?)dep["version"], (string?)dep["packageId"])));
+            var unresolved = Assert.Single(json["detectedButUnresolved"]!);
+            Assert.Equal("MissingLib", (string?)unresolved["frameworkName"]);
+            Assert.Equal(missingInstallName, (string?)unresolved["installName"]);
+            var overridden = Assert.Single(json["detectedButOverridden"]!);
+            Assert.Equal("ZOverride", (string?)overridden["frameworkName"]);
+            Assert.Equal(overrideInstallName, (string?)overridden["installName"]);
+            Assert.Equal(overridePath, (string?)overridden["overriddenByPath"]);
+            Assert.Equal(new[] { "ZOverride", "AutoDep", "ZPrimary" }, json["buildOrder"]!.Values<string>());
             Assert.Empty(json["graphWarnings"]!);
         }
 
@@ -958,15 +618,6 @@ namespace BindingsGeneration.Tests
     public class AutoDetectSdkTests
     {
         [Fact]
-        public void SdkTargets_FingerprintIncludesAutoDetectProperty()
-        {
-            var repoRoot = FindRepoRoot();
-            var targetsPath = Path.Combine(repoRoot, "src", "Swift.Bindings.Sdk", "Sdk", "Sdk.targets");
-            var content = File.ReadAllText(targetsPath);
-            Assert.Contains("SwiftAutoDetectDependencies", content);
-        }
-
-        [Fact]
         public void SdkProps_DefaultsSwiftAutoDetectDependencies()
         {
             var repoRoot = FindRepoRoot();
@@ -977,13 +628,15 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
-        public void SdkTargets_NoAutoDetectFlag_AppendsWhenNotTrue()
+        public void SdkTargets_AutoDetectOption_ControlsFingerprintAndGeneratorFlag()
         {
             var repoRoot = FindRepoRoot();
             var targetsPath = Path.Combine(repoRoot, "src", "Swift.Bindings.Sdk", "Sdk", "Sdk.targets");
             var content = File.ReadAllText(targetsPath);
-            Assert.Contains("--no-auto-detect", content);
-            Assert.Contains("SwiftAutoDetectDependencies", content);
+            Assert.Contains("$(SwiftGenerateDocComments) $(SwiftAutoDetectDependencies) $(SwiftAppleSupplementPrototypeDir)", content);
+            Assert.Contains(
+                """Condition="!$([System.String]::Equals('$(SwiftAutoDetectDependencies)', 'true', StringComparison.OrdinalIgnoreCase))">$(_SwiftGenCmd) --no-auto-detect""",
+                content);
         }
 
         private static string FindRepoRoot()

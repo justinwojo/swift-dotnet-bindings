@@ -257,108 +257,24 @@ public class AsyncStreamHandlerTests
         Assert.Equal("IAsyncEnumerable<object>", result);
     }
 
-    // AsyncStream<[T]> surfaces as IAsyncEnumerable<IReadOnlyList<T>> at the
-    // public API boundary instead of leaking SwiftArray<T> (the runtime helper container).
-    [Fact]
-    public void GetCSharpAsyncEnumerableType_WithArrayOfIntElement_ProjectsToReadOnlyList()
+    // The consumer sees a read-only collection. The channel retains the Swift carrier
+    // for SwiftMarshal.MarshalFromSwift<T> to deserialize the element payload.
+    [Theory]
+    [InlineData("Swift.Array", "IReadOnlyList<nint>", "Swift.SwiftArray<nint>")]
+    [InlineData("Swift.Set", "IReadOnlySet<nint>", "Swift.SwiftSet<nint>")]
+    [InlineData("Swift.Dictionary", "IReadOnlyDictionary<Swift.SwiftString, nint>", "Swift.SwiftDictionary<Swift.SwiftString, nint>")]
+    public void CollectionElement_UsesPublicCollectionAndSwiftChannelCarrier(
+        string swiftType, string publicElement, string channelElement)
     {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new AsyncStreamHandler(typeDatabase);
+        var handler = new AsyncStreamHandler(new MockTypeDatabase());
+        var intType = new NamedTypeSpec("Swift.Int");
+        var element = swiftType == "Swift.Dictionary"
+            ? new NamedTypeSpec(swiftType, new NamedTypeSpec("Swift.String"), intType)
+            : new NamedTypeSpec(swiftType, intType);
+        var stream = new NamedTypeSpec("_Concurrency.AsyncStream", element);
 
-        // AsyncStream<[Int]>
-        var element = new NamedTypeSpec("Swift.Array", new NamedTypeSpec("Swift.Int"));
-        var typeSpec = new NamedTypeSpec("_Concurrency.AsyncStream", element);
-
-        var result = handler.GetCSharpAsyncEnumerableType(typeSpec);
-
-        Assert.Equal("IAsyncEnumerable<IReadOnlyList<nint>>", result);
-    }
-
-    [Fact]
-    public void GetCSharpAsyncEnumerableType_WithSetOfIntElement_ProjectsToReadOnlySet()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new AsyncStreamHandler(typeDatabase);
-
-        // AsyncStream<Set<Int>>
-        var element = new NamedTypeSpec("Swift.Set", new NamedTypeSpec("Swift.Int"));
-        var typeSpec = new NamedTypeSpec("_Concurrency.AsyncStream", element);
-
-        var result = handler.GetCSharpAsyncEnumerableType(typeSpec);
-
-        Assert.Equal("IAsyncEnumerable<IReadOnlySet<nint>>", result);
-    }
-
-    [Fact]
-    public void GetCSharpAsyncEnumerableType_WithDictionaryOfStringIntElement_ProjectsToReadOnlyDictionary()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new AsyncStreamHandler(typeDatabase);
-
-        // AsyncStream<[String: Int]>
-        var element = new NamedTypeSpec(
-            "Swift.Dictionary",
-            new NamedTypeSpec("Swift.String"),
-            new NamedTypeSpec("Swift.Int"));
-        var typeSpec = new NamedTypeSpec("_Concurrency.AsyncStream", element);
-
-        var result = handler.GetCSharpAsyncEnumerableType(typeSpec);
-
-        Assert.Equal("IAsyncEnumerable<IReadOnlyDictionary<Swift.SwiftString, nint>>", result);
-    }
-
-    #endregion
-
-    #region Boundary projection — channel storage type retains SwiftArray/SwiftSet/SwiftDictionary
-
-    // The internal SwiftAsyncStream<T> channel storage type must retain the runtime
-    // helper container (SwiftArray<T> etc.) because SwiftMarshal.MarshalFromSwift<T> in
-    // the channel's OnElement deserializes the Swift payload into that exact runtime
-    // container. The public boundary projection only applies to the consumer-facing
-    // IAsyncEnumerable<T>; covariance closes the loop at the property getter return.
-    [Fact]
-    public void GetCSharpInternalChannelElementType_WithArrayOfInt_RetainsSwiftArray()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new AsyncStreamHandler(typeDatabase);
-
-        var element = new NamedTypeSpec("Swift.Array", new NamedTypeSpec("Swift.Int"));
-        var typeSpec = new NamedTypeSpec("_Concurrency.AsyncStream", element);
-
-        var result = handler.GetCSharpInternalChannelElementType(typeSpec);
-
-        Assert.Equal("Swift.SwiftArray<nint>", result);
-    }
-
-    [Fact]
-    public void GetCSharpInternalChannelElementType_WithSetOfInt_RetainsSwiftSet()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new AsyncStreamHandler(typeDatabase);
-
-        var element = new NamedTypeSpec("Swift.Set", new NamedTypeSpec("Swift.Int"));
-        var typeSpec = new NamedTypeSpec("_Concurrency.AsyncStream", element);
-
-        var result = handler.GetCSharpInternalChannelElementType(typeSpec);
-
-        Assert.Equal("Swift.SwiftSet<nint>", result);
-    }
-
-    [Fact]
-    public void GetCSharpInternalChannelElementType_WithDictionaryOfStringInt_RetainsSwiftDictionary()
-    {
-        var typeDatabase = new MockTypeDatabase();
-        var handler = new AsyncStreamHandler(typeDatabase);
-
-        var element = new NamedTypeSpec(
-            "Swift.Dictionary",
-            new NamedTypeSpec("Swift.String"),
-            new NamedTypeSpec("Swift.Int"));
-        var typeSpec = new NamedTypeSpec("_Concurrency.AsyncStream", element);
-
-        var result = handler.GetCSharpInternalChannelElementType(typeSpec);
-
-        Assert.Equal("Swift.SwiftDictionary<Swift.SwiftString, nint>", result);
+        Assert.Equal($"IAsyncEnumerable<{publicElement}>", handler.GetCSharpAsyncEnumerableType(stream));
+        Assert.Equal(channelElement, handler.GetCSharpInternalChannelElementType(stream));
     }
 
     #endregion

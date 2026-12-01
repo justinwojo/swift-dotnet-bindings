@@ -203,58 +203,44 @@ namespace BindingsGeneration.Tests
         // ── converter behaviour ───────────────────────────────────────────────────────────────
 
         [Fact]
-        public void Shallow_IsRewrittenIntoAVersionedBundle()
+        public void Deepen_MixedFrameworks_RewritesShallowBundleAndIsIdempotent()
         {
             if (!IsMacOS) return;
 
+            const string executable = "FixtureExecutable";
             var frameworks = MakeTempDir();
-            var fw = CreateShallowFramework(frameworks, "SwiftBindingsRuntime");
-            // A stale seal of the shallow layout, exactly what the workload's embed copies over.
-            Directory.CreateDirectory(Path.Combine(fw, "_CodeSignature"));
-            File.WriteAllText(Path.Combine(fw, "_CodeSignature", "CodeResources"), "<plist/>");
+            var shallow = CreateShallowFramework(frameworks, "FixtureBundle", executableName: executable);
+            var deep = CreateDeepFramework(frameworks, "Versioned");
+            var excluded = CreateShallowFramework(frameworks, "KeepShallow");
 
-            var (exit, stdout, stderr) = Deepen(frameworks);
+            Directory.CreateDirectory(Path.Combine(shallow, "_CodeSignature"));
+            File.WriteAllText(Path.Combine(shallow, "_CodeSignature", "CodeResources"), "<plist/>");
+            File.WriteAllText(Path.Combine(shallow, "PrivacyInfo.xcprivacy"), "<plist/>");
+            Directory.CreateDirectory(Path.Combine(shallow, "Resources"));
+            File.WriteAllText(Path.Combine(shallow, "Resources", "asset.txt"), "payload");
+
+            var deepBefore = Snapshot(deep);
+            var excludedBefore = Snapshot(excluded);
+            var (exit, stdout, stderr) = Deepen(frameworks, "--exclude", "KeepShallow");
             Assert.True(exit == 0, $"converter failed: {stdout}{stderr}");
 
-            AssertValidDeepBundle(fw, "SwiftBindingsRuntime");
+            var version = Path.Combine(shallow, "Versions", "A");
+            AssertValidDeepBundle(shallow, executable);
+            Assert.Equal("stub-mach-o", File.ReadAllText(Path.Combine(version, executable)));
+            Assert.Equal(PlistXml(executable), File.ReadAllText(Path.Combine(version, "Resources", "Info.plist")));
+            Assert.Equal("<plist/>", File.ReadAllText(Path.Combine(version, "Resources", "PrivacyInfo.xcprivacy")));
+            Assert.Equal("payload", File.ReadAllText(Path.Combine(shallow, "Resources", "asset.txt")));
+            Assert.Equal("Versions/Current/Modules", LinkTarget(Path.Combine(shallow, "Modules")));
+            Assert.Equal("framework module X {}", File.ReadAllText(Path.Combine(version, "Modules", "module.modulemap")));
+            Assert.False(Directory.Exists(Path.Combine(version, "_CodeSignature")));
+            AssertValidDeepBundle(deep, "Versioned");
+            Assert.Equal(deepBefore, Snapshot(deep));
+            Assert.Equal(excludedBefore, Snapshot(excluded));
 
-            // Non-plist directories keep their name under the version directory and gain a root link.
-            Assert.True(File.Exists(Path.Combine(fw, "Versions", "A", "Modules", "module.modulemap")));
-            Assert.True(IsSymlink(Path.Combine(fw, "Modules")));
-        }
-
-        [Fact]
-        public void Shallow_LooseResourceFilesMoveUnderResources()
-        {
-            if (!IsMacOS) return;
-
-            var frameworks = MakeTempDir();
-            var fw = CreateShallowFramework(frameworks, "Vendor");
-            // A privacy manifest is read from inside the embedded bundle, so it has to survive.
-            File.WriteAllText(Path.Combine(fw, "PrivacyInfo.xcprivacy"), "<plist/>");
-            // An existing Resources directory travels whole rather than being rearranged.
-            Directory.CreateDirectory(Path.Combine(fw, "Resources"));
-            File.WriteAllText(Path.Combine(fw, "Resources", "asset.txt"), "payload");
-
-            Assert.Equal(0, Deepen(frameworks).exitCode);
-
-            AssertValidDeepBundle(fw, "Vendor");
-            Assert.True(File.Exists(Path.Combine(fw, "Versions", "A", "Resources", "PrivacyInfo.xcprivacy")));
-            Assert.True(File.Exists(Path.Combine(fw, "Versions", "A", "Resources", "asset.txt")));
-            Assert.Equal("payload", File.ReadAllText(Path.Combine(fw, "Resources", "asset.txt")));
-        }
-
-        [Fact]
-        public void Shallow_HonoursCFBundleExecutableWhenItDiffersFromTheBundleName()
-        {
-            if (!IsMacOS) return;
-
-            var frameworks = MakeTempDir();
-            var fw = CreateShallowFramework(frameworks, "Bundle", executableName: "DifferentBinary");
-
-            Assert.Equal(0, Deepen(frameworks).exitCode);
-
-            AssertValidDeepBundle(fw, "DifferentBinary");
+            var rewritten = Snapshot(frameworks);
+            var (repeatedExit, repeatedStdout, repeatedStderr) = Deepen(frameworks, "--exclude", "KeepShallow");
+            Assert.True(repeatedExit == 0, $"second converter run failed: {repeatedStdout}{repeatedStderr}");
+            Assert.Equal(rewritten, Snapshot(frameworks));
         }
 
         [Fact]
@@ -304,38 +290,6 @@ namespace BindingsGeneration.Tests
             Assert.Equal("new-mach-o", File.ReadAllText(Path.Combine(fw, "Versions", "A", "SBApple")));
             Assert.EndsWith("<!-- new -->", File.ReadAllText(Path.Combine(fw, "Versions", "A", "Resources", "Info.plist")));
             Assert.Equal("new-module", File.ReadAllText(Path.Combine(fw, "Versions", "A", "Modules", "module.modulemap")));
-        }
-
-        [Fact]
-        public void AlreadyVersioned_IsLeftByteIdentical()
-        {
-            if (!IsMacOS) return;
-
-            var frameworks = MakeTempDir();
-            var fw = CreateDeepFramework(frameworks, "Runtime");
-
-            var before = Snapshot(fw);
-            Assert.Equal(0, Deepen(frameworks).exitCode);
-            var after = Snapshot(fw);
-
-            Assert.Equal(before, after);
-            AssertValidDeepBundle(fw, "Runtime");
-        }
-
-        [Fact]
-        public void Rewrite_IsIdempotentAcrossRepeatedBuilds()
-        {
-            if (!IsMacOS) return;
-
-            var frameworks = MakeTempDir();
-            var fw = CreateShallowFramework(frameworks, "Runtime");
-
-            Assert.Equal(0, Deepen(frameworks).exitCode);
-            var afterFirst = Snapshot(fw);
-
-            Assert.Equal(0, Deepen(frameworks).exitCode);
-            Assert.Equal(afterFirst, Snapshot(fw));
-            AssertValidDeepBundle(fw, "Runtime");
         }
 
         // ── damaged and half-finished bundles ─────────────────────────────────────────────────
@@ -526,22 +480,6 @@ namespace BindingsGeneration.Tests
             var before = Snapshot(frameworks);
             Assert.Equal(0, Deepen(frameworks).exitCode);
             Assert.Equal(before, Snapshot(frameworks));
-        }
-
-        [Fact]
-        public void ExcludedFramework_IsLeftAlone()
-        {
-            if (!IsMacOS) return;
-
-            var frameworks = MakeTempDir();
-            var kept = CreateShallowFramework(frameworks, "KeepShallow");
-            var rewritten = CreateShallowFramework(frameworks, "Rewrite");
-
-            var keptBefore = Snapshot(kept);
-            Assert.Equal(0, Deepen(frameworks, "--exclude", "KeepShallow").exitCode);
-
-            Assert.Equal(keptBefore, Snapshot(kept));
-            AssertValidDeepBundle(rewritten, "Rewrite");
         }
 
         [Fact]

@@ -32,30 +32,19 @@ namespace BindingsGeneration.Tests;
 public class MutatingAccessorParserTests
 {
     [Fact]
-    public void SubscriptGetter_MutatingDeclAttribute_IsMutating()
+    public void ParsedGetters_HonorMutatingDeclAttributes()
     {
         using var fixture = CreateFixture();
 
         Assert.True(SubscriptGetter(fixture, MutatingSubscriptGetterSymbol).IsMutating,
-            "A subscript `mutating get` must be marked mutating so its wrapper passes self inout.");
-    }
-
-    [Fact]
-    public void SubscriptGetter_PlainGet_IsNotMutating()
-    {
-        using var fixture = CreateFixture();
-
-        Assert.False(SubscriptGetter(fixture, PlainSubscriptGetterSymbol).IsMutating);
-    }
-
-    [Fact]
-    public void PropertyGetter_MutatingDeclAttribute_IsMutating()
-    {
-        using var fixture = CreateFixture();
+            "A subscript `mutating get` must pass self inout.");
+        Assert.False(SubscriptGetter(fixture, PlainSubscriptGetterSymbol).IsMutating,
+            "The plain subscript getter must not be marked mutating.");
 
         var counter = fixture.Result.ModuleDecl.Types.Single(t => t.Name == "Counter");
         var tick = counter.Properties.Single(p => p.Name == "tick");
-        Assert.True(tick.Accessors.OfType<GetAccessorDecl>().Single().Method.IsMutating);
+        Assert.True(tick.Accessors.OfType<GetAccessorDecl>().Single().Method.IsMutating,
+            "The property tick uses a mutating getter.");
     }
 
     /// <summary>

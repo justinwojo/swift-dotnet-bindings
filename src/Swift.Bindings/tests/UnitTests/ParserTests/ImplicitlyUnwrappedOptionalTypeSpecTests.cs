@@ -28,19 +28,6 @@ namespace BindingsGeneration.Tests;
 public class ImplicitlyUnwrappedOptionalTypeSpecTests
 {
     [Fact]
-    public void ImplicitlyUnwrappedOptional_Node_MarksSpecWithoutChangingItsType()
-    {
-        var parser = CreateMinimalParser();
-        var node = CreateOptionalNode("ImplicitlyUnwrappedOptional", "UIKit.UIView?");
-
-        var result = parser.CreateTypeSpec(node);
-
-        var named = Assert.IsType<NamedTypeSpec>(result);
-        Assert.Equal("Swift.Optional", named.Name);
-        Assert.True(named.IsImplicitlyUnwrappedOptional);
-    }
-
-    [Fact]
     public void PlainOptional_Node_IsNotMarked()
     {
         // Guard the far more common path: a real `T?` must not start rendering as `T!`.
@@ -57,32 +44,15 @@ public class ImplicitlyUnwrappedOptionalTypeSpecTests
     [Theory]
     [InlineData(true, "(UIKit.UIView)!")]
     [InlineData(false, "(UIKit.UIView)?")]
-    public void DeclarationRendering_TakesTheSigilFromTheMarker(bool iuo, string expected)
+    public void OnlyDeclarationRendering_UsesTheOptionalMarker(bool iuo, string declaration)
     {
-        Assert.Equal(expected, SwiftTypeNameHelper.GetSwiftTypeNameForDeclaration(BuildOptional(iuo)));
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void GeneralRendering_IsAlwaysPlainOptional_EvenWhenMarked(bool iuo)
-    {
-        // The marker must NOT leak out of declaration positions. This renderer also feeds generic
-        // arguments (UnsafeMutablePointer<T>.allocate, CheckedContinuation<T, _>) and vtable dedup
-        // keys; `!` is a syntax error in the former ("using '!' is not allowed here") and would
-        // split one Swift type across two keys in the latter.
-        Assert.Equal("(UIKit.UIView)?", SwiftTypeNameHelper.GetSwiftTypeName(BuildOptional(iuo)));
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void MetatypeRendering_IsAlwaysPlainOptional_EvenWhenMarked(bool iuo)
-    {
-        // `assumingMemoryBound(to: (UIKit.UIView)!.self)` does not compile. The witness body reads
-        // the value back through a metatype, so this is the sibling of every declaration the
-        // marker DOES apply to — regression-locking it keeps the two halves from drifting.
-        Assert.Equal("(UIKit.UIView)?", SwiftTypeNameHelper.GetSwiftTypeNameForMetatype(BuildOptional(iuo)));
+        var optional = BuildOptional(iuo);
+        var label = iuo ? "implicitly unwrapped optional" : "plain optional";
+        Assert.Equal((label, declaration), (label, SwiftTypeNameHelper.GetSwiftTypeNameForDeclaration(optional)));
+        // General rendering is used in generic arguments and deduplication keys.
+        Assert.Equal((label, "(UIKit.UIView)?"), (label, SwiftTypeNameHelper.GetSwiftTypeName(optional)));
+        // A metatype such as (UIKit.UIView)!.self does not compile.
+        Assert.Equal((label, "(UIKit.UIView)?"), (label, SwiftTypeNameHelper.GetSwiftTypeNameForMetatype(optional)));
     }
 
     [Fact]
@@ -94,9 +64,10 @@ public class ImplicitlyUnwrappedOptionalTypeSpecTests
         var parser = CreateMinimalParser();
         var node = CreateOptionalNode("ImplicitlyUnwrappedOptional", "UIKit.UIView?");
 
-        var rendered = SwiftTypeNameHelper.GetSwiftTypeNameForDeclaration(parser.CreateTypeSpec(node));
-
-        Assert.Equal("(UIKit.UIView)!", rendered);
+        var optional = Assert.IsType<NamedTypeSpec>(parser.CreateTypeSpec(node));
+        Assert.Equal("Swift.Optional", optional.Name);
+        Assert.True(optional.IsImplicitlyUnwrappedOptional);
+        Assert.Equal("(UIKit.UIView)!", SwiftTypeNameHelper.GetSwiftTypeNameForDeclaration(optional));
     }
 
     [Fact]

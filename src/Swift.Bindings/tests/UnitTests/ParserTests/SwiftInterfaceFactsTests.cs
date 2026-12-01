@@ -8,6 +8,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using BindingsGeneration.Demangling;
 using Microsoft.Extensions.Logging.Abstractions;
 using Newtonsoft.Json;
@@ -25,51 +26,32 @@ public class SwiftInterfaceFactsTests
     #region Structural / drift-loud tests
 
     [Fact]
-    public void Empty_PopulatesEveryRequiredCollection()
+    public void Facts_AreRequiredInitCollectionsAndEmptyPopulatesEveryField()
     {
-        // Drift-loud guard: if a field is added to SwiftInterfaceFacts without updating Empty,
-        // either compilation fails (required init property) or this count check trips.
-        // 21 fact maps + 3 best-effort source-position maps + 3 non-fact migrations
-        // (ProtocolNames, ProtocolExtensionMethods, ExtensionMemberCandidates) + 1 SDK 0.11.0 R2
-        // SPI-only conformances + 1 AppIntents 0.12.0 ConstLiteralParameters + 1
-        // ClosureParameterAttributes + 1 Finding 23 ObjCRuntimeNames + 1 AsyncAccessorMembers
-        // (the TBD-independent async-accessor oracle) + 1 DroppedExtensionCandidates = 33.
         var properties = typeof(SwiftInterfaceFacts)
-            .GetProperties(BindingFlags.Public | BindingFlags.Instance)
-            .Where(p => p.GetCustomAttribute<System.Runtime.CompilerServices.RequiredMemberAttribute>() != null)
-            .ToList();
+            .GetProperties(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly);
+        Assert.Equal(33, properties.Length);
 
-        Assert.Equal(33, properties.Count);
-
-        // Every required property is populated on Empty (no nullable holes).
-        foreach (var prop in properties)
+        var empty = SwiftInterfaceFacts.Empty;
+        foreach (var property in properties)
         {
-            var value = prop.GetValue(SwiftInterfaceFacts.Empty);
-            Assert.NotNull(value);
+            var name = "SwiftInterfaceFacts." + property.Name;
+            Assert.True(property.IsDefined(typeof(RequiredMemberAttribute)),
+                $"{name} should be required.");
+            Assert.True(property.GetMethod is { IsPublic: true }, $"{name} should have a public getter.");
+            Assert.True(property.SetMethod is { IsPublic: true } setter &&
+                setter.ReturnParameter.GetRequiredCustomModifiers().Contains(typeof(IsExternalInit)),
+                $"{name} should have a public init-only setter.");
 
-            // Each is a collection with zero entries.
-            var enumerable = (IEnumerable)value!;
-            Assert.False(enumerable.GetEnumerator().MoveNext(),
-                $"Empty.{prop.Name} should contain zero entries.");
-        }
-    }
+            var type = property.PropertyType;
+            Assert.True(type.IsGenericType &&
+                (type.GetGenericTypeDefinition() == typeof(HashSet<>) ||
+                 type.GetGenericTypeDefinition() == typeof(Dictionary<,>) ||
+                 type.GetGenericTypeDefinition() == typeof(List<>)),
+                $"{name} is {type}; expected HashSet, Dictionary, or List.");
 
-    [Fact]
-    public void Empty_AllFieldsAreCollectionTypes()
-    {
-        // Each fact field must be a HashSet<...>, Dictionary<...,...>, or List<...> — concrete
-        // collection types that Program.GenerateBindings can populate without interface
-        // conversions. List backs ExtensionMemberCandidates, which is order-sensitive
-        // (the SwiftSyntax host walks the file top-to-bottom).
-        var properties = typeof(SwiftInterfaceFacts)
-            .GetProperties(BindingFlags.Public | BindingFlags.Instance)
-            .Where(p => p.GetCustomAttribute<System.Runtime.CompilerServices.RequiredMemberAttribute>() != null);
-
-        foreach (var prop in properties)
-        {
-            var typeName = prop.PropertyType.Name;
-            Assert.True(typeName.StartsWith("HashSet") || typeName.StartsWith("Dictionary") || typeName.StartsWith("List"),
-                $"{prop.Name} is {prop.PropertyType.FullName}; expected HashSet, Dictionary, or List.");
+            Assert.True(property.GetValue(empty) is IEnumerable values && !values.Cast<object>().Any(),
+                $"Empty.{property.Name} should be populated with an empty collection.");
         }
     }
 
@@ -119,88 +101,41 @@ public class SwiftInterfaceFactsTests
     #endregion
 
     #region Pass-through tests — representative facts reach their consumer
-    // Seven of the 21 fact fields are covered directly here (the type-level ones whose consumer
-    // effect is observable from a single TypeDecl). The remaining 14 fields plumb through to
-    // MethodDecl/ArgumentDecl/PropertyDecl populated during full ABI parses; their consumer
-    // paths are exercised by the per-domain suites under tests/UnitTests/ParserTests
-    // (ActorMetadataParserTests, VariadicTypeSpec..., ProtocolTbdDescriptor..., etc.), all of
-    // which now construct SwiftABIParser via SwiftInterfaceFacts.Empty and pass.
+    // Type-level facts are checked on declarations from a normal ABI parse.
 
     [Fact]
-    public void MainActorTypes_FlagsTypeAsMainActorIsolated()
+    public void TypeFacts_ReachTheirConsumers()
     {
         var facts = SwiftInterfaceFacts.Empty with
         {
-            MainActorTypes = new HashSet<string> { "Widget" }
-        };
-
-        var typeDecl = ParseSingleType(facts, "Widget", "Struct");
-        Assert.True(typeDecl.IsMainActorIsolated);
-    }
-
-    [Fact]
-    public void CustomActorTypes_FlagsTypeAsCustomActor()
-    {
-        var facts = SwiftInterfaceFacts.Empty with
-        {
-            CustomActorTypes = new HashSet<string> { "Worker" }
-        };
-
-        var typeDecl = ParseSingleType(facts, "Worker", "Class");
-        Assert.True(typeDecl.IsCustomActor);
-    }
-
-    [Fact]
-    public void CustomActorIsolatorMap_SetsIsolatorName()
-    {
-        var facts = SwiftInterfaceFacts.Empty with
-        {
-            CustomActorIsolatorMap = new Dictionary<string, string>
-            {
-                ["Pipeline"] = "ImagePipelineActor"
-            }
-        };
-
-        var typeDecl = ParseSingleType(facts, "Pipeline", "Class");
-        Assert.True(typeDecl.IsCustomActorIsolated);
-        Assert.Equal("ImagePipelineActor", typeDecl.CustomActorIsolatorName);
-    }
-
-    [Fact]
-    public void AvailabilityAnnotations_OnType_ProducesAnnotationsOnTypeDecl()
-    {
-        var annotation = new AvailabilityAnnotation(
-            Platform: "iOS",
-            IntroducedVersion: "16.0",
-            DeprecatedVersion: null,
-            ObsoletedVersion: null,
-            IsUnconditionallyDeprecated: false,
-            IsUnconditionallyUnavailable: false,
-            Message: null,
-            Renamed: null);
-        var facts = SwiftInterfaceFacts.Empty with
-        {
+            MainActorTypes = new HashSet<string> { "Widget" },
+            CustomActorTypes = new HashSet<string> { "Worker" },
+            CustomActorIsolatorMap = new Dictionary<string, string> { ["Pipeline"] = "PipelineActor" },
             AvailabilityAnnotations = new Dictionary<string, List<AvailabilityAnnotation>>
             {
-                ["Gadget"] = new() { annotation }
-            }
+                ["Gadget"] = new() { new AvailabilityAnnotation("iOS", "16.0", null, null, false, false, null, null) },
+            },
+            ConventionCProtocols = new HashSet<string> { "Callback" },
         };
+        var types = ParseModuleDecl(facts,
+            ("Widget", "Struct"), ("Worker", "Class"), ("Pipeline", "Class"),
+            ("Gadget", "Struct"), ("Callback", "Protocol")).Types.ToDictionary(t => t.Name);
 
-        var typeDecl = ParseSingleType(facts, "Gadget", "Struct");
-        Assert.NotNull(typeDecl.AvailabilityAnnotations);
-        var entry = Assert.Single(typeDecl.AvailabilityAnnotations!);
+        Assert.True(types["Widget"].IsMainActorIsolated, "Widget should be MainActor-isolated.");
+        Assert.True(types["Worker"].IsCustomActor, "Worker should be a custom actor.");
+        Assert.False(types["Widget"].IsCustomActor, "Widget should not be a custom actor.");
+        Assert.Null(types["Widget"].AvailabilityAnnotations);
+        var pipeline = types["Pipeline"];
+        Assert.True(pipeline.IsCustomActorIsolated, "Pipeline should be custom actor-isolated.");
+        Assert.Equal("PipelineActor", pipeline.CustomActorIsolatorName);
+        Assert.False(types["Gadget"].IsMainActorIsolated, "Gadget should not be MainActor-isolated.");
+        var gadgetAvailability = types["Gadget"].AvailabilityAnnotations;
+        Assert.True(gadgetAvailability is { Count: 1 }, "Gadget should have one availability annotation.");
+        var entry = Assert.Single(gadgetAvailability!);
         Assert.Equal("iOS", entry.Platform);
         Assert.Equal("16.0", entry.IntroducedVersion);
-    }
-
-    [Fact]
-    public void Empty_DoesNotPopulateAvailabilityOnType()
-    {
-        var typeDecl = ParseSingleType(SwiftInterfaceFacts.Empty, "Untouched", "Struct");
-        Assert.Null(typeDecl.AvailabilityAnnotations);
-        Assert.False(typeDecl.IsMainActorIsolated);
-        Assert.False(typeDecl.IsCustomActor);
-        Assert.False(typeDecl.IsCustomActorIsolated);
+        var callback = Assert.IsType<ProtocolDecl>(types["Callback"]);
+        Assert.True(callback.HasConventionCClosureParameters, "Callback should carry the convention(c) fact.");
     }
 
     [Fact]
@@ -218,43 +153,18 @@ public class SwiftInterfaceFactsTests
     }
 
     [Fact]
-    public void PublicTypeNames_NonEmpty_FlipsAbsentTypeToInternal()
+    public void PublicTypeNames_NonEmpty_KeepsOnlyListedTypesPublic()
     {
-        // When PublicTypeNames is non-empty, any type NOT present is treated as module-internal
-        // (negative-space detection — the swiftinterface lists every public type, so absence
-        // means the ABI-only type was internal).
+        // The interface lists public types, so absence marks an ABI-only type internal.
         var facts = SwiftInterfaceFacts.Empty with
         {
-            PublicTypeNames = new HashSet<string> { "PublicOne", "PublicTwo" }
+            PublicTypeNames = new HashSet<string> { "Listed", "OtherPublic" }
         };
+        var types = ParseModuleDecl(facts, ("Listed", "Struct"), ("SecretImpl", "Struct"))
+            .Types.ToDictionary(t => t.Name);
 
-        var typeDecl = ParseSingleType(facts, "SecretImpl", "Struct");
-        Assert.True(typeDecl.IsModuleInternal);
-    }
-
-    [Fact]
-    public void PublicTypeNames_NonEmpty_KeepsListedTypePublic()
-    {
-        var facts = SwiftInterfaceFacts.Empty with
-        {
-            PublicTypeNames = new HashSet<string> { "Listed" }
-        };
-
-        var typeDecl = ParseSingleType(facts, "Listed", "Struct");
-        Assert.False(typeDecl.IsModuleInternal);
-    }
-
-    [Fact]
-    public void ConventionCProtocols_FlagsProtocolHasConventionCClosureParameters()
-    {
-        var facts = SwiftInterfaceFacts.Empty with
-        {
-            ConventionCProtocols = new HashSet<string> { "Callback" }
-        };
-
-        var typeDecl = ParseSingleType(facts, "Callback", "Protocol");
-        var protoDecl = Assert.IsType<ProtocolDecl>(typeDecl);
-        Assert.True(protoDecl.HasConventionCClosureParameters);
+        Assert.False(types["Listed"].IsModuleInternal, "Listed should remain public.");
+        Assert.True(types["SecretImpl"].IsModuleInternal, "SecretImpl should become internal.");
     }
 
     // Finding 23 — @objc(CustomName) end-to-end generator-golden (full chain, not just pass-through).
@@ -285,7 +195,7 @@ public class SwiftInterfaceFactsTests
             //    one bridge no other test covers (producer tests stop at the map; manifest tests start
             //    from a model with ObjCRuntimeName already set).
             var facts = SwiftInterfaceFacts.Empty with { ObjCRuntimeNames = runtimeNames };
-            var module = ParseModuleDecl(facts, "Widget", "Class");
+            var module = ParseModuleDecl(facts, ("Widget", "Class"));
             var classDecl = Assert.Single(module.Types);
             Assert.Equal("MOSWidget", classDecl.ObjCRuntimeName);
 
@@ -303,51 +213,6 @@ public class SwiftInterfaceFactsTests
         {
             outDir.Delete(recursive: true);
         }
-    }
-
-    [Theory]
-    [InlineData(nameof(SwiftInterfaceFacts.InternalMemberKeys))]
-    [InlineData(nameof(SwiftInterfaceFacts.PublicMemberNames))]
-    [InlineData(nameof(SwiftInterfaceFacts.ParameterNames))]
-    [InlineData(nameof(SwiftInterfaceFacts.TypedThrowsErrors))]
-    [InlineData(nameof(SwiftInterfaceFacts.EnumCaseLabels))]
-    [InlineData(nameof(SwiftInterfaceFacts.EnumCaseRawValues))]
-    [InlineData(nameof(SwiftInterfaceFacts.PublicTypeNames))]
-    [InlineData(nameof(SwiftInterfaceFacts.MainActorTypes))]
-    [InlineData(nameof(SwiftInterfaceFacts.CustomActorTypes))]
-    [InlineData(nameof(SwiftInterfaceFacts.CustomActorIsolatorMap))]
-    [InlineData(nameof(SwiftInterfaceFacts.ActorIsolatedMembers))]
-    [InlineData(nameof(SwiftInterfaceFacts.MainActorIsolatedMembers))]
-    [InlineData(nameof(SwiftInterfaceFacts.NonisolatedMembers))]
-    [InlineData(nameof(SwiftInterfaceFacts.MarkerProtocolConformances))]
-    [InlineData(nameof(SwiftInterfaceFacts.AvailabilityAnnotations))]
-    [InlineData(nameof(SwiftInterfaceFacts.DefaultParameterValues))]
-    [InlineData(nameof(SwiftInterfaceFacts.AutoclosureParameters))]
-    [InlineData(nameof(SwiftInterfaceFacts.SubscriptLabels))]
-    [InlineData(nameof(SwiftInterfaceFacts.VariadicMembers))]
-    [InlineData(nameof(SwiftInterfaceFacts.AsyncAccessorMembers))]
-    [InlineData(nameof(SwiftInterfaceFacts.ConventionCProtocols))]
-    [InlineData(nameof(SwiftInterfaceFacts.HiddenRequirementProtocols))]
-    [InlineData(nameof(SwiftInterfaceFacts.MainActorTypePositions))]
-    [InlineData(nameof(SwiftInterfaceFacts.AvailabilityAnnotationPositions))]
-    [InlineData(nameof(SwiftInterfaceFacts.ConventionCProtocolPositions))]
-    [InlineData(nameof(SwiftInterfaceFacts.ProtocolNames))]
-    [InlineData(nameof(SwiftInterfaceFacts.ProtocolExtensionMethods))]
-    [InlineData(nameof(SwiftInterfaceFacts.ExtensionMemberCandidates))]
-    public void EachField_HasRequiredInitProperty(string propertyName)
-    {
-        // Each fact field must be a `required init` property — adding a new field without
-        // updating Empty (or removing one without updating consumers) fails compilation.
-        var prop = typeof(SwiftInterfaceFacts).GetProperty(propertyName);
-        Assert.NotNull(prop);
-        Assert.NotNull(prop!.GetCustomAttribute<System.Runtime.CompilerServices.RequiredMemberAttribute>());
-        Assert.True(prop.CanRead);
-        Assert.True(prop.CanWrite);
-
-        var setter = prop.SetMethod!;
-        Assert.True(setter.ReturnParameter.GetRequiredCustomModifiers()
-            .Any(t => t == typeof(System.Runtime.CompilerServices.IsExternalInit)),
-            $"{propertyName} should be init-only (immutable record property).");
     }
 
     #endregion
@@ -581,9 +446,9 @@ public class SwiftInterfaceFactsTests
     #region Helpers
 
     private static TypeDecl ParseSingleType(SwiftInterfaceFacts facts, string typeName, string declKind)
-        => Assert.Single(ParseModuleDecl(facts, typeName, declKind).Types);
+        => Assert.Single(ParseModuleDecl(facts, (typeName, declKind)).Types);
 
-    private static ModuleDecl ParseModuleDecl(SwiftInterfaceFacts facts, string typeName, string declKind)
+    private static ModuleDecl ParseModuleDecl(SwiftInterfaceFacts facts, params (string Name, string Kind)[] types)
     {
         var moduleNode = new
         {
@@ -608,13 +473,14 @@ public class SwiftInterfaceFactsTests
             Accessors = System.Array.Empty<object>(),
         };
 
-        var typeNode = new
+        var typeNodes = types.Select(type => new
         {
             Kind = "TypeDecl",
-            DeclKind = declKind,
-            Name = typeName,
-            MangledName = $"$s10TestModule{typeName.Length}{typeName}V",
-            PrintedName = typeName,
+            DeclKind = type.Kind,
+            Name = type.Name,
+            MangledName = "$s10TestModule" + type.Name.Length + type.Name +
+                (type.Kind == "Protocol" ? "P" : type.Kind == "Class" ? "CN" : "V"),
+            PrintedName = type.Name,
             ModuleName = "TestModule",
             DeclAttributes = System.Array.Empty<string>(),
             @static = false,
@@ -629,7 +495,7 @@ public class SwiftInterfaceFactsTests
             Children = System.Array.Empty<object>(),
             Conformances = System.Array.Empty<object>(),
             Accessors = System.Array.Empty<object>(),
-        };
+        });
 
         var root = new
         {
@@ -638,7 +504,7 @@ public class SwiftInterfaceFactsTests
                 Kind = "Root",
                 Name = "Root",
                 PrintedName = "Root",
-                Children = new object[] { moduleNode, typeNode },
+                Children = new object[] { moduleNode }.Concat(typeNodes).ToArray(),
             },
         };
 

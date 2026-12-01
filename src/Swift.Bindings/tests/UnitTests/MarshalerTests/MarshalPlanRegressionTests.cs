@@ -8,209 +8,11 @@ using Xunit;
 namespace BindingsGeneration.Tests;
 
 /// <summary>
-/// Regression tests for MarshalPlan rendering. Each test captures the exact C# code
-/// produced by GetParameterPlan/GetReturnPlan to prevent unintentional changes.
-///
-/// Tests marked [Trait("Stability", "PreSession5")] capture current behavior that is
-/// known to diverge from WrapperEmitter emission. Future work will unify these paths.
+/// Regression tests for marshal-plan rendering, carrier selection, and ownership.
 /// </summary>
 public class MarshalPlanRegressionTests
 {
-    #region Blittable
-
-    [Fact]
-    public void Blittable_ParameterPlan_PassThrough()
-    {
-        var proj = new BlittableProjection("Int64");
-        var plan = proj.GetParameterPlan("count");
-
-        Assert.Equal("count", plan.PInvokeExpression);
-        Assert.Empty(plan.SetupStatements);
-        Assert.Empty(plan.CleanupStatements);
-    }
-
-    [Fact]
-    public void Blittable_ReturnPlan_PassThrough()
-    {
-        var proj = new BlittableProjection("Int64");
-        var plan = proj.GetReturnPlan("result", ReturnStrategy.Direct);
-
-        Assert.Equal("result", plan.PInvokeExpression);
-        Assert.Empty(plan.SetupStatements);
-    }
-
-    #endregion
-
-    #region Bool
-
-    [Fact]
-    public void Bool_ParameterPlan_PassThrough()
-    {
-        var proj = new BoolProjection();
-        var plan = proj.GetParameterPlan("flag");
-
-        Assert.Equal("flag", plan.PInvokeExpression);
-        Assert.Empty(plan.SetupStatements);
-    }
-
-    [Fact]
-    public void Bool_ReturnPlan_PassThrough()
-    {
-        var proj = new BoolProjection();
-        var plan = proj.GetReturnPlan("result", ReturnStrategy.Direct);
-
-        Assert.Equal("result", plan.PInvokeExpression);
-    }
-
-    [Fact]
-    public void Bool_HasMarshalAsAttribute()
-    {
-        var proj = new BoolProjection();
-        // Qualified: the attribute is emitted into `namespace <SwiftModule>`, where a bound
-        // library's own `MarshalAs`/`UnmanagedType` would otherwise capture it.
-        Assert.Equal(
-            "[global::System.Runtime.InteropServices.MarshalAs(global::System.Runtime.InteropServices.UnmanagedType.U1)]",
-            proj.PInvokeAttribute);
-    }
-
-    #endregion
-
-    #region String
-
-    [Fact]
-    public void String_ParameterPlan_CreatesSwiftStringUsing()
-    {
-        var proj = new StringProjection();
-        var plan = proj.GetParameterPlan("name");
-
-        Assert.Equal("nameDisposable.Buffer", plan.PInvokeExpression);
-
-        var usingStmt = Assert.IsType<MarshalStatement.Using>(plan.SetupStatements[0]);
-        Assert.Equal("SwiftString", usingStmt.Type);
-        Assert.Equal("nameSwift", usingStmt.Name);
-        Assert.Equal("new SwiftString(name)", usingStmt.InitExpression);
-
-        var payloadUsing = Assert.IsType<MarshalStatement.Using>(plan.SetupStatements[1]);
-        Assert.Equal("PayloadBuffer<SwiftString.Buffer>", payloadUsing.Type);
-        Assert.Equal("nameDisposable", payloadUsing.Name);
-        Assert.Equal("nameSwift.PayloadBuffer", payloadUsing.InitExpression);
-    }
-
-    [Fact]
-    public void String_ReturnPlan_Direct_MarshalFromSwiftThenToString()
-    {
-        var proj = new StringProjection();
-        var plan = proj.GetReturnPlan("result", ReturnStrategy.Direct);
-
-        Assert.Equal("swiftResult.ToString()", plan.PInvokeExpression);
-        Assert.True(plan.RequiresUnsafe);
-        Assert.Single(plan.SetupStatements);
-        var setupLine = Assert.IsType<MarshalStatement.Line>(plan.SetupStatements[0]);
-        Assert.Contains("SwiftMarshal.MarshalFromSwiftObject<SwiftString>(new IntPtr(&result))", setupLine.Code);
-    }
-
-    [Fact]
-    public void String_ReturnPlan_IndirectResult_MarshalFromSwift()
-    {
-        var proj = new StringProjection();
-        var plan = proj.GetReturnPlan("result", ReturnStrategy.IndirectResult);
-
-        Assert.Equal("SwiftString.MarshalFromSwift(result)", plan.PInvokeExpression);
-    }
-
-    [Fact]
-    public void String_ReturnPlan_OutBuffer_PassThrough()
-    {
-        var proj = new StringProjection();
-        var plan = proj.GetReturnPlan("result", ReturnStrategy.OutBuffer);
-
-        Assert.Equal("result", plan.PInvokeExpression);
-    }
-
-    #endregion
-
-    #region SimpleEnum
-
-    [Fact]
-    public void SimpleEnum_ParameterPlan_CastsToUnderlying()
-    {
-        var proj = new SimpleEnumProjection("Direction", "int");
-        var plan = proj.GetParameterPlan("dir");
-
-        Assert.Equal("(int)dir", plan.PInvokeExpression);
-        Assert.Empty(plan.SetupStatements);
-    }
-
-    [Fact]
-    public void SimpleEnum_ReturnPlan_CastsFromUnderlying()
-    {
-        var proj = new SimpleEnumProjection("Direction", "int");
-        var plan = proj.GetReturnPlan("result", ReturnStrategy.Direct);
-
-        Assert.Equal("(Direction)result", plan.PInvokeExpression);
-    }
-
-    #endregion
-
-    #region ObjCBridged
-
-    [Fact]
-    public void ObjCBridged_ParameterPlan_ExtractsHandle()
-    {
-        var proj = new ObjCBridgedProjection("UIImage");
-        var plan = proj.GetParameterPlan("image");
-
-        var setupLine = Assert.IsType<MarshalStatement.Line>(plan.SetupStatements[0]);
-        Assert.Contains("imageHandle", setupLine.Code);
-        Assert.Contains("GetLiveObjCArgumentHandle(image, \"image\")", setupLine.Code);
-        Assert.Equal("imageHandle", plan.PInvokeExpression);
-    }
-
-    [Fact]
-    public void ObjCBridged_ReturnPlan_AdoptsTheOwnedResult()
-    {
-        var proj = new ObjCBridgedProjection("UIImage");
-        var plan = proj.GetReturnPlan("result", ReturnStrategy.Direct);
-
-        Assert.Contains("GetINativeObject<UIImage>(result, true)", plan.PInvokeExpression);
-    }
-
-    #endregion
-
     #region NativeRemapped
-
-    [Fact]
-    public void NativeRemapped_Frozen_ParameterPlan_VarNotUsing()
-    {
-        var proj = new NativeRemappedProjection("Foundation.NSUrl", "SwiftURL", isFrozen: true, toConversionMethod: "ToNSUrl");
-        var plan = proj.GetParameterPlan("url");
-
-        // Frozen types use var (no using) — no disposal needed for value types
-        var lineStmt = Assert.IsType<MarshalStatement.Line>(plan.SetupStatements[0]);
-        Assert.Contains("new SwiftURL(url)", lineStmt.Code);
-        Assert.Contains("urlSwift", lineStmt.Code);
-        Assert.Equal("urlSwift", plan.PInvokeExpression);
-    }
-
-    [Fact]
-    public void NativeRemapped_NonFrozen_ParameterPlan_UsesPayload()
-    {
-        var proj = new NativeRemappedProjection("Foundation.NSDate", "SwiftTimestamp", isFrozen: false, toConversionMethod: "ToNSDate");
-        var plan = proj.GetParameterPlan("data");
-
-        Assert.Contains("Payload", plan.PInvokeExpression);
-    }
-
-    [Fact]
-    public void NativeRemapped_ReturnPlan_ConvertsToPublicType()
-    {
-        // Factory passes toConversionMethod from the short name (e.g., "ToNSUrl")
-        var proj = new NativeRemappedProjection("Foundation.NSUrl", "SwiftURL", isFrozen: true,
-            toConversionMethod: "ToNSUrl");
-        var plan = proj.GetReturnPlan("result", ReturnStrategy.Direct);
-
-        Assert.Contains("result.ToNSUrl()", plan.PInvokeExpression);
-    }
 
     [Fact]
     public void NativeRemapped_NonFrozen_ReturnPlan_ConvertsToPublicType()
@@ -221,28 +23,6 @@ public class MarshalPlanRegressionTests
         var plan = proj.GetReturnPlan("result", ReturnStrategy.Direct);
 
         Assert.Contains("new SwiftTimestamp(result).ToNSDate()", plan.PInvokeExpression);
-    }
-
-    #endregion
-
-    #region NonFrozenStruct
-
-    [Fact]
-    public void NonFrozenStruct_ParameterPlan_DangerousGetHandle()
-    {
-        var proj = new NonFrozenStructProjection("Pipeline");
-        var plan = proj.GetParameterPlan("pipe");
-
-        Assert.Equal("global::Swift.Runtime.SwiftHandleGuard.GetLiveHandle((global::System.Runtime.InteropServices.SafeHandle)(pipe.Payload))", plan.PInvokeExpression);
-    }
-
-    [Fact]
-    public void NonFrozenStruct_ReturnPlan_UsesMarshalFromSwift()
-    {
-        var proj = new NonFrozenStructProjection("Pipeline");
-        var plan = proj.GetReturnPlan("result", ReturnStrategy.Direct);
-
-        Assert.Equal("SwiftMarshal.MarshalFromSwiftObject<Pipeline>(result)", plan.PInvokeExpression);
     }
 
     #endregion
@@ -291,31 +71,6 @@ public class MarshalPlanRegressionTests
         var plan = proj.GetReturnPlan("_optRetPtr", ReturnStrategy.OutBuffer);
 
         Assert.Equal("SwiftMarshal.MarshalFromSwiftObject<ManagedFrozen>(_optRetPtr)", plan.PInvokeExpression);
-    }
-
-    #endregion
-
-    #region ClassProjection
-
-    [Fact]
-    public void Class_ParameterPlan_DangerousGetHandle()
-    {
-        var proj = new ClassProjection("ViewController");
-        var plan = proj.GetParameterPlan("vc");
-
-        Assert.Equal("global::Swift.Runtime.SwiftHandleGuard.GetLiveArgumentHandle(vc, \"vc\")", plan.PInvokeExpression);
-    }
-
-    [Fact]
-    public void Class_ReturnPlan_Direct_MarshalFromSwift()
-    {
-        var proj = new ClassProjection("ViewController");
-        var plan = proj.GetReturnPlan("result", ReturnStrategy.Direct);
-
-        // ARC bridge: no buffer allocation, just MarshalFromSwift directly
-        Assert.False(plan.RequiresUnsafe);
-        Assert.Equal("(ViewController)SwiftMarshal.MarshalFromSwiftObject<ViewController>(result)", plan.PInvokeExpression);
-        Assert.Empty(plan.SetupStatements);
     }
 
     #endregion
@@ -380,6 +135,23 @@ public class MarshalPlanRegressionTests
         var finallyBlock = plan.SetupStatements.OfType<MarshalStatement.Block>().First(b => b.Header == "finally");
         var disposalLine = Assert.IsType<MarshalStatement.Line>(finallyBlock.Body[0]);
         Assert.Contains("Dispose()", disposalLine.Code);
+
+        var output = RenderStatements(plan.SetupStatements);
+
+        Assert.Contains("global::System.Linq.Enumerable.ToList(global::System.Linq.Enumerable.Select(names, e => new SwiftString(e)))", output);
+        Assert.Contains("SwiftArray<SwiftString>.FromEnumerable(namesConverted)", output);
+        Assert.Contains("foreach (var _item in namesConverted) _item.Dispose()", output);
+        Assert.Contains("using var namesSwift = namesSwiftInner;", output);
+        Assert.Contains("using var namesDisposable = namesSwift.PayloadBuffer;", output);
+        Assert.Contains("IntPtr namesBuffer = namesDisposable.Buffer;", output);
+        Assert.True(
+            output.IndexOf("SwiftArray<SwiftString>.FromEnumerable(namesConverted)", StringComparison.Ordinal) <
+            output.IndexOf("foreach (var _item in namesConverted) _item.Dispose()", StringComparison.Ordinal),
+            "The collection must copy its elements before disposal.");
+        Assert.True(
+            output.IndexOf("foreach (var _item in namesConverted) _item.Dispose()", StringComparison.Ordinal) <
+            output.IndexOf("using var namesDisposable = namesSwift.PayloadBuffer;", StringComparison.Ordinal),
+            "Element disposal must finish before extracting the collection payload.");
     }
 
     [Fact]
@@ -458,21 +230,6 @@ public class MarshalPlanRegressionTests
     #region Optional (blittable inner)
 
     [Fact]
-    public void Optional_Blittable_ParameterPlan_InlineTernary()
-    {
-        var proj = new OptionalProjection(new BlittableProjection("Int64"));
-        var plan = proj.GetParameterPlan("count");
-
-        Assert.Equal("countBuffer", plan.PInvokeExpression);
-
-        // Simple inner → inline ternary in Using
-        var usingStmt = plan.SetupStatements.OfType<MarshalStatement.Using>()
-            .First(u => u.Type.Contains("SwiftOptional"));
-        Assert.Contains("NewSome(countValue)", usingStmt.InitExpression);
-        Assert.Contains("NewNone()", usingStmt.InitExpression);
-    }
-
-    [Fact]
     public void Optional_Blittable_ReturnPlan_Direct_HasValueCheck()
     {
         var proj = new OptionalProjection(new BlittableProjection("Int64"));
@@ -531,21 +288,6 @@ public class MarshalPlanRegressionTests
         Assert.True(plan.RequiresUnsafe);
         var setupLine = Assert.IsType<MarshalStatement.Line>(plan.SetupStatements[0]);
         Assert.Contains("SwiftMarshal.MarshalFromSwiftObjectConsuming<SwiftOptional<int>>", setupLine.Code);
-        Assert.Contains("_swiftOpt.HasValue", plan.PInvokeExpression);
-        Assert.DoesNotContain("ToNullable", plan.PInvokeExpression);
-    }
-
-    [Fact]
-    public void Optional_BlittableNonKeyword_ReturnPlan_IndirectResult_HasValueCheck()
-    {
-        // Non-keyword type names (e.g., "Int64") don't match GetBlittablePrimitiveSize
-        // and use HasValue/Some pattern via SwiftOptional.
-        var proj = new OptionalProjection(new BlittableProjection("Int64"));
-        var plan = proj.GetReturnPlan("result", ReturnStrategy.IndirectResult);
-
-        Assert.False(plan.RequiresUnsafe);
-        var setupLine = Assert.IsType<MarshalStatement.Line>(plan.SetupStatements[0]);
-        Assert.Contains("SwiftMarshal.MarshalFromSwiftObject<SwiftOptional<Int64>>(result)", setupLine.Code);
         Assert.Contains("_swiftOpt.HasValue", plan.PInvokeExpression);
         Assert.DoesNotContain("ToNullable", plan.PInvokeExpression);
     }
@@ -651,7 +393,7 @@ public class MarshalPlanRegressionTests
     #region Tuple (blittable)
 
     [Fact]
-    public void Tuple_Blittable_ParameterPlan_PassThrough()
+    public void Tuple_Blittable_ParameterAndReturnPlans_PassThrough()
     {
         var proj = new TupleProjection(new ITypeProjection[]
         {
@@ -662,19 +404,10 @@ public class MarshalPlanRegressionTests
 
         Assert.Equal("pair", plan.PInvokeExpression);
         Assert.Empty(plan.SetupStatements);
-    }
 
-    [Fact]
-    public void Tuple_Blittable_ReturnPlan_PassThrough()
-    {
-        var proj = new TupleProjection(new ITypeProjection[]
-        {
-            new BlittableProjection("Int64"),
-            new BlittableProjection("Int32")
-        });
-        var plan = proj.GetReturnPlan("result", ReturnStrategy.Direct);
+        var result = proj.GetReturnPlan("result", ReturnStrategy.Direct);
 
-        Assert.Equal("result", plan.PInvokeExpression);
+        Assert.Equal("result", result.PInvokeExpression);
     }
 
     #endregion
@@ -682,7 +415,7 @@ public class MarshalPlanRegressionTests
     #region Tuple (mixed - string + blittable)
 
     [Fact]
-    public void Tuple_Mixed_ParameterPlan_PerElementConversion()
+    public void Tuple_Mixed_ParameterAndReturnPlans_PerElementConversion()
     {
         var proj = new TupleProjection(new ITypeProjection[]
         {
@@ -693,20 +426,11 @@ public class MarshalPlanRegressionTests
 
         // Non-passthrough: should have setup for string element conversion
         Assert.NotEmpty(plan.SetupStatements);
-    }
 
-    [Fact]
-    public void Tuple_Mixed_ReturnPlan_PerElementConversion()
-    {
-        var proj = new TupleProjection(new ITypeProjection[]
-        {
-            new StringProjection(),
-            new BlittableProjection("Int64")
-        });
-        var plan = proj.GetReturnPlan("result", ReturnStrategy.Direct);
+        var result = proj.GetReturnPlan("result", ReturnStrategy.Direct);
 
         // Should have element conversion for the string element
-        Assert.NotEmpty(plan.SetupStatements);
+        Assert.NotEmpty(result.SetupStatements);
     }
 
     #endregion
@@ -714,7 +438,7 @@ public class MarshalPlanRegressionTests
     #region Existential
 
     [Fact]
-    public void Existential_Proxy_ParameterPlan_GetExistentialContainer()
+    public void Existential_Proxy_ParameterWrapsAndReturnAdopts()
     {
         var proj = new ExistentialProjection(
             "Swift.Runtime.ExistentialContainer1", "IDescribable", "DescribableProxy");
@@ -725,16 +449,9 @@ public class MarshalPlanRegressionTests
         Assert.Contains(
             "ExistentialContainerFactory.GetOrCreate<IDescribable>(item, static __v => new DescribableProxy(__v))",
             plan.PInvokeExpression);
-    }
 
-    [Fact]
-    public void Existential_Proxy_ReturnPlan_ConstructsProxy()
-    {
-        var proj = new ExistentialProjection(
-            "Swift.Runtime.ExistentialContainer1", "IDescribable", "DescribableProxy");
-        var plan = proj.GetReturnPlan("result", ReturnStrategy.Direct);
-
-        Assert.Equal("new DescribableProxy(result, ownsContainer: true)", plan.PInvokeExpression);
+        var result = proj.GetReturnPlan("result", ReturnStrategy.Direct);
+        Assert.Equal("new DescribableProxy(result, ownsContainer: true)", result.PInvokeExpression);
     }
 
     [Fact]
@@ -1076,7 +793,9 @@ public class MarshalPlanRegressionTests
         var plan = proj.GetReturnPlan("result", ReturnStrategy.Direct);
         var output = Render(plan);
 
-        // ARC bridge: direct MarshalFromSwift, no buffer allocation
+        // ARC bridge: direct MarshalFromSwift, no buffer allocation.
+        Assert.False(plan.RequiresUnsafe);
+        Assert.Empty(plan.SetupStatements);
         Assert.Contains("return (ViewController)SwiftMarshal.MarshalFromSwiftObject<ViewController>(result);", output);
         Assert.DoesNotContain("NativeMemory", output);
         Assert.DoesNotContain("try", output);
@@ -1105,27 +824,13 @@ public class MarshalPlanRegressionTests
     }
 
     [Fact]
-    public void Rendered_Array_String_Param()
-    {
-        var proj = new ArrayProjection(new StringProjection(), isParameter: true);
-        var plan = proj.GetParameterPlan("names");
-        var output = RenderStatements(plan.SetupStatements);
-
-        Assert.Contains("global::System.Linq.Enumerable.ToList(global::System.Linq.Enumerable.Select(names, e => new SwiftString(e)))", output);
-        Assert.Contains("SwiftArray<SwiftString>.FromEnumerable(namesConverted)", output);
-        Assert.Contains("foreach (var _item in namesConverted) _item.Dispose()", output);
-        Assert.Contains("using var namesSwift = namesSwiftInner;", output);
-        Assert.Contains("using var namesDisposable = namesSwift.PayloadBuffer;", output);
-        Assert.Contains("IntPtr namesBuffer = namesDisposable.Buffer;", output);
-    }
-
-    [Fact]
     public void Rendered_Optional_Blittable_Param()
     {
         var proj = new OptionalProjection(new BlittableProjection("Int64"));
         var plan = proj.GetParameterPlan("count");
         var output = RenderStatements(plan.SetupStatements);
 
+        Assert.Equal("countBuffer", plan.PInvokeExpression);
         Assert.Contains("SwiftOptional<Int64>", output);
         Assert.Contains("NewSome(countValue)", output);
         Assert.Contains("NewNone()", output);

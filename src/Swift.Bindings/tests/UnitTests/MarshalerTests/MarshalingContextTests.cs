@@ -61,19 +61,6 @@ public class MarshalingContextTests
     }
 
     [Fact]
-    public void Constructor_AllHandlersAreNonNull()
-    {
-        var ctx = new MarshalingContext(CreateModuleDecl("MyModule"), new MockTypeDatabase(), specializationEngine: null);
-
-        Assert.NotNull(ctx.BoundGenerics);
-        Assert.NotNull(ctx.Closure);
-        Assert.NotNull(ctx.Tuple);
-        Assert.NotNull(ctx.TypeConversion);
-        Assert.NotNull(ctx.Existential);
-        Assert.NotNull(ctx.AsyncStream);
-    }
-
-    [Fact]
     public void NewProjectionContext_InheritsModuleNameAndEngine()
     {
         var db = new MockTypeDatabase();

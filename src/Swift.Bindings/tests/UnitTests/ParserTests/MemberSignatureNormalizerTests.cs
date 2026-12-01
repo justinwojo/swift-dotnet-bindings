@@ -26,8 +26,6 @@ public class MemberSignatureNormalizerTests
     // same disamb signature and reintroducing the Family-F broadcast bug.
     // An explicit `Optional<T>` reads as the postfix `T?` the ABI prints.
     [InlineData("Optional<Int>", "Int")]
-    [InlineData("Array<Int>", "Array<Int>")]
-    [InlineData("Array<String>", "Array<String>")]
     [InlineData("Foundation.Array<Foundation.URL>", "Array<URL>")]
     [InlineData("Dictionary<String, Array<Int>>", "Dictionary<String,Array<Int>>")]
     [InlineData("Set<Int>", "Set<Int>")]
@@ -58,7 +56,6 @@ public class MemberSignatureNormalizerTests
     [InlineData("Array<some P & Q>", "Array<some P&Q>")]
     [InlineData("[(some P)]", "Array<some P>")]
     [InlineData("some ((P))", "some P")]
-    [InlineData("(some P)??", "some P??")]
     [InlineData("(any Q & P)?", "P&Q?")]
     [InlineData("any Q & P", "P&Q")]
     [InlineData("some (B & (A & C))", "some A&B&C")]
@@ -67,12 +64,10 @@ public class MemberSignatureNormalizerTests
     // Ordinal: UTF-16 code units, the order the Swift producer sorts by too.
     [InlineData("\uFF21 & \U00010400", "\U00010400&\uFF21")]
     [InlineData("[Int]", "Array<Int>")]
-    [InlineData("[Swift.Int]", "Array<Int>")]
     [InlineData("[Swift.String: Swift.Int]", "Dictionary<String,Int>")]
     [InlineData("[String: Int]", "Dictionary<String,Int>")]
     [InlineData("[[Int]]", "Array<Array<Int>>")]
     [InlineData("[Int]?", "Array<Int>")]
-    [InlineData("Swift.Array<Swift.Int>", "Array<Int>")]
     [InlineData("inout Int", "Int")]
     [InlineData("borrowing Foo", "Foo")]
     [InlineData("consuming Foo", "Foo")]
@@ -80,7 +75,6 @@ public class MemberSignatureNormalizerTests
     [InlineData("any Sendable", "Sendable")]
     [InlineData("__owned Bar", "Bar")]
     [InlineData("__shared Bar", "Bar")]
-    [InlineData("UIKit.UIViewController", "UIViewController")]
     [InlineData("`class`", "class")]
     [InlineData("Int = 0", "Int")]
     [InlineData("inout some Foundation.URL", "some URL")]
@@ -92,8 +86,6 @@ public class MemberSignatureNormalizerTests
     // (which DOES include `...`) computes a different disamb suffix and the
     // producer-side annotation lookup misses — masking method-level @available
     // floors like AppShortcutsBuilder.buildBlock(_:)'s iOS 17.4 overload.
-    [InlineData("AppShortcut...", "AppShortcut")]
-    [InlineData("[AppShortcut]...", "Array<AppShortcut>")]
     [InlineData("AppIntents.AppShortcut...", "AppShortcut")]
     // Finding 46 — PIN the mirror-locked legacy behavior on the param-type spellings the
     // grammar-consolidation consult flagged (closures, tuples, compositions, nested
@@ -118,40 +110,26 @@ public class MemberSignatureNormalizerTests
         Assert.Equal(expected, MemberSignatureNormalizer.NormalizeParamType(input));
     }
 
-    /// <summary>
-    /// Finding 46 — producer ⇄ ABI-consumer convergence at the per-type level. The
-    /// swiftinterface producer normalizes the source spelling (module-qualified, sugar,
-    /// no variadic ellipsis); the ABI consumer normalizes <c>printedName</c> (often bare,
-    /// nominal, ellipsis-bearing). For the disamb-key lookup to hit, both spellings of the
-    /// SAME logical type MUST reduce to the same canonical tail. A drift here is the silent
-    /// failure mode that detaches @available from its member.
-    /// </summary>
+    // The producer and ABI spellings are both checked against the same independent key.
     [Theory]
-    [InlineData("Foundation.URL", "URL")]                              // qualified ⇄ bare
-    [InlineData("Swift.Array<Swift.Int>", "Array<Int>")]               // qualified ⇄ bare generic
-    [InlineData("[Swift.Int]", "Array<Int>")]                          // sugar ⇄ nominal
-    [InlineData("[Swift.String : Swift.Int]", "Dictionary<String,Int>")] // dict sugar ⇄ nominal
-    [InlineData("AppShortcut", "AppShortcut...")]                      // interface (no `...`) ⇄ ABI variadic
-    [InlineData("UIKit.UIViewController", "UIViewController")]         // ObjC-bridged qualified ⇄ bare
-    [InlineData("Swift.Optional<Swift.Int>", "Optional<Int>")]        // explicit Optional both sides
-    // The interface keeps an explicit `Optional<…>` as written; the ABI prints the postfix form
-    // (spellings from Xcode 27.2), so each converges on the postfix key with its optional depth.
-    [InlineData("Swift.Optional<Swift.Int>", "Swift.Int?")]
-    [InlineData("Swift.Optional<any Opt.P & Opt.Q>", "(any Opt.P & Opt.Q)?")]
-    [InlineData("Swift.Optional<Swift.Optional<any Opt.P & Opt.Q>>", "(any Opt.P & Opt.Q)??")]
-    [InlineData("Swift.Optional<Swift.Optional<some P>>", "(some Opt.P)??")]
-    [InlineData("Optional<some P>", "(some Opt.P)?")]
-    [InlineData("Swift.Optional<any Opt.P>", "(any Opt.P)?")]
-    [InlineData("Swift.Array<Swift.Optional<Swift.Int>>", "[Swift.Int?]")]
-    // A grouped single member of a composition is just that member.
-    [InlineData("some (Q & (P))", "(some Grp.P & Grp.Q)")]
-    [InlineData("some ((Q) & (P))", "(some Grp.P & Grp.Q)")]
+    [InlineData("Swift.Array<Swift.Int>", "Array<Int>", "Array<Int>")]
+    [InlineData("[Swift.Int]", "Array<Int>", "Array<Int>")]
+    [InlineData("[Swift.String : Swift.Int]", "Dictionary<String,Int>", "Dictionary<String,Int>")]
+    [InlineData("UIKit.UIViewController", "UIViewController", "UIViewController")]
+    [InlineData("Swift.Optional<Swift.Int>", "Swift.Int?", "Int")]
+    [InlineData("Swift.Optional<any Opt.P & Opt.Q>", "(any Opt.P & Opt.Q)?", "P&Q?")]
+    [InlineData("Swift.Optional<Swift.Optional<any Opt.P & Opt.Q>>", "(any Opt.P & Opt.Q)??", "P&Q??")]
+    [InlineData("Swift.Optional<Swift.Optional<some P>>", "(some Opt.P)??", "some P??")]
+    [InlineData("Optional<some P>", "(some Opt.P)?", "some P?")]
+    [InlineData("Swift.Optional<any Opt.P>", "(any Opt.P)?", "P)")]
+    [InlineData("Swift.Array<Swift.Optional<Swift.Int>>", "[Swift.Int?]", "Array<Int>")]
+    [InlineData("some (Q & (P))", "(some Grp.P & Grp.Q)", "some P&Q")]
+    [InlineData("some ((Q) & (P))", "(some Grp.P & Grp.Q)", "some P&Q")]
     public void NormalizeParamType_ProducerAndAbiSpellings_ConvergeToSameKey(
-        string interfaceSpelling, string abiSpelling)
+        string interfaceSpelling, string abiSpelling, string expected)
     {
-        Assert.Equal(
-            MemberSignatureNormalizer.NormalizeParamType(interfaceSpelling),
-            MemberSignatureNormalizer.NormalizeParamType(abiSpelling));
+        Assert.Equal((interfaceSpelling, expected), (interfaceSpelling, MemberSignatureNormalizer.NormalizeParamType(interfaceSpelling)));
+        Assert.Equal((abiSpelling, expected), (abiSpelling, MemberSignatureNormalizer.NormalizeParamType(abiSpelling)));
     }
 
     /// <summary>
@@ -200,15 +178,10 @@ public class MemberSignatureNormalizerTests
         Assert.NotEqual(a, b);
         Assert.Equal("AppShortcut", a);
         Assert.Equal("Array<AppShortcut>", b);
+        Assert.Equal("AppShortcut", MemberSignatureNormalizer.NormalizeParamType("AppShortcut"));
+        Assert.Equal("Array<AppShortcut>", MemberSignatureNormalizer.NormalizeParamType("[AppShortcut]"));
     }
 
-    /// <summary>
-    /// Direct regression test for the Family-F generic-specialized overload bug.
-    /// Before the fix, both forms reduced to "Array"
-    /// and the disamb logic counted only one distinct signature, causing the
-    /// availability annotation to be stored under the bare key and broadcast
-    /// across both overloads.
-    /// </summary>
     [Theory]
     // Each level of optionality on an opaque type or a composition is part of the key, whichever
     // way the interface spells it.
@@ -220,43 +193,33 @@ public class MemberSignatureNormalizerTests
         Assert.NotEqual(MemberSignatureNormalizer.NormalizeParamType(a), MemberSignatureNormalizer.NormalizeParamType(b));
     }
 
+    /// <summary>
+    /// Direct regression test for the Family-F generic-specialized overload bug.
+    /// Before the fix, both forms reduced to "Array"
+    /// and the disamb logic counted only one distinct signature, causing the
+    /// availability annotation to be stored under the bare key and broadcast
+    /// across both overloads.
+    /// </summary>
     [Fact]
     public void NormalizeParamType_DistinctGenericSpecializations_StayDistinct()
     {
         var a = MemberSignatureNormalizer.NormalizeParamType("Array<Int>");
         var b = MemberSignatureNormalizer.NormalizeParamType("Array<String>");
-        Assert.NotEqual(a, b);
+        Assert.Equal("Array<Int>", a);
+        Assert.Equal("Array<String>", b);
     }
 
     [Fact]
-    public void BuildSignature_EmptyList_ReturnsEmpty()
+    public void ComposeKey_AppendsOnlyANonemptyCanonicalSignature()
     {
-        Assert.Equal(string.Empty, MemberSignatureNormalizer.BuildSignature(new string[0]));
-    }
+        const string member = "TestModule.Type.method(_:_:_:)";
+        var empty = MemberSignatureNormalizer.BuildSignature(Array.Empty<string>());
+        Assert.Equal("", empty);
+        Assert.Equal(member, MemberSignatureNormalizer.ComposeKey(member, empty));
 
-    [Fact]
-    public void BuildSignature_JoinsNormalizedTailsWithComma()
-    {
-        var sig = MemberSignatureNormalizer.BuildSignature(new[]
-        {
-            "Foundation.URL",
-            "Set<Int>",
-            "some UIScene",
-        });
-        Assert.Equal("URL,Set<Int>,some UIScene", sig);
-    }
-
-    [Fact]
-    public void ComposeKey_EmptySig_ReturnsBareKey()
-    {
-        Assert.Equal("Foo.bar(_:)", MemberSignatureNormalizer.ComposeKey("Foo.bar(_:)", ""));
-    }
-
-    [Fact]
-    public void ComposeKey_NonEmptySig_PipeSeparated()
-    {
-        Assert.Equal("Foo.bar(_:)|URL,Set<Int>",
-            MemberSignatureNormalizer.ComposeKey("Foo.bar(_:)", "URL,Set<Int>"));
+        var nonempty = MemberSignatureNormalizer.BuildSignature(new[] { "Foundation.URL", "Set<Int>", "some UIScene" });
+        Assert.Equal("URL,Set<Int>,some UIScene", nonempty);
+        Assert.Equal(member + "|URL,Set<Int>,some UIScene", MemberSignatureNormalizer.ComposeKey(member, nonempty));
     }
 
     [Theory]

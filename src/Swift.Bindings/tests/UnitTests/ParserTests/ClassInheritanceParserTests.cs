@@ -20,22 +20,6 @@ namespace BindingsGeneration.Tests;
 public class ClassInheritanceParserTests
 {
     [Fact]
-    public void ParseModule_ClassWithSuperclass_ParsesSuperclassUsr()
-    {
-        var classNode = CreateNode(kind: "TypeDecl", declKind: "Class", name: "DataRequest",
-            mangledName: "$s9NetClient11DataRequestCN");
-        classNode.superclassUsr = "s:9NetClient7RequestC";
-        classNode.superclassNames = new[] { "NetClient.Request" };
-
-        using var fixture = CreateParserWithNodes(classNode);
-        var result = fixture.Parser.ParseModule();
-
-        var classDecl = Assert.Single(result.ModuleDecl.Types);
-        var cls = Assert.IsType<ClassDecl>(classDecl);
-        Assert.Equal("s:9NetClient7RequestC", cls.SuperclassUsr);
-    }
-
-    [Fact]
     public void ParseModule_ClassWithSuperclassChain_ParsesSuperclassNames()
     {
         var classNode = CreateNode(kind: "TypeDecl", declKind: "Class", name: "UploadRequest",
@@ -47,24 +31,11 @@ public class ClassInheritanceParserTests
         var result = fixture.Parser.ParseModule();
 
         var cls = (ClassDecl)result.ModuleDecl.Types.Single();
+        Assert.Equal("s:9NetClient11DataRequestC", cls.SuperclassUsr);
+        Assert.Equal("NetClient.DataRequest", cls.DirectSuperclassName);
         Assert.Equal(2, cls.SuperclassNames.Count);
         Assert.Equal("NetClient.DataRequest", cls.SuperclassNames[0]);
         Assert.Equal("NetClient.Request", cls.SuperclassNames[1]);
-    }
-
-    [Fact]
-    public void ParseModule_ClassWithSuperclass_DirectSuperclassNameReturnsFirst()
-    {
-        var classNode = CreateNode(kind: "TypeDecl", declKind: "Class", name: "UploadRequest",
-            mangledName: "$s9NetClient13UploadRequestCN");
-        classNode.superclassUsr = "s:9NetClient11DataRequestC";
-        classNode.superclassNames = new[] { "NetClient.DataRequest", "NetClient.Request" };
-
-        using var fixture = CreateParserWithNodes(classNode);
-        var result = fixture.Parser.ParseModule();
-
-        var cls = (ClassDecl)result.ModuleDecl.Types.Single();
-        Assert.Equal("NetClient.DataRequest", cls.DirectSuperclassName);
     }
 
     [Fact]

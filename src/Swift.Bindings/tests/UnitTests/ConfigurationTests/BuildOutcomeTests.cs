@@ -18,11 +18,18 @@ namespace BindingsGeneration.Tests
         public void From_NoCompilationAttempted_IsSuccess_NotFatal()
         {
             var outcome = WrapperBuildOutcome.From(
-                compilationResult: null, compilationException: null);
+                compilationResult: null, compilationException: null, contractualUnmetArchitectures: null);
 
             Assert.Equal(WrapperCompilationOutcome.Success, outcome.RawOutcome);
             Assert.False(outcome.IsFatal);
             Assert.Equal(0, outcome.ExitCode);
+
+            Assert.Null(outcome.DiagnosticCode);
+            Assert.Empty(outcome.StrippedSymbols);
+
+            var logger = new CapturingLogger();
+            outcome.LogTo(logger);
+            Assert.Empty(logger.Entries);
         }
 
         [Fact]
@@ -39,6 +46,12 @@ namespace BindingsGeneration.Tests
             Assert.Equal(1, outcome.ExitCode);
             Assert.Null(outcome.DiagnosticCode);
             Assert.Contains("swiftc failed", outcome.Message);
+
+            var logger = new CapturingLogger();
+            outcome.LogTo(logger);
+            var entry = Assert.Single(logger.Entries);
+            Assert.Equal(LogLevel.Error, entry.Level);
+            Assert.Contains("swiftc failed", entry.Message);
         }
 
         [Fact]
@@ -59,6 +72,10 @@ namespace BindingsGeneration.Tests
             Assert.True(outcome.IsFatal);
             Assert.Equal(1, outcome.ExitCode);
             Assert.Null(outcome.DiagnosticCode);
+
+            var logger = new CapturingLogger();
+            outcome.LogTo(logger);
+            Assert.Equal(LogLevel.Error, Assert.Single(logger.Entries).Level);
         }
 
         [Fact]
@@ -76,62 +93,6 @@ namespace BindingsGeneration.Tests
 
             Assert.Equal(2, outcome.StrippedSymbols.Count);
             Assert.Contains("$s4Test3fooyyF", outcome.StrippedSymbols);
-        }
-
-        [Fact]
-        public void StrippedSymbols_NullCompilationResult_ReturnsEmptySet()
-        {
-            var outcome = WrapperBuildOutcome.From(
-                compilationResult: null, compilationException: null);
-
-            Assert.Empty(outcome.StrippedSymbols);
-        }
-
-        [Fact]
-        public void LogTo_Success_DoesNotLog()
-        {
-            var logger = new CapturingLogger();
-            var outcome = WrapperBuildOutcome.From(
-                compilationResult: null, compilationException: null);
-
-            outcome.LogTo(logger);
-
-            Assert.Empty(logger.Entries);
-        }
-
-        [Fact]
-        public void LogTo_Fatal_LogsError()
-        {
-            var logger = new CapturingLogger();
-            var ex = new InvalidOperationException("swiftc failed");
-            var outcome = WrapperBuildOutcome.From(
-                compilationResult: null, compilationException: ex);
-
-            outcome.LogTo(logger);
-
-            var entry = Assert.Single(logger.Entries);
-            Assert.Equal(LogLevel.Error, entry.Level);
-            Assert.Contains("swiftc failed", entry.Message);
-        }
-
-        [Fact]
-        public void LogTo_AllStripped_LogsError()
-        {
-            var logger = new CapturingLogger();
-            var result = new SwiftWrapperCompilationResult
-            {
-                XCFrameworkPath = "",
-                CompiledFileCount = 0,
-                StrippedBlockCount = 3,
-            };
-            var outcome = WrapperBuildOutcome.From(
-                result, compilationException: null);
-
-            outcome.LogTo(logger);
-
-            var entry = Assert.Single(logger.Entries);
-            Assert.Equal(LogLevel.Error, entry.Level);
-            Assert.Null(outcome.DiagnosticCode);
         }
 
         // ── Architecture-contract violation (explicit --target-architectures slice undelivered) ──
@@ -161,6 +122,13 @@ namespace BindingsGeneration.Tests
             Assert.Equal("SWIFTBIND056", outcome.DiagnosticCode);
             Assert.Contains("SWIFTBIND056", outcome.Message);
             Assert.Contains("x86_64", outcome.Message);
+
+            var logger = new CapturingLogger();
+            outcome.LogTo(logger);
+            var entry = Assert.Single(logger.Entries);
+            Assert.Equal(LogLevel.Error, entry.Level);
+            Assert.Contains("SWIFTBIND056", entry.Message);
+            Assert.Contains("x86_64", entry.Message);
         }
 
         [Fact]
@@ -193,35 +161,6 @@ namespace BindingsGeneration.Tests
             Assert.Equal(0, outcome.ExitCode);
         }
 
-        [Fact]
-        public void From_ContractualUnmetNull_BehavesLikeNoOverride()
-        {
-            // The default (null) argument must leave the historical severity path untouched.
-            var outcome = WrapperBuildOutcome.From(
-                compilationResult: null, compilationException: null,
-                contractualUnmetArchitectures: null);
-
-            Assert.Equal(WrapperCompilationOutcome.Success, outcome.RawOutcome);
-            Assert.False(outcome.IsFatal);
-            Assert.Null(outcome.DiagnosticCode);
-        }
-
-        [Fact]
-        public void LogTo_ContractualUnmet_LogsError_WithSwiftbind056AndArch()
-        {
-            var logger = new CapturingLogger();
-            var outcome = WrapperBuildOutcome.From(
-                SucceededPrimary(),
-                compilationException: null,
-                contractualUnmetArchitectures: new[] { "x86_64" });
-
-            outcome.LogTo(logger);
-
-            var entry = Assert.Single(logger.Entries);
-            Assert.Equal(LogLevel.Error, entry.Level);
-            Assert.Contains("SWIFTBIND056", entry.Message);
-            Assert.Contains("x86_64", entry.Message);
-        }
     }
 
     public class BridgeBuildOutcomeTests
@@ -234,6 +173,10 @@ namespace BindingsGeneration.Tests
             Assert.Equal(BridgeCompilationSeverity.Success, outcome.Severity);
             Assert.False(outcome.BridgeCompiled);
             Assert.Null(outcome.DiagnosticCode);
+
+            var logger = new CapturingLogger();
+            outcome.LogTo(logger);
+            Assert.Empty(logger.Entries);
         }
 
         [Fact]
@@ -287,32 +230,14 @@ namespace BindingsGeneration.Tests
             Assert.Contains("SWIFTBIND052", outcome.Message);
             Assert.Contains("bridge swiftc failed", outcome.Message);
             Assert.Same(ex, outcome.CompilationException);
-        }
 
-        [Fact]
-        public void LogTo_Success_DoesNotLog()
-        {
             var logger = new CapturingLogger();
-            var outcome = BridgeBuildOutcome.From(compilationResult: null, compilationException: null);
-
             outcome.LogTo(logger);
-
-            Assert.Empty(logger.Entries);
-        }
-
-        [Fact]
-        public void LogTo_Warning_LogsWarning()
-        {
-            var logger = new CapturingLogger();
-            var ex = new InvalidOperationException("bridge swiftc failed");
-            var outcome = BridgeBuildOutcome.From(compilationResult: null, compilationException: ex);
-
-            outcome.LogTo(logger);
-
             var entry = Assert.Single(logger.Entries);
             Assert.Equal(LogLevel.Warning, entry.Level);
             Assert.Contains("SWIFTBIND052", entry.Message);
         }
+
     }
 
     internal sealed class CapturingLogger : ILogger

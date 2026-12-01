@@ -28,17 +28,26 @@ public sealed class ManagedReferenceContextTests : IDisposable
     }
 
     [Theory]
-    [InlineData(ApplePlatform.iOS, "Microsoft.iOS", "27.1")]
-    [InlineData(ApplePlatform.macOS, "Microsoft.macOS", "27.0")]
-    [InlineData(ApplePlatform.tvOS, "Microsoft.tvOS", "27.0")]
-    [InlineData(ApplePlatform.MacCatalyst, "Microsoft.MacCatalyst", "27.0")]
-    public void RequestedPlatformAndVersion_SelectExactFamily(ApplePlatform platform, string name, string tpv)
+    [InlineData(ApplePlatform.iOS, "Microsoft.iOS", "27.1", "ios")]
+    [InlineData(ApplePlatform.macOS, "Microsoft.macOS", "27.0", "macos")]
+    [InlineData(ApplePlatform.tvOS, "Microsoft.tvOS", "27.0", "tvos")]
+    [InlineData(ApplePlatform.MacCatalyst, "Microsoft.MacCatalyst", "27.0", "maccatalyst")]
+    public void ManagedFrameworkAndPlatformVersion_SelectExactReferenceFamily(ApplePlatform platform, string name, string tpv, string token)
     {
+        File.WriteAllText(Path.Combine(Sdk, "Microsoft.NETCoreSdk.BundledVersions.props"), """
+            <Project><ItemGroup>
+              <KnownFrameworkReference Include="Microsoft.NETCore.App" TargetFramework="net10.0" TargetingPackVersion="10.0.7" />
+              <KnownFrameworkReference Include="Microsoft.NETCore.App" TargetFramework="net11.0" TargetingPackVersion="11.0.0-rc.2" />
+            </ItemGroup></Project>
+            """);
+        WriteCore("11.0.0-rc.2", "net11.0");
+        var net11Apple = WriteApple(name, PlatformInfo.Net11DefaultPlatformVersion, framework: "net11.0");
         var expected = WriteApple(name, tpv);
         WriteApple(name, "99.0");
         WriteApple("Microsoft.iOS", "26.0");
         WriteCore("10.0.99", "net10.0");
-        WriteCore("11.0.0", "net11.0");
+
+        WriteApple(name, PlatformInfo.Net11DefaultPlatformVersion);
 
         var context = Resolve(platform, tpv);
 
@@ -47,6 +56,19 @@ public sealed class ManagedReferenceContextTests : IDisposable
         Assert.Equal("10.0.7", context.NetCoreRefPackVersion);
         Assert.DoesNotContain(context.ReferencePaths, p => p.Contains("99.0") || p.Contains("net11.0"));
         Assert.Contains(expected, CSharpProbeReferenceSet.Resolve(context).MetadataReferencePaths);
+
+        var target = PlatformInfoFactory.Create(platform, null, $"net11.0-{token}");
+        var net11Context = ManagedReferenceContext.ResolveInstalled(target, root, Sdk);
+        Assert.True(net11Context.IsAvailable);
+        Assert.Equal(net11Apple, net11Context.AppleReferencePath);
+        Assert.Equal("11.0.0-rc.2", net11Context.NetCoreRefPackVersion);
+        Assert.All(net11Context.ReferencePaths, p => Assert.Contains("/ref/net11.0/", p));
+        var file = WriteReferenceFile($"msbuild-target-framework=net11.0-{token}",
+            $"msbuild-target-platform-version={PlatformInfo.Net11DefaultPlatformVersion}", net11Apple, CorePath("11.0.0-rc.2", "net11.0"));
+        Assert.Equal(net11Context.ReferencePaths, ManagedReferenceContext.FromReferenceFile(target, file).ReferencePaths);
+        // Header identity must match even when the resolved assembly paths look correct.
+        File.WriteAllText(file, File.ReadAllText(file).Replace("msbuild-target-framework=net11.0-", "msbuild-target-framework=net10.0-"));
+        Assert.Throws<InvalidOperationException>(() => ManagedReferenceContext.FromReferenceFile(target, file));
     }
 
     [Fact]
@@ -297,36 +319,6 @@ public sealed class ManagedReferenceContextTests : IDisposable
         Assert.Equal("net10.0-ios27.1", target.PackTfm);
         Assert.Throws<ArgumentException>(() => PlatformInfoFactory.Create(ApplePlatform.iOS, "26.2",
             parsed.GetValueForOption(options.TargetFramework)));
-    }
-
-    [Theory]
-    [InlineData(ApplePlatform.iOS, "ios", "Microsoft.iOS")]
-    [InlineData(ApplePlatform.macOS, "macos", "Microsoft.macOS")]
-    [InlineData(ApplePlatform.tvOS, "tvos", "Microsoft.tvOS")]
-    [InlineData(ApplePlatform.MacCatalyst, "maccatalyst", "Microsoft.MacCatalyst")]
-    public void Net11References_StayWithinRequestedFramework(ApplePlatform platform, string token, string name)
-    {
-        File.WriteAllText(Path.Combine(Sdk, "Microsoft.NETCoreSdk.BundledVersions.props"), """
-            <Project><ItemGroup>
-              <KnownFrameworkReference Include="Microsoft.NETCore.App" TargetFramework="net10.0" TargetingPackVersion="10.0.7" />
-              <KnownFrameworkReference Include="Microsoft.NETCore.App" TargetFramework="net11.0" TargetingPackVersion="11.0.0-rc.2" />
-            </ItemGroup></Project>
-            """);
-        WriteCore("11.0.0-rc.2", "net11.0");
-        WriteApple(name, PlatformInfo.Net11DefaultPlatformVersion);
-        var apple = WriteApple(name, PlatformInfo.Net11DefaultPlatformVersion, framework: "net11.0");
-        var target = PlatformInfoFactory.Create(platform, null, $"net11.0-{token}");
-        var context = ManagedReferenceContext.ResolveInstalled(target, root, Sdk);
-        Assert.True(context.IsAvailable);
-        Assert.Equal(apple, context.AppleReferencePath);
-        Assert.Equal("11.0.0-rc.2", context.NetCoreRefPackVersion);
-        Assert.All(context.ReferencePaths, p => Assert.Contains("/ref/net11.0/", p));
-        var file = WriteReferenceFile($"msbuild-target-framework=net11.0-{token}",
-            $"msbuild-target-platform-version={PlatformInfo.Net11DefaultPlatformVersion}", apple, CorePath("11.0.0-rc.2", "net11.0"));
-        Assert.Equal(context.ReferencePaths, ManagedReferenceContext.FromReferenceFile(target, file).ReferencePaths);
-        // Header identity must match even when the resolved assembly paths look correct.
-        File.WriteAllText(file, File.ReadAllText(file).Replace("msbuild-target-framework=net11.0-", "msbuild-target-framework=net10.0-"));
-        Assert.Throws<InvalidOperationException>(() => ManagedReferenceContext.FromReferenceFile(target, file));
     }
 
     private ManagedReferenceContext Resolve(ApplePlatform platform, string tpv) =>

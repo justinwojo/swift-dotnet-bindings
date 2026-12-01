@@ -19,55 +19,42 @@ namespace BindingsGeneration.Tests;
 /// below once cost a consumer a working member (<c>public __consuming func makeIterator()</c>
 /// on a Sequence conformer, <c>public func `repeat`(count:)</c>).
 /// </summary>
-public class InterfaceDeclarationAccessTests
+public class InterfaceDeclarationAccessTests(InterfaceDeclarationAccessTests.PublicDeclarations declarations)
+    : IClassFixture<InterfaceDeclarationAccessTests.PublicDeclarations>
 {
     [SkippableTheory]
     // Ownership modifiers, old and new spellings.
-    [InlineData("public __consuming func makeIterator() -> Kit.Box.Iterator", "Box.makeIterator()")]
-    [InlineData("public consuming func take() -> Swift.Int", "Box.take()")]
-    [InlineData("public borrowing func peek() -> Swift.Int", "Box.peek()")]
-    [InlineData("public mutating func bump()", "Box.bump()")]
-    [InlineData("public nonmutating func touch()", "Box.touch()")]
+    [InlineData("Box.makeIterator()", "public __consuming func makeIterator() -> Kit.Box.Iterator")]
+    [InlineData("Box.take()", "public consuming func take() -> Swift.Int")]
+    [InlineData("Box.peek()", "public borrowing func peek() -> Swift.Int")]
+    [InlineData("Box.bump()", "public mutating func bump()")]
+    [InlineData("Box.touch()", "public nonmutating func touch()")]
     // Isolation, dispatch and storage modifiers after the access keyword.
-    [InlineData("public nonisolated func detached()", "Box.detached()")]
-    [InlineData("public dynamic func observed()", "Box.observed()")]
-    [InlineData("public final override func refresh()", "Box.refresh()")]
-    [InlineData("public static func make() -> Kit.Box", "Box.make()")]
-    [InlineData("public nonisolated init(value: Swift.Int)", "Box.init(value:)")]
-    [InlineData("public dynamic var observedValue: Swift.Int { get }", "Box.observedValue")]
-    [InlineData("public unowned(unsafe) var owner: Swift.AnyObject", "Box.owner")]
-    [InlineData("public nonisolated var label: Swift.String { get }", "Box.label")]
-    [InlineData("public private(set) var count: Swift.Int { get }", "Box.count")]
-    [InlineData("public final subscript(key: Swift.String) -> Swift.Int { get }", "Box.subscript(_:)")]
-    [InlineData("public nonmutating subscript(index index: Swift.Int) -> Swift.Int { get nonmutating set }", "Box.subscript(index:)")]
+    [InlineData("Box.detached()", "public nonisolated func detached()")]
+    [InlineData("Box.observed()", "public dynamic func observed()")]
+    [InlineData("Box.refresh()", "public final override func refresh()")]
+    [InlineData("Box.make()", "public static func make() -> Kit.Box")]
+    [InlineData("Box.init(value:)", "public nonisolated init(value: Swift.Int)")]
+    [InlineData("Box.observedValue", "public dynamic var observedValue: Swift.Int { get }")]
+    [InlineData("Box.owner", "public unowned(unsafe) var owner: Swift.AnyObject")]
+    [InlineData("Box.label", "public nonisolated var label: Swift.String { get }")]
+    [InlineData("Box.count", "public private(set) var count: Swift.Int { get }")]
+    [InlineData("Box.subscript(_:)", "public final subscript(key: Swift.String) -> Swift.Int { get }")]
+    [InlineData("Box.subscript(index:)", "public nonmutating subscript(index index: Swift.Int) -> Swift.Int { get nonmutating set }")]
     // Keyword-named members print backticked.
-    [InlineData("public func `repeat`(count: Swift.Int) -> Kit.Box", "Box.repeat(count:)")]
-    [InlineData("public static func `default`() -> Kit.Box", "Box.default()")]
-    [InlineData("public var `class`: Swift.Int { get }", "Box.class")]
-    public void PublicMember_IsPublicWhateverModifiersFollowTheAccessKeyword(string declaration, string expectedKey)
+    [InlineData("Box.repeat(count:)", "public func `repeat`(count: Swift.Int) -> Kit.Box")]
+    [InlineData("Box.default()", "public static func `default`() -> Kit.Box")]
+    [InlineData("Box.class", "public var `class`: Swift.Int { get }")]
+    public void PublicMember_IsPublicWhateverModifiersFollowTheAccessKeyword(string expectedKey, string declaration)
     {
-        var facts = Produce($$"""
-            // swift-module-flags: -module-name Kit
-            public struct Box {
-              public struct Iterator { }
-              {{declaration}}
-            }
-            """);
-        Assert.Contains(expectedKey, facts.PublicMemberNames!);
+        Assert.True(declarations.Facts.PublicMemberNames!.Contains(expectedKey),
+            $"Expected '{declaration}' to appear as '{expectedKey}' in the public member names.");
     }
 
     [SkippableFact]
     public void OpenClassMembers_ArePublicWithOverrideAndClassModifiers()
     {
-        var facts = Produce("""
-            // swift-module-flags: -module-name Kit
-            open class Node {
-              open override func refresh()
-              open class func make() -> Kit.Node
-              open override subscript(index: Swift.Int) -> Swift.Int { get }
-              public required init(seed: Swift.Int)
-            }
-            """);
+        var facts = declarations.Facts;
         Assert.Contains("Node.refresh()", facts.PublicMemberNames!);
         Assert.Contains("Node.make()", facts.PublicMemberNames!);
         Assert.Contains("Node.subscript(_:)", facts.PublicMemberNames!);
@@ -79,16 +66,7 @@ public class InterfaceDeclarationAccessTests
     {
         // `public indirect enum` used to fail the type-scope shape, so the type was missing from
         // the public type names and its members were keyed bare: both read as internal.
-        var facts = Produce("""
-            // swift-module-flags: -module-name Kit
-            @available(iOS 17.0, macOS 14.0, *)
-            public indirect enum Tree {
-              case leaf
-              case node(Kit.Tree, Kit.Tree)
-              @available(iOS 18.0, macOS 15.0, *)
-              public func depth(limit: Swift.Int = 8) -> Swift.Int
-            }
-            """);
+        var facts = declarations.Facts;
         Assert.Contains("Tree", facts.PublicTypeNames!);
         Assert.Contains("Tree.depth(limit:)", facts.PublicMemberNames!);
         Assert.DoesNotContain("depth(limit:)", facts.PublicMemberNames!);
@@ -126,16 +104,7 @@ public class InterfaceDeclarationAccessTests
         // Defaults were read only for an allow-listed modifier shape, so an override's,
         // a required init's or a keyword-named member's defaults were lost, and with them
         // the default-trimmed overloads.
-        var facts = Produce("""
-            // swift-module-flags: -module-name Kit
-            open class Clip {
-              open override func play(rate: Swift.Double = 1.0)
-              public required init(seed: Swift.Int = 0)
-              public func `repeat`(count: Swift.Int = 2) -> Kit.Clip
-              public nonisolated func detached(after delay: Swift.Double = 0.5)
-              public __consuming func consumed(flag: Swift.Bool = false)
-            }
-            """);
+        var facts = declarations.Facts;
         Assert.Equal("1.0", facts.DefaultParameterValues!["Clip.play(rate:)"][0]);
         Assert.Equal("0", facts.DefaultParameterValues!["Clip.init(seed:)"][0]);
         Assert.Equal("2", facts.DefaultParameterValues!["Clip.repeat(count:)"][0]);
@@ -185,16 +154,67 @@ public class InterfaceDeclarationAccessTests
     public void KeywordNamedProtocol_KeysItsProtocolFactsByTheUnescapedName()
     {
         // The interface prints a keyword-named protocol backticked; the ABI JSON names it bare.
-        var facts = Produce("""
+        var facts = declarations.Facts;
+        Assert.Contains("default", facts.ConventionCProtocols!);
+        Assert.True(facts.ConventionCProtocolPositions!.ContainsKey("default"));
+        Assert.True(facts.HiddenRequirementProtocols!.ContainsKey("default"));
+    }
+
+    public sealed class PublicDeclarations
+    {
+        // These assertions only read the facts. Keep the separate interface for the
+        // negative-space test and the availability declarations with different shapes.
+        private readonly Lazy<PartialSwiftInterfaceFacts> _facts = new(() => Produce("""
             // swift-module-flags: -module-name Kit
+            public struct Box {
+              public struct Iterator { }
+              public __consuming func makeIterator() -> Kit.Box.Iterator
+              public consuming func take() -> Swift.Int
+              public borrowing func peek() -> Swift.Int
+              public mutating func bump()
+              public nonmutating func touch()
+              public nonisolated func detached()
+              public dynamic func observed()
+              public final override func refresh()
+              public static func make() -> Kit.Box
+              public nonisolated init(value: Swift.Int)
+              public dynamic var observedValue: Swift.Int { get }
+              public unowned(unsafe) var owner: Swift.AnyObject
+              public nonisolated var label: Swift.String { get }
+              public private(set) var count: Swift.Int { get }
+              public final subscript(key: Swift.String) -> Swift.Int { get }
+              public nonmutating subscript(index index: Swift.Int) -> Swift.Int { get nonmutating set }
+              public func `repeat`(count: Swift.Int) -> Kit.Box
+              public static func `default`() -> Kit.Box
+              public var `class`: Swift.Int { get }
+            }
+            open class Node {
+              open override func refresh()
+              open class func make() -> Kit.Node
+              open override subscript(index: Swift.Int) -> Swift.Int { get }
+              public required init(seed: Swift.Int)
+            }
+            @available(iOS 17.0, macOS 14.0, *)
+            public indirect enum Tree {
+              case leaf
+              case node(Kit.Tree, Kit.Tree)
+              @available(iOS 18.0, macOS 15.0, *)
+              public func depth(limit: Swift.Int = 8) -> Swift.Int
+            }
+            open class Clip {
+              open override func play(rate: Swift.Double = 1.0)
+              public required init(seed: Swift.Int = 0)
+              public func `repeat`(count: Swift.Int = 2) -> Kit.Clip
+              public nonisolated func detached(after delay: Swift.Double = 0.5)
+              public __consuming func consumed(flag: Swift.Bool = false)
+            }
             public protocol `default` {
               var __hidden: Swift.Int { get }
               func run(_ callback: @convention(c) () -> Swift.Void)
             }
-            """);
-        Assert.Contains("default", facts.ConventionCProtocols!);
-        Assert.True(facts.ConventionCProtocolPositions!.ContainsKey("default"));
-        Assert.True(facts.HiddenRequirementProtocols!.ContainsKey("default"));
+            """));
+
+        internal PartialSwiftInterfaceFacts Facts => _facts.Value;
     }
 
     private static PartialSwiftInterfaceFacts Produce(string source)

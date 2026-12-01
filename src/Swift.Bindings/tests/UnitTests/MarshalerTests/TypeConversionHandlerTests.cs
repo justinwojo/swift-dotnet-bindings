@@ -23,130 +23,36 @@ public class TypeConversionHandlerTests
         _handler = new TypeConversionHandler(_mockDatabase);
     }
 
-    #region IsSwiftString Tests
-
-    [Fact]
-    public void IsSwiftString_SwiftString_ReturnsTrue()
+    [Theory]
+    [InlineData("Swift.String", true, false, false, true)]
+    [InlineData("Swift.Array", false, true, false, true)]
+    [InlineData("Swift.Optional", false, false, true, true)]
+    [InlineData("Swift.Set", false, false, false, true)]
+    [InlineData("Swift.Int", false, false, false, false)]
+    public void ClassifiesNamedType(
+        string swiftName, bool isString, bool isArray, bool isOptional, bool isConvertible)
     {
-        var typeSpec = new NamedTypeSpec("Swift.String");
-        Assert.True(_handler.IsSwiftString(typeSpec));
+        var type = swiftName is "Swift.Array" or "Swift.Optional" or "Swift.Set"
+            ? new NamedTypeSpec(swiftName, new NamedTypeSpec("Swift.Int"))
+            : new NamedTypeSpec(swiftName);
+
+        Assert.Equal(isString, _handler.IsSwiftString(type));
+        Assert.Equal(isArray, _handler.IsSwiftArray(type));
+        Assert.Equal(isOptional, _handler.IsSwiftOptional(type));
+        Assert.Equal(isConvertible, _handler.IsConvertibleType(type));
     }
 
     [Fact]
-    public void IsSwiftString_OtherType_ReturnsFalse()
-    {
-        var typeSpec = new NamedTypeSpec("Swift.Int");
-        Assert.False(_handler.IsSwiftString(typeSpec));
-    }
-
-    [Fact]
-    public void IsSwiftString_Null_ReturnsFalse()
+    public void NullAndNonNamedTypesAreNotConvertible()
     {
         Assert.False(_handler.IsSwiftString(null));
-    }
-
-    [Fact]
-    public void IsSwiftString_NonNamedTypeSpec_ReturnsFalse()
-    {
-        var typeSpec = TupleTypeSpec.Empty;
-        Assert.False(_handler.IsSwiftString(typeSpec));
-    }
-
-    #endregion
-
-    #region IsSwiftArray Tests
-
-    [Fact]
-    public void IsSwiftArray_SwiftArray_ReturnsTrue()
-    {
-        var typeSpec = new NamedTypeSpec("Swift.Array");
-        typeSpec.GenericParameters.Add(new NamedTypeSpec("Swift.Int"));
-        Assert.True(_handler.IsSwiftArray(typeSpec));
-    }
-
-    [Fact]
-    public void IsSwiftArray_OtherType_ReturnsFalse()
-    {
-        var typeSpec = new NamedTypeSpec("Swift.Set");
-        typeSpec.GenericParameters.Add(new NamedTypeSpec("Swift.Int"));
-        Assert.False(_handler.IsSwiftArray(typeSpec));
-    }
-
-    [Fact]
-    public void IsSwiftArray_Null_ReturnsFalse()
-    {
         Assert.False(_handler.IsSwiftArray(null));
-    }
-
-    #endregion
-
-    #region IsSwiftOptional Tests
-
-    [Fact]
-    public void IsSwiftOptional_SwiftOptional_ReturnsTrue()
-    {
-        var typeSpec = new NamedTypeSpec("Swift.Optional");
-        typeSpec.GenericParameters.Add(new NamedTypeSpec("Swift.Int"));
-        Assert.True(_handler.IsSwiftOptional(typeSpec));
-    }
-
-    [Fact]
-    public void IsSwiftOptional_OtherType_ReturnsFalse()
-    {
-        var typeSpec = new NamedTypeSpec("Swift.Array");
-        Assert.False(_handler.IsSwiftOptional(typeSpec));
-    }
-
-    [Fact]
-    public void IsSwiftOptional_Null_ReturnsFalse()
-    {
         Assert.False(_handler.IsSwiftOptional(null));
+
+        var emptyTuple = TupleTypeSpec.Empty;
+        Assert.False(_handler.IsSwiftString(emptyTuple));
+        Assert.False(_handler.IsConvertibleType(emptyTuple));
     }
-
-    #endregion
-
-    #region IsConvertibleType Tests
-
-    [Fact]
-    public void IsConvertibleType_SwiftString_ReturnsTrue()
-    {
-        var typeSpec = new NamedTypeSpec("Swift.String");
-        Assert.True(_handler.IsConvertibleType(typeSpec));
-    }
-
-    [Fact]
-    public void IsConvertibleType_SwiftArray_ReturnsTrue()
-    {
-        var typeSpec = new NamedTypeSpec("Swift.Array");
-        typeSpec.GenericParameters.Add(new NamedTypeSpec("Swift.Int"));
-        Assert.True(_handler.IsConvertibleType(typeSpec));
-    }
-
-    [Fact]
-    public void IsConvertibleType_SwiftOptional_ReturnsTrue()
-    {
-        var typeSpec = new NamedTypeSpec("Swift.Optional");
-        typeSpec.GenericParameters.Add(new NamedTypeSpec("Swift.Int"));
-        Assert.True(_handler.IsConvertibleType(typeSpec));
-    }
-
-    [Fact]
-    public void IsConvertibleType_OtherType_ReturnsFalse()
-    {
-        var typeSpec = new NamedTypeSpec("Swift.Int");
-        Assert.False(_handler.IsConvertibleType(typeSpec));
-    }
-
-    [Fact]
-    public void IsConvertibleType_SwiftSet_ReturnsTrue()
-    {
-        // SwiftSet is supported for type conversion (IReadOnlySet<T>)
-        var typeSpec = new NamedTypeSpec("Swift.Set");
-        typeSpec.GenericParameters.Add(new NamedTypeSpec("Swift.Int"));
-        Assert.True(_handler.IsConvertibleType(typeSpec));
-    }
-
-    #endregion
 
     #region MockTypeDatabase
 

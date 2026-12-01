@@ -137,7 +137,7 @@ public class AsyncAccessorOracleTests
     }
 
     [Fact]
-    public void Getter_StaticProperty_InterfaceFactUsesStaticPrefixedKey()
+    public void Getter_StaticFactMarksOnlyTheStaticPropertyAsync()
     {
         // A type-level property lives in its own key namespace, because Swift lets a static
         // and an instance property share a name and only one of the two getters may be async.
@@ -147,19 +147,11 @@ public class AsyncAccessorOracleTests
 
         Assert.True(GetStaticLabelGetter(fixture).Method.IsAsync,
             "A static property's async accessor is keyed with the `static ` prefix.");
-    }
 
-    [Fact]
-    public void Getter_StaticAsyncFact_DoesNotMarkInstanceNamesakeAsync()
-    {
         // The defect the prefix exists to prevent: `static var label { get async }` alongside a
         // synchronous instance `var label`. A shared key would project the instance property as
         // a Task-returning method aimed at an entry point that does not exist, and drop its
         // setter along the way.
-        using var fixture = CreateFixture(
-            tbdSymbols: new HashSet<string>(),
-            asyncAccessorMembers: new HashSet<string> { "static Analyzer.label" });
-
         Assert.False(GetLabelGetter(fixture).Method.IsAsync,
             "A static property's fact must not reach its synchronous instance namesake.");
     }

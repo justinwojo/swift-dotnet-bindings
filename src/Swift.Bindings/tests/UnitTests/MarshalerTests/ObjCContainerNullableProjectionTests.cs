@@ -19,20 +19,27 @@ namespace BindingsGeneration.Tests;
 public class ObjCContainerNullableProjectionTests
 {
     [Theory]
-    [InlineData(false, false, 0)]
-    [InlineData(false, false, 1)]
-    [InlineData(false, false, 2)]
-    [InlineData(false, true, 0)]
-    [InlineData(false, true, 1)]
-    [InlineData(false, true, 2)]
-    [InlineData(true, false, 0)]
-    [InlineData(true, false, 1)]
-    [InlineData(true, false, 2)]
-    [InlineData(true, true, 0)]
-    [InlineData(true, true, 1)]
-    [InlineData(true, true, 2)]
-    public void ArrayReturn_CompilesWithNonNullableElements(bool nullableAppleApis, bool typedEnum, int nestedDepth)
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CollectionReturns_CompileWithNonNullableElements(bool nullableAppleApis)
     {
+        var sources = new List<string>();
+        foreach (var typedEnum in new[] { false, true })
+        {
+            for (var nestedDepth = 0; nestedDepth <= 2; nestedDepth++)
+                sources.Add(ArraySource(typedEnum, nestedDepth));
+        }
+
+        foreach (var shape in new[] { "StringKey", "StringValue", "TypedEnum" })
+            sources.Add(DictionarySource(shape));
+
+        var errors = Compile(string.Join("\n", sources), nullableAppleApis);
+        Assert.True(errors.Count == 0, string.Join("\n", errors));
+    }
+
+    private static string ArraySource(bool typedEnum, int nestedDepth)
+    {
+        var name = $"Array_{(typedEnum ? "TypedEnum" : "Object")}_Depth{nestedDepth}";
         ITypeProjection element = typedEnum
             ? new ObjCBridgeableProjection("Vision.Barcode", new AppleTypedEnumAdapter("Vision.Barcode", "Foundation.NSString"))
             : new ObjCBridgeableProjection("Foundation.NSUrl");
@@ -45,8 +52,10 @@ public class ObjCContainerNullableProjectionTests
         var optionalIndirect = optional.GetReturnPlan("result", ReturnStrategy.IndirectResult);
         var type = projection.PublicType;
 
-        var source = $$"""
-            public static class Bridge
+        AssertOptionalNullBranch(name, optionalDirect);
+        return $$"""
+            #line 1 "{{name}}"
+            public static class {{name}}
             {
                 public static {{type}} Direct(IntPtr result) { {{ReturnBody(direct)}} }
                 public static {{type}} Accessor(IntPtr result) => {{projection.GetReturnContainerConversion("result")}};
@@ -58,38 +67,32 @@ public class ObjCContainerNullableProjectionTests
                 public static void OptionalAsync(IntPtr result, System.Threading.Tasks.TaskCompletionSource<{{type}}?> completion)
                     => completion.TrySetResult({{optionalDirect.PInvokeExpression}});
             }
+            #line default
             """;
-
-        AssertCompiles(source, nullableAppleApis);
-        Assert.Contains("result == IntPtr.Zero ?", optionalDirect.PInvokeExpression);
-        Assert.Contains("null :", optionalDirect.PInvokeExpression);
     }
 
-    [Theory]
-    [InlineData(false, "string-key")]
-    [InlineData(false, "string-value")]
-    [InlineData(false, "typed-enum")]
-    [InlineData(true, "string-key")]
-    [InlineData(true, "string-value")]
-    [InlineData(true, "typed-enum")]
-    public void DictionaryReturn_CompilesWithNonNullableKeysAndValues(bool nullableAppleApis, string shape)
+    private static string DictionarySource(string shape)
     {
+        var name = $"Dictionary_{shape}";
         var url = new ObjCBridgeableProjection("Foundation.NSUrl");
         var text = new StringProjection();
         var barcode = new ObjCBridgeableProjection("Vision.Barcode", new AppleTypedEnumAdapter("Vision.Barcode", "Foundation.NSString"));
         var projection = shape switch
         {
-            "string-value" => new DictionaryProjection(url, text, isParameter: false),
-            "typed-enum" => new DictionaryProjection(text, barcode, isParameter: false),
-            _ => new DictionaryProjection(text, url, isParameter: false)
+            "StringValue" => new DictionaryProjection(url, text, isParameter: false),
+            "TypedEnum" => new DictionaryProjection(text, barcode, isParameter: false),
+            "StringKey" => new DictionaryProjection(text, url, isParameter: false),
+            _ => throw new ArgumentOutOfRangeException(nameof(shape))
         };
         var optional = new OptionalProjection(projection);
         var direct = projection.GetReturnPlan("result", ReturnStrategy.Direct);
         var optionalDirect = optional.GetReturnPlan("result", ReturnStrategy.Direct);
         var type = projection.PublicType;
 
-        var source = $$"""
-            public static class Bridge
+        AssertOptionalNullBranch(name, optionalDirect);
+        return $$"""
+            #line 1 "{{name}}"
+            public static class {{name}}
             {
                 public static {{type}} Direct(IntPtr result) { {{ReturnBody(direct)}} }
                 public static {{type}} Accessor(IntPtr result) => {{projection.GetReturnContainerConversion("result")}};
@@ -97,11 +100,8 @@ public class ObjCContainerNullableProjectionTests
                 public static void Async(IntPtr result, System.Threading.Tasks.TaskCompletionSource<{{type}}> completion)
                     => completion.TrySetResult(Accessor(result));
             }
+            #line default
             """;
-
-        AssertCompiles(source, nullableAppleApis);
-        Assert.Contains("result == IntPtr.Zero ?", optionalDirect.PInvokeExpression);
-        Assert.Contains("null :", optionalDirect.PInvokeExpression);
     }
 
     [Fact]
@@ -128,10 +128,11 @@ public class ObjCContainerNullableProjectionTests
         => string.Join("\n", plan.SetupStatements.Cast<MarshalStatement.Line>().Select(s => s.Code))
             + $"\nreturn {plan.PInvokeExpression};";
 
-    private static void AssertCompiles(string source, bool nullableAppleApis)
+    private static void AssertOptionalNullBranch(string name, MarshalPlan plan)
     {
-        var errors = Compile(source, nullableAppleApis);
-        Assert.True(errors.Count == 0, string.Join("\n", errors));
+        Assert.True(plan.PInvokeExpression.Contains("result == IntPtr.Zero ?", StringComparison.Ordinal)
+            && plan.PInvokeExpression.Contains("null :", StringComparison.Ordinal),
+            $"{name}: expected an optional null branch in {plan.PInvokeExpression}");
     }
 
     private static List<Diagnostic> Compile(string source, bool nullableAppleApis)

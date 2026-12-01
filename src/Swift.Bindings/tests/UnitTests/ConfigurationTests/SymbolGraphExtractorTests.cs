@@ -56,43 +56,51 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
-        public void Extract_Success_ReturnsOutputDirectory()
+        public void Extract_UsesSliceSdkAndTriple_AndReplacesStaleOutput()
         {
-            var runner = new MockCommandRunner();
-            runner.SetResponse("--show-sdk-path", 0, "/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator.sdk");
-            runner.SetResponse("swift-symbolgraph-extract", 0, "");
-            // Also mock the deployment target resolver
-            runner.SetResponse("plutil", 0, "{\"MinimumOSVersion\":\"15.0\"}");
+            const string sdkPath = "/path with spaces/SDK";
+            const string plist = "<plist><dict><key>MinimumOSVersion</key><string>16.0</string></dict></plist>";
+            var output = Path.Combine(_outputDir, "symbolgraph");
+            var staleFile = Path.Combine(output, "OldModule.symbols.json");
+            var generatedFile = Path.Combine(output, "TestLib.symbols.json");
 
-            var resolution = CreateResolution();
-
-            // Pre-create output .symbols.json to simulate extraction output
-            var symbolgraphDir = Path.Combine(_outputDir, "symbolgraph");
-            Directory.CreateDirectory(symbolgraphDir);
-            // The Extract method will delete and recreate, so we hook into the mock
-            // to create the file after extraction runs
-            runner.SetResponse("swift-symbolgraph-extract", 0, "");
-
-            // We need the file to exist after Extract runs — use a callback approach
-            // by creating it in advance and having Extract's clean+recreate flow work.
-            // Actually, Extract deletes then recreates the dir, then runs the command.
-            // We need the mock runner to trigger file creation. Instead, let's override
-            // the mock to create the file as a side effect.
-            var sideEffectRunner = new SideEffectCommandRunner(runner, (cmd, args) =>
+            foreach (var (isSimulator, sdkName, triple) in new[]
             {
-                if (args.Contains("swift-symbolgraph-extract"))
+                (true, "iphonesimulator", "arm64-apple-ios16.0-simulator"),
+                (false, "iphoneos", "arm64-apple-ios16.0"),
+            })
+            {
+                Directory.CreateDirectory(output);
+                File.WriteAllText(staleFile, "stale");
+                var resolution = CreateResolution(isSimulator);
+                var plistPath = Path.Combine(Path.GetDirectoryName(resolution.DylibPath)!, "Info.plist");
+                File.WriteAllText(plistPath, plist);
+                var runner = new MockCommandRunner();
+                runner.SetResponse("--show-sdk-path", 0, sdkPath);
+                runner.SetResponse("plutil", 0, plist);
+                runner.SetResponse("swift-symbolgraph-extract", 0, "");
+                var sideEffects = new SideEffectCommandRunner(runner, (_, args) =>
                 {
-                    // Simulate output file creation
-                    var outDir = Path.Combine(_outputDir, "symbolgraph");
-                    Directory.CreateDirectory(outDir);
-                    File.WriteAllText(Path.Combine(outDir, "TestLib.symbols.json"), "{}");
-                }
-            });
+                    if (args.StartsWith("swift-symbolgraph-extract ", StringComparison.Ordinal))
+                    {
+                        Assert.False(File.Exists(staleFile), $"Stale symbol graph survived the {sdkName} cleanup.");
+                        File.WriteAllText(generatedFile, "{}");
+                    }
+                });
 
-            var result = SymbolGraphExtractor.Extract(resolution, _outputDir, Logger, sideEffectRunner);
+                var result = SymbolGraphExtractor.Extract(resolution, _outputDir, Logger, sideEffects);
 
-            Assert.NotNull(result);
-            Assert.Equal(Path.Combine(_outputDir, "symbolgraph"), result);
+                Assert.Equal(output, result);
+                Assert.Equal(generatedFile, Assert.Single(Directory.GetFiles(output)));
+                Assert.Contains(("xcrun", $"--sdk {sdkName} --show-sdk-path"), runner.Invocations);
+                var extract = Assert.Single(runner.Invocations,
+                    call => call.Arguments.StartsWith("swift-symbolgraph-extract ", StringComparison.Ordinal));
+                Assert.Equal("xcrun", extract.Command);
+                Assert.Contains("-module-name TestLib", extract.Arguments);
+                Assert.Contains($"-target {triple} -sdk \"{sdkPath}\"", extract.Arguments);
+                Assert.Contains($"-F \"{resolution.FrameworkSearchPath}\" -output-dir \"{output}\"", extract.Arguments);
+                Assert.Contains("-minimum-access-level public", extract.Arguments);
+            }
         }
 
         [Fact]
@@ -120,122 +128,6 @@ namespace BindingsGeneration.Tests
             var result = SymbolGraphExtractor.Extract(resolution, _outputDir, Logger, runner);
 
             Assert.Null(result);
-        }
-
-        [Fact]
-        public void Extract_SimulatorSlice_UsesIphonesimulatorSdk()
-        {
-            var runner = new MockCommandRunner();
-            runner.SetResponse("--show-sdk-path", 0, "/path/to/sim/sdk");
-            runner.SetResponse("swift-symbolgraph-extract", 0, "");
-            runner.SetResponse("plutil", 0, "{\"MinimumOSVersion\":\"15.0\"}");
-
-            var resolution = CreateResolution(isSimulator: true);
-
-            // Pre-hook to create output file
-            var sideEffectRunner = new SideEffectCommandRunner(runner, (cmd, args) =>
-            {
-                if (args.Contains("swift-symbolgraph-extract"))
-                {
-                    var outDir = Path.Combine(_outputDir, "symbolgraph");
-                    Directory.CreateDirectory(outDir);
-                    File.WriteAllText(Path.Combine(outDir, "TestLib.symbols.json"), "{}");
-                }
-            });
-
-            SymbolGraphExtractor.Extract(resolution, _outputDir, Logger, sideEffectRunner);
-
-            // Verify SDK resolution used iphonesimulator
-            Assert.Contains(runner.Invocations, i => i.Arguments.Contains("--sdk iphonesimulator"));
-        }
-
-        [Fact]
-        public void Extract_DeviceSlice_UsesIphoneosSdk()
-        {
-            var runner = new MockCommandRunner();
-            runner.SetResponse("--show-sdk-path", 0, "/path/to/dev/sdk");
-            runner.SetResponse("swift-symbolgraph-extract", 0, "");
-            runner.SetResponse("plutil", 0, "{\"MinimumOSVersion\":\"15.0\"}");
-
-            var resolution = CreateResolution(isSimulator: false);
-
-            var sideEffectRunner = new SideEffectCommandRunner(runner, (cmd, args) =>
-            {
-                if (args.Contains("swift-symbolgraph-extract"))
-                {
-                    var outDir = Path.Combine(_outputDir, "symbolgraph");
-                    Directory.CreateDirectory(outDir);
-                    File.WriteAllText(Path.Combine(outDir, "TestLib.symbols.json"), "{}");
-                }
-            });
-
-            SymbolGraphExtractor.Extract(resolution, _outputDir, Logger, sideEffectRunner);
-
-            // Verify SDK resolution used iphoneos
-            Assert.Contains(runner.Invocations, i => i.Arguments.Contains("--sdk iphoneos"));
-        }
-
-        [Fact]
-        public void Extract_VerifyCommandArguments()
-        {
-            var runner = new MockCommandRunner();
-            runner.SetResponse("--show-sdk-path", 0, "/path/to/sdk");
-            runner.SetResponse("swift-symbolgraph-extract", 0, "");
-            runner.SetResponse("plutil", 0, "{\"MinimumOSVersion\":\"16.0\"}");
-
-            var resolution = CreateResolution(isSimulator: true, arch: "arm64");
-
-            var sideEffectRunner = new SideEffectCommandRunner(runner, (cmd, args) =>
-            {
-                if (args.Contains("swift-symbolgraph-extract"))
-                {
-                    var outDir = Path.Combine(_outputDir, "symbolgraph");
-                    Directory.CreateDirectory(outDir);
-                    File.WriteAllText(Path.Combine(outDir, "TestLib.symbols.json"), "{}");
-                }
-            });
-
-            SymbolGraphExtractor.Extract(resolution, _outputDir, Logger, sideEffectRunner);
-
-            var extractInvocation = runner.Invocations.FirstOrDefault(i => i.Arguments.Contains("swift-symbolgraph-extract"));
-            Assert.NotNull(extractInvocation.Arguments);
-            Assert.Contains("-module-name TestLib", extractInvocation.Arguments);
-            Assert.Contains("-target arm64-apple-ios", extractInvocation.Arguments);
-            Assert.Contains("-minimum-access-level public", extractInvocation.Arguments);
-            Assert.Contains($"-F \"{resolution.FrameworkSearchPath}\"", extractInvocation.Arguments);
-        }
-
-        [Fact]
-        public void Extract_CleansOutputDirectory()
-        {
-            var runner = new MockCommandRunner();
-            runner.SetResponse("--show-sdk-path", 0, "/path/to/sdk");
-            runner.SetResponse("swift-symbolgraph-extract", 0, "");
-            runner.SetResponse("plutil", 0, "{\"MinimumOSVersion\":\"15.0\"}");
-
-            var resolution = CreateResolution();
-
-            // Create a stale file in the symbolgraph directory
-            var symbolgraphDir = Path.Combine(_outputDir, "symbolgraph");
-            Directory.CreateDirectory(symbolgraphDir);
-            var staleFile = Path.Combine(symbolgraphDir, "OldModule.symbols.json");
-            File.WriteAllText(staleFile, "stale");
-
-            var sideEffectRunner = new SideEffectCommandRunner(runner, (cmd, args) =>
-            {
-                if (args.Contains("swift-symbolgraph-extract"))
-                {
-                    // Verify stale file was cleaned
-                    Assert.False(File.Exists(staleFile), "Stale file should have been cleaned before extraction");
-                    var outDir = Path.Combine(_outputDir, "symbolgraph");
-                    Directory.CreateDirectory(outDir);
-                    File.WriteAllText(Path.Combine(outDir, "TestLib.symbols.json"), "{}");
-                }
-            });
-
-            var result = SymbolGraphExtractor.Extract(resolution, _outputDir, Logger, sideEffectRunner);
-
-            Assert.NotNull(result);
         }
 
         [Fact]

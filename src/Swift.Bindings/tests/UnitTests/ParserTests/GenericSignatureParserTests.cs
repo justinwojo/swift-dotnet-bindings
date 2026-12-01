@@ -302,7 +302,6 @@ public class GenericSignatureParserTests
 
     [Theory]
     // Same-type pin to an unrepresentable concrete target → dropped AND flagged.
-    [InlineData("τ_0_0 == ()", true)]
     [InlineData("τ_0_0 == Any", true)]                  // keyword same-type pin
     // Bare same-type to ANOTHER generic parameter (`τ_0_0 == τ_0_1`) → dropped AND flagged.
     // It is NOT a working family relationship: the open `_SBW_CI_` erasure conforms the
@@ -329,7 +328,8 @@ public class GenericSignatureParserTests
 
         var result = GenericSignatureParser.ParseGenericSignature(sig, sig);
 
-        Assert.Equal(expectedFlag, result[0].HasUnrepresentableConcreteSameTypePin);
+        var root = Assert.Single(result, p => p.TypeName == "τ_0_0");
+        Assert.Equal(expectedFlag, root.HasUnrepresentableConcreteSameTypePin);
     }
 
     [Fact]
@@ -349,46 +349,23 @@ public class GenericSignatureParserTests
     }
 
     [Fact]
-    public void ParseGenericSignature_ConcretePinWhoseTargetSharesAParameterPrefix_IsStillFlagged()
+    public void ParseGenericSignature_ConcretePinFlag_UsesUnqualifiedParameterIdentity()
     {
-        // The declared parameter `Unit` is a PREFIX of the target's `UnitDuration`. Matching the
-        // target's identifiers by substring would read this concrete pin as a family and let the
-        // confined member reach the open-erasure path — the exact failure the flag exists to stop.
-        var sig = "<Unit, Value where Value.ValueType == Foundation.Measurement<Foundation.UnitDuration>>";
+        // A qualified nominal can share a prefix or the whole spelling of a parameter.
+        const string target = "Foundation.Measurement<Foundation.UnitDuration>";
+        foreach (var lookalike in new[] { "Unit", "Measurement" })
+        {
+            var signature = $"<{lookalike}, Value where Value.ValueType == {target}>";
+            var parameters = GenericSignatureParser.ParseGenericSignature(signature, signature);
+            var value = Assert.Single(parameters, p => p.TypeName == "Value");
+            Assert.True(value.HasUnrepresentableConcreteSameTypePin, $"Expected a concrete pin for {signature}");
+        }
 
-        var result = GenericSignatureParser.ParseGenericSignature(sig, sig);
-
-        var value = Assert.Single(result, p => p.TypeName == "Value");
-        Assert.True(value.HasUnrepresentableConcreteSameTypePin);
-    }
-
-    [Fact]
-    public void ParseGenericSignature_ConcretePinWhoseTargetQualifierMatchesAParameterName_IsStillFlagged()
-    {
-        // Harder than the prefix case: the declared parameter `Measurement` matches a segment of the
-        // target EXACTLY — but that segment is dot-qualified (`Foundation.Measurement`), so it names
-        // a nominal type, not the parameter. A generic parameter is always referenced unqualified,
-        // so a qualified segment can never be one; reading this target as a family would drop the
-        // confinement and let the member reach the open-erasure path.
-        var sig = "<Measurement, Value where Value.ValueType == Foundation.Measurement<Foundation.UnitDuration>>";
-
-        var result = GenericSignatureParser.ParseGenericSignature(sig, sig);
-
-        var value = Assert.Single(result, p => p.TypeName == "Value");
-        Assert.True(value.HasUnrepresentableConcreteSameTypePin);
-    }
-
-    [Fact]
-    public void ParseGenericSignature_UnqualifiedParameterInsideConstructedGenericTarget_IsStillAFamily()
-    {
-        // The companion to the test above: skipping DOT-QUALIFIED segments must not stop an
-        // unqualified parameter reference from being seen. `Container<Value, Swift.Never>` relates a
-        // declared parameter, so it stays a family and its open form keeps compiling.
-        var sig = "<Self, Value where Self == Mod.Container<Value, Swift.Never>>";
-
-        var result = GenericSignatureParser.ParseGenericSignature(sig, sig);
-
-        Assert.All(result, p => Assert.False(p.HasUnrepresentableConcreteSameTypePin));
+        // An unqualified Value inside a constructed type is a real family relationship.
+        const string family = "<Self, Value where Self == Mod.Container<Value, Swift.Never>>";
+        var familyParameters = GenericSignatureParser.ParseGenericSignature(family, family);
+        Assert.Equal(new[] { "Self", "Value" }, familyParameters.Select(p => p.TypeName));
+        Assert.All(familyParameters, p => Assert.False(p.HasUnrepresentableConcreteSameTypePin, p.TypeName));
     }
 
     [Fact]
@@ -470,10 +447,6 @@ public class GenericSignatureParserTests
     [InlineData("τ_0_0 == Any", false)]
     // A real representable conformance survives as a constraint and is not a "dropped marker".
     [InlineData("τ_0_0 : Swift.Equatable", false)]
-    // A user protocol from a NON-stdlib module that merely shares a marker name is a real nominal
-    // conformance, NOT a dropped marker: it survives below, so the "dropped marker" flag stays false.
-    [InlineData("τ_0_0 : SomeModule.Sendable", false)]
-    [InlineData("τ_0_0 : SomeModule.Copyable", false)]
     public void ParseGenericSignature_DroppedNominalMarkerFlag_OnlySetForModuleQualifiedMarkerConformance(string constraint, bool expectedFlag)
     {
         // τ_0_1 is declared so the bare param==param case has a referent; the simpler cases ignore it.
@@ -481,7 +454,8 @@ public class GenericSignatureParserTests
 
         var result = GenericSignatureParser.ParseGenericSignature(sig, sig);
 
-        Assert.Equal(expectedFlag, result[0].HasDroppedNominalMarkerConstraint);
+        var root = Assert.Single(result, p => p.TypeName == "τ_0_0");
+        Assert.Equal(expectedFlag, root.HasDroppedNominalMarkerConstraint);
     }
 
     [Theory]

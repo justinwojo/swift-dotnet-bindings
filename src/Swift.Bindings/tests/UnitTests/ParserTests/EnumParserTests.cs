@@ -10,202 +10,49 @@ namespace BindingsGeneration.Tests;
 /// </summary>
 public class EnumParserTests
 {
-    #region EnumDecl Tests
-
-    [Fact]
-    public void EnumDecl_DefaultValues_AreCorrect()
+    [Theory]
+    [InlineData(null, null, false)]
+    [InlineData("", "", false)]
+    [InlineData("Int", "Int", true)]
+    [InlineData("Swift.String", "String", true)]
+    public void RawValueType_NormalizesSwiftNamesAndDeterminesRawRepresentability(
+        string rawType, string expectedName, bool expectedRawRepresentable)
     {
-        var enumDecl = CreateEnumDecl("TestEnum");
+        var declaration = CreateEnumDecl("RawValues");
+        declaration.RawValueTypeName = rawType;
 
-        Assert.Equal("TestEnum", enumDecl.Name);
-        Assert.Empty(enumDecl.Cases);
-        Assert.Empty(enumDecl.Properties);
-        Assert.Empty(enumDecl.Methods);
-        Assert.False(enumDecl.HasAssociatedValueCases);
+        Assert.Equal(expectedName, declaration.RawValueTypeName);
+        Assert.Equal(expectedRawRepresentable, declaration.IsRawRepresentable);
     }
 
-    [Fact]
-    public void EnumDecl_WithSimpleCases_HasNoCases()
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(2, 0)]
+    [InlineData(1, 1)]
+    [InlineData(1, 2)]
+    public void AssociatedValues_ClassifyCasesAndContainingEnum(int plainCases, int payloadWidth)
     {
-        var enumDecl = CreateEnumDecl("SimpleEnum");
-        enumDecl.Cases.Add(CreateEnumCaseDecl("none"));
-        enumDecl.Cases.Add(CreateEnumCaseDecl("some"));
+        var declaration = CreateEnumDecl("Cases");
+        for (var i = 0; i < plainCases; i++)
+            declaration.Cases.Add(CreateEnumCaseDecl($"plain{i}"));
+        if (payloadWidth > 0)
+        {
+            var payload = CreateEnumCaseDecl("payload");
+            for (var i = 0; i < payloadWidth; i++)
+                payload.AssociatedValues.Add(new NamedTypeSpec("Swift.Int"));
+            declaration.Cases.Add(payload);
+        }
 
-        Assert.Equal(2, enumDecl.Cases.Count);
-        Assert.False(enumDecl.HasAssociatedValueCases);
+        Assert.Equal(payloadWidth > 0, declaration.HasAssociatedValueCases);
+        for (var index = 0; index < declaration.Cases.Count; index++)
+        {
+            var item = declaration.Cases[index];
+            var expectedWidth = index < plainCases ? 0 : payloadWidth;
+            Assert.True(item.HasAssociatedValues == (expectedWidth > 0)
+                && item.AssociatedValues.Count == expectedWidth,
+                $"{item.Name}: expected {expectedWidth} associated values");
+        }
     }
-
-    [Fact]
-    public void EnumDecl_WithAssociatedValues_HasAssociatedValueCases()
-    {
-        var enumDecl = CreateEnumDecl("ResultEnum");
-        enumDecl.Cases.Add(CreateEnumCaseDecl("success"));
-
-        var failureCase = CreateEnumCaseDecl("failure");
-        failureCase.AssociatedValues.Add(new NamedTypeSpec("Swift.String"));
-        enumDecl.Cases.Add(failureCase);
-
-        Assert.True(enumDecl.HasAssociatedValueCases);
-    }
-
-    [Fact]
-    public void EnumDecl_CanHaveProperties()
-    {
-        var enumDecl = CreateEnumDecl("EnumWithProperty");
-        enumDecl.Properties.Add(CreatePropertyDecl("description", "Swift.String"));
-
-        Assert.Single(enumDecl.Properties);
-    }
-
-    [Fact]
-    public void EnumDecl_CanHaveMethods()
-    {
-        var enumDecl = CreateEnumDecl("EnumWithMethod");
-        enumDecl.Methods.Add(CreateMethodDecl("process"));
-
-        Assert.Single(enumDecl.Methods);
-    }
-
-    #endregion
-
-    #region EnumCaseDecl Tests
-
-    [Fact]
-    public void EnumCaseDecl_DefaultValues_AreCorrect()
-    {
-        var caseDecl = CreateEnumCaseDecl("testCase");
-
-        Assert.Equal("testCase", caseDecl.Name);
-        Assert.NotEmpty(caseDecl.MangledName);
-        Assert.Empty(caseDecl.AssociatedValues);
-        Assert.False(caseDecl.HasAssociatedValues);
-    }
-
-    [Fact]
-    public void EnumCaseDecl_WithSingleAssociatedValue()
-    {
-        var caseDecl = CreateEnumCaseDecl("error");
-        caseDecl.AssociatedValues.Add(new NamedTypeSpec("Swift.String"));
-
-        Assert.True(caseDecl.HasAssociatedValues);
-        Assert.Single(caseDecl.AssociatedValues);
-    }
-
-    [Fact]
-    public void EnumCaseDecl_WithMultipleAssociatedValues()
-    {
-        var caseDecl = CreateEnumCaseDecl("pair");
-        caseDecl.AssociatedValues.Add(new NamedTypeSpec("Swift.Int"));
-        caseDecl.AssociatedValues.Add(new NamedTypeSpec("Swift.String"));
-
-        Assert.True(caseDecl.HasAssociatedValues);
-        Assert.Equal(2, caseDecl.AssociatedValues.Count);
-    }
-
-    #endregion
-
-    #region RawRepresentable Tests
-
-    [Fact]
-    public void EnumDecl_WithoutRawValueType_IsNotRawRepresentable()
-    {
-        var enumDecl = CreateEnumDecl("Direction");
-
-        Assert.Null(enumDecl.RawValueTypeName);
-        Assert.False(enumDecl.IsRawRepresentable);
-    }
-
-    [Fact]
-    public void EnumDecl_WithIntRawValueType_IsRawRepresentable()
-    {
-        var enumDecl = CreateEnumDecl("Priority");
-        enumDecl.RawValueTypeName = "Int";
-
-        Assert.Equal("Int", enumDecl.RawValueTypeName);
-        Assert.True(enumDecl.IsRawRepresentable);
-    }
-
-    [Fact]
-    public void EnumDecl_WithStringRawValueType_IsRawRepresentable()
-    {
-        var enumDecl = CreateEnumDecl("HTTPMethod");
-        enumDecl.RawValueTypeName = "String";
-
-        Assert.Equal("String", enumDecl.RawValueTypeName);
-        Assert.True(enumDecl.IsRawRepresentable);
-    }
-
-    [Fact]
-    public void EnumDecl_WithEmptyRawValueType_IsNotRawRepresentable()
-    {
-        var enumDecl = CreateEnumDecl("TestEnum");
-        enumDecl.RawValueTypeName = "";
-
-        Assert.False(enumDecl.IsRawRepresentable);
-    }
-
-    [Fact]
-    public void EnumDecl_RawRepresentable_WithSimpleCases()
-    {
-        // Simulates Priority enum: Int-backed with simple cases
-        var enumDecl = CreateEnumDecl("Priority");
-        enumDecl.RawValueTypeName = "Int";
-        enumDecl.Cases.Add(CreateEnumCaseDecl("veryLow"));
-        enumDecl.Cases.Add(CreateEnumCaseDecl("low"));
-        enumDecl.Cases.Add(CreateEnumCaseDecl("normal"));
-        enumDecl.Cases.Add(CreateEnumCaseDecl("high"));
-        enumDecl.Cases.Add(CreateEnumCaseDecl("veryHigh"));
-
-        Assert.True(enumDecl.IsRawRepresentable);
-        Assert.Equal(5, enumDecl.Cases.Count);
-        Assert.False(enumDecl.HasAssociatedValueCases);
-    }
-
-    #endregion
-
-    #region Complete Enum Tests
-
-    [Fact]
-    public void EnumDecl_CompleteEnum_AllPropertiesSet()
-    {
-        var enumDecl = CreateEnumDecl("ImageProcessingError");
-
-        // Add cases
-        enumDecl.Cases.Add(CreateEnumCaseDecl("unknown"));
-        enumDecl.Cases.Add(CreateEnumCaseDecl("invalidInput"));
-
-        var customErrorCase = CreateEnumCaseDecl("custom");
-        customErrorCase.AssociatedValues.Add(new NamedTypeSpec("Swift.String"));
-        enumDecl.Cases.Add(customErrorCase);
-
-        // Add property
-        enumDecl.Properties.Add(CreatePropertyDecl("description", "Swift.String"));
-
-        // Add method
-        enumDecl.Methods.Add(CreateMethodDecl("isRecoverable"));
-
-        Assert.Equal("ImageProcessingError", enumDecl.Name);
-        Assert.Equal(3, enumDecl.Cases.Count);
-        Assert.Single(enumDecl.Properties);
-        Assert.Single(enumDecl.Methods);
-        Assert.True(enumDecl.HasAssociatedValueCases);
-    }
-
-    [Fact]
-    public void EnumDecl_SimpleEnumWithoutAssociatedValues()
-    {
-        var enumDecl = CreateEnumDecl("Direction");
-        enumDecl.Cases.Add(CreateEnumCaseDecl("north"));
-        enumDecl.Cases.Add(CreateEnumCaseDecl("south"));
-        enumDecl.Cases.Add(CreateEnumCaseDecl("east"));
-        enumDecl.Cases.Add(CreateEnumCaseDecl("west"));
-
-        Assert.Equal(4, enumDecl.Cases.Count);
-        Assert.False(enumDecl.HasAssociatedValueCases);
-        Assert.All(enumDecl.Cases, c => Assert.False(c.HasAssociatedValues));
-    }
-
-    #endregion
 
     #region Single-Tuple-Payload Detection
 
@@ -263,69 +110,6 @@ public class EnumParserTests
             AssociatedValues = new List<TypeSpec>(),
             ParentDecl = null,
             ModuleDecl = null
-        };
-    }
-
-    private static PropertyDecl CreatePropertyDecl(string name, string typeName)
-    {
-        return new PropertyDecl
-        {
-            Name = name,
-            SwiftTypeSpec = new NamedTypeSpec(typeName),
-            IsStatic = false,
-            HasStorage = false,
-            Accessors = new List<AccessorDecl>
-            {
-                new GetAccessorDecl
-                {
-                    Method = new MethodDecl
-                    {
-                        Name = $"{name}_Get",
-                        MangledName = "",
-                        MethodType = MethodType.Instance,
-                        IsConstructor = false,
-                        CSSignature = new List<ArgumentDecl>(),
-                        GenericParameters = new List<GenericArgumentDecl>(),
-                        ParentDecl = null,
-                        ModuleDecl = null,
-                        Throws = false,
-                        IsAsync = false,
-                        IsSynthesizedAccessor = false
-                    }
-                }
-            },
-            ParentDecl = null,
-            ModuleDecl = null
-        };
-    }
-
-    private static MethodDecl CreateMethodDecl(string name)
-    {
-        return new MethodDecl
-        {
-            Name = name,
-            MangledName = $"$s{name}",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            CSSignature = new List<ArgumentDecl>
-            {
-                new ArgumentDecl
-                {
-                    SwiftTypeSpec = TupleTypeSpec.Empty,
-                    Name = "",
-                    PrivateName = "",
-                    IsInOut = false,
-                    IsGeneric = false,
-                    ParentDecl = null,
-                    ModuleDecl = null
-                }
-            },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null,
-            Throws = false,
-            IsAsync = false,
-            IsSynthesizedAccessor = false
         };
     }
 

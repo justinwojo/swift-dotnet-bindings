@@ -18,56 +18,28 @@ namespace BindingsGeneration.Tests
     public class NativeSymbolProbeTests
     {
         [Fact]
-        public void ParseNmUndefinedSymbols_BareNames_ParsesAll()
+        public void ParseNmUndefinedSymbols_MixedListing_DeduplicatesNamesAcrossMembers()
         {
-            // `nm -u` on a static archive prints bare names, one per line.
-            var output =
-                "_CVPixelBufferCreate\n" +
-                "_MTLCreateSystemDefaultDevice\n" +
-                "__ZNSt3__19to_stringEi\n";
-            var symbols = NativeSymbolProbe.ParseNmUndefinedSymbols(output);
-            Assert.Contains("_CVPixelBufferCreate", symbols);
-            Assert.Contains("_MTLCreateSystemDefaultDevice", symbols);
-            Assert.Contains("__ZNSt3__19to_stringEi", symbols);
-        }
+            var output = """
+                first.o:
+                _fixture_create
+                                 U _fixture_update
+                __ZN7Fixture4callEi
 
-        [Fact]
-        public void ParseNmUndefinedSymbols_SkipsMemberHeadersAndBlankLines()
-        {
-            // Archive output interleaves `member.o:` headers and blank lines.
-            var output =
-                "\n" +
-                "c_api.o:\n" +
-                "_glBindFramebuffer\n" +
-                "\n" +
-                "interpreter_utils.o:\n" +
-                "_vImageConvert_AnyToAny\n";
-            var symbols = NativeSymbolProbe.ParseNmUndefinedSymbols(output);
-            Assert.Equal(new[] { "_glBindFramebuffer", "_vImageConvert_AnyToAny" }, symbols);
-            Assert.DoesNotContain("c_api.o:", symbols);
-        }
+                second.o:
+                                 U _OBJC_CLASS_$_FixtureType
+                                 U _fixture_create
+                _fixture_update
+                _fixture_release
+                """;
 
-        [Fact]
-        public void ParseNmUndefinedSymbols_UPrefixedFormat_ParsesName()
-        {
-            // Some nm builds prefix the undefined type code `U` (with a blank address column).
-            // The last whitespace-delimited token is the symbol name in that shape too.
-            var output =
-                "                 U _CVPixelBufferGetWidth\n" +
-                "                 U _OBJC_CLASS_$_EAGLContext\n";
             var symbols = NativeSymbolProbe.ParseNmUndefinedSymbols(output);
-            Assert.Contains("_CVPixelBufferGetWidth", symbols);
-            Assert.Contains("_OBJC_CLASS_$_EAGLContext", symbols);
-        }
 
-        [Fact]
-        public void ParseNmUndefinedSymbols_Dedups()
-        {
-            // A symbol can be undefined across many member objects — report it once.
-            var output = "_CVPixelBufferCreate\n_CVPixelBufferCreate\n_CVPixelBufferCreate\n";
-            var symbols = NativeSymbolProbe.ParseNmUndefinedSymbols(output);
-            Assert.Single(symbols);
-            Assert.Equal("_CVPixelBufferCreate", symbols[0]);
+            Assert.Equal(new[]
+            {
+                "_fixture_create", "_fixture_update", "__ZN7Fixture4callEi",
+                "_OBJC_CLASS_$_FixtureType", "_fixture_release",
+            }, symbols);
         }
 
         [Fact]

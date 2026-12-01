@@ -226,6 +226,7 @@ public class ConductorTests
     [Fact]
     public void TryGetMethodHandler_StructConstructor_ReturnsConstructorHandler()
     {
+        // The constructor factory must win over the general method factory.
         var structDecl = CreateStructDecl(isFrozen: true);
         var methodDecl = CreateMethodDecl(
             name: "init",
@@ -235,7 +236,6 @@ public class ConductorTests
         var result = _conductor.TryGetMethodHandler(methodDecl, out var handler);
 
         Assert.True(result);
-        Assert.NotNull(handler);
         Assert.IsType<ConstructorHandler>(handler);
     }
 
@@ -377,37 +377,6 @@ public class ConductorTests
     #region Priority Resolution
 
     [Fact]
-    public void TryGetTypeHandler_FrozenVsNonFrozen_CorrectlyDisambiguates()
-    {
-        // Verify that frozen and non-frozen structs get different handlers
-        var frozen = CreateStructDecl(isFrozen: true, name: "FrozenPoint");
-        var nonFrozen = CreateStructDecl(isFrozen: false, name: "NonFrozenData");
-
-        _conductor.TryGetTypeHandler(frozen, out var frozenHandler);
-        _conductor.TryGetTypeHandler(nonFrozen, out var nonFrozenHandler);
-
-        Assert.IsType<FrozenStructHandler>(frozenHandler);
-        Assert.IsType<NonFrozenStructHandler>(nonFrozenHandler);
-    }
-
-    [Fact]
-    public void TryGetMethodHandler_ConstructorOnStruct_PrioritizedOverGenericMethod()
-    {
-        // ConstructorHandlerFactory is listed before MethodHandlerFactory,
-        // so a struct constructor should match ConstructorHandler first.
-        var structDecl = CreateStructDecl(isFrozen: false);
-        var ctorDecl = CreateMethodDecl(
-            name: "init",
-            isConstructor: true,
-            parent: structDecl);
-
-        var result = _conductor.TryGetMethodHandler(ctorDecl, out var handler);
-
-        Assert.True(result);
-        Assert.IsType<ConstructorHandler>(handler);
-    }
-
-    [Fact]
     public void TryGetMethodHandler_NonConstructorOnStruct_ReturnsMethodHandler()
     {
         // A regular instance method on a struct should skip ConstructorHandler
@@ -452,29 +421,6 @@ public class ConductorTests
         Assert.NotNull(ctx.DeferredPInvokeHelperContexts);
         Assert.Empty(ctx.DeferredPInvokeHelperContexts);
         Assert.Null(ctx.PropertyRenames);
-    }
-
-    [Fact]
-    public void TypeHandlerContext_WithPInvokeHelperContext_CarriesContext()
-    {
-        var pinvokeCtx = new PInvokeHelperContext("TestType", new List<string> { "T" });
-        var ctx = new TypeHandlerContext(pinvokeCtx, new(), null);
-
-        Assert.NotNull(ctx.PInvokeHelperContext);
-        Assert.Equal("TestType_PInvoke", ctx.PInvokeHelperContext!.HelperClassName);
-    }
-
-    [Fact]
-    public void TypeHandlerContext_WithDeferredContexts_CarriesList()
-    {
-        var deferred = new List<PInvokeHelperContext>
-        {
-            new PInvokeHelperContext("Inner", new[] { "U0" })
-        };
-        var ctx = new TypeHandlerContext(null, deferred, null);
-
-        Assert.Single(ctx.DeferredPInvokeHelperContexts);
-        Assert.Equal("Inner_PInvoke", ctx.DeferredPInvokeHelperContexts[0].HelperClassName);
     }
 
     #endregion

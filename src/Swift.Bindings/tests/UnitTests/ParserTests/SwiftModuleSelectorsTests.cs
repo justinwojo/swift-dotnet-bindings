@@ -37,6 +37,11 @@ public class SwiftModuleSelectorsTests
     // The last dot of a custom dot operator is part of the operator.
     [InlineData("1 .+. Swift::Int.max", "1 .+. Swift.Int.max")]
     [InlineData("Swift::Int/* a. */.Swift::max", "Swift.Int/* a. */.max")]
+    [InlineData("@available(*, message: \"Kit::A\") extension Kit::B : Kit::C {}",
+                "@available(*, message: \"Kit::A\") extension Kit.B : Kit.C {}")]
+    [InlineData("/* a /* b */ c */ extension Kit::B {}", "/* a /* b */ c */ extension Kit.B {}")]
+    [InlineData("let s = #\"Kit::A\"# ; extension Kit::B {}", "let s = #\"Kit::A\"# ; extension Kit.B {}")]
+    [InlineData("#if compiler(>=5.3)\nextension Kit::B {}\n#endif", "#if compiler(>=5.3)\nextension Kit.B {}\n#endif")]
     public void ToDotted_RendersSelectorsAsDots(string interfaceText, string expected)
         => Assert.Equal(expected, SwiftModuleSelectors.ToDotted(interfaceText));
 
@@ -68,18 +73,4 @@ public class SwiftModuleSelectorsTests
         var text = "extension AppIntents.EntityIdentifier : AppIntents._IntentValue {\n}\n";
         Assert.Same(text, SwiftModuleSelectors.ToDotted(text));
     }
-
-    [Fact]
-    public void ToDotted_TextAfterALiteral_IsStillRendered()
-    {
-        var text = "@available(*, message: \"Kit::A\") extension Kit::B : Kit::C {}";
-        Assert.Equal("@available(*, message: \"Kit::A\") extension Kit.B : Kit.C {}", SwiftModuleSelectors.ToDotted(text));
-    }
-
-    [Theory]
-    [InlineData("/* a /* b */ c */ extension Kit::B {}", "/* a /* b */ c */ extension Kit.B {}")]
-    [InlineData("let s = #\"Kit::A\"# ; extension Kit::B {}", "let s = #\"Kit::A\"# ; extension Kit.B {}")]
-    [InlineData("#if compiler(>=5.3)\nextension Kit::B {}\n#endif", "#if compiler(>=5.3)\nextension Kit.B {}\n#endif")]
-    public void ToDotted_TextAfterANestedCommentOrRawString_IsStillRendered(string interfaceText, string expected)
-        => Assert.Equal(expected, SwiftModuleSelectors.ToDotted(interfaceText));
 }

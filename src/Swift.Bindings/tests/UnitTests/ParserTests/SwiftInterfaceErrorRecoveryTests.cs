@@ -28,15 +28,17 @@ public class SwiftInterfaceErrorRecoveryTests
         Assert.Empty(logger.Messages);
     }
 
-    [Fact]
-    public void TryParseSwiftInterface_ThrowingParser_ReturnsFallback()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TryParseSwiftInterface_ThrowingParser_ReturnsFallback(bool nullReference)
     {
         var logger = new CapturingLogger();
         int failures = 0;
 
         var result = BindingsGenerator.TryParseSwiftInterface(
             "broken parser",
-            () => throw new InvalidOperationException("parse failed"),
+            () => throw (nullReference ? (Exception)new NullReferenceException() : new InvalidOperationException("parse failed")),
             () => new HashSet<string>(),
             logger, ref failures);
 
@@ -64,26 +66,6 @@ public class SwiftInterfaceErrorRecoveryTests
             logger, ref failures);
 
         Assert.Equal(2, failures);
-    }
-
-    [Fact]
-    public void TryParseSwiftInterface_NullReferenceException_RecoveredGracefully()
-    {
-        var logger = new CapturingLogger();
-        int failures = 0;
-
-        var result = BindingsGenerator.TryParseSwiftInterface(
-            "null ref test",
-            () =>
-            {
-                string? s = null;
-                return new HashSet<string> { s!.Length.ToString() }; // throws NullReferenceException
-            },
-            () => new HashSet<string>(),
-            logger, ref failures);
-
-        Assert.Empty(result);
-        Assert.Equal(1, failures);
     }
 
     [Fact]

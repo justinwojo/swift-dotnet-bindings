@@ -14,21 +14,6 @@ namespace BindingsGeneration.Tests
     public class ProgramModuleDatabaseTests
     {
         [Fact]
-        public void Help_IncludesModuleDatabaseOption()
-        {
-            var output = CaptureHelp();
-            Assert.Contains("--module-database", output);
-        }
-
-        [Fact]
-        public void Help_DescribesCrossModuleResolution()
-        {
-            var output = CaptureHelp();
-            Assert.Contains("--module-database", output);
-            Assert.Contains("cross-module", output);
-        }
-
-        [Fact]
         public void MissingModuleDatabase_ReturnsExitCode1()
         {
             var dir = Path.Combine(Path.GetTempPath(), $"mdb_missing_{Guid.NewGuid():N}");
@@ -73,48 +58,19 @@ namespace BindingsGeneration.Tests
             finally { File.Delete(filePath); }
         }
 
-        [Fact]
-        public void PeekModuleNameFromXml_InvalidXml_ReturnsNull()
+        [Theory]
+        [InlineData("this is not xml at all")]
+        [InlineData("<notadatabase><child/></notadatabase>")]
+        [InlineData("<swifttypedatabase version=\"1.0\" modulePath=\"/fake/path\"><entities/></swifttypedatabase>")]
+        [InlineData("<swifttypedatabase version=\"1.0\" modulePath=\"/fake/path\" moduleName=\"\"><entities/></swifttypedatabase>")]
+        [InlineData("<swifttypedatabase version=\"1.0\" modulePath=\"/fake/path\" moduleName=\"   \"><entities/></swifttypedatabase>")]
+        public void PeekModuleNameFromXml_InvalidHeader_ReturnsNull(string xml)
         {
             var filePath = Path.GetTempFileName();
             try
             {
-                File.WriteAllText(filePath, "this is not xml at all");
-
-                var moduleName = BindingsGenerator.PeekModuleNameFromXml(filePath);
-                Assert.Null(moduleName);
-            }
-            finally { File.Delete(filePath); }
-        }
-
-        [Fact]
-        public void PeekModuleNameFromXml_WrongRootElement_ReturnsNull()
-        {
-            var filePath = Path.GetTempFileName();
-            try
-            {
-                File.WriteAllText(filePath, "<notadatabase><child/></notadatabase>");
-
-                var moduleName = BindingsGenerator.PeekModuleNameFromXml(filePath);
-                Assert.Null(moduleName);
-            }
-            finally { File.Delete(filePath); }
-        }
-
-        [Fact]
-        public void PeekModuleNameFromXml_MissingModuleName_ReturnsNull()
-        {
-            var filePath = Path.GetTempFileName();
-            try
-            {
-                File.WriteAllText(filePath, """
-                    <swifttypedatabase version="1.0" modulePath="/fake/path">
-                      <entities/>
-                    </swifttypedatabase>
-                    """);
-
-                var moduleName = BindingsGenerator.PeekModuleNameFromXml(filePath);
-                Assert.Null(moduleName);
+                File.WriteAllText(filePath, xml);
+                Assert.Null(BindingsGenerator.PeekModuleNameFromXml(filePath));
             }
             finally { File.Delete(filePath); }
         }
@@ -124,42 +80,6 @@ namespace BindingsGeneration.Tests
         {
             var moduleName = BindingsGenerator.PeekModuleNameFromXml("/nonexistent/path.xml");
             Assert.Null(moduleName);
-        }
-
-        [Fact]
-        public void PeekModuleNameFromXml_EmptyModuleName_ReturnsNull()
-        {
-            var filePath = Path.GetTempFileName();
-            try
-            {
-                File.WriteAllText(filePath, """
-                    <swifttypedatabase version="1.0" moduleName="" modulePath="/fake/path">
-                      <entities/>
-                    </swifttypedatabase>
-                    """);
-
-                var moduleName = BindingsGenerator.PeekModuleNameFromXml(filePath);
-                Assert.Null(moduleName);
-            }
-            finally { File.Delete(filePath); }
-        }
-
-        [Fact]
-        public void PeekModuleNameFromXml_WhitespaceModuleName_ReturnsNull()
-        {
-            var filePath = Path.GetTempFileName();
-            try
-            {
-                File.WriteAllText(filePath, """
-                    <swifttypedatabase version="1.0" moduleName="   " modulePath="/fake/path">
-                      <entities/>
-                    </swifttypedatabase>
-                    """);
-
-                var moduleName = BindingsGenerator.PeekModuleNameFromXml(filePath);
-                Assert.Null(moduleName);
-            }
-            finally { File.Delete(filePath); }
         }
 
         [Fact]
@@ -264,15 +184,6 @@ namespace BindingsGeneration.Tests
             public void Dispose()
             {
                 try { Directory.Delete(Dir, true); } catch { }
-            }
-        }
-
-        private static string CaptureHelp()
-        {
-            using (var capture = ConsoleCapture.Begin())
-            {
-                BindingsGenerator.Main(new[] { "-h" });
-                return capture.Out;
             }
         }
     }

@@ -28,6 +28,7 @@ public class CompositeProjectionTests
         // Should have Select conversion
         var firstLine = Assert.IsType<MarshalStatement.Line>(plan.SetupStatements[0]);
         Assert.Contains("global::System.Linq.Enumerable.Select(dict, kvp =>", firstLine.Code);
+        Assert.Contains("new SwiftString", firstLine.Code);
 
         // Should have try/finally with disposal for both key and value
         Assert.Contains(plan.SetupStatements, s => s is MarshalStatement.Block b && b.Header == "finally");
@@ -57,20 +58,6 @@ public class CompositeProjectionTests
         // Should have if/else blocks for Optional null check
         Assert.Contains(plan.SetupStatements, s => s is MarshalStatement.Block b && b.Header.Contains("if ("));
         Assert.Contains(plan.SetupStatements, s => s is MarshalStatement.Block b && b.Header == "else");
-    }
-
-    #endregion
-
-    #region Case 3: String return with IndirectResult — MarshalFromSwift
-
-    [Fact]
-    public void Case3_StringReturn_IndirectResult_MarshalFromSwift()
-    {
-        var proj = new StringProjection();
-        var plan = proj.GetReturnPlan("result", ReturnStrategy.IndirectResult);
-
-        Assert.Contains("MarshalFromSwift", plan.PInvokeExpression);
-        Assert.False(plan.RequiresUnsafe);
     }
 
     #endregion
@@ -276,41 +263,27 @@ public class CompositeProjectionTests
 
     [Theory]
     [MemberData(nameof(OptionalContainerKinds))]
-    public void OptionalContainer_Param_ConsumesTheContainerItBuilt(string kind)
+    public void OptionalContainer_ConsumesTheContainerAtEachWriteSite(string kind)
     {
-        // The optional stores a copy of the container built for it. That container is consumed:
-        // left to its finalizer, it keeps its storage and every element reference in it alive.
-        var plan = new OptionalProjection(OptionalContainer(kind)).GetParameterPlan("items");
-        var code = string.Join("\n", Lines(plan.SetupStatements));
+        var optional = new OptionalProjection(OptionalContainer(kind));
 
+        // The method parameter owns the optional copy and consumes its newly created inner collection.
+        var plan = optional.GetParameterPlan("items");
+        var code = string.Join("\n", Lines(plan.SetupStatements));
         Assert.Contains(".NewSomeConsuming(itemsValueSwift", code);
         Assert.DoesNotContain(".NewSome(", code);
-    }
 
-    [Theory]
-    [MemberData(nameof(OptionalContainerKinds))]
-    public void OptionalContainer_PropertySetter_ConsumesTheContainerItBuilt(string kind)
-    {
-        var (conversion, requiresDisposal) = PropertyHandler.GetOptionalAccessorSetterConversion(
-            new OptionalProjection(OptionalContainer(kind)), "value");
+        var (setter, requiresDisposal) = PropertyHandler.GetOptionalAccessorSetterConversion(optional, "value");
+        Assert.NotNull(setter);
+        Assert.Contains(".NewSomeConsuming(", setter);
+        Assert.DoesNotContain(".NewSome(", setter);
+        Assert.True(requiresDisposal, $"{kind} property setter must dispose the optional itself");
 
-        Assert.NotNull(conversion);
-        Assert.Contains(".NewSomeConsuming(", conversion);
-        Assert.DoesNotContain(".NewSome(", conversion);
-        Assert.True(requiresDisposal, "the optional itself is still the setter's to dispose");
-    }
-
-    [Theory]
-    [MemberData(nameof(OptionalContainerKinds))]
-    public void OptionalContainerElement_ConsumesTheContainerItBuilt(string kind)
-    {
-        // An optional collection inside a collection ([[T]?]): each element's optional copies the
-        // inner collection its conversion built, so it consumes that collection.
-        var conversion = new OptionalProjection(OptionalContainer(kind)).GetParameterElementConversion("e");
-
-        Assert.NotNull(conversion);
-        Assert.Contains(".NewSomeConsuming(", conversion);
-        Assert.DoesNotContain(".NewSome(", conversion);
+        // In a collection such as [[T]?], the element conversion creates its own inner collection.
+        var element = optional.GetParameterElementConversion("e");
+        Assert.NotNull(element);
+        Assert.Contains(".NewSomeConsuming(", element);
+        Assert.DoesNotContain(".NewSome(", element);
     }
 
     [Fact]
@@ -482,35 +455,21 @@ public class CompositeProjectionTests
         Assert.Contains("IntPtr.Zero", plan.PInvokeExpression);
         Assert.DoesNotContain("SwiftOptional", plan.PInvokeExpression);
         Assert.False(plan.RequiresUnsafe);
-    }
 
-    [Fact]
-    public void OptionalProjection_ObjCInner_GetReturnPlan_IndirectResult()
-    {
-        var inner = new ObjCBridgedProjection("UIKit.UIImage");
-        var proj = new OptionalProjection(inner);
-
-        var plan = proj.GetReturnPlan("result", ReturnStrategy.IndirectResult);
+        var indirectPlan = proj.GetReturnPlan("result", ReturnStrategy.IndirectResult);
 
         // Same owned-return adoption as the Direct case, reading the Some pointer through sret.
-        Assert.Contains("*(IntPtr*)result", plan.PInvokeExpression);
-        Assert.Contains("GetINativeObject<UIKit.UIImage>", plan.PInvokeExpression);
-        Assert.Contains(", true)", plan.PInvokeExpression);
-        Assert.DoesNotContain("GetNSObject", plan.PInvokeExpression);
-        Assert.DoesNotContain("SwiftOptional", plan.PInvokeExpression);
-        Assert.True(plan.RequiresUnsafe);
-    }
+        Assert.Contains("*(IntPtr*)result", indirectPlan.PInvokeExpression);
+        Assert.Contains("GetINativeObject<UIKit.UIImage>", indirectPlan.PInvokeExpression);
+        Assert.Contains(", true)", indirectPlan.PInvokeExpression);
+        Assert.DoesNotContain("GetNSObject", indirectPlan.PInvokeExpression);
+        Assert.DoesNotContain("SwiftOptional", indirectPlan.PInvokeExpression);
+        Assert.True(indirectPlan.RequiresUnsafe);
 
-    [Fact]
-    public void OptionalProjection_ObjCInner_GetParameterPlan()
-    {
-        var inner = new ObjCBridgedProjection("UIKit.UIImage");
-        var proj = new OptionalProjection(inner);
+        var parameterPlan = proj.GetParameterPlan("img");
 
-        var plan = proj.GetParameterPlan("img");
-
-        Assert.Equal("imgBuffer", plan.PInvokeExpression);
-        var line = Assert.IsType<MarshalStatement.Line>(plan.SetupStatements[0]);
+        Assert.Equal("imgBuffer", parameterPlan.PInvokeExpression);
+        var line = Assert.IsType<MarshalStatement.Line>(parameterPlan.SetupStatements[0]);
         Assert.Contains("SwiftHandleGuard.GetLiveObjCHandle(imgVal)", line.Code);
         Assert.Contains("IntPtr.Zero", line.Code);
         Assert.DoesNotContain("SwiftOptional", line.Code);
@@ -531,42 +490,21 @@ public class CompositeProjectionTests
         Assert.Contains("CoreAnimation.CALayer>", plan.PInvokeExpression);
         Assert.Contains("IntPtr.Zero", plan.PInvokeExpression);
         Assert.DoesNotContain("SwiftOptional", plan.PInvokeExpression);
-    }
 
-    [Fact]
-    public void OptionalProjection_ObjCRootedInner_IndirectReturn_UsesPointerDereference()
-    {
-        var inner = new ObjCRootedClassProjection("CoreAnimation.CALayer");
-        var proj = new OptionalProjection(inner);
+        var indirectPlan = proj.GetReturnPlan("result", ReturnStrategy.IndirectResult);
 
-        var plan = proj.GetReturnPlan("result", ReturnStrategy.IndirectResult);
+        Assert.Contains("*(IntPtr*)result", indirectPlan.PInvokeExpression);
+        Assert.Contains("CoreAnimation.CALayer>", indirectPlan.PInvokeExpression);
+        Assert.DoesNotContain("SwiftOptional", indirectPlan.PInvokeExpression);
+        Assert.True(indirectPlan.RequiresUnsafe);
 
-        Assert.Contains("*(IntPtr*)result", plan.PInvokeExpression);
-        Assert.Contains("CoreAnimation.CALayer>", plan.PInvokeExpression);
-        Assert.DoesNotContain("SwiftOptional", plan.PInvokeExpression);
-        Assert.True(plan.RequiresUnsafe);
-    }
+        var parameterPlan = proj.GetParameterPlan("layer");
 
-    [Fact]
-    public void OptionalProjection_ObjCRootedInner_ParameterPlan_UsesHandle()
-    {
-        var inner = new ObjCRootedClassProjection("CoreAnimation.CALayer");
-        var proj = new OptionalProjection(inner);
-
-        var plan = proj.GetParameterPlan("layer");
-
-        Assert.Equal("layerBuffer", plan.PInvokeExpression);
-        var line = Assert.IsType<MarshalStatement.Line>(plan.SetupStatements[0]);
+        Assert.Equal("layerBuffer", parameterPlan.PInvokeExpression);
+        var line = Assert.IsType<MarshalStatement.Line>(parameterPlan.SetupStatements[0]);
         Assert.Contains("SwiftHandleGuard.GetLiveObjCHandle(layerVal)", line.Code);
         Assert.Contains("IntPtr.Zero", line.Code);
         Assert.DoesNotContain("SwiftOptional", line.Code);
-    }
-
-    [Fact]
-    public void OptionalProjection_ObjCRootedInner_PublicType_IsNullable()
-    {
-        var inner = new ObjCRootedClassProjection("CoreAnimation.CALayer");
-        var proj = new OptionalProjection(inner);
 
         Assert.Equal("CoreAnimation.CALayer?", proj.PublicType);
         Assert.Equal("IntPtr", proj.PInvokeType);

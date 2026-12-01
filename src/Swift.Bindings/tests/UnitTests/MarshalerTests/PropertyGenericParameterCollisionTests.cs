@@ -15,9 +15,9 @@ public class PropertyGenericParameterCollisionTests
 {
     private static StructDecl GenericStruct(string name, params string[] typeParameters)
     {
-        var parameters = new List<GenericArgumentDecl>();
-        for (int i = 0; i < typeParameters.Length; i++)
-            parameters.Add(new GenericArgumentDecl($"τ_0_{i}", typeParameters[i], new List<GenericParameterConformance>(), new List<GenericParameterConformance>()));
+        var parameters = typeParameters.Select((parameter, index) =>
+            new GenericArgumentDecl($"τ_0_{index}", parameter, [], [])).ToList();
+
         return new StructDecl
         {
             Name = name,

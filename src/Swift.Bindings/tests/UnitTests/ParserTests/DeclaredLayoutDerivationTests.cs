@@ -107,8 +107,7 @@ public class DeclaredLayoutDerivationTests
         // `@_alignment(N)` raises a struct's alignment above what its fields require. The ABI
         // descriptor records only that the attribute is present, never N, so a field walk would
         // under-state the width. Declining is the only sound answer.
-        var leaf = CreateStructDecl("AlignedLeaf", Spec("AlignedLeaf"), ("a", Int64Spec));
-        leaf.HasCustomAlignment = true;
+        var leaf = CreateAlignedLeaf();
 
         var record = Derive(leaf, "TestModule.AlignedLeaf");
 
@@ -121,8 +120,7 @@ public class DeclaredLayoutDerivationTests
     {
         // Indeterminacy has to propagate: a host that embeds a struct of unknown alignment knows
         // neither the padding before that field nor its own total width.
-        var leaf = CreateStructDecl("AlignedLeaf", Spec("AlignedLeaf"), ("a", Int64Spec));
-        leaf.HasCustomAlignment = true;
+        var leaf = CreateAlignedLeaf();
         var host = CreateStructDecl("Host", Spec("Host"), ("leaf", Spec("AlignedLeaf")), ("tail", Int32Spec));
 
         var records = DeriveAll(("TestModule.AlignedLeaf", leaf), ("TestModule.Host", host));
@@ -139,8 +137,7 @@ public class DeclaredLayoutDerivationTests
         // placed at an offset the Buffer's pointer words can't express. Swift takes a struct's
         // alignment as the maximum of its fields', so the flag has to travel outward: a container of
         // an over-aligned type is itself over-aligned, whatever its own attributes say.
-        var leaf = CreateStructDecl("AlignedLeaf", Spec("AlignedLeaf"), ("a", Int64Spec));
-        leaf.HasCustomAlignment = true;
+        var leaf = CreateAlignedLeaf();
         var host = CreateStructDecl("Host", Spec("Host"), ("leaf", Spec("AlignedLeaf")), ("tail", Int32Spec));
         var plain = CreateStructDecl("Plain", Spec("Plain"), ("a", Int64Spec));
 
@@ -157,10 +154,9 @@ public class DeclaredLayoutDerivationTests
     {
         // `Optional<T>` stores T inline, so an over-aligned payload raises the container's alignment
         // exactly as a bare field of that type would.
-        var leaf = CreateStructDecl("AlignedLeaf", Spec("AlignedLeaf"), ("a", Int64Spec));
-        leaf.HasCustomAlignment = true;
+        var leaf = CreateAlignedLeaf();
         var host = CreateStructDecl("Host", Spec("Host"),
-            ("leaf", new NamedTypeSpec("Swift.Optional", Spec("AlignedLeaf"))), ("tail", Int32Spec));
+            ("leaf", Optional(Spec("AlignedLeaf"))), ("tail", Int32Spec));
 
         var records = DeriveAll(("TestModule.AlignedLeaf", leaf), ("TestModule.Host", host));
 
@@ -172,11 +168,9 @@ public class DeclaredLayoutDerivationTests
     {
         // `T??` is still one inline payload, so stopping the walk at the first Optional layer would
         // leave the container unflagged while its alignment is genuinely raised.
-        var leaf = CreateStructDecl("AlignedLeaf", Spec("AlignedLeaf"), ("a", Int64Spec));
-        leaf.HasCustomAlignment = true;
+        var leaf = CreateAlignedLeaf();
         var host = CreateStructDecl("Host", Spec("Host"),
-            ("leaf", new NamedTypeSpec("Swift.Optional",
-                new NamedTypeSpec("Swift.Optional", Spec("AlignedLeaf")))), ("tail", Int32Spec));
+            ("leaf", Optional(Optional(Spec("AlignedLeaf")))), ("tail", Int32Spec));
 
         var records = DeriveAll(("TestModule.AlignedLeaf", leaf), ("TestModule.Host", host));
 
@@ -188,8 +182,7 @@ public class DeclaredLayoutDerivationTests
     {
         // A tuple stores its elements inline and takes the maximum of their alignments, so an
         // over-aligned element raises the container just as a bare field of that type would.
-        var leaf = CreateStructDecl("AlignedLeaf", Spec("AlignedLeaf"), ("a", Int64Spec));
-        leaf.HasCustomAlignment = true;
+        var leaf = CreateAlignedLeaf();
         var tuple = new TupleTypeSpec();
         tuple.Elements.Add(Spec("AlignedLeaf"));
         tuple.Elements.Add(Int32Spec);
@@ -223,8 +216,7 @@ public class DeclaredLayoutDerivationTests
         // container declared BEFORE its leaf sees no record at all unless the property walk registers
         // every inline-stored type up front — and a tuple property is exactly the shape the walk used
         // to drop whole.
-        var leaf = CreateStructDecl("AlignedLeaf", Spec("AlignedLeaf"), ("a", Int64Spec));
-        leaf.HasCustomAlignment = true;
+        var leaf = CreateAlignedLeaf();
         var tuple = new TupleTypeSpec();
         tuple.Elements.Add(Spec("AlignedLeaf"));
         tuple.Elements.Add(Int32Spec);
@@ -240,11 +232,9 @@ public class DeclaredLayoutDerivationTests
     {
         // Same order independence for the Optional chain: `Leaf??` hides the leaf two generic layers
         // deep behind `Swift.Optional`, so only a recursive pre-walk reaches it.
-        var leaf = CreateStructDecl("AlignedLeaf", Spec("AlignedLeaf"), ("a", Int64Spec));
-        leaf.HasCustomAlignment = true;
+        var leaf = CreateAlignedLeaf();
         var host = CreateStructDecl("Host", Spec("Host"),
-            ("leaf", new NamedTypeSpec("Swift.Optional",
-                new NamedTypeSpec("Swift.Optional", Spec("AlignedLeaf")))), ("tail", Int32Spec));
+            ("leaf", Optional(Optional(Spec("AlignedLeaf")))), ("tail", Int32Spec));
 
         var records = DeriveAll(("TestModule.Host", host), ("TestModule.AlignedLeaf", leaf));
 
@@ -258,8 +248,7 @@ public class DeclaredLayoutDerivationTests
         // descriptor spells `@_alignment(N)` out only on the type that declares it — the wrapping
         // enum looks unannotated. Reading only the enum's own attribute leaves a 16-aligned enum
         // claiming pointer alignment, and a measured size then places it at the wrong offset.
-        var leaf = CreateStructDecl("AlignedLeaf", Spec("AlignedLeaf"), ("a", Int64Spec));
-        leaf.HasCustomAlignment = true;
+        var leaf = CreateAlignedLeaf();
         var payloadEnum = CreateEnumDecl("Wrapper", rawValueTypeName: null, caseNames: ["a"]);
         payloadEnum.Cases[0].AssociatedValues.Add(Spec("AlignedLeaf"));
 
@@ -273,8 +262,7 @@ public class DeclaredLayoutDerivationTests
     {
         // Two hops — leaf → enum → struct — with every type declared before the type it depends on,
         // so the flag survives only if each registration pre-walks what it stores inline.
-        var leaf = CreateStructDecl("AlignedLeaf", Spec("AlignedLeaf"), ("a", Int64Spec));
-        leaf.HasCustomAlignment = true;
+        var leaf = CreateAlignedLeaf();
         var payloadEnum = CreateEnumDecl("Wrapper", rawValueTypeName: null, caseNames: ["a"]);
         payloadEnum.Cases[0].AssociatedValues.Add(Spec("AlignedLeaf"));
         var host = CreateStructDecl("Host", Spec("Host"), ("wrapped", Spec("Wrapper")), ("tail", Int32Spec));
@@ -295,8 +283,7 @@ public class DeclaredLayoutDerivationTests
         // type database leaves whichever was visited first unpoisoned for good — and a record that
         // later gains a measured size would then be trusted at the wrong alignment. Both reach the
         // over-aligned leaf, so both carry the flag either way round.
-        var leaf = CreateStructDecl("AlignedLeaf", Spec("AlignedLeaf"), ("a", Int64Spec));
-        leaf.HasCustomAlignment = true;
+        var leaf = CreateAlignedLeaf();
         var a = CreateEnumDecl("A", rawValueTypeName: null, caseNames: ["recurse", "leaf"]);
         a.Cases[0].AssociatedValues.Add(Spec("B"));
         a.Cases[1].AssociatedValues.Add(Spec("AlignedLeaf"));
@@ -338,8 +325,7 @@ public class DeclaredLayoutDerivationTests
         // `T` — a walk that reads the declaration alone answers from the unbound parameter and never
         // reaches the leaf, so the specialization looks ordinarily aligned while Swift aligns it to
         // the leaf's width.
-        var leaf = CreateStructDecl("AlignedLeaf", Spec("AlignedLeaf"), ("a", Int64Spec));
-        leaf.HasCustomAlignment = true;
+        var leaf = CreateAlignedLeaf();
         var box = CreateStructDecl("Box", Spec("Box"), ("value", new NamedTypeSpec("T")));
         var host = CreateStructDecl("Host", Spec("Host"),
             ("boxed", new NamedTypeSpec("TestModule.Box", Spec("AlignedLeaf"))), ("tail", Int32Spec));
@@ -372,8 +358,7 @@ public class DeclaredLayoutDerivationTests
         // Generic arguments hang off each segment of a nested name, so `Outer<PlainLeaf>.Inner<AlignedLeaf>`
         // carries one argument on the outer segment and the over-aligned one on the inner. Reading only
         // the outermost segment's arguments finds the plain leaf and stops.
-        var leaf = CreateStructDecl("AlignedLeaf", Spec("AlignedLeaf"), ("a", Int64Spec));
-        leaf.HasCustomAlignment = true;
+        var leaf = CreateAlignedLeaf();
         var plain = CreateStructDecl("PlainLeaf", Spec("PlainLeaf"), ("a", Int64Spec));
         var inner = CreateStructDecl("Inner", new NamedTypeSpec("TestModule.Outer.Inner"), ("a", Int64Spec));
         var nested = new NamedTypeSpec("TestModule.Outer", Spec("PlainLeaf"))
@@ -647,6 +632,11 @@ public class DeclaredLayoutDerivationTests
 
     // -- helpers ------------------------------------------------------------------------------
 
+    private static StructDecl CreateAlignedLeaf()
+        => CreateStructDecl("AlignedLeaf", Spec("AlignedLeaf"), ("a", Int64Spec)) with { HasCustomAlignment = true };
+
+    private static NamedTypeSpec Optional(TypeSpec payload) => new("Swift.Optional", payload);
+
     private static NamedTypeSpec Int32Spec => new("Swift.Int32");
 
     private static NamedTypeSpec Int64Spec => new("Swift.Int64");
@@ -662,23 +652,10 @@ public class DeclaredLayoutDerivationTests
     /// </summary>
     private static Dictionary<string, TypeRecord> DeriveAll(params (string name, TypeDecl decl)[] decls)
     {
-        var typeDecls = new Dictionary<NamedTypeSpec, TypeDecl>();
-        foreach (var (name, decl) in decls)
-            typeDecls[new NamedTypeSpec(name)] = decl;
-
         var typeDatabase = new TypeDatabase();
         SeedPrimitives(typeDatabase);
 
-        var processor = new ModuleProcessor(
-            "TestModule",
-            "/tmp/TestModule.dylib",
-            "TestModule",
-            typeDecls,
-            typeDatabase,
-            NullLogger.Instance);
-
-        var result = processor.FinalizeTypeProcessingAndCreateModuleDatabase();
-        typeDatabase.AddModuleDatabase(result.ModuleDatabase);
+        typeDatabase.AddModuleDatabase(Process(typeDatabase, decls));
 
         var records = new Dictionary<string, TypeRecord>();
         foreach (var (name, _) in decls)
@@ -703,10 +680,6 @@ public class DeclaredLayoutDerivationTests
     private static TypeRecord DeriveOne(
         string queriedName, string? extendedForeignModule, params (string name, TypeDecl decl)[] decls)
     {
-        var typeDecls = new Dictionary<NamedTypeSpec, TypeDecl>();
-        foreach (var (name, decl) in decls)
-            typeDecls[new NamedTypeSpec(name)] = decl;
-
         var typeDatabase = new TypeDatabase();
         SeedPrimitives(typeDatabase);
 
@@ -714,18 +687,10 @@ public class DeclaredLayoutDerivationTests
             typeDatabase.AddModuleDatabase(
                 new ModuleTypeDatabase(extendedForeignModule, $"/fake/{extendedForeignModule}.dylib"));
 
-        var processor = new ModuleProcessor(
-            "TestModule",
-            "/tmp/TestModule.dylib",
-            "TestModule",
-            typeDecls,
-            typeDatabase,
-            NullLogger.Instance);
-
-        var result = processor.FinalizeTypeProcessingAndCreateModuleDatabase();
+        var module = Process(typeDatabase, decls);
 
         Assert.True(
-            result.ModuleDatabase.TryGetTypeRecord(
+            module.TryGetTypeRecord(
                 SwiftTypeName.FromModuleQualifiedName(queriedName), out var record),
             $"Expected a registered type record for '{queriedName}'.");
         return record!;
@@ -740,12 +705,6 @@ public class DeclaredLayoutDerivationTests
     private static TypeRecord DeriveWithForeignRecord(
         string foreignName, TypeDecl foreignDecl, (string name, TypeDecl decl) queried)
     {
-        var typeDecls = new Dictionary<NamedTypeSpec, TypeDecl>
-        {
-            [new NamedTypeSpec(foreignName)] = foreignDecl,
-            [new NamedTypeSpec(queried.name)] = queried.decl,
-        };
-
         var typeDatabase = new TypeDatabase();
         SeedPrimitives(typeDatabase);
 
@@ -763,21 +722,21 @@ public class DeclaredLayoutDerivationTests
             }),
         ]);
 
-        var processor = new ModuleProcessor(
-            "TestModule",
-            "/tmp/TestModule.dylib",
-            "TestModule",
-            typeDecls,
-            typeDatabase,
-            NullLogger.Instance);
-
-        var result = processor.FinalizeTypeProcessingAndCreateModuleDatabase();
+        var module = Process(typeDatabase, (foreignName, foreignDecl), queried);
 
         Assert.True(
-            result.ModuleDatabase.TryGetTypeRecord(
+            module.TryGetTypeRecord(
                 SwiftTypeName.FromModuleQualifiedName(queried.name), out var record),
             $"Expected a registered type record for '{queried.name}'.");
         return record!;
+    }
+
+    private static ModuleTypeDatabase Process(TypeDatabase database, params (string name, TypeDecl decl)[] declarations)
+    {
+        var typeDecls = declarations.ToDictionary(entry => new NamedTypeSpec(entry.name), entry => entry.decl);
+        var processor = new ModuleProcessor("TestModule", "/tmp/TestModule.dylib", "TestModule",
+            typeDecls, database, NullLogger.Instance);
+        return processor.FinalizeTypeProcessingAndCreateModuleDatabase().ModuleDatabase;
     }
 
     /// <summary>

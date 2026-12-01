@@ -14,18 +14,14 @@ public class SimpleProjectionTests
     #region BlittableProjection
 
     [Fact]
-    public void Blittable_PublicAndPInvokeTypesMatch()
+    public void Blittable_PublicAndPInvokeTypesMatchWithoutAWrapper()
     {
         var proj = new BlittableProjection("Int64");
         Assert.Equal("Int64", proj.PublicType);
         Assert.Equal("Int64", proj.PInvokeType);
-    }
-
-    [Fact]
-    public void Blittable_PInvokeAttribute_IsNull()
-    {
-        var proj = new BlittableProjection("Int64");
         Assert.Null(proj.PInvokeAttribute);
+        Assert.False(proj.RequiresSwiftWrapper);
+        Assert.Null(proj.GetSwiftWrapperCode(new SwiftWrapperContext()));
     }
 
     [Fact]
@@ -48,35 +44,22 @@ public class SimpleProjectionTests
         Assert.Empty(plan.SetupStatements);
     }
 
-    [Fact]
-    public void Blittable_DoesNotRequireSwiftWrapper()
-    {
-        var proj = new BlittableProjection("Int64");
-        Assert.False(proj.RequiresSwiftWrapper);
-        Assert.Null(proj.GetSwiftWrapperCode(new SwiftWrapperContext()));
-    }
-
     #endregion
 
     #region BoolProjection
 
     [Fact]
-    public void Bool_Types()
+    public void Bool_NativeTypeUsesU1WithoutAWrapper()
     {
         var proj = new BoolProjection();
         Assert.Equal("bool", proj.PublicType);
         Assert.Equal("bool", proj.PInvokeType);
-    }
-
-    [Fact]
-    public void Bool_PInvokeAttribute_IsMarshalAs()
-    {
-        var proj = new BoolProjection();
         // Qualified: the attribute is emitted into `namespace <SwiftModule>`, where a bound
         // library's own `MarshalAs`/`UnmanagedType` would otherwise capture it.
         Assert.Equal(
             "[global::System.Runtime.InteropServices.MarshalAs(global::System.Runtime.InteropServices.UnmanagedType.U1)]",
             proj.PInvokeAttribute);
+        Assert.False(proj.RequiresSwiftWrapper);
     }
 
     [Fact]
@@ -96,30 +79,18 @@ public class SimpleProjectionTests
         Assert.Equal("result", plan.PInvokeExpression);
     }
 
-    [Fact]
-    public void Bool_DoesNotRequireSwiftWrapper()
-    {
-        var proj = new BoolProjection();
-        Assert.False(proj.RequiresSwiftWrapper);
-    }
-
     #endregion
 
     #region StringProjection
 
     [Fact]
-    public void String_Types()
+    public void String_UsesSwiftStringWithoutAWrapper()
     {
         var proj = new StringProjection();
         Assert.Equal("string", proj.PublicType);
         Assert.Equal("SwiftString", proj.PInvokeType);
-    }
-
-    [Fact]
-    public void String_PInvokeAttribute_IsNull()
-    {
-        var proj = new StringProjection();
         Assert.Null(proj.PInvokeAttribute);
+        Assert.False(proj.RequiresSwiftWrapper);
     }
 
     [Fact]
@@ -140,15 +111,7 @@ public class SimpleProjectionTests
         Assert.Equal("PayloadBuffer<SwiftString.Buffer>", payloadUsing.Type);
         Assert.Equal("nameDisposable", payloadUsing.Name);
         Assert.Equal("nameSwift.PayloadBuffer", payloadUsing.InitExpression);
-    }
-
-    [Fact]
-    public void String_ParameterPlan_HasUsingDeclaration()
-    {
-        var proj = new StringProjection();
-        var plan = proj.GetParameterPlan("name");
-
-        // PayloadBuffer extraction is now in SetupStatements, not UsingDeclarations
+        // PayloadBuffer extraction lives in SetupStatements.
         Assert.Empty(plan.UsingDeclarations);
     }
 
@@ -169,6 +132,7 @@ public class SimpleProjectionTests
         var proj = new StringProjection();
         var plan = proj.GetReturnPlan("result", ReturnStrategy.IndirectResult);
         Assert.Equal("SwiftString.MarshalFromSwift(result)", plan.PInvokeExpression);
+        Assert.False(plan.RequiresUnsafe);
     }
 
     [Fact]
@@ -179,30 +143,18 @@ public class SimpleProjectionTests
         Assert.Equal("result", plan.PInvokeExpression);
     }
 
-    [Fact]
-    public void String_DoesNotRequireSwiftWrapper()
-    {
-        var proj = new StringProjection();
-        Assert.False(proj.RequiresSwiftWrapper);
-    }
-
     #endregion
 
     #region SimpleEnumProjection
 
     [Fact]
-    public void SimpleEnum_Types()
+    public void SimpleEnum_UsesUnderlyingTypeWithoutAWrapper()
     {
         var proj = new SimpleEnumProjection("Direction", "int");
         Assert.Equal("Direction", proj.PublicType);
         Assert.Equal("int", proj.PInvokeType);
-    }
-
-    [Fact]
-    public void SimpleEnum_PInvokeAttribute_IsNull()
-    {
-        var proj = new SimpleEnumProjection("Direction", "int");
         Assert.Null(proj.PInvokeAttribute);
+        Assert.False(proj.RequiresSwiftWrapper);
     }
 
     [Fact]
@@ -222,30 +174,18 @@ public class SimpleProjectionTests
         Assert.Equal("(Direction)result", plan.PInvokeExpression);
     }
 
-    [Fact]
-    public void SimpleEnum_DoesNotRequireSwiftWrapper()
-    {
-        var proj = new SimpleEnumProjection("Direction", "int");
-        Assert.False(proj.RequiresSwiftWrapper);
-    }
-
     #endregion
 
     #region ObjCBridgedProjection
 
     [Fact]
-    public void ObjCBridged_Types()
+    public void ObjCBridged_UsesHandleWithoutAWrapper()
     {
         var proj = new ObjCBridgedProjection("UIImage");
         Assert.Equal("UIImage", proj.PublicType);
         Assert.Equal("IntPtr", proj.PInvokeType);
-    }
-
-    [Fact]
-    public void ObjCBridged_PInvokeAttribute_IsNull()
-    {
-        var proj = new ObjCBridgedProjection("UIImage");
         Assert.Null(proj.PInvokeAttribute);
+        Assert.False(proj.RequiresSwiftWrapper);
     }
 
     [Fact]
@@ -302,23 +242,17 @@ public class SimpleProjectionTests
         Assert.Equal("Vision.VNBarcodeSymbologyExtensions.GetValue(ObjCRuntime.Runtime.GetINativeObject<Foundation.NSString>(result, true)!)", plan.PInvokeExpression);
     }
 
-    [Fact]
-    public void ObjCBridged_DoesNotRequireSwiftWrapper()
-    {
-        var proj = new ObjCBridgedProjection("UIImage");
-        Assert.False(proj.RequiresSwiftWrapper);
-    }
-
     #endregion
 
     #region DataProjection
 
     [Fact]
-    public void DataProjection_PublicType_IsByteArray()
+    public void DataProjection_UsesByteArrayAndNativeDataWithoutAWrapper()
     {
         var proj = new DataProjection();
         Assert.Equal("byte[]", proj.PublicType);
         Assert.Equal("Swift.Foundation.Data", proj.PInvokeType);
+        Assert.False(proj.RequiresSwiftWrapper);
     }
 
     [Fact]
@@ -359,30 +293,19 @@ public class SimpleProjectionTests
         Assert.False(proj.ElementRequiresDisposal);
     }
 
-    [Fact]
-    public void DataProjection_DoesNotRequireSwiftWrapper()
-    {
-        var proj = new DataProjection();
-        Assert.False(proj.RequiresSwiftWrapper);
-    }
-
     #endregion
 
     #region DateProjection
 
     [Fact]
-    public void DateProjection_Types()
+    public void DateProjection_UsesDoubleWithoutAWrapper()
     {
         var proj = new DateProjection();
         Assert.Equal("System.DateTimeOffset", proj.PublicType);
         Assert.Equal("double", proj.PInvokeType);
-    }
-
-    [Fact]
-    public void DateProjection_PInvokeAttribute_IsNull()
-    {
-        var proj = new DateProjection();
         Assert.Null(proj.PInvokeAttribute);
+        Assert.False(proj.RequiresSwiftWrapper);
+        Assert.Null(proj.GetSwiftWrapperCode(new SwiftWrapperContext()));
     }
 
     [Fact]
@@ -433,24 +356,17 @@ public class SimpleProjectionTests
         Assert.False(proj.ElementRequiresDisposal);
     }
 
-    [Fact]
-    public void DateProjection_DoesNotRequireSwiftWrapper()
-    {
-        var proj = new DateProjection();
-        Assert.False(proj.RequiresSwiftWrapper);
-        Assert.Null(proj.GetSwiftWrapperCode(new SwiftWrapperContext()));
-    }
-
     #endregion
 
     #region NativeRemappedProjection
 
     [Fact]
-    public void NativeRemapped_Frozen_Types()
+    public void NativeRemapped_Frozen_UsesValueWithoutAWrapper()
     {
         var proj = new NativeRemappedProjection("NSUrl", "SwiftURL", isFrozen: true, toConversionMethod: "ToNSUrl");
         Assert.Equal("NSUrl", proj.PublicType);
         Assert.Equal("SwiftURL", proj.PInvokeType);
+        Assert.False(proj.RequiresSwiftWrapper);
     }
 
     [Fact]
@@ -497,30 +413,18 @@ public class SimpleProjectionTests
         Assert.Equal("result.ToNSUrl()", plan.PInvokeExpression);
     }
 
-    [Fact]
-    public void NativeRemapped_DoesNotRequireSwiftWrapper()
-    {
-        var proj = new NativeRemappedProjection("NSUrl", "SwiftURL", isFrozen: true, toConversionMethod: "ToNSUrl");
-        Assert.False(proj.RequiresSwiftWrapper);
-    }
-
     #endregion
 
     #region NonFrozenStructProjection
 
     [Fact]
-    public void NonFrozenStruct_Types()
+    public void NonFrozenStruct_UsesHandleWithoutAWrapper()
     {
         var proj = new NonFrozenStructProjection("MyClass");
         Assert.Equal("MyClass", proj.PublicType);
         Assert.Equal("IntPtr", proj.PInvokeType);
-    }
-
-    [Fact]
-    public void NonFrozenStruct_PInvokeAttribute_IsNull()
-    {
-        var proj = new NonFrozenStructProjection("MyClass");
         Assert.Null(proj.PInvokeAttribute);
+        Assert.False(proj.RequiresSwiftWrapper);
     }
 
     [Fact]
@@ -538,13 +442,6 @@ public class SimpleProjectionTests
         var proj = new NonFrozenStructProjection("MyClass");
         var plan = proj.GetReturnPlan("result", ReturnStrategy.Direct);
         Assert.Equal("SwiftMarshal.MarshalFromSwiftObject<MyClass>(result)", plan.PInvokeExpression);
-    }
-
-    [Fact]
-    public void NonFrozenStruct_DoesNotRequireSwiftWrapper()
-    {
-        var proj = new NonFrozenStructProjection("MyClass");
-        Assert.False(proj.RequiresSwiftWrapper);
     }
 
     #endregion

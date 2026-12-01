@@ -14,38 +14,25 @@ namespace BindingsGeneration.Tests;
 /// </summary>
 public class DependentMemberParserTests
 {
-    [Fact]
-    public void CreateTypeSpec_DependentMember_ProducesAssociatedTypeReferenceSpec()
+    [Theory]
+    [InlineData("τ_0_0.Element", "τ_0_0", "Element")]
+    [InlineData("Self.Iterator", "Self", "Iterator")]
+    public void CreateTypeSpec_DependentMember_ProducesAssociatedTypeReferenceSpec(
+        string printedName, string root, string associatedType)
     {
-        // DependentMember nodes in ABI JSON appear as Kind="TypeNominal", Name="DependentMember"
-        var node = CreateNode(kind: "TypeNominal", name: "DependentMember", printedName: "τ_0_0.Element");
         var parser = CreateMinimalParser();
+        var node = Nominal("DependentMember", printedName);
 
-        var result = parser.CreateTypeSpec(node);
-
-        var assocRef = Assert.IsType<AssociatedTypeReferenceSpec>(result);
-        Assert.Equal("τ_0_0", assocRef.BaseType);
-        Assert.Equal("Element", assocRef.AssociatedTypeName);
-    }
-
-    [Fact]
-    public void CreateTypeSpec_DependentMember_SelfIterator_ProducesCorrectSpec()
-    {
-        var node = CreateNode(kind: "TypeNominal", name: "DependentMember", printedName: "Self.Iterator");
-        var parser = CreateMinimalParser();
-
-        var result = parser.CreateTypeSpec(node);
-
-        var assocRef = Assert.IsType<AssociatedTypeReferenceSpec>(result);
-        Assert.Equal("Self", assocRef.BaseType);
-        Assert.Equal("Iterator", assocRef.AssociatedTypeName);
+        var spec = Assert.IsType<AssociatedTypeReferenceSpec>(parser.CreateTypeSpec(node));
+        Assert.Equal(root, spec.BaseType);
+        Assert.Equal(associatedType, spec.AssociatedTypeName);
     }
 
     [Fact]
     public void CreateTypeSpec_RegularNominal_StillProducesNamedTypeSpec()
     {
         // Regular nominal types should still work as before
-        var node = CreateNode(kind: "TypeNominal", name: "String", printedName: "Swift.String");
+        var node = Nominal("String", "Swift.String");
         var parser = CreateMinimalParser();
 
         var result = parser.CreateTypeSpec(node);
@@ -58,8 +45,7 @@ public class DependentMemberParserTests
     public void CreateTypeSpec_OpaqueTypeArchetype_StillHandled()
     {
         // OpaqueTypeArchetype should still take its dedicated code path
-        var node = CreateNode(kind: "TypeNominal", name: "OpaqueTypeArchetype",
-            printedName: "some TestModule.MyProtocol");
+        var node = Nominal("OpaqueTypeArchetype", "some TestModule.MyProtocol");
         var parser = CreateMinimalParser();
 
         var result = parser.CreateTypeSpec(node);
@@ -76,11 +62,11 @@ public class DependentMemberParserTests
     {
         // The archetype's children name AsyncSequence without its arguments; the printed name is
         // the only place the element and failure types survive.
-        var node = CreateNode(kind: "TypeNominal", name: "OpaqueTypeArchetype", printedName: printedName);
+        var node = Nominal("OpaqueTypeArchetype", printedName);
         node.Children = new[]
         {
-            CreateNode(kind: "TypeNominal", name: "Sendable", printedName: "Swift.Sendable"),
-            CreateNode(kind: "TypeNominal", name: "AsyncSequence", printedName: "_Concurrency.AsyncSequence"),
+            Nominal("Sendable", "Swift.Sendable"),
+            Nominal("AsyncSequence", "_Concurrency.AsyncSequence"),
         };
         var parser = CreateMinimalParser();
 
@@ -97,8 +83,7 @@ public class DependentMemberParserTests
     [Fact]
     public void CreateTypeSpec_OpaqueTypeArchetype_WithoutArguments_RecordsNoConstraint()
     {
-        var node = CreateNode(kind: "TypeNominal", name: "OpaqueTypeArchetype",
-            printedName: "some TestModule.MyProtocol & Swift.Sendable");
+        var node = Nominal("OpaqueTypeArchetype", "some TestModule.MyProtocol & Swift.Sendable");
         var parser = CreateMinimalParser();
 
         var protocolList = Assert.IsType<ProtocolListTypeSpec>(parser.CreateTypeSpec(node));
@@ -110,83 +95,54 @@ public class DependentMemberParserTests
 
     private static SwiftABIParser CreateMinimalParser()
     {
-        // Create a minimal valid ABI JSON for the parser constructor
-        var abiJson = JsonConvert.SerializeObject(new
+        var root = new RootNode
         {
-            ABIRoot = new
+            Kind = "Root",
+            Name = "Root",
+            PrintedName = "Root",
+            Children = [Nominal("TestModule", "TestModule") with
             {
-                Kind = "Root",
-                Name = "Root",
-                PrintedName = "Root",
-                Children = new object[]
-                {
-                    new
-                    {
-                        Kind = "TypeDecl",
-                        DeclKind = "Module",
-                        Name = "TestModule",
-                        MangledName = "",
-                        PrintedName = "TestModule",
-                        ModuleName = "TestModule",
-                        DeclAttributes = new string[0],
-                        @static = false,
-                        IsInternal = false,
-                        GenericSig = "",
-                        sugared_genericSig = "",
-                        throwing = false,
-                        AccessorKind = "",
-                        EnumRawTypeName = "",
-                        paramValueOwnership = "",
-                        hasDefaultArg = false,
-                        Children = new object[0],
-                        Conformances = new object[0],
-                        Accessors = new object[0]
-                    }
-                }
-            }
-        });
+                Kind = "TypeDecl",
+                DeclKind = "Module",
+                ModuleName = "TestModule"
+            }]
+        };
 
         var filePath = Path.GetTempFileName();
-        File.WriteAllText(filePath, abiJson);
-
-        var parser = new SwiftABIParser(
-            filePath,
-            new TypeDatabase(),
-            CreateEmptyDemanglingResults(),
-            NullLogger.Instance,
-            SwiftInterfaceFacts.Empty);
-
-        // Clean up temp file after parser reads it
-        File.Delete(filePath);
-
-        return parser;
-    }
-
-    private static Node CreateNode(string kind, string name, string printedName)
-    {
-        return new Node
+        try
         {
-            Kind = kind,
-            DeclKind = "",
-            Name = name,
-            MangledName = "",
-            PrintedName = printedName,
-            ModuleName = "",
-            DeclAttributes = Array.Empty<string>(),
-            @static = null,
-            IsInternal = null,
-            GenericSig = null,
-            sugared_genericSig = null,
-            throwing = null,
-            AccessorKind = null,
-            EnumRawTypeName = null,
-            paramValueOwnership = null,
-            hasDefaultArg = null,
-            Children = Enumerable.Empty<Node>(),
-            Conformances = Enumerable.Empty<Node>(),
-            Accessors = Enumerable.Empty<Node>()
-        };
+            File.WriteAllText(filePath, JsonConvert.SerializeObject(new ABIRootNode { ABIRoot = root }));
+            return new SwiftABIParser(filePath, new TypeDatabase(), CreateEmptyDemanglingResults(),
+                NullLogger.Instance, SwiftInterfaceFacts.Empty);
+        }
+        finally
+        {
+            File.Delete(filePath);
+        }
     }
+
+    private static Node Nominal(string name, string printedName) => new()
+    {
+        Kind = "TypeNominal",
+        DeclKind = "",
+        Name = name,
+        MangledName = "",
+        PrintedName = printedName,
+        ModuleName = "",
+        DeclAttributes = [],
+        @static = null,
+        IsInternal = null,
+        GenericSig = null,
+        sugared_genericSig = null,
+        throwing = null,
+        AccessorKind = null,
+        EnumRawTypeName = null,
+        paramValueOwnership = null,
+        hasDefaultArg = null,
+        Children = [],
+        Conformances = [],
+        Accessors = []
+    };
 
     private static BindingsGeneration.Demangling.DemanglingResults CreateEmptyDemanglingResults()
     {
