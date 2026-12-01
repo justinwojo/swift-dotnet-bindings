@@ -1597,18 +1597,13 @@ public class TypeDatabaseExtensionsTests : IDisposable
         Assert.Null(fallback);
     }
 
-    // KNOWN GAP (pins the TypeSpec-overload switch default in TypeDatabaseExtensions.cs): a
-    // protocol-composition existential (`any P & Q`) is modelled as a ProtocolListTypeSpec, NOT a
-    // NamedTypeSpec, so TryGetAnyTypeFallbackInfo(TypeSpec) returns false even when both members
-    // are PAT/Self-requirement existentials that ExistentialHandler.GetPublicExistentialType
-    // collapses to `object`. That degradation is therefore invisible to BOTH the
-    // [UnsupportedSwiftType] flag and the SWIFTBIND023 diagnostic. This is a pre-existing gap whose
-    // correct fix is the Finding 21 resolver-records-its-own-degradation refactor (so the resolver
-    // that already produces the composition interface emits the SyntheticFallback when it collapses
-    // to object), NOT mirroring projectability logic into a second resolution universe here (the
-    // Finding 10 anti-pattern). This test pins the current behavior so that work flips a red test.
+    // A protocol-composition existential (`any P & Q`) is a ProtocolListTypeSpec. When the
+    // existential projection collapses it to `object` (participants with no emitted interface,
+    // associated types, a class-bound participant), the composition's protocols are lost from the
+    // C# surface, and the TypeSpec overload must report it so the member carries
+    // [UnsupportedSwiftType] and SWIFTBIND023 fires, as it does for a degraded `any P`.
     [Fact]
-    public void TryGetAnyTypeFallbackInfo_ProtocolListComposition_ReturnsFalse()
+    public void TryGetAnyTypeFallbackInfo_CompositionOfUnknownProtocols_ReportsExistentialFallback()
     {
         var typeDatabase = new TypeDatabase();
         var composition = new ProtocolListTypeSpec(new[]
@@ -1617,12 +1612,77 @@ public class TypeDatabaseExtensionsTests : IDisposable
             new NamedTypeSpec("Unknown.QWithAssoc") { IsAny = true },
         });
 
-        // The TypeSpec overload (the one the flag + diagnostic walker call) does not classify
-        // ProtocolListTypeSpec — the switch default returns false. Documenting, not endorsing.
         var isFallback = typeDatabase.TryGetAnyTypeFallbackInfo((TypeSpec)composition, out var fallbackInfo);
 
-        Assert.False(isFallback);
+        Assert.True(isFallback);
+        Assert.Equal(TypeDatabaseExtensions.AnyTypeFallbackInfo.ExistentialFallbackReason, fallbackInfo!.Value.Reason);
+        Assert.Equal(composition.ToString(), fallbackInfo.Value.SwiftType);
+    }
+
+    [Theory]
+    [InlineData(TypeRecordFlags.HasAssociatedTypes)]
+    [InlineData(TypeRecordFlags.HasSelfRequirement)]
+    public void TryGetAnyTypeFallbackInfo_CompositionWithAssociatedTypeProtocol_ReportsExistentialFallback(TypeRecordFlags flags)
+    {
+        var typeDatabase = CompositionDatabase(("Plain", TypeRecordFlags.None), ("Tagged", flags));
+        var composition = Composition("Sample.Tagged", "Sample.Plain");
+
+        Assert.True(typeDatabase.TryGetAnyTypeFallbackInfo((TypeSpec)composition, out var fallbackInfo));
+        Assert.Equal(TypeDatabaseExtensions.AnyTypeFallbackInfo.ExistentialFallbackReason, fallbackInfo!.Value.Reason);
+    }
+
+    [Fact]
+    public void TryGetAnyTypeFallbackInfo_ClassBoundComposition_ReportsExistentialFallback()
+    {
+        // `any AnyObject & P` is a class existential; no carrier projects it as IP, so it is object.
+        var typeDatabase = CompositionDatabase(("Plain", TypeRecordFlags.None));
+        var composition = Composition("Swift.AnyObject", "Sample.Plain");
+
+        Assert.True(typeDatabase.TryGetAnyTypeFallbackInfo((TypeSpec)composition, out _));
+    }
+
+    [Theory]
+    [InlineData("Sample.Plain", "Swift.Sendable")] // one protocol left after the marker: IPlain
+    [InlineData("Sample.Plain", "Sample.Other")]   // a composition interface: IPlainAndOther
+    public void TryGetAnyTypeFallbackInfo_CompositionWithAnInterface_ReportsNothing(string first, string second)
+    {
+        var typeDatabase = CompositionDatabase(("Plain", TypeRecordFlags.None), ("Other", TypeRecordFlags.None));
+
+        Assert.False(typeDatabase.TryGetAnyTypeFallbackInfo((TypeSpec)Composition(first, second), out var fallbackInfo));
         Assert.Null(fallbackInfo);
+    }
+
+    [Theory]
+    [InlineData("")]                              // Any
+    [InlineData("Swift.AnyObject&Swift.Sendable")] // AnyObject & Sendable
+    public void TryGetAnyTypeFallbackInfo_CompositionWithNoProtocolToLose_ReportsNothing(string names)
+    {
+        // object is the honest type of Any, a pure-marker existential and AnyObject: nothing was lost.
+        var composition = Composition(names.Split('&', StringSplitOptions.RemoveEmptyEntries));
+        Assert.False(new TypeDatabase().TryGetAnyTypeFallbackInfo((TypeSpec)composition, out _));
+    }
+
+    private static ProtocolListTypeSpec Composition(params string[] names)
+        => new(names.Select(n => new NamedTypeSpec(n) { IsAny = true }));
+
+    private static TypeDatabase CompositionDatabase(params (string Name, TypeRecordFlags Flags)[] protocols)
+    {
+        var db = new TypeDatabase();
+        var module = new ModuleTypeDatabase("Sample", "/tmp/Sample.dylib");
+        foreach (var (name, flags) in protocols)
+        {
+            var swiftName = SwiftTypeName.FromModuleQualifiedName($"Sample.{name}");
+            module.RegisterType(swiftName, new TypeRecord
+            {
+                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("Sample", $"I{name}"),
+                SwiftTypeName = swiftName,
+                MetadataAccessor = string.Empty,
+                Flags = flags,
+                Kind = TypeRecordKind.Protocol,
+            });
+        }
+        db.AddModuleDatabase(module);
+        return db;
     }
 
     // --- ComparisonResult resolves as simple enum ---

@@ -9,10 +9,11 @@ namespace BindingsGeneration;
 ///
 /// Two distinct splitters live here on purpose:
 /// <list type="bullet">
-///   <item><see cref="SplitTopLevelCommas"/> — the narrow, <em>angle-bracket-only</em> splitter
-///   for where-clause constraint lists and protocol-conformance lists. Its existing consumers
-///   (generic-signature/where-clause parsing) are a different grammar from a value-parameter
-///   list and are intentionally NOT migrated to the parameter splitter below.</item>
+///   <item><see cref="SplitTopLevelCommas"/> — the splitter for where-clause constraint lists and
+///   protocol-conformance lists. A same-type clause can pin an associated type to a tuple,
+///   collection or function type (<c>τ_0_0.Element == (Swift.Int, Swift.Int)</c>), so it tracks
+///   <c>&lt;&gt;</c>, <c>()</c> and <c>[]</c> and skips the <c>&gt;</c> of a function arrow. It has no
+///   string-literal handling: a type list holds no default values.</item>
 ///   <item><see cref="SplitTopLevelParameters"/> — the robust value-parameter-list splitter that
 ///   also tracks <c>()</c>/<c>[]</c>, string literals, and the closure return arrow (so the
 ///   <c>&gt;</c> in <c>-&gt;</c> is not mistaken for a closing angle bracket). This is the single
@@ -22,14 +23,14 @@ namespace BindingsGeneration;
 internal static class SwiftTypeListText
 {
     /// <summary>
-    /// Splits <paramref name="text"/> at commas that sit at angle-bracket depth zero, so the
-    /// inner commas of a constructed-generic target (<c>KeyPath&lt;Intent, Parameter&gt;</c>)
-    /// stay attached to their clause instead of being split into fragments.
+    /// Splits <paramref name="text"/> at commas that sit at nesting depth zero, so the inner commas
+    /// of a constructed-generic target (<c>KeyPath&lt;Intent, Parameter&gt;</c>), a tuple
+    /// (<c>τ_0_0.Element == (Swift.Int, Swift.Int)</c>), a dictionary or a function type stay
+    /// attached to their clause instead of being split into fragments. A fragment of a tearing split
+    /// is not a clause, and the clause parser throws on it, which drops the whole declaration.
     ///
-    /// This tracks only angle brackets by design — it serves where-clause constraint and
-    /// conformance lists, where parentheses/brackets/closures do not appear at the top level.
-    /// For value-parameter lists (which can contain closures and bracketed types) use
-    /// <see cref="SplitTopLevelParameters"/>.
+    /// Serves where-clause constraint and conformance lists. For value-parameter lists (which can
+    /// also carry string-literal defaults) use <see cref="SplitTopLevelParameters"/>.
     /// </summary>
     public static List<string> SplitTopLevelCommas(string text)
     {
@@ -39,8 +40,10 @@ internal static class SwiftTypeListText
         for (var i = 0; i < text.Length; i++)
         {
             var c = text[i];
-            if (c == '<') depth++;
-            else if (c == '>') depth--;
+            if (c is '<' or '(' or '[') depth++;
+            // The `>` of a function arrow (`->`) closes nothing.
+            else if (c == '>' && !(i > 0 && text[i - 1] == '-')) depth--;
+            else if (c is ')' or ']') depth--;
             else if (c == ',' && depth == 0)
             {
                 parts.Add(text[start..i]);

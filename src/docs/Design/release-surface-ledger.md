@@ -50,6 +50,7 @@ skip-surface baseline is unchanged.
 |---|---|---|---|
 | `SetterOnlyCallbackHolder.OnConfigChanged` | `{set}` became `{get set}`: the binding now reads the stored callback back. | none | intended (a getter was added; every existing use compiles) |
 | `PinnedQuery<T>.Make(int)`, `PinnedQuery<T>.Make(nint)` | At `sdk-v0.20.2` both were `[Obsolete]` tombstones that threw `NotSupportedException` on every engine: the result is a non-frozen generic struct returned indirectly and no wrapper could call it. Now both make a guarded direct Swift-convention call (one shared import, shape `LoweredSignature`); the bridge plan is refused because the lowering predictor does not model a same-type requirement between generic parameters. | Refused before native work on the CoreCLR interpreter x64 (.NET 11 Debug under Rosetta) only. They now run on NativeAOT, CoreCLR with JIT, Mono and the arm64 interpreter, where they used to throw. | refused-pre-native; recovers through a bridge once the predictor models same-type requirements |
+| `IRowAdapter`, `SimpleRowAdapter` | `RowAdapter`'s requirement `layoutedAdapter(from: some RowLayout)` used to fail ingestion (an opaque parameter adds a generic parameter the sugared signature does not name), which dropped the requirement silently and left `IRowAdapter` empty. It now parses like the equivalent generic requirement: `IRowAdapter` declares `LayoutedAdapter(AnyType)` behind an `SB0010` marker, and `SimpleRowAdapter`, whose witness cannot take that projection, no longer declares `: IRowAdapter` (reported as `ConformanceNotFullyImplementable`). Code that used a `SimpleRowAdapter` as an `IRowAdapter` stops compiling; that conformance had no requirement it could call. | none | intended (an interface that hid a requirement now declares it) |
 
 No other member present at `sdk-v0.20.2` is removed, reshaped, skipped or guarded: no member gained
 a skip marker or an `[Obsolete]` marker, and 18 lost one. The other skip-surface changes are:
@@ -192,6 +193,13 @@ The additions are mostly specializations the generator now reaches: 57
 `Entity.ComponentSet.Set(<Component>)`, `TextureResource` loaders, five MusicKit
 `MusicItemCollection` factories and two AppIntents `IntentDonationManager.DonateIntent` forms, plus
 generic `!0` properties such as `IntentParameter<T>.WrappedValue`.
+
+A non-optional `any P & Q` that cannot project to one interface still projects to `object`, as it
+did at `sdk-v0.20.2`, but now carries `[UnsupportedSwiftType]` and a SWIFTBIND023 report row instead of
+passing unmarked. In SwiftUI that marks eight members (`any Commands` ×5, `any ToolbarContent`,
+`any Widget`, `any IteratorProtocol` compositions). No signature changes, and a composition of one
+protocol with marker protocols (`any P & Sendable`) keeps the interface it already had. Disposition:
+intended.
 
 ### Members public in sdk-v0.20.2 that are now removed or guarded
 

@@ -645,7 +645,15 @@ public class AbiIngestionContractTests
                 $"{foreignModule}.AttributeScopes|Type|TranslationAttributes",
             },
             parked);
-        Assert.All(result.ModuleDecl.UnboundForeignReceiverMembers, u => Assert.StartsWith("Not bound: ", u.Details));
+        // A Foundation receiver faults while it is bound (its metadata accessor is not in this
+        // module's database), so each declaration it took is an ingestion drop carrying the code and
+        // the cause. Another module's receiver is declined without a fault, so it carries neither.
+        bool faulted = foreignModule == "Foundation";
+        Assert.All(result.ModuleDecl.UnboundForeignReceiverMembers, u =>
+        {
+            Assert.StartsWith(faulted ? "SWIFTBIND145: not bound, dropped at ingestion: " : "Not bound: ", u.Details);
+            Assert.Equal(faulted ? IngestionCause.ParseFault : null, u.DroppedAtIngestion);
+        });
     }
 
     /// <summary>
@@ -806,6 +814,146 @@ public class AbiIngestionContractTests
         var result = fixture.Parser.ParseModule();
 
         Assert.Empty(result.ModuleDecl.UnboundForeignReceiverMembers);
+    }
+
+    // ---- declarations dropped because binding them threw (SWIFTBIND145) ----
+
+    /// <summary>
+    /// A declaration a binder throws on is parked on the module, with its declaring type, kind,
+    /// symbol and the fault, so the report session publishes it as a skip row. The warning names the
+    /// code. A sibling that binds is not parked.
+    /// </summary>
+    [Fact]
+    public void ParseModule_DeclarationThatFaults_ParkedWithItsIdentity_Swiftbind145()
+    {
+        InputResolutionReport.Reset();
+        var logger = new CapturingLogger();
+        // More sugared names than parameters: no shape of opaque parameter explains it, so the
+        // signature parser throws.
+        var faulting = CreateNode("Function", declKind: "Func", name: "measure", mangledName: "$s10TestModule5LocalV7measure")
+            with { PrintedName = "measure(_:)", GenericSig = "<τ_0_0>", sugared_genericSig = "<T, U>",
+                Children = [CreateNode("TypeNominal", name: "Double") with { PrintedName = "Swift.Double" }] };
+        var local = CreateNode("TypeDecl", declKind: "Struct", name: "Local", mangledName: "$s10TestModule5LocalV",
+            children: [faulting]);
+        using var fixture = CreateParser(jsonFormatVersion: ExpectedVersion, logger, local);
+
+        var result = fixture.Parser.ParseModule();
+
+        var parked = Assert.Single(result.ModuleDecl.IngestDroppedDeclarations);
+        Assert.Equal("TestModule.Local", parked.ContainingTypeQualifiedName);
+        Assert.Equal(BindingItemKind.Method, parked.Kind);
+        Assert.Equal("measure", parked.Name);
+        Assert.Equal("measure(_:)", parked.PrintedName);
+        Assert.Equal("$s10TestModule5LocalV7measure", parked.Symbol);
+        Assert.Equal(IngestionCause.ParseFault, parked.Cause);
+        Assert.Contains("counts do not match", parked.Fault);
+        Assert.StartsWith("SWIFTBIND145: 'measure(_:)' was dropped at ingestion", parked.Details);
+        Assert.Contains(logger.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("SWIFTBIND145"));
+        // The legacy ledger entry is still written; the park is in addition to it.
+        Assert.Contains(InputResolutionReport.Ledger, e => e.Cause == IngestionCause.ParseFault && e.Status == IngestionStatus.Dropped);
+    }
+
+    /// <summary>
+    /// A node with no name still identifies itself by its printed signature, so its drop is parked
+    /// under that rather than lost.
+    /// </summary>
+    [Fact]
+    public void ParseModule_UnnamedDeclarationThatFaults_ParkedUnderItsPrintedName()
+    {
+        InputResolutionReport.Reset();
+        var faulting = CreateNode("Function", declKind: "Func", name: "", mangledName: "$s10TestModule5LocalV7measure")
+            with { PrintedName = "measure(_:)", GenericSig = "<τ_0_0>", sugared_genericSig = "<T, U>",
+                Children = [CreateNode("TypeNominal", name: "Double") with { PrintedName = "Swift.Double" }] };
+        var local = CreateNode("TypeDecl", declKind: "Struct", name: "Local", mangledName: "$s10TestModule5LocalV",
+            children: [faulting]);
+        using var fixture = CreateParser(jsonFormatVersion: ExpectedVersion, new CapturingLogger(), local);
+
+        var result = fixture.Parser.ParseModule();
+
+        var parked = Assert.Single(result.ModuleDecl.IngestDroppedDeclarations);
+        Assert.Equal("measure", parked.Name);
+        Assert.Equal("measure(_:)", parked.PrintedName);
+    }
+
+    /// <summary>
+    /// A dropped type takes its members and nested types with it, and each is parked under its own
+    /// row (overloads apart by symbol), naming the type it went with. A subscript counts toward the
+    /// totals only on a protocol, as it does for a parsed type, and an enum case gets no row.
+    /// </summary>
+    [Fact]
+    public void ParseModule_TypeThatFaults_ParksEveryDeclarationItTookWithIt()
+    {
+        InputResolutionReport.Reset();
+        Node Method(string name, string mangled) => CreateNode("Function", declKind: "Func", name: name, mangledName: mangled)
+            with { Children = [CreateNode("TypeNominal", name: "Void") with { PrintedName = "()" }] };
+        var inner = CreateNode("TypeDecl", declKind: "Struct", name: "Inner", mangledName: "$s10TestModule5OuterV5InnerV",
+            children: [Method("run", "$s_run")]);
+        var outer = CreateNode("TypeDecl", declKind: "Struct", name: "Outer", mangledName: "$s10TestModule5OuterV",
+            children: [Method("read", "$s_read1"), Method("read", "$s_read2"),
+                CreateNode("Var", declKind: "Var", name: "count", mangledName: "$s_count"),
+                CreateNode("Var", declKind: "EnumElement", name: "someCase", mangledName: "$s_case"),
+                CreateNode("Subscript", declKind: "Subscript", name: "subscript", mangledName: "$s_sub"), inner])
+            with { GenericSig = "<τ_0_0>", sugared_genericSig = "<T, U>" };
+        using var fixture = CreateParser(jsonFormatVersion: ExpectedVersion, new CapturingLogger(), outer);
+
+        var result = fixture.Parser.ParseModule();
+
+        var parked = result.ModuleDecl.IngestDroppedDeclarations;
+        var type = Assert.Single(parked, d => d.DroppedWithType is null);
+        Assert.Equal((BindingItemKind.Type, "Outer", (string?)null), (type.Kind, type.Name, type.ContainingTypeQualifiedName));
+        var withIt = parked.Where(d => d.DroppedWithType is not null).ToList();
+        Assert.All(withIt, d =>
+        {
+            Assert.Equal("TestModule.Outer", d.DroppedWithType);
+            Assert.Equal(IngestionCause.ParseFault, d.Cause);
+            Assert.Contains("with its declaring type 'TestModule.Outer'", d.Details);
+        });
+        Assert.Equal(
+            new[]
+            {
+                ("TestModule.Outer", BindingItemKind.Method, "read", "$s_read1", true),
+                ("TestModule.Outer", BindingItemKind.Method, "read", "$s_read2", true),
+                ("TestModule.Outer", BindingItemKind.Property, "count", "$s_count", true),
+                ("TestModule.Outer", BindingItemKind.Subscript, "subscript", "$s_sub", false),
+                ("TestModule.Outer", BindingItemKind.Type, "Inner", "$s10TestModule5OuterV5InnerV", true),
+                ("TestModule.Outer.Inner", BindingItemKind.Method, "run", "$s_run", true),
+            },
+            withIt.Select(d => (d.ContainingTypeQualifiedName!, d.Kind, d.Name, d.Symbol!, d.CountsTowardTotals)));
+    }
+
+    /// <summary>
+    /// A repeated type node loses nothing: the first registration is the type that binds, so the
+    /// repeat is not parked as a dropped declaration (which would mark the surviving type skipped).
+    /// </summary>
+    [Fact]
+    public void ParseModule_RepeatedTypeNode_NotParked()
+    {
+        InputResolutionReport.Reset();
+        var first = CreateNode("TypeDecl", declKind: "Struct", name: "Widget", mangledName: "$s10TestModule6WidgetV");
+        var repeat = CreateNode("TypeDecl", declKind: "Struct", name: "Widget", mangledName: "$s10TestModule6WidgetV");
+        using var fixture = CreateParser(jsonFormatVersion: ExpectedVersion, new CapturingLogger(), first, repeat);
+
+        var result = fixture.Parser.ParseModule();
+
+        Assert.Contains(result.ModuleDecl.Types, t => t.Name == "Widget");
+        Assert.Empty(result.ModuleDecl.IngestDroppedDeclarations);
+    }
+
+    /// <summary>A declaration of another module is not this binding's surface, so a fault on it parks nothing.</summary>
+    [Fact]
+    public void ParseModule_ForeignDeclarationThatFaults_NotParked()
+    {
+        InputResolutionReport.Reset();
+        var foreign = CreateNode("Function", declKind: "Func", name: "measure", moduleName: "OtherLib", mangledName: "$s8OtherLib7measure")
+            with { GenericSig = "<τ_0_0>", sugared_genericSig = "<T, U>",
+                Children = [CreateNode("TypeNominal", name: "Double") with { PrintedName = "Swift.Double" }] };
+        var local = CreateNode("TypeDecl", declKind: "Struct", name: "Local", mangledName: "$s10TestModule5LocalV");
+        using var fixture = CreateParser(jsonFormatVersion: ExpectedVersion, new CapturingLogger(), local, foreign);
+
+        var result = fixture.Parser.ParseModule();
+
+        Assert.Equal("TestModule", result.ModuleDecl.Name);
+        Assert.Empty(result.ModuleDecl.IngestDroppedDeclarations);
     }
 
     #region Harness

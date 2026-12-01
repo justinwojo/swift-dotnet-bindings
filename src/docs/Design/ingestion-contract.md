@@ -62,6 +62,19 @@ artifact manifest's input-resolution section, including per-status counts. The s
 `Fatal` for a fatal entry, `Warning` for quarantine/drop/degradation, otherwise `Success`. This is an
 audit of recorded losses, not proof that every possible deformation has a row.
 
+A declaration the parser drops because it faulted (`ParseFault`) or names a declaration kind the
+parser does not handle (`UnhandledDeclaration`) also reaches the consumer-facing reports under
+**SWIFTBIND145**: a generation warning naming the declaration and the fault, a `SkippedItems` row in
+`binding-report.json` (reason `MissingHandler`, attributed to the generator) counted in the coverage
+denominator, and a "Not bound: dropped at ingestion" section in `{Module}.api-surface.md`. A dropped
+type's members and nested types get rows of their own naming the type they went with, counted as the
+totals count a parsed type's. A declaration this module adds to a foreign receiver that faulted keeps
+the foreign-extension row it always had, now carrying the code, and is counted in the denominator. A
+declaration of another module, a repeated type node (the first one binds), and a node of a kind the
+parser does not recognize at all (SWIFTBIND034), keep only the ledger row. The
+code marks a generator defect, so a SWIFTBIND145 row is a bug to fix rather than a limitation to
+document.
+
 Early failures do not necessarily produce a manifest. In particular, SWIFTBIND120 updates the
 in-memory ledger and writes `binding-failure-report.json` before returning without a manifest.
 SWIFTBIND121 runs after report/manifest emission and writes a failure report as well; the existence of

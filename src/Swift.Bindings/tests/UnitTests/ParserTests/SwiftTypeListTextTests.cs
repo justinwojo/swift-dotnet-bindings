@@ -9,8 +9,9 @@ namespace BindingsGeneration.Tests;
 /// Tests for the consolidated Swift type-list text splitters (Finding 49 grammar centralization).
 /// <see cref="SwiftTypeListText.SplitTopLevelParameters"/> is the single implementation the
 /// per-class <c>SplitParameters</c> clones delegate to; these tests pin the arrow-guard and
-/// bracket/string-literal behavior the weaker clones previously lacked, plus assert the narrow
-/// angle-only <see cref="SwiftTypeListText.SplitTopLevelCommas"/> is intentionally left unchanged.
+/// bracket/string-literal behavior the weaker clones previously lacked, plus the where-clause
+/// splitter <see cref="SwiftTypeListText.SplitTopLevelCommas"/>, which must keep a tuple, collection
+/// or function target's inner commas in its clause.
 /// </summary>
 public class SwiftTypeListTextTests
 {
@@ -41,9 +42,15 @@ public class SwiftTypeListTextTests
 
     [Theory]
     [InlineData("KeyPath<Intent, Parameter>, Foo", new[] { "KeyPath<Intent, Parameter>", "Foo" })]
-    // The where-clause splitter tracks only angle brackets.
-    [InlineData("(A, B), C", new[] { "(A", "B)", "C" })]
-    public void SplitTopLevelCommas_KeepsCommasOnlyInsideAngleBrackets(string input, string[] expected)
+    // A same-type clause can pin an associated type to a tuple, array, dictionary or function type,
+    // whose inner commas belong to the clause.
+    [InlineData("(A, B), C", new[] { "(A, B)", "C" })]
+    [InlineData("τ_0_0 : Swift.Collection, τ_0_0.Element == (Swift.Int, Swift.Int)", new[] { "τ_0_0 : Swift.Collection", "τ_0_0.Element == (Swift.Int, Swift.Int)" })]
+    [InlineData("τ_0_0.Element == [Swift.String : (Swift.Int, Swift.Int)], τ_0_1 : M.P", new[] { "τ_0_0.Element == [Swift.String : (Swift.Int, Swift.Int)]", "τ_0_1 : M.P" })]
+    // The `>` of a function arrow closes nothing.
+    [InlineData("τ_0_0.Handler == (Swift.Int, Swift.Int) -> Swift.Int, τ_0_1 : M.P", new[] { "τ_0_0.Handler == (Swift.Int, Swift.Int) -> Swift.Int", "τ_0_1 : M.P" })]
+    [InlineData("τ_0_0.Box == M.Box<(Swift.Int) -> Swift.Int, Swift.Int>, τ_0_1 : M.P", new[] { "τ_0_0.Box == M.Box<(Swift.Int) -> Swift.Int, Swift.Int>", "τ_0_1 : M.P" })]
+    public void SplitTopLevelCommas_KeepsNestedCommasInTheirClause(string input, string[] expected)
     {
         Assert.Equal(expected, SwiftTypeListText.SplitTopLevelCommas(input).Select(part => part.Trim()));
     }

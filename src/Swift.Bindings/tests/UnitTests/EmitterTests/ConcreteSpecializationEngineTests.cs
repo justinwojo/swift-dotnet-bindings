@@ -1397,6 +1397,37 @@ public class ConcreteSpecializationEngineTests
     }
 
     [Theory]
+    [InlineData("(Swift.Int32, Swift.Int32)", true)]
+    [InlineData("Swift.Int32", false)]
+    [InlineData("(Swift.Int32, Swift.Int64)", false)]
+    public void FindSpecializableMethods_AssociatedTypeSameTypeAsTuple_AdmitsOnlyAMatchingWitness(
+        string witness, bool admitted)
+    {
+        // `func sum<S: Paired>(_ s: S) where S.Pair == (Int32, Int32)`, parsed from the ABI's own
+        // signature: the tuple clause must reach the engine as a constraint, so only a conformer
+        // whose Pair is that tuple is specialized (any other would be a Swift call that does not
+        // compile).
+        var db = new ResolvingTypeDatabase();
+        db.Register(SwiftTypeName.FromModuleQualifiedName("TestLib.Source"), "TestLib", "Source");
+        var engine = new ConcreteSpecializationEngine(db);
+        var moduleDecl = CreateModuleWithConformer("TestLib", "TestLib.Source", "TestLib.Paired");
+        ((StructDecl)moduleDecl.Types[0]).Typealiases["Pair"] = witness;
+        engine.IndexModuleConformances(moduleDecl);
+
+        var typeDecl = CreateStructWithProtocolConstrainedMethod("Reader", "sum", "TestLib.Paired");
+        typeDecl.Methods[0].GenericParameters = GenericSignatureParser.ParseGenericSignature(
+            "<τ_1_0 where τ_1_0 : TestLib.Paired, τ_1_0.Pair == (Swift.Int32, Swift.Int32)>",
+            "<S where S : TestLib.Paired, S.Pair == (Swift.Int32, Swift.Int32)>");
+
+        var result = engine.FindSpecializableMethods(typeDecl);
+
+        if (admitted)
+            Assert.Equal("TestLib.Source", Assert.Single(Assert.Single(Assert.Single(result).SpecializableParams).Conformers).SwiftQualifiedName);
+        else
+            Assert.Empty(result);
+    }
+
+    [Theory]
     [InlineData("Swift.Int32", "Swift.String", true)]
     [InlineData("Swift.String", "Swift.Int32", false)]
     public void AssociatedPath_DiscoveryAndFinalCheck_FollowChildWitness(

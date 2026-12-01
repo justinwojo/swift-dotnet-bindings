@@ -195,6 +195,7 @@ public class TypeResolverTests
             "PrimitiveAlias",
             "Metatype",
             "Existential",
+            "ProtocolComposition",
             "SwiftAnyAnyObject",
             "Pointer",
             "UnsupportedAppleModule",

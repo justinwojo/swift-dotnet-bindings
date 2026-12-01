@@ -510,4 +510,80 @@ public class GenericSignatureParserTests
             new[] { "SomeModule.HasItem", "Swift.BitwiseCopyable" },
             model.ConformanceTargetsRootedAt("τ_1_0").ToArray());
     }
+
+    // --- Opaque (`some P`) parameters ---
+    //
+    // A `some P` parameter adds an implicit generic parameter at the declaration's own (innermost)
+    // depth, after its explicit ones. The digester's sugared signature names only the explicit
+    // parameters, so inside a generic context the two lists differ in length. The implicit parameter
+    // has no source name; it keeps its canonical name, as every parameter does when there is no
+    // sugared signature at all.
+
+    [Fact]
+    public void ParseGenericSignature_OpaqueParameterInGenericContext_KeepsCanonicalName()
+    {
+        var result = GenericSignatureParser.ParseGenericSignature(
+            "<τ_0_0, τ_1_0 where τ_1_0 : M.Shape>", "<T>");
+
+        Assert.Equal(new[] { "τ_0_0", "τ_1_0" }, result.Select(p => p.TypeName));
+        Assert.Equal(new[] { "T", "τ_1_0" }, result.Select(p => p.SugaredTypeName));
+        Assert.Empty(result[0].GenericConformances);
+        var conformance = Assert.Single(result[1].GenericConformances);
+        Assert.Equal("M.Shape", conformance.ConformanceTarget.ModuleQualifiedName);
+    }
+
+    [Fact]
+    public void ParseGenericSignature_OpaqueParameterAfterExplicitMethodGeneric_KeepsExplicitNames()
+    {
+        var result = GenericSignatureParser.ParseGenericSignature(
+            "<τ_0_0, τ_1_0, τ_1_1 where τ_1_1 : M.Shape>", "<T, U>");
+
+        Assert.Equal(new[] { "T", "U", "τ_1_1" }, result.Select(p => p.SugaredTypeName));
+        Assert.Equal("M.Shape", Assert.Single(result[2].GenericConformances).ConformanceTarget.ModuleQualifiedName);
+    }
+
+    [Fact]
+    public void ParseGenericSignature_OpaqueParameterInProtocolExtension_KeepsSelf()
+    {
+        var result = GenericSignatureParser.ParseGenericSignature(
+            "<τ_0_0, τ_1_0 where τ_0_0 : M.Proto, τ_1_0 : M.Shape>", "<Self where Self : M.Proto>");
+
+        Assert.Equal(new[] { "Self", "τ_1_0" }, result.Select(p => p.SugaredTypeName));
+    }
+
+    [Theory]
+    // More sugared names than parameters names nothing the signature declares.
+    [InlineData("<τ_0_0>", "<T, U>")]
+    // Opaque parameters live only at the innermost depth; a missing name at an outer depth is not one.
+    [InlineData("<τ_0_0, τ_0_1, τ_1_0>", "<T>")]
+    public void ParseGenericSignature_UnexplainedCountMismatch_Throws(string generic, string sugared)
+    {
+        Assert.Throws<InvalidOperationException>(() => GenericSignatureParser.ParseGenericSignature(generic, sugared));
+    }
+
+    // --- Same-type clauses with structural targets ---
+
+    [Theory]
+    [InlineData("(Swift.Int, Swift.Int)")]
+    [InlineData("(a: Swift.Int, b: Swift.Int)")]
+    [InlineData("[Swift.String : Swift.Int]")]
+    [InlineData("[Swift.Int]")]
+    [InlineData("(Swift.Int) -> Swift.Int")]
+    public void ParseGenericSignature_AssociatedTypeSameTypeAsStructuralType_KeepsTheWholeTarget(string target)
+    {
+        var result = GenericSignatureParser.ParseGenericSignature(
+            $"<τ_0_0 where τ_0_0 : Swift.Collection, τ_0_0.Element == {target}>",
+            $"<C where C : Swift.Collection, C.Element == {target}>");
+
+        var param = Assert.Single(result);
+        Assert.Equal("C", param.SugaredTypeName);
+        Assert.Equal("Swift.Collection", Assert.Single(param.GenericConformances).ConformanceTarget.ModuleQualifiedName);
+        // The clause survives as a concrete associated-type constraint carrying the target's full
+        // text, which is what the specialization engine compares conformer witnesses against.
+        var constraint = Assert.Single(param.AssosiatedTypeConformances);
+        Assert.Equal(ConformanceKind.ConcreteType, constraint.Kind);
+        Assert.Equal(new[] { "τ_0_0", "Element" }, constraint.Path);
+        Assert.Equal(target, constraint.ConformanceTarget.ToString());
+        Assert.Null(param.UnrepresentableConcreteSameTypePins);
+    }
 }

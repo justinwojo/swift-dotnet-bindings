@@ -1672,6 +1672,104 @@ namespace BindingsGeneration
                 Status: IngestionStatus.Dropped));
 
         /// <summary>
+        /// Thrown for a type node whose type this pass (or a dependency) has already registered. The
+        /// registered declaration is the one bound, so the repeat is not an ingestion loss.
+        /// </summary>
+        private sealed class DuplicateTypeDeclarationException(string message) : InvalidOperationException(message);
+
+        /// <summary>
+        /// Parks a declaration of the module being bound that a binder threw on, so the report session
+        /// (which starts after parsing) publishes it as a skip row and counts it in the coverage totals
+        /// (<see cref="ModuleDecl.IngestDroppedDeclarations"/>). A node of another module is not this
+        /// binding's surface: a foreign receiver's own declarations are parked by
+        /// <see cref="RecordUnboundChildrenOfFaultedReceiver"/>, and a re-exported declaration was
+        /// never going to bind here.
+        /// </summary>
+        private static void ParkIngestDrop(Node node, BaseDecl? parentDecl, ModuleDecl moduleDecl, IngestionCause cause, string fault)
+        {
+            if (!string.IsNullOrEmpty(node.ModuleName) && !string.IsNullOrEmpty(moduleDecl.Name)
+                && node.ModuleName != moduleDecl.Name)
+                return;
+
+            BindingItemKind? kind = node.Kind switch
+            {
+                "TypeDecl" => BindingItemKind.Type,
+                "Function" or "Constructor" => IsOperator(node.Name ?? string.Empty) ? BindingItemKind.Operator : BindingItemKind.Method,
+                "Var" => BindingItemKind.Property,
+                "Subscript" => BindingItemKind.Subscript,
+                _ => null,
+            };
+            if (kind is null)
+                return;
+
+            var symbol = string.IsNullOrEmpty(node.MangledName) ? node.usr : node.MangledName;
+            var printedName = string.IsNullOrEmpty(node.PrintedName) ? null : node.PrintedName;
+            // A node without a name still identifies itself by its printed signature or its symbol;
+            // the drop is reported under whichever it has.
+            var name = !string.IsNullOrEmpty(node.Name) ? node.Name
+                : printedName is not null ? printedName.Split('(')[0]
+                : !string.IsNullOrEmpty(symbol) ? symbol
+                : $"(unnamed {node.Kind})";
+
+            string? containing = parentDecl is TypeDecl parentType ? parentType.SwiftTypeName.ModuleQualifiedName : null;
+            moduleDecl.IngestDroppedDeclarations.Add(new IngestDroppedDeclaration(
+                containing,
+                kind.Value,
+                name,
+                cause,
+                fault,
+                Symbol: symbol,
+                PrintedName: printedName,
+                CountsTowardTotals: kind != BindingItemKind.Subscript || parentDecl is ProtocolDecl));
+            if (kind == BindingItemKind.Type)
+            {
+                var qualified = $"{containing ?? moduleDecl.Name}.{name}";
+                ParkDroppedTypeSurface(node, qualified, qualified, moduleDecl, cause, fault);
+            }
+        }
+
+        /// <summary>
+        /// Parks the members and nested types a dropped type took with it, each under its own row, the
+        /// way the report would list them had the type been parsed and skipped: methods and
+        /// initializers, properties, operators and subscripts (counted only on a protocol, as the
+        /// coverage totals count them), and recursively the nested types and their members. Enum
+        /// cases are part of their type, and a protocol's nested types are not emitted for a parsed
+        /// protocol either, so neither gets a row.
+        /// </summary>
+        private static void ParkDroppedTypeSurface(
+            Node typeNode, string qualifiedName, string droppedType, ModuleDecl moduleDecl, IngestionCause cause, string fault)
+        {
+            bool isProtocol = typeNode.DeclKind == "Protocol";
+            foreach (var child in typeNode.Children ?? Array.Empty<Node>())
+            {
+                if (string.IsNullOrEmpty(child.Name))
+                    continue;
+                BindingItemKind? kind = child.Kind switch
+                {
+                    "TypeDecl" when !isProtocol => BindingItemKind.Type,
+                    "Function" or "Constructor" => IsOperator(child.Name) ? BindingItemKind.Operator : BindingItemKind.Method,
+                    "Var" when child.DeclKind != "EnumElement" => BindingItemKind.Property,
+                    "Subscript" => BindingItemKind.Subscript,
+                    _ => null,
+                };
+                if (kind is null)
+                    continue;
+                moduleDecl.IngestDroppedDeclarations.Add(new IngestDroppedDeclaration(
+                    qualifiedName,
+                    kind.Value,
+                    child.Name,
+                    cause,
+                    fault,
+                    Symbol: string.IsNullOrEmpty(child.MangledName) ? child.usr : child.MangledName,
+                    PrintedName: string.IsNullOrEmpty(child.PrintedName) ? null : child.PrintedName,
+                    DroppedWithType: droppedType,
+                    CountsTowardTotals: kind != BindingItemKind.Subscript || isProtocol));
+                if (kind == BindingItemKind.Type)
+                    ParkDroppedTypeSurface(child, $"{qualifiedName}.{child.Name}", droppedType, moduleDecl, cause, fault);
+            }
+        }
+
+        /// <summary>
         /// Handles an ABI node and returns the corresponding declaration.
         /// </summary>
         /// <param name="node">The node representing a declaration.</param>
@@ -1747,22 +1845,39 @@ namespace BindingsGeneration
             catch (NotImplementedException e)
             {
                 droppedWithError = true;
-                RecordUnboundChildrenOfFaultedReceiver(node, parentDecl, moduleDecl, e.Message);
-                _logger.LogWarning($"Not implemented '{node.Name}' ({node.MangledName}): {e.Message}");
+                RecordUnboundChildrenOfFaultedReceiver(node, parentDecl, moduleDecl, IngestionCause.UnhandledDeclaration, e.Message);
+                _logger.LogWarning(
+                    "SWIFTBIND145: no binder is implemented for '{Name}' ({Mangled}): {Fault}. The declaration "
+                    + "is dropped and listed in the binding report.",
+                    node.Name, node.MangledName, e.Message);
                 RecordDropLedger(
                     node, parentDecl, IngestionCause.UnhandledDeclaration,
                     $"the parser has no binder implemented for this declaration shape ({e.Message}); it "
                     + "was dropped and generation continued.");
+                ParkIngestDrop(node, parentDecl, moduleDecl, IngestionCause.UnhandledDeclaration, e.Message);
             }
             catch (Exception e)
             {
                 droppedWithError = true;
-                RecordUnboundChildrenOfFaultedReceiver(node, parentDecl, moduleDecl, e.Message);
-                _logger.LogWarning($"Error while processing node '{node.Name} ({node.MangledName})': {e.Message}");
+                RecordUnboundChildrenOfFaultedReceiver(node, parentDecl, moduleDecl, IngestionCause.ParseFault, e.Message);
+                // A repeated type node loses nothing: the declaration that registered first is the one
+                // bound, so the repeat is neither reported as a dropped declaration nor warned as one.
+                bool isRepeat = e is DuplicateTypeDeclarationException;
+                if (isRepeat)
+                    _logger.LogWarning(
+                        "Ignoring a repeated ABI node for '{Name}' ({Mangled}): {Fault}. The declaration bound first is kept.",
+                        node.Name, node.MangledName, e.Message);
+                else
+                    _logger.LogWarning(
+                        "SWIFTBIND145: binding '{Name}' ({Mangled}) threw during ingestion: {Fault}. The declaration "
+                        + "is dropped and listed in the binding report.",
+                        node.Name, node.MangledName, e.Message);
                 RecordDropLedger(
                     node, parentDecl, IngestionCause.ParseFault,
                     $"an unclassified fault escaped the per-declaration binder ({e.Message}); it was "
                     + "dropped and generation continued.");
+                if (!isRepeat)
+                    ParkIngestDrop(node, parentDecl, moduleDecl, IngestionCause.ParseFault, e.Message);
             }
 
             // Finding 14a: classify this node's outcome into exactly one reconciliation bucket. A
@@ -1952,7 +2067,7 @@ namespace BindingsGeneration
                     _logger.LogDebug($"Skipping duplicate cross-module type '{typeName}' (already processed in this pass).");
                     return null;
                 }
-                throw new InvalidOperationException($"Type '{node.Name}' already processed.");
+                throw new DuplicateTypeDeclarationException($"Type '{node.Name}' already processed.");
             }
 
             // A bindable type declaration (Struct/Enum/Class/Protocol) REQUIRES a mangled name — it is
@@ -5735,7 +5850,7 @@ namespace BindingsGeneration
         /// not the members a reader of the interface would look for, so each of them is parked for a
         /// skip row as well. A node with no such children, or one of the module's own, records nothing.
         /// </summary>
-        private void RecordUnboundChildrenOfFaultedReceiver(Node node, BaseDecl parentDecl, ModuleDecl moduleDecl, string fault)
+        private void RecordUnboundChildrenOfFaultedReceiver(Node node, BaseDecl parentDecl, ModuleDecl moduleDecl, IngestionCause cause, string fault)
         {
             if (node.Kind != "TypeDecl" || string.IsNullOrEmpty(node.ModuleName) ||
                 string.IsNullOrEmpty(moduleDecl.Name) || node.ModuleName == moduleDecl.Name)
@@ -5753,7 +5868,8 @@ namespace BindingsGeneration
                 node, receiverName, moduleDecl,
                 $"it extends the foreign {DescribeReceiverKind(node)} '{receiverName}'; only class and frozen-struct "
                 + $"receivers are routed to the cross-module extension path, and the receiver could not be bound "
-                + $"as a type of its own ({fault}).");
+                + $"as a type of its own ({fault}).",
+                droppedAtIngestion: cause);
         }
 
         /// <summary>
@@ -5767,7 +5883,7 @@ namespace BindingsGeneration
         /// </summary>
         private void RecordUnboundForeignReceiverChildren(
             Node node, string receiverQualifiedName, ModuleDecl moduleDecl, string why,
-            bool onlyBeyondInterfaceExtensionPath = false)
+            bool onlyBeyondInterfaceExtensionPath = false, IngestionCause? droppedAtIngestion = null)
         {
             foreach (var child in node.Children ?? Array.Empty<Node>())
             {
@@ -5778,7 +5894,7 @@ namespace BindingsGeneration
                 {
                     RecordUnboundForeignReceiverChildren(
                         child, $"{receiverQualifiedName}.{child.Name}", moduleDecl, why,
-                        onlyBeyondInterfaceExtensionPath);
+                        onlyBeyondInterfaceExtensionPath, droppedAtIngestion);
                     continue;
                 }
                 if (!isOwn)
@@ -5799,7 +5915,9 @@ namespace BindingsGeneration
                     continue;
                 moduleDecl.UnboundForeignReceiverMembers.Add(new UnboundForeignReceiverMember(
                     receiverQualifiedName, kind.Value, child.Name,
-                    $"Not bound: {why}",
+                    droppedAtIngestion is null
+                        ? $"Not bound: {why}"
+                        : $"{IngestDroppedDeclaration.DiagnosticId}: not bound, dropped at ingestion: {why}",
                     string.IsNullOrEmpty(child.MangledName) ? child.usr : child.MangledName,
                     string.IsNullOrEmpty(child.PrintedName) ? null : child.PrintedName,
                     child.@static ?? false,
@@ -5809,7 +5927,8 @@ namespace BindingsGeneration
                         : null,
                     child.Kind is "Function" or "Subscript" ? child.Children?.FirstOrDefault()?.PrintedName : null,
                     IsPublic: !IsNodeModuleInternal(child),
-                    IsAsync: kind == BindingItemKind.Method && child.Kind == "Function" ? IsAsyncSymbol(child.MangledName) : null));
+                    IsAsync: kind == BindingItemKind.Method && child.Kind == "Function" ? IsAsyncSymbol(child.MangledName) : null,
+                    DroppedAtIngestion: droppedAtIngestion));
             }
         }
 

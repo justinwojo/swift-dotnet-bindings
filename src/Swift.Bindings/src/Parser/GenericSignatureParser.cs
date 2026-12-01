@@ -1,4 +1,5 @@
 // Copyright (c) Microsoft Corporation.
+// Copyright (c) 2026 Justin Wojciechowski.
 // Licensed under the MIT License.
 
 using System.Text.RegularExpressions;
@@ -28,10 +29,7 @@ public class GenericSignatureParser
             sugaredSignature = sugaredSignature[1..^1];
 
         var genericParams = ExtractGenericParams(genericSignature);
-        var sugaredParams = ExtractGenericParams(sugaredSignature);
-
-        if (genericParams.Count != sugaredParams.Count)
-            throw new InvalidOperationException("Generic and sugared parameter counts do not match.");
+        var sugaredParams = NameOpaqueParameters(genericParams, ExtractGenericParams(sugaredSignature));
 
         var paramMap = genericParams.Zip(sugaredParams, (gen, sug) => (gen, sug)).ToDictionary(x => x.gen, x => x.sug);
 
@@ -47,6 +45,45 @@ public class GenericSignatureParser
                 HasDroppedNominalMarkerConstraint: markerConstrainedParams.Contains(typeName)
             )
         ).ToList();
+    }
+
+    /// <summary>
+    /// Pairs every parameter of the canonical signature with a name. An opaque parameter
+    /// (<c>func measure(_ s: some Shape)</c>) is an implicit generic parameter the compiler appends
+    /// at the declaration's own depth, after its explicit ones, and the digester's sugared signature
+    /// names only the explicit ones: inside a generic context (where a sugared signature exists at
+    /// all) <c>&lt;τ_0_0, τ_1_0 where τ_1_0 : M.Shape&gt;</c> arrives beside <c>&lt;T&gt;</c>. Such a
+    /// parameter has no source name, so it keeps its canonical one, exactly as every parameter does
+    /// when the digester writes no sugared signature. That name is a valid Swift identifier and
+    /// names nothing else in the declaration.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// The lists differ in a way opaque parameters do not explain: more names than parameters, or a
+    /// nameless parameter at an outer depth (only the declaration's own depth can hold one).
+    /// </exception>
+    private static List<string> NameOpaqueParameters(List<string> genericParams, List<string> sugaredParams)
+    {
+        if (genericParams.Count == sugaredParams.Count)
+            return sugaredParams;
+        if (sugaredParams.Count > genericParams.Count)
+            throw new InvalidOperationException("Generic and sugared parameter counts do not match.");
+
+        var unnamed = genericParams.Skip(sugaredParams.Count).ToList();
+        var innermostDepth = genericParams.Select(CanonicalDepth).Max();
+        if (innermostDepth < 0 || unnamed.Any(p => CanonicalDepth(p) != innermostDepth))
+            throw new InvalidOperationException("Generic and sugared parameter counts do not match.");
+
+        return sugaredParams.Concat(unnamed).ToList();
+    }
+
+    /// <summary>The depth of a canonical generic parameter (<c>τ_1_0</c> → 1), or -1 for any other name.</summary>
+    private static int CanonicalDepth(string parameter)
+    {
+        if (!parameter.StartsWith("τ_", StringComparison.Ordinal))
+            return -1;
+        var rest = parameter.AsSpan(2);
+        var underscore = rest.IndexOf('_');
+        return underscore > 0 && int.TryParse(rest[..underscore], out var depth) ? depth : -1;
     }
 
     /// <summary>
@@ -200,8 +237,17 @@ public class GenericSignatureParser
         droppedConcretePin = null;
         droppedNominalMarkerRoot = null;
 
-        var parts = clause.Split(new[] { ":", "==" }, StringSplitOptions.TrimEntries);
-        if (parts.Length != 2)
+        // The operator is the first top-level `==` or `:`. A target can hold either character inside
+        // its own brackets — a labelled tuple (`(a: Swift.Int, b: Swift.Int)`), a dictionary
+        // (`[Swift.String : Swift.Int]`) — so a plain split on every occurrence would tear it.
+        var sameTypeIndex = IndexOfTopLevel(clause, "==");
+        var conformanceIndex = sameTypeIndex >= 0 ? -1 : IndexOfTopLevel(clause, ":");
+        bool isSameType = sameTypeIndex >= 0;
+        var operatorIndex = isSameType ? sameTypeIndex : conformanceIndex;
+        var parts = operatorIndex < 0
+            ? Array.Empty<string>()
+            : new[] { clause[..operatorIndex].Trim(), clause[(operatorIndex + (isSameType ? 2 : 1))..].Trim() };
+        if (parts.Length != 2 || parts[0].Length == 0 || parts[1].Length == 0)
         {
             throw new InvalidOperationException($"Invalid constraint clause: {clause}");
         }
@@ -219,7 +265,7 @@ public class GenericSignatureParser
         // constructed-generic target that names NO declared parameter
         // (`== Measurement<UnitDuration>`) is not a family — it is one fully-concrete type, so it
         // pins exactly like `== ()` does.
-        bool isSameTypeConcretePin = clause.Contains("==")
+        bool isSameTypeConcretePin = isSameType
             && (!conformanceTarget.Contains('<') || !ReferencesDeclaredParameter(conformanceTarget, declaredParams));
 
         // A constructed-generic target carries angle brackets and is not a nominal type.
@@ -261,7 +307,7 @@ public class GenericSignatureParser
             // A module-qualified protocol-kind marker (e.g. `Swift.Sendable`) was a nominal
             // GenericParameterConformance before this drop existed; the enum-demotion gate keys
             // off "param has any conformance", so record the root to preserve that signal.
-            else if (clause.Contains(":") && conformanceTarget.Contains('.')) droppedNominalMarkerRoot = target[0];
+            else if (!isSameType && conformanceTarget.Contains('.')) droppedNominalMarkerRoot = target[0];
             return null;
         }
         if (!conformanceTarget.Contains('.'))
@@ -289,7 +335,12 @@ public class GenericSignatureParser
         // pairings whose associated types do not line up. Dropping the clause loses the coupling, and
         // the specialization planner then emits the full cartesian — including pairings whose Swift
         // wrapper bodies cannot compile.
-        ConformanceKind kind = clause.Contains(":") ? ConformanceKind.Protocol : ConformanceKind.ConcreteType;
+        //
+        // A structural same-type target (a tuple, an array or dictionary in sugar, a function type)
+        // takes this path too. Its Module and Name are fragments, but every reader of a concrete
+        // target compares or prints its full text (ToString / ModuleQualifiedName), which is what
+        // keeps a conformer whose associated type is a different type out of the specializations.
+        ConformanceKind kind = isSameType ? ConformanceKind.ConcreteType : ConformanceKind.Protocol;
         return new GenericParameterConformance(target, SwiftTypeName.FromModuleQualifiedName(conformanceTarget), kind);
     }
 
@@ -375,9 +426,10 @@ public class GenericSignatureParser
         => lhs.Split('.', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
     /// <summary>
-    /// Index of the first occurrence of <paramref name="op"/> in <paramref name="s"/> at
-    /// angle-bracket depth 0, or -1. Keeps an operator that appears inside a generic argument list
-    /// (none do today, but defensively) from being mistaken for the clause operator.
+    /// Index of the first occurrence of <paramref name="op"/> in <paramref name="s"/> at nesting
+    /// depth 0, or -1. Keeps an operator that appears inside a target — the label colon of a tuple
+    /// (<c>(a: Swift.Int, b: Swift.Int)</c>) or the key colon of a dictionary — from being mistaken
+    /// for the clause operator.
     /// </summary>
     private static int IndexOfTopLevel(string s, string op)
     {
@@ -385,8 +437,10 @@ public class GenericSignatureParser
         for (int i = 0; i + op.Length <= s.Length; i++)
         {
             char c = s[i];
-            if (c == '<') { depth++; continue; }
-            if (c == '>') { if (depth > 0) depth--; continue; }
+            if (c is '<' or '(' or '[') { depth++; continue; }
+            // The `>` of a function arrow (`->`) closes nothing.
+            if (c == '>' && !(i > 0 && s[i - 1] == '-')) { if (depth > 0) depth--; continue; }
+            if (c is ')' or ']') { if (depth > 0) depth--; continue; }
             if (depth == 0 && string.CompareOrdinal(s, i, op, 0, op.Length) == 0)
                 return i;
         }

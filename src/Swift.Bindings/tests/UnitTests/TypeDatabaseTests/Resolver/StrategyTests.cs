@@ -37,6 +37,24 @@ public class StrategyTests
     }
 
     [Fact]
+    public void ProtocolCompositionStrategy_ClaimsOnlyCompositions()
+    {
+        var strategy = new ProtocolCompositionStrategy();
+        var context = new ResolutionContext(EmptyDatabase());
+
+        Assert.False(strategy.TryResolve(new NamedTypeSpec("any Swift.Encoder"), context, out _));
+
+        var composition = new ProtocolListTypeSpec(new[]
+        {
+            new NamedTypeSpec("Unknown.P") { IsAny = true },
+            new NamedTypeSpec("Unknown.Q") { IsAny = true },
+        });
+        Assert.True(strategy.TryResolve(composition, context, out var result));
+        Assert.Equal(TypeDatabaseExtensions.AnyType, result!.Record);
+        Assert.Equal("Existential type fallback", result.SyntheticFallback!.Value.Reason);
+    }
+
+    [Fact]
     public void ExistentialStrategy_PlainExistentialOverPlainProtocol_SuppressesFallback()
     {
         // `any DotVectorAnimationCacheProvider` over a plain protocol (no associated types,

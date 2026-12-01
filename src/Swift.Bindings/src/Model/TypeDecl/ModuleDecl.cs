@@ -141,6 +141,71 @@ namespace BindingsGeneration
         /// interface declares would vanish from the binding with nothing in the report to say so.
         /// </summary>
         public List<UnboundForeignReceiverMember> UnboundForeignReceiverMembers { get; } = new();
+
+        /// <summary>
+        /// Declarations of this module the parser dropped because binding them threw (SWIFTBIND145):
+        /// a parse fault or a declaration shape no binder implements. The parser runs before the
+        /// report session exists, so it parks each one here and <c>ReportCollector.Start</c> publishes
+        /// it as a skip row and counts it in the coverage totals. Without this a dropped declaration
+        /// would appear only in the artifact manifest's ingestion ledger, absent from the skip report,
+        /// the coverage denominator and the API surface.
+        /// </summary>
+        public List<IngestDroppedDeclaration> IngestDroppedDeclarations { get; } = new();
+    }
+
+    /// <summary>
+    /// One declaration of the module being bound that the parser dropped because binding it threw.
+    /// </summary>
+    /// <param name="ContainingTypeQualifiedName">The declaring type, module-qualified, or null for a
+    /// module-scope declaration.</param>
+    /// <param name="Kind">What the declaration is; a type is <see cref="BindingItemKind.Type"/>.</param>
+    /// <param name="Name">The declaration's own name.</param>
+    /// <param name="Cause">Why it was dropped (<see cref="IngestionCause.ParseFault"/> or
+    /// <see cref="IngestionCause.UnhandledDeclaration"/>).</param>
+    /// <param name="Fault">The message of the fault the binder threw.</param>
+    /// <param name="Symbol">The declaration's mangled name (or USR), which keeps overloads sharing
+    /// <paramref name="Name"/> on separate rows.</param>
+    /// <param name="PrintedName">The declaration's name with its argument labels as the ABI prints it,
+    /// or null when the node had none.</param>
+    /// <param name="DroppedWithType">For a member or nested type of a dropped type, which went with it,
+    /// that dropped type, module-qualified; null for the declaration the binder threw on.</param>
+    /// <param name="CountsTowardTotals">Whether the coverage totals would count this declaration on a
+    /// parsed type; false for a subscript of a type that is not a protocol, which the totals never
+    /// count.</param>
+    public sealed record IngestDroppedDeclaration(
+        string? ContainingTypeQualifiedName,
+        BindingItemKind Kind,
+        string Name,
+        IngestionCause Cause,
+        string Fault,
+        string? Symbol = null,
+        string? PrintedName = null,
+        string? DroppedWithType = null,
+        bool CountsTowardTotals = true)
+    {
+        /// <summary>The diagnostic every ingestion drop is reported under.</summary>
+        public const string DiagnosticId = "SWIFTBIND145";
+
+        /// <summary>The skip-row details: the code, the cause, the declaration as printed and the fault.</summary>
+        public string Details
+        {
+            get
+            {
+                var what = Cause == IngestionCause.UnhandledDeclaration
+                    ? "the parser has no binder for this declaration shape"
+                    : "binding this declaration threw during ingestion";
+                var printed = string.IsNullOrEmpty(PrintedName) ? Name : PrintedName;
+                var dropped = DroppedWithType is null
+                    ? $"'{printed}' was dropped at ingestion: {what} ({Fault})."
+                    : $"'{printed}' was dropped at ingestion with its declaring type '{DroppedWithType}' ("
+                      + (Cause == IngestionCause.UnhandledDeclaration
+                          ? "the parser has no binder for that type's shape"
+                          : "binding that type threw")
+                      + $": {Fault}).";
+                return $"{DiagnosticId}: {dropped} "
+                    + "This is a generator defect; the declaration is not part of the binding.";
+            }
+        }
     }
 
     /// <summary>
@@ -165,6 +230,9 @@ namespace BindingsGeneration
     /// declaration can be.</param>
     /// <param name="IsAsync">Whether a method is async, read from its symbol, or null when unknown or not
     /// a method. Swift overloads on it.</param>
+    /// <param name="DroppedAtIngestion">Why the receiver was dropped when binding it threw during
+    /// ingestion (SWIFTBIND145), which takes this declaration with it; null when the declaration is
+    /// parked for another reason.</param>
     public sealed record UnboundForeignReceiverMember(
         string ForeignTypeQualifiedName,
         BindingItemKind Kind,
@@ -176,7 +244,8 @@ namespace BindingsGeneration
         IReadOnlyList<string>? ParameterTypes = null,
         string? ReturnType = null,
         bool IsPublic = true,
-        bool? IsAsync = null)
+        bool? IsAsync = null,
+        IngestionCause? DroppedAtIngestion = null)
     {
         /// <summary>What tells this declaration apart from overloads of its shape, or null when it has no parameters.</summary>
         internal OverloadSignature? Signature => ParameterTypes is null

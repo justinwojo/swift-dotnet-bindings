@@ -5,17 +5,16 @@ import Foundation
 
 // MARK: - Protocols with opaque `some` parameters
 
-/// A layout protocol used as an opaque parameter type.
-/// The `some` keyword in the method signature creates a generic signature mismatch
-/// that prevents ABI parsing (2 type params vs 1 sugared).
+/// A layout protocol used as an opaque parameter type. A `some` parameter adds an
+/// implicit generic parameter that the digester's sugared signature does not name
+/// (2 type params vs 1 sugared); the parser keeps its canonical name.
 public protocol RowLayout {
     var columnCount: Int32 { get }
 }
 
-/// Protocol whose requirement uses `some` parameter — triggers GenericSignatureParser
-/// mismatch because `some RowLayout` creates an implicit τ_1_0 in the generic signature
-/// that doesn't appear in the sugared signature.
-/// EveryProtocol conformance should be SKIPPED because the requirement fails ABI parsing.
+/// Protocol whose requirement uses a `some` parameter: `some RowLayout` creates an implicit
+/// τ_1_0 in the generic signature that doesn't appear in the sugared signature. The requirement
+/// binds like a generic one (not reverse-dispatchable), so EveryProtocol conformance is skipped.
 public protocol RowAdapter: Sendable {
     func layoutedAdapter(from layout: some RowLayout) throws -> String
 }
@@ -43,7 +42,7 @@ public class SimpleRowAdapter: @unchecked Sendable, RowAdapter {
     }
 }
 
-/// Factory to verify the concrete adapter works (even though EveryProtocol is skipped).
+/// Factory to verify the concrete adapter works (EveryProtocol is skipped).
 public func makeSimpleRowAdapter() -> SimpleRowAdapter {
     return SimpleRowAdapter()
 }

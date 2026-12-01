@@ -399,7 +399,16 @@ namespace BindingsGeneration
                 // Emit the human-readable member table ({namespace}.api-surface.md) from the SAME
                 // emitted-surface facts, so a consumer-facing README can derive its member list from
                 // what the generator actually emitted instead of a hand-authored (drift-prone) list.
-                ApiSurfaceDocEmitter.Emit(moduleDecl.Name, @namespace, emissionContext, _outputDirectory, _logger);
+                // A declaration this module adds to a foreign type that faulted at ingestion went with
+                // the receiver; it is listed with the module's own dropped declarations.
+                ApiSurfaceDocEmitter.Emit(moduleDecl.Name, @namespace, emissionContext, _outputDirectory, _logger,
+                    moduleDecl.IngestDroppedDeclarations
+                        .Concat(moduleDecl.UnboundForeignReceiverMembers
+                            .Where(m => m.DroppedAtIngestion is not null)
+                            .Select(m => new IngestDroppedDeclaration(
+                                m.ForeignTypeQualifiedName, m.Kind, m.Name, m.DroppedAtIngestion!.Value, m.Details,
+                                m.Symbol, m.PrintedName)))
+                        .ToList());
 
                 // Both artifacts above describe the C# that was just written, but neither is derived
                 // from it — they are accumulated at emission chokepoints, while the declaration is

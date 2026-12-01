@@ -223,21 +223,19 @@ public static class TypeDatabaseExtensions
         {
             case NamedTypeSpec namedTypeSpec:
                 return typeDatabase.TryGetAnyTypeFallbackInfo(namedTypeSpec, out fallbackInfo);
+            case ProtocolListTypeSpec:
+                // A composition (`any P & Q`) that projects as `object` records its own degradation
+                // in the resolver (ProtocolCompositionStrategy), which asks the existential
+                // projection itself rather than restating its rules here.
+                if (TypeResolver.Default.TryResolve(typeSpec, new ResolutionContext(typeDatabase), out var resolved)
+                    && resolved.SyntheticFallback is not null)
+                {
+                    fallbackInfo = resolved.SyntheticFallback;
+                    return true;
+                }
+                fallbackInfo = null;
+                return false;
             default:
-                // KNOWN GAP: only NamedTypeSpec degradations are classified here. A
-                // ProtocolListTypeSpec composition (`any P & Q`) that ExistentialHandler
-                // .GetPublicExistentialType collapses to `object` (class-bound, `any Sendable`,
-                // PAT-without-projection) is invisible to BOTH the [UnsupportedSwiftType] flag
-                // and the SWIFTBIND023 diagnostic, because the resolver/strategy that produces
-                // the SyntheticFallback only matches NamedTypeSpec too. Detecting *only* the
-                // degrading compositions (GetPublicExistentialType returns a real composition
-                // interface when EffectiveProtocolsHaveTypeRecords) requires the resolver itself
-                // to record the degradation — the Finding 21 configured/unconfigured-fork
-                // refactor — rather than mirroring projectability logic into a second universe
-                // here, which is the Finding 10 "two resolution universes" duplication this gap
-                // is deliberately NOT widened into. Pinned by
-                // TypeDatabaseExtensionsTests.TryGetAnyTypeFallbackInfo_ProtocolListComposition_ReturnsFalse
-                // so a future fix flips a red test rather than landing as silent drift.
                 fallbackInfo = null;
                 return false;
         }

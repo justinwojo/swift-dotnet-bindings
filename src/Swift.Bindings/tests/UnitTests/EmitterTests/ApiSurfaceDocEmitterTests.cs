@@ -134,6 +134,61 @@ public class ApiSurfaceDocEmitterTests
     }
 
     [Fact]
+    public void SurfaceDoc_DeclarationsDroppedAtIngestion_ListedApartFromTheSurface()
+    {
+        // A declaration the parser dropped is not surface, but its absence from the list must not
+        // read as the module not declaring it.
+        var markdown = ApiSurfaceDocEmitter.Render("M", new[] { "Widget.Present(nint)" }, null, new[]
+        {
+            new IngestDroppedDeclaration("M.Widget", BindingItemKind.Method, "measure", IngestionCause.ParseFault, "boom",
+                PrintedName: "measure(_:)"),
+            new IngestDroppedDeclaration(null, BindingItemKind.Method, "free", IngestionCause.ParseFault, "boom"),
+        });
+
+        Assert.Contains("## Not bound: dropped at ingestion (SWIFTBIND145)\n", markdown);
+        Assert.Contains("- `M.Widget.measure(_:)` — Swift declaration, not part of the binding\n", markdown);
+        Assert.Contains("- `free` — Swift declaration, not part of the binding\n", markdown);
+        Assert.Contains("- `Present(nint)`\n", markdown);
+    }
+
+    [Fact]
+    public void SurfaceDoc_DroppedOverloadsThatPrintAlike_EachListedWithItsSymbol()
+    {
+        // `measure(Int)` and `measure(String)` both print as `measure(_:)`; neither may hide the other.
+        var markdown = ApiSurfaceDocEmitter.Render("M", new[] { "Widget.Present(nint)" }, null, new[]
+        {
+            new IngestDroppedDeclaration("M.Widget", BindingItemKind.Method, "measure", IngestionCause.ParseFault, "boom",
+                Symbol: "$s_measure_Int", PrintedName: "measure(_:)"),
+            new IngestDroppedDeclaration("M.Widget", BindingItemKind.Method, "measure", IngestionCause.ParseFault, "boom",
+                Symbol: "$s_measure_String", PrintedName: "measure(_:)"),
+        });
+
+        Assert.Contains("- `M.Widget.measure(_:)` (`$s_measure_Int`) — Swift declaration", markdown);
+        Assert.Contains("- `M.Widget.measure(_:)` (`$s_measure_String`) — Swift declaration", markdown);
+    }
+
+    [Fact]
+    public void Emit_ModuleWhoseOnlyDeclarationsWereDropped_StillWritesTheDoc()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "api-surface-dropped-" + System.Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var result = ApiSurfaceDocEmitter.Emit("M", "M", new ModuleEmissionContext(), dir, NullLogger.Instance, new[]
+            {
+                new IngestDroppedDeclaration(null, BindingItemKind.Method, "free", IngestionCause.ParseFault, "boom"),
+            });
+
+            Assert.NotNull(result);
+            Assert.Contains("- `free`", File.ReadAllText(result!));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
     public void Emit_WritesSurfaceDocAndDeletesItWhenTheLastMemberIsRemoved()
     {
         var dir = Path.Combine(Path.GetTempPath(), "api-surface-write-" + System.Guid.NewGuid().ToString("N"));

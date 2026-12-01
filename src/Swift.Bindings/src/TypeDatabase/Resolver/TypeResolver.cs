@@ -97,6 +97,7 @@ public sealed class TypeResolver
         // point.
         new MetatypeStrategy(),
         new ExistentialStrategy(),
+        new ProtocolCompositionStrategy(),
         new SwiftAnyAnyObjectStrategy(),
         new PointerStrategy(),
         new UnsupportedAppleModuleStrategy(),

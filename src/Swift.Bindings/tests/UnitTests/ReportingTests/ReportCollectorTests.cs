@@ -1254,6 +1254,147 @@ public class ReportCollectorTests
         ReportCollector.Reset();
     }
 
+    /// <summary>
+    /// A declaration the parser dropped because binding it threw is a skip row (SWIFTBIND145, the
+    /// review tier) and counts in the coverage totals, which the parsed tree alone cannot, since the
+    /// declaration never reached it. A dropped overload whose name a parsed sibling already
+    /// contributes adds a row but no name.
+    /// </summary>
+    [Fact]
+    public void Start_IngestDroppedDeclarations_BecomeSkipRowsAndCountInTotals()
+    {
+        var moduleDecl = CreateModuleDecl();
+        var baseline = new ModuleDecl
+        {
+            Name = moduleDecl.Name, Properties = moduleDecl.Properties, Methods = moduleDecl.Methods,
+            Types = moduleDecl.Types, Dependencies = moduleDecl.Dependencies, Protocols = moduleDecl.Protocols,
+            ParentDecl = null, ModuleDecl = null,
+        };
+        ReportCollector.Start(baseline);
+        var before = ReportCollector.Complete()!;
+        ReportCollector.Reset();
+
+        moduleDecl.IngestDroppedDeclarations.Add(new IngestDroppedDeclaration(
+            "TestModule.Loader", BindingItemKind.Method, "measure", IngestionCause.ParseFault,
+            "Generic and sugared parameter counts do not match.", Symbol: "$s_measure", PrintedName: "measure(_:)"));
+        // An overload of a name the parsed type already declares.
+        moduleDecl.IngestDroppedDeclarations.Add(new IngestDroppedDeclaration(
+            "TestModule.Loader", BindingItemKind.Method, "Fetch", IngestionCause.ParseFault, "boom", Symbol: "$s_fetch2"));
+        moduleDecl.IngestDroppedDeclarations.Add(new IngestDroppedDeclaration(
+            null, BindingItemKind.Method, "freeFunction", IngestionCause.UnhandledDeclaration, "not implemented", Symbol: "$s_free"));
+        // A dropped type and what it took with it: two overloads of one name, a subscript (not
+        // counted on a struct), a nested type and its member.
+        moduleDecl.IngestDroppedDeclarations.Add(new IngestDroppedDeclaration(
+            null, BindingItemKind.Type, "Broken", IngestionCause.ParseFault, "boom", Symbol: "$s_broken"));
+        foreach (var (containing, kind, name, symbol, counts) in new[]
+        {
+            ("TestModule.Broken", BindingItemKind.Method, "read", "$s_read1", true),
+            ("TestModule.Broken", BindingItemKind.Method, "read", "$s_read2", true),
+            ("TestModule.Broken", BindingItemKind.Subscript, "subscript", "$s_sub", false),
+            ("TestModule.Broken", BindingItemKind.Type, "Inner", "$s_inner", true),
+            ("TestModule.Broken.Inner", BindingItemKind.Property, "count", "$s_count", true),
+        })
+        {
+            moduleDecl.IngestDroppedDeclarations.Add(new IngestDroppedDeclaration(
+                containing, kind, name, IngestionCause.ParseFault, "boom", Symbol: symbol,
+                DroppedWithType: "TestModule.Broken", CountsTowardTotals: counts));
+        }
+
+        ReportCollector.Start(moduleDecl);
+        var report = ReportCollector.Complete()!;
+        ReportCollector.Reset();
+
+        // The dropped type and the type nested in it.
+        Assert.Equal(before.TotalTypes + 2, report.TotalTypes);
+        // measure, freeFunction, Broken.read (one name) and Broken.Inner.count; Fetch was already
+        // counted and a struct's subscript never is.
+        Assert.Equal(before.TotalMembers + 4, report.TotalMembers);
+        // Every declaration has its own row: overloads apart, the subscript included.
+        Assert.Equal(7, report.SkippedMembers);
+        Assert.Equal(2, report.SkippedTypes);
+        Assert.All(report.SkippedItems, item =>
+        {
+            Assert.Equal(SkipReason.MissingHandler, item.Reason);
+            Assert.StartsWith("SWIFTBIND145: ", item.Details);
+            Assert.Equal(SkipDisposition.Review, SkipDispositionClassifier.Classify(item.Reason));
+        });
+        var measure = Assert.Single(report.SkippedItems, i => i.Name == "measure");
+        Assert.Equal("TestModule.Loader", measure.ContainingType);
+        Assert.Equal(BindingItemKind.Method, measure.Kind);
+        Assert.Contains("measure(_:)", measure.Details);
+        Assert.Equal("TestModule", Assert.Single(report.SkippedItems, i => i.Name == "freeFunction").ContainingType);
+        var inner = Assert.Single(report.SkippedItems, i => i.Name == "Inner");
+        Assert.Equal("TestModule.Broken", inner.ContainingType);
+        Assert.Contains("with its declaring type 'TestModule.Broken'", inner.Details);
+        Assert.Equal("TestModule.Broken.Inner", Assert.Single(report.SkippedItems, i => i.Name == "count").ContainingType);
+    }
+
+    /// <summary>
+    /// A declaration this module adds to a foreign receiver that faulted at ingestion went with the
+    /// receiver, so it counts in the coverage totals (its row comes from the foreign-extension
+    /// emitter). One parked for a non-fault decline is unchanged: it is not counted here.
+    /// </summary>
+    [Fact]
+    public void Start_MembersOfForeignReceiverDroppedAtIngestion_CountInTotals()
+    {
+        var moduleDecl = CreateModuleDecl();
+        ReportCollector.Start(moduleDecl);
+        var before = ReportCollector.Complete()!;
+        ReportCollector.Reset();
+
+        moduleDecl.UnboundForeignReceiverMembers.Add(new UnboundForeignReceiverMember(
+            "Foundation.AttributeScopes", BindingItemKind.Property, "myScope", "SWIFTBIND145: not bound",
+            Symbol: "$s_scope", DroppedAtIngestion: IngestionCause.ParseFault));
+        moduleDecl.UnboundForeignReceiverMembers.Add(new UnboundForeignReceiverMember(
+            "Foundation.AttributeScopes", BindingItemKind.Method, "decode", "SWIFTBIND145: not bound",
+            Symbol: "$s_decode1", DroppedAtIngestion: IngestionCause.ParseFault));
+        moduleDecl.UnboundForeignReceiverMembers.Add(new UnboundForeignReceiverMember(
+            "Foundation.AttributeScopes", BindingItemKind.Method, "decode", "SWIFTBIND145: not bound",
+            Symbol: "$s_decode2", DroppedAtIngestion: IngestionCause.ParseFault));
+        moduleDecl.UnboundForeignReceiverMembers.Add(new UnboundForeignReceiverMember(
+            "Foundation.AttributeScopes", BindingItemKind.Type, "MyAttributes", "SWIFTBIND145: not bound",
+            Symbol: "$s_attrs", DroppedAtIngestion: IngestionCause.ParseFault));
+        moduleDecl.UnboundForeignReceiverMembers.Add(new UnboundForeignReceiverMember(
+            "OtherLib.Widget", BindingItemKind.Method, "spin", "Not bound: re-exported", Symbol: "$s_spin"));
+
+        ReportCollector.Start(moduleDecl);
+        var report = ReportCollector.Complete()!;
+        ReportCollector.Reset();
+
+        Assert.Equal(before.TotalTypes + 1, report.TotalTypes);
+        // myScope and decode (one name for two overloads).
+        Assert.Equal(before.TotalMembers + 2, report.TotalMembers);
+    }
+
+    /// <summary>
+    /// A declaration dropped at ingestion never reached emission, so a same-named sibling's recovery
+    /// (keyed by type and name, which cannot tell overloads apart) does not mark its row recovered.
+    /// </summary>
+    [Fact]
+    public void Complete_IngestDroppedOverload_IsNotMarkedRecoveredBySameNamedSibling()
+    {
+        var moduleDecl = TestModelFactory.CreateModuleDecl();
+        var classDecl = (ClassDecl)moduleDecl.Types[0];
+        var read = TestModelFactory.CreateProperty("read", parent: classDecl);
+        moduleDecl.IngestDroppedDeclarations.Add(new IngestDroppedDeclaration(
+            classDecl.SwiftTypeName.ModuleQualifiedName, BindingItemKind.Property, "read", IngestionCause.ParseFault,
+            "boom", Symbol: "$s_read_dropped"));
+
+        ReportCollector.Start(moduleDecl);
+        ReportCollector.RecordMemberSkipped(read, SkipReason.AnyTypeFallback, "open-generic projected to AnyType");
+        ReportCollector.RecordMemberRecovered(read, "Loader<Song>.Read");
+
+        var report = ReportCollector.Complete()!;
+        ReportCollector.Reset();
+
+        // The sibling's own row is recovered (the name key matches)...
+        Assert.Single(report.SkippedItems, i => i.Reason == SkipReason.AnyTypeFallback && i.RecoveredBy is { Count: > 0 });
+        // ...and the dropped declaration's row is still a loss.
+        var dropped = Assert.Single(report.SkippedItems, i => i.Reason == SkipReason.MissingHandler);
+        Assert.Null(dropped.RecoveredBy);
+        Assert.True(SkipAttributionLinker.IsLoss(dropped));
+    }
+
     private static ModuleDecl CreateModuleDecl()
     {
         var moduleDecl = new ModuleDecl

@@ -1487,6 +1487,28 @@ public class ExistentialHandler
     /// </param>
     /// <returns>The public-facing interface type name.</returns>
     public string GetPublicExistentialType(ProtocolListTypeSpec protocolList, bool allowUnionProjection = false)
+        => ProjectPublicExistentialType(protocolList, allowUnionProjection, recordReferences: true);
+
+    /// <summary>
+    /// True when the composition names a protocol (a non-marker participant other than
+    /// <c>AnyObject</c>) that <see cref="GetPublicExistentialType"/> cannot carry into C#: the
+    /// projection in a position C# sends to Swift is <c>object</c> or <see cref="TypeDatabaseExtensions.AnyType"/>.
+    /// <c>Any</c>, a pure-marker existential (<c>any Sendable</c>) and <c>AnyObject</c> lose nothing,
+    /// since <c>object</c> is their honest type. Asks the projection itself rather than restating its
+    /// rules, and records no package reference, so the resolver can classify a composition without
+    /// side effects. A read-only position that projects to <c>ExistentialUnion</c> is the emitter's to
+    /// exempt, as it is for a degraded single-protocol <c>any P</c>.
+    /// </summary>
+    public bool CompositionLosesItsProtocols(ProtocolListTypeSpec protocolList)
+    {
+        if (NonMarkerProtocols(protocolList).Count == 0 || IsAnyObjectExistential(protocolList, _typeDatabase))
+            return false;
+        var projected = ProjectPublicExistentialType(protocolList, allowUnionProjection: false, recordReferences: false);
+        return projected == "object"
+            || projected == TypeDatabaseExtensions.AnyType.CSharpTypeName.FullyQualifiedName;
+    }
+
+    private string ProjectPublicExistentialType(ProtocolListTypeSpec protocolList, bool allowUnionProjection, bool recordReferences)
     {
         // A protocol declared in Objective-C projects as its C# interface over INativeObject
         // (`any NSCopying` → Foundation.INSCopying). Checked first: the Objective-C filtering and
@@ -1517,7 +1539,8 @@ public class ExistentialHandler
             // Well-known stdlib protocols → direct runtime type (no proxy needed)
             if (firstProtocol.Name == "Swift.Error")
             {
-                AppleSupplementReferences.Record("Foundation.AnyError", "ExistentialHandler:CompositionAnyError");
+                if (recordReferences)
+                    AppleSupplementReferences.Record("Foundation.AnyError", "ExistentialHandler:CompositionAnyError");
                 return "Swift.Foundation.AnyError";
             }
 

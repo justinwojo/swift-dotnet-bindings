@@ -38,12 +38,16 @@ namespace BindingsGeneration
         /// stale file is DELETED rather than left behind: a doc that outlives the members it
         /// listed is the exact drift this artifact exists to prevent.
         /// </summary>
+        /// <param name="droppedAtIngestion">Declarations of the module the parser dropped because
+        /// binding them threw (SWIFTBIND145). They are not surface, but a reader of this list must
+        /// not mistake their absence for the module not declaring them, so they get a section of
+        /// their own.</param>
         public static string? Emit(string moduleName, string @namespace, ModuleEmissionContext? emissionCtx,
-            string outputDirectory, ILogger logger)
+            string outputDirectory, ILogger logger, IReadOnlyList<IngestDroppedDeclaration>? droppedAtIngestion = null)
         {
             if (emissionCtx is null) return null;
             var entries = emissionCtx.ApiManifestEntries;
-            if (entries.Count == 0)
+            if (entries.Count == 0 && (droppedAtIngestion is null || droppedAtIngestion.Count == 0))
             {
                 var stalePath = Path.Combine(outputDirectory, $"{@namespace}.api-surface.md");
                 if (File.Exists(stalePath))
@@ -54,7 +58,7 @@ namespace BindingsGeneration
                 return null;
             }
 
-            var markdown = Render(moduleName, entries.Keys, emissionCtx.NotCallableMembers);
+            var markdown = Render(moduleName, entries.Keys, emissionCtx.NotCallableMembers, droppedAtIngestion);
             var path = Path.Combine(outputDirectory, $"{@namespace}.api-surface.md");
             File.WriteAllText(path, markdown);
             logger.LogInformation($"Wrote API surface doc ({entries.Count} members) to {path}");
@@ -68,7 +72,8 @@ namespace BindingsGeneration
         /// built, so it is done by the key builders' own core rather than re-derived here.
         /// </summary>
         internal static string Render(string moduleName, IEnumerable<string> manifestKeys,
-            IReadOnlySet<string>? notCallableKeys = null)
+            IReadOnlySet<string>? notCallableKeys = null,
+            IReadOnlyList<IngestDroppedDeclaration>? droppedAtIngestion = null)
         {
             // group heading (containing type, or the free-functions sentinel) → member signatures.
             // Each member maps to whether it is declared but not callable.
@@ -105,6 +110,30 @@ namespace BindingsGeneration
                     if (notCallable)
                         sb.Append(" — declared, not callable (SB0005)");
                     sb.Append('\n');
+                }
+            }
+
+            if (droppedAtIngestion is { Count: > 0 })
+            {
+                // Swift declarations, not C# members: they were dropped before they had a C# shape.
+                sb.Append("\n## Not bound: dropped at ingestion (")
+                    .Append(IngestDroppedDeclaration.DiagnosticId).Append(")\n\n");
+                // One line per declaration. Overloads print alike (`f(_:)` for `f(Int)` and
+                // `f(String)`), so a printing shared by several declarations carries each one's symbol.
+                var lines = droppedAtIngestion
+                    .Select(d => (Printed: $"{(d.ContainingTypeQualifiedName is null ? string.Empty : d.ContainingTypeQualifiedName + ".")}"
+                        + $"{(string.IsNullOrEmpty(d.PrintedName) ? d.Name : d.PrintedName)}", d.Symbol))
+                    .Distinct()
+                    .ToList();
+                var shared = lines.GroupBy(l => l.Printed, StringComparer.Ordinal)
+                    .Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.Ordinal);
+                foreach (var (printed, symbol) in lines
+                    .OrderBy(l => l.Printed, StringComparer.Ordinal).ThenBy(l => l.Symbol, StringComparer.Ordinal))
+                {
+                    sb.Append("- `").Append(printed).Append('`');
+                    if (shared.Contains(printed) && !string.IsNullOrEmpty(symbol))
+                        sb.Append(" (`").Append(symbol).Append("`)");
+                    sb.Append(" — Swift declaration, not part of the binding\n");
                 }
             }
 

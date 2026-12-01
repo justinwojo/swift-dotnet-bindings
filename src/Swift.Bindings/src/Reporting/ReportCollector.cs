@@ -71,6 +71,13 @@ public static class ReportCollector
         internal readonly HashSet<MemberDiagnosticIdentity> SkippedMemberIdentities = new();
         internal readonly HashSet<MemberDiagnosticIdentity> SynthesizedMemberIdentities = new();
 
+        /// <summary>
+        /// The DeclIds of the rows published for declarations dropped at ingestion (SWIFTBIND145).
+        /// Such a declaration never reached emission, so a same-named sibling's recovery cannot speak
+        /// for it: the name-keyed recovery join skips these rows.
+        /// </summary>
+        internal readonly HashSet<string> IngestDroppedDeclIds = new(StringComparer.Ordinal);
+
         // Finding 53: ambient accumulators for the two previously-silent degradation mechanisms.
         // They live on the session (not on ModuleEmissionContext like SWIFTBIND023) because their
         // emission sites — the `// Unsupported:` comment chokepoint and the scattered closure
@@ -213,7 +220,140 @@ public static class ReportCollector
 
         // Installing a fresh session supersedes any prior one on this flow without touching
         // another flow's session — the old cross-run wipe is gone.
-        Session.Value = new ReportSession(report, moduleDecl);
+        var session = new ReportSession(report, moduleDecl);
+        Session.Value = session;
+
+        ProjectIngestDroppedDeclarations(session, moduleDecl);
+    }
+
+    /// <summary>
+    /// Publishes the declarations the parser dropped because binding them threw (SWIFTBIND145,
+    /// parked on <see cref="ModuleDecl.IngestDroppedDeclarations"/>) as skip rows, and adds them to
+    /// the coverage totals the parsed tree could not count, since they never reached it. Runs at
+    /// session start: nothing has been emitted yet, and no emission can claim a declaration the
+    /// parser never produced.
+    /// </summary>
+    private static void ProjectIngestDroppedDeclarations(ReportSession session, ModuleDecl moduleDecl)
+    {
+        var report = session.Report;
+        var countedMembers = new HashSet<(string? Container, BindingItemKind Kind, string Name)>();
+        lock (session.Sync)
+        {
+            // A declaration this module adds to a foreign receiver that faulted at ingestion went with
+            // the receiver. Its row is published by the foreign-extension emitter with the receiver's
+            // other unbound members; here it is only counted, since the parsed tree never held it.
+            var countedForeignTypes = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var foreign in moduleDecl.UnboundForeignReceiverMembers)
+            {
+                if (foreign.DroppedAtIngestion is null)
+                    continue;
+                if (foreign.Kind == BindingItemKind.Type)
+                {
+                    if (countedForeignTypes.Add($"{foreign.ForeignTypeQualifiedName}.{foreign.Name}"))
+                        report.TotalTypes++;
+                }
+                else if (foreign.Kind != BindingItemKind.Subscript
+                         && countedMembers.Add((foreign.ForeignTypeQualifiedName, foreign.Kind, foreign.Name)))
+                {
+                    report.TotalMembers++;
+                }
+            }
+
+            foreach (var dropped in moduleDecl.IngestDroppedDeclarations)
+            {
+                var containing = dropped.ContainingTypeQualifiedName;
+                if (dropped.Kind == BindingItemKind.Type)
+                {
+                    var key = containing is null ? $"{moduleDecl.Name}.{dropped.Name}" : $"{containing}.{dropped.Name}";
+                    if (!session.SkippedTypeKeys.Add(key))
+                        continue;
+                    report.TotalTypes++;
+                    session.SkippedTypeReasons[key] = SkipReason.MissingHandler;
+                    report.SkippedItems.Add(new SkippedItem
+                    {
+                        Kind = BindingItemKind.Type,
+                        Name = dropped.Name,
+                        ContainingType = containing,
+                        Reason = SkipReason.MissingHandler,
+                        Details = dropped.Details,
+                        RecommendedWorkaround = WorkaroundRecommendations.GetRecommendation(SkipReason.MissingHandler),
+                        DeclId = IngestDropDeclId(moduleDecl, containing, BindingItemKind.Type, dropped).Canonical,
+                    });
+                    session.IngestDroppedDeclIds.Add(report.SkippedItems[^1].DeclId!);
+                    continue;
+                }
+
+                // The totals count distinct member names per declaring type; a dropped overload whose
+                // name a parsed sibling already contributes adds no name.
+                if (dropped.CountsTowardTotals
+                    && countedMembers.Add((containing, dropped.Kind, dropped.Name))
+                    && !ParsedContainerDeclares(moduleDecl, containing, dropped.Kind, dropped.Name))
+                    report.TotalMembers++;
+
+                var identity = MemberDiagnosticIdentity.FromDeclId(
+                    IngestDropDeclId(moduleDecl, containing, dropped.Kind, dropped));
+                if (!session.SkippedMemberIdentities.Add(identity))
+                    continue;
+                report.SkippedItems.Add(new SkippedItem
+                {
+                    Kind = dropped.Kind,
+                    Name = dropped.Name,
+                    ContainingType = containing ?? moduleDecl.Name,
+                    Reason = SkipReason.MissingHandler,
+                    Details = dropped.Details,
+                    RecommendedWorkaround = WorkaroundRecommendations.GetRecommendation(SkipReason.MissingHandler),
+                    DeclId = identity.ToDeclId().Canonical,
+                });
+                session.IngestDroppedDeclIds.Add(report.SkippedItems[^1].DeclId!);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The identity of a dropped declaration: its declaring type's module and path (the module itself
+    /// for a module-scope declaration), its kind and name, and its symbol, which keeps overloads apart.
+    /// </summary>
+    private static DeclId IngestDropDeclId(ModuleDecl moduleDecl, string? containing, BindingItemKind kind, IngestDroppedDeclaration dropped)
+    {
+        var firstDot = containing?.IndexOf('.') ?? -1;
+        return DeclId.Create(
+            containing is null ? moduleDecl.Name : firstDot < 0 ? string.Empty : containing[..firstDot],
+            containing is null ? string.Empty : firstDot < 0 ? containing : containing[(firstDot + 1)..],
+            kind,
+            dropped.Name,
+            symbol: dropped.Symbol);
+    }
+
+    /// <summary>Whether the parsed tree already counts a member of this kind and name on its declaring type.</summary>
+    private static bool ParsedContainerDeclares(ModuleDecl moduleDecl, string? containing, BindingItemKind kind, string name)
+    {
+        BaseDecl? container = containing is null ? moduleDecl : FindType(moduleDecl.Types, containing);
+        var (methods, properties, operators) = container switch
+        {
+            ModuleDecl m => (m.Methods, m.Properties, m.Operators),
+            TypeDecl t => (t.Methods, t.Properties, t.Operators),
+            _ => (null, null, null),
+        };
+        return kind switch
+        {
+            BindingItemKind.Method => methods?.Any(m => !m.IsAccessor && m.Name == name) == true,
+            BindingItemKind.Property => properties?.Any(p => p.Name == name) == true,
+            BindingItemKind.Operator => operators?.Any(o => o.Name == name) == true,
+            BindingItemKind.Subscript => container is ProtocolDecl { Subscripts.Count: > 0 },
+            _ => false,
+        };
+
+        static TypeDecl? FindType(IEnumerable<TypeDecl> types, string qualifiedName)
+        {
+            foreach (var type in types)
+            {
+                if (type.SwiftTypeName.ModuleQualifiedName == qualifiedName)
+                    return type;
+                if (FindType(type.Types, qualifiedName) is { } nested)
+                    return nested;
+            }
+            return null;
+        }
     }
 
     public static BindingReport? Complete()
@@ -277,7 +417,8 @@ public static class ReportCollector
                     // name key cannot tell overloads apart, and the withdrawn member's own projection was
                     // denied with it. A row keyed to one specialization names one closed pairing, and the
                     // name key cannot tell it from the sibling pairings that did emit.
-                    if (item.Reason != SkipReason.EmitterFault && !DeclIdFactory.IsSpecialization(item.DeclId))
+                    if (item.Reason != SkipReason.EmitterFault && !DeclIdFactory.IsSpecialization(item.DeclId)
+                        && !(item.DeclId is { } ingestDeclId && session.IngestDroppedDeclIds.Contains(ingestDeclId)))
                         session.RecoveredMembers.TryGetValue((item.ContainingType, item.Name), out byName);
 
                     List<string>? byDeclId = null;
