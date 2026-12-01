@@ -37,32 +37,36 @@ namespace BindingsGeneration.Tests
 
         // ---- ConflictPolicy: intent named at the call site ----
 
-        [Fact]
-        public void Register_KeepExisting_FirstWins()
+        [Theory]
+        [InlineData(false, "first", TypeRecordKind.Struct)]
+        [InlineData(true, "second", TypeRecordKind.Class)]
+        public void Register_KindConflict_UsesRequestedPolicyAndReportsSwiftbind024(
+            bool overwrite, string accessor, TypeRecordKind kind)
         {
-            var module = new ModuleTypeDatabase("M", "/p");
+            var logger = new ListLogger();
+            var module = new ModuleTypeDatabase("M", "/p", logger);
             var name = Name("M.T");
+            var policy = overwrite ? ConflictPolicy.Overwrite : ConflictPolicy.KeepExisting;
+            var first = Record(name, TypeRecordKind.Struct, "first");
+            var second = Record(name, TypeRecordKind.Class, "second");
 
-            module.Register(name, Record(name, TypeRecordKind.Struct, "first"), ConflictPolicy.KeepExisting);
-            module.Register(name, Record(name, TypeRecordKind.Class, "second"), ConflictPolicy.KeepExisting);
+            module.Register(name, first, policy);
+            Assert.DoesNotContain(logger.Entries, entry => entry.Message.Contains("SWIFTBIND024"));
 
+            module.Register(name, second, policy);
             Assert.True(module.TryGetTypeRecord(name, out var stored));
-            Assert.Equal("first", stored!.MetadataAccessor);
-            Assert.Equal(TypeRecordKind.Struct, stored.Kind);
-        }
+            Assert.Equal(accessor, stored!.MetadataAccessor);
+            Assert.Equal(kind, stored.Kind);
 
-        [Fact]
-        public void Register_Overwrite_LastWins()
-        {
-            var module = new ModuleTypeDatabase("M", "/p");
-            var name = Name("M.T");
+            module.Register(name, stored, policy);
+            module.Register(name, stored with { }, policy);
+            Assert.Single(logger.Entries, entry => entry.Message.Contains("SWIFTBIND024"));
 
-            module.Register(name, Record(name, TypeRecordKind.Struct, "first"), ConflictPolicy.Overwrite);
-            module.Register(name, Record(name, TypeRecordKind.Class, "second"), ConflictPolicy.Overwrite);
-
-            Assert.True(module.TryGetTypeRecord(name, out var stored));
-            Assert.Equal("second", stored!.MetadataAccessor);
-            Assert.Equal(TypeRecordKind.Class, stored.Kind);
+            var unloggedModule = new ModuleTypeDatabase("M", "/p");
+            unloggedModule.Register(name, first, policy);
+            unloggedModule.Register(name, second, policy);
+            Assert.True(unloggedModule.TryGetTypeRecord(name, out var unlogged));
+            Assert.Same(overwrite ? second : first, unlogged);
         }
 
         [Fact]
@@ -80,99 +84,27 @@ namespace BindingsGeneration.Tests
             Assert.Equal("second", stored!.MetadataAccessor);
         }
 
-        // ---- SWIFTBIND024 collision observability ----
-
-        [Fact]
-        public void Register_Overwrite_KindChange_LogsSwiftbind024()
-        {
-            var logger = new ListLogger();
-            var module = new ModuleTypeDatabase("M", "/p", logger);
-            var name = Name("M.T");
-
-            module.Register(name, Record(name, TypeRecordKind.Struct), ConflictPolicy.Overwrite);
-            module.Register(name, Record(name, TypeRecordKind.Class), ConflictPolicy.Overwrite);
-
-            Assert.Contains(logger.Entries, e => e.Message.Contains("SWIFTBIND024"));
-        }
-
-        [Fact]
-        public void Register_KeepExisting_DroppedDifferingWrite_LogsSwiftbind024()
-        {
-            var logger = new ListLogger();
-            var module = new ModuleTypeDatabase("M", "/p", logger);
-            var name = Name("M.T");
-
-            module.Register(name, Record(name, TypeRecordKind.Struct), ConflictPolicy.KeepExisting);
-            module.Register(name, Record(name, TypeRecordKind.Class), ConflictPolicy.KeepExisting);
-
-            Assert.Contains(logger.Entries, e => e.Message.Contains("SWIFTBIND024"));
-        }
-
-        [Fact]
-        public void Register_FirstWriteForKey_DoesNotLog()
-        {
-            var logger = new ListLogger();
-            var module = new ModuleTypeDatabase("M", "/p", logger);
-            var name = Name("M.A");
-
-            module.Register(name, Record(name, TypeRecordKind.Struct), ConflictPolicy.Overwrite);
-
-            Assert.DoesNotContain(logger.Entries, e => e.Message.Contains("SWIFTBIND024"));
-        }
-
         // ---- Freeze point / SWIFTBIND045 ----
 
         [Fact]
-        public void Freeze_ThenRegister_ThrowsSwiftbind045()
+        public void ModuleFreeze_IsIdempotentAndRejectsBothRegistrationEntrypoints()
         {
             var module = new ModuleTypeDatabase("M", "/p");
             var name = Name("M.T");
-            module.Freeze();
-
-            var ex = Assert.Throws<InvalidOperationException>(
-                () => module.Register(name, Record(name, TypeRecordKind.Struct), ConflictPolicy.Overwrite));
-            Assert.Contains("SWIFTBIND045", ex.Message);
-        }
-
-        [Fact]
-        public void Freeze_ThenRegisterTypeConvenience_ThrowsSwiftbind045()
-        {
-            var module = new ModuleTypeDatabase("M", "/p");
-            var name = Name("M.T");
-            module.Freeze();
-
-            var ex = Assert.Throws<InvalidOperationException>(
-                () => module.RegisterType(name, Record(name, TypeRecordKind.Struct)));
-            Assert.Contains("SWIFTBIND045", ex.Message);
-        }
-
-        [Fact]
-        public void Freeze_IsIdempotent_AndReflectedByIsFrozen()
-        {
-            var module = new ModuleTypeDatabase("M", "/p");
-
             Assert.False(module.IsFrozen);
+
             module.Freeze();
-            module.Freeze(); // idempotent — no throw
+            module.Freeze();
             Assert.True(module.IsFrozen);
+
+            Assert.Contains("SWIFTBIND045", Assert.Throws<InvalidOperationException>(
+                () => module.Register(name, Record(name, TypeRecordKind.Struct), ConflictPolicy.Overwrite)).Message);
+            Assert.Contains("SWIFTBIND045", Assert.Throws<InvalidOperationException>(
+                () => module.RegisterType(name, Record(name, TypeRecordKind.Struct))).Message);
         }
 
         [Fact]
-        public void TypeDatabase_Freeze_PropagatesToModuleDatabases()
-        {
-            var db = new TypeDatabase();
-            var module = new ModuleTypeDatabase("M", "/p");
-            var name = Name("M.T");
-            module.RegisterType(name, Record(name, TypeRecordKind.Struct));
-            db.AddModuleDatabase(module);
-
-            db.Freeze();
-
-            Assert.True(module.IsFrozen);
-        }
-
-        [Fact]
-        public void TypeDatabase_Freeze_ThenUpdateTypeRecord_ThrowsSwiftbind045()
+        public void TypeDatabaseFreeze_AlsoFreezesItsModulesAndRejectsTypeUpdates()
         {
             var db = new TypeDatabase();
             var module = new ModuleTypeDatabase("M", "/p");
@@ -180,6 +112,7 @@ namespace BindingsGeneration.Tests
             module.RegisterType(name, Record(name, TypeRecordKind.Struct));
             db.AddModuleDatabase(module);
             db.Freeze();
+            Assert.True(module.IsFrozen);
 
             var ex = Assert.Throws<InvalidOperationException>(
                 () => db.UpdateTypeRecord(name, Record(name, TypeRecordKind.Class)));

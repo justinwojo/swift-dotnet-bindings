@@ -24,44 +24,61 @@ public class SkipDispositionClassifierTests
         }
     }
 
-    [Theory]
-    [InlineData(SkipReason.ModuleInternal, SkipDisposition.ExpectedNonPublic)]
-    [InlineData(SkipReason.UnderscorePrefixInternal, SkipDisposition.ExpectedNonPublic)]
-    [InlineData(SkipReason.ParentModuleInternalNoFallback, SkipDisposition.ExpectedNonPublic)]
-    [InlineData(SkipReason.SynthesizedCodable, SkipDisposition.ExpectedStructural)]
-    [InlineData(SkipReason.StaticProtocolMember, SkipDisposition.ExpectedStructural)]
-    [InlineData(SkipReason.SwiftUIView, SkipDisposition.ExpectedStructural)]
-    [InlineData(SkipReason.Pattern2InternalTypeReach, SkipDisposition.ExpectedStructural)]
-    [InlineData(SkipReason.OwnedByAppleSupplement, SkipDisposition.ExpectedStructural)]
-    [InlineData(SkipReason.AncestorSkipped, SkipDisposition.ExpectedStructural)]
-    [InlineData(SkipReason.UnsupportedExistential, SkipDisposition.KnownLimitation)]
-    [InlineData(SkipReason.AnyTypeFallback, SkipDisposition.KnownLimitation)]
-    [InlineData(SkipReason.NetUnavailableType, SkipDisposition.KnownLimitation)]
-    [InlineData(SkipReason.AbsentFrameworkType, SkipDisposition.KnownLimitation)]
-    // Wrapper-symbol-integrity reasons: both are planning-time truthful skips (a member that
-    // could never own an @_cdecl wrapper symbol), documented consumer-visible gaps → KnownLimitation.
-    [InlineData(SkipReason.ConstrainedExtensionWrapper, SkipDisposition.KnownLimitation)]
-    [InlineData(SkipReason.GenericEnumCaseConstructor, SkipDisposition.KnownLimitation)]
-    [InlineData(SkipReason.SuppressedProxyMemberDegraded, SkipDisposition.KnownLimitation)]
-    [InlineData(SkipReason.DuplicateSignature, SkipDisposition.KnownLimitation)]
-    // ObjC binding-path reasons: consumer-visible documented gaps are KnownLimitation, correct-by-design
-    // structural skips are ExpectedStructural, and none default to Review (every ObjC drop is attributed).
-    [InlineData(SkipReason.ObjCUnresolvableType, SkipDisposition.KnownLimitation)]
-    [InlineData(SkipReason.ObjCUnsupportedConstruct, SkipDisposition.KnownLimitation)]
-    [InlineData(SkipReason.ObjCDuplicateSignature, SkipDisposition.KnownLimitation)]
-    [InlineData(SkipReason.ObjCVariadicFunction, SkipDisposition.KnownLimitation)]
-    [InlineData(SkipReason.ObjCUnavailableApi, SkipDisposition.ExpectedStructural)]
-    [InlineData(SkipReason.ObjCAccessibilityConflict, SkipDisposition.ExpectedStructural)]
-    [InlineData(SkipReason.ObjCEmptyCategory, SkipDisposition.ExpectedStructural)]
-    [InlineData(SkipReason.ObjCDuplicateSelector, SkipDisposition.ExpectedStructural)]
-    [InlineData(SkipReason.ObjCMissingNativeSymbol, SkipDisposition.ExpectedStructural)]
-    [InlineData(SkipReason.MissingHandler, SkipDisposition.Review)]
-    [InlineData(SkipReason.MissingWrapperSymbol, SkipDisposition.Review)]
-    [InlineData(SkipReason.EveryProtocolConformanceSkipped, SkipDisposition.Review)]
-    [InlineData(SkipReason.Unknown, SkipDisposition.Review)]
-    public void Classify_Reason_MapsToExpectedTier(SkipReason reason, SkipDisposition expected)
+    [Fact]
+    public void Classify_Reason_MapsToExpectedTier()
     {
-        Assert.Equal(expected, SkipDispositionClassifier.Classify(reason));
+        (SkipDisposition Tier, SkipReason[] Reasons)[] expected =
+        [
+            (SkipDisposition.ExpectedNonPublic,
+            [
+                SkipReason.ModuleInternal,
+                SkipReason.UnderscorePrefixInternal,
+                SkipReason.ParentModuleInternalNoFallback,
+            ]),
+            (SkipDisposition.ExpectedStructural,
+            [
+                SkipReason.SynthesizedCodable,
+                SkipReason.StaticProtocolMember,
+                SkipReason.SwiftUIView,
+                SkipReason.Pattern2InternalTypeReach,
+                SkipReason.OwnedByAppleSupplement,
+                SkipReason.AncestorSkipped,
+                SkipReason.ObjCUnavailableApi,
+                SkipReason.ObjCAccessibilityConflict,
+                SkipReason.ObjCEmptyCategory,
+                SkipReason.ObjCDuplicateSelector,
+                SkipReason.ObjCMissingNativeSymbol,
+            ]),
+            (SkipDisposition.KnownLimitation,
+            [
+                SkipReason.UnsupportedExistential,
+                SkipReason.AnyTypeFallback,
+                SkipReason.NetUnavailableType,
+                SkipReason.AbsentFrameworkType,
+                SkipReason.ConstrainedExtensionWrapper,
+                SkipReason.GenericEnumCaseConstructor,
+                SkipReason.SuppressedProxyMemberDegraded,
+                SkipReason.DuplicateSignature,
+                SkipReason.ObjCUnresolvableType,
+                SkipReason.ObjCUnsupportedConstruct,
+                SkipReason.ObjCDuplicateSignature,
+                SkipReason.ObjCVariadicFunction,
+            ]),
+            (SkipDisposition.Review,
+            [
+                SkipReason.MissingHandler,
+                SkipReason.MissingWrapperSymbol,
+                SkipReason.EveryProtocolConformanceSkipped,
+                SkipReason.Unknown,
+            ]),
+        ];
+
+        var rows = expected.SelectMany(entry => entry.Reasons.Select(reason => (Reason: reason, entry.Tier)));
+        Assert.All(rows, row =>
+        {
+            var actual = SkipDispositionClassifier.Classify(row.Reason);
+            Assert.True(actual == row.Tier, $"Classify({row.Reason}) returned {actual}, expected {row.Tier}.");
+        });
     }
 
     [Fact]
@@ -157,31 +174,23 @@ public class SkipDispositionClassifierTests
     // ── EveryProtocolSkipCause: writer/reader vocabulary ─────────────────────────────────────
 
     [Fact]
-    public void ForDroppedProtocol_ModuleInternal_WinsOverShape()
+    public void DroppedProtocolCause_UsesPriorityAndRoundTripsToTheExpectedTier()
     {
-        var protocolDecl = Protocol(isModuleInternal: true, hasSelf: true, associatedTypes: 1);
-        Assert.Equal(EveryProtocolSkipCause.ModuleInternal, EveryProtocolSkipCause.ForDroppedProtocol(protocolDecl));
-    }
-
-    [Fact]
-    public void ForDroppedProtocol_AssociatedType_IsStructuralCause()
-    {
-        var protocolDecl = Protocol(isModuleInternal: false, hasSelf: false, associatedTypes: 1);
-        Assert.Equal(EveryProtocolSkipCause.AssociatedTypeOrSelf, EveryProtocolSkipCause.ForDroppedProtocol(protocolDecl));
-    }
-
-    [Fact]
-    public void ForDroppedProtocol_SelfRequirement_IsStructuralCause()
-    {
-        var protocolDecl = Protocol(isModuleInternal: false, hasSelf: true, associatedTypes: 0);
-        Assert.Equal(EveryProtocolSkipCause.AssociatedTypeOrSelf, EveryProtocolSkipCause.ForDroppedProtocol(protocolDecl));
-    }
-
-    [Fact]
-    public void ForDroppedProtocol_PlainPublic_IsUnexplained()
-    {
-        var protocolDecl = Protocol(isModuleInternal: false, hasSelf: false, associatedTypes: 0);
-        Assert.Equal(EveryProtocolSkipCause.NoDecisionRecorded, EveryProtocolSkipCause.ForDroppedProtocol(protocolDecl));
+        (bool Internal, bool HasSelf, int AssociatedTypes, string Cause, SkipDisposition Tier)[] expected =
+        [
+            (true, true, 1, EveryProtocolSkipCause.ModuleInternal, SkipDisposition.ExpectedNonPublic),
+            (true, false, 0, EveryProtocolSkipCause.ModuleInternal, SkipDisposition.ExpectedNonPublic),
+            (false, false, 1, EveryProtocolSkipCause.AssociatedTypeOrSelf, SkipDisposition.ExpectedStructural),
+            (false, true, 0, EveryProtocolSkipCause.AssociatedTypeOrSelf, SkipDisposition.ExpectedStructural),
+            (false, false, 0, EveryProtocolSkipCause.NoDecisionRecorded, SkipDisposition.Review),
+        ];
+        Assert.All(expected, entry =>
+        {
+            var cause = EveryProtocolSkipCause.ForDroppedProtocol(Protocol(entry.Internal, entry.HasSelf, entry.AssociatedTypes));
+            Assert.Equal(entry.Cause, cause);
+            var details = $"Protocol proxy skipped: EveryProtocol conformance was not emitted ({cause}).";
+            Assert.Equal(entry.Tier, EveryProtocolSkipCause.ClassifyDisposition(details));
+        });
     }
 
     /// <summary>
@@ -189,22 +198,6 @@ public class SkipDispositionClassifierTests
     /// intended tier when read back. Internal → nothing-to-do; a plain public protocol dropped for an
     /// unidentified cause → look at it.
     /// </summary>
-    [Theory]
-    [InlineData(true, false, 0, SkipDisposition.ExpectedNonPublic)]
-    [InlineData(false, false, 1, SkipDisposition.ExpectedStructural)]
-    [InlineData(false, true, 0, SkipDisposition.ExpectedStructural)]
-    [InlineData(false, false, 0, SkipDisposition.Review)]
-    public void ForDroppedProtocol_RoundTripsThroughDetailsToDisposition(
-        bool isModuleInternal, bool hasSelf, int associatedTypes, SkipDisposition expected)
-    {
-        var cause = EveryProtocolSkipCause.ForDroppedProtocol(
-            Protocol(isModuleInternal, hasSelf, associatedTypes));
-        // Mirror the exact Details template ProtocolHandler emits.
-        var details = $"Protocol proxy skipped: EveryProtocol conformance was not emitted ({cause}).";
-
-        Assert.Equal(expected, EveryProtocolSkipCause.ClassifyDisposition(details));
-    }
-
     /// <summary>
     /// Every dropped-from-candidacy structural cause (mechanism D) must round-trip through the Details
     /// template to <see cref="SkipDisposition.ExpectedStructural"/> — the whole point of attributing the
@@ -212,19 +205,25 @@ public class SkipDispositionClassifierTests
     /// contained the "no decision recorded" or "module-internal protocol" substring would misclassify,
     /// so this doubles as a guard on the token vocabulary.
     /// </summary>
-    [Theory]
-    [InlineData(EveryProtocolSkipCause.DroppedForeignProtocol)]
-    [InlineData(EveryProtocolSkipCause.DroppedClassIdentity)]
-    [InlineData(EveryProtocolSkipCause.DroppedClassSuperclass)]
-    [InlineData(EveryProtocolSkipCause.DroppedInheritsUnsatisfiable)]
-    [InlineData(EveryProtocolSkipCause.DroppedInternalTypeReach)]
-    [InlineData(EveryProtocolSkipCause.DroppedPropertyTypeConflict)]
-    [InlineData(EveryProtocolSkipCause.DroppedMemberKindConflict)]
-    [InlineData(EveryProtocolSkipCause.DroppedCandidacyStructural)]
-    public void DroppedCandidacyCause_ClassifiesStructural_NotReview(string cause)
+    [Fact]
+    public void DroppedCandidacyCauses_AllClassifyAsStructural()
     {
-        var details = $"Protocol proxy skipped: EveryProtocol conformance was not emitted ({cause}).";
-        Assert.Equal(SkipDisposition.ExpectedStructural, EveryProtocolSkipCause.ClassifyDisposition(details));
+        string[] causes =
+        [
+            EveryProtocolSkipCause.DroppedForeignProtocol,
+            EveryProtocolSkipCause.DroppedClassIdentity,
+            EveryProtocolSkipCause.DroppedClassSuperclass,
+            EveryProtocolSkipCause.DroppedInheritsUnsatisfiable,
+            EveryProtocolSkipCause.DroppedInternalTypeReach,
+            EveryProtocolSkipCause.DroppedPropertyTypeConflict,
+            EveryProtocolSkipCause.DroppedMemberKindConflict,
+            EveryProtocolSkipCause.DroppedCandidacyStructural,
+        ];
+        Assert.All(causes, cause =>
+        {
+            var details = $"Protocol proxy skipped: EveryProtocol conformance was not emitted ({cause}).";
+            Assert.Equal(SkipDisposition.ExpectedStructural, EveryProtocolSkipCause.ClassifyDisposition(details));
+        });
     }
 
     // ── SuppressedParentSkipCause: writer/reader vocabulary ──────────────────────────────────

@@ -9,33 +9,43 @@ namespace BindingsGeneration.Tests;
 
 public class WorkaroundRecommendationsTests
 {
-    [Theory]
-    [InlineData(SkipReason.UnsupportedExistential)]
-    [InlineData(SkipReason.AnyTypeFallback)]
-    [InlineData(SkipReason.UnsupportedSignature)]
-    [InlineData(SkipReason.AsyncProperty)]
-    [InlineData(SkipReason.SwiftUIConstraint)]
-    [InlineData(SkipReason.CombineFramework)]
-    [InlineData(SkipReason.GenericProtocolConstraint)]
-    [InlineData(SkipReason.UnsatisfiedGenericConstraint)]
-    [InlineData(SkipReason.UnsupportedClosure)]
-    [InlineData(SkipReason.UnsupportedAsyncStream)]
-    [InlineData(SkipReason.DuplicateSignature)]
-    [InlineData(SkipReason.SwiftUIView)]
-    [InlineData(SkipReason.StaticProtocolMember)]
-    [InlineData(SkipReason.GenericTypeCallback)]
-    [InlineData(SkipReason.ActorIsolatedAsyncStream)]
-    [InlineData(SkipReason.SynthesizedCodable)]
-    [InlineData(SkipReason.UnderscorePrefixInternal)]
-    [InlineData(SkipReason.MissingHandler)]
-    [InlineData(SkipReason.UnsupportedType)]
-    [InlineData(SkipReason.Unknown)]
-    public void GetRecommendation_ReturnsNonNullForAllSkipReasons(SkipReason reason)
+    [Fact]
+    public void PublishedReasons_ProvideGuidanceAndAConsoleDescription()
     {
-        var recommendation = WorkaroundRecommendations.GetRecommendation(reason);
+        SkipReason[] expected =
+        [
+            SkipReason.UnsupportedExistential,
+            SkipReason.AnyTypeFallback,
+            SkipReason.UnsupportedSignature,
+            SkipReason.AsyncProperty,
+            SkipReason.SwiftUIConstraint,
+            SkipReason.CombineFramework,
+            SkipReason.GenericProtocolConstraint,
+            SkipReason.UnsatisfiedGenericConstraint,
+            SkipReason.UnsupportedClosure,
+            SkipReason.UnsupportedAsyncStream,
+            SkipReason.DuplicateSignature,
+            SkipReason.SwiftUIView,
+            SkipReason.StaticProtocolMember,
+            SkipReason.GenericTypeCallback,
+            SkipReason.ActorIsolatedAsyncStream,
+            SkipReason.SynthesizedCodable,
+            SkipReason.UnderscorePrefixInternal,
+            SkipReason.MissingHandler,
+            SkipReason.UnsupportedType,
+            SkipReason.Unknown,
+        ];
+        Assert.All(expected, reason =>
+        {
+            Assert.False(string.IsNullOrWhiteSpace(WorkaroundRecommendations.GetRecommendation(reason)), $"recommendation for {reason}");
+            Assert.False(string.IsNullOrWhiteSpace(WorkaroundRecommendations.GetDescription(reason)), $"description for {reason}");
+        });
 
-        Assert.NotNull(recommendation);
-        Assert.NotEmpty(recommendation);
+        // Unknown has its own text. Reasons without specific guidance use null.
+        Assert.Null(WorkaroundRecommendations.GetRecommendation(SkipReason.ModuleInternal));
+        Assert.Null(WorkaroundRecommendations.GetDescription(SkipReason.ModuleInternal));
+        Assert.Null(WorkaroundRecommendations.GetRecommendation((SkipReason)9999));
+        Assert.Null(WorkaroundRecommendations.GetDescription((SkipReason)9999));
     }
 
     [Fact]
@@ -75,32 +85,4 @@ public class WorkaroundRecommendationsTests
         Assert.Contains("Rename", recommendation);
     }
 
-    [Theory]
-    [InlineData(SkipReason.UnsupportedExistential)]
-    [InlineData(SkipReason.AnyTypeFallback)]
-    [InlineData(SkipReason.UnsupportedSignature)]
-    [InlineData(SkipReason.AsyncProperty)]
-    [InlineData(SkipReason.SwiftUIConstraint)]
-    [InlineData(SkipReason.SwiftUIView)]
-    [InlineData(SkipReason.CombineFramework)]
-    [InlineData(SkipReason.GenericProtocolConstraint)]
-    [InlineData(SkipReason.UnsatisfiedGenericConstraint)]
-    [InlineData(SkipReason.UnsupportedClosure)]
-    [InlineData(SkipReason.UnsupportedAsyncStream)]
-    [InlineData(SkipReason.DuplicateSignature)]
-    [InlineData(SkipReason.StaticProtocolMember)]
-    [InlineData(SkipReason.GenericTypeCallback)]
-    [InlineData(SkipReason.ActorIsolatedAsyncStream)]
-    [InlineData(SkipReason.SynthesizedCodable)]
-    [InlineData(SkipReason.UnderscorePrefixInternal)]
-    [InlineData(SkipReason.MissingHandler)]
-    [InlineData(SkipReason.UnsupportedType)]
-    [InlineData(SkipReason.Unknown)]
-    public void GetDescription_ReturnsNonNullForAllSkipReasons(SkipReason reason)
-    {
-        var description = WorkaroundRecommendations.GetDescription(reason);
-
-        Assert.NotNull(description);
-        Assert.NotEmpty(description);
-    }
 }

@@ -23,65 +23,6 @@ namespace BindingsGeneration.Tests;
 /// </summary>
 public class SwiftValueLayoutTests
 {
-    #region HasAppendedOptionalTag — the qualified-strict decline oracle
-
-    [Theory]
-    // Fixed-width integer scalars — every bit pattern used, no spare inhabitant → tag appended.
-    [InlineData("Swift.Int")]
-    [InlineData("Swift.UInt")]
-    [InlineData("Swift.Int64")]
-    [InlineData("Swift.UInt64")]
-    [InlineData("Swift.Int32")]
-    [InlineData("Swift.UInt32")]
-    [InlineData("Swift.Int16")]
-    [InlineData("Swift.UInt16")]
-    [InlineData("Swift.Int8")]
-    [InlineData("Swift.UInt8")]
-    // Floating-point scalars.
-    [InlineData("Swift.Float")]
-    [InlineData("Swift.Double")]
-    // CGFloat under both module spellings the type database can surface.
-    [InlineData("CoreFoundation.CGFloat")]
-    [InlineData("CoreGraphics.CGFloat")]
-    public void HasAppendedOptionalTag_TagAddingScalar_ReturnsTrue(string swiftTypeName)
-    {
-        Assert.True(SwiftValueLayout.HasAppendedOptionalTag(swiftTypeName));
-    }
-
-    [Theory]
-    // Bool folds .none into a spare bit pattern — Optional<Bool> is 1 byte, NOT 2.
-    [InlineData("Swift.Bool")]
-    // Pointers reserve the null representation as the spare inhabitant.
-    [InlineData("Swift.UnsafeRawPointer")]
-    [InlineData("Swift.UnsafeMutableRawPointer")]
-    [InlineData("Swift.OpaquePointer")]
-    // Class references — Optional<AnyObject> is a single tagged pointer, no extra byte.
-    [InlineData("Swift.AnyObject")]
-    [InlineData("MyModule.SomeClass")]
-    // Enums / structs carry their own spare bits.
-    [InlineData("MyModule.SomeEnum")]
-    [InlineData("MyModule.SomeStruct")]
-    // Unqualified spellings are intentionally NOT recognized by the qualified-strict oracle — the
-    // decline consumers only pass module-qualified parsed-ABI names, and declining a bare name is the
-    // safe outcome (it routes to the @_cdecl wrapper). Widening this set is a known hazard (it would
-    // flip ModuleProcessor.ClassifyFieldType from decline to a fabricated tag layout for bare inners).
-    [InlineData("Int32")]
-    [InlineData("Bool")]
-    public void HasAppendedOptionalTag_SpareInhabitantOrUnqualified_ReturnsFalse(string swiftTypeName)
-    {
-        Assert.False(SwiftValueLayout.HasAppendedOptionalTag(swiftTypeName));
-    }
-
-    [Theory]
-    [InlineData(null)]
-    [InlineData("")]
-    public void HasAppendedOptionalTag_NullOrEmpty_ReturnsFalse(string swiftTypeName)
-    {
-        Assert.False(SwiftValueLayout.HasAppendedOptionalTag(swiftTypeName));
-    }
-
-    #endregion
-
     #region Reference field inline sizing (TryResolveReferenceFieldSize)
 
     [Fact]
@@ -400,146 +341,72 @@ public class SwiftValueLayoutTests
 
     #endregion
 
-    #region Fixed-width primitive sizing (TryGetFixedWidthPrimitiveSize)
-
-    [Theory]
-    [InlineData("Swift.Int8", 1)]
-    [InlineData("Swift.UInt8", 1)]
-    [InlineData("Swift.Bool", 1)]
-    [InlineData("Swift.Int16", 2)]
-    [InlineData("Swift.Int32", 4)]
-    [InlineData("Swift.Float", 4)]
-    [InlineData("Swift.Int64", 8)]
-    [InlineData("Swift.Int", 8)]
-    [InlineData("Swift.Double", 8)]
-    [InlineData("Int32", 4)] // unqualified form is also recognized
-    [InlineData("CoreFoundation.CGFloat", 8)] // CGFloat is recognized in the CoreFoundation spelling
-    [InlineData("CGFloat", 8)]                 // ...and bare
-    public void TryGetFixedWidthPrimitiveSize_KnownPrimitive_ReturnsLanguageConstantSize(string swiftName, int expected)
+    [Fact]
+    public void PrimitiveLayout_AgreesWithSwiftWidthsAndOptionalTagRules()
     {
-        // The cross-compile XML persists no inlineSize for primitive records (Int32/Bool/...), and
-        // there is no live metadata at generate time. Optional<primitive> Buffer fields must be
-        // sized from the language-constant primitive table; resolving Int32 to a pointer width (the
-        // reference-field fallback) mis-sizes Optional<Int32> as two words instead of one.
-        var resolved = SwiftValueLayout.TryGetFixedWidthPrimitiveSize(new NamedTypeSpec(swiftName), out int byteSize);
+        // The qualified tag oracle can steer calls to a C wrapper. The sizing paths also
+        // accept bare primitives, and support CGFloat only in the CoreFoundation spelling.
+        (string Name, int Size, int OptionalSize, bool HasTag)[] expected =
+        [
+            ("Swift.Int8", 1, 2, true),
+            ("Swift.UInt8", 1, 2, true),
+            ("Swift.Int16", 2, 3, true),
+            ("Swift.UInt16", 2, 3, true),
+            ("Swift.Int32", 4, 5, true),
+            ("Swift.UInt32", 4, 5, true),
+            ("Swift.Int64", 8, 9, true),
+            ("Swift.UInt64", 8, 9, true),
+            ("Swift.Int", 8, 9, true),
+            ("Swift.UInt", 8, 9, true),
+            ("Swift.Float", 4, 5, true),
+            ("Swift.Double", 8, 9, true),
+            // Bool? at two bytes shifts following buffer fields and corrupts the heap on a blit.
+            ("Swift.Bool", 1, 1, false),
+            ("CoreFoundation.CGFloat", 8, 9, true),
+            ("Int32", 4, 5, false),
+            ("Bool", 1, 1, false),
+            ("Double", 8, 9, false),
+            ("CGFloat", 8, 9, false),
+        ];
 
-        Assert.True(resolved);
-        Assert.Equal(expected, byteSize);
-    }
-
-    [Theory]
-    [InlineData("Swift.String")]      // reference-managed value type — sized via InlineSize, not this table
-    [InlineData("Swift.AnyHashable")] // 40-byte existential box — sized via InlineSize
-    [InlineData("Swift.ClosedRange")] // generic value type — fails closed elsewhere
-    [InlineData("TestModule.Widget")] // arbitrary user type
-    // The CoreGraphics spelling of CGFloat is deliberately NOT in the recognizer's domain (only the
-    // CoreFoundation/bare spellings are); a CoreGraphics.CGFloat field falls through to the
-    // InlineSize/metadata/reference path instead of this fast table. Pins that three-domain asymmetry.
-    [InlineData("CoreGraphics.CGFloat")]
-    public void TryGetFixedWidthPrimitiveSize_NonPrimitive_ReturnsFalse(string swiftName)
-    {
-        var resolved = SwiftValueLayout.TryGetFixedWidthPrimitiveSize(new NamedTypeSpec(swiftName), out int byteSize);
-
-        Assert.False(resolved);
-        Assert.Equal(0, byteSize);
-    }
-
-    #endregion
-
-    #region Optional<primitive> inline sizing (TryGetOptionalPrimitiveInlineSize)
-
-    [Theory]
-    [InlineData("Swift.Bool", 1)]    // extra inhabitants — nil reuses a spare pattern, NO tag byte
-    [InlineData("Swift.Int8", 2)]    // full byte range — tag byte: 1 + 1
-    [InlineData("Swift.UInt8", 2)]   // full byte range — tag byte: 1 + 1
-    [InlineData("Swift.Int16", 3)]   // 2 + 1
-    [InlineData("Swift.Int32", 5)]   // 4 + 1
-    [InlineData("Swift.Float", 5)]   // 4 + 1
-    [InlineData("Swift.Int64", 9)]   // 8 + 1
-    [InlineData("Swift.Int", 9)]     // 8 + 1
-    [InlineData("Swift.Double", 9)]  // 8 + 1
-    [InlineData("CoreFoundation.CGFloat", 9)] // 8-byte full-range float — gains a tag byte: 8 + 1
-    public void TryGetOptionalPrimitiveInlineSize_KnownPrimitive_MatchesSwiftLayout(string swiftName, int expected)
-    {
-        // Optional<primitive> inline size is a language constant. Every full-range primitive needs a
-        // separate tag byte (Optional<T>.size == T.size + 1), but Bool has only two valid bit patterns
-        // so Optional<Bool> reuses a spare pattern for nil and stays one byte. Sizing Bool? at two
-        // bytes (the naive "+1 for every primitive" rule) over-reserves its Buffer slot and shifts
-        // every following field — heap corruption on the blit. Verified against MemoryLayout in Swift.
-        var resolved = SwiftValueLayout.TryGetOptionalPrimitiveInlineSize(new NamedTypeSpec(swiftName), out int byteSize);
-
-        Assert.True(resolved);
-        Assert.Equal(expected, byteSize);
-    }
-
-    [Theory]
-    // The frozen-struct field walk sees field type names in the bare spelling as well as the
-    // module-qualified one. The spare-bit/Bool decision is single-sourced through
-    // s_spareInhabitantPrimitives, which lists BOTH spellings, so bare "Bool" still keeps its
-    // spare-inhabitant size and bare "Int32" still gains the tag byte — the regression guard for
-    // removing the inline `== "Bool"` literal during the value-layout consolidation.
-    [InlineData("Bool", 1)]
-    [InlineData("Int32", 5)]
-    [InlineData("Double", 9)]
-    [InlineData("CGFloat", 9)] // bare CGFloat is recognized too: 8 + 1
-    public void TryGetOptionalPrimitiveInlineSize_UnqualifiedSpelling_MatchesQualified(string bareName, int expected)
-    {
-        var resolved = SwiftValueLayout.TryGetOptionalPrimitiveInlineSize(new NamedTypeSpec(bareName), out int byteSize);
-
-        Assert.True(resolved);
-        Assert.Equal(expected, byteSize);
-    }
-
-    [Theory]
-    [InlineData("Swift.String")]      // reference-managed — sized via InlineSize/metadata, not this table
-    [InlineData("Swift.AnyHashable")] // existential box
-    [InlineData("TestModule.Widget")] // arbitrary user type
-    [InlineData("CoreGraphics.CGFloat")] // unrecognized CGFloat spelling — falls through, same asymmetry
-    public void TryGetOptionalPrimitiveInlineSize_NonPrimitive_ReturnsFalse(string swiftName)
-    {
-        var resolved = SwiftValueLayout.TryGetOptionalPrimitiveInlineSize(new NamedTypeSpec(swiftName), out int byteSize);
-
-        Assert.False(resolved);
-        Assert.Equal(0, byteSize);
-    }
-
-    #endregion
-
-    #region Spare-bit parity — the decline oracle and the frozen sizing path read one truth
-
-    [Theory]
-    [InlineData("Swift.Int")]
-    [InlineData("Swift.Int8")]
-    [InlineData("Swift.Int32")]
-    [InlineData("Swift.UInt64")]
-    [InlineData("Swift.Float")]
-    [InlineData("Swift.Double")]
-    public void SpareBitTruth_TagAddingScalar_DeclineOracleAndFrozenSizingAgree(string swiftName)
-    {
-        // The whole point of the consolidation: the decline-on-ambiguity oracle and the always-answer frozen
-        // sizing path must read the SAME spare-bit truth so they can't drift. For a tag-adding scalar
-        // the oracle says "tag appended" AND the frozen path independently produces inner + 1.
-        Assert.True(SwiftValueLayout.HasAppendedOptionalTag(swiftName));
-
-        Assert.True(SwiftValueLayout.TryGetFixedWidthPrimitiveSize(new NamedTypeSpec(swiftName), out int innerSize));
-        Assert.True(SwiftValueLayout.TryGetOptionalPrimitiveInlineSize(new NamedTypeSpec(swiftName), out int optionalSize));
-        Assert.Equal(innerSize + 1, optionalSize);
+        Assert.All(expected, entry =>
+        {
+            var spec = new NamedTypeSpec(entry.Name);
+            Assert.True(SwiftValueLayout.TryGetFixedWidthPrimitiveSize(spec, out var size), entry.Name);
+            Assert.Equal(entry.Size, size);
+            Assert.True(SwiftValueLayout.TryGetOptionalPrimitiveInlineSize(spec, out var optionalSize), entry.Name);
+            Assert.Equal(entry.OptionalSize, optionalSize);
+            Assert.Equal(entry.HasTag, SwiftValueLayout.HasAppendedOptionalTag(entry.Name));
+        });
     }
 
     [Fact]
-    public void SpareBitTruth_Bool_DeclineOracleAndFrozenSizingAgree_NoTag()
+    public void OptionalTagOracle_DoesNotInventLayoutForReferenceOrUnresolvedValues()
     {
-        // Bool is the lone fixed-width primitive with a spare inhabitant: the decline oracle says
-        // "no tag" and the frozen sizing path keeps the inner size. Same truth, single source — if
-        // these two ever disagreed the register oracle would fabricate an over-wide Optional<Bool>.
-        Assert.False(SwiftValueLayout.HasAppendedOptionalTag("Swift.Bool"));
-
-        Assert.True(SwiftValueLayout.TryGetFixedWidthPrimitiveSize(new NamedTypeSpec("Swift.Bool"), out int innerSize));
-        Assert.True(SwiftValueLayout.TryGetOptionalPrimitiveInlineSize(new NamedTypeSpec("Swift.Bool"), out int optionalSize));
-        Assert.Equal(innerSize, optionalSize);
+        string[] withoutAppendedTag =
+        [
+            "Swift.UnsafeRawPointer", "Swift.UnsafeMutableRawPointer", "Swift.OpaquePointer",
+            "Swift.AnyObject", "MyModule.SomeClass", "MyModule.SomeEnum", "MyModule.SomeStruct", null, "",
+        ];
+        Assert.All(withoutAppendedTag, name => Assert.False(SwiftValueLayout.HasAppendedOptionalTag(name), name));
     }
 
-    #endregion
+    [Theory]
+    [InlineData("Swift.String")]
+    [InlineData("Swift.AnyHashable")]
+    [InlineData("Swift.ClosedRange")]
+    [InlineData("TestModule.Widget")]
+    [InlineData("CoreGraphics.CGFloat")]
+    public void PrimitiveSizing_DeclinesNonPrimitivesAndUnrecognizedCGFloatSpelling(string name)
+    {
+        var spec = new NamedTypeSpec(name);
+        Assert.False(SwiftValueLayout.TryGetFixedWidthPrimitiveSize(spec, out var size));
+        Assert.Equal(0, size);
+        Assert.False(SwiftValueLayout.TryGetOptionalPrimitiveInlineSize(spec, out var optional));
+        Assert.Equal(0, optional);
+        if (name == "CoreGraphics.CGFloat")
+            Assert.True(SwiftValueLayout.HasAppendedOptionalTag(name));
+    }
 
     #region Optional inline sizing over the type database (TryComputeOptionalInlineSize)
 

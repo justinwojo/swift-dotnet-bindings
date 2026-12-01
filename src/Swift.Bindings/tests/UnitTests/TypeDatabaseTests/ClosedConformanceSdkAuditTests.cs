@@ -30,13 +30,16 @@ public class ClosedConformanceSdkAuditTests
     {
         var claims = BundledClaims();
         Assert.NotEmpty(claims);
-        foreach (var claim in claims)
+        foreach (var database in claims.GroupBy(claim => claim.File, StringComparer.Ordinal))
         {
             var types = new TypeDatabase();
-            await types.LoadModuleDatabaseFromFile(claim.File);
-            Assert.True(types.TryGetTypeRecord(SwiftTypeName.FromModuleQualifiedName(claim.Type), out var record), claim.Type);
-            Assert.NotNull(record.ClosedConformances);
-            Assert.Equal(claim.Protocols.OrderBy(p => p, StringComparer.Ordinal), record.ClosedConformances!.OrderBy(p => p, StringComparer.Ordinal));
+            await types.LoadModuleDatabaseFromFile(database.Key);
+            Assert.All(database, claim =>
+            {
+                Assert.True(types.TryGetTypeRecord(SwiftTypeName.FromModuleQualifiedName(claim.Type), out var record), claim.Type);
+                Assert.NotNull(record.ClosedConformances);
+                Assert.Equal(claim.Protocols.Order(StringComparer.Ordinal), record.ClosedConformances!.Order(StringComparer.Ordinal));
+            });
         }
     }
 
@@ -50,10 +53,11 @@ public class ClosedConformanceSdkAuditTests
         // Non-vacuity: some claim must see a protocol of a third module, which only the scan of
         // other modules' extensions finds. A scan that stopped reading them would pass otherwise.
         var sawThirdModuleProtocol = false;
+        var claims = BundledClaims();
         foreach (var root in sdkRoots)
         {
             var sdk = new SdkInterfaces(root);
-            foreach (var claim in BundledClaims())
+            foreach (var claim in claims)
             {
                 var declared = sdk.Conformances(claim.Type, out var problems);
                 var typeModule = claim.Type[..claim.Type.IndexOf('.')];
@@ -174,7 +178,7 @@ public class ClosedConformanceSdkAuditTests
         private readonly Dictionary<string, List<string>> _typeInherits = new(StringComparer.Ordinal);
         private readonly Dictionary<string, List<string>> _protocolInherits = new(StringComparer.Ordinal);
         private readonly Dictionary<string, List<string>> _compositions = new(StringComparer.Ordinal);
-        private readonly List<(string Type, List<string> Protocols)> _extensions = new();
+        private readonly Dictionary<string, List<string>> _extensions = new(StringComparer.Ordinal);
 
         public SdkInterfaces(string root)
         {
@@ -198,7 +202,7 @@ public class ClosedConformanceSdkAuditTests
         private void Read(string module, string line)
         {
             // Top-level declarations start in the first column; members and nested types are indented.
-            if (line.Length == 0 || char.IsWhiteSpace(line[0]))
+            if (line.Length == 0 || line[0] is not ('p' or 'e' or '@'))
                 return;
             if (TypeDecl.Match(line) is { Success: true } type)
                 Add(_typeInherits, $"{module}.{type.Groups["name"].Value}", Protocols(type.Groups["inherits"].Value));
@@ -209,7 +213,7 @@ public class ClosedConformanceSdkAuditTests
                 Add(_protocolInherits, $"{module}.{protocol.Groups["name"].Value}", inherits);
             }
             else if (Extension.Match(line) is { Success: true } extension)
-                _extensions.Add((Normalize(extension.Groups["type"].Value), Protocols(extension.Groups["inherits"].Value)));
+                Add(_extensions, Normalize(extension.Groups["type"].Value), Protocols(extension.Groups["inherits"].Value));
             else if (Composition.Match(line) is { Success: true } composition)
                 Add(_compositions, $"{module}.{composition.Groups["name"].Value}", Protocols(composition.Groups["parts"].Value.Replace('&', ',')));
         }
@@ -227,11 +231,8 @@ public class ClosedConformanceSdkAuditTests
                 direct.AddRange(own);
             else
                 problems.Add("no top-level declaration of the type in its module's interface");
-            foreach (var (extended, protocols) in _extensions)
-            {
-                if (string.Equals(extended, type, StringComparison.Ordinal))
-                    direct.AddRange(protocols);
-            }
+            if (_extensions.TryGetValue(type, out var protocols))
+                direct.AddRange(protocols);
 
             var found = new HashSet<string>(StringComparer.Ordinal);
             var pending = new Queue<string>(direct);

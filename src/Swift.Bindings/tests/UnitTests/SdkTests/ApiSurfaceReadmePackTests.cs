@@ -54,31 +54,6 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
-        public void GeneratedApiSurfaceDoc_IsPackedAsThePackageReadme()
-        {
-            SkipUnless(PackAvailable.Value, "dotnet pack not available");
-
-            // Two docs, because a binding project can bind several Swift modules and the generator
-            // writes one doc per module. The readme has to describe the whole package, so they are
-            // concatenated rather than one being picked arbitrarily.
-            var (exitCode, output, entries, nuspec) = PackFixture(SurfaceDocs.Present);
-
-            Assert.True(exitCode == 0, $"dotnet pack failed.\nOutput: {output}");
-
-            // The nuspec must NAME the readme and the package must CONTAIN it at the root. Either
-            // half alone is a broken package: a named-but-absent readme is NU5039, and a packed but
-            // unnamed file is just an inert extra entry nuget.org never renders.
-            var readme = nuspec!.Descendants().FirstOrDefault(e => e.Name.LocalName == "readme");
-            Assert.True(readme != null, $"packed nuspec declares no <readme>. Nuspec:\n{nuspec}");
-            Assert.Equal("README.md", readme!.Value);
-            Assert.Contains("README.md", entries);
-
-            var packedReadme = ReadPackedEntry("README.md");
-            Assert.Contains("Present(nint)", packedReadme);
-            Assert.Contains("Configure(string)", packedReadme);
-        }
-
-        [Fact]
         public void NoApiSurfaceDoc_PacksCleanlyWithNoReadme()
         {
             SkipUnless(PackAvailable.Value, "dotnet pack not available");
@@ -141,7 +116,12 @@ namespace BindingsGeneration.Tests
             // pick up — shipping a readme documenting an API the package no longer contains.
             var first = PackFixture(SurfaceDocs.Present);
             Assert.True(first.ExitCode == 0, $"first pack failed.\nOutput: {first.Output}");
+            var readme = Assert.Single(first.Nuspec!.Descendants(), e => e.Name.LocalName == "readme");
+            Assert.Equal("README.md", readme.Value);
             Assert.Contains("README.md", first.Entries);
+            var packedReadme = ReadPackedEntry("README.md");
+            Assert.Contains("Present(nint)", packedReadme);
+            Assert.Contains("Configure(string)", packedReadme);
 
             var second = PackFixture(SurfaceDocs.Removed);
             Assert.True(second.ExitCode == 0, $"second pack failed.\nOutput: {second.Output}");

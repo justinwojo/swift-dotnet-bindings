@@ -256,17 +256,8 @@ public class MemberDiagnosticIdentityTests
         Assert.Equal(a.ToStableString(), b.ToStableString());
     }
 
-    [Theory]
-    [InlineData("module")]
-    [InlineData("declPath")]
-    [InlineData("kind")]
-    [InlineData("baseName")]
-    [InlineData("paramLabel")]
-    [InlineData("paramType")]
-    [InlineData("paramCount")]
-    [InlineData("accessor")]
-    [InlineData("mangled")]
-    public void Equality_AnySingleFieldDiffers_AreNotEqual(string variant)
+    [Fact]
+    public void EqualityAndStableString_DistinguishEveryIdentityField()
     {
         var baseId = MemberDiagnosticIdentity.Create(
             module: "TestModule",
@@ -278,27 +269,28 @@ public class MemberDiagnosticIdentityTests
             accessor: AccessorKind.None,
             mangledSymbol: "$s10TestModule6LoaderC5fetch1xySiF");
 
-        var other = variant switch
-        {
-            "module" => baseId with { Module = "OtherModule" },
-            "declPath" => baseId with { DeclPath = "OtherType" },
-            "kind" => baseId with { Kind = BindingItemKind.Property },
-            "baseName" => baseId with { BaseName = "load" },
-            "paramLabel" => baseId with { ParameterLabels = ImmutableArray.Create("y") },
-            "paramType" => baseId with { ParameterTypes = ImmutableArray.Create("Swift.String") },
-            "paramCount" => baseId with
+        (string Field, MemberDiagnosticIdentity Other)[] alternatives =
+        [
+            ("module", baseId with { Module = "OtherModule" }),
+            ("declPath", baseId with { DeclPath = "OtherType" }),
+            ("kind", baseId with { Kind = BindingItemKind.Property }),
+            ("baseName", baseId with { BaseName = "load" }),
+            ("paramLabel", baseId with { ParameterLabels = ImmutableArray.Create("y") }),
+            ("paramType", baseId with { ParameterTypes = ImmutableArray.Create("Swift.String") }),
+            ("paramCount", baseId with
             {
                 ParameterLabels = ImmutableArray.Create("x", "extra"),
                 ParameterTypes = ImmutableArray.Create("Swift.Int", "Swift.String"),
-            },
-            "accessor" => baseId with { Accessor = AccessorKind.Getter },
-            "mangled" => baseId with { MangledSymbol = "$s10TestModule6LoaderC5fetch1xySiG" },
-            _ => throw new ArgumentOutOfRangeException(nameof(variant)),
-        };
-
-        Assert.NotEqual(baseId, other);
-        Assert.False(baseId.Equals(other));
-        Assert.NotEqual(baseId.ToStableString(), other.ToStableString());
+            }),
+            ("accessor", baseId with { Accessor = AccessorKind.Getter }),
+            ("mangled", baseId with { MangledSymbol = "$s10TestModule6LoaderC5fetch1xySiG" }),
+        ];
+        Assert.All(alternatives, entry =>
+        {
+            Assert.NotEqual(baseId, entry.Other);
+            Assert.False(baseId.Equals(entry.Other), entry.Field);
+            Assert.NotEqual(baseId.ToStableString(), entry.Other.ToStableString());
+        });
     }
 
     [Fact]
@@ -408,7 +400,7 @@ public class MemberDiagnosticIdentityTests
     // pin the two directions of the bridge and the equality semantics that must NOT have moved.
 
     [Fact]
-    public void ToDeclId_RoundTripsBackThroughFromDeclId()
+    public void DeclId_RoundTripsAndMatchesTheFactoryForTheSameMethod()
     {
         var moduleDecl = TestModelFactory.CreateModuleDecl();
         var classDecl = (ClassDecl)moduleDecl.Types[0];
@@ -416,7 +408,9 @@ public class MemberDiagnosticIdentityTests
             "fetch", classDecl, new[] { ("from", "Swift.String") }, mangledName: "$s_fetch");
 
         var identity = MemberDiagnosticIdentity.FromMethod(methodDecl, classDecl);
-        var round = MemberDiagnosticIdentity.FromDeclId(identity.ToDeclId());
+        var declId = identity.ToDeclId();
+        Assert.Equal(DeclIdFactory.ForMethod(methodDecl, classDecl).Canonical, declId.Canonical);
+        var round = MemberDiagnosticIdentity.FromDeclId(declId);
 
         Assert.Equal(identity, round);
         Assert.Equal(identity.Module, round.Module);
@@ -427,21 +421,6 @@ public class MemberDiagnosticIdentityTests
         Assert.Equal(identity.MangledSymbol, round.MangledSymbol);
         Assert.Equal(identity.GenericContext, round.GenericContext);
         Assert.Equal(identity.Discriminator, round.Discriminator);
-    }
-
-    [Fact]
-    public void ToDeclId_AgreesWithTheFactoryIdForTheSameDeclaration()
-    {
-        // Two subsystems describing one declaration must produce the same string, or a report row
-        // and a generator-side artifact can't be joined.
-        var moduleDecl = TestModelFactory.CreateModuleDecl();
-        var classDecl = (ClassDecl)moduleDecl.Types[0];
-        var methodDecl = TestModelFactory.CreateMethod(
-            "fetch", classDecl, new[] { ("from", "Swift.String") }, mangledName: "$s_fetch");
-
-        Assert.Equal(
-            DeclIdFactory.ForMethod(methodDecl, classDecl).Canonical,
-            MemberDiagnosticIdentity.FromMethod(methodDecl, classDecl).ToDeclId().Canonical);
     }
 
     [Fact]

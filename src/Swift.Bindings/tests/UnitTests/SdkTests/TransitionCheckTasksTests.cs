@@ -781,6 +781,22 @@ public sealed class TransitionCheckTasksTests : IDisposable
         Assert.False(File.Exists(swapped));
     }
 
+    // Both matrices vary paths, imports and package layout. The generated identity is fixed.
+    // Cases that change the identity or depend on a freshly generated MVID compile separately.
+    private static readonly Lazy<(byte[] Assembly, byte[] Wrapper)> CopyIdentitySeed = new(() =>
+    {
+        var identity = WrapperIdentityTests.Identity("net10.0-ios26.0", "26.2");
+        var scratch = Directory.CreateTempSubdirectory("swift-stamped-wrapper-").FullName;
+        try
+        {
+            return (WrapperIdentityTests.StampedAssembly(identity), WrapperIdentityTests.StampedDylib(scratch, "wrapper", identity));
+        }
+        finally
+        {
+            Directory.Delete(scratch, recursive: true);
+        }
+    });
+
     [Theory]
     // Where SwiftBindings.Sdk packs the wrapper, which the copy's targets reference.
     [InlineData("native/net10.0-ios26.0/Kit.xcframework/ios-arm64/Kit.framework/Kit", true, true)]
@@ -799,17 +815,16 @@ public sealed class TransitionCheckTasksTests : IDisposable
     [InlineData("native/net10.0-ios26.0/Kit.xcframework/ios-arm64/Kit.framework/Kit", true, false, "Other.framework")]
     public void Pack_ACopysWrapper_MustBeWhereItsConsumerTargetsReferenceIt(string? wrapperPath, bool plist, bool accepted, string library = "Kit.framework")
     {
-        var identity = WrapperIdentityTests.Identity("net10.0-ios26.0", "26.2");
-        var scratch = Directory.CreateDirectory(Path.Combine(tempDir, "natives")).FullName;
+        var (assembly, wrapper) = CopyIdentitySeed.Value;
         const string reference = "$(MSBuildThisFileDirectory)../../native/net10.0-ios26.0/Kit.xcframework";
         (string, byte[])[] entries =
         [
-            ("lib/net10.0-ios26.0/Kit.dll", WrapperIdentityTests.StampedAssembly(identity)),
+            ("lib/net10.0-ios26.0/Kit.dll", assembly),
             ("buildTransitive/net10.0-ios26.0/Acme.Kit.props",
                 Encoding.UTF8.GetBytes(PackageCopyDeclarationEmitter.Compose("Acme.Kit", "net10.0-ios26.0", ".NET 10 + Xcode 26.3", "26.2", "0.21.0"))),
             ("buildTransitive/net10.0-ios26.0/Acme.Kit.targets", Encoding.UTF8.GetBytes(
                 $"<Project><ItemGroup><NativeReference Include=\"{reference}\" Condition=\"Exists('{reference}')\"><Kind>Framework</Kind></NativeReference></ItemGroup></Project>")),
-            .. wrapperPath is null ? Array.Empty<(string, byte[])>() : [(wrapperPath, WrapperIdentityTests.StampedDylib(scratch, "wrapper", identity))],
+            .. wrapperPath is null ? Array.Empty<(string, byte[])>() : [(wrapperPath, wrapper)],
             .. plist ? [("native/net10.0-ios26.0/Kit.xcframework/Info.plist", library.Length == 0 ? Encoding.UTF8.GetBytes("<plist/>") : KitPlist(library))] : Array.Empty<(string, byte[])>(),
         ];
         var package = Package("Acme.Kit.1.0.0.nupkg", entries);
@@ -857,8 +872,7 @@ public sealed class TransitionCheckTasksTests : IDisposable
     [InlineData("build/net10.0-ios26.0/Acme.Kit.props", "<Project />", false)]
     public void Pack_ACopysWrapper_IsReachedOnlyThroughTheFilesNuGetImports(string referencedFrom, string? entryTargets, bool accepted)
     {
-        var identity = WrapperIdentityTests.Identity("net10.0-ios26.0", "26.2");
-        var scratch = Directory.CreateDirectory(Path.Combine(tempDir, "natives")).FullName;
+        var (assembly, wrapper) = CopyIdentitySeed.Value;
         var up = string.Concat(Enumerable.Repeat("../", referencedFrom.Count(c => c == '/')));
         var reference = $"$(MSBuildThisFileDirectory){up}native/net10.0-ios26.0/Kit.xcframework";
         var items = $"<ItemGroup><NativeReference Include=\"{reference}\" Condition=\"Exists('{reference}')\"><Kind>Framework</Kind></NativeReference></ItemGroup>";
@@ -875,8 +889,8 @@ public sealed class TransitionCheckTasksTests : IDisposable
             : $"<Project>{items}</Project>";
         var package = Package("Acme.Kit.1.0.0.nupkg",
         [
-            ("lib/net10.0-ios26.0/Kit.dll", WrapperIdentityTests.StampedAssembly(identity)),
-            ("native/net10.0-ios26.0/Kit.xcframework/ios-arm64/Kit.framework/Kit", WrapperIdentityTests.StampedDylib(scratch, "wrapper", identity)),
+            ("lib/net10.0-ios26.0/Kit.dll", assembly),
+            ("native/net10.0-ios26.0/Kit.xcframework/ios-arm64/Kit.framework/Kit", wrapper),
             ("native/net10.0-ios26.0/Kit.xcframework/Info.plist", KitPlist()),
             .. files.Select(f => (f.Key, Encoding.UTF8.GetBytes(f.Value))),
         ]);

@@ -22,36 +22,55 @@ public class AppleTypeProjectionTests
 {
     // ---- Pure USR helpers -------------------------------------------------------------------
 
-    [Theory]
-    [InlineData(null, null)]
-    [InlineData("", null)]
-    [InlineData("c:objc(cs)UIView", "UIView")]
-    [InlineData("c:objc(pl)UITableViewDataSource", "UITableViewDataSource")]
-    [InlineData("c:@E@SKErrorCode", "SKErrorCode")]
-    [InlineData("c:@T@CFStringRef", "CFStringRef")]
-    [InlineData("c:@S@CGPoint", "CGPoint")]
-    [InlineData("c:@M@StoreKit@E@SKErrorCode", "SKErrorCode")] // module-qualified → after LAST '@'
-    [InlineData("s:So7NSErrorC", null)]                        // Swift USR → not clang-derived
-    [InlineData("c:objc(cs)", null)]                           // nothing after ')'
-    public void DeriveNameFromUsr_ExtractsLeafName(string? usr, string? expected)
-        => Assert.Equal(expected, TypeDatabaseExtensions.DeriveNameFromUsr(usr));
+    [Fact]
+    public void UsrDecoding_ExtractsOnlyClangLeafNames()
+    {
+        (string? Usr, string? Leaf)[] cases =
+        [
+            (null, null),
+            ("", null),
+            ("c:objc(cs)UIView", "UIView"),
+            ("c:objc(pl)UITableViewDataSource", "UITableViewDataSource"),
+            ("c:@E@SKErrorCode", "SKErrorCode"),
+            ("c:@T@CFStringRef", "CFStringRef"),
+            ("c:@S@CGPoint", "CGPoint"),
+            ("c:@M@StoreKit@E@SKErrorCode", "SKErrorCode"),
+            ("s:So7NSErrorC", null),
+            ("c:objc(cs)", null),
+        ];
+        Assert.All(cases, entry => Assert.Equal(entry.Leaf, TypeDatabaseExtensions.DeriveNameFromUsr(entry.Usr)));
+    }
 
-    [Theory]
-    [InlineData("c:@E@Foo", true)]
-    [InlineData("c:@T@Foo", true)]
-    [InlineData("c:@S@Foo", true)]
-    [InlineData("c:@M@Mod@E@Foo", true)]
-    // An anonymous C aggregate named through a typedef carries clang's 'A' suffix on the tag kind
-    // (`@SA@`), which the bare `@S@` probe does not match — the shape every simd_*-style vector
-    // typedef and many CoreFoundation aggregates arrive as.
-    [InlineData("c:@SA@Foo", true)]
-    [InlineData("c:@M@Mod@SA@Foo", true)]
-    [InlineData("c:objc(cs)Foo", false)]
-    [InlineData("s:SiFoo", false)]
-    [InlineData(null, false)]
-    [InlineData("", false)]
-    public void IsClangImportedValueTypeUsr_TrueOnlyForEnumTypedefStruct(string? usr, bool expected)
-        => Assert.Equal(expected, TypeDatabaseExtensions.IsClangImportedValueTypeUsr(usr));
+    [Fact]
+    public void UsrClassification_DistinguishesClangValueTypesFromTypedefsAndReferences()
+    {
+        (string? Usr, bool ValueType)[] importedValues =
+        [
+            ("c:@E@Foo", true),
+            ("c:@T@Foo", true),
+            ("c:@S@Foo", true),
+            ("c:@M@Mod@E@Foo", true),
+            ("c:@SA@Foo", true),
+            ("c:@M@Mod@SA@Foo", true),
+            ("c:objc(cs)Foo", false),
+            ("s:SiFoo", false),
+            (null, false),
+            ("", false),
+        ];
+        Assert.All(importedValues, entry =>
+            Assert.Equal(entry.ValueType, TypeDatabaseExtensions.IsClangImportedValueTypeUsr(entry.Usr)));
+
+        (string? Usr, bool Typedef)[] typedefs =
+        [
+            ("c:@T@UIFontWeight", true),
+            ("c:@M@UIKit@T@UIFontWeight", true),
+            ("c:@E@UIFontWeight", false),
+            ("c:@S@CGPoint", false),
+            ("s:So12UIFontWeighta", false),
+            (null, false),
+        ];
+        Assert.All(typedefs, entry => Assert.Equal(entry.Typedef, TypeDatabaseExtensions.IsClangTypedefUsr(entry.Usr)));
+    }
 
     [Theory]
     [InlineData("c:@E@SKErrorCode", "SKError", true)]              // the bridged NSError struct ref
@@ -68,43 +87,26 @@ public class AppleTypeProjectionTests
 
     // ---- Projection decision tree ------------------------------------------------------------
 
-    [Fact]
-    public void Project_BridgedNSError_SkipMarked_EvenWithoutIndex()
-    {
-        // The NS_ERROR_ENUM decision is USR-only, so it must hold when the workload is absent.
-        var r = Project("StoreKit.SKError", "c:@E@SKErrorCode", "StoreKit", "SKError", index: null);
-
-        Assert.NotNull(r);
-        Assert.True(Has(r!, TypeRecordFlags.AbsentAppleProjection));
-        Assert.Equal(TypeRecordKind.Class, r.Kind);
-    }
-
-    [Fact]
-    public void Project_BridgedNSError_SkipMarked_WithPopulatedIndex()
-    {
-        var index = IndexOf(Class("UIKit", "Unrelated"));
-        var r = Project("StoreKit.SKError", "c:@E@SKErrorCode", "StoreKit", "SKError", index);
-
-        Assert.True(Has(r!, TypeRecordFlags.AbsentAppleProjection));
-    }
-
-    [Fact]
-    public void Project_NoIndex_NonErrorReference_DegradesToSynthesis()
-    {
-        // Workload absent → return null so the caller keeps its synthesized bridged class.
-        var r = Project("UIKit.UIView", "c:objc(cs)UIView", "UIKit", "UIView", index: null);
-        Assert.Null(r);
-    }
-
     [Theory]
-    [InlineData("c:@T@UIFontWeight", true)]
-    [InlineData("c:@M@UIKit@T@UIFontWeight", true)]
-    [InlineData("c:@E@UIFontWeight", false)]
-    [InlineData("c:@S@CGPoint", false)]
-    [InlineData("s:So12UIFontWeighta", false)]
-    [InlineData(null, false)]
-    public void IsClangTypedefUsr_TrueOnlyForTypedefs(string? usr, bool expected)
-        => Assert.Equal(expected, TypeDatabaseExtensions.IsClangTypedefUsr(usr));
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Project_BridgedNSError_IsWithdrawnWhetherOrNotAPlatformIndexExists(bool hasIndex)
+    {
+        // NS_ERROR_ENUM's bridged NSError carrier is distinguishable from the enum by its USR.
+        var index = hasIndex ? IndexOf(Class("UIKit", "Unrelated")) : null;
+        var record = Project("StoreKit.SKError", "c:@E@SKErrorCode", "StoreKit", "SKError", index);
+
+        Assert.NotNull(record);
+        Assert.True(Has(record, TypeRecordFlags.AbsentAppleProjection));
+        Assert.Equal(TypeRecordKind.Class, record.Kind);
+    }
+
+    [Fact]
+    public void Project_UnavailableSurface_CannotWithdrawAnObjectReference()
+    {
+        Assert.All(new[] { false, true }, withdrawOnNoHit =>
+            Assert.Null(Project("UIKit.UIView", "c:objc(cs)UIView", "UIKit", "UIView", index: null, withdrawOnNoHit)));
+    }
 
     [Fact]
     public void Project_EnumHitForATypedef_IsAbsent_NotTheEnum()
@@ -330,49 +332,31 @@ public class AppleTypeProjectionTests
     }
 
     [Fact]
-    public void Project_BareClassHit_CoveredNamespace_SynthesisPath_SkipMarked()
+    public void Project_CrossNamespaceBareHits_DoNotOverrideTheRequestedNamespacesAuthority()
     {
-        // A qualified miss followed by a bare hit in an UNRELATED namespace is declined for name
-        // correction (too ambiguous), and it says nothing about the namespace asked about — the
-        // exact lookup already proved the name absent there. It must not suppress the withdrawal the
-        // covered namespace supports, or a name the index disproved is retained.
-        var index = IndexOf(Class("UIKit", "Unrelated"), Class("OtherFramework", "SomeClass"));
-        var r = Project("UIKit.SomeClass", "c:objc(cs)SomeClass", "UIKit", "SomeClass",
-            index, withdrawOnNoHit: true);
-        Assert.True(Has(r!, TypeRecordFlags.AbsentAppleProjection));
-    }
+        (string Module, string Name, bool Covered, bool WithdrawOnNoHit)[] cases =
+        [
+            ("UIKit", "SomeClass", true, true),
+            ("UIKit", "SomeAggregate", true, true),
+            ("SomeModule", "SomeClass", false, true),
+            ("SomeModule", "SomeClass", false, false),
+        ];
+        var covered = IndexOf(Class("UIKit", "Unrelated"),
+            Class("OtherFramework", "SomeClass"), Struct("OtherFramework", "SomeAggregate"));
+        var uncovered = IndexOf(Class("RealFramework", "SomeClass"));
 
-    [Fact]
-    public void Project_BareStructHit_CoveredNamespace_SynthesisPath_SkipMarked()
-    {
-        // Same for a bare hit of a non-class shape: it neither corrects nor confirms the reference.
-        var index = IndexOf(Class("UIKit", "Unrelated"), Struct("OtherFramework", "SomeAggregate"));
-        var r = Project("UIKit.SomeAggregate", "c:objc(cs)SomeAggregate", "UIKit", "SomeAggregate",
-            index, withdrawOnNoHit: true);
-        Assert.True(Has(r!, TypeRecordFlags.AbsentAppleProjection));
-    }
-
-    [Fact]
-    public void Project_NoIndex_SynthesisPath_StillDegradesToSynthesis()
-    {
-        // The withdraw is gated on an authoritative surface being present. With the workload absent
-        // (null index) there is nothing to prove the reference absent, so even synthesis mode must
-        // degrade to name synthesis rather than withdraw — the non-iOS-target soundness guard.
-        var r = Project("UIKit.UIView", "c:objc(cs)UIView", "UIKit", "UIView",
-            index: null, withdrawOnNoHit: true);
-        Assert.Null(r);
-    }
-
-    [Fact]
-    public void Project_BareClassHit_UncoveredNamespace_SynthesisPath_NotWithdrawn()
-    {
-        // A bare (cross-namespace) class match is declined for correction, and the namespace asked
-        // about carries no entries at all — nothing here can prove the reference absent, so it is
-        // left to synthesis (null), keeping a name that may already compile.
-        var index = IndexOf(Class("RealFramework", "SomeClass"));
-        var r = Project("SomeModule.SomeClass", "c:objc(cs)SomeClass", "SomeModule", "SomeClass",
-            index, withdrawOnNoHit: true);
-        Assert.Null(r);
+        Assert.All(cases, entry =>
+        {
+            var record = Project($"{entry.Module}.{entry.Name}", $"c:objc(cs){entry.Name}", entry.Module, entry.Name,
+                entry.Covered ? covered : uncovered, entry.WithdrawOnNoHit);
+            if (entry.Covered)
+            {
+                Assert.NotNull(record);
+                Assert.True(Has(record, TypeRecordFlags.AbsentAppleProjection));
+            }
+            else
+                Assert.Null(record);
+        });
     }
 
     [Fact]
@@ -388,15 +372,6 @@ public class AppleTypeProjectionTests
         Assert.Equal("RealFramework", r.CSharpTypeName.Namespace);
         Assert.Equal("SomeEnum", r.CSharpTypeName.Name);
         Assert.Equal("Int32", r.RawValueTypeName);
-    }
-
-    [Fact]
-    public void Project_BareClassHit_TooAmbiguous_KeepsSynthesizedClass()
-    {
-        // A bare (cross-namespace) class match must NOT override a name that may already compile.
-        var index = IndexOf(Class("RealFramework", "SomeClass"));
-        var r = Project("SomeModule.SomeClass", "c:objc(cs)SomeClass", "SomeModule", "SomeClass", index);
-        Assert.Null(r);
     }
 
     // ---- Helpers ----------------------------------------------------------------------------

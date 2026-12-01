@@ -4,6 +4,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using Xunit;
 
 namespace BindingsGeneration.Tests
@@ -19,7 +20,7 @@ namespace BindingsGeneration.Tests
     /// previously asserted this fracture end-to-end through real package restore.
     /// </summary>
     /// <remarks>
-    /// Fully hermetic: every package is a tiny net10.0 stub packed into a per-test local feed, and
+    /// Fully hermetic: every package is a net10.0 stub in a per-test local feed, and
     /// every restore uses a <c>&lt;clear /&gt;</c> NuGet.config so nothing reaches nuget.org. The
     /// cross-minor case must fail with NU1107; the same-minor positive control must restore cleanly,
     /// which proves the failure is the range fracture itself and not a broken harness. (A plain
@@ -61,10 +62,8 @@ namespace BindingsGeneration.Tests
             // Two runtimes one minor apart, plus a binding pinned to each minor via the REAL bounded
             // range the generator emits: [0.16.0,0.17.0) and [0.17.0,0.18.0). Their intersection is
             // empty, so no single Runtime version satisfies both bindings.
-            PackEmptyLibrary("SwiftBindings.Runtime", "0.16.0", feedDir, out var rtLoOk, out var rtLoLog);
-            SkipUnless(rtLoOk, $"could not pack runtime stub 0.16.0 (offline?):\n{rtLoLog}");
-            PackEmptyLibrary("SwiftBindings.Runtime", "0.17.0", feedDir, out var rtHiOk, out var rtHiLog);
-            SkipUnless(rtHiOk, $"could not pack runtime stub 0.17.0 (offline?):\n{rtHiLog}");
+            WriteRuntimeStubPackage("0.16.0", feedDir);
+            WriteRuntimeStubPackage("0.17.0", feedDir);
 
             PackBindingStub("Fixture.BindingLo", "1.0.0", RuntimeVersionRange.Build("0.16.0"), feedDir,
                 out var loOk, out var loLog);
@@ -92,8 +91,7 @@ namespace BindingsGeneration.Tests
             SkipUnless(RestoreAvailable.Value, "dotnet restore not available");
             var feedDir = Path.Combine(_tempDir, "feed");
 
-            PackEmptyLibrary("SwiftBindings.Runtime", "0.16.5", feedDir, out var rtOk, out var rtLog);
-            SkipUnless(rtOk, $"could not pack runtime stub 0.16.5 (offline?):\n{rtLog}");
+            WriteRuntimeStubPackage("0.16.5", feedDir);
 
             PackBindingStub("Fixture.BindingA", "1.0.0", RuntimeVersionRange.Build("0.16.0"), feedDir,
                 out var aOk, out var aLog);
@@ -112,27 +110,24 @@ namespace BindingsGeneration.Tests
 
         // --- Hermetic stub-package + restore helpers -------------------------------------------
 
-        /// <summary>Packs an empty net10.0 library (used for the SwiftBindings.Runtime stubs) into the feed.</summary>
-        private void PackEmptyLibrary(string packageId, string version, string feedDir, out bool ok, out string log)
+        // The restore diamond uses only the Runtime package's identity and version.
+        private static void WriteRuntimeStubPackage(string version, string feedDir)
         {
+            const string id = "SwiftBindings.Runtime";
             Directory.CreateDirectory(feedDir);
-            var dir = Path.Combine(_tempDir, $"rt-{packageId}-{version}");
-            Directory.CreateDirectory(dir);
-            WriteInsulation(dir);
-            File.WriteAllText(Path.Combine(dir, "Stub.csproj"), $"""
-                <Project Sdk="Microsoft.NET.Sdk">
-                  <PropertyGroup>
-                    <TargetFramework>net10.0</TargetFramework>
-                    <PackageId>{packageId}</PackageId>
-                    <Version>{version}</Version>
-                    <Authors>test</Authors>
-                  </PropertyGroup>
-                </Project>
-                """);
-            var r = RunProcess("dotnet",
-                $"pack \"{Path.Combine(dir, "Stub.csproj")}\" -c Release -o \"{feedDir}\" --nologo -v:q");
-            log = r.StdOut + "\n" + r.StdErr;
-            ok = r.ExitCode == 0 && File.Exists(Path.Combine(feedDir, $"{packageId}.{version}.nupkg"));
+            using var package = ZipFile.Open(Path.Combine(feedDir, $"{id}.{version}.nupkg"), ZipArchiveMode.Create);
+            using (var nuspec = new StreamWriter(package.CreateEntry($"{id}.nuspec").Open()))
+                nuspec.Write($"""
+                    <package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">
+                      <metadata>
+                        <id>{id}</id>
+                        <version>{version}</version>
+                        <authors>test</authors>
+                        <description>Runtime version fixture for restore</description>
+                      </metadata>
+                    </package>
+                    """);
+            package.CreateEntry("lib/net10.0/_._");
         }
 
         /// <summary>

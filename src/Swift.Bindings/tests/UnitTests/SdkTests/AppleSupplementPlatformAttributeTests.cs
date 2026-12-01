@@ -65,53 +65,26 @@ namespace BindingsGeneration.Tests
         private static bool HasMacCatalystExclusion(string content) =>
             Regex.IsMatch(content, @"\[UnsupportedOSPlatform\(\s*""maccatalyst""");
 
-        public static IEnumerable<object[]> GuardedFacadeFiles()
-        {
-            foreach (var path in Directory.EnumerateFiles(SourcesDir, "*.cs", SearchOption.AllDirectories))
-            {
-                if (HasRuntimePlatformGuard(File.ReadAllText(path)))
-                    yield return new object[] { Path.GetRelativePath(SourcesDir, path) };
-            }
-        }
+        private static readonly Lazy<(string RelativePath, string Content)[]> GuardedFacades = new(() =>
+            Directory.EnumerateFiles(SourcesDir, "*.cs", SearchOption.AllDirectories)
+                .Select(path => (RelativePath: Path.GetRelativePath(SourcesDir, path), Content: File.ReadAllText(path)))
+                .Where(facade => HasRuntimePlatformGuard(facade.Content))
+                .ToArray());
+
+        public static IEnumerable<object[]> GuardedFacadeFiles() =>
+            GuardedFacades.Value.Select(facade => new object[] { facade.RelativePath });
 
         [Theory]
         [MemberData(nameof(GuardedFacadeFiles))]
-        public void GuardedFacade_CarriesPlatformAttribute(string relativePath)
+        public void GuardedFacade_DeclaresItsAvailabilityAndExplicitCatalystExclusion(string relativePath)
         {
-            // Every hand-authored facade that gates availability at runtime must also
-            // expose compile-time platform metadata, so CA1416 warns a consumer before
-            // they reach the runtime throw. Without this the supplement silently
-            // regresses to "runtime-guarded but analyzer-blind" as new facades land.
-            var content = File.ReadAllText(Path.Combine(SourcesDir, relativePath));
-            Assert.True(
-                HasPlatformAttribute(content),
-                $"Facade '{relativePath}' gates availability at runtime "
-                + "(PlatformNotSupportedException / OperatingSystem.Is*) but carries no "
-                + "[SupportedOSPlatform] / [UnsupportedOSPlatform] attribute. Add the "
-                + "compile-time attribute matching its runtime floor so the CA1416 "
-                + "analyzer can warn consumers before the runtime throw.");
-        }
-
-        [Theory]
-        [MemberData(nameof(GuardedFacadeFiles))]
-        public void MacCatalystGuardedFacade_CarriesExplicitCatalystExclusion(string relativePath)
-        {
-            // The Catalyst-inheritance trap: the analyzer treats Mac Catalyst as inheriting
-            // iOS support, so a facade that throws PlatformNotSupportedException on Catalyst
-            // gets NO CA1416 warning from [SupportedOSPlatform("ios…")] alone. It must carry
-            // an explicit [UnsupportedOSPlatform("maccatalyst")] (on the type or the guarded
-            // member). Without this rule the general attribute check above would pass a
-            // Catalyst-blind facade — exactly the gap that shipped LiveActivity iOS-only.
-            var content = File.ReadAllText(Path.Combine(SourcesDir, relativePath));
-            if (!GatesAgainstMacCatalyst(content)) return; // not a Catalyst-gating facade
-
-            Assert.True(
-                HasMacCatalystExclusion(content),
-                $"Facade '{relativePath}' gates against Mac Catalyst at runtime "
-                + "(OperatingSystem.IsMacCatalyst()) but carries no "
-                + "[UnsupportedOSPlatform(\"maccatalyst\")]. The analyzer treats Catalyst as "
-                + "inheriting iOS support, so a bare [SupportedOSPlatform(\"ios…\")] would NOT "
-                + "warn Catalyst consumers. Add the explicit Catalyst exclusion.");
+            var content = Assert.Single(GuardedFacades.Value, facade => facade.RelativePath == relativePath).Content;
+            Assert.True(HasPlatformAttribute(content),
+                $"Facade '{relativePath}' gates availability at runtime but declares no platform attribute for CA1416.");
+            if (GatesAgainstMacCatalyst(content))
+                Assert.True(HasMacCatalystExclusion(content),
+                    $"Facade '{relativePath}' must declare [UnsupportedOSPlatform(\"maccatalyst\")]. "
+                    + "The analyzer otherwise treats Catalyst as inheriting iOS support.");
         }
 
         [Fact]

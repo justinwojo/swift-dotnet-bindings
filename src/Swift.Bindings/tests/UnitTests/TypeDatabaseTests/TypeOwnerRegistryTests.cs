@@ -39,33 +39,34 @@ public class TypeOwnerRegistryTests
         Assert.Equal(TypeOwnerRegistry.RuntimePackageId, owner.PackageId);
     }
 
-    [Theory]
-    [InlineData("Foundation.Date")]
-    [InlineData("Foundation.Data")]
-    [InlineData("Foundation.URL")]
-    [InlineData("Foundation.Decimal")]
-    [InlineData("Foundation.AnyError")]
-    [InlineData("Foundation.Measurement")]
-    [InlineData("Foundation.Measurement<UnitType>")]
-    [InlineData("Foundation.Measurement<Foundation.UnitLength>")]
-    [InlineData("ManagedSettings.Token")]
-    [InlineData("ManagedSettings.Token<Application>")]
-    // Matter framework — pure ObjC, ships no .swiftinterface. Owner resolution lands on
-    // AppleSupplement (Matter is in s_defaultAppleModules); the actual TypeRecord is then
-    // synthesized by ObjCBridgingStrategy (class types) or DatabaseLookupStrategy (the
-    // two WiFi value types in MatterDatabase.xml). MatterSupport's cross-module fix
-    // depends on this owner classification.
-    [InlineData("Matter.MTRSetupPayload")]
-    [InlineData("Matter.MTRNetworkCommissioningWiFiBand")]
-    [InlineData("Matter.MTRNetworkCommissioningWiFiSecurity")]
-    public void Resolve_AppleSupplementCanonical_ResolvesToAppleSupplement(string swiftIdentity)
+    [Fact]
+    public void AppleModuleDefaults_ResolveKnownAndNewIdentitiesByTheirDeclaringModule()
     {
-        // Previously pinned to Runtime (legacy canonical list). Now resolve via the Apple
-        // module default — Foundation and ManagedSettings are both in s_defaultAppleModules.
-        var owner = TypeOwnerRegistry.Resolve(swiftIdentity);
+        string[] names =
+        [
+            "Foundation.Date",
+            "Foundation.Data",
+            "Foundation.URL",
+            "Foundation.Decimal",
+            "Foundation.AnyError",
+            "Foundation.Measurement",
+            "Foundation.Measurement<UnitType>",
+            "Foundation.Measurement<Foundation.UnitLength>",
+            "ManagedSettings.Token",
+            "ManagedSettings.Token<Application>",
+            "Matter.MTRSetupPayload",
+            "Matter.MTRNetworkCommissioningWiFiBand",
+            "Matter.MTRNetworkCommissioningWiFiSecurity",
+            "Foundation.Locale.Language",
+        ];
 
-        Assert.Equal(TypeOwnerKind.AppleSupplement, owner.Kind);
-        Assert.Equal(TypeOwnerRegistry.AppleSupplementPackageId, owner.PackageId);
+        Assert.All(names, name =>
+        {
+            var owner = TypeOwnerRegistry.Resolve(name);
+            Assert.Equal(TypeOwnerKind.AppleSupplement, owner.Kind);
+            Assert.Equal(TypeOwnerRegistry.AppleSupplementPackageId, owner.PackageId);
+            Assert.Equal(name[..name.IndexOf('.')], owner.ModuleName);
+        });
     }
 
     [Fact]
@@ -82,15 +83,7 @@ public class TypeOwnerRegistryTests
         Assert.Equal("SwiftUI", owner.ModuleName);
     }
 
-    [Fact]
-    public void Resolve_StdlibOverride_WinsOverModuleDefault()
-    {
-        // "Swift" module is not in s_defaultAppleModules so this is partly structural, but
-        // the intent of the stdlib pin is that the override layer applies regardless.
-        var owner = TypeOwnerRegistry.Resolve("Swift.String");
 
-        Assert.Equal(TypeOwnerKind.Runtime, owner.Kind);
-    }
 
     [Fact]
     public void RegisterPerTypeOverride_TakesPrecedenceOverAllOtherLevels()
@@ -162,18 +155,6 @@ public class TypeOwnerRegistryTests
 
     // ---- Level 4 — Module default -------------------------------------------------
 
-    [Fact]
-    public void Resolve_NewAppleModuleType_ResolvesToAppleSupplement()
-    {
-        // Brand-new Foundation type the registry has never heard of — must still land on
-        // the supplement by the Apple-module default.
-        var owner = TypeOwnerRegistry.Resolve("Foundation.Locale.Language");
-
-        Assert.Equal(TypeOwnerKind.AppleSupplement, owner.Kind);
-        Assert.Equal(TypeOwnerRegistry.AppleSupplementPackageId, owner.PackageId);
-        Assert.Equal("Foundation", owner.ModuleName);
-    }
-
     [Theory]
     [InlineData("CryptoKit.P256.Signing.ECDSASignature", "CryptoKit")]
     [InlineData("ManagedSettings.Application", "ManagedSettings")]
@@ -198,6 +179,7 @@ public class TypeOwnerRegistryTests
         Assert.Equal(TypeOwnerKind.ThirdPartyPackage, owner.Kind);
         Assert.Equal("PaymentSdk.Swift.iOS", owner.PackageId);
         Assert.Equal("PaymentSdk", owner.ModuleName);
+        Assert.Equal(owner, TypeOwnerRegistry.Resolve("PaymentSdk.PaymentIntent", currentlyGeneratingModule: "PaymentSdk"));
     }
 
     // ---- Level 5 — Same-module-being-generated ------------------------------------
@@ -211,21 +193,6 @@ public class TypeOwnerRegistryTests
 
         Assert.Equal(TypeOwnerKind.LocalModule, owner.Kind);
         Assert.Equal("MyApp", owner.ModuleName);
-    }
-
-    [Fact]
-    public void Resolve_ThirdPartyModule_EvenWhenCurrentlyGenerating_StillResolvesToPackage()
-    {
-        // The third-party package IS the canonical owner of its own types; registering the
-        // owner and then generating that same package should keep module-default semantics.
-        // Treating it as "local" during self-generation is an emitter concern, not a
-        // registry concern — the registry always reports the canonical owner.
-        TypeOwnerRegistry.RegisterThirdPartyModule("PaymentSdk", "PaymentSdk.Swift.iOS");
-
-        var owner = TypeOwnerRegistry.Resolve("PaymentSdk.PaymentIntent", currentlyGeneratingModule: "PaymentSdk");
-
-        Assert.Equal(TypeOwnerKind.ThirdPartyPackage, owner.Kind);
-        Assert.Equal("PaymentSdk.Swift.iOS", owner.PackageId);
     }
 
     // ---- Level 6 — Unsupported ----------------------------------------------------

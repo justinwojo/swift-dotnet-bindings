@@ -642,43 +642,41 @@ public class BindingFailureReportTests
     // binding-failure-report.json — including the post-generation gates (strict-inputs, wrapper
     // compile, C# verification, project emission, mixed-ObjC surface), which exit AFTER a successful
     // generation already cleared the stale report.
-    [Theory]
-    [InlineData(BindingFailureOutcomeKind.StrictInputsDegraded, "SWIFTBIND027", RecoveryStage.Parse)]
-    [InlineData(BindingFailureOutcomeKind.WrapperCompileFailure, "SWIFTBIND052", RecoveryStage.SwiftCompile)]
-    [InlineData(BindingFailureOutcomeKind.CSharpVerificationFailure, "CSHARP_VERIFICATION_FAILURE", RecoveryStage.CSharpCompile)]
-    [InlineData(BindingFailureOutcomeKind.ProjectEmissionFailure, "PROJECT_EMISSION_FAILURE", RecoveryStage.Emit)]
-    [InlineData(BindingFailureOutcomeKind.MixedObjCSurfaceFailure, "MIXED_OBJC_SURFACE_FAILURE", RecoveryStage.Emit)]
-    public void EmitFatalExitReport_WritesReport_ForPostGenerationOutcomeKinds(
-        BindingFailureOutcomeKind kind, string reasonCode, RecoveryStage stage)
+    [Fact]
+    public void EmitFatalExitReport_WritesStructuredEvidenceForPreAndPostGenerationFailures()
     {
-        var dir = FreshOutputDir();
+        (BindingFailureOutcomeKind Kind, string Code, RecoveryStage Stage)[] outcomes =
+        [
+            (BindingFailureOutcomeKind.StrictInputsDegraded, "SWIFTBIND027", RecoveryStage.Parse),
+            (BindingFailureOutcomeKind.WrapperCompileFailure, "SWIFTBIND052", RecoveryStage.SwiftCompile),
+            (BindingFailureOutcomeKind.CSharpVerificationFailure, "CSHARP_VERIFICATION_FAILURE", RecoveryStage.CSharpCompile),
+            (BindingFailureOutcomeKind.ProjectEmissionFailure, "PROJECT_EMISSION_FAILURE", RecoveryStage.Emit),
+            (BindingFailureOutcomeKind.MixedObjCSurfaceFailure, "MIXED_OBJC_SURFACE_FAILURE", RecoveryStage.Emit),
+            (BindingFailureOutcomeKind.ObjCPipelineFailure, "OBJC_PIPELINE_FAILURE", RecoveryStage.Parse),
+            (BindingFailureOutcomeKind.RequiredInputMissing, "REQUIRED_INPUT_MISSING", RecoveryStage.Parse),
+            (BindingFailureOutcomeKind.InvalidConfiguration, "INVALID_CONFIGURATION", RecoveryStage.Parse),
+        ];
+        Assert.All(outcomes, outcome =>
+        {
+            var (kind, reasonCode, stage) = outcome;
+            var dir = FreshOutputDir();
 
-        BindingsGenerator.EmitFatalExitReport(
-            "MyModule", kind, reasonCode, stage, "the gate's evidence line",
-            new BindingFailureInputPaths(null, null, null, null, "iOS"), dir, NullLogger.Instance);
+            BindingsGenerator.EmitFatalExitReport(
+                "MyModule", kind, reasonCode, stage, "the gate's evidence line",
+                new BindingFailureInputPaths(null, null, null, null, "iOS"), dir, NullLogger.Instance);
 
-        var path = Path.Combine(dir, BindingFailureReporting.FileName);
-        Assert.True(File.Exists(path));
-        var doc = JObject.Parse(File.ReadAllText(path));
-        Assert.Equal("MyModule", doc.Value<string>("Module"));
-        Assert.Equal(kind.ToString(), doc["Outcome"]!.Value<string>("Kind"));
-        Assert.Equal(reasonCode, doc["Outcome"]!.Value<string>("ReasonCode"));
-        Assert.Equal(stage.ToString(), doc["Outcome"]!.Value<string>("Stage"));
-        var diagnostics = (JArray)doc["Diagnostics"]!;
-        Assert.NotEmpty(diagnostics);
-        Assert.Contains("the gate's evidence line", diagnostics[0].Value<string>("Message"));
+            var path = Path.Combine(dir, BindingFailureReporting.FileName);
+            Assert.True(File.Exists(path));
+            var doc = JObject.Parse(File.ReadAllText(path));
+            Assert.Equal("MyModule", doc.Value<string>("Module"));
+            Assert.Equal(kind.ToString(), doc["Outcome"]!.Value<string>("Kind"));
+            Assert.Equal(reasonCode, doc["Outcome"]!.Value<string>("ReasonCode"));
+            Assert.Equal(stage.ToString(), doc["Outcome"]!.Value<string>("Stage"));
+            var diagnostics = (JArray)doc["Diagnostics"]!;
+            Assert.NotEmpty(diagnostics);
+            Assert.Contains("the gate's evidence line", diagnostics[0].Value<string>("Message"));
+        });
     }
-
-    // Pre-generation exits share the same contract: once the run has resolved a module identity
-    // and its inputs, a nonzero exit must leave the artifact even though generation never ran —
-    // otherwise a stale report from a PREVIOUS failed run would misattribute this run's failure.
-    [Theory]
-    [InlineData(BindingFailureOutcomeKind.ObjCPipelineFailure, "OBJC_PIPELINE_FAILURE", RecoveryStage.Parse)]
-    [InlineData(BindingFailureOutcomeKind.RequiredInputMissing, "REQUIRED_INPUT_MISSING", RecoveryStage.Parse)]
-    [InlineData(BindingFailureOutcomeKind.InvalidConfiguration, "INVALID_CONFIGURATION", RecoveryStage.Parse)]
-    public void EmitFatalExitReport_WritesReport_ForPreGenerationOutcomeKinds(
-        BindingFailureOutcomeKind kind, string reasonCode, RecoveryStage stage)
-        => EmitFatalExitReport_WritesReport_ForPostGenerationOutcomeKinds(kind, reasonCode, stage);
 
     [Fact]
     public void EmitFatalExitReport_UnknownModule_StillWritesReport()

@@ -40,76 +40,20 @@ public class UnresolvedAppleTypesTests
     }
 
     [Fact]
-    public void Find_UnregisteredAppleType_IsNamed()
+    public void Find_ReportsOnlyUnresolvedExternalAppleTypesAndSeesNewRegistrations()
     {
         var database = CreateDatabase();
+        TypeSpec?[] references =
+        [
+            new NamedTypeSpec("Swift.Array", new NamedTypeSpec("CoreGraphics.CGImage")),
+            new NamedTypeSpec("UIKit.UIView"),
+            new NamedTypeSpec("MyKit.Widget"),
+            new NamedTypeSpec("FixtureDependency.Session"),
+        ];
 
-        var unresolved = UnresolvedAppleTypes.Find(
-            new TypeSpec?[] { new NamedTypeSpec("CoreGraphics.CGImage") }, database, "MyKit");
-
-        Assert.Equal(new[] { "CoreGraphics.CGImage" }, unresolved);
-    }
-
-    [Fact]
-    public void Find_RegisteredAppleType_IsNotNamed()
-    {
-        var database = CreateDatabase();
+        Assert.Equal(new[] { "CoreGraphics.CGImage" }, UnresolvedAppleTypes.Find(references, database, "MyKit"));
         Register(database, "CoreGraphics.CGImage");
-
-        var unresolved = UnresolvedAppleTypes.Find(
-            new TypeSpec?[] { new NamedTypeSpec("CoreGraphics.CGImage") }, database, "MyKit");
-
-        Assert.Empty(unresolved);
-    }
-
-    [Fact]
-    public void Find_AutoBridgedAppleType_IsNotNamedEvenWithoutADatabaseEntry()
-    {
-        // An auto-bridged ObjC module type resolves through the bridging strategy rather than a
-        // database entry, so it never degrades to AnyType and is never the cause of the skip.
-        // Naming it would send the reader chasing a registration that would change nothing.
-        var database = CreateDatabase();
-
-        var unresolved = UnresolvedAppleTypes.Find(
-            new TypeSpec?[] { new NamedTypeSpec("UIKit.UIView") }, database, "MyKit");
-
-        Assert.Empty(unresolved);
-    }
-
-    [Fact]
-    public void Find_TypeFromTheModuleBeingBound_IsNotNamed()
-    {
-        // A gap in the module under generation is the generator's own business, not a missing
-        // Apple registration — naming it here would point the reader at the wrong fix.
-        var database = CreateDatabase();
-
-        var unresolved = UnresolvedAppleTypes.Find(
-            new TypeSpec?[] { new NamedTypeSpec("MyKit.Widget") }, database, "MyKit");
-
-        Assert.Empty(unresolved);
-    }
-
-    [Fact]
-    public void Find_NonAppleThirdPartyModule_IsNotNamed()
-    {
-        var database = CreateDatabase();
-
-        var unresolved = UnresolvedAppleTypes.Find(
-            new TypeSpec?[] { new NamedTypeSpec("SomeVendorSDK.Session") }, database, "MyKit");
-
-        Assert.Empty(unresolved);
-    }
-
-    [Fact]
-    public void Find_ReachesTypesNestedInsideGenericArguments()
-    {
-        var database = CreateDatabase();
-        var array = new NamedTypeSpec("Swift.Array");
-        array.GenericParameters.Add(new NamedTypeSpec("CoreGraphics.CGImage"));
-
-        var unresolved = UnresolvedAppleTypes.Find(new TypeSpec?[] { array }, database, "MyKit");
-
-        Assert.Contains("CoreGraphics.CGImage", unresolved);
+        Assert.Empty(UnresolvedAppleTypes.Find(references, database, "MyKit"));
     }
 
     [Fact]
@@ -196,57 +140,26 @@ public class UnresolvedAppleTypesTests
     }
 
     [Fact]
-    public void CollectNominalTypeNames_WalksClosureArgumentsAndReturn()
+    public void CollectNominalTypeNames_WalksTupleAndClosureSlotsAndQualifiesNestedNames()
     {
+        var nested = new NamedTypeSpec("AVFoundation.AVCaptureSession") { InnerType = new NamedTypeSpec("Preset") };
+        var arguments = new TupleTypeSpec(new TypeSpec[]
+        {
+            new NamedTypeSpec("UIKit.UIView"),
+            nested,
+            new NamedTypeSpec("T"),
+        });
+        var closure = new ClosureTypeSpec(arguments, new NamedTypeSpec("Foundation.NSDate"));
         var names = new HashSet<string>();
-        var closure = new ClosureTypeSpec(
-            new NamedTypeSpec("UIKit.UIView"), new NamedTypeSpec("Foundation.NSDate"));
 
         TypeSpecHelpers.CollectNominalTypeNames(closure, names);
 
-        Assert.Contains("UIKit.UIView", names);
-        Assert.Contains("Foundation.NSDate", names);
-    }
-
-    [Fact]
-    public void CollectNominalTypeNames_WalksTupleElements()
-    {
-        var names = new HashSet<string>();
-        var tuple = new TupleTypeSpec(new TypeSpec[]
+        Assert.Equal(new HashSet<string>
         {
-            new NamedTypeSpec("UIKit.UIView"),
-            new NamedTypeSpec("Foundation.NSDate"),
-        });
-
-        TypeSpecHelpers.CollectNominalTypeNames(tuple, names);
-
-        Assert.Contains("UIKit.UIView", names);
-        Assert.Contains("Foundation.NSDate", names);
+            "UIKit.UIView",
+            "Foundation.NSDate",
+            "AVFoundation.AVCaptureSession.Preset",
+        }, names);
     }
 
-    [Fact]
-    public void CollectNominalTypeNames_ComposesNestedTypeNamesModuleQualified()
-    {
-        // Must match how a type key is built elsewhere (Module.Outer.Inner), otherwise the
-        // collected name never joins against the type database or the emitted-type set.
-        var names = new HashSet<string>();
-        var nested = new NamedTypeSpec("AVFoundation.AVCaptureSession")
-        {
-            InnerType = new NamedTypeSpec("Preset")
-        };
-
-        TypeSpecHelpers.CollectNominalTypeNames(nested, names);
-
-        Assert.Contains("AVFoundation.AVCaptureSession.Preset", names);
-    }
-
-    [Fact]
-    public void CollectNominalTypeNames_SkipsUnqualifiedNames()
-    {
-        var names = new HashSet<string>();
-
-        TypeSpecHelpers.CollectNominalTypeNames(new NamedTypeSpec("T"), names);
-
-        Assert.Empty(names);
-    }
 }

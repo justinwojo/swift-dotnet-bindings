@@ -11,50 +11,29 @@ namespace BindingsGeneration.Tests;
 public class ConformanceGraphTests
 {
     [Fact]
-    public void AddWitness_AndResolve_ReturnsCorrectType()
+    public void WitnessLifecycle_ResolvesAddedAndOverwrittenEntries()
     {
         var graph = new ConformanceGraph();
-        var resolvedType = new NamedTypeSpec("RecordStore.Statement");
+        const string cursor = "RecordStore.SQLStatementCursor";
+        const string protocol = "RecordStore.Cursor";
+        const string associatedType = "Element";
 
-        graph.AddWitness("RecordStore.SQLStatementCursor", "RecordStore.Cursor", "Element", resolvedType);
-
-        Assert.True(graph.TryResolve("RecordStore.SQLStatementCursor", "RecordStore.Cursor", "Element", out var result));
-        Assert.Equal("RecordStore.Statement", result!.ToString());
-    }
-
-    [Fact]
-    public void TryResolve_MissingEntry_ReturnsFalse()
-    {
-        var graph = new ConformanceGraph();
-
-        Assert.False(graph.TryResolve("RecordStore.SQLStatementCursor", "RecordStore.Cursor", "Element", out var result));
-        Assert.Null(result);
-    }
-
-    [Fact]
-    public void Count_ReflectsAddedEntries()
-    {
-        var graph = new ConformanceGraph();
         Assert.Equal(0, graph.Count);
+        Assert.False(graph.TryResolve(cursor, protocol, associatedType, out var missing));
+        Assert.Null(missing);
 
-        graph.AddWitness("RecordStore.SQLStatementCursor", "RecordStore.Cursor", "Element", new NamedTypeSpec("RecordStore.Statement"));
+        graph.AddWitness(cursor, protocol, associatedType, new NamedTypeSpec("RecordStore.Statement"));
         Assert.Equal(1, graph.Count);
+        Assert.True(graph.TryResolve(cursor, protocol, associatedType, out var statement));
+        Assert.Equal("RecordStore.Statement", statement!.ToString());
 
-        graph.AddWitness("RecordStore.RowCursor", "RecordStore.Cursor", "Element", new NamedTypeSpec("RecordStore.Row"));
+        graph.AddWitness(cursor, protocol, associatedType, new NamedTypeSpec("Swift.String"));
+        Assert.Equal(1, graph.Count);
+        Assert.True(graph.TryResolve(cursor, protocol, associatedType, out var updated));
+        Assert.Equal("Swift.String", updated!.ToString());
+
+        graph.AddWitness("RecordStore.RowCursor", protocol, associatedType, new NamedTypeSpec("RecordStore.Row"));
         Assert.Equal(2, graph.Count);
-    }
-
-    [Fact]
-    public void AddWitness_OverwritesPreviousEntry()
-    {
-        var graph = new ConformanceGraph();
-
-        graph.AddWitness("MyModule.MyType", "MyModule.MyProtocol", "Element", new NamedTypeSpec("Swift.Int"));
-        graph.AddWitness("MyModule.MyType", "MyModule.MyProtocol", "Element", new NamedTypeSpec("Swift.String"));
-
-        Assert.True(graph.TryResolve("MyModule.MyType", "MyModule.MyProtocol", "Element", out var result));
-        Assert.Equal("Swift.String", result!.ToString());
-        Assert.Equal(1, graph.Count); // Overwritten, not duplicated
     }
 
     [Fact]

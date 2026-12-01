@@ -309,69 +309,31 @@ public class SuppressedProxyProjectionWalkTests
         Assert.Equal("BoxableProxy", Assert.Single(SuppressedProxyProjectionWalk.CollectSuppressedProxyNames(Suppressed())));
 
     [Fact]
-    public void Array_SuppressedElement_YieldsName() =>
-        Assert.Equal("BoxableProxy", Assert.Single(SuppressedProxyProjectionWalk.CollectSuppressedProxyNames(
-            new ArrayProjection(Suppressed(), isParameter: true))));
+    public void NestedProjections_VisitEachContainerAndCollectOnlyDistinctSuppressedNames()
+    {
+        var tree = new TupleProjection(new ITypeProjection[]
+        {
+            Suppressed("TupleProxy"),
+            new ArrayProjection(Suppressed("ArrayProxy"), isParameter: true),
+            new SetProjection(Suppressed("SetProxy"), isParameter: true),
+            new OptionalProjection(Suppressed("OptionalProxy")),
+            new DictionaryProjection(LiveProxy(), Suppressed("DictionaryValueProxy"), isParameter: true),
+            new DictionaryProjection(Suppressed("DictionaryKeyProxy"), ObjectLeaf(), isParameter: true),
+            new ArrayProjection(Suppressed("TupleProxy"), isParameter: true),
+            new ArrayProjection(new OptionalProjection(Suppressed("NestedProxy")), isParameter: true),
+            new ArrayProjection(ObjectLeaf(), isParameter: true),
+            new OptionalProjection(UnionLeaf()),
+            new ArrayProjection(SuppressedComposition(), isParameter: true),
+        });
 
-    [Fact]
-    public void Set_SuppressedElement_YieldsName() =>
-        Assert.Equal("BoxableProxy", Assert.Single(SuppressedProxyProjectionWalk.CollectSuppressedProxyNames(
-            new SetProjection(Suppressed(), isParameter: true))));
-
-    [Fact]
-    public void Optional_SuppressedInner_YieldsName() =>
-        Assert.Equal("BoxableProxy", Assert.Single(SuppressedProxyProjectionWalk.CollectSuppressedProxyNames(
-            new OptionalProjection(Suppressed()))));
-
-    [Fact]
-    public void Dictionary_SuppressedValue_LiveKey_YieldsOnlyValueName() =>
-        Assert.Equal("BoxableProxy", Assert.Single(SuppressedProxyProjectionWalk.CollectSuppressedProxyNames(
-            new DictionaryProjection(LiveProxy(), Suppressed(), isParameter: true))));
-
-    [Fact]
-    public void Tuple_SuppressedElement_YieldsName() =>
-        Assert.Equal("BoxableProxy", Assert.Single(SuppressedProxyProjectionWalk.CollectSuppressedProxyNames(
-            new TupleProjection(new ITypeProjection[] { ObjectLeaf(), Suppressed() }))));
-
-    [Fact]
-    public void NestedArrayOfOptional_SuppressedLeaf_YieldsName() =>
-        Assert.Equal("BoxableProxy", Assert.Single(SuppressedProxyProjectionWalk.CollectSuppressedProxyNames(
-            new ArrayProjection(new OptionalProjection(Suppressed()), isParameter: true))));
-
-    [Fact]
-    public void LiveProxyLeaf_YieldsEmpty() =>
-        Assert.Empty(SuppressedProxyProjectionWalk.CollectSuppressedProxyNames(
-            new ArrayProjection(LiveProxy(), isParameter: true)));
-
-    [Fact]
-    public void ObjectLeaf_YieldsEmpty() =>
-        Assert.Empty(SuppressedProxyProjectionWalk.CollectSuppressedProxyNames(
-            new ArrayProjection(ObjectLeaf(), isParameter: true)));
-
-    // A union leaf carries a null SuppressedProxyName: the walk must NOT treat "is an existential" as a
-    // hit, or it would re-enter the ExistentialUnion inert-engine path.
-    [Fact]
-    public void UnionLeaf_YieldsEmpty() =>
-        Assert.Empty(SuppressedProxyProjectionWalk.CollectSuppressedProxyNames(
-            new OptionalProjection(UnionLeaf())));
+        Assert.Equal(
+            new[] { "TupleProxy", "ArrayProxy", "SetProxy", "OptionalProxy", "DictionaryValueProxy", "DictionaryKeyProxy", "NestedProxy" },
+            SuppressedProxyProjectionWalk.CollectSuppressedProxyNames(tree));
+    }
 
     [Fact]
     public void NullProjection_YieldsEmpty() =>
         Assert.Empty(SuppressedProxyProjectionWalk.CollectSuppressedProxyNames(null));
-
-    // Same suppressed proxy at two leaves → one distinct name (List.Contains guard in the walk).
-    [Fact]
-    public void SameProxyAtTwoLeaves_Deduped() =>
-        Assert.Equal("BoxableProxy", Assert.Single(SuppressedProxyProjectionWalk.CollectSuppressedProxyNames(
-            new DictionaryProjection(Suppressed(), Suppressed(), isParameter: true))));
-
-    // Two distinct suppressed proxies → both names, source order preserved.
-    [Fact]
-    public void TwoDistinctSuppressedProxies_BothCollectedInOrder() =>
-        Assert.Equal(
-            new[] { "BoxableProxy", "LabelledContainerProxy" },
-            SuppressedProxyProjectionWalk.CollectSuppressedProxyNames(
-                new TupleProjection(new ITypeProjection[] { Suppressed("BoxableProxy"), Suppressed("LabelledContainerProxy") })).ToArray());
 
     // A suppressed COMPOSITION (EC2+) leaf marshals via
     // ((ISwiftExistentialConvertible<…>)x).GetExistentialContainer() and never emits a per-element
@@ -385,10 +347,6 @@ public class SuppressedProxyProjectionWalkTests
     public void SuppressedCompositionRoot_YieldsEmpty() =>
         Assert.Empty(SuppressedProxyProjectionWalk.CollectSuppressedProxyNames(SuppressedComposition()));
 
-    [Fact]
-    public void SuppressedCompositionInContainer_YieldsEmpty() =>
-        Assert.Empty(SuppressedProxyProjectionWalk.CollectSuppressedProxyNames(
-            new ArrayProjection(SuppressedComposition(), isParameter: true)));
 }
 
 /// <summary>
@@ -427,6 +385,11 @@ public class SuppressedProxyTypeSpecWalkTests
             });
         }
         Register("Boxable", "IBoxable", TypeRecordFlags.None);
+        Register("ArrayItem", "IArrayItem", TypeRecordFlags.None);
+        Register("OptionalItem", "IOptionalItem", TypeRecordFlags.None);
+        Register("SetItem", "ISetItem", TypeRecordFlags.None);
+        Register("DictionaryKey", "IDictionaryKey", TypeRecordFlags.None);
+        Register("NestedItem", "INestedItem", TypeRecordFlags.None);
         Register("Labelled", "ILabelled", TypeRecordFlags.None);
         Register("Container", "IContainer", TypeRecordFlags.HasAssociatedTypes);
         Register("SelfP", "ISelfP", TypeRecordFlags.HasSelfRequirement);
@@ -459,46 +422,37 @@ public class SuppressedProxyTypeSpecWalkTests
         Assert.Equal("BoxableProxy", Assert.Single(Walk(AnyBoxable(), Ctx("BoxableProxy"))));
 
     [Fact]
-    public void ArraySuppressedElement_YieldsName() =>
-        Assert.Equal("BoxableProxy", Assert.Single(Walk(
-            new NamedTypeSpec("Swift.Array", AnyBoxable()), Ctx("BoxableProxy"))));
-
-    [Fact]
-    public void OptionalSuppressedInner_YieldsName() =>
-        Assert.Equal("BoxableProxy", Assert.Single(Walk(
-            new NamedTypeSpec("Swift.Optional", AnyBoxable()), Ctx("BoxableProxy"))));
-
-    [Fact]
-    public void SetSuppressedElement_YieldsName() =>
-        Assert.Equal("BoxableProxy", Assert.Single(Walk(
-            new NamedTypeSpec("Swift.Set", AnyBoxable()), Ctx("BoxableProxy"))));
-
-    [Fact]
-    public void DictionarySuppressedValue_YieldsName() =>
-        Assert.Equal("BoxableProxy", Assert.Single(Walk(
-            new NamedTypeSpec("Swift.Dictionary", new NamedTypeSpec("Swift.String"), AnyBoxable()), Ctx("BoxableProxy"))));
-
-    [Fact]
-    public void TupleSuppressedElement_YieldsName()
+    public void NestedTypeSpecs_VisitEachContainerButExcludeNonProxyLeaves()
     {
-        var tuple = new TupleTypeSpec(new TypeSpec[] { new NamedTypeSpec("Swift.Int"), AnyBoxable() });
-        Assert.Equal("BoxableProxy", Assert.Single(Walk(tuple, Ctx("BoxableProxy"))));
-    }
+        var types = new TupleTypeSpec(new TypeSpec[]
+        {
+            new NamedTypeSpec("Swift.Int"),
+            AnyBoxable(),
+            new NamedTypeSpec("Swift.Array", AnyBoxable("SwiftBindingsTestLib.ArrayItem")),
+            new NamedTypeSpec("Swift.Optional", AnyBoxable("SwiftBindingsTestLib.OptionalItem")),
+            new NamedTypeSpec("Swift.Set", AnyBoxable("SwiftBindingsTestLib.SetItem")),
+            new NamedTypeSpec("Swift.Dictionary", new NamedTypeSpec("Swift.String"), AnyBoxable("SwiftBindingsTestLib.Labelled")),
+            new NamedTypeSpec("Swift.Dictionary", AnyBoxable("SwiftBindingsTestLib.DictionaryKey"), new NamedTypeSpec("Swift.Int")),
+            new NamedTypeSpec("Swift.Dictionary", AnyBoxable(), AnyBoxable()),
+            new NamedTypeSpec("Swift.Array",
+                new NamedTypeSpec("Swift.Optional", AnyBoxable("SwiftBindingsTestLib.NestedItem"))),
+            AnyPat(),
+            new NamedTypeSpec("Swift.Array", AnyPat()),
+            AnyBoxable("SwiftBindingsTestLib.SelfP"),
+            AnyBoxable("SwiftBindingsTestLib.Ghost"),
+        });
+        var context = Ctx("BoxableProxy", "ArrayItemProxy", "OptionalItemProxy", "SetItemProxy",
+            "LabelledProxy", "DictionaryKeyProxy", "NestedItemProxy", "ContainerProxy", "SelfPProxy", "GhostProxy");
 
-    [Fact]
-    public void NestedArrayOfOptional_YieldsName() =>
-        Assert.Equal("BoxableProxy", Assert.Single(Walk(
-            new NamedTypeSpec("Swift.Array", new NamedTypeSpec("Swift.Optional", AnyBoxable())), Ctx("BoxableProxy"))));
+        Assert.Equal(
+            new[] { "BoxableProxy", "ArrayItemProxy", "OptionalItemProxy", "SetItemProxy", "LabelledProxy", "DictionaryKeyProxy", "NestedItemProxy" },
+            Walk(types, context));
+    }
 
     // Proxy live (absent from the suppressed set) → nothing to report.
     [Fact]
     public void LiveProxy_YieldsEmpty() =>
         Assert.Empty(Walk(new NamedTypeSpec("Swift.Array", AnyBoxable()), Ctx(/* none suppressed */)));
-
-    // Non-existential leaf → nothing.
-    [Fact]
-    public void NonExistentialLeaf_YieldsEmpty() =>
-        Assert.Empty(Walk(new NamedTypeSpec("Swift.Array", new NamedTypeSpec("Swift.Int")), Ctx("BoxableProxy")));
 
     [Fact]
     public void Null_YieldsEmpty() =>
@@ -517,25 +471,6 @@ public class SuppressedProxyTypeSpecWalkTests
         Assert.Empty(Walk(composition, Ctx("AlphaAndBetaProxy")));
     }
 
-    // Same suppressed proxy at two container leaves → one distinct name (List.Contains guard).
-    [Fact]
-    public void SameProxyTwice_Deduped() =>
-        Assert.Equal("BoxableProxy", Assert.Single(Walk(
-            new NamedTypeSpec("Swift.Dictionary", AnyBoxable(), AnyBoxable()), Ctx("BoxableProxy"))));
-
-    // Two distinct suppressed proxies → both, source order preserved.
-    [Fact]
-    public void TwoDistinctSuppressed_BothInOrder() =>
-        Assert.Equal(
-            new[] { "BoxableProxy", "LabelledProxy" },
-            Walk(
-                new TupleTypeSpec(new TypeSpec[]
-                {
-                    AnyBoxable("SwiftBindingsTestLib.Boxable"),
-                    AnyBoxable("SwiftBindingsTestLib.Labelled"),
-                }),
-                Ctx("BoxableProxy", "LabelledProxy")).ToArray());
-
     // `any Container` — a protocol WITH associated types (PAT) — degrades to `object` in the existential
     // projection (can't be named without type arguments), so the factory sets proxyClassName == null and the
     // CONSUME arm has NO `static __v => new {Proxy}(__v)` wrap fallback to drop. Even though "ContainerProxy"
@@ -544,26 +479,6 @@ public class SuppressedProxyTypeSpecWalkTests
     // ProjectsToProxyInterface gate excludes it — keeping the two walks in lockstep.
     private static NamedTypeSpec AnyPat(string protocol = "SwiftBindingsTestLib.Container") =>
         new(protocol) { IsAny = true };
-
-    [Fact]
-    public void SuppressedPatLeaf_YieldsEmpty() =>
-        Assert.Empty(Walk(AnyPat(), Ctx("ContainerProxy")));
-
-    [Fact]
-    public void SuppressedPatInContainer_YieldsEmpty() =>
-        Assert.Empty(Walk(new NamedTypeSpec("Swift.Array", AnyPat()), Ctx("ContainerProxy")));
-
-    // A Self-requirement protocol (`Self` in a method signature) also degrades to `object` for the same
-    // reason — the generic `I{Name}<TSelf>` interface can't be referenced without a type argument.
-    [Fact]
-    public void SuppressedSelfRequirementLeaf_YieldsEmpty() =>
-        Assert.Empty(Walk(new NamedTypeSpec("SwiftBindingsTestLib.SelfP") { IsAny = true }, Ctx("SelfPProxy")));
-
-    // A suppressed name with NO protocol TypeRecord (misclassified metatype / absent) also degrades to
-    // `object`; the side-effect-free TryGetTypeRecordWithoutSupplement probe misses it → not reported.
-    [Fact]
-    public void SuppressedProtocolWithoutTypeRecord_YieldsEmpty() =>
-        Assert.Empty(Walk(new NamedTypeSpec("SwiftBindingsTestLib.Ghost") { IsAny = true }, Ctx("GhostProxy")));
 
     // A constrained `any Container<Int>` binds its associated types at the use site and projects to a real
     // `IContainer<…>` interface (generic args present), so — unlike plain `any Container` — its suppressed

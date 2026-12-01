@@ -16,17 +16,30 @@ public class ObjCEnumCaseNamesTests
 {
     private static readonly Dictionary<string, string> TagStripped = new(StringComparer.Ordinal)
     {
-        ["MLNMapTiler"] = "MapTiler",
-        ["MLNMapbox"] = "Mapbox",
+        ["RCPTile"] = "Tile",
+        ["RCPVector"] = "Vector",
     };
 
     [Fact]
-    public void EncodeDecode_RoundTripsTheMap()
+    public void RoundTrippedCaseMap_ResolvesOriginalSwiftAndManagedSpellings()
     {
         var decoded = ObjCEnumCaseNames.Decode(ObjCEnumCaseNames.Encode(TagStripped));
-
         Assert.NotNull(decoded);
         Assert.Equal(TagStripped, decoded);
+
+        (string Spelling, string Managed)[] spellings =
+        [
+            ("rcpTile", "Tile"),
+            ("tile", "Tile"),
+            ("Tile", "Tile"),
+            ("RCPTile", "Tile"),
+            ("rcpVector", "Vector"),
+        ];
+        Assert.All(spellings, entry =>
+        {
+            Assert.True(ObjCEnumCaseNames.TryResolveEmittedName(decoded, entry.Spelling, out var emitted), entry.Spelling);
+            Assert.Equal(entry.Managed, emitted);
+        });
     }
 
     [Theory]
@@ -49,25 +62,11 @@ public class ObjCEnumCaseNamesTests
         Assert.Null(ObjCEnumCaseNames.Encode(null));
     }
 
-    [Theory]
-    // The spelling Swift produces when its importer found no prefix to strip …
-    [InlineData("mlnMapTiler", "MapTiler")]
-    // … and when it stripped one of its own.
-    [InlineData("mapTiler", "MapTiler")]
-    // The emitted name itself, and the raw ObjC name, both resolve.
-    [InlineData("MapTiler", "MapTiler")]
-    [InlineData("MLNMapTiler", "MapTiler")]
-    [InlineData("mlnMapbox", "Mapbox")]
-    public void TryResolveEmittedName_ResolvesEverySpellingOfTheSameCase(string spelling, string expected)
-    {
-        Assert.True(ObjCEnumCaseNames.TryResolveEmittedName(TagStripped, spelling, out var emitted));
-        Assert.Equal(expected, emitted);
-    }
-
     [Fact]
     public void TryResolveEmittedName_UnknownSpelling_DoesNotResolve()
     {
-        Assert.False(ObjCEnumCaseNames.TryResolveEmittedName(TagStripped, "satellite", out _));
+        // The spelling lines up with the word boundary in RCPTile, but its suffix differs.
+        Assert.False(ObjCEnumCaseNames.TryResolveEmittedName(TagStripped, "tint", out _));
     }
 
     [Fact]
@@ -97,7 +96,7 @@ public class ObjCEnumCaseNamesTests
     [Fact]
     public void TryResolveEmittedName_NoMap_DoesNotResolve()
     {
-        Assert.False(ObjCEnumCaseNames.TryResolveEmittedName(null, "mapTiler", out _));
+        Assert.False(ObjCEnumCaseNames.TryResolveEmittedName(null, "tile", out _));
         Assert.False(ObjCEnumCaseNames.TryResolveEmittedName(TagStripped, "", out _));
     }
 }

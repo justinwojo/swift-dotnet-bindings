@@ -6,6 +6,7 @@
 using System;
 using System.Diagnostics;
 using System.Linq;
+using System.Xml.Linq;
 using Xunit;
 namespace BindingsGeneration.Tests
 {
@@ -115,81 +116,29 @@ namespace BindingsGeneration.Tests
         // ── find -type d discovers xcframework directories ──
 
         [Fact]
-        public void FindTypeD_DiscoversXCFrameworkDirectory()
+        public void FindTypeD_ReturnsExactlyTheTopLevelXCFrameworkDirectoriesAsAbsolutePaths()
         {
-            // Create a directory bundle (what xcframeworks actually are)
-            var xcfwDir = Path.Combine(_tempDir, "ImagePipeline.xcframework");
-            Directory.CreateDirectory(xcfwDir);
-
-            var result = RunFind(_tempDir);
-
-            Assert.Equal(0, result.ExitCode);
-            Assert.Contains("ImagePipeline.xcframework", result.StdOut);
-        }
-
-        [Fact]
-        public void FindTypeD_IgnoresXCFrameworkFiles()
-        {
-            // Create a regular file with .xcframework extension (should NOT be found)
+            var first = Path.Combine(_tempDir, "First.xcframework");
+            var second = Path.Combine(_tempDir, "Second.xcframework");
+            Directory.CreateDirectory(first);
+            Directory.CreateDirectory(second);
+            Directory.CreateDirectory(Path.Combine(_tempDir, "UnrelatedDirectory"));
+            Directory.CreateDirectory(Path.Combine(_tempDir, "subdir", "Nested.xcframework"));
             File.WriteAllText(Path.Combine(_tempDir, "Fake.xcframework"), "not a directory");
 
             var result = RunFind(_tempDir);
 
             Assert.Equal(0, result.ExitCode);
-            Assert.DoesNotContain("Fake.xcframework", result.StdOut);
+            Assert.Equal(new[] { first, second }, result.StdOut.Split('\n', StringSplitOptions.RemoveEmptyEntries).Order(StringComparer.Ordinal));
         }
 
         [Fact]
         public void FindTypeD_ReturnsEmptyForNoXCFrameworks()
         {
-            // Empty directory — find should return nothing (not an error)
             var result = RunFind(_tempDir);
 
             Assert.Equal(0, result.ExitCode);
             Assert.Empty(result.StdOut.Trim());
-        }
-
-        [Fact]
-        public void FindTypeD_MaxDepth1_IgnoresNestedXCFrameworks()
-        {
-            // Nested xcframework directory should NOT be found (maxdepth 1)
-            var nested = Path.Combine(_tempDir, "subdir", "Nested.xcframework");
-            Directory.CreateDirectory(nested);
-
-            var result = RunFind(_tempDir);
-
-            Assert.Equal(0, result.ExitCode);
-            Assert.DoesNotContain("Nested.xcframework", result.StdOut);
-        }
-
-        [Fact]
-        public void FindTypeD_ReturnsFullPathsForConsoleToMSBuild()
-        {
-            // MSBuild's ConsoleToMSBuild expects full paths to populate ItemName
-            var xcfwDir = Path.Combine(_tempDir, "Library.xcframework");
-            Directory.CreateDirectory(xcfwDir);
-
-            var result = RunFind(_tempDir);
-
-            // find returns absolute paths when given an absolute search dir
-            Assert.StartsWith("/", result.StdOut.Trim());
-            Assert.Contains(_tempDir, result.StdOut);
-        }
-
-        [Fact]
-        public void FindTypeD_DiscoversMultipleXCFrameworks()
-        {
-            Directory.CreateDirectory(Path.Combine(_tempDir, "ImagePipeline.xcframework"));
-            Directory.CreateDirectory(Path.Combine(_tempDir, "VectorAnimation.xcframework"));
-            Directory.CreateDirectory(Path.Combine(_tempDir, "NotAnXCFW")); // should not match
-
-            var result = RunFind(_tempDir);
-            var lines = result.StdOut.Trim().Split('\n', StringSplitOptions.RemoveEmptyEntries);
-
-            Assert.Equal(0, result.ExitCode);
-            Assert.Equal(2, lines.Length);
-            Assert.Contains(lines, l => l.Contains("ImagePipeline.xcframework"));
-            Assert.Contains(lines, l => l.Contains("VectorAnimation.xcframework"));
         }
 
         // ── Second-slice park-aside swap + interrupted-swap recovery ──
@@ -924,25 +873,17 @@ namespace BindingsGeneration.Tests
             Assert.Contains("net10.0", output);
         }
 
-        [Theory]
-        [InlineData("net10.0-ios")]
-        [InlineData("net10.0-macos")]
-        [InlineData("net10.0-tvos")]
-        [InlineData("net10.0-maccatalyst")]
-        [InlineData("net11.0-ios")]
-        [InlineData("net11.0-macos")]
-        [InlineData("net11.0-tvos")]
-        [InlineData("net11.0-maccatalyst")]
-        public void TargetFrameworkGate_AcceptsSupportedAppleTargetFrameworks(string targetFramework)
-        {
-            SkipUnless(MsbuildAvailable.Value, "dotnet msbuild not available");
-
-            var (output, exitCode) = RunTargetFrameworkGate(targetFramework);
-
-            Assert.True(exitCode == 0,
-                $"Expected the TFM gate to accept '{targetFramework}'.\n{output}");
-            Assert.DoesNotContain("SWIFTBIND010", output);
-        }
+        [Fact]
+        public void TargetFrameworkGate_AcceptsSupportedAppleTargetFrameworks() =>
+            AssertTargetFrameworkGateAccepts(
+                new("net10.0-ios", "ios", "15.0"),
+                new("net10.0-macos", "macos", "12.0"),
+                new("net10.0-tvos", "tvos", "15.0"),
+                new("net10.0-maccatalyst", "maccatalyst", "15.0"),
+                new("net11.0-ios", "ios", "15.0"),
+                new("net11.0-macos", "macos", "14.0"),
+                new("net11.0-tvos", "tvos", "15.0"),
+                new("net11.0-maccatalyst", "maccatalyst", "17.0"));
 
         [Theory]
         [InlineData("net10.0")]
@@ -972,28 +913,19 @@ namespace BindingsGeneration.Tests
         // casing variant is a spelling the platform half of the gate already tolerated.
         // Both must stay accepted: this gate turns a project away for its .NET version
         // and for nothing else.
-        [Theory]
-        [InlineData("net10.0-ios26.0")]
-        [InlineData("net10.0-macos15.0")]
-        [InlineData("net10.0-tvos26.0")]
-        [InlineData("net10.0-maccatalyst18.0")]
-        [InlineData("NET10.0-ios")]
-        [InlineData("net11.0-ios27.2")]
-        [InlineData("net11.0-macos27.2")]
-        [InlineData("net11.0-tvos27.2")]
-        [InlineData("net11.0-maccatalyst27.2")]
-        [InlineData("NET11.0-IOS27.2")]
-        public void TargetFrameworkGate_AcceptsVersionedAndCaseVariantAppleTargetFrameworks(
-            string targetFramework)
-        {
-            SkipUnless(MsbuildAvailable.Value, "dotnet msbuild not available");
-
-            var (output, exitCode) = RunTargetFrameworkGate(targetFramework);
-
-            Assert.True(exitCode == 0,
-                $"Expected the TFM gate to accept '{targetFramework}'.\n{output}");
-            Assert.DoesNotContain("SWIFTBIND010", output);
-        }
+        [Fact]
+        public void TargetFrameworkGate_AcceptsVersionedAndCaseVariantAppleTargetFrameworks() =>
+            AssertTargetFrameworkGateAccepts(
+                new("net10.0-ios26.0", "ios", "15.0"),
+                new("net10.0-macos15.0", "macos", "12.0"),
+                new("net10.0-tvos26.0", "tvos", "15.0"),
+                new("net10.0-maccatalyst18.0", "maccatalyst", "15.0"),
+                new("NET10.0-ios", "ios", "15.0"),
+                new("net11.0-ios27.2", "ios", "15.0"),
+                new("net11.0-macos27.2", "macos", "14.0"),
+                new("net11.0-tvos27.2", "tvos", "15.0"),
+                new("net11.0-maccatalyst27.2", "maccatalyst", "17.0"),
+                new("NET11.0-IOS27.2", "ios", "15.0"));
 
         // ── SWIFTBIND143: one binding lane per project ──
         // An Apple-framework target and an xcframework cannot share a project. The error has its
@@ -1030,21 +962,11 @@ namespace BindingsGeneration.Tests
         // The shipped Apple-framework template multi-targets all four Apple TFMs, so the
         // gate's real input for that shape is the per-slice global property, not the
         // <TargetFrameworks> list in the body.
-        [Theory]
-        [InlineData("net10.0-ios")]
-        [InlineData("net11.0-maccatalyst27.2")]
-        public void TargetFrameworkGate_MultiTargeting_AcceptsASupportedInnerSlice(string innerFramework)
-        {
-            SkipUnless(MsbuildAvailable.Value, "dotnet msbuild not available");
-
-            var (output, exitCode) = RunTargetFrameworkGate(
-                bodyTargetFramework: null,
-                bodyTargetFrameworks: "net10.0-ios;net11.0-maccatalyst27.2",
-                innerBuildTargetFramework: innerFramework);
-
-            Assert.True(exitCode == 0, $"Expected the TFM gate to accept the inner slice.\n{output}");
-            Assert.DoesNotContain("SWIFTBIND010", output);
-        }
+        [Fact]
+        public void TargetFrameworkGate_MultiTargeting_AcceptsSupportedInnerSlices() =>
+            AssertTargetFrameworkGateAccepts(
+                new("net10.0-ios", "ios", "15.0", InnerBuild: true),
+                new("net11.0-maccatalyst27.2", "maccatalyst", "17.0", InnerBuild: true));
 
         [Fact]
         public void TargetFrameworkGate_MultiTargeting_RejectsAnInnerSliceBelowTheDotNetFloor()
@@ -1061,31 +983,68 @@ namespace BindingsGeneration.Tests
             Assert.Contains("net10.0", output);
         }
 
-        [Theory]
-        [InlineData("net10.0-macos26.0", "12.0")]
-        [InlineData("net11.0-macos27.2", "14.0")]
-        [InlineData("net10.0-maccatalyst26.0", "15.0")]
-        [InlineData("net11.0-maccatalyst27.2", "17.0")]
-        [InlineData("net11.0-ios27.2", "15.0")]
-        [InlineData("net11.0-tvos27.2", "15.0")]
-        public void TargetFrameworkGate_SelectsTargetSpecificDeploymentFloor(string framework, string floor)
+        [Fact]
+        public void TargetFrameworkGate_SelectsTargetSpecificDeploymentFloors() =>
+            AssertTargetFrameworkGateAccepts(
+                new("net10.0-macos26.0", "macos", "12.0"),
+                new("net11.0-macos27.2", "macos", "14.0"),
+                new("net10.0-maccatalyst26.0", "maccatalyst", "15.0"),
+                new("net11.0-maccatalyst27.2", "maccatalyst", "17.0"),
+                new("net11.0-ios27.2", "ios", "15.0"),
+                new("net11.0-tvos27.2", "tvos", "15.0"));
+
+        private sealed record TargetFrameworkCase(string Framework, string Platform, string Floor, bool InnerBuild = false);
+
+        private void AssertTargetFrameworkGateAccepts(params TargetFrameworkCase[] cases)
         {
             SkipUnless(MsbuildAvailable.Value, "dotnet msbuild not available");
-            var sdkTargetsPath = Path.Combine(FindRepoRoot(), "src", "Swift.Bindings.Sdk", "Sdk", "Sdk.targets");
-            var project = Path.Combine(_tempDir, "Floor.proj");
-            // Sdk.targets imports the .NET SDK targets, which require their matching props
-            // to establish evaluation context (including NETCoreSdkVersion on .NET 11).
-            File.WriteAllText(project, $"""
-                <Project>
-                  <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
-                  <PropertyGroup><TargetFramework>{framework}</TargetFramework></PropertyGroup>
-                  <Import Project="{sdkTargetsPath}" />
-                  <Target Name="Probe"><Message Importance="high" Text="TARGET_FLOOR=$(SwiftAppleFrameworkMinDeploymentVersion)" /></Target>
-                </Project>
-                """);
-            var result = RunDotnet($"msbuild \"{project}\" -t:Probe -nologo -v:n");
-            Assert.True(result.ExitCode == 0, result.StdOut + result.StdErr);
-            Assert.Contains("TARGET_FLOOR=" + floor, result.StdOut);
+            var sdkTargets = Path.Combine(FindRepoRoot(), "src", "Swift.Bindings.Sdk", "Sdk", "Sdk.targets");
+            File.WriteAllText(Path.Combine(_tempDir, "Directory.Build.props"), "<Project />");
+            File.WriteAllText(Path.Combine(_tempDir, "Directory.Build.targets"), "<Project />");
+
+            var children = new XElement("ItemGroup");
+            var expected = new List<string>();
+            foreach (var testCase in cases)
+            {
+                var id = $"Case{expected.Count}-{testCase.Framework}";
+                var directory = Directory.CreateDirectory(Path.Combine(_tempDir, id)).FullName;
+                var child = Path.Combine(directory, id + ".proj");
+                var frameworkProperty = testCase.InnerBuild
+                    ? new XElement("TargetFrameworks", "net10.0-ios;net11.0-maccatalyst27.2")
+                    : new XElement("TargetFramework", testCase.Framework);
+                new XDocument(new XElement("Project",
+                    new XElement("Import", new XAttribute("Project", "Sdk.props"), new XAttribute("Sdk", "Microsoft.NET.Sdk")),
+                    new XElement("PropertyGroup", frameworkProperty),
+                    new XElement("Import", new XAttribute("Project", sdkTargets)),
+                    new XElement("Target", new XAttribute("Name", "Probe"),
+                        new XAttribute("DependsOnTargets", "_ValidateSwiftPackageItems"),
+                        new XElement("Message", new XAttribute("Importance", "high"),
+                            new XAttribute("Text", "TFM_GATE|$(MSBuildProjectName)|$(TargetFramework)|$(_SwiftBindingPlatform)|$(SwiftAppleFrameworkMinDeploymentVersion)")))))
+                    .Save(child);
+
+                var projectItem = new XElement("Cases", new XAttribute("Include", child));
+                if (testCase.InnerBuild)
+                    projectItem.Add(new XElement("AdditionalProperties", $"TargetFramework={testCase.Framework}"));
+                children.Add(projectItem);
+                expected.Add($"TFM_GATE|{id}|{testCase.Framework}|{testCase.Platform}|{testCase.Floor}");
+            }
+
+            var driver = Path.Combine(_tempDir, "Driver.proj");
+            new XDocument(new XElement("Project", children,
+                new XElement("Target", new XAttribute("Name", "RunCases"),
+                    new XElement("MSBuild", new XAttribute("Projects", "@(Cases)"), new XAttribute("Targets", "Probe"),
+                        new XAttribute("ContinueOnError", "ErrorAndContinue")))))
+                .Save(driver);
+
+            var result = RunDotnet($"msbuild \"{driver}\" -t:RunCases -nologo -v:m");
+            var output = result.StdOut + "\n" + result.StdErr;
+            var receipts = result.StdOut.Split('\n').Select(line => line.Trim())
+                .Where(line => line.StartsWith("TFM_GATE|", StringComparison.Ordinal)).ToArray();
+            Assert.All(expected, receipt =>
+                Assert.True(receipts.Contains(receipt, StringComparer.Ordinal), $"Missing receipt '{receipt}'.\n{output}"));
+            Assert.Equal(expected.Order(StringComparer.Ordinal), receipts.Order(StringComparer.Ordinal));
+            Assert.True(result.ExitCode == 0, output);
+            Assert.DoesNotContain("SWIFTBIND010", output);
         }
 
         /// <summary>
@@ -1401,7 +1360,7 @@ namespace BindingsGeneration.Tests
         // bound xcframework. Discovery/metadata-import are stubbed to no-ops (the guard only
         // needs @(SwiftFramework), which is declared inline), so no generation ever runs.
         private void WriteObjCPackShapeProject(
-            string frameworkName = "MapLibre",
+            string frameworkName = "FixtureMap",
             string swiftFrameworkType = "ObjC",
             string targetFramework = "net10.0-ios",
             params string[] dependencyFrameworkNames)
@@ -1502,7 +1461,7 @@ namespace BindingsGeneration.Tests
 
             // No sidecar at all: the nupkg would ship managed-only.
             WriteObjCPackShapeProject();
-            StageSourceXcframework("MapLibre", "ios-arm64", "ios-arm64_x86_64-simulator");
+            StageSourceXcframework("FixtureMap", "ios-arm64", "ios-arm64_x86_64-simulator");
 
             var result = RunDotnet(
                 $"msbuild \"{Path.Combine(_tempDir, "Test.csproj")}\" " +
@@ -1523,8 +1482,8 @@ namespace BindingsGeneration.Tests
             // (ios-arm64_x86_64-simulator), never the wrapper convention ios-arm64-simulator —
             // the guard compares slice ids verbatim against the source and assumes no shape.
             WriteObjCPackShapeProject();
-            StageSourceXcframework("MapLibre", "ios-arm64", "ios-arm64_x86_64-simulator");
-            WriteSidecarZip("net10.0-ios", "MapLibre", "ios-arm64", "ios-arm64_x86_64-simulator");
+            StageSourceXcframework("FixtureMap", "ios-arm64", "ios-arm64_x86_64-simulator");
+            WriteSidecarZip("net10.0-ios", "FixtureMap", "ios-arm64", "ios-arm64_x86_64-simulator");
 
             var result = RunDotnet(
                 $"msbuild \"{Path.Combine(_tempDir, "Test.csproj")}\" " +
@@ -1543,8 +1502,8 @@ namespace BindingsGeneration.Tests
             // The defect this guard exists for: the source has both slices, the packed copy
             // kept only one. Names the exact slice so the copy step is findable.
             WriteObjCPackShapeProject();
-            StageSourceXcframework("MapLibre", "ios-arm64", "ios-arm64_x86_64-simulator");
-            WriteSidecarZip("net10.0-ios", "MapLibre", "ios-arm64");
+            StageSourceXcframework("FixtureMap", "ios-arm64", "ios-arm64_x86_64-simulator");
+            WriteSidecarZip("net10.0-ios", "FixtureMap", "ios-arm64");
 
             var result = RunDotnet(
                 $"msbuild \"{Path.Combine(_tempDir, "Test.csproj")}\" " +
@@ -1553,7 +1512,7 @@ namespace BindingsGeneration.Tests
             Assert.NotEqual(0, result.ExitCode);
             var output = result.StdOut + "\n" + result.StdErr;
             Assert.Contains("SWIFTBIND074", output);
-            Assert.Contains("MapLibre/ios-arm64_x86_64-simulator:missing-from-sidecar", output);
+            Assert.Contains("FixtureMap/ios-arm64_x86_64-simulator:missing-from-sidecar", output);
         }
 
         [Fact]
@@ -1566,8 +1525,8 @@ namespace BindingsGeneration.Tests
             // this must not fire — the same reasoning covers macOS/Mac Catalyst, which have
             // no simulator slice to lose.
             WriteObjCPackShapeProject();
-            StageSourceXcframework("MapLibre", "ios-arm64");
-            WriteSidecarZip("net10.0-ios", "MapLibre", "ios-arm64");
+            StageSourceXcframework("FixtureMap", "ios-arm64");
+            WriteSidecarZip("net10.0-ios", "FixtureMap", "ios-arm64");
 
             var result = RunDotnet(
                 $"msbuild \"{Path.Combine(_tempDir, "Test.csproj")}\" " +
@@ -1586,7 +1545,7 @@ namespace BindingsGeneration.Tests
             // A sidecar exists but carries a different xcframework — the per-framework
             // check is what catches a partially-wired @(NativeReference) set.
             WriteObjCPackShapeProject();
-            StageSourceXcframework("MapLibre", "ios-arm64", "ios-arm64_x86_64-simulator");
+            StageSourceXcframework("FixtureMap", "ios-arm64", "ios-arm64_x86_64-simulator");
             WriteSidecarZip("net10.0-ios", "SomethingElse", "ios-arm64", "ios-arm64_x86_64-simulator");
 
             var result = RunDotnet(
@@ -1596,7 +1555,7 @@ namespace BindingsGeneration.Tests
             Assert.NotEqual(0, result.ExitCode);
             var output = result.StdOut + "\n" + result.StdErr;
             Assert.Contains("SWIFTBIND074", output);
-            Assert.Contains("MapLibre:absent", output);
+            Assert.Contains("FixtureMap:absent", output);
         }
 
         [Fact]
@@ -1608,7 +1567,7 @@ namespace BindingsGeneration.Tests
             // so the per-slice comparison is skipped rather than guessed. Sidecar presence is
             // still asserted (the framework IS in the sidecar here, so this passes).
             WriteObjCPackShapeProject();
-            WriteSidecarZip("net10.0-ios", "MapLibre", "ios-arm64");
+            WriteSidecarZip("net10.0-ios", "FixtureMap", "ios-arm64");
 
             var result = RunDotnet(
                 $"msbuild \"{Path.Combine(_tempDir, "Test.csproj")}\" " +
@@ -1627,8 +1586,8 @@ namespace BindingsGeneration.Tests
             // $(CompressBindingResourcePackage) defaults to 'auto', so the workload may emit
             // a .resources DIRECTORY instead of a .resources.zip. Both shapes must validate.
             WriteObjCPackShapeProject();
-            StageSourceXcframework("MapLibre", "ios-arm64", "ios-arm64_x86_64-simulator");
-            var staging = StageSidecarPayload("MapLibre", "ios-arm64", "ios-arm64_x86_64-simulator");
+            StageSourceXcframework("FixtureMap", "ios-arm64", "ios-arm64_x86_64-simulator");
+            var staging = StageSidecarPayload("FixtureMap", "ios-arm64", "ios-arm64_x86_64-simulator");
             var resourcesDir = Path.Combine(ObjCPackShapeOutputDir(), "Test.resources");
             Directory.CreateDirectory(Path.GetDirectoryName(resourcesDir)!);
             Directory.Move(staging, resourcesDir);
@@ -1652,9 +1611,9 @@ namespace BindingsGeneration.Tests
             // to a NativeReference. So the guard must check the dependency frameworks too —
             // checking only the primary would let a multi-native pack drop one and stay green.
             WriteObjCPackShapeProject(dependencyFrameworkNames: new[] { "Extra" });
-            StageSourceXcframework("MapLibre", "ios-arm64", "ios-arm64_x86_64-simulator");
+            StageSourceXcframework("FixtureMap", "ios-arm64", "ios-arm64_x86_64-simulator");
             StageSourceXcframework("Extra", "ios-arm64");
-            var staging = StageSidecarPayload("MapLibre", "ios-arm64", "ios-arm64_x86_64-simulator");
+            var staging = StageSidecarPayload("FixtureMap", "ios-arm64", "ios-arm64_x86_64-simulator");
             ZipSidecar(staging, "net10.0-ios");   // Extra deliberately not staged
 
             var result = RunDotnet(
@@ -1721,8 +1680,8 @@ namespace BindingsGeneration.Tests
             // Test.resources/. Both shapes are read and unioned, so the real payload wins —
             // preferring the zip would fail a pack that is fine.
             WriteObjCPackShapeProject();
-            StageSourceXcframework("MapLibre", "ios-arm64", "ios-arm64_x86_64-simulator");
-            var staging = StageSidecarPayload("MapLibre", "ios-arm64", "ios-arm64_x86_64-simulator");
+            StageSourceXcframework("FixtureMap", "ios-arm64", "ios-arm64_x86_64-simulator");
+            var staging = StageSidecarPayload("FixtureMap", "ios-arm64", "ios-arm64_x86_64-simulator");
             var outDir = ObjCPackShapeOutputDir();
             Directory.CreateDirectory(outDir);
             Directory.Move(staging, Path.Combine(outDir, "Test.resources"));
@@ -1747,7 +1706,7 @@ namespace BindingsGeneration.Tests
             // An empty sidecar carries no native at all — same consumer outcome as no
             // sidecar, so it takes the missing-payload message rather than a per-framework one.
             WriteObjCPackShapeProject();
-            StageSourceXcframework("MapLibre", "ios-arm64");
+            StageSourceXcframework("FixtureMap", "ios-arm64");
             var outDir = ObjCPackShapeOutputDir();
             Directory.CreateDirectory(outDir);
             System.IO.Compression.ZipFile.CreateFromDirectory(
@@ -1771,7 +1730,7 @@ namespace BindingsGeneration.Tests
             // Swift/mixed packs carry their native under native/<tfm>/ and wire it through a
             // packed consumer .targets — they have no sidecar and must not trip this guard.
             WriteObjCPackShapeProject(swiftFrameworkType: "Swift");
-            StageSourceXcframework("MapLibre", "ios-arm64", "ios-arm64_x86_64-simulator");
+            StageSourceXcframework("FixtureMap", "ios-arm64", "ios-arm64_x86_64-simulator");
 
             var result = RunDotnet(
                 $"msbuild \"{Path.Combine(_tempDir, "Test.csproj")}\" " +
@@ -6427,35 +6386,12 @@ namespace BindingsGeneration.Tests
         }
     }
 
-    /// <summary>
-    /// XML well-formedness smoke test for the shipped SDK files. MSBuild fails imports on
-    /// malformed XML (e.g. "--" in a comment) with a generic error at the consumer end —
-    /// an easy trap when hand-editing props/targets. This test loads both files through
-    /// <see cref="System.Xml.Linq.XDocument.Load(string)"/> so the regression surfaces at
-    /// unit-test time instead of inside a user's build.
-    /// </summary>
-    public class SdkFileWellFormednessTests
-    {
-        [Theory]
-        [InlineData("Sdk.props")]
-        [InlineData("Sdk.targets")]
-        public void SdkFile_IsWellFormedXml(string fileName)
-        {
-            var dir = new DirectoryInfo(AppContext.BaseDirectory);
-            while (dir != null && !File.Exists(Path.Combine(dir.FullName, "SwiftBindings.sln")))
-                dir = dir.Parent;
-            Assert.NotNull(dir);
-            var path = Path.Combine(
-                dir!.FullName, "src", "Swift.Bindings.Sdk", "Sdk", fileName);
-            Assert.True(File.Exists(path), $"SDK file not found at {path}");
-            System.Xml.Linq.XDocument.Load(path);
-        }
-    }
+
 
     /// <summary>
     /// Drives the real <c>Sdk/scripts/compile-wrapper-locked.sh</c> — the obj-dir mutex that
     /// serializes wrapper-xcframework compilation across concurrent MSBuild ProjectInstances
-    /// sharing one obj/.../swift-binding/ tree (the parallel fan-in "Stripe" shape). The bug it
+    /// sharing one obj/.../swift-binding/ tree (the reported parallel fan-in shape). The bug it
     /// fixes: a second context observes the producer's EARLY-created partial .xcframework dir,
     /// skips its own compile, and validates the still-False binding-metadata.props → spurious
     /// SWIFTBIND051. These tests assert the lock's two guarantees — mutual exclusion, and an

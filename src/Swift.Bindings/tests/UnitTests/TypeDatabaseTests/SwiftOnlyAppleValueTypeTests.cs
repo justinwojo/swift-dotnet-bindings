@@ -16,41 +16,55 @@ namespace BindingsGeneration.Tests;
 /// </summary>
 public class SwiftOnlyAppleValueTypeTests
 {
-    [Theory]
-    [InlineData("UIKit.UIListContentConfiguration")]
-    [InlineData("UIKit.UIBackgroundConfiguration")]
-    [InlineData("UIKit.UICellAccessory")]
-    [InlineData("UIKit.NSDiffableDataSourceSnapshot")]
-    [InlineData("AppKit.NSDiffableDataSourceSnapshot")]
-    [InlineData("Network.NWPath")]
-    [InlineData("Network.NWEndpoint")]
-    [InlineData("CoreML.MLShapedArray")]
-    [InlineData("PhotosUI.PHPickerConfiguration")]
-    [InlineData("Foundation.NSKeyValueObservedChange")]
-    public void SwiftDeclaredPrefixedValueType_NeverTakesTheObjCClassBridge(string swiftName)
+    [Fact]
+    public void SwiftDeclaredPrefixedValueType_NeverTakesTheObjCClassBridge()
     {
-        var named = new NamedTypeSpec(swiftName);
-        Assert.True(AppleFrameworkRegistry.IsKnownValueType(swiftName));
-        Assert.False(MarshallingHelpers.IsObjCPrefixBridgeCandidate(named));
-        Assert.False(TypeDatabaseExtensions.IsObjCModuleType(named));
-
         var database = new TypeDatabase();
-        Assert.False(database.TryGetTypeRecord(SwiftTypeName.FromModuleQualifiedName(swiftName), out _));
+        string[] names =
+        [
+            "UIKit.UIListContentConfiguration",
+            "UIKit.UIBackgroundConfiguration",
+            "UIKit.UICellAccessory",
+            "UIKit.NSDiffableDataSourceSnapshot",
+            "AppKit.NSDiffableDataSourceSnapshot",
+            "Network.NWPath",
+            "Network.NWEndpoint",
+            "CoreML.MLShapedArray",
+            "PhotosUI.PHPickerConfiguration",
+            "Foundation.NSKeyValueObservedChange",
+        ];
 
-        var optional = new NamedTypeSpec("Swift.Optional", new NamedTypeSpec(swiftName));
-        Assert.False(MarshallingHelpers.IsOptionalObjCBridged(optional, database));
-        var projection = new TypeProjectionFactory().Project(optional, new ProjectionContext { TypeDatabase = database, IsParameter = true });
-        Assert.False(projection is OptionalProjection { InnerProjection: ObjCBridgedProjection });
+        Assert.All(names, swiftName =>
+        {
+            var named = new NamedTypeSpec(swiftName);
+            Assert.True(AppleFrameworkRegistry.IsKnownValueType(swiftName));
+            Assert.False(MarshallingHelpers.IsObjCPrefixBridgeCandidate(named));
+            Assert.False(TypeDatabaseExtensions.IsObjCModuleType(named));
+
+            Assert.False(database.TryGetTypeRecord(SwiftTypeName.FromModuleQualifiedName(swiftName), out _));
+
+            var optional = new NamedTypeSpec("Swift.Optional", new NamedTypeSpec(swiftName));
+            Assert.False(MarshallingHelpers.IsOptionalObjCBridged(optional, database));
+            var projection = new TypeProjectionFactory().Project(optional, new ProjectionContext { TypeDatabase = database, IsParameter = true });
+            Assert.False(projection is OptionalProjection { InnerProjection: ObjCBridgedProjection });
+        });
     }
 
-    [Theory]
-    [InlineData("UIKit.UIView")]
-    [InlineData("UIKit.UIListContentView")]
-    [InlineData("PhotosUI.PHPickerViewController")]
-    public void PrefixedObjCClass_StillTakesTheBridge(string swiftName)
+    [Fact]
+    public void PrefixedObjCClass_StillTakesTheBridge()
     {
-        // Positive control: the registry entries above must not swallow real classes that share a prefix.
-        Assert.False(AppleFrameworkRegistry.IsKnownValueType(swiftName));
-        Assert.True(MarshallingHelpers.IsObjCPrefixBridgeCandidate(new NamedTypeSpec(swiftName)));
+        string[] names =
+        [
+            "UIKit.UIView",
+            "UIKit.UIListContentView",
+            "PhotosUI.PHPickerViewController",
+        ];
+
+        Assert.All(names, swiftName =>
+        {
+            // Positive control: the registry entries above must not swallow real classes that share a prefix.
+            Assert.False(AppleFrameworkRegistry.IsKnownValueType(swiftName));
+            Assert.True(MarshallingHelpers.IsObjCPrefixBridgeCandidate(new NamedTypeSpec(swiftName)));
+        });
     }
 }

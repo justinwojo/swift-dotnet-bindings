@@ -44,7 +44,7 @@ public class SkipTriageBuilderTests
     };
 
     [Fact]
-    public void Build_CountsByDisposition()
+    public void MixedSkips_ReportOrderedReviewSubsetAndDistinguishPublicLoss()
     {
         var summary = SkipTriageBuilder.Build(MixedList());
 
@@ -54,13 +54,6 @@ public class SkipTriageBuilderTests
         Assert.Equal(2, summary.ByDisposition["ExpectedStructural"]);
         Assert.Equal(2, summary.ByDisposition["KnownLimitation"]);
         Assert.Equal(2, summary.ByDisposition["Review"]);
-    }
-
-    [Fact]
-    public void Build_ReviewCountAndItems_AreTheLookAtThisSet()
-    {
-        var summary = SkipTriageBuilder.Build(MixedList());
-
         Assert.Equal(2, summary.ReviewCount);
         Assert.Equal(2, summary.ReviewItems.Count);
         // The EveryProtocol item refined to review carries its context through.
@@ -69,23 +62,15 @@ public class SkipTriageBuilderTests
             i.Name == "iProxy" && i.Reason == SkipReason.EveryProtocolConformanceSkipped && i.ContainingType == "Demo.I");
         // The module-internal EveryProtocol proxy must NOT be in review.
         Assert.DoesNotContain(summary.ReviewItems, i => i.Name == "jProxy");
-    }
-
-    [Fact]
-    public void Build_ReviewItems_PreserveSourceOrder()
-    {
-        var summary = SkipTriageBuilder.Build(MixedList());
-
         Assert.Equal(new[] { "h", "iProxy" }, summary.ReviewItems.Select(i => i.Name).ToArray());
-    }
-
-    [Fact]
-    public void Build_PublicSurfaceLost_ExcludesOnlyExpectedNonPublic()
-    {
-        var summary = SkipTriageBuilder.Build(MixedList());
-
         // 10 total - 4 expected-nonpublic = 6 consumer-visible.
         Assert.Equal(6, summary.PublicSurfaceLost);
+        Assert.Equal(2, summary.ByReason["ModuleInternal"]);
+        Assert.Equal(2, summary.ByReason["EveryProtocolConformanceSkipped"]);
+        Assert.Equal(1, summary.ByReason["Unknown"]);
+        Assert.Equal(
+            new[] { "ExpectedNonPublic", "ExpectedStructural", "KnownLimitation", "Review" },
+            summary.ByDisposition.Keys.ToArray());
     }
 
     [Fact]
@@ -112,26 +97,6 @@ public class SkipTriageBuilderTests
         Assert.Equal(1, summary.PublicSurfaceLost);
         // Recovered rows are never in the review set.
         Assert.DoesNotContain(summary.ReviewItems, i => i.Name == "items");
-    }
-
-    [Fact]
-    public void Build_ByReason_CountsRawReasons()
-    {
-        var summary = SkipTriageBuilder.Build(MixedList());
-
-        Assert.Equal(2, summary.ByReason["ModuleInternal"]);
-        Assert.Equal(2, summary.ByReason["EveryProtocolConformanceSkipped"]);
-        Assert.Equal(1, summary.ByReason["Unknown"]);
-    }
-
-    [Fact]
-    public void Build_ByDisposition_InsertedInTierOrder()
-    {
-        var summary = SkipTriageBuilder.Build(MixedList());
-
-        Assert.Equal(
-            new[] { "ExpectedNonPublic", "ExpectedStructural", "KnownLimitation", "Review" },
-            summary.ByDisposition.Keys.ToArray());
     }
 
     [Fact]

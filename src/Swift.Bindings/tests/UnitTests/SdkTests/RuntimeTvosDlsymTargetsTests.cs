@@ -7,6 +7,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Security;
+using System.Xml.Linq;
 using Xunit;
 
 namespace BindingsGeneration.Tests;
@@ -36,13 +37,35 @@ public sealed class RuntimeTvosDlsymTargetsTests : IDisposable
             Run("net10.0-tvos", useMonoRuntime: true));
     }
 
-    [Theory]
-    [InlineData("net10.0-ios", true)]         // iOS already resolves non-SDK assemblies through dlsym
-    [InlineData("net10.0-maccatalyst", true)] // and so does Mac Catalyst
-    [InlineData("net10.0-tvos", false)]       // NativeAOT does not use the Mono bundler's dlsym choice
-    [InlineData("net11.0-tvos", false)]       // CoreCLR compiles no P/Invoke wrappers into the app
-    public void OtherPlatformsAndEngines_AreLeftAlone(string tfm, bool useMonoRuntime) =>
-        Assert.Empty(Run(tfm, useMonoRuntime));
+    [Fact]
+    public void OtherPlatformsAndEngines_AreLeftAlone()
+    {
+        (string Tfm, bool UseMonoRuntime)[] cases =
+        [
+            ("net10.0-ios", true),
+            ("net10.0-maccatalyst", true),
+            ("net10.0-tvos", false),
+            ("net11.0-tvos", false),
+        ];
+        var projects = cases.Select(scenario =>
+        {
+            var directory = Directory.CreateDirectory(Path.Combine(tempDir, $"{scenario.Tfm}-{scenario.UseMonoRuntime}")).FullName;
+            return (Directory: directory, Project: WriteProject(directory, scenario.Tfm, scenario.UseMonoRuntime));
+        }).ToArray();
+        var driver = Path.Combine(tempDir, "batch.proj");
+        new XDocument(new XElement("Project",
+            new XElement("ItemGroup", projects.Select(item =>
+                new XElement("Case", new XAttribute("Include", item.Project)))),
+            new XElement("Target", new XAttribute("Name", "RunCases"),
+                new XElement("MSBuild", new XAttribute("Projects", "@(Case)"), new XAttribute("Targets", RebuildTargets)))))
+            .Save(driver);
+
+        RunMsbuild(driver, "RunCases");
+
+        var receipts = Directory.EnumerateFiles(tempDir, "linker-options.txt", SearchOption.AllDirectories).Order();
+        Assert.Equal(projects.Select(project => Path.Combine(project.Directory, "linker-options.txt")).Order(), receipts);
+        Assert.All(projects, project => Assert.Empty(ReadOptions(project.Directory)));
+    }
 
     [Fact]
     public void AppThatChoosesItsOwnDlsym_IsLeftAlone() =>
@@ -52,11 +75,28 @@ public sealed class RuntimeTvosDlsymTargetsTests : IDisposable
     public void LibraryProducer_IsLeftAlone() =>
         Assert.Empty(Run("net10.0-tvos", useMonoRuntime: true, outputType: "Library"));
 
+    // Running in this order models a Rebuild, which parses bundler arguments during Clean.
+    private const string RebuildTargets = "_ParseBundlerArguments;ResolveAssemblyReferences;_ComputeLinkerInputs";
+
     private string[] Run(string tfm, bool useMonoRuntime, string appDlsym = "", string outputType = "Exe")
     {
+        RunMsbuild(WriteProject(tempDir, tfm, useMonoRuntime, appDlsym, outputType), RebuildTargets);
+        return ReadOptions(tempDir);
+    }
+
+    private static string[] ReadOptions(string directory)
+    {
+        var lines = File.ReadAllLines(Path.Combine(directory, "linker-options.txt"));
+        Assert.Equal("Project=dlsym", lines.FirstOrDefault());
+        return lines.Skip(1).ToArray();
+    }
+
+    private static string WriteProject(string directory, string tfm, bool useMonoRuntime,
+        string appDlsym = "", string outputType = "Exe")
+    {
         string target = Path.Combine(FindRepoRoot(), "src/Swift.Runtime/src/build/SwiftBindings.Runtime.targets");
-        string optionsFile = Path.Combine(tempDir, "linker-options.txt");
-        string project = Path.Combine(tempDir, "dlsym.proj");
+        string optionsFile = Path.Combine(directory, "linker-options.txt");
+        string project = Path.Combine(directory, "dlsym.proj");
         File.WriteAllText(project, $"""
             <Project>
               <PropertyGroup><TargetFramework>{tfm}</TargetFramework></PropertyGroup>
@@ -79,12 +119,17 @@ public sealed class RuntimeTvosDlsymTargetsTests : IDisposable
                 </ItemGroup>
               </Target>
               <Target Name="_ComputeLinkerInputs">
-                <WriteLinesToFile File="{SecurityElement.Escape(optionsFile)}" Lines="@(_BundlerDlsym->'Dlsym=%(Identity)')" Overwrite="true" />
+                <WriteLinesToFile File="{SecurityElement.Escape(optionsFile)}" Lines="Project=$(MSBuildProjectName);@(_BundlerDlsym->'Dlsym=%(Identity)')" Overwrite="true" />
               </Target>
             </Project>
             """);
+        return project;
+    }
+
+    private static void RunMsbuild(string project, string targets)
+    {
         var info = new ProcessStartInfo("dotnet") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
-        foreach (string arg in new[] { "msbuild", project, "-nologo", "-v:quiet", "-t:_ParseBundlerArguments;ResolveAssemblyReferences;_ComputeLinkerInputs" })
+        foreach (string arg in new[] { "msbuild", project, "-nologo", "-v:quiet", $"-t:{targets}" })
             info.ArgumentList.Add(arg);
         using var process = Process.Start(info)!;
         var stdout = process.StandardOutput.ReadToEndAsync();
@@ -95,7 +140,6 @@ public sealed class RuntimeTvosDlsymTargetsTests : IDisposable
             throw new TimeoutException("Runtime dlsym MSBuild fixture timed out.");
         }
         Assert.True(process.ExitCode == 0, stdout.GetAwaiter().GetResult() + stderr.GetAwaiter().GetResult());
-        return File.Exists(optionsFile) ? File.ReadAllLines(optionsFile) : [];
     }
 
     private static string FindRepoRoot()

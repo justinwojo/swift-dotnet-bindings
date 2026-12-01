@@ -24,45 +24,27 @@ public class AppleTypeSurfaceIndexTests
         AppleTypeSurfaceIndex.BuildFromAssembly(typeof(AtsiFixtureClass).Assembly);
 
     [Fact]
-    public void BuildFromAssembly_PlainClass_ClassifiedAsClass()
+    public void BuildFromAssembly_ReflectsPublicKindEnumWidthAndFlags()
     {
-        Assert.True(FixtureIndex.TryResolveQualified(Ns, nameof(AtsiFixtureClass), out var e));
-        Assert.Equal(AppleTypeSurfaceKind.Class, e!.Kind);
-    }
+        (string Name, AppleTypeSurfaceKind Kind, string Width, bool Flags)[] expected =
+        [
+            (nameof(AtsiFixtureClass), AppleTypeSurfaceKind.Class, null, false),
+            (nameof(AtsiFixtureStruct), AppleTypeSurfaceKind.Struct, null, false),
+            (nameof(AtsiFixtureStaticConstants), AppleTypeSurfaceKind.StaticConstants, null, false),
+            (nameof(AtsiFixtureProtocol), AppleTypeSurfaceKind.Protocol, null, false),
+            (nameof(AtsiFixtureIntEnum), AppleTypeSurfaceKind.Enum, "Int32", false),
+            (nameof(AtsiFixtureByteEnum), AppleTypeSurfaceKind.Enum, "UInt8", false),
+            (nameof(AtsiFixtureShortEnum), AppleTypeSurfaceKind.Enum, "Int16", false),
+            (nameof(AtsiFixtureFlagsEnum), AppleTypeSurfaceKind.Enum, "UInt32", true),
+        ];
 
-    [Fact]
-    public void BuildFromAssembly_Struct_ClassifiedAsStruct()
-    {
-        Assert.True(FixtureIndex.TryResolveQualified(Ns, nameof(AtsiFixtureStruct), out var e));
-        Assert.Equal(AppleTypeSurfaceKind.Struct, e!.Kind);
-    }
-
-    [Fact]
-    public void BuildFromAssembly_StaticClass_ClassifiedAsStaticConstants()
-    {
-        Assert.True(FixtureIndex.TryResolveQualified(Ns, nameof(AtsiFixtureStaticConstants), out var e));
-        Assert.Equal(AppleTypeSurfaceKind.StaticConstants, e!.Kind);
-    }
-
-    [Fact]
-    public void BuildFromAssembly_Interface_ClassifiedAsProtocol()
-    {
-        Assert.True(FixtureIndex.TryResolveQualified(Ns, nameof(AtsiFixtureProtocol), out var e));
-        Assert.Equal(AppleTypeSurfaceKind.Protocol, e!.Kind);
-    }
-
-    [Theory]
-    [InlineData(nameof(AtsiFixtureIntEnum), "Int32", false)]
-    [InlineData(nameof(AtsiFixtureByteEnum), "UInt8", false)]
-    [InlineData(nameof(AtsiFixtureShortEnum), "Int16", false)]
-    [InlineData(nameof(AtsiFixtureFlagsEnum), "UInt32", true)]
-    public void BuildFromAssembly_Enum_ReflectsUnderlyingTypeAndFlags(
-        string name, string expectedUnderlying, bool expectedFlags)
-    {
-        Assert.True(FixtureIndex.TryResolveQualified(Ns, name, out var e));
-        Assert.Equal(AppleTypeSurfaceKind.Enum, e!.Kind);
-        Assert.Equal(expectedUnderlying, e.EnumUnderlyingType);
-        Assert.Equal(expectedFlags, e.IsFlags);
+        Assert.All(expected, entry =>
+        {
+            Assert.True(FixtureIndex.TryResolveQualified(Ns, entry.Name, out var reflected), entry.Name);
+            Assert.Equal(entry.Kind, reflected!.Kind);
+            Assert.Equal(entry.Width, reflected.EnumUnderlyingType);
+            Assert.Equal(entry.Flags, reflected.IsFlags);
+        });
     }
 
     [Fact]
@@ -79,27 +61,11 @@ public class AppleTypeSurfaceIndexTests
         => Assert.False(FixtureIndex.TryResolveQualified(Ns, "TotallyAbsentType", out _));
 
     [Fact]
-    public void CoversNamespace_TrueForAReflectedNamespace()
+    public void CoversNamespace_RequiresAnExactReflectedNamespace()
     {
-        // Coverage is the authority gate for absence: the index may only claim a name is missing
-        // from a namespace it actually reflected at least one type for.
         Assert.True(FixtureIndex.CoversNamespace(Ns));
-    }
-
-    [Theory]
-    [InlineData("NamespaceTheRefAssemblyNeverDeclares")]
-    [InlineData("")]
-    [InlineData(null)]
-    public void CoversNamespace_FalseForAnUnreflectedNamespace(string @namespace)
-        => Assert.False(FixtureIndex.CoversNamespace(@namespace));
-
-    [Fact]
-    public void CoversNamespace_MatchesExactly_NotByPrefix()
-    {
-        // A namespace is covered only when it is spelled exactly; a parent or child segment of a
-        // reflected namespace is a different namespace with its own (unknown) contents.
-        Assert.False(FixtureIndex.CoversNamespace("BindingsGeneration"));
-        Assert.False(FixtureIndex.CoversNamespace(Ns + ".Nested"));
+        string[] absent = ["NamespaceTheRefAssemblyNeverDeclares", "", null, "BindingsGeneration", Ns + ".Nested"];
+        Assert.All(absent, name => Assert.False(FixtureIndex.CoversNamespace(name), name));
     }
 
     [Fact]

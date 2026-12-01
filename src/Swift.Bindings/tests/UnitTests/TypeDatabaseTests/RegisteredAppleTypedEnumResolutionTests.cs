@@ -33,8 +33,9 @@ public class RegisteredAppleTypedEnumResolutionTests
     public void DescribedStringEnum_ResolvesAsAnNSStringBridgedRecord()
     {
         using var surface = TypedEnumSurface();
+        var db = new TypeDatabase();
 
-        Assert.True(new TypeDatabase().TryGetTypeRecord(new NamedTypeSpec(DescribedName), out var record));
+        Assert.True(db.TryGetTypeRecord(new NamedTypeSpec(DescribedName), out var record));
 
         Assert.Equal(TypeRecordKind.Struct, record!.Kind);
         Assert.True((record.Flags & TypeRecordFlags.ObjCBridgeable) != 0);
@@ -43,26 +44,14 @@ public class RegisteredAppleTypedEnumResolutionTests
         Assert.Equal(0, (int)(record.Flags & TypeRecordFlags.SimpleEnum));
         Assert.Equal($"{DescribedNamespace}.{DescribedLeaf}", record.CSharpTypeName.FullyQualifiedName);
         Assert.Equal("Foundation.NSString", record.NativeTypeName!.FullyQualifiedName);
-    }
 
-    [Fact]
-    public void DescribedStringEnum_ResolvesOnTheRawNameSurfaceToo()
-    {
-        // Two lookup surfaces reach the same records: the NamedTypeSpec strategy chain (which the
-        // Swift-side @_cdecl mapper consults to decide the container bridges as an NSArray) and the
-        // raw SwiftTypeName entry point (which the C# projection factory consults for a container's
-        // leaf). A record only one of them knows about does not fail to compile — it emits a C#
-        // signature and a Swift wrapper that disagree about the wire format.
-        using var surface = TypedEnumSurface();
-        var db = new TypeDatabase();
-
-        Assert.True(db.TryGetTypeRecord(SwiftTypeName.FromModuleQualifiedName(DescribedName), out var byName));
-        Assert.True(db.TryGetTypeRecord(new NamedTypeSpec(DescribedName), out var bySpec));
-
-        Assert.Equal(bySpec!.Flags, byName!.Flags);
-        Assert.Equal(bySpec.Kind, byName.Kind);
-        Assert.Equal(bySpec.CSharpTypeName.FullyQualifiedName, byName.CSharpTypeName.FullyQualifiedName);
-        Assert.Equal(bySpec.NativeTypeName!.FullyQualifiedName, byName.NativeTypeName!.FullyQualifiedName);
+        // The Swift and managed container leaves resolve through different entry points.
+        Assert.True(new TypeDatabase().TryGetTypeRecord(
+            SwiftTypeName.FromModuleQualifiedName(DescribedName), out var byName));
+        Assert.Equal(record.Flags, byName!.Flags);
+        Assert.Equal(record.Kind, byName.Kind);
+        Assert.Equal(record.CSharpTypeName, byName.CSharpTypeName);
+        Assert.Equal(record.NativeTypeName, byName.NativeTypeName);
     }
 
     [Fact]
@@ -224,7 +213,7 @@ public class RegisteredAppleTypedEnumResolutionTests
     // --- Boundary conversion: the enum must never expose a Handle, in any position ---
 
     [Fact]
-    public void ScalarParameter_ConvertsThroughTheExtensionsConverter()
+    public void Scalar_ConvertsBothWaysThroughTheExtensionsConverter()
     {
         using var surface = TypedEnumSurface();
         var projection = Project(new NamedTypeSpec(DescribedName), isParameter: true);
@@ -234,22 +223,17 @@ public class RegisteredAppleTypedEnumResolutionTests
 
         Assert.Contains("VNBarcodeSymbologyExtensions.GetConstant(symbology)", rendered);
         Assert.DoesNotContain("symbology.Handle", rendered);
+
+        var projectionReturn = Project(new NamedTypeSpec(DescribedName), isParameter: false);
+
+        var returnPlan = projectionReturn.GetReturnPlan("result", ReturnStrategy.Direct);
+
+        Assert.Contains("VNBarcodeSymbologyExtensions.GetValue(", returnPlan.PInvokeExpression);
+        Assert.Contains("Foundation.NSString", returnPlan.PInvokeExpression);
     }
 
     [Fact]
-    public void ScalarReturn_ConvertsBackThroughTheExtensionsConverter()
-    {
-        using var surface = TypedEnumSurface();
-        var projection = Project(new NamedTypeSpec(DescribedName), isParameter: false);
-
-        var plan = projection.GetReturnPlan("result", ReturnStrategy.Direct);
-
-        Assert.Contains("VNBarcodeSymbologyExtensions.GetValue(", plan.PInvokeExpression);
-        Assert.Contains("Foundation.NSString", plan.PInvokeExpression);
-    }
-
-    [Fact]
-    public void ArrayParameter_BridgesAsAnNSArrayOfConstants()
+    public void ReporterArray_BridgesConstantsThroughNSArrayInBothDirections()
     {
         // The reporter's member: `RecognizedDataType.barcode(symbologies: [VNBarcodeSymbology])`.
         // Swift receives an NSArray; each element has to be the backing NSString, not an enum.
@@ -269,20 +253,15 @@ public class RegisteredAppleTypedEnumResolutionTests
         // mismatch that replaced it while only one lookup surface knew the record.
         Assert.DoesNotContain("e.Handle", rendered);
         Assert.DoesNotContain("SwiftArray<", rendered);
-    }
 
-    [Fact]
-    public void ArrayReturn_ReadsNSStringsBackAsEnumValues()
-    {
-        using var surface = TypedEnumSurface();
-        var array = Assert.IsType<ArrayProjection>(
+        var arrayReturn = Assert.IsType<ArrayProjection>(
             Project(new NamedTypeSpec("Swift.Array", new NamedTypeSpec(DescribedName)), isParameter: false));
 
-        var rendered = Render(array.GetReturnPlan("result", ReturnStrategy.Direct))
-                       + array.GetReturnContainerConversion("container");
+        var returnPlan = Render(arrayReturn.GetReturnPlan("result", ReturnStrategy.Direct))
+                       + arrayReturn.GetReturnContainerConversion("container");
 
-        Assert.Contains("Foundation.NSString", rendered);
-        Assert.Contains("VNBarcodeSymbologyExtensions.GetValue(e)", rendered);
+        Assert.Contains("Foundation.NSString", returnPlan);
+        Assert.Contains("VNBarcodeSymbologyExtensions.GetValue(e)", returnPlan);
     }
 
     [Fact]
@@ -303,7 +282,7 @@ public class RegisteredAppleTypedEnumResolutionTests
     }
 
     [Fact]
-    public void DictionaryValue_ConvertsOutboundThroughTheExtensionsConverter()
+    public void DictionaryValue_ConvertsBothWaysThroughTheExtensionsConverter()
     {
         using var surface = TypedEnumSurface();
         var dictionary = Assert.IsType<DictionaryProjection>(
@@ -316,26 +295,21 @@ public class RegisteredAppleTypedEnumResolutionTests
         // Scoped to the value slot on purpose: the NSDictionary container's own `.Handle` is
         // correct and appears in the same plan.
         Assert.DoesNotContain("kvp.Value.Handle", rendered);
-    }
 
-    [Fact]
-    public void DictionaryValue_ConvertsInboundThroughTheExtensionsConverter()
-    {
         // The inbound half is the one an outbound-only assertion cannot fail: the value arrives as
         // a boxed NSString and has to be read back through GetValue, not cast to the C# enum.
-        using var surface = TypedEnumSurface();
-        var dictionary = Assert.IsType<DictionaryProjection>(
+        var dictionaryReturn = Assert.IsType<DictionaryProjection>(
             Project(DictionaryOfSymbologies(), isParameter: false));
 
-        var rendered = Render(dictionary.GetReturnPlan("result", ReturnStrategy.Direct))
-                       + dictionary.GetReturnContainerConversion("container");
+        var returnPlan = Render(dictionaryReturn.GetReturnPlan("result", ReturnStrategy.Direct))
+                       + dictionaryReturn.GetReturnContainerConversion("container");
 
-        Assert.Contains("VNBarcodeSymbologyExtensions.GetValue(", rendered);
-        Assert.Contains("Foundation.NSString", rendered);
+        Assert.Contains("VNBarcodeSymbologyExtensions.GetValue(", returnPlan);
+        Assert.Contains("Foundation.NSString", returnPlan);
     }
 
     [Fact]
-    public void OptionalParameter_ConvertsThroughTheExtensionsConverter()
+    public void Optional_ConvertsBothWaysThroughTheExtensionsConverter()
     {
         using var surface = TypedEnumSurface();
         var optional = Assert.IsType<OptionalProjection>(
@@ -349,19 +323,14 @@ public class RegisteredAppleTypedEnumResolutionTests
         Assert.Contains("VNBarcodeSymbologyExtensions.GetConstant(", rendered);
         Assert.DoesNotContain("symbology.Handle", rendered);
         Assert.DoesNotContain("symbology?.Handle", rendered);
-    }
 
-    [Fact]
-    public void OptionalReturn_ReadsTheCarrierBackAsAnEnumValue()
-    {
-        using var surface = TypedEnumSurface();
-        var optional = Assert.IsType<OptionalProjection>(
+        var optionalReturn = Assert.IsType<OptionalProjection>(
             Project(new NamedTypeSpec("Swift.Optional", new NamedTypeSpec(DescribedName)), isParameter: false));
 
-        var rendered = Render(optional.GetReturnPlan("result", ReturnStrategy.Direct));
+        var returnPlan = Render(optionalReturn.GetReturnPlan("result", ReturnStrategy.Direct));
 
-        Assert.Contains("VNBarcodeSymbologyExtensions.GetValue(", rendered);
-        Assert.Contains("Foundation.NSString", rendered);
+        Assert.Contains("VNBarcodeSymbologyExtensions.GetValue(", returnPlan);
+        Assert.Contains("Foundation.NSString", returnPlan);
     }
 
     [Fact]

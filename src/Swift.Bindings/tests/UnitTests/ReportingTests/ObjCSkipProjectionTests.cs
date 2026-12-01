@@ -13,71 +13,72 @@ namespace BindingsGeneration.Tests;
 
 public class ObjCSkipProjectionTests
 {
-    /// <summary>
-    /// The mapping must be total and 1:1: every <see cref="ObjCSkipReason"/> maps to a distinct
-    /// ObjC-prefixed <see cref="SkipReason"/> without throwing. A new ObjCSkipReason added without a
-    /// counterpart throws in <see cref="ObjCSkipProjection.ToSkipReason"/> and trips this test —
-    /// forcing the report vocabulary to grow with the ObjC diagnostics rather than collapsing a cause.
-    /// </summary>
     [Fact]
-    public void ToSkipReason_EveryObjCReason_MapsToDistinctObjCSkipReason()
+    public void ToSkipReason_MapsTheCompleteObjCVocabularyOneToOne()
     {
-        var mapped = new List<SkipReason>();
-        foreach (ObjCSkipReason reason in Enum.GetValues<ObjCSkipReason>())
+        (ObjCSkipReason Source, SkipReason Report)[] expected =
+        [
+            (ObjCSkipReason.UnresolvableType, SkipReason.ObjCUnresolvableType),
+            (ObjCSkipReason.UnavailableApi, SkipReason.ObjCUnavailableApi),
+            (ObjCSkipReason.UnsupportedConstruct, SkipReason.ObjCUnsupportedConstruct),
+            (ObjCSkipReason.AccessibilityConflict, SkipReason.ObjCAccessibilityConflict),
+            (ObjCSkipReason.DuplicateSignature, SkipReason.ObjCDuplicateSignature),
+            (ObjCSkipReason.VariadicFunction, SkipReason.ObjCVariadicFunction),
+            (ObjCSkipReason.EmptyCategory, SkipReason.ObjCEmptyCategory),
+            (ObjCSkipReason.MissingNativeSymbol, SkipReason.ObjCMissingNativeSymbol),
+            (ObjCSkipReason.DuplicateSelector, SkipReason.ObjCDuplicateSelector),
+        ];
+        Assert.Equal(Enum.GetValues<ObjCSkipReason>().Order(), expected.Select(entry => entry.Source).Order());
+        Assert.Equal(expected.Length, expected.Select(entry => entry.Report).Distinct().Count());
+        Assert.All(expected, entry =>
         {
-            var skipReason = ObjCSkipProjection.ToSkipReason(reason);
-            Assert.StartsWith("ObjC", skipReason.ToString(), StringComparison.Ordinal);
-            mapped.Add(skipReason);
-        }
-
-        // 1:1 — no two ObjC reasons collapse onto the same SkipReason.
-        Assert.Equal(mapped.Count, mapped.Distinct().Count());
-        Assert.Equal(Enum.GetValues<ObjCSkipReason>().Length, mapped.Count);
+            var actual = ObjCSkipProjection.ToSkipReason(entry.Source);
+            Assert.Equal(entry.Report, actual);
+            Assert.StartsWith("ObjC", actual.ToString(), StringComparison.Ordinal);
+        });
     }
 
-    [Theory]
-    [InlineData(ObjCSkipReason.UnresolvableType, SkipReason.ObjCUnresolvableType)]
-    [InlineData(ObjCSkipReason.UnavailableApi, SkipReason.ObjCUnavailableApi)]
-    [InlineData(ObjCSkipReason.UnsupportedConstruct, SkipReason.ObjCUnsupportedConstruct)]
-    [InlineData(ObjCSkipReason.AccessibilityConflict, SkipReason.ObjCAccessibilityConflict)]
-    [InlineData(ObjCSkipReason.DuplicateSignature, SkipReason.ObjCDuplicateSignature)]
-    [InlineData(ObjCSkipReason.VariadicFunction, SkipReason.ObjCVariadicFunction)]
-    [InlineData(ObjCSkipReason.EmptyCategory, SkipReason.ObjCEmptyCategory)]
-    [InlineData(ObjCSkipReason.MissingNativeSymbol, SkipReason.ObjCMissingNativeSymbol)]
-    [InlineData(ObjCSkipReason.DuplicateSelector, SkipReason.ObjCDuplicateSelector)]
-    public void ToSkipReason_MapsEachCase(ObjCSkipReason reason, SkipReason expected)
+    [Fact]
+    public void ToItemKind_MapsKnownSpellingsAndTreatsUnknownKindsAsTypes()
     {
-        Assert.Equal(expected, ObjCSkipProjection.ToSkipReason(reason));
+        (string Kind, BindingItemKind Expected)[] expected =
+        [
+            ("Method", BindingItemKind.Method),
+            ("method", BindingItemKind.Method),
+            ("Function", BindingItemKind.Method),
+            ("Property", BindingItemKind.Property),
+            ("constant", BindingItemKind.Property),
+            ("class", BindingItemKind.Type),
+            ("Class", BindingItemKind.Type),
+            ("category", BindingItemKind.Type),
+            ("Struct", BindingItemKind.Type),
+            ("Delegate", BindingItemKind.Type),
+            ("somethingUnknown", BindingItemKind.Type),
+            ("field", BindingItemKind.Property),
+            ("subscript", BindingItemKind.Subscript),
+            ("Initializer", BindingItemKind.Method),
+            ("init", BindingItemKind.Method),
+        ];
+        Assert.All(expected, entry => Assert.Equal(entry.Expected, ObjCSkipProjection.ToItemKind(entry.Kind)));
     }
 
-    [Theory]
-    [InlineData("Method", BindingItemKind.Method)]
-    [InlineData("method", BindingItemKind.Method)]
-    [InlineData("Function", BindingItemKind.Method)]
-    [InlineData("Property", BindingItemKind.Property)]
-    [InlineData("constant", BindingItemKind.Property)]
-    [InlineData("class", BindingItemKind.Type)]
-    [InlineData("Class", BindingItemKind.Type)]
-    [InlineData("category", BindingItemKind.Type)]
-    [InlineData("Struct", BindingItemKind.Type)]
-    [InlineData("Delegate", BindingItemKind.Type)]
-    [InlineData("somethingUnknown", BindingItemKind.Type)]
-    public void ToItemKind_MapsKnownAndUnknownKinds(string symbolKind, BindingItemKind expected)
+    [Fact]
+    public void ToSkipReason_RejectsUnmappedValues()
     {
-        Assert.Equal(expected, ObjCSkipProjection.ToItemKind(symbolKind));
+        Assert.Throws<ArgumentOutOfRangeException>(() => ObjCSkipProjection.ToSkipReason((ObjCSkipReason)9999));
     }
 
     [Fact]
     public void ToSkippedItem_CarriesNameDetailAndRecommendation()
     {
         var symbol = new ObjCSkippedSymbol(
-            "Method", "FBSDKTypeUtility.jsonObjectWithData",
+            "Method", "FixtureTypeUtility.jsonObjectWithData",
             ObjCSkipReason.UnresolvableType, "NSJSONReadingOptions not in registry");
 
         var item = ObjCSkipProjection.ToSkippedItem(symbol);
 
         Assert.Equal(BindingItemKind.Method, item.Kind);
-        Assert.Equal("FBSDKTypeUtility.jsonObjectWithData", item.Name);
+        Assert.Equal("FixtureTypeUtility.jsonObjectWithData", item.Name);
         Assert.Equal(SkipReason.ObjCUnresolvableType, item.Reason);
         Assert.Equal("NSJSONReadingOptions not in registry", item.Details);
         // The recommendation is populated from the shared WorkaroundRecommendations table for the

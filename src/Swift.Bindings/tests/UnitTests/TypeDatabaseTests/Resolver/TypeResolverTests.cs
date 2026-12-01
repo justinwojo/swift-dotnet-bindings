@@ -94,7 +94,7 @@ public class TypeResolverTests
     }
 
     [Fact]
-    public void TryResolve_NoMatchReturnsFalse()
+    public void NoMatchingStrategy_DistinguishesTryResolveFromResolve()
     {
         var resolver = new TypeResolver(Array.Empty<IResolutionStrategy>());
 
@@ -102,36 +102,12 @@ public class TypeResolverTests
 
         Assert.False(resolved);
         Assert.Null(result);
-    }
-
-    [Fact]
-    public void Resolve_ThrowsWhenNoStrategyMatches()
-    {
-        var resolver = new TypeResolver(Array.Empty<IResolutionStrategy>());
-
         Assert.Throws<InvalidOperationException>(() =>
             resolver.Resolve(new NamedTypeSpec("X"), new ResolutionContext(new TypeDatabase())));
     }
 
     [Fact]
-    public void Resolve_ThrowsWhenStrategyClaimsButProducesNoRecord()
-    {
-        // Skip-style outcomes (Record == null) must not satisfy the
-        // "resolve or throw" contract — callers that hard-require a record
-        // expect an exception, not a skip envelope.
-        var skipping = new FixedStrategy(
-            "Skipping",
-            _ => true,
-            (_, _) => new TypeResolutionResult(Record: null, SkipReason: "deferred"));
-
-        var resolver = new TypeResolver(new[] { skipping });
-
-        Assert.Throws<InvalidOperationException>(() =>
-            resolver.Resolve(new NamedTypeSpec("X"), new ResolutionContext(new TypeDatabase())));
-    }
-
-    [Fact]
-    public void TryResolve_PropagatesSkipReasonAndProvenance()
+    public void ClaimWithoutARecord_PreservesItsReasonAndFailsResolve()
     {
         var skipping = new FixedStrategy(
             "Skipping",
@@ -150,6 +126,8 @@ public class TypeResolverTests
         Assert.False(result.IsResolved);
         Assert.Equal("intentional-skip", result.SkipReason);
         Assert.Equal("strategy:Skipping", result.Provenance!.Source);
+        Assert.Throws<InvalidOperationException>(() =>
+            resolver.Resolve(new NamedTypeSpec("X"), new ResolutionContext(new TypeDatabase())));
     }
 
     [Fact]
@@ -193,6 +171,23 @@ public class TypeResolverTests
         // failure two screens away.
         var names = TypeResolver.Default.Strategies.Select(s => s.Name).ToArray();
 
+        (string Earlier, string Later, string Reason)[] criticalPairs =
+        [
+            ("Metatype", "Existential", "Nested metatypes must resolve before they can be classified as existential fallbacks."),
+            ("AppleSupplement", "DatabaseLookup", "Supplement projections win over incidental module database records."),
+            ("BareGenericGuard", "BoundGenericSimdAlias", "The bare generic guard short-circuits before the SIMD bound-generic claim."),
+            ("SwiftAnyAnyObject", "Pointer", "Swift.Any and Swift.AnyObject must be claimed before pointer fallback."),
+            ("DatabaseLookup", "RegisteredAppleEnum", "A hand-authored database record wins over the registry description."),
+            ("RegisteredAppleEnum", "ObjCBridging", "The registry resolves its enums before the ObjC bridge fallback declines them."),
+        ];
+        Assert.All(criticalPairs, pair =>
+        {
+            var earlierIndex = Array.IndexOf(names, pair.Earlier);
+            var laterIndex = Array.IndexOf(names, pair.Later);
+            Assert.True(earlierIndex >= 0 && earlierIndex < laterIndex,
+                $"Expected '{pair.Earlier}' (index {earlierIndex}) before '{pair.Later}' (index {laterIndex}). {pair.Reason}");
+        });
+
         Assert.Equal(new[]
         {
             "DynamicSelf",
@@ -213,26 +208,6 @@ public class TypeResolverTests
             "RegisteredAppleEnum",
             "ObjCBridging",
         }, names);
-    }
-
-    [Theory]
-    [InlineData("Metatype", "Existential")]              // legacy GetTypeRecordOrThrow + TryGetAnyTypeFallbackInfo ordering
-    [InlineData("AppleSupplement", "DatabaseLookup")]    // supplement projections win over incidental DB entries
-    [InlineData("BareGenericGuard", "BoundGenericSimdAlias")] // bare guard short-circuits before SIMD bound-generic claim
-    [InlineData("SwiftAnyAnyObject", "Pointer")]         // Swift.Any/AnyObject claimed before pointer fallback
-    [InlineData("DatabaseLookup", "RegisteredAppleEnum")] // a hand-authored database record beats the registry description
-    [InlineData("RegisteredAppleEnum", "ObjCBridging")]   // registry-described enums resolve before the ObjC bridge fallback declines them
-    public void Default_RelativeOrdering_HoldsForCorrectnessCriticalPairs(string earlier, string later)
-    {
-        var names = TypeResolver.Default.Strategies.Select(s => s.Name).ToArray();
-
-        var earlierIndex = Array.IndexOf(names, earlier);
-        var laterIndex = Array.IndexOf(names, later);
-
-        Assert.True(earlierIndex >= 0, $"Strategy '{earlier}' missing from Default. Got: [{string.Join(", ", names)}]");
-        Assert.True(laterIndex >= 0, $"Strategy '{later}' missing from Default. Got: [{string.Join(", ", names)}]");
-        Assert.True(earlierIndex < laterIndex,
-            $"Expected '{earlier}' (index {earlierIndex}) to precede '{later}' (index {laterIndex}).");
     }
 
     [Fact]
@@ -301,22 +276,18 @@ public class TypeResolverTests
         Assert.Null(result);
     }
 
-    [Fact]
-    public void PrimitiveAliasStrategy_ResolvesTimeIntervalToDouble()
+    [Theory]
+    [InlineData("Foundation.TimeInterval", "Swift.Double", "Double", "$sSd")]
+    [InlineData("Darwin.OSStatus", "Swift.Int32", "Int32", "$ss5Int32V")]
+    [InlineData("AVFAudio.AVAudioFrameCount", "Swift.UInt32", "UInt32", "$ss6UInt32V")]
+    public void PrimitiveAliasStrategy_ResolvesTheCorrectSignedWidth(string alias, string swiftName, string managed, string accessor)
     {
-        // Foundation.TimeInterval is the only registered alias today (Swift.Double).
-        // Load the SwiftDatabase so the underlying primitive lookup succeeds.
-        var typeDatabase = LoadDatabaseWithSwiftDouble();
+        // OSStatus and AVAudioFrameCount appear in audio callback signatures.
+        var db = LoadDatabaseWithPrimitive(swiftName, managed, accessor);
         var strategy = new PrimitiveAliasStrategy();
 
-        var resolved = strategy.TryResolve(
-            new NamedTypeSpec("Foundation.TimeInterval"),
-            new ResolutionContext(typeDatabase),
-            out var result);
-
-        Assert.True(resolved);
-        Assert.NotNull(result!.Record);
-        Assert.Equal("Swift.Double", result.Record!.SwiftTypeName.ModuleQualifiedName);
+        Assert.True(strategy.TryResolve(new NamedTypeSpec(alias), new ResolutionContext(db), out var result));
+        Assert.Equal(swiftName, result!.Record!.SwiftTypeName.ModuleQualifiedName);
         Assert.Equal("strategy:PrimitiveAlias", result.Provenance!.Source);
     }
 
@@ -348,46 +319,6 @@ public class TypeResolverTests
 
         Assert.False(resolved);
         Assert.Null(result);
-    }
-
-    [Fact]
-    public void PrimitiveAliasStrategy_ResolvesOSStatusToInt32()
-    {
-        // Darwin.OSStatus is a typealias for Int32 in Apple's Darwin overlay. The
-        // swiftinterface scanner never materializes it as a type record, so without
-        // this strategy the closure-parameter gate at ClosureHandler.cs rejects every
-        // signature that names it — eg RealityFoundation's AudioGenerator PlayAudio
-        // render handler.
-        var typeDatabase = LoadDatabaseWithPrimitive("Swift.Int32", "Int32", "$ss5Int32V");
-        var strategy = new PrimitiveAliasStrategy();
-
-        var resolved = strategy.TryResolve(
-            new NamedTypeSpec("Darwin.OSStatus"),
-            new ResolutionContext(typeDatabase),
-            out var result);
-
-        Assert.True(resolved);
-        Assert.NotNull(result!.Record);
-        Assert.Equal("Swift.Int32", result.Record!.SwiftTypeName.ModuleQualifiedName);
-        Assert.Equal("strategy:PrimitiveAlias", result.Provenance!.Source);
-    }
-
-    [Fact]
-    public void PrimitiveAliasStrategy_ResolvesAVAudioFrameCountToUInt32()
-    {
-        // AVFAudio.AVAudioFrameCount is a typealias for UInt32. Companion to OSStatus
-        // — both gate the same PlayAudio/PrepareAudio render handler signature.
-        var typeDatabase = LoadDatabaseWithPrimitive("Swift.UInt32", "UInt32", "$ss6UInt32V");
-        var strategy = new PrimitiveAliasStrategy();
-
-        var resolved = strategy.TryResolve(
-            new NamedTypeSpec("AVFAudio.AVAudioFrameCount"),
-            new ResolutionContext(typeDatabase),
-            out var result);
-
-        Assert.True(resolved);
-        Assert.NotNull(result!.Record);
-        Assert.Equal("Swift.UInt32", result.Record!.SwiftTypeName.ModuleQualifiedName);
     }
 
     private static TypeDatabase LoadDatabaseWithSwiftDouble()

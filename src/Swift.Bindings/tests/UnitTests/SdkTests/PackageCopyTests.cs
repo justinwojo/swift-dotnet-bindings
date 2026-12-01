@@ -4,6 +4,7 @@
 #nullable enable
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -27,6 +28,12 @@ public sealed class PackageCopyTests : IDisposable
 {
     private const string Id = "Acme.Kit";
     private const string Generator = "0.20.0";
+
+    // Contributions use one assembly name and a fixed compiler setup. Preserve the full source key
+    // so bodies, signatures and assembly metadata still generate distinct PE images. The bytes are
+    // only written into fresh archives, which remain owned by each test.
+    private static readonly ConcurrentDictionary<string, Lazy<byte[]>> ContributionAssemblies =
+        new(StringComparer.Ordinal);
 
     private readonly string tempDir = Directory.CreateTempSubdirectory("swift-package-copy-").FullName;
 
@@ -2142,7 +2149,8 @@ public sealed class PackageCopyTests : IDisposable
         string payload = PackageCopyDeclarationEmitter.NativePayloadNative, string? declaredPayload = null, bool? declaresTargets = null,
         bool listSlices = true)
     {
-        var assembly = SwiftTransitionManifestTests.Compile("Acme.Kit", api);
+        var assembly = ContributionAssemblies.GetOrAdd(api,
+            source => new Lazy<byte[]>(() => SwiftTransitionManifestTests.Compile("Acme.Kit", source))).Value;
         var placeholder = Encoding.UTF8.GetBytes("<plist/>");
         var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         var groups = new StringBuilder();

@@ -305,11 +305,6 @@ namespace CoreModule
 ";
 
         var coreDll = CompileToTemp(coreCode, "CoreModule");
-        if (string.IsNullOrEmpty(coreDll))
-        {
-            Assert.Fail("Failed to compile core module dependency");
-            return;
-        }
 
         var dependentCode = CommonUsings + @"
 namespace DependentModule
@@ -481,96 +476,43 @@ namespace TestModule
 
     // --- Helpers ---
 
-    private void AssertCompiles(string code, string projectName, string[] additionalRefs = default)
+    private void AssertCompiles(string code, string projectName, string[] additionalRefs = default) =>
+        CompileToTemp(code, projectName, additionalRefs);
+
+    private string CompileToTemp(string code, string projectName, string[] additionalRefs = default)
     {
-        var projDir = Path.Combine(_tempDir, projectName);
-        Directory.CreateDirectory(projDir);
+        var projectDirectory = Directory.CreateDirectory(Path.Combine(_tempDir, projectName)).FullName;
+        File.WriteAllText(Path.Combine(projectDirectory, projectName + ".cs"), code);
+        var references = new[] { RuntimeDll }.Concat(additionalRefs ?? []);
+        var referenceItems = string.Join("\n", references.Select(path =>
+            new System.Xml.Linq.XElement("Reference",
+                new System.Xml.Linq.XAttribute("Include", Path.GetFileNameWithoutExtension(path)),
+                new System.Xml.Linq.XElement("HintPath", path))));
+        var projectPath = Path.Combine(projectDirectory, projectName + ".csproj");
+        File.WriteAllText(projectPath, $"""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <OutputType>Library</OutputType>
+                <TargetFramework>net10.0-ios</TargetFramework>
+                <SupportedOSPlatformVersion>15.0</SupportedOSPlatformVersion>
+                <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+                <Nullable>enable</Nullable>
+                <NoWarn>0169;CA1420</NoWarn>
+                <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+              </PropertyGroup>
+              <ItemGroup>
+                <AssemblyAttribute Include="System.Runtime.CompilerServices.DisableRuntimeMarshallingAttribute" />
+                <Compile Include="{projectName}.cs" />
+                {referenceItems}
+              </ItemGroup>
+            </Project>
+            """);
 
-        File.WriteAllText(Path.Combine(projDir, projectName + ".cs"), code);
-
-        var refItems = @"<Reference Include=""Swift.Runtime""><HintPath>" + RuntimeDll + @"</HintPath></Reference>";
-
-        if (additionalRefs != null)
-        {
-            foreach (var refPath in additionalRefs)
-            {
-                var asmName = Path.GetFileNameWithoutExtension(refPath);
-                refItems += @"<Reference Include=""" + asmName + @"""><HintPath>" + refPath + @"</HintPath></Reference>";
-            }
-        }
-
-        var csproj = @"<Project Sdk=""Microsoft.NET.Sdk"">
-  <PropertyGroup>
-    <OutputType>Library</OutputType>
-    <TargetFramework>net10.0-ios</TargetFramework>
-    <SupportedOSPlatformVersion>15.0</SupportedOSPlatformVersion>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <Nullable>enable</Nullable>
-    <NoWarn>0169;CA1420</NoWarn>
-  </PropertyGroup>
-  <ItemGroup>
-    <AssemblyAttribute Include=""System.Runtime.CompilerServices.DisableRuntimeMarshallingAttribute"" />
-  </ItemGroup>
-  <ItemGroup>
-    " + refItems + @"
-  </ItemGroup>
-  <ItemGroup>
-    <Compile Include=""" + projectName + @".cs"" />
-  </ItemGroup>
-</Project>";
-
-        var csprojPath = Path.Combine(projDir, projectName + ".csproj");
-        File.WriteAllText(csprojPath, csproj);
-
-        var restore = RunProcess("dotnet", "restore \"" + csprojPath + "\" -v quiet");
-        Assert.True(restore.ExitCode == 0,
-            "Restore failed for " + projectName + ":\n" + restore.StdErr + "\n" + restore.StdOut);
-
-        var build = RunProcess("dotnet",
-            "build \"" + csprojPath + "\" -p:EnableDefaultCompileItems=false --no-restore -v quiet");
-        Assert.True(build.ExitCode == 0,
-            "Build failed for " + projectName + ":\n" + build.StdErr + "\n" + build.StdOut);
-    }
-
-    private string CompileToTemp(string code, string projectName)
-    {
-        var projDir = Path.Combine(_tempDir, projectName);
-        Directory.CreateDirectory(projDir);
-
-        File.WriteAllText(Path.Combine(projDir, projectName + ".cs"), code);
-
-        var csproj = @"<Project Sdk=""Microsoft.NET.Sdk"">
-  <PropertyGroup>
-    <OutputType>Library</OutputType>
-    <TargetFramework>net10.0-ios</TargetFramework>
-    <SupportedOSPlatformVersion>15.0</SupportedOSPlatformVersion>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <Nullable>enable</Nullable>
-    <NoWarn>0169;CA1420</NoWarn>
-  </PropertyGroup>
-  <ItemGroup>
-    <AssemblyAttribute Include=""System.Runtime.CompilerServices.DisableRuntimeMarshallingAttribute"" />
-  </ItemGroup>
-  <ItemGroup>
-    <Reference Include=""Swift.Runtime""><HintPath>" + RuntimeDll + @"</HintPath></Reference>
-  </ItemGroup>
-  <ItemGroup>
-    <Compile Include=""" + projectName + @".cs"" />
-  </ItemGroup>
-</Project>";
-
-        var csprojPath = Path.Combine(projDir, projectName + ".csproj");
-        File.WriteAllText(csprojPath, csproj);
-
-        var restore = RunProcess("dotnet", "restore \"" + csprojPath + "\" -v quiet");
-        if (restore.ExitCode != 0) return "";
-
-        var build = RunProcess("dotnet",
-            "build \"" + csprojPath + "\" -p:EnableDefaultCompileItems=false --no-restore -v quiet");
-        if (build.ExitCode != 0) return "";
-
-        var dllPath = Path.Combine(projDir, "bin", "Debug", "net10.0-ios", projectName + ".dll");
-        return File.Exists(dllPath) ? dllPath : "";
+        var build = RunProcess("dotnet", $"build \"{projectPath}\" -c Debug -v quiet");
+        Assert.True(build.ExitCode == 0, $"Build failed for {projectName}:\n{build.StdErr}\n{build.StdOut}");
+        var assembly = Path.Combine(projectDirectory, "bin", "Debug", "net10.0-ios", projectName + ".dll");
+        Assert.True(File.Exists(assembly), $"Build emitted no assembly for {projectName}: {assembly}");
+        return assembly;
     }
 
     private static (int ExitCode, string StdOut, string StdErr) RunProcess(string fileName, string arguments)

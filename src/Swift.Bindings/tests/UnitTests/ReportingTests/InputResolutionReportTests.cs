@@ -16,58 +16,37 @@ namespace BindingsGeneration.Tests;
 public class InputResolutionReportTests
 {
     [Fact]
-    public void Reset_ClearsAllDecisions()
-    {
-        InputResolutionReport.Reset();
-        InputResolutionReport.RecordInfo(InputResolutionCategory.SliceSelection, "found");
-        InputResolutionReport.RecordDegradation(InputResolutionCategory.Tbd, "ambiguous");
-        Assert.NotEmpty(InputResolutionReport.Decisions);
-
-        InputResolutionReport.Reset();
-
-        Assert.Empty(InputResolutionReport.Decisions);
-        Assert.False(InputResolutionReport.HasDegradations);
-    }
-
-    [Fact]
-    public void RecordInfo_DoesNotTripHasDegradations()
-    {
-        InputResolutionReport.Reset();
-        InputResolutionReport.RecordInfo(InputResolutionCategory.SwiftInterface, "found interface");
-        InputResolutionReport.RecordInfo(InputResolutionCategory.AbiJson, "arch-specific abi");
-
-        Assert.False(InputResolutionReport.HasDegradations);
-        Assert.Equal(2, InputResolutionReport.Decisions.Count);
-        Assert.All(InputResolutionReport.Decisions,
-            d => Assert.Equal(InputResolutionSeverity.Info, d.Severity));
-    }
-
-    [Fact]
-    public void RecordDegradation_TripsHasDegradations()
+    public void DecisionLifecycle_RetainsOrderedSnapshotsUntilReset()
     {
         InputResolutionReport.Reset();
         InputResolutionReport.RecordInfo(InputResolutionCategory.SliceSelection, "preferred slice");
-        InputResolutionReport.RecordDegradation(
-            InputResolutionCategory.SliceSelection, "device slice absent; fell back to simulator");
+        InputResolutionReport.RecordInfo(InputResolutionCategory.AbiJson, "arch-specific abi");
 
+        Assert.False(InputResolutionReport.HasDegradations);
+        var snapshot = InputResolutionReport.Decisions;
+        Assert.Equal(2, snapshot.Count);
+        Assert.All(snapshot, entry => Assert.Equal(InputResolutionSeverity.Info, entry.Severity));
+
+        InputResolutionReport.RecordDegradation(InputResolutionCategory.SwiftInterface, "preferred interface absent");
         Assert.True(InputResolutionReport.HasDegradations);
-    }
+        Assert.Equal(2, snapshot.Count);
+        Assert.Collection(InputResolutionReport.Decisions,
+            slice =>
+            {
+                Assert.Equal("preferred slice", slice.Detail);
+                Assert.Equal(InputResolutionCategory.SliceSelection, slice.Category);
+            },
+            abi => Assert.Equal("arch-specific abi", abi.Detail),
+            missing =>
+            {
+                Assert.Equal("preferred interface absent", missing.Detail);
+                Assert.Equal(InputResolutionSeverity.Degradation, missing.Severity);
+            });
 
-    [Fact]
-    public void Decisions_PreserveChronologicalOrder()
-    {
         InputResolutionReport.Reset();
-        InputResolutionReport.RecordInfo(InputResolutionCategory.SliceSelection, "first");
-        InputResolutionReport.RecordDegradation(InputResolutionCategory.SwiftInterface, "second");
-        InputResolutionReport.RecordInfo(InputResolutionCategory.AbiJson, "third");
-
-        var decisions = InputResolutionReport.Decisions;
-        Assert.Equal(3, decisions.Count);
-        Assert.Equal("first", decisions[0].Detail);
-        Assert.Equal(InputResolutionCategory.SliceSelection, decisions[0].Category);
-        Assert.Equal("second", decisions[1].Detail);
-        Assert.Equal(InputResolutionSeverity.Degradation, decisions[1].Severity);
-        Assert.Equal("third", decisions[2].Detail);
+        Assert.Empty(InputResolutionReport.Decisions);
+        Assert.False(InputResolutionReport.HasDegradations);
+        Assert.Equal(2, snapshot.Count);
     }
 
     [Theory]
@@ -81,20 +60,6 @@ public class InputResolutionReportTests
 
         Assert.Empty(InputResolutionReport.Decisions);
         Assert.False(InputResolutionReport.HasDegradations);
-    }
-
-    [Fact]
-    public void Decisions_IsSnapshot_NotLiveView()
-    {
-        InputResolutionReport.Reset();
-        InputResolutionReport.RecordInfo(InputResolutionCategory.SliceSelection, "first");
-
-        var snapshot = InputResolutionReport.Decisions;
-        InputResolutionReport.RecordDegradation(InputResolutionCategory.Tbd, "later");
-
-        // The earlier snapshot must not observe the subsequently-recorded decision.
-        Assert.Single(snapshot);
-        Assert.Equal(2, InputResolutionReport.Decisions.Count);
     }
 
     private static IngestionLedgerEntry LedgerEntry(string symbol, IngestionStatus status) =>
@@ -111,39 +76,27 @@ public class InputResolutionReportTests
             Status: status);
 
     [Fact]
-    public void EscalateQuarantinesToFatal_RewritesQuarantinedToFatal()
+    public void Escalation_UpdatesBothQuarantinesAndPreservesOtherLedgerEntries()
     {
         InputResolutionReport.Reset();
+        var dropped = LedgerEntry("Dropped", IngestionStatus.Dropped);
+        InputResolutionReport.RecordLedgerEntry(dropped);
         InputResolutionReport.RecordLedgerEntry(LedgerEntry("QuarantinedRoot", IngestionStatus.Quarantined));
         InputResolutionReport.RecordLedgerEntry(LedgerEntry("QuarantinedDependent", IngestionStatus.Quarantined));
         Assert.True(InputResolutionReport.HasQuarantines);
 
-        InputResolutionReport.EscalateQuarantinesToFatal("SWIFTBIND120: closure unprovable");
+        const string escalation = "SWIFTBIND120: closure unprovable";
+        InputResolutionReport.EscalateQuarantinesToFatal(escalation);
 
-        // No entry may still read Quarantined — a failing run never reports a tombstoned-but-shipped
-        // withdrawal.
         Assert.False(InputResolutionReport.HasQuarantines);
-        Assert.All(InputResolutionReport.Ledger, e => Assert.Equal(IngestionStatus.Fatal, e.Status));
-        Assert.All(InputResolutionReport.Ledger,
-            e => Assert.Equal(IngestionDisposition.ReportOnlyFatal, e.Disposition));
-        // The escalation reason is appended to each entry's evidence so the ledger stays auditable.
-        Assert.All(InputResolutionReport.Ledger,
-            e => Assert.Contains("SWIFTBIND120: closure unprovable", e.ClosureEvidence));
-    }
-
-    [Fact]
-    public void EscalateQuarantinesToFatal_LeavesNonQuarantinedEntriesUntouched()
-    {
-        InputResolutionReport.Reset();
-        InputResolutionReport.RecordLedgerEntry(LedgerEntry("Dropped", IngestionStatus.Dropped));
-        InputResolutionReport.RecordLedgerEntry(LedgerEntry("Quarantined", IngestionStatus.Quarantined));
-
-        InputResolutionReport.EscalateQuarantinesToFatal("reason");
-
-        var ledger = InputResolutionReport.Ledger;
-        Assert.Equal(IngestionStatus.Dropped, ledger[0].Status);
-        Assert.Equal("closure proven complete", ledger[0].ClosureEvidence); // unchanged
-        Assert.Equal(IngestionStatus.Fatal, ledger[1].Status);
+        Assert.Equal(3, InputResolutionReport.Ledger.Count);
+        Assert.Equal(dropped, InputResolutionReport.Ledger[0]);
+        Assert.All(InputResolutionReport.Ledger.Skip(1), entry =>
+        {
+            Assert.Equal(IngestionStatus.Fatal, entry.Status);
+            Assert.Equal(IngestionDisposition.ReportOnlyFatal, entry.Disposition);
+            Assert.Contains(escalation, entry.ClosureEvidence);
+        });
     }
 
     [Fact]

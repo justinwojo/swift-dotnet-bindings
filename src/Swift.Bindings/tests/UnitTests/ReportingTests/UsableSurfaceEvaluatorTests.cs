@@ -22,27 +22,19 @@ public class UsableSurfaceEvaluatorTests
     };
 
     [Fact]
-    public void Evaluate_UsableMembers_HasUsableSurface()
+    public void Evaluate_AcceptsMembersOrAnyRemainingNonTombstoneType()
     {
-        var result = UsableSurfaceEvaluator.Evaluate(Report(emittedTypes: 0, emittedMembers: 3), silentTombstoneCount: 0);
-        Assert.True(result.HasUsableSurface);
-    }
+        (string Case, int Types, int Members, int Tombstones)[] usable =
+        [
+            ("free functions only", 0, 4, 0),
+            ("value types without members", 2, 0, 0),
+            ("one usable type alongside tombstones", 3, 0, 2),
+            ("usable members with tombstone-only types", 1, 2, 1),
+        ];
 
-    [Fact]
-    public void Evaluate_ValueTypeOnly_NoMembers_HasUsableSurface()
-    {
-        // A value-type-only binding legitimately emits types with zero method-level members recorded —
-        // the non-tombstone-type arm must keep it usable (OR, not AND).
-        var result = UsableSurfaceEvaluator.Evaluate(Report(emittedTypes: 2, emittedMembers: 0), silentTombstoneCount: 0);
-        Assert.True(result.HasUsableSurface);
-    }
-
-    [Fact]
-    public void Evaluate_FreeFunctionsOnly_NoTypes_HasUsableSurface()
-    {
-        // Direct-native free functions: members but no types. Still usable.
-        var result = UsableSurfaceEvaluator.Evaluate(Report(emittedTypes: 0, emittedMembers: 4), silentTombstoneCount: 0);
-        Assert.True(result.HasUsableSurface);
+        Assert.All(usable, entry => Assert.True(
+            UsableSurfaceEvaluator.Evaluate(Report(entry.Types, entry.Members), entry.Tombstones).HasUsableSurface,
+            entry.Case));
     }
 
     [Fact]
@@ -56,14 +48,6 @@ public class UsableSurfaceEvaluatorTests
     }
 
     [Fact]
-    public void Evaluate_SomeTombstonesButANonTombstoneTypeRemains_HasUsableSurface()
-    {
-        // 3 emitted types, 2 tombstones → 1 real type remains → usable.
-        var result = UsableSurfaceEvaluator.Evaluate(Report(emittedTypes: 3, emittedMembers: 0), silentTombstoneCount: 2);
-        Assert.True(result.HasUsableSurface);
-    }
-
-    [Fact]
     public void Evaluate_NothingEmitted_FailsClosed()
     {
         var result = UsableSurfaceEvaluator.Evaluate(Report(emittedTypes: 0, emittedMembers: 0), silentTombstoneCount: 0);
@@ -71,11 +55,4 @@ public class UsableSurfaceEvaluatorTests
         Assert.Contains("no types or members", result.Reason);
     }
 
-    [Fact]
-    public void Evaluate_MembersPresentEvenWhenAllTypesTombstones_HasUsableSurface()
-    {
-        // A tombstone type can coexist with usable free-function members; the member arm keeps it usable.
-        var result = UsableSurfaceEvaluator.Evaluate(Report(emittedTypes: 1, emittedMembers: 2), silentTombstoneCount: 1);
-        Assert.True(result.HasUsableSurface);
-    }
 }

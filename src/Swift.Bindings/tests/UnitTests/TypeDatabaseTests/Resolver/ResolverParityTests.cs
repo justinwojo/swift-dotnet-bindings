@@ -34,92 +34,49 @@ public class ResolverParityTests
     }
 
     [Theory]
-    [InlineData("Self")]                      // dynamic self
-    [InlineData("τ_0_0")]                     // canonical generic param
-    [InlineData("T")]                         // short generic-name convention
-    [InlineData("Foundation.TimeInterval")]   // primitive alias
-    public void TryGetTypeRecord_AgreesWithResolverDirect(string typeName)
-    {
-        var db = MakeDbWithSwiftDouble();
-        var spec = new NamedTypeSpec(typeName);
-
-        var legacy = db.TryGetTypeRecord(spec, out var legacyRecord);
-        var resolved = TypeResolver.Default.TryResolve(spec, new ResolutionContext(db), out var resolverResult);
-
-        Assert.True(legacy);
-        Assert.True(resolved);
-        Assert.NotNull(legacyRecord);
-        Assert.NotNull(resolverResult);
-        Assert.Equal(legacyRecord, resolverResult!.Record);
-    }
-
-    [Theory]
     [InlineData("Self")]
     [InlineData("τ_0_0")]
     [InlineData("T")]
-    [InlineData("Foundation.TimeInterval")]
-    public void GetTypeRecordOrAnyType_AgreesWithResolverDirect(string typeName)
+    [InlineData("Swift.Any")]
+    [InlineData("Swift.AnyObject")]
+    [InlineData("Foundation.Decimal.Type")]
+    [InlineData("SwiftUI.View")]
+    [InlineData("Swift.Dictionary")]
+    public void IntentionalAnyTypeResolutions_AgreeAcrossEntryPoints(string swiftName)
     {
         var db = MakeDbWithSwiftDouble();
-        var spec = new NamedTypeSpec(typeName);
-
-        var legacy = db.GetTypeRecordOrAnyType(spec);
-        TypeResolver.Default.TryResolve(spec, new ResolutionContext(db), out var resolverResult);
-
-        Assert.NotNull(resolverResult);
-        Assert.Equal(legacy, resolverResult!.Record);
+        var spec = new NamedTypeSpec(swiftName);
+        var record = AssertEntryPoints(db, spec);
+        Assert.Equal(TypeDatabaseExtensions.AnyType, record);
+        Assert.False(db.TryGetAnyTypeFallbackInfo(spec, out var fallback));
+        Assert.Null(fallback);
     }
 
     [Theory]
-    [InlineData("Self")]
-    [InlineData("τ_0_0")]
-    [InlineData("T")]
-    [InlineData("Foundation.TimeInterval")]
-    public void GetTypeRecordOrThrow_AgreesWithResolverDirect(string typeName)
+    [InlineData("Foundation.TimeInterval", "Swift.Double", "double")]
+    [InlineData("UIKit.UIView", "UIKit.UIView", "UIKit.UIView")]
+    [InlineData("Swift.OpaquePointer", "Swift.OpaquePointer", "System.IntPtr")]
+    public void ConcreteRecords_AgreeAcrossEntryPoints(string input, string identity, string managed)
     {
         var db = MakeDbWithSwiftDouble();
-        var spec = new NamedTypeSpec(typeName);
-
-        var legacy = db.GetTypeRecordOrThrow(spec);
-        TypeResolver.Default.TryResolve(spec, new ResolutionContext(db), out var resolverResult);
-
-        Assert.NotNull(resolverResult);
-        Assert.Equal(legacy, resolverResult!.Record);
+        var spec = new NamedTypeSpec(input);
+        var record = AssertEntryPoints(db, spec);
+        Assert.Equal(identity, record.SwiftTypeName.ModuleQualifiedName);
+        Assert.Equal(managed, record.CSharpTypeName.FullyQualifiedName);
+        Assert.False(db.TryGetAnyTypeFallbackInfo(spec, out var fallback));
+        Assert.Null(fallback);
     }
 
-    [Theory]
-    [InlineData("Self")]
-    [InlineData("τ_0_0")]
-    [InlineData("T")]
-    [InlineData("Foundation.TimeInterval")]
-    public void IsTypeProcessed_AgreesWithResolverDirect(string typeName)
+    private static TypeRecord AssertEntryPoints(TypeDatabase db, NamedTypeSpec spec)
     {
-        var db = MakeDbWithSwiftDouble();
-        var spec = new NamedTypeSpec(typeName);
-
-        var legacy = db.IsTypeProcessed(spec);
-        var resolved = TypeResolver.Default.TryResolve(spec, new ResolutionContext(db), out _);
-
-        Assert.True(legacy);
-        Assert.True(resolved);
-    }
-
-    [Theory]
-    [InlineData("Self")]
-    [InlineData("τ_0_0")]
-    [InlineData("T")]
-    [InlineData("Foundation.TimeInterval")]
-    public void TryGetAnyTypeFallbackInfo_IsNotFallbackForMigratedStrategies(string typeName)
-    {
-        // The migrated strategies all map intentionally — the resolver must
-        // suppress the legacy "Type is missing from the type database" path.
-        var db = MakeDbWithSwiftDouble();
-        var spec = new NamedTypeSpec(typeName);
-
-        var isFallback = db.TryGetAnyTypeFallbackInfo(spec, out var info);
-
-        Assert.False(isFallback);
-        Assert.Null(info);
+        Assert.True(TypeResolver.Default.TryResolve(spec, new ResolutionContext(db), out var direct), spec.ToString());
+        var record = Assert.IsType<TypeRecord>(direct!.Record);
+        Assert.True(db.TryGetTypeRecord(spec, out var viaTry), spec.ToString());
+        Assert.Equal(record, viaTry);
+        Assert.Equal(record, db.GetTypeRecordOrAnyType(spec));
+        Assert.Equal(record, db.GetTypeRecordOrThrow(spec));
+        Assert.True(db.IsTypeProcessed(spec), spec.ToString());
+        return record;
     }
 
     [Fact]
@@ -138,61 +95,28 @@ public class ResolverParityTests
         Assert.Null(resolverResult);
     }
 
-    // -------------------------------------------------------------------------
-    // Parity for the strategies migrated to the resolver.
-    // The legacy entry points are now thin shims over the resolver, so each
-    // pair of asserts proves that the entry-point projection matches a direct
-    // resolver call. Together they prove the four overloads carry no
-    // independent logic — the single-path policy.
-    // -------------------------------------------------------------------------
-
-    [Theory]
-    [InlineData("any Swift.Encoder")]   // existential
-    [InlineData("Swift.Any")]            // Swift.Any short-circuit
-    [InlineData("Swift.AnyObject")]      // Swift.AnyObject short-circuit
-    [InlineData("Swift.OpaquePointer")]  // pointer
-    [InlineData("Foundation.Decimal.Type")] // metatype
-    [InlineData("SwiftUI.View")]         // unsupported Apple module
-    [InlineData("Swift.Dictionary")]     // bare-generic guard
-    [InlineData("UIKit.UIView")]         // ObjC bridging
-    [InlineData("Foundation.Locale.Language")] // Apple supplement-owned identity
-    public void EntryPoints_AgreeWithResolverDirect(string typeName)
-    {
-        var db = MakeDbWithSwiftDouble();
-        var spec = new NamedTypeSpec(typeName);
-        var ctx = new ResolutionContext(db);
-
-        TypeResolver.Default.TryResolve(spec, ctx, out var direct);
-
-        var orAnyType = db.GetTypeRecordOrAnyType(spec);
-        var hasRecord = db.TryGetTypeRecord(spec, out var record);
-        var processed = db.IsTypeProcessed(spec);
-
-        Assert.NotNull(direct);
-        Assert.NotNull(direct!.Record);
-        Assert.Equal(direct.Record, orAnyType);
-        Assert.True(hasRecord);
-        Assert.Equal(direct.Record, record);
-        Assert.True(processed);
-    }
-
     [Fact]
-    public void IsTypeProcessed_NowAgreesWithTryGetTypeRecordOnSupplementOwnedIdentity()
+    public void SupplementOwnedIdentity_IsProcessedAndResolvesAcrossEntryPoints()
     {
-        // Pin the single-path widening called out in TypeResolver.Default's
-        // docstring: legacy IsTypeProcessed(NamedTypeSpec) only consulted the
-        // module DB / module-alias / Apple-umbrella paths, so supplement-owned
-        // identities like Foundation.Locale.Language disagreed with
-        // TryGetTypeRecord (which DID call AppleSupplementResolver). The
-        // resolver-based shim aligns the two — anything the resolver claims
-        // is, by definition, processed.
-        var db = MakeDbWithSwiftDouble();
-        var spec = new NamedTypeSpec("Foundation.Locale.Language");
+        // The reference collector is thread-local. A new thread exercises its state before
+        // any lookup has recorded a module, even when the test host reuses worker threads.
+        Exception? failure = null;
+        var thread = new Thread(() => failure = Record.Exception(() =>
+        {
+            Assert.Empty(CrossModuleBindingReferences.Current);
 
-        Assert.True(db.IsTypeProcessed(spec));
-        Assert.True(db.TryGetTypeRecord(spec, out var record));
-        Assert.NotNull(record);
-        Assert.Equal("Foundation.Locale.Language", record!.SwiftTypeName.ModuleQualifiedName);
+            var db = MakeDbWithSwiftDouble();
+            var record = AssertEntryPoints(db, new NamedTypeSpec("Foundation.Locale.Language"));
+            Assert.Equal("Foundation.Locale.Language", record.SwiftTypeName.ModuleQualifiedName);
+            Assert.Equal("Foundation", Assert.Single(CrossModuleBindingReferences.Current));
+
+            CrossModuleBindingReferences.Reset();
+            Assert.Empty(CrossModuleBindingReferences.Current);
+        }));
+        thread.Start();
+        thread.Join();
+        if (failure is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failure);
     }
 
     [Fact]
@@ -219,21 +143,9 @@ public class ResolverParityTests
         {
             new NamedTypeSpec("Swift.Float"),
         });
-        var ctx = new ResolutionContext(db);
-
-        TypeResolver.Default.TryResolve(spec, ctx, out var direct);
-
-        var orAnyType = db.GetTypeRecordOrAnyType(spec);
-        var hasRecord = db.TryGetTypeRecord(spec, out var record);
-        var processed = db.IsTypeProcessed(spec);
-
-        Assert.NotNull(direct);
-        Assert.NotNull(direct!.Record);
-        Assert.Equal("simd.simd_float3", direct.Record!.SwiftTypeName.ModuleQualifiedName);
-        Assert.Equal(direct.Record, orAnyType);
-        Assert.True(hasRecord);
-        Assert.Equal(direct.Record, record);
-        Assert.True(processed);
+        var record = AssertEntryPoints(db, spec);
+        Assert.Equal("simd.simd_float3", record.SwiftTypeName.ModuleQualifiedName);
+        Assert.Equal("System.Numerics.Vector3", record.CSharpTypeName.FullyQualifiedName);
     }
 
     [Fact]
@@ -245,35 +157,13 @@ public class ResolverParityTests
         // re-classification logic.
         var db = MakeDbWithSwiftDouble();
         var spec = new NamedTypeSpec("any Swift.Encoder");
+        Assert.Equal(TypeDatabaseExtensions.AnyType, AssertEntryPoints(db, spec));
 
         var fallback = db.TryGetAnyTypeFallbackInfo(spec, out var info);
 
         Assert.True(fallback);
         Assert.NotNull(info);
         Assert.Equal("Existential type fallback", info!.Value.Reason);
-    }
-
-    [Theory]
-    [InlineData("Swift.OpaquePointer")]
-    [InlineData("Foundation.Decimal.Type")]
-    [InlineData("SwiftUI.View")]
-    [InlineData("Swift.Dictionary")]
-    [InlineData("UIKit.UIView")]
-    [InlineData("Swift.Any")]
-    [InlineData("Swift.AnyObject")]
-    public void IntentionalResolutions_AreNotFallback(string typeName)
-    {
-        // Every resolution that produces a real record without setting
-        // SyntheticFallback must NOT show up as a fallback diagnostic. This
-        // is the contract that closes the legacy "Type is missing from the
-        // type database" drift for Swift.Any and friends.
-        var db = MakeDbWithSwiftDouble();
-        var spec = new NamedTypeSpec(typeName);
-
-        var fallback = db.TryGetAnyTypeFallbackInfo(spec, out var info);
-
-        Assert.False(fallback);
-        Assert.Null(info);
     }
 
     [Fact]

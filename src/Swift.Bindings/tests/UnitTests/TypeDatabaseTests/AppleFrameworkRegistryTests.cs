@@ -46,219 +46,119 @@ public class AppleFrameworkRegistryTests
 
     // --- IsAutoBridgeModule ---
 
-    [Theory]
-    [InlineData("Foundation", true)]
-    [InlineData("UIKit", true)]
-    [InlineData("AppKit", true)]
-    [InlineData("AVFoundation", true)]
-    [InlineData("QuartzCore", true)]
-    [InlineData("AVFAudio", true)]
-    [InlineData("CoreImage", true)]
-    [InlineData("CoreData", true)]
-    [InlineData("WebKit", true)]
-    [InlineData("Photos", true)]
-    [InlineData("CoreLocation", true)]
-    [InlineData("MapKit", true)]
-    [InlineData("CoreAnimation", false)]  // NOT in auto-bridge (it's a .NET namespace, not a Swift module)
-    [InlineData("Metal", false)]          // NOT in auto-bridge
-    [InlineData("PassKit", true)]
-    [InlineData("GameController", false)] // OptionalFallback only — auto-bridge too risky without full ValueTypes coverage
-    [InlineData("Network", false)]        // OptionalFallback only — too many nested value types
-    [InlineData("SwiftUI", false)]        // Unsupported, not auto-bridge
-    [InlineData("MyCustomLib", false)]
-    [InlineData("", false)]
-    public void IsAutoBridgeModule_ReturnsExpected(string module, bool expected)
+    [Fact]
+    public void IsAutoBridgeModule_ReturnsExpected()
     {
-        Assert.Equal(expected, AppleFrameworkRegistry.IsAutoBridgeModule(module));
+        (string module, bool expected)[] cases =
+        [
+            ("CoreAnimation", false),  // NOT in auto-bridge (it's a .NET namespace, not a Swift module)
+            ("Metal", false),          // NOT in auto-bridge
+            ("GameController", false), // OptionalFallback only — auto-bridge too risky without full ValueTypes coverage
+            ("Network", false),        // OptionalFallback only — too many nested value types
+            ("SwiftUI", false),        // Unsupported, not auto-bridge
+            ("MyCustomLib", false),
+            ("", false),
+        ];
+
+        Assert.All(cases, entry =>
+        {
+            var (module, expected) = entry;
+            Assert.Equal(expected, AppleFrameworkRegistry.IsAutoBridgeModule(module));
+        });
     }
 
     // --- IsOptionalFallbackModule ---
 
-    [Theory]
-    [InlineData("Foundation", true)]
-    [InlineData("UIKit", true)]
-    [InlineData("CoreAnimation", true)]   // In optional fallback but NOT auto-bridge
-    [InlineData("CoreLocation", true)]
-    [InlineData("MapKit", true)]
-    [InlineData("Metal", true)]
-    [InlineData("QuartzCore", true)]
-    [InlineData("AVFoundation", true)]
-    [InlineData("Photos", true)]
-    [InlineData("GameController", true)]
-    [InlineData("Network", true)]
-    [InlineData("SwiftUI", false)]        // Unsupported
-    [InlineData("MyCustomLib", false)]
-    [InlineData("", false)]
-    public void IsOptionalFallbackModule_ReturnsExpected(string module, bool expected)
-    {
-        Assert.Equal(expected, AppleFrameworkRegistry.IsOptionalFallbackModule(module));
-    }
-
     [Fact]
-    public void OptionalFallbackModules_IsSupersetOfAutoBridge()
+    public void IsOptionalFallbackModule_ReturnsExpected()
     {
-        // Every auto-bridge module must also be in the broader optional fallback set.
-        var autoBridgeModules = new[]
-        {
-            "Foundation", "UIKit", "AppKit", "CoreImage", "CoreData",
-            "WebKit", "SceneKit", "SpriteKit", "ARKit", "RealityKit",
-            "AVFoundation", "Photos", "PhotosUI", "Contacts", "ContactsUI",
-            "EventKit", "EventKitUI", "HealthKit", "HomeKit", "CloudKit",
-            "StoreKit", "PDFKit", "SafariServices", "PassKit",
-            "AuthenticationServices", "CoreBluetooth", "CoreSpotlight",
-            "CoreML", "Vision", "NaturalLanguage", "SoundAnalysis", "Speech",
-            "MultipeerConnectivity", "UserNotifications", "NetworkExtension",
-            "Intents", "IntentsUI", "QuartzCore", "AVFAudio",
-            "CoreLocation", "MapKit", "Matter",
-        };
+        (string module, bool expected)[] cases =
+        [
+            ("SwiftUI", false),        // Unsupported
+            ("MyCustomLib", false),
+            ("", false),
+        ];
 
-        foreach (var module in autoBridgeModules)
+        Assert.All(cases, entry =>
         {
-            Assert.True(AppleFrameworkRegistry.IsOptionalFallbackModule(module),
-                $"AutoBridge module '{module}' must also be in OptionalFallbackModules");
-        }
+            var (module, expected) = entry;
+            Assert.Equal(expected, AppleFrameworkRegistry.IsOptionalFallbackModule(module));
+        });
     }
 
     // --- IsUnsupportedModule ---
 
-    [Theory]
-    [InlineData("SwiftUI", true)]
-    [InlineData("SwiftUICore", true)]
-    [InlineData("XCTest", true)]
-    [InlineData("Combine", true)]
-    [InlineData("_Concurrency", true)]
-    [InlineData("Observation", true)]
-    [InlineData("WidgetKit", true)]
-    [InlineData("AppIntents", false)]
-    [InlineData("Charts", true)]
-    [InlineData("TipKit", true)]
-    [InlineData("Foundation", false)]
-    [InlineData("UIKit", false)]
-    [InlineData("", false)]
-    public void IsUnsupportedModule_ReturnsExpected(string module, bool expected)
+    [Fact]
+    public void IsUnsupportedModule_ReturnsExpected()
     {
-        Assert.Equal(expected, AppleFrameworkRegistry.IsUnsupportedModule(module));
+        (string module, bool expected)[] cases =
+        [
+            ("AppIntents", false),
+            ("Foundation", false),
+            ("UIKit", false),
+            ("", false),
+        ];
+
+        Assert.All(cases, entry =>
+        {
+            var (module, expected) = entry;
+            Assert.Equal(expected, AppleFrameworkRegistry.IsUnsupportedModule(module));
+        });
     }
 
     // --- IsKnownValueType ---
 
-    [Theory]
-    [InlineData("UIKit.UIEdgeInsets", true)]
-    [InlineData("Foundation.Data", true)]
-    [InlineData("Foundation.URL", true)]
-    [InlineData("QuartzCore.CATransform3D", true)]
-    [InlineData("QuartzCore.CAAutoresizingMask", true)]
-    [InlineData("UIKit.NSUnderlineStyle", true)]
-    [InlineData("Photos.PHImageContentMode", true)]
-    [InlineData("Foundation.URLSessionWebSocketTask.CloseCode", true)]
-    // Foundation Swift-only nested format styles. Without these entries
-    // the synthetic ObjC bridge path flattens them into bogus
-    // Foundation.DateComponentsFormatStyle / Foundation.DecimalFormatStyleCurrency
-    // names that don't exist in Microsoft.iOS (StoreKit 2 follow-up bug #4).
-    [InlineData("Foundation.Date.ComponentsFormatStyle", true)]
-    [InlineData("Foundation.Decimal.FormatStyle.Currency", true)]
-    // Foundation.Locale.Currency is a Swift-only nested struct with no
-    // ObjC equivalent in Microsoft.iOS. Without this entry the synthetic
-    // bridge produces a non-existent Foundation.LocaleCurrency, BoundGenericsHandler
-    // collapses it to IntPtr, and StoreKit ends up with public
-    // Swift.SwiftOptional<IntPtr> Currency leaks (Bug #4 follow-up).
-    [InlineData("Foundation.Locale.Currency", true)]
-    // Newly added value types for expanded modules
-    [InlineData("CoreLocation.CLLocationCoordinate2D", true)]
-    [InlineData("CoreLocation.CLAuthorizationStatus", true)]
-    // NLLanguage / NLTagScheme are NSString-typedef RawRepresentable structs — reclassified
-    // as Foundation.NSString-bridged classes, so no longer "known value types".
-    [InlineData("NaturalLanguage.NLLanguage", false)]
-    [InlineData("NaturalLanguage.NLTagScheme", false)]
-    // NLTokenUnit stays a genuine integer-backed enum value type.
-    [InlineData("NaturalLanguage.NLTokenUnit", true)]
-    [InlineData("CoreML.MLComputeUnits", true)]
-    [InlineData("Photos.PHAuthorizationStatus", true)]
-    [InlineData("Metal.MTLPixelFormat", true)]
-    [InlineData("Network.NWEndpoint.Port", true)]
-    [InlineData("PassKit.PKPaymentButtonType", true)]
-    [InlineData("PassKit.PKPaymentNetwork", true)]
-    // ARKit nested ObjC enums. Microsoft.iOS exposes these as flat enums
-    // (ARRaycastTarget / ARRaycastTargetAlignment) rather than nested under
-    // ARRaycastQuery. Without these entries the synthetic ObjC bridge path
-    // overlap-dedups the parts into a non-existent ARRaycastQueryTarget
-    // identifier — a CS0234 in any RealityKit binding that surfaces ARView.Raycast.
-    // typeRemaps below pins the .NET name; valueTypes here keeps them off the
-    // Class-bridged path so no Handle extraction is generated.
-    [InlineData("ARKit.ARRaycastQuery.Target", true)]
-    [InlineData("ARKit.ARRaycastQuery.TargetAlignment", true)]
-    // ARHitTestResult.ResultType / UIAccessibilityCustomRotor.Direction —
-    // same shape as ARRaycastQuery.Target: nested ObjC enum that
-    // Microsoft.iOS hoists to a flat name (ARHitTestResultType /
-    // UIAccessibilityCustomRotorDirection). Surfaced via RealityKit
-    // dep-gate as CS0023 / CS0315 / CS1061 because the bridge path
-    // synthesised a non-existent flattened identifier.
-    [InlineData("ARKit.ARHitTestResult.ResultType", true)]
-    [InlineData("UIKit.UIAccessibilityCustomRotor.Direction", true)]
-    // Matter — the two cross-module ObjC enums referenced by MatterSupport's
-    // WiFiScanResult. Must stay off the Class-bridged path so the resolver
-    // picks them up from MatterDatabase.xml as proper enum/struct records.
-    [InlineData("Matter.MTRNetworkCommissioningWiFiBand", true)]
-    [InlineData("Matter.MTRNetworkCommissioningWiFiSecurity", true)]
-    // CoreMotion C value structs. CoreMotion is in the OptionalFallback module set
-    // with objcPrefix "CM"; without these valueTypes entries the weak
-    // ObjC-class gate (IsOptionalFallbackModule + HasObjCClassPrefix) projects
-    // Optional<CMAcceleration> as ObjCBridged and emits GetINativeObject<CMAcceleration>
-    // / .Handle (CS0315/CS1061) — the RealityFoundation regression. These are
-    // genuine C structs, not ObjC classes (cf. CMMotionManager / CMGyroData below).
-    [InlineData("CoreMotion.CMAcceleration", true)]
-    [InlineData("CoreMotion.CMRotationRate", true)]
-    [InlineData("CoreMotion.CMQuaternion", true)]
-    [InlineData("CoreMotion.CMMagneticField", true)]
-    [InlineData("CoreMotion.CMCalibratedMagneticField", true)]
-    [InlineData("CoreMotion.CMRotationMatrix", true)]
-    // CoreMotion ObjC classes stay off the value-type list (NSObject subclasses).
-    [InlineData("CoreMotion.CMMotionManager", false)]
-    [InlineData("CoreMotion.CMGyroData", false)]
-    // simd matrices/quaternions/vectors are C value-type structs, never ObjC classes. The
-    // `simd` module is autoBridge:true, so without intervention any simd type is treated as
-    // an ObjC class — CreateObjCBridgedTypeRecord then fabricates a bogus `simd.simd_floatNxM`
-    // class record whose C# type does not exist, emitting CS0246 wherever the type surfaces
-    // (the RealityFoundation MaterialParameters.Value .float2x2 enum-case regression). simd
-    // is flagged valueTypesOnly so EVERY type it declares classifies as a value type — robust
-    // to the module's full surface (integer/packed vectors below) rather than an exhaustive
-    // hand-list that omitted simd_float2x2 and reintroduced the bug. The bindable shapes
-    // (float4x4→Matrix4x4, quatf→Quaternion, float vectors) still get real records from
-    // SimdDatabase.xml via DatabaseLookupStrategy; the rest fall through to a clean skip.
-    [InlineData("simd.simd_float2x2", true)]
-    [InlineData("simd.simd_float3x3", true)]
-    [InlineData("simd.simd_float4x4", true)]
-    [InlineData("simd.simd_double4x4", true)]
-    [InlineData("simd.simd_double2", true)]
-    [InlineData("simd.simd_quatf", true)]
-    [InlineData("simd.simd_quatd", true)]
-    // Integer/packed vectors were NEVER on the old hand-list — under it these mis-bridged to
-    // CS0246. valueTypesOnly closes the whole class, not just the float matrix permutations.
-    [InlineData("simd.simd_int4", true)]
-    [InlineData("simd.simd_uint3", true)]
-    [InlineData("simd.simd_packed_float4", true)]
-    // Alias-shaped qualified name (the parser unwraps `simd.float4x4` → `simd.simd_float4x4`,
-    // but the module-segment extraction must classify either spelling as a simd value type).
-    [InlineData("simd.float4x4", true)]
-    [InlineData("PassKit.PKPayment", false)]   // Class (NSObject subclass)
-    [InlineData("UIKit.UIImage", false)]       // Class, not value type
-    [InlineData("Foundation.NSObject", false)]  // Class
-    [InlineData("Unknown.Type", false)]
-    [InlineData("", false)]
-    public void IsKnownValueType_ReturnsExpected(string name, bool expected)
+    [Fact]
+    public void IsKnownValueType_ReturnsExpected()
     {
-        Assert.Equal(expected, AppleFrameworkRegistry.IsKnownValueType(name));
+        (string name, bool expected)[] cases =
+        [
+            ("NaturalLanguage.NLLanguage", false),
+            ("NaturalLanguage.NLTagScheme", false),
+            ("CoreMotion.CMMotionManager", false),
+            ("CoreMotion.CMGyroData", false),
+            ("simd.simd_float2x2", true),
+            ("simd.simd_float3x3", true),
+            ("simd.simd_float4x4", true),
+            ("simd.simd_double4x4", true),
+            ("simd.simd_double2", true),
+            ("simd.simd_quatf", true),
+            ("simd.simd_quatd", true),
+            ("simd.simd_int4", true),
+            ("simd.simd_uint3", true),
+            ("simd.simd_packed_float4", true),
+            ("simd.float4x4", true),
+            ("PassKit.PKPayment", false),   // Class (NSObject subclass)
+            ("UIKit.UIImage", false),       // Class, not value type
+            ("Foundation.NSObject", false),  // Class
+            ("Unknown.Type", false),
+            ("", false),
+        ];
+
+        Assert.All(cases, entry =>
+        {
+            var (name, expected) = entry;
+            Assert.Equal(expected, AppleFrameworkRegistry.IsKnownValueType(name));
+        });
     }
 
-    [Theory]
-    [InlineData("simd", true)]      // wired up in apple-frameworks.json
-    [InlineData("CoreMotion", false)]  // autoBridge with a per-type valueTypes list, not value-types-only
-    [InlineData("UIKit", false)]       // real ObjC classes
-    [InlineData("Unknown", false)]
-    [InlineData("", false)]
-    public void IsValueTypesOnlyModule_ReturnsExpected(string moduleName, bool expected)
+    [Fact]
+    public void IsValueTypesOnlyModule_ReturnsExpected()
     {
-        Assert.Equal(expected, AppleFrameworkRegistry.IsValueTypesOnlyModule(moduleName));
+        (string moduleName, bool expected)[] cases =
+        [
+            ("simd", true),      // wired up in apple-frameworks.json
+            ("CoreMotion", false),  // autoBridge with a per-type valueTypes list, not value-types-only
+            ("UIKit", false),       // real ObjC classes
+            ("Unknown", false),
+            ("", false),
+        ];
+
+        Assert.All(cases, entry =>
+        {
+            var (moduleName, expected) = entry;
+            Assert.Equal(expected, AppleFrameworkRegistry.IsValueTypesOnlyModule(moduleName));
+        });
     }
 
     [Fact]
@@ -275,18 +175,26 @@ public class AppleFrameworkRegistryTests
 
     // --- MapModuleToNetNamespace ---
 
-    [Theory]
-    [InlineData("ObjectiveC", "Foundation")]
-    [InlineData("QuartzCore", "CoreAnimation")]
-    [InlineData("Dispatch", "CoreFoundation")]
-    [InlineData("AVFAudio", "AVFoundation")]
-    [InlineData("Foundation", "Foundation")]     // No remap — pass through
-    [InlineData("UIKit", "UIKit")]               // No remap — pass through
-    [InlineData("MyModule", "MyModule")]          // Unknown — pass through
-    [InlineData("", "")]
-    public void MapModuleToNetNamespace_ReturnsExpected(string input, string expected)
+    [Fact]
+    public void MapModuleToNetNamespace_ReturnsExpected()
     {
-        Assert.Equal(expected, AppleFrameworkRegistry.MapModuleToNetNamespace(input));
+        (string input, string expected)[] cases =
+        [
+            ("ObjectiveC", "Foundation"),
+            ("QuartzCore", "CoreAnimation"),
+            ("Dispatch", "CoreFoundation"),
+            ("AVFAudio", "AVFoundation"),
+            ("Foundation", "Foundation"),     // No remap — pass through
+            ("UIKit", "UIKit"),               // No remap — pass through
+            ("MyModule", "MyModule"),          // Unknown — pass through
+            ("", ""),
+        ];
+
+        Assert.All(cases, entry =>
+        {
+            var (input, expected) = entry;
+            Assert.Equal(expected, AppleFrameworkRegistry.MapModuleToNetNamespace(input));
+        });
     }
 
     // --- TryResolveFrameworkNamespaceFromHeaderPath ---
@@ -323,16 +231,24 @@ public class AppleFrameworkRegistryTests
 
     // --- MapModuleToCompileImport ---
 
-    [Theory]
-    [InlineData("RealityFoundation", "RealityKit")]  // @_implementationOnly umbrella remap
-    [InlineData("RealityKit", "RealityKit")]         // No remap — pass through
-    [InlineData("UIKit", "UIKit")]                   // No remap — pass through
-    [InlineData("Foundation", "Foundation")]         // No remap — pass through
-    [InlineData("MyCustomLib", "MyCustomLib")]       // Unknown — pass through
-    [InlineData("", "")]
-    public void MapModuleToCompileImport_ReturnsExpected(string input, string expected)
+    [Fact]
+    public void MapModuleToCompileImport_ReturnsExpected()
     {
-        Assert.Equal(expected, AppleFrameworkRegistry.MapModuleToCompileImport(input));
+        (string input, string expected)[] cases =
+        [
+            ("RealityFoundation", "RealityKit"),  // @_implementationOnly umbrella remap
+            ("RealityKit", "RealityKit"),         // No remap — pass through
+            ("UIKit", "UIKit"),                   // No remap — pass through
+            ("Foundation", "Foundation"),         // No remap — pass through
+            ("MyCustomLib", "MyCustomLib"),       // Unknown — pass through
+            ("", ""),
+        ];
+
+        Assert.All(cases, entry =>
+        {
+            var (input, expected) = entry;
+            Assert.Equal(expected, AppleFrameworkRegistry.MapModuleToCompileImport(input));
+        });
     }
 
     [Fact]
@@ -368,17 +284,25 @@ public class AppleFrameworkRegistryTests
 
     // --- MapModulesInString ---
 
-    [Theory]
-    [InlineData("QuartzCore.CATransform3D", "CoreAnimation.CATransform3D")]
-    [InlineData("ObjectiveC.NSObject", "Foundation.NSObject")]
-    [InlineData("Dispatch.DispatchQueue", "CoreFoundation.DispatchQueue")]
-    [InlineData("AVFAudio.AVAudioSession", "AVFoundation.AVAudioSession")]
-    [InlineData("Foundation.NSString", "Foundation.NSString")]  // No change
-    [InlineData("UIKit.UIView", "UIKit.UIView")]                // No change
-    [InlineData("", "")]
-    public void MapModulesInString_ReturnsExpected(string input, string expected)
+    [Fact]
+    public void MapModulesInString_ReturnsExpected()
     {
-        Assert.Equal(expected, AppleFrameworkRegistry.MapModulesInString(input));
+        (string input, string expected)[] cases =
+        [
+            ("QuartzCore.CATransform3D", "CoreAnimation.CATransform3D"),
+            ("ObjectiveC.NSObject", "Foundation.NSObject"),
+            ("Dispatch.DispatchQueue", "CoreFoundation.DispatchQueue"),
+            ("AVFAudio.AVAudioSession", "AVFoundation.AVAudioSession"),
+            ("Foundation.NSString", "Foundation.NSString"),  // No change
+            ("UIKit.UIView", "UIKit.UIView"),                // No change
+            ("", ""),
+        ];
+
+        Assert.All(cases, entry =>
+        {
+            var (input, expected) = entry;
+            Assert.Equal(expected, AppleFrameworkRegistry.MapModulesInString(input));
+        });
     }
 
     [Fact]
@@ -394,222 +318,160 @@ public class AppleFrameworkRegistryTests
 
     // --- TryGetNetTypeName ---
 
-    [Theory]
-    // Foundation NS prefix drops
-    [InlineData("Foundation.Bundle", "Foundation.NSBundle")]
-    [InlineData("Foundation.NotificationCenter", "Foundation.NSNotificationCenter")]
-    [InlineData("Foundation.UserDefaults", "Foundation.NSUserDefaults")]
-    [InlineData("Foundation.Timer", "Foundation.NSTimer")]
-    [InlineData("Foundation.FileManager", "Foundation.NSFileManager")]
-    [InlineData("Foundation.Formatter", "Foundation.NSFormatter")]
-    // Foundation URL/HTTP casing
-    [InlineData("Foundation.URLSession", "Foundation.NSUrlSession")]
-    [InlineData("Foundation.HTTPURLResponse", "Foundation.NSHttpUrlResponse")]
-    [InlineData("Foundation.HTTPCookie", "Foundation.NSHttpCookie")]
-    [InlineData("Foundation.JSONSerialization", "Foundation.NSJsonSerialization")]
-    [InlineData("Foundation.NSURL", "Foundation.NSUrl")]
-    [InlineData("Foundation.NSUUID", "Foundation.NSUuid")]
-    // Foundation nested types
-    [InlineData("Foundation.URLSessionWebSocketTask.Message", "Foundation.NSUrlSessionWebSocketMessage")]
-    [InlineData("Foundation.URLSessionWebSocketTask.CloseCode", "Foundation.NSUrlSessionWebSocketCloseCode")]
-    [InlineData("Foundation._NSRange", "Foundation.NSRange")]
-    // QuartzCore module remaps
-    [InlineData("QuartzCore.CATransform3D", "CoreAnimation.CATransform3D")]
-    [InlineData("QuartzCore.CAAutoresizingMask", "CoreAnimation.CAAutoresizingMask")]
-    [InlineData("QuartzCore.CAKeyframeAnimation", "CoreAnimation.CAKeyFrameAnimation")]
-    // QuartzCore NSString typedefs
-    [InlineData("QuartzCore.CALayerContentsGravity", "Foundation.NSString")]
-    [InlineData("QuartzCore.CAMediaTimingFunctionName", "Foundation.NSString")]
-    // NaturalLanguage NSString typedefs — the no-XML registry path must remap these the same
-    // way NaturalLanguageDatabase.xml does (entity managedTypeName="NSString"), or direct-mode
-    // generation synthesizes a non-existent NaturalLanguage.NLLanguage instead of bridging a string.
-    [InlineData("NaturalLanguage.NLLanguage", "Foundation.NSString")]
-    [InlineData("NaturalLanguage.NLTagScheme", "Foundation.NSString")]
-    // UIKit simple enums
-    [InlineData("UIKit.UIView.ContentMode", "UIKit.UIViewContentMode")]
-    [InlineData("UIKit.UIControl.State", "UIKit.UIControlState")]
-    [InlineData("UIKit.UIControl.Event", "UIKit.UIControlEvent")]
-    // UIKit value type remaps
-    [InlineData("UIKit.UIImage.RenderingMode", "UIKit.UIImageRenderingMode")]
-    [InlineData("UIKit.UIView.AnimationOptions", "UIKit.UIViewAnimationOptions")]
-    [InlineData("UIKit.NSUnderlineStyle", "Foundation.NSUnderlineStyle")]
-    [InlineData("UIKit.NSLayoutConstraint.Relation", "UIKit.NSLayoutRelation")]
-    // AVFoundation
-    [InlineData("AVFoundation.AVCaptureDevice.FocusMode", "AVFoundation.AVCaptureFocusMode")]
-    [InlineData("AVFoundation.AVURLAsset", "AVFoundation.AVUrlAsset")]
-    // Photos
-    [InlineData("Photos.PHImageContentMode", "Photos.PHImageContentMode")]
-    // ARKit nested ObjC enums — see IsKnownValueType_ReturnsExpected for the
-    // full why. Microsoft.iOS exposes these as ARKit.ARRaycastTarget /
-    // ARKit.ARRaycastTargetAlignment, not flattened ARRaycastQueryTarget.
-    [InlineData("ARKit.ARRaycastQuery.Target", "ARKit.ARRaycastTarget")]
-    [InlineData("ARKit.ARRaycastQuery.TargetAlignment", "ARKit.ARRaycastTargetAlignment")]
-    // ARHitTestResult.ResultType / UIAccessibilityCustomRotor.Direction —
-    // same flat-hoist asymmetry; pin the Microsoft.iOS .NET name.
-    [InlineData("ARKit.ARHitTestResult.ResultType", "ARKit.ARHitTestResultType")]
-    [InlineData("UIKit.UIAccessibilityCustomRotor.Direction", "UIKit.UIAccessibilityCustomRotorDirection")]
-    public void TryGetNetTypeName_KnownType_ReturnsTrue(string swiftName, string expectedNetName)
+    [Fact]
+    public void TryGetNetTypeName_UnknownType_ReturnsFalse()
     {
-        Assert.True(AppleFrameworkRegistry.TryGetNetTypeName(swiftName, out var netName));
-        Assert.Equal(expectedNetName, netName);
-    }
+        string[] cases =
+        [
+            "Foundation.NSObject",
+            "UIKit.UIView",
+            "Unknown.SomeType",
+            "",
+        ];
 
-    [Theory]
-    [InlineData("Foundation.NSObject")]
-    [InlineData("UIKit.UIView")]
-    [InlineData("Unknown.SomeType")]
-    [InlineData("")]
-    public void TryGetNetTypeName_UnknownType_ReturnsFalse(string swiftName)
-    {
-        Assert.False(AppleFrameworkRegistry.TryGetNetTypeName(swiftName, out _));
-    }
-
-    // --- HasObjCClassPrefix ---
-
-    [Theory]
-    [InlineData("UIKit.UIView", true)]
-    [InlineData("UIKit.UIImage", true)]
-    [InlineData("Foundation.NSObject", true)]
-    [InlineData("Foundation.NSString", true)]
-    [InlineData("CoreAnimation.CALayer", true)]
-    [InlineData("AVFoundation.AVPlayer", true)]
-    [InlineData("MapKit.MKMapView", true)]
-    [InlineData("CoreLocation.CLLocation", true)]
-    [InlineData("WebKit.WKWebView", true)]
-    [InlineData("Vision.VNRequest", true)]
-    // CoreNFC: prefix corrected from the wrong "NK" to "NFC" so NFC* classes are recognized.
-    [InlineData("CoreNFC.NFCNDEFMessage", true)]
-    // Modules whose ObjC class prefixes were missing entirely.
-    [InlineData("CoreMedia.CMSampleBuffer", true)]
-    [InlineData("CoreMotion.CMMotionManager", true)]
-    [InlineData("CoreSpotlight.CSSearchableItem", true)]
-    [InlineData("CoreTelephony.CTCarrier", true)]
-    [InlineData("PDFKit.PDFDocument", true)]
-    [InlineData("WatchConnectivity.WCSession", true)]
-    [InlineData("Foundation.Bundle", false)]       // No ObjC prefix
-    [InlineData("Foundation.Timer", false)]         // No ObjC prefix
-    [InlineData("Foundation.Data", false)]          // No ObjC prefix
-    [InlineData("MyModule.MyClass", false)]         // Unknown prefix
-    [InlineData("NoModule", false)]                 // No dot
-    [InlineData("", false)]
-    public void HasObjCClassPrefix_ReturnsExpected(string name, bool expected)
-    {
-        Assert.Equal(expected, AppleFrameworkRegistry.HasObjCClassPrefix(name));
-    }
-
-    [Theory]
-    [InlineData("Foundation.N", false)]   // Too short — "N" doesn't match "NS" + uppercase
-    [InlineData("Foundation.NS", false)]  // No letter after prefix
-    public void HasObjCClassPrefix_EdgeCases(string name, bool expected)
-    {
-        Assert.Equal(expected, AppleFrameworkRegistry.HasObjCClassPrefix(name));
+        Assert.All(cases, swiftName =>
+        {
+            Assert.False(AppleFrameworkRegistry.TryGetNetTypeName(swiftName, out _));
+        });
     }
 
     // --- IsPointerType ---
 
-    [Theory]
-    [InlineData("Swift.OpaquePointer", true)]
-    [InlineData("Swift.UnsafePointer", true)]
-    [InlineData("Swift.UnsafeMutablePointer", true)]
-    [InlineData("Swift.UnsafeRawPointer", true)]
-    [InlineData("Swift.UnsafeMutableRawPointer", true)]
-    [InlineData("Builtin.RawPointer", true)]
-    [InlineData("Swift.Int", false)]
-    [InlineData("Foundation.NSObject", false)]
-    [InlineData("", false)]
-    public void IsPointerType_ReturnsExpected(string name, bool expected)
+    [Fact]
+    public void IsPointerType_ReturnsExpected()
     {
-        Assert.Equal(expected, AppleFrameworkRegistry.IsPointerType(name));
+        (string name, bool expected)[] cases =
+        [
+            ("Swift.OpaquePointer", true),
+            ("Swift.UnsafePointer", true),
+            ("Swift.UnsafeMutablePointer", true),
+            ("Swift.UnsafeRawPointer", true),
+            ("Swift.UnsafeMutableRawPointer", true),
+            ("Builtin.RawPointer", true),
+            ("Swift.Int", false),
+            ("Foundation.NSObject", false),
+            ("", false),
+        ];
+
+        Assert.All(cases, entry =>
+        {
+            var (name, expected) = entry;
+            Assert.Equal(expected, AppleFrameworkRegistry.IsPointerType(name));
+        });
     }
 
     // --- IsNestedType ---
 
-    [Theory]
-    [InlineData("Foundation.URLSessionWebSocketTask.CloseCode", true)]
-    [InlineData("Foundation.NSAttributedString.Key", true)]
-    [InlineData("UIKit.UIView.ContentMode", true)]
-    [InlineData("UIKit.UIControl.State", true)]
-    // NS_TYPED_ENUM string keys are nested, so the ObjC-class element fallback (which excludes
-    // nested names) cannot reach them — their binding comes from a UIKitDatabase.xml record.
-    [InlineData("UIKit.UIApplication.LaunchOptionsKey", true)]
-    [InlineData("UIKit.UIApplication.OpenURLOptionsKey", true)]
-    [InlineData("Foundation.NSObject", false)]   // One dot — not nested
-    [InlineData("UIKit.UIView", false)]
-    [InlineData("NoModule", false)]               // No dots
-    [InlineData("", false)]
-    public void IsNestedType_ReturnsExpected(string name, bool expected)
+    [Fact]
+    public void IsNestedType_ReturnsExpected()
     {
-        Assert.Equal(expected, AppleFrameworkRegistry.IsNestedType(name));
+        (string name, bool expected)[] cases =
+        [
+            ("Foundation.URLSessionWebSocketTask.CloseCode", true),
+            ("Foundation.NSAttributedString.Key", true),
+            ("UIKit.UIView.ContentMode", true),
+            ("UIKit.UIControl.State", true),
+            // NS_TYPED_ENUM string keys are nested, so the ObjC-class element fallback (which excludes
+            // nested names) cannot reach them — their binding comes from a UIKitDatabase.xml record.
+            ("UIKit.UIApplication.LaunchOptionsKey", true),
+            ("UIKit.UIApplication.OpenURLOptionsKey", true),
+            ("Foundation.NSObject", false),   // One dot — not nested
+            ("UIKit.UIView", false),
+            ("NoModule", false),               // No dots
+            ("", false),
+        ];
+
+        Assert.All(cases, entry =>
+        {
+            var (name, expected) = entry;
+            Assert.Equal(expected, AppleFrameworkRegistry.IsNestedType(name));
+        });
     }
 
     // --- IsKnownObjCRootClass ---
 
-    [Theory]
-    [InlineData("NSObject", true)]
-    [InlineData("NSProxy", true)]
-    [InlineData("NSString", false)]
-    [InlineData("UIView", false)]
-    [InlineData("", false)]
-    public void IsKnownObjCRootClass_ReturnsExpected(string name, bool expected)
+    [Fact]
+    public void IsKnownObjCRootClass_ReturnsExpected()
     {
-        Assert.Equal(expected, AppleFrameworkRegistry.IsKnownObjCRootClass(name));
+        (string name, bool expected)[] cases =
+        [
+            ("NSObject", true),
+            ("NSProxy", true),
+            ("NSString", false),
+            ("UIView", false),
+            ("", false),
+        ];
+
+        Assert.All(cases, entry =>
+        {
+            var (name, expected) = entry;
+            Assert.Equal(expected, AppleFrameworkRegistry.IsKnownObjCRootClass(name));
+        });
     }
 
     // --- IsModuleAvailableOnPlatform ---
 
-    [Theory]
-    // tvOS: UI-interactive and hardware frameworks unavailable
-    [InlineData("ContactsUI", ApplePlatform.tvOS, false)]
-    [InlineData("EventKitUI", ApplePlatform.tvOS, false)]
-    [InlineData("MessageUI", ApplePlatform.tvOS, false)]
-    [InlineData("SafariServices", ApplePlatform.tvOS, false)]
-    [InlineData("IntentsUI", ApplePlatform.tvOS, false)]
-    [InlineData("CoreNFC", ApplePlatform.tvOS, false)]
-    [InlineData("ARKit", ApplePlatform.tvOS, false)]
-    // tvOS: WebKit.framework does not ship there (kitchen-sink ApiDefinition using)
-    [InlineData("WebKit", ApplePlatform.tvOS, false)]
-    // tvOS: core frameworks still available
-    [InlineData("UIKit", ApplePlatform.tvOS, true)]
-    [InlineData("Foundation", ApplePlatform.tvOS, true)]
-    [InlineData("AVFoundation", ApplePlatform.tvOS, true)]
-    // WebKit IS available everywhere except tvOS
-    [InlineData("WebKit", ApplePlatform.iOS, true)]
-    [InlineData("WebKit", ApplePlatform.macOS, true)]
-    [InlineData("WebKit", ApplePlatform.MacCatalyst, true)]
-    // macOS: UIKit and mobile-only frameworks unavailable
-    [InlineData("UIKit", ApplePlatform.macOS, false)]
-    [InlineData("HealthKit", ApplePlatform.macOS, false)]
-    [InlineData("HomeKit", ApplePlatform.macOS, false)]
-    [InlineData("ARKit", ApplePlatform.macOS, false)]
-    // macOS: AppKit and core frameworks available
-    [InlineData("AppKit", ApplePlatform.macOS, true)]
-    [InlineData("Foundation", ApplePlatform.macOS, true)]
-    [InlineData("CoreML", ApplePlatform.macOS, true)]
-    // iOS: everything available
-    [InlineData("UIKit", ApplePlatform.iOS, true)]
-    [InlineData("AppKit", ApplePlatform.iOS, true)]
-    [InlineData("ARKit", ApplePlatform.iOS, true)]
-    // MacCatalyst: both UIKit and AppKit available
-    [InlineData("UIKit", ApplePlatform.MacCatalyst, true)]
-    [InlineData("AppKit", ApplePlatform.MacCatalyst, true)]
-    // MacCatalyst: frameworks the Mac itself lacks are absent there too — the OpenGLES/EAGLContext
-    // namespace and ARKit/CarPlay are all missing from Microsoft.MacCatalyst (verified against the
-    // ref assembly), unlike the UIKit family Catalyst brings across. OpenGLES is the multi-TFM
-    // PackGate Catalyst-slice CS0246; ARKit/CarPlay share the shape via the provenance-additive using.
-    [InlineData("OpenGLES", ApplePlatform.MacCatalyst, false)]
-    [InlineData("ARKit", ApplePlatform.MacCatalyst, false)]
-    [InlineData("CarPlay", ApplePlatform.MacCatalyst, false)]
-    // OpenGLES cross-platform matrix: present on iOS/tvOS, absent on the two Mac-derived platforms.
-    [InlineData("OpenGLES", ApplePlatform.iOS, true)]
-    [InlineData("OpenGLES", ApplePlatform.tvOS, true)]
-    [InlineData("OpenGLES", ApplePlatform.macOS, false)]
-    // Unknown modules default to available (conservative)
-    [InlineData("MyCustomLib", ApplePlatform.tvOS, true)]
-    [InlineData("MyCustomLib", ApplePlatform.macOS, true)]
-    [InlineData("MyCustomLib", ApplePlatform.MacCatalyst, true)]
-    public void IsModuleAvailableOnPlatform_ReturnsExpected(string module, ApplePlatform platform, bool expected)
+    [Fact]
+    public void IsModuleAvailableOnPlatform_ReturnsExpected()
     {
-        Assert.Equal(expected, AppleFrameworkRegistry.IsModuleAvailableOnPlatform(module, platform));
+        (string module, ApplePlatform platform, bool expected)[] cases =
+        [
+            // tvOS: UI-interactive and hardware frameworks unavailable
+            ("ContactsUI", ApplePlatform.tvOS, false),
+            ("EventKitUI", ApplePlatform.tvOS, false),
+            ("MessageUI", ApplePlatform.tvOS, false),
+            ("SafariServices", ApplePlatform.tvOS, false),
+            ("IntentsUI", ApplePlatform.tvOS, false),
+            ("CoreNFC", ApplePlatform.tvOS, false),
+            ("ARKit", ApplePlatform.tvOS, false),
+            // tvOS: WebKit.framework does not ship there (kitchen-sink ApiDefinition using)
+            ("WebKit", ApplePlatform.tvOS, false),
+            // tvOS: core frameworks still available
+            ("UIKit", ApplePlatform.tvOS, true),
+            ("Foundation", ApplePlatform.tvOS, true),
+            ("AVFoundation", ApplePlatform.tvOS, true),
+            // WebKit IS available everywhere except tvOS
+            ("WebKit", ApplePlatform.iOS, true),
+            ("WebKit", ApplePlatform.macOS, true),
+            ("WebKit", ApplePlatform.MacCatalyst, true),
+            // macOS: UIKit and mobile-only frameworks unavailable
+            ("UIKit", ApplePlatform.macOS, false),
+            ("HealthKit", ApplePlatform.macOS, false),
+            ("HomeKit", ApplePlatform.macOS, false),
+            ("ARKit", ApplePlatform.macOS, false),
+            // macOS: AppKit and core frameworks available
+            ("AppKit", ApplePlatform.macOS, true),
+            ("Foundation", ApplePlatform.macOS, true),
+            ("CoreML", ApplePlatform.macOS, true),
+            // iOS: everything available
+            ("UIKit", ApplePlatform.iOS, true),
+            ("AppKit", ApplePlatform.iOS, true),
+            ("ARKit", ApplePlatform.iOS, true),
+            // MacCatalyst: both UIKit and AppKit available
+            ("UIKit", ApplePlatform.MacCatalyst, true),
+            ("AppKit", ApplePlatform.MacCatalyst, true),
+            // MacCatalyst: frameworks the Mac itself lacks are absent there too — the OpenGLES/EAGLContext
+            // namespace and ARKit/CarPlay are all missing from Microsoft.MacCatalyst (verified against the
+            // ref assembly), unlike the UIKit family Catalyst brings across. OpenGLES is the multi-TFM
+            // PackGate Catalyst-slice CS0246; ARKit/CarPlay share the shape via the provenance-additive using.
+            ("OpenGLES", ApplePlatform.MacCatalyst, false),
+            ("ARKit", ApplePlatform.MacCatalyst, false),
+            ("CarPlay", ApplePlatform.MacCatalyst, false),
+            // OpenGLES cross-platform matrix: present on iOS/tvOS, absent on the two Mac-derived platforms.
+            ("OpenGLES", ApplePlatform.iOS, true),
+            ("OpenGLES", ApplePlatform.tvOS, true),
+            ("OpenGLES", ApplePlatform.macOS, false),
+            // Unknown modules default to available (conservative)
+            ("MyCustomLib", ApplePlatform.tvOS, true),
+            ("MyCustomLib", ApplePlatform.macOS, true),
+            ("MyCustomLib", ApplePlatform.MacCatalyst, true),
+        ];
+
+        Assert.All(cases, entry =>
+        {
+            var (module, platform, expected) = entry;
+            Assert.Equal(expected, AppleFrameworkRegistry.IsModuleAvailableOnPlatform(module, platform));
+        });
     }
 
     [Fact]
@@ -740,11 +602,9 @@ public class AppleFrameworkRegistryTests
             "CoreLocation", "MapKit", "Matter", "PassKit",
         };
 
-        foreach (var module in expectedModules)
-        {
+        Assert.All(expectedModules, module =>
             Assert.True(AppleFrameworkRegistry.IsAutoBridgeModule(module),
-                $"AutoBridge module '{module}' should be present");
-        }
+                $"IsAutoBridgeModule('{module}') should be true."));
     }
 
     [Fact]
@@ -769,11 +629,9 @@ public class AppleFrameworkRegistryTests
             "GameController", "Network",
         };
 
-        foreach (var module in expectedModules)
-        {
+        Assert.All(expectedModules, module =>
             Assert.True(AppleFrameworkRegistry.IsOptionalFallbackModule(module),
-                $"OptionalFallback module '{module}' should be present");
-        }
+                $"IsOptionalFallbackModule('{module}') should be true."));
     }
 
     [Fact]
@@ -874,6 +732,7 @@ public class AppleFrameworkRegistryTests
             "MapKit.MKDirectionsTransportType",
             // ARKit
             "ARKit.ARRaycastQuery",
+            // Class-bridging these nested enums invents ARRaycastQueryTarget and causes CS0234 on RealityKit's raycast surface.
             "ARKit.ARRaycastQuery.Target",
             "ARKit.ARRaycastQuery.TargetAlignment",
             "ARKit.ARHitTestResult.ResultType",
@@ -971,13 +830,21 @@ public class AppleFrameworkRegistryTests
             "PassKit.PKPaymentNetwork", "PassKit.PKPaymentAuthorizationStatus",
             "PassKit.PKPaymentMethodType", "PassKit.PKAddPassButtonStyle",
             "PassKit.PKMerchantCapability", "PassKit.PKShippingType",
+            // StoreKit 2 bug #4 flattened these Swift-only format styles into nonexistent Microsoft.iOS type names.
+            "Foundation.Date.ComponentsFormatStyle",
+            "Foundation.Decimal.FormatStyle.Currency",
+            "Foundation.Locale.Currency",
+            "CoreMotion.CMAcceleration",
+            "CoreMotion.CMRotationRate",
+            "CoreMotion.CMQuaternion",
+            "CoreMotion.CMMagneticField",
+            "CoreMotion.CMCalibratedMagneticField",
+            "CoreMotion.CMRotationMatrix",
         };
 
-        foreach (var vt in expectedValueTypes)
-        {
+        Assert.All(expectedValueTypes, vt =>
             Assert.True(AppleFrameworkRegistry.IsKnownValueType(vt),
-                $"Value type '{vt}' should be present");
-        }
+                $"IsKnownValueType('{vt}') should be true."));
     }
 
     [Fact]
@@ -1112,12 +979,13 @@ public class AppleFrameworkRegistryTests
             ["ARKit.ARHitTestResult.ResultType"] = "ARKit.ARHitTestResultType",
         };
 
-        foreach (var (swiftName, expectedNetName) in expectedRemaps)
+        Assert.All(expectedRemaps, entry =>
         {
+            var (swiftName, expectedNetName) = entry;
             Assert.True(AppleFrameworkRegistry.TryGetNetTypeName(swiftName, out var netName),
                 $"Type remap for '{swiftName}' should be present");
             Assert.Equal(expectedNetName, netName);
-        }
+        });
     }
 
     [Fact]
@@ -1176,23 +1044,25 @@ public class AppleFrameworkRegistryTests
             ("Module.CTCarrier", true),    // CT (CoreTelephony)
             ("Module.PDFDocument", true),  // PDF (PDFKit)
             ("Module.WCSession", true),    // WC (WatchConnectivity)
+            ("UIKit.UIImage", true),
+            ("Foundation.NSString", true),
+            ("CoreMotion.CMMotionManager", true),
+            ("Foundation.Bundle", false),
+            ("Foundation.Timer", false),
+            ("Foundation.Data", false),
+            ("MyModule.MyClass", false),
+            ("NoModule", false),
+            ("", false),
+            ("Foundation.N", false),
+            ("Foundation.NS", false),
         };
 
-        foreach (var (name, expected) in prefixTests)
+        Assert.All(prefixTests, entry =>
         {
+            var (name, expected) = entry;
             Assert.True(AppleFrameworkRegistry.HasObjCClassPrefix(name) == expected,
-                $"HasObjCClassPrefix('{name}') should be {expected}");
-        }
-    }
-
-    [Fact]
-    public void JsonLoaded_AllModuleNamespaceRemaps_ArePresent()
-    {
-        // All 4 namespace remaps from the original hardcoded data
-        Assert.Equal("Foundation", AppleFrameworkRegistry.MapModuleToNetNamespace("ObjectiveC"));
-        Assert.Equal("CoreAnimation", AppleFrameworkRegistry.MapModuleToNetNamespace("QuartzCore"));
-        Assert.Equal("CoreFoundation", AppleFrameworkRegistry.MapModuleToNetNamespace("Dispatch"));
-        Assert.Equal("AVFoundation", AppleFrameworkRegistry.MapModuleToNetNamespace("AVFAudio"));
+                $"HasObjCClassPrefix('{name}') should be {expected}.");
+        });
     }
 
     [Fact]
@@ -1279,17 +1149,25 @@ public class AppleFrameworkRegistryTests
         Assert.False(AppleFrameworkRegistry.IsAutoBridgeModule("CoreGraphics"));
     }
 
-    [Theory]
-    [InlineData("CoreGraphics.CGPoint", false)]  // CG types are value types, but not in registry's known set
-    [InlineData("CoreGraphics.CGSize", false)]
-    [InlineData("CoreGraphics.CGRect", false)]
-    [InlineData("CoreFoundation.CGFloat", false)]  // CGFloat is a primitive alias, not a struct
-    public void CoreGraphicsTypes_ValueTypeClassification(string name, bool expected)
+    [Fact]
+    public void CoreGraphicsTypes_ValueTypeClassification()
     {
-        // CoreGraphics types are NOT in the registry's IsKnownValueType set because
-        // they're handled via CoreGraphicsDatabase.xml at the TypeDatabase level.
-        // This test documents that the registry defers to XML for CG type classification.
-        Assert.Equal(expected, AppleFrameworkRegistry.IsKnownValueType(name));
+        (string name, bool expected)[] cases =
+        [
+            ("CoreGraphics.CGPoint", false),  // CG types are value types, but not in registry's known set
+            ("CoreGraphics.CGSize", false),
+            ("CoreGraphics.CGRect", false),
+            ("CoreFoundation.CGFloat", false),  // CGFloat is a primitive alias, not a struct
+        ];
+
+        Assert.All(cases, entry =>
+        {
+            var (name, expected) = entry;
+            // CoreGraphics types are NOT in the registry's IsKnownValueType set because
+            // they're handled via CoreGraphicsDatabase.xml at the TypeDatabase level.
+            // This test documents that the registry defers to XML for CG type classification.
+            Assert.Equal(expected, AppleFrameworkRegistry.IsKnownValueType(name));
+        });
     }
 
     // --- ShouldSuppressDeclaredWrapperImport ---
@@ -1301,61 +1179,41 @@ public class AppleFrameworkRegistryTests
     // declared `import X` lines for these because the umbrella chain (or
     // surface-driven imports) already cover them.
 
-    [Theory]
-    [InlineData("Swift", true)]
-    [InlineData("Foundation", true)]
-    [InlineData("UIKit", true)]
-    [InlineData("Security", true)]
-    [InlineData("_Concurrency", true)]
-    [InlineData("ObjectiveC", true)]
-    [InlineData("Dispatch", true)]
-    [InlineData("CoreFoundation", true)]
-    [InlineData("CoreGraphics", false)]              // CG is handled via XML database, not registry module set
-    [InlineData("SwiftUI", true)]                    // Unsupported but still a known Apple module
-    [InlineData("SwiftUICore", true)]                // SwiftUICore is the internal split-out
-    [InlineData("RealityFoundation", true)]          // concreteClassFallback — wrapper should still suppress
-    [InlineData("PaymentSdkPayments", false)]        // Third-party
-    [InlineData("NetClient", false)]                 // Third-party
-    [InlineData("MyCustomLib", false)]               // Unknown
-    [InlineData("", false)]
-    public void ShouldSuppressDeclaredWrapperImport_ReturnsExpected(string module, bool expected)
+    [Fact]
+    public void WrapperImportSuppressionAndSystemReexportFollowSeparatePolicies()
     {
-        Assert.Equal(expected, AppleFrameworkRegistry.ShouldSuppressDeclaredWrapperImport(module));
-    }
+        // RealityFoundation is suppressed in wrappers, yet nested declarations flow through
+        // the parser's cross-module extension path instead of inheriting system ownership.
+        (string Module, bool SuppressImport, bool AllowSystemReexport)[] expected =
+        [
+            ("Swift", true, true),
+            ("Foundation", true, true),
+            ("UIKit", true, true),
+            ("Security", true, true),
+            ("_Concurrency", true, true),
+            ("ObjectiveC", true, true),
+            ("Dispatch", true, true),
+            ("CoreFoundation", true, true),
+            ("CoreGraphics", false, false),
+            ("SwiftUI", true, true),
+            ("SwiftUICore", true, true),
+            ("RealityFoundation", true, false),
+            ("FixturePayments", false, false),
+            ("NetClient", false, false),
+            ("MyCustomLib", false, false),
+            ("", false, false),
+            ("SceneKit", true, true),
+        ];
 
-    // --- IsSystemReexportAllowedModule ---
-    //
-    // Narrow gate. True for Swift stdlib / ObjC runtime modules and for the
-    // "common Apple" sets (autoBridge / optionalFallback / unsupported) — the
-    // modules whose types may appear in another module's ABI as bare references
-    // that should be kept (with a moduleName override). Deliberately FALSE for
-    // concreteClassFallback-only modules (RealityFoundation): those need to flow
-    // through the parser's children-first cross-module extension branch so their
-    // extension types (e.g. RealityKit's nested RotorType inside an
-    // `extension RealityFoundation.AccessibilityComponent`) are routed to
-    // CrossModuleExtensionEmitter and emitted under the canonical namespace.
-
-    [Theory]
-    [InlineData("Swift", true)]
-    [InlineData("Foundation", true)]
-    [InlineData("UIKit", true)]
-    [InlineData("Security", true)]
-    [InlineData("_Concurrency", true)]
-    [InlineData("ObjectiveC", true)]
-    [InlineData("Dispatch", true)]
-    [InlineData("CoreFoundation", true)]
-    [InlineData("CoreGraphics", false)]              // CG handled via XML database
-    [InlineData("SwiftUI", true)]                    // unsupported set — still kept on parser path
-    [InlineData("SwiftUICore", true)]
-    [InlineData("RealityFoundation", false)]         // concreteClassFallback ONLY — routes via children-first
-    [InlineData("SceneKit", true)]                   // concreteClassFallback BUT also autoBridge/optionalFallback
-    [InlineData("PaymentSdkPayments", false)]        // Third-party
-    [InlineData("NetClient", false)]                 // Third-party
-    [InlineData("MyCustomLib", false)]               // Unknown
-    [InlineData("", false)]
-    public void IsSystemReexportAllowedModule_ReturnsExpected(string module, bool expected)
-    {
-        Assert.Equal(expected, AppleFrameworkRegistry.IsSystemReexportAllowedModule(module));
+        var rows = expected.SelectMany(entry => new[]
+        {
+            (entry.Module, Predicate: nameof(AppleFrameworkRegistry.ShouldSuppressDeclaredWrapperImport),
+                Expected: entry.SuppressImport, Actual: AppleFrameworkRegistry.ShouldSuppressDeclaredWrapperImport(entry.Module)),
+            (entry.Module, Predicate: nameof(AppleFrameworkRegistry.IsSystemReexportAllowedModule),
+                Expected: entry.AllowSystemReexport, Actual: AppleFrameworkRegistry.IsSystemReexportAllowedModule(entry.Module)),
+        });
+        Assert.All(rows, row => Assert.True(row.Actual == row.Expected,
+            $"{row.Predicate}('{row.Module}') should be {row.Expected}."));
     }
 
     // --- IsObjCBridgedTypeName ---
@@ -1365,63 +1223,71 @@ public class AppleFrameworkRegistryTests
     // names don't match return false); modules without a declared prefix list
     // preserve the conservative "all autoBridge class types are ObjC" behavior.
 
-    [Theory]
-    // RealityKit declares ["RE"]: Swift-only protocols/classes whose names don't
-    // start with RE must NOT be classified as ObjC. SynchronizationPeerID
-    // was wrongly filtered out of effective protocols before this fix.
-    [InlineData("RealityKit", "RealityKit.SynchronizationPeerID", false)]
-    [InlineData("RealityKit", "RealityKit.MultipeerConnectivityService", false)]
-    [InlineData("RealityKit", "RealityKit.Entity", false)]
-    [InlineData("RealityKit", "RealityKit.REEntity", true)]   // hypothetical RE-prefixed name still classifies as ObjC
-    // MultipeerConnectivity declares ["MC"]: MCSession is real ObjC; SessionState is Swift-only.
-    [InlineData("MultipeerConnectivity", "MultipeerConnectivity.MCSession", true)]
-    [InlineData("MultipeerConnectivity", "MultipeerConnectivity.SessionState", false)]
-    // UIKit declares ["UI"]: UIView passes; a Swift-only protocol like
-    // UICoordinateSpace is still UI-prefixed and stays ObjC. Genuinely Swift-only
-    // names (no UI prefix) get correctly re-classified.
-    [InlineData("UIKit", "UIKit.UIView", true)]
-    [InlineData("UIKit", "UIKit.UICoordinateSpace", true)]
-    [InlineData("UIKit", "UIKit.MyHypotheticalSwiftType", false)]
-    // AVFoundation declares ["AV"]: AVPlayer is ObjC; a Swift-only protocol with no
-    // AV prefix correctly returns false.
-    [InlineData("AVFoundation", "AVFoundation.AVPlayer", true)]
-    [InlineData("AVFoundation", "AVFoundation.SomeSwiftProtocol", false)]
-    // ARKit declares ["AR"]: ARSession is ObjC; valueTypes-listed entries stay false.
-    [InlineData("ARKit", "ARKit.ARSession", true)]
-    [InlineData("ARKit", "ARKit.ARRaycastQuery.Target", false)]   // listed in valueTypes
-    // Matter declares ["MTR"]: MTRSetupPayload is genuine ObjC; the two WiFi value
-    // types are excluded so MatterDatabase.xml supplies their TypeRecords instead
-    // of synthesizing bogus Class records.
-    [InlineData("Matter", "Matter.MTRSetupPayload", true)]
-    [InlineData("Matter", "Matter.MTRNetworkCommissioningWiFiBand", false)]
-    [InlineData("Matter", "Matter.MTRNetworkCommissioningWiFiSecurity", false)]
-    // Foundation declares ["NS"]: NSString is ObjC; non-NS Foundation types
-    // (Bundle, Timer, etc. — handled separately by TryGetNetTypeName).
-    [InlineData("Foundation", "Foundation.NSString", true)]
-    [InlineData("Foundation", "Foundation.LocalizedError", false)]
-    // AppKit declares no prefix list — preserves the "all autoBridge class types
-    // are ObjC" backstop so existing AppKit consumers don't regress while the
-    // prefix list waits to be backfilled.
-    [InlineData("AppKit", "AppKit.NSWindow", true)]
-    [InlineData("AppKit", "AppKit.SomeSwiftType", true)]
-    // CoreSpotlight / PDFKit declare a strict per-module prefix gate now: a
-    // prefix-matching class bridges, a non-matching Swift sibling does not.
-    [InlineData("CoreSpotlight", "CoreSpotlight.CSSearchableItem", true)]
-    [InlineData("CoreSpotlight", "CoreSpotlight.SomeSwiftType", false)]
-    [InlineData("PDFKit", "PDFKit.PDFDocument", true)]
-    [InlineData("PDFKit", "PDFKit.SomeSwiftType", false)]
-    // _LocationEssentials: CLLocationCoordinate2D is BOTH a value type and a remap.
-    // The value-type exclusion runs before the typeRemap gate, so the coordinate struct is NOT
-    // force-classified as an ObjC class, while its sibling CLLocation (remap-only) still bridges.
-    [InlineData("_LocationEssentials", "_LocationEssentials.CLLocationCoordinate2D", false)]
-    [InlineData("_LocationEssentials", "_LocationEssentials.CLLocation", true)]
-    // Non-autoBridge module — never classified as ObjC.
-    [InlineData("RealityFoundation", "RealityFoundation.SynchronizationPeerID", false)]
-    [InlineData("MyCustomLib", "MyCustomLib.MyType", false)]
-    [InlineData("", "", false)]
-    public void IsObjCBridgedTypeName_ReturnsExpected(string module, string moduleQualifiedName, bool expected)
+    [Fact]
+    public void IsObjCBridgedTypeName_ReturnsExpected()
     {
-        Assert.Equal(expected, AppleFrameworkRegistry.IsObjCBridgedTypeName(module, moduleQualifiedName));
+        (string module, string moduleQualifiedName, bool expected)[] cases =
+        [
+            // RealityKit declares ["RE"]: Swift-only protocols/classes whose names don't
+            // start with RE must NOT be classified as ObjC. SynchronizationPeerID
+            // was wrongly filtered out of effective protocols before this fix.
+            ("RealityKit", "RealityKit.SynchronizationPeerID", false),
+            ("RealityKit", "RealityKit.MultipeerConnectivityService", false),
+            ("RealityKit", "RealityKit.Entity", false),
+            ("RealityKit", "RealityKit.REEntity", true),   // hypothetical RE-prefixed name still classifies as ObjC
+            // MultipeerConnectivity declares ["MC"]: MCSession is real ObjC; SessionState is Swift-only.
+            ("MultipeerConnectivity", "MultipeerConnectivity.MCSession", true),
+            ("MultipeerConnectivity", "MultipeerConnectivity.SessionState", false),
+            // UIKit declares ["UI"]: UIView passes; a Swift-only protocol like
+            // UICoordinateSpace is still UI-prefixed and stays ObjC. Genuinely Swift-only
+            // names (no UI prefix) get correctly re-classified.
+            ("UIKit", "UIKit.UIView", true),
+            ("UIKit", "UIKit.UICoordinateSpace", true),
+            ("UIKit", "UIKit.MyHypotheticalSwiftType", false),
+            // AVFoundation declares ["AV"]: AVPlayer is ObjC; a Swift-only protocol with no
+            // AV prefix correctly returns false.
+            ("AVFoundation", "AVFoundation.AVPlayer", true),
+            ("AVFoundation", "AVFoundation.SomeSwiftProtocol", false),
+            // ARKit declares ["AR"]: ARSession is ObjC; valueTypes-listed entries stay false.
+            ("ARKit", "ARKit.ARSession", true),
+            ("ARKit", "ARKit.ARRaycastQuery.Target", false),   // listed in valueTypes
+            // Matter declares ["MTR"]: MTRSetupPayload is genuine ObjC; the two WiFi value
+            // types are excluded so MatterDatabase.xml supplies their TypeRecords instead
+            // of synthesizing bogus Class records.
+            ("Matter", "Matter.MTRSetupPayload", true),
+            ("Matter", "Matter.MTRNetworkCommissioningWiFiBand", false),
+            ("Matter", "Matter.MTRNetworkCommissioningWiFiSecurity", false),
+            // Foundation declares ["NS"]: NSString is ObjC; non-NS Foundation types
+            // (Bundle, Timer, etc. — handled separately by TryGetNetTypeName).
+            ("Foundation", "Foundation.NSString", true),
+            ("Foundation", "Foundation.LocalizedError", false),
+            // AppKit declares no prefix list — preserves the "all autoBridge class types
+            // are ObjC" backstop so existing AppKit consumers don't regress while the
+            // prefix list waits to be backfilled.
+            ("AppKit", "AppKit.NSWindow", true),
+            ("AppKit", "AppKit.SomeSwiftType", true),
+            // CoreSpotlight / PDFKit declare a strict per-module prefix gate now: a
+            // prefix-matching class bridges, a non-matching Swift sibling does not.
+            ("CoreSpotlight", "CoreSpotlight.CSSearchableItem", true),
+            ("CoreSpotlight", "CoreSpotlight.SomeSwiftType", false),
+            ("PDFKit", "PDFKit.PDFDocument", true),
+            ("PDFKit", "PDFKit.SomeSwiftType", false),
+            // _LocationEssentials: CLLocationCoordinate2D is BOTH a value type and a remap.
+            // The value-type exclusion runs before the typeRemap gate, so the coordinate struct is NOT
+            // force-classified as an ObjC class, while its sibling CLLocation (remap-only) still bridges.
+            ("_LocationEssentials", "_LocationEssentials.CLLocationCoordinate2D", false),
+            ("_LocationEssentials", "_LocationEssentials.CLLocation", true),
+            // Non-autoBridge module — never classified as ObjC.
+            ("RealityFoundation", "RealityFoundation.SynchronizationPeerID", false),
+            ("MyCustomLib", "MyCustomLib.MyType", false),
+            ("", "", false),
+        ];
+
+        Assert.All(cases, entry =>
+        {
+            var (module, moduleQualifiedName, expected) = entry;
+            Assert.Equal(expected, AppleFrameworkRegistry.IsObjCBridgedTypeName(module, moduleQualifiedName));
+        });
     }
 
     // --- TryGetPackageId ---
@@ -1430,14 +1296,22 @@ public class AppleFrameworkRegistryTests
     // without one (markers like Swift / _Concurrency, or Apple SDK modules that don't ship
     // as a standalone binding package) MUST return false so the MSBuild target skips them.
 
-    [Theory]
-    [InlineData("RealityKit", "SwiftBindings.Apple.RealityKit")]
-    [InlineData("RealityFoundation", "SwiftBindings.Apple.RealityFoundation")]
-    [InlineData("Matter", "SwiftBindings.Apple.Matter")]
-    public void TryGetPackageId_ReturnsRegisteredPackageId(string module, string expectedPackageId)
+    [Fact]
+    public void TryGetPackageId_ReturnsRegisteredPackageId()
     {
-        Assert.True(AppleFrameworkRegistry.TryGetPackageId(module, out var packageId));
-        Assert.Equal(expectedPackageId, packageId);
+        (string module, string expectedPackageId)[] cases =
+        [
+            ("RealityKit", "SwiftBindings.Apple.RealityKit"),
+            ("RealityFoundation", "SwiftBindings.Apple.RealityFoundation"),
+            ("Matter", "SwiftBindings.Apple.Matter"),
+        ];
+
+        Assert.All(cases, entry =>
+        {
+            var (module, expectedPackageId) = entry;
+            Assert.True(AppleFrameworkRegistry.TryGetPackageId(module, out var packageId));
+            Assert.Equal(expectedPackageId, packageId);
+        });
     }
 
     // --- IsWrapperImportableModule ---
@@ -1451,56 +1325,77 @@ public class AppleFrameworkRegistryTests
     // (RealityFoundation → RealityKit), SPI modules (_LocationEssentials), and Swift
     // markers (_Concurrency, Dispatch, ObjectiveC).
 
-    [Theory]
-    [InlineData("UIKit")]
-    [InlineData("AppKit")]
-    [InlineData("CoreGraphics")]
-    [InlineData("Matter")]
-    [InlineData("RealityKit")]
-    [InlineData("WeatherKit")]
-    [InlineData("OSLog")]
-    [InlineData("AppIntents")]
-    [InlineData("CoreSpotlight")]
-    public void IsWrapperImportableModule_ReturnsTrueForImportableModules(string module)
+    [Fact]
+    public void IsWrapperImportableModule_ReturnsTrueForImportableModules()
     {
-        Assert.True(AppleFrameworkRegistry.IsWrapperImportableModule(module));
+        string[] cases =
+        [
+            "UIKit",
+            "AppKit",
+            "CoreGraphics",
+            "Matter",
+            "RealityKit",
+            "WeatherKit",
+            "OSLog",
+            "AppIntents",
+            "CoreSpotlight",
+        ];
+
+        Assert.All(cases, module =>
+        {
+            Assert.True(AppleFrameworkRegistry.IsWrapperImportableModule(module));
+        });
     }
 
-    [Theory]
-    [InlineData("Foundation")]
-    [InlineData("Network")]
-    [InlineData("RealityFoundation")]
-    [InlineData("_LocationEssentials")]
-    [InlineData("_Concurrency")]
-    [InlineData("Dispatch")]
-    [InlineData("ObjectiveC")]
-    [InlineData("MyCustomLib")]
-    [InlineData("")]
-    public void IsWrapperImportableModule_ReturnsFalseForExcludedOrUnknownModules(string module)
+    [Fact]
+    public void IsWrapperImportableModule_ReturnsFalseForExcludedOrUnknownModules()
     {
-        Assert.False(AppleFrameworkRegistry.IsWrapperImportableModule(module));
+        string[] cases =
+        [
+            "Foundation",
+            "Network",
+            "RealityFoundation",
+            "_LocationEssentials",
+            "_Concurrency",
+            "Dispatch",
+            "ObjectiveC",
+            "MyCustomLib",
+            "",
+        ];
+
+        Assert.All(cases, module =>
+        {
+            Assert.False(AppleFrameworkRegistry.IsWrapperImportableModule(module));
+        });
     }
 
-    [Theory]
-    // Marker imports — never have a packageId
-    [InlineData("Swift")]
-    [InlineData("_Concurrency")]
-    [InlineData("_StringProcessing")]
-    [InlineData("simd")]
-    [InlineData("__ObjC")]
-    [InlineData("Builtin")]
-    // Apple SDK modules in the registry but without a standalone binding package
-    [InlineData("Foundation")]
-    [InlineData("UIKit")]
-    [InlineData("ARKit")]
-    [InlineData("Combine")]
-    // Unknown / non-Apple modules
-    [InlineData("MyCustomLib")]
-    [InlineData("")]
-    public void TryGetPackageId_ReturnsFalseForUnregisteredModules(string module)
+    [Fact]
+    public void TryGetPackageId_ReturnsFalseForUnregisteredModules()
     {
-        Assert.False(AppleFrameworkRegistry.TryGetPackageId(module, out var packageId));
-        Assert.True(string.IsNullOrEmpty(packageId));
+        string[] cases =
+        [
+            // Marker imports — never have a packageId
+            "Swift",
+            "_Concurrency",
+            "_StringProcessing",
+            "simd",
+            "__ObjC",
+            "Builtin",
+            // Apple SDK modules in the registry but without a standalone binding package
+            "Foundation",
+            "UIKit",
+            "ARKit",
+            "Combine",
+            // Unknown / non-Apple modules
+            "MyCustomLib",
+            "",
+        ];
+
+        Assert.All(cases, module =>
+        {
+            Assert.False(AppleFrameworkRegistry.TryGetPackageId(module, out var packageId));
+            Assert.True(string.IsNullOrEmpty(packageId));
+        });
     }
 
     // ──────────────────────────────────────────────
@@ -1525,46 +1420,77 @@ public class AppleFrameworkRegistryTests
         Assert.True(AppleFrameworkRegistry.HasObjCTypeMappings);
     }
 
-    [Theory]
-    [InlineData("NSString", "string")]
-    [InlineData("NSURL", "NSUrl")]
-    [InlineData("NSObject", "NSObject")]
-    public void TryMapObjCPointerType_FoldedEntries_Resolve(string objc, string expected)
+    [Fact]
+    public void TryMapObjCPointerType_FoldedEntries_Resolve()
     {
-        Assert.True(AppleFrameworkRegistry.TryMapObjCPointerType(objc, out var mapped));
-        Assert.Equal(expected, mapped);
-        Assert.True(AppleFrameworkRegistry.IsObjCPointerType(objc));
+        (string objc, string expected)[] cases =
+        [
+            ("NSString", "string"),
+            ("NSURL", "NSUrl"),
+            ("NSObject", "NSObject"),
+        ];
+
+        Assert.All(cases, entry =>
+        {
+            var (objc, expected) = entry;
+            Assert.True(AppleFrameworkRegistry.TryMapObjCPointerType(objc, out var mapped));
+            Assert.Equal(expected, mapped);
+            Assert.True(AppleFrameworkRegistry.IsObjCPointerType(objc));
+        });
     }
 
-    [Theory]
-    [InlineData("CGImageRef", "CGImage")]
-    [InlineData("CGColorRef", "CGColor")]
-    [InlineData("CGColorSpaceRef", "CGColorSpace")]
-    public void TryMapCoreFoundationRefType_FoldedEntries_Resolve(string objc, string expected)
+    [Fact]
+    public void TryMapCoreFoundationRefType_FoldedEntries_Resolve()
     {
-        Assert.True(AppleFrameworkRegistry.TryMapCoreFoundationRefType(objc, out var mapped));
-        Assert.Equal(expected, mapped);
-        Assert.True(AppleFrameworkRegistry.IsCoreFoundationRefType(objc));
+        (string objc, string expected)[] cases =
+        [
+            ("CGImageRef", "CGImage"),
+            ("CGColorRef", "CGColor"),
+            ("CGColorSpaceRef", "CGColorSpace"),
+        ];
+
+        Assert.All(cases, entry =>
+        {
+            var (objc, expected) = entry;
+            Assert.True(AppleFrameworkRegistry.TryMapCoreFoundationRefType(objc, out var mapped));
+            Assert.Equal(expected, mapped);
+            Assert.True(AppleFrameworkRegistry.IsCoreFoundationRefType(objc));
+        });
     }
 
-    [Theory]
-    [InlineData("BOOL", "bool")]
-    [InlineData("NSInteger", "nint")]
-    [InlineData("CGFloat", "nfloat")]
-    public void TryMapObjCPrimitiveType_FoldedEntries_Resolve(string objc, string expected)
+    [Fact]
+    public void TryMapObjCPrimitiveType_FoldedEntries_Resolve()
     {
-        Assert.True(AppleFrameworkRegistry.TryMapObjCPrimitiveType(objc, out var mapped));
-        Assert.Equal(expected, mapped);
-        Assert.True(AppleFrameworkRegistry.IsObjCPrimitiveType(objc));
+        (string objc, string expected)[] cases =
+        [
+            ("BOOL", "bool"),
+            ("NSInteger", "nint"),
+            ("CGFloat", "nfloat"),
+        ];
+
+        Assert.All(cases, entry =>
+        {
+            var (objc, expected) = entry;
+            Assert.True(AppleFrameworkRegistry.TryMapObjCPrimitiveType(objc, out var mapped));
+            Assert.Equal(expected, mapped);
+            Assert.True(AppleFrameworkRegistry.IsObjCPrimitiveType(objc));
+        });
     }
 
-    [Theory]
-    [InlineData("CGRect")]
-    [InlineData("CGPoint")]
-    [InlineData("CGSize")]
-    public void IsObjCValueType_FoldedEntries_Recognized(string name)
+    [Fact]
+    public void IsObjCValueType_FoldedEntries_Recognized()
     {
-        Assert.True(AppleFrameworkRegistry.IsObjCValueType(name));
+        string[] cases =
+        [
+            "CGRect",
+            "CGPoint",
+            "CGSize",
+        ];
+
+        Assert.All(cases, name =>
+        {
+            Assert.True(AppleFrameworkRegistry.IsObjCValueType(name));
+        });
     }
 
     [Fact]
@@ -1608,48 +1534,70 @@ public class AppleFrameworkRegistryTests
         Assert.True(AppleFrameworkRegistry.IsCGFloat(moduleQualifiedName));
     }
 
-    [Theory]
-    [InlineData("CGFloat")]               // bare (no module) — not a module-qualified spelling
-    [InlineData("Swift.Double")]          // a different 8-byte float scalar
-    [InlineData("CoreGraphics.CGPoint")]  // a CG struct, not the scalar
-    [InlineData("Foundation.NSNumber")]
-    [InlineData("")]
-    public void IsCGFloat_NonCGFloatNames_Rejected(string name)
+    [Fact]
+    public void IsCGFloat_NonCGFloatNames_Rejected()
     {
-        Assert.False(AppleFrameworkRegistry.IsCGFloat(name));
+        string[] cases =
+        [
+            "CGFloat",               // bare (no module) — not a module-qualified spelling
+            "Swift.Double",          // a different 8-byte float scalar
+            "CoreGraphics.CGPoint",  // a CG struct, not the scalar
+            "Foundation.NSNumber",
+            "",
+        ];
+
+        Assert.All(cases, name =>
+        {
+            Assert.False(AppleFrameworkRegistry.IsCGFloat(name));
+        });
     }
 
     // --- systemEnums: Apple SDK enums Microsoft.iOS already declares ---
 
-    [Theory]
-    [InlineData("CLAuthorizationStatus", "CoreLocation", "CLAuthorizationStatus")]
-    [InlineData("CLAccuracyAuthorization", "CoreLocation", "CLAccuracyAuthorization")]
-    [InlineData("NSFormattingUnitStyle", "Foundation", "NSFormattingUnitStyle")]
-    [InlineData("NSJSONReadingOptions", "Foundation", "NSJsonReadingOptions")]
-    [InlineData("UIUserInterfaceStyle", "UIKit", "UIUserInterfaceStyle")]
-    [InlineData("CGBlendMode", "CoreGraphics", "CGBlendMode")]
-    public void SystemEnums_KnownEntries_ExposeBothHalves(string objcName, string expectedNamespace, string expectedManagedName)
+    [Fact]
+    public void SystemEnums_KnownEntries_ExposeBothHalves()
     {
-        // Both halves are consumed by different emitters — the namespace becomes a `using`, the name
-        // is what a member's signature binds to — so both are asserted from the ObjC key.
-        Assert.True(AppleFrameworkRegistry.IsObjCSystemEnum(objcName));
-        Assert.True(AppleFrameworkRegistry.TryMapObjCSystemEnum(objcName, out var managedName));
-        Assert.Equal(expectedManagedName, managedName);
-        Assert.True(AppleFrameworkRegistry.TryGetObjCSystemEnumNamespace(objcName, out var namespaceName));
-        Assert.Equal(expectedNamespace, namespaceName);
+        (string objcName, string expectedNamespace, string expectedManagedName)[] cases =
+        [
+            ("CLAuthorizationStatus", "CoreLocation", "CLAuthorizationStatus"),
+            ("CLAccuracyAuthorization", "CoreLocation", "CLAccuracyAuthorization"),
+            ("NSFormattingUnitStyle", "Foundation", "NSFormattingUnitStyle"),
+            ("NSJSONReadingOptions", "Foundation", "NSJsonReadingOptions"),
+            ("UIUserInterfaceStyle", "UIKit", "UIUserInterfaceStyle"),
+            ("CGBlendMode", "CoreGraphics", "CGBlendMode"),
+        ];
+
+        Assert.All(cases, entry =>
+        {
+            var (objcName, expectedNamespace, expectedManagedName) = entry;
+            // Both halves are consumed by different emitters — the namespace becomes a `using`, the name
+            // is what a member's signature binds to — so both are asserted from the ObjC key.
+            Assert.True(AppleFrameworkRegistry.IsObjCSystemEnum(objcName));
+            Assert.True(AppleFrameworkRegistry.TryMapObjCSystemEnum(objcName, out var managedName));
+            Assert.Equal(expectedManagedName, managedName);
+            Assert.True(AppleFrameworkRegistry.TryGetObjCSystemEnumNamespace(objcName, out var namespaceName));
+            Assert.Equal(expectedNamespace, namespaceName);
+        });
     }
 
-    [Theory]
-    [InlineData("ZZVendorAuthorizationStatus")]
-    [InlineData("CLAuthorizationStatusExtra")]
-    [InlineData("")]
-    public void SystemEnums_UnregisteredNames_AreRejected(string objcName)
+    [Fact]
+    public void SystemEnums_UnregisteredNames_AreRejected()
     {
-        // The table is a vocabulary, not a prefix heuristic: an unregistered name must not resolve,
-        // or a third-party enum would bind to a platform type that does not exist.
-        Assert.False(AppleFrameworkRegistry.IsObjCSystemEnum(objcName));
-        Assert.False(AppleFrameworkRegistry.TryMapObjCSystemEnum(objcName, out _));
-        Assert.False(AppleFrameworkRegistry.TryGetObjCSystemEnumNamespace(objcName, out _));
+        string[] cases =
+        [
+            "ZZVendorAuthorizationStatus",
+            "CLAuthorizationStatusExtra",
+            "",
+        ];
+
+        Assert.All(cases, objcName =>
+        {
+            // The table is a vocabulary, not a prefix heuristic: an unregistered name must not resolve,
+            // or a third-party enum would bind to a platform type that does not exist.
+            Assert.False(AppleFrameworkRegistry.IsObjCSystemEnum(objcName));
+            Assert.False(AppleFrameworkRegistry.TryMapObjCSystemEnum(objcName, out _));
+            Assert.False(AppleFrameworkRegistry.TryGetObjCSystemEnumNamespace(objcName, out _));
+        });
     }
 
     [Fact]

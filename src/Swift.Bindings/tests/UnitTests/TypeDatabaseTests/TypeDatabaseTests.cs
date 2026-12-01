@@ -46,36 +46,23 @@ public class TypeDatabaseTests
         """;
 
         [Fact]
-        public void AddModuleDatabase_ModuleExists_Throws()
+        public void RegisterModule_PublishesItsLibraryPathAndRejectsDuplicateRegistration()
         {
-            var typeDatabase = new TypeDatabase();
-            var module = new ModuleTypeDatabase("MyModule", "/fake/path");
-            typeDatabase.AddModuleDatabase(module);
+            var db = new TypeDatabase();
+            const string moduleName = "MyModule";
+            Assert.False(db.IsModuleProcessed(moduleName));
+            Assert.False(db.IsModuleLoaded(moduleName));
+            var missing = Assert.Throws<Exception>(() => db.GetLibraryPath(moduleName));
+            Assert.Contains($"Module {moduleName} does not exist in the database.", missing.Message);
 
-            var ex = Assert.Throws<Exception>(() => typeDatabase.AddModuleDatabase(module));
-            Assert.Contains("already exists in the database", ex.Message);
-        }
+            var module = new ModuleTypeDatabase(moduleName, "/fake/path");
+            db.AddModuleDatabase(module);
+            Assert.True(db.IsModuleProcessed(moduleName));
+            Assert.True(db.IsModuleLoaded(moduleName));
+            Assert.Equal("/fake/path", db.GetLibraryPath(moduleName));
 
-        [Fact]
-        public void IsModuleProcessed_ReturnsTrue_WhenModuleExists()
-        {
-            var typeDatabase = new TypeDatabase();
-            var module = new ModuleTypeDatabase("MyModule", "/fake/path");
-            typeDatabase.AddModuleDatabase(module);
-
-            var result = typeDatabase.IsModuleProcessed("MyModule");
-
-            Assert.True(result);
-        }
-
-        [Fact]
-        public void IsModuleProcessed_ReturnsFalse_WhenModuleDoesNotExist()
-        {
-            var typeDatabase = new TypeDatabase();
-
-            var result = typeDatabase.IsModuleProcessed("NonExistentModule");
-
-            Assert.False(result);
+            var duplicate = Assert.Throws<Exception>(() => db.AddModuleDatabase(module));
+            Assert.Contains("already exists in the database", duplicate.Message);
         }
 
         [Fact]
@@ -183,27 +170,6 @@ public class TypeDatabaseTests
         }
 
         [Fact]
-        public void GetLibraryPath_ReturnsCorrectPath_WhenModuleExists()
-        {
-            var typeDatabase = new TypeDatabase();
-            var module = new ModuleTypeDatabase("TestModule", "/fake/path");
-            typeDatabase.AddModuleDatabase(module);
-
-            var path = typeDatabase.GetLibraryPath("TestModule");
-
-            Assert.Equal("/fake/path", path);
-        }
-
-        [Fact]
-        public void GetLibraryPath_Throws_WhenModuleDoesNotExist()
-        {
-            var typeDatabase = new TypeDatabase();
-
-            var ex = Assert.Throws<Exception>(() => typeDatabase.GetLibraryPath("NonExistentModule"));
-            Assert.Contains("Module NonExistentModule does not exist in the database.", ex.Message);
-        }
-
-        [Fact]
         public void TryGetTypeRecord_UsesModuleAlias_WhenAliasModuleProvided()
         {
             var typeDatabase = new TypeDatabase();
@@ -283,7 +249,7 @@ public class TypeDatabaseTests
         }
 
         [Fact]
-        public async Task LoadModuleDatabaseFromFile_ValidXml_LoadsModuleAndType()
+        public async Task LoadModuleDatabaseFromFile_LegacyXmlLoadsModuleAndDefaultsOmittedAttributes()
         {
             var filePath = Path.GetTempFileName();
             try
@@ -298,6 +264,10 @@ public class TypeDatabaseTests
                 Assert.True(typeDatabase.TryGetTypeRecord(swiftTypeName, out var record));
                 Assert.NotNull(record);
                 Assert.Equal("Widget", record!.CSharpTypeName.Name);
+                Assert.Equal(TypeRecordKind.Struct, record.Kind);
+                Assert.False(record.Flags.HasFlag(TypeRecordFlags.HasAssociatedTypes));
+                Assert.False(record.Flags.HasFlag(TypeRecordFlags.SimpleEnum));
+                Assert.Null(record.RawValueTypeName);
                 Assert.Equal("/tmp/TestModule.dylib", typeDatabase.GetLibraryPath("TestModule"));
             }
             finally
@@ -352,82 +322,56 @@ public class TypeDatabaseTests
         }
 
         [Fact]
-        public async Task LoadModuleDatabaseFromFile_KindClass_MapsToTypeRecordKindClass()
+        public async Task LoadModuleDatabaseFromFile_PreservesRecordKindsAndTheirFlags()
         {
-            var xml = """
-                <swifttypedatabase version="1.0" moduleName="UIKit" modulePath="/System/Library/Frameworks/UIKit.framework/UIKit">
+            const string xml = """
+                <swifttypedatabase version="1.0" moduleName="Shapes" modulePath="/fake/Shapes.dylib">
                   <entities>
-                    <entity managedNameSpace="UIKit" managedTypeName="UIImage">
-                      <typedeclaration kind="class" name="UIImage" module="UIKit" mangledName="$sSo7UIImageC" frozen="false" requiresMemoryManagement="true" objcBridged="true" />
+                    <entity managedNameSpace="Shapes" managedTypeName="Image">
+                      <typedeclaration kind="class" name="Image" module="Shapes" mangledName="" frozen="false" requiresMemoryManagement="true" objcBridged="true" />
+                    </entity>
+                    <entity managedNameSpace="Shapes" managedTypeName="Result">
+                      <typedeclaration kind="enum" name="Result" module="Shapes" mangledName="" frozen="true" requiresMemoryManagement="true" />
+                    </entity>
+                    <entity managedNameSpace="Shapes" managedTypeName="IConfigurable">
+                      <typedeclaration kind="protocol" name="Configurable" module="Shapes" mangledName="" frozen="false" requiresMemoryManagement="false" hasAssociatedTypes="true" />
+                    </entity>
+                    <entity managedNameSpace="Shapes" managedTypeName="Erased">
+                      <typedeclaration kind="existential" name="Erased" module="Shapes" mangledName="" frozen="true" requiresMemoryManagement="false" />
+                    </entity>
+                    <entity managedNameSpace="Shapes" managedTypeName="Color">
+                      <typedeclaration kind="enum" name="Color" module="Shapes" mangledName="" frozen="true" requiresMemoryManagement="false" simpleEnum="true" rawValueType="Int" />
                     </entity>
                   </entities>
                 </swifttypedatabase>
                 """;
-            var filePath = Path.GetTempFileName();
+            var path = Path.GetTempFileName();
             try
             {
-                await File.WriteAllTextAsync(filePath, xml);
-                var typeDatabase = new TypeDatabase();
-                await typeDatabase.LoadModuleDatabaseFromFile(filePath);
+                await File.WriteAllTextAsync(path, xml);
+                var db = new TypeDatabase();
+                await db.LoadModuleDatabaseFromFile(path);
 
-                var swiftTypeName = SwiftTypeName.FromModuleQualifiedName("UIKit.UIImage");
-                Assert.True(typeDatabase.TryGetTypeRecord(swiftTypeName, out var record));
-                Assert.Equal(TypeRecordKind.Class, record!.Kind);
-                Assert.True((record.Flags & TypeRecordFlags.ObjCBridged) != 0);
+                (string Name, TypeRecordKind Kind, TypeRecordFlags Flags, string RawType)[] expected =
+                [
+                    ("Image", TypeRecordKind.Class, TypeRecordFlags.ObjCBridged, null),
+                    ("Result", TypeRecordKind.Enum, TypeRecordFlags.None, null),
+                    ("Configurable", TypeRecordKind.Protocol, TypeRecordFlags.HasAssociatedTypes, null),
+                    ("Erased", TypeRecordKind.Existential, TypeRecordFlags.None, null),
+                    ("Color", TypeRecordKind.Enum, TypeRecordFlags.SimpleEnum, "Int"),
+                ];
+                Assert.All(expected, entry =>
+                {
+                    Assert.True(db.TryGetTypeRecord(SwiftTypeName.FromModuleQualifiedName($"Shapes.{entry.Name}"), out var record));
+                    Assert.Equal(entry.Kind, record!.Kind);
+                    if (entry.Flags != TypeRecordFlags.None)
+                        Assert.True(record.Flags.HasFlag(entry.Flags));
+                    Assert.Equal(entry.RawType, record.RawValueTypeName);
+                });
             }
             finally
             {
-                File.Delete(filePath);
-            }
-        }
-
-        [Fact]
-        public async Task LoadModuleDatabaseFromFile_KindEnum_MapsToTypeRecordKindEnum()
-        {
-            var xml = """
-                <swifttypedatabase version="1.0" moduleName="Swift" modulePath="/usr/lib/swift/libswiftCore.dylib">
-                  <entities>
-                    <entity managedNameSpace="Swift" managedTypeName="Result">
-                      <typedeclaration kind="enum" name="Result" module="Swift" mangledName="$ss6ResultO" frozen="true" requiresMemoryManagement="true" />
-                    </entity>
-                  </entities>
-                </swifttypedatabase>
-                """;
-            var filePath = Path.GetTempFileName();
-            try
-            {
-                await File.WriteAllTextAsync(filePath, xml);
-                var typeDatabase = new TypeDatabase();
-                await typeDatabase.LoadModuleDatabaseFromFile(filePath);
-
-                var swiftTypeName = SwiftTypeName.FromModuleQualifiedName("Swift.Result");
-                Assert.True(typeDatabase.TryGetTypeRecord(swiftTypeName, out var record));
-                Assert.Equal(TypeRecordKind.Enum, record!.Kind);
-            }
-            finally
-            {
-                File.Delete(filePath);
-            }
-        }
-
-        [Fact]
-        public async Task LoadModuleDatabaseFromFile_KindMissing_DefaultsToStruct()
-        {
-            // The ValidXmlDatabase fixture has no kind attribute — should default to Struct
-            var filePath = Path.GetTempFileName();
-            try
-            {
-                await File.WriteAllTextAsync(filePath, ValidXmlDatabase);
-                var typeDatabase = new TypeDatabase();
-                await typeDatabase.LoadModuleDatabaseFromFile(filePath);
-
-                var swiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Widget");
-                Assert.True(typeDatabase.TryGetTypeRecord(swiftTypeName, out var record));
-                Assert.Equal(TypeRecordKind.Struct, record!.Kind);
-            }
-            finally
-            {
-                File.Delete(filePath);
+                File.Delete(path);
             }
         }
 
@@ -488,125 +432,6 @@ public class TypeDatabaseTests
             Assert.True(typeDatabase.IsTypeRegistered(refTypeName));
             Assert.False(typeDatabase.IsTypeRegistered(
                 SwiftTypeName.FromModuleQualifiedName("MyLib.Widget")));
-        }
-
-        [Fact]
-        public void IsModuleLoaded_ReturnsTrueForLoadedModule()
-        {
-            var typeDatabase = new TypeDatabase();
-            var module = new ModuleTypeDatabase("Foundation", "/fake/path");
-            typeDatabase.AddModuleDatabase(module);
-
-            Assert.True(typeDatabase.IsModuleLoaded("Foundation"));
-        }
-
-        [Fact]
-        public void IsModuleLoaded_ReturnsFalseForUnknownModule()
-        {
-            var typeDatabase = new TypeDatabase();
-
-            Assert.False(typeDatabase.IsModuleLoaded("Nonexistent"));
-        }
-
-        [Fact]
-        public async Task LoadModuleDatabaseFromFile_KindProtocol_MapsToTypeRecordKindProtocol()
-        {
-            var xml = """
-                <swifttypedatabase version="1.0" moduleName="MyLib" modulePath="/fake/MyLib.dylib">
-                  <entities>
-                    <entity managedNameSpace="MyLib" managedTypeName="IConfigurable">
-                      <typedeclaration kind="protocol" name="Configurable" module="MyLib" mangledName="$s5MyLib12ConfigurableP" frozen="false" requiresMemoryManagement="false" hasAssociatedTypes="true" />
-                    </entity>
-                  </entities>
-                </swifttypedatabase>
-                """;
-            var filePath = Path.GetTempFileName();
-            try
-            {
-                await File.WriteAllTextAsync(filePath, xml);
-                var typeDatabase = new TypeDatabase();
-                await typeDatabase.LoadModuleDatabaseFromFile(filePath);
-
-                var swiftTypeName = SwiftTypeName.FromModuleQualifiedName("MyLib.Configurable");
-                Assert.True(typeDatabase.TryGetTypeRecord(swiftTypeName, out var record));
-                Assert.Equal(TypeRecordKind.Protocol, record!.Kind);
-                Assert.True((record.Flags & TypeRecordFlags.HasAssociatedTypes) != 0);
-            }
-            finally { File.Delete(filePath); }
-        }
-
-        [Fact]
-        public async Task LoadModuleDatabaseFromFile_KindExistential_MapsToTypeRecordKindExistential()
-        {
-            var xml = """
-                <swifttypedatabase version="1.0" moduleName="MyLib" modulePath="/fake/MyLib.dylib">
-                  <entities>
-                    <entity managedNameSpace="MyLib" managedTypeName="AnyHashable">
-                      <typedeclaration kind="existential" name="AnyHashable" module="MyLib" mangledName="" frozen="true" requiresMemoryManagement="false" />
-                    </entity>
-                  </entities>
-                </swifttypedatabase>
-                """;
-            var filePath = Path.GetTempFileName();
-            try
-            {
-                await File.WriteAllTextAsync(filePath, xml);
-                var typeDatabase = new TypeDatabase();
-                await typeDatabase.LoadModuleDatabaseFromFile(filePath);
-
-                var swiftTypeName = SwiftTypeName.FromModuleQualifiedName("MyLib.AnyHashable");
-                Assert.True(typeDatabase.TryGetTypeRecord(swiftTypeName, out var record));
-                Assert.Equal(TypeRecordKind.Existential, record!.Kind);
-            }
-            finally { File.Delete(filePath); }
-        }
-
-        [Fact]
-        public async Task LoadModuleDatabaseFromFile_SimpleEnumFlag_ParsesCorrectly()
-        {
-            var xml = """
-                <swifttypedatabase version="1.0" moduleName="MyLib" modulePath="/fake/MyLib.dylib">
-                  <entities>
-                    <entity managedNameSpace="MyLib" managedTypeName="Color">
-                      <typedeclaration kind="enum" name="Color" module="MyLib" mangledName="" frozen="true" requiresMemoryManagement="false" simpleEnum="true" rawValueType="Int" />
-                    </entity>
-                  </entities>
-                </swifttypedatabase>
-                """;
-            var filePath = Path.GetTempFileName();
-            try
-            {
-                await File.WriteAllTextAsync(filePath, xml);
-                var typeDatabase = new TypeDatabase();
-                await typeDatabase.LoadModuleDatabaseFromFile(filePath);
-
-                var swiftTypeName = SwiftTypeName.FromModuleQualifiedName("MyLib.Color");
-                Assert.True(typeDatabase.TryGetTypeRecord(swiftTypeName, out var record));
-                Assert.Equal(TypeRecordKind.Enum, record!.Kind);
-                Assert.True((record.Flags & TypeRecordFlags.SimpleEnum) != 0);
-                Assert.Equal("Int", record.RawValueTypeName);
-            }
-            finally { File.Delete(filePath); }
-        }
-
-        [Fact]
-        public async Task LoadModuleDatabaseFromFile_MissingOptionalFlags_DefaultsCorrectly()
-        {
-            // Existing databases don't have hasAssociatedTypes/simpleEnum/rawValueType — should default gracefully
-            var filePath = Path.GetTempFileName();
-            try
-            {
-                await File.WriteAllTextAsync(filePath, ValidXmlDatabase);
-                var typeDatabase = new TypeDatabase();
-                await typeDatabase.LoadModuleDatabaseFromFile(filePath);
-
-                var swiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Widget");
-                Assert.True(typeDatabase.TryGetTypeRecord(swiftTypeName, out var record));
-                Assert.False((record!.Flags & TypeRecordFlags.HasAssociatedTypes) != 0);
-                Assert.False((record.Flags & TypeRecordFlags.SimpleEnum) != 0);
-                Assert.Null(record.RawValueTypeName);
-            }
-            finally { File.Delete(filePath); }
         }
 
         [Fact]
@@ -686,100 +511,37 @@ public class TypeDatabaseTests
             Assert.Equal(expectedInlineSize, record.InlineSize);
         }
 
-        /// <summary>
-        /// Every SwiftUI value type the seed database describes is declared <c>@frozen</c> by
-        /// SwiftUICore, so Swift passes it DIRECTLY rather than behind a pointer. The marshaller
-        /// keys that decision entirely off this flag: describing one as non-frozen makes every
-        /// binding that takes it as a parameter hand Swift the address of the payload buffer
-        /// where it expects the value itself, which faults inside SwiftUI on first use.
-        /// </summary>
-        [Theory]
-        [InlineData("SwiftUI.Color")]
-        [InlineData("SwiftUI.Font")]
-        [InlineData("SwiftUI.EdgeInsets")]
-        [InlineData("SwiftUI.Animation")]
-        [InlineData("SwiftUI.Image")]
-        [InlineData("SwiftUI.Text")]
-        [InlineData("SwiftUI.AnyView")]
-        [InlineData("SwiftUI.Binding")]
-        public async Task SwiftUIDatabase_ValueTypes_AreDeclaredFrozen(string typeName)
-        {
-            var typeDatabase = new TypeDatabase();
-            var dbPath = Path.Combine(TestDbDirectory, "SwiftUIDatabase.xml");
-            await typeDatabase.LoadModuleDatabaseFromFile(dbPath);
-
-            var swiftTypeName = SwiftTypeName.FromModuleQualifiedName(typeName);
-            Assert.True(typeDatabase.TryGetTypeRecord(swiftTypeName, out var record),
-                $"Type {typeName} should be found in the SwiftUI database");
-            Assert.Equal(TypeRecordKind.Struct, record!.Kind);
-            Assert.True(record.Flags.HasFlag(TypeRecordFlags.Frozen),
-                $"{typeName} is @frozen in SwiftUICore; declaring it resilient passes it indirectly");
-            Assert.True(record.Flags.HasFlag(TypeRecordFlags.RequiresMemoryManagement));
-        }
-
-        /// <summary>
-        /// The single-word SwiftUI value types are each one 8-byte reference to a refcounted
-        /// box, so their layout is expressible and is stated: <c>p8</c> lowers to one
-        /// general-purpose register, matching how Swift passes them.
-        /// </summary>
-        [Theory]
-        [InlineData("SwiftUI.Color")]
-        [InlineData("SwiftUI.Font")]
-        [InlineData("SwiftUI.Animation")]
-        [InlineData("SwiftUI.Image")]
-        [InlineData("SwiftUI.AnyView")]
-        public async Task SwiftUIDatabase_SingleWordValueTypes_CarrySingleReferenceLayout(string typeName)
-        {
-            var typeDatabase = new TypeDatabase();
-            var dbPath = Path.Combine(TestDbDirectory, "SwiftUIDatabase.xml");
-            await typeDatabase.LoadModuleDatabaseFromFile(dbPath);
-
-            Assert.True(typeDatabase.TryGetTypeRecord(
-                SwiftTypeName.FromModuleQualifiedName(typeName), out var record));
-            Assert.Equal(8, record!.InlineSize);
-            Assert.Equal("p8", record.AbiFieldLayout);
-        }
-
-        /// <summary>
-        /// <c>EdgeInsets</c> is four CGFloats. Its layout IS expressible, so it is stated —
-        /// and the float-field flag keeps instance members on the @_cdecl path, where the
-        /// GPR/FPR split cannot diverge between Swift and a .NET CallConvSwift stub.
-        /// </summary>
         [Fact]
-        public async Task SwiftUIDatabase_EdgeInsets_IsFourFloatFields()
+        public async Task SwiftUIDatabase_PreservesEachFrozenValueTypesRegisterLayout()
         {
-            var typeDatabase = new TypeDatabase();
-            var dbPath = Path.Combine(TestDbDirectory, "SwiftUIDatabase.xml");
-            await typeDatabase.LoadModuleDatabaseFromFile(dbPath);
+            var db = new TypeDatabase();
+            await db.LoadModuleDatabaseFromFile(Path.Combine(TestDbDirectory, "SwiftUIDatabase.xml"));
 
-            Assert.True(typeDatabase.TryGetTypeRecord(
-                SwiftTypeName.FromModuleQualifiedName("SwiftUI.EdgeInsets"), out var record));
-            Assert.Equal(32, record!.InlineSize);
-            Assert.Equal("f8,f8,f8,f8", record.AbiFieldLayout);
-            Assert.True(record.Flags.HasFlag(TypeRecordFlags.HasFloatFields));
-        }
-
-        /// <summary>
-        /// <c>Text</c> is a multi-payload storage enum plus an array, and <c>Binding</c> stores
-        /// its wrapped value inline so its size follows the generic argument. Neither shape can
-        /// be reproduced by the flattened per-field layout string, so neither states one —
-        /// thunk lowering then declines and routes the call through the @_cdecl wrapper, whose
-        /// C-ABI call is correct by construction. Stating a guessed layout here would place the
-        /// fields in the wrong registers with no compile error to catch it.
-        /// </summary>
-        [Theory]
-        [InlineData("SwiftUI.Text")]
-        [InlineData("SwiftUI.Binding")]
-        public async Task SwiftUIDatabase_CompositeValueTypes_StateNoFieldLayout(string typeName)
-        {
-            var typeDatabase = new TypeDatabase();
-            var dbPath = Path.Combine(TestDbDirectory, "SwiftUIDatabase.xml");
-            await typeDatabase.LoadModuleDatabaseFromFile(dbPath);
-
-            Assert.True(typeDatabase.TryGetTypeRecord(
-                SwiftTypeName.FromModuleQualifiedName(typeName), out var record));
-            Assert.True(string.IsNullOrEmpty(record!.AbiFieldLayout),
-                $"{typeName} has no expressible flattened field layout; stating one mis-places its fields");
+            // SwiftUICore declares these types frozen, so their values pass directly. An unknown
+            // composite layout must remain unspecified so lowering can select the C wrapper.
+            (string Name, int? Size, string Layout)[] expected =
+            [
+                ("Color", 8, "p8"),
+                ("Font", 8, "p8"),
+                ("Animation", 8, "p8"),
+                ("Image", 8, "p8"),
+                ("AnyView", 8, "p8"),
+                ("EdgeInsets", 32, "f8,f8,f8,f8"),
+                ("Text", null, null),
+                ("Binding", null, null),
+            ];
+            Assert.All(expected, entry =>
+            {
+                Assert.True(db.TryGetTypeRecord(SwiftTypeName.FromModuleQualifiedName($"SwiftUI.{entry.Name}"), out var record));
+                Assert.Equal(TypeRecordKind.Struct, record!.Kind);
+                Assert.True(record.Flags.HasFlag(TypeRecordFlags.Frozen));
+                Assert.True(record.Flags.HasFlag(TypeRecordFlags.RequiresMemoryManagement));
+                Assert.Equal(entry.Layout, string.IsNullOrEmpty(record.AbiFieldLayout) ? null : record.AbiFieldLayout);
+                if (entry.Size is int size)
+                    Assert.Equal(size, record.InlineSize);
+                if (entry.Name == "EdgeInsets")
+                    Assert.True(record.Flags.HasFlag(TypeRecordFlags.HasFloatFields));
+            });
         }
 
         [Fact]
@@ -1094,76 +856,27 @@ public class TypeDatabaseTests
             }
         }
 
-        [Fact]
-        public void GetBuiltInDatabases_NullPlatform_IncludesAllOptionalDatabases()
-        {
-            var databases = BindingsGenerator.GetBuiltInDatabases(platform: null);
-            Assert.Contains("HealthKitDatabase.xml", databases);
-            Assert.Contains("UIKitDatabase.xml", databases);
-            Assert.Contains("AppKitDatabase.xml", databases);
-        }
-
         [Theory]
-        [InlineData(ApplePlatform.iOS)]
-        [InlineData(ApplePlatform.tvOS)]
-        public void GetBuiltInDatabases_MobilePlatforms_IncludeHealthKitAndUIKit_ExcludeAppKit(ApplePlatform platform)
+        [InlineData(null, true, true)]
+        [InlineData(ApplePlatform.iOS, true, false)]
+        [InlineData(ApplePlatform.tvOS, true, false)]
+        [InlineData(ApplePlatform.macOS, false, true)]
+        [InlineData(ApplePlatform.MacCatalyst, true, true)]
+        public void BuiltInDatabases_IncludeLayoutDatabasesAndSelectPlatformSpecificDatabases(
+            ApplePlatform? platform, bool mobileDatabases, bool appKit)
         {
             var databases = BindingsGenerator.GetBuiltInDatabases(platform);
-            Assert.Contains("HealthKitDatabase.xml", databases);
-            Assert.Contains("UIKitDatabase.xml", databases);
-            Assert.DoesNotContain("AppKitDatabase.xml", databases);
-        }
-
-        [Fact]
-        public void GetBuiltInDatabases_macOS_ExcludesHealthKitAndUIKit_IncludesAppKit()
-        {
-            var databases = BindingsGenerator.GetBuiltInDatabases(ApplePlatform.macOS);
-            Assert.DoesNotContain("HealthKitDatabase.xml", databases);
-            Assert.DoesNotContain("UIKitDatabase.xml", databases);
-            Assert.Contains("AppKitDatabase.xml", databases);
-        }
-
-        [Fact]
-        public void GetBuiltInDatabases_MacCatalyst_IncludesHealthKitUIKitAndAppKit()
-        {
-            var databases = BindingsGenerator.GetBuiltInDatabases(ApplePlatform.MacCatalyst);
-            Assert.Contains("HealthKitDatabase.xml", databases);
-            Assert.Contains("UIKitDatabase.xml", databases);
-            Assert.Contains("AppKitDatabase.xml", databases);
-        }
-
-        [Theory]
-        [InlineData(ApplePlatform.iOS)]
-        [InlineData(ApplePlatform.tvOS)]
-        [InlineData(ApplePlatform.macOS)]
-        [InlineData(ApplePlatform.MacCatalyst)]
-        public void GetBuiltInDatabases_AllPlatforms_IncludeSimdDatabase(ApplePlatform platform)
-        {
-            // simd types (simd_float4x4, simd_float3) are surfaced by ARKit, RoomPlan,
-            // CoreMotion, SceneKit and other frameworks across every Apple platform.
-            // Omitting the database causes the generator to skip transform properties
-            // because simd_float4x4 has no TypeRecord at member emission time.
-            var databases = BindingsGenerator.GetBuiltInDatabases(platform);
+            Assert.Equal(mobileDatabases, databases.Contains("HealthKitDatabase.xml"));
+            Assert.Equal(mobileDatabases, databases.Contains("UIKitDatabase.xml"));
+            Assert.Equal(appKit, databases.Contains("AppKitDatabase.xml"));
             Assert.Contains("SimdDatabase.xml", databases);
-        }
-
-        [Theory]
-        [InlineData(ApplePlatform.iOS)]
-        [InlineData(ApplePlatform.tvOS)]
-        [InlineData(ApplePlatform.macOS)]
-        [InlineData(ApplePlatform.MacCatalyst)]
-        public void GetBuiltInDatabases_AllPlatforms_IncludeMatterDatabase(ApplePlatform platform)
-        {
-            // Matter (pure-ObjC Apple framework) is referenced by MatterSupport (Swift) on
-            // every Apple platform that ships MatterSupport. Without this database the
-            // generator degrades MatterSupport.MatterAddDeviceRequest.setupPayload and
-            // WiFiScanResult.security/.band to AnyType.
-            var databases = BindingsGenerator.GetBuiltInDatabases(platform);
             Assert.Contains("MatterDatabase.xml", databases);
         }
 
-        [Fact]
-        public void AddModuleDatabase_CrossModuleRecord_RoutesToOwningForeignModule()
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void AddModuleDatabase_CrossModuleRecord_RoutesInEitherLoadOrder(bool ownerFirst)
         {
             // Dependency-chain scenario: package A declares ForeignType in module A. Package B
             // declares `extension A.ForeignType { struct Nested {} }` and serializes the mirror
@@ -1173,7 +886,6 @@ public class TypeDatabaseTests
             // SwiftTypeName.Module) can find it.
             var typeDatabase = new TypeDatabase();
             var moduleA = new ModuleTypeDatabase("A", "/fake/A.dylib");
-            typeDatabase.AddModuleDatabase(moduleA);
 
             var moduleB = new ModuleTypeDatabase("B", "/fake/B.dylib");
             var nestedTypeName = SwiftTypeName.FromModuleQualifiedName("A.ForeignType.Nested");
@@ -1186,45 +898,26 @@ public class TypeDatabaseTests
                 Kind = TypeRecordKind.Struct,
             };
             moduleB.RegisterType(nestedTypeName, nestedRecord);
-            typeDatabase.AddModuleDatabase(moduleB);
-
-            Assert.True(typeDatabase.TryGetTypeRecord(nestedTypeName, out var resolved));
-            Assert.Same(nestedRecord, resolved);
-        }
-
-        [Fact]
-        public void AddModuleDatabase_CrossModuleRecord_QueuesUntilForeignModuleLoads()
-        {
-            // Load ordering may put the cross-module extender (B) before its foreign target (A).
-            // The record must be queued and drained into A's database when A is eventually
-            // loaded — otherwise the consumer sees A loaded but cannot find Nested.
-            var typeDatabase = new TypeDatabase();
-
-            var moduleB = new ModuleTypeDatabase("B", "/fake/B.dylib");
-            var nestedTypeName = SwiftTypeName.FromModuleQualifiedName("A.ForeignType.Nested");
-            var nestedRecord = new TypeRecord
+            if (ownerFirst)
             {
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("BindingsGeneration.Tests", "Nested"),
-                SwiftTypeName = nestedTypeName,
-                MetadataAccessor = "mangledAccessor",
-                Flags = TypeRecordFlags.Frozen,
-                Kind = TypeRecordKind.Struct,
-            };
-            moduleB.RegisterType(nestedTypeName, nestedRecord);
-            typeDatabase.AddModuleDatabase(moduleB);
+                typeDatabase.AddModuleDatabase(moduleA);
+                typeDatabase.AddModuleDatabase(moduleB);
+            }
+            else
+            {
+                typeDatabase.AddModuleDatabase(moduleB);
+                Assert.False(typeDatabase.TryGetTypeRecord(nestedTypeName, out _));
+                typeDatabase.AddModuleDatabase(moduleA);
+            }
 
-            // A is not loaded yet — lookup must miss (no Apple-supplement fallback for "A").
-            Assert.False(typeDatabase.TryGetTypeRecord(nestedTypeName, out _));
-
-            // Now load A. The queued cross-module record drains into A's DB and the lookup hits.
-            var moduleA = new ModuleTypeDatabase("A", "/fake/A.dylib");
-            typeDatabase.AddModuleDatabase(moduleA);
             Assert.True(typeDatabase.TryGetTypeRecord(nestedTypeName, out var resolved));
             Assert.Same(nestedRecord, resolved);
         }
 
-        [Fact]
-        public void AddModuleDatabase_CrossModuleRecord_DoesNotOverwriteExistingForeignRecord()
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void AddModuleDatabase_CrossModuleRecord_PreservesCanonicalRecordInEitherLoadOrder(bool ownerFirst)
         {
             // Regression: a consumer that declares `extension UInt8: SomeProtocol {}` emits a
             // parser-side product record for Swift.UInt8 into its own database (with the consumer's
@@ -1244,7 +937,6 @@ public class TypeDatabaseTests
                 Kind = TypeRecordKind.Struct,
             };
             moduleA.RegisterType(sharedTypeName, canonicalRecord);
-            typeDatabase.AddModuleDatabase(moduleA);
 
             var moduleB = new ModuleTypeDatabase("B", "/fake/B.dylib");
             var consumerBogusRecord = new TypeRecord
@@ -1256,52 +948,25 @@ public class TypeDatabaseTests
                 Kind = TypeRecordKind.Struct,
             };
             moduleB.RegisterType(sharedTypeName, consumerBogusRecord);
-            typeDatabase.AddModuleDatabase(moduleB);
+            if (ownerFirst)
+            {
+                typeDatabase.AddModuleDatabase(moduleA);
+                typeDatabase.AddModuleDatabase(moduleB);
+            }
+            else
+            {
+                typeDatabase.AddModuleDatabase(moduleB);
+                typeDatabase.AddModuleDatabase(moduleA);
+            }
 
             Assert.True(typeDatabase.TryGetTypeRecord(sharedTypeName, out var resolved));
             Assert.Same(canonicalRecord, resolved);
         }
 
-        [Fact]
-        public void AddModuleDatabase_QueuedRecord_DoesNotOverwriteExistingForeignRecord()
-        {
-            // Reverse-order variant of the regression: consumer B (with the bogus parser-side
-            // product record) loads before foreign A. The record is queued under "A". When A
-            // is loaded next, A's own canonical record is already registered before the drain
-            // runs — the drain must skip the queued duplicate, not clobber the canonical entry.
-            var typeDatabase = new TypeDatabase();
-
-            var moduleB = new ModuleTypeDatabase("B", "/fake/B.dylib");
-            var sharedTypeName = SwiftTypeName.FromModuleQualifiedName("A.SharedType");
-            var consumerBogusRecord = new TypeRecord
-            {
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("A", "SharedType"),
-                SwiftTypeName = sharedTypeName,
-                MetadataAccessor = "consumerAccessor",
-                Flags = TypeRecordFlags.Frozen,
-                Kind = TypeRecordKind.Struct,
-            };
-            moduleB.RegisterType(sharedTypeName, consumerBogusRecord);
-            typeDatabase.AddModuleDatabase(moduleB);
-
-            var moduleA = new ModuleTypeDatabase("A", "/fake/A.dylib");
-            var canonicalRecord = new TypeRecord
-            {
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("Canonical.Namespace", "SharedType"),
-                SwiftTypeName = sharedTypeName,
-                MetadataAccessor = "canonicalAccessor",
-                Flags = TypeRecordFlags.Frozen,
-                Kind = TypeRecordKind.Struct,
-            };
-            moduleA.RegisterType(sharedTypeName, canonicalRecord);
-            typeDatabase.AddModuleDatabase(moduleA);
-
-            Assert.True(typeDatabase.TryGetTypeRecord(sharedTypeName, out var resolved));
-            Assert.Same(canonicalRecord, resolved);
-        }
-
-        [Fact]
-        public void AddModuleDatabase_CrossModuleRecord_MergesAdditiveProtocolConformances()
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void AddModuleDatabase_CrossModuleRecord_MergesConformancesInEitherLoadOrder(bool ownerFirst)
         {
             // Regression: a third-party module `Ext` declares
             // `extension UInt8: NeedsByte` and emits a parser-side product Swift.UInt8 record
@@ -1323,7 +988,6 @@ public class TypeDatabaseTests
                 ProtocolConformances = new[] { existingConformance },
             };
             swiftModule.RegisterType(uint8Name, canonicalRecord);
-            typeDatabase.AddModuleDatabase(swiftModule);
 
             var extModule = new ModuleTypeDatabase("Ext", "/fake/Ext.dylib");
             var additiveConformance = SwiftTypeName.FromModuleQualifiedName("Ext.NeedsByte");
@@ -1337,55 +1001,22 @@ public class TypeDatabaseTests
                 ProtocolConformances = new[] { additiveConformance },
             };
             extModule.RegisterType(uint8Name, extProductRecord);
-            typeDatabase.AddModuleDatabase(extModule);
+            if (ownerFirst)
+            {
+                typeDatabase.AddModuleDatabase(swiftModule);
+                typeDatabase.AddModuleDatabase(extModule);
+            }
+            else
+            {
+                typeDatabase.AddModuleDatabase(extModule);
+                typeDatabase.AddModuleDatabase(swiftModule);
+            }
 
             Assert.True(typeDatabase.TryGetTypeRecord(uint8Name, out var resolved));
             // Identity fields stay canonical — System.Byte, not Swift.UInt8.
             Assert.Equal("byte", resolved.CSharpTypeName.FullyQualifiedName);
             Assert.Equal("canonicalAccessor", resolved.MetadataAccessor);
             // Both conformances visible to the CSM filter.
-            Assert.NotNull(resolved.ProtocolConformances);
-            Assert.Contains(resolved.ProtocolConformances!, n => n.ModuleQualifiedName == "Swift.Numeric");
-            Assert.Contains(resolved.ProtocolConformances!, n => n.ModuleQualifiedName == "Ext.NeedsByte");
-        }
-
-        [Fact]
-        public void AddModuleDatabase_QueuedRecord_MergesAdditiveProtocolConformances()
-        {
-            // Reverse-load-order variant: Ext loads before Swift. The Ext product is queued.
-            // When Swift loads, the drain finds the canonical record already present and must
-            // merge the queued additive conformance instead of dropping it.
-            var typeDatabase = new TypeDatabase();
-            var uint8Name = SwiftTypeName.FromModuleQualifiedName("Swift.UInt8");
-            var additiveConformance = SwiftTypeName.FromModuleQualifiedName("Ext.NeedsByte");
-
-            var extModule = new ModuleTypeDatabase("Ext", "/fake/Ext.dylib");
-            extModule.RegisterType(uint8Name, new TypeRecord
-            {
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("Swift", "UInt8"),
-                SwiftTypeName = uint8Name,
-                MetadataAccessor = "extAccessor",
-                Flags = TypeRecordFlags.Frozen,
-                Kind = TypeRecordKind.Struct,
-                ProtocolConformances = new[] { additiveConformance },
-            });
-            typeDatabase.AddModuleDatabase(extModule);
-
-            var swiftModule = new ModuleTypeDatabase("Swift", "/fake/Swift.dylib");
-            var existingConformance = SwiftTypeName.FromModuleQualifiedName("Swift.Numeric");
-            swiftModule.RegisterType(uint8Name, new TypeRecord
-            {
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("System", "Byte"),
-                SwiftTypeName = uint8Name,
-                MetadataAccessor = "canonicalAccessor",
-                Flags = TypeRecordFlags.Frozen,
-                Kind = TypeRecordKind.Struct,
-                ProtocolConformances = new[] { existingConformance },
-            });
-            typeDatabase.AddModuleDatabase(swiftModule);
-
-            Assert.True(typeDatabase.TryGetTypeRecord(uint8Name, out var resolved));
-            Assert.Equal("byte", resolved.CSharpTypeName.FullyQualifiedName);
             Assert.NotNull(resolved.ProtocolConformances);
             Assert.Contains(resolved.ProtocolConformances!, n => n.ModuleQualifiedName == "Swift.Numeric");
             Assert.Contains(resolved.ProtocolConformances!, n => n.ModuleQualifiedName == "Ext.NeedsByte");

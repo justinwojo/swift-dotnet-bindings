@@ -47,17 +47,15 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
-        public void Props_IncludesSwiftRuntimeReference()
+        public void Props_ImplicitRuntimeReferenceUsesConfiguredRangeAndSkipsPureObjC()
         {
-            Assert.Contains("SwiftBindings.Runtime", PropsContent);
-            // PackageReference uses the BOUNDED range, not the bare exact version.
-            // A bare "0.8.0" would be interpreted by NuGet as a minimum-only float,
-            // letting consumers silently slide into 0.9.0 where compatibility is not
-            // guaranteed. The range pins the minor floor instead.
-            Assert.Contains("$(SwiftRuntimePackageVersionRange)", PropsContent);
-            Assert.DoesNotContain(
-                "Version=\"$(SwiftRuntimeVersion)\"",
-                PropsContent);
+            var props = XDocument.Parse(PropsContent);
+            var reference = Assert.Single(props.Descendants("PackageReference"),
+                item => item.Attribute("Include")?.Value == "SwiftBindings.Runtime");
+            Assert.Equal("$(SwiftRuntimePackageVersionRange)", reference.Attribute("Version")?.Value);
+            var condition = reference.Attribute("Condition")!.Value;
+            Assert.Contains("'$(DisableImplicitSwiftRuntimeReference)' != 'true'", condition);
+            Assert.Contains("AND '$(SwiftFrameworkType)' != 'ObjC'", condition);
         }
 
         [Fact]
@@ -68,30 +66,6 @@ namespace BindingsGeneration.Tests
             // SwiftRuntimeVersion.
             Assert.Contains("<SwiftRuntimePackageVersionRange Condition=", PropsContent);
             Assert.Contains("</SwiftRuntimePackageVersionRange>", PropsContent);
-        }
-
-        [Fact]
-        public void Props_SupportsDisableImplicitSwiftRuntimeReference()
-        {
-            Assert.Contains("DisableImplicitSwiftRuntimeReference", PropsContent);
-        }
-
-        [Fact]
-        public void Props_SwiftRuntimePackageReference_SkippedForObjCFrameworkBindings()
-        {
-            // Pure-ObjC AppleFramework bindings (Matter, MatterSupport) must NOT pull in
-            // SwiftBindings.Runtime — there are no Swift interop types in the binding.
-            // The gate lives on the PackageReference itself (item-level Condition) because
-            // ItemGroup conditions evaluate AFTER the body has set SwiftFrameworkType.
-            // A PropertyGroup-level gate in Sdk.props (e.g. setting
-            // DisableImplicitSwiftRuntimeReference based on SwiftFrameworkType) would NOT
-            // work — Sdk.props evaluates before the body, so the property would be empty.
-            Assert.Contains(
-                "<PackageReference Include=\"SwiftBindings.Runtime\"",
-                PropsContent);
-            Assert.Contains(
-                "AND '$(SwiftFrameworkType)' != 'ObjC'",
-                PropsContent);
         }
 
         [Fact]
@@ -111,33 +85,22 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
-        public void Props_DefaultsWrapperArchitecturesToAll()
+        public void Props_DefaultsToAllWrapperSlicesAndRequiresBothNativeArtifacts()
         {
-            Assert.Contains("<SwiftWrapperArchitectures Condition=", PropsContent);
-            Assert.Contains(">all</SwiftWrapperArchitectures>", PropsContent);
-        }
+            var props = XDocument.Parse(PropsContent);
+            (string Property, string Value)[] defaults =
+            [
+                ("SwiftWrapperArchitectures", "all"),
+                ("SwiftWrapperRequired", "true"),
+                ("SwiftBridgeRequired", "true"),
+            ];
 
-        [Fact]
-        public void Props_DefaultsWrapperRequiredToTrue()
-        {
-            // Fail-closed default: a binding whose wrapper did not compile stops the build unless
-            // the author opts out. The behavioural half of this pair — that the default actually
-            // reaches the SWIFTBIND051 gate as an error — lives in SdkTargetsBehaviorTests.
-            Assert.Contains("<SwiftWrapperRequired Condition=", PropsContent);
-            Assert.Contains(">true</SwiftWrapperRequired>", PropsContent);
-        }
-
-        [Fact]
-        public void Props_DefaultsBridgeRequiredToTrue()
-        {
-            // Same fail-closed default as the wrapper, for the SwiftUI bridge: the managed session
-            // types ship whether or not the bridge native compiled, and the NativeReference that
-            // would carry it is Exists()-guarded, so a silently absent bridge produces a package
-            // that builds, packs and installs — then throws at first use. The behavioural half —
-            // that the default reaches the SWIFTBIND052 gate as an error — is in
-            // SdkTargetsBehaviorTests.
-            Assert.Contains("<SwiftBridgeRequired Condition=", PropsContent);
-            Assert.Contains(">true</SwiftBridgeRequired>", PropsContent);
+            Assert.All(defaults, entry =>
+            {
+                var property = Assert.Single(props.Descendants(entry.Property));
+                Assert.Equal($"'$({entry.Property})' == ''", property.Attribute("Condition")?.Value);
+                Assert.Equal(entry.Value, property.Value);
+            });
         }
 
         [Fact]
@@ -220,6 +183,14 @@ namespace BindingsGeneration.Tests
         private static readonly string TargetsContent = File.ReadAllText(
             Path.Combine(SdkDir, "Sdk.targets"));
 
+        private static readonly Lazy<XDocument> Targets = new(() => XDocument.Parse(TargetsContent));
+
+        private static XElement Target(string name) =>
+            Assert.Single(Targets.Value.Root!.Elements("Target"), t => (string?)t.Attribute("Name") == name);
+
+        private static XElement Diagnostic(XElement target, string task, string code) =>
+            Assert.Single(target.Descendants(task), node => (string?)node.Attribute("Code") == code);
+
         [Fact]
         public void Targets_ImportsMicrosoftNetSdkTargets()
         {
@@ -267,24 +238,36 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
-        public void Targets_HasSwiftBind001ErrorCode()
+        public void Targets_DiscoveryValidatesTheDeclaredXCFrameworksAndReportsTheRemedy()
         {
-            Assert.Contains("SWIFTBIND001", TargetsContent);
-            Assert.Contains("No xcframework found", TargetsContent);
-        }
+            var target = Target("_DiscoverSwiftFrameworks");
+            var discover = Assert.Single(target.Elements("Exec"));
+            Assert.Contains("find", discover.Attribute("Command")!.Value);
+            Assert.Contains("-type d", discover.Attribute("Command")!.Value);
+            Assert.Contains("*.xcframework", discover.Attribute("Command")!.Value);
+            Assert.Equal("true", discover.Attribute("ConsoleToMSBuild")?.Value);
+            Assert.Contains(discover.Elements("Output"), item =>
+                item.Attribute("TaskParameter")?.Value == "ConsoleOutput" &&
+                item.Attribute("ItemName")?.Value == "SwiftFramework");
 
-        [Fact]
-        public void Targets_HasSwiftBind002ErrorCode()
-        {
-            Assert.Contains("SWIFTBIND002", TargetsContent);
-            Assert.Contains("The SDK supports one xcframework per project", TargetsContent);
-        }
+            (string Code, string Condition, string Text)[] errors =
+            [
+                ("SWIFTBIND001", "'@(SwiftFramework)' == ''", "No xcframework found"),
+                ("SWIFTBIND002", "@(SwiftFramework->Count()) > 1", "The SDK supports one xcframework per project"),
+                ("SWIFTBIND003", "!Exists('%(SwiftFramework.Identity)')", "xcframework not found"),
+                ("SWIFTBIND004", "'@(SwiftFramework)' != ''", "<IsBindingProject>true</IsBindingProject>"),
+            ];
+            Assert.All(errors, entry =>
+            {
+                var error = Diagnostic(target, "Error", entry.Code);
+                Assert.Contains("'$(_SwiftBindingTargetKind)' != 'AppleFramework'", error.Attribute("Condition")!.Value);
+                Assert.Contains(entry.Condition, error.Attribute("Condition")!.Value);
+                Assert.Contains(entry.Text, error.Attribute("Text")!.Value);
+            });
 
-        [Fact]
-        public void Targets_HasSwiftBind003ErrorCode()
-        {
-            Assert.Contains("SWIFTBIND003", TargetsContent);
-            Assert.Contains("xcframework not found", TargetsContent);
+            var objc = Diagnostic(target, "Error", "SWIFTBIND004").Attribute("Condition")!.Value;
+            Assert.Contains("'$(SwiftFrameworkType)' == 'ObjC'", objc);
+            Assert.Contains("'$(IsBindingProject)' != 'true'", objc);
         }
 
         [Fact]
@@ -295,17 +278,30 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
-        public void Targets_HasSwiftBind030ErrorCode()
+        public void Targets_PackSliceValidationDistinguishesDeviceOnlyAndSimulatorPlatforms()
         {
-            Assert.Contains("SWIFTBIND030", TargetsContent);
-            Assert.Contains("NuGet packages require both", TargetsContent);
-        }
+            var target = Target("_ValidateSwiftBindingPackSlices");
+            var architectures = Diagnostic(target, "Error", "SWIFTBIND030");
+            Assert.Contains("NuGet packages require both", architectures.Attribute("Text")!.Value);
+            Assert.Contains("'$(SwiftWrapperArchitectures)' != 'all'", architectures.Attribute("Condition")!.Value);
+            Assert.Contains("'$(_SwiftBindingHasSimulatorSlice)' == 'true'", architectures.Attribute("Condition")!.Value);
 
-        [Fact]
-        public void Targets_HasSwiftBind031ErrorCode()
-        {
-            Assert.Contains("SWIFTBIND031", TargetsContent);
-            Assert.Contains("missing device or simulator slice", TargetsContent);
+            var missingSlices = target.Elements("Error").Where(error => error.Attribute("Code")?.Value == "SWIFTBIND031");
+            Assert.Collection(missingSlices,
+                both =>
+                {
+                    Assert.Contains("missing device or simulator slice", both.Attribute("Text")!.Value);
+                    Assert.Contains("'$(_SwiftBindingHasSimulatorSlice)' == 'true'", both.Attribute("Condition")!.Value);
+                    Assert.Contains("$(_SwiftBindingSimulatorSliceId)", both.Attribute("Condition")!.Value);
+                    Assert.Contains("$(_SwiftBindingDeviceSliceId)", both.Attribute("Condition")!.Value);
+                },
+                device =>
+                {
+                    Assert.Contains("missing the $(_SwiftBindingDeviceSliceId) slice", device.Attribute("Text")!.Value);
+                    Assert.Contains("'$(_SwiftBindingHasSimulatorSlice)' != 'true'", device.Attribute("Condition")!.Value);
+                    Assert.Contains("$(_SwiftBindingDeviceSliceId)", device.Attribute("Condition")!.Value);
+                    Assert.DoesNotContain("$(_SwiftBindingSimulatorSliceId)", device.Attribute("Condition")!.Value);
+                });
         }
 
         // ── Slice-id resync is generalized to BOTH binding modes ─────────────────
@@ -318,47 +314,20 @@ namespace BindingsGeneration.Tests
         // not just AppleFramework — so the target was renamed + its condition broadened.
 
         [Fact]
-        public void Targets_ResyncWrapperSliceIds_TargetExists()
+        public void Targets_ResyncWrapperSliceIdsFromDiskAfterCompileAndBeforePackValidation()
         {
-            // Renamed from _ResyncAppleFrameworkWrapperSliceIds when generalized to both modes.
-            Assert.Contains("Name=\"_ResyncWrapperSliceIds\"", TargetsContent);
+            var target = Target("_ResyncWrapperSliceIds");
             Assert.DoesNotContain("_ResyncAppleFrameworkWrapperSliceIds", TargetsContent);
-        }
+            Assert.Contains("_SwiftBindingWrapperModuleName", target.Attribute("Condition")!.Value);
+            Assert.DoesNotContain("AppleFramework", target.Attribute("Condition")!.Value);
+            Assert.Contains("_CompileSwiftWrapper", target.Attribute("AfterTargets")!.Value.Split(';'));
+            Assert.Contains("_ValidateSwiftBindingPackSlices", target.Attribute("BeforeTargets")!.Value.Split(';'));
 
-        [Fact]
-        public void Targets_ResyncWrapperSliceIds_NotAppleFrameworkGated()
-        {
-            // The resync condition must NOT gate on AppleFramework mode — an
-            // x86_64-primary SwiftFramework wrapper needs the disk re-read just as much.
-            var condition = ExtractAttribute("_ResyncWrapperSliceIds", "Condition");
-            Assert.DoesNotContain("AppleFramework", condition);
-            // It gates instead on the wrapper module existing (mode-agnostic).
-            Assert.Contains("_SwiftBindingWrapperModuleName", condition);
-        }
-
-        [Fact]
-        public void Targets_ResyncWrapperSliceIds_RunsAfterWrapperCompileBeforePackValidation()
-        {
-            var openingTag = ExtractOpeningTag("_ResyncWrapperSliceIds");
-            // Must run after the SwiftFramework wrapper compile (the new generalized trigger),
-            // not only after the AppleFramework second-slice fold.
-            Assert.Contains("AfterTargets=", openingTag);
-            Assert.Contains("_CompileSwiftWrapper", openingTag);
-            // Must run before pack-slice validation so the resynced ids reach Guard 2a.
-            Assert.Contains("BeforeTargets=", openingTag);
-            Assert.Contains("_ValidateSwiftBindingPackSlices", openingTag);
-        }
-
-        [Fact]
-        public void Targets_ResyncWrapperSliceIds_GlobsBySimulatorSuffix()
-        {
-            // The glob must be arch-agnostic (match by the '-simulator' suffix) so it
-            // resolves whether the primary arch is arm64, x86_64, or a fat fold of both.
-            var body = ExtractTargetBlock("_ResyncWrapperSliceIds");
-            Assert.Contains("-name '*-simulator'", body);
-            Assert.Contains("! -name '*-simulator'", body);
-            Assert.Contains("_SwiftBindingSimulatorSliceId", body);
-            Assert.Contains("_SwiftBindingDeviceSliceId", body);
+            var commands = target.Descendants("Exec").Select(exec => exec.Attribute("Command")!.Value).ToArray();
+            Assert.Contains(commands, command => command.Contains("-name '*-simulator'", StringComparison.Ordinal));
+            Assert.Contains(commands, command => command.Contains("! -name '*-simulator'", StringComparison.Ordinal));
+            Assert.Equal("$(_AFW_ResyncSimSliceId.Trim())", Assert.Single(target.Descendants("_SwiftBindingSimulatorSliceId")).Value);
+            Assert.Equal("$(_AFW_ResyncDeviceSliceId.Trim())", Assert.Single(target.Descendants("_SwiftBindingDeviceSliceId")).Value);
         }
 
         // ── The SwiftUI bridge fattens to match the wrapper ──────────────────────
@@ -377,68 +346,41 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
-        public void Targets_HasSwiftBind010ErrorCode()
+        public void Targets_ValidatesSupportedTargetFrameworkAndItemKind()
         {
             Assert.Contains("SWIFTBIND010", TargetsContent);
             Assert.Contains("Unsupported TargetFramework", TargetsContent);
-        }
 
-        [Fact]
-        public void Targets_HasSwiftBind060WarningCode()
-        {
-            Assert.Contains("SWIFTBIND060", TargetsContent);
-            Assert.Contains("types were skipped", TargetsContent);
-        }
-
-        [Fact]
-        public void Targets_HasSwiftBind066WarningCode()
-        {
-            Assert.Contains("SWIFTBIND066", TargetsContent);
-            Assert.Contains("members were skipped", TargetsContent);
-        }
-
-        [Fact]
-        public void Targets_DoesNotReuseSwiftBind061ForSkippedMembers()
-        {
-            // SWIFTBIND061 belongs to the generator's reverse-dispatch-degradation warning: one
-            // per member whose receiver degraded to a fail-fast stub. A build diagnostic sharing
-            // the code would make a consumer's NoWarn silence two unrelated conditions — they
-            // suppress the skipped-member noise and stop seeing degraded receivers.
-            //
-            // Matched on the Code attribute rather than the bare string: prose explaining WHY the
-            // skipped-member warning is not 061 legitimately names 061, and a substring assert
-            // would forbid the comment that documents the very rule it enforces.
-            Assert.DoesNotContain("Code=\"SWIFTBIND061\"", TargetsContent);
-        }
-
-        [Fact]
-        public void Targets_ReportsEmittedMemberCount()
-        {
-            // A module hollowed out by @_spi/internal annotations still packs; the emitted
-            // count is the only signal in a green build that the package has nothing callable.
-            //
-            // The message must NOT call the number a "public" member count: a plain synchronous
-            // @usableFromInline-internal member on a public parent binds through a direct
-            // CallConvSwift P/Invoke and is counted here, so the emitted total is broader than
-            // the Swift public surface.
-            Assert.Contains("EmittedMembers", TargetsContent);
-            Assert.Contains("member(s) emitted", TargetsContent);
-            Assert.DoesNotContain("public member(s) emitted", TargetsContent);
-        }
-
-        [Fact]
-        public void Targets_ReportCoverageTarget_ReadsBindingReportJson()
-        {
-            Assert.Contains("binding-report.json", TargetsContent);
-            Assert.Contains("_SwiftBindingSkippedTypes", TargetsContent);
-            Assert.Contains("_SwiftBindingSkippedMembers", TargetsContent);
-        }
-
-        [Fact]
-        public void Targets_HasSwiftBind100ErrorCode()
-        {
             Assert.Contains("SWIFTBIND100", TargetsContent);
             Assert.Contains("SwiftPackage items are not yet supported", TargetsContent);
+        }
+
+        [Fact]
+        public void Targets_ReportCoverageSeparatelyReportsSkippedTypesSkippedMembersAndEmittedMembers()
+        {
+            var target = Target("_ReportSwiftBindingCoverage");
+            Assert.Contains("binding-report.json", target.Attribute("Condition")!.Value);
+            (string Code, string Count, string Text)[] skipped =
+            [
+                ("SWIFTBIND060", "_SwiftBindingSkippedTypes", "types were skipped"),
+                ("SWIFTBIND066", "_SwiftBindingSkippedMembers", "members were skipped"),
+            ];
+            Assert.All(skipped, entry =>
+            {
+                var warning = Diagnostic(target, "Warning", entry.Code);
+                Assert.Contains($"'$({entry.Count})' != '0'", warning.Attribute("Condition")!.Value);
+                Assert.Contains(entry.Text, warning.Attribute("Text")!.Value);
+                Assert.Contains("binding-report.json", warning.Attribute("Text")!.Value);
+                Assert.Contains(target.Descendants("Output"), node => node.Attribute("PropertyName")?.Value == entry.Count);
+            });
+
+            // SWIFTBIND061 belongs to the generator's reverse-dispatch-degradation diagnostic.
+            Assert.DoesNotContain(Targets.Value.Descendants(), node => node.Attribute("Code")?.Value == "SWIFTBIND061");
+            var message = Assert.Single(target.Elements("Message"), node =>
+                node.Attribute("Text")?.Value.Contains("$(_SwiftBindingEmittedMembers)", StringComparison.Ordinal) == true);
+            // The emitted count includes synchronous @usableFromInline internal members that bind through direct P/Invoke.
+            Assert.Contains("member(s) emitted", message.Attribute("Text")!.Value);
+            Assert.DoesNotContain("public member(s) emitted", message.Attribute("Text")!.Value);
         }
 
         [Fact]
@@ -547,63 +489,25 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
-        public void Targets_AutoDiscoveryUsesShellFind()
+        public void Targets_TwoPassGenerationUsesDiscoveryBeforeReferencesAndCompilesWrappersAfterward()
         {
-            // Auto-discovery uses find -type d because xcframeworks are directories
-            Assert.Contains("find", TargetsContent);
-            Assert.Contains("-type d", TargetsContent);
-            Assert.Contains("*.xcframework", TargetsContent);
-            Assert.Contains("_DiscoverSwiftFrameworks", TargetsContent);
-            Assert.Contains("ConsoleToMSBuild", TargetsContent);
-        }
+            var generate = Target("_GenerateSwiftBindings");
+            Assert.Equal("ResolveProjectReferences", generate.Attribute("BeforeTargets")?.Value);
+            Assert.Contains("_ComputeSwiftFingerprint", generate.Attribute("DependsOnTargets")!.Value.Split(';'));
+            Assert.Null(Target("_ComputeSwiftFingerprint").Attribute("BeforeTargets"));
+            Assert.DoesNotContain("@(SwiftFramework)", generate.Attribute("Condition")?.Value ?? "");
 
-        [Fact]
-        public void Targets_GeneratorInvokesSdkMode()
-        {
-            Assert.Contains("--sdk-mode", TargetsContent);
-            Assert.Contains("--wrapper-architectures", TargetsContent);
-            Assert.Contains("--xcframework", TargetsContent);
-        }
+            var generationBody = generate.ToString();
+            string[] generationArgs = ["--sdk-mode", "--wrapper-architectures", "--xcframework", "--skip-wrapper-compilation"];
+            Assert.All(generationArgs, argument => Assert.Contains(argument, generationBody));
+            Assert.Contains(generate.Elements("Exec"), task =>
+                task.Attribute("Condition")?.Value == "'@(SwiftFramework)' != '' AND '$(_SwiftBindingUpToDate)' != 'true'");
 
-        [Fact]
-        public void Targets_FingerprintGatesExecNotTarget()
-        {
-            // MSBuild evaluates Target Condition with evaluation-phase property values,
-            // so _SwiftBindingUpToDate (set at execution time in _ComputeSwiftFingerprint)
-            // can't gate the Target. Instead, the fingerprint gates the Exec task.
-            // _GenerateSwiftBindings must depend on _ComputeSwiftFingerprint (any
-            // semicolon-delimited position) so the fingerprint runs before the Exec gate.
-            var generateTarget = TargetsContent.Substring(
-                TargetsContent.IndexOf("Name=\"_GenerateSwiftBindings\"", StringComparison.Ordinal));
-            var generateTagEnd = generateTarget.IndexOf('>', StringComparison.Ordinal);
-            var generateTag = generateTarget.Substring(0, generateTagEnd);
-            var dependsMatch = Regex.Match(generateTag, "DependsOnTargets=\"([^\"]*)\"");
-            Assert.True(dependsMatch.Success, "_GenerateSwiftBindings must declare DependsOnTargets");
-            Assert.Contains("_ComputeSwiftFingerprint",
-                dependsMatch.Groups[1].Value.Split(';', StringSplitOptions.RemoveEmptyEntries));
-
-            // _ComputeSwiftFingerprint target should not declare BeforeTargets
-            var fingerprintTarget = TargetsContent.Substring(
-                TargetsContent.IndexOf("Name=\"_ComputeSwiftFingerprint\"", StringComparison.Ordinal));
-            var endOfTag = fingerprintTarget.IndexOf('>', StringComparison.Ordinal);
-            var targetTag = fingerprintTarget.Substring(0, endOfTag);
-            Assert.DoesNotContain("BeforeTargets", targetTag);
-
-            // The Exec task must have both SwiftFramework and fingerprint conditions
-            Assert.Contains("Exec Condition=\"'@(SwiftFramework)' != '' AND '$(_SwiftBindingUpToDate)' != 'true'\"", TargetsContent);
-        }
-
-        [Fact]
-        public void Targets_GenerateHasNoTargetLevelSwiftFrameworkCondition()
-        {
-            // MSBuild evaluates Target Conditions at evaluation time, but SwiftFramework
-            // items may only exist at execution time (populated by _DiscoverSwiftFrameworks).
-            // A Target-level Condition would prevent the DependsOnTargets chain from firing.
-            var generateTarget = TargetsContent.Substring(
-                TargetsContent.IndexOf("Name=\"_GenerateSwiftBindings\"", StringComparison.Ordinal));
-            var endOfTag = generateTarget.IndexOf('>', StringComparison.Ordinal);
-            var targetTag = generateTarget.Substring(0, endOfTag);
-            Assert.DoesNotContain("@(SwiftFramework)", targetTag);
+            var compile = Target("_CompileSwiftWrapper");
+            Assert.Equal("ResolveProjectReferences", compile.Attribute("AfterTargets")?.Value);
+            Assert.Contains("--compile-wrapper-only", compile.ToString());
+            Assert.Contains(compile.Descendants("MSBuild"), task => task.Attribute("Targets")?.Value == "GetSwiftFrameworkSearchPaths");
+            Assert.Contains("_ResolvedDepXCFramework", compile.ToString());
         }
 
         [Fact]
@@ -974,43 +878,24 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
-        public void Targets_HasSwiftBind040WarningCode()
+        public void Targets_PackDependencyValidationRequiresPackageIdentityBeforePackConfiguration()
         {
-            Assert.Contains("SWIFTBIND040", TargetsContent);
-            Assert.Contains("PackageId", TargetsContent);
-            Assert.Contains("PackageVersion", TargetsContent);
+            var target = Target("_ValidateSwiftDependencyMetadata");
+            Assert.Equal("_ConfigureSwiftBindingPack", target.Attribute("BeforeTargets")?.Value);
+            var error = Diagnostic(target, "Error", "SWIFTBIND040");
+            Assert.Contains("%(SwiftFrameworkDependency.PackageId)", error.Attribute("Condition")!.Value);
+            Assert.Contains("%(SwiftFrameworkDependency.PackageVersion)", error.Attribute("Condition")!.Value);
+            Assert.Contains("PackageId and PackageVersion", error.Attribute("Text")!.Value);
+            Assert.Contains("PackageReference", error.Attribute("Text")!.Value);
         }
 
         [Fact]
-        public void Targets_ContainsValidateDependencyMetadataTarget()
+        public void Targets_CollectAndValidateModuleDatabasesBeforeGeneration()
         {
-            Assert.Contains("Name=\"_ValidateSwiftDependencyMetadata\"", TargetsContent);
-        }
-
-        [Fact]
-        public void Targets_ValidateDependencyMetadata_BeforePackConfig()
-        {
-            var validateTarget = TargetsContent.Substring(
-                TargetsContent.IndexOf("Name=\"_ValidateSwiftDependencyMetadata\"", StringComparison.Ordinal));
-            var endOfTag = validateTarget.IndexOf('>', StringComparison.Ordinal);
-            var targetTag = validateTarget.Substring(0, endOfTag);
-            Assert.Contains("BeforeTargets=\"_ConfigureSwiftBindingPack\"", targetTag);
-        }
-
-        [Fact]
-        public void Targets_ContainsCollectModuleDatabasesTarget()
-        {
-            Assert.Contains("Name=\"_CollectSwiftModuleDatabases\"", TargetsContent);
-        }
-
-        [Fact]
-        public void Targets_CollectModuleDatabases_BeforeGenerateBindings()
-        {
-            var collectTarget = TargetsContent.Substring(
-                TargetsContent.IndexOf("Name=\"_CollectSwiftModuleDatabases\"", StringComparison.Ordinal));
-            var endOfTag = collectTarget.IndexOf('>', StringComparison.Ordinal);
-            var targetTag = collectTarget.Substring(0, endOfTag);
-            Assert.Contains("BeforeTargets=\"_GenerateSwiftBindings\"", targetTag);
+            var target = Target("_CollectSwiftModuleDatabases");
+            Assert.Equal("_GenerateSwiftBindings", target.Attribute("BeforeTargets")?.Value);
+            Assert.Contains("%(SwiftFrameworkDependency.ModuleDatabasePath)", target.ToString());
+            Assert.Contains("Module database not found", Diagnostic(target, "Warning", "SWIFTBIND073").Attribute("Text")!.Value);
         }
 
         [Fact]
@@ -1035,52 +920,14 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
-        public void Targets_HasSwiftBind073WarningCode()
+        public void Targets_ResolvesAutoDetectedDependenciesBeforeReferencesAndExcludesTheConsumer()
         {
-            Assert.Contains("SWIFTBIND073", TargetsContent);
-            Assert.Contains("Module database not found", TargetsContent);
-        }
-
-        [Fact]
-        public void Targets_CollectModuleDatabases_SupportsLocalModuleDatabasePath()
-        {
-            Assert.Contains("%(SwiftFrameworkDependency.ModuleDatabasePath)", TargetsContent);
-        }
-
-        [Fact]
-        public void Targets_ContainsResolveAutoDetectedDependenciesTarget()
-        {
-            Assert.Contains("Name=\"_ResolveSwiftAutoDetectedDependencies\"", TargetsContent);
-        }
-
-        [Fact]
-        public void Targets_AutoDetectedDeps_BeforeResolveProjectReferences()
-        {
-            var target = TargetsContent.Substring(
-                TargetsContent.IndexOf("Name=\"_ResolveSwiftAutoDetectedDependencies\"", StringComparison.Ordinal));
-            var endOfTag = target.IndexOf('>', StringComparison.Ordinal);
-            var targetTag = target.Substring(0, endOfTag);
-            Assert.Contains("BeforeTargets=\"ResolveProjectReferences\"", targetTag);
-        }
-
-        [Fact]
-        public void Targets_ResolveAutoDeps_PassesTheConsumerProjectPath()
-        {
-            // The name-independent probe must be able to exclude the project being built, or a
-            // dependency xcframework sitting in the consumer's own directory resolves to a
-            // self-ProjectReference (MSBuild circular reference). The exclusion is only as good
-            // as this argument, so pin that the Exec actually passes it — and passes MSBuild's
-            // own full path, not a reconstructed one.
-            var target = TargetsContent.Substring(
-                TargetsContent.IndexOf("Name=\"_ResolveSwiftAutoDetectedDependencies\"", StringComparison.Ordinal));
-            var execStart = target.IndexOf("--resolve-auto-deps", StringComparison.Ordinal);
-            Assert.True(execStart >= 0, "--resolve-auto-deps Exec not found in the target");
-            var execEnd = target.IndexOf("</Exec>", execStart, StringComparison.Ordinal);
-            Assert.True(execEnd > execStart, "the --resolve-auto-deps Exec is unterminated");
-            var exec = target.Substring(execStart, execEnd - execStart);
-
-            Assert.Contains("--consumer-project", exec);
-            Assert.Contains("$(MSBuildProjectFullPath)", exec);
+            var target = Target("_ResolveSwiftAutoDetectedDependencies");
+            Assert.Equal("ResolveProjectReferences", target.Attribute("BeforeTargets")?.Value);
+            var exec = Assert.Single(target.Elements("Exec"),
+                node => node.Attribute("Command")?.Value.Contains("--resolve-auto-deps", StringComparison.Ordinal) == true);
+            Assert.Contains("--consumer-project", exec.Attribute("Command")!.Value);
+            Assert.Contains("$(MSBuildProjectFullPath)", exec.Attribute("Command")!.Value);
         }
 
         [Fact]
@@ -1119,7 +966,7 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
-        public void Targets_HookWiringTripwire_StampsAndAsserts()
+        public void Targets_HookWiringTripwire_StampsThenAssertsBeforeCoreCompile()
         {
             // Finding 62: each external-target hook stamps a _SwiftHookRan_<Target> flag, and a
             // late tripwire target fails closed (one SWIFTBIND code per hook) if a stamp is missing.
@@ -1132,11 +979,7 @@ namespace BindingsGeneration.Tests
             Assert.Contains("SWIFTBIND063", TargetsContent); // resolve hook
             Assert.Contains("SWIFTBIND064", TargetsContent); // metadata-import hook
             Assert.Contains("SWIFTBIND065", TargetsContent); // AppleFramework generate hook
-        }
 
-        [Fact]
-        public void Targets_HookWiringTripwire_RunsBeforeCoreCompile()
-        {
             var target = TargetsContent.Substring(
                 TargetsContent.IndexOf("Name=\"_AssertSwiftBindingHookWiring\"", StringComparison.Ordinal));
             var targetTag = target.Substring(0, target.IndexOf('>', StringComparison.Ordinal));
@@ -1243,125 +1086,33 @@ namespace BindingsGeneration.Tests
             Assert.Contains("$(_SwiftBindingPlatform)", TargetsContent);
         }
 
-        [Fact]
-        public void Targets_SliceValidationIsPlatformAware()
-        {
-            // SWIFTBIND030 should only fire for platforms with simulator slices
-            Assert.Contains("_SwiftBindingHasSimulatorSlice", TargetsContent);
-            // SWIFTBIND031 should use dynamic slice IDs
-            Assert.Contains("_SwiftBindingSimulatorSliceId", TargetsContent);
-            Assert.Contains("_SwiftBindingDeviceSliceId", TargetsContent);
-        }
-
-        [Fact]
-        public void Targets_HasSingleSlicePlatformValidation()
-        {
-            // For macOS/Catalyst, only device slice is validated (no simulator)
-            // There should be a guard checking _SwiftBindingHasSimulatorSlice != 'true'
-            Assert.Contains("'$(_SwiftBindingHasSimulatorSlice)' != 'true'", TargetsContent);
-        }
-
-        [Fact]
-        public void Targets_GenerateSwiftBindings_BeforeResolveProjectReferences()
-        {
-            var generateTarget = TargetsContent.Substring(
-                TargetsContent.IndexOf("Name=\"_GenerateSwiftBindings\"", StringComparison.Ordinal));
-            var endOfTag = generateTarget.IndexOf('>', StringComparison.Ordinal);
-            var targetTag = generateTarget.Substring(0, endOfTag);
-            Assert.Contains("BeforeTargets=\"ResolveProjectReferences\"", targetTag);
-        }
-
         // ── Two-pass build (wrapper compilation deferred to after ResolveProjectReferences) ──
 
         [Fact]
-        public void Targets_GeneratorPassesSkipWrapperCompilation()
+        public void Targets_GetSwiftFrameworkSearchPaths_ReturnsAbsoluteTransitivePaths()
         {
-            Assert.Contains("--skip-wrapper-compilation", TargetsContent);
-        }
-
-        [Fact]
-        public void Targets_CompileSwiftWrapperRunsAfterResolveProjectReferences()
-        {
-            var target = TargetsContent.Substring(
-                TargetsContent.IndexOf("Name=\"_CompileSwiftWrapper\"", StringComparison.Ordinal));
-            var endOfTag = target.IndexOf('>', StringComparison.Ordinal);
-            var targetTag = target.Substring(0, endOfTag);
-            Assert.Contains("AfterTargets=\"ResolveProjectReferences\"", targetTag);
-        }
-
-        [Fact]
-        public void Targets_CompileSwiftWrapperUsesCompileWrapperOnlyFlag()
-        {
-            Assert.Contains("--compile-wrapper-only", TargetsContent);
-        }
-
-        [Fact]
-        public void Targets_CompileSwiftWrapperCollectsDependencyPaths()
-        {
-            Assert.Contains("Targets=\"GetSwiftFrameworkSearchPaths\"", TargetsContent);
-            Assert.Contains("_ResolvedDepXCFramework", TargetsContent);
-        }
-
-        [Fact]
-        public void Targets_GetSwiftFrameworkSearchPaths_ReturnsPaths()
-        {
-            var target = TargetsContent.Substring(
-                TargetsContent.IndexOf("Name=\"GetSwiftFrameworkSearchPaths\"", StringComparison.Ordinal));
-            var endOfTag = target.IndexOf('>', StringComparison.Ordinal);
-            var targetTag = target.Substring(0, endOfTag);
-            Assert.Contains("Returns=\"@(_SwiftBindingFrameworkSearchPath)\"", targetTag);
-        }
-
-        [Fact]
-        public void Targets_GetSwiftFrameworkSearchPaths_SurfacesTransitiveClosure()
-        {
-            // The query must return the project's OWN declared SwiftFrameworkDependency roots
-            // and recurse through its own swift-binding ProjectReferences, so a consumer's
-            // wrapper compile sees the transitive Swift framework search-path closure (not just
-            // direct outputs). Structural guard: behavior is exercised end-to-end in
-            // SdkTargetsBehaviorTests.GetSwiftFrameworkSearchPaths_*.
-            var start = TargetsContent.IndexOf("Name=\"GetSwiftFrameworkSearchPaths\"", StringComparison.Ordinal);
-            var body = TargetsContent.Substring(
-                start, TargetsContent.IndexOf("</Target>", start, StringComparison.Ordinal) - start);
-            // Own declared dependency roots, made absolute.
-            Assert.Contains("@(SwiftFrameworkDependency->'%(FullPath)')", body);
-            // Recursion: the target invokes itself on its own ProjectReferences.
-            Assert.Contains("Targets=\"GetSwiftFrameworkSearchPaths\"", body);
+            // A relative wrapper path resolves against the consuming project, so anchor it to the producer.
+            var target = Target("GetSwiftFrameworkSearchPaths");
+            Assert.Equal("@(_SwiftBindingFrameworkSearchPath)", target.Attribute("Returns")?.Value);
+            var body = target.ToString();
+            Assert.Contains("@(SwiftFrameworkDependency->'%(FullPath)')", body.Replace("&gt;", ">"));
+            Assert.Contains(target.Descendants("MSBuild"),
+                task => task.Attribute("Targets")?.Value == "GetSwiftFrameworkSearchPaths");
             Assert.Contains("_SwiftTransitiveFrameworkSearchPath", body);
+            Assert.Contains("GetFullPath('$(_SwiftBindingIntermediateDir)$(_SwiftBindingWrapperModuleName).xcframework', '$(MSBuildProjectDirectory)')", body);
         }
 
         [Fact]
-        public void Targets_UpdateSwiftWrapperMetadataRunsAfterCompile()
+        public void Targets_WrapperMetadataIsPublishedBetweenCompilationAndConsumption()
         {
-            var target = TargetsContent.Substring(
-                TargetsContent.IndexOf("Name=\"_UpdateSwiftWrapperMetadata\"", StringComparison.Ordinal));
-            var endOfTag = target.IndexOf('>', StringComparison.Ordinal);
-            var targetTag = target.Substring(0, endOfTag);
-            Assert.Contains("AfterTargets=\"_CompileSwiftWrapper\"", targetTag);
+            const string update = "_UpdateSwiftWrapperMetadata";
+            Assert.Equal("_CompileSwiftWrapper", Target(update).Attribute("AfterTargets")?.Value);
+            Assert.Equal(update, Target("_ValidateSwiftWrapperCompilation").Attribute("AfterTargets")?.Value);
+            Assert.Contains(update, Target("_ResolveSwiftNativeReferences").Attributes().SelectMany(a => a.Value.Split(';')));
         }
 
         [Fact]
-        public void Targets_ValidateWrapperRunsAfterMetadataUpdate()
-        {
-            var target = TargetsContent.Substring(
-                TargetsContent.IndexOf("Name=\"_ValidateSwiftWrapperCompilation\"", StringComparison.Ordinal));
-            var endOfTag = target.IndexOf('>', StringComparison.Ordinal);
-            var targetTag = target.Substring(0, endOfTag);
-            Assert.Contains("AfterTargets=\"_UpdateSwiftWrapperMetadata\"", targetTag);
-        }
-
-        [Fact]
-        public void Targets_NativeReferenceDependsOnWrapperMetadataUpdate()
-        {
-            var target = TargetsContent.Substring(
-                TargetsContent.IndexOf("Name=\"_ResolveSwiftNativeReferences\"", StringComparison.Ordinal));
-            var endOfTag = target.IndexOf('>', StringComparison.Ordinal);
-            var targetTag = target.Substring(0, endOfTag);
-            Assert.Contains("_UpdateSwiftWrapperMetadata", targetTag);
-        }
-
-        [Fact]
-        public void Targets_WrapperSkipOnlyWhenUpToDateAndNoProjectReferences()
+        public void Targets_WrapperSkipRequiresCurrentFingerprintAndNoProjectReferences()
         {
             // _SwiftWrapperSkip should require BOTH conditions:
             // fingerprint up-to-date AND no ProjectReferences. The condition is
@@ -1370,11 +1121,7 @@ namespace BindingsGeneration.Tests
             Assert.Contains("_SwiftWrapperSkip", TargetsContent);
             var collapsed = System.Text.RegularExpressions.Regex.Replace(TargetsContent, @"\s+", " ");
             Assert.Contains("'$(_SwiftBindingUpToDate)' == 'true' AND '@(ProjectReference)' == ''", collapsed);
-        }
 
-        [Fact]
-        public void Targets_CompileWrapperUsesWrapperSkipNotUpToDate()
-        {
             // _CompileSwiftWrapper tasks should gate on _SwiftWrapperSkip, not _SwiftBindingUpToDate directly
             // Find the _CompileSwiftWrapper target and check its Exec condition
             var targetStart = TargetsContent.IndexOf("Name=\"_CompileSwiftWrapper\"", StringComparison.Ordinal);
@@ -1386,20 +1133,6 @@ namespace BindingsGeneration.Tests
         }
 
         // ── Bug fix regression tests (SDK 0.2.0) ──
-
-        [Fact]
-        public void Targets_GetSwiftFrameworkSearchPaths_WrapperPathIsAbsolute()
-        {
-            // GetSwiftFrameworkSearchPaths returned relative wrapper xcframework paths.
-            // When project B queries project A via MSBuild task, relative paths resolve
-            // against the consumer (B), not the producer (A). Resolve against the producer,
-            // preserving an already absolute intermediate directory.
-            var target = TargetsContent.Substring(
-                TargetsContent.IndexOf("Name=\"GetSwiftFrameworkSearchPaths\"", StringComparison.Ordinal));
-            var endOfTarget = target.IndexOf("</Target>", StringComparison.Ordinal);
-            var targetBody = target.Substring(0, endOfTarget);
-            Assert.Contains("GetFullPath('$(_SwiftBindingIntermediateDir)$(_SwiftBindingWrapperModuleName).xcframework', '$(MSBuildProjectDirectory)')", targetBody);
-        }
 
         [Fact]
         public void Targets_CompileSwiftWrapperExec_HasContinueOnError()
@@ -1477,40 +1210,19 @@ namespace BindingsGeneration.Tests
         // ------------------------------------------------------------------
 
         [Fact]
-        public void Targets_CatalystFrameworkResolver_PrimaryPathIsIosSupport()
+        public void Targets_CatalystFrameworkResolver_FallsBackAfterCheckingSwiftModuleAndModulemap()
         {
-            Assert.Contains(
-                "'$(_SwiftBindingPlatform)' == 'maccatalyst'",
-                TargetsContent);
-            Assert.Contains(
-                "System/iOSSupport/System/Library/Frameworks",
-                TargetsContent);
-        }
+            var target = Target("_ResolveAppleFrameworkPaths");
+            var paths = target.Descendants("_SwiftAppleFrameworkSdkSubpath").ToArray();
+            var primary = Assert.Single(paths, path => path.Value == "System/iOSSupport/System/Library/Frameworks");
+            Assert.Contains("'$(_SwiftBindingPlatform)' == 'maccatalyst'", primary.Attribute("Condition")!.Value);
 
-        [Fact]
-        public void Targets_CatalystFrameworkResolver_FallbackGuardedOnMissingSwiftmodule()
-        {
-            Assert.Contains(
-                "!Exists('$(_SwiftAppleFrameworkDir)/Modules/$(_SwiftAppleFrameworkModule).swiftmodule')",
-                TargetsContent);
-        }
-
-        [Fact]
-        public void Targets_CatalystFrameworkResolver_FallbackReassignsToRegularMacosPath()
-        {
-            var primaryIdx = TargetsContent.IndexOf(
-                "System/iOSSupport/System/Library/Frameworks",
-                StringComparison.Ordinal);
-            Assert.True(primaryIdx >= 0);
-
-            var fallbackIdx = TargetsContent.IndexOf(
-                "<_SwiftAppleFrameworkSdkSubpath>System/Library/Frameworks</_SwiftAppleFrameworkSdkSubpath>",
-                primaryIdx,
-                StringComparison.Ordinal);
-            Assert.True(fallbackIdx > primaryIdx,
-                "Catalyst fallback reassignment must appear AFTER the iOSSupport primary " +
-                "assignment so the regular macOS path is used only when the iOSSupport " +
-                "variant is missing.");
+            var fallback = Assert.Single(paths.SkipWhile(path => path != primary).Skip(1),
+                path => path.Value == "System/Library/Frameworks");
+            var condition = fallback.Parent!.Attribute("Condition")!.Value;
+            Assert.Contains("'$(_SwiftBindingPlatform)' == 'maccatalyst'", condition);
+            Assert.Contains("!Exists('$(_SwiftAppleFrameworkDir)/Modules/$(_SwiftAppleFrameworkModule).swiftmodule')", condition);
+            Assert.Contains("!Exists('$(_SwiftAppleFrameworkDir)/Modules/module.modulemap')", condition);
         }
 
         [Fact]
@@ -1617,42 +1329,17 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
-        public void Targets_HasSwiftBind017ErrorCode_NeitherSwiftNorObjC()
+        public void Targets_AppleFrameworkRoutingRefusesMissingInputsAndInvalidObjCConfiguration()
         {
-            Assert.Contains("SWIFTBIND017", TargetsContent);
-            Assert.Contains("neither a Swift interface", TargetsContent);
-        }
-
-        [Fact]
-        public void Targets_HasSwiftBind018ErrorCode_ObjcRequiresSwiftFrameworkTypeDeclaration()
-        {
-            // Actionable text must mention BOTH body properties the user has to set.
-            // SwiftFrameworkType engages our ObjC pipeline; IsBindingProject engages
-            // the .NET iOS workload's bgen pipeline at evaluation time (which is too
-            // early for our props to set it conditionally — both must come from the
-            // user's csproj body / Directory.Build.props / globals).
-            Assert.Contains("SWIFTBIND018", TargetsContent);
-            Assert.Contains("&lt;SwiftFrameworkType&gt;ObjC&lt;/SwiftFrameworkType&gt;", TargetsContent);
-            Assert.Contains("&lt;IsBindingProject&gt;true&lt;/IsBindingProject&gt;", TargetsContent);
-        }
-
-        [Fact]
-        public void Targets_HasSwiftBind019ErrorCode_RefuseToRouteSwiftFrameworkToBgen()
-        {
-            Assert.Contains("SWIFTBIND019", TargetsContent);
-            Assert.Contains("has a Swift interface", TargetsContent);
-        }
-
-        [Fact]
-        public void Targets_HasSwiftBind021ErrorCode_ObjcRequiresIsBindingProject()
-        {
-            // Companion to SWIFTBIND018: when SwiftFrameworkType=ObjC IS declared but
-            // IsBindingProject is missing, surface a separate actionable error pointing
-            // at the missing property. Splitting the diagnostics lets users see exactly
-            // which property they forgot rather than guessing from a generic message.
-            Assert.Contains("SWIFTBIND021", TargetsContent);
-            Assert.Contains("&lt;IsBindingProject&gt;true&lt;/IsBindingProject&gt;", TargetsContent);
-            Assert.Contains("'$(IsBindingProject)' != 'true'", TargetsContent);
+            var target = Target("_ResolveAppleFrameworkPaths");
+            Assert.Contains("neither a Swift interface", Diagnostic(target, "Error", "SWIFTBIND017").Attribute("Text")!.Value);
+            var requiresDeclaration = Diagnostic(target, "Error", "SWIFTBIND018").Attribute("Text")!.Value;
+            Assert.Contains("<SwiftFrameworkType>ObjC</SwiftFrameworkType>", requiresDeclaration);
+            Assert.Contains("<IsBindingProject>true</IsBindingProject>", requiresDeclaration);
+            Assert.Contains("has a Swift interface", Diagnostic(target, "Error", "SWIFTBIND019").Attribute("Text")!.Value);
+            var requiresBindingProject = Diagnostic(target, "Error", "SWIFTBIND021");
+            Assert.Contains("<IsBindingProject>true</IsBindingProject>", requiresBindingProject.Attribute("Text")!.Value);
+            Assert.Contains("'$(IsBindingProject)' != 'true'", requiresBindingProject.Attribute("Condition")!.Value);
         }
 
         // ── Third-party ObjC xcframework (SwiftFramework PATH 2) ──────────────────
@@ -1661,41 +1348,6 @@ namespace BindingsGeneration.Tests
         // declared via <SwiftFramework> is NOT AppleFramework, so it needs its own
         // fail-closed guard for the missing-IsBindingProject case, plus the --objc and
         // ObjcBindingApiDefinition wiring that the bind actually relies on.
-
-        [Fact]
-        public void Targets_HasSwiftBind004ErrorCode_ThirdPartyObjcRequiresIsBindingProject()
-        {
-            // PATH-2 sibling of SWIFTBIND021. Without IsBindingProject the bgen pipeline
-            // never engages and the binding silently compiles to a 0-type assembly, so the
-            // guard must fail closed on a third-party ObjC SwiftFramework that omits it.
-            var errIdx = TargetsContent.IndexOf("SWIFTBIND004", StringComparison.Ordinal);
-            Assert.True(errIdx > 0, "SWIFTBIND004 must exist.");
-            // Walk back to the enclosing <Error tag and inspect its Condition.
-            var errOpen = TargetsContent.LastIndexOf("<Error", errIdx, StringComparison.Ordinal);
-            var errEnd = TargetsContent.IndexOf('>', errIdx);
-            var errTag = TargetsContent.Substring(errOpen, errEnd - errOpen + 1);
-            // Fires on the SwiftFramework (non-AppleFramework) path only...
-            Assert.Contains("'$(_SwiftBindingTargetKind)' != 'AppleFramework'", errTag);
-            // ...when ObjC mode is engaged but IsBindingProject is missing.
-            Assert.Contains("'$(SwiftFrameworkType)' == 'ObjC'", errTag);
-            Assert.Contains("'$(IsBindingProject)' != 'true'", errTag);
-            // Actionable: tells the user exactly which property to add.
-            Assert.Contains("&lt;IsBindingProject&gt;true&lt;/IsBindingProject&gt;", errTag);
-        }
-
-        [Fact]
-        public void Targets_HasSwiftBind004ErrorCode_GatedOnFrameworkPresent()
-        {
-            // The guard must not pre-empt SWIFTBIND001 ("no xcframework found"): it only
-            // fires once a SwiftFramework is actually present, so a bare SwiftFrameworkType=ObjC
-            // with no framework still gets the clearer "no xcframework" diagnostic.
-            var errIdx = TargetsContent.IndexOf("SWIFTBIND004", StringComparison.Ordinal);
-            Assert.True(errIdx > 0);
-            var errOpen = TargetsContent.LastIndexOf("<Error", errIdx, StringComparison.Ordinal);
-            var errEnd = TargetsContent.IndexOf('>', errIdx);
-            var errTag = TargetsContent.Substring(errOpen, errEnd - errOpen + 1);
-            Assert.Contains("'@(SwiftFramework)' != ''", errTag);
-        }
 
         [Fact]
         public void Targets_GenerateBindings_ThirdPartyObjCBranchPassesObjcFlag()
@@ -1783,24 +1435,6 @@ namespace BindingsGeneration.Tests
             Assert.Contains(
                 "<_SwiftAppleFrameworkModulemap>$(_SwiftAppleFrameworkDir)/Modules/module.modulemap</_SwiftAppleFrameworkModulemap>",
                 TargetsContent);
-        }
-
-        [Fact]
-        public void Targets_AppleFrameworkPaths_CatalystFallbackProbesModulemap()
-        {
-            // The Catalyst fallback originally only probed the .swiftmodule directory.
-            // ObjC-only frameworks (Matter) have no swiftmodule, so the iOSSupport
-            // overlay would short-circuit before falling back to the regular path
-            // where the modulemap actually lives.
-            Assert.Contains(
-                "!Exists('$(_SwiftAppleFrameworkDir)/Modules/module.modulemap')",
-                TargetsContent);
-        }
-
-        [Fact]
-        public void Targets_SynthesizeAppleFrameworkXcframeworkTarget_Exists()
-        {
-            Assert.Contains("Name=\"_SynthesizeAppleFrameworkXcframework\"", TargetsContent);
         }
 
         [Fact]

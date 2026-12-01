@@ -5,6 +5,7 @@
 
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Newtonsoft.Json.Linq;
 using Xunit;
 
 namespace BindingsGeneration.Tests;
@@ -425,70 +426,73 @@ public class ReportCollectorTests
     }
 
     [Fact]
-    public void ReportEmitter_WritesJsonReportFile()
+    public void MixedReport_EmitsCountsTriageWorkaroundsAndWrappedMemberIdentity()
     {
-        var moduleDecl = CreateModuleDecl();
-        ReportCollector.Start(moduleDecl);
-        var report = ReportCollector.Complete();
-        Assert.NotNull(report);
-
-        var outputDir = Path.Combine(Path.GetTempPath(), $"swift-bindings-report-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(outputDir);
-
+        var module = CreateModuleDecl();
+        var type = (ClassDecl)module.Types[0];
+        const string initializer = "$s10TestModule6LoaderCACycfc";
+        var directory = Directory.CreateTempSubdirectory("swift-bindings-report-").FullName;
         try
         {
-            ReportEmitter.Emit(report, outputDir, NullLogger.Instance);
-            var reportPath = Path.Combine(outputDir, "binding-report.json");
-            Assert.True(File.Exists(reportPath));
-            var text = File.ReadAllText(reportPath);
-            Assert.Contains("\"ModuleName\": \"TestModule\"", text);
+            ReportCollector.Start(module);
+            ReportCollector.RecordTypeEmitted(type);
+            ReportCollector.RecordMemberWrapped(
+                BindingItemKind.Method, "init", initializer, type, "ExistentialBypass", "Existential parameter omitted");
+            ReportCollector.RecordMemberEmitted(BindingItemKind.Method, "Load", type);
+            ReportCollector.RecordMemberEmitted(BindingItemKind.Property, "Name", type);
+            ReportCollector.RecordMemberSynthesized(BindingItemKind.Method, "get_value", type);
+            ReportCollector.RecordMemberSkipped(BindingItemKind.Method, "Fetch", type, SkipReason.UnsupportedExistential, "protocol detail");
+            ReportCollector.RecordMemberSkipped(BindingItemKind.Property, "State", type, SkipReason.AsyncProperty, "async detail");
+
+            var report = ReportCollector.Complete();
+            Assert.NotNull(report);
+            (string Counter, int Expected, int Actual)[] memberCounts =
+            [
+                ("emitted", 3, report.EmittedMembers),
+                ("skipped", 2, report.SkippedMembers),
+                ("synthesized", 1, report.SynthesizedMembers),
+                ("methods emitted", 2, report.EmittedMembersByKind[BindingItemKind.Method]),
+                ("properties emitted", 1, report.EmittedMembersByKind[BindingItemKind.Property]),
+                ("methods skipped", 1, report.SkippedMembersByKind[BindingItemKind.Method]),
+                ("properties skipped", 1, report.SkippedMembersByKind[BindingItemKind.Property]),
+            ];
+            Assert.All(memberCounts, entry => Assert.Equal(entry.Expected, entry.Actual));
+            Assert.False(report.EmittedMembersByKind.ContainsKey(BindingItemKind.Operator));
+            Assert.Contains("Swift wrapper", Assert.Single(report.SkippedItems, item => item.Name == "Fetch").RecommendedWorkaround);
+
+            var wrapped = Assert.Single(report.WrappedItems);
+            Assert.Equal("init", wrapped.Name);
+            Assert.Equal(initializer, wrapped.MangledName);
+            Assert.Equal("ExistentialBypass", wrapped.WrapperKind);
+
+            var logger = new CapturingLogger();
+            ReportEmitter.Emit(report, directory, logger);
+            var json = JObject.Parse(File.ReadAllText(Path.Combine(directory, "binding-report.json")));
+            Assert.Equal("TestModule", json.Value<string>("ModuleName"));
+            var wrappedRow = Assert.Single(Assert.IsType<JArray>(json["WrappedItems"]));
+            Assert.Equal(initializer, wrappedRow.Value<string>("MangledName"));
+            Assert.Equal("ExistentialBypass", wrappedRow.Value<string>("WrapperKind"));
+            var skipped = Assert.IsType<JArray>(json["SkippedItems"]);
+            var asyncProperty = Assert.Single(skipped, item => item.Value<string>("Name") == "State");
+            Assert.Contains("async method", asyncProperty.Value<string>("RecommendedWorkaround"));
+            var triage = SkipTriageBuilder.Build(report.SkippedItems);
+            Assert.Equal(2, triage.Total);
+            Assert.Equal(2, triage.PublicSurfaceLost);
+
+            var messages = string.Join("\n", logger.Messages);
+            Assert.Contains("Binding Generation Summary", messages);
+            Assert.Contains("bound", messages);
+            Assert.Contains("excluded from C# output", messages);
+            Assert.Contains("binding-report.json", messages);
+            Assert.Contains("protocol-typed parameter/return not yet projected", messages);
+            Assert.Contains("Method", messages);
+            Assert.Contains("Property", messages);
         }
         finally
         {
-            Directory.Delete(outputDir, true);
+            Directory.Delete(directory, recursive: true);
             ReportCollector.Reset();
         }
-    }
-
-    [Fact]
-    public void RecordMemberSkipped_PopulatesRecommendedWorkaround()
-    {
-        var moduleDecl = CreateModuleDecl();
-        var classDecl = (ClassDecl)moduleDecl.Types[0];
-
-        ReportCollector.Start(moduleDecl);
-        ReportCollector.RecordMemberSkipped(BindingItemKind.Method, "Fetch", classDecl, SkipReason.UnsupportedExistential, "test");
-
-        var report = ReportCollector.Complete();
-        Assert.NotNull(report);
-        Assert.Single(report.SkippedItems);
-        Assert.NotNull(report.SkippedItems[0].RecommendedWorkaround);
-        Assert.Contains("Swift wrapper", report.SkippedItems[0].RecommendedWorkaround);
-
-        ReportCollector.Reset();
-    }
-
-    [Fact]
-    public void RecordMemberWrapped_IncrementsEmittedCountAndPopulatesWrappedItems()
-    {
-        var moduleDecl = CreateModuleDecl();
-        var classDecl = (ClassDecl)moduleDecl.Types[0];
-
-        ReportCollector.Start(moduleDecl);
-        ReportCollector.RecordMemberWrapped(
-            BindingItemKind.Method, "init", "$s10TestModule6LoaderCACycfc",
-            classDecl, "ExistentialBypass", "Existential parameter(s) omitted.");
-
-        var report = ReportCollector.Complete();
-        Assert.NotNull(report);
-        // Simple key only — matches distinct-name counting in CalculateTotals
-        Assert.Equal(1, report.EmittedMembers);
-        Assert.Single(report.WrappedItems);
-        Assert.Equal("init", report.WrappedItems[0].Name);
-        Assert.Equal("$s10TestModule6LoaderCACycfc", report.WrappedItems[0].MangledName);
-        Assert.Equal("ExistentialBypass", report.WrappedItems[0].WrapperKind);
-
-        ReportCollector.Reset();
     }
 
     [Fact]
@@ -515,144 +519,6 @@ public class ReportCollectorTests
     }
 
     [Fact]
-    public void ReportEmitter_WritesJsonWithRecommendedWorkaround()
-    {
-        var moduleDecl = CreateModuleDecl();
-        var classDecl = (ClassDecl)moduleDecl.Types[0];
-
-        ReportCollector.Start(moduleDecl);
-        ReportCollector.RecordMemberSkipped(BindingItemKind.Method, "Fetch", classDecl, SkipReason.AsyncProperty, "test");
-
-        var report = ReportCollector.Complete();
-        Assert.NotNull(report);
-
-        var outputDir = Path.Combine(Path.GetTempPath(), $"swift-bindings-report-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(outputDir);
-
-        try
-        {
-            ReportEmitter.Emit(report, outputDir, NullLogger.Instance);
-            var text = File.ReadAllText(Path.Combine(outputDir, "binding-report.json"));
-            Assert.Contains("RecommendedWorkaround", text);
-            Assert.Contains("async method", text);
-        }
-        finally
-        {
-            Directory.Delete(outputDir, true);
-            ReportCollector.Reset();
-        }
-    }
-
-    [Fact]
-    public void ReportEmitter_WritesJsonWithWrappedItems()
-    {
-        var moduleDecl = CreateModuleDecl();
-        var classDecl = (ClassDecl)moduleDecl.Types[0];
-
-        ReportCollector.Start(moduleDecl);
-        ReportCollector.RecordMemberWrapped(
-            BindingItemKind.Method, "init", "$s10TestModule6LoaderCACycfc",
-            classDecl, "ExistentialBypass", "details");
-
-        var report = ReportCollector.Complete();
-        Assert.NotNull(report);
-
-        var outputDir = Path.Combine(Path.GetTempPath(), $"swift-bindings-report-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(outputDir);
-
-        try
-        {
-            ReportEmitter.Emit(report, outputDir, NullLogger.Instance);
-            var text = File.ReadAllText(Path.Combine(outputDir, "binding-report.json"));
-            Assert.Contains("WrappedItems", text);
-            Assert.Contains("ExistentialBypass", text);
-            Assert.Contains("MangledName", text);
-        }
-        finally
-        {
-            Directory.Delete(outputDir, true);
-            ReportCollector.Reset();
-        }
-    }
-
-    [Fact]
-    public void RecordMemberSynthesized_IncrementsSynthesizedCountOnly()
-    {
-        var moduleDecl = CreateModuleDecl();
-        var classDecl = (ClassDecl)moduleDecl.Types[0];
-
-        ReportCollector.Start(moduleDecl);
-        ReportCollector.RecordMemberSynthesized(BindingItemKind.Method, "get_value", classDecl);
-
-        var report = ReportCollector.Complete();
-        Assert.NotNull(report);
-        Assert.Equal(1, report.SynthesizedMembers);
-        Assert.Equal(0, report.EmittedMembers);
-        Assert.Equal(0, report.SkippedMembers);
-
-        ReportCollector.Reset();
-    }
-
-    [Fact]
-    public void ReportEmitter_SkippedItems_ShowsReassuranceMessage()
-    {
-        var moduleDecl = CreateModuleDecl();
-        var classDecl = (ClassDecl)moduleDecl.Types[0];
-
-        ReportCollector.Start(moduleDecl);
-        ReportCollector.RecordMemberSkipped(BindingItemKind.Method, "Fetch", classDecl, SkipReason.UnsupportedExistential, "test");
-
-        var report = ReportCollector.Complete();
-        Assert.NotNull(report);
-
-        var outputDir = Path.Combine(Path.GetTempPath(), $"swift-bindings-report-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(outputDir);
-
-        try
-        {
-            var logger = new CapturingLogger();
-            ReportEmitter.Emit(report, outputDir, logger);
-            var allMessages = string.Join("\n", logger.Messages);
-            Assert.Contains("excluded from C# output", allMessages);
-            Assert.Contains("binding-report.json", allMessages);
-        }
-        finally
-        {
-            Directory.Delete(outputDir, true);
-            ReportCollector.Reset();
-        }
-    }
-
-    [Fact]
-    public void ReportEmitter_SkippedItems_ShowsDescriptionSuffix()
-    {
-        var moduleDecl = CreateModuleDecl();
-        var classDecl = (ClassDecl)moduleDecl.Types[0];
-
-        ReportCollector.Start(moduleDecl);
-        ReportCollector.RecordMemberSkipped(BindingItemKind.Method, "Fetch", classDecl, SkipReason.UnsupportedExistential, "test");
-
-        var report = ReportCollector.Complete();
-        Assert.NotNull(report);
-
-        var outputDir = Path.Combine(Path.GetTempPath(), $"swift-bindings-report-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(outputDir);
-
-        try
-        {
-            var logger = new CapturingLogger();
-            ReportEmitter.Emit(report, outputDir, logger);
-            var allMessages = string.Join("\n", logger.Messages);
-            Assert.Contains("protocol-typed parameter/return not yet projected", allMessages);
-        }
-        finally
-        {
-            Directory.Delete(outputDir, true);
-            ReportCollector.Reset();
-        }
-    }
-
-    [Fact]
     public void ReportEmitter_NoSkippedItems_NoReassuranceMessage()
     {
         var moduleDecl = CreateModuleDecl();
@@ -673,67 +539,6 @@ public class ReportCollectorTests
             ReportEmitter.Emit(report, outputDir, logger);
             var allMessages = string.Join("\n", logger.Messages);
             Assert.DoesNotContain("excluded from C# output", allMessages);
-        }
-        finally
-        {
-            Directory.Delete(outputDir, true);
-            ReportCollector.Reset();
-        }
-    }
-
-    [Fact]
-    public void Complete_PopulatesPerKindMemberCounts()
-    {
-        var moduleDecl = CreateModuleDecl();
-        var classDecl = (ClassDecl)moduleDecl.Types[0];
-
-        ReportCollector.Start(moduleDecl);
-        ReportCollector.RecordMemberEmitted(BindingItemKind.Method, "Fetch", classDecl);
-        ReportCollector.RecordMemberEmitted(BindingItemKind.Method, "Load", classDecl);
-        ReportCollector.RecordMemberEmitted(BindingItemKind.Property, "Name", classDecl);
-        ReportCollector.RecordMemberSkipped(BindingItemKind.Property, "State", classDecl, SkipReason.AnyTypeFallback, "test");
-        ReportCollector.RecordMemberSkipped(BindingItemKind.Method, "BadMethod", classDecl, SkipReason.UnsupportedSignature, "test");
-
-        var report = ReportCollector.Complete();
-        Assert.NotNull(report);
-
-        // Emitted per-kind
-        Assert.Equal(2, report.EmittedMembersByKind[BindingItemKind.Method]);
-        Assert.Equal(1, report.EmittedMembersByKind[BindingItemKind.Property]);
-        Assert.False(report.EmittedMembersByKind.ContainsKey(BindingItemKind.Operator));
-
-        // Skipped per-kind
-        Assert.Equal(1, report.SkippedMembersByKind[BindingItemKind.Property]);
-        Assert.Equal(1, report.SkippedMembersByKind[BindingItemKind.Method]);
-
-        ReportCollector.Reset();
-    }
-
-    [Fact]
-    public void ReportEmitter_EmitsPerKindBreakdown()
-    {
-        var moduleDecl = CreateModuleDecl();
-        var classDecl = (ClassDecl)moduleDecl.Types[0];
-
-        ReportCollector.Start(moduleDecl);
-        ReportCollector.RecordMemberEmitted(BindingItemKind.Method, "Fetch", classDecl);
-        ReportCollector.RecordMemberEmitted(BindingItemKind.Property, "Name", classDecl);
-        ReportCollector.RecordMemberSkipped(BindingItemKind.Method, "BadMethod", classDecl, SkipReason.UnsupportedSignature, "test");
-
-        var report = ReportCollector.Complete();
-        Assert.NotNull(report);
-
-        var outputDir = Path.Combine(Path.GetTempPath(), $"swift-bindings-report-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(outputDir);
-
-        try
-        {
-            var logger = new CapturingLogger();
-            ReportEmitter.Emit(report, outputDir, logger);
-            var allMessages = string.Join("\n", logger.Messages);
-            // Should include per-kind breakdown
-            Assert.Contains("Method", allMessages);
-            Assert.Contains("Property", allMessages);
         }
         finally
         {
@@ -875,33 +680,6 @@ public class ReportCollectorTests
         Assert.Contains(report.SkippedItems, i => i.Details == "setter rejected");
 
         ReportCollector.Reset();
-    }
-
-    [Fact]
-    public void ReportEmitter_SummaryHeader_IsBindingGenerationSummary()
-    {
-        var moduleDecl = CreateModuleDecl();
-
-        ReportCollector.Start(moduleDecl);
-        var report = ReportCollector.Complete();
-        Assert.NotNull(report);
-
-        var outputDir = Path.Combine(Path.GetTempPath(), $"swift-bindings-report-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(outputDir);
-
-        try
-        {
-            var logger = new CapturingLogger();
-            ReportEmitter.Emit(report, outputDir, logger);
-            var allMessages = string.Join("\n", logger.Messages);
-            Assert.Contains("Binding Generation Summary", allMessages);
-            Assert.Contains("bound", allMessages);
-        }
-        finally
-        {
-            Directory.Delete(outputDir, true);
-            ReportCollector.Reset();
-        }
     }
 
     [Fact]

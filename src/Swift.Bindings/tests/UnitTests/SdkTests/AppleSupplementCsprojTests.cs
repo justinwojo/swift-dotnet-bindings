@@ -3,6 +3,7 @@
 
 #nullable enable
 
+using System.Xml.Linq;
 using Xunit;
 
 namespace BindingsGeneration.Tests
@@ -38,24 +39,15 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
-        public void Csproj_StampPackedRangeTargetIsPresent()
+        public void Csproj_PackStampsTheRuntimeProjectReferenceWithTheConfiguredRange()
         {
-            // The override target is the actual mechanism that makes the bounded range
-            // reach the packed nuspec. Renaming or removing it silently regresses the
-            // whole minor-floor guarantee.
-            Assert.Contains("_StampSwiftRuntimePackedVersionRange", CsprojContent);
-            Assert.Contains("AfterTargets=\"_GetProjectReferenceVersions\"", CsprojContent);
-        }
-
-        [Fact]
-        public void Csproj_StampPackedRangeTargetMatchesSwiftRuntime()
-        {
-            // The metadata override must match Swift.Runtime by Filename so an
-            // accidental rename of the target reference (or another future
-            // ProjectReference being added) doesn't silently mismatch.
-            Assert.Contains("_ProjectReferencesWithVersions", CsprojContent);
-            Assert.Contains("'%(Filename)' == 'Swift.Runtime'", CsprojContent);
-            Assert.Contains("<ProjectVersion>$(SwiftRuntimePackageVersionRange)</ProjectVersion>", CsprojContent);
+            var project = XDocument.Parse(CsprojContent);
+            var stamp = Assert.Single(project.Root!.Elements("Target"), target =>
+                (string?)target.Attribute("Name") == "_StampSwiftRuntimePackedVersionRange");
+            Assert.Equal("_GetProjectReferenceVersions", (string?)stamp.Attribute("AfterTargets"));
+            var runtime = Assert.Single(stamp.Descendants("_ProjectReferencesWithVersions"));
+            Assert.Equal("'%(Filename)' == 'Swift.Runtime'", (string?)runtime.Attribute("Condition"));
+            Assert.Equal("$(SwiftRuntimePackageVersionRange)", runtime.Element("ProjectVersion")?.Value);
         }
 
         [Fact]

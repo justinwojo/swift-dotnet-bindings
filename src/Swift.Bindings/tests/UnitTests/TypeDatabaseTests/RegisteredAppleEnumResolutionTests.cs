@@ -43,12 +43,13 @@ public class RegisteredAppleEnumResolutionTests
 
     [Theory]
     [MemberData(nameof(DescribedEnums))]
-    public void DescribedEnum_ResolvesAsRawValueEnumValueType(
+    public void DescribedEnum_ResolvesAsAnIntegerValueThroughBothLookupSurfaces(
         string swiftName, string netNamespace, string netName, string rawValueType)
     {
         using var surface = Surface((netNamespace, netName, AppleTypeSurfaceKind.Enum, rawValueType, false));
 
-        var resolved = new TypeDatabase().TryGetTypeRecord(new NamedTypeSpec(swiftName), out var record);
+        var db = new TypeDatabase();
+        var resolved = db.TryGetTypeRecord(new NamedTypeSpec(swiftName), out var record);
 
         Assert.True(resolved, $"'{swiftName}' must resolve once the registry describes it as an enum");
         Assert.Equal(TypeRecordKind.Enum, record!.Kind);
@@ -57,6 +58,16 @@ public class RegisteredAppleEnumResolutionTests
         Assert.Equal(netNamespace, record.CSharpTypeName.Namespace);
         Assert.Equal(netName, record.CSharpTypeName.Name);
         Assert.Equal(rawValueType, record.RawValueTypeName);
+
+        Assert.True(new TypeDatabase().TryGetTypeRecord(
+            SwiftTypeName.FromModuleQualifiedName(swiftName), out var byName), swiftName);
+        Assert.Equal(record.Kind, byName!.Kind);
+        Assert.Equal(record.CSharpTypeName, byName.CSharpTypeName);
+        Assert.Equal(record.RawValueTypeName, byName.RawValueTypeName);
+        Assert.Equal(record.Flags, byName.Flags);
+        Assert.True(AppleFrameworkRegistry.IsKnownValueType(swiftName));
+        Assert.True(AppleFrameworkRegistry.IsIntegerEnumValueType(swiftName));
+        Assert.False(TypeDatabaseExtensions.IsObjCModuleType(new NamedTypeSpec(swiftName)));
     }
 
     [Fact]
@@ -73,7 +84,7 @@ public class RegisteredAppleEnumResolutionTests
     }
 
     [Theory]
-    // The Stripe/adyen payment-network row: an NS_EXTENSIBLE_STRING_ENUM group of NSString
+    // The reported payment-network row: an NS_EXTENSIBLE_STRING_ENUM group of NSString
     // constants. The .NET binding still projects it as a C# enum, so the surface alone would happily
     // "confirm" it — only the absence of a registry description keeps it out.
     [InlineData("PassKit.PKPaymentNetwork", "PassKit", "PKPaymentNetwork")]
@@ -85,11 +96,13 @@ public class RegisteredAppleEnumResolutionTests
     {
         using var surface = Surface((netNamespace, netName, AppleTypeSurfaceKind.Enum, "Int", false));
 
-        var resolved = new TypeDatabase().TryGetTypeRecord(new NamedTypeSpec(swiftName), out _);
+        var db = new TypeDatabase();
+        var resolved = db.TryGetTypeRecord(new NamedTypeSpec(swiftName), out _);
 
         Assert.False(resolved,
             $"'{swiftName}' has no registry description of its Swift shape, so a C# enum on the "
             + "binding side is not evidence the Swift side marshals as a raw integer");
+        Assert.False(new TypeDatabase().TryGetTypeRecord(SwiftTypeName.FromModuleQualifiedName(swiftName), out _), swiftName);
     }
 
     [Theory]
@@ -145,10 +158,12 @@ public class RegisteredAppleEnumResolutionTests
         // The binding is the authority on what it ships. A description that the surface contradicts
         // is a stale registry entry, and guessing past it would emit an enum reference to a type
         // that is not one.
-        using var surface = Surface(("PassKit", "PKPaymentButtonType", kind, null, false));
+        using var surface = Surface(("PassKit", "PKPaymentButtonType", kind, "Int", false));
 
+        var db = new TypeDatabase();
+        Assert.False(db.TryGetTypeRecord(new NamedTypeSpec("PassKit.PKPaymentButtonType"), out _));
         Assert.False(new TypeDatabase().TryGetTypeRecord(
-            new NamedTypeSpec("PassKit.PKPaymentButtonType"), out _));
+            SwiftTypeName.FromModuleQualifiedName("PassKit.PKPaymentButtonType"), out _), kindName);
     }
 
     [Fact]
@@ -175,21 +190,6 @@ public class RegisteredAppleEnumResolutionTests
     }
 
     [Theory]
-    [MemberData(nameof(DescribedEnums))]
-    public void DescribedEnum_IsStillWithheldFromObjCBridging(
-        string swiftName, string netNamespace, string netName, string rawValueType)
-    {
-        // The description adds a value-type record; it must not re-open the ObjC class bridge for a
-        // name that is not a class.
-        _ = netNamespace;
-        _ = netName;
-        _ = rawValueType;
-        Assert.True(AppleFrameworkRegistry.IsKnownValueType(swiftName));
-        Assert.True(AppleFrameworkRegistry.IsIntegerEnumValueType(swiftName));
-        Assert.False(TypeDatabaseExtensions.IsObjCModuleType(new NamedTypeSpec(swiftName)));
-    }
-
-    [Theory]
     [InlineData("PassKit.PKPaymentNetwork")]
     [InlineData("AVFoundation.AVMetadataObject.ObjectType")]
     [InlineData("PhotosUI.PHPickerResult")]
@@ -199,41 +199,6 @@ public class RegisteredAppleEnumResolutionTests
         // The bare string form keeps its historical meaning — "not an ObjC class" and nothing more.
         Assert.True(AppleFrameworkRegistry.IsKnownValueType(swiftName));
         Assert.False(AppleFrameworkRegistry.IsIntegerEnumValueType(swiftName));
-    }
-
-    [Theory]
-    [MemberData(nameof(DescribedEnums))]
-    public void DescribedEnum_ResolvesOnTheRawNameSurfaceToo(
-        string swiftName, string netNamespace, string netName, string rawValueType)
-    {
-        // Two lookup surfaces reach the same records: the NamedTypeSpec strategy chain and the raw
-        // SwiftTypeName entry point. Leaf lookups inside containers take the raw one, so a record
-        // that exists on only one surface still loses every Optional/array position.
-        using var surface = Surface((netNamespace, netName, AppleTypeSurfaceKind.Enum, rawValueType, false));
-        var db = new TypeDatabase();
-
-        Assert.True(db.TryGetTypeRecord(SwiftTypeName.FromModuleQualifiedName(swiftName), out var byName));
-        Assert.True(db.TryGetTypeRecord(new NamedTypeSpec(swiftName), out var bySpec));
-
-        Assert.Equal(TypeRecordKind.Enum, byName!.Kind);
-        Assert.True((byName.Flags & TypeRecordFlags.SimpleEnum) != 0);
-        Assert.Equal(bySpec!.CSharpTypeName.FullyQualifiedName, byName.CSharpTypeName.FullyQualifiedName);
-        Assert.Equal(bySpec.RawValueTypeName, byName.RawValueTypeName);
-        Assert.Equal(bySpec.Flags, byName.Flags);
-    }
-
-    [Theory]
-    // Undescribed, though the binding does declare a C# enum for it.
-    [InlineData("PassKit.PKPaymentNetwork", "PassKit", "PKPaymentNetwork", nameof(AppleTypeSurfaceKind.Enum))]
-    // Described, but the binding declares something a raw integer cannot stand for.
-    [InlineData("PassKit.PKPaymentButtonType", "PassKit", "PKPaymentButtonType", nameof(AppleTypeSurfaceKind.Class))]
-    public void RawNameSurface_AppliesTheSameFailClosedRule(
-        string swiftName, string netNamespace, string netName, string kindName)
-    {
-        using var surface = Surface((netNamespace, netName, Enum.Parse<AppleTypeSurfaceKind>(kindName), "Int", false));
-
-        Assert.False(new TypeDatabase().TryGetTypeRecord(
-            SwiftTypeName.FromModuleQualifiedName(swiftName), out _));
     }
 
     [Theory]

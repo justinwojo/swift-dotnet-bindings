@@ -63,40 +63,29 @@ public class SkipAttributionTests
         Assert.Equal(SkipCauseClassifier.Fallback, fallback);
     }
 
-    [Theory]
-    [InlineData(SkipReason.UnsupportedClosure, CauseOwner.Generator)]
-    [InlineData(SkipReason.ModuleInternal, CauseOwner.LibraryAuthor)]
-    [InlineData(SkipReason.UnderscorePrefixInternal, CauseOwner.LibraryAuthor)]
-    [InlineData(SkipReason.OwnedByAppleSupplement, CauseOwner.InputConfiguration)]
-    [InlineData(SkipReason.NetUnavailableType, CauseOwner.DotNetToolchain)]
-    [InlineData(SkipReason.AbsentFrameworkType, CauseOwner.Environment)]
-    public void Classify_AssignsTheOwnerWhoCouldActOnIt(SkipReason reason, CauseOwner expected)
-    {
-        Assert.Equal(expected, SkipCauseClassifier.Classify(reason).Owner);
-    }
-
-    /// <summary>
-    /// Wrapper symbols are only discovered to be missing once the Swift wrapper has been built, so the
-    /// stage is symbol validation rather than planning.
-    /// </summary>
     [Fact]
-    public void Classify_PlacesMissingWrapperSymbolAtSymbolValidation()
+    public void Classify_AssignsActionableOwnersWithoutClaimingUnprovenConfidence()
     {
+        (SkipReason Reason, CauseOwner Owner)[] expected =
+        [
+            (SkipReason.UnsupportedClosure, CauseOwner.Generator),
+            (SkipReason.ModuleInternal, CauseOwner.LibraryAuthor),
+            (SkipReason.UnderscorePrefixInternal, CauseOwner.LibraryAuthor),
+            (SkipReason.OwnedByAppleSupplement, CauseOwner.InputConfiguration),
+            (SkipReason.NetUnavailableType, CauseOwner.DotNetToolchain),
+            (SkipReason.AbsentFrameworkType, CauseOwner.Environment),
+        ];
+        Assert.All(expected, entry => Assert.Equal(entry.Owner, SkipCauseClassifier.Classify(entry.Reason).Owner));
         Assert.Equal(RecoveryStage.SymbolValidation, SkipCauseClassifier.Classify(SkipReason.MissingWrapperSymbol).Stage);
-    }
 
-    /// <summary>
-    /// These reasons are context-dependent — the existing disposition classifier has to read the whole
-    /// details string to bucket them — so the reason alone must not claim a confident attribution.
-    /// </summary>
-    [Theory]
-    [InlineData(SkipReason.EveryProtocolConformanceSkipped)]
-    [InlineData(SkipReason.SuppressedProxyMemberDegraded)]
-    [InlineData(SkipReason.AncestorSkipped)]
-    [InlineData(SkipReason.Unknown)]
-    public void Classify_DoesNotClaimConfidenceItDoesNotHave(SkipReason reason)
-    {
-        Assert.Equal(AttributionConfidence.Low, SkipCauseClassifier.Classify(reason).Confidence);
+        SkipReason[] contextDependent =
+        [
+            SkipReason.EveryProtocolConformanceSkipped,
+            SkipReason.SuppressedProxyMemberDegraded,
+            SkipReason.AncestorSkipped,
+            SkipReason.Unknown,
+        ];
+        Assert.All(contextDependent, reason => Assert.Equal(AttributionConfidence.Low, SkipCauseClassifier.Classify(reason).Confidence));
     }
 
     // ── Linking ───────────────────────────────────────────────────────────────────────────────
@@ -139,12 +128,14 @@ public class SkipAttributionTests
         Assert.Equal(conformance, proxy.RootCauseId);
     }
 
-    [Fact]
-    public void Link_LinksANestedTypeToItsSkippedAncestor()
+    [Theory]
+    [InlineData(SkipReason.IndeterminateStructLayout)]
+    [InlineData(SkipReason.ModuleInternal)]
+    public void Link_NestedCascadeNamesItsAncestorAndInheritsItsAttribution(SkipReason reason)
     {
         var outer = TypeDecl("Outer");
         var inner = TypeDecl("Inner", "Outer");
-        var root = Row(SkipReason.IndeterminateStructLayout, "Outer", BindingItemKind.Type, outer);
+        var root = Row(reason, "Outer", BindingItemKind.Type, outer);
         var cascade = Row(SkipReason.AncestorSkipped, "Inner", BindingItemKind.Type, inner);
 
         SkipAttributionLinker.Link(new[] { root, cascade });
@@ -154,27 +145,15 @@ public class SkipAttributionTests
         Assert.Equal(rootUnit, root.RootCauseId);
         Assert.Equal(rootUnit, cascade.CascadeFrom);
         Assert.Equal(rootUnit, cascade.RootCauseId);
-    }
-
-    /// <summary>
-    /// A cascade inherits who owns the failure from its root — its own reason says only that something
-    /// above it failed, never who could fix it.
-    /// </summary>
-    [Fact]
-    public void Link_HasACascadeInheritOwnershipFromItsRoot()
-    {
-        var outer = TypeDecl("Outer");
-        var inner = TypeDecl("Inner", "Outer");
-        var root = Row(SkipReason.ModuleInternal, "Outer", BindingItemKind.Type, outer);
-        var cascade = Row(SkipReason.AncestorSkipped, "Inner", BindingItemKind.Type, inner);
-
-        SkipAttributionLinker.Link(new[] { root, cascade });
-
-        Assert.Equal(CauseOwner.LibraryAuthor, cascade.CauseOwner);
-        Assert.Equal(RecoveryStage.Parse, cascade.RecoveryStage);
-        // Second-hand evidence never claims the root's certainty.
-        Assert.Equal(AttributionConfidence.High, root.Confidence);
-        Assert.Equal(AttributionConfidence.Medium, cascade.Confidence);
+        Assert.Equal(root.CauseOwner, cascade.CauseOwner);
+        Assert.Equal(root.RecoveryStage, cascade.RecoveryStage);
+        if (reason == SkipReason.ModuleInternal)
+        {
+            Assert.Equal(CauseOwner.LibraryAuthor, cascade.CauseOwner);
+            Assert.Equal(RecoveryStage.Parse, cascade.RecoveryStage);
+            Assert.Equal(AttributionConfidence.High, root.Confidence);
+            Assert.Equal(AttributionConfidence.Medium, cascade.Confidence);
+        }
     }
 
     /// <summary>Three deep: each row links to its nearest ancestor, but all resolve to one root.</summary>

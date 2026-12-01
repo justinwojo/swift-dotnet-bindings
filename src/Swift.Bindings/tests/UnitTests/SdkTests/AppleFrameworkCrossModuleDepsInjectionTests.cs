@@ -259,9 +259,7 @@ namespace BindingsGeneration.Tests
             // A local feed carrying a stub of the sibling package so restore resolves the injected
             // dep (in production it points at the real shipped SwiftBindings.Apple.* sibling).
             var feedDir = Path.Combine(_tempDir, "feed");
-            BuildStubSiblingPackage("SwiftBindings.Apple.RealityFoundation", "26.2.1", feedDir,
-                out var stubOk, out var stubLog);
-            SkipUnless(stubOk, $"could not build stub sibling package (offline?):\n{stubLog}");
+            CopyStubSiblingPackage(feedDir);
 
             var swiftInterfacePath = PlantSwiftInterface("RealityKit", """
                 // swift-interface-format-version: 1.0
@@ -308,9 +306,7 @@ namespace BindingsGeneration.Tests
             // restores in-tree; here the feed carries the stub sibling to mirror that.
 
             var feedDir = Path.Combine(_tempDir, "feed");
-            BuildStubSiblingPackage("SwiftBindings.Apple.RealityFoundation", "26.2.1", feedDir,
-                out var stubOk, out var stubLog);
-            SkipUnless(stubOk, $"could not build stub sibling package (offline?):\n{stubLog}");
+            CopyStubSiblingPackage(feedDir);
 
             var swiftInterfacePath = PlantSwiftInterface("RealityKit", """
                 // swift-interface-format-version: 1.0
@@ -357,9 +353,7 @@ namespace BindingsGeneration.Tests
             // test proves it transitively through a full pack; THIS proves restore-phase visibility directly.
 
             var feedDir = Path.Combine(_tempDir, "feed");
-            BuildStubSiblingPackage("SwiftBindings.Apple.RealityFoundation", "26.2.1", feedDir,
-                out var stubOk, out var stubLog);
-            SkipUnless(stubOk, $"could not build stub sibling package (offline?):\n{stubLog}");
+            CopyStubSiblingPackage(feedDir);
 
             var swiftInterfacePath = PlantSwiftInterface("RealityKit", """
                 // swift-interface-format-version: 1.0
@@ -383,38 +377,45 @@ namespace BindingsGeneration.Tests
 
         // ── Helpers ──
 
-        /// <summary>
-        /// Packs a tiny stub library under <paramref name="packageId"/>/<paramref name="version"/>
-        /// into <paramref name="feedDir"/> so the auto-injected sibling PackageReference resolves at
-        /// restore. Targets net10.0 (the same SDK-bundled targeting pack the fixture uses) so the
-        /// stub build needs no network. Sets <paramref name="ok"/> false (test skips) if the build
-        /// can't run — e.g. an offline sandbox — rather than failing on an environmental cause.
-        /// </summary>
-        private void BuildStubSiblingPackage(
-            string packageId, string version, string feedDir, out bool ok, out string log)
+        private const string SiblingPackageFile = "SwiftBindings.Apple.RealityFoundation.26.2.1.nupkg";
+
+        // Fixture pack failures fail the current test. PublicationOnly leaves later tests free to retry.
+        private static readonly Lazy<byte[]> StubSiblingPackage = new(() =>
+        {
+            var directory = Directory.CreateTempSubdirectory("swift-sibling-package-").FullName;
+            try
+            {
+                var project = Path.Combine(directory, "Stub.csproj");
+                File.WriteAllText(project, """
+                    <Project Sdk="Microsoft.NET.Sdk">
+                      <PropertyGroup>
+                        <TargetFramework>net10.0</TargetFramework>
+                        <PackageId>SwiftBindings.Apple.RealityFoundation</PackageId>
+                        <Version>26.2.1</Version>
+                        <Authors>test</Authors>
+                      </PropertyGroup>
+                    </Project>
+                    """);
+                File.WriteAllText(Path.Combine(directory, "Directory.Build.props"), "<Project />");
+                File.WriteAllText(Path.Combine(directory, "Directory.Build.targets"), "<Project />");
+                var outputDirectory = Path.Combine(directory, "feed");
+                var result = RunProcess("dotnet", $"pack \"{project}\" -c Release -o \"{outputDirectory}\" --nologo -v:q");
+                var package = Path.Combine(outputDirectory, SiblingPackageFile);
+                var output = result.StdOut + "\n" + result.StdErr;
+                Assert.True(result.ExitCode == 0, $"Stub sibling package pack failed.\n{output}");
+                Assert.True(File.Exists(package), $"Stub sibling package '{package}' was not produced.\n{output}");
+                return File.ReadAllBytes(package);
+            }
+            finally
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }, LazyThreadSafetyMode.PublicationOnly);
+
+        private static void CopyStubSiblingPackage(string feedDir)
         {
             Directory.CreateDirectory(feedDir);
-            var stubDir = Path.Combine(_tempDir, "stub");
-            Directory.CreateDirectory(stubDir);
-            File.WriteAllText(Path.Combine(stubDir, "Stub.csproj"), $"""
-                <Project Sdk="Microsoft.NET.Sdk">
-                  <PropertyGroup>
-                    <TargetFramework>net10.0</TargetFramework>
-                    <PackageId>{packageId}</PackageId>
-                    <Version>{version}</Version>
-                    <Authors>test</Authors>
-                  </PropertyGroup>
-                </Project>
-                """);
-            // Insulate the stub build from any ambient Directory.Build.* up the tree.
-            File.WriteAllText(Path.Combine(_tempDir, "Directory.Build.props"), "<Project />");
-            File.WriteAllText(Path.Combine(_tempDir, "Directory.Build.targets"), "<Project />");
-
-            var r = RunProcess("dotnet",
-                $"pack \"{Path.Combine(stubDir, "Stub.csproj")}\" -c Release -o \"{feedDir}\" --nologo -v:q");
-            log = r.StdOut + "\n" + r.StdErr;
-            ok = r.ExitCode == 0
-                 && File.Exists(Path.Combine(feedDir, $"{packageId}.{version}.nupkg"));
+            File.WriteAllBytes(Path.Combine(feedDir, SiblingPackageFile), StubSiblingPackage.Value);
         }
 
         /// <summary>

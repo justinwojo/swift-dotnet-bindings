@@ -199,58 +199,47 @@ public class StrategyTests
         Assert.Null(result);
     }
 
-    [Theory]
-    [InlineData("Swift.Any")]
-    [InlineData("Swift.AnyObject")]
-    public void SwiftAnyAnyObjectStrategy_ResolvesToAnyType(string name)
+    [Fact]
+    public void SwiftAnyAnyObjectStrategy_ResolvesToAnyType()
     {
         var strategy = new SwiftAnyAnyObjectStrategy();
+        var context = new ResolutionContext(EmptyDatabase());
+        string[] names = ["Swift.Any", "Swift.AnyObject"];
 
-        var resolved = strategy.TryResolve(
-            new NamedTypeSpec(name),
-            new ResolutionContext(EmptyDatabase()),
-            out var result);
-
-        Assert.True(resolved);
-        Assert.Equal(TypeDatabaseExtensions.AnyType, result!.Record);
-        Assert.Null(result.SyntheticFallback);
+        Assert.All(names, name =>
+        {
+            Assert.True(strategy.TryResolve(new NamedTypeSpec(name), context, out var result), name);
+            Assert.Equal(TypeDatabaseExtensions.AnyType, result!.Record);
+            Assert.Null(result.SyntheticFallback);
+        });
     }
 
-    [Theory]
-    [InlineData("Swift.OpaquePointer")]
-    [InlineData("Swift.UnsafePointer")]
-    [InlineData("Swift.UnsafeMutablePointer")]
-    [InlineData("Swift.UnsafeRawPointer")]
-    [InlineData("Swift.UnsafeMutableRawPointer")]
-    [InlineData("Builtin.RawPointer")]
-    public void PointerStrategy_ResolvesPointerTypes(string name)
+    [Fact]
+    public void PointerStrategy_ResolvesPointerTypes()
     {
         var strategy = new PointerStrategy();
+        var context = new ResolutionContext(EmptyDatabase());
+        string[] names = ["Swift.OpaquePointer", "Swift.UnsafePointer", "Swift.UnsafeMutablePointer", "Swift.UnsafeRawPointer", "Swift.UnsafeMutableRawPointer", "Builtin.RawPointer"];
 
-        var resolved = strategy.TryResolve(
-            new NamedTypeSpec(name),
-            new ResolutionContext(EmptyDatabase()),
-            out var result);
-
-        Assert.True(resolved);
-        Assert.Equal(TypeDatabaseExtensions.IntPtrType, result!.Record);
+        Assert.All(names, name =>
+        {
+            Assert.True(strategy.TryResolve(new NamedTypeSpec(name), context, out var result), name);
+            Assert.Equal(TypeDatabaseExtensions.IntPtrType, result!.Record);
+        });
     }
 
-    [Theory]
-    [InlineData("Foundation.Decimal.Type")]
-    [InlineData("Any.Type")]
-    [InlineData("Type")]
-    public void MetatypeStrategy_ResolvesMetatypes(string name)
+    [Fact]
+    public void MetatypeStrategy_ResolvesMetatypes()
     {
         var strategy = new MetatypeStrategy();
+        var context = new ResolutionContext(EmptyDatabase());
+        string[] names = ["Foundation.Decimal.Type", "Any.Type", "Type"];
 
-        var resolved = strategy.TryResolve(
-            new NamedTypeSpec(name),
-            new ResolutionContext(EmptyDatabase()),
-            out var result);
-
-        Assert.True(resolved);
-        Assert.Equal(TypeDatabaseExtensions.AnyType, result!.Record);
+        Assert.All(names, name =>
+        {
+            Assert.True(strategy.TryResolve(new NamedTypeSpec(name), context, out var result), name);
+            Assert.Equal(TypeDatabaseExtensions.AnyType, result!.Record);
+        });
     }
 
     [Fact]
@@ -269,24 +258,18 @@ public class StrategyTests
         Assert.Equal(TypeDatabaseExtensions.AnyType, result!.Record);
     }
 
-    [Theory]
-    [InlineData("Swift.Dictionary")]
-    [InlineData("Swift.Array")]
-    [InlineData("Swift.Optional")]
-    [InlineData("Swift.Result")]
-    [InlineData("Swift.Set")]
-    [InlineData("Swift.ClosedRange")]
-    public void BareGenericGuardStrategy_ResolvesBareGenericsToAnyType(string name)
+    [Fact]
+    public void BareGenericGuardStrategy_ResolvesBareGenericsToAnyType()
     {
         var strategy = new BareGenericGuardStrategy();
+        var context = new ResolutionContext(EmptyDatabase());
+        string[] names = ["Swift.Dictionary", "Swift.Array", "Swift.Optional", "Swift.Result", "Swift.Set", "Swift.ClosedRange"];
 
-        var resolved = strategy.TryResolve(
-            new NamedTypeSpec(name),
-            new ResolutionContext(EmptyDatabase()),
-            out var result);
-
-        Assert.True(resolved);
-        Assert.Equal(TypeDatabaseExtensions.AnyType, result!.Record);
+        Assert.All(names, name =>
+        {
+            Assert.True(strategy.TryResolve(new NamedTypeSpec(name), context, out var result), name);
+            Assert.Equal(TypeDatabaseExtensions.AnyType, result!.Record);
+        });
     }
 
     [Fact]
