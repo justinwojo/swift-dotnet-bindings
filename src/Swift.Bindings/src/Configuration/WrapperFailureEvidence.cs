@@ -10,7 +10,8 @@ namespace BindingsGeneration;
 internal static class WrapperFailureEvidence
 {
     internal static void Capture(string? root, string module, string target, string arguments,
-        string stderr, IReadOnlyList<string> sources, ILogger logger)
+        string stderr, IReadOnlyList<string> sources, ILogger logger,
+        IReadOnlyList<string>? attachments = null)
     {
         if (string.IsNullOrWhiteSpace(root)) return;
         try
@@ -29,6 +30,10 @@ internal static class WrapperFailureEvidence
                 File.Copy(sources[i], copy);
                 hashes.Add(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(copy))) + "  " + name);
             }
+            // Files the command names besides the sources (the compile step's output file map), kept
+            // under their own names.
+            foreach (var attachment in attachments ?? [])
+                File.Copy(attachment, Path.Combine(staging, Path.GetFileName(attachment)));
             File.WriteAllText(Path.Combine(staging, "command.txt"), "xcrun " + arguments);
             File.WriteAllText(Path.Combine(staging, "target.txt"), target);
             File.WriteAllText(Path.Combine(staging, "stderr.txt"), stderr);

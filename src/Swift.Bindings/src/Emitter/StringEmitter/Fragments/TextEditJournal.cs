@@ -200,23 +200,65 @@ public sealed class TextEditJournal
         if (sourceOffset < 0)
             throw new ArgumentOutOfRangeException(nameof(sourceOffset));
 
+        // Edits are sorted and do not overlap, so of the edits that start before the offset every one
+        // but the last ends at or before it: only that last one can hold the offset.
+        var index = Index();
+        var before = index.CountStartingBefore(sourceOffset);
+        if (before == 0)
+            return sourceOffset;
+        var last = _edits[before - 1];
+        var delta = index.Growth[before - 1];
+        if (last.Start + last.OldLength <= sourceOffset)
+            return sourceOffset + delta + last.NewLength - last.OldLength;
+
+        // The offset lands inside this edit's replaced range; pin it to the replacement's start.
+        return last.Start + delta;
+    }
+
+    // Each edit's start and the total growth of the edits before it, built once per recorded state so
+    // that mapping an offset is a binary search rather than a walk over every edit.
+    private EditIndex? _index;
+
+    private EditIndex Index()
+    {
+        var index = _index;
+        if (index is not null && index.Count == _edits.Count)
+            return index;
+        var starts = new int[_edits.Count];
+        var growth = new int[_edits.Count];
         var delta = 0;
-        foreach (var edit in _edits)
+        for (var i = 0; i < _edits.Count; i++)
         {
-            if (edit.Start >= sourceOffset)
-                break;
-
-            if (edit.Start + edit.OldLength <= sourceOffset)
-            {
-                delta += edit.NewLength - edit.OldLength;
-                continue;
-            }
-
-            // The offset lands inside this edit's replaced range; pin it to the replacement's start.
-            return edit.Start + delta;
+            starts[i] = _edits[i].Start;
+            growth[i] = delta;
+            delta += _edits[i].NewLength - _edits[i].OldLength;
         }
+        index = new EditIndex(starts, growth);
+        _index = index;
+        return index;
+    }
 
-        return sourceOffset + delta;
+    private sealed class EditIndex(int[] starts, int[] growth)
+    {
+        public int Count => starts.Length;
+
+        /// <summary>The growth of every edit before edit <c>i</c>.</summary>
+        public int[] Growth { get; } = growth;
+
+        /// <summary>How many edits start before <paramref name="offset"/> (starts never decrease).</summary>
+        public int CountStartingBefore(int offset)
+        {
+            int low = 0, high = starts.Length;
+            while (low < high)
+            {
+                var middle = low + (high - low) / 2;
+                if (starts[middle] < offset)
+                    low = middle + 1;
+                else
+                    high = middle;
+            }
+            return low;
+        }
     }
 
     /// <summary>

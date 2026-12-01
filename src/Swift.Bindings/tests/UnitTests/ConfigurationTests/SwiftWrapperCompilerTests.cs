@@ -421,6 +421,10 @@ namespace BindingsGeneration.Tests
 
     public class SwiftWrapperCompilerInvocationTests
     {
+        // The wrapper's link. The compile step runs before it, so it is not the first invocation.
+        private static (string Command, string Arguments) LinkInvocation(MockCommandRunner runner) =>
+            Assert.Single(runner.Invocations, i => i.Arguments.StartsWith("swiftc -emit-library", StringComparison.Ordinal));
+
         [Fact]
         public void InvokeSwiftCompiler_ConstructsCorrectArgs()
         {
@@ -433,18 +437,27 @@ namespace BindingsGeneration.Tests
                 "arm64-apple-ios15.0-simulator", "/sdk/path", "/fw/search",
                 runner, NullLogger.Instance);
 
-            // The link, then the load-command read of the OS-framework weak-link check.
-            Assert.Single(runner.Invocations, i => i.Arguments.StartsWith("swiftc", StringComparison.Ordinal));
-            var (cmd, args) = runner.Invocations[0];
+            // The compile of the sources to objects, the link of the objects, then the load-command read
+            // of the OS-framework weak-link check.
+            var compile = Assert.Single(runner.Invocations, i => i.Arguments.StartsWith("swiftc -c ", StringComparison.Ordinal));
+            Assert.Equal("xcrun", compile.Command);
+            Assert.Contains("-parse-as-library", compile.Arguments);
+            Assert.Contains("arm64-apple-ios15.0-simulator", compile.Arguments);
+            Assert.Contains("-F \"/fw/search\"", compile.Arguments);
+            Assert.Contains("-module-name TestSwiftBindings", compile.Arguments);
+            Assert.Contains("-output-file-map ", compile.Arguments);
+            Assert.Contains("\"/tmp/a.swift\" \"/tmp/b.swift\"", compile.Arguments);
+            Assert.DoesNotContain("-Xlinker", compile.Arguments);
+
+            var (cmd, args) = LinkInvocation(runner);
             Assert.Equal("xcrun", cmd);
-            Assert.Contains("swiftc", args);
-            Assert.Contains("-emit-library", args);
             Assert.Contains("arm64-apple-ios15.0-simulator", args);
             Assert.Contains("-F \"/fw/search\"", args);
             Assert.Contains("-module-name TestSwiftBindings", args);
             Assert.Contains("@rpath/TestSwiftBindings.framework/TestSwiftBindings", args);
-            Assert.Contains("/tmp/a.swift", args);
-            Assert.Contains("/tmp/b.swift", args);
+            Assert.DoesNotContain(".swift\"", args);
+            Assert.Matches("\"[^\"]*/a\\.o\" \"[^\"]*/b\\.o\"$", args);
+            Assert.True(runner.Invocations.IndexOf(compile) < runner.Invocations.FindIndex(i => i.Arguments.StartsWith("swiftc -emit-library", StringComparison.Ordinal)));
         }
 
         [Fact]
@@ -476,8 +489,8 @@ namespace BindingsGeneration.Tests
                 runner, NullLogger.Instance, additionalFrameworkSearchPaths: null);
 
             // The link, then the load-command read of the OS-framework weak-link check.
-            Assert.Single(runner.Invocations, i => i.Arguments.StartsWith("swiftc", StringComparison.Ordinal));
-            var (_, args) = runner.Invocations[0];
+            Assert.Single(runner.Invocations, i => i.Arguments.StartsWith("swiftc -emit-library", StringComparison.Ordinal));
+            var (_, args) = LinkInvocation(runner);
             // Should have exactly one -F flag
             var fFlagCount = args.Split("-F ").Length - 1;
             Assert.Equal(1, fFlagCount);
@@ -497,8 +510,8 @@ namespace BindingsGeneration.Tests
                 additionalFrameworkSearchPaths: new[] { "/dep1/ios-arm64-simulator" });
 
             // The link, then the load-command read of the OS-framework weak-link check.
-            Assert.Single(runner.Invocations, i => i.Arguments.StartsWith("swiftc", StringComparison.Ordinal));
-            var (_, args) = runner.Invocations[0];
+            Assert.Single(runner.Invocations, i => i.Arguments.StartsWith("swiftc -emit-library", StringComparison.Ordinal));
+            var (_, args) = LinkInvocation(runner);
             Assert.Contains("-F \"/dep1/ios-arm64-simulator\"", args);
             var fFlagCount = args.Split("-F ").Length - 1;
             Assert.Equal(2, fFlagCount);
@@ -518,8 +531,8 @@ namespace BindingsGeneration.Tests
                 additionalFrameworkSearchPaths: new[] { "/dep1/slice", "/dep2/slice" });
 
             // The link, then the load-command read of the OS-framework weak-link check.
-            Assert.Single(runner.Invocations, i => i.Arguments.StartsWith("swiftc", StringComparison.Ordinal));
-            var (_, args) = runner.Invocations[0];
+            Assert.Single(runner.Invocations, i => i.Arguments.StartsWith("swiftc -emit-library", StringComparison.Ordinal));
+            var (_, args) = LinkInvocation(runner);
             Assert.Contains("-F \"/dep1/slice\"", args);
             Assert.Contains("-F \"/dep2/slice\"", args);
             var fFlagCount = args.Split("-F ").Length - 1;
@@ -539,7 +552,7 @@ namespace BindingsGeneration.Tests
                 runner, NullLogger.Instance,
                 additionalFrameworkSearchPaths: new[] { "/fw/dep" });
 
-            var (_, args) = runner.Invocations[0];
+            var (_, args) = LinkInvocation(runner);
             // Primary -F should come before additional -F
             var primaryIdx = args.IndexOf("-F \"/fw/primary\"");
             var depIdx = args.IndexOf("-F \"/fw/dep\"");
@@ -562,7 +575,7 @@ namespace BindingsGeneration.Tests
                 runner, NullLogger.Instance,
                 additionalFrameworkSearchPaths: new[] { "/path with spaces/dep" });
 
-            var (_, args) = runner.Invocations[0];
+            var (_, args) = LinkInvocation(runner);
             Assert.Contains("-F \"/path with spaces/dep\"", args);
         }
 
@@ -584,7 +597,7 @@ namespace BindingsGeneration.Tests
                     "arm64-apple-ios15.0-macabi", sdkPath, "/fw/search",
                     runner, NullLogger.Instance);
 
-                var (_, args) = runner.Invocations[0];
+                var (_, args) = LinkInvocation(runner);
                 Assert.Contains($"-F \"{iOSSupportFrameworksPath}\"", args);
             }
             finally
@@ -713,7 +726,7 @@ namespace BindingsGeneration.Tests
                     runner, NullLogger.Instance,
                     additionalFrameworkSearchPaths: new[] { fwSearchPath });
 
-                var (_, args) = runner.Invocations[0];
+                var (_, args) = LinkInvocation(runner);
                 Assert.Contains("-Xlinker -framework -Xlinker absl", args);
                 Assert.Contains("-Xlinker -framework -Xlinker CloudPlatformSdkCoreInternal", args);
                 Assert.DoesNotContain("-Xlinker -framework -Xlinker HeaderOnly", args);
@@ -750,7 +763,7 @@ namespace BindingsGeneration.Tests
                     thunkObjectFiles: new[] { thunkObj },
                     originalModuleName: "CloudPlatformSdkFirestore");
 
-                var (_, args) = runner.Invocations[0];
+                var (_, args) = LinkInvocation(runner);
                 // The bound module must appear exactly once (in thunkLinkerFlags), not twice.
                 var occurrences = (args.Length - args.Replace(
                     "-Xlinker -framework -Xlinker CloudPlatformSdkFirestore", "").Length)
@@ -787,7 +800,7 @@ namespace BindingsGeneration.Tests
                     runner, NullLogger.Instance,
                     additionalFrameworkSearchPaths: new[] { pathA, pathB });
 
-                var (_, args) = runner.Invocations[0];
+                var (_, args) = LinkInvocation(runner);
                 var occurrences = (args.Length - args.Replace(
                     "-Xlinker -framework -Xlinker absl", "").Length)
                     / "-Xlinker -framework -Xlinker absl".Length;
@@ -829,7 +842,7 @@ namespace BindingsGeneration.Tests
                     // Raw scan set (-framework): user dep ONLY — platform path excluded.
                     transitiveScanSearchPaths: new[] { userDeps });
 
-                var (_, args) = runner.Invocations[0];
+                var (_, args) = LinkInvocation(runner);
                 // Platform path still drives module resolution via -F.
                 Assert.Contains($"-F \"{platformDir}\"", args);
                 // Genuine user dep is linked.
@@ -863,7 +876,7 @@ namespace BindingsGeneration.Tests
                     runner, NullLogger.Instance,
                     additionalFrameworkSearchPaths: new[] { fwSearchPath });
 
-                var (_, args) = runner.Invocations[0];
+                var (_, args) = LinkInvocation(runner);
                 Assert.Contains("-Xlinker -framework -Xlinker FallbackDep", args);
             }
             finally { Directory.Delete(root, recursive: true); }
@@ -882,8 +895,8 @@ namespace BindingsGeneration.Tests
                 runner, NullLogger.Instance);
 
             // The link, then the load-command read of the OS-framework weak-link check.
-            Assert.Single(runner.Invocations, i => i.Arguments.StartsWith("swiftc", StringComparison.Ordinal));
-            var (_, args) = runner.Invocations[0];
+            Assert.Single(runner.Invocations, i => i.Arguments.StartsWith("swiftc -emit-library", StringComparison.Ordinal));
+            var (_, args) = LinkInvocation(runner);
             Assert.Contains("-strict-concurrency=minimal", args);
         }
 
@@ -903,7 +916,7 @@ namespace BindingsGeneration.Tests
                 runner, NullLogger.Instance,
                 precompiledShadowFrameworkPaths: new[] { "/tmp/shadow1" });
 
-            var (_, args) = runner.Invocations[0];
+            var (_, args) = LinkInvocation(runner);
             var shadowIdx = args.IndexOf("-F \"/tmp/shadow1\"");
             var realIdx = args.IndexOf("-F \"/fw/real\"");
             Assert.True(shadowIdx >= 0, "shadow -F must be present");
@@ -926,7 +939,7 @@ namespace BindingsGeneration.Tests
                 runner, NullLogger.Instance,
                 precompiledShadowFrameworkPaths: new[] { "/tmp/shadow1", "/tmp/shadow2", "/tmp/shadow3" });
 
-            var (_, args) = runner.Invocations[0];
+            var (_, args) = LinkInvocation(runner);
             var s1 = args.IndexOf("-F \"/tmp/shadow1\"");
             var s2 = args.IndexOf("-F \"/tmp/shadow2\"");
             var s3 = args.IndexOf("-F \"/tmp/shadow3\"");
@@ -955,7 +968,7 @@ namespace BindingsGeneration.Tests
                 additionalFrameworkSearchPaths: new[] { "/dep/slice" },
                 precompiledShadowFrameworkPaths: new[] { "/tmp/shadow1" });
 
-            var (_, args) = runner.Invocations[0];
+            var (_, args) = LinkInvocation(runner);
             var shadowIdx = args.IndexOf("-F \"/tmp/shadow1\"");
             var realIdx = args.IndexOf("-F \"/fw/real\"");
             var depIdx = args.IndexOf("-F \"/dep/slice\"");
@@ -980,7 +993,7 @@ namespace BindingsGeneration.Tests
                 runner, NullLogger.Instance,
                 precompiledShadowFrameworkPaths: new[] { "/tmp/shadow1", "", "/tmp/shadow2" });
 
-            var (_, args) = runner.Invocations[0];
+            var (_, args) = LinkInvocation(runner);
             Assert.DoesNotContain("-F \"\"", args);
             Assert.Contains("-F \"/tmp/shadow1\"", args);
             Assert.Contains("-F \"/tmp/shadow2\"", args);
@@ -1006,7 +1019,7 @@ namespace BindingsGeneration.Tests
                     runner, NullLogger.Instance,
                     forceLoadBinaries: new[] { archive });
 
-                var (_, args) = runner.Invocations[0];
+                var (_, args) = LinkInvocation(runner);
                 Assert.Contains($"-Xlinker -force_load -Xlinker \"{archive}\"", args);
             }
             finally
@@ -1028,7 +1041,7 @@ namespace BindingsGeneration.Tests
                 runner, NullLogger.Instance,
                 forceLoadBinaries: null);
 
-            var (_, args) = runner.Invocations[0];
+            var (_, args) = LinkInvocation(runner);
             Assert.DoesNotContain("-force_load", args);
         }
 
@@ -1048,7 +1061,7 @@ namespace BindingsGeneration.Tests
                 runner, NullLogger.Instance,
                 forceLoadBinaries: new[] { ghost });
 
-            var (_, args) = runner.Invocations[0];
+            var (_, args) = LinkInvocation(runner);
             Assert.DoesNotContain("-force_load", args);
         }
 
@@ -1067,7 +1080,7 @@ namespace BindingsGeneration.Tests
                 runner, NullLogger.Instance,
                 linkFrameworks: new[] { "CoreVideo", "Metal" });
 
-            var (_, args) = runner.Invocations[0];
+            var (_, args) = LinkInvocation(runner);
             Assert.Contains("-Xlinker -framework -Xlinker CoreVideo", args);
             Assert.Contains("-Xlinker -framework -Xlinker Metal", args);
         }
@@ -1085,7 +1098,7 @@ namespace BindingsGeneration.Tests
                 runner, NullLogger.Instance,
                 linkLibraries: new[] { "c++" });
 
-            var (_, args) = runner.Invocations[0];
+            var (_, args) = LinkInvocation(runner);
             Assert.Contains("-lc++", args);
         }
 
@@ -1104,7 +1117,7 @@ namespace BindingsGeneration.Tests
                 runner, NullLogger.Instance,
                 linkLibraries: new[] { "-lc++" });
 
-            var (_, args) = runner.Invocations[0];
+            var (_, args) = LinkInvocation(runner);
             Assert.Contains("-lc++", args);
             Assert.DoesNotContain("-l-lc++", args);
         }
@@ -1122,7 +1135,7 @@ namespace BindingsGeneration.Tests
                 runner, NullLogger.Instance,
                 linkFrameworks: new[] { "Metal", "Metal" });
 
-            var (_, args) = runner.Invocations[0];
+            var (_, args) = LinkInvocation(runner);
             var needle = "-Xlinker -framework -Xlinker Metal";
             var occurrences = (args.Length - args.Replace(needle, "").Length) / needle.Length;
             Assert.Equal(1, occurrences);
@@ -1141,7 +1154,7 @@ namespace BindingsGeneration.Tests
                 runner, NullLogger.Instance,
                 linkFrameworks: new[] { "CoreVideo", "", "  " });
 
-            var (_, args) = runner.Invocations[0];
+            var (_, args) = LinkInvocation(runner);
             Assert.Contains("-Xlinker -framework -Xlinker CoreVideo", args);
             // No bare "-framework " with an empty name slipped through.
             Assert.DoesNotContain("-Xlinker -framework -Xlinker  ", args);
@@ -1171,7 +1184,7 @@ namespace BindingsGeneration.Tests
                     additionalFrameworkSearchPaths: new[] { fwSearchPath },
                     linkFrameworks: new[] { "Metal" });
 
-                var (_, args) = runner.Invocations[0];
+                var (_, args) = LinkInvocation(runner);
                 var needle = "-Xlinker -framework -Xlinker Metal";
                 var occurrences = (args.Length - args.Replace(needle, "").Length) / needle.Length;
                 Assert.Equal(1, occurrences);
@@ -1192,7 +1205,7 @@ namespace BindingsGeneration.Tests
                 runner, NullLogger.Instance,
                 linkFrameworks: null, linkLibraries: null);
 
-            var (_, args) = runner.Invocations[0];
+            var (_, args) = LinkInvocation(runner);
             Assert.DoesNotContain("-Xlinker -framework -Xlinker CoreVideo", args);
             Assert.DoesNotContain("-lc++", args);
         }
@@ -2448,9 +2461,9 @@ namespace BindingsGeneration.Tests
             try
             {
                 var runner = new ScriptedCommandRunner();
-                // First swiftc invocation: link fails with the profile-runtime symbol error.
+                // The compile step succeeds; the link fails with the profile-runtime symbol error.
                 runner.QueueResponse(
-                    matchSubstring: "swiftc",
+                    matchSubstring: "swiftc -emit-library",
                     exitCode: 1,
                     stdOut: "",
                     stdErr: "Undefined symbols for architecture arm64:\n" +
@@ -2463,7 +2476,7 @@ namespace BindingsGeneration.Tests
                     exitCode: 0,
                     stdOut: resourceDir);
                 // Retry succeeds.
-                runner.QueueResponse(matchSubstring: "swiftc", exitCode: 0, stdOut: "");
+                runner.QueueResponse(matchSubstring: "swiftc -emit-library", exitCode: 0, stdOut: "");
 
                 var files = new List<string> { "/tmp/a.swift" };
                 SwiftWrapperCompiler.InvokeSwiftCompiler(
@@ -2471,12 +2484,15 @@ namespace BindingsGeneration.Tests
                     "arm64-apple-ios18.0-simulator", "/sdk/path", "/fw/search",
                     runner, NullLogger.Instance);
 
-                // The failed link, the resource-dir lookup, the retry, then the load-command read of
-                // the OS-framework weak-link check.
-                Assert.Equal(4, runner.Invocations.Count);
-                Assert.StartsWith("otool -l", runner.Invocations[3].Arguments);
-                var firstSwiftc = runner.Invocations[0].Arguments;
-                var retrySwiftc = runner.Invocations[2].Arguments;
+                // The compile, the failed link, the resource-dir lookup, the retry (a link only: the
+                // objects are already compiled), then the load-command read of the OS-framework
+                // weak-link check.
+                Assert.Equal(5, runner.Invocations.Count);
+                Assert.StartsWith("swiftc -c ", runner.Invocations[0].Arguments);
+                Assert.StartsWith("otool -l", runner.Invocations[4].Arguments);
+                var firstSwiftc = runner.Invocations[1].Arguments;
+                var retrySwiftc = runner.Invocations[3].Arguments;
+                Assert.StartsWith("swiftc -emit-library ", retrySwiftc);
                 Assert.DoesNotContain("libclang_rt.profile_", firstSwiftc);
                 Assert.Contains($"-Xlinker \"{archivePath}\"", retrySwiftc);
             }
@@ -2498,14 +2514,14 @@ namespace BindingsGeneration.Tests
             {
                 var runner = new ScriptedCommandRunner();
                 runner.QueueResponse(
-                    matchSubstring: "swiftc", exitCode: 1, stdOut: "",
+                    matchSubstring: "swiftc -emit-library", exitCode: 1, stdOut: "",
                     stdErr: "Undefined symbols for architecture arm64:\n" +
                             "  \"___llvm_profile_runtime\", referenced from:\n" +
                             "      ___llvm_profile_runtime_user in X[arm64][2](X.o)");
                 runner.QueueResponse(
                     matchSubstring: "clang -print-resource-dir", exitCode: 0, stdOut: resourceDir);
                 runner.QueueResponse(
-                    matchSubstring: "swiftc", exitCode: 1, stdOut: "",
+                    matchSubstring: "swiftc -emit-library", exitCode: 1, stdOut: "",
                     stdErr: "ld: error: some other failure on retry");
 
                 var files = new List<string> { "/tmp/a.swift" };
@@ -2529,7 +2545,7 @@ namespace BindingsGeneration.Tests
         {
             var runner = new ScriptedCommandRunner();
             runner.QueueResponse(
-                matchSubstring: "swiftc", exitCode: 1, stdOut: "",
+                matchSubstring: "swiftc -emit-library", exitCode: 1, stdOut: "",
                 stdErr: "ld: error: framework not found Foo");
 
             var files = new List<string> { "/tmp/a.swift" };
@@ -2538,9 +2554,8 @@ namespace BindingsGeneration.Tests
                     files, "/tmp/out/Binary", "TestSwiftBindings",
                     "arm64-apple-ios18.0-simulator", "/sdk/path", "/fw/search",
                     runner, NullLogger.Instance));
-            // Single invocation — no retry path exercised for unrelated failures.
-            // The link, then the load-command read of the OS-framework weak-link check.
-            Assert.Single(runner.Invocations, i => i.Arguments.StartsWith("swiftc", StringComparison.Ordinal));
+            // Single link — no retry path exercised for unrelated failures.
+            Assert.Single(runner.Invocations, i => i.Arguments.StartsWith("swiftc -emit-library", StringComparison.Ordinal));
         }
     }
 

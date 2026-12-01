@@ -3,6 +3,7 @@
 
 #nullable enable
 
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -265,8 +266,8 @@ namespace BindingsGeneration.Tests
 
                 Assert.NotNull(result);
                 var clang = mockRunner.Invocations.FindIndex(i => i.Arguments.StartsWith("clang -c ", StringComparison.Ordinal));
-                var swiftc = mockRunner.Invocations.FindIndex(i => i.Arguments.StartsWith("swiftc ", StringComparison.Ordinal));
-                Assert.True(clang >= 0 && swiftc > clang, "Thunk compilation must precede the Swift wrapper compile.");
+                var swiftc = mockRunner.Invocations.FindIndex(i => i.Arguments.StartsWith("swiftc -emit-library ", StringComparison.Ordinal));
+                Assert.True(clang >= 0 && swiftc > clang, "Thunk compilation must precede the Swift wrapper link.");
                 Assert.Contains($"\"{Path.Combine(dir, "Module.arm64.o")}\"", mockRunner.Invocations[swiftc].Arguments);
             }
             finally { Directory.Delete(dir, true); }
@@ -337,10 +338,12 @@ namespace BindingsGeneration.Tests
                 mockRunner, NullLogger.Instance,
                 thunkObjectFiles: thunkObjects);
 
-            var call = mockRunner.Invocations.First(i => i.Arguments.Contains("swiftc"));
-            Assert.Contains("/tmp/thunk1.o", call.Arguments);
-            Assert.Contains("/tmp/thunk2.o", call.Arguments);
-            Assert.Contains("/tmp/wrapper.swift", call.Arguments);
+            // The thunk objects go to the link, after the wrapper's own object; the source goes to the compile.
+            var compile = mockRunner.Invocations.Single(i => i.Arguments.StartsWith("swiftc -c ", StringComparison.Ordinal));
+            var call = mockRunner.Invocations.Single(i => i.Arguments.StartsWith("swiftc -emit-library ", StringComparison.Ordinal));
+            Assert.Contains("/tmp/wrapper.swift", compile.Arguments);
+            Assert.DoesNotContain(".o\"", compile.Arguments);
+            Assert.Matches("/wrapper\\.o\" \"/tmp/thunk1\\.o\" \"/tmp/thunk2\\.o\"$", call.Arguments);
         }
 
         [Fact]
@@ -358,8 +361,10 @@ namespace BindingsGeneration.Tests
                 "/tmp/framework",
                 mockRunner, NullLogger.Instance);
 
-            var call = mockRunner.Invocations.First(i => i.Arguments.Contains("swiftc"));
-            Assert.DoesNotContain(".o", call.Arguments);
+            // The link's only object is the wrapper's own.
+            var call = mockRunner.Invocations.Single(i => i.Arguments.StartsWith("swiftc -emit-library ", StringComparison.Ordinal));
+            Assert.Single(Regex.Matches(call.Arguments, "\\.o\""));
+            Assert.EndsWith("/wrapper.o\"", call.Arguments);
         }
 
         private static string CreateTempDir()

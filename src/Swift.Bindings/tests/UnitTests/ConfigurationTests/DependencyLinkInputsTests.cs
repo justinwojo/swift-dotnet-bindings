@@ -363,7 +363,7 @@ namespace BindingsGeneration.Tests
                 linkFrameworks: new[] { "Metal" },
                 linkLibraries: new[] { "c++" });
 
-            var (_, args) = runner.Invocations[0];
+            var (_, args) = WrapperLink(runner);
             Assert.Contains($"-Xlinker \"{Path.Combine(slice, "DepCore.a")}\"", args);
             Assert.Equal(1, Count(args, "-Xlinker -framework -Xlinker Metal "));
             Assert.Contains("-lc++abi ", args);
@@ -390,7 +390,7 @@ namespace BindingsGeneration.Tests
                 additionalFrameworkSearchPaths: new[] { slice },
                 transitiveScanSearchPaths: Array.Empty<string>());
 
-            var (_, args) = runner.Invocations[0];
+            var (_, args) = WrapperLink(runner);
             Assert.Contains($"-F \"{slice}\"", args);
             Assert.DoesNotContain("libDepCore.a", args);
             Assert.DoesNotContain("Metal", args);
@@ -496,7 +496,7 @@ namespace BindingsGeneration.Tests
                 additionalFrameworkSearchPaths: bridgeSearchPaths, originalModuleName: "Primary",
                 staticCodeThroughWrapper: link);
 
-            var (_, args) = runner.Invocations[0];
+            var (_, args) = WrapperLink(runner);
             AssertWrapperPrecedes(args, wrapper, Path.Combine(slice, "DepCore.a"));
             Assert.Contains("-framework -Xlinker Metal ", args);
             // Through -Xlinker: the driver would hoist a plain -l ahead of the wrapper.
@@ -537,8 +537,11 @@ namespace BindingsGeneration.Tests
                 additionalFrameworkSearchPaths: searchPaths, originalModuleName: "Primary",
                 linkLibraries: new[] { "c++" }, staticCodeThroughWrapper: link);
 
-            var (_, args) = runner.Invocations[0];
+            var (_, args) = WrapperLink(runner);
             Assert.Contains("-Xfrontend -disable-autolink-framework -Xfrontend Primary ", args);
+            // Autolinking is decided when the sources compile, so the compile step is told too.
+            Assert.Contains("-Xfrontend -disable-autolink-framework -Xfrontend Primary ",
+                runner.Invocations.Single(i => i.Arguments.StartsWith("swiftc -c ", StringComparison.Ordinal)).Arguments);
             Assert.Contains("-Xlinker -lc++ ", args);
             AssertWrapperPrecedes(args, wrapper, Path.Combine(archiveSlice, "DepCore.a"));
             Assert.DoesNotContain("-force_load", args);
@@ -623,7 +626,7 @@ namespace BindingsGeneration.Tests
                 SimTriple, layout.Sdk, "/fw/search", swiftc, NullLogger.Instance,
                 additionalFrameworkSearchPaths: new[] { forced, lazy },
                 forceLoadDependencies: new[] { forcedXcfw });
-            var swiftcArgs = swiftc.Invocations[0].Arguments;
+            var swiftcArgs = WrapperLink(swiftc).Arguments;
             Assert.Contains($"-Xlinker -force_load -Xlinker \"{forcedArchive}\" ", swiftcArgs);
             Assert.Equal(1, Count(swiftcArgs, forcedArchive));
             Assert.Contains($"-Xlinker \"{lazyArchive}\" ", swiftcArgs);
@@ -712,6 +715,10 @@ namespace BindingsGeneration.Tests
                 """);
             return xcfw;
         }
+
+        // The wrapper's link: the compile step runs first, so it is not the first invocation.
+        private static (string Command, string Arguments) WrapperLink(MockCommandRunner runner) =>
+            runner.Invocations.Single(i => i.Arguments.StartsWith("swiftc -emit-library ", StringComparison.Ordinal));
 
         private static int Count(string haystack, string needle)
         {

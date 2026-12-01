@@ -1953,7 +1953,11 @@ namespace BindingsGeneration
             IReadOnlyCollection<string>? forceLoadDependencies = null,
             BridgeStaticCodeLink? staticCodeThroughWrapper = null)
         {
-            var fileArgs = string.Join(" ", swiftFiles.Select(f => $"\"{f}\""));
+            var swiftFileArgs = string.Join(" ", swiftFiles.Select(f => $"\"{f}\""));
+            // The link's inputs: the wrapper's objects (set once the compile step below has them), then
+            // the thunk objects.
+            var fileArgs = "";
+            var thunkObjectArgs = "";
 
             // Append thunk .o files — swiftc passes them through to the linker.
             // Also add -framework for the original module so the linker can resolve
@@ -1962,7 +1966,7 @@ namespace BindingsGeneration
             if (thunkObjectFiles != null && thunkObjectFiles.Count > 0)
             {
                 var objectArgs = string.Join(" ", thunkObjectFiles.Select(f => $"\"{f}\""));
-                fileArgs += " " + objectArgs;
+                thunkObjectArgs = " " + objectArgs;
 
                 // The Swift import in the wrapper .swift file auto-links the framework for Swift symbols,
                 // but thunk .o files reference symbols via bl instructions that the linker needs to resolve.
@@ -2136,12 +2140,13 @@ namespace BindingsGeneration
             // A static bound framework, which the wrapper force-loads in
             // full, is also kept off the line: importing the bound module autolinks its framework, so a bridge
             // reference the wrapper cannot satisfy would otherwise copy that member into this image.
+            var wrapperFrontendFlags = "";
             var wrapperLinkFlags = "";
             if (staticCodeThroughWrapper != null)
             {
                 if (!string.IsNullOrEmpty(staticCodeThroughWrapper.StaticPrimaryModule))
-                    wrapperLinkFlags += $"-Xfrontend -disable-autolink-framework -Xfrontend {staticCodeThroughWrapper.StaticPrimaryModule} ";
-                wrapperLinkFlags += $"-Xlinker \"{staticCodeThroughWrapper.WrapperBinary}\" ";
+                    wrapperFrontendFlags = $"-Xfrontend -disable-autolink-framework -Xfrontend {staticCodeThroughWrapper.StaticPrimaryModule} ";
+                wrapperLinkFlags = wrapperFrontendFlags + $"-Xlinker \"{staticCodeThroughWrapper.WrapperBinary}\" ";
             }
 
             // The frontend flags: everything that decides how swiftc reads and lowers the wrapper. The
@@ -2173,15 +2178,61 @@ namespace BindingsGeneration
             var retryLinkerFlags = "";
             string LinkArgs() => BuildArgs(OsFrameworkWeakLinking.SwiftcFlags(weakFrameworks) + retryLinkerFlags);
 
-            var args = LinkArgs();
-
-            logger.LogDebug("Invoking: xcrun {Args}", args);
-
             // Configurable wall-clock cap (raised default; env/property override) — the wrapper
             // compile is the step that times out under runner contention on large modules.
             var swiftcTimeoutMs = GeneratorTimeouts.ResolveSwiftcTimeoutMs();
             var compileClock = System.Diagnostics.Stopwatch.StartNew();
-            var (exitCode, stdout, stderr) = commandRunner.Run("xcrun", args, timeoutMs: swiftcTimeoutMs);
+
+            // Two steps, the ones a one-step `swiftc -emit-library` runs internally: the frontend compiles
+            // the wrapper to objects, then the driver links them. The linked image is the same either way;
+            // splitting them lets every later link of this slice (the profile-runtime retry, the weak-link
+            // relink) reuse the objects instead of recompiling the wrapper, and lets a compile whose inputs
+            // are byte-identical to an earlier one in this process reuse that compile's objects
+            // (SwiftWrapperObjectCache). The compile step is given every option of the one-step command but
+            // the link-only ones (-l, -Xlinker, -o and the object inputs: the driver hands none of them to
+            // the frontend), plus -parse-as-library, which -emit-library implies.
+            var compileCommand = $"swiftc -c -parse-as-library {frontendArgs}{wrapperFrontendFlags}";
+            // Every framework search path the frontend reads but the SDK, which is fixed for the life of
+            // the process (and too large to walk per compile).
+            var compileInputDirectories = (precompiledShadowFrameworkPaths ?? Array.Empty<string>())
+                .Append(frameworkSearchPath)
+                .Concat(effectiveAdditionalFrameworkSearchPaths)
+                .Where(d => !OsFrameworkWeakLinking.IsInsideSdk(d, sdkPath))
+                .ToList();
+            string? CompileKey() => SwiftWrapperObjectCache.Key(compileCommand + swiftFileArgs, swiftFiles, compileInputDirectories);
+            var compileKey = CompileKey();
+            int exitCode;
+            string stdout, stderr, args;
+            if (compileKey != null && SwiftWrapperObjectCache.TryGet(compileKey, out var cachedObjects))
+            {
+                logger.LogInformation(
+                    "{Wrapper}: reusing the objects of an earlier compile of byte-identical wrapper inputs",
+                    wrapperModuleName);
+                fileArgs = string.Join(" ", cachedObjects.Select(f => $"\"{f}\"")) + thunkObjectArgs;
+                (exitCode, stdout, stderr) = (0, "", "");
+            }
+            else
+            {
+                var objectDirectory = SwiftWrapperObjectCache.NewObjectDirectory();
+                var objects = SwiftWrapperObjectCache.ObjectPaths(swiftFiles, objectDirectory);
+                var outputFileMap = SwiftWrapperObjectCache.WriteOutputFileMap(swiftFiles, objects, objectDirectory);
+                args = compileCommand + $"-output-file-map \"{outputFileMap}\" " + swiftFileArgs;
+                logger.LogDebug("Invoking: xcrun {Args}", args);
+                (exitCode, stdout, stderr) = commandRunner.Run("xcrun", args, timeoutMs: swiftcTimeoutMs);
+                if (exitCode != 0)
+                {
+                    try { FailWrapperCompile(args, exitCode, stderr, outputFileMap); }
+                    finally { SwiftWrapperObjectCache.Discard(objectDirectory); }
+                }
+                // Remembered only when no input moved while the compile read it.
+                if (compileKey != null && string.Equals(compileKey, CompileKey(), StringComparison.Ordinal))
+                    SwiftWrapperObjectCache.Store(compileKey, objects);
+                fileArgs = string.Join(" ", objects.Select(f => $"\"{f}\"")) + thunkObjectArgs;
+            }
+
+            args = LinkArgs();
+            logger.LogDebug("Invoking: xcrun {Args}", args);
+            (exitCode, stdout, stderr) = commandRunner.Run("xcrun", args, timeoutMs: swiftcTimeoutMs);
 
             // Profile-runtime auto-link retry: bound frameworks compiled with
             // `-fprofile-instr-generate` reference `___llvm_profile_runtime_user`,
@@ -2208,13 +2259,20 @@ namespace BindingsGeneration
             }
 
             if (exitCode != 0)
+                FailWrapperCompile(args, exitCode, stderr);
+
+            // A failed compile or link of the wrapper: everything a caller and the recovery loop read
+            // about it, then the throw.
+            [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+            void FailWrapperCompile(string args, int exitCode, string stderr, string? outputFileMap = null)
             {
                 logger.LogDebug("Full swiftc stderr:\n{Stderr}", stderr);
                 // Optional forensic receipt: recovery rewrites these files on its next round.
                 // Never let evidence collection change the compilation/recovery outcome.
                 WrapperFailureEvidence.Capture(
                     Environment.GetEnvironmentVariable("SWIFT_BINDINGS_WRAPPER_FAILURE_EVIDENCE"),
-                    wrapperModuleName, targetTriple, args, stderr, swiftFiles, logger);
+                    wrapperModuleName, targetTriple, args, stderr, swiftFiles, logger,
+                    attachments: outputFileMap != null ? new[] { outputFileMap } : null);
                 // Dump full stderr to a sibling file so callers can inspect it even when the
                 // preview is filtered/truncated. Stable filename next to the output binary.
                 try

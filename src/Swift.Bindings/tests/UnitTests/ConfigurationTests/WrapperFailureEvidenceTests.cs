@@ -39,6 +39,26 @@ public class WrapperFailureEvidenceTests
     }
 
     [Fact]
+    public void Capture_KeepsTheFilesTheCommandNamesBesideTheSources()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "wrapper-evidence-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var source = Path.Combine(root, "input.swift");
+            File.WriteAllText(source, "failing wrapper");
+            var map = Path.Combine(root, "output-file-map.json");
+            File.WriteAllText(map, "{}");
+            var evidence = Path.Combine(root, "evidence");
+            WrapperFailureEvidence.Capture(evidence, "Module", "target",
+                $"swiftc -c -output-file-map \"{map}\"", "error", new[] { source }, NullLogger.Instance,
+                attachments: new[] { map });
+            Assert.Equal("{}", File.ReadAllText(Path.Combine(evidence, "Module-target", "output-file-map.json")));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
     public void Capture_DisabledOrUnreadableInputDoesNotChangeCompilerOutcome()
     {
         WrapperFailureEvidence.Capture(null, "Module", "target", "args", "error", new[] { "/missing.swift" }, NullLogger.Instance);

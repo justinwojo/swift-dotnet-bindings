@@ -51,6 +51,57 @@ public class TextEditJournalTests
     }
 
     /// <summary>
+    /// The mapping is a binary search over an index of the recorded edits. It must answer exactly
+    /// what walking every edit in order answers, for every offset, including on insertions and
+    /// deletions that sit at the same position as their neighbours, and an edit recorded after a
+    /// mapping must be seen by the next one.
+    /// </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(20261201)]
+    public void MapOffset_MatchesAWalkOverEveryEdit_AsEditsAreRecorded(int seed)
+    {
+        var random = new Random(seed);
+        for (int trial = 0; trial < 500; trial++)
+        {
+            var journal = new TextEditJournal();
+            var position = 0;
+            for (int count = random.Next(0, 30); count > 0; count--)
+            {
+                position += random.Next(0, 3) == 0 ? 0 : random.Next(0, 6);
+                var oldLength = random.Next(0, 3) == 0 ? 0 : random.Next(0, 5);
+                journal.Record(position, oldLength, random.Next(0, 3) == 0 ? 0 : random.Next(0, 7));
+                position += oldLength;
+
+                for (int offset = 0; offset <= position + 3; offset++)
+                {
+                    var expected = WalkEveryEdit(journal.Edits, offset);
+                    var actual = journal.MapOffset(offset);
+                    if (expected != actual)
+                        Assert.Fail($"Seed {seed}, trial {trial}, offset {offset}: expected {expected}, got {actual}.");
+                }
+            }
+        }
+
+        static int WalkEveryEdit(IReadOnlyList<TextEditJournal.Edit> edits, int offset)
+        {
+            var delta = 0;
+            foreach (var edit in edits)
+            {
+                if (edit.Start >= offset)
+                    break;
+                if (edit.Start + edit.OldLength <= offset)
+                {
+                    delta += edit.NewLength - edit.OldLength;
+                    continue;
+                }
+                return edit.Start + delta;
+            }
+            return offset + delta;
+        }
+    }
+
+    /// <summary>
     /// An offset strictly inside replaced text has no image — the characters it pointed at no longer
     /// exist. Pinning it to the replacement's start is the only choice that stays monotonic; letting
     /// it drift past the replacement would put a fragment boundary inside the *next* fragment's text.

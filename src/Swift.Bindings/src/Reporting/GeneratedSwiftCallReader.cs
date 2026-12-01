@@ -4,6 +4,7 @@
 #nullable enable
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -34,7 +35,52 @@ public static class GeneratedSwiftCallReader
         var files = Directory.EnumerateFiles(outputDirectory, "*.cs", SearchOption.TopDirectoryOnly)
             .OrderBy(path => path, StringComparer.Ordinal)
             .ToList();
-        return Scan(files, outputDirectory, preprocessorSymbols);
+
+        // Every write of the artifact manifest rescans the output directory, and most find the
+        // files exactly as the previous scan left them. The scan is a pure function of the files'
+        // paths and bytes, the evidence root and the preprocessor symbols, and its result is
+        // immutable, so a scan of byte-identical inputs returns the previous result. One result is
+        // kept per directory and symbol set: the latest scan of it, and only when no file changed
+        // while it was read.
+        var slot = DirectorySlot(outputDirectory, preprocessorSymbols);
+        var key = DirectoryScanKey(files);
+        if (s_lastDirectoryScans.TryGetValue(slot, out var last) && string.Equals(last.Key, key, StringComparison.Ordinal))
+            return last.Result;
+        var result = Scan(files, outputDirectory, preprocessorSymbols);
+        if (string.Equals(key, DirectoryScanKeyOrNull(files), StringComparison.Ordinal))
+            s_lastDirectoryScans[slot] = new DirectoryScan(key, result);
+        return result;
+    }
+
+    private sealed record DirectoryScan(string Key, GeneratedSwiftCallScanResult Result);
+
+    private static readonly ConcurrentDictionary<string, DirectoryScan> s_lastDirectoryScans = new(StringComparer.Ordinal);
+
+    private static string DirectorySlot(string evidenceRoot, IReadOnlyList<string>? preprocessorSymbols)
+    {
+        var builder = new StringBuilder();
+        builder.Append(evidenceRoot).Append('\0');
+        foreach (var symbol in preprocessorSymbols ?? [])
+            builder.Append(symbol).Append('\u0001');
+        return builder.ToString();
+    }
+
+    // The key again after the scan; null when a file can no longer be read.
+    private static string? DirectoryScanKeyOrNull(IReadOnlyList<string> files)
+    {
+        try { return DirectoryScanKey(files); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    private static string DirectoryScanKey(IReadOnlyList<string> files)
+    {
+        var builder = new StringBuilder();
+        foreach (var path in files)
+        {
+            builder.Append(path).Append('\0');
+            builder.Append(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)))).Append('\n');
+        }
+        return builder.ToString();
     }
 
     public static GeneratedSwiftCallScanResult Scan(

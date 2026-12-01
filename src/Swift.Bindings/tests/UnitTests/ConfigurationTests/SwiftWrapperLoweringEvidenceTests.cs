@@ -686,8 +686,10 @@ public sealed class SwiftWrapperLoweringEvidenceTests : IDisposable
         Assert.Contains("-target arm64-apple-ios16.0-simulator ", frontend);
         Assert.Contains("-sdk \"/sdk/path\" ", frontend);
         Assert.DoesNotContain("-Xlinker", ir);
-        // The same post-processed source the link compiled.
-        var linkedFile = Regex.Match(link, "\"([^\"]+\\.swift)\"").Groups[1].Value;
+        // The same post-processed source the wrapper's compile step compiled for that link.
+        var compile = Assert.Single(runner.Swiftc, a => a.StartsWith("swiftc -c ", StringComparison.Ordinal));
+        Assert.DoesNotContain(".swift\"", link);
+        var linkedFile = Regex.Match(compile, "\"([^\"]+\\.swift)\"").Groups[1].Value;
         Assert.EndsWith($"\"{linkedFile}\"", ir);
 
         var receipt = Assert.Single(collection.Receipt([], out var why)!.Receipts);
@@ -771,9 +773,9 @@ public sealed class SwiftWrapperLoweringEvidenceTests : IDisposable
         Assert.NotNull(SwiftWrapperCompiler.Compile(_dir, "TestLib", "/fw/search", dylib, NullLogger.Instance, runner,
             lowering: collection.BeginPass(null)));
 
-        var link = Assert.Single(runner.Swiftc, a => a.Contains("-emit-library", StringComparison.Ordinal));
+        var compile = Assert.Single(runner.Swiftc, a => a.StartsWith("swiftc -c ", StringComparison.Ordinal));
         var ir = Assert.Single(runner.Swiftc, a => a.Contains("-emit-ir", StringComparison.Ordinal));
-        Assert.Equal(2, Regex.Matches(link, "\"[^\"]+\\.swift\"").Count);
+        Assert.Equal(2, Regex.Matches(compile, "\"[^\"]+\\.swift\"").Count);
         Assert.Equal(2, Regex.Matches(ir, "\"[^\"]+\\.swift\"").Count);
         Assert.Contains(" -wmo ", ir);
         var receipt = collection.Receipt([], out var why);

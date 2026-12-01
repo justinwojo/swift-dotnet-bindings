@@ -191,6 +191,49 @@ public sealed class GeneratedSwiftCallReaderTests
         Assert.Empty(scan.Observations);
     }
 
+    /// <summary>
+    /// A directory scan of byte-identical files returns the previous scan's result, and any change
+    /// to a file's bytes, even one that keeps its length, scans again.
+    /// </summary>
+    [Fact]
+    public void ScanDirectory_RescansOnlyWhenAFileChanged()
+    {
+        const string swiftGetter = """
+            using System.Runtime.CompilerServices;
+            using System.Runtime.InteropServices;
+            namespace Sample;
+            public class Holder {
+              public int A { get => AGet(); }
+              private int AGet() => AImport(new SwiftSelf());
+              [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvSwift) })]
+              [LibraryImport("One", EntryPoint="$sA")] private static partial int AImport(SwiftSelf self);
+            }
+            public readonly struct SwiftSelf { }
+            """;
+        var directory = Directory.CreateTempSubdirectory("swiftself-reader-dir-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "Fixture.cs");
+            File.WriteAllText(path, swiftGetter);
+            var first = GeneratedSwiftCallReader.ScanDirectory(directory.FullName);
+            Assert.Single(first.Observations);
+            Assert.Same(first, GeneratedSwiftCallReader.ScanDirectory(directory.FullName));
+
+            // Same length, different convention: the getter now calls through cdecl.
+            var cdecl = swiftGetter.Replace("CallConvSwift", "CallConvCdecl", StringComparison.Ordinal);
+            Assert.Equal(swiftGetter.Length, cdecl.Length);
+            File.WriteAllText(path, cdecl);
+            var second = GeneratedSwiftCallReader.ScanDirectory(directory.FullName);
+            Assert.NotSame(first, second);
+            Assert.Empty(second.Observations);
+            Assert.NotEqual(first.InventoryHash, second.InventoryHash);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     private static GeneratedSwiftCallScanResult Scan(string source)
     {
         var directory = Directory.CreateTempSubdirectory("swiftself-reader-");

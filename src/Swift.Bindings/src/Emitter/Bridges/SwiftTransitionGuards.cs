@@ -1112,6 +1112,8 @@ internal sealed class SwiftTransitionGuards
         private readonly List<CastExpressionSyntax> _casts = new();
         private readonly List<TypeDeclarationSyntax> _types = new();
         private readonly Dictionary<IMethodSymbol, SyntaxNode> _functions = new(SymbolEqualityComparer.Default);
+        private readonly Dictionary<SyntaxNode, SymbolInfo> _symbolInfo = new();
+        private readonly Dictionary<SyntaxNode, ITypeSymbol?> _typeOf = new();
         private Dictionary<INamedTypeSymbol, List<TypeDeclarationSyntax>>? _derived;
 
         public int ConservativeEdges { get; private set; }
@@ -1163,6 +1165,23 @@ internal sealed class SwiftTransitionGuards
             return model;
         }
 
+        // What the model binds each node to, asked once per node: propagation reaches the same
+        // reference from every callee that shares its name (and every constructor initializer and
+        // implicit creation from every constructor), and binding is a pure function of the node.
+        private SymbolInfo SymbolInfoOf(SyntaxNode node)
+        {
+            if (!_symbolInfo.TryGetValue(node, out var info))
+                _symbolInfo[node] = info = ModelOf(node).GetSymbolInfo(node);
+            return info;
+        }
+
+        private ITypeSymbol? TypeOf(SyntaxNode node)
+        {
+            if (!_typeOf.TryGetValue(node, out var type))
+                _typeOf[node] = type = ModelOf(node).GetTypeInfo(node).Type;
+            return type;
+        }
+
         public IReadOnlyList<SimpleNameSyntax> ReferencesByName(string name) =>
             _names.TryGetValue(name, out var list) ? list : [];
 
@@ -1183,7 +1202,7 @@ internal sealed class SwiftTransitionGuards
                 SyntaxNode operand = reference.Parent is MemberAccessExpressionSyntax access && access.Name == reference ? access : reference;
                 if (operand.Parent is not PrefixUnaryExpressionSyntax address || !address.IsKind(SyntaxKind.AddressOfExpression))
                     continue;
-                var bound = ModelOf(reference).GetSymbolInfo(reference);
+                var bound = SymbolInfoOf(reference);
                 var target = Normalize((bound.Symbol ?? bound.CandidateSymbols.FirstOrDefault()) as IMethodSymbol);
                 if (target is not null && symbol is not null && !SymbolEqualityComparer.Default.Equals(target, symbol))
                     continue;
@@ -1194,7 +1213,7 @@ internal sealed class SwiftTransitionGuards
                 {
                     foreach (var use in ReferencesByName(field.Name))
                     {
-                        var used = ModelOf(use).GetSymbolInfo(use).Symbol;
+                        var used = SymbolInfoOf(use).Symbol;
                         if (used is null || SymbolEqualityComparer.Default.Equals(used.OriginalDefinition, field.OriginalDefinition))
                             reads.Add(use);
                     }
@@ -1275,7 +1294,7 @@ internal sealed class SwiftTransitionGuards
             if (IsInNameof(reference))
                 return Edge.None;
             var model = ModelOf(reference);
-            var info = model.GetSymbolInfo(reference);
+            var info = SymbolInfoOf(reference);
             if (info.Symbol is { } symbol)
                 return Matches(symbol, target, reference) ? EdgeOf(target, reference) : Edge.None;
             if (!info.CandidateSymbols.IsEmpty)
@@ -1324,13 +1343,13 @@ internal sealed class SwiftTransitionGuards
                     return Constructs(type, target, reference, ref conservative);
                 }
                 case BaseObjectCreationExpressionSyntax creation:
-                    return Constructs(model.GetTypeInfo(creation).Type, target, reference, ref conservative);
+                    return Constructs(TypeOf(creation), target, reference, ref conservative);
             }
 
             // Unresolved: a member of a type outside the module is not one of the module's.
             if (reference.Parent is MemberAccessExpressionSyntax access && access.Name == reference)
             {
-                var receiver = model.GetTypeInfo(access.Expression).Type;
+                var receiver = TypeOf(access.Expression);
                 if (receiver is null or IErrorTypeSymbol)
                     return Edge.None;
             }
