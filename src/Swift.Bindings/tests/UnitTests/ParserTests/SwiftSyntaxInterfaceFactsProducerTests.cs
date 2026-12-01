@@ -1042,6 +1042,41 @@ public class SwiftSyntaxInterfaceFactsProducerTests(SwiftSyntaxInterfaceFactsPro
         finally { File.Delete(path); }
     }
 
+    [SkippableFact]
+    public void ProtocolExtensionProperty_MutatingGetterIsRecordedAsMutating()
+    {
+        var binaryPath = ResolveBinaryOrSkip(nameof(ProtocolExtensionProperty_MutatingGetterIsRecordedAsMutating));
+        var path = WriteTempFile(
+            "import Swift\n" +
+            "public protocol Ticker {\n" +
+            "}\n" +
+            "extension TickModule.Ticker {\n" +
+            "  public var tick: Swift.Int32 {\n" +
+            "    mutating get\n" +
+            "    set\n" +
+            "  }\n" +
+            "  public var level: Swift.Int32 {\n" +
+            "    get\n" +
+            "    set\n" +
+            "  }\n" +
+            "  public var peek: Swift.Int32 {\n" +
+            "    get\n" +
+            "  }\n" +
+            "}\n");
+        try
+        {
+            var result = new SwiftSyntaxInterfaceFactsProducer(binaryPath).Produce(path, NullLogger.Instance);
+            Assert.True(result.Facts.ProtocolExtensionMethods!.TryGetValue("TickModule.Ticker", out var decls));
+
+            // A `mutating get` takes the receiver inout, so a read writes it back.
+            Assert.True(Assert.Single(decls!, d => d.MethodName == "tick").IsMutating);
+            // A plain getter does not, settable or not; the setter's own mutation is the setter's.
+            Assert.False(Assert.Single(decls!, d => d.MethodName == "level").IsMutating);
+            Assert.False(Assert.Single(decls!, d => d.MethodName == "peek").IsMutating);
+        }
+        finally { File.Delete(path); }
+    }
+
     #endregion
 
     #region Extension declarations the reader does not take

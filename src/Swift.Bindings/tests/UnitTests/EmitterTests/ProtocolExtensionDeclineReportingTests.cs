@@ -66,9 +66,7 @@ public class ProtocolExtensionDeclineReportingTests
     }
 
     [Theory]
-    [InlineData("static", SkipReason.ProtocolExtensionUncarried)]
     [InlineData("constrained", SkipReason.ProtocolExtensionUncarried)]
-    [InlineData("settable", SkipReason.ProtocolExtensionUncarried)]
     [InlineData("async", SkipReason.ProtocolExtensionUncarried)]
     [InlineData("typedThrows", SkipReason.ProtocolExtensionUncarried)]
     public void MemberShapeTheExtensionPathDoesNotInject_IsReportedOnTheProtocol(string shape, SkipReason expected)
@@ -76,14 +74,10 @@ public class ProtocolExtensionDeclineReportingTests
         var (moduleDecl, conformingType, typeDatabase) = CreateSetup("TestModule", "Widget", "Gadget");
         var member = shape switch
         {
-            "static" => CreateExtMethod("make", "public static func make()"),
             "constrained" => CreateExtMethod("reset", "public func reset()"),
-            "settable" => CreateExtProperty("count", "public var count: Swift.Int32 { get set }", hasSetter: true),
             "async" => CreateExtMethod("refresh", "public func refresh() async"),
             _ => CreateExtMethod("load", "public func load() throws(TestModule.LoadError)"),
         };
-        if (shape == "static")
-            member.IsStatic = true;
         if (shape == "constrained")
             member.WhereConstraints.Add("Self : Swift.Equatable");
         var extMethods = CreateExtensionMethodDict("TestModule.Gadget", member);

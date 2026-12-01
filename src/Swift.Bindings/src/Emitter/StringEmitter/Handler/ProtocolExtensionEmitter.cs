@@ -72,13 +72,30 @@ public static class ProtocolExtensionEmitter
                     continue;
                 }
 
+                // A member of an extension constrained `where Self == X` belongs to X alone.
+                var memberConformers = conformingTypes;
+                var memberUnbound = unbound;
+                var sameTypeTarget = SelfSameTypeTarget(extMethod);
+                if (sameTypeTarget != null)
+                {
+                    var targetName = InModule(moduleDecl, sameTypeTarget);
+                    memberConformers = conformingTypes.Where(t => QualifiedName(t) == targetName).ToList();
+                    memberUnbound = unbound.Where(u => QualifiedName(u.Type) == targetName).ToList();
+                }
+
                 var carried = false;
                 List<(TypeDecl Type, InjectOutcome Outcome)>? declines = null;
-                foreach (var conformingType in conformingTypes)
+                foreach (var conformingType in memberConformers)
                 {
                     var outcome = TryInjectMethod(moduleDecl, conformingType, extMethod, typeDatabase, logger, ctx);
                     if (outcome.IsCarried)
+                    {
                         carried = true;
+                        // A settable property's setter is its own member on the conformer.
+                        if (extMethod.IsProperty && extMethod.HasSetter
+                            && TryInjectPropertySetter(moduleDecl, conformingType, extMethod, typeDatabase, logger, ctx) is { IsCarried: false } setter)
+                            RecordSetterDecline(ctx, moduleDecl, conformingType, extMethod, setter);
+                    }
                     else
                         (declines ??= new()).Add((conformingType, outcome));
                 }
@@ -91,7 +108,14 @@ public static class ProtocolExtensionEmitter
                     // Nothing surfaces the member: with no conformer it has no C# home at all (the
                     // protocol's C# interface carries requirements, not extension members), and with
                     // conformers every one of them declined it.
-                    if (declines is { Count: > 0 })
+                    if (sameTypeTarget != null && declines is not { Count: > 0 } && memberUnbound.Count == 0)
+                    {
+                        RecordDecline(ctx, moduleDecl, protocolQualifiedName, extMethod, SkipReason.ProtocolExtensionUncarried,
+                            $"Extension member of protocol '{protocolQualifiedName}': it is declared in an extension constrained "
+                            + $"to Self == {sameTypeTarget}, which is not a type of this module the extension path binds "
+                            + "extension members onto, so it has no C# surface.");
+                    }
+                    else if (declines is { Count: > 0 })
                     {
                         var first = declines[0].Outcome;
                         RecordDecline(ctx, moduleDecl, protocolQualifiedName, extMethod, first.Reason,
@@ -99,13 +123,13 @@ public static class ProtocolExtensionEmitter
                             + $"on {QualifiedName(declines[0].Type)} {first.Details}"
                             + (declines.Count > 1 ? $" ({declines.Count - 1} other conformer(s) declined it too)." : "."));
                     }
-                    else if (unbound.Count > 0)
+                    else if (memberUnbound.Count > 0)
                     {
                         RecordDecline(ctx, moduleDecl, protocolQualifiedName, extMethod, SkipReason.ProtocolExtensionUncarried,
                             $"Extension member of protocol '{protocolQualifiedName}': no conforming type binds it; "
-                            + $"{QualifiedName(unbound[0].Type)} is {unbound[0].Kind}, which the extension path does not bind "
+                            + $"{QualifiedName(memberUnbound[0].Type)} is {memberUnbound[0].Kind}, which the extension path does not bind "
                             + "extension members onto"
-                            + (unbound.Count > 1 ? $" ({unbound.Count - 1} other conformer(s) likewise)." : "."));
+                            + (memberUnbound.Count > 1 ? $" ({memberUnbound.Count - 1} other conformer(s) likewise)." : "."));
                     }
                     else
                     {
@@ -118,7 +142,7 @@ public static class ProtocolExtensionEmitter
                 }
 
                 // Conformers the extension path never binds onto lose the member too.
-                foreach (var (type, kind) in unbound)
+                foreach (var (type, kind) in memberUnbound)
                     RecordDecline(ctx, moduleDecl, QualifiedName(type), extMethod, SkipReason.ProtocolExtensionUncarried,
                         $"Extension member of protocol '{protocolQualifiedName}', inherited by {QualifiedName(type)}: "
                         + $"it is {kind}, which the extension path does not bind extension members onto.");
@@ -157,20 +181,14 @@ public static class ProtocolExtensionEmitter
     /// </summary>
     private static (SkipReason Reason, string Details)? MemberLevelDecline(ProtocolExtensionMethodDecl extMethod)
     {
-        // Constrained extensions are not injected: the constraints cannot be checked against a
-        // conformer without full type-system resolution.
-        if (extMethod.WhereConstraints.Count > 0)
+        // Constrained extensions are injected only when the constraint names the one type the
+        // member belongs to (`where Self == X`): that needs no type-system resolution, since the
+        // member is X's alone. Any other constraint cannot be checked against a conformer without
+        // full type-system resolution.
+        if (extMethod.WhereConstraints.Count > 0 && SelfSameTypeTarget(extMethod) is null)
             return (SkipReason.ProtocolExtensionUncarried,
-                $"it is declared in a constrained extension (where {string.Join(", ", extMethod.WhereConstraints)})");
-
-        // Read-write protocol-extension property defaults are deferred — surfacing a setter needs
-        // a paired write-back wrapper that doesn't exist yet. Read-only (get-only) properties are
-        // surfaced as synthetic getter METHODS (GetX()) via the property arm of TryInjectMethod.
-        if (extMethod.IsProperty && extMethod.HasSetter)
-            return (SkipReason.ProtocolExtensionUncarried, "it is a settable property, and the extension path binds getters only");
-
-        if (extMethod.IsStatic)
-            return (SkipReason.ProtocolExtensionUncarried, "it is static, and the extension path binds instance members only");
+                $"it is declared in a constrained extension (where {string.Join(", ", extMethod.WhereConstraints)}), "
+                + "and the extension path binds only an extension constrained to `Self ==` one type");
 
         if (IsAsyncSignature(extMethod.RawSignature))
             return (SkipReason.ProtocolExtensionUncarried, "it is async, and the extension wrapper is synchronous");
@@ -179,6 +197,33 @@ public static class ProtocolExtensionEmitter
             return (SkipReason.ProtocolExtensionUncarried, "it uses typed throws, which the extension wrapper does not bridge");
 
         return null;
+    }
+
+    /// <summary>
+    /// The type an extension constrained <c>where Self == X</c> belongs to (<c>X</c>, as the interface
+    /// spells it), or null when the member's extension carries no constraint, another kind of
+    /// constraint, or same-type constraints naming more than one type. Swift admits such a member on
+    /// <c>X</c> alone, so it is bound there and nowhere else.
+    /// </summary>
+    internal static string? SelfSameTypeTarget(ProtocolExtensionMethodDecl extMethod)
+    {
+        string? target = null;
+        foreach (var constraint in extMethod.WhereConstraints)
+        {
+            var trimmed = constraint.Trim();
+            var equals = trimmed.IndexOf("==", StringComparison.Ordinal);
+            if (equals <= 0 || trimmed[..equals].Trim() != "Self")
+                return null;
+            var named = trimmed[(equals + 2)..].Trim();
+            // A generic type (`Self == Box<Int>`) is a specialization the extension path does not
+            // bind onto; a composition or existential is not a nominal type at all.
+            if (named.Length == 0 || named.IndexOfAny(new[] { '<', '&', ' ', '(', '[' }) >= 0)
+                return null;
+            if (target != null && target != named)
+                return null;
+            target = named;
+        }
+        return target;
     }
 
     /// <summary>
@@ -904,6 +949,37 @@ public static class ProtocolExtensionEmitter
 
         var (parameters, returnTypeSpec, returnTypeName) = parseResult.Value;
 
+        // The extension spells its associated types through Self (`Self.Element`); on this conformer
+        // each is the type its witness names. Substituted before any gate, so the gates and the
+        // wrapper see the conformer's types. A reference the conformer cannot pin (a generic
+        // conformer's parameter, a witness the ABI does not record) stays as it is and the
+        // generic/associated-type gates below decline it.
+        parameters = parameters
+            .Select(p => SubstituteAssociatedTypes(p, moduleDecl, conformingType, extMethod))
+            .ToList();
+        if (returnTypeSpec != null)
+            returnTypeSpec = ResolveConformerAssociatedTypes(returnTypeSpec, moduleDecl, conformingType, extMethod.ProtocolQualifiedName);
+
+        // A member returning the conformer itself (`-> Self`, a `Self` property, or the conformer's
+        // own type, as a `where Self == X` preset spells it) hands back a new instance of the
+        // conformer, which the Self-return path of the wrapper and the synthetic member carry.
+        if (!extMethod.ReturnsSelf && (returnTypeName == "Self" || IsConformerType(returnTypeSpec, conformingType)))
+        {
+            // A generic conformer's property getters are specialized per type argument, a path
+            // that reads a property's declared type and has no Self-return arm.
+            if (extMethod.IsProperty && conformingType.IsGeneric)
+                return InjectOutcome.Declined(SkipReason.GenericProtocolConstraint,
+                    "it is a property of type Self, which a generic conformer's specialized getters do not return");
+            extMethod = WithSelfReturn(extMethod);
+        }
+
+        if (extMethod.IsStatic && StaticMemberDecline(conformingType, parameters) is { } staticDecline)
+        {
+            logger.LogDebug("Skipping static extension member {Type}.{Method}: {Details}",
+                typeName, extMethod.MethodName, staticDecline.Details);
+            return staticDecline;
+        }
+
         // EC-8: Gate: conforming type must not be a protocol in the TypeDatabase.
         // Protocol metatypes are invalid in Swift wrapper
         // contexts like assumingMemoryBound(to:) and Unmanaged<T>.fromOpaque().
@@ -994,7 +1070,9 @@ public static class ProtocolExtensionEmitter
                         !hasNonCRepresentableReturn;
 
         // Build symbol name with overload disambiguation
-        var symbolName = BuildSymbolName(flatTypeName, extMethod.MethodName, parameters, useCdecl);
+        // A static member is named apart from an instance member of the same name and parameters.
+        var symbolName = BuildSymbolName(flatTypeName,
+            extMethod.IsStatic ? $"static_{extMethod.MethodName}" : extMethod.MethodName, parameters, useCdecl);
 
         // Early skip if any wrapper kind already claimed this symbol (e.g., a parent class
         // conformance already emitted it, or MethodWrapperEmitter beat us to it). Read-only
@@ -1015,8 +1093,12 @@ public static class ProtocolExtensionEmitter
         // while letting genuine overloads through; the projected C# signature collision
         // gate immediately below still catches cases where two Swift overloads project
         // onto the same C# signature.
+        // Only a member of the same kind carries it: an instance method does not stand in for a
+        // static one of the same name and parameters, nor the other way round.
         var existingMethodKeys = new HashSet<string>(
-            conformingType.Methods.Select(m => BuildOverloadAwareMethodKey(m)));
+            conformingType.Methods
+                .Where(m => (m.MethodType == MethodType.Static) == extMethod.IsStatic)
+                .Select(m => BuildOverloadAwareMethodKey(m)));
         var extensionKey = BuildOverloadAwareExtensionKey(extMethod.MethodName, parameters);
         if (existingMethodKeys.Contains(extensionKey))
         {
@@ -1048,8 +1130,9 @@ public static class ProtocolExtensionEmitter
             // NEITHER of which changes the projected key for any method that reaches this gate:
             //   1. Param resolution: BuildClosureSyntheticMethodDecl runs ResolveSelfElement over the
             //      closure's params (Self.Element → τ_0_0); BuildSyntheticMethodDecl leaves them raw.
-            //      But the EC-17 gate above (ContainsAssociatedTypeReference / ContainsRawGenericTypeParam,
-            //      which recurse INTO closure args) already rejected every param containing `Self.X`,
+            //      But every `Self.X` the conformer pins was substituted at the top of this method,
+            //      and the EC-17 gate above (ContainsAssociatedTypeReference / ContainsRawGenericTypeParam,
+            //      which recurse INTO closure args) rejected every param still containing `Self.X`,
             //      an associated-type ref, or a raw τ generic — so ResolveSelfElement is a no-op on
             //      every param that survives to here, and both builders produce identical param specs.
             //   2. Method-level generics: BuildClosureSyntheticMethodDecl adds the method's τ_1_X
@@ -1187,9 +1270,9 @@ public static class ProtocolExtensionEmitter
             var syntheticMethod = BuildClosureSyntheticMethodDecl(
                 moduleDecl, conformingType, extMethod, parameters, returnTypeSpec, returnTypeName,
                 symbolName, closureTypeSpec!, methodLevelGenerics, isThrows, useCdecl);
-            var structSelfReturn = ClassifyStructSelfReturn(conformingType, extMethod, syntheticMethod, useCdecl, typeDatabase,
+            var resultHandoff = ClassifyResultHandoff(conformingType, extMethod, syntheticMethod, returnTypeSpec, useCdecl, typeDatabase,
                 closureBridged: ProtocolExtensionClosureBridge.Takes(syntheticMethod.Throws, closureTypeSpec!));
-            if (structSelfReturn == StructSelfReturn.Unsupported)
+            if (resultHandoff == ResultHandoff.Unsupported)
                 return StructSelfReturnDeclined(typeName, extMethod, logger);
 
             var sourceKey = BuildSourceKey(extMethod);
@@ -1199,7 +1282,7 @@ public static class ProtocolExtensionEmitter
             // Closure-bearing method: emit Swift wrapper with closure bridging
             EmitClosureSwiftWrapper(conformingType, extMethod, parameters, returnTypeSpec,
                 symbolName, closureTypeSpec!, closureParamIndex, methodLevelGenerics, isThrows, useCdecl,
-                structSelfReturn, typeDatabase, ctx, protocolAvailability);
+                resultHandoff, typeDatabase, ctx, protocolAvailability);
             syntheticMethod.StructuralIdentityKey = sourceKey;
             ApplyMemberFloor(syntheticMethod, memberFloor);
 
@@ -1217,8 +1300,8 @@ public static class ProtocolExtensionEmitter
             // comment above for the rationale.
             var syntheticMethod = BuildSyntheticMethodDecl(
                 moduleDecl, conformingType, extMethod, parameters, returnTypeSpec, returnTypeName, symbolName, isThrows, useCdecl);
-            var structSelfReturn = ClassifyStructSelfReturn(conformingType, extMethod, syntheticMethod, useCdecl, typeDatabase);
-            if (structSelfReturn == StructSelfReturn.Unsupported)
+            var resultHandoff = ClassifyResultHandoff(conformingType, extMethod, syntheticMethod, returnTypeSpec, useCdecl, typeDatabase);
+            if (resultHandoff == ResultHandoff.Unsupported)
                 return StructSelfReturnDeclined(typeName, extMethod, logger);
 
             var sourceKey = BuildSourceKey(extMethod);
@@ -1252,10 +1335,275 @@ public static class ProtocolExtensionEmitter
             if (!routedToCsm)
             {
                 EmitSwiftWrapper(conformingType, extMethod, parameters, returnTypeSpec, symbolName, isThrows, useCdecl,
-                    structSelfReturn, typeDatabase, ctx, protocolAvailability);
+                    resultHandoff, typeDatabase, ctx, protocolAvailability);
             }
             return InjectOutcome.Carried;
         }
+    }
+
+    /// <summary>
+    /// Why a static extension member is not bound on <paramref name="conformingType"/>, or null when
+    /// it is. The static wrapper calls the member on the conformer's type with the wrapper's own
+    /// arguments, so it needs a type it can name without type arguments and parameters it passes
+    /// as they come.
+    /// </summary>
+    private static InjectOutcome? StaticMemberDecline(
+        TypeDecl conformingType, List<(string label, TypeSpec typeSpec, string swiftType)> parameters)
+    {
+        if (conformingType.IsGeneric)
+            return InjectOutcome.Declined(SkipReason.GenericProtocolConstraint,
+                "it is static, and on a generic conformer it needs the conformer's type arguments, which the static wrapper does not take");
+        if (parameters.Any(p => p.typeSpec is ClosureTypeSpec))
+            return InjectOutcome.Declined(SkipReason.UnsupportedClosure,
+                "it is static and takes a closure, which the static wrapper does not bridge");
+        return null;
+    }
+
+    /// <summary>
+    /// <paramref name="parameter"/> with its type's associated-type references
+    /// (<see cref="ResolveConformerAssociatedTypes"/>) substituted for <paramref name="conformingType"/>.
+    /// </summary>
+    private static (string label, TypeSpec typeSpec, string swiftType) SubstituteAssociatedTypes(
+        (string label, TypeSpec typeSpec, string swiftType) parameter,
+        ModuleDecl moduleDecl, TypeDecl conformingType, ProtocolExtensionMethodDecl extMethod)
+    {
+        var resolved = ResolveConformerAssociatedTypes(parameter.typeSpec, moduleDecl, conformingType, extMethod.ProtocolQualifiedName);
+        return ReferenceEquals(resolved, parameter.typeSpec)
+            ? parameter
+            : (parameter.label, resolved, resolved.ToString());
+    }
+
+    /// <summary>
+    /// <paramref name="typeSpec"/> with each <c>Self.X</c> reference replaced by what
+    /// <paramref name="conformingType"/> witnesses <c>X</c> with (<see cref="ResolveSelfElement"/>).
+    /// </summary>
+    private static TypeSpec ResolveConformerAssociatedTypes(
+        TypeSpec typeSpec, ModuleDecl moduleDecl, TypeDecl conformingType, string protocolQualifiedName)
+        => ResolveSelfElement(typeSpec, conformingType, moduleDecl.ConformanceGraph, protocolQualifiedName);
+
+    /// <summary>Whether <paramref name="typeSpec"/> names <paramref name="conformingType"/> itself.</summary>
+    private static bool IsConformerType(TypeSpec? typeSpec, TypeDecl conformingType)
+        => !conformingType.IsGeneric
+            && typeSpec is NamedTypeSpec { GenericParameters.Count: 0 } named
+            && named.Name == conformingType.SwiftTypeName.ModuleQualifiedName;
+
+    /// <summary>A copy of <paramref name="extMethod"/> that returns its receiver.</summary>
+    private static ProtocolExtensionMethodDecl WithSelfReturn(ProtocolExtensionMethodDecl extMethod)
+        => new()
+        {
+            ProtocolQualifiedName = extMethod.ProtocolQualifiedName,
+            MethodName = extMethod.MethodName,
+            RawSignature = extMethod.RawSignature,
+            ReturnsSelf = true,
+            IsMainActorIsolated = extMethod.IsMainActorIsolated,
+            IsStatic = extMethod.IsStatic,
+            IsProperty = extMethod.IsProperty,
+            PrintedName = extMethod.PrintedName,
+            HasSetter = extMethod.HasSetter,
+            IsDeprecated = extMethod.IsDeprecated,
+            IsMutating = extMethod.IsMutating,
+            WhereConstraints = extMethod.WhereConstraints,
+        };
+
+    /// <summary>
+    /// Binds the setter of the settable extension property <paramref name="extMethod"/>, whose getter
+    /// <paramref name="conformingType"/> carries, as a <c>SetX(value)</c> method beside the getter's
+    /// <c>GetX()</c>. The wrapper assigns the property on the receiver (or, for a static property, on
+    /// the conformer's type); a struct receiver is loaded from and written back to the buffer the
+    /// C# value owns, as a mutating method's is, since the setter of a protocol extension property
+    /// is mutating unless the protocol is class-bound.
+    /// </summary>
+    private static InjectOutcome TryInjectPropertySetter(
+        ModuleDecl moduleDecl,
+        TypeDecl conformingType,
+        ProtocolExtensionMethodDecl extMethod,
+        ITypeDatabase typeDatabase,
+        ILogger logger,
+        ModuleEmissionContext ctx)
+    {
+        var typeName = conformingType.SwiftTypeName.ModuleQualifiedName;
+        var flatTypeName = FlattenTypeName(conformingType.SwiftTypeName);
+
+        // The conformer's own settable property of that name shadows the extension's setter. Of the
+        // same type it binds both accessors itself. Of another type, an assignment on the conformer
+        // reaches whichever setter Swift ranks first, which is the conformer's whenever the value
+        // converts to its type (a subclass, an Optional, a bridged number), so the setter would not
+        // be the extension's: it is reported rather than bound. A read-only one shadows only the
+        // getter, and the extension's setter, the only one an assignment can reach, is bound below.
+        var settableShadow = conformingType.Properties.FirstOrDefault(p => p.GetSwiftName() == extMethod.MethodName
+            && p.IsStatic == extMethod.IsStatic && p.Accessors.Any(a => a is SetAccessorDecl));
+        if (settableShadow is not null)
+        {
+            var shadowedType = ParsePropertyReturn(extMethod, typeDatabase, logger) is { returnTypeSpec: { } declared }
+                ? ResolveConformerAssociatedTypes(declared, moduleDecl, conformingType, extMethod.ProtocolQualifiedName)
+                : null;
+            if (shadowedType is null || settableShadow.SwiftTypeSpec is not { } shadowType || shadowType.Equals(shadowedType)
+                || ExistentialBypassEmitter.RenderModuleQualifiedSwiftTypeSpec(shadowType)
+                    == ExistentialBypassEmitter.RenderModuleQualifiedSwiftTypeSpec(shadowedType))
+                return InjectOutcome.Carried;
+            return InjectOutcome.Declined(SkipReason.AmbiguousSwiftOverloadCall,
+                $"the conformer declares its own settable '{extMethod.MethodName}' of type '{shadowType}', whose setter an "
+                + "assignment on the conformer may reach instead of the extension's");
+        }
+
+        // A generic conformer's extension members are specialized per type argument, a path that
+        // binds property getters only.
+        if (conformingType.IsGeneric)
+            return InjectOutcome.Declined(SkipReason.GenericProtocolConstraint,
+                "its setter is not bound on a generic conformer, whose extension members are specialized per type argument for reading only");
+
+        if (ParsePropertyReturn(extMethod, typeDatabase, logger) is not { returnTypeSpec: { } declaredType })
+            return InjectOutcome.Declined(SkipReason.UnsupportedType,
+                "its setter takes Self or a type the property's declaration does not spell readably, which the setter wrapper does not take");
+        var valueType = ResolveConformerAssociatedTypes(declaredType, moduleDecl, conformingType, extMethod.ProtocolQualifiedName);
+        if (WrapperValidation.ContainsRawGenericTypeParam(valueType) || ContainsAssociatedTypeReference(valueType))
+            return InjectOutcome.Declined(SkipReason.GenericProtocolConstraint,
+                "its setter's value names a generic parameter or associated type the wrapper cannot resolve");
+        if (!IsCdeclCompatibleType(valueType, typeDatabase))
+            return InjectOutcome.Declined(SkipReason.UnsupportedType,
+                "its setter's value type has no C-compatible wrapper projection");
+
+        var parameters = new List<(string label, TypeSpec typeSpec, string swiftType)> { ("_", valueType, valueType.ToString()) };
+        var existentialHandler = new ExistentialHandler(typeDatabase);
+        bool useCdecl = !ContainsNonCRepresentable(valueType, existentialHandler);
+        var symbolName = BuildSymbolName(flatTypeName,
+            $"{(extMethod.IsStatic ? "static_" : string.Empty)}{extMethod.MethodName}_set", parameters, useCdecl);
+        var setterName = $"set{char.ToUpperInvariant(extMethod.MethodName[0])}{extMethod.MethodName[1..]}";
+        var sourceKey = $"{BuildSourceKey(extMethod)}::set";
+
+        if (ctx.IsWrapperSymbolRegistered(symbolName))
+            return ctx.IsWrapperStructuralIdentityClaimed(typeName, setterName, sourceKey)
+                ? InjectOutcome.Carried
+                : WrapperSymbolTaken(symbolName);
+
+        var setter = BuildSyntheticMethodDecl(moduleDecl, conformingType, extMethod, parameters,
+            returnTypeSpec: null, returnTypeName: "void", symbolName, isThrows: false, useCdecl);
+        setter.Name = setterName;
+        setter.IsExtensionPropertyGetter = false;
+        setter.ExtensionPropertySetterOf = extMethod.MethodName;
+        setter.CSSignature[1].PrivateName = "newValue";
+
+        // The setter's C# member must not land on one the conformer already has.
+        var siblingPropertyNames = BuildSiblingPropertyNames(conformingType, typeDatabase);
+        string projectedKey;
+        try
+        {
+            projectedKey = BaseHandler.GetProjectedCSharpMethodKey(setter, typeDatabase, logger, siblingPropertyNames);
+        }
+        catch
+        {
+            projectedKey = string.Empty;
+        }
+        if (projectedKey.Length > 0)
+        {
+            foreach (var m in conformingType.Methods)
+            {
+                if (m.IsAccessor || m.IsConstructor)
+                    continue;
+                string existing;
+                try
+                {
+                    existing = BaseHandler.GetProjectedCSharpMethodKey(m, typeDatabase, logger, siblingPropertyNames);
+                }
+                catch
+                {
+                    continue;
+                }
+                if (existing == projectedKey)
+                    return InjectOutcome.Declined(SkipReason.DuplicateSignature,
+                        $"its setter's C# projection collides with another member of the conforming type ({projectedKey})");
+            }
+        }
+
+        var protocolAvailability = ExtensionMemberAvailability(moduleDecl, conformingType, extMethod, typeDatabase, logger, out var memberFloor);
+        if (!ctx.TryClaimWrapperSymbol(typeName, setterName, sourceKey, symbolName, out var sameDeclaration))
+            return sameDeclaration ? InjectOutcome.Carried : WrapperSymbolTaken(symbolName);
+
+        setter.StructuralIdentityKey = sourceKey;
+        ApplyMemberFloor(setter, memberFloor);
+        conformingType.Methods.Add(setter);
+        ctx.ProtocolExtInjectedCount++;
+
+        EmitPropertySetterWrapper(conformingType, extMethod, valueType, symbolName, useCdecl, typeDatabase, ctx, protocolAvailability);
+        return InjectOutcome.Carried;
+    }
+
+    /// <summary>
+    /// Writes the wrapper of a setter <see cref="TryInjectPropertySetter"/> binds:
+    /// <c>(self, newValue)</c>, or <c>(newValue)</c> for a static property.
+    /// </summary>
+    private static void EmitPropertySetterWrapper(
+        TypeDecl conformingType,
+        ProtocolExtensionMethodDecl extMethod,
+        TypeSpec valueType,
+        string symbolName,
+        bool useCdecl,
+        ITypeDatabase typeDatabase,
+        ModuleEmissionContext ctx,
+        IReadOnlyList<AvailabilityAnnotation>? protocolAvailability)
+    {
+        var typeName = conformingType.SwiftTypeName.ModuleQualifiedName;
+        var existentialHandler = new ExistentialHandler(typeDatabase);
+        var swiftParams = new List<string>();
+        if (!extMethod.IsStatic)
+            swiftParams.Add("_ self_: Swift.UnsafeMutableRawPointer");
+        swiftParams.Add(RenderSwiftParam("newValue", valueType, existentialHandler, typeDatabase));
+
+        ctx.AddProtocolExtWrapperLine("");
+        EmitProtocolExtAvailabilityLines(conformingType, ctx, protocolAvailability);
+        var needsMainActor = extMethod.IsMainActorIsolated || conformingType.IsMainActorIsolated;
+        var declaration = $"public func {symbolName}({string.Join(", ", swiftParams)}) {{";
+        if (useCdecl)
+        {
+            if (needsMainActor)
+                ctx.AddProtocolExtWrapperLine("@MainActor");
+            ctx.AddProtocolExtWrapperLine($"@_cdecl(\"{symbolName}\")");
+            ctx.AddProtocolExtWrapperLine(declaration);
+        }
+        else
+        {
+            WriteSilgenWrapperDeclaration(ctx, conformingType, protocolAvailability, typeDatabase,
+                $"@_silgen_name(\"{symbolName}\")", needsMainActor ? "@MainActor" : null, declaration);
+        }
+
+        var value = RenderCallArg("_", "newValue", valueType, existentialHandler, typeDatabase, ctx, useCdecl);
+        var member = NameProvider.EscapeSwiftKeyword(extMethod.MethodName);
+        if (extMethod.IsStatic)
+        {
+            ctx.AddProtocolExtWrapperLine($"    {typeName}.{member} = {value}");
+        }
+        else if (conformingType is StructDecl)
+        {
+            ctx.AddProtocolExtWrapperLine($"    var instance = self_.assumingMemoryBound(to: {typeName}.self).pointee");
+            ctx.AddProtocolExtWrapperLine($"    instance.{member} = {value}");
+            ctx.AddProtocolExtWrapperLine($"    self_.assumingMemoryBound(to: {typeName}.self).pointee = instance");
+        }
+        else
+        {
+            // `var`: the setter is mutating unless the protocol is class-bound. A class receiver is
+            // a reference, so assigning through it changes the object the C# value holds.
+            ctx.AddProtocolExtWrapperLine($"    var instance = Swift.Unmanaged<{typeName}>.fromOpaque(self_).takeUnretainedValue()");
+            ctx.AddProtocolExtWrapperLine($"    instance.{member} = {value}");
+        }
+        ctx.AddProtocolExtWrapperLine("}");
+    }
+
+    /// <summary>
+    /// Reports the setter of a settable extension property <paramref name="conformingType"/> binds
+    /// the getter of but not the setter, under an identity of its own so the getter's binding stands.
+    /// </summary>
+    private static void RecordSetterDecline(
+        ModuleEmissionContext ctx, ModuleDecl moduleDecl, TypeDecl conformingType,
+        ProtocolExtensionMethodDecl extMethod, InjectOutcome outcome)
+    {
+        var receiver = QualifiedName(conformingType);
+        var propertyId = DeclIdFactory.ForForeignExtensionMember(receiver, extMethod, includeConstraints: true,
+            declaringProtocol: receiver == extMethod.ProtocolQualifiedName ? null : extMethod.ProtocolQualifiedName);
+        var memberId = propertyId with { Accessor = AccessorKind.Setter };
+        var details = $"Setter of the extension property of protocol '{extMethod.ProtocolQualifiedName}', inherited by "
+            + $"{receiver}: {outcome.Details}; its getter is bound.";
+        ReportCollector.RecordMemberSkipped(memberId, moduleDecl, outcome.Reason, details);
+        ctx.AddProtocolExtDecline(new ProtocolExtensionDecline(memberId, outcome.Reason, details));
     }
 
     /// <summary>
@@ -1438,17 +1786,12 @@ public static class ProtocolExtensionEmitter
         if (string.IsNullOrWhiteSpace(typeStr))
             return null;
 
-        // Defer `var foo: Self { get }` extension defaults: the facts walker records no
-        // ReturnsSelf signal for properties (it's a method-only flag), so the wrapper would
-        // emit a void function (returnTypeSpec == null && !ReturnsSelf) while the synthetic
-        // MethodDecl resolves the return to the concrete conformer — an ABI mismatch. Drop
-        // rather than mis-emit; a real Self-return path needs the walker to carry the signal.
+        // `var foo: Self { get }`: the facts walker records no ReturnsSelf signal for properties
+        // (it's a method-only flag), so the type comes back as the "Self" return name with no
+        // spec, and TryInjectMethod carries it through the Self-return path (the wrapper and the
+        // synthetic member must agree on it, or the wrapper returns nothing the member expects).
         if (extMethod.ReturnsSelf || typeStr == "Self")
-        {
-            logger.LogDebug("Skipping extension property {Property}: Self-returning getter not supported",
-                extMethod.MethodName);
-            return null;
-        }
+            return (emptyParams, null, "Self");
 
         TypeSpec? typeSpec;
         try
@@ -2216,13 +2559,27 @@ public static class ProtocolExtensionEmitter
     /// Returns the call argument string (e.g., "label: __paramName" or just "__paramName").
     /// </summary>
     private static string RenderCallArg(string label, string paramName, TypeSpec typeSpec,
-        ExistentialHandler existentialHandler, ITypeDatabase typeDatabase, ModuleEmissionContext ctx)
+        ExistentialHandler existentialHandler, ITypeDatabase typeDatabase, ModuleEmissionContext ctx, bool useCdecl)
     {
         // Existential and Data: pass directly by value
         if (existentialHandler.IsExistential(typeSpec) || IsFoundationData(typeSpec))
             return label == "_" ? paramName : $"{label}: {paramName}";
 
-        // Array: unsafeBitCast from raw pointer to [Element].
+        // A collection with an element that bridges to Objective-C (`[URL]`, `[String: NSObject]`):
+        // the C# side bridges the whole collection and passes the Objective-C collection's handle,
+        // under either convention, which casts back to the typed collection.
+        if (CdeclParamMapper.IsObjCBridgeableContainer(typeSpec, typeDatabase))
+        {
+            var collectionType = ExistentialBypassEmitter.RenderModuleQualifiedSwiftTypeSpec(typeSpec);
+            var bridgedLocal = $"__{paramName}";
+            ctx.AddProtocolExtWrapperLine(
+                $"    let {bridgedLocal}: {collectionType} = Swift.Unmanaged<Swift.AnyObject>.fromOpaque({paramName}).takeUnretainedValue() as! {collectionType}");
+            return label == "_" ? bridgedLocal : $"{label}: {bridgedLocal}";
+        }
+
+        // Array: the raw pointer becomes [Element]. A C-convention caller hands over the address
+        // of the array value it owns, which is loaded from; a Swift-convention caller hands over
+        // the array value itself (its one storage word), which is reinterpreted.
         // Module-qualify the element so an Array<Expression> stays `[Module.Expression]`
         // when the wrapper compiles against multiple modules that declare the same type leaf
         // name (e.g., Foundation.Expression vs a third-party module's Expression).
@@ -2231,7 +2588,9 @@ public static class ProtocolExtensionEmitter
             var arrayTypeSpec = (NamedTypeSpec)typeSpec;
             var elementType = ExistentialBypassEmitter.RenderModuleQualifiedSwiftTypeSpec(arrayTypeSpec.GenericParameters[0]);
             var localName = $"__{paramName}";
-            ctx.AddProtocolExtWrapperLine($"    let {localName} = Swift.unsafeBitCast({paramName}, to: [{elementType}].self)");
+            ctx.AddProtocolExtWrapperLine(useCdecl
+                ? $"    let {localName} = {paramName}.load(as: [{elementType}].self)"
+                : $"    let {localName} = Swift.unsafeBitCast({paramName}, to: [{elementType}].self)");
             return label == "_" ? localName : $"{label}: {localName}";
         }
 
@@ -2298,73 +2657,96 @@ public static class ProtocolExtensionEmitter
     }
 
     /// <summary>
-    /// How a protocol-extension wrapper hands a struct conformer's <c>Self</c> result back.
+    /// How a protocol-extension wrapper hands its result back when the managed side does not read
+    /// it straight out of the return register: a struct conformer's <c>Self</c> result, or a value
+    /// result (a geometry struct such as <c>CGPoint</c>) that the C-convention P/Invoke takes
+    /// through a leading buffer.
     /// </summary>
     /// <remarks>
-    /// The binding surfaces the member on the struct as an ordinary method returning the struct, so
-    /// the managed side calls the wrapper exactly as it calls any member returning that struct. The
-    /// wrapper's shape follows from that call, not from the Swift declaration: a <c>@_cdecl</c>
-    /// wrapper initializes a caller-provided result buffer passed ahead of self
-    /// (<see cref="CdeclSignatureContract"/>'s protocol-extension order), and a Swift-convention
-    /// wrapper returns the struct by value, which Swift lowers the way the P/Invoke expects for any
-    /// Swift function returning it. A heap pointer returned instead put the C# result buffer in
-    /// self's slot, so Swift copied uninitialized memory as the receiver.
+    /// The binding surfaces the member on the conformer as an ordinary method, so the managed side
+    /// calls the wrapper exactly as it calls any member returning that type. The wrapper's shape
+    /// follows from that call, not from the Swift declaration: a <c>@_cdecl</c> wrapper initializes
+    /// a caller-provided result buffer passed ahead of self (<see cref="CdeclSignatureContract"/>'s
+    /// protocol-extension order; a static member has no self, so the buffer leads its arguments),
+    /// and a Swift-convention wrapper returns the struct by value, which Swift lowers the way the
+    /// P/Invoke expects for any Swift function returning it. A heap pointer returned instead put the
+    /// C# result buffer in self's slot, so Swift copied uninitialized memory as the receiver; a
+    /// geometry value returned in registers left the buffer unwritten.
     /// </remarks>
-    internal enum StructSelfReturn
+    internal enum ResultHandoff
     {
-        /// <summary>Not a struct conformer's <c>Self</c> result.</summary>
+        /// <summary>The result is returned as the wrapper always returns it (or there is none).</summary>
         NotApplicable,
 
         /// <summary><c>@_cdecl</c>: write the result into the leading result buffer.</summary>
         ResultPointer,
 
-        /// <summary><c>@_silgen_name</c>: return the struct by value under the Swift convention.</summary>
+        /// <summary><c>@_silgen_name</c>: return a struct <c>Self</c> by value under the Swift convention.</summary>
         ByValue,
 
         /// <summary>
         /// A closure-bearing member <see cref="ProtocolExtensionClosureBridge"/> emits: its P/Invoke
-        /// takes self first and reads the struct out of a returned pointer to a heap copy
+        /// takes self first and reads a struct <c>Self</c> out of a returned pointer to a heap copy
         /// (<c>SwiftMarshal.MarshalFromSwift</c>), so the wrapper returns one.
         /// </summary>
         HeapCopy,
 
         /// <summary>
-        /// The P/Invoke does not take a leading result buffer for the struct (an Objective-C-bridgeable
-        /// value type returns its bridged object instead). No wrapper shape matches it, so the member
-        /// is declined.
+        /// The P/Invoke does not take a leading result buffer for a struct <c>Self</c> (an
+        /// Objective-C-bridgeable value type returns its bridged object instead). No wrapper shape
+        /// matches it, so the member is declined.
         /// </summary>
         Unsupported,
     }
 
-    private const string StructSelfResultPointerName = "__sbwResultPtr";
+    private const string ResultPointerName = "__sbwResultPtr";
 
     /// <summary>
-    /// Classifies the <c>Self</c> result of <paramref name="syntheticMethod"/>, the member the managed
-    /// side calls. The <c>@_cdecl</c> arm asks <see cref="CdeclSignatureContract"/> — the same
-    /// decision the P/Invoke signature is built from — whether the result travels through a buffer.
-    /// A struct result does unless the P/Invoke expects a bridged object for it; that case is
-    /// <see cref="StructSelfReturn.Unsupported"/> and the caller declines the member.
+    /// Classifies the result of <paramref name="syntheticMethod"/>, the member the managed side
+    /// calls. Two results can travel other than through the return register: a struct conformer's
+    /// <c>Self</c>, and a value result the wrapper would otherwise return by value
+    /// (<see cref="IsValueResult"/>). The <c>@_cdecl</c> arm asks <see cref="CdeclSignatureContract"/>
+    /// — the same decision the P/Invoke signature is built from — whether the result travels
+    /// through a buffer. A struct <c>Self</c> does unless the P/Invoke expects a bridged object for
+    /// it; that case is <see cref="ResultHandoff.Unsupported"/> and the caller declines the member.
+    /// A value result the contract keeps in registers is returned as it always was.
     /// </summary>
-    internal static StructSelfReturn ClassifyStructSelfReturn(
+    internal static ResultHandoff ClassifyResultHandoff(
         TypeDecl conformingType,
         ProtocolExtensionMethodDecl extMethod,
         MethodDecl syntheticMethod,
+        TypeSpec? returnTypeSpec,
         bool useCdecl,
         ITypeDatabase typeDatabase,
         bool closureBridged = false)
     {
-        if (conformingType is not StructDecl || !extMethod.ReturnsSelf)
-            return StructSelfReturn.NotApplicable;
+        var structSelf = conformingType is StructDecl && extMethod.ReturnsSelf;
+        if (!structSelf && (extMethod.ReturnsSelf || !IsValueResult(returnTypeSpec, typeDatabase)))
+            return ResultHandoff.NotApplicable;
         if (closureBridged)
-            return StructSelfReturn.HeapCopy;
+            return structSelf ? ResultHandoff.HeapCopy : ResultHandoff.NotApplicable;
         if (!useCdecl)
-            return StructSelfReturn.ByValue;
+            return structSelf ? ResultHandoff.ByValue : ResultHandoff.NotApplicable;
 
         var order = CdeclSignatureContract.DetermineParameterOrder(new MethodEnvironment(syntheticMethod, typeDatabase));
-        return order.NeedsResultPtr && order.Phases.Count > 0 && order.Phases[0] == CdeclPhase.ResultPtr
-            ? StructSelfReturn.ResultPointer
-            : StructSelfReturn.Unsupported;
+        if (order.NeedsResultPtr && order.Phases.Count > 0 && order.Phases[0] == CdeclPhase.ResultPtr)
+            return ResultHandoff.ResultPointer;
+        return structSelf ? ResultHandoff.Unsupported : ResultHandoff.NotApplicable;
     }
+
+    /// <summary>
+    /// Whether the wrapper returns <paramref name="returnTypeSpec"/> as a value that may not fit the
+    /// C convention's return register: a Swift primitive the wrapper returns by value rather than
+    /// as a retained object pointer or an existential, other than a C primitive (an integer, a
+    /// floating-point value, a <c>Bool</c>), which that register always carries. What is left is
+    /// the geometry structs (<c>CGPoint</c>, <c>CGSize</c>, <c>CGRect</c>), whose transport the
+    /// contract decides.
+    /// </summary>
+    private static bool IsValueResult(TypeSpec? returnTypeSpec, ITypeDatabase typeDatabase)
+        => returnTypeSpec is NamedTypeSpec named
+            && MarshallingHelpers.IsSwiftPrimitive(named.Name)
+            && !CdeclParamMapper.IsCdeclPrimitive(named)
+            && !new ExistentialHandler(typeDatabase).IsExistential(named);
 
     private static InjectOutcome StructSelfReturnDeclined(string typeName, ProtocolExtensionMethodDecl extMethod, ILogger logger)
     {
@@ -2374,35 +2756,46 @@ public static class ProtocolExtensionEmitter
             "it returns Self on a struct whose binding does not take the result through a buffer");
     }
 
-    private static string StructSelfReturnType(StructSelfReturn structSelfReturn, string qualifiedTypeName)
-        => structSelfReturn switch
+    /// <summary>
+    /// The Swift return type of a wrapper whose result is handed off: the struct for
+    /// <see cref="ResultHandoff.ByValue"/>, the heap copy's pointer for
+    /// <see cref="ResultHandoff.HeapCopy"/>, and none when the result goes through the buffer.
+    /// </summary>
+    private static string ResultHandoffReturnType(ResultHandoff handoff, string resultType)
+        => handoff switch
         {
-            StructSelfReturn.ByValue => qualifiedTypeName,
-            StructSelfReturn.HeapCopy => "Swift.UnsafeMutableRawPointer",
+            ResultHandoff.ByValue => resultType,
+            ResultHandoff.HeapCopy => "Swift.UnsafeMutableRawPointer",
             _ => "",
         };
 
-    private static void EmitStructSelfReturn(
+    /// <summary>
+    /// Emits the tail of a wrapper whose result is handed off: binds the result, writes a mutated
+    /// struct receiver back, then hands the result over as <paramref name="handoff"/> says.
+    /// </summary>
+    private static void EmitResultHandoff(
         ModuleEmissionContext ctx,
-        StructSelfReturn structSelfReturn,
+        ResultHandoff handoff,
         string callStr,
+        string resultType,
+        string resultAnnotation,
         string qualifiedTypeName,
         bool needsWriteBack)
     {
-        ctx.AddProtocolExtWrapperLine($"    let result = {callStr}");
+        ctx.AddProtocolExtWrapperLine($"    let result{resultAnnotation} = {callStr}");
         if (needsWriteBack)
         {
             ctx.AddProtocolExtWrapperLine($"    self_.assumingMemoryBound(to: {qualifiedTypeName}.self).pointee = instance");
         }
-        if (structSelfReturn == StructSelfReturn.ResultPointer)
+        if (handoff == ResultHandoff.ResultPointer)
         {
             // initializeMemory copies with the value witness, retaining the struct's references.
-            ctx.AddProtocolExtWrapperLine($"    {StructSelfResultPointerName}.initializeMemory(as: {qualifiedTypeName}.self, repeating: result, count: 1)");
+            ctx.AddProtocolExtWrapperLine($"    {ResultPointerName}.initializeMemory(as: {resultType}.self, repeating: result, count: 1)");
         }
-        else if (structSelfReturn == StructSelfReturn.HeapCopy)
+        else if (handoff == ResultHandoff.HeapCopy)
         {
-            ctx.AddProtocolExtWrapperLine($"    let buf = Swift.UnsafeMutableRawPointer.allocate(byteCount: Swift.MemoryLayout<{qualifiedTypeName}>.size, alignment: Swift.MemoryLayout<{qualifiedTypeName}>.alignment)");
-            ctx.AddProtocolExtWrapperLine($"    buf.initializeMemory(as: {qualifiedTypeName}.self, repeating: result, count: 1)");
+            ctx.AddProtocolExtWrapperLine($"    let buf = Swift.UnsafeMutableRawPointer.allocate(byteCount: Swift.MemoryLayout<{resultType}>.size, alignment: Swift.MemoryLayout<{resultType}>.alignment)");
+            ctx.AddProtocolExtWrapperLine($"    buf.initializeMemory(as: {resultType}.self, repeating: result, count: 1)");
             ctx.AddProtocolExtWrapperLine("    return buf");
         }
         else
@@ -2425,7 +2818,7 @@ public static class ProtocolExtensionEmitter
         string symbolName,
         bool isThrows,
         bool useCdecl,
-        StructSelfReturn structSelfReturn,
+        ResultHandoff resultHandoff,
         ITypeDatabase typeDatabase,
         ModuleEmissionContext ctx,
         IReadOnlyList<AvailabilityAnnotation>? protocolAvailability = null)
@@ -2460,17 +2853,21 @@ public static class ProtocolExtensionEmitter
         // Build Swift parameter list for the wrapper function.
         // Compute unique names up front so the wrapper signature and the call args agree
         // on suffixes (e.g. `expression, expression2`) when params share a leaf type.
+        // A static member is called on the conformer's type, so its wrapper takes no instance.
+        var isStatic = extMethod.IsStatic;
         var swiftParams = new List<string>();
         // Phase order is CdeclSignatureContract's protocol-extension order — the result buffer
-        // comes first, ahead of self — and it is the order the P/Invoke is built in.
-        if (structSelfReturn == StructSelfReturn.ResultPointer)
-            swiftParams.Add($"_ {StructSelfResultPointerName}: Swift.UnsafeMutableRawPointer");
-        swiftParams.Add("_ self_: Swift.UnsafeMutableRawPointer");
+        // comes first, ahead of self (a static member has none) — and it is the order the P/Invoke
+        // is built in.
+        if (resultHandoff == ResultHandoff.ResultPointer)
+            swiftParams.Add($"_ {ResultPointerName}: Swift.UnsafeMutableRawPointer");
+        if (!isStatic)
+            swiftParams.Add("_ self_: Swift.UnsafeMutableRawPointer");
 
         var existentialHandler = new ExistentialHandler(typeDatabase);
         // Reserve the result buffer and the appended generic-metatype bindings (`__tType`) so a user
         // param that sanitizes to one is escaped away from it.
-        var syntheticBindings = SyntheticBindings(structSelfReturn, isGenericConforming ? genericParamNames : null);
+        var syntheticBindings = SyntheticBindings(resultHandoff, isGenericConforming ? genericParamNames : null);
         var uniqueParamNames = ComputeUniqueParamNames(parameters, appendedSyntheticBindings: syntheticBindings);
 
         for (int i = 0; i < parameters.Count; i++)
@@ -2495,9 +2892,9 @@ public static class ProtocolExtensionEmitter
         bool returnIsClass;
         if (extMethod.ReturnsSelf || (returnTypeSpec == null && !extMethod.ReturnsSelf))
         {
-            if (structSelfReturn != StructSelfReturn.NotApplicable)
+            if (resultHandoff != ResultHandoff.NotApplicable)
             {
-                swiftReturnType = StructSelfReturnType(structSelfReturn, qualifiedTypeName);
+                swiftReturnType = ResultHandoffReturnType(resultHandoff, qualifiedTypeName);
                 returnIsClass = false;
             }
             else if (extMethod.ReturnsSelf)
@@ -2528,7 +2925,9 @@ public static class ProtocolExtensionEmitter
             }
             else
             {
-                swiftReturnType = ExistentialBypassEmitter.RenderSwiftTypeSpec(returnTypeSpec!);
+                swiftReturnType = resultHandoff == ResultHandoff.ResultPointer
+                    ? ""
+                    : ExistentialBypassEmitter.RenderSwiftTypeSpec(returnTypeSpec!);
                 returnIsClass = false;
             }
         }
@@ -2567,7 +2966,11 @@ public static class ProtocolExtensionEmitter
         var isStructConformer = conformingType is StructDecl;
 
         // Emit self conversion
-        if (isStructConformer)
+        if (isStatic)
+        {
+            // No instance: the member is reached through the conformer's type below.
+        }
+        else if (isStructConformer)
         {
             // Struct types: load value from opaque pointer via assumingMemoryBound.
             // Works for both generic and non-generic structs.
@@ -2577,11 +2980,11 @@ public static class ProtocolExtensionEmitter
         {
             // Generic class types use unsafeBitCast to cast the opaque pointer to the
             // parameterized type. Unmanaged<T>.fromOpaque requires non-generic T.
-            ctx.AddProtocolExtWrapperLine($"    let instance = Swift.unsafeBitCast(self_, to: {qualifiedTypeName}.self)");
+            ctx.AddProtocolExtWrapperLine($"    {ClassReceiverBinding(extMethod)} instance = Swift.unsafeBitCast(self_, to: {qualifiedTypeName}.self)");
         }
         else
         {
-            ctx.AddProtocolExtWrapperLine($"    let instance = Swift.Unmanaged<{typeName}>.fromOpaque(self_).takeUnretainedValue()");
+            ctx.AddProtocolExtWrapperLine($"    {ClassReceiverBinding(extMethod)} instance = Swift.Unmanaged<{typeName}>.fromOpaque(self_).takeUnretainedValue()");
         }
 
         // Emit parameter conversions — use the same deduplicated names as the signature.
@@ -2589,13 +2992,13 @@ public static class ProtocolExtensionEmitter
         for (int i = 0; i < parameters.Count; i++)
         {
             var (label, typeSpec, _) = parameters[i];
-            callArgs.Add(RenderCallArg(label, uniqueParamNames[i], typeSpec, existentialHandler, typeDatabase, ctx));
+            callArgs.Add(RenderCallArg(label, uniqueParamNames[i], typeSpec, existentialHandler, typeDatabase, ctx, useCdecl));
         }
 
         // Emit member access. A read-only extension PROPERTY is read as a getter
         // (`instance.name`, no parens); a method is invoked (`instance.name(args)`).
         var tryPrefix = isThrows ? "try " : "";
-        var memberRef = $"instance.{NameProvider.EscapeSwiftKeyword(extMethod.MethodName)}";
+        var memberRef = $"{(isStatic ? $"{qualifiedTypeName}" : "instance")}.{NameProvider.EscapeSwiftKeyword(extMethod.MethodName)}";
         var callStr = extMethod.IsProperty
             ? $"{tryPrefix}{memberRef}"
             : $"{tryPrefix}{memberRef}({string.Join(", ", callArgs)})";
@@ -2604,28 +3007,37 @@ public static class ProtocolExtensionEmitter
         // to the original pointer after the call. Non-frozen structs are heap-allocated
         // (ClassWithOpaquePayload), so the pointer is to a mutable buffer owned by
         // the C# SafeHandle.
-        bool needsWriteBack = isStructConformer && extMethod.IsMutating;
+        bool needsWriteBack = isStructConformer && extMethod.IsMutating && !isStatic;
 
-        if (structSelfReturn != StructSelfReturn.NotApplicable || returnIsClass)
+        // A result bound to a local names the type the member is bound for. The conformer may
+        // declare a member of the same name with another type (its own property beside the
+        // extension's), or the extension may overload the name on its result alone, and an
+        // unannotated read takes whichever Swift prefers: the conformer's own, or an ambiguity.
+        // A `return` of the call needs nothing, as the wrapper's return type gives the context.
+        var resultAnnotation = ResultAnnotation(extMethod, returnTypeSpec, qualifiedTypeName,
+            resultHandoff == ResultHandoff.ResultPointer || needsWriteBack, isGenericConforming);
+
+        if (resultHandoff != ResultHandoff.NotApplicable)
         {
-            if (structSelfReturn != StructSelfReturn.NotApplicable)
+            // The struct Self result, or a value result the C convention takes through a buffer.
+            var resultType = extMethod.ReturnsSelf
+                ? qualifiedTypeName
+                : ExistentialBypassEmitter.RenderSwiftTypeSpec(returnTypeSpec!);
+            EmitResultHandoff(ctx, resultHandoff, callStr, resultType, resultAnnotation, qualifiedTypeName, needsWriteBack);
+        }
+        else if (returnIsClass)
+        {
+            // Class return: passRetained transfers +1 ownership to the caller so the object
+            // stays alive after this wrapper returns. The C# SafeHandle calls
+            // Arc.Release on Dispose to balance.
+            // Use `as AnyObject` for safety — handles both true classes and ObjC-bridged structs
+            // (e.g., IndexPath). Unmanaged.passRetained requires T: AnyObject.
+            ctx.AddProtocolExtWrapperLine($"    let result{resultAnnotation} = {callStr}");
+            if (needsWriteBack)
             {
-                EmitStructSelfReturn(ctx, structSelfReturn, callStr, qualifiedTypeName, needsWriteBack);
+                ctx.AddProtocolExtWrapperLine($"    self_.assumingMemoryBound(to: {qualifiedTypeName}.self).pointee = instance");
             }
-            else
-            {
-                // Class return: passRetained transfers +1 ownership to the caller so the object
-                // stays alive after this wrapper returns. The C# SafeHandle calls
-                // Arc.Release on Dispose to balance.
-                // Use `as AnyObject` for safety — handles both true classes and ObjC-bridged structs
-                // (e.g., IndexPath). Unmanaged.passRetained requires T: AnyObject.
-                ctx.AddProtocolExtWrapperLine($"    let result = {callStr}");
-                if (needsWriteBack)
-                {
-                    ctx.AddProtocolExtWrapperLine($"    self_.assumingMemoryBound(to: {qualifiedTypeName}.self).pointee = instance");
-                }
-                ctx.AddProtocolExtWrapperLine($"    return Swift.Unmanaged.passRetained(result as Swift.AnyObject).toOpaque()");
-            }
+            ctx.AddProtocolExtWrapperLine($"    return Swift.Unmanaged.passRetained(result as Swift.AnyObject).toOpaque()");
         }
         else if (string.IsNullOrEmpty(swiftReturnType))
         {
@@ -2639,7 +3051,7 @@ public static class ProtocolExtensionEmitter
         {
             if (needsWriteBack)
             {
-                ctx.AddProtocolExtWrapperLine($"    let result = {callStr}");
+                ctx.AddProtocolExtWrapperLine($"    let result{resultAnnotation} = {callStr}");
                 ctx.AddProtocolExtWrapperLine($"    self_.assumingMemoryBound(to: {qualifiedTypeName}.self).pointee = instance");
                 ctx.AddProtocolExtWrapperLine($"    return result");
             }
@@ -2650,6 +3062,36 @@ public static class ProtocolExtensionEmitter
         }
 
         ctx.AddProtocolExtWrapperLine("}");
+    }
+
+    /// <summary>
+    /// How a class receiver is bound: <c>var</c> for a mutating member (a <c>mutating func</c> or a
+    /// <c>mutating get</c>), which Swift reaches only through a mutable value even when that value
+    /// is a reference, and <c>let</c> otherwise.
+    /// </summary>
+    private static string ClassReceiverBinding(ProtocolExtensionMethodDecl extMethod)
+        => extMethod.IsMutating ? "var" : "let";
+
+    /// <summary>
+    /// The <c>: Type</c> annotation of the local an extension member's result is bound to: the
+    /// conformer for a Self result, and otherwise the declared result, closed generic types
+    /// included, unless the conformer is generic (its wrapper names the type parameters by their
+    /// sugared names, which a result type spelled from the ABI does not) or the result names a
+    /// generic parameter. Empty when there is none to give.
+    /// <paramref name="valueResult"/> spells a primitive result as the wrapper's own signature does.
+    /// </summary>
+    private static string ResultAnnotation(
+        ProtocolExtensionMethodDecl extMethod, TypeSpec? returnTypeSpec, string qualifiedTypeName, bool valueResult,
+        bool isGenericConforming)
+    {
+        if (extMethod.ReturnsSelf)
+            return $": {qualifiedTypeName}";
+        if (isGenericConforming || returnTypeSpec is not NamedTypeSpec named || named.IsAny
+            || WrapperValidation.ContainsRawGenericTypeParam(named))
+            return "";
+        return valueResult && MarshallingHelpers.IsSwiftPrimitive(named.Name)
+            ? $": {ExistentialBypassEmitter.RenderSwiftTypeSpec(named)}"
+            : $": {ExistentialBypassEmitter.RenderModuleQualifiedSwiftTypeSpec(named)}";
     }
 
     /// <summary>
@@ -2668,7 +3110,7 @@ public static class ProtocolExtensionEmitter
         List<string> methodLevelGenerics,
         bool isThrows,
         bool useCdecl,
-        StructSelfReturn structSelfReturn,
+        ResultHandoff resultHandoff,
         ITypeDatabase typeDatabase,
         ModuleEmissionContext ctx,
         IReadOnlyList<AvailabilityAnnotation>? protocolAvailability = null)
@@ -2718,13 +3160,13 @@ public static class ProtocolExtensionEmitter
         var existentialHandler = new ExistentialHandler(typeDatabase);
         // Reserve the result buffer and the appended generic-metatype bindings (class-level +
         // method-level) so a user param that sanitizes to one is escaped away from it.
-        var syntheticBindings = SyntheticBindings(structSelfReturn, genericParamNames);
+        var syntheticBindings = SyntheticBindings(resultHandoff, genericParamNames);
         var uniqueParamNames = ComputeUniqueParamNames(parameters, closureTypeSpec, closureParamIndex, syntheticBindings);
         var swiftParams = new List<string>();
         // Phase order is CdeclSignatureContract's protocol-extension order — the result buffer
         // comes first, ahead of self — and it is the order the P/Invoke is built in.
-        if (structSelfReturn == StructSelfReturn.ResultPointer)
-            swiftParams.Add($"_ {StructSelfResultPointerName}: Swift.UnsafeMutableRawPointer");
+        if (resultHandoff == ResultHandoff.ResultPointer)
+            swiftParams.Add($"_ {ResultPointerName}: Swift.UnsafeMutableRawPointer");
         swiftParams.Add("_ self_: Swift.UnsafeMutableRawPointer");
 
         for (int i = 0; i < parameters.Count; i++)
@@ -2752,9 +3194,10 @@ public static class ProtocolExtensionEmitter
         // Build return type
         string swiftReturnType;
         bool returnIsClass;
-        if (structSelfReturn != StructSelfReturn.NotApplicable)
+        if (resultHandoff != ResultHandoff.NotApplicable)
         {
-            swiftReturnType = StructSelfReturnType(structSelfReturn, qualifiedTypeName);
+            // A struct Self by value or as a heap copy; nothing when it goes through the buffer.
+            swiftReturnType = ResultHandoffReturnType(resultHandoff, qualifiedTypeName);
             returnIsClass = false;
         }
         else if (extMethod.ReturnsSelf)
@@ -2825,11 +3268,11 @@ public static class ProtocolExtensionEmitter
         }
         else if (isGenericConforming)
         {
-            ctx.AddProtocolExtWrapperLine($"    let instance = Swift.unsafeBitCast(self_, to: {qualifiedTypeName}.self)");
+            ctx.AddProtocolExtWrapperLine($"    {ClassReceiverBinding(extMethod)} instance = Swift.unsafeBitCast(self_, to: {qualifiedTypeName}.self)");
         }
         else
         {
-            ctx.AddProtocolExtWrapperLine($"    let instance = Swift.Unmanaged<{typeName}>.fromOpaque(self_).takeUnretainedValue()");
+            ctx.AddProtocolExtWrapperLine($"    {ClassReceiverBinding(extMethod)} instance = Swift.Unmanaged<{typeName}>.fromOpaque(self_).takeUnretainedValue()");
         }
 
         // Build cdecl callback type. Reuse the already-deduped-and-reserved-escaped binding from
@@ -2987,7 +3430,7 @@ public static class ProtocolExtensionEmitter
             }
             else
             {
-                callArgs.Add(RenderCallArg(label, uniqueParamNames[i], typeSpec, existentialHandler, typeDatabase, ctx));
+                callArgs.Add(RenderCallArg(label, uniqueParamNames[i], typeSpec, existentialHandler, typeDatabase, ctx, useCdecl));
             }
         }
 
@@ -3003,22 +3446,23 @@ public static class ProtocolExtensionEmitter
         // For mutating methods on struct conformers, write back the mutated value
         bool needsWriteBack = isStructConformer && extMethod.IsMutating;
 
-        if (structSelfReturn != StructSelfReturn.NotApplicable || returnIsClass)
+        if (resultHandoff != ResultHandoff.NotApplicable)
         {
-            if (structSelfReturn != StructSelfReturn.NotApplicable)
+            // The struct Self result, or a value result the C convention takes through a buffer.
+            var resultType = extMethod.ReturnsSelf
+                ? qualifiedTypeName
+                : ExistentialBypassEmitter.RenderSwiftTypeSpec(returnTypeSpec!);
+            EmitResultHandoff(ctx, resultHandoff, callStr, resultType, resultAnnotation: "", qualifiedTypeName, needsWriteBack);
+        }
+        else if (returnIsClass)
+        {
+            // Use `as AnyObject` for safety — handles both true classes and ObjC-bridged structs.
+            ctx.AddProtocolExtWrapperLine($"    let result = {callStr}");
+            if (needsWriteBack)
             {
-                EmitStructSelfReturn(ctx, structSelfReturn, callStr, qualifiedTypeName, needsWriteBack);
+                ctx.AddProtocolExtWrapperLine($"    self_.assumingMemoryBound(to: {qualifiedTypeName}.self).pointee = instance");
             }
-            else
-            {
-                // Use `as AnyObject` for safety — handles both true classes and ObjC-bridged structs.
-                ctx.AddProtocolExtWrapperLine($"    let result = {callStr}");
-                if (needsWriteBack)
-                {
-                    ctx.AddProtocolExtWrapperLine($"    self_.assumingMemoryBound(to: {qualifiedTypeName}.self).pointee = instance");
-                }
-                ctx.AddProtocolExtWrapperLine($"    return Swift.Unmanaged.passRetained(result as Swift.AnyObject).toOpaque()");
-            }
+            ctx.AddProtocolExtWrapperLine($"    return Swift.Unmanaged.passRetained(result as Swift.AnyObject).toOpaque()");
         }
         else if (string.IsNullOrEmpty(swiftReturnType))
         {
@@ -3315,7 +3759,7 @@ public static class ProtocolExtensionEmitter
         {
             Name = extMethod.MethodName,
             MangledName = symbolName,
-            MethodType = MethodType.Instance,
+            MethodType = extMethod.IsStatic ? MethodType.Static : MethodType.Instance,
             IsConstructor = false,
             CSSignature = csSignature,
             Throws = isThrows,
@@ -3359,7 +3803,7 @@ public static class ProtocolExtensionEmitter
                 {
                     if (conformingType.GenericParameters[i].SugaredTypeName == assocTypeName)
                     {
-                        return new NamedTypeSpec(conformingType.GenericParameters[i].TypeName);
+                        return WithTypeSpecMetadataOf(namedType, new NamedTypeSpec(conformingType.GenericParameters[i].TypeName));
                     }
                 }
 
@@ -3379,6 +3823,13 @@ public static class ProtocolExtensionEmitter
                     if (resolved is not AssociatedTypeReferenceSpec)
                         return resolved;
                 }
+
+                // The associated type may be declared by a protocol the extended one refines, whose
+                // conformance carries the witness. Taken only when every conformance of the
+                // conformer that witnesses the name agrees on it.
+                if (conformanceGraph != null && protocolQualifiedName != null
+                    && WitnessOnAnyConformance(conformanceGraph, conformingType, assocTypeName) is { } inherited)
+                    return inherited;
 
                 // If no matching generic parameter or graph entry found, return
                 // unchanged so downstream gates reject the unresolvable Self.X reference.
@@ -3407,7 +3858,7 @@ public static class ProtocolExtensionEmitter
 
                 if (changed)
                 {
-                    return new NamedTypeSpec(namedType.Name, resolvedGenericParams.ToArray());
+                    return WithTypeSpecMetadataOf(namedType, new NamedTypeSpec(namedType.Name, resolvedGenericParams.ToArray()));
                 }
             }
         }
@@ -3437,16 +3888,59 @@ public static class ProtocolExtensionEmitter
 
             if (changed)
             {
-                return new ClosureTypeSpec(resolvedArgs, resolvedReturn)
+                return WithTypeSpecMetadataOf(closureType, new ClosureTypeSpec(resolvedArgs, resolvedReturn)
                 {
                     Throws = closureType.Throws,
                     IsAsync = closureType.IsAsync,
                     IsConventionC = closureType.IsConventionC,
-                };
+                });
             }
         }
 
         return typeSpec;
+    }
+
+    /// <summary>
+    /// Gives <paramref name="rebuilt"/>, a type built in place of <paramref name="source"/>, the
+    /// attributes (<c>@escaping</c> above all, which decides who owns a closure after the call), label,
+    /// <c>inout</c> and <c>any</c> marks <paramref name="source"/> was spelled with.
+    /// </summary>
+    private static TypeSpec WithTypeSpecMetadataOf(TypeSpec source, TypeSpec rebuilt)
+    {
+        rebuilt.Attributes.AddRange(source.Attributes);
+        rebuilt.TypeLabel = source.TypeLabel;
+        rebuilt.IsInOut = source.IsInOut;
+        rebuilt.IsAny = source.IsAny;
+        return rebuilt;
+    }
+
+    /// <summary>
+    /// The one type the conformances of <paramref name="conformingType"/> witness
+    /// <paramref name="associatedTypeName"/> with, or null when none does, they disagree, or the
+    /// witness is itself an unresolved associated-type reference.
+    /// </summary>
+    private static TypeSpec? WitnessOnAnyConformance(
+        ConformanceGraph conformanceGraph, TypeDecl conformingType, string associatedTypeName)
+    {
+        var conformances = conformingType switch
+        {
+            ClassDecl c => c.Conformances,
+            StructDecl s => s.Conformances,
+            _ => null,
+        };
+        TypeSpec? found = null;
+        foreach (var conformance in conformances ?? new List<TypeConformance>())
+        {
+            if (!conformanceGraph.TryResolve(conformingType.SwiftTypeName.ModuleQualifiedName,
+                    conformance.Protocol.ModuleQualifiedName, associatedTypeName, out var witness) || witness is null)
+                continue;
+            if (witness is AssociatedTypeReferenceSpec)
+                return null;
+            if (found != null && found.ToString() != witness.ToString())
+                return null;
+            found = witness;
+        }
+        return found;
     }
 
     /// <summary>
@@ -3816,13 +4310,13 @@ public static class ProtocolExtensionEmitter
 
     /// <summary>
     /// The per-method synthetic bindings a wrapper adds beside the user parameters: the leading
-    /// result buffer of a struct <c>Self</c> result and a metatype binding per generic parameter.
+    /// result buffer of a handed-off result and a metatype binding per generic parameter.
     /// </summary>
-    private static List<string>? SyntheticBindings(StructSelfReturn structSelfReturn, IEnumerable<string>? genericParamNames)
+    private static List<string>? SyntheticBindings(ResultHandoff resultHandoff, IEnumerable<string>? genericParamNames)
     {
         var bindings = genericParamNames?.Select(MetatypeBindingName).ToList() ?? new List<string>();
-        if (structSelfReturn == StructSelfReturn.ResultPointer)
-            bindings.Add(StructSelfResultPointerName);
+        if (resultHandoff == ResultHandoff.ResultPointer)
+            bindings.Add(ResultPointerName);
         return bindings.Count > 0 ? bindings : null;
     }
 
@@ -3869,7 +4363,7 @@ public static class ProtocolExtensionEmitter
         // `label`) are computed separately and stay unchanged. The fixed injected synthetics (self_,
         // cdecl, …) are covered by ReservedSwiftWrapperParamNames inside the escape; per-method
         // synthetics added beside the user params — the generic metatype bindings (`__tType`) and a
-        // struct Self result's leading buffer (`__sbwResultPtr`) — are not fixed and so are passed via
+        // handed-off result's leading buffer (`__sbwResultPtr`) — are not fixed and so are passed via
         // `appendedSyntheticBindings`. They must be unioned into each
         // param's reserved set AFTER ExcludeSelf, never before: a user param literally named `__tType`
         // is its own ExcludeSelf target, so folding the metatype name into the same set would strip it

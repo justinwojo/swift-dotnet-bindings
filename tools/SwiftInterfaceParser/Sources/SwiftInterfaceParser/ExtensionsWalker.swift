@@ -420,7 +420,7 @@ final class ExtensionsWalker: SyntaxVisitor {
             isProperty: true,
             hasSetter: hasSetter,
             isDeprecated: isDeprecated,
-            isMutating: false,
+            isMutating: detectMutatingGetter(binding.accessorBlock),
             whereConstraints: whereConstraints
         ))
     }
@@ -594,6 +594,24 @@ final class ExtensionsWalker: SyntaxVisitor {
             return false
         case .getter:
             // `var x: Int { return 0 }` form — no setter syntax possible.
+            return false
+        }
+    }
+
+    // MARK: - Mutating-getter detection
+
+    /// True when the `get` accessor is spelled `mutating get`. Such a getter takes `self` inout,
+    /// so a read through it writes the receiver back, exactly as a `mutating func` does; the
+    /// property records it as mutating.
+    private func detectMutatingGetter(_ accessorBlock: AccessorBlockSyntax?) -> Bool {
+        guard let accessorBlock = accessorBlock else { return false }
+        switch accessorBlock.accessors {
+        case .accessors(let list):
+            return list.contains { accessor in
+                accessor.accessorSpecifier.text == "get" && accessor.modifier?.name.text == "mutating"
+            }
+        case .getter:
+            // `var x: Int { return 0 }` single-expression form: a nonmutating getter.
             return false
         }
     }

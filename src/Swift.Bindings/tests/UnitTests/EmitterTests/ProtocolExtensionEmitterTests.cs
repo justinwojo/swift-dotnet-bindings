@@ -446,23 +446,6 @@ public class ProtocolExtensionEmitterTests
     }
 
     [Fact]
-    public void ReadWriteProperty_NotInjected()
-    {
-        // A read-write extension-default property (get set) is deferred — surfacing the
-        // setter would need a paired write-back wrapper that doesn't exist. The HasSetter
-        // gate must drop it before any wrapper is emitted.
-        var (moduleDecl, conformingType, typeDatabase) = CreateSetup("TestModule", "WelcomeTip", "TipLike");
-        var extMethods = CreateExtensionMethodDict("TestModule.TipLike",
-            CreateExtProperty("displayCount", "public var displayCount: Swift.Int32 { get set }", hasSetter: true));
-
-        var ctx = new ModuleEmissionContext();
-        ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
-
-        Assert.Empty(conformingType.Methods);
-        Assert.Empty(ctx.ProtocolExtSwiftWrapperLines);
-    }
-
-    [Fact]
     public void AsyncStreamReturningProperty_RejectedByReturnGate()
     {
         // `var statusUpdates: AsyncStream<...> { get }` (TipKit.Tip.statusUpdates shape):
@@ -518,12 +501,12 @@ public class ProtocolExtensionEmitterTests
     }
 
     [Fact]
-    public void SelfReturningGetterProperty_NotInjected()
+    public void SelfTypedGetterProperty_IsBoundThroughTheSelfReturnPath()
     {
-        // A `var copy: Self { get }` extension default: the facts walker carries no
-        // ReturnsSelf for properties, so the wrapper would emit a void function while the
-        // synthetic decl resolves the return to the concrete conformer — an ABI mismatch.
-        // ParsePropertyReturn drops it rather than mis-emit.
+        // A `var copy: Self { get }` extension default: the facts walker carries no ReturnsSelf
+        // for properties, so the emitter recognises the `Self` type itself and routes the getter
+        // through the Self-return path, where the wrapper and the synthetic member agree that
+        // the result is the conformer (a class result is handed back retained).
         var (moduleDecl, conformingType, typeDatabase) = CreateSetup("TestModule", "WelcomeTip", "TipLike");
         var extMethods = CreateExtensionMethodDict("TestModule.TipLike",
             CreateExtProperty("selfCopy", "public var selfCopy: Self { get }"));
@@ -531,8 +514,12 @@ public class ProtocolExtensionEmitterTests
         var ctx = new ModuleEmissionContext();
         ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
 
-        Assert.Empty(conformingType.Methods);
-        Assert.Empty(ctx.ProtocolExtSwiftWrapperLines);
+        var getter = Assert.Single(conformingType.Methods);
+        Assert.True(getter.IsExtensionPropertyGetter);
+        Assert.Equal("TestModule.WelcomeTip", getter.CSSignature[0].SwiftTypeSpec.ToString());
+        var wrapperLines = string.Join("\n", ctx.ProtocolExtSwiftWrapperLines);
+        Assert.Contains("instance.selfCopy", wrapperLines);
+        Assert.Contains("passRetained", wrapperLines);
     }
 
     // ─── Helper Methods ──────────────────────────────────────────────

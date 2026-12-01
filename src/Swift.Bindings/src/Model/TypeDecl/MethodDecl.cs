@@ -439,6 +439,14 @@ namespace BindingsGeneration
         public bool IsExtensionPropertyGetter { get; set; } = false;
 
         /// <summary>
+        /// For a synthetic method that wraps the SETTER of a settable protocol-extension property
+        /// (see <c>ProtocolExtensionEmitter</c>), the property's Swift name. The method is named
+        /// <c>setX</c> so it projects as <c>SetX(value)</c> beside the getter's <c>GetX()</c>; the Swift
+        /// declaration it stands for is the property, which this names. Null for every other method.
+        /// </summary>
+        public string? ExtensionPropertySetterOf { get; set; }
+
+        /// <summary>
         /// Stable cross-emitter identity for the underlying Swift method that this
         /// wrapper claims. Used by
         /// <see cref="ModuleEmissionContext.TryClaimWrapperSymbol"/> so two emitters

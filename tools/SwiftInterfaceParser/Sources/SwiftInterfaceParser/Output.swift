@@ -91,7 +91,10 @@ import Foundation
 // `bareKey|signature@where:requirements` instead of marking the family `|*`. A v15 host marks it
 // ambiguous, and a v16 consumer would give each overload the label shared by the family rather
 // than its own parameter name.
-let kSchemaVersion = 16
+// v17: an extension property's `isMutating` also records a `mutating get`. A v16 host reports
+// such a getter as non-mutating, and its wrapper would reach the getter through an immutable
+// receiver, which swiftc rejects for the whole wrapper module.
+let kSchemaVersion = 17
 
 /// Top-level JSON document. Mirrors the .NET-side `InterfaceFactsJson` contract.
 ///

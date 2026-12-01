@@ -138,13 +138,17 @@ internal partial class InterfaceFactsJsonContext : JsonSerializerContext
 ///   (<see cref="MemberSignatureNormalizer.WithRequirements"/>) instead of marking the family
 ///   <c>|*</c>. A v15 host marks such a family ambiguous, and every overload would take the
 ///   family's shared label as its parameter name.</item>
+/// <item><b>v17</b> — an extension property's <c>isMutating</c> also records a <c>mutating get</c>,
+///   where it had covered only <c>mutating func</c>. A v16 host reports such a getter as
+///   non-mutating, and its wrapper would reach the getter through an immutable receiver, which
+///   swiftc rejects for the whole wrapper module.</item>
 /// </list>
 /// </summary>
 internal sealed class InterfaceFactsJson
 {
     /// <summary>Bump in lockstep with <c>kSchemaVersion</c> in
     /// <c>tools/SwiftInterfaceParser/Sources/SwiftInterfaceParser/Output.swift</c>.</summary>
-    public const int ExpectedSchemaVersion = 16;
+    public const int ExpectedSchemaVersion = 17;
 
     [JsonPropertyName("schemaVersion")]
     public int SchemaVersion { get; set; }

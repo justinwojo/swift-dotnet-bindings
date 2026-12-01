@@ -45,11 +45,16 @@ namespace BindingsGeneration
                         // A protocol extension member emitted on a conformer calls the extension's
                         // declaration, which a member of its name the conformer declares itself
                         // shadows: the record names the protocol, so that takeover is a move. A
-                        // property default reached through a getter method is a property.
+                        // property default reached through a getter or setter method is a property.
                         if (method is { IsProtocolExtensionMethod: true, ExtendedProtocolName: { } protocol })
+                        {
+                            var staticness = method.MethodType == MethodType.Static ? "static " : string.Empty;
+                            if (method.ExtensionPropertySetterOf is { } property)
+                                return $"{staticness}var {(id with { Name = property }).QualifiedPath} ({ProtocolExtensionMemberOf} {protocol})";
                             return method.IsExtensionPropertyGetter
-                                ? $"var {id.QualifiedPath} ({ProtocolExtensionMemberOf} {protocol})"
-                                : $"func {id.QualifiedPath}({Labels(id.ParameterLabels.Skip(1))}) ({ProtocolExtensionMemberOf} {protocol})";
+                                ? $"{staticness}var {id.QualifiedPath} ({ProtocolExtensionMemberOf} {protocol})"
+                                : $"{staticness}func {id.QualifiedPath}({Labels(id.ParameterLabels.Skip(1))}) ({ProtocolExtensionMemberOf} {protocol})";
+                        }
                         var kind = method.IsConstructor ? "init" : method.MethodType == MethodType.Static ? "static func" : "func";
                         // Index 0 of a method's signature is its result.
                         return $"{kind} {id.QualifiedPath}({Labels(id.ParameterLabels.Skip(1))})";
