@@ -3664,7 +3664,7 @@ public sealed record ForeignExtensionWithdrawal(
     string MemberName,
     SkipReason Reason,
     string Details,
-    DeclId? MemberId = null);
+    DeclId MemberId);
 
 /// <summary>
 /// One protocol-extension member the injection pass declined, in the shape its skip row needs.

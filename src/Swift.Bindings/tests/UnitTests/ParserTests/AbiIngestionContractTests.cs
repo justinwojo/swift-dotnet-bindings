@@ -566,6 +566,42 @@ public class AbiIngestionContractTests
     }
 
     /// <summary>
+    /// The module's own Objective-C class (the Objective-C half of a mixed framework) that its Swift half
+    /// extends is recorded as an extension receiver, so the foreign-extension path binds the methods and
+    /// properties the extension adds; what that path never carries (an initializer) is parked for the
+    /// report instead of vanishing with the class node. An own Objective-C class the Swift half does not
+    /// extend is not a receiver. A foreign one keeps its existing handling.
+    /// </summary>
+    [Fact]
+    public void ParseModule_OwnObjCClassExtendedBySwift_IsRecordedAsAnExtensionReceiver()
+    {
+        InputResolutionReport.Reset();
+        var logger = new CapturingLogger();
+        var local = CreateNode("TypeDecl", declKind: "Struct", name: "Local", mangledName: "$s10TestModule5LocalV");
+        var method = CreateNode("Function", declKind: "Func", name: "doubled", mangledName: "$sSo7MXTokenC10TestModuleE7doubledSiyF");
+        var init = CreateNode("Constructor", declKind: "Constructor", name: "init", mangledName: "$sSo7MXTokenC10TestModuleE4seedABSi_tcfc");
+        var extended = CreateNode(
+            "TypeDecl", declKind: "Class", name: "Token", moduleName: "TestModule",
+            mangledName: "", usr: "c:objc(cs)MXToken", declAttributes: ["ObjC", "Dynamic"], isExternal: true,
+            children: [method, init]);
+        var untouched = CreateNode(
+            "TypeDecl", declKind: "Class", name: "Plain", moduleName: "TestModule",
+            mangledName: "", usr: "c:objc(cs)MXPlain", declAttributes: ["ObjC"], isExternal: true);
+        using var fixture = CreateParser(jsonFormatVersion: ExpectedVersion, logger, local, extended, untouched);
+
+        var result = fixture.Parser.ParseModule();
+
+        Assert.Equal(new[] { "TestModule.Token" }, result.ModuleDecl.OwnObjCClassExtensionReceivers.ToArray());
+        Assert.Equal("Class", result.ModuleDecl.ForeignTypeDeclKinds["TestModule.Token"]);
+        var parked = Assert.Single(result.ModuleDecl.UnboundForeignReceiverMembers);
+        Assert.Equal(("TestModule.Token", BindingItemKind.Method, "init"), (parked.ForeignTypeQualifiedName, parked.Kind, parked.Name));
+        Assert.DoesNotContain(result.ModuleDecl.Types, t => t.Name is "Token" or "Plain");
+        // The declaration supplies the rename the companion's record is keyed by, though no Swift
+        // signature references the class.
+        Assert.Equal("Token", fixture.Parser.ObjCImportedTypeNames["MXToken"]);
+    }
+
+    /// <summary>
     /// A foreign receiver the parser cannot keep (a Swift enum, from a system module or a third-party
     /// one) takes with it every declaration this module adds to it. Each of them is parked on the
     /// module so the emitter can report it, instead of vanishing with the receiver; a nested type of

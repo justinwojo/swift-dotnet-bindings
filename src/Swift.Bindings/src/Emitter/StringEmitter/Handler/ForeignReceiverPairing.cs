@@ -123,7 +123,7 @@ internal sealed class ForeignReceiverPairing
             // An Objective-C class the cross-module path does not carry is bound by the pre-pass, which
             // reports what it declines itself.
             var carried = ForeignTypeExtensionEmitter.IsCarriedCrossModuleReceiver(moduleDecl.Types, receiver);
-            if (!carried && ForeignTypeExtensionEmitter.IsForeignObjCClassType(receiver, moduleDecl.ForeignTypeDeclKinds))
+            if (!carried && ForeignTypeExtensionEmitter.IsObjCClassReceiver(receiver, moduleDecl))
                 continue;
             foreach (var member in members)
             {

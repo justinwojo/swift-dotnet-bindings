@@ -54,10 +54,28 @@ public static class ForeignTypeExtensionEmitter
         foreach (var (foreignTypeQualifiedName, members) in foreignExtensions)
         {
             // Gate: foreign type must be an ObjC class (not a primitive, struct, enum or protocol)
-            if (!IsForeignObjCClassType(foreignTypeQualifiedName, moduleDecl.ForeignTypeDeclKinds))
+            if (!IsObjCClassReceiver(foreignTypeQualifiedName, moduleDecl))
             {
                 logger.LogDebug("Skipping foreign extension on non-ObjC type: {Type}", foreignTypeQualifiedName);
                 RecordNonObjCReceiverMembers(moduleDecl, foreignTypeQualifiedName, members, typeDatabase, logger, ctx);
+                continue;
+            }
+
+            // The module's own Objective-C class crosses as the companion binding's type, which the mixed
+            // bridge's class record names. A class with no record under this Swift name (a nested
+            // NS_SWIFT_NAME import) has no C# type to extend, so each member is reported instead.
+            if (moduleDecl.OwnObjCClassExtensionReceivers.Contains(foreignTypeQualifiedName)
+                && !HasCompanionClassRecord(foreignTypeQualifiedName, typeDatabase))
+            {
+                foreach (var member in members)
+                {
+                    RecordUnbound(
+                        ctx, moduleDecl, DeclIdFactory.ForForeignExtensionMember(foreignTypeQualifiedName, member),
+                        SkipReason.UnsupportedSignature,
+                        $"Extension on the module's own Objective-C class '{foreignTypeQualifiedName}': the Objective-C "
+                        + "companion binding projects no C# type under that Swift name, so there is no type to add "
+                        + "the member to.");
+                }
                 continue;
             }
 
@@ -127,11 +145,10 @@ public static class ForeignTypeExtensionEmitter
                 SkipReason.AbsentFrameworkType, details);
             return;
         }
-        var kind = extMethod.IsProperty ? BindingItemKind.Property : BindingItemKind.Method;
-        ReportCollector.RecordMemberSkipped(
-            kind, extMethod.MethodName, moduleDecl, SkipReason.AbsentFrameworkType, details);
-        ctx.AddForeignExtWithdrawal(
-            new ForeignExtensionWithdrawal(kind, extMethod.MethodName, SkipReason.AbsentFrameworkType, details));
+        // Keyed by the member's own identity, so overloads withdrawn for the same reason keep a row each.
+        RecordUnbound(
+            ctx, moduleDecl, DeclIdFactory.ForForeignExtensionMember(foreignTypeQualifiedName, extMethod),
+            SkipReason.AbsentFrameworkType, details);
     }
 
     /// <summary>
@@ -213,14 +230,21 @@ public static class ForeignTypeExtensionEmitter
             .Where(m => requirements?.DeclaresMember(m) != true)
             .Where(m => reportedProtocol || !pairing.IsPaired(m))
             .ToList();
+        // A receiver declared in C or Objective-C (an NS_ENUM, a C struct) is no Swift type, and its row
+        // says so: this path passes every receiver as an object reference, which only a class is.
+        var details = moduleDecl.ForeignClangDeclaredTypes.Contains(foreignTypeQualifiedName)
+            ? $"Foreign extension on '{foreignTypeQualifiedName}': the receiver is a C or Objective-C {receiver}"
+              + (receiverKind == "Enum" ? " (such as an NS_ENUM or NS_OPTIONS type)" : string.Empty)
+              + ", not an Objective-C class, and members added to it are not bound: this path passes the receiver "
+              + "as an object reference."
+            : $"Foreign extension on '{foreignTypeQualifiedName}': the receiver is a Swift {receiver}, not an "
+              + "Objective-C class, and members added to another module's Swift type are not bound unless the "
+              + "cross-module extension path carries the receiver (it carries classes and structs).";
         foreach (var member in unpaired)
         {
             RecordUnbound(
                 ctx, moduleDecl, DeclIdFactory.ForForeignExtensionMember(foreignTypeQualifiedName, member),
-                SkipReason.UnsupportedSignature,
-                $"Foreign extension on '{foreignTypeQualifiedName}': the receiver is a Swift {receiver}, not an "
-                + "Objective-C class, and members added to another module's Swift type are not bound unless the "
-                + "cross-module extension path carries the receiver (it carries classes and structs).");
+                SkipReason.UnsupportedSignature, details);
         }
     }
 
@@ -417,13 +441,7 @@ public static class ForeignTypeExtensionEmitter
         CarriedReceiverRows.Settle(moduleDecl, ctx);
 
         foreach (var withdrawal in ctx.ForeignExtWithdrawals)
-        {
-            if (withdrawal.MemberId is { } memberId)
-                ReportCollector.RecordMemberSkipped(memberId, moduleDecl, withdrawal.Reason, withdrawal.Details);
-            else
-                ReportCollector.RecordMemberSkipped(
-                    withdrawal.Kind, withdrawal.MemberName, moduleDecl, withdrawal.Reason, withdrawal.Details);
-        }
+            ReportCollector.RecordMemberSkipped(withdrawal.MemberId, moduleDecl, withdrawal.Reason, withdrawal.Details);
 
         // The parser's dropped foreign receivers never reach the pre-pass at all; it parked what they
         // carried on the module, and this is the one place every emission path publishes it.
@@ -436,6 +454,16 @@ public static class ForeignTypeExtensionEmitter
                 unbound.Kind,
                 unbound.Name,
                 symbol: unbound.Symbol);
+            // A declaration outside the public interface (`@_spi`, `@usableFromInline internal`) was never a
+            // member a consumer could call: it is accounted as never public, as the module's own internal
+            // members are, not as a loss of the binding.
+            if (!unbound.IsPublic)
+            {
+                ReportCollector.RecordMemberSkipped(memberId, moduleDecl, SkipReason.ModuleInternal,
+                    $"Not public in the module's public Swift interface (@_spi or @usableFromInline internal): this "
+                    + $"member of the extension on '{unbound.ForeignTypeQualifiedName}' is not projected as public API.");
+                continue;
+            }
             ReportCollector.RecordMemberSkipped(memberId, moduleDecl, SkipReason.UnsupportedSignature, unbound.Details);
         }
     }
@@ -1674,6 +1702,34 @@ public static class ForeignTypeExtensionEmitter
     }
 
     // ==================== Type Resolution Helpers ====================
+
+    /// <summary>
+    /// Whether this path binds the extension members of <paramref name="receiverQualifiedName"/>: another
+    /// module's Objective-C class (<see cref="IsForeignObjCClassType"/>), or one of the module's own
+    /// Objective-C classes its Swift half extends (<see cref="ModuleDecl.OwnObjCClassExtensionReceivers"/>),
+    /// which the companion binding projects and which crosses as an object reference all the same.
+    /// </summary>
+    internal static bool IsObjCClassReceiver(string receiverQualifiedName, ModuleDecl moduleDecl)
+        => moduleDecl.OwnObjCClassExtensionReceivers.Contains(receiverQualifiedName)
+            || IsForeignObjCClassType(receiverQualifiedName, moduleDecl.ForeignTypeDeclKinds);
+
+    /// <summary>
+    /// Whether the type database resolves <paramref name="swiftQualifiedName"/> to an Objective-C class
+    /// record (the mixed bridge's record of the companion binding's type).
+    /// </summary>
+    private static bool HasCompanionClassRecord(string swiftQualifiedName, ITypeDatabase typeDatabase)
+    {
+        try
+        {
+            return typeDatabase.TryGetTypeRecord(SwiftTypeName.FromModuleQualifiedName(swiftQualifiedName), out var record)
+                && record.Kind == TypeRecordKind.Class
+                && record.Flags.HasFlag(TypeRecordFlags.ObjCBridged);
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
 
     /// <summary>
     /// Checks if a foreign type qualified name represents an ObjC class type.

@@ -261,18 +261,49 @@ namespace BindingsGeneration
         /// same rule <see cref="ResolveForeignExtensions"/> partitions candidates with.
         /// </summary>
         public IEnumerable<DroppedExtensionCandidate> ResolveForeignDroppedExtensionCandidates(
-            string moduleName, ISet<string> moduleTypeNames)
-            => DroppedExtensionCandidates.Where(d => IsForeignExtensionTarget(d.ExtendedTypeName, moduleName, moduleTypeNames));
+            string moduleName, ISet<string> moduleTypeNames, ISet<string>? ownObjCClassReceivers = null)
+            => DroppedExtensionCandidates
+                .Where(d => IsForeignExtensionTarget(d.ExtendedTypeName, moduleName, moduleTypeNames, ownObjCClassReceivers))
+                .Select(d => QualifyOwnObjCClass(d.ExtendedTypeName, moduleName, ownObjCClassReceivers) is var receiver
+                        && !string.Equals(receiver, d.ExtendedTypeName, StringComparison.Ordinal)
+                    ? new DroppedExtensionCandidate
+                    {
+                        ExtendedTypeName = receiver,
+                        Kind = d.Kind,
+                        Name = d.Name,
+                        PrintedName = d.PrintedName,
+                        RawSignature = d.RawSignature,
+                        IsStatic = d.IsStatic,
+                        WhereClause = d.WhereClause,
+                        Reason = d.Reason,
+                    }
+                    : d);
+
+        /// <summary>
+        /// An unqualified spelling of one of the module's own Objective-C classes, qualified by the
+        /// module as the parser records the receiver; any other spelling unchanged.
+        /// </summary>
+        private static string QualifyOwnObjCClass(string extendedTypeName, string moduleName, ISet<string>? ownObjCClassReceivers)
+            => extendedTypeName.IndexOf('.') < 0 && ownObjCClassReceivers?.Contains($"{moduleName}.{extendedTypeName}") == true
+                ? $"{moduleName}.{extendedTypeName}"
+                : extendedTypeName;
 
         /// <summary>
         /// The first-dot rule: a qualified target is foreign when its module is not
         /// <paramref name="moduleName"/>, an unqualified one when the module declares no type or
         /// protocol of that name; an extension of the module's own protocol is never foreign.
+        /// The module's own Objective-C classes (<paramref name="ownObjCClassReceivers"/>, module-qualified)
+        /// count as foreign however the target is spelled: the Swift half declares nothing to attach their
+        /// extension members to, so the foreign-extension path is the one that binds them.
         /// </summary>
-        private bool IsForeignExtensionTarget(string qualified, string moduleName, ISet<string> moduleTypeNames)
+        private bool IsForeignExtensionTarget(
+            string qualified, string moduleName, ISet<string> moduleTypeNames, ISet<string>? ownObjCClassReceivers)
         {
             var firstDotIdx = qualified.IndexOf('.');
             var typePath = firstDotIdx >= 0 ? qualified.Substring(firstDotIdx + 1) : qualified;
+            if (ownObjCClassReceivers is { Count: > 0 } &&
+                ownObjCClassReceivers.Contains(firstDotIdx >= 0 ? qualified : $"{moduleName}.{qualified}"))
+                return true;
 
             // A target qualified by another module is foreign whatever this module names its own
             // declarations; an extension of this module's protocol is surfaced via
@@ -294,20 +325,23 @@ namespace BindingsGeneration
         /// <paramref name="moduleName"/>, naming one of <see cref="ProtocolNames"/>) are excluded —
         /// they are surfaced via <see cref="ProtocolExtensionMethods"/>. Another module's type is
         /// foreign whatever this module names its protocols.</item>
+        /// <item>The module's own Objective-C classes the Swift half extends
+        /// (<paramref name="ownObjCClassReceivers"/>) are included however they are spelled; an
+        /// unqualified spelling is keyed by its module-qualified name.</item>
         /// </list>
-        /// Result key is the verbatim <see cref="ExtensionMemberCandidate.ExtendedTypeName"/>;
+        /// Otherwise the result key is the verbatim <see cref="ExtensionMemberCandidate.ExtendedTypeName"/>;
         /// values are <see cref="ProtocolExtensionMethodDecl"/> instances with
         /// <c>ProtocolQualifiedName</c> set to the same key.
         /// </summary>
         public Dictionary<string, List<ProtocolExtensionMethodDecl>> ResolveForeignExtensions(
-            string moduleName, ISet<string> moduleTypeNames)
+            string moduleName, ISet<string> moduleTypeNames, ISet<string>? ownObjCClassReceivers = null)
         {
             var result = new Dictionary<string, List<ProtocolExtensionMethodDecl>>();
             foreach (var candidate in ExtensionMemberCandidates)
             {
-                var qualified = candidate.ExtendedTypeName;
-                if (!IsForeignExtensionTarget(qualified, moduleName, moduleTypeNames))
+                if (!IsForeignExtensionTarget(candidate.ExtendedTypeName, moduleName, moduleTypeNames, ownObjCClassReceivers))
                     continue;
+                var qualified = QualifyOwnObjCClass(candidate.ExtendedTypeName, moduleName, ownObjCClassReceivers);
 
                 if (!result.TryGetValue(qualified, out var list))
                 {

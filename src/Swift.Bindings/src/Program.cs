@@ -963,8 +963,12 @@ namespace BindingsGeneration
                 // extracted extension methods) are paired with the members listed there once, before
                 // any pass writes their rows; each pass reads the verdict for its own declarations.
                 var moduleTypeNames = new HashSet<string>(decl.Types.Select(t => t.Name));
-                var foreignExtensions = facts.ResolveForeignExtensions(moduleName, moduleTypeNames);
-                var foreignDroppedCandidates = facts.ResolveForeignDroppedExtensionCandidates(moduleName, moduleTypeNames).ToList();
+                // The module's own Objective-C classes its Swift half extends have no Swift declaration to
+                // carry those members, so they are bound on the same path as another module's ObjC class.
+                var foreignExtensions = facts.ResolveForeignExtensions(
+                    moduleName, moduleTypeNames, decl.OwnObjCClassExtensionReceivers);
+                var foreignDroppedCandidates = facts.ResolveForeignDroppedExtensionCandidates(
+                    moduleName, moduleTypeNames, decl.OwnObjCClassExtensionReceivers).ToList();
                 emissionContext.ForeignReceiverPairing = ForeignReceiverPairing.Compute(
                     decl, foreignExtensions, foreignDroppedCandidates, facts.ProtocolExtensionMethods, typeDatabase);
 

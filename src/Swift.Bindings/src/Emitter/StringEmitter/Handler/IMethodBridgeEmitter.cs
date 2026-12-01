@@ -78,9 +78,7 @@ namespace BindingsGeneration
             context.Logger.LogWarning(
                 $"Skipping method {context.MethodEnv.MethodDecl.Name}: bound generic contains unsupported existential type argument '{context.FirstExistentialType}'.");
             ReportCollector.RecordMemberSkipped(
-                BindingItemKind.Method,
-                context.MethodEnv.MethodDecl.Name,
-                context.MethodEnv.MethodDecl.ParentDecl,
+                context.MethodEnv.MethodDecl,
                 SkipReason.UnsupportedExistential,
                 $"Bound generic contains existential type argument '{context.FirstExistentialType}'.");
             return BridgeEmitResult.CreateSkipped();
@@ -271,9 +269,7 @@ namespace BindingsGeneration
                     context.Logger.LogDebug(
                         $"Skipping method {context.MethodEnv.MethodDecl.Name}: optional closure bypass reduced signature collides: {reducedMethodKey}");
                     ReportCollector.RecordMemberSkipped(
-                        BindingItemKind.Method,
-                        context.MethodEnv.MethodDecl.Name,
-                        context.MethodEnv.MethodDecl.ParentDecl,
+                        context.MethodEnv.MethodDecl,
                         SkipReason.DuplicateSignature,
                         $"Optional closure bypass reduced C# signature collides: {reducedMethodKey}");
                     return BridgeEmitResult.CreateSkipped();
@@ -298,9 +294,7 @@ namespace BindingsGeneration
             context.Logger.LogWarning(
                 $"Skipping method {context.MethodEnv.MethodDecl.Name}: optional closure params with defaults but bypass not applicable.");
             ReportCollector.RecordMemberSkipped(
-                BindingItemKind.Method,
-                context.MethodEnv.MethodDecl.Name,
-                context.MethodEnv.MethodDecl.ParentDecl,
+                context.MethodEnv.MethodDecl,
                 SkipReason.UnsupportedClosure,
                 "Optional closure parameter(s) with defaults, but method shape incompatible with bypass (async/throws/static/non-void).");
             return BridgeEmitResult.CreateSkipped();

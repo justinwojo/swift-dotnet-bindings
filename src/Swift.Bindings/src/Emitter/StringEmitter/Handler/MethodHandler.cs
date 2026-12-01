@@ -167,9 +167,7 @@ namespace BindingsGeneration
                     actorIsolatedParent.Name,
                     actorIsolatedParent.CustomActorIsolatorName ?? "<unknown>");
                 ReportCollector.RecordMemberSkipped(
-                    BindingItemKind.Method,
-                    methodEnv.MethodDecl.Name,
-                    methodEnv.MethodDecl.ParentDecl,
+                    methodEnv.MethodDecl,
                     SkipReason.ActorIsolatedConstructor,
                     $"Constructor on custom-global-actor-isolated type '{actorIsolatedParent.Name}' " +
                     $"skipped: actor '{actorIsolatedParent.CustomActorIsolatorName ?? "<unknown>"}' " +
@@ -244,9 +242,7 @@ namespace BindingsGeneration
                 // resolves their calls to this declaration.
                 _logger.LogWarning($"Skipping constructor {methodEnv.MethodDecl.Name}: bound generic contains unsupported existential type argument '{firstExistentialType}'.");
                 ReportCollector.RecordMemberSkipped(
-                    BindingItemKind.Method,
-                    methodEnv.MethodDecl.Name,
-                    methodEnv.MethodDecl.ParentDecl,
+                    methodEnv.MethodDecl,
                     SkipReason.UnsupportedExistential,
                     $"Constructor bound generic contains existential type argument '{firstExistentialType}'.");
                 // Recovery reuses helpers only the primary's emission declares, and it never ran:
@@ -279,9 +275,7 @@ namespace BindingsGeneration
                     {
                         _logger.LogDebug($"Skipping constructor {methodEnv.MethodDecl.Name}: optional closure bypass reduced signature collides: {reducedCtorKey}");
                         ReportCollector.RecordMemberSkipped(
-                            BindingItemKind.Method,
-                            methodEnv.MethodDecl.Name,
-                            methodEnv.MethodDecl.ParentDecl,
+                            methodEnv.MethodDecl,
                             SkipReason.DuplicateSignature,
                             $"Optional closure bypass reduced constructor signature collides: {reducedCtorKey}");
                         return;
@@ -310,9 +304,7 @@ namespace BindingsGeneration
                 // Explicit fallback skip — bypass failed (not struct, failable, throwing)
                 _logger.LogWarning($"Skipping constructor {methodEnv.MethodDecl.Name}: optional closure params with defaults but constructor bypass not applicable.");
                 ReportCollector.RecordMemberSkipped(
-                    BindingItemKind.Method,
-                    methodEnv.MethodDecl.Name,
-                    methodEnv.MethodDecl.ParentDecl,
+                    methodEnv.MethodDecl,
                     SkipReason.UnsupportedClosure,
                     "Optional closure parameter(s) with defaults, but constructor shape incompatible with bypass.");
                 return;
@@ -354,9 +346,7 @@ namespace BindingsGeneration
             {
                 _logger.LogWarning($"Skipping constructor {methodEnv.MethodDecl.Name}: no wrapper claims its @convention(c) closure parameter, and alongside a non-optional closure that forces a direct CallConvSwift call that cannot set up the init ABI (allocating-init metatype / Optional<Self> return).");
                 ReportCollector.RecordMemberSkipped(
-                    BindingItemKind.Method,
-                    methodEnv.MethodDecl.Name,
-                    methodEnv.MethodDecl.ParentDecl,
+                    methodEnv.MethodDecl,
                     SkipReason.UnsupportedSignature,
                     "Constructor has a @convention(c) closure parameter alongside a non-optional closure parameter and no wrapper claims it: without a wrapper the @convention(c) closure is also denied a native thunk, leaving only a direct CallConvSwift call that cannot deliver the allocating-init metatype or decode a failable Optional<Self> return.");
                 UnsupportedCommentEmitter.EmitMemberSkipped(csWriter, methodEnv.MethodDecl.Name,
@@ -467,9 +457,7 @@ namespace BindingsGeneration
             {
                 _logger.LogWarning($"Skipping constructor {methodEnv.MethodDecl.Name}: variadic parameter cannot be wrapped (Swift rejects Array argument for T... call site).");
                 ReportCollector.RecordMemberSkipped(
-                    BindingItemKind.Method,
-                    methodEnv.MethodDecl.Name,
-                    methodEnv.MethodDecl.ParentDecl,
+                    methodEnv.MethodDecl,
                     SkipReason.UnsupportedSignature,
                     "Constructor has a variadic parameter (T...) that cannot be wrapped: Swift rejects passing an Array where a variadic is expected.");
                 UnsupportedCommentEmitter.EmitMemberSkipped(csWriter, methodEnv.MethodDecl.Name,
@@ -542,9 +530,7 @@ namespace BindingsGeneration
                 {
                     _logger.LogWarning($"Skipping constructor {methodEnv.MethodDecl.Name}: generic container parameters (Array/Dictionary/Set) require @_cdecl wrapper but wrapper generation was blocked.");
                     ReportCollector.RecordMemberSkipped(
-                        BindingItemKind.Method,
-                        methodEnv.MethodDecl.Name,
-                        methodEnv.MethodDecl.ParentDecl,
+                        methodEnv.MethodDecl,
                         SkipReason.NonBlittableCallConvSwift,
                         "Constructor has generic container parameters (Array/Dictionary/Set) that crash without @_cdecl wrapper.");
                     UnsupportedCommentEmitter.EmitMemberSkipped(csWriter, methodEnv.MethodDecl.Name,
@@ -733,9 +719,7 @@ namespace BindingsGeneration
                     "init symbol is not ABI-correct. CSM emits any satisfying closed forms.",
                     methodEnv.MethodDecl.Name, genericParent.Name);
                 ReportCollector.RecordMemberSkipped(
-                    BindingItemKind.Method,
-                    methodEnv.MethodDecl.Name,
-                    methodEnv.MethodDecl.ParentDecl,
+                    methodEnv.MethodDecl,
                     SkipReason.NonBlittableCallConvSwift,
                     "Generic-type constructor is inadmissible for open dispatch (`_const` parameter or " +
                     "an unsatisfiable parent-generic extension constraint); direct CallConvSwift against the " +
@@ -771,9 +755,7 @@ namespace BindingsGeneration
             {
                 _logger.LogWarning($"Skipping failable constructor {methodEnv.MethodDecl.Name}: a failable class init without a @_cdecl wrapper would emit a direct CallConvSwift call to the allocating initializer that cannot deliver the Self.Type metatype or decode the Optional<Self> pointer return (runtime SIGSEGV).");
                 ReportCollector.RecordMemberSkipped(
-                    BindingItemKind.Method,
-                    methodEnv.MethodDecl.Name,
-                    methodEnv.MethodDecl.ParentDecl,
+                    methodEnv.MethodDecl,
                     SkipReason.NonBlittableCallConvSwift,
                     "Failable class initializer has no @_cdecl wrapper: a direct CallConvSwift call to the Swift-native allocating init cannot deliver the Self.Type metatype or decode the direct Optional<Self> pointer return, so the emitted factory would fault when called.");
                 UnsupportedCommentEmitter.EmitMemberSkipped(csWriter, methodEnv.MethodDecl.Name,

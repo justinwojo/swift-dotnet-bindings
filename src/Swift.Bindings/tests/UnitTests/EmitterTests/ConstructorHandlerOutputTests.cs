@@ -984,6 +984,36 @@ public class ConstructorHandlerOutputTests
     }
 
     [Fact]
+    public void Emit_FailableClassInitOverloadsWithoutAWrapper_EachKeepsItsOwnSkipRow()
+    {
+        // Two failable class initializers, neither with a @_cdecl wrapper, are refused for the same
+        // reason. Every constructor is named `init`, so a row keyed by name alone stood for both and
+        // the report counted one loss where the interface declares two.
+        var typeDatabase = CreateTypeDatabase();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var parentDecl = CreateClassDecl("Gauge", moduleDecl, typeDatabase);
+        var byCount = CreateConstructorDeclForClass("init", parentDecl, moduleDecl, isFailable: true,
+            parameters: new List<ArgumentDecl> { CreateArgument("count", new NamedTypeSpec("Swift.Int"), moduleDecl) },
+            mangledName: "$s10TestModule5GaugeC5countACSgSi_tcfc");
+        var byLimit = CreateConstructorDeclForClass("init", parentDecl, moduleDecl, isFailable: true,
+            parameters: new List<ArgumentDecl> { CreateArgument("limit", new NamedTypeSpec("Swift.Int"), moduleDecl) },
+            mangledName: "$s10TestModule5GaugeC5limitACSgSi_tcfc");
+
+        ReportCollector.Reset();
+        ReportCollector.Start(moduleDecl);
+        EmitConstructor(byCount, typeDatabase);
+        EmitConstructor(byLimit, typeDatabase);
+        var report = ReportCollector.Complete();
+        ReportCollector.Reset();
+        Assert.NotNull(report);
+
+        var rows = report.SkippedItems.Where(item => item.Name == "init").ToList();
+        Assert.Equal(2, rows.Count);
+        Assert.All(rows, row => Assert.Equal(SkipReason.NonBlittableCallConvSwift, row.Reason));
+        Assert.Equal(2, rows.Select(row => row.DeclId).Distinct().Count());
+    }
+
+    [Fact]
     public void Emit_ConstructorStrippingAnOptionalAsyncClosure_ReportsTheClosureWithheld()
     {
         // An array parameter needs the constructor wrapper, which cannot carry an Optional async

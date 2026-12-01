@@ -116,6 +116,22 @@ namespace BindingsGeneration
         public Dictionary<string, string> ForeignTypeDeclKinds { get; } = new(StringComparer.Ordinal);
 
         /// <summary>
+        /// The module-qualified names of the foreign types in <see cref="ForeignTypeDeclKinds"/> that are
+        /// declared in Objective-C or C rather than Swift (their identity is a Clang USR), such as an
+        /// <c>NS_ENUM</c> the module extends. Lets a report row name such a receiver for what it is.
+        /// </summary>
+        public HashSet<string> ForeignClangDeclaredTypes { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>
+        /// The module-qualified names of this module's own Objective-C classes (the Objective-C half of a
+        /// mixed framework) that its Swift half extends. Such a class has no Swift declaration to bind
+        /// members onto: the companion binding projects it, and the Swift extension members on it are
+        /// bound through the foreign-extension path as C# extension methods, exactly like members added
+        /// to another module's Objective-C class. Populated by <c>SwiftABIParser</c>.
+        /// </summary>
+        public HashSet<string> OwnObjCClassExtensionReceivers { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>
         /// Declarations this module adds to another module's type that the parser could not keep,
         /// because it dropped the foreign receiver that hosts them (an enum receiver, a non-frozen or
         /// non-trivial struct receiver, a re-exported receiver, or a receiver the binder faulted on).

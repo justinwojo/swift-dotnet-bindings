@@ -2477,6 +2477,149 @@ public class ForeignTypeExtensionEmitterTests
 
     #endregion
 
+    #region The module's own Objective-C class and non-public members
+
+    private static TypeDatabase CreateTypeDatabaseWithOwnObjCClass(string swiftName, string csharpName)
+        => CreateTypeDatabase(module => module.RegisterType(
+            SwiftTypeName.FromModuleQualifiedName(swiftName),
+            new TypeRecord
+            {
+                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule.ObjC", csharpName),
+                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName(swiftName),
+                MetadataAccessor = string.Empty,
+                Flags = TypeRecordFlags.ObjCBridged | TypeRecordFlags.RequiresMemoryManagement,
+                Kind = TypeRecordKind.Class,
+            }));
+
+    /// <summary>
+    /// A Swift extension on the module's own Objective-C class (the Objective-C half of a mixed
+    /// framework) binds through the foreign-extension path: the member becomes a C# extension method
+    /// on the companion type, with a Swift wrapper that takes the receiver as an object.
+    /// </summary>
+    [Fact]
+    public void ProcessForeignTypeExtensions_OwnObjCClassReceiver_BindsInstanceMembers()
+    {
+        var ctx = new ModuleEmissionContext();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
+        moduleDecl.OwnObjCClassExtensionReceivers.Add("TestModule.Token");
+        moduleDecl.ForeignTypeDeclKinds["TestModule.Token"] = "Class";
+        var typeDatabase = CreateTypeDatabaseWithOwnObjCClass("TestModule.Token", "MXToken");
+        var doubled = CreateExtMethod("doubled", "public func doubled() -> Swift.Int");
+        var isEven = CreateExtMethod("isEven", "public var isEven: Swift.Bool { get }");
+        isEven.IsProperty = true;
+
+        ForeignTypeExtensionEmitter.ProcessForeignTypeExtensions(
+            moduleDecl, new() { ["TestModule.Token"] = new() { doubled, isEven } }, typeDatabase, Logger, ctx);
+
+        Assert.Equal(2, ctx.ForeignExtEmittedCount);
+        var swift = new StringWriter();
+        ForeignTypeExtensionEmitter.EmitSwiftWrappers(new SwiftWriter(swift), ctx);
+        var csharp = new StringWriter();
+        ForeignTypeExtensionEmitter.EmitCSharpExtensionClasses(new CSharpWriter(csharp), typeDatabase, "TestModule", ctx);
+        Assert.Contains("TestModule.Token", swift.ToString());
+        Assert.Contains(".doubled()", swift.ToString());
+        Assert.Contains("Doubled(this TestModule.ObjC.MXToken self)", csharp.ToString());
+        Assert.Contains("GetIsEven(this TestModule.ObjC.MXToken self)", csharp.ToString());
+        Assert.Contains("Unmanaged<TestModule.Token>.fromOpaque", swift.ToString());
+    }
+
+    /// <summary>
+    /// An own Objective-C class the companion binding projects under no record of its Swift name has no
+    /// C# type to extend: each member is reported, and nothing is emitted that would not compile.
+    /// </summary>
+    [Fact]
+    public void ProcessForeignTypeExtensions_OwnObjCClassWithoutACompanionRecord_ReportsEachMember()
+    {
+        var ctx = new ModuleEmissionContext();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
+        moduleDecl.OwnObjCClassExtensionReceivers.Add("TestModule.Token");
+        moduleDecl.ForeignTypeDeclKinds["TestModule.Token"] = "Class";
+
+        var report = RunPrePassAcrossASessionRestart(moduleDecl, new()
+        {
+            ["TestModule.Token"] = new()
+            {
+                CreateLabeledExtMethod("scaled", "scaled(_:)", "public func scaled(_ factor: Swift.Int) -> Swift.Int"),
+                CreateLabeledExtMethod("scaled", "scaled(by:)", "public func scaled(by factor: Swift.Double) -> Swift.Int"),
+            },
+        }, ctx);
+
+        Assert.Equal(0, ctx.ForeignExtEmittedCount);
+        Assert.Equal(2, report.SkippedItems.Count(r => r.Name == "scaled" && r.ContainingType == "TestModule.Token"));
+        Assert.All(report.SkippedItems, r => Assert.Contains("companion binding", r.Details));
+    }
+
+    /// <summary>
+    /// A parked member the module does not publish (an <c>@_spi</c> or <c>@usableFromInline</c>
+    /// declaration) is counted with the module's other non-public members, not reported to consumers as
+    /// an unsupported signature.
+    /// </summary>
+    [Fact]
+    public void RepublishWithdrawals_NonPublicParkedMember_CountedAsModuleInternal()
+    {
+        var ctx = new ModuleEmissionContext();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
+        moduleDecl.ForeignTypeDeclKinds["Foundation.AttributeScopes"] = "Enum";
+        moduleDecl.UnboundForeignReceiverMembers.Add(new UnboundForeignReceiverMember(
+            "Foundation.AttributeScopes", BindingItemKind.Method, "spiOnly", "Not bound: parked", "$s_spiOnly",
+            "spiOnly()", IsStatic: false, IsPublic: false));
+        moduleDecl.UnboundForeignReceiverMembers.Add(new UnboundForeignReceiverMember(
+            "Foundation.AttributeScopes", BindingItemKind.Method, "published", "Not bound: parked", "$s_published",
+            "published()", IsStatic: false));
+
+        var report = RunPrePassAcrossASessionRestart(moduleDecl, new(), ctx);
+
+        var spi = Assert.Single(report.SkippedItems, r => r.Name == "spiOnly");
+        Assert.Equal(SkipReason.ModuleInternal, spi.Reason);
+        Assert.Equal(SkipDisposition.ExpectedNonPublic, SkipDispositionClassifier.Classify(spi));
+        Assert.Equal(SkipReason.UnsupportedSignature, Assert.Single(report.SkippedItems, r => r.Name == "published").Reason);
+    }
+
+    /// <summary>
+    /// A receiver declared in Objective-C (an <c>NS_ENUM</c>) is named for what it is; a Swift enum
+    /// receiver keeps its wording.
+    /// </summary>
+    [Theory]
+    [InlineData(true, "C or Objective-C enum (such as an NS_ENUM or NS_OPTIONS type)")]
+    [InlineData(false, "Swift enum")]
+    public void ProcessForeignTypeExtensions_EnumReceiver_NamesItsLanguage(bool clangDeclared, string expected)
+    {
+        var ctx = new ModuleEmissionContext();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
+        moduleDecl.ForeignTypeDeclKinds["UIKit.UIRectEdge"] = "Enum";
+        if (clangDeclared) moduleDecl.ForeignClangDeclaredTypes.Add("UIKit.UIRectEdge");
+
+        var report = RunPrePassAcrossASessionRestart(
+            moduleDecl, new() { ["UIKit.UIRectEdge"] = new() { CreateExtMethod("flipped", "public func flipped() -> Swift.Int") } }, ctx);
+
+        var row = Assert.Single(report.SkippedItems);
+        Assert.Contains(expected, row.Details);
+        if (clangDeclared) Assert.DoesNotContain("Swift enum", row.Details);
+    }
+
+    /// <summary>
+    /// Overloads withdrawn for the same reason keep a row each: the withdrawal is keyed by the member's
+    /// declaration, not its name.
+    /// </summary>
+    [Fact]
+    public void RepublishWithdrawals_WithdrawnOverloads_EachKeepARow()
+    {
+        using var surface = AppleTypeSurfaceIndex.OverrideDefaultForTest(SurfaceCoveringUIKit());
+        var ctx = new ModuleEmissionContext();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
+        var byLevel = CreateLabeledExtMethod("configure", "configure(level:)", "public func configure(level: UIKit.UIWindowLevel)");
+        var byLayer = CreateLabeledExtMethod("configure", "configure(layer:)", "public func configure(layer: UIKit.UIWindowLevel)");
+
+        var report = RunPrePassAcrossASessionRestart(
+            moduleDecl, new() { ["UIKit.UIView"] = new() { byLevel, byLayer } }, ctx);
+
+        var rows = report.SkippedItems.Where(r => r.Name == "configure").ToList();
+        Assert.Equal(2, rows.Count);
+        Assert.All(rows, r => Assert.Equal(SkipReason.AbsentFrameworkType, r.Reason));
+    }
+
+    #endregion
+
     #region Helpers
 
     private static ProtocolExtensionMethodDecl CreateExtMethod(string methodName, string rawSignature)

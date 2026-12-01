@@ -236,6 +236,30 @@ public class SwiftInterfaceFactsTests
         Assert.Empty(result);
     }
 
+    [Theory]
+    [InlineData("Mod.Token")]
+    [InlineData("Token")]
+    public void ResolveForeignExtensions_OwnObjCClass_IsIncludedUnderItsQualifiedName(string spelling)
+    {
+        // The module's own Objective-C class (the Objective-C half of a mixed framework) has no Swift
+        // declaration to carry its extension members, so they take the foreign-extension path.
+        var facts = SwiftInterfaceFacts.Empty with
+        {
+            ExtensionMemberCandidates = new List<ExtensionMemberCandidate>
+            {
+                MakeCandidate(spelling, "doubled"),
+                MakeCandidate("Mod.LocalType", "ping"),
+            },
+        };
+
+        var result = facts.ResolveForeignExtensions(
+            "Mod", new HashSet<string> { "LocalType" }, new HashSet<string> { "Mod.Token" });
+
+        var entry = Assert.Single(result);
+        Assert.Equal("Mod.Token", entry.Key);
+        Assert.Equal("doubled", Assert.Single(entry.Value).MethodName);
+    }
+
     [Fact]
     public void ResolveForeignExtensions_QualifiedForeignModule_IsIncluded()
     {
@@ -361,6 +385,30 @@ public class SwiftInterfaceFactsTests
 
         Assert.Single(facts.ResolveForeignExtensions("Mod", new HashSet<string>()));
         Assert.Single(facts.ResolveForeignDroppedExtensionCandidates("Mod", new HashSet<string>()));
+    }
+
+    [Fact]
+    public void ResolveForeignDroppedExtensionCandidates_UnqualifiedOwnObjCClass_IsKeyedByItsQualifiedName()
+    {
+        // A dropped declaration pairs with the parser's parked row by receiver name, which the parser
+        // records module-qualified.
+        var facts = SwiftInterfaceFacts.Empty with
+        {
+            DroppedExtensionCandidates = new List<DroppedExtensionCandidate>
+            {
+                new()
+                {
+                    ExtendedTypeName = "Token", Kind = "initializer", Name = "init",
+                    PrintedName = "init(seed:)", RawSignature = "public convenience init(seed: Swift.Int)",
+                    IsStatic = false, WhereClause = "", Reason = "not read",
+                },
+            },
+        };
+
+        var candidate = Assert.Single(facts.ResolveForeignDroppedExtensionCandidates(
+            "Mod", new HashSet<string>(), new HashSet<string> { "Mod.Token" }));
+        Assert.Equal("Mod.Token", candidate.ExtendedTypeName);
+        Assert.Equal(("init(seed:)", "not read"), (candidate.PrintedName, candidate.Reason));
     }
 
     [Fact]

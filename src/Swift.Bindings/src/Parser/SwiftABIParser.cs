@@ -1992,6 +1992,29 @@ namespace BindingsGeneration
                             + "foreign-extension path binds only methods and properties there.",
                             onlyBeyondInterfaceExtensionPath: true);
                     }
+                    // The module's own Objective-C class (the ObjC half of a mixed framework) that its Swift
+                    // half extends. The companion binding projects the class; the Swift extension members on
+                    // it are bound by the interface's foreign-extension path as on another module's ObjC
+                    // class, so record the receiver for that path and park what it never carries.
+                    else if (node.DeclKind == "Class" && !string.IsNullOrEmpty(moduleDecl.Name)
+                        && (node.Children?.Any(child => child.ModuleName == moduleDecl.Name) ?? false))
+                    {
+                        var ownReceiver = typeName.ModuleQualifiedName;
+                        moduleDecl.OwnObjCClassExtensionReceivers.Add(ownReceiver);
+                        // The declaration names the class both ways (its Clang USR and its Swift name), so
+                        // it supplies the rename the companion's record is keyed by even when no Swift
+                        // signature references the class. Nested imports are left alone, as for references.
+                        if (ObjCImportedRawName(node.usr) is { } rawObjCName
+                            && ownReceiver == $"{moduleDecl.Name}.{node.Name}"
+                            && node.Name.All(c => char.IsLetterOrDigit(c) || c == '_'))
+                            _objcImportedTypeNames.TryAdd(rawObjCName, node.Name);
+                        moduleDecl.ForeignTypeDeclKinds.TryAdd(ownReceiver, node.DeclKind);
+                        RecordUnboundForeignReceiverChildren(
+                            node, ownReceiver, moduleDecl,
+                            $"it is declared in an extension of the module's own Objective-C class '{ownReceiver}', "
+                            + "and the foreign-extension path binds only methods and properties there.",
+                            onlyBeyondInterfaceExtensionPath: true);
+                    }
                     return null;
                 }
 
@@ -5827,6 +5850,8 @@ namespace BindingsGeneration
         {
             if (!string.IsNullOrEmpty(node.DeclKind))
                 moduleDecl.ForeignTypeDeclKinds.TryAdd(qualifiedName, node.DeclKind);
+            if (node.usr?.StartsWith("c:", StringComparison.Ordinal) == true)
+                moduleDecl.ForeignClangDeclaredTypes.Add(qualifiedName);
             foreach (var child in node.Children ?? Array.Empty<Node>())
             {
                 if (child.Kind == "TypeDecl" && !string.IsNullOrEmpty(child.Name))
