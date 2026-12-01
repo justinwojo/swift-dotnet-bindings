@@ -161,7 +161,9 @@ public class ClassInheritanceEmissionTests
         Assert.Contains("ISwiftObject", baseLine);
         Assert.Contains("IDisposable", baseLine);
 
-        // Derived keeps ISwiftObject but NOT IDisposable
+        // Derived keeps ISwiftObject but NOT IDisposable. The SB1004 analyzer also relies on every
+        // emitted class naming ISwiftObject in its own base list: that is how it tells the
+        // generator's derived classes from a consumer's subclass.
         var derivedLine = GetClassDeclarationLine(output, "Dog");
         Assert.Contains("ISwiftObject", derivedLine);
         Assert.DoesNotContain("IDisposable", derivedLine);

@@ -2150,6 +2150,8 @@ namespace BindingsGeneration
             var parentName = _env.ParentDecl?.Name;
             var memberName = _env.MethodDecl.Name;
             var description = string.IsNullOrEmpty(parentName) ? memberName : $"{parentName}.{memberName}";
+            if (_env.MethodDecl.IsSimulatorOnly)
+                AvailabilityAttributeEmitter.EmitSimulatorOnlyGuard(csWriter, description);
             AvailabilityAttributeEmitter.EmitRuntimeAvailabilityGuard(
                 csWriter,
                 WrapperEmitterHelpers.MergeAvailabilityFromAncestors(

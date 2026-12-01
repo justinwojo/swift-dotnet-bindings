@@ -3003,13 +3003,13 @@ namespace BindingsGeneration.Tests
         private const string ProbeClass = "SwiftBindGap2ForceLoadProbe";
         private const string ProbeClassSymbol = "_OBJC_CLASS_$_" + ProbeClass;
 
-        [Fact]
+        [SkippableFact]
         public void ForceLoad_StaticArchive_ExportsUnreferencedObjCClassFromWrapper()
         {
-            if (!IsMacOS) return;
+            Skip.IfNot(IsMacOS, "macOS host tools are required");
 
             using var env = ToolchainProbeEnv.TryCreate(ProbeClass);
-            if (env is null) return; // no iphonesimulator SDK / xcrun available — environmental skip
+            Skip.If(env is null, "xcrun and the iOS simulator SDK are required");
 
             // POSITIVE — the production force_load path pulls the ObjC class (which the trivial
             // wrapper never references) into the wrapper and exports it.

@@ -437,6 +437,35 @@ public abstract class TestBase
     /// </summary>
     protected void RunWithConcurrentGCPressure(
         Action workload, int collectionIntervalMs = 10, int minimumOverlappingCollections = 1)
+        => RunWithConcurrentGCPressureCore(_ => workload(), collectionIntervalMs, minimumOverlappingCollections);
+
+    /// <summary>
+    /// Runs <paramref name="iteration"/> at least <paramref name="minimumIterations"/> times on the
+    /// caller's thread while a dedicated collector applies pressure, and keeps running further
+    /// iterations until the collector has finished <paramref name="minimumOverlappingCollections"/>
+    /// full collections and finalizer drains inside the batch. A fixed-length batch can finish before
+    /// a slow collection does; extending the batch until the overlap is observed keeps the
+    /// requirement whole without depending on timing. The extension is bounded by
+    /// <see cref="DefaultAsyncTimeout"/>; a collector that cannot overlap the batch in that time
+    /// still fails the overlap assertion.
+    /// </summary>
+    protected void RunWithConcurrentGCPressure(
+        Action<int> iteration, int minimumIterations, int collectionIntervalMs = 10,
+        int minimumOverlappingCollections = 1)
+        => RunWithConcurrentGCPressureCore(overlapping =>
+        {
+            var budget = System.Diagnostics.Stopwatch.StartNew();
+            for (int i = 0;
+                 i < minimumIterations
+                 || (overlapping() < minimumOverlappingCollections && budget.Elapsed < DefaultAsyncTimeout);
+                 i++)
+            {
+                iteration(i);
+            }
+        }, collectionIntervalMs, minimumOverlappingCollections);
+
+    private void RunWithConcurrentGCPressureCore(
+        Action<Func<int>> workload, int collectionIntervalMs, int minimumOverlappingCollections)
     {
         var ready = new TaskCompletionSource();
         var started = new TaskCompletionSource();
@@ -453,7 +482,7 @@ public abstract class TestBase
                 GC.Collect(generation, GCCollectionMode.Forced, blocking: true);
                 GC.WaitForPendingFinalizers();
                 if (!stopped.Task.IsCompleted && GC.CollectionCount(generation) != before)
-                    overlappingCollections++;
+                    Interlocked.Increment(ref overlappingCollections);
                 if (stopped.Task.Wait(collectionIntervalMs))
                     break;
             }
@@ -464,7 +493,7 @@ public abstract class TestBase
         {
             ready.Task.WaitAsync(DefaultAsyncTimeout).GetAwaiter().GetResult();
             started.SetResult();
-            workload();
+            workload(() => Volatile.Read(ref overlappingCollections));
         }
         catch (Exception ex)
         {
@@ -487,7 +516,7 @@ public abstract class TestBase
             }
         }
 
-        AssertTrue(overlappingCollections >= minimumOverlappingCollections,
+        AssertTrue(Volatile.Read(ref overlappingCollections) >= minimumOverlappingCollections,
             $"Concurrent GC pressure: required {minimumOverlappingCollections} full collections and finalizer drains during the workload, observed {overlappingCollections}");
     }
 

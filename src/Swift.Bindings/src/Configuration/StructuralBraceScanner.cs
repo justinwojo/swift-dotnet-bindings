@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 using System;
+using System.Collections.Generic;
 
 namespace BindingsGeneration;
 
@@ -94,5 +95,26 @@ internal static class StructuralBraceScanner
         });
         if (localSaw) sawOpen = true;
         return delta;
+    }
+
+    /// <summary>
+    /// The line that closes the brace-delimited block starting at <paramref name="start"/>: the first
+    /// line, from <paramref name="start"/> itself on, after which the running structural depth is back
+    /// to zero once an open brace has been seen. A one-line block (<c>func f() { }</c>) therefore ends
+    /// on its own line rather than running into the next block. Returns the last line index when the
+    /// block never closes. The one implementation every line-based block finder shares.
+    /// </summary>
+    internal static int FindBlockEnd(IReadOnlyList<string> lines, int start)
+    {
+        int depth = 0;
+        bool sawOpen = false;
+        int blockCommentDepth = 0;
+        for (int j = start; j < lines.Count; j++)
+        {
+            depth += NetLineDelta(lines[j], ref blockCommentDepth, ref sawOpen);
+            if (sawOpen && depth <= 0)
+                return j;
+        }
+        return lines.Count - 1;
     }
 }

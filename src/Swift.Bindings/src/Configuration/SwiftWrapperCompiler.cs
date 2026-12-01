@@ -1971,7 +1971,9 @@ namespace BindingsGeneration
                 // The Swift import in the wrapper .swift file auto-links the framework for Swift symbols,
                 // but thunk .o files reference symbols via bl instructions that the linker needs to resolve.
                 // Adding -framework explicitly ensures the linker includes the framework in its search.
-                if (!string.IsNullOrEmpty(originalModuleName) && thunkObjectFiles.Any(f => !NativeThunkCompiler.IsIdentityObject(f)))
+                // A bare static archive is already on the link line by path, and ld cannot find it as a framework.
+                if (!string.IsNullOrEmpty(originalModuleName) && thunkObjectFiles.Any(f => !NativeThunkCompiler.IsIdentityObject(f))
+                    && !IsBareLibraryLinkedByPath(forceLoadBinaries))
                 {
                     thunkLinkerFlags = $"-Xlinker -framework -Xlinker {originalModuleName} ";
                 }
@@ -2854,6 +2856,18 @@ namespace BindingsGeneration
         /// for a dynamic library / TBD text stub / missing path. Centralised so the swiftc and
         /// clang link paths make the identical decision from one probe.
         /// </summary>
+        /// <summary>
+        /// True when the bound module's native is a bare static archive (<c>lib&lt;Module&gt;.a</c> at the
+        /// slice root, not inside a <c>&lt;Module&gt;.framework</c> bundle) that the link already names by
+        /// path through <c>-force_load</c>. A <c>-framework &lt;Module&gt;</c> for it would fail with ld
+        /// "framework not found", and the archive needs no second reference.
+        /// </summary>
+        internal static bool IsBareLibraryLinkedByPath(IReadOnlyList<string>? forceLoadBinaries) =>
+            forceLoadBinaries?.Any(binary => !string.IsNullOrEmpty(binary)
+                && !Path.GetDirectoryName(Path.GetFullPath(binary))!
+                    .Split(Path.DirectorySeparatorChar)
+                    .Any(segment => segment.EndsWith(".framework", StringComparison.Ordinal))) == true;
+
         private static List<string>? ResolvePrimaryForceLoad(
             string dylibPath, ICommandRunner commandRunner, ILogger logger)
         {

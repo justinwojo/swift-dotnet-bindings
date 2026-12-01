@@ -968,6 +968,12 @@ public static class DefaultParameterOverloadEmitter
             UsesWrapperLibrary = true,
             CallsDefaultArgumentShim = true,
             AvailabilityAnnotations = original.AvailabilityAnnotations,
+            // A shorter overload of a simulator-only member reaches the same missing device symbol,
+            // so it is refused, and documented as refused, the same way.
+            IsSimulatorOnly = original.IsSimulatorOnly,
+            Documentation = original.IsSimulatorOnly
+                ? new DocComment { Remarks = new List<string> { SimulatorOnlyMembers.Remark } }
+                : null,
             // The overload's own wrapper calls a shim that carries the member's isolation
             // (WriteShimDeclaration), so it has to decide its actor annotation from the same flags.
             IsActorIsolated = original.IsActorIsolated,

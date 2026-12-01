@@ -99,6 +99,33 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
+        public void Detect_NamesEverySymbolTheEmitterReadsAMemberBy()
+        {
+            using var temp = new AbiFixtureDirectory();
+            var simulatorVar = "{\"kind\":\"Var\",\"name\":\"simProp\",\"mangledName\":\"$s_simPropvp\"," +
+                "\"accessors\":[{\"kind\":\"Accessor\",\"name\":\"Get\",\"mangledName\":\"$s_simPropvg\"}," +
+                "{\"kind\":\"Accessor\",\"name\":\"Set\",\"mangledName\":\"$s_simPropvs\"}]}";
+            var sim = WriteAbiJson(temp.Path, "sim.json", MakeAbiJson(
+                MakeTypeDecl("MyType",
+                    MakeFunction("shared", "$s_shared"),
+                    MakeFunction("simOnly", "$s_simOnly"),
+                    MakeConstructor("init", "$s_MyType_initABc"),
+                    simulatorVar)));
+            var dev = WriteAbiJson(temp.Path, "dev.json", MakeAbiJson(
+                MakeTypeDecl("MyType", MakeFunction("shared", "$s_shared"))));
+
+            var detected = SimulatorOnlyMemberDetector.Detect(sim, dev, Logger);
+
+            Assert.Equal(
+                new[]
+                {
+                    "$s_MyType_initABC", "$s_MyType_initABc", "$s_simOnly",
+                    "$s_simPropvg", "$s_simPropvp", "$s_simPropvs",
+                },
+                detected.Symbols.OrderBy(s => s, StringComparer.Ordinal));
+        }
+
+        [Fact]
         public void Detect_NoSimOnlyWhenSlicesMatch()
         {
             using var temp = new AbiFixtureDirectory();

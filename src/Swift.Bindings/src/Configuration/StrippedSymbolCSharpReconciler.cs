@@ -2414,18 +2414,7 @@ namespace BindingsGeneration
         /// block early.
         /// </summary>
         internal static int FindBlockEnd(List<string> lines, int start)
-        {
-            int depth = 0;
-            bool foundOpen = false;
-            int blockCommentDepth = 0;
-            for (int j = start; j < lines.Count; j++)
-            {
-                depth += StructuralBraceScanner.NetLineDelta(lines[j], ref blockCommentDepth, ref foundOpen);
-                if (foundOpen && depth <= 0)
-                    return j;
-            }
-            return lines.Count - 1;
-        }
+            => StructuralBraceScanner.FindBlockEnd(lines, start);
 
         /// <summary>
         /// Counts parameters in a method declaration by counting commas between parentheses.

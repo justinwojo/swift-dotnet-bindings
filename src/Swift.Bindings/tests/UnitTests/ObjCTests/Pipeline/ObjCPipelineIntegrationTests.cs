@@ -32,14 +32,10 @@ public class ObjCPipelineIntegrationTests
     /// Full pipeline test: builds an ObjC xcframework fixture and routes through
     /// ResolveObjCFramework → ObjCPipeline.Run (clang invocation → parse → model).
     /// </summary>
-    [Fact]
+    [SkippableFact]
     public void Pipeline_XCFrameworkFixture_FullRouting()
     {
-        if (!HasXcode())
-        {
-            // Skip gracefully — CI may not have Xcode
-            return;
-        }
+        Skip.IfNot(HasXcode(), "Xcode (xcrun clang) is required");
 
         var tempDir = Path.Combine(Path.GetTempPath(), $"objc_pipeline_test_{Guid.NewGuid():N}");
         try
@@ -131,11 +127,10 @@ public class ObjCPipelineIntegrationTests
     /// must fail EARLY with a structured SWIFTBIND109 MissingHeader diagnosis that names the header
     /// and points at the upstream packaging fix — not an opaque clang dump. Synthetic headers only.
     /// </summary>
-    [Fact]
+    [SkippableFact]
     public void Pipeline_XCFrameworkFixture_MissingDeclaredHeader_SurfacesStructured109()
     {
-        if (!HasXcode())
-            return; // Skip gracefully — CI may not have Xcode
+        Skip.IfNot(HasXcode(), "Xcode (xcrun clang) is required");
 
         var tempDir = Path.Combine(Path.GetTempPath(), $"objc_pipeline_test_{Guid.NewGuid():N}");
         try
@@ -180,11 +175,10 @@ public class ObjCPipelineIntegrationTests
     /// unconditionally, e.g. <c>_NSIG</c>). The pipeline must fail EARLY with a structured
     /// SWIFTBIND109 PlatformIncompatibleHeader diagnosis naming the identifier. Synthetic only.
     /// </summary>
-    [Fact]
+    [SkippableFact]
     public void Pipeline_XCFrameworkFixture_PlatformIncompatibleHeader_SurfacesStructured109()
     {
-        if (!HasXcode())
-            return; // Skip gracefully — CI may not have Xcode
+        Skip.IfNot(HasXcode(), "Xcode (xcrun clang) is required");
 
         var tempDir = Path.Combine(Path.GetTempPath(), $"objc_pipeline_test_{Guid.NewGuid():N}");
         try
@@ -235,11 +229,10 @@ public class ObjCPipelineIntegrationTests
     /// "NS_ENUM undeclared" before it ever reaches the modules-disabled retry, and the gate
     /// would prove nothing.
     /// </summary>
-    [Fact]
+    [SkippableFact]
     public void Pipeline_SiblingHeaderWithBareAtImport_RecoversSiblingTypesAndUmbrellaEnum()
     {
-        if (!HasXcode())
-            return; // Skip gracefully — CI may not have Xcode
+        Skip.IfNot(HasXcode(), "Xcode (xcrun clang) is required");
 
         var tempDir = Path.Combine(Path.GetTempPath(), $"objc_atimport_test_{Guid.NewGuid():N}");
         try
@@ -326,11 +319,10 @@ public class ObjCPipelineIntegrationTests
     /// cannot fail no matter how badly the flag behaves, so it proves nothing about the fix —
     /// this fixture puts the invariants INSIDE a translation unit that actually takes the retry.
     /// </summary>
-    [Fact]
+    [SkippableFact]
     public void Pipeline_ModulesRetry_PreservesNullabilityAvailabilityAndBlockShapes()
     {
-        if (!HasXcode())
-            return; // Skip gracefully — CI may not have Xcode
+        Skip.IfNot(HasXcode(), "Xcode (xcrun clang) is required");
 
         var tempDir = Path.Combine(Path.GetTempPath(), $"objc_retryctl_test_{Guid.NewGuid():N}");
         try
@@ -439,11 +431,10 @@ public class ObjCPipelineIntegrationTests
     /// part of the module, and pulling it in would bind private API (and can fail the parse outright
     /// when the header is not self-contained).
     /// </summary>
-    [Fact]
+    [SkippableFact]
     public void Pipeline_DirectoryUmbrella_ParsesAllHeadersTextuallyAndHonorsExclusions()
     {
-        if (!HasXcode())
-            return; // Skip gracefully — CI may not have Xcode
+        Skip.IfNot(HasXcode(), "Xcode (xcrun clang) is required");
 
         var tempDir = Path.Combine(Path.GetTempPath(), $"objc_dirumbrella_test_{Guid.NewGuid():N}");
         try
@@ -545,11 +536,10 @@ public class ObjCPipelineIntegrationTests
     /// has to make the framework's own headers textual for a header set the module map never names
     /// individually — reached through a combined header that lives OUTSIDE Headers/.
     /// </summary>
-    [Fact]
+    [SkippableFact]
     public void Pipeline_DirectoryUmbrellaWithBareAtImport_RecoversViaCombinedHeaderAndModuleRetry()
     {
-        if (!HasXcode())
-            return; // Skip gracefully — CI may not have Xcode
+        Skip.IfNot(HasXcode(), "Xcode (xcrun clang) is required");
 
         var tempDir = Path.Combine(Path.GetTempPath(), $"objc_dirumbrella_import_test_{Guid.NewGuid():N}");
         try
@@ -640,11 +630,10 @@ public class ObjCPipelineIntegrationTests
     /// parameterless constructor; and an implicitly numbered enumerator after a dropped one keeps the
     /// value C gives it.
     /// </summary>
-    [Fact]
+    [SkippableFact]
     public void Pipeline_UnavailableDeclarations_AreNotBound()
     {
-        if (!HasXcode())
-            return; // Skip gracefully — CI may not have Xcode
+        Skip.IfNot(HasXcode(), "Xcode (xcrun clang) is required");
 
         var tempDir = Path.Combine(Path.GetTempPath(), $"objc_unavailable_test_{Guid.NewGuid():N}");
         try
@@ -783,11 +772,10 @@ public class ObjCPipelineIntegrationTests
     /// typedef names), and nothing of the surviving enumerators' names, which are what they would be
     /// were the dropped one available.
     /// </summary>
-    [Fact]
+    [SkippableFact]
     public void Pipeline_UnavailableRedeclarationsAccessorsAndTypedefs_AreNotBound()
     {
-        if (!HasXcode())
-            return; // Skip gracefully — CI may not have Xcode
+        Skip.IfNot(HasXcode(), "Xcode (xcrun clang) is required");
 
         var tempDir = Path.Combine(Path.GetTempPath(), $"objc_unavailable_redecl_test_{Guid.NewGuid():N}");
         try
@@ -986,11 +974,10 @@ public class ObjCPipelineIntegrationTests
     /// scope). SDK protocols (NSCopying/NSCoding) keep their <c>I</c> prefix everywhere. This is the
     /// cross-referenced-protocol shape with an inherited protocol also used in a member signature.
     /// </summary>
-    [Fact]
+    [SkippableFact]
     public void Pipeline_XCFrameworkFixture_CrossReferencedOwnProtocols_PositionalProtocolSpelling()
     {
-        if (!HasXcode())
-            return;
+        Skip.IfNot(HasXcode(), "Xcode (xcrun clang) is required");
 
         var tempDir = Path.Combine(Path.GetTempPath(), $"objc_b2_test_{Guid.NewGuid():N}");
         try
@@ -1060,26 +1047,22 @@ public class ObjCPipelineIntegrationTests
     /// Parser-level test using CoreBluetooth SDK headers.
     /// Validates that the parser handles real Apple framework output correctly.
     /// </summary>
-    [Fact]
+    [SkippableFact]
     public void Parser_CoreBluetooth_ParsesRealFramework()
     {
-        if (!HasXcode())
-            return;
+        Skip.IfNot(HasXcode(), "Xcode (xcrun clang) is required");
 
         var runner = new SystemCommandRunner();
 
         // Get SDK path
         var (sdkExit, sdkPath, _) = runner.Run("xcrun", "--sdk iphonesimulator --show-sdk-path");
-        if (sdkExit != 0 || string.IsNullOrWhiteSpace(sdkPath))
-            return; // Skip if SDK not found
+        Skip.If(sdkExit != 0 || string.IsNullOrWhiteSpace(sdkPath), "the iOS simulator SDK is required");
 
         var cbFramework = Path.Combine(sdkPath, "System/Library/Frameworks/CoreBluetooth.framework");
-        if (!Directory.Exists(cbFramework))
-            return; // Skip if framework not present
+        Skip.IfNot(Directory.Exists(cbFramework), "the simulator SDK has no CoreBluetooth framework");
 
         var headerPath = Path.Combine(cbFramework, "Headers/CoreBluetooth.h");
-        if (!File.Exists(headerPath))
-            return; // Skip if header not present
+        Skip.IfNot(File.Exists(headerPath), "the simulator SDK has no CoreBluetooth umbrella header");
 
         // Invoke clang directly
         var invoker = new ClangAstInvoker(runner, Logger);
@@ -1119,11 +1102,10 @@ public class ObjCPipelineIntegrationTests
     /// itself carries only <c>{id, kind, range}</c>), not just hand-authored JSON. The header is NOT
     /// stripped — it flows through the full generation pipeline.
     /// </summary>
-    [Fact]
+    [SkippableFact]
     public void Pipeline_XCFrameworkFixture_RecoversAvailabilityFromSource()
     {
-        if (!HasXcode())
-            return;
+        Skip.IfNot(HasXcode(), "Xcode (xcrun clang) is required");
 
         var tempDir = Path.Combine(Path.GetTempPath(), $"objc_avail_e2e_{Guid.NewGuid():N}");
         try
@@ -1176,10 +1158,10 @@ public class ObjCPipelineIntegrationTests
         }
     }
 
-    [Fact]
+    [SkippableFact]
     public void Pipeline_SdkMode_ObjCOnly_SkipsCsproj()
     {
-        if (!HasXcode()) return;
+        Skip.IfNot(HasXcode(), "Xcode (xcrun clang) is required");
 
         var tempDir = Path.Combine(Path.GetTempPath(), $"objc_sdk_test_{Guid.NewGuid():N}");
         try
@@ -1203,10 +1185,10 @@ public class ObjCPipelineIntegrationTests
         finally { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); }
     }
 
-    [Fact]
+    [SkippableFact]
     public void Pipeline_SdkMode_Mixed_EmitsCsproj()
     {
-        if (!HasXcode()) return;
+        Skip.IfNot(HasXcode(), "Xcode (xcrun clang) is required");
 
         var tempDir = Path.Combine(Path.GetTempPath(), $"objc_mixed_test_{Guid.NewGuid():N}");
         try
@@ -1226,10 +1208,10 @@ public class ObjCPipelineIntegrationTests
         finally { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); }
     }
 
-    [Fact]
+    [SkippableFact]
     public void Pipeline_WithExcludeTypes_FiltersDuplicates()
     {
-        if (!HasXcode()) return;
+        Skip.IfNot(HasXcode(), "Xcode (xcrun clang) is required");
 
         var tempDir = Path.Combine(Path.GetTempPath(), $"objc_dedup_test_{Guid.NewGuid():N}");
         try

@@ -1891,12 +1891,16 @@ public static class BindingsGeneratorCommand
             return;
         }
 
+        var simulatorOnlySymbols = hasXcframework && resolution is { IsSimulatorSlice: true }
+            ? DetectSimulatorOnlySymbols(xcframeworkPath!, resolution, platformInfo, frameworkDependencies, logger)
+            : null;
+
         var success = BindingsGenerator.GenerateBindings(swiftAbiPath, dylibPath, tbdPath, outputDirectory, runtimeLibraryName, asyncLibrary, swiftInterface, symbolGraph, bridgeHints, effectiveNamespacePattern, logger, loggerFactory, out var internalTypeNames, out var moduleNameForCollision, out var nestedTypesInCollidingClass, out var depModuleCollisions, dependencyModuleNames: depModuleNames, moduleDatabasePaths: moduleDatabases, resolvedDependencies: resolvedDependencies, platform: platformInfo.Platform, keepBuiltinDatabaseForTargetModule: keepBuiltinDatabase, descriptorAssemblyNameOverride: assemblyNameOverride, swiftRuntimeVersion: swiftRuntimeVersion, objcBridgeRecords: mixedBridgeRecords, compileWrapper: verifyRecoverCompile, verifyRecoverCsharp: verifyRecoverCsharp, staticMergedModuleName: staticMergedModuleName, asyncPatternManifestPath: asyncPatternManifest, vetObjCImportedTypeNames: names => swiftObjCImportedTypeNames =
                 mixedParse?.Module == null
                     ? names
                     : ObjCSwiftImportNameRewriter.AcceptRenames(
                         mixedParse.Module, names, mixedParse.ResolvedNamespace, logger),
-                osSymbolFloors: osSymbolFloors);
+                osSymbolFloors: osSymbolFloors, simulatorOnlySymbols: simulatorOnlySymbols);
 
         // In SDK mode the loop's verification csproj is a pure proxy: the C# it grades is compiled by
         // the CONSUMING project, and no branch below emits a consumer-facing csproj here. Every other
@@ -3439,6 +3443,53 @@ public static class BindingsGeneratorCommand
     /// </summary>
     internal static bool ShipsSwiftBindingProject(bool sdkMode, bool objcForced, bool hasXcframework, string? libraryName) =>
         !sdkMode && (hasXcframework ? !objcForced : IsSystemFrameworkTarget(hasXcframework, libraryName));
+
+    /// <summary>
+    /// The symbols of the members the library ships only in its simulator slice, read by diffing the
+    /// simulator slice's ABI against the device slice's, or null when the xcframework has no device
+    /// slice for the platform. The binding is generated from the simulator slice and serves both, so
+    /// these members are refused on a device (<see cref="SimulatorOnlyMembers"/>), where the wrapper
+    /// compile cannot export them.
+    /// </summary>
+    internal static IReadOnlySet<string>? DetectSimulatorOnlySymbols(
+        string xcframeworkPath, XCFrameworkResolution simulatorResolution, PlatformInfo platformInfo,
+        IReadOnlyList<string>? frameworkDependencies, ILogger logger, ICommandRunner? commandRunner = null)
+    {
+        if (!platformInfo.HasSimulatorVariant)
+            return null;
+        var resolveDirectory = Directory.CreateTempSubdirectory("swiftbindings-device-abi-").FullName;
+        // The device slice is read only for this comparison: none of what resolving it records is a
+        // decision about this generation's inputs, so it must not reach the report or --strict-inputs.
+        var inputResolution = InputResolutionReport.Snapshot();
+        try
+        {
+            XCFrameworkResolution device;
+            try
+            {
+                device = XCFrameworkResolver.Resolve(
+                    xcframeworkPath, resolveDirectory, XCFrameworkPlatformTarget.Device,
+                    Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, commandRunner,
+                    platformInfo: platformInfo, companionFrameworkPaths: frameworkDependencies);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                logger.LogDebug("No device slice to compare simulator-only members against: {Message}", ex.Message);
+                return null;
+            }
+            // A simulator-only xcframework falls back to its simulator slice: nothing to refuse.
+            if (device.IsSimulatorSlice)
+                return null;
+            var detected = SimulatorOnlyMemberDetector.Detect(simulatorResolution.AbiJsonPath, device.AbiJsonPath, logger);
+            return detected.Symbols.Count > 0 ? detected.Symbols : null;
+        }
+        finally
+        {
+            InputResolutionReport.Restore(inputResolution);
+            try { Directory.Delete(resolveDirectory, recursive: true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
 
     internal static bool IsSystemFrameworkTarget(bool hasXcframework, string? libraryName)
     {

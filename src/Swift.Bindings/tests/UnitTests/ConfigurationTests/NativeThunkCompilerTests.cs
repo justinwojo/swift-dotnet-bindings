@@ -376,4 +376,95 @@ namespace BindingsGeneration.Tests
     }
 
     #endregion
+
+    #region E. Bare Static Archive Primary Link Tests
+
+    /// <summary>
+    /// A bound module that ships as a bare static archive (<c>lib&lt;Module&gt;.a</c> with <c>Modules/</c> at
+    /// the slice root, no <c>.framework</c> bundle) is force-loaded into the wrapper by path. Neither link
+    /// path may also name it with <c>-framework</c>: ld cannot find a framework that does not exist, and the
+    /// wrapper link fails for every member whose thunk reaches the module.
+    /// </summary>
+    public class BareStaticArchiveLinkTests : IDisposable
+    {
+        private readonly string _root = Directory.CreateTempSubdirectory("bare-static-link-").FullName;
+
+        public void Dispose() => Directory.Delete(_root, recursive: true);
+
+        private string Archive(string relativePath)
+        {
+            var path = Path.Combine(_root, relativePath);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllBytes(path, "!<arch>\n"u8.ToArray());
+            return path;
+        }
+
+        [Fact]
+        public void SwiftWrapperLink_BareArchive_ForceLoadsItWithoutAFrameworkFlag()
+        {
+            var archive = Archive("ios-arm64-simulator/libStaticLib.a");
+            var args = SwiftLink(archive);
+
+            Assert.Contains($"-Xlinker -force_load -Xlinker \"{archive}\"", args);
+            Assert.DoesNotContain("-framework -Xlinker StaticLib", args);
+        }
+
+        [Fact]
+        public void SwiftWrapperLink_StaticFramework_KeepsItsFrameworkFlag()
+        {
+            var archive = Archive("ios-arm64-simulator/StaticLib.framework/StaticLib");
+            var args = SwiftLink(archive);
+
+            Assert.Contains($"-Xlinker -force_load -Xlinker \"{archive}\"", args);
+            Assert.Contains("-Xlinker -framework -Xlinker StaticLib", args);
+        }
+
+        [Fact]
+        public void ThunkOnlyLink_BareArchive_ForceLoadsItWithoutAFrameworkFlag()
+        {
+            var archive = Archive("ios-arm64-simulator/libStaticLib.a");
+            var args = ClangLink(archive);
+
+            Assert.Contains($"-Xlinker -force_load -Xlinker \"{archive}\"", args);
+            Assert.DoesNotContain("-framework StaticLib", args);
+        }
+
+        [Fact]
+        public void ThunkOnlyLink_StaticFramework_KeepsItsFrameworkFlag()
+        {
+            var archive = Archive("ios-arm64-simulator/StaticLib.framework/StaticLib");
+            var args = ClangLink(archive);
+
+            Assert.Contains("-framework StaticLib", args);
+        }
+
+        private string SwiftLink(string archive)
+        {
+            var runner = new MockCommandRunner();
+            runner.SetResponse("swiftc", 0, "", "");
+            SwiftWrapperCompiler.InvokeSwiftCompiler(
+                new List<string> { "/tmp/wrapper.swift" }, "/tmp/output/binary", "StaticLibSwiftBindings",
+                "arm64-apple-ios15.0-simulator", "/sdk/path", Path.Combine(_root, "ios-arm64-simulator"),
+                runner, NullLogger.Instance,
+                thunkObjectFiles: new List<string> { "/tmp/thunk.o" },
+                originalModuleName: "StaticLib",
+                forceLoadBinaries: new[] { archive });
+            return runner.Invocations.Single(i => i.Arguments.StartsWith("swiftc -emit-library", StringComparison.Ordinal)).Arguments;
+        }
+
+        private string ClangLink(string archive)
+        {
+            var runner = new MockCommandRunner();
+            runner.SetResponse("clang -shared", 0, "", "");
+            NativeThunkCompiler.LinkWithClang(
+                new[] { "/tmp/thunk.o" }, "/tmp/output/binary", "StaticLibSwiftBindings",
+                "arm64-apple-ios15.0-simulator", "/sdk/path", runner, NullLogger.Instance,
+                frameworkSearchPath: Path.Combine(_root, "ios-arm64-simulator"),
+                originalModuleName: "StaticLib",
+                forceLoadBinaries: new[] { archive });
+            return runner.Invocations.First(i => i.Arguments.Contains("clang -shared")).Arguments;
+        }
+    }
+
+    #endregion
 }

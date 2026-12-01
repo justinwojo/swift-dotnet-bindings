@@ -30,6 +30,9 @@ OUT="${HERE}/StaticSwiftLib.xcframework"
 WORK="${HERE}/.build"
 MODULE="StaticSwiftLib"
 TARGET="arm64-apple-ios15.0-simulator"
+# swiftc looks a module up by its target-specific module triple, which carries no OS version: files
+# named for the full -target triple are invisible to `import`, -I and swift-symbolgraph-extract.
+MODULE_TRIPLE="arm64-apple-ios-simulator"
 SLICE_DIR="${WORK}/${MODULE}-ios-arm64-simulator"
 SDK_PATH="$(xcrun --sdk iphonesimulator --show-sdk-path)"
 
@@ -47,8 +50,8 @@ xcrun -sdk iphonesimulator swiftc \
     -module-name "${MODULE}" \
     -target "${TARGET}" \
     -sdk "${SDK_PATH}" \
-    -emit-module-path "${SLICE_DIR}/Modules/${MODULE}.swiftmodule/${TARGET}.swiftmodule" \
-    -emit-module-interface-path "${SLICE_DIR}/Modules/${MODULE}.swiftmodule/${TARGET}.swiftinterface" \
+    -emit-module-path "${SLICE_DIR}/Modules/${MODULE}.swiftmodule/${MODULE_TRIPLE}.swiftmodule" \
+    -emit-module-interface-path "${SLICE_DIR}/Modules/${MODULE}.swiftmodule/${MODULE_TRIPLE}.swiftinterface" \
     -o "${SLICE_DIR}/lib${MODULE}.a" \
     "${SRC}"
 
@@ -93,7 +96,7 @@ file "${OUT}/ios-arm64-simulator/lib${MODULE}.a" | grep -q "ar archive" \
     || { echo "ERROR: binary is not a static ar archive — fixture is invalid" >&2; exit 1; }
 
 # And the .swiftinterface must be present and non-empty.
-[ -s "${OUT}/ios-arm64-simulator/Modules/${MODULE}.swiftmodule/${TARGET}.swiftinterface" ] \
+[ -s "${OUT}/ios-arm64-simulator/Modules/${MODULE}.swiftmodule/${MODULE_TRIPLE}.swiftinterface" ] \
     || { echo "ERROR: .swiftinterface missing or empty" >&2; exit 1; }
 
 rm -rf "${WORK}"

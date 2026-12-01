@@ -50,7 +50,7 @@ namespace BindingsGeneration
             GenerateBindings(swiftAbiPath, dylibPath, tbdPath, outputDirectory, runtimeLibraryName, asyncLibraryName, swiftInterfacePath, symbolGraphPath, bridgeHintsPath, namespacePattern, logger, loggerFactory, out _, out _, out _, out _, dependencyModuleNames: null, moduleDatabasePaths: null);
         }
 
-        internal static bool GenerateBindings(string swiftAbiPath, string dylibPath, string tbdPath, string outputDirectory, string runtimeLibraryName, string? asyncLibraryName, string? swiftInterfacePath, string? symbolGraphPath, string? bridgeHintsPath, string namespacePattern, ILogger logger, ILoggerFactory loggerFactory, out HashSet<string>? internalTypeNames, out string? moduleNameForCollision, out HashSet<string>? nestedTypesInCollidingClass, out DepModuleCollisionDetector.SlicedCollisionResult depModuleCollisions, List<string>? dependencyModuleNames = null, string[]? moduleDatabasePaths = null, List<FrameworkDependencyInfo>? resolvedDependencies = null, ApplePlatform? platform = null, bool keepBuiltinDatabaseForTargetModule = false, Producers.InterfaceFactsAggregator? factsAggregator = null, string? descriptorAssemblyNameOverride = null, string? swiftRuntimeVersion = null, IReadOnlyList<TypeRecord>? objcBridgeRecords = null, Func<WrapperRecoveryCompileRequest, WrapperCompileDiagnostics>? compileWrapper = null, Func<IReadOnlySet<RecoveryUnitId>, CSharpVerificationResult>? verifyRecoverCsharp = null, string? staticMergedModuleName = null, string? asyncPatternManifestPath = null, Func<IReadOnlyDictionary<string, string>, IReadOnlyDictionary<string, string>>? vetObjCImportedTypeNames = null, ManagedReferenceContext? managedReferences = null, OsSymbolFloorContext? osSymbolFloors = null)
+        internal static bool GenerateBindings(string swiftAbiPath, string dylibPath, string tbdPath, string outputDirectory, string runtimeLibraryName, string? asyncLibraryName, string? swiftInterfacePath, string? symbolGraphPath, string? bridgeHintsPath, string namespacePattern, ILogger logger, ILoggerFactory loggerFactory, out HashSet<string>? internalTypeNames, out string? moduleNameForCollision, out HashSet<string>? nestedTypesInCollidingClass, out DepModuleCollisionDetector.SlicedCollisionResult depModuleCollisions, List<string>? dependencyModuleNames = null, string[]? moduleDatabasePaths = null, List<FrameworkDependencyInfo>? resolvedDependencies = null, ApplePlatform? platform = null, bool keepBuiltinDatabaseForTargetModule = false, Producers.InterfaceFactsAggregator? factsAggregator = null, string? descriptorAssemblyNameOverride = null, string? swiftRuntimeVersion = null, IReadOnlyList<TypeRecord>? objcBridgeRecords = null, Func<WrapperRecoveryCompileRequest, WrapperCompileDiagnostics>? compileWrapper = null, Func<IReadOnlySet<RecoveryUnitId>, CSharpVerificationResult>? verifyRecoverCsharp = null, string? staticMergedModuleName = null, string? asyncPatternManifestPath = null, Func<IReadOnlyDictionary<string, string>, IReadOnlyDictionary<string, string>>? vetObjCImportedTypeNames = null, ManagedReferenceContext? managedReferences = null, OsSymbolFloorContext? osSymbolFloors = null, IReadOnlySet<string>? simulatorOnlySymbols = null)
         {
             internalTypeNames = null;
             moduleNameForCollision = null;
@@ -833,6 +833,17 @@ namespace BindingsGeneration
                             f.Platform, f.Floor, f.Kind, f.Declaration, f.Symbol);
                 }
 
+                // Mark the members the library ships only in its simulator slice, so their bodies refuse
+                // the call on a device, where the wrapper cannot export them. Decided once, before
+                // containment, like the inferred floors.
+                IReadOnlyList<SimulatorOnlyMember>? simulatorOnlyMembers = null;
+                if (simulatorOnlySymbols is { Count: > 0 })
+                {
+                    simulatorOnlyMembers = SimulatorOnlyMembers.Apply(decl, simulatorOnlySymbols);
+                    foreach (var m in simulatorOnlyMembers)
+                        logger.LogInformation("  simulator-only {Kind} {Declaration}: refused on devices", m.Kind, m.Declaration);
+                }
+
                 // Raw ObjC class names declared in this module's own bridging header — used by
                 // RegisterClassType to re-anchor a locally-declared pure-ObjC superclass that the ABI
                 // mis-attributes to an unrelated imported module. The class records' pre-rekey C# name
@@ -1222,6 +1233,8 @@ namespace BindingsGeneration
                 // The inferred OS floors are decided once, before containment, for the same reason.
                 if (inferredOsFloors is not null)
                     ReportCollector.RecordInferredOsFloors(inferredOsFloors, osSymbolFloors!.Source);
+                if (simulatorOnlyMembers is not null)
+                    ReportCollector.RecordSimulatorOnlyMembers(simulatorOnlyMembers);
 
                 var report = ReportCollector.Complete();
                 if (report != null)

@@ -25,8 +25,26 @@ namespace BindingsGeneration
         /// <summary>Number of simulator-only members detected.</summary>
         public int Count => _qualifiedNames.Count;
 
+        private readonly HashSet<string> _symbols = new(StringComparer.Ordinal);
+
+        /// <summary>
+        /// The Swift symbols of the simulator-only members: each member's own mangled name (an
+        /// initializer under both its ABI spelling and the allocating spelling the generator uses)
+        /// and the mangled name of every accessor of a simulator-only property. The C# emitter reads
+        /// a member through these, since its declarations carry symbols rather than qualified names.
+        /// </summary>
+        public IReadOnlySet<string> Symbols => _symbols;
+
         internal void Add(string qualifiedName, string patchedMangledName)
+            => Add(qualifiedName, patchedMangledName, Array.Empty<string>());
+
+        internal void Add(string qualifiedName, string patchedMangledName, IEnumerable<string> symbols)
         {
+            foreach (var symbol in symbols)
+            {
+                if (!string.IsNullOrEmpty(symbol))
+                    _symbols.Add(symbol);
+            }
             _qualifiedNames.Add(qualifiedName);
             string? hash = !string.IsNullOrEmpty(patchedMangledName)
                 ? EmitterUtility.DeterministicHash8(patchedMangledName)
@@ -222,10 +240,10 @@ namespace BindingsGeneration
 
                 // Diff on mangledName keys (unique per overload), then collect results
                 var result = new SimulatorOnlyResult();
-                foreach (var (key, (qualifiedName, patchedMangledName)) in simMap)
+                foreach (var (key, member) in simMap)
                 {
                     if (!deviceKeys.Contains(key))
-                        result.Add(qualifiedName, patchedMangledName);
+                        result.Add(member.QualifiedName, member.PatchedMangledName, member.Symbols);
                 }
 
                 if (result.Count > 0)
@@ -249,9 +267,9 @@ namespace BindingsGeneration
         /// Applies constructor mangled name patching (c→C) to match the generator's convention.
         /// Extracts Var, Function, and Constructor declarations that are children of type declarations.
         /// </summary>
-        private static Dictionary<string, (string QualifiedName, string PatchedMangledName)> ExtractMembers(string abiJsonPath)
+        private static Dictionary<string, AbiMember> ExtractMembers(string abiJsonPath)
         {
-            var members = new Dictionary<string, (string, string)>(StringComparer.Ordinal);
+            var members = new Dictionary<string, AbiMember>(StringComparer.Ordinal);
             using var stream = File.OpenRead(abiJsonPath);
             using var doc = JsonDocument.Parse(stream);
 
@@ -272,7 +290,14 @@ namespace BindingsGeneration
         /// Recursively walks ABI JSON nodes, collecting (mangledName → (qualifiedName, patchedMangledName)) entries
         /// for Var, Function, and Constructor members.
         /// </summary>
-        private static void WalkNode(JsonElement node, string parentType, Dictionary<string, (string QualifiedName, string PatchedMangledName)> members)
+        /// <summary>
+        /// One member of an ABI JSON type: its qualified name, the mangled name its wrapper hash is
+        /// computed from, and every symbol the C# emitter may name it by (see
+        /// <see cref="SimulatorOnlyResult.Symbols"/>).
+        /// </summary>
+        private sealed record AbiMember(string QualifiedName, string PatchedMangledName, IReadOnlyList<string> Symbols);
+
+        private static void WalkNode(JsonElement node, string parentType, Dictionary<string, AbiMember> members)
         {
             var kind = node.TryGetProperty("kind", out var k) ? k.GetString() ?? "" : "";
             var name = node.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
@@ -295,6 +320,16 @@ namespace BindingsGeneration
                 if (kind == "Constructor" && patchedMangledName.Length > 0 && patchedMangledName[^1] == 'c')
                     patchedMangledName = patchedMangledName[..^1] + "C";
 
+                var symbols = new List<string> { mangledName, patchedMangledName };
+                if (node.TryGetProperty("accessors", out var accessors) && accessors.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var accessor in accessors.EnumerateArray())
+                    {
+                        if (accessor.TryGetProperty("mangledName", out var accessorMangled))
+                            symbols.Add(accessorMangled.GetString() ?? "");
+                    }
+                }
+
                 // Property Var nodes have mangledNames on the Var node itself, but property
                 // @_cdecl wrappers use name-based naming (SBW_Get_/SBW_Set_) without including
                 // the Var's mangledName hash. Clear the hash for Var entries so MatchesCdeclBlock
@@ -304,7 +339,7 @@ namespace BindingsGeneration
 
                 // Use mangledName as key to disambiguate overloads; fall back to qualifiedName
                 var key = !string.IsNullOrEmpty(mangledName) ? mangledName : qualifiedName;
-                members.TryAdd(key, (qualifiedName, patchedMangledName));
+                members.TryAdd(key, new AbiMember(qualifiedName, patchedMangledName, symbols));
             }
 
             if (node.TryGetProperty("children", out var children))
@@ -530,17 +565,6 @@ namespace BindingsGeneration
         /// early and truncate the simulator-only guard for the device build).
         /// </summary>
         private static int FindBlockEnd(string[] lines, int start)
-        {
-            int depth = 0;
-            bool sawOpenBrace = false;
-            int blockCommentDepth = 0;
-            for (int j = start; j < lines.Length; j++)
-            {
-                depth += StructuralBraceScanner.NetLineDelta(lines[j], ref blockCommentDepth, ref sawOpenBrace);
-                if (sawOpenBrace && depth <= 0 && j > start)
-                    return j;
-            }
-            return lines.Length - 1;
-        }
+            => StructuralBraceScanner.FindBlockEnd(lines, start);
     }
 }

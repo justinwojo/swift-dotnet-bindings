@@ -71,6 +71,14 @@ public class SwiftPackageArchiveTests : IDisposable
     [InlineData("// let wrong = Package(name: \"P\")\nlet pkg: Package = .init(name: \"P\")", "pkg")]
     [InlineData("let opening = \"/*\"\nlet manifest = Package(name: \"P\")\n/* note */", "manifest")]
     [InlineData("let manifest = Package(name: \"P\")\nfunc helper() {\n    let package = Package(name: \"Q\")\n}", "manifest")]
+    [InlineData("/*\nlet wrong = Package(name: \"P\")\n*/\nlet manifest = Package(name: \"P\")", "manifest")]
+    [InlineData("/* outer /* nested */\nlet wrong = Package(name: \"P\")\n*/\nlet manifest = Package(name: \"P\")", "manifest")]
+    [InlineData("let note = \"\"\"\n/*\n\"\"\"\nlet manifest = Package(name: \"P\")", "manifest")]
+    [InlineData("let note = #\"\\\"/*\"#\nlet manifest = Package(name: \"P\")", "manifest")]
+    [InlineData("let note = #\"a\\#\"#/* b\"#\nlet manifest = Package(name: \"P\")", "manifest")]
+    [InlineData("let note = \"\\(\"/*\")\"\nlet manifest = Package(name: \"P\")", "manifest")]
+    [InlineData("let note = #\"\\#(f(\"/*\"))\"#\nlet manifest = Package(name: \"P\")", "manifest")]
+    [InlineData("let note = \"\\(1 /* ( */)\"\nlet manifest = Package(name: \"P\")", "manifest")]
     public void PackageVariableName_ReadsTheBindingOutsideComments(string manifest, string expected)
         => Assert.Equal(expected, SwiftPackageArchive.PackageVariableName(manifest));
 

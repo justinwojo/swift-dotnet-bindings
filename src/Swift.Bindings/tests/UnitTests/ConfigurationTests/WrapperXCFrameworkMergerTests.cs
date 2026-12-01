@@ -25,10 +25,10 @@ namespace BindingsGeneration.Tests
         private const string SimSliceId = "ios-arm64-simulator";
         private const string DeviceSliceId = "ios-arm64"; // primary-only — there is no x86_64 device
 
-        [Fact]
+        [SkippableFact]
         public void MergeFatSlices_FattensSharedSlice_KeepsPrimaryOnlyDeviceSlice()
         {
-            if (!IsMacOS) return; // clang + lipo only
+            Skip.IfNot(IsMacOS, "macOS host tools are required");
 
             var tmp = Path.Combine(Path.GetTempPath(), "merger-test-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tmp);
@@ -85,7 +85,7 @@ namespace BindingsGeneration.Tests
             }
         }
 
-        [Fact]
+        [SkippableFact]
         public void MergeFatSlices_FattensSemanticallyEquivalentSlices_WithRenamedSliceIds()
         {
             // SliceVariant.WithArchitecture renames the slice id to embed the active arch:
@@ -93,7 +93,7 @@ namespace BindingsGeneration.Tests
             // emits "ios-x86_64-simulator". Both describe the SAME (platform, variant) target.
             // The merger must match by semantic identity, lipo the two binaries, and present a
             // single fat slice — .NET-for-Apple's NativeReference resolver requires this.
-            if (!IsMacOS) return;
+            Skip.IfNot(IsMacOS, "macOS host tools are required");
 
             const string primarySimSliceId = "ios-arm64-simulator";
             const string secondarySimSliceId = "ios-x86_64-simulator";
@@ -153,7 +153,7 @@ namespace BindingsGeneration.Tests
             }
         }
 
-        [Fact]
+        [SkippableFact]
         public void MergeFatSlices_FailureAfterLipo_LeavesPrimaryConsistent()
         {
             // Transactional invariant: if the merge throws AFTER a slice was already lipo-fattened
@@ -161,7 +161,7 @@ namespace BindingsGeneration.Tests
             // it was — never a fat binary advertised by a stale single-arch Info.plist. The resolver
             // keys slice selection on the plist's SupportedArchitectures; a fat binary paired with a
             // single-arch plist is denied for the folded arch → DllNotFound for Rosetta/x64 consumers.
-            if (!IsMacOS) return;
+            Skip.IfNot(IsMacOS, "macOS host tools are required");
 
             const string secondaryOnlySliceId = "tvos-x86_64-simulator";
 
@@ -225,7 +225,7 @@ namespace BindingsGeneration.Tests
             }
         }
 
-        [Fact]
+        [SkippableFact]
         public void MergeFatSlices_RecoversFromInterruptedPriorCommit()
         {
             // Cross-run recovery: the commit phase renames the live primary to '<primary>.superseded'
@@ -233,7 +233,7 @@ namespace BindingsGeneration.Tests
             // BETWEEN those two renames leaves the original intact in '.superseded' but absent at the
             // primary path. The in-process catch only restores within the same run; the next run must
             // heal it. Simulate the interrupted state and assert the merge completes correctly.
-            if (!IsMacOS) return; // clang + lipo only
+            Skip.IfNot(IsMacOS, "macOS host tools are required");
 
             var tmp = Path.Combine(Path.GetTempPath(), "merger-test-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tmp);
@@ -308,10 +308,10 @@ namespace BindingsGeneration.Tests
             Assert.Equal(expected, WrapperXCFrameworkMerger.XcodebuildSliceId(slice));
         }
 
-        [Fact]
+        [SkippableFact]
         public void NameSlicesAsXcodebuild_RenamesTheFoldedSimulatorSlice_AndKeepsTheDeviceSlice()
         {
-            if (!IsMacOS) return; // clang + lipo only
+            Skip.IfNot(IsMacOS, "macOS host tools are required");
 
             var tmp = Path.Combine(Path.GetTempPath(), "merger-test-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tmp);

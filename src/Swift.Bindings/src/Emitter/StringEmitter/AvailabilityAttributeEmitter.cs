@@ -272,6 +272,31 @@ internal static class AvailabilityAttributeEmitter
     }
 
     /// <summary>
+    /// The condition true when the app does not run on a simulator: its runtime identifier names no
+    /// simulator (<c>iossimulator-*</c>, <c>tvossimulator-*</c>). Swift.Runtime reads the same identifier
+    /// to tell the simulator apart.
+    /// </summary>
+    internal const string NotOnSimulatorCondition =
+        "!global::System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier.Contains(\"simulator\", global::System.StringComparison.OrdinalIgnoreCase)";
+
+    /// <summary>
+    /// Emits the first statement of a simulator-only member's body (<see cref="MethodDecl.IsSimulatorOnly"/>):
+    /// off the simulator it throws <see cref="System.PlatformNotSupportedException"/> before any native
+    /// call, since the device wrapper has no symbol for the member and the call would otherwise reach a
+    /// missing entry point.
+    /// </summary>
+    public static void EmitSimulatorOnlyGuard(CSharpWriter csWriter, string apiDescription)
+    {
+        var message = $"{apiDescription} is available only on the simulator: the Swift library does not ship it on devices.";
+        csWriter.WriteLine($"if ({NotOnSimulatorCondition})");
+        csWriter.WriteLine("{");
+        csWriter.Indent++;
+        csWriter.WriteLine($"throw new global::System.PlatformNotSupportedException(\"{UnsupportedSwiftTypeSupport.EscapeStringLiteral(message)}\");");
+        csWriter.Indent--;
+        csWriter.WriteLine("}");
+    }
+
+    /// <summary>
     /// The platform attributes of a member a method bridge writes in place of the ordinary method
     /// emission (the adapters of <c>MethodHandler.BridgeEmitters</c>), placed just ahead of its
     /// declaration. The bridge opens the body with <see cref="EmitBridgedMemberGuard"/>: the same pair

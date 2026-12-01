@@ -60,6 +60,13 @@ public sealed class BindingReport
     public List<InferredOsFloorItem> InferredOsFloors { get; } = new();
 
     /// <summary>
+    /// Every member the library ships only in its simulator slice — see
+    /// <see cref="SimulatorOnlyMemberItem"/>. The binding keeps each one on both slices and refuses
+    /// it off the simulator.
+    /// </summary>
+    public List<SimulatorOnlyMemberItem> SimulatorOnlyMembers { get; } = new();
+
+    /// <summary>
     /// Distinct <c>// Unsupported:</c> comment-drops emitted this run (Finding 53) — a type or
     /// member the generator could not bind and left as a comment in the generated C#. Each is
     /// surfaced as a loud <c>SWIFTBIND025</c> diagnostic at report time so a dropped declaration is
@@ -1058,4 +1065,27 @@ public sealed class WrappedItem
     public string? ContainingType { get; init; }
     public required string WrapperKind { get; init; }
     public string? Details { get; init; }
+}
+
+/// <summary>
+/// A member the library ships only in its simulator slice (<c>#if targetEnvironment(simulator)</c>),
+/// found by <see cref="SimulatorOnlyMembers"/>.
+/// </summary>
+public sealed class SimulatorOnlyMemberItem
+{
+    /// <summary>initializer, method, property or subscript.</summary>
+    public required string Kind { get; init; }
+
+    /// <summary>The Swift declaration, qualified by its enclosing type.</summary>
+    public required string Declaration { get; init; }
+
+    /// <summary>The simulator-only symbol the member was matched by.</summary>
+    public required string Symbol { get; init; }
+
+    /// <summary>
+    /// What the binding does with the member on a device: its generated body throws
+    /// <see cref="System.PlatformNotSupportedException"/> there before any native call, since the
+    /// device wrapper has no symbol for it.
+    /// </summary>
+    public string DeviceBehavior { get; init; } = "refused: throws PlatformNotSupportedException";
 }

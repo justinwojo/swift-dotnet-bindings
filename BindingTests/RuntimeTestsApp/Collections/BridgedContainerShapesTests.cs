@@ -280,23 +280,19 @@ public class BridgedContainerShapesTests : TestBase
     /// </summary>
     public void TestSwiftObjectsInABridgedDictionarySurviveACollectorRunningBeside()
     {
-        RunBridgedContainerBatchWithGCPressure(() =>
+        RunBridgedContainerBatchWithGCPressure(i =>
         {
-            // The shorter batch can finish before two collections complete.
-            for (int i = 0; i < 200; i++)
-            {
-                using var pool = new NSAutoreleasePool();
-                var index = new Dictionary<NSUrl, URLValueBox> { [NSUrlOf("a")] = new URLValueBox($"x{i}") };
-                AssertEqual($"a=x{i}", TestLibFunctions.UrlBoxIndexDescribe(index),
-                    $"Bridged object dictionary, iteration {i}: Swift reads the stored object");
+            using var pool = new NSAutoreleasePool();
+            var index = new Dictionary<NSUrl, URLValueBox> { [NSUrlOf("a")] = new URLValueBox($"x{i}") };
+            AssertEqual($"a=x{i}", TestLibFunctions.UrlBoxIndexDescribe(index),
+                $"Bridged object dictionary, iteration {i}: Swift reads the stored object");
 
-                var rows = new Dictionary<NSUrl, IEnumerable<URLValueBox>>
-                {
-                    [NSUrlOf("a")] = new[] { new URLValueBox($"x{i}"), new URLValueBox($"y{i}") },
-                };
-                AssertEqual($"a:x{i},y{i}", TestLibFunctions.UrlBoxRowsDescribe(rows),
-                    $"Bridged object rows, iteration {i}: Swift reads both stored objects");
-            }
+            var rows = new Dictionary<NSUrl, IEnumerable<URLValueBox>>
+            {
+                [NSUrlOf("a")] = new[] { new URLValueBox($"x{i}"), new URLValueBox($"y{i}") },
+            };
+            AssertEqual($"a:x{i},y{i}", TestLibFunctions.UrlBoxRowsDescribe(rows),
+                $"Bridged object rows, iteration {i}: Swift reads both stored objects");
         });
     }
 
@@ -472,28 +468,29 @@ public class BridgedContainerShapesTests : TestBase
     /// </summary>
     public void TestOptionalBridgedContainersSurviveACollectorRunningBeside()
     {
-        RunBridgedContainerBatchWithGCPressure(() =>
+        using var holder = new OptionalBridgedContainerHolder();
+        RunBridgedContainerBatchWithGCPressure(i =>
         {
-            using var holder = new OptionalBridgedContainerHolder();
-            for (int i = 0; i < 200; i++)
+            using (new NSAutoreleasePool())
             {
-                using (new NSAutoreleasePool())
-                {
-                    var name = $"u{i}";
-                    holder.Urls = new[] { NSUrlOf(name) };
-                    holder.UrlSet = new HashSet<NSUrl> { NSUrlOf(name) };
-                    holder.Index = new Dictionary<string, NSUrl> { ["k"] = NSUrlOf(name) };
-                    holder.NodeIndex = new Dictionary<SwiftKeyNode, NSUrl> { [new SwiftKeyNode("n")] = NSUrlOf(name) };
-                    AssertEqual($"{name}|{name}|k={name}|n={name}", holder.GetDescribe(),
-                        $"optional bridged container iteration {i}");
-                }
+                var name = $"u{i}";
+                holder.Urls = new[] { NSUrlOf(name) };
+                holder.UrlSet = new HashSet<NSUrl> { NSUrlOf(name) };
+                holder.Index = new Dictionary<string, NSUrl> { ["k"] = NSUrlOf(name) };
+                holder.NodeIndex = new Dictionary<SwiftKeyNode, NSUrl> { [new SwiftKeyNode("n")] = NSUrlOf(name) };
+                AssertEqual($"{name}|{name}|k={name}|n={name}", holder.GetDescribe(),
+                    $"optional bridged container iteration {i}");
             }
         });
     }
 
-    private void RunBridgedContainerBatchWithGCPressure(Action workload)
+    /// <summary>
+    /// At least 200 iterations, extended until two full collections have finished inside the batch:
+    /// a 200-iteration batch alone can end before the second collection does.
+    /// </summary>
+    private void RunBridgedContainerBatchWithGCPressure(Action<int> iteration)
     {
-        Task.Run(() => RunWithConcurrentGCPressure(workload,
+        Task.Run(() => RunWithConcurrentGCPressure(iteration, minimumIterations: 200,
             collectionIntervalMs: 1, minimumOverlappingCollections: 2)).GetAwaiter().GetResult();
     }
 

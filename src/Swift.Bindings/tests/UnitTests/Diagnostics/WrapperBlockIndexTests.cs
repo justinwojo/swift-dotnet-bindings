@@ -112,4 +112,28 @@ public class WrapperBlockIndexTests
         Assert.True(ArtifactId.TryParse(block.OriginAnchor, out var parsed));
         Assert.Equal(artifact, parsed);
     }
+
+    /// <summary>
+    /// A one-line symbol block ends on its own line: a diagnostic in the block after it resolves to
+    /// that block alone, never to a span that swallowed the one-liner too.
+    /// </summary>
+    [Fact]
+    public void Build_OneLineSymbolBlock_EndsOnItsOwnLine()
+    {
+        const string source = """
+            @_cdecl("SBW_Widget_ok") public func SBW_Widget_ok() { }
+            @_cdecl("SBW_Widget_broken")
+            public func SBW_Widget_broken() {
+                fail()
+            }
+            """;
+
+        var index = WrapperBlockIndex.Build(source);
+
+        var oneLiner = Assert.Single(index.Blocks, b => b.Symbol == "SBW_Widget_ok");
+        Assert.Equal(1, oneLiner.LineSpan);
+        var chain = index.ResolveChain(4);
+        var owner = Assert.Single(chain);
+        Assert.Equal("SBW_Widget_broken", owner.Symbol);
+    }
 }

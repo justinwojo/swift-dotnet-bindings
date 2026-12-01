@@ -736,18 +736,11 @@ exports:
         }
     }
 
-    [Fact]
+    [SkippableFact]
     public void FromTbd_RealFoundationTbd_ProducesResults()
     {
         var tbd = SelectedAppleSdk.MacOSFoundationTbd;
-        // xUnit 2.6 has no built-in skip semantics; early return is the
-        // pragmatic alternative. If this test silently passes on CI, verify
-        // that Foundation.tbd is available on the build agent.
-        if (tbd is null || !File.Exists(tbd))
-        {
-            Assert.True(true, "SKIPPED: Foundation.tbd not found (Xcode not installed)");
-            return;
-        }
+        Skip.If(tbd is null || !File.Exists(tbd), "the macOS SDK's Foundation.tbd is required (Xcode)");
 
         var loggerFactory = Microsoft.Extensions.Logging.LoggerFactory.Create(builder => { });
         var results = DemanglingResults.FromTbd(tbd, loggerFactory);

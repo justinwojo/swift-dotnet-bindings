@@ -50,6 +50,36 @@ namespace BindingsGeneration.Tests
             Assert.Equal(1, SwiftWrapperPostProcessor.FindBlockEnd(lines, 0));
         }
 
+        [Fact]
+        public void FindBlockEnd_OneLineBlock_EndsOnItsOwnLine()
+        {
+            var lines = new List<string>
+            {
+                "public func SBW_a() { return }\n",
+                "public func SBW_b() {\n",
+                "    return\n",
+                "}\n"
+            };
+            Assert.Equal(0, SwiftWrapperPostProcessor.FindBlockEnd(lines, 0));
+        }
+
+        /// <summary>
+        /// A broken block right after a valid one-line block must not take the one-liner with it:
+        /// the one-liner's block ends on its own line, so only the broken block is stripped.
+        /// </summary>
+        [Fact]
+        public void Process_BrokenBlockAfterOneLineBlock_KeepsTheOneLiner()
+        {
+            const string oneLiner = "public func SBW_kept() { return }";
+            const string broken = "public func SBW_broken() {\n    _ = EveryProtocol()\n}";
+
+            var result = SwiftWrapperPostProcessor.Process(oneLiner + "\n" + broken + "\n");
+
+            Assert.Contains("SBW_kept", result.CleanedContent);
+            Assert.DoesNotContain("SBW_broken", result.CleanedContent);
+            Assert.Equal(1, result.StrippedBlockCount);
+        }
+
     }
 
     #endregion

@@ -72,20 +72,147 @@ public static class SwiftPackageArchive
 
     /// <summary>
     /// The top-level variable a manifest binds its <c>Package</c> to (<c>let package = Package(</c>,
-    /// by convention), read from unindented declarations only, so a helper's local binding is not
-    /// one: <c>package</c> when no binding reads as one or when it is among several (a
-    /// commented-out example), otherwise the one binding found. A wrong guess fails
-    /// <c>dump-package</c>, loudly.
+    /// by convention), read from unindented declarations outside comments and string literals, so
+    /// neither a helper's local binding nor a commented-out example is one: <c>package</c> when no
+    /// binding reads as one or when it is among several, otherwise the one binding found. A wrong
+    /// guess fails <c>dump-package</c>, loudly.
     /// </summary>
     public static string PackageVariableName(string manifest)
     {
-        var names = Regex.Matches(manifest,
+        var names = Regex.Matches(BlankCommentsAndStrings(manifest),
                 @"^(?:public\s+)?(?:let|var)\s+(\w+)\s*(?::\s*(?:PackageDescription\.)?Package\s*)?=\s*(?:(?:PackageDescription\.)?Package|\.init)\s*\(",
                 RegexOptions.Multiline)
             .Select(m => m.Groups[1].Value)
             .Distinct(StringComparer.Ordinal)
             .ToList();
         return names.Count == 0 || names.Contains("package") ? "package" : names[0];
+    }
+
+    /// <summary>
+    /// <paramref name="source"/> with every comment (line, and nested block) and every string
+    /// literal body (plain, multi-line, and raw <c>#"…"#</c>) replaced by spaces, line breaks kept,
+    /// so a line-anchored match sees only code and line numbers are unchanged.
+    /// </summary>
+    static string BlankCommentsAndStrings(string source)
+    {
+        var text = source.ToCharArray();
+        void Blank(int from, int to)
+        {
+            for (var k = from; k < to && k < text.Length; k++)
+                if (text[k] != '\n' && text[k] != '\r')
+                    text[k] = ' ';
+        }
+
+        int i = 0;
+        while (i < text.Length)
+        {
+            if (CommentEnd(source, i) is int commentEnd)
+            {
+                Blank(i, commentEnd);
+                i = commentEnd;
+                continue;
+            }
+            if (source[i] == '"' || (source[i] == '#' && IsRawStringStart(source, i)))
+            {
+                int start = i;
+                i = StringLiteralEnd(source, i);
+                Blank(start, i);
+                continue;
+            }
+            i++;
+        }
+        return new string(text);
+    }
+
+    /// <summary>
+    /// The index just past the string literal that opens at <paramref name="start"/> (on its
+    /// <c>"</c> or its first raw <c>#</c>). An escape is a backslash followed by the literal's own
+    /// <c>#</c> count, so in <c>#"…"#</c> a <c>\#"</c> is an escaped quote and a bare <c>\</c> is
+    /// text; an interpolation (<c>\(…)</c>, <c>\#(…)</c>) is code, which may hold literals of its own.
+    /// </summary>
+    static int StringLiteralEnd(string source, int start)
+    {
+        int i = start, hashes = 0;
+        while (i < source.Length && source[i] == '#') { hashes++; i++; }
+        bool multiline = string.CompareOrdinal(source, i, "\"\"\"", 0, 3) == 0;
+        i += multiline ? 3 : 1;
+        var terminator = (multiline ? "\"\"\"" : "\"") + new string('#', hashes);
+        while (i < source.Length)
+        {
+            if (source[i] == '\\' && string.CompareOrdinal(source, i + 1, new string('#', hashes), 0, hashes) == 0)
+            {
+                int next = i + 1 + hashes;
+                if (next < source.Length && source[next] == '(')
+                {
+                    i = InterpolationEnd(source, next);
+                    continue;
+                }
+                i = next + 1;
+                continue;
+            }
+            if (string.CompareOrdinal(source, i, terminator, 0, terminator.Length) == 0)
+                return i + terminator.Length;
+            if (!multiline && source[i] == '\n')
+                return i;
+            i++;
+        }
+        return source.Length;
+    }
+
+    /// <summary>The index just past the <c>)</c> closing the interpolation whose <c>(</c> is at <paramref name="open"/>.</summary>
+    static int InterpolationEnd(string source, int open)
+    {
+        int i = open + 1, depth = 1;
+        while (i < source.Length)
+        {
+            if (CommentEnd(source, i) is int commentEnd)
+            {
+                i = commentEnd;
+                continue;
+            }
+            char c = source[i];
+            if (c == '"' || (c == '#' && IsRawStringStart(source, i)))
+            {
+                i = StringLiteralEnd(source, i);
+                continue;
+            }
+            if (c == '(') depth++;
+            else if (c == ')' && --depth == 0) return i + 1;
+            i++;
+        }
+        return source.Length;
+    }
+
+    /// <summary>
+    /// The index just past the comment that opens at <paramref name="start"/> (a line comment up to
+    /// its line break, a block comment through its matching <c>*/</c>, nesting included), or null
+    /// when no comment opens there.
+    /// </summary>
+    static int? CommentEnd(string source, int start)
+    {
+        if (source[start] != '/' || start + 1 >= source.Length)
+            return null;
+        if (source[start + 1] == '/')
+        {
+            int end = source.IndexOf('\n', start);
+            return end < 0 ? source.Length : end;
+        }
+        if (source[start + 1] != '*')
+            return null;
+        int i = start, depth = 0;
+        while (i < source.Length)
+        {
+            if (source[i] == '/' && i + 1 < source.Length && source[i + 1] == '*') { depth++; i += 2; }
+            else if (source[i] == '*' && i + 1 < source.Length && source[i + 1] == '/') { depth--; i += 2; if (depth == 0) break; }
+            else i++;
+        }
+        return i;
+    }
+
+    static bool IsRawStringStart(string source, int index)
+    {
+        while (index < source.Length && source[index] == '#') index++;
+        return index < source.Length && source[index] == '"';
     }
 
     /// <summary>

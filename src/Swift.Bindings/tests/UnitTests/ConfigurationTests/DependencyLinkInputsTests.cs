@@ -744,15 +744,15 @@ namespace BindingsGeneration.Tests
         private const string DepSymbol = "sbDepLinkProbeAnswer";
         private const string PrimarySymbol = "sbDepLinkProbePrimary";
 
-        [Fact]
+        [SkippableFact]
         public void StaticPrimaryCallingLibraryTypeDependency_WrapperLinksDependencyAndItsDeclaredFramework()
         {
-            if (!IsMacOS) return;
+            Skip.IfNot(IsMacOS, "macOS host tools are required");
             var runner = new SystemCommandRunner();
             var (sdkExit, sdkOut, _) = runner.Run("xcrun", "--sdk iphonesimulator --show-sdk-path", timeoutMs: 30000);
             var sdk = sdkOut?.Trim();
-            if (sdkExit != 0 || string.IsNullOrEmpty(sdk) || !Directory.Exists(sdk))
-                return; // no simulator SDK — environmental skip
+            Skip.If(sdkExit != 0 || string.IsNullOrEmpty(sdk) || !Directory.Exists(sdk),
+                "the iOS simulator SDK is required");
 
             var arch = RuntimeInformation.ProcessArchitecture == Architecture.X64 ? "x86_64" : "arm64";
             var triple = $"{arch}-apple-ios15.0-simulator";
@@ -846,15 +846,15 @@ namespace BindingsGeneration.Tests
         /// symbol, so the lazily linked wrapper loses the component, and <c>ForceLoad</c> keeps it. The
         /// registry member is referenced (the wrapper's primary calls it), the component member is not.
         /// </summary>
-        [Fact]
+        [SkippableFact]
         public void SelfRegisteringComponent_IsInTheWrapperOnlyWhenItsDependencyIsForceLoaded()
         {
-            if (!IsMacOS) return;
+            Skip.IfNot(IsMacOS, "macOS host tools are required");
             var runner = new SystemCommandRunner();
             var (sdkExit, sdkOut, _) = runner.Run("xcrun", "--sdk iphonesimulator --show-sdk-path", timeoutMs: 30000);
             var sdk = sdkOut?.Trim();
-            if (sdkExit != 0 || string.IsNullOrEmpty(sdk) || !Directory.Exists(sdk))
-                return; // no simulator SDK — environmental skip
+            Skip.If(sdkExit != 0 || string.IsNullOrEmpty(sdk) || !Directory.Exists(sdk),
+                "the iOS simulator SDK is required");
 
             var arch = RuntimeInformation.ProcessArchitecture == Architecture.X64 ? "x86_64" : "arm64";
             var triple = $"{arch}-apple-ios15.0-simulator";

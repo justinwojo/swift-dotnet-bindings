@@ -85,10 +85,10 @@ namespace BindingsGeneration.Tests
 
         private static bool IsMacOS => RuntimeInformation.IsOSPlatform(OSPlatform.OSX);
 
-        [Fact]
+        [SkippableFact]
         public void Detect_Static_ForRealArArchive_ViaSystemFile()
         {
-            if (!IsMacOS) return;
+            Skip.IfNot(IsMacOS, "macOS host tools are required");
             var runner = new SystemCommandRunner();
 
             var dir = Path.Combine(Path.GetTempPath(), $"linkage_real_{Guid.NewGuid():N}");
@@ -101,21 +101,21 @@ namespace BindingsGeneration.Tests
                 var srcPath = Path.Combine(dir, "obj.c");
                 File.WriteAllText(srcPath, "int gap2_probe_symbol(void){return 0;}\n");
                 var (ccExit, _, _) = runner.Run("xcrun", $"clang -c \"{srcPath}\" -o \"{objPath}\"", timeoutMs: 60000);
-                if (ccExit != 0 || !File.Exists(objPath)) return; // toolchain unavailable — environmental skip
+                Skip.If(ccExit != 0 || !File.Exists(objPath), "xcrun clang is required");
 
                 var archive = Path.Combine(dir, "libgap2.a");
                 var (arExit, _, _) = runner.Run("xcrun", $"ar rcs \"{archive}\" \"{objPath}\"", timeoutMs: 30000);
-                if (arExit != 0 || !File.Exists(archive)) return;
+                Skip.If(arExit != 0 || !File.Exists(archive), "xcrun ar is required");
 
                 Assert.Equal(NativeLinkage.Static, NativeLinkageProbe.Detect(archive, runner, Logger));
             }
             finally { try { Directory.Delete(dir, true); } catch { /* best effort */ } }
         }
 
-        [Fact]
+        [SkippableFact]
         public void Detect_Dynamic_ForRealDylib_ViaSystemFile()
         {
-            if (!IsMacOS) return;
+            Skip.IfNot(IsMacOS, "macOS host tools are required");
             var runner = new SystemCommandRunner();
 
             var dir = Path.Combine(Path.GetTempPath(), $"linkage_real_{Guid.NewGuid():N}");
@@ -127,7 +127,7 @@ namespace BindingsGeneration.Tests
                 var dylib = Path.Combine(dir, "libgap2.dylib");
                 var (ccExit, _, _) = runner.Run("xcrun",
                     $"clang -dynamiclib \"{srcPath}\" -o \"{dylib}\"", timeoutMs: 60000);
-                if (ccExit != 0 || !File.Exists(dylib)) return; // toolchain unavailable — environmental skip
+                Skip.If(ccExit != 0 || !File.Exists(dylib), "xcrun clang is required");
 
                 Assert.Equal(NativeLinkage.Dynamic, NativeLinkageProbe.Detect(dylib, runner, Logger));
             }

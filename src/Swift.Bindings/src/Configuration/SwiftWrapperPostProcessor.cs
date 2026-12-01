@@ -241,18 +241,7 @@ namespace BindingsGeneration
         /// block early.
         /// </summary>
         internal static int FindBlockEnd(IReadOnlyList<string> lines, int start)
-        {
-            int depth = 0;
-            bool sawOpenBrace = false;
-            int blockCommentDepth = 0;
-            for (int j = start; j < lines.Count; j++)
-            {
-                depth += StructuralBraceScanner.NetLineDelta(lines[j], ref blockCommentDepth, ref sawOpenBrace);
-                if (sawOpenBrace && depth <= 0 && j > start)
-                    return j;
-            }
-            return lines.Count - 1;
-        }
+            => StructuralBraceScanner.FindBlockEnd(lines, start);
 
         /// <summary>
         /// Returns concatenated text of lines[start..end] inclusive.

@@ -202,10 +202,10 @@ namespace BindingsGeneration.Tests
 
         // ── converter behaviour ───────────────────────────────────────────────────────────────
 
-        [Fact]
+        [SkippableFact]
         public void Deepen_MixedFrameworks_RewritesShallowBundleAndIsIdempotent()
         {
-            if (!IsMacOS) return;
+            Skip.IfNot(IsMacOS, "macOS host tools are required");
 
             const string executable = "FixtureExecutable";
             var frameworks = MakeTempDir();
@@ -243,10 +243,10 @@ namespace BindingsGeneration.Tests
             Assert.Equal(rewritten, Snapshot(frameworks));
         }
 
-        [Fact]
+        [SkippableFact]
         public void FlattenedVersionedTree_IsRepairedInPlace()
         {
-            if (!IsMacOS) return;
+            Skip.IfNot(IsMacOS, "macOS host tools are required");
 
             var frameworks = MakeTempDir();
             var fw = CreateFlattenedDeepFramework(frameworks, "SBApple");
@@ -260,10 +260,10 @@ namespace BindingsGeneration.Tests
                     .Select(Path.GetFileName).OrderBy(n => n, StringComparer.Ordinal).ToArray());
         }
 
-        [Fact]
+        [SkippableFact]
         public void NewerContentDeliveredAtTheRoot_ReplacesTheVersionDirectorysCopy()
         {
-            if (!IsMacOS) return;
+            Skip.IfNot(IsMacOS, "macOS host tools are required");
 
             var frameworks = MakeTempDir();
             var fw = CreateDeepFramework(frameworks, "SBApple");
@@ -299,10 +299,10 @@ namespace BindingsGeneration.Tests
         // below walk the states an interruption (or a copier that mangled the links in transit)
         // can leave behind; every one of them has to converge on the same valid deep bundle.
 
-        [Fact]
+        [SkippableFact]
         public void DanglingCurrentLink_IsRepointedAtTheRealVersionDirectory()
         {
-            if (!IsMacOS) return;
+            Skip.IfNot(IsMacOS, "macOS host tools are required");
 
             var frameworks = MakeTempDir();
             var fw = CreateDeepFramework(frameworks, "Runtime");
@@ -316,10 +316,10 @@ namespace BindingsGeneration.Tests
             AssertValidDeepBundle(fw, "Runtime");
         }
 
-        [Fact]
+        [SkippableFact]
         public void RootLinkWithTheWrongTarget_IsRepointedThroughCurrent()
         {
-            if (!IsMacOS) return;
+            Skip.IfNot(IsMacOS, "macOS host tools are required");
 
             var frameworks = MakeTempDir();
             var fw = CreateDeepFramework(frameworks, "Runtime");
@@ -337,10 +337,10 @@ namespace BindingsGeneration.Tests
             Assert.Equal("Versions/Current/Resources", LinkTarget(Path.Combine(fw, "Resources")));
         }
 
-        [Fact]
+        [SkippableFact]
         public void InterruptedRewrite_EmptyVersionDirectoryOverAShallowRoot_Converges()
         {
-            if (!IsMacOS) return;
+            Skip.IfNot(IsMacOS, "macOS host tools are required");
 
             var frameworks = MakeTempDir();
             var fw = CreateShallowFramework(frameworks, "Runtime");
@@ -354,10 +354,10 @@ namespace BindingsGeneration.Tests
             Assert.True(File.Exists(Path.Combine(fw, "Versions", "A", "Modules", "module.modulemap")));
         }
 
-        [Fact]
+        [SkippableFact]
         public void InterruptedRewrite_ExecutableMovedButNothingElse_Converges()
         {
-            if (!IsMacOS) return;
+            Skip.IfNot(IsMacOS, "macOS host tools are required");
 
             var frameworks = MakeTempDir();
             var fw = CreateShallowFramework(frameworks, "Runtime");
@@ -373,10 +373,10 @@ namespace BindingsGeneration.Tests
             Assert.True(File.Exists(Path.Combine(fw, "Versions", "A", "Modules", "module.modulemap")));
         }
 
-        [Fact]
+        [SkippableFact]
         public void InterruptedRewrite_RealExecutableLeftAtTheRootOfAVersionedTree_Converges()
         {
-            if (!IsMacOS) return;
+            Skip.IfNot(IsMacOS, "macOS host tools are required");
 
             var frameworks = MakeTempDir();
             var fw = CreateDeepFramework(frameworks, "Runtime");
@@ -395,10 +395,10 @@ namespace BindingsGeneration.Tests
             Assert.True(File.Exists(Path.Combine(fw, "Versions", "A", "Resources", "PrivacyInfo.xcprivacy")));
         }
 
-        [Fact]
+        [SkippableFact]
         public void OtherwiseValidDeepBundle_WithARealFileAtTheRoot_IsNotAcceptedAsIs()
         {
-            if (!IsMacOS) return;
+            Skip.IfNot(IsMacOS, "macOS host tools are required");
 
             var frameworks = MakeTempDir();
             var fw = CreateDeepFramework(frameworks, "Runtime");
@@ -413,10 +413,10 @@ namespace BindingsGeneration.Tests
                 File.ReadAllText(Path.Combine(fw, "Versions", "A", "Resources", "leftover.txt")));
         }
 
-        [Fact]
+        [SkippableFact]
         public void UnreadableInfoPlist_FallsBackToTheBundleNameRatherThanADiagnostic()
         {
-            if (!IsMacOS) return;
+            Skip.IfNot(IsMacOS, "macOS host tools are required");
 
             var frameworks = MakeTempDir();
             var fw = CreateShallowFramework(frameworks, "Runtime");
@@ -430,10 +430,10 @@ namespace BindingsGeneration.Tests
             AssertValidDeepBundle(fw, "Runtime");
         }
 
-        [Fact]
+        [SkippableFact]
         public void FlattenedTreeWhoseOnlyVersionIsCurrent_KeepsThePayload()
         {
-            if (!IsMacOS) return;
+            Skip.IfNot(IsMacOS, "macOS host tools are required");
 
             var frameworks = MakeTempDir();
             var fw = Path.Combine(frameworks, "Runtime.framework");
@@ -453,10 +453,10 @@ namespace BindingsGeneration.Tests
             Assert.Equal("payload", File.ReadAllText(Path.Combine(fw, "Resources", "asset.txt")));
         }
 
-        [Fact]
+        [SkippableFact]
         public void UnfamiliarBundleShape_IsLeftAlone()
         {
-            if (!IsMacOS) return;
+            Skip.IfNot(IsMacOS, "macOS host tools are required");
 
             var frameworks = MakeTempDir();
 
@@ -482,10 +482,10 @@ namespace BindingsGeneration.Tests
             Assert.Equal(before, Snapshot(frameworks));
         }
 
-        [Fact]
+        [SkippableFact]
         public void NestedFrameworks_AreRewrittenAlongWithTheirParent()
         {
-            if (!IsMacOS) return;
+            Skip.IfNot(IsMacOS, "macOS host tools are required");
 
             // An umbrella or vendor framework carrying frameworks of its own: the child is as
             // visible to a validator as the parent, and after the parent's rewrite it lives under
@@ -516,10 +516,10 @@ namespace BindingsGeneration.Tests
             Assert.DoesNotContain("no changes needed", stdout);
         }
 
-        [Fact]
+        [SkippableFact]
         public void NestedFrameworks_HonourTheExclusionList()
         {
-            if (!IsMacOS) return;
+            Skip.IfNot(IsMacOS, "macOS host tools are required");
 
             var frameworks = MakeTempDir();
             var parent = CreateShallowFramework(frameworks, "Vendor", withModules: false);
@@ -533,10 +533,10 @@ namespace BindingsGeneration.Tests
             Assert.Equal(keptBefore, Snapshot(keptAfter));
         }
 
-        [Fact]
+        [SkippableFact]
         public void MissingFrameworksDirectory_IsANoOpNotAFailure()
         {
-            if (!IsMacOS) return;
+            Skip.IfNot(IsMacOS, "macOS host tools are required");
 
             // An app that embeds nothing still runs the step; it must not fail the build.
             var (exit, _, _) = Deepen(Path.Combine(MakeTempDir(), "Frameworks"));

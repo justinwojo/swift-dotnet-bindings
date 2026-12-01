@@ -227,9 +227,8 @@ public partial class IdentifierAndInheritanceTests
         var projection = factory.Project(selfSpec, ctx);
 
         Assert.NotNull(projection);
-        // Should include type parameter, not bare name
-        Assert.Contains("TService", projection.PublicType);
-        Assert.Contains("ServiceEntry", projection.PublicType);
+        // The type parameter is appended to the fully qualified name, not the bare name.
+        Assert.Equal("Swift.DependencyContainer.ServiceEntry<TService>", projection.PublicType);
     }
 
     [Fact]

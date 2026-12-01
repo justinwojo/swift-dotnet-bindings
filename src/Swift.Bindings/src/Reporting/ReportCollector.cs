@@ -1027,6 +1027,27 @@ public static class ReportCollector
         }
     }
 
+    /// <summary>Records the members <see cref="SimulatorOnlyMembers"/> marked for the module.</summary>
+    public static void RecordSimulatorOnlyMembers(IEnumerable<SimulatorOnlyMember> members)
+    {
+        var session = Current;
+        if (session == null)
+            return;
+
+        lock (session.Sync)
+        {
+            foreach (var m in members)
+            {
+                session.Report.SimulatorOnlyMembers.Add(new SimulatorOnlyMemberItem
+                {
+                    Kind = m.Kind,
+                    Declaration = m.Declaration,
+                    Symbol = m.Symbol,
+                });
+            }
+        }
+    }
+
     public static void RecordThemeBridged(string className, string propertyName, string propertyType)
     {
         var session = Current;

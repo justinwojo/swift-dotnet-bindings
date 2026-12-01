@@ -124,7 +124,7 @@ public class ReductionCorpusLoudnessTests
         var staticFixture = Path.Combine(repoRoot,
             "BindingTests", "Fixtures", "StaticSwift", "StaticSwiftLib.xcframework",
             "ios-arm64-simulator", "Modules", "StaticSwiftLib.swiftmodule",
-            "arm64-apple-ios15.0-simulator.abi.json");
+            "arm64-apple-ios-simulator.abi.json");
         if (File.Exists(staticFixture))
             found.Add(staticFixture);
 

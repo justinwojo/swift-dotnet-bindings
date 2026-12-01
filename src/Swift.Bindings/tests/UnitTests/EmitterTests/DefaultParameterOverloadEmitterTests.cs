@@ -86,6 +86,23 @@ public class DefaultParameterOverloadEmitterTests
     }
 
     [Fact]
+    public void BuildOverloadDecl_KeepsTheSimulatorOnlyRefusal()
+    {
+        // A shorter overload of a member the device slice lacks reaches the same missing symbol,
+        // so it must refuse the call off the simulator exactly as the full-arity member does.
+        var method = CreateMethodWithArgs(
+            CreateArg("a", hasDefault: false),
+            CreateArg("b", hasDefault: true));
+        method.IsSimulatorOnly = true;
+
+        Assert.True(DefaultParameterOverloadEmitter.BuildOverloadDecl(method, trimCount: 1).IsSimulatorOnly);
+        Assert.True(DefaultParameterOverloadEmitter.BuildOverloadDeclDropping(method.MangledName, method, [1]).IsSimulatorOnly);
+        Assert.True(DefaultParameterOverloadEmitter.BuildGateReducedDecl(method, dropCount: 1).IsSimulatorOnly);
+        Assert.Contains(SimulatorOnlyMembers.Remark,
+            DefaultParameterOverloadEmitter.BuildOverloadDecl(method, trimCount: 1).Documentation!.Remarks);
+    }
+
+    [Fact]
     public void BuildOverloadDecl_PreservesOwnershipOnKeptParam()
     {
         // Regression: Ownership is an intrinsic, position-independent property of a parameter.

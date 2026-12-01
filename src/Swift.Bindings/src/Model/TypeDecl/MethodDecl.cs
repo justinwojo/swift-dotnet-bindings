@@ -87,6 +87,15 @@ namespace BindingsGeneration
         public bool IsSubscriptAccessor { get; set; } = false;
 
         /// <summary>
+        /// True when the library ships this member, or the property or subscript this accessor
+        /// belongs to, only in its simulator slice (<c>#if targetEnvironment(simulator)</c>). One
+        /// managed assembly serves both slices and the device wrapper has no symbol for it, so the C#
+        /// body refuses the call off the simulator with <see cref="System.PlatformNotSupportedException"/>
+        /// rather than reach a missing entry point. Set by <see cref="SimulatorOnlyMembers"/>.
+        /// </summary>
+        public bool IsSimulatorOnly { get; set; } = false;
+
+        /// <summary>
         /// For a property accessor, the reference ownership of the storage it reads or writes —
         /// the owning property's <c>weak</c>/<c>unowned</c> declaration, or
         /// <see cref="SwiftReferenceOwnership.Strong"/> for everything else.

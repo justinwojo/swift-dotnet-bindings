@@ -57,12 +57,18 @@ namespace BindingsGeneration
                     Directory.Delete(symbolgraphDir, true);
                 Directory.CreateDirectory(symbolgraphDir);
 
-                // 4. Run swift-symbolgraph-extract
+                // 4. Run swift-symbolgraph-extract. A bare-library slice (lib<Module>.a) keeps its
+                //    Modules/ at the slice root, where no -F finds it, so that directory goes on -I.
+                var sliceModulesDir = Path.Combine(resolution.FrameworkSearchPath, "Modules");
+                var moduleSearchFlag = Directory.Exists(Path.Combine(sliceModulesDir, $"{resolution.ModuleName}.swiftmodule"))
+                    ? $"-I \"{sliceModulesDir}\" "
+                    : "";
                 var args = $"swift-symbolgraph-extract " +
                            $"-module-name {resolution.ModuleName} " +
                            $"-target {targetTriple} " +
                            $"-sdk \"{sdkPath}\" " +
                            $"-F \"{resolution.FrameworkSearchPath}\" " +
+                           moduleSearchFlag +
                            $"-output-dir \"{symbolgraphDir}\" " +
                            $"-minimum-access-level public";
 

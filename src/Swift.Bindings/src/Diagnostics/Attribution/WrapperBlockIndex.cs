@@ -141,22 +141,6 @@ public sealed class WrapperBlockIndex
         return hits;
     }
 
-    // Scans forward from a block head to the line that closes it, honoring Swift string/comment
-    // rules via the shared structural scanner. Mirrors SwiftWrapperPostProcessor.FindBlockEnd: the
-    // first line whose running structural depth returns to zero after an open brace was seen ends
-    // the block. Returns the last line index when no matching close is found.
     private static int FindBlockEnd(IReadOnlyList<string> lines, int start)
-    {
-        int depth = 0;
-        bool sawOpen = false;
-        int blockCommentDepth = 0;
-        for (int j = start; j < lines.Count; j++)
-        {
-            depth += StructuralBraceScanner.NetLineDelta(lines[j], ref blockCommentDepth, ref sawOpen);
-            if (sawOpen && depth <= 0 && j > start)
-                return j;
-        }
-
-        return lines.Count - 1;
-    }
+        => StructuralBraceScanner.FindBlockEnd(lines, start);
 }

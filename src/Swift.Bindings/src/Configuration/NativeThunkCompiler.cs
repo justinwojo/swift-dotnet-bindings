@@ -164,7 +164,9 @@ namespace BindingsGeneration
             }
             if (!string.IsNullOrEmpty(originalModuleName))
             {
-                frameworkFlags += $"-framework {originalModuleName} ";
+                // A bare static archive is force-loaded by path below; ld cannot find it as a framework.
+                if (!SwiftWrapperCompiler.IsBareLibraryLinkedByPath(forceLoadBinaries))
+                    frameworkFlags += $"-framework {originalModuleName} ";
                 seenFrameworks.Add(originalModuleName);
             }
 

@@ -316,14 +316,14 @@ namespace BindingsGeneration.Tests
 
         private static bool IsMacOS => RuntimeInformation.IsOSPlatform(OSPlatform.OSX);
 
-        [Theory]
+        [SkippableTheory]
         [InlineData("ios-arm64",          new[] { "ios-arm64", "ios-arm64-simulator" })]
         [InlineData("tvos-arm64",         new[] { "tvos-arm64", "tvos-arm64-simulator" })]
         [InlineData("osx-arm64",          new[] { "macos-arm64" })]
         [InlineData("maccatalyst-arm64",  new[] { "ios-arm64-maccatalyst" })]
         public void Slice_FilteredCorrectlyPerRid(string rid, string[] expectedSliceIds)
         {
-            if (!IsMacOS) return; // ditto-only
+            Skip.IfNot(IsMacOS, "macOS host tools are required");
 
             var root = MakeTempDir();
             var src = _source.SevenSliceSource;
@@ -341,10 +341,10 @@ namespace BindingsGeneration.Tests
             Assert.NotNull(doc.SelectSingleNode("/plist/dict/key[text()='XCFrameworkFormatVersion']"));
         }
 
-        [Fact]
+        [SkippableFact]
         public void Slice_ZeroMatch_ThrowsSwiftBind050()
         {
-            if (!IsMacOS) return;
+            Skip.IfNot(IsMacOS, "macOS host tools are required");
 
             var root = MakeTempDir();
             // Build an xcframework with only watchOS slices — none of our 4 RIDs match.
@@ -361,10 +361,10 @@ namespace BindingsGeneration.Tests
             Assert.Contains("ios-arm64", ex.Message);
         }
 
-        [Fact]
+        [SkippableFact]
         public void Slice_FatMacOSSource_RetainedForBothOsxRids()
         {
-            if (!IsMacOS) return; // ditto-only
+            Skip.IfNot(IsMacOS, "macOS host tools are required");
 
             var root = MakeTempDir();
             // A typical desktop lib: one fat macOS slice carrying arm64 + x86_64.
@@ -383,10 +383,10 @@ namespace BindingsGeneration.Tests
             }
         }
 
-        [Fact]
+        [SkippableFact]
         public void Slice_OsxX64_ArmOnlyMacOSSource_ThrowsSwiftBind051()
         {
-            if (!IsMacOS) return;
+            Skip.IfNot(IsMacOS, "macOS host tools are required");
 
             var root = MakeTempDir();
             // macOS slice exists but carries ONLY arm64 — osx-x64 must fail loud, not fall back.
@@ -402,10 +402,10 @@ namespace BindingsGeneration.Tests
             Assert.Contains("x86_64", ex.Message);
         }
 
-        [Fact]
+        [SkippableFact]
         public void Slice_IdempotentOnAlreadySliced()
         {
-            if (!IsMacOS) return;
+            Skip.IfNot(IsMacOS, "macOS host tools are required");
 
             var root = MakeTempDir();
             // Pre-sliced source: only contains the slices ios-arm64 expects.
@@ -425,10 +425,12 @@ namespace BindingsGeneration.Tests
             Assert.Equal(new[] { "ios-arm64", "ios-arm64-simulator" }.OrderBy(s => s).ToList(), ListSliceDirs(dst));
         }
 
-        [Fact]
+        [SkippableFact]
         public void Slice_PreservesSymlinksAndExecBits()
         {
-            if (!OperatingSystem.IsMacOS()) return;
+            // A platform guard the CA1416 flow analysis reads, unlike Skip.IfNot.
+            if (!OperatingSystem.IsMacOS())
+                throw new SkipException("macOS host tools are required");
 
             var root = MakeTempDir();
             var src = CreateFakeXcframework(root);
@@ -456,10 +458,10 @@ namespace BindingsGeneration.Tests
             Assert.Equal("Versions/Current/Lib", new FileInfo(Path.Combine(dstFx, "Lib")).LinkTarget);
         }
 
-        [Fact]
+        [SkippableFact]
         public void Slice_BinaryPlistInput_ParsesViaPlutil()
         {
-            if (!IsMacOS) return;
+            Skip.IfNot(IsMacOS, "macOS host tools are required");
 
             var root = MakeTempDir();
             var src = CreateFakeXcframework(root);

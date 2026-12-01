@@ -103,6 +103,35 @@ namespace BindingsGeneration.Tests
             }
         }
 
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void Extract_SearchesASliceRootModulesDirectory_OnlyWhenTheModuleLivesThere(bool bareLibrarySlice)
+        {
+            // A bare-library slice (lib<Module>.a) keeps Modules/<Module>.swiftmodule at the slice root,
+            // where -F finds nothing; a framework slice keeps it inside the bundle.
+            var resolution = CreateResolution();
+            var modulesDir = Path.Combine(resolution.FrameworkSearchPath, "Modules");
+            if (bareLibrarySlice)
+                Directory.CreateDirectory(Path.Combine(modulesDir, "TestLib.swiftmodule"));
+            var output = Path.Combine(_outputDir, "symbolgraph");
+            var runner = new MockCommandRunner();
+            runner.SetResponse("--show-sdk-path", 0, "/path/to/sdk");
+            runner.SetResponse("plutil", 0, "{\"MinimumOSVersion\":\"15.0\"}");
+            runner.SetResponse("swift-symbolgraph-extract", 0, "");
+            var sideEffects = new SideEffectCommandRunner(runner, (_, args) =>
+            {
+                if (args.StartsWith("swift-symbolgraph-extract ", StringComparison.Ordinal))
+                    File.WriteAllText(Path.Combine(output, "TestLib.symbols.json"), "{}");
+            });
+
+            Assert.Equal(output, SymbolGraphExtractor.Extract(resolution, _outputDir, Logger, sideEffects));
+
+            var extract = Assert.Single(runner.Invocations,
+                call => call.Arguments.StartsWith("swift-symbolgraph-extract ", StringComparison.Ordinal));
+            Assert.Equal(bareLibrarySlice, extract.Arguments.Contains($"-I \"{modulesDir}\"", StringComparison.Ordinal));
+        }
+
         [Fact]
         public void Extract_CommandFails_ReturnsNull_LogsWarning()
         {

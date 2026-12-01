@@ -126,6 +126,9 @@ public sealed class GenerationSection
     /// </summary>
     public List<InferredOsFloorItem> InferredOsFloors { get; init; } = new();
 
+    /// <summary>The members the library ships only in its simulator slice, carried the same way.</summary>
+    public List<SimulatorOnlyMemberItem> SimulatorOnlyMembers { get; init; } = new();
+
     public BridgeSummary? BridgeSummary { get; init; }
 
     /// <summary>
@@ -228,6 +231,7 @@ public sealed class GenerationSection
         section.OverloadRenames.AddRange(report.OverloadRenames);
         section.CaseOnlyRenames.AddRange(report.CaseOnlyRenames);
         section.InferredOsFloors.AddRange(report.InferredOsFloors);
+        section.SimulatorOnlyMembers.AddRange(report.SimulatorOnlyMembers);
         section.UnsupportedCommentDrops.AddRange(report.UnsupportedCommentDrops);
         section.UnsupportedCommentDropDetails.AddRange(report.UnsupportedCommentDropDetails);
         section.ObjectDegradations.AddRange(report.ObjectDegradations);

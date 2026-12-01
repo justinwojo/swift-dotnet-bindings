@@ -15,11 +15,6 @@ public sealed record AssociatedTypeDecl
     public required string Name { get; set; }
 
     /// <summary>
-    /// The default type if specified, otherwise null.
-    /// </summary>
-    public TypeSpec? DefaultType { get; set; }
-
-    /// <summary>
     /// Constraints on the associated type (e.g., "where Element: Equatable").
     /// </summary>
     public List<string> Constraints { get; set; } = new();
