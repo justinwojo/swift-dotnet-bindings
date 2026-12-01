@@ -120,7 +120,7 @@ public class ProtocolExtensionConformerShapeTests : TestBase
         using var holder = new PextLevelClass(3);
         AssertEqual(6, holder.GetDoubledLevel(), "getter doubles the level");
         holder.SetDoubledLevel(10);
-        AssertEqual(5, holder.Level, "setter halves into the level");
+        AssertEqual(5, holder.PextLevel, "setter halves into the level");
         AssertEqual(10, holder.GetDoubledLevel(), "getter reads the new level");
     }
 
@@ -129,7 +129,7 @@ public class ProtocolExtensionConformerShapeTests : TestBase
         using var holder = new PextLevelStruct(3);
         AssertEqual(6, holder.GetDoubledLevel(), "getter doubles the level");
         holder.SetDoubledLevel(10);
-        AssertEqual(5, holder.Level, "setter's mutation reaches the C# value");
+        AssertEqual(5, holder.PextLevel, "setter's mutation reaches the C# value");
         AssertEqual(10, holder.GetDoubledLevel(), "getter reads the written-back level");
     }
 

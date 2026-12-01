@@ -122,25 +122,25 @@ extension PextStyle where Self == PextPlainStyle {
 
 /// A protocol with one stored-backed requirement and a settable extension property derived from it.
 public protocol PextLevelHolder {
-    var level: Int32 { get set }
+    var pextLevel: Int32 { get set }
 }
 
 extension PextLevelHolder {
-    /// Settable computed property: reading doubles `level`, writing halves into it.
+    /// Settable computed property: reading doubles `pextLevel`, writing halves into it.
     public var doubledLevel: Int32 {
-        get { level * 2 }
-        set { level = newValue / 2 }
+        get { pextLevel * 2 }
+        set { pextLevel = newValue / 2 }
     }
 }
 
 public final class PextLevelClass: PextLevelHolder {
-    public var level: Int32
-    public init(level: Int32) { self.level = level }
+    public var pextLevel: Int32
+    public init(pextLevel: Int32) { self.pextLevel = pextLevel }
 }
 
 public struct PextLevelStruct: PextLevelHolder {
-    public var level: Int32
-    public init(level: Int32) { self.level = level }
+    public var pextLevel: Int32
+    public init(pextLevel: Int32) { self.pextLevel = pextLevel }
 }
 
 /// A settable extension property whose conformer declares a read-only property of the same name:
