@@ -3132,6 +3132,23 @@ public sealed class ModuleEmissionContext
         return true;
     }
 
+    /// <summary>
+    /// The method holding a CSM-async signature key, and whether it has emitted it or only
+    /// reserved it. False when the key is unclaimed.
+    /// </summary>
+    public bool TryGetCsmAsyncSignatureHolder(string sigKey, out MethodDecl owner, out bool emitted)
+    {
+        if (_csmAsyncClaims.TryGetValue(sigKey, out var existing))
+        {
+            owner = existing.Owner;
+            emitted = existing.Emitted;
+            return true;
+        }
+        owner = null!;
+        emitted = false;
+        return false;
+    }
+
     // ==================== Metadata @_cdecl Wrapper ====================
 
     private readonly HashSet<string> _metadataWrapperSymbols = new();

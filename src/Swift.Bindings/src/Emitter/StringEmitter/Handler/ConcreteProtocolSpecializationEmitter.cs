@@ -48,6 +48,35 @@ public static partial class ConcreteProtocolSpecializationEmitter
     internal const string LeasedSafeHandleType = "global::System.Runtime.InteropServices.SafeHandle";
 
     /// <summary>
+    /// The C# signatures (<see cref="BuildCSharpSignatureKey"/>) one emitted C# type already holds,
+    /// each with the member that holds it, so a specialization that lands on a taken signature is
+    /// reported against its holder instead of disappearing.
+    /// </summary>
+    internal sealed class CsmSignatureClaims
+    {
+        private readonly Dictionary<string, string> _holders = new(StringComparer.Ordinal);
+
+        /// <summary>Records a signature a member outside this lane already declares.</summary>
+        public void Seed(string key, string holder) => _holders.TryAdd(key, holder);
+
+        /// <summary>
+        /// Claims <paramref name="key"/> for <paramref name="holder"/>. False, with the member that
+        /// holds it, when the signature is taken.
+        /// </summary>
+        public bool TryClaim(string key, string holder, out string existingHolder)
+        {
+            if (_holders.TryGetValue(key, out var held))
+            {
+                existingHolder = held;
+                return false;
+            }
+            _holders[key] = holder;
+            existingHolder = holder;
+            return true;
+        }
+    }
+
+    /// <summary>
     /// The projected C# signatures this lane has declared in one emitted C# type, shared by every
     /// specialized primary and every default-parameter overload built on one.
     ///
@@ -145,7 +174,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
         // Track emitted C# method signatures to prevent CS0111 duplicate member errors.
         // Sync path keeps its local dedup set; async path uses the shared
         // ModuleEmissionContext claim so it agrees with the Phase-4a predicate.
-        var emittedSignatures = new HashSet<string>(StringComparer.Ordinal);
+        var emittedSignatures = new CsmSignatureClaims();
         var overloadLedger = new CsmOverloadLedger();
 
         // Pre-seed with signatures of existing non-specialized methods on the type.
@@ -165,7 +194,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
             if (specializableMangledNames.Contains(existing.MangledName)) continue;
             var existingCsName = NameProvider.ToPascalCase(existing.Name);
             var existingSigKey = BuildCSharpSignatureKeyForNonGeneric(existingCsName, existing, typeDatabase);
-            emittedSignatures.Add(existingSigKey);
+            emittedSignatures.Seed(existingSigKey, SwiftOverloadCallPinning.Describe(existing));
         }
 
         foreach (var spec in specializableMethods)
@@ -393,7 +422,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
         string wrapperLibPath,
         ITypeDatabase typeDatabase,
         ModuleEmissionContext emissionContext,
-        HashSet<string> emittedSignatures,
+        CsmSignatureClaims emittedSignatures,
         CsmOverloadLedger overloadLedger,
         ILogger logger,
         bool isExtension = false,
@@ -495,19 +524,34 @@ public static partial class ConcreteProtocolSpecializationEmitter
         // later ones emit under label- or type-derived names; everything else keeps the Swift
         // name. The preflight already refused a member no name separates. Constructors are named the
         // same way through their factory family (ResolveCsmConstructorFactoryName).
+        // A conformer the kept parameters cannot show (the generic appears only in the result or in
+        // a defaulted metatype) names the member instead, see HiddenConformerNameSuffix.
         var csmNameInput = isConstructor
             ? method.Name
             : ResolveCsmMethodNameInput(method, parentTypeDecl, pairing, typeDatabase) ?? method.Name;
+        var hiddenConformerSuffix = isConstructor ? "" : HiddenConformerNameSuffix(method, pairing, typeDatabase);
+        var naturalCsMethodName = NameProvider.ToPascalCase(csmNameInput);
+        if (hiddenConformerSuffix.Length > 0)
+            csmNameInput = naturalCsMethodName + hiddenConformerSuffix;
         var csMethodName = isConstructor
             ? ResolveCsmConstructorFactoryName(method, parentTypeDecl, pairing, typeDatabase) ?? BuildFactoryConstructorName(pairing)
             : NameProvider.ToPascalCase(csmNameInput);
         var sigKey = BuildCSharpSignatureKey(csMethodName, method, pairing, typeDatabase);
-        if (!emittedSignatures.Add(sigKey))
+        if (!emittedSignatures.TryClaim(sigKey, DescribeCsmSpecialization(method, pairing), out var signatureHolder))
         {
-            logger.LogDebug(
-                "ConcreteSpecializationEmitter: Skipping {Method} for {Pairing} — duplicate C# signature: {Sig}.",
-                method.Name, safeConformerName, sigKey);
+            RecordDuplicateSpecializationSignature(
+                method, parentTypeDecl, pairing, surfaceOwner,
+                FormatSignatureKey(sigKey), signatureHolder, logger);
             return false;
+        }
+        if (hiddenConformerSuffix.Length > 0)
+        {
+            ReportCollector.RecordOverloadRenamed(
+                parentTypeDecl.Name,
+                DescribeCsmSpecialization(method, pairing),
+                naturalCsMethodName,
+                csMethodName,
+                nameof(OverloadNameOutcome.TypeDerived));
         }
         if (isConstructor && !string.Equals(csMethodName, BuildFactoryConstructorName(pairing), StringComparison.Ordinal))
         {
@@ -4107,6 +4151,92 @@ public static partial class ConcreteProtocolSpecializationEmitter
         return string.Join("|", parts);
     }
 
+    /// <summary>
+    /// The name suffix of a specialization whose C# parameters cannot tell its conformer: one
+    /// readable token (<see cref="BuildReadableFactoryTypeToken"/>, the <c>From…</c> factory spelling)
+    /// for each method-own conformer that no parameter the caller passes mentions, in pairing order.
+    /// Empty when every method-own conformer shows in a parameter.
+    /// <para>
+    /// <c>decode&lt;T: Cell&gt;(_ type: T.Type = T.self, atIndex: Int) -&gt; T</c> leaves its
+    /// defaulted metatype out, so every specialization would project to <c>Decode(nint)</c>, and C#
+    /// cannot overload on the result. Each is named by its conformer instead
+    /// (<c>DecodeTestLibTimestamp</c>, <c>DecodeTestLibFlag</c>). The suffix applies even when the
+    /// module declares one conformer, so a conformer a later version adds never renames or retargets
+    /// the member an existing one already has. A parent generic needs none: its conformer closes the
+    /// receiver. The token keeps the namespace for the same reason: two modules' <c>Flag</c> types
+    /// never contend for one name.
+    /// </para>
+    /// </summary>
+    internal static string HiddenConformerNameSuffix(
+        MethodDecl method,
+        IReadOnlyList<(ConcreteSpecializationEngine.SpecializableParam Param, ConcreteSpecializationEngine.ConcreteConformer Conformer)> pairing,
+        ITypeDatabase typeDatabase)
+    {
+        if (method.IsConstructor || method.IsExtensionPropertyGetter)
+            return string.Empty;
+
+        var declaredNames = DeclaredGenericNames(pairing, method);
+        var suffix = new System.Text.StringBuilder();
+        foreach (var (param, conformer) in pairing)
+        {
+            if (param.IsParentGeneric)
+                continue;
+            var name = param.GenericParam.TypeName;
+            var alternate = GetAlternateDepthName(name, declaredNames);
+            var shown = method.CSSignature.Skip(1).Any(arg =>
+                !arg.SwiftTypeSpec.IsEmptyTuple
+                && !DefaultParameterOverloadEmitter.IsDebugParameter(arg)
+                && !arg.HasDefaultArg
+                && (ContainsGenericParam(arg.SwiftTypeSpec, name)
+                    || (alternate != name && ContainsGenericParam(arg.SwiftTypeSpec, alternate))));
+            if (!shown)
+                suffix.Append(BuildReadableFactoryTypeToken(ResolveConformerCSharpTypeRef(conformer, typeDatabase)));
+        }
+        return suffix.ToString();
+    }
+
+    /// <summary>
+    /// A specialization as the binding report names it: the Swift declaration and the conformer
+    /// each generic parameter closes over.
+    /// </summary>
+    internal static string DescribeCsmSpecialization(
+        MethodDecl method,
+        IEnumerable<(ConcreteSpecializationEngine.SpecializableParam Param, ConcreteSpecializationEngine.ConcreteConformer Conformer)> pairing)
+        => $"{SwiftOverloadCallPinning.Describe(method)} [" +
+           string.Join(", ", pairing.Select(p => $"{p.Param.GenericParam.SugaredTypeName} = {p.Conformer.SwiftQualifiedName}")) + "]";
+
+    /// <summary><c>Name|T1|T2</c> (<see cref="BuildCSharpSignatureKey"/>) as <c>Name(T1, T2)</c>.</summary>
+    private static string FormatSignatureKey(string key)
+    {
+        var parts = key.Split('|');
+        return parts[0] + "(" + string.Join(", ", parts.Skip(1)) + ")";
+    }
+
+    /// <summary>
+    /// Reports a specialization withheld because the C# signature it would declare is already
+    /// held. Keyed on the specialization, as every other refused pairing is, so the member a
+    /// consumer would otherwise have had carries a row instead of disappearing.
+    /// </summary>
+    private static void RecordDuplicateSpecializationSignature(
+        MethodDecl method,
+        TypeDecl parentTypeDecl,
+        IReadOnlyList<(ConcreteSpecializationEngine.SpecializableParam Param, ConcreteSpecializationEngine.ConcreteConformer Conformer)> pairing,
+        DeclId? surfaceOwner,
+        string csSignature,
+        string holder,
+        ILogger logger)
+    {
+        var specialization = DescribeCsmSpecialization(method, pairing);
+        logger.LogInformation(
+            "Withholding the concrete specialization {Specialization} of '{Type}': its C# signature {Signature} is already claimed by {Holder}.",
+            specialization, parentTypeDecl.Name, csSignature, holder);
+        ReportCollector.RecordMemberSkipped(
+            surfaceOwner ?? DeclIdFactory.ForSpecialization(DeclIdFactory.ForMethod(method), SpecializationKey(pairing)),
+            parentTypeDecl,
+            SkipReason.DuplicateSignature,
+            $"The specialization {specialization} would declare {csSignature}, which {holder} already claims.");
+    }
+
     private static string BuildCSharpSignatureKey(
         string methodName,
         MethodDecl method,
@@ -4441,7 +4571,8 @@ public static partial class ConcreteProtocolSpecializationEmitter
     /// the factory name flows through <see cref="BuildCSharpSignatureKey"/> (name + emitted param
     /// types = C#'s own overload identity), so two conformers whose tokens collide either differ in
     /// parameters (valid overload) or are a genuine duplicate signature that the emittedSignatures
-    /// dedup collapses — a token collision can never emit CS0111.
+    /// claim withholds with a skip row — a token collision can never emit CS0111. The same token
+    /// names a specialization whose conformer no parameter shows (<see cref="HiddenConformerNameSuffix"/>).
     /// </para>
     /// </summary>
     internal static string BuildReadableFactoryTypeToken(string csharpType)
@@ -4786,7 +4917,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
             csWriter.WriteLine("{");
             csWriter.Indent++;
 
-            var emittedSignatures = new HashSet<string>(StringComparer.Ordinal);
+            var emittedSignatures = new CsmSignatureClaims();
             var overloadLedger = new CsmOverloadLedger();
 
             foreach (var spec in parentGenericSpecs)

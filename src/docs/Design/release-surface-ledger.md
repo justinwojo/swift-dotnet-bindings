@@ -267,6 +267,25 @@ The skip-surface baseline gains three markers, all from these fixtures: the two 
 property a frozen struct needs and the binding does not expose. The refused `CaseFamilyFrozenLink`
 readers are recorded in the skip report only, like every refused enum payload reader.
 
+### Specializations told apart only by their result
+
+A generic method whose type parameter appears only in its result or in a defaulted metatype
+argument (`decode<T: P>(_ type: T.Type = T.self, atIndex:) -> T`) binds as one closed member per
+conformer, and C# cannot overload those on the result. Each such member is now named by its
+conformer, the same token the `From…` factories use (`DecodeSwiftBindingsTestLibVendedFlag(nint)`),
+including when only one conformer exists. A specialization whose parameters name the conformer keeps
+the Swift name. If a conformer name is still taken by another member, that specialization is
+withheld with a `DuplicateSignature` report row; before, all but the first specialization
+disappeared without one.
+
+| Member | Change | Engines affected | Disposition |
+|---|---|---|---|
+| `VendedRow.Decode(nint)` | Became `DecodeSwiftBindingsTestLibVendedTimestamp(nint)`, and the `VendedFlag` specialization it hid is bound as `DecodeSwiftBindingsTestLibVendedFlag(nint)` | none | intended (never shipped: the fixture was added after `sdk-v11.0.0`) |
+
+The fixture `Generics/ResultOnlySpecializations.swift` adds `SheetColumnReader.Read…` for a struct,
+a class and a payload-enum conformer; they are additions. No other BindingTests member moved. The
+Apple framework bindings were not regenerated for this change, so they are not measured here.
+
 ## SwiftBindings.Runtime
 
 `nuke pack --version 0.21.0-dev` diffs the Runtime against `SwiftBindings.Runtime 0.20.2` from

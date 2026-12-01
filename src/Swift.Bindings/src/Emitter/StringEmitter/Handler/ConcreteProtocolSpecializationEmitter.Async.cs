@@ -49,11 +49,14 @@ public static partial class ConcreteProtocolSpecializationEmitter
         // promotes the predicate's reservation to Emitted; a second pairing of the
         // same method that collapses to the same sigKey fails here, preventing CS0111
         // duplicate-member emissions without breaking predicate idempotence.
+        // A pairing the claim turns away is withheld with a skip row, never silently.
+        var nameInput = AsyncNameInput(originalMethod, pairing, typeDatabase);
         if (!emissionContext.TryCommitCsmAsyncSignature(sigKey, originalMethod))
         {
-            logger.LogDebug(
-                "CSM-async: Skipping {Method} for {Conformer} — signature key {Sig} already emitted or claimed by another method.",
-                originalMethod.Name, conformer.SwiftQualifiedName, sigKey);
+            RecordDuplicateSpecializationSignature(
+                originalMethod, parentTypeDecl, pairing, surfaceOwner,
+                $"{nameInput ?? NameProvider.ToPascalCase(originalMethod.Name)}Async (async signature {sigKey})",
+                DescribeAsyncSignatureHolder(emissionContext, sigKey, originalMethod), logger);
             return false;
         }
 
@@ -70,6 +73,17 @@ public static partial class ConcreteProtocolSpecializationEmitter
 
         var env = new MethodEnvironment(synthesized, typeDatabase);
         env.EmissionContext = emissionContext;
+        if (nameInput != null)
+        {
+            var naturalName = env.CSharpMethodName;
+            env.DisambiguatedNameInput = nameInput;
+            ReportCollector.RecordOverloadRenamed(
+                parentTypeDecl.Name,
+                DescribeCsmSpecialization(originalMethod, pairing),
+                naturalName,
+                env.CSharpMethodName,
+                nameof(OverloadNameOutcome.TypeDerived));
+        }
 
         csWriter.WriteLine();
         var wrapperEmitter = new WrapperEmitter(env, signatureHandler, null, emissionContext);
@@ -105,8 +119,8 @@ public static partial class ConcreteProtocolSpecializationEmitter
         // mappable defaults join the primary's own key in the type's ledger, and the trims run
         // once every primary of the type is reserved, so a trim cannot re-declare another
         // pairing's primary either.
-        overloadLedger.ReservePrimary(synthesized, typeDatabase, nameOverride: null);
-        overloadLedger.Keys.UnionWith(BuildMappableSuffixShadowKeys(synthesized, typeDatabase));
+        overloadLedger.ReservePrimary(synthesized, typeDatabase, nameOverride: nameInput);
+        overloadLedger.Keys.UnionWith(BuildMappableSuffixShadowKeys(synthesized, typeDatabase, nameInput));
         env.EmittedProjectedSignatures = overloadLedger.Keys;
         env.ReservedOverloadShapes = overloadLedger.Shapes;
 
@@ -226,7 +240,8 @@ public static partial class ConcreteProtocolSpecializationEmitter
             return false;
         }
 
-        var csMethodName = NameProvider.ToPascalCase(originalMethod.Name);
+        // A conformer no parameter shows names the member, as on the sync lane.
+        var csMethodName = AsyncNameInput(originalMethod, pairing, typeDatabase) ?? NameProvider.ToPascalCase(originalMethod.Name);
         sigKey = BuildAsyncSignatureKey(csMethodName, substitutedSignature, typeDatabase);
 
         return true;
@@ -575,7 +590,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
     /// new public surface and must still emit.
     /// </summary>
     private static HashSet<string> BuildMappableSuffixShadowKeys(
-        MethodDecl synthesized, ITypeDatabase typeDatabase)
+        MethodDecl synthesized, ITypeDatabase typeDatabase, string? nameOverride)
     {
         var keys = new HashSet<string>(StringComparer.Ordinal);
         var args = synthesized.CSSignature.Skip(1).ToList();
@@ -598,9 +613,37 @@ public static partial class ConcreteProtocolSpecializationEmitter
 
             suffixLen++;
             var trimDecl = DefaultParameterOverloadEmitter.BuildOverloadDecl(synthesized, suffixLen);
-            keys.Add(DefaultParameterOverloadEmitter.GetProjectedOverloadKey(trimDecl, typeDatabase));
+            keys.Add(DefaultParameterOverloadEmitter.GetProjectedOverloadKey(trimDecl, typeDatabase, nameOverride: nameOverride));
         }
         return keys;
+    }
+
+    /// <summary>
+    /// The name input of an async specialization whose conformer no parameter shows
+    /// (<see cref="HiddenConformerNameSuffix"/>), or null when its parameters tell it apart. One
+    /// function for the plan's signature key and the emitted name, so the two cannot disagree.
+    /// </summary>
+    private static string? AsyncNameInput(
+        MethodDecl originalMethod,
+        IReadOnlyList<(ConcreteSpecializationEngine.SpecializableParam Param, ConcreteSpecializationEngine.ConcreteConformer Conformer)> pairing,
+        ITypeDatabase typeDatabase)
+    {
+        var suffix = HiddenConformerNameSuffix(originalMethod, pairing, typeDatabase);
+        return suffix.Length == 0 ? null : NameProvider.ToPascalCase(originalMethod.Name) + suffix;
+    }
+
+    /// <summary>
+    /// The holder of a taken async signature key, as a duplicate-signature row names it: the
+    /// specialized method that emitted it, or the one whose eligibility check reserved it.
+    /// </summary>
+    private static string DescribeAsyncSignatureHolder(
+        ModuleEmissionContext emissionContext, string sigKey, MethodDecl claimant)
+    {
+        if (!emissionContext.TryGetCsmAsyncSignatureHolder(sigKey, out var owner, out var emitted))
+            return "another concrete specialization";
+        var which = ReferenceEquals(owner, claimant) ? "another specialization" : "a specialization";
+        var description = $"{which} of {SwiftOverloadCallPinning.Describe(owner)}";
+        return emitted ? description : $"{description} (reserved by its eligibility check)";
     }
 
     // ─── Signature key ──────────────────────────────────────────────────

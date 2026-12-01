@@ -19,7 +19,8 @@ import Foundation
 // call and every specialization was refused as ambiguous, even for conformers the fast path can
 // never apply to (Int, Double, String, VendedTimestamp). `VendedFlag` conforms to both protocols,
 // so for it the general overload genuinely loses to the fast path and its specialization stays
-// refused.
+// refused; the fast path's own `VendedFlag` specialization binds. With the metatype left out the
+// specializations differ only in their result, so each is named by its conformer.
 
 /// A column value, the way a database hands it out: null, an integer, a real or a text.
 public struct VendedCell {

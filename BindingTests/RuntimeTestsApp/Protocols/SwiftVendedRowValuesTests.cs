@@ -21,10 +21,11 @@ namespace RuntimeTestsApp.Protocols;
 /// specialization leaves it out, the call reached the <c>VendedCellConvertible &amp;
 /// VendedFastDecodable</c> twin as well, and every specialization was refused. The general decoder
 /// now spells the bound type (<c>VendedTimestamp.self</c>), which the twin cannot take. The general
-/// decoder's <c>VendedFlag</c> specialization stays refused: Swift calls the fast path for it. The
-/// fast path's own <c>VendedFlag</c> specialization projects to the same C# signature as the
-/// <c>VendedTimestamp</c> one (<c>Decode(nint)</c>, differing only in its result), so the emitter
-/// keeps the first; the planner's twin ranking is covered by unit tests.</para>
+/// decoder's <c>VendedFlag</c> specialization stays refused: Swift calls the fast path for it, and
+/// the fast path's own <c>VendedFlag</c> specialization binds. With the metatype left out the two
+/// specializations differ only in their result, so each is named by its conformer
+/// (<c>DecodeSwiftBindingsTestLibVendedTimestamp</c>, <c>DecodeSwiftBindingsTestLibVendedFlag</c>)
+/// rather than one of them taking <c>Decode(nint)</c> and the other disappearing.</para>
 /// </summary>
 public class SwiftVendedRowValuesTests : TestBase
 {
@@ -120,8 +121,22 @@ public class SwiftVendedRowValuesTests : TestBase
     {
         // Pinned with `VendedTimestamp.self`: the fast twin cannot take it.
         using var row = new VendedRow();
-        using var created = row.Decode((nint)3);
+        using var created = row.DecodeSwiftBindingsTestLibVendedTimestamp((nint)3);
         AssertEqual(1_700_000_000.5, created.SecondsSince1970, "decode(atIndex: 3) as VendedTimestamp");
+    }
+
+    public void TestFastDecodeSpecializationForTheFlag()
+    {
+        // The fast twin's specialization: same C# parameters as the timestamp one, its own name.
+        using var row = new VendedRow();
+        using var enabled = row.DecodeSwiftBindingsTestLibVendedFlag((nint)4);
+        AssertTrue(enabled.IsOn, "decode(atIndex: 4) as VendedFlag");
+        AssertEqual("flag", enabled.VendedKind, "the flag reads back through its own witness");
+
+        // A real column tells the two decoders apart: the general one throws typeMismatch, the fast
+        // one Swift picks for a VendedFlag reads it as off.
+        using var fromReal = row.DecodeSwiftBindingsTestLibVendedFlag((nint)3);
+        AssertTrue(!fromReal.IsOn, "decode(atIndex: 3) as VendedFlag runs the fast decoder");
     }
 
     public void TestDecodeSpecializationPropagatesSwiftErrors()
@@ -134,7 +149,7 @@ public class SwiftVendedRowValuesTests : TestBase
         {
             try
             {
-                row.Decode(index).Dispose();
+                row.DecodeSwiftBindingsTestLibVendedTimestamp(index).Dispose();
                 AssertTrue(false, $"{what} should throw");
             }
             catch (SwiftException<VendedRowError> ex)

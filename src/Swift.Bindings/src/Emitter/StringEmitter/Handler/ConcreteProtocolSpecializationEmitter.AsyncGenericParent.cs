@@ -171,7 +171,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
         string wrapperLibPath,
         ITypeDatabase typeDatabase,
         ModuleEmissionContext emissionContext,
-        HashSet<string> emittedSignatures,
+        CsmSignatureClaims emittedSignatures,
         ILogger logger,
         DeclId? surfaceOwner = null,
         string? extensionClassName = null)
@@ -230,15 +230,16 @@ public static partial class ConcreteProtocolSpecializationEmitter
         // admitted parameter is Utf8Slice → `string`, so the list is `string` repeated
         // once per user parameter (arity is the discriminator across `string`-only
         // overloads; the spelled types keep it forward-correct if the admitted-param
-        // universe ever widens).
+        // universe ever widens). A taken signature withholds the overload with a skip row, never
+        // silently.
         var csMethodName = NameProvider.ToPascalCase(method.Name) + "Async";
         var paramSig = string.Join(",", method.CSSignature.Skip(1).Select(_ => "string"));
         var sigKey = $"async|{csMethodName}|{paramSig}";
-        if (!emittedSignatures.Add(sigKey))
+        if (!emittedSignatures.TryClaim(sigKey, DescribeCsmSpecialization(method, pairing), out var signatureHolder))
         {
-            logger.LogDebug(
-                "CSM-async (parent-only): Skipping {Method} for {Pairing} — duplicate C# signature.",
-                method.Name, safeConformerName);
+            RecordDuplicateSpecializationSignature(
+                method, parentTypeDecl, pairing, surfaceOwner,
+                $"{csMethodName}({paramSig.Replace(",", ", ")})", signatureHolder, logger);
             return false;
         }
 
