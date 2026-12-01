@@ -251,6 +251,9 @@
          wrapper, so the list and the reused-regen diagnosis are worth pinning without an Apple build. -->
     <Compile Include="../../../../build/Models/LaneNativeSlices.cs" Link="Models/LaneNativeSlices.cs" />
     <Compile Include="../../../../build/Models/DeviceRuntimeFlavorGate.cs" Link="Models/DeviceRuntimeFlavorGate.cs" />
+    <!-- The mono-crossinit console verdict: whole-value check lines plus the initializer's ordering,
+         whose red arms a correct runtime never produces on its own. -->
+    <Compile Include="../../../../build/Models/MonoCrossInitVerdict.cs" Link="Models/MonoCrossInitVerdict.cs" />
     <!-- Link-compile the platform-label ⇒ baseline-key mapping. It is the single point at which a
          runtime-test lane becomes graded: an unmapped label makes CompareRuntimeBaseline return
          early ("skipping comparison"), which is a silent pass rather than a failure. That fail-open

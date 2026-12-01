@@ -78,7 +78,8 @@ partial class Build
             "direct" => "d",
             "bridge" => "b",
             "forceload" => "f",
-            _ => throw new ArgumentOutOfRangeException(nameof(leg), leg, "Expected pack, direct, bridge or forceload.")
+            "crossinit" => "x",
+            _ => throw new ArgumentOutOfRangeException(nameof(leg), leg, "Expected pack, direct, bridge, forceload or crossinit.")
         };
         int laneCode = (lane.IsNet11 ? 4 : 0)
             + (lane.Configuration == "Release" ? 2 : 0)

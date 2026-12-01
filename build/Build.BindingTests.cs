@@ -1469,9 +1469,9 @@ partial class Build
             // gate, while each opt-in leg builds + consumes/publishes a real app and returns early.
             // The --compile-only early return below would otherwise silently swallow the requested
             // leg. Fail loud rather than skip it.
-            if ((MixedPack || MixedDirect || AppstoreHygiene || PartialSuccessKitchen || ApplePackageConsumer || InterpIdentity || BridgeConsumer || MultiToolchainPackage || StaticDependencyForceLoad) && CompileOnly)
+            if ((MixedPack || MixedDirect || AppstoreHygiene || PartialSuccessKitchen || ApplePackageConsumer || InterpIdentity || BridgeConsumer || MultiToolchainPackage || StaticDependencyForceLoad || MonoCrossInit) && CompileOnly)
                 throw new Exception(
-                    "--mixed-pack/--mixed-direct/--appstore-hygiene/--partial-success-kitchen/--apple-package-consumer/--interp-identity/--bridge-consumer/--multi-toolchain-package/--static-dependency-force-load and --compile-only cannot be "
+                    "--mixed-pack/--mixed-direct/--appstore-hygiene/--partial-success-kitchen/--apple-package-consumer/--interp-identity/--bridge-consumer/--multi-toolchain-package/--static-dependency-force-load/--mono-crossinit and --compile-only cannot be "
                     + "combined: --compile-only is the whole-test-lib compile-check gate, while each opt-in leg builds and "
                     + "asserts its own focused fixture and returns early. Pass exactly one.");
 
@@ -1480,9 +1480,9 @@ partial class Build
             // --appstore-hygiene: a device IPA's TN2435 App Store hygiene) and each is a focused,
             // exclusive run that returns early. Combining them would silently run only the first.
             // Fail loud rather than skip one.
-            if (new[] { MixedPack, MixedDirect, AppstoreHygiene, PartialSuccessKitchen, ApplePackageConsumer, ActivityKitPushToken, InterpIdentity, BridgeConsumer, MultiToolchainPackage, StaticDependencyForceLoad }.Count(x => x) > 1)
+            if (new[] { MixedPack, MixedDirect, AppstoreHygiene, PartialSuccessKitchen, ApplePackageConsumer, ActivityKitPushToken, InterpIdentity, BridgeConsumer, MultiToolchainPackage, StaticDependencyForceLoad, MonoCrossInit }.Count(x => x) > 1)
                 throw new Exception(
-                    "--mixed-pack, --mixed-direct, --appstore-hygiene, --partial-success-kitchen, --apple-package-consumer, --activitykit-push-token, --interp-identity, --bridge-consumer, --multi-toolchain-package, and --static-dependency-force-load "
+                    "--mixed-pack, --mixed-direct, --appstore-hygiene, --partial-success-kitchen, --apple-package-consumer, --activitykit-push-token, --interp-identity, --bridge-consumer, --multi-toolchain-package, --static-dependency-force-load, and --mono-crossinit "
                     + "cannot be combined: each requires its own focused execution path. Pass exactly one.");
 
             // --partial-success-kitchen: the opt-in host-only product gate. Builds the tiny
@@ -1791,6 +1791,26 @@ partial class Build
                 return;
             }
 
+            // --mono-crossinit: the opt-in Mono gate for a binding's module initializer that another
+            // assembly never triggers. Binds a one-enum module, packs it, and runs a separate app
+            // assembly that uses the enum only as a type argument on the iOS Simulator (the default),
+            // Mac Catalyst and/or a phone under Mono full-AOT. The case is Mono's, so it refuses the
+            // .NET 11 lanes and a NativeAOT device.
+            if (MonoCrossInit)
+            {
+                if (RuntimeLane.IsNet11)
+                    throw new Exception("--mono-crossinit gates the .NET 10 Mono runtimes; the .NET 11 lanes run CoreCLR.");
+                if (Macos || MacosX64 || CatalystX64 || Tvos)
+                    throw new Exception("--mono-crossinit runs on the iOS Simulator, Mac Catalyst (--catalyst) and a phone under Mono full-AOT (--device --mono-aot); " +
+                        "it cannot be combined with --macos, --macos-x64, --catalyst-x64 or --tvos.");
+                if (Device && !MonoAot)
+                    throw new Exception("--mono-crossinit gates Mono; on a phone that is Mono full-AOT, so pass --device with --mono-aot.");
+                if (AbiGrid)
+                    throw new Exception("--mono-crossinit grades its own consumer app, not the ABI grid; run --abi-grid on its own.");
+                RunMonoCrossInitLeg(sim: Sim || (!Device && !Catalyst), catalyst: Catalyst, device: Device);
+                return;
+            }
+
             // --appstore-hygiene: the opt-in App Store TN2435-hygiene gate (issue #42). Packs the
             // Runtime, publishes a device IPA through a single-PackageReference consumer, and asserts
             // the runtime embeds as a signed SwiftBindingsRuntime.framework (not a loose dylib), the
@@ -1853,7 +1873,7 @@ partial class Build
     {
         if (SkipBuild)
             return "and --skip-build contradict each other: run --build-only first, then --skip-build.";
-        if (CompileOnly || MixedPack || MixedDirect || AppstoreHygiene || PartialSuccessKitchen || ApplePackageConsumer || BridgeConsumer || MultiToolchainPackage || StaticDependencyForceLoad)
+        if (CompileOnly || MixedPack || MixedDirect || AppstoreHygiene || PartialSuccessKitchen || ApplePackageConsumer || BridgeConsumer || MultiToolchainPackage || StaticDependencyForceLoad || MonoCrossInit)
             return "builds the iOS or tvOS Simulator RuntimeTestsApp; it cannot be combined with --compile-only or an opt-in focused leg.";
         if (Device || Macos || MacosX64 || Catalyst || CatalystX64)
             return "builds the iOS and tvOS Simulator apps only; drop the other platform flags.";

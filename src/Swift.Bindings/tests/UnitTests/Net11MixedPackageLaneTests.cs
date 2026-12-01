@@ -122,7 +122,7 @@ public class Net11MixedPackageLaneTests
     public void MixedAppleVersionsAreCompactAndUniqueAcrossSupportedLegsAndLanes()
     {
         var versions = new HashSet<string>();
-        foreach (var leg in new[] { "pack", "direct" })
+        foreach (var leg in new[] { "pack", "direct", "bridge", "forceload", "crossinit" })
         foreach (var framework in new[] { "net10.0", "net11.0" })
         foreach (var configuration in framework == "net11.0" ? new[] { "Debug", "Release" } : new[] { "Debug" })
         foreach (bool coreClr in framework == "net11.0" ? new[] { false, true } : new[] { false })
