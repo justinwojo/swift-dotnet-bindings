@@ -938,6 +938,11 @@ public static partial class ConcreteProtocolSpecializationEmitter
             typeDatabase,
             concreteArgType: arg => TryMatchGenericParam(arg.SwiftTypeSpec, pairing, method, out _, out var conformer)
                 ? PassedConformerSwiftType(conformer!, typeDatabase)
+                : null,
+            // The type each pairing generic is bound to, as the wrapper spells it (an omitted
+            // `T.Type` parameter can then be pinned with `C.self`).
+            boundGenericType: name => TryMatchGenericParam(new NamedTypeSpec(name), pairing, method, out _, out var bound)
+                ? bound!.SwiftLiteral ?? bound.SwiftQualifiedName
                 : null);
 
     /// <summary>

@@ -994,6 +994,255 @@ public class SwiftOverloadCallPinningTests
         Assert.True(plan.IsRefused);
     }
 
+    // ─── Row decoders: `decode<T: Cell>(_: T.Type = T.self, atIndex:)` beside a `Cell & Fast` twin ──
+
+    [Fact]
+    public void RowDecoder_RivalTheBoundTypeCannotSatisfy_IsPinnedWithTheTypesSelf()
+    {
+        // The specialization omits `T.Type = T.self`, so the call `decode(atIndex:)` reaches the
+        // `Cell & Fast` twin too. Spelling the bound type (`Timestamp.self`) binds the twin's T to
+        // it, and Timestamp's own module, which also declares Fast, lists no conformance reaching
+        // Fast.
+        var (general, _) = RowDecoders();
+
+        var plan = SwiftOverloadCallPinning.Plan(
+            general, arg => arg.HasDefaultArg, RowDatabase(), boundGenericType: Bind("TestLib.Timestamp"));
+
+        Assert.False(plan.IsRefused, $"refused for {plan.WinningSibling}");
+        Assert.Equal("TestLib.Timestamp.self", plan.PinFor(general.CSSignature[1]));
+    }
+
+    [Fact]
+    public void RowDecoder_BoundTypeSatisfiesTheMoreConstrainedTwin_StaysRefused()
+    {
+        // Flag conforms to both protocols, so Swift takes the `Cell & Fast` twin for the general
+        // decoder's call, spelled out or not.
+        var (general, _) = RowDecoders();
+
+        var plan = SwiftOverloadCallPinning.Plan(
+            general, arg => arg.HasDefaultArg, RowDatabase(), boundGenericType: Bind("TestLib.Flag"));
+
+        Assert.True(plan.IsRefused);
+        Assert.Equal("decode(_:atIndex:)", plan.WinningSibling);
+    }
+
+    [Fact]
+    public void RowDecoder_MoreConstrainedTwin_WinsWithoutAPin()
+    {
+        // The fast decoder repeats the general one parameter for parameter and adds a requirement,
+        // so Swift ranks it first for every call both accept.
+        var (_, fast) = RowDecoders();
+
+        var plan = SwiftOverloadCallPinning.Plan(
+            fast, arg => arg.HasDefaultArg, RowDatabase(), boundGenericType: Bind("TestLib.Flag"));
+
+        Assert.False(plan.IsRefused, $"refused for {plan.WinningSibling}");
+        Assert.Equal(0, plan.PinCount);
+    }
+
+    [Fact]
+    public void RowDecoder_UnboundTypeParameter_StaysRefused()
+    {
+        // Without the binding nothing can be spelled and nothing says which T the call means.
+        var (general, _) = RowDecoders();
+
+        var plan = SwiftOverloadCallPinning.Plan(general, arg => arg.HasDefaultArg, RowDatabase());
+
+        Assert.True(plan.IsRefused);
+    }
+
+    [Fact]
+    public void RowDecoder_DefaultThatOnlyProducesTheMetatype_IsNotSpelled()
+    {
+        // `Timestamp.self` passes the value `log(T.self)` returns, but the omitted call also runs
+        // `log`, so only a `T.self` default may be spelled from the bound type.
+        var (general, _) = RowDecoders(metatypeDefault: "log(T.self)");
+
+        var plan = SwiftOverloadCallPinning.Plan(
+            general, arg => arg.HasDefaultArg, RowDatabase(), boundGenericType: Bind("TestLib.Timestamp"));
+
+        Assert.True(plan.IsRefused);
+        Assert.Null(plan.PinFor(general.CSSignature[1]));
+    }
+
+    [Theory]
+    [InlineData("Swift.Int", "a conformance the module being bound adds to a type of another module")]
+    [InlineData("TestLib.Fused", "a conformance through a module protocol refining Fast")]
+    [InlineData("TestLib.Mystery", "a module protocol whose refinements are not recorded")]
+    [InlineData("TestLib.Unlisted", "a record listing no conformances")]
+    [InlineData("TestLib.Box", "a class")]
+    public void RowDecoder_NoProofOfAbsence_StaysRefused(string concrete, string because)
+    {
+        // A type of another module: an extension adding only a conformance can go unrecorded (the
+        // parser drops a foreign receiver with no members), so its list proves nothing missing.
+        var (general, _) = RowDecoders();
+
+        var plan = SwiftOverloadCallPinning.Plan(
+            general, arg => arg.HasDefaultArg, RowDatabase(), boundGenericType: Bind(concrete));
+
+        Assert.True(plan.IsRefused, because);
+    }
+
+    [Fact]
+    public void RowDecoder_RivalProtocolOfAnotherModule_StaysRefused()
+    {
+        // A protocol of another module may gain conformers in any module that imports it, so a
+        // missing entry proves nothing.
+        var (general, _) = RowDecoders(fastProtocol: "Other.Fast");
+
+        var plan = SwiftOverloadCallPinning.Plan(
+            general, arg => arg.HasDefaultArg, RowDatabase(), boundGenericType: Bind("TestLib.Timestamp"));
+
+        Assert.True(plan.IsRefused);
+        Assert.Equal("decode(_:atIndex:)", plan.WinningSibling);
+    }
+
+    [Fact]
+    public void ConstrainedTwin_DifferentResult_IsNotRankedByConstraints()
+    {
+        // Only a twin that repeats every parameter and the result is ranked by its constraints; a
+        // looser sibling returning `T?` is left to the other rules, which cannot rank it.
+        var (_, fast) = RowDecoders();
+        var host = (ClassDecl)fast.ParentDecl!;
+        var looser = Decoder(fast.ModuleDecl!, ["TestLib.Cell"],
+            ArgOfSpec("", "τ_0_0.Type") with { IsGeneric = true, HasDefaultArg = true, SwiftDefaultExpression = "T.self" },
+            Arg("atIndex", "Swift.Int")) with { ParentDecl = host };
+        looser.CSSignature[0] = fast.CSSignature[0] with { SwiftTypeSpec = TypeSpecParser.Parse("τ_0_0?")! };
+        host.Methods.Add(looser);
+
+        var plan = SwiftOverloadCallPinning.Plan(fast, arg => arg.HasDefaultArg, RowDatabase(), boundGenericType: Bind("TestLib.Flag"));
+
+        Assert.True(plan.IsRefused);
+    }
+
+    [Fact]
+    public void ConstrainedTwin_DefaultingOtherPositions_IsNotRankedByConstraints()
+    {
+        // `f<T: Cell & Fast>(_: Int = 0, _: Int, type: T.Type = T.self)` beside
+        // `f<T: Cell>(_: Int, _: Int = 0, type: T.Type = T.self)`: the shortened call `f(n)` fills
+        // the second parameter of one and the first of the other, so the looser one can win it.
+        var module = RowDecoders().General.ModuleDecl!;
+        ArgumentDecl Metatype() => ArgOfSpec("type", "τ_0_0.Type") with { IsGeneric = true, HasDefaultArg = true, SwiftDefaultExpression = "T.self" };
+        var target = Decoder(module, ["TestLib.Cell", "TestLib.Fast"], Arg("", "Swift.Int", "0"), Arg("", "Swift.Int"), Metatype());
+        var sibling = Decoder(module, ["TestLib.Cell"], Arg("", "Swift.Int"), Arg("", "Swift.Int", "0"), Metatype());
+        Host(target, sibling);
+
+        var plan = SwiftOverloadCallPinning.Plan(target, arg => arg.HasDefaultArg, RowDatabase(), boundGenericType: Bind("TestLib.Flag"));
+
+        Assert.True(plan.IsRefused);
+    }
+
+    [Fact]
+    public void ConstrainedTwin_DefaultBindingTheTypeParameter_IsNotRankedByConstraints()
+    {
+        // `decode<T: Cell & Fast>(_: T.Type = Flag.self, …)` binds T to Flag when the type is left
+        // out, so a call expecting Pair, which conforms to both too, can only be the `T.self`
+        // sibling's.
+        var module = RowDecoders().General.ModuleDecl!;
+        ArgumentDecl Metatype(string defaultText) => ArgOfSpec("", "τ_0_0.Type") with { IsGeneric = true, HasDefaultArg = true, SwiftDefaultExpression = defaultText };
+        var target = Decoder(module, ["TestLib.Cell", "TestLib.Fast"], Metatype("TestLib.Flag.self"), Arg("atIndex", "Swift.Int"));
+        var sibling = Decoder(module, ["TestLib.Cell"], Metatype("T.self"), Arg("atIndex", "Swift.Int"));
+        Host(target, sibling);
+
+        var plan = SwiftOverloadCallPinning.Plan(target, arg => arg.HasDefaultArg, RowDatabase(), boundGenericType: Bind("TestLib.Pair"));
+
+        Assert.True(plan.IsRefused);
+    }
+
+    [Fact]
+    public void ConstrainedTwin_SameDefaultThatDependsOnContext_IsNotRankedByConstraints()
+    {
+        // `pick()` reads the same on both but a constrained extension may overload it, so it may
+        // bind T differently on each side.
+        var module = RowDecoders().General.ModuleDecl!;
+        ArgumentDecl Metatype() => ArgOfSpec("", "τ_0_0.Type") with { IsGeneric = true, HasDefaultArg = true, SwiftDefaultExpression = "pick()" };
+        var target = Decoder(module, ["TestLib.Cell", "TestLib.Fast"], Metatype(), Arg("atIndex", "Swift.Int"));
+        var sibling = Decoder(module, ["TestLib.Cell"], Metatype(), Arg("atIndex", "Swift.Int"));
+        Host(target, sibling);
+
+        var plan = SwiftOverloadCallPinning.Plan(target, arg => arg.HasDefaultArg, RowDatabase(), boundGenericType: Bind("TestLib.Pair"));
+
+        Assert.True(plan.IsRefused);
+    }
+
+    private static Func<string, string?> Bind(string concrete) => name => name == "τ_0_0" ? concrete : null;
+
+    /// <summary>
+    /// <c>decode&lt;T: Cell&gt;(_ type: T.Type = T.self, atIndex: Int) throws -&gt; T</c> and its
+    /// twin constrained to <c>Cell &amp; Fast</c>, on a row class of module TestLib.
+    /// </summary>
+    private static (MethodDecl General, MethodDecl Fast) RowDecoders(string fastProtocol = "TestLib.Fast", string metatypeDefault = "T.self")
+    {
+        var module = new ModuleDecl
+        {
+            Name = "TestLib",
+            Dependencies = new List<string>(),
+            Types = new List<TypeDecl>(),
+            Methods = new List<MethodDecl>(),
+            Properties = new List<PropertyDecl>(),
+            Protocols = new List<ProtocolDecl>(),
+            ParentDecl = null,
+            ModuleDecl = null,
+        };
+        ArgumentDecl[] Parameters() =>
+        [
+            ArgOfSpec("", "τ_0_0.Type") with { IsGeneric = true, HasDefaultArg = true, SwiftDefaultExpression = metatypeDefault },
+            Arg("atIndex", "Swift.Int"),
+        ];
+        var general = Decoder(module, ["TestLib.Cell"], Parameters());
+        var fast = Decoder(module, ["TestLib.Cell", fastProtocol], Parameters());
+        Host(general, fast);
+        return (general, fast);
+    }
+
+    /// <summary>A throwing method <c>decode&lt;T: requirements…&gt;(parameters) -&gt; T</c> of <paramref name="module"/>.</summary>
+    private static MethodDecl Decoder(ModuleDecl module, string[] requirements, params ArgumentDecl[] parameters)
+    {
+        var t = new GenericArgumentDecl("τ_0_0", "T",
+            requirements.Select(r => new GenericParameterConformance(["τ_0_0"], SwiftTypeName.FromModuleQualifiedName(r), ConformanceKind.Protocol)).ToList(),
+            new List<GenericParameterConformance>());
+        var decoder = Method("decode", disfavored: false, parameters) with
+        {
+            GenericParameters = new List<GenericArgumentDecl> { t },
+            RawGenericSig = "<τ_0_0 where " + string.Join(", ", requirements.Select(r => "τ_0_0 : " + r)) + ">",
+            ModuleDecl = module,
+            Throws = true,
+        };
+        decoder.CSSignature[0] = new ArgumentDecl
+        {
+            Name = "", PrivateName = "", SwiftTypeSpec = new NamedTypeSpec("τ_0_0"), IsInOut = false, IsGeneric = true, ParentDecl = null, ModuleDecl = null,
+        };
+        return decoder;
+    }
+
+    /// <summary>
+    /// Swift.Int as the standard library records it plus the conformance module TestLib adds
+    /// (<c>extension Int: Cell</c>), and TestLib's own conformers and protocols.
+    /// </summary>
+    private static TypeDatabase RowDatabase()
+    {
+        var types = new TypeDatabase();
+        var swift = new ModuleTypeDatabase("Swift", "/tmp/Swift.dylib");
+        RegisterRecord(swift, "Swift.Int", TypeRecordKind.Struct, ["Swift.Hashable"]);
+        RegisterRecord(swift, "Swift.Hashable", TypeRecordKind.Protocol, []);
+        types.AddModuleDatabase(swift);
+        var testLib = new ModuleTypeDatabase("TestLib", "/tmp/TestLib.dylib");
+        RegisterRecord(testLib, "TestLib.Cell", TypeRecordKind.Protocol, []);
+        RegisterRecord(testLib, "TestLib.Fast", TypeRecordKind.Protocol, []);
+        RegisterRecord(testLib, "TestLib.FastCell", TypeRecordKind.Protocol, ["TestLib.Cell", "TestLib.Fast"]);
+        RegisterRecord(testLib, "TestLib.Opaque", TypeRecordKind.Protocol, null);
+        RegisterRecord(testLib, "Swift.Int", TypeRecordKind.Struct, ["Swift.Hashable", "TestLib.Cell"]);
+        RegisterRecord(testLib, "TestLib.Timestamp", TypeRecordKind.Struct, ["TestLib.Cell"]);
+        RegisterRecord(testLib, "TestLib.Flag", TypeRecordKind.Struct, ["TestLib.Cell", "TestLib.Fast"]);
+        RegisterRecord(testLib, "TestLib.Pair", TypeRecordKind.Struct, ["TestLib.Cell", "TestLib.Fast"]);
+        RegisterRecord(testLib, "TestLib.Fused", TypeRecordKind.Struct, ["TestLib.FastCell"]);
+        RegisterRecord(testLib, "TestLib.Mystery", TypeRecordKind.Struct, ["TestLib.Cell", "TestLib.Opaque"]);
+        RegisterRecord(testLib, "TestLib.Unlisted", TypeRecordKind.Struct, null);
+        RegisterRecord(testLib, "TestLib.Box", TypeRecordKind.Class, ["TestLib.Cell"]);
+        types.AddModuleDatabase(testLib);
+        return types;
+    }
+
     private static void RegisterRecord(ModuleTypeDatabase db, string name, TypeRecordKind kind, string[]? conformances)
     {
         var swiftName = SwiftTypeName.FromModuleQualifiedName(name);

@@ -92,17 +92,22 @@ internal static class SwiftOverloadCallPinning
     /// <paramref name="concreteArgType"/> supplies the Swift type the wrapper actually passes for a
     /// parameter whose declared type is generic; returning null leaves it unknown.
     /// <paramref name="typeDatabase"/> says which named types are structs, enums or classes; a type
-    /// it does not know is taken to be convertible.
+    /// it does not know is taken to be convertible. <paramref name="boundGenericType"/> names the
+    /// concrete Swift type the wrapper binds to one of the declaration's own generic parameters
+    /// (given by its canonical <c>τ_d_i</c> name), or null when the call leaves it to inference;
+    /// an omitted <c>T.Type</c> parameter whose <c>T</c> is bound can then be spelled out as
+    /// <c>C.self</c>.
     /// </summary>
     public static SwiftCallPinPlan Plan(
         MethodDecl callTarget,
         Func<ArgumentDecl, bool> isOmitted,
         ITypeDatabase? typeDatabase,
-        Func<ArgumentDecl, string?>? concreteArgType = null)
+        Func<ArgumentDecl, string?>? concreteArgType = null,
+        Func<string, string?>? boundGenericType = null)
     {
         if (callTarget.GateReducedFrom is { } reduction)
-            return PlanReducedCall(callTarget, reduction, isOmitted, typeDatabase, concreteArgType);
-        return PlanCall(callTarget, isOmitted, typeDatabase, concreteArgType, canPin: null);
+            return PlanReducedCall(callTarget, reduction, isOmitted, typeDatabase, concreteArgType, boundGenericType);
+        return PlanCall(callTarget, isOmitted, typeDatabase, concreteArgType, boundGenericType, canPin: null);
     }
 
     /// <summary>
@@ -116,7 +121,8 @@ internal static class SwiftOverloadCallPinning
         GateReductionOrigin reduction,
         Func<ArgumentDecl, bool> isOmitted,
         ITypeDatabase? typeDatabase,
-        Func<ArgumentDecl, string?>? concreteArgType)
+        Func<ArgumentDecl, string?>? concreteArgType,
+        Func<string, string?>? boundGenericType)
     {
         var originalArgs = reduction.Original.CSSignature.Skip(1).ToList();
         // The overload's parameters pair with the kept indices by position. Once emission has
@@ -144,6 +150,7 @@ internal static class SwiftOverloadCallPinning
             arg => !counterpart.TryGetValue(arg, out var own) || isOmitted(own),
             typeDatabase,
             concreteArgType is null ? null : arg => counterpart.TryGetValue(arg, out var own) ? concreteArgType(own) : null,
+            boundGenericType,
             canPin: counterpart.ContainsKey);
         if (plan.IsRefused || plan.PinCount == 0)
             return plan;
@@ -162,6 +169,7 @@ internal static class SwiftOverloadCallPinning
         Func<ArgumentDecl, bool> isOmitted,
         ITypeDatabase? typeDatabase,
         Func<ArgumentDecl, string?>? concreteArgType,
+        Func<string, string?>? boundGenericType,
         Func<ArgumentDecl, bool>? canPin)
     {
         var kinds = new NominalKinds(typeDatabase);
@@ -185,19 +193,29 @@ internal static class SwiftOverloadCallPinning
             return SwiftCallPinPlan.Unchanged;
         var declared = DeclaredParameters(callTarget, declaration);
 
-        var unpinned = Competitors(declaration, siblings, args, declared, omitted, NoPins, strippedDefaults, concreteArgType, kinds);
+        var pinnedTypes = new Dictionary<ArgumentDecl, string>(ReferenceEqualityComparer.Instance);
+        var unpinned = Competitors(declaration, siblings, args, declared, omitted, NoPins, pinnedTypes, strippedDefaults, concreteArgType, kinds);
         if (unpinned.Count == 0)
             return SwiftCallPinPlan.Unchanged;
 
         // A default read from the interface is keyed by its declaration's printed name, which a
         // same-named sibling with the same labels shares; its text may be the sibling's, so it is
-        // never written out.
+        // never written out. A metatype the wrapper binds is spelled from its type instead.
         bool defaultsTrusted = !SharesPrintedName(declaration);
         var spellable = new List<(ArgumentDecl Arg, string Pin)>();
         foreach (var arg in args)
         {
-            if (omitted.Contains(arg) && defaultsTrusted && (canPin?.Invoke(arg) ?? true) && SpellDefault(arg) is { } pin)
+            if (!omitted.Contains(arg) || !(canPin?.Invoke(arg) ?? true))
+                continue;
+            if (SpellBoundMetatype(arg, declaration, declared(arg), boundGenericType) is { } metatype)
+            {
+                spellable.Add((arg, CdeclParamMapper.BuildSwiftCallArgLabel(arg) + metatype + ".self"));
+                pinnedTypes[arg] = metatype + ".Type";
+            }
+            else if (defaultsTrusted && SpellDefault(arg) is { } pin)
+            {
                 spellable.Add((arg, pin));
+            }
         }
 
         foreach (var subset in PinSubsets(spellable.Count))
@@ -205,7 +223,7 @@ internal static class SwiftOverloadCallPinning
             var pins = new Dictionary<ArgumentDecl, string>(ReferenceEqualityComparer.Instance);
             foreach (var index in subset)
                 pins[spellable[index].Arg] = spellable[index].Pin;
-            if (Competitors(declaration, siblings, args, declared, omitted, pins, strippedDefaults, concreteArgType, kinds).Count == 0)
+            if (Competitors(declaration, siblings, args, declared, omitted, pins, pinnedTypes, strippedDefaults, concreteArgType, kinds).Count == 0)
                 return new SwiftCallPinPlan(pins, null);
         }
         return new SwiftCallPinPlan(NoPins, Describe(unpinned[0]));
@@ -251,6 +269,43 @@ internal static class SwiftOverloadCallPinning
         if (string.IsNullOrEmpty(expression) || !PortableDefault.IsMatch(expression))
             return null;
         return CdeclParamMapper.BuildSwiftCallArgLabel(arg) + expression;
+    }
+
+    /// <summary>
+    /// The concrete type to spell an omitted <c>T.Type = T.self</c> parameter with (<c>C.self</c>),
+    /// when the wrapper binds the declaration's own <c>T</c> to the plain named type <c>C</c>. Swift
+    /// then binds <c>T</c> from the argument and passes the value the default would have, without
+    /// evaluating anything else. The default must read <c>T.self</c>: a default that only produces
+    /// a metatype (<c>log(T.self)</c>) would no longer run. That text is this declaration's even
+    /// when a sibling shares its printed name: the parser applies a shared default only when every
+    /// overload of that signature agrees on it (<c>SwiftABIParser.TryGetOverloadFact</c>).
+    /// </summary>
+    private static string? SpellBoundMetatype(
+        ArgumentDecl arg, MethodDecl declaration, ArgumentDecl? declared, Func<string, string?>? boundGenericType)
+    {
+        if (boundGenericType == null || MetatypeInstance((declared ?? arg).SwiftTypeSpec.ToString()) is not { } parameter
+            || !IsGenericName(parameter) || parameter.IndexOfAny(['<', '[', '(', '?', '!', ' ', '&', '.']) >= 0)
+            return null;
+        if (boundGenericType(parameter) is not { } concrete || !IsPlainName(concrete))
+            return null;
+        return ReadsOwnMetatype((declared ?? arg).SwiftDefaultExpression ?? arg.SwiftDefaultExpression, parameter, declaration)
+            ? concrete
+            : null;
+    }
+
+    /// <summary>Whether a default expression is <c>T.self</c> for <paramref name="method"/>'s generic parameter <paramref name="parameter"/>.</summary>
+    private static bool ReadsOwnMetatype(string? expression, string parameter, MethodDecl method)
+    {
+        expression = expression?.Trim();
+        var sugared = method.GenericParameters.FirstOrDefault(p => string.Equals(p.TypeName, parameter, StringComparison.Ordinal))?.SugaredTypeName;
+        return expression != null && (expression == parameter + ".self" || (sugared != null && expression == sugared + ".self"));
+    }
+
+    /// <summary>The instance type a metatype spelling <c>X.Type</c> names, or null.</summary>
+    private static string? MetatypeInstance(string text)
+    {
+        text = text.Trim();
+        return text.Length > ".Type".Length && text.EndsWith(".Type", StringComparison.Ordinal) ? text[..^".Type".Length] : null;
     }
 
     /// <summary>
@@ -512,6 +567,7 @@ internal static class SwiftOverloadCallPinning
         Func<ArgumentDecl, ArgumentDecl?> declared,
         HashSet<ArgumentDecl> omitted,
         IReadOnlyDictionary<ArgumentDecl, string> pins,
+        IReadOnlyDictionary<ArgumentDecl, string> pinnedTypes,
         int strippedDefaults,
         Func<ArgumentDecl, string?>? concreteArgType,
         NominalKinds kinds)
@@ -525,7 +581,12 @@ internal static class SwiftOverloadCallPinning
             if (omitted.Contains(arg))
             {
                 if (pins.TryGetValue(arg, out var pin))
-                    call.Add(new CallArg(label, own, null, null, pin[label.Length..].Trim()));
+                {
+                    // A spelled metatype (`C.self`) is a value of type `C.Type`, not a literal.
+                    call.Add(pinnedTypes.TryGetValue(arg, out var metatype)
+                        ? new CallArg(label, own, metatype, null, null)
+                        : new CallArg(label, own, null, null, pin[label.Length..].Trim()));
+                }
                 else
                     targetDefaults++;
                 continue;
@@ -618,6 +679,8 @@ internal static class SwiftOverloadCallPinning
         MethodDecl target, MethodDecl sibling, IReadOnlyList<CallArg> call, IReadOnlyList<ArgumentDecl> bound,
         int targetDefaults, int siblingDefaults)
     {
+        if (IsMoreConstrainedTwin(target, sibling))
+            return true;
         bool allIdentical = true;
         for (int i = 0; i < call.Count; i++)
         {
@@ -637,6 +700,62 @@ internal static class SwiftOverloadCallPinning
             return true;
         return allIdentical && siblingDefaults > targetDefaults;
     }
+
+    /// <summary>
+    /// Whether <paramref name="target"/> and <paramref name="sibling"/> are the same generic member
+    /// of one type, parameter for parameter, except that the target's generic signature adds
+    /// requirements to the sibling's. Every call both accept binds them alike, and Swift ranks the
+    /// more constrained declaration first (<c>decode&lt;T: P &amp; Q&gt;</c> over
+    /// <c>decode&lt;T: P&gt;</c>), whatever literals or defaults the call carries. Requirements are
+    /// compared as the interface prints them, minimized, so a target whose requirements merely
+    /// imply the sibling's is not recognized and the call stays at risk.
+    /// </summary>
+    private static bool IsMoreConstrainedTwin(MethodDecl target, MethodDecl sibling)
+    {
+        if (!ReferenceEquals(target.ParentDecl, sibling.ParentDecl) || target.ParentDecl == null
+            || target.IsAsync != sibling.IsAsync || target.Throws != sibling.Throws
+            || target.IsDisfavoredOverload != sibling.IsDisfavoredOverload
+            || target.MethodType != sibling.MethodType || target.IsConstructor != sibling.IsConstructor
+            || string.IsNullOrEmpty(target.RawGenericSig) || string.IsNullOrEmpty(sibling.RawGenericSig))
+            return false;
+        if (!HasSameParameterList(target, sibling)
+            || !string.Equals(target.CSSignature[0].SwiftTypeSpec.ToString(), sibling.CSSignature[0].SwiftTypeSpec.ToString(), StringComparison.Ordinal)
+            || SwiftParameters(target).Any(a => a.SwiftTypeSpec.IsVariadic || SwiftABIParser.IsVariadicArraySpec(a.SwiftTypeSpec)))
+            return false;
+        // A call can only bind both alike when they default the same parameters to the same
+        // expression, and that expression means the same in both generic contexts: otherwise a
+        // shortened call fills different positions of each, or a default binds a type parameter on
+        // one side only (`T.Type = D.self`, or a `pick()` a constrained extension overloads).
+        if (!SwiftParameters(target).Select(DefaultKey).SequenceEqual(SwiftParameters(sibling).Select(DefaultKey), StringComparer.Ordinal)
+            || SwiftParameters(target).Any(a => a.HasDefaultArg && !IsContextFreeDefault(a, target)))
+            return false;
+        var targetSig = GenericSignatureParser.ParseSignature(target.RawGenericSig);
+        var siblingSig = GenericSignatureParser.ParseSignature(sibling.RawGenericSig);
+        if (!targetSig.Parameters.SequenceEqual(siblingSig.Parameters, StringComparer.Ordinal))
+            return false;
+        var targetRequirements = targetSig.Requirements.Select(RequirementKey).ToHashSet(StringComparer.Ordinal);
+        var siblingRequirements = siblingSig.Requirements.Select(RequirementKey).ToHashSet(StringComparer.Ordinal);
+        return siblingRequirements.IsProperSubsetOf(targetRequirements);
+    }
+
+    /// <summary>
+    /// Whether a parameter's default reads the same in every generic context of its declaration: a
+    /// portable literal for a parameter of concrete type, or the parameter's own <c>T.self</c>.
+    /// </summary>
+    private static bool IsContextFreeDefault(ArgumentDecl arg, MethodDecl method)
+    {
+        var expression = arg.SwiftDefaultExpression?.Trim();
+        if (string.IsNullOrEmpty(expression))
+            return false;
+        if (MetatypeInstance(arg.SwiftTypeSpec.ToString()) is { } parameter && IsGenericName(parameter))
+            return ReadsOwnMetatype(expression, parameter, method);
+        return !IsGenericSpec(arg.SwiftTypeSpec) && PortableDefault.IsMatch(expression);
+    }
+
+    private static string DefaultKey(ArgumentDecl arg) => arg.HasDefaultArg ? "=" + arg.SwiftDefaultExpression?.Trim() : "";
+
+    private static string RequirementKey(GenericRequirement requirement) =>
+        $"{requirement.Kind}|{string.Join(".", requirement.Subject)}|{requirement.Target}";
 
     private static bool IsAutoclosure(ArgumentDecl arg) => arg.SwiftTypeSpec is ClosureTypeSpec { IsAutoClosure: true };
 
@@ -749,20 +868,42 @@ internal static class SwiftOverloadCallPinning
     /// <c>f&lt;T: P&gt;(_: T)</c> with a <c>URL</c> when only <c>URL?</c>, <c>AnyHashable</c> or
     /// <c>NSURL</c> conforms to <c>P</c>), and a struct or enum has no superclass. Only the
     /// requirements the sibling's own signature records count; a literal argument may take any
-    /// type its literal protocol allows and is not judged here.
+    /// type its literal protocol allows and is not judged here. A <c>T.Type</c> parameter given a
+    /// spelled metatype <c>C.self</c> binds <c>T</c> to <c>C</c> the same way: no metatype of a
+    /// struct or enum converts to another.
     /// </summary>
     private static bool RejectsAsTypeParameter(ArgumentDecl param, MethodDecl sibling, CallArg arg, NominalKinds kinds)
     {
         if (arg.Literal != null || arg.ValueType == null)
             return false;
-        if (param.SwiftTypeSpec is not NamedTypeSpec { GenericParameters.Count: 0 } named || !IsGenericName(named.Name))
+        string typeParameter;
+        string head;
+        if (MetatypeInstance(param.SwiftTypeSpec.ToString()) is { } instance && IsGenericName(instance)
+            && MetatypeInstance(arg.ValueType) is { } argInstance)
+        {
+            // Metatypes take no implicit conversion, so the value conversions excluded below
+            // (Double and CGFloat, pointers, AnyHashable) do not apply.
+            typeParameter = instance;
+            head = argInstance;
+            if (!IsPlainName(head))
+                return false;
+        }
+        else if (param.SwiftTypeSpec is NamedTypeSpec { GenericParameters.Count: 0 } named && IsGenericName(named.Name))
+        {
+            typeParameter = named.Name;
+            head = SplitType(arg.ValueType).Head;
+            if (HasImplicitConversionsIn(head) || IsCGFloat(head) || head == "Swift.Double")
+                return false;
+        }
+        else
+        {
             return false;
-        var head = SplitType(arg.ValueType).Head;
-        if (IsGenericName(head) || HasImplicitConversionsIn(head) || IsCGFloat(head) || head == "Swift.Double")
+        }
+        if (IsGenericName(head))
             return false;
         foreach (var parameter in sibling.GenericParameters)
         {
-            if (!string.Equals(parameter.TypeName, named.Name, StringComparison.Ordinal))
+            if (!string.Equals(parameter.TypeName, typeParameter, StringComparison.Ordinal))
                 continue;
             foreach (var requirement in parameter.GenericConformances)
             {

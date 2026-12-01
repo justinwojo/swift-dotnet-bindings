@@ -5475,6 +5475,43 @@ public partial class EveryProtocolEmitterTests
         Assert.True(EveryProtocolEmitter.HasForwardSafeReverseImpossibleReason(protocol, _typeDatabase));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void HasForwardSafeReverseImpossibleReason_TypeLevelRequirementBesideInstanceMembers_ReturnsTrue(bool constructor)
+    {
+        // The database-row shape: a value protocol with a decoding entry point
+        // (`static func fromValue(_:) -> Self?`, or `init?(value:)`). The reverse carrier cannot
+        // witness either, so C# cannot implement it, but a value Swift hands out reads through
+        // its own witness table: the instance members still earn a forward-only proxy.
+        var protocol = CreateProtocolWithMethod("CellConvertible", "describe");
+        protocol.Methods.Add(constructor
+            ? CreateMethodDecl("init", isConstructor: true)
+            : CreateStaticMethodDecl("fromCell"));
+
+        Assert.True(EveryProtocolEmitter.HasForwardSafeReverseImpossibleReason(protocol, _typeDatabase));
+    }
+
+    [Fact]
+    public void HasForwardSafeReverseImpossibleReason_OnlyTypeLevelRequirements_ReturnsFalse()
+    {
+        // Nothing to read on the value: the protocol stays suppressed.
+        var protocol = CreateSimpleProtocol("FastDecodable");
+        protocol.Methods.Add(CreateStaticMethodDecl("fastDecode"));
+
+        Assert.False(EveryProtocolEmitter.HasForwardSafeReverseImpossibleReason(protocol, _typeDatabase));
+    }
+
+    [Fact]
+    public void HasForwardSafeReverseImpossibleReason_TypeLevelRequirementPlusForwardUnsafeReason_ReturnsFalse()
+    {
+        var protocol = CreateProtocolWithMethod("CellConvertible", "describe");
+        protocol.Methods.Add(CreateStaticMethodDecl("fromCell"));
+        protocol.HasMissingTbdMethodDescriptors = true;
+
+        Assert.False(EveryProtocolEmitter.HasForwardSafeReverseImpossibleReason(protocol, _typeDatabase));
+    }
+
     [Fact]
     public void HasForwardSafeReverseImpossibleReason_ClassSuperclassEvenWithHiddenRequirement_ReturnsFalse()
     {

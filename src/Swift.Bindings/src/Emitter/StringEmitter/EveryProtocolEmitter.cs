@@ -8171,6 +8171,10 @@ public partial class EveryProtocolEmitter
     ///   - <see cref="InheritsUnsatisfiedStdlibProtocol"/> — inherits a stdlib protocol
     ///     (Equatable / Hashable / CustomStringConvertible / …) EveryProtocol can't synthesize.
     ///     The non-inherited members are still forward-dispatchable.
+    ///   - <see cref="HasTypeLevelRequirementCarrierCannotWitness"/> — a static-method or
+    ///     initializer requirement (a decoding entry point such as
+    ///     <c>static func fromValue(_:) -&gt; Self?</c>). A value Swift hands out still reads
+    ///     through its own witness table; C# just cannot implement the protocol.
     ///
     /// Forward-UNSAFE skip reasons are deliberately excluded: missing/suppressed requirements,
     /// missing TBD method descriptors, and <c>@convention(c)</c> closure parameters all signal
@@ -8193,10 +8197,13 @@ public partial class EveryProtocolEmitter
             return false;
 
         // Must be reverse-impossible for a forward-SAFE reason: a stripped `__`-prefixed hidden
-        // requirement, or inheritance of an unsatisfiable stdlib protocol. Both leave `any P` a
-        // valid read target through its own witness table.
+        // requirement, inheritance of an unsatisfiable stdlib protocol, or a static-method or
+        // initializer requirement the carrier cannot witness. All of them leave `any P` a valid
+        // read target through its own witness table: a forward read dispatches only instance
+        // members, and the value Swift hands out already carries the witnesses for the rest.
         if (!protocolDecl.HasUnsatisfiedHiddenRequirements
-            && !InheritsUnsatisfiedStdlibProtocol(protocolDecl, allProtocols))
+            && !InheritsUnsatisfiedStdlibProtocol(protocolDecl, allProtocols)
+            && !HasTypeLevelRequirementCarrierCannotWitness(protocolDecl))
             return false;
 
         // ...AND carry NO forward-UNSAFE skip reason. A protocol can be reverse-impossible for a
@@ -8226,6 +8233,23 @@ public partial class EveryProtocolEmitter
             return false;
 
         return true;
+    }
+
+    /// <summary>
+    /// A static-method or initializer requirement: the reverse carrier cannot witness either (see
+    /// the <c>StaticMethodRequirements</c> and <c>ConstructorRequirements</c> skips in
+    /// <c>EmitProtocolConformance</c>),
+    /// so C# cannot implement the protocol. Neither is part of a forward read: the existential
+    /// carries its conformer's witness table, and the C# proxy dispatches only instance members.
+    /// A protocol whose requirements are all type-level has nothing to read and stays suppressed.
+    /// </summary>
+    internal static bool HasTypeLevelRequirementCarrierCannotWitness(ProtocolDecl protocolDecl)
+    {
+        bool hasInstanceMembers = protocolDecl.Properties.Any(p => !p.IsStatic)
+            || protocolDecl.Methods.Any(m => !m.IsConstructor && m.MethodType != MethodType.Static)
+            || protocolDecl.Subscripts.Any(s => !s.IsStatic);
+        return hasInstanceMembers
+            && protocolDecl.Methods.Any(m => m.IsConstructor || m.MethodType == MethodType.Static);
     }
 
     /// <summary>
