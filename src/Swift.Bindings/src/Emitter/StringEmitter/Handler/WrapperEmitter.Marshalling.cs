@@ -689,6 +689,25 @@ namespace BindingsGeneration
                             csWriter.WriteLine($"using SafeHandlePin {csName}Pin = new SafeHandlePin({csName}.Payload);");
                             csWriter.WriteLine($"IntPtr {bufferName} = {csName}Pin.Handle;");
                         }
+                        // An Optional of a generic parameter on the direct Swift-convention path (the
+                        // accessor's own import, or a bridge forwarding its lowered signature). The
+                        // caller has no static size for it, so Swift takes it indirectly: the slot is
+                        // the Optional's address (`ptr noalias`), never its first word. A setter takes
+                        // it @in and leaves the memory uninitialized, so the value is handed over;
+                        // a borrowed argument keeps it. The emission floor exempts these Optionals
+                        // from its width check on the strength of this arm (same predicate). A
+                        // class-bound parameter is excluded: its Optional is one nullable reference
+                        // Swift reads by value, which the arm below passes.
+                        else if (!argumentDecl.IsInOut
+                                 && WrapperValidation.IsGenericPayloadOptional(
+                                     argumentDecl.SwiftTypeSpec, BaseHandler.CollectVisibleGenericParamNames(_env.MethodDecl))
+                                 && !MarshallingHelpers.IsOptionalOfClassBoundGenericParameter(_env, argumentDecl.SwiftTypeSpec))
+                        {
+                            csWriter.WriteLine($"using SafeHandlePin {csName}Pin = new SafeHandlePin({csName}.Payload);");
+                            csWriter.WriteLine($"IntPtr {bufferName} = {csName}Pin.Handle;");
+                            if (ConsumedByDirectCallee(argumentDecl))
+                                csWriter.WriteLine($"{csName}.Payload.MarkConsumed();");
+                        }
                         else
                         {
                             csWriter.WriteLine($"using PayloadBuffer<IntPtr> {csName}Disposable = {csName}.PayloadBuffer;");

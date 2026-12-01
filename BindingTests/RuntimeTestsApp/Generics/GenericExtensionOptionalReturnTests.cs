@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 using RuntimeTestsApp.Infrastructure;
+using Swift.Runtime;
 using SwiftBindingsTestLib;
 
 namespace RuntimeTestsApp.Generics;
@@ -92,5 +93,48 @@ public class GenericExtensionOptionalReturnTests : TestBase
         var reqResult = mapper.LookupByRequired(true);
         AssertNotNull(reqResult, "LookupByRequired(true) returns non-null");
         AssertEqual("zeta", reqResult.Tag, "byRequired payload preserved");
+    }
+
+    // Async throwing `N?` on a generic class — bound by the generic-parent async bridge
+    // (an async member of a generic class used to be skipped as GenericTypeCallback).
+    public async Task TestMapAsyncThrowing_Some()
+    {
+        using var mapper = Functions.MakeGenericExtensionOptionalReturnMapper(tag: "eta");
+        var result = await WithTimeout(mapper.MapAsyncThrowingAsync(false), DefaultAsyncTimeout);
+        AssertNotNull(result, "MapAsyncThrowingAsync(false) returns Some");
+        AssertEqual("eta", result!.Tag, "async payload round-trips");
+
+        var (hasValue, value) = await WithTimeout(mapper.TryMapAsyncThrowingAsync(false), DefaultAsyncTimeout);
+        AssertTrue(hasValue, "TryMapAsyncThrowingAsync(false) reports a value");
+        AssertEqual("eta", value.Tag, "nil-capable async payload round-trips");
+    }
+
+    public async Task TestMapAsyncThrowing_None()
+    {
+        using var mapper = Functions.MakeGenericExtensionOptionalReturnMapper(tag: null);
+        var result = await WithTimeout(mapper.MapAsyncThrowingAsync(false), DefaultAsyncTimeout);
+        AssertNull(result, "MapAsyncThrowingAsync on an empty mapper returns nil");
+
+        var (hasValue, _) = await WithTimeout(mapper.TryMapAsyncThrowingAsync(false), DefaultAsyncTimeout);
+        AssertFalse(hasValue, "TryMapAsyncThrowingAsync on an empty mapper reports nil");
+    }
+
+    public async Task TestMapAsyncThrowing_Throws()
+    {
+        using var mapper = Functions.MakeGenericExtensionOptionalReturnMapper(tag: "theta");
+        SwiftException? caught = null;
+        try
+        {
+            await WithTimeout(mapper.MapAsyncThrowingAsync(true), DefaultAsyncTimeout);
+        }
+        catch (SwiftException ex)
+        {
+            caught = ex;
+        }
+        AssertTrue(caught is not null, "MapAsyncThrowingAsync(true) faults the task with a SwiftException");
+
+        // The bridge's state survives a throw: the same receiver completes the next call.
+        var after = await WithTimeout(mapper.MapAsyncThrowingAsync(false), DefaultAsyncTimeout);
+        AssertEqual("theta", after!.Tag, "the receiver still answers after a thrown call");
     }
 }

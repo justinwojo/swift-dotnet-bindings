@@ -228,7 +228,10 @@ public static class MethodWrapperEmitter
         // 14b. No metatype parameters (Any.Type, T.Type) — not C-representable, renders as bare "Type".
         //      Includes Optional<Metatype> (e.g. AnyClass.Type?) which would otherwise be
         //      misclassified by IsProtocolExistentialType and emitted as "any AnyClass.Type".
-        if (env.MethodDecl.CSSignature.Skip(1).Any(a => WrapperValidation.IsMetatypeTypeIncludingOptional(a.SwiftTypeSpec)))
+        //      A `T.Type` for an own generic T the opening route forwards itself is not a C slot.
+        if (env.MethodDecl.CSSignature.Skip(1).Any(a =>
+                WrapperValidation.IsMetatypeTypeIncludingOptional(a.SwiftTypeSpec)
+                && !MethodLevelGenericOpening.IsElidedMetatypeArgument(env, a)))
             return "metatype_param";
 
         var returnSpec = env.MethodDecl.CSSignature.First().SwiftTypeSpec;

@@ -305,12 +305,190 @@ public class MethodLevelGenericOpeningTests
     [Fact]
     public void TryBuildPlan_CompositeOwnGenericReturn_Declines()
     {
+        // An Array of an own generic still needs a layout/rendering derivation the route lacks.
         var env = CreateGenericMethodEnv(
             rawGenericSig: "<τ_0_0 where τ_0_0 : TestModule.Describable>",
             genericParamNames: new[] { "τ_0_0" },
-            returnType: new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("τ_0_0")));
+            returnType: new NamedTypeSpec("Swift.Array", new NamedTypeSpec("τ_0_0")));
 
         Assert.False(MethodLevelGenericOpening.TryBuildPlan(env, out _));
+    }
+
+    [Theory]
+    [InlineData("<τ_0_0 where τ_0_0 : TestModule.Describable>")]
+    [InlineData("<τ_0_0>")]
+    public void TryBuildPlan_OptionalOwnGenericReturn_Opens(string rawGenericSig)
+    {
+        // `func resolve<S>(_: S.Type) -> S?`: the Optional is written into the managed result
+        // buffer from inside the opened body, exactly like a bare `S`.
+        var env = CreateGenericMethodEnv(
+            rawGenericSig: rawGenericSig,
+            genericParamNames: new[] { "τ_0_0" },
+            returnType: new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("τ_0_0")));
+
+        Assert.True(MethodLevelGenericOpening.TryBuildPlan(env, out var plan));
+        Assert.Single(plan);
+    }
+
+    [Fact]
+    public void OpenedReturnGenericName_ClassifiesBareOptionalAndOther()
+    {
+        var own = new HashSet<string>(new[] { "τ_1_0" }, StringComparer.Ordinal);
+
+        Assert.Equal("τ_1_0", MethodLevelGenericOpening.OpenedReturnGenericName(new NamedTypeSpec("τ_1_0"), own, out var bareOptional));
+        Assert.False(bareOptional);
+
+        Assert.Equal("τ_1_0", MethodLevelGenericOpening.OpenedReturnGenericName(
+            new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("τ_1_0")), own, out var wrappedOptional));
+        Assert.True(wrappedOptional);
+
+        // A parent's generic, a nested Optional and an Array are not opened returns.
+        Assert.Null(MethodLevelGenericOpening.OpenedReturnGenericName(new NamedTypeSpec("τ_0_0"), own, out _));
+        Assert.Null(MethodLevelGenericOpening.OpenedReturnGenericName(
+            new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("τ_1_0"))), own, out _));
+        Assert.Null(MethodLevelGenericOpening.OpenedReturnGenericName(
+            new NamedTypeSpec("Swift.Array", new NamedTypeSpec("τ_1_0")), own, out _));
+    }
+
+    [Fact]
+    public void ProjectedMethodKey_OwnGenericMetatype_KeysLikeTheSignatureItIsElidedFrom()
+    {
+        // `func describe<T>(_: T.Type, item: Int) -> T` emits as `Describe<T>(nint item)`, so it
+        // must key like `func describe<T>(item: Int) -> T` and the dedup must see the two collide.
+        var withMetatype = CreateGenericMethodEnv(
+            rawGenericSig: "<τ_0_0>",
+            genericParamNames: new[] { "τ_0_0" },
+            returnType: new NamedTypeSpec("τ_0_0"),
+            paramType: new NamedTypeSpec("Swift.Int"),
+            configure: m => ((List<ArgumentDecl>)m.CSSignature).Insert(1, m.CSSignature[1] with
+            {
+                SwiftTypeSpec = new NamedTypeSpec("τ_0_0.Type"),
+                Name = "type",
+                PrivateName = "type",
+            }));
+        var without = CreateGenericMethodEnv(
+            rawGenericSig: "<τ_0_0>",
+            genericParamNames: new[] { "τ_0_0" },
+            returnType: new NamedTypeSpec("τ_0_0"),
+            paramType: new NamedTypeSpec("Swift.Int"));
+        var withValue = CreateGenericMethodEnv(
+            rawGenericSig: "<τ_0_0>",
+            genericParamNames: new[] { "τ_0_0" },
+            returnType: new NamedTypeSpec("τ_0_0"),
+            paramType: new NamedTypeSpec("Swift.Int"),
+            configure: m => ((List<ArgumentDecl>)m.CSSignature).Insert(1, m.CSSignature[1] with
+            {
+                SwiftTypeSpec = new NamedTypeSpec("τ_0_0"),
+                Name = "type",
+                PrivateName = "type",
+            }));
+
+        // Without a wrapper library the member has no opening wrapper, keeps its metatype
+        // parameter, and so must keep it in its key.
+        var directKey = BaseHandler.GetProjectedCSharpMethodKey(withMetatype.MethodDecl, withMetatype.TypeDatabase);
+        Assert.NotEqual(BaseHandler.GetProjectedCSharpMethodKey(without.MethodDecl, without.TypeDatabase), directKey);
+
+        foreach (var env in new[] { withMetatype, without, withValue })
+            ((TypeDatabase)env.TypeDatabase).AsyncLibraryName = "SwiftBindings";
+
+        var key = BaseHandler.GetProjectedCSharpMethodKey(withMetatype.MethodDecl, withMetatype.TypeDatabase);
+        Assert.Equal(BaseHandler.GetProjectedCSharpMethodKey(without.MethodDecl, without.TypeDatabase), key);
+        Assert.NotEqual(BaseHandler.GetProjectedCSharpMethodKey(withValue.MethodDecl, withValue.TypeDatabase), key);
+    }
+
+    [Fact]
+    public void ProjectedMethodKey_MetatypeOfMemberThatDoesNotOpen_StaysInTheKey()
+    {
+        // `func describe<T>(_: T.Type, item: Int) -> [T]` does not open (composite own-generic
+        // return), so it keeps its metatype, is refused for it, and must not claim the key of
+        // `func describe<T>(item: Int) -> T`.
+        var refused = CreateGenericMethodEnv(
+            rawGenericSig: "<τ_0_0>",
+            genericParamNames: new[] { "τ_0_0" },
+            returnType: new NamedTypeSpec("Swift.Array", new NamedTypeSpec("τ_0_0")),
+            paramType: new NamedTypeSpec("Swift.Int"),
+            configure: m => ((List<ArgumentDecl>)m.CSSignature).Insert(1, m.CSSignature[1] with
+            {
+                SwiftTypeSpec = new NamedTypeSpec("τ_0_0.Type"),
+                Name = "type",
+                PrivateName = "type",
+            }));
+        var sibling = CreateGenericMethodEnv(
+            rawGenericSig: "<τ_0_0>",
+            genericParamNames: new[] { "τ_0_0" },
+            returnType: new NamedTypeSpec("τ_0_0"),
+            paramType: new NamedTypeSpec("Swift.Int"));
+
+        foreach (var env in new[] { refused, sibling })
+            ((TypeDatabase)env.TypeDatabase).AsyncLibraryName = "SwiftBindings";
+
+        Assert.False(MethodLevelGenericOpening.IsOpenable(refused));
+        Assert.NotEqual(
+            BaseHandler.GetProjectedCSharpMethodKey(sibling.MethodDecl, sibling.TypeDatabase),
+            BaseHandler.GetProjectedCSharpMethodKey(refused.MethodDecl, refused.TypeDatabase));
+    }
+
+    [Theory]
+    [InlineData("<τ_0_0>")]
+    [InlineData("<τ_0_0 where τ_0_0 : TestModule.Describable>")]
+    public void IsElidedMetatypeArgument_OwnGenericMetatype_IsElided(string rawGenericSig)
+    {
+        // `func isRegistered<S>(_: S.Type) -> Bool`: the C# generic argument carries the type, so
+        // the metatype parameter leaves the signature and the wrapper forwards the opened `.self`.
+        var env = CreateGenericMethodEnv(
+            rawGenericSig: rawGenericSig,
+            genericParamNames: new[] { "τ_0_0" },
+            returnType: new NamedTypeSpec("Swift.Bool"),
+            paramType: new NamedTypeSpec("τ_0_0.Type"));
+
+        var metatypeArg = env.MethodDecl.CSSignature[1];
+        Assert.True(MethodLevelGenericOpening.TryBuildPlan(env, out _));
+        Assert.True(MethodLevelGenericOpening.IsElidedMetatypeArgument(env, metatypeArg));
+        Assert.Equal("", MethodLevelGenericOpening.DescribeUnsupportedMetatypeParameters(env));
+    }
+
+    [Fact]
+    public void IsElidedMetatypeArgument_OptionalMetatype_StaysAndIsNamed()
+    {
+        // `S.Type?` carries a nil the opened metadata cannot stand in for: it is not elided, and a
+        // refusal names the parameter and why.
+        var env = CreateGenericMethodEnv(
+            rawGenericSig: "<τ_0_0>",
+            genericParamNames: new[] { "τ_0_0" },
+            returnType: new NamedTypeSpec("Swift.Bool"),
+            paramType: new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("τ_0_0.Type")));
+
+        var metatypeArg = env.MethodDecl.CSSignature[1];
+        Assert.False(MethodLevelGenericOpening.IsElidedMetatypeArgument(env, metatypeArg));
+        var reason = MethodLevelGenericOpening.DescribeUnsupportedMetatypeParameters(env);
+        Assert.Contains("'item'", reason);
+        Assert.Contains("only a bare metatype", reason);
+    }
+
+    [Fact]
+    public void IsElidedMetatypeArgument_ParentGenericMetatype_StaysAndIsNamed()
+    {
+        // The parent's `T.Type` on a member with its own generic: no opening wrapper carries the
+        // parent's metadata in that slot, so it stays and the reason says whose generic it is.
+        var env = CreateGenericMethodEnv(
+            rawGenericSig: "<τ_0_0, τ_1_0>",
+            genericParamNames: new[] { "τ_1_0" },
+            returnType: new NamedTypeSpec("Swift.Bool"),
+            paramType: new NamedTypeSpec("τ_0_0.Type"),
+            configure: m =>
+            {
+                ((TypeDecl)m.ParentDecl!).GenericParameters = new List<GenericArgumentDecl>
+                {
+                    new("τ_0_0", "τ_0_0", new List<GenericParameterConformance>(), new List<GenericParameterConformance>())
+                };
+                m.GenericParameters.Insert(0, new GenericArgumentDecl(
+                    "τ_0_0", "τ_0_0", new List<GenericParameterConformance>(), new List<GenericParameterConformance>()));
+            });
+
+        var metatypeArg = env.MethodDecl.CSSignature[1];
+        Assert.False(MethodLevelGenericOpening.IsElidedMetatypeArgument(env, metatypeArg));
+        Assert.Contains("parent type's generic parameter",
+            MethodLevelGenericOpening.DescribeUnsupportedMetatypeParameters(env));
     }
 
     [Theory]

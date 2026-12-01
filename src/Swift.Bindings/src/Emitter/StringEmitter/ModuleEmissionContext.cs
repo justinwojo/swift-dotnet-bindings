@@ -2871,6 +2871,33 @@ public sealed class ModuleEmissionContext
     public EmittedApiShape GetEmittedApiShape(MethodDecl methodDecl) =>
         _emittedApiShapes.TryGetValue(methodDecl, out var shape) ? shape : default;
 
+    // The private accessor methods a property's body calls, as they were declared. A property
+    // companion that calls one of them must agree with the signature actually written, which
+    // depends on the route the accessor took (a direct call keeps the raw Swift type, a C
+    // wrapper may already have converted it). Keyed by reference identity, like the tables above.
+    private readonly Dictionary<MethodDecl, (string ReturnType, IReadOnlyList<string> ParameterTypes)> _emittedAccessorSignatures =
+        new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>Records the C# return and parameter types an accessor method was declared with.</summary>
+    public void RecordEmittedAccessorSignature(MethodDecl accessor, string returnType, IReadOnlyList<string> parameterTypes) =>
+        _emittedAccessorSignatures[accessor] = (returnType, parameterTypes);
+
+    /// <summary>
+    /// The C# return and parameter types <paramref name="accessor"/> was declared with; false when
+    /// no declaration was written for it.
+    /// </summary>
+    public bool TryGetEmittedAccessorSignature(MethodDecl accessor, out string returnType, out IReadOnlyList<string> parameterTypes)
+    {
+        if (_emittedAccessorSignatures.TryGetValue(accessor, out var signature))
+        {
+            (returnType, parameterTypes) = signature;
+            return true;
+        }
+        returnType = "";
+        parameterTypes = Array.Empty<string>();
+        return false;
+    }
+
     /// <summary>
     /// Formats a parameter-type list as a manifest-key parameter portion, matching the projected
     /// key's shape (comma-separated, no spaces, enclosing parentheses).

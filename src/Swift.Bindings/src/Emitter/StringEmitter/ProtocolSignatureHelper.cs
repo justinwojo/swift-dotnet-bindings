@@ -165,6 +165,15 @@ internal static class ProtocolSignatureHelper
     /// projection (<see cref="ProjectTypeToCSharp"/>); otherwise the class/default-overload projection
     /// (<see cref="TypeProjectionFactory"/> + <see cref="BaseHandler.NormalizeContainerForOverloadKey"/>).
     /// </summary>
+    private static HashSet<string> OwnGenericNamesOf(MethodDecl decl)
+    {
+        var parentNames = decl.ParentDecl is TypeDecl { IsGeneric: true } parent
+            ? parent.GenericParameters.Select(p => p.TypeName).ToHashSet(StringComparer.Ordinal)
+            : new HashSet<string>(StringComparer.Ordinal);
+        return decl.GenericParameters.Select(p => p.TypeName).Where(n => !parentNames.Contains(n))
+            .ToHashSet(StringComparer.Ordinal);
+    }
+
     internal static string BuildProjectedMethodKey(MethodDecl decl, ITypeDatabase typeDatabase, in ProjectedKeyOptions opts)
     {
         bool isProtocolPath = opts.UseProtocolProjection;
@@ -213,12 +222,26 @@ internal static class ProtocolSignatureHelper
             ? new ClosureHandler(typeDatabase)
             : null;
 
+        // A T.Type parameter the signature builder drops (MethodLevelGenericOpening.IsElidedMetatypeArgument:
+        // one of the method's own generics, on a member that opens) must not tell two overloads apart
+        // here either, on a member that will take the opening wrapper (the @_cdecl route MethodHandler
+        // promotes to). Anywhere else the member keeps its metatype, or is refused for eliding it, so
+        // it keys as before and claims no name it never emits.
+        var ownGenericNames = isProtocolPath ? null : OwnGenericNamesOf(decl);
+        MethodEnvironment? elisionEnv = null;
+        bool? takesOpeningWrapper = null;
+
         var paramTypes = new List<string>();
         for (int i = 1; i < decl.CSSignature.Count; i++)
         {
             var arg = decl.CSSignature[i];
             // Debug params (#file, #line, etc.) are stripped from the public signature
             if (DefaultParameterOverloadEmitter.IsDebugParameter(arg))
+                continue;
+            if (ownGenericNames is { Count: > 0 }
+                && MethodLevelGenericOpening.OwnGenericOfMetatype(arg.SwiftTypeSpec, ownGenericNames) != null
+                && MethodLevelGenericOpening.IsElidedMetatypeArgument(elisionEnv ??= new MethodEnvironment(decl, typeDatabase), arg)
+                && (takesOpeningWrapper ??= WrapperValidation.DetermineMethodWrapperDecision(elisionEnv) == WrapperDecision.WrapperRequired))
                 continue;
             // Empty tuple () params are stripped from the C# signature (zero-sized Void)
             if (arg.SwiftTypeSpec.IsEmptyTuple)

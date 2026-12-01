@@ -829,7 +829,8 @@ public static class MemberEmissionValidator
         var signatureHandler = new SignatureHandler(tempEnv);
         if (signatureHandler.GetWrapperSignature().ContainsPlaceholder)
         {
-            skipDetails = "Method signature contains unsupported placeholder type.";
+            skipDetails = "Method signature contains unsupported placeholder type."
+                + MethodLevelGenericOpening.DescribeUnsupportedMetatypeParameters(tempEnv);
             return SkipReason.UnsupportedSignature;
         }
 

@@ -1170,10 +1170,22 @@ namespace BindingsGeneration
             // deriving it from the name they were handed, so a parameter of this member could shadow
             // it. Those hand over their preferred spelling and take back one resolved against this
             // member's parameter names; every other projection derives its locals and needs nothing.
-            var plan = projection is IResolvedReturnLocalProjection fixedLocalProjection
-                ? fixedLocalProjection.GetReturnPlan(resultName, strategy,
-                    _env.SyntheticLocals.Local(fixedLocalProjection.DefaultReturnLocalName))
-                : projection.GetReturnPlan(resultName, strategy);
+            // A nil-capable companion (EmitNilCapableOptionalCompanion) reads the same Optional
+            // into its `out` parameter and returns whether Swift returned a value.
+            MarshalPlan plan;
+            if (_nilCapableValueName != null)
+            {
+                plan = (projection as OptionalProjection)?.GetNilCapableReturnPlan(resultName, strategy, _nilCapableValueName)
+                    ?? throw new InvalidOperationException(
+                        $"Nil-capable companion of {_env.MethodDecl.Name} reached a return shape it does not cover.");
+            }
+            else
+            {
+                plan = projection is IResolvedReturnLocalProjection fixedLocalProjection
+                    ? fixedLocalProjection.GetReturnPlan(resultName, strategy,
+                        _env.SyntheticLocals.Local(fixedLocalProjection.DefaultReturnLocalName))
+                    : projection.GetReturnPlan(resultName, strategy);
+            }
 
             // @_cdecl indirect result with PassThrough projection (e.g. BlittableProjection for frozen structs):
             // PassThrough would emit "return resultPtr;" but resultPtr is IntPtr, not the return type.

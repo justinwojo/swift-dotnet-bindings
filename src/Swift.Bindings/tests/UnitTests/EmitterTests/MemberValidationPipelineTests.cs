@@ -1429,7 +1429,7 @@ public class MemberValidationPipelineTests
         // Gate 3: Pure async method (no closure params) whose parent is NOT a generic
         // type passes — the completion callback is hoisted to the non-generic helper class
         // and the call has no parent-type metadata to thread. (A generic *parent* is a
-        // different story: see ValidateMethodEmission_AsyncOnGenericParent_* below.)
+        // different story: see ValidateMethodEmission_*AsyncOnGenericParent_* below.)
         var typeDatabase = CreateTypeDatabase();
         var method = CreateMethod("fetch", new NamedTypeSpec("Swift.Int"));
         method.IsAsync = true; // ParentDecl stays null → no generic-parent ABI hazard
@@ -1443,16 +1443,14 @@ public class MemberValidationPipelineTests
     }
 
     [Fact]
-    public void ValidateMethodEmission_AsyncOnGenericParent_PlainReturn_ReturnsSkip()
+    public void ValidateMethodEmission_AsyncOnGenericParent_DirectMode_ReturnsSkip()
     {
         // AsyncGenericContainer<T>.processAsync shape — an async instance method on a
-        // non-specializable (unconstrained) generic parent returning a plain, non-generic Int.
-        // The open-generic @_silgen_name async wrapper is itself a generic instance method, so
-        // Swift passes `self` + the parent's type metadata through the implicit self / metadata
-        // registers while a fixed CallConvSwift P/Invoke can only hand them over as trailing
-        // IntPtr args → ABI mismatch → SIGSEGV. Returning a non-generic Int does NOT make it
-        // safe (the receiver/metadata ABI is the problem, not the return shape), so the previous
-        // return-references-T-only gate let it ship live. Must skip.
+        // non-specializable (unconstrained) generic class returning a plain Int. A direct
+        // CallConvSwift P/Invoke can't hand Swift `self` + the parent's metadata in its implicit
+        // registers (ABI mismatch → SIGSEGV), so the member binds only through the generic-parent
+        // async bridge, which lives in the generated Swift wrapper. This database has no wrapper
+        // library (direct mode), so the member must skip, and the reason must say why.
         var typeDatabase = CreateTypeDatabase();
         var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDeclForE2E("AsyncGenericContainer", moduleDecl, isGeneric: true);
@@ -1469,16 +1467,16 @@ public class MemberValidationPipelineTests
 
         Assert.False(result.ShouldEmit);
         Assert.Equal(SkipReason.GenericTypeCallback, result.Reason);
-        Assert.Contains("generic parent", result.Details!);
+        Assert.Contains("generated Swift wrapper", result.Details!);
     }
 
     [Fact]
-    public void ValidateMethodEmission_ThrowingAsyncOnGenericParent_PlainReturn_ReturnsSkip()
+    public void ValidateMethodEmission_ThrowingAsyncOnGenericParent_DirectMode_ReturnsSkip()
     {
         // AsyncGenericContainer<T>.fetchOrThrow(shouldFail:) shape — throwing async on an
-        // unconstrained generic parent with a Bool param and a plain Int return. The throws/param
-        // shape is irrelevant; the receiver + parent-T metadata still cannot be threaded through
-        // the fixed CallConvSwift P/Invoke. Must skip just like processAsync.
+        // unconstrained generic class with a Bool param and a plain Int return. Without the
+        // generated wrapper the receiver + parent metadata still cannot be threaded, so it skips
+        // just like processAsync. (With a wrapper both bind: GenericParentAsyncBridgeEmitterTests.)
         var typeDatabase = CreateTypeDatabase();
         var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDeclForE2E("AsyncGenericContainer", moduleDecl, isGeneric: true);
@@ -1497,7 +1495,7 @@ public class MemberValidationPipelineTests
 
         Assert.False(result.ShouldEmit);
         Assert.Equal(SkipReason.GenericTypeCallback, result.Reason);
-        Assert.Contains("generic parent", result.Details!);
+        Assert.Contains("generated Swift wrapper", result.Details!);
     }
 
     [Fact]

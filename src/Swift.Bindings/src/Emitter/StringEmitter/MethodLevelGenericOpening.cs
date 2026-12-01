@@ -175,29 +175,19 @@ internal static class MethodLevelGenericOpening
         if (methodDecl.CSSignature.Skip(1).Any(a => a.IsInOut))
             return false;
 
-        var parentTypeParamNames = env.ParentDecl is TypeDecl { IsGeneric: true } parentTypeDecl
-            ? new HashSet<string>(parentTypeDecl.GenericParameters.Select(p => p.TypeName), StringComparer.Ordinal)
-            : new HashSet<string>(StringComparer.Ordinal);
-
-        var ownNames = new HashSet<string>(
-            methodDecl.GenericParameters
-                .Select(p => p.TypeName)
-                .Where(n => !parentTypeParamNames.Contains(n)),
-            StringComparer.Ordinal);
+        var ownNames = OwnGenericNames(env);
 
         // One metadata pointer per opened parameter, one nesting level per pointer. Three is the
         // widest shape in the corpus; beyond that the nesting is untested rather than unsound.
         if (ownNames.Count == 0 || ownNames.Count > 3)
             return false;
 
-        // Return position: a bare own generic is written into the managed indirect-result buffer
-        // from inside the local generic body, where its opened metatype is in scope. Composite
-        // generic returns still need a separate layout/rendering derivation.
+        // Return position: a bare own generic — or an Optional of one — is written into the managed
+        // indirect-result buffer from inside the local generic body, where its opened metatype is
+        // in scope. Other composite generic returns still need a separate layout/rendering
+        // derivation.
         var returnSpec = methodDecl.CSSignature.First().SwiftTypeSpec;
-        var ownGenericReturnName = returnSpec is NamedTypeSpec { GenericParameters.Count: 0 } returnNamed
-            && ownNames.Contains(returnNamed.Name)
-                ? returnNamed.Name
-                : null;
+        var ownGenericReturnName = OpenedReturnGenericName(returnSpec, ownNames, out _);
         if (TypeSpecMentionsAny(returnSpec, ownNames) && ownGenericReturnName == null)
         {
             return false;
@@ -217,6 +207,11 @@ internal static class MethodLevelGenericOpening
         // derivation.
         foreach (var arg in methodDecl.CSSignature.Skip(1))
         {
+            // `T.Type` for an own generic T carries nothing the opened metadata does not: the
+            // wrapper forwards the opened type's `.self` and the parameter has no ABI slot on
+            // either side (see IsElidedMetatypeArgument).
+            if (OwnGenericOfMetatype(arg.SwiftTypeSpec, ownNames) != null)
+                continue;
             if (!TypeSpecMentionsAny(arg.SwiftTypeSpec, ownNames))
                 continue;
             if (arg.SwiftTypeSpec is not NamedTypeSpec named
@@ -266,8 +261,126 @@ internal static class MethodLevelGenericOpening
             }
         }
 
+        // A carrier-backed wrapper makes the real call from module-scope scaffolding, where no
+        // local opened type exists to forward as an elided `T.Type` argument's `.self`.
+        foreach (var arg in methodDecl.CSSignature.Skip(1))
+        {
+            if (OwnGenericOfMetatype(arg.SwiftTypeSpec, ownNames) is not { } metatypeOf)
+                continue;
+            var metatypeOpening = plan.Single(o => string.Equals(o.SwiftName, metatypeOf, StringComparison.Ordinal));
+            if (metatypeOpening.Strategy is MlgOpeningStrategy.AssociatedTypeCarrier
+                or MlgOpeningStrategy.SuperclassCarrier)
+            {
+                return false;
+            }
+        }
+
         opened = plan;
         return true;
+    }
+
+    /// <summary>
+    /// The member's own generic parameter names (those not inherited from a generic parent).
+    /// </summary>
+    internal static HashSet<string> OwnGenericNames(MethodEnvironment env)
+    {
+        var methodDecl = env.MethodDecl;
+        var parentTypeParamNames = env.ParentDecl is TypeDecl { IsGeneric: true } parentTypeDecl
+            ? new HashSet<string>(parentTypeDecl.GenericParameters.Select(p => p.TypeName), StringComparer.Ordinal)
+            : new HashSet<string>(StringComparer.Ordinal);
+        return new HashSet<string>(
+            methodDecl.GenericParameters
+                .Select(p => p.TypeName)
+                .Where(n => !parentTypeParamNames.Contains(n)),
+            StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// The own generic parameter <paramref name="spec"/> is the metatype of (<c>T.Type</c>), or
+    /// null. Only the bare metatype qualifies: <c>T.Type?</c>, <c>[T].Type</c> and a parent's
+    /// <c>T.Type</c> keep a value the opened metadata cannot stand in for.
+    /// </summary>
+    internal static string? OwnGenericOfMetatype(TypeSpec spec, ISet<string> ownNames)
+    {
+        if (spec is not NamedTypeSpec { GenericParameters.Count: 0, InnerType: null } named)
+            return null;
+        const string suffix = ".Type";
+        if (!named.Name.EndsWith(suffix, StringComparison.Ordinal))
+            return null;
+        var baseName = named.Name[..^suffix.Length];
+        return ownNames.Contains(baseName) ? baseName : null;
+    }
+
+    /// <summary>
+    /// True when <paramref name="arg"/> is a <c>T.Type</c> parameter for one of the member's own
+    /// generic parameters AND the member opens on this route. Such a parameter is dropped from the
+    /// C# signature and from the @_cdecl ABI on both sides: the C# generic argument already
+    /// carries the type, its metadata already crosses in the <see cref="CdeclPhase.Metadata"/>
+    /// phase, and the opening wrapper forwards <c>_MLGn.self</c> in its place.
+    ///
+    /// <para>
+    /// Pure: it asks <see cref="IsOpenable"/>, not the promotion flag, so the pre-promotion
+    /// signature check and the emitted signature agree. A member that elides here but does not
+    /// end up on the opening route is refused by <c>MethodHandler</c> (naming the parameter)
+    /// rather than emitted with an arity the Swift callee does not have.
+    /// </para>
+    /// </summary>
+    internal static bool IsElidedMetatypeArgument(MethodEnvironment env, ArgumentDecl arg)
+    {
+        if (arg.SwiftTypeSpec is not NamedTypeSpec { GenericParameters.Count: 0 } named
+            || !named.Name.EndsWith(".Type", StringComparison.Ordinal)
+            || !WrapperValidation.HasMethodOwnGenericParameters(env.MethodDecl))
+            return false;
+        return OwnGenericOfMetatype(arg.SwiftTypeSpec, OwnGenericNames(env)) != null && IsOpenable(env);
+    }
+
+    /// <summary>
+    /// A refusal-reason suffix naming every metatype parameter that stays in the signature (and so
+    /// resolves to a placeholder), with why it was not elided; "" when there is none.
+    /// </summary>
+    internal static string DescribeUnsupportedMetatypeParameters(MethodEnvironment env)
+    {
+        var stranded = env.MethodDecl.CSSignature.Skip(1)
+            .Where(a => WrapperValidation.IsMetatypeTypeIncludingOptional(a.SwiftTypeSpec)
+                && !IsElidedMetatypeArgument(env, a))
+            .ToList();
+        if (stranded.Count == 0)
+            return "";
+
+        var ownNames = OwnGenericNames(env);
+        var parentNames = env.ParentDecl is TypeDecl { IsGeneric: true } parent
+            ? parent.GenericParameters.Select(p => p.TypeName).ToHashSet(StringComparer.Ordinal)
+            : new HashSet<string>(StringComparer.Ordinal);
+        var parts = stranded.Select(a =>
+        {
+            var name = NameProvider.GetCSharpParameterName(a);
+            string why = OwnGenericOfMetatype(a.SwiftTypeSpec, ownNames) != null
+                ? "the member's own generic parameter cannot be opened on this shape"
+                : OwnGenericOfMetatype(a.SwiftTypeSpec, parentNames) != null
+                    ? "it is the metatype of the parent type's generic parameter, which no opening wrapper carries"
+                    : "only a bare metatype of the member's own generic parameter is carried by its type argument";
+            return $"'{name}' ({a.SwiftTypeSpec}): {why}";
+        });
+        return " Metatype parameter " + string.Join("; ", parts) + ".";
+    }
+
+    /// <summary>
+    /// The own generic the return position opens to, when the return is a bare own generic
+    /// (<c>T</c>) or an Optional of one (<c>T?</c>); null otherwise.
+    /// </summary>
+    internal static string? OpenedReturnGenericName(TypeSpec returnSpec, ISet<string> ownNames, out bool isOptional)
+    {
+        isOptional = false;
+        if (returnSpec is NamedTypeSpec { GenericParameters.Count: 0 } bare && ownNames.Contains(bare.Name))
+            return bare.Name;
+        if (returnSpec is NamedTypeSpec { Name: "Swift.Optional", GenericParameters.Count: 1 } opt
+            && opt.GenericParameters[0] is NamedTypeSpec { GenericParameters.Count: 0 } wrapped
+            && ownNames.Contains(wrapped.Name))
+        {
+            isOptional = true;
+            return wrapped.Name;
+        }
+        return null;
     }
 
     private static bool TryBuildOpenedGeneric(

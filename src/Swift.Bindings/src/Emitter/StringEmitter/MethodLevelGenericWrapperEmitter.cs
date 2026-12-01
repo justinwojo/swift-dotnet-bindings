@@ -71,10 +71,9 @@ internal static partial class MethodLevelGenericWrapperEmitter
         // The opened parameters, indexed by the parser's generic-parameter name, so a payload
         // argument can find the local generic parameter it binds to.
         var openedByName = opened.ToDictionary(o => o.SwiftName, StringComparer.Ordinal);
-        var openedReturn = returnTypeSpec is NamedTypeSpec { GenericParameters.Count: 0 } returnNamed
-            && openedByName.TryGetValue(returnNamed.Name, out var returnGeneric)
-                ? returnGeneric
-                : null;
+        var openedReturnName = MethodLevelGenericOpening.OpenedReturnGenericName(
+            returnTypeSpec, openedByName.Keys.ToHashSet(StringComparer.Ordinal), out var openedReturnIsOptional);
+        var openedReturn = openedReturnName != null ? openedByName[openedReturnName] : null;
 
         var swiftParams = new List<string>();
         var reconstructionLines = new List<string>();
@@ -153,6 +152,15 @@ internal static partial class MethodLevelGenericWrapperEmitter
                         if (arg.SwiftTypeSpec.IsEmptyTuple)
                         {
                             callArgs.Add($"{CdeclParamMapper.BuildSwiftCallArgLabel(arg)}()");
+                            continue;
+                        }
+
+                        // `T.Type` for an opened T has no ABI slot either: the opened type IS the
+                        // value, so forward its `.self` from the innermost body where it is in scope.
+                        if (MethodLevelGenericOpening.OwnGenericOfMetatype(
+                                arg.SwiftTypeSpec, openedByName.Keys.ToHashSet(StringComparer.Ordinal)) is { } metatypeOf)
+                        {
+                            callArgs.Add($"{CdeclParamMapper.BuildSwiftCallArgLabel(arg)}{LocalGenericName(openedByName[metatypeOf])}.self");
                             continue;
                         }
 
@@ -293,7 +301,7 @@ internal static partial class MethodLevelGenericWrapperEmitter
         // Nested local generic functions, outermost first. Each one opens exactly one parameter;
         // the innermost holds the payload bindings and the real call.
         EmitOpenedBodies(swiftWriter, env, opened, localNames, 0, payloadBindings, innerCallExpr,
-            returnTypeSpec, returnMapping, needsResultPtr, isVoidReturn, isString, throws, openedReturn);
+            returnTypeSpec, returnMapping, needsResultPtr, isVoidReturn, isString, throws, openedReturn, openedReturnIsOptional);
 
         if (parameterized != null)
         {
@@ -337,7 +345,8 @@ internal static partial class MethodLevelGenericWrapperEmitter
         bool isVoidReturn,
         bool isString,
         bool throws,
-        MlgOpenedGeneric? openedReturn)
+        MlgOpenedGeneric? openedReturn,
+        bool openedReturnIsOptional)
     {
         var og = opened[depth];
         var bodyName = localNames.Body[depth];
@@ -359,7 +368,7 @@ internal static partial class MethodLevelGenericWrapperEmitter
         if (depth + 1 < opened.Count)
         {
             EmitOpenedBodies(swiftWriter, env, opened, localNames, depth + 1, payloadBindings, innerCallExpr,
-                returnTypeSpec, returnMapping, needsResultPtr, isVoidReturn, isString, throws, openedReturn);
+                returnTypeSpec, returnMapping, needsResultPtr, isVoidReturn, isString, throws, openedReturn, openedReturnIsOptional);
         }
         else
         {
@@ -368,7 +377,9 @@ internal static partial class MethodLevelGenericWrapperEmitter
             var call = throws ? $"try {innerCallExpr}" : innerCallExpr;
             if (openedReturn != null)
             {
-                var openedReturnType = LocalGenericName(openedReturn);
+                var openedReturnType = openedReturnIsOptional
+                    ? $"Swift.Optional<{LocalGenericName(openedReturn)}>"
+                    : LocalGenericName(openedReturn);
                 // A method such as Map.value<T>(...) can mention T only in its return type. The
                 // later initializeMemory(as:) does not provide inference context to this separate
                 // invocation, so bind the opened type at the declaration where Swift needs it.

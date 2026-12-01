@@ -2808,8 +2808,12 @@ public static class WrapperValidation
     /// <para>Scoped to the parameter side deliberately. A generic RESULT is already excluded by
     /// the indirect-result check on the return arm, and unlike the parameter case it has not been
     /// measured here — so it keeps the conservative answer rather than inheriting this one.</para>
+    ///
+    /// <para>Shared with <c>WrapperEmitter</c>'s accessor marshalling, which hands Swift the address
+    /// for exactly the Optionals this answers yes for, so the floor's exclusion and the address it
+    /// relies on cannot name different sets.</para>
     /// </summary>
-    private static bool IsGenericPayloadOptional(TypeSpec typeSpec, HashSet<string> visibleGenericNames)
+    internal static bool IsGenericPayloadOptional(TypeSpec typeSpec, HashSet<string> visibleGenericNames)
         => IsOptionalType(typeSpec)
            && typeSpec is NamedTypeSpec named
            && named.GenericParameters.Count == 1

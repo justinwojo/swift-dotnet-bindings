@@ -469,6 +469,11 @@ namespace BindingsGeneration
                 if (argument.SwiftTypeSpec.IsEmptyTuple)
                     continue;
 
+                // `T.Type` for an opened own generic T has no @_cdecl slot: the opening wrapper
+                // forwards the opened type's `.self` from the metadata it already receives.
+                if (MethodLevelGenericOpening.IsElidedMetatypeArgument(_env, argument))
+                    continue;
+
                 var csName = NameProvider.GetMarshallingBaseName(argument);
 
                 // Decomposed Optional setter: pass raw inner payload pointer + hasValue bool separately.

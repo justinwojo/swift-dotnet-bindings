@@ -165,6 +165,9 @@ namespace BindingsGeneration
                 csharpName: methodName,
                 parameterPortion: BuildEmittedParameterPortion(_requiresSwiftAsync));
 
+            if (_env.MethodDecl.IsAccessor && !_requiresSwiftAsync)
+                _emissionContext.RecordEmittedAccessorSignature(_env.MethodDecl, returnType, _wrapperSignature.ApiSurfaceParameterTypes().ToList());
+
             var accessModifier = NameProvider.GetAccessModifier(_env.MethodDecl.IsSynthesizedAccessor);
             // Async methods get CancellationToken as the last parameter. Its name is resolved
             // against this member's own parameters: a Swift signature is free to spell it, and two

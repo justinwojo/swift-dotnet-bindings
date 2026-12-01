@@ -945,6 +945,10 @@ namespace BindingsGeneration
                 if (argument.SwiftTypeSpec.IsEmptyTuple)
                     continue;
 
+                // `T.Type` for an opened own generic T: the C# type argument carries it.
+                if (MethodLevelGenericOpening.IsElidedMetatypeArgument(_env, argument))
+                    continue;
+
                 var csParamName = NameProvider.GetCSharpParameterName(argument);
 
                 // @_cdecl property wrapper: String params use UTF-8 pointer + length.

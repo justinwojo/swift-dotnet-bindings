@@ -482,6 +482,57 @@ public class OptionalProjection : ITypeProjection, IResolvedReturnLocalProjectio
         => GetReturnPlan(resultName, strategy, DefaultLocalName);
 
     /// <summary>
+    /// True when this is an Optional of a bare C# generic type parameter. Its public type
+    /// <c>T?</c> is only a nullable annotation for an unconstrained <c>T</c>: instantiated with a
+    /// value type it IS <c>T</c>, so the <c>nil</c> Swift returns reads back as <c>default(T)</c>
+    /// — indistinguishable from a real <c>0</c>/<c>false</c>/empty struct. Such a member gets a
+    /// nil-capable companion (<see cref="GetNilCapableReturnPlan"/>) beside it.
+    /// </summary>
+    internal bool IsGenericParameterOptional => _innerProjection is BlittableProjection { IsGenericParameter: true };
+
+    /// <summary>
+    /// The return plan of a member's nil-capable companion: reads the same Swift Optional as
+    /// <see cref="GetReturnPlan(string, ReturnStrategy)"/>, assigns its payload (or
+    /// <c>default</c>) to the <c>out</c> parameter <paramref name="valueName"/>, and returns
+    /// whether Swift returned a value. Null for any shape that is not
+    /// <see cref="IsGenericParameterOptional"/> or a strategy the companion does not cover.
+    /// </summary>
+    internal MarshalPlan? GetNilCapableReturnPlan(string resultName, ReturnStrategy strategy, string valueName)
+    {
+        if (!IsGenericParameterOptional)
+            return null;
+        var returnTypeParam = _innerProjection.MarshalFromSwiftType;
+        var assign = $"{valueName} = _swiftOpt.HasValue ? _swiftOpt.Some : default!;";
+        return strategy switch
+        {
+            // Same consuming read as the primary member's Direct arm: the temporary carries +1 on a
+            // non-POD payload and the source slot is value-witness-destroyed by the read.
+            ReturnStrategy.Direct => new MarshalPlan
+            {
+                SetupStatements = new List<MarshalStatement>
+                {
+                    new MarshalStatement.Line(
+                        $"using var _swiftOpt = SwiftMarshal.MarshalFromSwiftObjectConsuming<SwiftOptional<{returnTypeParam}>>(&{resultName});"),
+                    new MarshalStatement.Line(assign),
+                },
+                PInvokeExpression = "_swiftOpt.HasValue",
+                RequiresUnsafe = true
+            },
+            ReturnStrategy.IndirectResult or ReturnStrategy.OutBuffer => new MarshalPlan
+            {
+                SetupStatements = new List<MarshalStatement>
+                {
+                    new MarshalStatement.Line(
+                        $"using var _swiftOpt = SwiftMarshal.MarshalFromSwiftObject<SwiftOptional<{returnTypeParam}>>({resultName});"),
+                    new MarshalStatement.Line(assign),
+                },
+                PInvokeExpression = "_swiftOpt.HasValue"
+            },
+            _ => null
+        };
+    }
+
+    /// <summary>
     /// Builds the return plan, declaring the read-back local as <paramref name="localName"/>.
     /// </summary>
     public MarshalPlan GetReturnPlan(string resultName, ReturnStrategy strategy, string localName)

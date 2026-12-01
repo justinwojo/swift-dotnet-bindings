@@ -1157,6 +1157,7 @@ namespace BindingsGeneration
             new ProtocolExtensionClosureBridgeAdapter(),   // Invariant #2: before MethodClosureBridge
             new MethodClosureBridgeAdapter(),              // Bound generic closure args
             new NestedClosureBridgeAdapter(),              // Two-level trampoline
+            new GenericParentAsyncBridgeAdapter(),         // Async members of generic classes (generic static dispatch)
             new AsyncMethodGenericBridgeAdapter(),         // Async/throws variant — must run before sync adapter
             new MethodGenericBridgeAdapter(),              // Method-level generic params via existential opening
             new OptionalClosureBypassAdapter(),            // Last: narrowest scope
@@ -1781,6 +1782,23 @@ namespace BindingsGeneration
                 return;
             }
 
+            // An own-generic `T.Type` parameter is elided from both C# signatures on the promise
+            // that the opening wrapper forwards it. A member that ends on any other route would
+            // call its Swift target one argument short, so it is refused here, by name.
+            if (!isAccessor
+                && !MethodLevelGenericOpening.AppliesTo(methodEnv)
+                && methodEnv.MethodDecl.CSSignature.Skip(1).FirstOrDefault(a =>
+                    MethodLevelGenericOpening.IsElidedMetatypeArgument(methodEnv, a)) is { } strandedMetatype)
+            {
+                var detail = $"Metatype parameter '{NameProvider.GetCSharpParameterName(strandedMetatype)}' "
+                    + $"({strandedMetatype.SwiftTypeSpec}) is carried by the generic argument only on the "
+                    + "method-level generic opening wrapper, which this member does not route through.";
+                ReportCollector.RecordMemberSkipped(methodEnv.MethodDecl, SkipReason.UnsupportedSignature, detail);
+                UnsupportedCommentEmitter.EmitMemberSkipped(csWriter, methodEnv.MethodDecl.Name, BindingItemKind.Method,
+                    SkipReason.UnsupportedSignature, detail, containingDecl: methodEnv.MethodDecl.ParentDecl);
+                return;
+            }
+
             var signatureHandler = new SignatureHandler(methodEnv);
 
             if (signatureHandler.GetWrapperSignature().ContainsPlaceholder)
@@ -1790,6 +1808,7 @@ namespace BindingsGeneration
                 {
                     ReportCollector.RecordMemberSkipped(methodEnv.MethodDecl, SkipReason.UnsupportedSignature,
                         "Method signature contains unsupported placeholder type."
+                            + MethodLevelGenericOpening.DescribeUnsupportedMetatypeParameters(methodEnv)
                             + UnresolvedAppleTypes.DescribeSuffix(
                                 methodEnv.MethodDecl, methodEnv.TypeDatabase, methodEnv.MethodDecl.ModuleDecl?.Name));
                     // A placeholder confined to a trailing defaulted parameter is recoverable: a
@@ -2028,6 +2047,10 @@ namespace BindingsGeneration
             try
             {
                 wrapperEmitter.EmitMethod(csWriter, swiftWriter);
+                // A `T?` return of a bare generic parameter cannot carry nil for a value-type T;
+                // the additive `bool Try{Name}(…, out T)` beside it can.
+                if (!isAccessor)
+                    wrapperEmitter.TryEmitNilCapableOptionalCompanion(csWriter);
                 PInvokeEmitter.EmitPInvoke(csWriter, methodEnv, signatureHandler);
             }
             catch (WrapperSymbolContractException ex)

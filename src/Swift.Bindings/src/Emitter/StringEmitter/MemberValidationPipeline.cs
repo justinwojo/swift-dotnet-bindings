@@ -289,8 +289,20 @@ public class MemberValidationPipeline
                                     return ValidationResult.RoutedElsewhere(
                                         "Routed to concrete CSM-async specialization (parent-only generic parent extension).");
                                 }
-                                return ValidationResult.Skip(SkipReason.GenericTypeCallback,
-                                    "Async callback references parent generic type parameters in return type.");
+                                // An async member of a generic class the generic-parent async
+                                // bridge carries hosts its callbacks in the non-generic helper,
+                                // keyed by the call; it passes here and is emitted by that bridge.
+                                var parentAsyncBridge = GenericParentAsyncBridgeEmitter.Evaluate(methodDecl, _typeDatabase);
+                                if (parentAsyncBridge.IsCandidate)
+                                {
+                                    if (parentAsyncBridge.Refusal is { } parentAsyncRefusal)
+                                        return ValidationResult.Skip(SkipReason.GenericTypeCallback, parentAsyncRefusal);
+                                }
+                                else
+                                {
+                                    return ValidationResult.Skip(SkipReason.GenericTypeCallback,
+                                        "Async callback references parent generic type parameters in return type.");
+                                }
                             }
                         }
                         // Pure async with non-generic return — callbacks hoisted by EmitAsyncWrapper
@@ -338,8 +350,15 @@ public class MemberValidationPipeline
                 var returnTypeSpec = methodDecl.CSSignature[0].SwiftTypeSpec;
                 if (TypeSpecHelpers.ContainsAnyTypeName(returnTypeSpec, methodOwnParamNames))
                 {
+                    // A metatype parameter is usually how such a member names its generic, so
+                    // name it: the caller sees which argument the refusal is about.
+                    var metatypeParams = methodDecl.CSSignature.Skip(1)
+                        .Where(a => WrapperValidation.IsMetatypeTypeIncludingOptional(a.SwiftTypeSpec))
+                        .Select(a => $"'{a.Name}' ({a.SwiftTypeSpec})")
+                        .ToList();
                     return ValidationResult.Skip(SkipReason.GenericTypeCallback,
-                        "Async callback references method-own generic type parameters.");
+                        "Async callback references method-own generic type parameters."
+                        + (metatypeParams.Count == 0 ? "" : $" Metatype parameter(s) {string.Join(", ", metatypeParams)} cannot be elided from an async member."));
                 }
             }
         }
@@ -407,13 +426,26 @@ public class MemberValidationPipeline
         // long-term fix is a generic-static-dispatch @_cdecl async bridge that forwards
         // TMetadata + self explicitly (the async analog of the storedValue property
         // getter's _SBW_GSPG machinery).
+        //
+        // That bridge is GenericParentAsyncBridgeEmitter, for instance members of generic
+        // classes: an accepted member passes here, a refused one is skipped with the reason
+        // naming what the bridge does not carry. Other parents keep the skip.
         if (!methodDecl.IsConstructor &&
             methodDecl.IsAsync &&
             methodDecl.ParentDecl is TypeDecl { IsGeneric: true } &&
             !WrapperValidation.HasMethodOwnGenericParameters(methodDecl))
         {
-            return ValidationResult.Skip(SkipReason.GenericTypeCallback,
-                "Async method on a generic parent: the wrapper needs the parent's type metadata and self in Swift's implicit registers, which a direct CallConvSwift P/Invoke cannot supply (ABI mismatch -> crash).");
+            var parentAsyncBridgeVerdict = GenericParentAsyncBridgeEmitter.Evaluate(methodDecl, _typeDatabase);
+            if (parentAsyncBridgeVerdict.IsCandidate)
+            {
+                if (parentAsyncBridgeVerdict.Refusal is { } refusal)
+                    return ValidationResult.Skip(SkipReason.GenericTypeCallback, refusal);
+            }
+            else
+            {
+                return ValidationResult.Skip(SkipReason.GenericTypeCallback,
+                    "Async method on a generic parent: the wrapper needs the parent's type metadata and self in Swift's implicit registers, which a direct CallConvSwift P/Invoke cannot supply (ABI mismatch -> crash).");
+            }
         }
 
         // ── Gate 4b: instance member of a generic parent that projects as a C# value struct ──

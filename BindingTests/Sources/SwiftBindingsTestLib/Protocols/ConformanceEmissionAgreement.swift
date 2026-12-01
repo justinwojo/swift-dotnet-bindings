@@ -13,17 +13,24 @@
 // `AsyncTagProvider` is a PLAIN (non-PAT) protocol, so it projects to a clean C#
 // interface `IAsyncTagProvider` with `string Label()` and `Task<int> CurrentTagAsync()`.
 //
-// `GenericTagBox<Element>` is the trap: its `currentTag()` witness is an `async`
-// method on an UNSPECIALIZED generic parent with no method-own generics and no
+// `GenericTagValueBox<Element>` is the trap: its `currentTag()` witness is an `async`
+// method on an UNSPECIALIZED generic STRUCT with no method-own generics and no
 // specialization hints — so the emitter SKIPS it (an async wrapper on a generic
 // parent can't supply the parent's type metadata + self through a direct
-// CallConvSwift P/Invoke). Gate (a) passed the witness (CanEmitMethod has no
+// CallConvSwift P/Invoke, and the generic-parent async bridge carries class
+// receivers only). Gate (a) passed the witness (CanEmitMethod has no
 // async-on-generic-parent gate) while gate (b) skipped it, so the binding used to
-// emit `GenericTagBox<Element> : IAsyncTagProvider` with no `CurrentTagAsync`
+// emit the generic conformer `: IAsyncTagProvider` with no `CurrentTagAsync`
 // member → CS0535, failing the WHOLE module compile. The fix makes (a) consult
-// the same pipeline as (b): the conformance is dropped, `GenericTagBox<Element>`
-// degrades gracefully (it keeps its emittable `Label()` and just loses the
-// protocol projection), and the rest of the module still emits.
+// the same pipeline as (b): the conformance is dropped, the conformer degrades
+// gracefully (it keeps its emittable `Label()` and just loses the protocol
+// projection), and the rest of the module still emits.
+//
+// `GenericTagBox<Element>` was the trap until the generic-parent async bridge
+// learned to carry an async member of a generic CLASS: its `currentTag()` now
+// binds, so gate (b) emits it, gate (a) keeps the conformance, and the generic
+// class implements `IAsyncTagProvider` — the agreement holding in the other
+// direction.
 //
 // `ConcreteTagBox` is the discrimination control: the SAME protocol witnessed on a
 // NON-generic parent IS emittable, so its conformance must be KEPT and round-trip
@@ -57,9 +64,8 @@ public final class ConcreteTagBox: AsyncTagProvider {
     public func currentTag() async -> Int32 { tag }
 }
 
-/// Generic conformer: `currentTag()` is async on an unspecialized generic parent →
-/// the emitter drops it → the whole `AsyncTagProvider` conformance must be dropped
-/// (otherwise CS0535). `Label()` still emits as a plain method on the generic type.
+/// Generic class conformer: `currentTag()` is async on an unspecialized generic class,
+/// which the generic-parent async bridge binds, so the conformance is KEPT.
 public final class GenericTagBox<Element>: AsyncTagProvider {
     private let tag: Int32
 
@@ -73,7 +79,30 @@ public final class GenericTagBox<Element>: AsyncTagProvider {
 }
 
 /// Closed-generic factory so a `GenericTagBox<Int>` instantiation exists for the
-/// binding to reify (the conformance-drop is observable on the emitted type).
+/// binding to reify.
 public func makeGenericTagBox(tag: Int32) -> GenericTagBox<Int> {
     return GenericTagBox<Int>(tag: tag)
+}
+
+/// Generic struct conformer: `currentTag()` is async on an unspecialized generic struct
+/// → the emitter drops it → the whole `AsyncTagProvider` conformance must be dropped
+/// (otherwise CS0535). `Label()` still emits as a plain method on the generic type.
+public struct GenericTagValueBox<Element>: AsyncTagProvider {
+    private let tag: Int32
+    private let name: String
+
+    public init(tag: Int32) {
+        self.tag = tag
+        self.name = "generic value"
+    }
+
+    public func label() -> String { name }
+
+    public func currentTag() async -> Int32 { tag }
+}
+
+/// Closed-generic factory so a `GenericTagValueBox<Int>` instantiation exists for the
+/// binding to reify (the conformance-drop is observable on the emitted type).
+public func makeGenericTagValueBox(tag: Int32) -> GenericTagValueBox<Int> {
+    return GenericTagValueBox<Int>(tag: tag)
 }

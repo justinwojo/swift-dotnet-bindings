@@ -23,8 +23,8 @@ public class BridgeDispatchTableTests
     public void BridgeEmitters_PreserveDispatchPriorityAcrossTheFullTable()
     {
         // The existential fallback claims the first route. Protocol-extension closures precede
-        // general closure bridges, async generics precede sync generics, and optional closures
-        // are the last attempt.
+        // general closure bridges, async members of generic classes precede method-level async
+        // generics, async generics precede sync generics, and optional closures are the last attempt.
         Assert.Equal(new[]
         {
             typeof(ExistentialBypassBridgeAdapter),
@@ -34,6 +34,7 @@ public class BridgeDispatchTableTests
             typeof(ProtocolExtensionClosureBridgeAdapter),
             typeof(MethodClosureBridgeAdapter),
             typeof(NestedClosureBridgeAdapter),
+            typeof(GenericParentAsyncBridgeAdapter),
             typeof(AsyncMethodGenericBridgeAdapter),
             typeof(MethodGenericBridgeAdapter),
             typeof(OptionalClosureBypassAdapter),

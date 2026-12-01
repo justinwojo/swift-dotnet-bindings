@@ -1140,7 +1140,9 @@ public class PropertyHandlerTests
         };
     }
 
-    private static TypeDatabase CreateTypeDatabaseWithInt()
+    /// <param name="optionalAsDeclared">Registers Swift.Optional as SwiftDatabase.xml declares it (a
+    /// frozen struct needing memory management) rather than as this fixture's historical enum.</param>
+    private static TypeDatabase CreateTypeDatabaseWithInt(bool optionalAsDeclared = false)
     {
         var typeDatabase = new TypeDatabase();
         var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");
@@ -1181,8 +1183,10 @@ public class PropertyHandlerTests
                 CSharpTypeName = CSharpTypeName.FromNamespaceAndName("Swift", "SwiftOptional"),
                 SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("Swift.Optional"),
                 MetadataAccessor = "$sSqMa",
-                Flags = TypeRecordFlags.RequiresMemoryManagement,
-                Kind = TypeRecordKind.Enum
+                Flags = optionalAsDeclared
+                    ? TypeRecordFlags.Frozen | TypeRecordFlags.RequiresMemoryManagement
+                    : TypeRecordFlags.RequiresMemoryManagement,
+                Kind = optionalAsDeclared ? TypeRecordKind.Struct : TypeRecordKind.Enum
             });
         typeDatabase.AddModuleDatabase(swiftModule);
         var testModule = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
@@ -2258,6 +2262,38 @@ public class PropertyHandlerTests
         Assert.DoesNotContain("new System.Span<byte>", csOutput);
         Assert.Contains("__meta.ValueWitnessTable->Destroy(__heap, __meta);", csOutput);
         Assert.Contains("NativeMemory.Free(__heap);", csOutput);
+    }
+
+    [Fact]
+    public void Emit_OptionalGenericTypeParameterSetter_DirectCall_PassesTheOptionalsAddressAndHandsItOver()
+    {
+        // Swift has no static size for Optional<T> of an unconstrained T, so its setter takes the
+        // new value indirectly and consumes it (@in): `swiftcc void (ptr noalias, ptr swiftself)`.
+        // The direct call must pass the Optional's buffer address, and give up the value it holds.
+        // Reading the buffer's first word instead hands Swift a payload byte pattern as an address.
+        var typeDatabase = CreateTypeDatabaseWithInt(optionalAsDeclared: true);
+        var moduleDecl = CreateModuleDeclForEmission("TestModule");
+        var classDecl = CreateClassDeclForEmission("GenericBox", moduleDecl);
+        classDecl.GenericParameters = new List<GenericArgumentDecl>
+        {
+            new(
+                TypeName: "τ_0_0",
+                SugaredTypeName: "T",
+                GenericConformances: new List<GenericParameterConformance>(),
+                AssosiatedTypeConformances: new List<GenericParameterConformance>())
+        };
+
+        var optionalT = new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("τ_0_0"));
+        var property = CreateEmittablePropertyDeclWithTypeSpec(
+            classDecl, moduleDecl, "value", optionalT, hasGetter: true, hasSetter: true);
+
+        var (csOutput, _) = EmitPropertyInGenericContext(property, typeDatabase);
+
+        var setterBody = csOutput[csOutput.IndexOf("void Value_Set(", StringComparison.Ordinal)..];
+        setterBody = setterBody[..setterBody.IndexOf("finally", StringComparison.Ordinal)];
+        Assert.Contains("new SafeHandlePin(value.Payload)", setterBody);
+        Assert.Contains("value.Payload.MarkConsumed();", setterBody);
+        Assert.DoesNotContain("value.PayloadBuffer", setterBody);
     }
 
     #endregion

@@ -14,17 +14,9 @@ namespace RuntimeTestsApp.Async;
 /// Part A: AsyncTupleWorker — non-generic async tuple returns (regression).
 /// Part B: AsyncGenericContainer&lt;T&gt; — the synchronous, CallConvCdecl surface
 ///         (construction + StoredValue generic-static-dispatch property) round-trips.
-///         Its async methods (processAsync / fetchOrThrow / fetchPair) are intentionally
-///         NOT bound: a @_silgen_name async wrapper on a generic-parent extension is itself
-///         a generic instance method, so Swift expects `self` + the parent's type metadata
-///         in the implicit self / metadata registers while a fixed CallConvSwift P/Invoke can
-///         only pass them as trailing IntPtr args — an ABI mismatch that SIGSEGVs. The
-///         generator suppresses those members at source; the "properly suppressed"
-///         invariant is asserted in Swift.Bindings.Unit.Tests
-///         (MemberValidationPipelineTests.ValidateMethodEmission_AsyncOnGenericParent_*)
-///         rather than here, because a dropped member cannot be called from C#. The correct
-///         long-term fix is a generic-static-dispatch @_cdecl async bridge (the async analog
-///         of the StoredValue getter).
+///         Its async methods processAsync / fetchOrThrow bind through the generic-parent
+///         async bridge and are awaited in AsyncGenericParentMemberTests. fetchPair (a tuple
+///         holding the parent's generic) is still refused, with its reason in the binding report.
 /// </summary>
 public class AsyncGenericTupleTests : TestBase
 {
@@ -52,14 +44,11 @@ public class AsyncGenericTupleTests : TestBase
 
     #endregion
 
-    #region AsyncGenericContainer<T> — working CallConvCdecl surface survives async suppression
+    #region AsyncGenericContainer<T> — synchronous CallConvCdecl surface
 
-    // The async members of AsyncGenericContainer<T> are ABI-unsafe on the legacy
-    // open-generic surface and are suppressed by the generator (see class summary +
-    // AsyncGenericParentSuppressionTests). This test guards that the suppression is
-    // surgical: the type's synchronous, generic-static-dispatch CallConvCdecl surface
-    // (constructor + StoredValue) still binds and round-trips through the same parent
-    // type metadata the async path could not thread.
+    // This test guards the type's synchronous, generic-static-dispatch CallConvCdecl
+    // surface (constructor + StoredValue), which binds through the same parent type
+    // metadata the generic-parent async bridge threads for the async members.
 
     public Task TestAsyncGenericContainer_StoredValueRoundTrips()
     {

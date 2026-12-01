@@ -400,6 +400,19 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
             }
         }
 
+        // An async property of a generic class reaches C# as a Get{Name}Async method, which the
+        // generic-parent async bridge decides on from the Swift type, not from this projection:
+        // a result such as `Response<Value>` has no property projection here yet binds as a
+        // method. Route it before the AnyType gate so the bridge's own verdict is the one reported.
+        if (context.PInvokeHelperContext != null
+            && propertyDecl.Accessors.Any(a => a.Method.IsAsync && a is GetAccessorDecl)
+            && propertyDecl.Accessors.FirstOrDefault(a => a.Method.IsAsync && a is GetAccessorDecl) is { } asyncGetter
+            && GenericParentAsyncBridgeEmitter.Evaluate(AsAsyncPropertyMethodProbe(asyncGetter.Method, propertyDecl), propertyEnv.TypeDatabase).IsCandidate)
+        {
+            EmitAsyncPropertyAsMethods(csWriter, swiftWriter, propertyDecl, propertyEnv, conductor, context);
+            return;
+        }
+
         // Skip properties with AnyType - the accessor methods will be skipped due to unsupported types.
         // This check runs AFTER factory projection, so types that the factory can resolve (e.g.,
         // Optional<τ_0_0> with GenericContext) won't be incorrectly skipped.
@@ -1106,6 +1119,15 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
             propertyDecl.MarkEmittedNativeWidthCSharpName(nativeCompanionName);
         }
 
+        // A `T?` property of a bare generic parameter cannot say nil for a value-type T; the
+        // additive TryGet{Name}/Set{Name} pair beside it can.
+        if (getter != null && !isExistential && !isOptionalExistential && !isNarrowedNint
+            && !dispatchModifier.Contains("override", StringComparison.Ordinal))
+        {
+            EmitNilCapablePropertyCompanions(csWriter, propertyDecl, propertyEnv, getter, setter, propertyName,
+                csTypeName, staticModifier, propertyGenericContext, needsMainActorMarker, context.GetEmissionContext());
+        }
+
         // CS0535 fix: When a property was renamed off its projected name — CS0542 (DatabaseValue →
         // DatabaseValueValue), or off a name an Objective-C-rooted class inherits from NSObject
         // (handle → HandleValue) — any conformance interface that declares the projected name won't
@@ -1119,6 +1141,110 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
         propertyDecl.MarkEmitted();
         RecordPropertyApiManifestEntry(context.GetEmissionContext(), propertyDecl, propertyEnv.TypeDatabase);
         ReportCollector.RecordMemberEmitted(propertyDecl);
+    }
+
+    /// <summary>
+    /// Writes the nil-capable companions of a property whose C# type is <c>T?</c> for a bare
+    /// generic parameter <c>T</c> (see <see cref="NilCapableOptionalCompanion"/>):
+    /// <c>bool TryGet{Name}(out T value)</c>, and <c>void Set{Name}(SwiftOptional&lt;T&gt; value)</c>
+    /// when the property is settable.
+    /// </summary>
+    /// <remarks>
+    /// The companions call the same private accessors the property does, so they are written only
+    /// when those accessors carry the Swift Optional itself (<c>SwiftOptional&lt;T&gt;</c>), which
+    /// is what a direct call to the Swift accessor declares. An accessor routed through a C wrapper
+    /// has already folded nil into <c>default</c>, and gets no companion.
+    /// </remarks>
+    private static void EmitNilCapablePropertyCompanions(CSharpWriter csWriter, PropertyDecl propertyDecl,
+        PropertyEnvironment propertyEnv, GetAccessorDecl getter, SetAccessorDecl? setter, string propertyName,
+        string csTypeName, string staticModifier, GenericContext? genericContext, bool needsMainActorMarker,
+        ModuleEmissionContext? emissionContext)
+    {
+        if (emissionContext == null || propertyDecl.ParentDecl is not TypeDecl parent
+            || !NilCapableOptionalCompanion.IsGenericParameterOptional(propertyDecl.SwiftTypeSpec, genericContext)
+            || !csTypeName.EndsWith("?", StringComparison.Ordinal))
+            return;
+        var valueType = csTypeName[..^1];
+        var carrier = $"global::Swift.SwiftOptional<{valueType}>";
+        // The accessor's recorded types are spelled as its signature wrote them, with or without
+        // the global:: qualifier; compare them unqualified.
+        static string Unqualified(string type) => type.Replace("global::", "", StringComparison.Ordinal);
+        var carrierUnqualified = Unqualified(carrier);
+        if (!emissionContext.TryGetEmittedAccessorSignature(getter.Method, out var getterReturn, out var getterParams)
+            || Unqualified(getterReturn) != carrierUnqualified || getterParams.Count != 0)
+            return;
+
+        void EmitAttributes()
+        {
+            if (needsMainActorMarker)
+            {
+                TypeAnnotationHelper.EmitSwiftMainActorMemberRemarks(csWriter);
+                TypeAnnotationHelper.EmitSwiftMainActorMemberAttribute(csWriter);
+            }
+            AvailabilityAttributeEmitter.EmitAvailabilityAttributes(csWriter, propertyDecl, parent, emitObsolete: true);
+        }
+        void Record(string name, string parameterType) =>
+            emissionContext.RecordSwiftDeclaration(
+                ModuleEmissionContext.BuildApiManifestKey(parent, name, $"{name}()", propertyEnv.TypeDatabase,
+                    new ModuleEmissionContext.EmittedApiShape(null, ModuleEmissionContext.FormatParameterPortion(new[] { parameterType }))),
+                propertyDecl, propertyEnv.TypeDatabase);
+
+        var getterName = NilCapableOptionalCompanion.PropertyGetterName(propertyName);
+        if (!NilCapableOptionalCompanion.IsNameTaken(parent, getterName))
+        {
+            csWriter.WriteLines($$"""
+                /// <summary>
+                /// Nil-capable read of <see cref="{{propertyName}}"/>: <see langword="true"/> with the value in
+                /// <paramref name="value"/> when Swift holds one, <see langword="false"/> when it holds <c>nil</c>.
+                /// </summary>
+                /// <remarks>
+                /// <see cref="{{propertyName}}"/> is <c>{{valueType}}?</c>, which for a value-type <c>{{valueType}}</c> is
+                /// <c>{{valueType}}</c> itself: Swift's <c>nil</c> reads back as <c>default</c>. This member tells the two apart.
+                /// </remarks>
+                """);
+            EmitAttributes();
+            var getterAccessor = NameProvider.GetMethodName(getter.Method.Name, null);
+            csWriter.WriteLines($$"""
+                public {{staticModifier}}bool {{getterName}}(out {{valueType}} value)
+                {
+                    using var _swiftOpt = {{getterAccessor}}();
+                    value = _swiftOpt.HasValue ? _swiftOpt.Some : default!;
+                    return _swiftOpt.HasValue;
+                }
+
+                """);
+            Record(getterName, $"out {valueType}");
+        }
+
+        var setterName = NilCapableOptionalCompanion.PropertySetterName(propertyName);
+        if (setter == null
+            || !emissionContext.TryGetEmittedAccessorSignature(setter.Method, out _, out var setterParams)
+            || setterParams.Count != 1 || Unqualified(setterParams[0]) != carrierUnqualified
+            || NilCapableOptionalCompanion.IsNameTaken(parent, setterName))
+            return;
+        csWriter.WriteLines($$"""
+            /// <summary>
+            /// Nil-capable write of <see cref="{{propertyName}}"/>: stores <paramref name="value"/>, including
+            /// <c>nil</c> (<c>SwiftOptional&lt;{{valueType}}&gt;.NewNone()</c>).
+            /// </summary>
+            /// <remarks>
+            /// Assigning <see cref="{{propertyName}}"/> cannot store <c>nil</c> for a value-type <c>{{valueType}}</c>:
+            /// <c>{{valueType}}?</c> is <c>{{valueType}}</c> itself, so every value it receives is a value. The caller
+            /// keeps ownership of <paramref name="value"/>; Swift stores a copy.
+            /// </remarks>
+            """);
+        EmitAttributes();
+        var setterAccessor = NameProvider.GetMethodName(setter.Method.Name, null);
+        csWriter.WriteLines($$"""
+            public {{staticModifier}}void {{setterName}}({{carrier}} value)
+            {
+                global::System.ArgumentNullException.ThrowIfNull(value);
+                using var _copy = value.HasValue ? {{carrier}}.NewSome(value.Some) : {{carrier}}.NewNone();
+                {{setterAccessor}}(_copy);
+            }
+
+            """);
+        Record(setterName, setterParams[0]);
     }
 
     /// <summary>
@@ -1770,13 +1896,21 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
             UnsupportedCommentEmitter.EmitMemberSkipped(csWriter, propertyDecl.Name, BindingItemKind.Property, reason, details, containingDecl: propertyDecl.ParentDecl);
         }
 
-        // Async methods require [UnmanagedCallersOnly] callbacks which are illegal inside
-        // generic types (CS8895). Same gate as AsyncStream properties.
+        // Async members require [UnmanagedCallersOnly] callbacks, which are illegal inside generic
+        // types (CS8895). The generic-parent async bridge hosts them in the type's non-generic
+        // helper instead; a getter it does not carry is skipped with the bridge's reason.
         if (context.PInvokeHelperContext != null)
         {
-            SkipProperty(SkipReason.GenericTypeCallback,
-                "Async property requires [UnmanagedCallersOnly] callback inside generic type.");
-            return;
+            var asyncGetter = propertyDecl.Accessors.FirstOrDefault(a => a.Method.IsAsync && a is GetAccessorDecl);
+            var verdict = asyncGetter == null
+                ? default
+                : GenericParentAsyncBridgeEmitter.Evaluate(AsAsyncPropertyMethodProbe(asyncGetter.Method, propertyDecl), propertyEnv.TypeDatabase);
+            if (verdict.Plan == null)
+            {
+                SkipProperty(SkipReason.GenericTypeCallback,
+                    verdict.Refusal ?? "Async property requires [UnmanagedCallersOnly] callback inside generic type.");
+                return;
+            }
         }
 
         foreach (var accessor in propertyDecl.Accessors)
@@ -1854,6 +1988,18 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
 
         propertyDecl.MarkEmitted();
         ReportCollector.RecordMemberEmitted(propertyDecl);
+    }
+
+    /// <summary>
+    /// The async getter as <see cref="EmitAsyncPropertyAsMethods"/> will hand it to the method
+    /// pipeline (a non-accessor method carrying the property's name), without mutating the
+    /// getter: the verdict is needed before the routing decision is made.
+    /// </summary>
+    private static MethodDecl AsAsyncPropertyMethodProbe(MethodDecl getter, PropertyDecl propertyDecl)
+    {
+        var probe = getter with { IsAccessor = false };
+        probe.AsyncPropertyName = propertyDecl.Name;
+        return probe;
     }
 
     private void EmitAsyncStreamProperty(

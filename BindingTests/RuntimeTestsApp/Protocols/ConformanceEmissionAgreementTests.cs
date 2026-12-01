@@ -13,23 +13,24 @@ namespace RuntimeTestsApp.Protocols;
 /// <para>The Swift fixture (<c>ConformanceEmissionAgreement.swift</c>) declares a plain
 /// (non-PAT) protocol <c>AsyncTagProvider</c> with a sync <c>label()</c> and an
 /// <c>async currentTag()</c> requirement, projecting to a clean
-/// <c>IAsyncTagProvider</c> interface. <c>GenericTagBox&lt;Element&gt;</c> witnesses
-/// <c>currentTag()</c> as an async method on an unspecialized generic parent, which
+/// <c>IAsyncTagProvider</c> interface. <c>GenericTagValueBox&lt;Element&gt;</c> witnesses
+/// <c>currentTag()</c> as an async method on an unspecialized generic STRUCT, which
 /// the emitter cannot emit. Before the fix, the conformance-keep gate (the
 /// lightweight <c>CanEmitMethod</c>) and the member-emission gate
-/// (<c>ValidateMethodEmission</c>) disagreed: the binding declared
-/// <c>GenericTagBox&lt;Element&gt; : IAsyncTagProvider</c> with no <c>CurrentTagAsync</c>
-/// member, so the WHOLE module failed to compile (CS0535).</para>
+/// (<c>ValidateMethodEmission</c>) disagreed: the binding declared the generic
+/// conformer <c>: IAsyncTagProvider</c> with no <c>CurrentTagAsync</c> member, so the
+/// WHOLE module failed to compile (CS0535).</para>
 ///
 /// <para>What this proves, and where:
 /// <list type="bullet">
 ///   <item>COMPILE time — the module builds at all. The mere presence of this file
-///     (with <c>GenericTagBox</c> emitted) means the agreement gate dropped the
+///     (with <c>GenericTagValueBox</c> emitted) means the agreement gate dropped the
 ///     unsatisfiable conformance instead of emitting uncompilable C#.</item>
 ///   <item>RUNTIME — the fix is surgical: the NON-generic <c>ConcreteTagBox</c> keeps
-///     the conformance and round-trips both witnesses, while <c>GenericTagBox</c>
-///     degrades gracefully (keeps its emittable <c>Label()</c>, loses only the
-///     <c>IAsyncTagProvider</c> projection).</item>
+///     the conformance and round-trips both witnesses, the generic CLASS
+///     <c>GenericTagBox</c> keeps it too (the generic-parent async bridge binds its async
+///     witness), while <c>GenericTagValueBox</c> degrades gracefully (keeps its emittable
+///     <c>Label()</c>, loses only the <c>IAsyncTagProvider</c> projection).</item>
 /// </list></para>
 /// </summary>
 public class ConformanceEmissionAgreementTests : TestBase
@@ -60,14 +61,33 @@ public class ConformanceEmissionAgreementTests : TestBase
 
     #endregion
 
-    #region Generic conformer — conformance DROPPED, type degrades gracefully
+    #region Generic class conformer — async witness bridged, conformance KEPT
 
-    public void TestGenericConformerDropsConformance()
+    public async Task TestGenericClassConformerKeepsConformance()
     {
         using var genericBox = Functions.MakeGenericTagBox(99);
-        AssertFalse(genericBox.GetType().GetInterfaces().Any(i => i == typeof(IAsyncTagProvider)),
-            "GenericTagBox drops the unemittable async conformance");
-        AssertEqual("generic", genericBox.GetLabel(), "GenericTagBox keeps its concrete sync witness");
+        AssertTrue(genericBox.GetType().GetInterfaces().Any(i => i == typeof(IAsyncTagProvider)),
+            "GenericTagBox keeps the IAsyncTagProvider projection once its async witness binds");
+        AssertEqual("generic", genericBox.GetLabel(), "GenericTagBox sync witness");
+
+        var tag = await WithTimeout(genericBox.GetCurrentTagAsync(), DefaultAsyncTimeout);
+        AssertEqual(99, tag, "GenericTagBox async witness round-trips through the generic-parent bridge");
+
+        IAsyncTagProvider asInterface = genericBox;
+        var viaInterface = await WithTimeout(asInterface.GetCurrentTagAsync(), DefaultAsyncTimeout);
+        AssertEqual(99, viaInterface, "GenericTagBox async witness via IAsyncTagProvider");
+    }
+
+    #endregion
+
+    #region Generic struct conformer — conformance DROPPED, type degrades gracefully
+
+    public void TestGenericStructConformerDropsConformance()
+    {
+        using var valueBox = Functions.MakeGenericTagValueBox(7);
+        AssertFalse(valueBox.GetType().GetInterfaces().Any(i => i == typeof(IAsyncTagProvider)),
+            "GenericTagValueBox drops the unemittable async conformance");
+        AssertEqual("generic value", valueBox.GetLabel(), "GenericTagValueBox keeps its concrete sync witness");
     }
 
     #endregion

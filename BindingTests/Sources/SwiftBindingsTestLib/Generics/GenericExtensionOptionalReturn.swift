@@ -26,11 +26,9 @@ import Foundation
 // and `T?` with a non-optional sibling on the same method name (overload
 // disambiguation). Each of these round-trips end-to-end from C#.
 //
-// `mapAsyncThrowing` is included as a **negative-coverage anchor**: today
-// the generator marks it Unsupported ("Async callback references parent
-// generic type parameters in return type"), so no @_cdecl wrapper is
-// emitted and no C# binding exists to call. When that gate eventually
-// lifts, a runtime test should be added alongside.
+// `mapAsyncThrowing` is the async throwing `T?` shape: the generic-parent async
+// bridge binds it (`MapAsyncThrowingAsync` plus its nil-capable
+// `TryMapAsyncThrowingAsync`), and GenericExtensionOptionalReturnTests awaits both.
 
 @frozen
 public struct GenericOptionalReturnElement {
@@ -70,11 +68,7 @@ public final class GenericExtensionOptionalReturnMapper<N> {
         return returnNil ? nil : (storedValue.map { [$0] } ?? [])
     }
 
-    // Negative-coverage anchor — async throws T?. Generator currently marks
-    // this Unsupported (parent-generic-typed async return); no @_cdecl
-    // wrapper is emitted today. Kept here so the fixture documents the
-    // expected future-coverage shape — when the generator gate lifts, a
-    // runtime test should land alongside.
+    // Async throwing `T?`, bound by the generic-parent async bridge.
     public func mapAsyncThrowing(returnNil: Bool) async throws -> N? {
         if returnNil { throw GenericExtensionMapperError.requested }
         return storedValue

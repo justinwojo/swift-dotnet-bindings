@@ -3024,9 +3024,9 @@ public class AbiSafetyTests
         // signature into MethodDecl.GenericParameters, so MethodDecl.IsGeneric is true even
         // though there is no method-own generic to plumb. This predicate scopes to method-own
         // generics via HasMethodOwnGenericParameters and returns false here — the bare
-        // parent-generic-only async shape is suppressed UPSTREAM by the async-on-generic-parent
-        // gate in MemberValidationPipeline or by CSM specialization routing, not by the
-        // legacy direct path; this predicate is simply not the one that decides that case.
+        // parent-generic-only async shape is decided UPSTREAM: MemberValidationPipeline routes it
+        // to the generic-parent async bridge (or skips it with that bridge's refusal), or CSM
+        // specialization routes it; this predicate is simply not the one that decides that case.
         // (See IsSkippedWrapperDirectPInvoke_AsyncOnGenericParentWithMethodOwnGeneric_ReturnsTrue
         // for the combined parent+method-own shape this predicate DOES own.)
         var (moduleDecl, typeDb) = CreateTestEnvironment();

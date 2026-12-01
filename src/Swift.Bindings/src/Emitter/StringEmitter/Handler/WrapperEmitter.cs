@@ -865,10 +865,11 @@ namespace BindingsGeneration
             // error-level marker on top, so it wins when both apply.
             if (!produceThrew)
             {
-                ApplyAbiFloorTombstone(csWriter, proxyBodyCheckpoint);
+                _primaryBodyReplaced = ApplyAbiFloorTombstone(csWriter, proxyBodyCheckpoint);
             }
             if (produceThrew)
             {
+                _primaryBodyReplaced = true;
                 if (_env.MethodDecl.IsAccessor)
                 {
                     // A synthesized property/subscript accessor (`{Name}_Get()`): do NOT poison it — the
