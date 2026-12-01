@@ -11,8 +11,7 @@ namespace RuntimeTestsApp.Types;
 /// Tests for <c>Result&lt;T, any Error&gt;</c> return value marshalling — the well-known stdlib
 /// error existential as the failure arm. The two factories reproduce a reported
 /// <c>Result&lt;BoundClass, any Error&gt;</c> signature. The
-/// failure arm surfaces as <c>SwiftResult&lt;T, ExistentialContainer1&gt;</c> (the runtime
-/// reconstructs the single-protocol <c>any Error</c> existential metadata for that container).
+/// failure arm surfaces as <c>SwiftResult&lt;T, AnyError&gt;</c>, the error's own carrier.
 /// Complements <see cref="ResultReturnTests"/>, which covers concrete-error Result returns.
 /// </summary>
 public class AnyErrorResultReturnTests : TestBase
@@ -33,6 +32,9 @@ public class AnyErrorResultReturnTests : TestBase
         {
             AssertTrue(result.IsFailure, "LoadedFrom(empty): any Error arm");
             AssertEqual(SwiftResultCase.Failure, result.Case, "LoadedFrom(empty): Failure case");
+            using var error = result.Failure;
+            AssertTrue(error.LocalizedDescription.Contains("notFound"),
+                $"LoadedFrom(empty): the failure is the error Swift returned, got \"{error.LocalizedDescription}\"");
         }
     }
 
@@ -46,7 +48,13 @@ public class AnyErrorResultReturnTests : TestBase
         }
 
         using (var result = AssetLoader.Named(""))
+        {
             AssertTrue(result.IsFailure, "Named(empty): any Error arm");
+            AssertTrue(result.TryGetFailure(out var error), "Named(empty): the failure arm is readable");
+            using (error)
+                AssertTrue(error!.LocalizedDescription.Contains("corrupted"),
+                    $"Named(empty): the failure is the error Swift returned, got \"{error.LocalizedDescription}\"");
+        }
     }
 
 }

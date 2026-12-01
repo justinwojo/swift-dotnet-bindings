@@ -243,7 +243,7 @@ public class TypeProjectionFactory
         if (name == "Swift.Array" && namedType.GenericParameters.Count == 1)
         {
             var elemProjection = ProjectCollectionSlot(namedType.GenericParameters[0], context);
-            if (elemProjection == null)
+            if (elemProjection == null || IsBoxedErrorElement(elemProjection))
                 return null;
             return new ArrayProjection(AsCollectionValue(elemProjection, namedType.GenericParameters[0], context), context.IsParameter);
         }
@@ -260,7 +260,7 @@ public class TypeProjectionFactory
         {
             var keyProjection = ProjectCollectionSlot(namedType.GenericParameters[0], context);
             var valueProjection = ProjectCollectionSlot(namedType.GenericParameters[1], context);
-            if (keyProjection == null || valueProjection == null)
+            if (keyProjection == null || valueProjection == null || IsBoxedErrorElement(valueProjection))
                 return null;
             return new DictionaryProjection(
                 AsHashedKey(keyProjection, namedType.GenericParameters[0], context),
@@ -850,6 +850,15 @@ public class TypeProjectionFactory
     /// (<see cref="TryProjectContextBoundGeneric"/>).
     /// </para>
     /// </summary>
+    /// <summary>
+    /// Whether a collection slot holds <c>any Error</c>, which Swift stores as one boxed reference
+    /// while a collection projection carries existential elements as the five-word opaque container.
+    /// Such a collection gets no projection: a member binds it as the runtime collection of
+    /// <c>AnyError</c>, which sizes each element from the error's own metadata.
+    /// </summary>
+    private static bool IsBoxedErrorElement(ITypeProjection slotProjection)
+        => slotProjection is ExistentialProjection { IsWellKnownCarrier: true };
+
     private ITypeProjection? ProjectCollectionSlot(TypeSpec slotTypeSpec, ProjectionContext context)
         => TryProjectOptionalBoundGenericObjCElement(slotTypeSpec, context)
            ?? Project(slotTypeSpec, context)

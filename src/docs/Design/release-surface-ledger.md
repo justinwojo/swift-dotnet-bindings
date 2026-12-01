@@ -132,6 +132,20 @@ declined trims no longer use up the per-member overload cap (`OverlapLadder.Tune
 OverlapStep)`). `PipelineLikeNonisolatedInit()` and `PipelineLikeNonisolatedInit(NonisolatedInitConfig)`
 are additions too: the trims of a `nonisolated` initializer on a custom-global-actor class. The
 Apple framework bindings were not regenerated for this change, so their rows are not measured here.
+The `any Error` type-argument fix changes three classes of member. `sdk-v0.20.2` projected `any
+Error` inside a bound generic as the raw `Swift.Runtime.ExistentialContainer1`, and `AnyError`'s
+payload reader borrowed the reference of the value it was read from, so a failure read out of a
+`SwiftResult` dangled once the result was disposed.
+
+| Class | Change | Engines affected | Disposition |
+|---|---|---|---|
+| A closure parameter whose argument is `Result<T, any Error>` (`Action<SwiftResult<T, ExistentialContainer1>>`) | Retyped to `Action<SwiftResult<T, AnyError>>`. In the BindingTests corpus this is 35 API-manifest entries on 15 types and the module, each removed beside its `AnyError` twin; the Apple framework count comes from the batch regeneration. | all | intended (`AnyError` failure arm) |
+| A `Result<T, any Error>` return (`SwiftResult<T, ExistentialContainer1>`) | Same retype; the C# signature key does not carry the return type, so the manifest shows no entry for it. | all | intended (`AnyError` failure arm) |
+| An `[any Error]` or `[K: any Error]` parameter or return | Bound as `SwiftArray<AnyError>` / `SwiftDictionary<K, AnyError>` through the runtime collection, which sizes each element from the error's own metadata (one boxed reference). A collection projection carries an existential element as the five-word `ExistentialContainer1`, so a member bound through one reads and writes at the wrong stride; the BindingTests corpus had none at `sdk-v0.20.2`, and the Apple framework regeneration names any shipped one. | all | unsafe-before where bound (`any Error` collection fix) |
+
+`AnyError` now copies: the payload reader takes and owns its own retain, and the payload writer
+hands the destination a retain of its own, so a failure outlives the `SwiftResult` or collection
+it came from and nothing is released twice. Its public members are unchanged.
 
 ## SwiftBindings.Runtime
 

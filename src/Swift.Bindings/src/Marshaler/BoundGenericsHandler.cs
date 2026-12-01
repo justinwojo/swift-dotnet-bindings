@@ -1044,6 +1044,14 @@ public class BoundGenericsHandler
         if (_existentialHandler.IsExistential(typeSpec))
         {
             var protocolList = _existentialHandler.ToProtocolListTypeSpec(typeSpec);
+            // A well-known existential (`any Error`) projects as its own runtime type, as it does
+            // as a direct parameter or return and as a closure's type argument: a consumer handed
+            // the raw one-protocol container for a Result's failure has nothing to read it with.
+            if (protocolList != null &&
+                _existentialHandler.TryGetWellKnownProtocolType(protocolList, out var wellKnownType))
+            {
+                return wellKnownType;
+            }
             if (protocolList != null &&
                 _existentialHandler.IsSupportedExistential(protocolList) &&
                 _existentialHandler.AllProtocolsHaveTypeRecords(protocolList) &&

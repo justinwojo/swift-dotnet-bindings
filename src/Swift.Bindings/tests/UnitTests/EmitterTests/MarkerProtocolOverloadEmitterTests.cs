@@ -9,76 +9,12 @@ using Xunit;
 namespace BindingsGeneration.Tests;
 
 /// <summary>
-/// Tests for MarkerProtocolOverloadEmitter — Sendable/Copyable overload generation
-/// for marker protocols with primitive conformers.
+/// Tests for MarkerProtocolOverloadEmitter — typed overloads for an existential parameter whose
+/// protocol has retroactive conformers, and the report rows for conformers with no typed route.
 /// </summary>
 [Collection("ReportCollector")]
 public class MarkerProtocolOverloadEmitterTests
 {
-    #region GetPrimitiveConformers
-
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void GetPrimitiveConformers_AbsentProtocol_ReturnsEmpty(bool hasUnrelatedProtocol)
-    {
-        var map = hasUnrelatedProtocol
-            ? new Dictionary<string, List<string>> { ["Other"] = new() { "Swift.Int" } }
-            : null;
-
-        Assert.Empty(MarkerProtocolOverloadEmitter.GetPrimitiveConformers("Foo", map));
-    }
-
-    [Fact]
-    public void GetPrimitiveConformers_KnownPrimitives_ReturnsMapped()
-    {
-        var map = new Dictionary<string, List<string>>
-        {
-            ["ConstraintOffsetTarget"] = new() { "Swift.Double", "Swift.Float", "Swift.Int" }
-        };
-        var result = MarkerProtocolOverloadEmitter.GetPrimitiveConformers("ConstraintOffsetTarget", map);
-        Assert.Equal(3, result.Count);
-        Assert.Contains(result, c => c.CSharpType == "double" && c.SwiftType == "Swift.Double");
-        Assert.Contains(result, c => c.CSharpType == "float" && c.SwiftType == "Swift.Float");
-        Assert.Contains(result, c => c.CSharpType == "nint" && c.SwiftType == "Swift.Int");
-    }
-
-    [Theory]
-    [InlineData("Swift.Double", "double")]
-    [InlineData("Swift.Float", "float")]
-    [InlineData("Swift.Int", "nint")]
-    [InlineData("Swift.UInt", "nuint")]
-    [InlineData("CoreFoundation.CGFloat", "nfloat")]
-    [InlineData("Swift.Int32", "int")]
-    [InlineData("Swift.Int64", "long")]
-    [InlineData("Swift.Bool", "bool")]
-    public void GetPrimitiveConformers_AllMappedTypes(string swiftType, string expectedCSharp)
-    {
-        var map = new Dictionary<string, List<string>>
-        {
-            ["Proto"] = new() { swiftType }
-        };
-        var result = MarkerProtocolOverloadEmitter.GetPrimitiveConformers("Proto", map);
-        Assert.Single(result);
-        Assert.Equal(expectedCSharp, result[0].CSharpType);
-        Assert.Equal(swiftType, result[0].SwiftType);
-    }
-
-    [Fact]
-    public void GetPrimitiveConformers_UnknownType_FiltersOut()
-    {
-        var map = new Dictionary<string, List<string>>
-        {
-            ["Proto"] = new() { "MyModule.CustomStruct", "Swift.Int" }
-        };
-        var result = MarkerProtocolOverloadEmitter.GetPrimitiveConformers("Proto", map);
-        Assert.Single(result);
-        Assert.Equal("nint", result[0].CSharpType);
-    }
-
-    #endregion
-
     #region EmitOverloads gates
 
 
@@ -230,27 +166,25 @@ public class MarkerProtocolOverloadEmitterTests
             csWriter, swWriter, method,
             CreateMethodEnvironment(method), parentDecl, map);
 
-        var csResult = output.ToString();
+        var csResult = Flat(output.ToString());
         var swiftResult = swiftOutput.ToString();
 
         // Should emit C# overloads for double and nint
         Assert.Contains("public void Offset(double amount)", csResult);
         Assert.Contains("public void Offset(nint amount)", csResult);
-        Assert.Contains("Convenience overload", csResult);
+        Assert.Contains("Typed overload taking Swift.Double", csResult);
 
         // Should emit P/Invoke declarations
         Assert.Contains("LibraryImport", csResult);
-        Assert.Contains("_MP_Double", csResult);
-        Assert.Contains("_MP_Int", csResult);
 
-        // Should emit Swift wrappers
-        Assert.Contains("@_silgen_name", swiftResult);
-        Assert.Contains("Swift.Double", swiftResult);
-        Assert.Contains("Swift.Int", swiftResult);
+        // Should emit a Swift shim per conformer, under its own symbol
+        Assert.Contains("@_silgen_name(\"MPW_Widget_offset_", swiftResult);
+        Assert.Contains("_ amount: Swift.Double", swiftResult);
+        Assert.Contains("_ amount: Swift.Int)", swiftResult);
     }
 
     [Fact]
-    public void EmitOverloads_DescribesEachConformerWrapperItBindsWithTheSwiftConvention()
+    public void EmitOverloads_DescribesEachConformerShim()
     {
         var csOutput = new StringWriter();
         var swiftOutput = new StringWriter();
@@ -289,7 +223,6 @@ public class MarkerProtocolOverloadEmitterTests
         Assert.Contains(wrappers, w => w.Parameters.Any(p => p.SwiftType == "Swift.Double"));
         Assert.Contains(wrappers, w => w.Parameters.Any(p => p.SwiftType == "Swift.Int"));
         Assert.All(wrappers, w => Assert.Equal(method.MangledName, w.Forwards));
-        SyntheticRegistration.AssertBoundWithFacts(ctx, csOutput.ToString(), SwiftWrapperSynthesizer.MarkerProtocolOverload);
     }
 
     [Fact]
@@ -333,9 +266,9 @@ public class MarkerProtocolOverloadEmitterTests
     }
 
     [Fact]
-    public void EmitOverloads_NonVoidNonSelfReturn_Skipped()
+    public void EmitOverloads_ValueReturn_ReturnsThroughTheMembersMarshalling()
     {
-        // Methods returning anything other than void or Self are not supported
+        // A return other than void or the receiver marshals as the member's own return does.
         var (csWriter, swiftWriter, output) = CreateWriters();
         var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
 
@@ -368,7 +301,7 @@ public class MarkerProtocolOverloadEmitterTests
             csWriter, swiftWriter, method,
             CreateMethodEnvironment(method), null, map);
 
-        Assert.Empty(output.ToString());
+        Assert.Contains("public nint Offset(double amount)", Flat(output.ToString()));
     }
 
     #endregion
@@ -386,9 +319,9 @@ public class MarkerProtocolOverloadEmitterTests
             CreateArg("scale", new NamedTypeSpec("Swift.Int32"), EmitterTestHelpers.CreateEmptyModule()));
         var (cs, swift) = Emit(method, parent, "Swift.Double");
 
-        Assert.Contains("public void RecordScaled(double amount, int scale)", cs);
-        Assert.Matches(@"_MP_Double\(global::System\.IntPtr self, double amount, int scale\)", cs);
-        Assert.Matches(@"_MP_Double\(.*, amount, scale\);", cs);
+        Assert.Contains("public void RecordScaled(double amount, int scale)", Flat(cs));
+        Assert.Contains("_ amount: Swift.Double, _ scale: Swift.Int32", swift);
+        Assert.Contains("scale: scale", swift);
         // The marker goes back in as the existential the method declares, so Swift cannot resolve
         // the call to a sibling overload the concrete value also fits.
         Assert.Contains("amount as any TestModule.OffsetTarget", swift);
@@ -415,8 +348,8 @@ public class MarkerProtocolOverloadEmitterTests
             Assert.DoesNotContain("public void Offset(", cs);
             return;
         }
-        Assert.Contains("public void Offset(double amount)", cs);
-        Assert.Contains("public void Offset(nint amount)", cs);
+        Assert.Contains("public void Offset(double amount)", Flat(cs));
+        Assert.Contains("public void Offset(nint amount)", Flat(cs));
     }
 
     [Theory]
@@ -430,7 +363,7 @@ public class MarkerProtocolOverloadEmitterTests
             CreateArg("scale", new NamedTypeSpec(swiftType), EmitterTestHelpers.CreateEmptyModule()));
         var (cs, _) = Emit(method, parent, "Swift.Double");
 
-        Assert.Contains($"public void RecordScaled(double amount, {csType} scale)", cs);
+        Assert.Contains($"public void RecordScaled(double amount, {csType} scale)", Flat(cs));
     }
 
     [Fact]
@@ -441,22 +374,21 @@ public class MarkerProtocolOverloadEmitterTests
             CreateArg("flag", new NamedTypeSpec("Swift.Bool"), EmitterTestHelpers.CreateEmptyModule()));
         var (cs, _) = Emit(method, parent, "Swift.Double");
 
-        Assert.Contains("public void RecordFlagged(double amount, bool flag)", cs);
-        Assert.Contains("UnmanagedType.U1)] bool flag", cs);
+        Assert.Contains("public void RecordFlagged(double amount, bool flag)", Flat(cs));
+        Assert.Contains("UnmanagedType.U1)] bool flag", Flat(cs));
     }
 
     [Fact]
-    public void EmitOverloads_NonPrimitiveExtraParameter_Declined()
+    public void EmitOverloads_NonScalarOtherParameter_MarshalsAsTheMembersOwn()
     {
-        // A String would need marshalling this emitter does not do: no overload rather than one
-        // whose parameter list disagrees with its wrapper's.
+        // The other parameters cross as the member's own do: a String is marshalled, not declined.
         var parent = CreateClassDecl("Widget");
         var method = CreateMarkerMethod("recordNamed", parent, TupleTypeSpec.Empty,
             CreateArg("name", new NamedTypeSpec("Swift.String"), EmitterTestHelpers.CreateEmptyModule()));
         var (cs, swift) = Emit(method, parent, "Swift.Double");
 
-        Assert.Empty(cs);
-        Assert.Empty(swift);
+        Assert.Contains("public void RecordNamed(double amount, string name)", Flat(cs));
+        Assert.Contains("_ amount: Swift.Double, _ name: Swift.String", swift);
     }
 
     [Fact]
@@ -466,13 +398,13 @@ public class MarkerProtocolOverloadEmitterTests
         var method = CreateMarkerMethod("adding", parent, new NamedTypeSpec("TestModule.Widget"));
         var (cs, _) = Emit(method, parent, "Swift.Double");
 
-        Assert.Contains("public Widget Adding(double amount)", cs);
-        Assert.Contains("return global::Swift.Runtime.InteropServices.SwiftMarshal.MarshalFromSwiftObject<Widget>(__result);", cs);
+        Assert.Contains("public TestModule.Widget Adding(double amount)", Flat(cs));
+        Assert.Contains("MarshalFromSwiftObject<TestModule.Widget>(", cs);
     }
 
     /// <summary>
-    /// An instance overload reads its receiver off this wrapper's payload, which is then the
-    /// wrapper's last use: it is held until the call has returned, whether the overload returns.
+    /// An instance overload reads its receiver off the payload handle, which is held until the call
+    /// has returned, whether the overload returns.
     /// </summary>
     [Theory]
     [InlineData(false)]
@@ -484,19 +416,356 @@ public class MarkerProtocolOverloadEmitterTests
             selfReturn ? new NamedTypeSpec("TestModule.Widget") : TupleTypeSpec.Empty);
         var (cs, _) = Emit(method, parent, "Swift.Double");
 
-        BorrowedOwnerAssert.HeldAfter(cs, "_MP_Double(", "this", from: selfReturn ? " Adding(double amount)" : " Offset(double amount)");
+        var addRef = cs.IndexOf("_handle.DangerousAddRef(", System.StringComparison.Ordinal);
+        var call = cs.IndexOf("PInvoke_", addRef + 1, System.StringComparison.Ordinal);
+        var release = cs.IndexOf("_handle.DangerousRelease()", call + 1, System.StringComparison.Ordinal);
+        Assert.True(addRef >= 0 && call > addRef && release > call, cs);
     }
 
     [Fact]
-    public void EmitOverloads_ReturnWhoseNameOnlyEndsWithTheParentName_Declined()
+    public void EmitOverloads_ReturnWithNoProjection_DeclinedWithARow()
     {
-        // `BigWidget` is not `Widget`: adopting its reference as a Widget would wrap the wrong type.
+        // `BigWidget` has no C# projection, so no overload of the member can return it.
         var parent = CreateClassDecl("Widget");
         var method = CreateMarkerMethod("adding", parent, new NamedTypeSpec("TestModule.BigWidget"));
+        ReportCollector.Reset();
+        ReportCollector.Start(EmitterTestHelpers.CreateEmptyModule());
+        try
+        {
+            var (cs, swift) = Emit(method, parent, "Swift.Double");
+            var report = ReportCollector.Complete()!;
+
+            Assert.Empty(cs);
+            Assert.Empty(swift);
+            Assert.Contains("Swift.Double", Assert.Single(report.SkippedItems).Details);
+        }
+        finally
+        {
+            ReportCollector.Reset();
+        }
+    }
+
+    #endregion
+
+    #region Typed routes for every conformer
+
+    [Fact]
+    public void EmitOverloads_StringAndObjCClassConformers_GetTypedOverloadsWithTheRestOfTheMember()
+    {
+        // Retroactive conformances on a stdlib struct and on an Objective-C class: neither C# type
+        // implements the protocol's interface, so the typed overload is the only route that hands
+        // Swift the conformer itself. The other parameter and the return marshal as the member's own.
+        var parent = CreateClassDecl("Widget");
+        var method = CreateMarkerMethod("describe", parent, new NamedTypeSpec("Swift.String"),
+            CreateArg("label", new NamedTypeSpec("Swift.String"), EmitterTestHelpers.CreateEmptyModule()));
+        var (cs, swift) = Emit(method, parent, "Swift.String", "Foundation.NumberFormatter", "Swift.Double");
+
+        Assert.Contains("public string Describe(string amount, string label)", Flat(cs));
+        Assert.Matches(@"public string Describe\((global::)?Foundation\.NSNumberFormatter amount, string label\)", Flat(cs));
+        Assert.Contains("public string Describe(double amount, string label)", Flat(cs));
+        // Each shim takes the conformer and passes it on as the existential the method declares.
+        Assert.Contains("_ amount: Swift.String", swift);
+        Assert.Matches(@"_ amount: (Foundation\.)?NumberFormatter", swift);
+        Assert.Contains("amount as any TestModule.OffsetTarget", swift);
+        Assert.Contains("label: label", swift);
+    }
+
+    [Fact]
+    public void EmitOverloads_ThrowingMemberWithAReturn_GetsATypedOverload()
+    {
+        var parent = CreateClassDecl("Widget");
+        var method = CreateMarkerMethod("measure", parent, new NamedTypeSpec("Swift.Int"));
+        method.Throws = true;
         var (cs, swift) = Emit(method, parent, "Swift.Double");
 
-        Assert.Empty(cs);
-        Assert.Empty(swift);
+        Assert.Contains("public nint Measure(double amount)", Flat(cs));
+        Assert.Contains(" throws -> Swift.Int", swift);
+        Assert.Contains("try self.measure(", swift);
+    }
+
+    [Fact]
+    public void EmitOverloads_ConformerWithNoProjection_KeepsARowOfItsOwn()
+    {
+        var parent = CreateClassDecl("Widget");
+        var method = CreateMarkerMethod("offset", parent, TupleTypeSpec.Empty);
+        ReportCollector.Reset();
+        ReportCollector.Start(EmitterTestHelpers.CreateEmptyModule());
+        try
+        {
+            var (cs, _) = Emit(method, parent, "TestModule.Hidden", "Swift.Double");
+            var report = ReportCollector.Complete()!;
+
+            Assert.Contains("public void Offset(double amount)", Flat(cs));
+            var row = Assert.Single(report.SkippedItems);
+            Assert.Equal(SkipReason.UnsupportedExistential, row.Reason);
+            Assert.Contains("TestModule.Hidden", row.Details);
+            Assert.NotNull(row.DeclId);
+            Assert.Equal("offset", row.Name);
+        }
+        finally
+        {
+            ReportCollector.Reset();
+        }
+    }
+
+    /// <summary>
+    /// A conformer the binding withdraws keeps a row and no overload: the type is known to the
+    /// database, so the signature resolves, but the C# type is never declared.
+    /// </summary>
+    [Fact]
+    public void EmitOverloads_WithdrawnConformer_KeepsARowAndNoOverload()
+    {
+        var parent = CreateClassDecl("Widget");
+        var method = CreateMarkerMethod("offset", parent, TupleTypeSpec.Empty);
+        ReportCollector.Reset();
+        ReportCollector.Start(EmitterTestHelpers.CreateEmptyModule());
+        try
+        {
+            ReportCollector.RecordTypeSkipped(CreateClassDecl("Banner"), SkipReason.UnsupportedType, "withdrawn");
+            var (cs, swift) = Emit(method, parent, "TestModule.Banner", "Swift.Double");
+            var report = ReportCollector.Complete()!;
+
+            Assert.DoesNotContain("Banner", cs);
+            Assert.DoesNotContain("Banner", swift);
+            Assert.Contains("public void Offset(double amount)", Flat(cs));
+            var row = Assert.Single(report.SkippedItems, r => r.Kind != BindingItemKind.Type);
+            Assert.Equal(SkipReason.UnsupportedExistential, row.Reason);
+            Assert.Contains("TestModule.Banner", row.Details);
+        }
+        finally
+        {
+            ReportCollector.Reset();
+        }
+    }
+
+    /// <summary>
+    /// A protocol the compiler treats as a marker (<c>Sendable</c>) has no witness table: the
+    /// parameter projects as <c>object</c>, which boxes the caller's value as itself, so there is
+    /// nothing for a typed overload to add and nothing lost to report.
+    /// </summary>
+    [Fact]
+    public void EmitOverloads_CompilerMarkerProtocol_EmitsNothingAndRecordsNothing()
+    {
+        var parent = CreateClassDecl("Widget");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
+        var method = CreateMarkerMethod("accept", parent, TupleTypeSpec.Empty);
+        method.CSSignature[1] = CreateArg("value", new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Sendable") }), moduleDecl);
+        ReportCollector.Reset();
+        ReportCollector.Start(moduleDecl);
+        try
+        {
+            var csOut = new StringWriter();
+            var swiftOut = new StringWriter();
+            var env = CreateMethodEnvironment(method);
+            env.EmissionContext = new ModuleEmissionContext();
+            MarkerProtocolOverloadEmitter.EmitOverloads(new CSharpWriter(csOut), new SwiftWriter(swiftOut), method, env, parent,
+                new Dictionary<string, List<string>> { ["Sendable"] = new() { "TestModule.Widget", "Swift.Double" } });
+            var report = ReportCollector.Complete()!;
+
+            Assert.Empty(csOut.ToString());
+            Assert.Empty(swiftOut.ToString());
+            Assert.Empty(report.SkippedItems);
+        }
+        finally
+        {
+            ReportCollector.Reset();
+        }
+    }
+
+    [Fact]
+    public void EmitOverloads_AsyncMember_RecordsARowPerConformer()
+    {
+        var parent = CreateClassDecl("Widget");
+        var method = CreateMarkerMethod("offset", parent, TupleTypeSpec.Empty);
+        method.IsAsync = true;
+        ReportCollector.Reset();
+        ReportCollector.Start(EmitterTestHelpers.CreateEmptyModule());
+        try
+        {
+            var (cs, swift) = Emit(method, parent, "Swift.Double", "Swift.Int");
+            var report = ReportCollector.Complete()!;
+
+            Assert.Empty(cs);
+            Assert.Empty(swift);
+            Assert.Equal(2, report.SkippedItems.Count);
+            Assert.All(report.SkippedItems, r => Assert.Contains("async", r.Details));
+            Assert.Equal(2, report.SkippedItems.Select(r => r.DeclId).Distinct().Count());
+        }
+        finally
+        {
+            ReportCollector.Reset();
+        }
+    }
+
+    /// <summary>
+    /// A variadic member cannot be called with its array forwarded as one argument; the shim calls
+    /// it through the variadic function reference cast to its array form, as the ordinary wrapper
+    /// does.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EmitOverloads_VariadicMember_ForwardsTheArrayThroughTheVariadicReference(bool throws)
+    {
+        var parent = CreateClassDecl("Widget");
+        var method = CreateMarkerMethod("weigh", parent, new NamedTypeSpec("Swift.Int"),
+            CreateArg("weights", new NamedTypeSpec("Swift.Array", new NamedTypeSpec("Swift.Int") { IsVariadic = true }), parent.ModuleDecl));
+        method.HasVariadicParameter = true;
+        method.Throws = throws;
+
+        var (cs, swift) = Emit(method, parent, "Swift.Double");
+
+        Assert.Contains("public nint Weigh(double amount, ", Flat(cs));
+        var call = Assert.Single(swift.Split('\n'), l => l.Contains("self.weigh"));
+        Assert.Contains("Swift.unsafeBitCast(self.weigh as (any TestModule.OffsetTarget, Swift.Int...)", call);
+        Assert.Contains("[Swift.Int]", call);
+        Assert.Contains(throws ? ") throws -> Swift.Int" : ") -> Swift.Int", call);
+        Assert.Equal(throws, call.TrimStart().StartsWith("try ", System.StringComparison.Ordinal)
+            || call.Contains("return try "));
+    }
+
+    /// <summary>
+    /// Swift cannot reference a <c>mutating</c> method as a function value, so a mutating variadic
+    /// member has no array form to forward through: each conformer keeps a row instead of an
+    /// overload whose shim cannot build.
+    /// </summary>
+    [Fact]
+    public void EmitOverloads_MutatingVariadicMember_KeepsARowPerConformer()
+    {
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
+        var parent = new StructDecl
+        {
+            Name = "Tally",
+            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Tally"),
+            MangledName = "$s10TestModule5TallyVN",
+            IsFrozen = false,
+            MetadataAccessor = "$s10TestModule5TallyVMa",
+            Properties = new List<PropertyDecl>(),
+            Methods = new List<MethodDecl>(),
+            Types = new List<TypeDecl>(),
+            Operators = new List<OperatorDecl>(),
+            Subscripts = new List<SubscriptDecl>(),
+            GenericParameters = new List<GenericArgumentDecl>(),
+            Conformances = new List<TypeConformance>(),
+            ParentDecl = moduleDecl,
+            ModuleDecl = moduleDecl
+        };
+        var method = CreateMarkerMethod("add", parent, TupleTypeSpec.Empty,
+            CreateArg("counts", new NamedTypeSpec("Swift.Array", new NamedTypeSpec("Swift.Int") { IsVariadic = true }), moduleDecl));
+        method.HasVariadicParameter = true;
+        method.IsMutating = true;
+        ReportCollector.Reset();
+        ReportCollector.Start(EmitterTestHelpers.CreateEmptyModule());
+        try
+        {
+            var (cs, swift) = Emit(method, parent, "Swift.Double", "Swift.Int");
+            var report = ReportCollector.Complete()!;
+
+            Assert.DoesNotContain("unsafeBitCast", swift);
+            Assert.DoesNotContain("Add(", cs);
+            Assert.Equal(2, report.SkippedItems.Count(i => i.Details?.Contains("mutating") == true));
+        }
+        finally
+        {
+            ReportCollector.Reset();
+        }
+    }
+
+    /// <summary>
+    /// A conformer whose C# signature another member already declares has no typed route of its
+    /// own: <c>Offset(nint)</c> calls the sibling <c>offset(amount: Int)</c>, a different Swift
+    /// declaration, so the conformer keeps a row.
+    /// </summary>
+    [Fact]
+    public void EmitOverloads_SignatureHeldBySibling_KeepsARowForThatConformer()
+    {
+        var parent = CreateClassDecl("Widget");
+        var method = CreateMarkerMethod("offset", parent, TupleTypeSpec.Empty);
+        var sibling = new MethodDecl
+        {
+            Name = "offset",
+            MangledName = "$s10TestModule6WidgetC6offset6amountySi_tF",
+            MethodType = MethodType.Instance,
+            IsConstructor = false,
+            Throws = false,
+            IsAsync = false,
+            CSSignature = new List<ArgumentDecl>
+            {
+                CreateArg("", TupleTypeSpec.Empty, parent.ModuleDecl),
+                CreateArg("amount", new NamedTypeSpec("Swift.Int"), parent.ModuleDecl),
+            },
+            GenericParameters = new List<GenericArgumentDecl>(),
+            ParentDecl = parent,
+            ModuleDecl = parent.ModuleDecl,
+            IsSynthesizedAccessor = false
+        };
+        parent.Methods.Add(sibling);
+        parent.Methods.Add(method);
+        ReportCollector.Reset();
+        ReportCollector.Start(EmitterTestHelpers.CreateEmptyModule());
+        try
+        {
+            var (cs, _) = Emit(method, parent, "Swift.Double", "Swift.Int");
+            var report = ReportCollector.Complete()!;
+
+            Assert.Contains("public void Offset(double amount)", Flat(cs));
+            Assert.DoesNotContain("public void Offset(nint amount)", Flat(cs));
+            var row = Assert.Single(report.SkippedItems);
+            Assert.Contains("Swift.Int", row.Details);
+            Assert.NotNull(row.DeclId);
+        }
+        finally
+        {
+            ReportCollector.Reset();
+        }
+    }
+
+    /// <summary>
+    /// A member a bridge handles never reaches the ordinary post-processing, yet each conformer
+    /// still gets its typed overload or a row: here the required <c>[any Equatable]</c> refuses the
+    /// member, and each conformer overload, which carries the same parameter, is refused with a row
+    /// of its own.
+    /// </summary>
+    [Fact]
+    public void MethodHandler_BridgeRefusedMember_KeepsARowPerConformer()
+    {
+        var parent = CreateClassDecl("Widget");
+        var method = CreateMarkerMethod("measure", parent, new NamedTypeSpec("Swift.Int"),
+            CreateArg("filters", new NamedTypeSpec("Swift.Array",
+                new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Equatable") })), parent.ModuleDecl));
+        foreach (var arg in method.CSSignature)
+            arg.ParentDecl = method;
+        parent.Methods.Add(method);
+        ReportCollector.Reset();
+        ReportCollector.Start(EmitterTestHelpers.CreateEmptyModule());
+        try
+        {
+            var env = CreateMethodEnvironment(method);
+            env.EmittedProjectedSignatures = new HashSet<string>();
+            env.ReservedOverloadShapes = new Dictionary<string, int>();
+            var context = TypeHandlerContext.Empty with
+            {
+                EmissionContext = new ModuleEmissionContext(),
+                MarkerProtocolConformances = new Dictionary<string, List<string>>
+                {
+                    ["OffsetTarget"] = new() { "Swift.Double", "Swift.Int" },
+                },
+            };
+            new MethodHandler(new Microsoft.Extensions.Logging.Abstractions.NullLogger<MethodHandler>()).Emit(
+                new CSharpWriter(new StringWriter()), new SwiftWriter(new StringWriter()), env,
+                new Conductor(new Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory()), context);
+            var report = ReportCollector.Complete()!;
+
+            var conformerRows = report.SkippedItems.Where(r => r.Details.Contains(" as TestModule.OffsetTarget")).ToList();
+            Assert.Equal(2, conformerRows.Count);
+            Assert.Contains(conformerRows, r => r.Details.Contains("Swift.Double"));
+            Assert.Contains(conformerRows, r => r.Details.Contains("Swift.Int"));
+            Assert.Equal(2, conformerRows.Select(r => r.DeclId).Distinct().Count());
+        }
+        finally
+        {
+            ReportCollector.Reset();
+        }
     }
 
     #endregion
@@ -522,22 +791,24 @@ public class MarkerProtocolOverloadEmitterTests
         var swift = swiftOut.ToString();
         var csTiling = csWriter.Fragments.BuildTiling(cs.Length, FragmentOwners.ForDecl(method));
         var swiftTiling = swiftWriter.Fragments.BuildTiling(swift.Length, FragmentOwners.ForDeclWrapper(method));
-        foreach (var conformer in new[] { "Swift.Double", "Swift.Int" })
+        foreach (var (conformer, csType) in new[] { ("Swift.Double", "double"), ("Swift.Int", "nint") })
         {
             var id = MarkerProtocolOverloadEmitter.OverloadId(env.SourceDeclId, "TestModule.OffsetTarget", conformer);
             Assert.NotEqual(env.SourceDeclId, id);
             var shortName = conformer.Substring(conformer.LastIndexOf('.') + 1);
-            // The overload's C# (P/Invoke and method) and its Swift wrapper sit in its own fragments.
+            // The overload's C# (P/Invoke and method) and its Swift shim and wrapper sit in its own fragments.
             Assert.Contains(csTiling, f => f.Owner.Artifact.Decl == id
-                && cs.Substring(f.Start, f.End - f.Start).Contains($"_MP_{shortName}("));
+                && Flat(cs.Substring(f.Start, f.End - f.Start)).Contains($"Offset({csType} amount)"));
             Assert.Contains(swiftTiling, f => f.Owner.Artifact.Decl == id
-                && swift.Substring(f.Start, f.End - f.Start).Contains($"_MP_{shortName}"));
+                && swift.Substring(f.Start, f.End - f.Start).Contains($"_{shortName}\")"));
+            Assert.Contains(swiftTiling, f => f.Owner.Artifact.Decl == id
+                && swift.Substring(f.Start, f.End - f.Start).Contains("@_cdecl("));
         }
         // Nothing of either overload is left on the method's own unit.
         Assert.DoesNotContain(csTiling, f => f.Owner.Artifact.Decl == env.SourceDeclId
-            && cs.Substring(f.Start, f.End - f.Start).Contains("_MP_"));
+            && cs.Substring(f.Start, f.End - f.Start).Contains("PInvoke_"));
         Assert.DoesNotContain(swiftTiling, f => f.Owner.Artifact.Decl == env.SourceDeclId
-            && swift.Substring(f.Start, f.End - f.Start).Contains("_MP_"));
+            && swift.Substring(f.Start, f.End - f.Start).Contains("MPW_"));
     }
 
     [Fact]
@@ -554,10 +825,10 @@ public class MarkerProtocolOverloadEmitterTests
 
         Assert.Contains("Unsupported:", cs);
         Assert.Contains("Swift.Double as TestModule.OffsetTarget", cs);
-        Assert.DoesNotContain("_MP_Double", cs);
-        Assert.DoesNotContain("_MP_Double", swift);
-        Assert.Contains("public void Offset(nint amount)", cs);
-        Assert.Contains("_MP_Int", swift);
+        Assert.DoesNotContain("double amount", Flat(cs));
+        Assert.DoesNotContain("Swift.Double", swift);
+        Assert.Contains("public void Offset(nint amount)", Flat(cs));
+        Assert.Contains("_ amount: Swift.Int)", swift);
         Assert.False(attempt.Abandoned);
     }
 
@@ -573,10 +844,10 @@ public class MarkerProtocolOverloadEmitterTests
 
         var (cs, swift) = Replay(method);
 
-        Assert.Contains("public void Offset(double amount)", cs);
-        Assert.Contains("public void Offset(nint amount)", cs);
-        Assert.Contains("_MP_Double", swift);
-        Assert.Contains("_MP_Int", swift);
+        Assert.Contains("public void Offset(double amount)", Flat(cs));
+        Assert.Contains("public void Offset(nint amount)", Flat(cs));
+        Assert.Contains("_ amount: Swift.Double)", swift);
+        Assert.Contains("_ amount: Swift.Int)", swift);
     }
 
     [Fact]
@@ -592,8 +863,8 @@ public class MarkerProtocolOverloadEmitterTests
 
         var (cs, _) = Replay(method, disambiguatedName: "offsetSecond");
 
-        Assert.Contains("public void OffsetSecond(double amount)", cs);
-        Assert.DoesNotContain("public void Offset(", cs);
+        Assert.Contains("public void OffsetSecond(double amount)", Flat(cs));
+        Assert.DoesNotContain("public void Offset(", Flat(cs));
     }
 
     [Fact]
@@ -669,7 +940,7 @@ public class MarkerProtocolOverloadEmitterTests
         return (csOut.ToString(), swiftOut.ToString());
     }
 
-    private static MethodDecl CreateMarkerMethod(string name, ClassDecl parent, TypeSpec returnSpec, params ArgumentDecl[] extra)
+    private static MethodDecl CreateMarkerMethod(string name, TypeDecl parent, TypeSpec returnSpec, params ArgumentDecl[] extra)
     {
         var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
         var signature = new List<ArgumentDecl>
@@ -697,6 +968,16 @@ public class MarkerProtocolOverloadEmitterTests
     #endregion
 
     #region Helpers
+
+    /// <summary>
+    /// The C# with runs of spaces collapsed and the member modifiers the class pipeline adds
+    /// dropped, so a declaration reads as <c>public void Offset(double amount)</c>.
+    /// </summary>
+    private static string Flat(string cs)
+    {
+        var flat = System.Text.RegularExpressions.Regex.Replace(cs, "[ \t]+", " ");
+        return flat.Replace("( ", "(").Replace("public virtual ", "public ");
+    }
 
     private static (CSharpWriter csWriter, SwiftWriter swiftWriter, StringWriter output) CreateWriters()
     {
@@ -763,23 +1044,77 @@ public class MarkerProtocolOverloadEmitterTests
         };
     }
 
+    [Fact]
+    public void ConformersOf_NamesakeProtocol_KeepsOnlyItsOwnConformers()
+    {
+        // The harvest keys conformances by the protocol's last name, so a module's own `Sendable`
+        // collects the standard library marker's conformers too.
+        var db = new TypeDatabase();
+        var module = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
+        void Add(string name, params string[] conformances) => module.RegisterType(
+            SwiftTypeName.FromModuleQualifiedName(name),
+            new TypeRecord
+            {
+                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", name.Substring(name.IndexOf('.') + 1)),
+                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName(name),
+                MetadataAccessor = "",
+                Flags = TypeRecordFlags.None,
+                Kind = TypeRecordKind.Struct,
+                ProtocolConformances = conformances.Select(SwiftTypeName.FromModuleQualifiedName).ToList(),
+            });
+        Add("TestModule.StdlibOnly", "Swift.Sendable", "Swift.Equatable");
+        Add("TestModule.Own", "Dep.Sendable");
+        Add("TestModule.Both", "Swift.Sendable", "Dep.Sendable");
+        Add("TestModule.Unrelated", "Swift.Equatable");
+        db.AddModuleDatabase(module);
+
+        var harvested = new List<string> { "TestModule.StdlibOnly", "TestModule.Own", "TestModule.Both", "TestModule.Unrelated", "TestModule.Unknown" };
+        var own = MarkerProtocolOverloadEmitter.ConformersOf("Dep.Sendable", harvested, db);
+
+        Assert.Equal(new[] { "TestModule.Own", "TestModule.Both", "TestModule.Unrelated", "TestModule.Unknown" }, own);
+    }
+
+    private static readonly string s_dbDir = Path.Combine(System.AppDomain.CurrentDomain.BaseDirectory, "Swift");
+
     private static TypeDatabase CreateTypeDatabase()
     {
         var typeDatabase = new TypeDatabase();
-        var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");
-        swiftModule.RegisterType(
-            SwiftTypeName.FromModuleQualifiedName("Swift.Int"),
-            new TypeRecord
-            {
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("System", "nint"),
-                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("Swift.Int"),
-                MetadataAccessor = "$sSiMa",
-                Flags = TypeRecordFlags.Frozen,
-                Kind = TypeRecordKind.Struct
-            });
-        typeDatabase.AddModuleDatabase(swiftModule);
+        typeDatabase.LoadModuleDatabaseFromFile(Path.Combine(s_dbDir, "SwiftDatabase.xml")).GetAwaiter().GetResult();
+        typeDatabase.LoadModuleDatabaseFromFile(Path.Combine(s_dbDir, "FoundationDatabase.xml")).GetAwaiter().GetResult();
+        typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
 
         var testModule = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
+        testModule.RegisterType(
+            SwiftTypeName.FromModuleQualifiedName("TestModule.Widget"),
+            new TypeRecord
+            {
+                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", "Widget"),
+                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Widget"),
+                MetadataAccessor = "$s10TestModule6WidgetCMa",
+                Flags = TypeRecordFlags.None,
+                Kind = TypeRecordKind.Class,
+            });
+        testModule.RegisterType(
+            SwiftTypeName.FromModuleQualifiedName("TestModule.Tally"),
+            new TypeRecord
+            {
+                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", "Tally"),
+                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Tally"),
+                MetadataAccessor = "$s10TestModule5TallyVMa",
+                Flags = TypeRecordFlags.RequiresMemoryManagement,
+                Kind = TypeRecordKind.Struct,
+            });
+        // A type the database knows but this binding withdraws (a skipped kind).
+        testModule.RegisterType(
+            SwiftTypeName.FromModuleQualifiedName("TestModule.Banner"),
+            new TypeRecord
+            {
+                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", "Banner"),
+                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Banner"),
+                MetadataAccessor = "$s10TestModule6BannerCMa",
+                Flags = TypeRecordFlags.None,
+                Kind = TypeRecordKind.Class,
+            });
         typeDatabase.AddModuleDatabase(testModule);
         return typeDatabase;
     }

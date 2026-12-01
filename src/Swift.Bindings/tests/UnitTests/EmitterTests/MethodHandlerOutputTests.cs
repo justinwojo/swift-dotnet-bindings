@@ -1339,12 +1339,12 @@ public class MethodHandlerOutputTests
     }
 
     [Fact]
-    public void Emit_StaticMethodWithOptionalClosureDefault_SkippedByBypass()
+    public void Emit_StaticMethodWithOptionalClosureDefault_BindsTheTrimmedCall()
     {
         // Static method with Optional<Closure>+default: no bridge handles it (bridges need
         // specific closure patterns), and ExistentialBypassEmitter rejects static methods.
-        // Verifies the fallback-skip fires and produces no output — the bypass doesn't
-        // preempt bridges that could theoretically handle the method.
+        // The full member stays skipped, and the call that leaves the closure to Swift's
+        // default is recovered through the ordinary trimmed-overload pipeline.
         var typeDatabase = CreateTypeDatabase();
         var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateClassDecl("MPIMapView", moduleDecl);
@@ -1379,9 +1379,12 @@ public class MethodHandlerOutputTests
 
         var (csOutput, swiftOutput) = EmitMethod(method, typeDatabase);
 
-        // Static method: bypass rejects → fallback skip → no output
-        Assert.Equal(string.Empty, csOutput);
-        Assert.Equal(string.Empty, swiftOutput);
+        // Static method: bypass rejects → the full member is skipped → `Configure()` binds,
+        // its shim calling the method with the closure left to its default.
+        Assert.Contains("public static void Configure()", csOutput);
+        Assert.DoesNotContain("errorCallback", csOutput);
+        Assert.Contains(".configure(", swiftOutput);
+        Assert.DoesNotContain("errorCallback:", swiftOutput);
     }
 
     [Fact]

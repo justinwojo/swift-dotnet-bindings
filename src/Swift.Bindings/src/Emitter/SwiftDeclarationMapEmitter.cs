@@ -135,6 +135,13 @@ namespace BindingsGeneration
                     || !typeDatabase.TryGetTypeRecord(type.SwiftTypeName, out _)
                     || emitted == false)
                     continue;
+                // Another module's type this module only extends gets a C# type here only to host
+                // the types the extension nests; with none (a conformance-only `extension String: P {}`)
+                // the binding declares nothing at its path, and the members it adds, if any, are
+                // recorded where they are emitted.
+                if (type.ParentDecl is ModuleDecl && type.Types.Count == 0
+                    && !string.Equals(type.SwiftTypeName.Module, module.Name, StringComparison.Ordinal))
+                    continue;
                 emissionCtx.RecordSwiftTypeDeclaration(type, typeDatabase);
             }
             emissionCtx.DropForeignTypeDeclarations(module.Name);

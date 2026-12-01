@@ -78,10 +78,11 @@ public class ClosureBridgeEnumCarrierTests : TestBase
         string? errDesc = null;
         bridge.Fetch(scope, result =>
         {
-            if (result.TryGetFailure(out var container))
+            if (result.TryGetFailure(out var error))
             {
                 observedFailure = true;
-                errDesc = new Swift.Foundation.AnyError(container).LocalizedDescription;
+                using (error)
+                    errDesc = error.LocalizedDescription;
             }
             result.Dispose();
         });

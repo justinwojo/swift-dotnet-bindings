@@ -48,16 +48,16 @@ public class ClosureTypeParityTests : TestBase
     // lambda cannot pick one. Spelling the delegate type at a single helper apiece also keeps these
     // tests honest: they bind against the type the PUBLIC signature declares, which is exactly the
     // half that used to disagree with the trampoline. Every closure-argument lane spells the
-    // failure arm as the raw one-witness existential carrier, so the error is read through
-    // AnyError over that container rather than arriving already boxed.
+    // failure arm `any Error` as AnyError, the error's own carrier, so the failure read out of the
+    // Result is the error itself.
     private static WrapperPathResultHost Payload(
         int mode,
-        Action<SwiftResult<SwiftOptional<ParityPayload>, ExistentialContainer1>> completion)
+        Action<SwiftResult<SwiftOptional<ParityPayload>, AnyError>> completion)
         => new WrapperPathResultHost(mode, completion);
 
     private static WrapperPathResultHost Any(
         int anyMode,
-        Action<SwiftResult<SwiftOptional<ExistentialContainer0>, ExistentialContainer1>> completion)
+        Action<SwiftResult<SwiftOptional<ExistentialContainer0>, AnyError>> completion)
         => new WrapperPathResultHost(anyMode, completion);
 
     // ─── Result<Optional<Class>, any Error> on the wrapper-emitter path ───
@@ -158,7 +158,7 @@ public class ClosureTypeParityTests : TestBase
                 if (result.IsFailure)
                 {
                     sawFailure = true;
-                    var error = new AnyError(result.Failure);
+                    using var error = result.Failure;
                     description = error.LocalizedDescription;
                 }
             }
@@ -218,7 +218,7 @@ public class ClosureTypeParityTests : TestBase
                 if (result.IsFailure)
                 {
                     sawFailure = true;
-                    var error = new AnyError(result.Failure);
+                    using var error = result.Failure;
                     description = error.LocalizedDescription;
                 }
             }

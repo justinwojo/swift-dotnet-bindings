@@ -42,7 +42,7 @@ internal static class AppleSupplementFactoryRegistration
         SwiftMarshal.RegisterPayloadSemantics(typeof(Swift.Foundation.URL), PayloadConstructionSemantics.Copy);
         SwiftMarshal.RegisterPayloadSemantics(typeof(Swift.Foundation.URLRequest), PayloadConstructionSemantics.Copy);
         SwiftMarshal.RegisterPayloadSemantics(typeof(Swift.Foundation.AttributedString), PayloadConstructionSemantics.Copy);
-        SwiftMarshal.RegisterPayloadSemantics(typeof(Swift.Foundation.AnyError), PayloadConstructionSemantics.Inline);
+        SwiftMarshal.RegisterPayloadSemantics(typeof(Swift.Foundation.AnyError), PayloadConstructionSemantics.Copy);
         SwiftMarshal.RegisterPayloadSemantics(typeof(Swift.Foundation.Measurement<>), PayloadConstructionSemantics.Copy);
         SwiftMarshal.RegisterPayloadSemantics(typeof(Swift.ManagedSettings.Token<>), PayloadConstructionSemantics.Copy);
         SwiftMarshal.RegisterPayloadSemantics(typeof(Swift.SwiftUI.Text), PayloadConstructionSemantics.Adopt);

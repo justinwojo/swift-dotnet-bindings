@@ -1097,6 +1097,21 @@ internal class MethodMarshalPlanBuilder
                                 $"if (global::Swift.Runtime.InteropServices.SwiftMarshal.ReleaseIndirectResultValue((IntPtr)_cdeclBuf, typeof({allocTypeName}), _ownedResultMeta, valueEscapesSeam: {(dataValueEscapes ? "true" : "false")})) {{ NativeMemory.Free(_cdeclBuf); }} }}";
                             tracksResultLive = true;
                         }
+                        else if (returnProjection is null &&
+                            (MarshallingHelpers.IsSwiftArray(returnNts) || MarshallingHelpers.IsSwiftDictionary(returnNts)
+                                || MarshallingHelpers.IsSwiftSet(returnNts)))
+                        {
+                            // A stdlib collection with no projection (its element has none, or is
+                            // carried by the runtime collection itself, as `any Error` is) is read
+                            // through the runtime carrier, which copies the value out. The collection
+                            // types are frozen, so the arm below never sees them; the carrier's own
+                            // declared semantics release the returned value's retain.
+                            cleanupCode =
+                                $"if (!_cdeclResultLive) {{ NativeMemory.Free(_cdeclBuf); }} " +
+                                $"else {{ TypeMetadata.TryGetTypeMetadata<{allocTypeName}>(out var _ownedResultMeta); " +
+                                $"if (global::Swift.Runtime.InteropServices.SwiftMarshal.ReleaseIndirectResultValue((IntPtr)_cdeclBuf, typeof({allocTypeName}), _ownedResultMeta, valueEscapesSeam: true)) {{ NativeMemory.Free(_cdeclBuf); }} }}";
+                            tracksResultLive = true;
+                        }
                         else if (returnNts.HasModule() &&
                             _env.TypeDatabase.TryGetTypeRecord(SwiftTypeName.FromTypeSpec(returnNts), out var returnTypeRecord))
                         {

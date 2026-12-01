@@ -18,6 +18,12 @@ namespace Swift.Foundation;
 /// the duration of the callback — construct non-owning and release nothing.
 /// </para>
 /// <para>
+/// As a type argument (the failure of a <c>SwiftResult</c>, an optional) it
+/// follows the generic containers' copy contract: <see cref="NewFromPayload"/> takes its own retain
+/// of the boxed error, so the wrapper stays valid after the container it was read from is disposed,
+/// and <see cref="MarshalToSwift"/> hands the destination a retain of its own.
+/// </para>
+/// <para>
 /// Implements <see cref="ISwiftObject"/> so the type participates in deterministic-disposal tooling
 /// (<c>using</c>, <see cref="SwiftDisposeScope"/>, the dispose analyzer) and
 /// <see cref="IExistentialContainer"/>/<see cref="ISwiftExistentialConvertible{TContainer}"/> so it
@@ -139,18 +145,30 @@ public sealed class AnyError : ISwiftObject, IExistentialContainer, ISwiftExiste
     public static TypeMetadata GetTypeMetadata() => PInvokesForAnyError._TypeMetadataAccessor();
 
     /// <summary>
-    /// Wrap factory for Swift→C# marshalling. Reads the boxed error pointer and returns a
-    /// non-owning instance — <see cref="NewFromPayload"/> is the borrowed read path; owned
-    /// transfers go through the <c>ownsContainer: true</c> constructor.
+    /// Wrap factory for Swift→C# marshalling: copies the boxed error out of <paramref name="payload"/>
+    /// and returns an instance that owns that copy, leaving the source's own reference with its
+    /// owner. A generic container's read (a <c>SwiftResult</c>'s failure) hands
+    /// out a value that outlives the container, so it cannot borrow the container's reference.
     /// </summary>
     public static unsafe ISwiftObject NewFromPayload(IntPtr payload)
-        => new AnyError(new ExistentialContainer1 { Payload0 = *(IntPtr*)payload });
+    {
+        if (*(IntPtr*)payload == IntPtr.Zero)
+            return new AnyError(default(ExistentialContainer1));
+        var metadata = GetTypeMetadata();
+        IntPtr box;
+        metadata.ValueWitnessTable->InitializeWithCopy(&box, (void*)payload, metadata);
+        return new AnyError(new ExistentialContainer1 { Payload0 = box }, ownsContainer: true);
+    }
 
     /// <inheritdoc/>
     static PayloadConstructionSemantics ISwiftObject.PayloadConstructionSemantics
-        => PayloadConstructionSemantics.Inline;
+        => PayloadConstructionSemantics.Copy;
 
-    /// <inheritdoc/>
+    /// <summary>
+    /// Writes a copy of the boxed error into <paramref name="swiftDestSpan"/>: the destination owns
+    /// a retain of its own, as every generic container's element marshal does, and this instance
+    /// keeps its own.
+    /// </summary>
     public unsafe int MarshalToSwift(ref Span<byte> swiftDestSpan)
     {
         if (_disposed) throw new ObjectDisposedException(nameof(AnyError));
@@ -159,7 +177,17 @@ public sealed class AnyError : ISwiftObject, IExistentialContainer, ISwiftExiste
             throw new ArgumentException("Destination span too small", nameof(swiftDestSpan));
         fixed (byte* dest = swiftDestSpan)
         {
-            *(IntPtr*)dest = _container.Payload0;
+            var source = _container.Payload0;
+            if (source == IntPtr.Zero)
+            {
+                *(IntPtr*)dest = IntPtr.Zero;
+                return IntPtr.Size;
+            }
+            var metadata = GetTypeMetadata();
+            metadata.ValueWitnessTable->InitializeWithCopy(dest, &source, metadata);
+            // An owning instance used last here would otherwise be finalizable once the box is
+            // read, releasing it before the copy above retains it.
+            GC.KeepAlive(this);
         }
         return IntPtr.Size;
     }

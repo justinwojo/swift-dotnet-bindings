@@ -4,87 +4,29 @@
 namespace BindingsGeneration
 {
     /// <summary>
-    /// Emits typed convenience overloads for methods whose parameters use marker protocols
-    /// (empty protocols with only primitive-type conformers).
+    /// Emits typed overloads for methods whose parameter is an existential of a protocol with
+    /// retroactive conformances (<c>extension Swift.Int : P {}</c>, <c>extension Foundation.NumberFormatter : P {}</c>).
     ///
-    /// For example, a marker protocol like ConstraintOffsetTarget is an empty protocol with conformances
-    /// from Swift.Int, Swift.Double, Swift.Float, etc. Methods like offset(amount: any ConstraintOffsetTarget)
-    /// become uncallable from C# because primitives don't implement the interface.
+    /// A conformer whose C# projection does not implement the protocol's interface (a primitive, a
+    /// string, a struct or an Objective-C class of another module) cannot reach the method at all,
+    /// and the only C# value that does is an implementation of the interface, which crosses as a
+    /// proxy: a Swift method that inspects the dynamic type of its argument traps on it. So each
+    /// conformer gets an overload taking it directly, with a Swift shim that takes the concrete value
+    /// and passes it on as the existential, and the rest of the member (other parameters, return,
+    /// throws) marshalled by the ordinary method pipeline. A conformer that has no such route keeps a
+    /// report row naming it.
     ///
-    /// This emitter generates Swift wrapper functions that accept concrete primitive types and
-    /// let Swift handle the existential boxing, plus C# overloads that call those wrappers.
-    ///
-    /// Each overload is its own recovery unit (<see cref="OverloadId"/>): it owns its Swift wrapper,
-    /// its P/Invoke and its C# overload, calls nothing the method itself emits, and so stands or
-    /// falls on its own. A wrapper that fails to compile withdraws only that overload, with its own
-    /// skip row, and a method the recovery loop withdraws keeps its overloads
+    /// Each overload is its own recovery unit (<see cref="OverloadId"/>): it owns its Swift shim,
+    /// its wrapper, its P/Invoke and its C# overload, calls nothing the method itself emits, and so
+    /// stands or falls on its own. A wrapper that fails to compile withdraws only that overload, with
+    /// its own skip row, and a method the recovery loop withdraws keeps its overloads
     /// (<see cref="TryEmitForWithdrawnMethod"/>).
     /// </summary>
     internal static class MarkerProtocolOverloadEmitter
     {
         /// <summary>
-        /// Known primitive type mappings: Swift fully-qualified name → C# type.
-        /// </summary>
-        private static readonly Dictionary<string, string> PrimitiveTypeMap = new()
-        {
-            ["Swift.Double"] = "double",
-            ["Swift.Float"] = "float",
-            ["Swift.Int"] = "nint",
-            ["Swift.UInt"] = "nuint",
-            ["CoreFoundation.CGFloat"] = "nfloat",
-            ["Swift.Int32"] = "int",
-            ["Swift.Int64"] = "long",
-            ["Swift.Bool"] = "bool",
-        };
-
-        /// <summary>
-        /// The parameters an overload passes straight through to its wrapper: the Swift scalars whose
-        /// C# primitive has the same Swift-convention lowering.
-        /// </summary>
-        private static readonly Dictionary<string, string> PassThroughTypeMap = new()
-        {
-            ["Swift.Bool"] = "bool",
-            ["Swift.Int"] = "nint",
-            ["Swift.UInt"] = "nuint",
-            ["Swift.Int8"] = "sbyte",
-            ["Swift.UInt8"] = "byte",
-            ["Swift.Int16"] = "short",
-            ["Swift.UInt16"] = "ushort",
-            ["Swift.Int32"] = "int",
-            ["Swift.UInt32"] = "uint",
-            ["Swift.Int64"] = "long",
-            ["Swift.UInt64"] = "ulong",
-            ["Swift.Float"] = "float",
-            ["Swift.Double"] = "double",
-        };
-
-        /// <summary>
-        /// Gets the list of C# primitive types that conform to a marker protocol.
-        /// </summary>
-        public static List<(string CSharpType, string SwiftType)> GetPrimitiveConformers(
-            string protocolName,
-            Dictionary<string, List<string>>? markerProtocolConformances)
-        {
-            var result = new List<(string CSharpType, string SwiftType)>();
-
-            if (markerProtocolConformances == null)
-                return result;
-
-            if (!markerProtocolConformances.TryGetValue(protocolName, out var conformers))
-                return result;
-
-            foreach (var conformer in conformers)
-            {
-                if (PrimitiveTypeMap.TryGetValue(conformer, out var csType))
-                    result.Add((csType, conformer));
-            }
-
-            return result;
-        }
-
-        /// <summary>
         /// The recovery identity of the overload that binds <paramref name="methodId"/>'s marker
-        /// parameter (an existential of <paramref name="markerProtocol"/>) to the primitive
+        /// parameter (an existential of <paramref name="markerProtocol"/>) to the conformer
         /// <paramref name="conformerSwiftType"/>: the method's identity qualified by that
         /// substitution, as a concrete specialization of a generic member is
         /// (<see cref="DeclIdFactory.ForSpecialization"/>). Stable across attempts, so a withdrawal
@@ -157,7 +99,36 @@ namespace BindingsGeneration
         };
 
         /// <summary>
-        /// Emits convenience overloads for a method with marker protocol parameters.
+        /// The harvested conformers that conform to <paramref name="protocolName"/> itself. The
+        /// harvest keys conformances by the protocol's last name component, so a protocol sharing
+        /// its name with another (a module's own <c>Sendable</c> beside the standard library's)
+        /// collects the other's conformers too. A conformer whose recorded conformances name a
+        /// protocol of that name but not this one was harvested for the other and is dropped; one
+        /// with no recorded conformances stays, as nothing says which protocol it was harvested for.
+        /// </summary>
+        internal static List<string> ConformersOf(string protocolName, List<string> harvested, ITypeDatabase db)
+        {
+            var dot = protocolName.LastIndexOf('.');
+            if (dot < 0)
+                return harvested;
+            var suffix = protocolName.Substring(dot);
+            var own = new List<string>(harvested.Count);
+            foreach (var conformer in harvested)
+            {
+                if (db.TryGetTypeRecord(SwiftTypeName.FromModuleQualifiedName(conformer), out var record)
+                    && record.ProtocolConformances is { } conformances
+                    && !conformances.Any(p => p.ModuleQualifiedName == protocolName)
+                    && conformances.Any(p => p.ModuleQualifiedName.EndsWith(suffix, StringComparison.Ordinal)))
+                    continue;
+                own.Add(conformer);
+            }
+            return own;
+        }
+
+        /// <summary>
+        /// Emits the typed overloads of a method whose parameter is an existential of a protocol
+        /// with retroactive conformers, one per conformer, or a report row for each conformer that
+        /// has no typed route.
         /// </summary>
         public static void EmitOverloads(
             CSharpWriter csWriter,
@@ -169,235 +140,59 @@ namespace BindingsGeneration
         {
             if (markerProtocolConformances == null || markerProtocolConformances.Count == 0)
                 return;
-
-            // Skip constructors, async methods, throwing methods, and generic parent types
-            // (generic types would need proper generic-argument rendering in return type and constructor)
-            if (methodDecl.IsConstructor || methodDecl.IsAsync || methodDecl.Throws)
-                return;
-            if (parentTypeDecl?.GenericParameters?.Count > 0)
+            if (methodDecl.IsConstructor || methodDecl.IsAccessor)
                 return;
 
-            // Find the first parameter that is a marker protocol type with primitive conformers
+            // The first parameter that is an existential of a protocol with recorded conformers.
             int markerParamIndex = -1;
             string? markerProtocolName = null;
-            List<(string CSharpType, string SwiftType)>? conformers = null;
-
+            List<string>? conformers = null;
             for (int i = 1; i < methodDecl.CSSignature.Count; i++)
             {
                 var param = methodDecl.CSSignature[i];
-
-                if (!param.IsInOut && SingleProtocolExistential(param.SwiftTypeSpec) is { } protocolName)
+                if (param.IsInOut || SingleProtocolExistential(param.SwiftTypeSpec) is not { } protocolName)
+                    continue;
+                // A marker the compiler knows as one (`Sendable`) has no witness table: its
+                // existential projects as `object`, which boxes whatever value the caller passes,
+                // so every conformer already reaches Swift as itself.
+                if (ExistentialHandler.IsZeroWitnessExistential(
+                        new ProtocolListTypeSpec(new[] { new NamedTypeSpec(protocolName) }), env.TypeDatabase))
+                    continue;
+                var dotIdx = protocolName.LastIndexOf('.');
+                var unqualified = dotIdx >= 0 ? protocolName.Substring(dotIdx + 1) : protocolName;
+                if (markerProtocolConformances.TryGetValue(unqualified, out var list)
+                    && ConformersOf(protocolName, list, env.TypeDatabase) is { Count: > 0 } own)
                 {
-                    var dotIdx = protocolName.LastIndexOf('.');
-                    var unqualified = dotIdx >= 0 ? protocolName.Substring(dotIdx + 1) : protocolName;
-
-                    if (markerProtocolConformances.ContainsKey(unqualified))
-                    {
-                        var c = GetPrimitiveConformers(unqualified, markerProtocolConformances);
-                        if (c.Count > 0)
-                        {
-                            markerParamIndex = i;
-                            markerProtocolName = protocolName;
-                            conformers = c;
-                            break; // Only handle first marker protocol parameter
-                        }
-                    }
+                    markerParamIndex = i;
+                    markerProtocolName = protocolName;
+                    conformers = own;
+                    break; // Only the first such parameter is typed.
                 }
             }
-
             if (markerParamIndex < 0 || conformers == null || markerProtocolName == null)
                 return;
 
-            // Every other parameter crosses as itself: the overload passes it straight through to
-            // the wrapper, which declares it with its Swift type. Only a parameter whose C# primitive
-            // has the same Swift-convention lowering can do that; anything else needs marshalling
-            // this emitter does not do, so the overload is declined rather than emitted with a
-            // parameter list that disagrees with its wrapper's.
-            var passThrough = new List<(int Index, string CSharpType, string Name)>();
-            for (int i = 1; i < methodDecl.CSSignature.Count; i++)
-            {
-                if (i == markerParamIndex)
-                    continue;
-                var other = methodDecl.CSSignature[i];
-                if (other.IsInOut || other.SwiftTypeSpec is not NamedTypeSpec { GenericParameters.Count: 0 } named
-                    || !PassThroughTypeMap.TryGetValue(named.Name, out var otherCsType))
-                    return;
-                passThrough.Add((i, otherCsType, string.Empty));
-            }
-
-            var markerParam = methodDecl.CSSignature[markerParamIndex];
-            // The overloads sit beside the method under its own C# name.
-            var csMethodName = env.CSharpMethodName;
-
-            var returnSpec = methodDecl.CSSignature[0].SwiftTypeSpec;
-            bool isVoidReturn = returnSpec.IsEmptyTuple;
-            bool isStatic = MethodEnvironment.EmitsStaticMember(methodDecl, methodDecl.ParentDecl);
-            var staticModifier = isStatic ? "static " : "";
-
-            // Determine the return type — only void and self-returning methods are supported.
-            // Other return types would need full marshalling (string conversion, struct layout, etc.)
-            // which this simple overload emitter doesn't handle. A self return is the parent class
-            // itself, matched by its full Swift name (a type whose name merely ends in the parent's
-            // is not the parent), and only for a class: the wrapper hands back the retained
-            // reference the overload adopts, where a struct would come back by value.
-            bool isSelfReturn = parentTypeDecl is ClassDecl && parentTypeDecl.SwiftTypeName != null
-                && returnSpec is NamedTypeSpec namedReturn
-                && string.Equals(namedReturn.Name, parentTypeDecl.SwiftTypeName.ToString(), StringComparison.Ordinal);
-
-            if (!isVoidReturn && !isSelfReturn)
-                return;
-
-            string csReturnType = isVoidReturn ? "void" : parentTypeDecl!.Name;
-
-            // Resolve wrapper library path (same pattern as other wrapper emitters)
-            var moduleDecl = methodDecl.ModuleDecl;
-            var moduleLibPath = moduleDecl != null ? env.TypeDatabase.GetLibraryPath(moduleDecl.Name) : "SwiftBindings";
-            var wrapperLibPath = env.TypeDatabase.AsyncLibraryName ?? moduleLibPath;
-
-            bool isInstance = !isStatic && parentTypeDecl != null;
-            bool isClass = parentTypeDecl is ClassDecl;
-
-            // Parameter name
-            var paramName = markerParam.Name;
-            if (paramName == "_" || string.IsNullOrEmpty(paramName))
-                paramName = string.IsNullOrEmpty(markerParam.PrivateName) ? "value" : markerParam.PrivateName;
-
-            // The pass-through parameters' C# names, kept clear of the marker's and of each other.
-            var usedNames = new HashSet<string>(StringComparer.Ordinal) { paramName, "self" };
-            for (int k = 0; k < passThrough.Count; k++)
-            {
-                var (index, otherCsType, _) = passThrough[k];
-                var name = NameProvider.GetCSharpParameterName(methodDecl.CSSignature[index]);
-                if (string.IsNullOrEmpty(name) || name == "_")
-                    name = $"arg{index}";
-                var unique = name;
-                for (int n = 2; !usedNames.Add(unique); n++)
-                    unique = $"{name}{n}";
-                passThrough[k] = (index, otherCsType, unique);
-            }
-
-            var passThroughByIndex = passThrough.ToDictionary(p => p.Index, p => (p.CSharpType, p.Name));
             var methodId = env.SourceDeclId;
+            if (DeclinedShape(methodDecl, parentTypeDecl) is { } declined)
+            {
+                foreach (var conformer in conformers)
+                    RecordNoTypedRoute(methodId, methodDecl, markerProtocolName, conformer, declined);
+                return;
+            }
+
             var emittedAny = false;
-            foreach (var (csType, swiftType) in conformers)
+            foreach (var conformer in conformers)
             {
                 // Its own recovery unit: denied up front with its own skip row when an earlier
                 // attempt withdrew it, and every artifact it writes below is attributed to it.
-                var overloadId = OverloadId(methodId, markerProtocolName, swiftType);
+                var overloadId = OverloadId(methodId, markerProtocolName, conformer);
                 if (EmissionSeam.TryDenySpecializationUpFront(
-                        overloadId, methodDecl, $"{swiftType} as {markerProtocolName}", csWriter))
+                        overloadId, methodDecl, $"{conformer} as {markerProtocolName}", csWriter))
                     continue;
                 using var csScope = csWriter.BeginFragment(FragmentOwners.ForDeclId(overloadId));
                 using var swiftScope = swiftWriter.BeginFragment(FragmentOwners.ForDeclId(overloadId, ArtifactRole.SwiftWrapper));
-
-                // The overload is the method as a sibling taking the conformer would project. A
-                // sibling that declares that signature, or one a call site binds as well, keeps it
-                // whatever the declaration order; otherwise the signature is claimed here, so a later
-                // producer sees it taken.
-                if (!TryReserveSignature(methodDecl, markerParamIndex, swiftType, env, out var reservedKey))
-                    continue;
-                emittedAny = true;
-                // The overload's C# signature is one a newer SDK's Swift overload taking the conformer
-                // itself would take over, so it is recorded as the overload it is for the package
-                // merge to compare. Every parameter is a primitive passed by value (an `inout` one
-                // declines the overload above), so the reserved key spells the declaration.
-                env.EmissionContext?.RecordSwiftDeclaration(
-                    ModuleEmissionContext.BuildApiManifestKey(methodDecl.ParentDecl, csMethodName, reservedKey, env.TypeDatabase),
-                    methodDecl, env.TypeDatabase,
-                    forwardsTo: swiftType, forwarderKind: SwiftDeclarationMapEmitter.MarkerConformerOverload);
-
-                // Wrapper names. The raw MangledName is used here only as a unique-name
-                // SEED: this emitter writes its own @_silgen_name Swift wrapper under
-                // wrapperMangledName and points the P/Invoke EntryPoint at that same
-                // string, so producer and consumer are self-paired by construction. The
-                // P/Invoke never targets the original symbol, so a promoted emission
-                // symbol (carried on the method environment, not on MethodDecl) is
-                // irrelevant to this pairing.
-                var swiftTypeShort = swiftType.Contains('.') ? swiftType.Substring(swiftType.LastIndexOf('.') + 1) : swiftType;
-                var wrapperSuffix = $"_MP_{swiftTypeShort}";
-                var wrapperMangledName = NameProvider.GetMangledName(methodDecl) + wrapperSuffix;
-                var wrapperPInvokeName = NameProvider.GetPInvokeName(methodDecl) + wrapperSuffix;
-
-                // --- Emit Swift wrapper ---
-                EmitSwiftWrapper(swiftWriter, methodDecl, parentTypeDecl, markerParamIndex,
-                    markerProtocolName, swiftType, wrapperMangledName, wrapperPInvokeName, isStatic, isClass, env);
-
-                // --- Emit C# P/Invoke (LibraryImport + CallConvSwift) ---
-                // Self, then every Swift parameter in declaration order, as the wrapper declares them.
-                string NativeParameter(string type, string name) =>
-                    type == "bool" ? $"[global::System.Runtime.InteropServices.MarshalAs(global::System.Runtime.InteropServices.UnmanagedType.U1)] bool {name}" : $"{type} {name}";
-                var pInvokeParams = new List<string>();
-                var publicParams = new List<string>();
-                var callArgs = new List<string>();
-                if (isInstance)
-                {
-                    pInvokeParams.Add("global::System.IntPtr self");
-                    callArgs.Add(LiveHandleExpressions.SafeHandle("this.Payload"));
-                }
-                for (int i = 1; i < methodDecl.CSSignature.Count; i++)
-                {
-                    var (type, name) = i == markerParamIndex
-                        ? (csType, paramName)
-                        : passThroughByIndex[i];
-                    pInvokeParams.Add(NativeParameter(type, name));
-                    publicParams.Add($"{type} {name}");
-                    callArgs.Add(name);
-                }
-
-                var pInvokeReturnType = isVoidReturn ? "void" : "global::System.IntPtr";
-
-                PInvokeEmitHelper.EmitDeclaration(csWriter, new PInvokeEmissionInfo
-                {
-                    LibraryPath = wrapperLibPath,
-                    EntryPoint = wrapperMangledName,
-                    MethodName = wrapperPInvokeName,
-                    ReturnType = pInvokeReturnType,
-                    ParametersString = string.Join(", ", pInvokeParams),
-                    CallingConvention = PInvokeCallingConvention.Swift,
-                    EmissionContext = env.EmissionContext
-                });
-                csWriter.WriteLine();
-
-                // --- Emit C# overload --- (doc first: after an attribute it documents nothing, CS1587)
-                csWriter.WriteLine($"/// <summary>Convenience overload accepting <c>{XmlDocCommentEmitter.XmlEscape(csType)}</c> for marker protocol parameter.</summary>");
-                AvailabilityAttributeEmitter.EmitAvailabilityAttributes(
-                    csWriter, methodDecl, methodDecl.ParentDecl, emitObsolete: false);
-                csWriter.WriteLine($"public {staticModifier}{csReturnType} {csMethodName}({string.Join(", ", publicParams)})");
-                csWriter.WriteLine("{");
-                csWriter.Indent++;
-
-                // The @_silgen_name wrapper this calls is availability-gated (see EmitSwiftWrapper); on an OS
-                // below the merged floor its body dereferences a weak-linked, null gated symbol (uncatchable
-                // SIGSEGV). Throw a catchable exception before the P/Invoke.
-                AvailabilityAttributeEmitter.EmitRuntimeAvailabilityGuard(
-                    csWriter,
-                    WrapperEmitterHelpers.MergeAvailability(methodDecl.AvailabilityAnnotations, methodDecl.ParentDecl),
-                    methodDecl.ParentDecl is { Name: { Length: > 0 } pn } ? $"{pn}.{csMethodName}" : csMethodName);
-
-                var callExpr = $"{wrapperPInvokeName}({string.Join(", ", callArgs)})";
-                // An instance call reads its receiver off this wrapper's payload, which is then its
-                // last use: the wrapper is held until the call has returned.
-                var receiverHold = isInstance ? LiveHandleExpressions.ArgumentKeepAlive("this") : null;
-                if (isVoidReturn)
-                {
-                    csWriter.WriteLine($"{callExpr};");
-                    if (receiverHold != null)
-                        csWriter.WriteLine(receiverHold);
-                }
-                else
-                {
-                    // Self-returning (builder pattern). The wrapper returns the reference at +1,
-                    // which the type's own payload factory adopts, as the primary member's
-                    // conversion does, so the result joins the caller's dispose scope too.
-                    csWriter.WriteLine($"var __result = {callExpr};");
-                    if (receiverHold != null)
-                        csWriter.WriteLine(receiverHold);
-                    csWriter.WriteLine($"return global::Swift.Runtime.InteropServices.SwiftMarshal.MarshalFromSwiftObject<{csReturnType}>(__result);");
-                }
-
-                csWriter.Indent--;
-                csWriter.WriteLine("}");
-                csWriter.WriteLine();
+                if (TryEmitOverload(csWriter, swiftWriter, methodDecl, env, markerParamIndex, markerProtocolName, conformer))
+                    emittedAny = true;
             }
 
             // Keep the environment the overloads were emitted under, so a later attempt that
@@ -407,29 +202,248 @@ namespace BindingsGeneration
         }
 
         /// <summary>
-        /// Claims the C# signature of the overload taking <paramref name="conformerSwiftType"/> where
-        /// <paramref name="methodDecl"/> takes the marker existential, or returns false when a sibling
-        /// declaration owns it (the same signature, CS0111, or one a call site cannot tell apart,
-        /// CS0121) or an earlier producer already claimed it.
+        /// Why no overload of <paramref name="methodDecl"/> can be typed at all, or null when one can:
+        /// the shim is a member of the parent type declared in an extension, which a generic or
+        /// module-internal type cannot take, and it calls the method synchronously by name. A variadic
+        /// member is called through a reference to it, which Swift does not form for a receiver it
+        /// cannot partially apply.
         /// </summary>
-        private static bool TryReserveSignature(MethodDecl methodDecl, int markerParamIndex, string conformerSwiftType, MethodEnvironment env,
-            out string key)
+        private static string? DeclinedShape(MethodDecl methodDecl, TypeDecl? parentTypeDecl)
         {
-            var signature = new List<ArgumentDecl>(methodDecl.CSSignature);
-            signature[markerParamIndex] = signature[markerParamIndex] with { SwiftTypeSpec = new NamedTypeSpec(conformerSwiftType) };
-            var overload = methodDecl with
+            if (methodDecl.IsAsync)
+                return "the member is async";
+            if (methodDecl.IsModuleInternal || parentTypeDecl?.IsModuleInternal == true)
+                return "the member is not public";
+            if (parentTypeDecl?.GenericParameters?.Count > 0)
+                return "the member belongs to a generic type";
+            if (methodDecl.IsGeneric)
+                return "the member is generic";
+            if (methodDecl.CSSignature.Skip(1).Any(a => a.IsInOut && a.SwiftTypeSpec is ClosureTypeSpec))
+                return "an inout closure parameter cannot be forwarded";
+            if (methodDecl.HasVariadicParameter && methodDecl.IsMutating)
+                return "a mutating variadic member cannot be referenced to forward its values";
+            if (methodDecl.HasVariadicParameter && methodDecl.MethodType != MethodType.Static
+                && WrapperValidation.IsNonCopyableStructParent(parentTypeDecl))
+                return "a variadic member of a noncopyable type cannot be referenced to forward its values";
+            return null;
+        }
+
+        /// <summary>
+        /// Records that callers have no typed route to <paramref name="methodDecl"/> for
+        /// <paramref name="conformer"/>, under the overload's own identity so each conformer keeps
+        /// its own row.
+        /// </summary>
+        private static void RecordNoTypedRoute(DeclId methodId, MethodDecl methodDecl, string markerProtocolName, string conformer, string why)
+            => ReportCollector.RecordMemberSkipped(
+                OverloadId(methodId, markerProtocolName, conformer),
+                methodDecl.ParentDecl,
+                SkipReason.UnsupportedExistential,
+                $"No typed overload taking {conformer} as {markerProtocolName}: {why}. " +
+                $"A C# implementation of the protocol's interface reaches Swift as a proxy, not as {conformer}.");
+
+        /// <summary>
+        /// Emits the overload that takes <paramref name="conformer"/> where the method takes the
+        /// existential: a Swift shim declared on the parent type, an optional @_cdecl wrapper in front
+        /// of it, and the C# overload and P/Invoke the ordinary method pipeline writes for the shim.
+        /// Returns false when the overload is not emitted, recording a row when no route exists.
+        /// </summary>
+        private static bool TryEmitOverload(
+            CSharpWriter csWriter,
+            SwiftWriter swiftWriter,
+            MethodDecl methodDecl,
+            MethodEnvironment env,
+            int markerParamIndex,
+            string markerProtocolName,
+            string conformer)
+        {
+            var methodId = env.SourceDeclId;
+
+            // A conformer this binding does not declare (withdrawn, or a kind it never projects)
+            // has no C# type for the overload to take.
+            if (ValidationRuleSet.ClassifyUnsupportedReference(new NamedTypeSpec(conformer), env.TypeDatabase, out _)
+                != ValidationRuleSet.UnsupportedReferenceKind.None)
             {
-                MangledName = $"{methodDecl.MangledName}_MP_{conformerSwiftType}",
-                CSSignature = signature,
+                RecordNoTypedRoute(methodId, methodDecl, markerProtocolName, conformer,
+                    "the conformer has no C# projection");
+                return false;
+            }
+
+            var overloadDecl = BuildOverloadDecl(methodDecl, env.EmissionSymbol, markerParamIndex, conformer);
+            var overloadEnv = new MethodEnvironment(
+                overloadDecl, env.TypeDatabase, env.SiblingPropertyNames, env.PInvokeHelperContext, env.CompositionCollector)
+            {
+                // The overloads sit beside the method under its own C# name.
+                DisambiguatedNameInput = env.DisambiguatedNameInput,
+                AdoptedOverrideCSharpName = env.AdoptedOverrideCSharpName,
+                EmissionContext = env.EmissionContext,
             };
+
+            // The wrapper decision is the ordinary one, made on the overload as it stands: the
+            // shim takes the conformer itself, so whatever the method's other parameters and
+            // return need is decided exactly as for a declared sibling taking it.
+            string? cdeclSymbol = null;
+            overloadDecl.UsesWrapperLibrary = false;
+            bool wrapperRequired = WrapperValidation.DetermineMethodWrapperDecision(overloadEnv) == WrapperDecision.WrapperRequired;
+            overloadDecl.UsesWrapperLibrary = true;
+            if (wrapperRequired)
+            {
+                var parentType = overloadDecl.ParentDecl as TypeDecl;
+                var parentModule = overloadDecl.ParentDecl as ModuleDecl;
+                cdeclSymbol = MethodWrapperEmitter.GetMethodSymbolName(
+                    parentType?.SwiftTypeName.Module ?? parentModule?.Name ?? "",
+                    parentType?.Name ?? "Free",
+                    overloadDecl.Name,
+                    overloadDecl.MangledName);
+                overloadDecl.UsesCdeclMethodWrapper = true;
+                overloadEnv.PromoteSymbol(cdeclSymbol);
+                if (overloadDecl.CSSignature.Skip(1).Any(overloadEnv.ClosureHandler.IsClosure))
+                    overloadDecl.HasClosureParams = true;
+            }
+
+            var signatureHandler = new SignatureHandler(overloadEnv);
+            if (signatureHandler.GetWrapperSignature().ContainsPlaceholder)
+            {
+                RecordNoTypedRoute(methodId, methodDecl, markerProtocolName, conformer,
+                    "the conformer or another part of the signature has no C# projection");
+                return false;
+            }
+            if (overloadDecl.CSSignature.Skip(1).Any(a => overloadEnv.BoundGenericsHandler.HasUnroutedExistentialArgument(a, out _)))
+            {
+                RecordNoTypedRoute(methodId, methodDecl, markerProtocolName, conformer,
+                    "another parameter carries an existential no wrapper marshals");
+                return false;
+            }
+
+            // The overload is the method as a sibling taking the conformer would project. A
+            // sibling that declares that signature, or one a call site binds as well, keeps it
+            // whatever the declaration order; otherwise the signature is claimed here, so a later
+            // producer sees it taken.
+            if (!TryReserveSignature(methodDecl, overloadDecl, env, out var reservedKey))
+            {
+                RecordNoTypedRoute(methodId, methodDecl, markerProtocolName, conformer,
+                    $"another member already declares the C# signature {reservedKey}");
+                return false;
+            }
+
+            // The shim is the overload's own Swift declaration under its own symbol; a @_cdecl
+            // wrapper, when the decision asked for one, calls it by name.
+            var shimName = ShimFunctionName(methodDecl, overloadDecl);
+            var overloadId = OverloadId(methodId, markerProtocolName, conformer);
+            EmitShim(swiftWriter, methodDecl, overloadDecl, overloadEnv, overloadId, markerParamIndex, markerProtocolName, shimName, env);
+            if (cdeclSymbol != null)
+            {
+                MethodWrapperEmitter.EmitSwiftMethodWrapper(
+                    swiftWriter, overloadEnv, env.EmissionContext, silgenTarget: shimName,
+                    silgenHasResultBuffer: overloadEnv.BoundGenericsHandler.IsLargeOptionalReturn(overloadDecl));
+            }
+
+            // The C# overload and its P/Invoke, through the ordinary method pipeline.
+            TypeDatabaseExtensions.AnyTypeFallbackInfo? fallbackInfo = null;
+            foreach (var argument in overloadDecl.CSSignature)
+            {
+                if (UnsupportedSwiftTypeSupport.TryFindFallbackInfo(env.TypeDatabase, env.ClosureHandler, argument.SwiftTypeSpec, out var found))
+                {
+                    fallbackInfo = found;
+                    break;
+                }
+            }
+            var wrapperEmitter = new WrapperEmitter(overloadEnv, signatureHandler, fallbackInfo, env.EmissionContext);
+            wrapperEmitter.EmitMethod(csWriter, swiftWriter);
+            PInvokeEmitter.EmitPInvoke(csWriter, overloadEnv, signatureHandler);
+
+            // The overload is public surface the method's own entry does not describe. Its C#
+            // signature is one a newer SDK's Swift overload taking the conformer itself would take
+            // over, so its Swift declaration is recorded as the overload it is, for the package merge
+            // to compare.
+            if (env.EmissionContext is { } emissionContext)
+            {
+                var manifestKey = ModuleEmissionContext.BuildApiManifestKey(
+                    overloadDecl.ParentDecl, overloadEnv.CSharpMethodName, reservedKey, env.TypeDatabase,
+                    emissionContext.GetEmittedApiShape(overloadDecl));
+                emissionContext.RecordApiManifestEntry(manifestKey, overloadEnv.EmissionSymbol);
+                emissionContext.RecordSwiftDeclaration(
+                    manifestKey, methodDecl, env.TypeDatabase,
+                    forwardsTo: conformer, forwarderKind: SwiftDeclarationMapEmitter.MarkerConformerOverload);
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// The overload's declaration: <paramref name="methodDecl"/> with the parameter at
+        /// <paramref name="markerParamIndex"/> retyped to <paramref name="conformer"/>, under the
+        /// symbol of its own Swift shim. Every other parameter and the return are the method's own.
+        /// </summary>
+        internal static MethodDecl BuildOverloadDecl(MethodDecl methodDecl, string baseSymbol, int markerParamIndex, string conformer)
+        {
+            var parentName = (methodDecl.ParentDecl as TypeDecl)?.Name ?? "Global";
+            var shortName = conformer.Contains('.') ? conformer.Substring(conformer.LastIndexOf('.') + 1) : conformer;
+            var symbol = $"MPW_{parentName}_{methodDecl.Name}_{EmitterUtility.DeterministicHash8(baseSymbol + "|" + conformer)}_{shortName}";
+            var overload = new MethodDecl
+            {
+                Name = methodDecl.Name,
+                MangledName = symbol,
+                MethodType = methodDecl.MethodType,
+                IsConstructor = false,
+                CSSignature = new List<ArgumentDecl>(),
+                GenericParameters = new List<GenericArgumentDecl>(),
+                ParentDecl = methodDecl.ParentDecl,
+                ModuleDecl = methodDecl.ModuleDecl,
+                Throws = methodDecl.Throws,
+                IsAsync = false,
+                IsMutating = methodDecl.IsMutating,
+                UsesWrapperLibrary = true,
+                // The shim takes a widened Optional by address, as a default-argument shim does.
+                CallsDefaultArgumentShim = true,
+                AvailabilityAnnotations = methodDecl.AvailabilityAnnotations,
+                IsSimulatorOnly = methodDecl.IsSimulatorOnly,
+                Documentation = new DocComment
+                {
+                    Summary = $"Typed overload taking {conformer} for the protocol-typed parameter.",
+                    Remarks = methodDecl.IsSimulatorOnly ? new List<string> { SimulatorOnlyMembers.Remark } : new List<string>(),
+                },
+                IsActorIsolated = methodDecl.IsActorIsolated,
+                IsMainActorIsolated = methodDecl.IsMainActorIsolated,
+                IsNonisolated = methodDecl.IsNonisolated,
+            };
+            for (int i = 0; i < methodDecl.CSSignature.Count; i++)
+            {
+                var arg = methodDecl.CSSignature[i];
+                overload.CSSignature.Add(new ArgumentDecl
+                {
+                    SwiftTypeSpec = i == markerParamIndex ? new NamedTypeSpec(conformer) : arg.SwiftTypeSpec,
+                    Name = arg.Name,
+                    PrivateName = arg.PrivateName,
+                    IsInOut = arg.IsInOut,
+                    Ownership = i == markerParamIndex ? ParameterOwnership.Default : arg.Ownership,
+                    IsGeneric = arg.IsGeneric,
+                    // The overload is its own declaration: it carries no Swift defaults.
+                    HasDefaultArg = false,
+                    ParentDecl = overload,
+                    ModuleDecl = arg.ModuleDecl,
+                });
+            }
+            return overload;
+        }
+
+        /// <summary>The Swift name of an overload's shim, unique per overload symbol.</summary>
+        private static string ShimFunctionName(MethodDecl methodDecl, MethodDecl overloadDecl)
+            => $"_mp_{methodDecl.GetSwiftName()}_{EmitterUtility.DeterministicHash8(overloadDecl.MangledName)}";
+
+        /// <summary>
+        /// Claims the C# signature of <paramref name="overloadDecl"/>, or returns false when a
+        /// sibling declaration owns it (the same signature, CS0111, or one a call site cannot tell
+        /// apart, CS0121) or an earlier producer already claimed it.
+        /// </summary>
+        private static bool TryReserveSignature(MethodDecl methodDecl, MethodDecl overloadDecl, MethodEnvironment env, out string key)
+        {
             key = DefaultParameterOverloadEmitter.GetProjectedOverloadKey(
-                overload, env.TypeDatabase, env.SiblingPropertyNames, env.DisambiguatedNameInput);
+                overloadDecl, env.TypeDatabase, env.SiblingPropertyNames, env.DisambiguatedNameInput);
             // An override that adopted its ancestor slot's name emits under it (CSharpMethodName), so
             // it reserves under it too.
             if (env.AdoptedOverrideCSharpName != null && key.IndexOf('(') is > 0 and var paren)
                 key = env.AdoptedOverrideCSharpName + key.Substring(paren);
-            var requiredCount = OverloadAmbiguityGuard.RequiredCountFor(overload, env.TypeDatabase, key);
-            if (DefaultParameterOverloadEmitter.TryFindSignatureCollision(methodDecl, overload, key, requiredCount, env, out _))
+            var requiredCount = OverloadAmbiguityGuard.RequiredCountFor(overloadDecl, env.TypeDatabase, key);
+            if (DefaultParameterOverloadEmitter.TryFindSignatureCollision(methodDecl, overloadDecl, key, requiredCount, env, out _))
                 return false;
             if (env.EmittedProjectedSignatures is { } emitted)
             {
@@ -442,140 +456,150 @@ namespace BindingsGeneration
         }
 
         /// <summary>
-        /// Emits a Swift wrapper function that accepts a concrete primitive type
-        /// and calls the original method, letting Swift handle existential boxing.
-        /// Uses UnsafeMutableRawPointer for the self parameter with proper conversion
-        /// (unsafeBitCast for classes, assumingMemoryBound for value types).
+        /// Emits the overload's Swift shim: a member of the parent type (a top-level function for a
+        /// free function) under the overload's @_silgen_name symbol, taking the conformer where the
+        /// method takes the existential and every other parameter as the method declares it, and
+        /// calling the method with the conformer passed on as the existential.
         /// </summary>
-        private static void EmitSwiftWrapper(
+        private static void EmitShim(
             SwiftWriter swiftWriter,
             MethodDecl methodDecl,
-            TypeDecl? parentTypeDecl,
+            MethodDecl overloadDecl,
+            MethodEnvironment overloadEnv,
+            DeclId overloadId,
             int markerParamIndex,
             string markerProtocolName,
-            string swiftConcreteType,
-            string wrapperMangledName,
-            string wrapperPInvokeName,
-            bool isStatic,
-            bool isClass,
+            string shimName,
             MethodEnvironment env)
         {
-            var parentTypeName = parentTypeDecl?.SwiftTypeName;
-            bool isInstance = !isStatic && parentTypeName != null;
+            var parentTypeDecl = methodDecl.ParentDecl as TypeDecl;
+            var boundModuleName = methodDecl.ModuleDecl?.Name ?? "";
+            var keptArgs = overloadDecl.CSSignature.Skip(1).ToList();
+            var siblings = CdeclParamMapper.CollectSiblingBindingNames(keptArgs);
 
-            // Build Swift parameter list — self as UnsafeMutableRawPointer (not concrete type)
             var swiftParams = new List<string>();
-            if (isInstance)
-                swiftParams.Add("_ _self: Swift.UnsafeMutableRawPointer");
-
-            // Sibling bindings: this emitter binds each param to its external label (p.Name), or
-            // arg{i} for an unnamed param — NOT the canonical PrivateName??Name — so collect the set
-            // with that exact formula so a reserved-name escape also dodges a sibling user binding.
-            // Both loops recompute the identical raw name + reuse this set, keeping decl and
-            // call in sync.
-            var markerSiblings = new HashSet<string>(StringComparer.Ordinal);
-            for (int si = 1; si < methodDecl.CSSignature.Count; si++)
-            {
-                var sp = methodDecl.CSSignature[si];
-                var sraw = sp.Name == "_" ? (string.IsNullOrEmpty(sp.PrivateName) ? $"arg{si}" : sp.PrivateName) : sp.Name;
-                if (!string.IsNullOrEmpty(sraw) && sraw != "_")
-                    markerSiblings.Add(sraw);
-            }
-
-            for (int i = 1; i < methodDecl.CSSignature.Count; i++)
-            {
-                var p = methodDecl.CSSignature[i];
-                // Escape a user binding colliding with the injected `_self` synthetic OR a sibling user
-                // binding; the external call label is p.Name below, so this rename is source-local and
-                // safe. The call-value loop escapes the same binding identically, keeping decl and call
-                // in sync.
-                var rawName = p.Name == "_" ? (string.IsNullOrEmpty(p.PrivateName) ? $"arg{i}" : p.PrivateName) : p.Name;
-                var pName = NameProvider.EscapeReservedSwiftWrapperLabel(rawName, CdeclParamMapper.ExcludeSelf(markerSiblings, rawName));
-                if (i == markerParamIndex)
-                    swiftParams.Add($"_ {pName}: {swiftConcreteType}");
-                else
-                    swiftParams.Add($"_ {pName}: {p.SwiftTypeSpec}");
-            }
-
-            // Build return type
-            var returnSpec = methodDecl.CSSignature[0].SwiftTypeSpec;
-            bool isVoid = returnSpec.IsEmptyTuple;
-            var returnTypeStr = isVoid ? "" : $" -> {returnSpec}";
-
-            // Build call arguments
+            var derefLines = new List<string>();
             var callArgs = new List<string>();
-            for (int i = 1; i < methodDecl.CSSignature.Count; i++)
+            for (int k = 0; k < keptArgs.Count; k++)
             {
-                var p = methodDecl.CSSignature[i];
-                // Same escape as the param-decl loop (same sibling set, self-excluded) so the call
-                // references the (possibly) renamed binding.
-                var rawName = p.Name == "_" ? (string.IsNullOrEmpty(p.PrivateName) ? $"arg{i}" : p.PrivateName) : p.Name;
-                var pName = NameProvider.EscapeReservedSwiftWrapperLabel(rawName, CdeclParamMapper.ExcludeSelf(markerSiblings, rawName));
-                // The raw Swift label, via the shared recovery: p.Name is the C#-safe spelling, so a
-                // keyword label arrives here as `_default` and a label that genuinely begins with an
-                // underscore as itself. Only a truly unlabeled parameter may drop its label at the
-                // call site — suppressing on a bare leading underscore instead silently deletes both.
-                var externalLabel = NameProvider.RecoverSwiftArgumentLabel(p);
-                // The marker argument goes back in as the existential the method declares, so Swift
-                // resolves the call to this method and not to a sibling overload the concrete value
-                // also fits (one taking a composition the conformer satisfies too).
-                var value = i == markerParamIndex
-                    ? $"{pName} as any {markerProtocolName}"
-                    : SwiftClosureArgument.Render(pName, p.SwiftTypeSpec);
-                if (externalLabel == "_" || string.IsNullOrEmpty(externalLabel)
-                    || SwiftBuilder.IsAutoGeneratedArgName(externalLabel))
-                    callArgs.Add(value);
+                var arg = keptArgs[k];
+                var rawLabel = !string.IsNullOrEmpty(arg.PrivateName) ? arg.PrivateName : arg.Name;
+                var binding = CdeclParamMapper.BuildSwiftBindingName(rawLabel, siblings);
+                bool widened = OptionalPointerWrapperEmitter.ShouldWidenParam(arg, overloadEnv.BoundGenericsHandler);
+                if (widened)
+                {
+                    swiftParams.Add($"_ {binding}: Swift.UnsafeRawPointer");
+                    derefLines.Add(OptionalPointerWrapperEmitter.GetDerefCode(arg, binding, binding, env.TypeDatabase));
+                }
                 else
-                    callArgs.Add($"{externalLabel}: {value}");
+                {
+                    var swiftType = ExistentialBypassEmitter.RenderSwiftTypeSpecForWrapperSignature(arg.SwiftTypeSpec, boundModuleName);
+                    if (arg.SwiftTypeSpec is ClosureTypeSpec closureSpec && !swiftType.StartsWith("@escaping", StringComparison.Ordinal))
+                        swiftType = closureSpec.IsAsync && !swiftType.Contains("@Sendable") ? $"@escaping @Sendable {swiftType}" : $"@escaping {swiftType}";
+                    if (arg.IsInOut && !swiftType.StartsWith("inout ", StringComparison.Ordinal))
+                        swiftType = $"inout {swiftType}";
+                    swiftParams.Add($"_ {binding}: {swiftType}");
+                }
+
+                var valueRef = widened ? $"{binding}Val" : binding;
+                var refPrefix = arg.IsInOut && !widened ? "&" : "";
+                // The marker argument goes back in as the existential the method declares, so Swift
+                // resolves the call to this method and not to a sibling the concrete value also fits.
+                var value = k + 1 == markerParamIndex
+                    ? $"{valueRef} as any {markerProtocolName}"
+                    : SwiftClosureArgument.Render(refPrefix + valueRef, arg.SwiftTypeSpec);
+                callArgs.Add(CdeclParamMapper.BuildSwiftCallArgLabel(methodDecl.CSSignature[k + 1]) + value);
             }
 
-            // Emit @MainActor only for @MainActor isolation (not custom actors)
-            bool needsMainActor = WrapperValidation.NeedsMainActorAnnotation(
-                parentTypeDecl, methodDecl.IsMainActorIsolated, methodDecl.IsNonisolated);
+            bool hasLargeOptionalReturn = overloadEnv.BoundGenericsHandler.IsLargeOptionalReturn(overloadDecl);
+            if (hasLargeOptionalReturn)
+                swiftParams.Add("_ _resultBuf: Swift.UnsafeMutableRawPointer");
 
-            // Top-level @_silgen_name wrapper functions do NOT inherit enclosing type
-            // availability — both method-level and parent-type availability must be
-            // applied explicitly. MergeAvailability collapses by strictest version.
-            var mergedAvailability = WrapperEmitterHelpers.MergeAvailability(
-                methodDecl.AvailabilityAnnotations, parentTypeDecl);
-            WrapperEmitterHelpers.EmitSwiftAvailability(swiftWriter, mergedAvailability);
-            if (needsMainActor)
-                swiftWriter.WriteLine("@MainActor");
-            string[] declarationLines =
-            [
-                $"@_silgen_name(\"{wrapperMangledName}\")",
-                $"public func {wrapperPInvokeName}({string.Join(", ", swiftParams)}){returnTypeStr} {{",
-            ];
-            foreach (var line in declarationLines)
-                swiftWriter.WriteLine(line);
-            // The C# overload binds this wrapper with the Swift convention: describe it from the
-            // declaration just written, so the binding's transition carries its facts.
+            var returnSpec = methodDecl.CSSignature[0].SwiftTypeSpec;
+            var returnType = ExistentialBypassEmitter.RenderSwiftTypeSpecForWrapperReturnType(returnSpec, boundModuleName);
+            bool isVoid = returnSpec.IsEmptyTuple;
+            var returnClause = isVoid || hasLargeOptionalReturn ? "" : $" -> {returnType}";
+            var throwsClause = methodDecl.Throws ? " throws" : "";
+            var tryPrefix = methodDecl.Throws ? "try " : "";
+            var methodName = NameProvider.ParserNameToSwift(methodDecl);
+            var mergedAvailability = WrapperEmitterHelpers.MergeAvailability(methodDecl.AvailabilityAnnotations, parentTypeDecl);
+            var silgen = $"@_silgen_name(\"{overloadDecl.MangledName}\")";
+
+            string callTarget;
+            string declaration;
+            swiftWriter.WriteLine();
+            if (parentTypeDecl == null)
+            {
+                var moduleName = ArraySliceNormalizationEmitter.UnescapeModuleName(boundModuleName);
+                callTarget = string.IsNullOrEmpty(moduleName) ? methodName : $"{moduleName}.{methodName}";
+                declaration = $"public func {shimName}({string.Join(", ", swiftParams)}){throwsClause}{returnClause} {{";
+                WrapperEmitterHelpers.EmitSwiftAvailability(swiftWriter, mergedAvailability);
+            }
+            else
+            {
+                bool isStatic = methodDecl.MethodType == MethodType.Static;
+                var mutating = !isStatic && methodDecl.IsMutating && parentTypeDecl is not ClassDecl ? "mutating " : "";
+                callTarget = $"{(isStatic ? "Self" : "self")}.{methodName}";
+                declaration = $"public {(isStatic ? "static " : "")}{mutating}func {shimName}({string.Join(", ", swiftParams)}){throwsClause}{returnClause} {{";
+                // The anchor pins the symbol-less extension to the overload that owns it; availability
+                // sits on the extension, which names the type.
+                OriginAnchorEmitter.Write(swiftWriter, FragmentOwners.ForDeclId(overloadId, ArtifactRole.SwiftWrapper).Artifact);
+                WrapperEmitterHelpers.EmitSwiftAvailability(swiftWriter, mergedAvailability);
+                swiftWriter.WriteLine($"extension {parentTypeDecl.SwiftTypeName.ModuleQualifiedName} {{");
+                swiftWriter.Indent++;
+                if (methodDecl.IsNonisolated)
+                    declaration = "nonisolated " + declaration;
+            }
+
+            WrapperEmitterHelpers.EmitMainActorIfNeeded(
+                swiftWriter, methodDecl.ParentDecl, methodDecl.IsMainActorIsolated, methodDecl.IsNonisolated);
+            swiftWriter.WriteLine(silgen);
+            swiftWriter.WriteLine(declaration);
+            // The binding reaches the shim with the Swift convention when no @_cdecl wrapper sits in
+            // front of it: describe it from the declaration just written, so the binding's transition
+            // carries its facts.
             env.EmissionContext?.RegisterSyntheticSwiftDeclaration(
-                declarationLines,
+                new[] { silgen, declaration },
                 SwiftWrapperSynthesizer.MarkerProtocolOverload,
                 PInvokeEmitHelper.ResolveWrapperLibrary(env.TypeDatabase),
                 forwards: methodDecl.MangledName,
+                declaringType: parentTypeDecl is null ? null : SyntheticSwiftDeclaringType.Of(parentTypeDecl),
                 availability: SyntheticSwiftFunction.FloorsOf(mergedAvailability));
-
-            // Emit self conversion for instance methods (matching ClosureEmitter pattern)
-            if (isInstance)
+            swiftWriter.Indent++;
+            foreach (var line in derefLines)
+                swiftWriter.WriteLine(line);
+            var callExpr = $"{tryPrefix}{callTarget}({string.Join(", ", callArgs)})";
+            if (methodDecl.HasVariadicParameter)
             {
-                var qualifiedTypeName = parentTypeName!.ModuleQualifiedName;
-                if (isClass)
-                    swiftWriter.WriteLine($"    let __self = Swift.unsafeBitCast(Swift.OpaquePointer(_self), to: {qualifiedTypeName}.self)");
-                else
-                    swiftWriter.WriteLine($"    let __self = _self.assumingMemoryBound(to: {qualifiedTypeName}.self).pointee");
+                // Swift cannot pass an array to a variadic parameter. The variadic and array forms
+                // of the function share an ABI, so the shim calls the method's reference cast to its
+                // array form, positionally, as the ordinary wrapper does.
+                var variadicSig = MethodWrapperEmitter.BuildVariadicCastSignature(methodDecl, useArrayForm: false);
+                var arraySig = MethodWrapperEmitter.BuildVariadicCastSignature(methodDecl, useArrayForm: true);
+                if (methodDecl.Throws)
+                {
+                    variadicSig = variadicSig.Replace(") -> ", ") throws -> ");
+                    arraySig = arraySig.Replace(") -> ", ") throws -> ");
+                }
+                var positional = string.Join(", ", callArgs.Select(MethodWrapperEmitter.StripArgLabel));
+                callExpr = $"{tryPrefix}Swift.unsafeBitCast({callTarget} as {variadicSig}, to: ({arraySig}).self)({positional})";
             }
-
-            var callPrefix = isInstance ? "__self." : (parentTypeName != null ? $"{parentTypeName.ModuleQualifiedName}." : "");
-            var callExpr = $"{callPrefix}{NameProvider.ParserNameToSwift(methodDecl)}({string.Join(", ", callArgs)})";
-
-            if (isVoid)
-                swiftWriter.WriteLine($"    {callExpr}");
+            if (hasLargeOptionalReturn)
+            {
+                foreach (var line in OptionalPointerWrapperEmitter.GetReturnBufferCode(callExpr, returnType))
+                    swiftWriter.WriteLine(line);
+            }
             else
-                swiftWriter.WriteLine($"    return {callExpr}");
+            {
+                swiftWriter.WriteLine(isVoid ? callExpr : $"return {callExpr}");
+            }
+            swiftWriter.Indent--;
             swiftWriter.WriteLine("}");
-            swiftWriter.WriteLine();
+            if (parentTypeDecl != null)
+            {
+                swiftWriter.Indent--;
+                swiftWriter.WriteLine("}");
+            }
         }
     }
 }

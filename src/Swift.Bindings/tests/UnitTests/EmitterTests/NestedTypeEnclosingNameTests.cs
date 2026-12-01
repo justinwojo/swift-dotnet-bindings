@@ -271,6 +271,66 @@ public class NestedTypeEnclosingNameTests
     }
 
     [Fact]
+    public void SwiftDeclarationRecord_LeavesOutAForeignTypeThisModuleOnlyConformsToAProtocol()
+    {
+        // `extension String: P {}` brings the foreign String into the module's types, and its
+        // handler counts it emitted, but the binding declares no C# type at its path. A foreign type
+        // whose extension nests a type is the host of that type and keeps its entry.
+        var fixture = new Fixture("struct");
+        var foreignTypes = new ModuleTypeDatabase("Foreign", "/tmp/Foreign.dylib");
+        TypeDecl AddForeign(string name)
+        {
+            var decl = fixture.CreateForeign("Foreign", name);
+            decl.ParentDecl = fixture.Module;
+            fixture.Module.Types.Add(decl);
+            foreignTypes.RegisterType(decl.SwiftTypeName, new TypeRecord
+            {
+                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("Foreign", name),
+                SwiftTypeName = decl.SwiftTypeName,
+                MetadataAccessor = "$sMa",
+                Flags = TypeRecordFlags.Frozen,
+                Kind = TypeRecordKind.Struct,
+            });
+            return decl;
+        }
+        var conformedOnly = AddForeign("Conformed");
+        var host = AddForeign("Host");
+        var hosted = fixture.CreateForeign("Foreign", "Hosted");
+        hosted.SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("Foreign.Host.Hosted");
+        hosted.ParentDecl = host;
+        host.Types.Add(hosted);
+        foreignTypes.RegisterType(hosted.SwiftTypeName, new TypeRecord
+        {
+            CSharpTypeName = CSharpTypeName.FromNamespaceAndName("Foreign", "Host.Hosted"),
+            SwiftTypeName = hosted.SwiftTypeName,
+            MetadataAccessor = "$sMa",
+            Flags = TypeRecordFlags.Frozen,
+            Kind = TypeRecordKind.Struct,
+        });
+        fixture.Database.AddModuleDatabase(foreignTypes);
+
+        var context = new ModuleEmissionContext();
+        ReportCollector.Start(fixture.Module);
+        try
+        {
+            ReportCollector.RecordTypeEmitted(fixture.Container);
+            ReportCollector.RecordTypeEmitted(conformedOnly);
+            ReportCollector.RecordTypeEmitted(host);
+            ReportCollector.RecordTypeEmitted(hosted);
+            SwiftDeclarationMapEmitter.RecordTypes(fixture.Module, context, fixture.Database);
+        }
+        finally
+        {
+            ReportCollector.Reset();
+        }
+
+        Assert.DoesNotContain(context.SwiftTypeDeclarations, t => t.Value == "type Foreign.Conformed");
+        Assert.Contains(context.SwiftTypeDeclarations, t => t.Value == "type Foreign.Host");
+        Assert.Contains(context.SwiftTypeDeclarations, t => t.Value == "type Foreign.Host.Hosted");
+        Assert.Contains(context.SwiftTypeDeclarations, t => t.Value == "type TestModule.Outer");
+    }
+
+    [Fact]
     public void SwiftDeclarationRecord_KeysANestedProtocolByItsEmittedNesting_ApartFromATopLevelOneOfTheSameName()
     {
         // `Outer.Listener` emits as the nested interface `Outer.IListener`, while the type database

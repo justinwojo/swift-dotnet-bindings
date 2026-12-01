@@ -100,16 +100,15 @@ public class NestedResultClosureTests : TestBase
             shouldFail: true,
             completion: result =>
             {
-                // Dispose the SwiftResult SafeHandle once we've copied out the
-                // information we need — the AnyError snapshot lives on its
-                // own and doesn't depend on the result's storage.
+                // The failure read out of the Result holds its own reference to the
+                // error, so the Result can be disposed independently of it.
                 using (result)
                 {
-                    if (result.IsFailure && result.TryGetFailure(out var raw))
+                    if (result.IsFailure && result.TryGetFailure(out var anyError))
                     {
                         firedFailure = true;
-                        var anyError = new AnyError(raw);
-                        capturedDescription = anyError.LocalizedDescription;
+                        using (anyError)
+                            capturedDescription = anyError.LocalizedDescription;
                     }
                 }
             });

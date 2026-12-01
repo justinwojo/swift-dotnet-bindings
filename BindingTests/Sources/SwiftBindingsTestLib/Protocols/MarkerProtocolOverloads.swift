@@ -62,3 +62,70 @@ public final class LedgerAmountSink {
         lastStaticRecorded = describeLedgerAmount(amount)
     }
 }
+
+// MARK: - Typed overloads for struct and Objective-C class conformers
+//
+// A marker conformed to retroactively by a standard-library struct and by an Objective-C class,
+// alongside a primitive. Neither String nor an Objective-C class instance is something a C#
+// implementation of the protocol's interface can stand in for: Swift would receive a proxy, not the
+// value, and a member that casts to the concrete type would miss. Each conformer gets a typed
+// overload that marshals the rest of the member normally, including a non-trivial other parameter
+// and a return value.
+
+/// The marker: no requirements, conformed to by a struct, an Objective-C class and a primitive.
+public protocol LedgerNoteTarget {}
+
+extension String: LedgerNoteTarget {}
+extension NumberFormatter: LedgerNoteTarget {}
+extension Int: LedgerNoteTarget {}
+
+/// Describes the value an existential of the marker holds, naming its dynamic type.
+func describeLedgerNote(_ note: any LedgerNoteTarget) -> String {
+    switch note {
+    case let value as String: return "String:\(value)"
+    case let formatter as NumberFormatter: return "NumberFormatter:\(formatter.string(from: 42) ?? "nil")"
+    case let value as Int: return "Int:\(value)"
+    default: return "proxy"
+    }
+}
+
+public final class LedgerNoteBook {
+    /// How many notes the book has taken.
+    public private(set) var noteCount: Int = 0
+
+    public init() {}
+
+    /// A member with a String other parameter and a String return.
+    public func annotate(_ note: any LedgerNoteTarget, label: String) -> String {
+        noteCount += 1
+        return "\(label)=\(describeLedgerNote(note))"
+    }
+
+    /// A throwing member with an array other parameter and a value return.
+    public func weigh(_ note: any LedgerNoteTarget, weights: [Int]) throws -> Int {
+        guard !weights.isEmpty else { throw LedgerNoteError.noWeights }
+        noteCount += 1
+        return describeLedgerNote(note).count * weights.reduce(0, +)
+    }
+
+    /// A variadic member: the typed overload has to forward its values as the variadic list.
+    public func tally(_ note: any LedgerNoteTarget, counts: Int...) -> Int {
+        describeLedgerNote(note).count * counts.reduce(0, +)
+    }
+
+    /// A static member returning a struct.
+    public static func summarize(_ note: any LedgerNoteTarget, label: String) -> LedgerNoteSummary {
+        LedgerNoteSummary(label: label, text: describeLedgerNote(note))
+    }
+}
+
+/// A struct return of a typed overload.
+public struct LedgerNoteSummary {
+    public let label: String
+    public let text: String
+}
+
+/// The error a typed overload's throwing member throws.
+public enum LedgerNoteError: Error {
+    case noWeights
+}

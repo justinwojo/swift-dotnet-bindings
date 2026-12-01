@@ -728,6 +728,75 @@ public class TypeProjectionFactoryTests
         Assert.Null(projection);
     }
 
+    /// <summary>
+    /// A returned <c>Result&lt;T, any Error&gt;</c> names its failure arm by the error's own carrier, so
+    /// the failure a caller reads out is an <c>AnyError</c>, not the raw one-protocol container. Both
+    /// spellings of <c>any Error</c> the parser produces take the same route.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Project_SwiftResult_AnyErrorFailure_NamesTheErrorCarrier(bool protocolListSpelling)
+    {
+        TypeSpec anyError = protocolListSpelling
+            ? new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Error") })
+            : new NamedTypeSpec("Swift.Error") { IsAny = true };
+        var typeSpec = new NamedTypeSpec("Swift.Result", new NamedTypeSpec("Swift.Bool"), anyError);
+
+        var db = new MockTypeDatabase();
+        db.AddType("Swift.Error", new TypeRecord
+        {
+            CSharpTypeName = CSharpTypeName.FromNamespaceAndName("Swift", "SwiftError"),
+            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("Swift.Error"),
+            MetadataAccessor = "",
+            Flags = TypeRecordFlags.Frozen,
+            Kind = TypeRecordKind.Protocol
+        });
+
+        var projection = Assert.IsType<ResultProjection>(_factory.Project(typeSpec, CreateContext(db)));
+
+        Assert.Equal("SwiftResult<bool, Swift.Foundation.AnyError>", projection.PublicType);
+        Assert.Equal(projection.PublicType, projection.MarshalFromSwiftType);
+        Assert.Equal("SwiftResult<bool, Swift.Foundation.AnyError>", projection.SwiftContainerGenericType);
+        Assert.Contains("MarshalFromSwiftObject<SwiftResult<bool, Swift.Foundation.AnyError>>",
+            projection.GetReturnPlan("result", ReturnStrategy.IndirectResult).SetupStatements[0].ToString());
+    }
+
+    /// <summary>
+    /// Swift stores <c>any Error</c> in a collection as one boxed reference, while a collection
+    /// projection carries existential elements as the five-word opaque container: such a collection
+    /// has no projection, rather than one that reads past the first element.
+    /// </summary>
+    [Theory]
+    [InlineData("array")]
+    [InlineData("dictionaryValue")]
+    [InlineData("resultSuccess")]
+    [InlineData("optionalArray")]
+    public void Project_CollectionOfAnyError_HasNoProjection(string shape)
+    {
+        TypeSpec AnyError() => new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Error") });
+        var errors = new NamedTypeSpec("Swift.Array", AnyError());
+        TypeSpec typeSpec = shape switch
+        {
+            "array" => errors,
+            "dictionaryValue" => new NamedTypeSpec("Swift.Dictionary", new NamedTypeSpec("Swift.String"), AnyError()),
+            "resultSuccess" => new NamedTypeSpec("Swift.Result", errors, AnyError()),
+            _ => new NamedTypeSpec("Swift.Optional", errors),
+        };
+
+        var db = new MockTypeDatabase();
+        db.AddType("Swift.Error", new TypeRecord
+        {
+            CSharpTypeName = CSharpTypeName.FromNamespaceAndName("Swift", "SwiftError"),
+            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("Swift.Error"),
+            MetadataAccessor = "",
+            Flags = TypeRecordFlags.Frozen,
+            Kind = TypeRecordKind.Protocol
+        });
+
+        Assert.Null(_factory.Project(typeSpec, CreateContext(db)));
+    }
+
     [Fact]
     public void ResultProjection_ContainerTypeName_UsesInnerMarshalTypes()
     {

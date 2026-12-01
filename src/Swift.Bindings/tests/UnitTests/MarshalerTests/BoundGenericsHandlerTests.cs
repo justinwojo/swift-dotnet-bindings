@@ -125,6 +125,35 @@ public class BoundGenericsHandlerTests
         Assert.DoesNotContain("AnyType", result);
     }
 
+    /// <summary>
+    /// <c>any Error</c> as a type argument projects as <c>Swift.Foundation.AnyError</c>, the same
+    /// type a direct <c>any Error</c> and a closure's <c>Result</c> argument project as, rather than
+    /// the raw one-protocol container a consumer can do nothing with.
+    /// </summary>
+    [Theory]
+    [InlineData("Swift.Result", true)]
+    [InlineData("Swift.Array", false)]
+    [InlineData("Swift.Optional", false)]
+    public void TranslateBoundGenericTypeToCSharp_AnyErrorArgument_ProjectsAsAnyError(string container, bool withSuccess)
+    {
+        foreach (var anyError in new TypeSpec[]
+                 {
+                     new ProtocolListTypeSpec(new[] { new NamedTypeSpec("Swift.Error") }),
+                     new NamedTypeSpec("Swift.Error") { IsAny = true },
+                 })
+        {
+            var spec = new NamedTypeSpec(container);
+            if (withSuccess)
+                spec.GenericParameters.Add(new NamedTypeSpec("Swift.Int"));
+            spec.GenericParameters.Add(anyError);
+
+            var result = _handler.TranslateBoundGenericTypeToCSharp(CreateArgumentDecl(spec));
+
+            Assert.Contains("Swift.Foundation.AnyError>", result);
+            Assert.DoesNotContain("ExistentialContainer1", result);
+        }
+    }
+
     [Fact]
     public void TranslateBoundGenericTypeToCSharp_WithSingleProtocolExistential_FallsBackToAnyType()
     {

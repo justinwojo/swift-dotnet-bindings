@@ -410,9 +410,10 @@ public static class ExistentialBypassEmitter
             return false;
         }
 
-        // Supported returns: void, or existential (`any P`). Other non-void returns require
-        // full-wrapper result marshalling (string, SafeHandle, tuples, optionals, etc.) that
-        // the bypass path doesn't implement — fall through for those.
+        // Supported returns: void, or existential (`any P`). Every other return needs the full
+        // wrapper's result marshalling (string, SafeHandle, tuples, optionals, etc.), which this
+        // hand-written path does not repeat: the bridge adapter recovers such a member as a trimmed
+        // overload that goes through the ordinary pipeline instead.
         var returnType = methodDecl.CSSignature.First();
         bool isExistentialReturn = env.ExistentialHandler.IsExistential(returnType.SwiftTypeSpec);
         if (!returnType.SwiftTypeSpec.IsEmptyTuple && !isExistentialReturn)

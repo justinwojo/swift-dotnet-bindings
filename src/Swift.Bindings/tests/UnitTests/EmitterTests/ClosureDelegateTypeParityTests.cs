@@ -327,12 +327,12 @@ public class ClosureDelegateTypeParityTests
 
     /// <summary>
     /// The non-vacuous half of the parity check: the shared spelling of a <c>Result</c>'s failure
-    /// arm is the raw one-witness existential carrier, which is what the stored delegate actually
-    /// receives. Pinning it here keeps the parity test from passing because both lanes drifted to
-    /// the same wrong answer.
+    /// arm <c>any Error</c> is the error's own carrier, <c>AnyError</c>, whose payload constructor
+    /// gives the delegate an error it can read. Pinning it here keeps the parity test from passing
+    /// because both lanes drifted to the same wrong answer (the raw one-witness container).
     /// </summary>
     [Fact]
-    public void ResultClosureArgument_FailureArm_IsTheExistentialCarrier()
+    public void ResultClosureArgument_FailureArm_IsTheErrorCarrier()
     {
         var typeDatabase = CreateTypeDatabaseWithFoundation();
         var argument = Named("Swift.Result", Named(FoundationData), AnyError());
@@ -341,7 +341,7 @@ public class ClosureDelegateTypeParityTests
 
         Assert.Contains("SwiftResult<", spelling);
         Assert.Contains("Swift.Foundation.Data", spelling);
-        Assert.Contains("Swift.Runtime.ExistentialContainer1", spelling);
-        Assert.DoesNotContain("AnyError", spelling);
+        Assert.Contains("Swift.Foundation.AnyError", spelling);
+        Assert.DoesNotContain("ExistentialContainer1", spelling);
     }
 }

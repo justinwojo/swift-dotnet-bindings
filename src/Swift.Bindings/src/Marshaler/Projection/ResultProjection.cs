@@ -31,7 +31,7 @@ public class ResultProjection : ITypeProjection, IResolvedReturnLocalProjection
     /// <summary>The inner projection for the failure type.</summary>
     public ITypeProjection FailureProjection => _failureProjection;
 
-    public string PublicType => $"SwiftResult<{_successProjection.MarshalFromSwiftType}, {_failureProjection.MarshalFromSwiftType}>";
+    public string PublicType => ContainerTypeName;
     public string PInvokeType => "IntPtr";
     public string? PInvokeAttribute => null;
 
@@ -39,7 +39,7 @@ public class ResultProjection : ITypeProjection, IResolvedReturnLocalProjection
     /// Container type for SwiftResult — uses MarshalFromSwiftType for inner types
     /// so that classes/non-frozen structs use their public names.
     /// </summary>
-    public string ContainerTypeName => $"SwiftResult<{_successProjection.MarshalFromSwiftType}, {_failureProjection.MarshalFromSwiftType}>";
+    public string ContainerTypeName => $"SwiftResult<{ArmType(_successProjection)}, {ArmType(_failureProjection)}>";
 
     /// <summary>
     /// For MarshalFromSwift calls, use the full SwiftResult type with MarshalFromSwift inner types.
@@ -50,7 +50,19 @@ public class ResultProjection : ITypeProjection, IResolvedReturnLocalProjection
     /// When Result appears as a generic parameter inside another container,
     /// use the full SwiftResult type name.
     /// </summary>
-    public string SwiftContainerGenericType => $"SwiftResult<{_successProjection.SwiftContainerGenericType}, {_failureProjection.SwiftContainerGenericType}>";
+    public string SwiftContainerGenericType => $"SwiftResult<{ArmGenericType(_successProjection)}, {ArmGenericType(_failureProjection)}>";
+
+    /// <summary>
+    /// An arm's type argument. An existential with a well-known carrier of its own (<c>any Error</c>
+    /// as <c>AnyError</c>) is named by that carrier rather than the raw one-protocol container: the
+    /// SwiftResult materializes the arm through the type argument's own payload constructor, so the
+    /// failure a caller reads out is the error itself, holding its own reference.
+    /// </summary>
+    private static string ArmType(ITypeProjection arm) =>
+        arm is ExistentialProjection { IsWellKnownCarrier: true } wellKnown ? wellKnown.PublicType : arm.MarshalFromSwiftType;
+
+    private static string ArmGenericType(ITypeProjection arm) =>
+        arm is ExistentialProjection { IsWellKnownCarrier: true } wellKnown ? wellKnown.PublicType : arm.SwiftContainerGenericType;
 
     public MarshalPlan GetParameterPlan(string paramName)
     {

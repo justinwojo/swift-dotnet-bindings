@@ -93,4 +93,61 @@ public class MarkerProtocolOverloadTests : TestBase
             AssertEqual($"Int32:{i} x{i + 1}", sink.LastRecorded.ToString(), $"RecordScaled(int, int) call {i}");
         }
     }
+
+    // A marker conformed to by String, an Objective-C class and a primitive. The typed overload is
+    // what a caller reaches with the concrete value, and Swift must see that value, not a proxy.
+
+    public void TestStructConformerReachesSwiftAsItself()
+    {
+        using var book = new LedgerNoteBook();
+        AssertEqual("tag=String:hello", book.Annotate("hello", "tag"), "Annotate(string, string) passes a Swift String");
+        AssertEqual(1, book.NoteCount, "the call reached the receiver");
+    }
+
+    public void TestObjCClassConformerReachesSwiftAsItself()
+    {
+        using var book = new LedgerNoteBook();
+        using var formatter = new Foundation.NSNumberFormatter { PositiveSuffix = "pts" };
+        AssertEqual("fmt=NumberFormatter:42pts", book.Annotate(formatter, "fmt"),
+            "Annotate(NSNumberFormatter, string) passes the same formatter instance");
+        // The formatter is still the caller's after the call.
+        AssertEqual("pts", formatter.PositiveSuffix, "the formatter survives the call");
+    }
+
+    public void TestPrimitiveConformerBesideNonPrimitiveConformers()
+    {
+        using var book = new LedgerNoteBook();
+        AssertEqual("n=Int:12", book.Annotate((nint)12, "n"), "Annotate(nint, string) boxes a Swift Int");
+    }
+
+    public void TestTypedOverloadMarshalsAnArrayAndThrows()
+    {
+        using var book = new LedgerNoteBook();
+        // "String:abc" is ten characters, weighted by 1 + 2.
+        AssertEqual((nint)30, book.Weigh("abc", new nint[] { 1, 2 }), "Weigh(string, weights) returns the weighted length");
+        using var formatter = new Foundation.NSNumberFormatter();
+        // "NumberFormatter:42" is eighteen characters.
+        AssertEqual((nint)36, book.Weigh(formatter, new nint[] { 2 }), "Weigh(NSNumberFormatter, weights) passes the formatter");
+        AssertThrows<Swift.Runtime.SwiftException>(() => book.Weigh("abc", System.Array.Empty<nint>()),
+            "Weigh with no weights surfaces the Swift error");
+        AssertEqual(2, book.NoteCount, "only the calls that returned counted");
+    }
+
+    public void TestStaticTypedOverloadReturnsAStruct()
+    {
+        using var fromString = LedgerNoteBook.Summarize("memo", "s");
+        AssertEqual("s", fromString.Label, "static struct return carries the label");
+        AssertEqual("String:memo", fromString.Text, "static Summarize(string, string) passes a Swift String");
+        using var formatter = new Foundation.NSNumberFormatter { PositiveSuffix = "x" };
+        using var fromFormatter = LedgerNoteBook.Summarize(formatter, "f");
+        AssertEqual("NumberFormatter:42x", fromFormatter.Text, "static Summarize(NSNumberFormatter, string) passes the formatter");
+    }
+
+    public void TestVariadicTypedOverloadForwardsEveryValue()
+    {
+        using var book = new LedgerNoteBook();
+        // "String:abc" is ten characters, counted 1 + 2 + 3 times.
+        AssertEqual((nint)60, book.Tally("abc", new nint[] { 1, 2, 3 }), "Tally(string, counts) forwards each count");
+        AssertEqual((nint)0, book.Tally((nint)7, System.Array.Empty<nint>()), "Tally(nint) with no counts forwards an empty list");
+    }
 }

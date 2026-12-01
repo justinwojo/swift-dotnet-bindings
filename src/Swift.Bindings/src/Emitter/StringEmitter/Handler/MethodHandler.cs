@@ -1387,6 +1387,10 @@ namespace BindingsGeneration
                                 result.BridgeName, result.Description,
                                 emittedName: methodEnv.CSharpMethodName);
                         }
+                        // The typed marker overloads are their own pipeline: each conformer gets
+                        // its overload or a row whether the bridge emitted the member or refused it.
+                        MarkerProtocolOverloadEmitter.EmitOverloads(csWriter, swiftWriter, methodEnv.MethodDecl,
+                            methodEnv, methodEnv.ParentDecl as TypeDecl, context.MarkerProtocolConformances);
                         return;
                     }
                 }

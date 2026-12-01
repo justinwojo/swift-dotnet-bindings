@@ -227,7 +227,7 @@ public class AnyErrorDescriptionTests : TestBase
     // A completion that delivers a typed success value or an error:
     //   (Result<T, any Error>) -> Void
     // Swift wraps the Result enum via withUnsafePointer; C# heap-copies
-    // the payload into a SafeHandle-owned SwiftResult<T, ExistentialContainer1>.
+    // the payload into a SafeHandle-owned SwiftResult<T, AnyError>.
     // ────────────────────────────────────────────────────────────────────
 
     /// <summary>
@@ -263,11 +263,11 @@ public class AnyErrorDescriptionTests : TestBase
         string? errDesc = null;
         fixture.ReportResult(shouldSucceed: false, result =>
         {
-            if (result.TryGetFailure(out var container))
+            if (result.TryGetFailure(out var err))
             {
                 observedFailure = true;
-                var err = new Swift.Foundation.AnyError(container);
-                errDesc = err.LocalizedDescription;
+                using (err)
+                    errDesc = err.LocalizedDescription;
             }
             result.Dispose();
         });
