@@ -204,7 +204,7 @@ namespace BindingsGeneration.Tests
                 // __MACCATALYST__` — the bridge session classes call into Swift @_cdecl
                 // symbols that only exist on UIKit-family platforms).
                 Assert.Contains("Exists('ImagePipeline.SwiftUIBridge.cs')", content);
-                Assert.Contains("!$(TargetFramework.Contains('-macos'))", content);
+                Assert.Contains("'$(TargetPlatformIdentifier)' != 'macos'", content);
             }
             finally { Directory.Delete(dir, true); }
         }
@@ -1408,7 +1408,7 @@ namespace BindingsGeneration.Tests
                 Assert.Contains("ImagePipelineBridge.xcframework", content);
                 // Exists() guard (activates after bridge compile) AND native-macOS
                 // exclusion (UIKit-only bridge → empty macOS slice → MT158).
-                Assert.Contains("Exists('ImagePipelineBridge.xcframework') AND !$(TargetFramework.Contains('-macos'))", content);
+                Assert.Contains("Exists('ImagePipelineBridge.xcframework') AND '$(TargetPlatformIdentifier)' != 'macos'", content);
             }
             finally { Directory.Delete(dir, true); }
         }
@@ -1418,9 +1418,9 @@ namespace BindingsGeneration.Tests
         {
             // The SwiftUI bridge is UIKit-only: its macOS slice is an empty Mach-O
             // that fails a native-macOS consumer with Xamarin MT158. Both the bridge
-            // NativeReference and its pack item must carry the !Contains('-macos')
+            // NativeReference and its pack item must carry the platform-identifier
             // gate (mirroring the .SwiftUIBridge.cs Compile gate). Mac Catalyst keeps
-            // the bridge — net*-maccatalyst does not contain "-macos".
+            // the bridge — its platform identifier is maccatalyst.
             var dir = CreateTempDir();
             try
             {
@@ -1432,15 +1432,15 @@ namespace BindingsGeneration.Tests
                 // "gate string present somewhere" assert would pass even if the gate
                 // landed on the wrong item. The NativeReference Condition:
                 Assert.Matches(
-                    @"<NativeReference Include=""ImagePipelineBridge\.xcframework""\s+Condition=""Exists\('ImagePipelineBridge\.xcframework'\) AND !\$\(TargetFramework\.Contains\('-macos'\)\)"">",
+                    @"<NativeReference Include=""ImagePipelineBridge\.xcframework""\s+Condition=""Exists\('ImagePipelineBridge\.xcframework'\) AND '\$\(TargetPlatformIdentifier\)' != 'macos'"">",
                     content);
                 // The pack <None Pack="true"> item Condition:
                 Assert.Matches(
-                    @"<None Include=""ImagePipelineBridge\.xcframework/\*\*"" Pack=""true""\s+Condition=""Exists\('ImagePipelineBridge\.xcframework'\) AND !\$\(TargetFramework\.Contains\('-macos'\)\)""",
+                    @"<None Include=""ImagePipelineBridge\.xcframework/\*\*"" Pack=""true""\s+Condition=""Exists\('ImagePipelineBridge\.xcframework'\) AND '\$\(TargetPlatformIdentifier\)' != 'macos'""",
                     content);
                 // The two bridge items are the only places the macOS gate attaches to a
                 // .xcframework reference; the wrapper must remain unconditional on macOS.
-                Assert.DoesNotContain("ImagePipelineSwiftBindings.xcframework') AND !$(TargetFramework.Contains('-macos'))", content);
+                Assert.DoesNotContain("ImagePipelineSwiftBindings.xcframework') AND '$(TargetPlatformIdentifier)' != 'macos'", content);
             }
             finally { Directory.Delete(dir, true); }
         }

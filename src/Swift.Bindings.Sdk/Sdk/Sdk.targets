@@ -402,9 +402,12 @@ done; true"
       <_SwiftAppleFrameworkInterface>$(_SwiftAppleFrameworkDir)/Modules/$(_SwiftAppleFrameworkModule).swiftmodule/$(_SwiftInterfaceSlice).swiftinterface</_SwiftAppleFrameworkInterface>
     </PropertyGroup>
 
+    <!-- Most often the framework simply is not on this platform (an iOS-only framework in a
+         project that targets every Apple platform), so the message names the target framework
+         to drop before it suggests a wrong name or an old Xcode. -->
     <Error Condition="'$(_SwiftBindingTargetKind)' == 'AppleFramework' AND !Exists('$(_SwiftAppleFrameworkDir)')"
            Code="SWIFTBIND013"
-           Text="Apple framework '$(_SwiftAppleFrameworkModule)' not found in SDK at '$(_SwiftAppleFrameworkDir)'. Verify the framework name and Xcode version." />
+           Text="Apple framework '$(_SwiftAppleFrameworkModule)' is not in the $(_SwiftBindingPlatform) SDK (looked for '$(_SwiftAppleFrameworkDir)'). If '$(_SwiftAppleFrameworkModule)' is not available on $(_SwiftBindingPlatform), remove the '$(TargetFramework)' target framework from the project (dotnet new swift-binding --platform scaffolds only the platforms you name). Otherwise check the framework name and the selected Xcode version." />
 
     <!-- Detect Swift vs ObjC framework type.
          Swift frameworks ship a .swiftinterface under Modules/<Name>.swiftmodule/.
@@ -678,7 +681,10 @@ done; true"
     <!--
       Compute fingerprint by hashing:
       1. Outer Info.plist (slice metadata changes)
-      2. All framework binaries (extensionless Mach-O inside *.framework/)
+      2. All framework binaries (extensionless Mach-O inside *.framework/), and a library-type
+         slice's bare .a/.dylib and module maps plus a framework's module map (the same rule as
+         the dependencies in 6): the wrapper force-loads the primary archive, so a vendor update
+         that swaps only the archive must relink it
       3. All public .swiftinterface files (API surface changes)
       4. Optional supplementary inputs: SymbolGraph, BridgeHints, SwiftInterface files
       5. All generation-affecting properties (SDK version, platform, architecture, namespace, package ID)
@@ -706,6 +712,7 @@ done; true"
       find &quot;%(SwiftFramework.Identity)&quot; -path &quot;*.framework/*&quot; \
         -not -name &quot;Info.plist&quot; -not -path &quot;*/Modules/*&quot; \
         -not -path &quot;*/_CodeSignature/*&quot; -type f -exec shasum -a 256 {} \; &amp;&amp; \
+      find &quot;%(SwiftFramework.Identity)&quot; \( \( -name &quot;*.a&quot; -o -name &quot;*.dylib&quot; -o -name &quot;*.modulemap&quot; \) -not -path &quot;*.framework/*&quot; -o -path &quot;*.framework/*Modules/module.modulemap&quot; \) -type f -exec shasum -a 256 {} \; &amp;&amp; \
       for f in &quot;%(SwiftFramework.SymbolGraph)&quot; &quot;%(SwiftFramework.BridgeHints)&quot; &quot;%(SwiftFramework.SwiftInterface)&quot; &quot;$(SwiftLoweringEvidence)&quot;; do \
         if [ -n &quot;%24f&quot; ] &amp;&amp; [ -e &quot;%24f&quot; ]; then shasum -a 256 &quot;%24f&quot;; fi; \
       done; \
@@ -1887,28 +1894,43 @@ sed -i '' &quot;s|_SwiftBindingBridgeSliceCount&gt;[0-9]*|_SwiftBindingBridgeSli
                                            AND Exists('%(SwiftFrameworkDependency.ModuleDatabasePath)')" />
     </ItemGroup>
 
-    <!-- Source 3: Module databases from ProjectReference intermediate dirs (incremental builds).
-         On clean builds these don't exist yet (generated during dependency build), but on
-         incremental builds they provide cross-module type resolution automatically.
-         Honors per-reference SetConfiguration/SetTargetFramework metadata, falling back
-         to the consumer's $(Configuration)/$(TargetFramework) when unset. Those metadata
-         are MSBuild's canonical `Configuration=<cfg>`/`TargetFramework=<tfm>` name=value
-         form, so the `Name=` prefix is stripped before composing the obj/<cfg>/<tfm>/ path
-         (otherwise a TFM-pinned sibling's intermediate dir is never found here). -->
-    <Exec Condition="'@(ProjectReference)' != ''"
-          Command="echo &quot;@(ProjectReference->'%(RootDir)%(Directory)|%(SetConfiguration)|%(SetTargetFramework)', '%0A')&quot; | while IFS='|' read -r PROJDIR PR_CFG PR_TFM; do \
-  [ -z &quot;%24PROJDIR&quot; ] &amp;&amp; continue; \
-  CFG=&quot;%24{PR_CFG:-$(Configuration)}&quot;; \
-  TFM=&quot;%24{PR_TFM:-$(TargetFramework)}&quot;; \
-  CFG=&quot;%24{CFG#Configuration=}&quot;; \
-  TFM=&quot;%24{TFM#TargetFramework=}&quot;; \
-  DIR=&quot;%24{PROJDIR}obj/%24{CFG}/%24{TFM}/swift-binding/&quot;; \
-  [ ! -d &quot;%24DIR&quot; ] &amp;&amp; continue; \
-  find &quot;%24DIR&quot; -maxdepth 1 -name '*Database.xml' -type f 2>/dev/null; \
-done; true"
-          ConsoleToMSBuild="true" StandardOutputImportance="low">
-      <Output TaskParameter="ConsoleOutput" ItemName="_SwiftModuleDatabaseFile" />
-    </Exec>
+    <!-- Source 3: Module databases of swift-binding ProjectReferences. On a clean build they
+         exist because _BuildSiblingSwiftBindingDeps built each sibling first.
+         Each reference is asked for its databases (GetSwiftModuleDatabases) rather than probed
+         at obj/<cfg>/<tfm>/swift-binding/: only the referenced project knows its intermediate
+         directory, which UseArtifactsOutput, a custom BaseIntermediateOutputPath or
+         IntermediateOutputPath, or a Platform moves, and only it knows its database's name,
+         which its NamespacePattern sets. A missed database is not caught here: the generator
+         falls back to the dependency's ABI with default names and the C# compile fails.
+         The query names the slice the sibling was built under: an explicit
+         SetConfiguration/SetPlatform/SetTargetFramework pin verbatim (MSBuild's canonical
+         name=value forms, as _BuildSiblingSwiftBindingDeps passes them), else this project's
+         TargetFramework, the slice a same-platform sibling's build produced. RuntimeIdentifier
+         and SelfContained are removed as the sibling builds remove them, so the query reads
+         the RID-less intermediate directory those builds wrote. Companion csprojs ('.ObjC.')
+         and other non-binding references have no such target (SkipNonexistentTargets). -->
+    <ItemGroup Condition="'@(ProjectReference)' != ''">
+      <_SwiftModuleDatabaseProjectReference Include="@(ProjectReference)"
+          Condition="!$([System.String]::Copy('%(Identity)').Contains('.ObjC.'))" />
+    </ItemGroup>
+    <MSBuild Projects="@(_SwiftModuleDatabaseProjectReference)"
+             Targets="GetSwiftModuleDatabases"
+             Properties="%(_SwiftModuleDatabaseProjectReference.SetConfiguration);%(_SwiftModuleDatabaseProjectReference.SetPlatform);%(_SwiftModuleDatabaseProjectReference.SetTargetFramework)"
+             RemoveProperties="RuntimeIdentifier;SelfContained;%(_SwiftModuleDatabaseProjectReference.GlobalPropertiesToRemove)"
+             BuildInParallel="false"
+             SkipNonexistentTargets="true"
+             Condition="'@(_SwiftModuleDatabaseProjectReference)' != '' AND '%(_SwiftModuleDatabaseProjectReference.SetTargetFramework)' != ''">
+      <Output TaskParameter="TargetOutputs" ItemName="_SwiftModuleDatabaseFile" />
+    </MSBuild>
+    <MSBuild Projects="@(_SwiftModuleDatabaseProjectReference)"
+             Targets="GetSwiftModuleDatabases"
+             Properties="%(_SwiftModuleDatabaseProjectReference.SetConfiguration);%(_SwiftModuleDatabaseProjectReference.SetPlatform);TargetFramework=$(TargetFramework)"
+             RemoveProperties="RuntimeIdentifier;SelfContained;%(_SwiftModuleDatabaseProjectReference.GlobalPropertiesToRemove)"
+             BuildInParallel="false"
+             SkipNonexistentTargets="true"
+             Condition="'@(_SwiftModuleDatabaseProjectReference)' != '' AND '%(_SwiftModuleDatabaseProjectReference.SetTargetFramework)' == ''">
+      <Output TaskParameter="TargetOutputs" ItemName="_SwiftModuleDatabaseFile" />
+    </MSBuild>
 
     <!-- Deduplicate: Remove duplicate paths (diamond dependency, same DB from multiple sources) -->
     <RemoveDuplicates Inputs="@(_SwiftModuleDatabaseFile)">
@@ -1924,6 +1946,17 @@ done; true"
                         AND !Exists('%(SwiftFrameworkDependency.ModuleDatabasePath)')"
              Code="SWIFTBIND073"
              Text="Module database not found: '%(SwiftFrameworkDependency.ModuleDatabasePath)'. Cross-module type resolution will be incomplete for '%(SwiftFrameworkDependency.Identity)'. Build the dependency project first, or remove the ModuleDatabasePath metadata." />
+  </Target>
+
+  <!-- Returns this binding's module databases (its intermediate directory's *Database.xml) as
+       absolute paths, for a ProjectReference consumer's _CollectSwiftModuleDatabases. Evaluated
+       in the referenced project, so it sees that project's own intermediate directory and
+       database name however they are customized. Nothing is built: before the binding has been
+       generated it returns nothing. -->
+  <Target Name="GetSwiftModuleDatabases" Returns="@(_SwiftBindingModuleDatabaseOutput)">
+    <ItemGroup>
+      <_SwiftBindingModuleDatabaseOutput Include="$([System.IO.Path]::GetFullPath('$(_SwiftBindingIntermediateDir)', '$(MSBuildProjectDirectory)'))*Database.xml" />
+    </ItemGroup>
   </Target>
 
   <!-- ═══════════════════════════════════════════════════════════════════════ -->
@@ -3008,10 +3041,15 @@ done; true"
          (xcframework mode produces no output but the ItemName collection may still hold
          a single empty item). The ProjectReference branch of that skip is paired with the
          SWIFTBIND044 warning below, because a ProjectReference cannot carry the bounded
-         train range the way the suppressed PackageReference would. -->
+         train range the way the suppressed PackageReference would.
+
+         IsImplicitlyDefined: the SDK chooses this reference and its range, so under Central
+         Package Management it is not NU1008 (a user-declared PackageReference, versionless under
+         CPM, still wins through the skip above). -->
     <ItemGroup Condition="'$(_SwiftBindingTargetKind)' == 'AppleFramework'">
       <PackageReference Include="%(_SwiftAppleAutoDep.PackageId)"
                         Version="%(_SwiftAppleAutoDep.VersionRange)"
+                        IsImplicitlyDefined="true"
                         Condition="'%(_SwiftAppleAutoDep.PackageId)' != '' AND
                                    !$(_SwiftAppleAutoDepExisting.Contains(';%(_SwiftAppleAutoDep.PackageId);')) AND
                                    !$(_SwiftAppleAutoDepExistingProjectFiles.Contains(';%(_SwiftAppleAutoDep.PackageId);'))" />
@@ -3857,7 +3895,7 @@ done; true"
       <NativeReference Include="$(_SwiftBindingIntermediateDir)$(_SwiftBindingBridgeModuleName).xcframework"
                        Condition="'$(SwiftFrameworkType)' != 'ObjC'
                                   AND '$(_SwiftBindingHasBridgeXCFramework)' == 'True'
-                                  AND !$(TargetFramework.Contains('-macos'))
+                                  AND '$(TargetPlatformIdentifier)' != 'macos'
                                   AND Exists('$(_SwiftBindingIntermediateDir)$(_SwiftBindingBridgeModuleName).xcframework')">
         <Kind>Framework</Kind>
       </NativeReference>
@@ -3893,10 +3931,11 @@ done; true"
          runtime. Bridge bundling is gated on _SwiftBindingHasBridgeXCFramework
          (false for frameworks with no SwiftUI views) and stays independent of the
          wrapper so a non-fatal bridge build failure can't drop the wrapper.
-         The native-macOS exclusion (!Contains('-macos')) is required because the
+         The native-macOS exclusion ($(TargetPlatformIdentifier) != macos, which MSBuild compares
+         case-insensitively, so a hand-written net10.0-macOS is excluded too) is required because the
          SwiftUI bridge is UIKit-only: its macOS slice compiles to an empty Mach-O,
          and referencing it makes the consumer fail with Xamarin MT158. Mac Catalyst
-         keeps the bridge — its TFM (net*-maccatalyst) does not contain "-macos". -->
+         keeps the bridge — its platform identifier is maccatalyst. -->
     <ItemGroup Condition="'$(_SwiftBindingTargetKind)' == 'AppleFramework'">
       <NativeReference Include="$(_SwiftBindingIntermediateDir)$(_SwiftBindingWrapperModuleName).xcframework"
                        Condition="'$(_SwiftBindingHasWrapperXCFramework)' == 'True'
@@ -3906,7 +3945,7 @@ done; true"
       <NativeReference Include="$(_SwiftBindingIntermediateDir)$(_SwiftBindingBridgeModuleName).xcframework"
                        Condition="'$(_SwiftBindingHasBridgeXCFramework)' == 'True'
                                   AND '$(_SwiftBindingBridgeModuleName)' != ''
-                                  AND !$(TargetFramework.Contains('-macos'))
+                                  AND '$(TargetPlatformIdentifier)' != 'macos'
                                   AND Exists('$(_SwiftBindingIntermediateDir)$(_SwiftBindingBridgeModuleName).xcframework')">
         <Kind>Framework</Kind>
       </NativeReference>
@@ -3996,7 +4035,7 @@ done; true"
       <_SwiftBindingNativeManifest Include="$([System.IO.Path]::GetFullPath('$(_SwiftBindingIntermediateDir)$(_GNM_BridgeModule).xcframework', '$(MSBuildProjectDirectory)'))"
                                    Condition="'$(SwiftFrameworkType)' != 'ObjC'
                                               AND '$(_GNM_HasBridge)' == 'True'
-                                              AND !$(TargetFramework.Contains('-macos'))
+                                              AND '$(TargetPlatformIdentifier)' != 'macos'
                                               AND Exists('$(_SwiftBindingIntermediateDir)$(_GNM_BridgeModule).xcframework')">
         <Kind>Framework</Kind>
       </_SwiftBindingNativeManifest>
@@ -4301,9 +4340,9 @@ if [ &quot;$(_SwiftBindingHasBridgeXCFramework)&quot; = &quot;True&quot; ]; then
       &lt;!-- Native-macOS exclusion: the UIKit-only SwiftUI bridge has an empty macOS
            slice; referencing it makes a native-macOS consumer fail with MT158. The
            %24(TargetFramework) check is evaluated in the CONSUMER build. Catalyst
-           keeps the bridge — net*-maccatalyst does not contain &quot;-macos&quot;. --&gt;
+           keeps the bridge — its platform identifier is maccatalyst. --&gt;
       &lt;NativeReference Include=&quot;%24(MSBuildThisFileDirectory)../../$(_SwiftBindingNativePackRoot)$(_SwiftBindingBridgeModuleName).xcframework&quot;
-                       Condition=&quot;Exists('%24(MSBuildThisFileDirectory)../../$(_SwiftBindingNativePackRoot)$(_SwiftBindingBridgeModuleName).xcframework') AND !%24(TargetFramework.Contains('-macos'))&quot;&gt;
+                       Condition=&quot;Exists('%24(MSBuildThisFileDirectory)../../$(_SwiftBindingNativePackRoot)$(_SwiftBindingBridgeModuleName).xcframework') AND '%24(TargetPlatformIdentifier)' != 'macos'&quot;&gt;
         &lt;Kind&gt;Framework&lt;/Kind&gt;
       &lt;/NativeReference&gt;
 BRIDGEEOF
@@ -4758,10 +4797,10 @@ TARGETSEOF"
             Condition="'$(_SwiftBindingHasWrapperXCFramework)' == 'True'" />
       <!-- Native-macOS exclusion: don't ship the UIKit-only bridge's empty macOS
            slice (it would MT158 if a consumer referenced it). Catalyst still packs
-           its bridge — net*-maccatalyst does not contain "-macos". -->
+           its bridge — its platform identifier is maccatalyst. -->
       <TfmSpecificPackageFile Include="$(_SwiftBindingIntermediateDir)$(_SwiftBindingBridgeModuleName).xcframework/**"
             PackagePath="$(_SwiftBindingNativePackRoot)$(_SwiftBindingBridgeModuleName).xcframework/"
-            Condition="'$(_SwiftBindingHasBridgeXCFramework)' == 'True' AND !$(TargetFramework.Contains('-macos'))" />
+            Condition="'$(_SwiftBindingHasBridgeXCFramework)' == 'True' AND '$(TargetPlatformIdentifier)' != 'macos'" />
       <!-- Module database for cross-module type resolution in downstream binding projects -->
       <TfmSpecificPackageFile Include="$(_SwiftBindingIntermediateDir)$(_SwiftBindingModuleName)Database.xml"
             PackagePath="buildTransitive/$(_SwiftBindingPackTfm)/"

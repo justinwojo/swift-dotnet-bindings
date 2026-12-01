@@ -79,7 +79,7 @@ def environment(profile, state, inherited=None):
                 "DOTNET_MSBUILD_SDK_RESOLVER_SDKS_DIR", "DOTNET_MSBUILD_SDK_RESOLVER_SDKS_VER",
                 "SDKROOT", "SWIFT_INTERFACE_PARSER_PATH", "GIT_DIR", "GIT_WORK_TREE",
                 "GIT_INDEX_FILE", "DOTNET_ROLL_FORWARD", "DOTNET_ROLL_FORWARD_TO_PRERELEASE",
-                "SWIFT_BINDINGS_NUGET_AUDIT_SUPPRESS"):
+                "SWIFT_BINDINGS_NUGET_AUDIT_SUPPRESS", "SWIFT_BINDINGS_TOOLCHAIN_LANE"):
         env.pop(key, None)
     suppressed = audit_suppressions(profile)
     if suppressed:

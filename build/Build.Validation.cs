@@ -2346,7 +2346,7 @@ $"""
     <Compile Include="{moduleName}.Wrappers.cs"
              Condition="Exists('{moduleName}.Wrappers.cs')" />
     <Compile Include="{moduleName}.SwiftUIBridge.cs"
-             Condition="Exists('{moduleName}.SwiftUIBridge.cs') AND !$(TargetFramework.Contains('-macos'))" />
+             Condition="Exists('{moduleName}.SwiftUIBridge.cs') AND '$(TargetPlatformIdentifier)' != 'macos'" />
   </ItemGroup>
 </Project>
 """);

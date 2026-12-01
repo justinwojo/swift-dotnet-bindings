@@ -88,4 +88,35 @@ public class ToolchainTargetsTests
     {
         Assert.Throws<InvalidDataException>(() => ToolchainTargets.Resolve("absent", "net10.0", _ => null));
     }
+
+    [Fact]
+    public void UnprofiledLane_CarriesTheXcode26ProfilesDeclaredAuditSuppressionsAndNamesItsLane()
+    {
+        var dir = RepoProfiles();
+        string? Read(string name) => File.Exists(Path.Combine(dir, name + ".json")) ? File.ReadAllText(Path.Combine(dir, name + ".json")) : null;
+        var declared = ToolchainTargets.NuGetAuditSuppressions(Read(ToolchainTargets.UnprofiledLaneProfile)!);
+        Assert.Equal(["https://github.com/advisories/GHSA-p3jp-9v83-76w9"], declared);
+
+        var environment = ToolchainTargets.UnprofiledLaneAuditEnvironment(Read);
+        Assert.Equal("net10-xcode26", environment[ToolchainTargets.LaneVariable]);
+        Assert.Equal(string.Join(";", declared), environment[ToolchainTargets.AuditSuppressVariable]);
+        // The release anchors run patched runtimes and declare nothing.
+        Assert.Empty(ToolchainTargets.NuGetAuditSuppressions(Read("net10-xcode27")!));
+        Assert.Empty(ToolchainTargets.NuGetAuditSuppressions(Read("net11-xcode27")!));
+    }
+
+    [Fact]
+    public void UnprofiledLane_WithNothingDeclared_RemovesAnInheritedAdvisoryList() =>
+        Assert.Null(ToolchainTargets.UnprofiledLaneAuditEnvironment(_ => "{}")[ToolchainTargets.AuditSuppressVariable]);
+
+    [Theory]
+    [InlineData("""[{"advisory": "https://github.com/advisories/GHSA-p3jp-9v83-76w9"}]""")]
+    [InlineData("""[{"advisory": "https://github.com/advisories/GHSA-p3jp-9v83-76w9", "reason": " "}]""")]
+    [InlineData("""[{"advisory": "NU1903", "reason": "all audit warnings"}]""")]
+    [InlineData("""[{"advisory": "https://github.com/advisories/GHSA-p3jp-9v83-76w9*", "reason": "wildcard"}]""")]
+    [InlineData("""[{"advisory": "https://github.com/advisories/GHSA-p3jp-9v83-76w9", "reason": "x", "scope": "all"}]""")]
+    [InlineData("""[{"advisory": "https://github.com/advisories/GHSA-p3jp-9v83-76w9", "reason": "x"}, {"advisory": "https://github.com/advisories/GHSA-p3jp-9v83-76w9", "reason": "y"}]""")]
+    [InlineData("\"https://github.com/advisories/GHSA-p3jp-9v83-76w9\"")]
+    public void AuditSuppressions_RequireOneExactAdvisoryWithAReason(string entries) =>
+        Assert.Throws<InvalidDataException>(() => ToolchainTargets.NuGetAuditSuppressions($$"""{"nugetAuditSuppress": {{entries}}}"""));
 }

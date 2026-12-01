@@ -831,7 +831,7 @@ namespace BindingsGeneration.Tests
             }
 
             var item = Assert.Single(items);
-            var macOSExclusion = bridge ? " AND !$(TargetFramework.Contains('-macos'))" : "";
+            var macOSExclusion = bridge ? " AND '$(TargetPlatformIdentifier)' != 'macos'" : "";
             Assert.Equal($"Exists('{path}'){macOSExclusion}", (string?)item.Attribute("Condition"));
         }
 

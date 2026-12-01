@@ -43,7 +43,7 @@
          structural guard on the same line. -->
     <_SwiftBindingsMacFrameworkAnatomyApplies Condition="'$(SwiftBindingsDeepenMacFrameworks)' == 'true'
                                                           AND '$(OS)' == 'Unix'
-                                                          AND ($(TargetFramework.Contains('macos')) OR $(TargetFramework.Contains('maccatalyst')))">true</_SwiftBindingsMacFrameworkAnatomyApplies>
+                                                          AND ('$(TargetPlatformIdentifier)' == 'macos' OR '$(TargetPlatformIdentifier)' == 'maccatalyst')">true</_SwiftBindingsMacFrameworkAnatomyApplies>
   </PropertyGroup>
 
   <!-- Two things happen before the workload embeds anything, anchored to its framework-embed step

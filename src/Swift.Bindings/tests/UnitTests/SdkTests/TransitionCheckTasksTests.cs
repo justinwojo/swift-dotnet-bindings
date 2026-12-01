@@ -482,6 +482,7 @@ public sealed class TransitionCheckTasksTests : IDisposable
             <Project>
               <PropertyGroup>
                 <TargetFramework>net10.0-ios</TargetFramework>
+                <TargetPlatformIdentifier>$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)'))</TargetPlatformIdentifier>
                 <OutputType>Library</OutputType>
                 <BaseIntermediateOutputPath>{SecurityElement.Escape(Path.Combine(tempDir, "obj"))}/</BaseIntermediateOutputPath>
                 <_SwiftBindingsTasksAssembly>{SecurityElement.Escape(TasksDll)}</_SwiftBindingsTasksAssembly>
@@ -573,6 +574,7 @@ public sealed class TransitionCheckTasksTests : IDisposable
             <Project>
               <PropertyGroup>
                 <TargetFramework>net10.0-ios</TargetFramework>
+                <TargetPlatformIdentifier>$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)'))</TargetPlatformIdentifier>
                 <OutputType>Library</OutputType>
                 <BaseIntermediateOutputPath>{SecurityElement.Escape(Path.Combine(tempDir, "obj"))}/</BaseIntermediateOutputPath>
                 <_SwiftBindingsTasksAssembly>{SecurityElement.Escape(TasksDll)}</_SwiftBindingsTasksAssembly>
@@ -1149,6 +1151,7 @@ public sealed class TransitionCheckTasksTests : IDisposable
             <Project>
               <PropertyGroup>
                 <TargetFramework>net10.0-ios</TargetFramework>
+                <TargetPlatformIdentifier>$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)'))</TargetPlatformIdentifier>
                 {(runtimeInBuild ? $"<_SwiftBindingsTasksAssembly>{SecurityElement.Escape(TasksDll)}</_SwiftBindingsTasksAssembly>" : "")}
               </PropertyGroup>
               <Import Project="{SecurityElement.Escape(declaration)}" />
@@ -1254,6 +1257,7 @@ public sealed class TransitionCheckTasksTests : IDisposable
             <Project>
               <PropertyGroup>
                 <TargetFramework>net10.0-ios</TargetFramework>
+                <TargetPlatformIdentifier>$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)'))</TargetPlatformIdentifier>
                 {properties}
               </PropertyGroup>
               {string.Concat(copies.Select(c => $"<Import Project=\"{SecurityElement.Escape(c.Declaration)}\" />"))}
@@ -1308,6 +1312,7 @@ public sealed class TransitionCheckTasksTests : IDisposable
             <Project>
               <PropertyGroup>
                 <TargetFramework>{tfm}</TargetFramework>
+                <TargetPlatformIdentifier>$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)'))</TargetPlatformIdentifier>
                 <Configuration>{configuration}</Configuration>
                 <OutputType>Exe</OutputType>
                 <UseMonoRuntime Condition="$(TargetFramework.StartsWith('net10')) AND !$(TargetFramework.EndsWith('-macos'))">true</UseMonoRuntime>

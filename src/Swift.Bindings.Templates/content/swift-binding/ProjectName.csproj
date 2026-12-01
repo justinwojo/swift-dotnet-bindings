@@ -1,10 +1,11 @@
 <Project Sdk="SwiftBindings.Sdk/0.0.0-dev">
   <PropertyGroup>
-<!--#if (isAppleFramework) -->
-    <TargetFrameworks>BINDING_FRAMEWORK-ios;BINDING_FRAMEWORK-macos;BINDING_FRAMEWORK-maccatalyst;BINDING_FRAMEWORK-tvos</TargetFrameworks>
+    <!-- Platforms: ios, macos, tvos, maccatalyst. Each target framework is one platform; an Apple
+         framework that is not on every platform keeps only the ones it is on. -->
+<!--#if (isMultiTarget) -->
+    <TargetFrameworks>BINDING_TARGET_FRAMEWORKS</TargetFrameworks>
 <!--#else -->
-    <!-- Platform options: ios (default), macos, tvos, maccatalyst -->
-    <TargetFramework>BINDING_FRAMEWORK-BINDING_PLATFORM</TargetFramework>
+    <TargetFramework>BINDING_TARGET_FRAMEWORKS</TargetFramework>
 <!--#endif -->
   </PropertyGroup>
 <!--#if (isAppleFramework) -->

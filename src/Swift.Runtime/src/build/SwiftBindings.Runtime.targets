@@ -33,7 +33,7 @@
           Condition="'$(OutputType)' == 'Exe' OR '$(OutputType)' == 'WinExe' OR '$(IsAppExtension)' == 'true'">
     <PropertyGroup>
       <_SwiftRuntimeAppleApp>false</_SwiftRuntimeAppleApp>
-      <_SwiftRuntimeAppleApp Condition="$(TargetFramework.Contains('-ios')) OR $(TargetFramework.Contains('-tvos')) OR $(TargetFramework.Contains('-maccatalyst')) OR $(TargetFramework.Contains('-macos'))">true</_SwiftRuntimeAppleApp>
+      <_SwiftRuntimeAppleApp Condition="'$(TargetPlatformIdentifier)' == 'ios' OR '$(TargetPlatformIdentifier)' == 'tvos' OR '$(TargetPlatformIdentifier)' == 'maccatalyst' OR '$(TargetPlatformIdentifier)' == 'macos'">true</_SwiftRuntimeAppleApp>
     </PropertyGroup>
     <Error Code="SWIFTBIND124"
            Condition="'$(_SwiftRuntimeAppleApp)' == 'true' AND '$(UseMonoRuntime)' != 'true' AND '$(UseMonoRuntime)' != 'false'"
@@ -99,7 +99,7 @@
        the item must self-restrict; without the guard a multi-targeted consumer's non-Apple
        leg gets an invalid NativeReference. -->
   <ItemGroup Condition="'$(IncludeSwiftBindingsRuntimeNative)' == 'true'
-                         AND ($(TargetFramework.Contains('ios')) OR $(TargetFramework.Contains('macos')) OR $(TargetFramework.Contains('maccatalyst')) OR $(TargetFramework.Contains('tvos')))
+                         AND ('$(TargetPlatformIdentifier)' == 'ios' OR '$(TargetPlatformIdentifier)' == 'macos' OR '$(TargetPlatformIdentifier)' == 'maccatalyst' OR '$(TargetPlatformIdentifier)' == 'tvos')
                          AND Exists('$(MSBuildThisFileDirectory)../native/SwiftBindingsRuntime.xcframework')">
     <NativeReference Include="$(MSBuildThisFileDirectory)../native/SwiftBindingsRuntime.xcframework">
       <Kind>Framework</Kind>
@@ -125,7 +125,7 @@
   <Target Name="_StampSwiftRuntimeEmbed"
           AfterTargets="_CopyDirectoriesToBundle"
           Condition="'$(IncludeSwiftBindingsRuntimeNative)' == 'true'
-                     AND ($(TargetFramework.Contains('ios')) OR $(TargetFramework.Contains('macos')) OR $(TargetFramework.Contains('maccatalyst')) OR $(TargetFramework.Contains('tvos')))
+                     AND ('$(TargetPlatformIdentifier)' == 'ios' OR '$(TargetPlatformIdentifier)' == 'macos' OR '$(TargetPlatformIdentifier)' == 'maccatalyst' OR '$(TargetPlatformIdentifier)' == 'tvos')
                      AND Exists('$(MSBuildThisFileDirectory)../native/SwiftBindingsRuntime.xcframework')">
     <WriteLinesToFile File="$(IntermediateOutputPath)swiftbindings-runtime-embed.stamp"
                       Lines="SwiftBindingsRuntime framework embed hook fired after _CopyDirectoriesToBundle"
@@ -143,18 +143,30 @@
        non-SDK assembly, as iOS's default does, so the same assemblies bind the same way on both
        platforms. The bundler checks each named assembly before the platform default and the
        first match wins.
-       _BundlerDlsym holds the dlsym options the workload parsed from MtouchExtraArgs; an app that
-       passed any keeps exactly those. The items are added just before _ComputeLinkerInputs writes
-       them into the linker's options, a build-only step that runs after references resolve.
-       _ParseBundlerArguments is no hook for this: a Rebuild runs it once, during Clean, before
-       any reference is known. The interpreter, NativeAOT and .NET 11's CoreCLR do not use this
-       choice. -->
+       _BundlerDlsym holds the dlsym options the workload parsed from MtouchExtraArgs, one item per
+       option, in the order the bundler reads them. The defaults go after the app's own options:
+       the bundler takes the first entry that names an assembly, by its own reading of the name, so
+       every assembly an app option names keeps the app's choice and the defaults decide only the
+       rest. An option the bundler reads as a global value (true, false, yes, no, 1, 0, enable,
+       disable, judged on the whole option before any comma split) has chosen for every assembly
+       and is left alone, since a per-assembly entry would override that choice. The items are
+       added just before _ComputeLinkerInputs writes them into the linker's options, a build-only
+       step that runs after references resolve. _ParseBundlerArguments is no hook for this: a
+       Rebuild runs it once, during Clean, before any reference is known. The interpreter,
+       NativeAOT and .NET 11's CoreCLR do not use this choice. -->
   <Target Name="_SwiftBindingsTvosDlsym"
           BeforeTargets="_ComputeLinkerInputs"
-          Condition="$(TargetFramework.Contains('-tvos'))
+          Condition="'$(TargetPlatformIdentifier)' == 'tvos'
                      AND '$(UseMonoRuntime)' == 'true'
                      AND ('$(OutputType)' == 'Exe' OR '$(IsAppExtension)' == 'true')">
-    <ItemGroup Condition="'@(_BundlerDlsym)' == ''">
+    <ItemGroup>
+      <!-- Driver.TryParseBool: the option lower-cased invariantly is one of these words, or what
+           bool.TryParse accepts. Invariant, as the bundler lower-cases, not the build's culture;
+           a regex rather than ==, which MSBuild compares numerically (01 is not 1 to the bundler). -->
+      <_SwiftBindingsDlsymGlobal Include="@(_BundlerDlsym)"
+                                 Condition="$([System.Text.RegularExpressions.Regex]::IsMatch($([System.String]::Copy(`%(Identity)`).ToLowerInvariant()), `\A(?:1|0|yes|no|enable|disable|\s*(?:true|false)\s*)\z`))" />
+    </ItemGroup>
+    <ItemGroup Condition="'@(_SwiftBindingsDlsymGlobal)' == ''">
       <_BundlerDlsym Include="@(ReferencePath->'+%(Filename).dll')" Condition="'%(ReferencePath.FrameworkReferenceName)' == ''" />
       <_BundlerDlsym Include="+$(AssemblyName).dll" />
     </ItemGroup>
@@ -208,7 +220,7 @@
       <_SwiftTransitionCheckApp>false</_SwiftTransitionCheckApp>
       <_SwiftTransitionCheckApp Condition="'$(OutputType)' == 'Exe' OR '$(OutputType)' == 'WinExe' OR '$(IsAppExtension)' == 'true'">true</_SwiftTransitionCheckApp>
       <_SwiftTransitionCheckPlatform>false</_SwiftTransitionCheckPlatform>
-      <_SwiftTransitionCheckPlatform Condition="$(TargetFramework.Contains('-ios')) OR $(TargetFramework.Contains('-tvos')) OR $(TargetFramework.Contains('-maccatalyst'))">true</_SwiftTransitionCheckPlatform>
+      <_SwiftTransitionCheckPlatform Condition="'$(TargetPlatformIdentifier)' == 'ios' OR '$(TargetPlatformIdentifier)' == 'tvos' OR '$(TargetPlatformIdentifier)' == 'maccatalyst'">true</_SwiftTransitionCheckPlatform>
       <_SwiftTransitionCheckNet11>false</_SwiftTransitionCheckNet11>
       <_SwiftTransitionCheckNet11 Condition="'$(_SwiftTransitionCheckPlatform)' == 'true' AND $([MSBuild]::VersionGreaterThanOrEquals($([MSBuild]::GetTargetFrameworkVersion('$(TargetFramework)')), '11.0'))">true</_SwiftTransitionCheckNet11>
       <_SwiftTransitionCheckEngine></_SwiftTransitionCheckEngine>

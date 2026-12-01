@@ -385,6 +385,81 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
+        public void CollectModuleDatabases_AsksEachBindingReferenceForItsOwnDatabases()
+        {
+            SkipUnless(MsbuildAvailable.Value, "dotnet msbuild not available");
+            // Each sibling binding moves its intermediate directory away from obj/<cfg>/<tfm>/ and
+            // names its database after a custom namespace, so only the sibling itself knows where
+            // the database is. One sibling is unpinned (queried under this project's
+            // TargetFramework), the other pinned to a slice with SetTargetFramework/SetConfiguration.
+            var sdkTargetsPath = Path.Combine(FindRepoRoot(), "src", "Swift.Bindings.Sdk", "Sdk", "Sdk.targets");
+            string WriteSibling(string name, string directoryBuildProps, string targetFrameworks)
+            {
+                var dir = Path.Combine(_tempDir, name);
+                Directory.CreateDirectory(dir);
+                File.WriteAllText(Path.Combine(dir, "Directory.Build.props"), directoryBuildProps);
+                File.WriteAllText(Path.Combine(dir, "Directory.Build.targets"), "<Project />");
+                var csproj = Path.Combine(dir, name + ".csproj");
+                File.WriteAllText(csproj, $"""
+                    <Project>
+                      <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
+                      <PropertyGroup><TargetFrameworks>{targetFrameworks}</TargetFrameworks></PropertyGroup>
+                      <Import Project="{sdkTargetsPath}" />
+                    </Project>
+                    """);
+                return csproj;
+            }
+            string PlantDatabase(string csproj, string properties, string database)
+            {
+                var query = RunDotnet($"msbuild \"{csproj}\" -getProperty:_SwiftBindingIntermediateDir {properties}");
+                Assert.True(query.ExitCode == 0, query.StdOut + query.StdErr);
+                var dir = Path.GetFullPath(query.StdOut.Trim(), Path.GetDirectoryName(csproj)!);
+                Assert.DoesNotContain(Path.Combine("obj", "Debug", "net10.0"), dir);
+                Directory.CreateDirectory(dir);
+                var path = Path.Combine(dir, database);
+                File.WriteAllText(path, "<TypeDatabase />");
+                return path;
+            }
+            var artifacts = WriteSibling("Artifacts.Swift", """
+                <Project><PropertyGroup><UseArtifactsOutput>true</UseArtifactsOutput></PropertyGroup></Project>
+                """, "net10.0");
+            var pinned = WriteSibling("Pinned.Swift", """
+                <Project><PropertyGroup><BaseIntermediateOutputPath>$(MSBuildProjectDirectory)/build-int/</BaseIntermediateOutputPath></PropertyGroup></Project>
+                """, "net9.0;net10.0");
+            var artifactsDb = PlantDatabase(artifacts, "-p:TargetFramework=net10.0", "AcmeArtifactsDatabase.xml");
+            var pinnedDb = PlantDatabase(pinned, "-p:TargetFramework=net9.0 -p:Configuration=Release", "AcmePinnedDatabase.xml");
+
+            WriteTestProject($"""
+                <Project>
+                  <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <ProjectReference Include="{artifacts}" />
+                    <ProjectReference Include="{pinned}" SetTargetFramework="TargetFramework=net9.0" SetConfiguration="Configuration=Release" />
+                  </ItemGroup>
+                  <Import Project="{sdkTargetsPath}" />
+                  <Target Name="_ComputeSwiftFingerprint" />
+                  <Target Name="_DiscoverSwiftFrameworks" />
+                  <Target Name="_ValidateSwiftPackageItems" />
+                  <Target Name="_DetectAppleFrameworkCrossModuleDeps" />
+                  <Target Name="_BuildSiblingSwiftBindingDeps" />
+                  <Target Name="TestDump" DependsOnTargets="_CollectSwiftModuleDatabases">
+                    <Message Importance="High" Text="DB_ITEM:%(_SwiftModuleDatabaseFile.Identity)" />
+                  </Target>
+                </Project>
+                """);
+
+            var result = RunDotnet($"msbuild \"{Path.Combine(_tempDir, "Test.csproj")}\" -t:TestDump -nologo -v:n");
+            Assert.True(result.ExitCode == 0, result.StdOut + result.StdErr);
+            var collected = result.StdOut.Split('\n').Where(line => line.Contains("DB_ITEM:"))
+                .Select(line => line[(line.IndexOf("DB_ITEM:", StringComparison.Ordinal) + "DB_ITEM:".Length)..].Trim())
+                .ToHashSet();
+            Assert.Equal(new HashSet<string> { artifactsDb, pinnedDb }, collected);
+        }
+
+        [Fact]
         public void CollectModuleDatabases_FeedsModuleDatabaseArgsToGenerator()
         {
             // Exercises the REAL _GenerateSwiftBindings target from Sdk.targets by pointing
@@ -804,6 +879,49 @@ namespace BindingsGeneration.Tests
             Assert.True(Regenerated(), "Editing a versioned framework dependency's module map did not regenerate.");
         }
 
+        [Fact]
+        public void PrimaryLibraryArchiveOrModuleMapChange_InvalidatesFingerprint()
+        {
+            // A library-type primary xcframework ships its code as a bare archive (or dylib) beside
+            // its module directory, outside any *.framework bundle. The wrapper is that archive's
+            // sole carrier (-force_load), so a vendor update that swaps only the archive must
+            // regenerate and relink; the public interface alone does not change.
+            SkipUnless(MsbuildAvailable.Value, "dotnet msbuild not available");
+            var stubDir = StubGeneratorDir.Value;
+            SkipUnless(stubDir != null, "Could not build stub generator DLL");
+            WriteFingerprintStampProbeProject(stubDir!);
+            var slice = Path.Combine(_tempDir, "Fake.xcframework", "ios-arm64-simulator");
+            var swiftmodule = Path.Combine(slice, "Lib.swiftmodule");
+            Directory.CreateDirectory(swiftmodule);
+            Directory.CreateDirectory(Path.Combine(slice, "Headers"));
+            File.WriteAllText(Path.Combine(_tempDir, "Fake.xcframework", "Info.plist"), "<plist/>");
+            File.WriteAllText(Path.Combine(swiftmodule, "arm64-apple-ios-simulator.swiftinterface"), "public func f() -> Int");
+            var archive = Path.Combine(slice, "libLib.a");
+            File.WriteAllText(archive, "!<arch>\nmov w0, #0x2a");
+            var dylib = Path.Combine(slice, "libLibShared.dylib");
+            File.WriteAllText(dylib, "dylib v1");
+            var modulemap = Path.Combine(slice, "Headers", "module.modulemap");
+            File.WriteAllText(modulemap, "module LibC { link \"z\" }");
+            var projectPath = Path.Combine(_tempDir, "Test.csproj");
+
+            bool Regenerated()
+            {
+                var result = RunDotnet($"msbuild \"{projectPath}\" -t:_GenerateSwiftBindings -nologo -v:n");
+                Assert.True(result.ExitCode == 0, $"Generate failed.\nStdOut: {result.StdOut}\nStdErr: {result.StdErr}");
+                return (result.StdOut + result.StdErr).Contains("STUB_RECEIVED_ARGS:", StringComparison.Ordinal);
+            }
+
+            Assert.True(Regenerated());
+            Assert.False(Regenerated());
+            File.WriteAllText(archive, "!<arch>\nmov w0, #0x2b");
+            Assert.True(Regenerated(), "Replacing only the primary static archive did not regenerate.");
+            Assert.False(Regenerated());
+            File.WriteAllText(dylib, "dylib v2");
+            Assert.True(Regenerated(), "Replacing only the primary bare dylib did not regenerate.");
+            File.WriteAllText(modulemap, "module LibC { link \"sqlite3\" }");
+            Assert.True(Regenerated(), "Editing the primary slice's module map did not regenerate.");
+        }
+
         // ── SWIFTBIND010: the TargetFramework gate ──
         // The SDK and CLI support the same complete net10/net11 Apple TFM grammar.
         // Malformed prefixes and suffixes must fail before discovery or generation.
@@ -1157,6 +1275,11 @@ namespace BindingsGeneration.Tests
                 (Arguments: "--framework net11.0 --platform maccatalyst", Expected: "net11.0-maccatalyst"),
                 (Arguments: "--appleFramework StoreKit", Expected: "net10.0-ios;net10.0-macos;net10.0-maccatalyst;net10.0-tvos"),
                 (Arguments: "--framework net11.0 --appleFramework StoreKit", Expected: "net11.0-ios;net11.0-macos;net11.0-maccatalyst;net11.0-tvos"),
+                // A framework that is not on every platform keeps only the ones named, in the
+                // template's canonical order whatever order they were given in.
+                (Arguments: "--appleFramework HealthKit --platform maccatalyst --platform ios", Expected: "net10.0-ios;net10.0-maccatalyst"),
+                (Arguments: "--appleFramework CoreNFC --platform ios", Expected: "net10.0-ios"),
+                (Arguments: "--framework net11.0 --platform tvos --platform macos", Expected: "net11.0-macos;net11.0-tvos"),
             };
             for (var index = 0; index < cases.Length; index++)
             {
@@ -1166,7 +1289,49 @@ namespace BindingsGeneration.Tests
                 var project = System.Xml.Linq.XDocument.Load(Path.Combine(destination, "Example.csproj"));
                 var framework = project.Descendants().Single(e => e.Name.LocalName is "TargetFramework" or "TargetFrameworks");
                 Assert.Equal(cases[index].Expected, framework.Value);
+                // One target framework is TargetFramework; TargetFrameworks makes every build an
+                // outer build.
+                Assert.Equal(cases[index].Expected.Contains(';') ? "TargetFrameworks" : "TargetFramework", framework.Name.LocalName);
+                Assert.Equal(cases[index].Arguments.Contains("--appleFramework"),
+                    project.Descendants().Any(e => e.Name.LocalName == "SwiftAppleFrameworkTarget"));
             }
+        }
+
+        [Fact]
+        public void AppleFrameworkMissingFromThePlatformSdk_NamesTheTargetFrameworkToRemove()
+        {
+            SkipUnless(MsbuildAvailable.Value, "dotnet msbuild not available");
+            SkipUnless(OperatingSystem.IsMacOS(), "xcrun is macOS-only");
+            var sdkTargetsPath = Path.Combine(FindRepoRoot(), "src", "Swift.Bindings.Sdk", "Sdk", "Sdk.targets");
+            // The real path resolution against the real macOS SDK, for a framework no SDK ships;
+            // the target kind and platform are planted so the plain .NET SDK can evaluate it.
+            WriteTestProject($"""
+                <Project>
+                  <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <SwiftAppleFrameworkTarget Include="NoSuchPlatformKit" />
+                  </ItemGroup>
+                  <Import Project="{sdkTargetsPath}" />
+                  <Target Name="_DetectSwiftBindingTargetKind">
+                    <PropertyGroup>
+                      <_SwiftBindingTargetKind>AppleFramework</_SwiftBindingTargetKind>
+                      <_SwiftBindingPlatform>macos</_SwiftBindingPlatform>
+                    </PropertyGroup>
+                  </Target>
+                </Project>
+                """);
+
+            var result = RunDotnet($"msbuild \"{Path.Combine(_tempDir, "Test.csproj")}\" -t:_ResolveAppleFrameworkPaths -nologo -v:n");
+
+            Assert.NotEqual(0, result.ExitCode);
+            // MSBuild repeats the error in its summary.
+            var error = result.StdOut.Split('\n').First(line => line.Contains("error SWIFTBIND013"));
+            Assert.Contains("'NoSuchPlatformKit' is not in the macos SDK", error);
+            Assert.Contains("remove the 'net10.0' target framework from the project", error);
+            Assert.Contains("--platform", error);
         }
 
         [Fact]

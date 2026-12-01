@@ -239,7 +239,7 @@ public sealed class RuntimeEngineTargetsBehaviorTests : IDisposable
         string project = Path.Combine(directory, "engine.proj");
         File.WriteAllText(project, $"""
             <Project>
-              <PropertyGroup><TargetFramework>{tfm}</TargetFramework></PropertyGroup>
+              <PropertyGroup><TargetFramework>{tfm}</TargetFramework><TargetPlatformIdentifier>$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)'))</TargetPlatformIdentifier></PropertyGroup>
               <Import Project="{SecurityElement.Escape(target)}" />
               <PropertyGroup>
                 <OutputType>Exe</OutputType>

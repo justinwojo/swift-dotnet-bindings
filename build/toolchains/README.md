@@ -29,10 +29,13 @@ into an NU1903 error. The profile manifest suppresses exactly that advisory URL
 (`nugetAuditSuppress`, with its reason). The advisory concerns Microsoft's toolchain, not
 SwiftBindings code, and a consumer outside the repository still sees the warning. The
 launcher exports the URL and `Directory.Build.props` turns it into one `NuGetAuditSuppress`
-item. Outside this profile nothing is suppressed, and every other NU1901-NU1904 still fails.
+item. The unprofiled `nuke …` workflow is this same pairing, so Nuke exports this profile's list
+too, with `SWIFT_BINDINGS_TOOLCHAIN_LANE=net10-xcode26` (`ToolchainTargets.UnprofiledLaneAuditEnvironment`);
+its device NativeAOT restore would otherwise fail on the same advisory. Outside this profile and
+that lane nothing is suppressed, and every other NU1901-NU1904 still fails.
 `nuke test` (ToolchainProfileTests) evaluates the NativeAOT device app under each profile and
-fails if a profile's suppressions differ from its manifest, if an unprofiled restore
-suppresses anything, or if audit or its error escalation is weakened. Mono AOT needs no
+fails if a profile's or the unprofiled lane's suppressions differ from the manifest, if a
+restore outside both suppresses anything, or if audit or its error escalation is weakened. Mono AOT needs no
 suppression, because its runtime packs come from the workload rather than NuGet.
 
 Xcode 26 support ends once the App Store requires apps built with the iOS 27 SDK

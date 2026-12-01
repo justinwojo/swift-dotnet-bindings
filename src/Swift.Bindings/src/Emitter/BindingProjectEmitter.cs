@@ -256,7 +256,7 @@ namespace BindingsGeneration
                 ? $"""
 
                     <NativeReference Include="{bridgeModuleName}.xcframework"
-                                     Condition="Exists('{bridgeModuleName}.xcframework') AND !$(TargetFramework.Contains('-macos'))">
+                                     Condition="Exists('{bridgeModuleName}.xcframework') AND '$(TargetPlatformIdentifier)' != 'macos'">
                       <Kind>Framework</Kind>
                     </NativeReference>
                 """
@@ -266,7 +266,7 @@ namespace BindingsGeneration
                 ? $"""
 
                     <None Include="{bridgeModuleName}.xcframework/**" Pack="true"
-                          Condition="Exists('{bridgeModuleName}.xcframework') AND !$(TargetFramework.Contains('-macos'))"
+                          Condition="Exists('{bridgeModuleName}.xcframework') AND '$(TargetPlatformIdentifier)' != 'macos'"
                           PackagePath="{pi.GetNativePackPath($"{bridgeModuleName}.xcframework")}" />
                 """
                 : "";
@@ -285,7 +285,7 @@ namespace BindingsGeneration
             var bridgeCompile = $$"""
 
                     <Compile Include="{{resolvedNamespace}}.SwiftUIBridge.cs"
-                             Condition="Exists('{{resolvedNamespace}}.SwiftUIBridge.cs') AND !$(TargetFramework.Contains('-macos'))" />
+                             Condition="Exists('{{resolvedNamespace}}.SwiftUIBridge.cs') AND '$(TargetPlatformIdentifier)' != 'macos'" />
                 """;
 
             // Build dependency PackageReference items

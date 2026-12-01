@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -27,6 +28,14 @@ public sealed record ToolchainTargets(string? Profile, string ManagedFramework, 
     public const string DefaultFramework = "net10.0";
     public const string ProfileVariable = "SWIFT_BINDINGS_TOOLCHAIN_PROFILE";
     public const string FrameworkVariable = "SWIFT_BINDINGS_MANAGED_FRAMEWORK";
+    /// <summary>The profile whose pairing the unprofiled lane is (global .NET 10 install, Xcode 26.3).</summary>
+    public const string UnprofiledLaneProfile = "net10-xcode26";
+    /// <summary>Names the unprofiled lane's pairing for Directory.Build.props; set by Nuke, never by a profile.</summary>
+    public const string LaneVariable = "SWIFT_BINDINGS_TOOLCHAIN_LANE";
+    /// <summary>The advisory URLs Directory.Build.props turns into NuGetAuditSuppress items.</summary>
+    public const string AuditSuppressVariable = "SWIFT_BINDINGS_NUGET_AUDIT_SUPPRESS";
+
+    static readonly Regex AdvisoryPattern = new(@"\Ahttps://github\.com/advisories/GHSA(-[23456789cfghjmpqrvwx]{4}){3}\z");
 
     static readonly Regex PlatformVersionPattern = new(@"\A[0-9]+\.[0-9]+\z");
 
@@ -62,6 +71,53 @@ public sealed record ToolchainTargets(string? Profile, string ManagedFramework, 
             var path = Path.Combine(profilesDirectory, name + ".json");
             return File.Exists(path) ? File.ReadAllText(path) : null;
         });
+
+    /// <summary>
+    /// The exact advisory URLs a profile manifest suppresses (<c>nugetAuditSuppress</c>), validated
+    /// as the profile launcher validates them: each entry is one GitHub advisory URL with a
+    /// non-empty reason, and none is listed twice.
+    /// </summary>
+    public static IReadOnlyList<string> NuGetAuditSuppressions(string manifestJson)
+    {
+        using var document = JsonDocument.Parse(manifestJson);
+        if (!document.RootElement.TryGetProperty("nugetAuditSuppress", out var entries))
+            return Array.Empty<string>();
+        if (entries.ValueKind != JsonValueKind.Array)
+            throw new InvalidDataException("nugetAuditSuppress must be a list.");
+        var urls = new List<string>();
+        foreach (var entry in entries.EnumerateArray())
+        {
+            var names = entry.ValueKind == JsonValueKind.Object ? entry.EnumerateObject().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray() : [];
+            if (!names.SequenceEqual(["advisory", "reason"])
+                || entry.GetProperty("advisory").ValueKind != JsonValueKind.String
+                || !AdvisoryPattern.IsMatch(entry.GetProperty("advisory").GetString()!)
+                || entry.GetProperty("reason").ValueKind != JsonValueKind.String
+                || string.IsNullOrWhiteSpace(entry.GetProperty("reason").GetString()))
+                throw new InvalidDataException($"Each nugetAuditSuppress entry needs exactly one GitHub advisory URL and a non-empty reason: {entry}");
+            urls.Add(entry.GetProperty("advisory").GetString()!);
+        }
+        if (urls.Distinct(StringComparer.Ordinal).Count() != urls.Count)
+            throw new InvalidDataException("nugetAuditSuppress lists an advisory twice.");
+        return urls;
+    }
+
+    /// <summary>
+    /// The audit environment of the unprofiled lane. That lane is the <see cref="UnprofiledLaneProfile"/>
+    /// pairing, so its restores meet the same Microsoft packages and carry the same declared
+    /// suppressions; the lane variable lets Directory.Build.props honour them, which it refuses for an
+    /// advisory list that arrives without a profile or lane. A value of null removes the variable.
+    /// </summary>
+    public static IReadOnlyDictionary<string, string?> UnprofiledLaneAuditEnvironment(Func<string, string?> readProfile)
+    {
+        var text = readProfile(UnprofiledLaneProfile)
+            ?? throw new InvalidDataException($"Toolchain profile manifest for {UnprofiledLaneProfile} is missing.");
+        var advisories = NuGetAuditSuppressions(text);
+        return new Dictionary<string, string?>
+        {
+            [LaneVariable] = UnprofiledLaneProfile,
+            [AuditSuppressVariable] = advisories.Count == 0 ? null : string.Join(";", advisories),
+        };
+    }
 
     /// <summary>The unversioned consumer TFM for a platform suffix (ios, macos, tvos, maccatalyst).</summary>
     public string ConsumerTfm(string tfmSuffix) => $"{ManagedFramework}-{tfmSuffix}";

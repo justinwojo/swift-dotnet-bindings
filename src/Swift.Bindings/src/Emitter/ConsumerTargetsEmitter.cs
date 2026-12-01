@@ -151,11 +151,12 @@ namespace BindingsGeneration
 
             // Native-macOS exclusion: the SwiftUI bridge is UIKit-only, so its macOS
             // slice is an empty Mach-O. Referencing it makes a native-macOS consumer
-            // fail with MT158. Mac Catalyst keeps it — its TFM does not contain "-macos".
+            // fail with MT158. Mac Catalyst keeps it. The platform identifier is compared, not the
+            // TFM text: MSBuild compares it case-insensitively, so net10.0-macOS is excluded too.
             var bridgeNativeRef = options.HasBridgeXCFramework
                 ? $"""
                           <NativeReference Include="$(MSBuildThisFileDirectory)../../{pi.NativePackRoot}{options.ModuleName}Bridge.xcframework"
-                                           Condition="Exists('$(MSBuildThisFileDirectory)../../{pi.NativePackRoot}{options.ModuleName}Bridge.xcframework') AND !$(TargetFramework.Contains('-macos'))">
+                                           Condition="Exists('$(MSBuildThisFileDirectory)../../{pi.NativePackRoot}{options.ModuleName}Bridge.xcframework') AND '$(TargetPlatformIdentifier)' != 'macos'">
                             <Kind>Framework</Kind>
                           </NativeReference>
                 """
@@ -288,7 +289,7 @@ namespace BindingsGeneration
             var bridgeNativeRef = options.HasBridgeXCFramework
                 ? $"""
                           <NativeReference Include="$(MSBuildThisFileDirectory){options.ModuleName}Bridge.xcframework"
-                                           Condition="Exists('$(MSBuildThisFileDirectory){options.ModuleName}Bridge.xcframework') AND !$(TargetFramework.Contains('-macos'))">
+                                           Condition="Exists('$(MSBuildThisFileDirectory){options.ModuleName}Bridge.xcframework') AND '$(TargetPlatformIdentifier)' != 'macos'">
                             <Kind>Framework</Kind>
                           </NativeReference>
                 """

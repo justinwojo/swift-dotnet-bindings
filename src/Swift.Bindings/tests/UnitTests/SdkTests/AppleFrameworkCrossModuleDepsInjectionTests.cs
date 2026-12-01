@@ -375,6 +375,32 @@ namespace BindingsGeneration.Tests
             Assert.Contains("SwiftBindings.Apple.RealityFoundation/26.2.1", assets!);
         }
 
+        [Fact]
+        public void RestoreOnly_UnderCentralPackageManagement_InjectedCrossModuleDepRestores()
+        {
+            SkipUnless(MsbuildAvailable.Value, "dotnet restore not available");
+
+            // Under Central Package Management a PackageReference that carries its own version is
+            // NU1008 unless it is implicitly defined. The injected dependency's version is the
+            // SDK's bounded train range, not something the repository can declare centrally, so the
+            // injection must restore as an implicit reference and still enter the restore graph.
+            var feedDir = Path.Combine(_tempDir, "feed");
+            CopyStubSiblingPackage(feedDir);
+            var swiftInterfacePath = PlantSwiftInterface("RealityKit", """
+                // swift-interface-format-version: 1.0
+                import Foundation
+                @_exported import RealityFoundation
+                import Swift
+                """);
+
+            var assets = RestoreAppleFrameworkFixtureAndReadAssets(
+                swiftInterfacePath, feedDir, out var output, out var exitCode, centralPackageManagement: true);
+
+            Assert.True(exitCode == 0, $"dotnet restore under CPM failed.\nOutput: {output}");
+            Assert.DoesNotContain("NU1008", output);
+            Assert.Contains("SwiftBindings.Apple.RealityFoundation/26.2.1", assets!);
+        }
+
         // ── Helpers ──
 
         private const string SiblingPackageFile = "SwiftBindings.Apple.RealityFoundation.26.2.1.nupkg";
@@ -457,10 +483,11 @@ namespace BindingsGeneration.Tests
         /// the nuspec deps group NuGet writes at pack time is built from exactly this file.
         /// </summary>
         private string? RestoreAppleFrameworkFixtureAndReadAssets(
-            string swiftInterfacePath, string feedDir, out string output, out int exitCode)
+            string swiftInterfacePath, string feedDir, out string output, out int exitCode,
+            bool centralPackageManagement = false)
         {
             var (mainDir, _, _) =
-                WriteAppleFrameworkFixtureProject(swiftInterfacePath, feedDir);
+                WriteAppleFrameworkFixtureProject(swiftInterfacePath, feedDir, centralPackageManagement: centralPackageManagement);
 
             var r = RunProcess("dotnet",
                 $"restore \"{Path.Combine(mainDir, "Main.csproj")}\" --nologo -v:q");
@@ -480,7 +507,8 @@ namespace BindingsGeneration.Tests
         /// </summary>
         private (string MainDir, string PackageId, string PackageVersion) WriteAppleFrameworkFixtureProject(
             string swiftInterfacePath, string feedDir,
-            (string Module, string PackageId, string Version)? inTreeSibling = null)
+            (string Module, string PackageId, string Version)? inTreeSibling = null,
+            bool centralPackageManagement = false)
         {
             var sdkTargetsPath = Path.Combine(FindRepoRoot(),
                 "src", "Swift.Bindings.Sdk", "Sdk", "Sdk.targets");
@@ -582,6 +610,12 @@ namespace BindingsGeneration.Tests
             File.WriteAllText(Path.Combine(mainDir, "Main.csproj"), project);
             File.WriteAllText(Path.Combine(mainDir, "Directory.Build.props"), "<Project />");
             File.WriteAllText(Path.Combine(mainDir, "Directory.Build.targets"), "<Project />");
+            if (centralPackageManagement)
+                File.WriteAllText(Path.Combine(mainDir, "Directory.Packages.props"), """
+                    <Project>
+                      <PropertyGroup><ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally></PropertyGroup>
+                    </Project>
+                    """);
 
             return (mainDir, packageId, packageVersion);
         }

@@ -656,14 +656,15 @@ partial class Build
     // module name (e.g. "TipKitBridge"), assert the UIKit-only SwiftUI bridge is
     // excluded on native macOS but preserved on the UIKit platforms:
     //   (a) no macOS copy (native/<net*-macos*>/) ships a bridge xcframework (pack item
-    //       gated on !-macos), so a native-macOS consumer cannot restore an empty
+    //       gated on the macos platform identifier), so a native-macOS consumer cannot restore an empty
     //       Mach-O slice;
     //   (b) every UIKit copy DOES ship the bridge (the gate must not over-reach
     //       and drop the bridge where it is valid); and
     //   (c) every emitted consumer .targets that references the bridge carries the
-    //       !$(TargetFramework.Contains('-macos')) exclusion on that reference, so a
+    //       '$(TargetPlatformIdentifier)' != 'macos' exclusion on that reference, so a
     //       native-macOS consumer never NativeReferences it (the Condition is
-    //       evaluated in the consumer build, where TargetFramework is net*-macos).
+    //       evaluated in the consumer build, where the platform identifier is macos in
+    //       whatever case the consumer spelled its TFM).
     // The exclusion token cannot appear on the wrapper reference, so finding it tied
     // to the bridge xcframework path is an exact check, not a proximity heuristic.
     static void VerifyBridgeMacOSExclusion(AbsolutePath extractDir, string bridgeModule)
@@ -681,7 +682,7 @@ partial class Build
                 failures.Add(
                     $"native-macOS bridge slice was packed (MT158 hazard): " +
                     $"{PackedNativeRelative(tfm)}{bridgeModule}.xcframework/ — the bridge pack " +
-                    $"item must be gated on !$(TargetFramework.Contains('-macos')).");
+                    $"item must be gated on '$(TargetPlatformIdentifier)' != 'macos'.");
         }
 
         // (b) the bridge must still ship in EVERY UIKit copy — guards against the gate
@@ -712,10 +713,10 @@ partial class Build
                 $"(expected the bridge under native/<tfm>/ of every {string.Join(", ", uikitBridgePlatforms)} copy).");
 
         // (c) every consumer .targets that references the bridge must gate that
-        //     reference on !-macos.
+        //     reference on the macos platform identifier.
         var buildTransitive = extractDir / "buildTransitive";
         var bridgeRefMarker = $"{bridgeModule}.xcframework";
-        var gatedBridgeRef = $"{bridgeModule}.xcframework') AND !$(TargetFramework.Contains('-macos'))";
+        var gatedBridgeRef = $"{bridgeModule}.xcframework') AND '$(TargetPlatformIdentifier)' != 'macos'";
         var targetsFiles = Directory.Exists(buildTransitive)
             ? Directory.EnumerateFiles(buildTransitive, "*.targets", SearchOption.AllDirectories).ToList()
             : new List<string>();
@@ -743,7 +744,7 @@ partial class Build
 
         Log.Information(
             "PackGate (bridge-macos-gate) OK — macOS cop(ies) [{Macos}] ship no bridge slice; bridge present in [{Copies}]; " +
-            "{Count} consumer .targets gate the bridge ref on !-macos",
+            "{Count} consumer .targets gate the bridge ref on the macos platform identifier",
             string.Join(", ", macosTfms), string.Join(", ", shippedCopies), bridgeReferencingTargets.Count);
     }
 

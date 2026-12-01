@@ -1232,7 +1232,9 @@ namespace BindingsGeneration.Tests
             Assert.Contains("maccatalyst", TargetsContent);
             Assert.Contains("tvos", TargetsContent);
             Assert.Contains("macos", TargetsContent);
-            Assert.Contains("TargetFramework.Contains(", TargetsContent);
+            // Platform checks read the platform identifier, never TargetFramework text, so they
+            // are case-insensitive (a hand-written net10.0-macOS is macOS).
+            Assert.DoesNotContain("TargetFramework.Contains(", TargetsContent);
         }
 
         [Fact]

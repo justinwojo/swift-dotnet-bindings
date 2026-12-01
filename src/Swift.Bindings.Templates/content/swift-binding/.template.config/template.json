@@ -28,7 +28,7 @@
       "type": "parameter",
       "datatype": "string",
       "displayName": "Apple Framework",
-      "description": "Name of an Apple system framework to bind (e.g., WeatherKit, CryptoKit). Scaffolds a multi-TFM project with SwiftAppleFrameworkTarget.",
+      "description": "Name of an Apple system framework to bind (e.g., WeatherKit, CryptoKit). Scaffolds SwiftAppleFrameworkTarget for every Apple platform, or only those named with --platform when the framework is not on all of them.",
       "defaultValue": "",
       "replaces": "APPLE_FRAMEWORK_NAME"
     },
@@ -39,8 +39,7 @@
     "platform": {
       "type": "parameter",
       "datatype": "choice",
-      "description": "The target Apple platform (ignored when --appleFramework is set).",
-      "defaultValue": "ios",
+      "description": "The target Apple platform; repeat to target several (--platform ios --platform maccatalyst). Defaults to ios, or to every Apple platform with --appleFramework.",
       "choices": [
         {
           "choice": "ios",
@@ -59,14 +58,13 @@
           "description": "Mac Catalyst"
         }
       ],
-      "replaces": "BINDING_PLATFORM"
+      "allowMultipleValues": true
     },
     "framework": {
       "type": "parameter",
       "datatype": "choice",
       "description": "Managed target framework; .NET 11 requires its matching Apple workload and Xcode.",
       "defaultValue": "net10.0",
-      "replaces": "BINDING_FRAMEWORK",
       "choices": [
         {
           "choice": "net10.0",
@@ -77,6 +75,147 @@
           "description": ".NET 11"
         }
       ]
+    },
+    "noPlatform": {
+      "type": "computed",
+      "value": "(platform != ios && platform != macos && platform != maccatalyst && platform != tvos)"
+    },
+    "platformIos": {
+      "type": "generated",
+      "generator": "switch",
+      "parameters": {
+        "evaluator": "C++2",
+        "datatype": "string",
+        "cases": [
+          {
+            "condition": "(platform == ios || noPlatform)",
+            "value": "ios"
+          },
+          {
+            "condition": "(true)",
+            "value": ""
+          }
+        ]
+      }
+    },
+    "platformMacos": {
+      "type": "generated",
+      "generator": "switch",
+      "parameters": {
+        "evaluator": "C++2",
+        "datatype": "string",
+        "cases": [
+          {
+            "condition": "(platform == macos || (noPlatform && isAppleFramework))",
+            "value": "macos"
+          },
+          {
+            "condition": "(true)",
+            "value": ""
+          }
+        ]
+      }
+    },
+    "platformMaccatalyst": {
+      "type": "generated",
+      "generator": "switch",
+      "parameters": {
+        "evaluator": "C++2",
+        "datatype": "string",
+        "cases": [
+          {
+            "condition": "(platform == maccatalyst || (noPlatform && isAppleFramework))",
+            "value": "maccatalyst"
+          },
+          {
+            "condition": "(true)",
+            "value": ""
+          }
+        ]
+      }
+    },
+    "platformTvos": {
+      "type": "generated",
+      "generator": "switch",
+      "parameters": {
+        "evaluator": "C++2",
+        "datatype": "string",
+        "cases": [
+          {
+            "condition": "(platform == tvos || (noPlatform && isAppleFramework))",
+            "value": "tvos"
+          },
+          {
+            "condition": "(true)",
+            "value": ""
+          }
+        ]
+      }
+    },
+    "frameworkAndPlatforms": {
+      "type": "generated",
+      "generator": "join",
+      "parameters": {
+        "symbols": [
+          {
+            "type": "ref",
+            "value": "framework"
+          },
+          {
+            "type": "ref",
+            "value": "platformIos"
+          },
+          {
+            "type": "ref",
+            "value": "platformMacos"
+          },
+          {
+            "type": "ref",
+            "value": "platformMaccatalyst"
+          },
+          {
+            "type": "ref",
+            "value": "platformTvos"
+          }
+        ],
+        "separator": ";",
+        "removeEmptyValues": true
+      }
+    },
+    "targetFrameworks": {
+      "type": "generated",
+      "generator": "regex",
+      "replaces": "BINDING_TARGET_FRAMEWORKS",
+      "parameters": {
+        "source": "frameworkAndPlatforms",
+        "steps": [
+          {
+            "regex": "(?<=^(net[0-9.]+);(?:[a-z]+;)*)([a-z]+)",
+            "replacement": "$1-$2"
+          },
+          {
+            "regex": "^net[0-9.]+;",
+            "replacement": ""
+          }
+        ]
+      }
+    },
+    "targetFrameworkShape": {
+      "type": "generated",
+      "generator": "regex",
+      "parameters": {
+        "source": "targetFrameworks",
+        "steps": [
+          {
+            "regex": "^[^;]*$",
+            "replacement": "single"
+          }
+        ]
+      }
+    },
+    "isMultiTarget": {
+      "type": "computed",
+      "value": "(targetFrameworkShape != \"single\")"
     }
   },
   "postActions": [

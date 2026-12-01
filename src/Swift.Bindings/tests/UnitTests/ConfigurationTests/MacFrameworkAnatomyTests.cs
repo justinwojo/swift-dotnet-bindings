@@ -580,10 +580,13 @@ namespace BindingsGeneration.Tests
 
             // The step is scoped to macOS / Mac Catalyst TFMs. iOS and tvOS frameworks must stay
             // shallow, so their absence from this condition is the guarantee, not an omission.
-            Assert.Contains("TargetFramework.Contains('macos')", targets);
-            Assert.Contains("TargetFramework.Contains('maccatalyst')", targets);
-            Assert.DoesNotContain("TargetFramework.Contains('ios')", targets);
-            Assert.DoesNotContain("TargetFramework.Contains('tvos')", targets);
+            // The platform identifier is compared (case-insensitively by MSBuild), never the TFM
+            // text, so a hand-written net10.0-macOS is a Mac app too.
+            Assert.Contains("'$(TargetPlatformIdentifier)' == 'macos'", targets);
+            Assert.Contains("'$(TargetPlatformIdentifier)' == 'maccatalyst'", targets);
+            Assert.DoesNotContain("'ios'", targets);
+            Assert.DoesNotContain("'tvos'", targets);
+            Assert.DoesNotContain("TargetFramework.Contains(", targets);
 
             // Structural second guard: only a macOS/Catalyst bundle has Contents/, and that is the
             // only directory the step is ever pointed at.

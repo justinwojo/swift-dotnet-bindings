@@ -57,22 +57,23 @@ partial class Build
     /// </summary>
     void AssertNuGetAuditScope(string framework)
     {
-        const string ProfileVariable = "SWIFT_BINDINGS_TOOLCHAIN_PROFILE";
-        const string AdvisoryVariable = "SWIFT_BINDINGS_NUGET_AUDIT_SUPPRESS";
+        const string ProfileVariable = ToolchainTargets.ProfileVariable;
+        const string LaneVariable = ToolchainTargets.LaneVariable;
+        const string AdvisoryVariable = ToolchainTargets.AuditSuppressVariable;
         var project = BindingTestsDir / "RuntimeTestsApp" / "RuntimeTestsApp.csproj";
-        string[] Evaluate(string profile, string advisories)
+        string[] Evaluate(string profile, string advisories, string lane = "")
         {
             var arguments = $"msbuild \"{project}\" -nologo -getItem:NuGetAuditSuppress " +
                 "-getProperty:TreatWarningsAsErrors -getProperty:NuGetAudit -getProperty:NuGetAuditLevel " +
                 "-getProperty:NuGetAuditMode -getProperty:NoWarn -getProperty:WarningsNotAsErrors -getProperty:PublishAot " +
                 $"-p:RuntimeIdentifier=ios-arm64 -p:BtRuntimeEngine=nativeaot -p:BtTargetFramework={framework} " +
-                $"\"-p:{ProfileVariable}={profile}\" \"-p:{AdvisoryVariable}={advisories.Replace(";", "%3B")}\"";
+                $"\"-p:{ProfileVariable}={profile}\" \"-p:{LaneVariable}={lane}\" \"-p:{AdvisoryVariable}={advisories.Replace(";", "%3B")}\"";
             var process = ProcessTasks.StartProcess("dotnet", arguments, workingDirectory: RootDirectory, logOutput: false)
                 .AssertZeroExitCode();
             using var result = System.Text.Json.JsonDocument.Parse(process.Output.StdToText());
             var properties = result.RootElement.GetProperty("Properties");
             string Property(string name) => properties.GetProperty(name).GetString() ?? "";
-            var label = $"{project.Name} under profile '{profile}'";
+            var label = $"{project.Name} under profile '{profile}', lane '{lane}'";
             if (!Property("PublishAot").Equals("true", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException($"{label} did not evaluate as the NativeAOT device app.");
             if (!Property("TreatWarningsAsErrors").Equals("true", StringComparison.OrdinalIgnoreCase)
@@ -106,9 +107,21 @@ partial class Build
             Log.Information("NuGet audit scope: {Profile} suppresses {Count} declared advisory URL(s); every other advisory fails.",
                 profile, evaluated.Length);
         }
-        // Outside a profile an exported advisory list is ignored, so nothing is ever suppressed.
-        if (Evaluate("", stray) is { Length: > 0 } leaked)
-            throw new InvalidDataException($"An unprofiled restore suppressed [{string.Join(", ", leaked)}].");
+        // Outside a profile or the unprofiled lane an exported advisory list is ignored, so nothing
+        // is ever suppressed.
+        foreach (var foreignLane in new[] { "", "net11-xcode27" })
+            if (Evaluate("", stray, foreignLane) is { Length: > 0 } leaked)
+                throw new InvalidDataException($"A restore outside any profile, in lane '{foreignLane}', suppressed [{string.Join(", ", leaked)}].");
+        // The unprofiled lane is the net10-xcode26 pairing: this run exports exactly that profile's
+        // declared list (OnBuildInitialized), and the restore suppresses exactly that.
+        var laneEnvironment = ToolchainTargets.UnprofiledLaneAuditEnvironment(profile =>
+            File.ReadAllText(RootDirectory / "build" / "toolchains" / (profile + ".json")));
+        var laneDeclared = laneEnvironment[AdvisoryVariable] ?? "";
+        var laneEvaluated = Evaluate("", laneDeclared, laneEnvironment[LaneVariable]!);
+        if (!laneEvaluated.SequenceEqual(laneDeclared.Split(';', StringSplitOptions.RemoveEmptyEntries)))
+            throw new InvalidDataException($"The unprofiled lane declares [{laneDeclared}] but its NativeAOT restore suppresses [{string.Join(", ", laneEvaluated)}].");
+        Log.Information("NuGet audit scope: the unprofiled lane ({Profile}) suppresses {Count} declared advisory URL(s).",
+            ToolchainTargets.UnprofiledLaneProfile, laneEvaluated.Length);
     }
 
     ToolchainTargets? laneTargets;
@@ -137,10 +150,30 @@ partial class Build
             throw new InvalidOperationException("--seed-runtime-identity-baseline: " + refusal);
         if (!string.IsNullOrWhiteSpace(IdentityFloorJustification) && !SeedRuntimeIdentityBaseline)
             throw new InvalidOperationException("--identity-floor-justification explains a seeded floor; it needs --seed-runtime-identity-baseline.");
+        // Read the variable, not LaneTargets: a probe run rooted in a scratch fixture has no
+        // profile manifest to resolve.
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(ToolchainTargets.ProfileVariable)))
+            ApplyUnprofiledLaneAuditScope();
         if (ProfileContext.IsIsolated)
             Log.Information(SeedRuntimeIdentityBaseline
                 ? "Toolchain profile: {Profile}; this run may seed only runtime-identity-net11-baseline.json."
                 : "Toolchain profile: {Profile}; baseline comparisons are read-only.", ProfileContext.Profile);
+    }
+
+    /// <summary>
+    /// The unprofiled lane is the net10-xcode26 pairing, whose NativeAOT restore meets an affected
+    /// Microsoft ILCompiler package no Xcode 26 workload can avoid. It carries that profile's declared
+    /// suppressions into every process this run starts, exactly as the launcher does for the profile.
+    /// A run rooted outside a checkout (a probe's <c>--root</c> fixture) has no manifest and declares
+    /// nothing, so it suppresses nothing.
+    /// </summary>
+    void ApplyUnprofiledLaneAuditScope()
+    {
+        var manifest = RootDirectory / "build" / "toolchains" / (ToolchainTargets.UnprofiledLaneProfile + ".json");
+        if (!File.Exists(manifest))
+            return;
+        foreach (var (name, value) in ToolchainTargets.UnprofiledLaneAuditEnvironment(_ => File.ReadAllText(manifest)))
+            Environment.SetEnvironmentVariable(name, value);
     }
 
     string? observedToolchainFingerprint;

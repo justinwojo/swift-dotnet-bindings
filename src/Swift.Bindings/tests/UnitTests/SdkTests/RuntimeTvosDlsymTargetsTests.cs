@@ -68,8 +68,43 @@ public sealed class RuntimeTvosDlsymTargetsTests : IDisposable
     }
 
     [Fact]
-    public void AppThatChoosesItsOwnDlsym_IsLeftAlone() =>
-        Assert.Equal(["Dlsym=false"], Run("net10.0-tvos", useMonoRuntime: true, appDlsym: "false"));
+    public void MixedCaseTvosTargetFramework_ResolvesThroughDlsym() =>
+        Assert.Equal(
+            ["Dlsym=+Swift.Runtime.dll", "Dlsym=+SwiftBindings.Apple.dll", "Dlsym=+My Binding.dll", "Dlsym=+ConsumerApp.dll"],
+            Run("net10.0-tvOS", useMonoRuntime: true));
+
+    // The bundler reads each option as a global value first (Driver.TryParseBool, on the whole
+    // option): that is a choice for every assembly, and a per-assembly entry would override it.
+    [Theory]
+    [InlineData("false")]
+    [InlineData("No")]
+    [InlineData("true")]
+    [InlineData("Enable")]
+    [InlineData("0")]
+    [InlineData("DISABLE")]
+    public void AppThatChoosesDlsymForEveryAssembly_IsLeftAlone(string appDlsym) =>
+        Assert.Equal([$"Dlsym={appDlsym}"], Run("net10.0-tvos", useMonoRuntime: true, appDlsym: appDlsym));
+
+    // The bundler lower-cases invariantly; a build running under a culture with other casing
+    // rules (Turkish: I is not the capital of i) must read the option the same way.
+    [Fact]
+    public void GlobalValue_IsReadTheSameUnderAnyBuildCulture() =>
+        Assert.Equal(["Dlsym=DISABLE"], Run("net10.0-tvos", useMonoRuntime: true, appDlsym: "DISABLE", culture: "tr_TR.UTF-8"));
+
+    // Anything else is a comma list of assemblies. The bundler takes the first entry that names an
+    // assembly, by its own reading of the name (no trimming, ordinal case), so the app's options
+    // stay ahead of the defaults: whatever they name keeps the app's choice, and an entry the
+    // bundler would not match (another case, a space after the comma) still leaves the default.
+    [Theory]
+    [InlineData("-Other.dll")]
+    [InlineData("+Other.dll,disable")]
+    [InlineData("01")]
+    [InlineData("-My Binding.dll")]
+    [InlineData("+Other.dll, -Swift.Runtime.dll,-swiftbindings.apple.dll")]
+    public void AppsOwnOptions_StayAheadOfTheDefaults(string appDlsym) =>
+        Assert.Equal(
+            [$"Dlsym={appDlsym}", "Dlsym=+Swift.Runtime.dll", "Dlsym=+SwiftBindings.Apple.dll", "Dlsym=+My Binding.dll", "Dlsym=+ConsumerApp.dll"],
+            Run("net10.0-tvos", useMonoRuntime: true, appDlsym: appDlsym));
 
     [Fact]
     public void LibraryProducer_IsLeftAlone() =>
@@ -78,9 +113,9 @@ public sealed class RuntimeTvosDlsymTargetsTests : IDisposable
     // Running in this order models a Rebuild, which parses bundler arguments during Clean.
     private const string RebuildTargets = "_ParseBundlerArguments;ResolveAssemblyReferences;_ComputeLinkerInputs";
 
-    private string[] Run(string tfm, bool useMonoRuntime, string appDlsym = "", string outputType = "Exe")
+    private string[] Run(string tfm, bool useMonoRuntime, string appDlsym = "", string outputType = "Exe", string? culture = null)
     {
-        RunMsbuild(WriteProject(tempDir, tfm, useMonoRuntime, appDlsym, outputType), RebuildTargets);
+        RunMsbuild(WriteProject(tempDir, tfm, useMonoRuntime, appDlsym, outputType), RebuildTargets, culture);
         return ReadOptions(tempDir);
     }
 
@@ -99,7 +134,10 @@ public sealed class RuntimeTvosDlsymTargetsTests : IDisposable
         string project = Path.Combine(directory, "dlsym.proj");
         File.WriteAllText(project, $"""
             <Project>
-              <PropertyGroup><TargetFramework>{tfm}</TargetFramework></PropertyGroup>
+              <PropertyGroup>
+                <TargetFramework>{tfm}</TargetFramework>
+                <TargetPlatformIdentifier>$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)'))</TargetPlatformIdentifier>
+              </PropertyGroup>
               <Import Project="{SecurityElement.Escape(target)}" />
               <PropertyGroup>
                 <OutputType>{outputType}</OutputType>
@@ -107,7 +145,7 @@ public sealed class RuntimeTvosDlsymTargetsTests : IDisposable
                 <UseMonoRuntime>{useMonoRuntime.ToString().ToLowerInvariant()}</UseMonoRuntime>
               </PropertyGroup>
               <Target Name="_ParseBundlerArguments">
-                {(appDlsym == "" ? "" : $"<ItemGroup><_BundlerDlsym Include=\"{appDlsym}\" /></ItemGroup>")}
+                {(appDlsym == "" ? "" : $"<ItemGroup><_BundlerDlsym Include=\"{SecurityElement.Escape(appDlsym)}\" /></ItemGroup>")}
               </Target>
               <Target Name="ResolveAssemblyReferences">
                 <ItemGroup>
@@ -126,10 +164,16 @@ public sealed class RuntimeTvosDlsymTargetsTests : IDisposable
         return project;
     }
 
-    private static void RunMsbuild(string project, string targets)
+    private static void RunMsbuild(string project, string targets, string? culture = null)
     {
         var info = new ProcessStartInfo("dotnet") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
-        foreach (string arg in new[] { "msbuild", project, "-nologo", "-v:quiet", $"-t:{targets}" })
+        if (culture != null)
+        {
+            info.Environment["LANG"] = culture;
+            info.Environment["LC_ALL"] = culture;
+            info.Environment["DOTNET_SYSTEM_GLOBALIZATION_INVARIANT"] = "false";
+        }
+        foreach (string arg in new[] { "msbuild", project, "-nologo", "-v:quiet", "-nodeReuse:false", $"-t:{targets}" })
             info.ArgumentList.Add(arg);
         using var process = Process.Start(info)!;
         var stdout = process.StandardOutput.ReadToEndAsync();
