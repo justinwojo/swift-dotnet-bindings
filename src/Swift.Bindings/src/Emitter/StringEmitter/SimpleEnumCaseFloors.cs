@@ -30,7 +30,7 @@ internal static class SimpleEnumCaseFloors
     /// <summary>
     /// The enum's cases whose effective floor (the case's own availability, an inferred one included,
     /// merged with the enum's and its enclosing types') is stricter than the enum's on some platform,
-    /// with that floor. @_spi cases are not emitted as C# constants and are left out.
+    /// with that floor. @_spi and unavailable cases are not emitted as C# constants and are left out.
     /// </summary>
     internal static List<(EnumCaseDecl Case, IReadOnlyList<AvailabilityAnnotation> Floor)> FlooredCases(EnumDecl enumDecl)
     {
@@ -38,7 +38,7 @@ internal static class SimpleEnumCaseFloors
         var result = new List<(EnumCaseDecl, IReadOnlyList<AvailabilityAnnotation>)>();
         foreach (var caseDecl in enumDecl.Cases)
         {
-            if (caseDecl.IsSpiProtected || caseDecl.AvailabilityAnnotations is not { Count: > 0 })
+            if (!caseDecl.IsNameable || caseDecl.AvailabilityAnnotations is not { Count: > 0 })
                 continue;
             var caseFloor = AvailabilityHelpers.MergeAvailabilityFromAncestors(caseDecl.AvailabilityAnnotations, enumDecl);
             if (caseFloor is not { Count: > 0 })

@@ -148,6 +148,9 @@ namespace BindingsGeneration
             // and/or holding static members. Emitting ISwiftObject + SafeHandle is wrong.
             if (enumDecl.IsNamespaceEnum)
             {
+                // Caseless as bound: any case it has is unavailable here and only reported.
+                RecordInterfaceOnlyUnavailableCases(enumDecl, caseNameMap: null, simpleEnum: false);
+
                 // A caseless enum that ALSO has no static members and no nested types is a pure
                 // uninhabited marker — a protocol associated-type placeholder or a phantom closure
                 // parameter type, not a namespace. The static-class projection below cannot appear as
@@ -325,6 +328,19 @@ namespace BindingsGeneration
             var emittedCaseConstructorNames = new HashSet<string>();
             foreach (var caseDecl in enumDecl.Cases)
             {
+                // A case unavailable on the binding's platform cannot be named or built: its factory
+                // (or its constant) and its reader are reported skipped, and the other cases bind.
+                if (caseDecl.IsUnavailable)
+                {
+                    var unavailableName = NameProvider.GetFinalMemberName(
+                        NameProvider.GetCaseName(caseDecl.Name, caseNameMap), propertyRenames);
+                    RecordUnavailableCaseSkipped(enumDecl, caseDecl, unavailableName,
+                        caseDecl.HasAssociatedValues ? BindingItemKind.Method : BindingItemKind.Property);
+                    if (caseDecl.HasAssociatedValues)
+                        RecordUnavailableCaseSkipped(enumDecl, caseDecl,
+                            $"TryGet{NameProvider.GetCaseName(caseDecl.Name, caseNameMap)}", BindingItemKind.Method);
+                    continue;
+                }
                 if (caseDecl.HasAssociatedValues)
                 {
                     // Each case factory is its own recovery leaf: a compile error inside one is
@@ -447,8 +463,11 @@ namespace BindingsGeneration
                 !enumDecl.Methods.Any(m => !m.IsConstructor && m.IsMutating) &&
                 !enumDecl.Properties.Any(p => !p.IsStatic && p.Accessors.Any(a => a is SetAccessorDecl));
 
+            RecordInterfaceOnlyUnavailableCases(enumDecl, caseNameMap, simpleEnum: false);
+
             // Handle simple cases via RawRepresentable if available, otherwise via enum-tag construction.
             // Enum element symbols from ABI JSON are often not exported callable functions.
+            RawValueInitializerFate? rawValueFate = null;
             if (simpleCases.Count > 0)
             {
                 if (enumDecl.IsRawRepresentable && wrapperPlaneDiscarded)
@@ -467,10 +486,16 @@ namespace BindingsGeneration
                     // wrapper it would hand back the WRONG case for any enum whose raw values are
                     // not 0..n-1 — a silent data bug in place of a loud missing symbol.
                     TombstoneRawRepresentableSurface(csWriter, enumDecl, simpleCases, propertyRenames, caseNameMap);
+                    rawValueFate = RawValueInitializerFate.Withheld(SkipReason.ModuleInternal, TombstonedRawValueSurfaceDetails, marked: true);
                 }
                 else if (enumDecl.IsRawRepresentable)
                 {
-                    EmitRawRepresentableSupport(csWriter, swiftWriter, enumDecl, simpleCases, moduleDecl, env.TypeDatabase, typeNameWithGenerics, pinvokeHelperContext, canCacheCases, propertyRenames, caseNameMap: caseNameMap, ctx: context.GetEmissionContext());
+                    var (bound, refusal) = EmitRawRepresentableSupport(csWriter, swiftWriter, enumDecl, simpleCases, moduleDecl, env.TypeDatabase, typeNameWithGenerics, pinvokeHelperContext, canCacheCases, propertyRenames, caseNameMap: caseNameMap, ctx: context.GetEmissionContext());
+                    rawValueFate = bound != null
+                        ? RawValueInitializerFate.Bound(GetRawValueHelperNames(enumDecl).From)
+                        : refusal != null
+                            ? RawValueInitializerFate.Withheld(SkipReason.UnsupportedSignature, refusal, marked: true)
+                            : null;
                 }
                 else
                 {
@@ -481,6 +506,10 @@ namespace BindingsGeneration
                     }
                 }
             }
+            else if (enumDecl.IsRawRepresentable)
+            {
+                rawValueFate = RawValueInitializerFate.NoAvailableCase;
+            }
 
             // Emit CaseTag enum and Tag property for enums with any cases
             if (enumDecl.Cases.Any())
@@ -489,8 +518,9 @@ namespace BindingsGeneration
                 EmitTagProperty(csWriter, enumDecl, typeNameWithGenerics, tagPropertyName, env.TypeDatabase.GetLibraryPath(moduleDecl.Name));
             }
 
-            // Emit TryGet methods for cases with associated values
-            foreach (var caseDecl in enumDecl.Cases.Where(c => c.HasAssociatedValues))
+            // Emit TryGet methods for cases with associated values (an unavailable case's reader was
+            // reported skipped with its factory above)
+            foreach (var caseDecl in enumDecl.Cases.Where(c => c.HasAssociatedValues && !c.IsUnavailable))
             {
                 // Same leaf discipline as the case factories above: a reader that fails to
                 // compile withdraws only itself.
@@ -606,9 +636,9 @@ namespace BindingsGeneration
                 propertyNames.Add("CaseTag");
                 propertyNames.Add(tagPropertyName);
             }
-            foreach (var caseDecl in enumDecl.Cases.Where(c => c.HasAssociatedValues))
+            foreach (var caseDecl in enumDecl.Cases.Where(c => c.HasAssociatedValues && !c.IsUnavailable))
                 propertyNames.Add($"TryGet{NameProvider.GetCaseName(caseDecl.Name, caseNameMap)}");
-            foreach (var caseDecl in enumDecl.Cases.Where(c => !c.HasAssociatedValues))
+            foreach (var caseDecl in enumDecl.Cases.Where(c => !c.HasAssociatedValues && !c.IsUnavailable))
                 propertyNames.Add(NameProvider.GetFinalMemberName(
                     NameProvider.GetCaseName(caseDecl.Name, caseNameMap), propertyRenames));
 
@@ -648,9 +678,9 @@ namespace BindingsGeneration
                 enumEqualityWriter.WriteSwiftEquatableImplementation();
             }
 
-            // Record enum constructors as emitted (case constructors handle initialization)
-            foreach (var methodDecl in enumDecl.Methods.Where(m => m.IsConstructor))
-                ReportCollector.RecordMemberEmitted(methodDecl);
+            // The enum's own initializers: only the RawRepresentable one is bound (as FromRawValue); the
+            // rest are reported skipped rather than claimed.
+            RecordEnumInitializers(csWriter, enumDecl, rawValueFate, simpleEnum: false);
 
             ToStringHelper.EmitToStringIfDescriptionExists(csWriter, enumDecl, propertyRenames, enumPropertyRenames);
 
@@ -724,6 +754,10 @@ namespace BindingsGeneration
         /// cannot be used as a type argument. The gate stays disjoint from namespace facades
         /// (which carry nested types) and static-member holders (which carry static members).
         /// </summary>
+        /// <summary>A caseless enum with a raw type lists no case only because every case is unavailable here.</summary>
+        private static RawValueInitializerFate? CaselessRawValueFate(EnumDecl enumDecl) =>
+            enumDecl.IsRawRepresentable ? RawValueInitializerFate.NoAvailableCase : null;
+
         private static bool IsUninhabitedValueEnum(EnumDecl enumDecl) =>
             enumDecl.Cases.Count == 0
             && !enumDecl.Properties.Any(p => p.IsStatic)
@@ -748,6 +782,9 @@ namespace BindingsGeneration
                 csWriter.WriteLine("[global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]");
             csWriter.WriteLine($"public enum {enumName}");
             csWriter.WriteLine("{");
+            csWriter.Indent++;
+            RecordEnumInitializers(csWriter, enumDecl, CaselessRawValueFate(enumDecl), simpleEnum: true);
+            csWriter.Indent--;
             csWriter.WriteLine("}");
             csWriter.WriteLine();
         }
@@ -827,6 +864,9 @@ namespace BindingsGeneration
 
             // Subscripts: static subscripts are already skipped by EmitSubscripts (not valid C# indexers),
             // and instance subscripts are invalid in a static class. Nothing to emit.
+
+            // An enum's initializers have no constructor path; each is reported skipped.
+            RecordEnumInitializers(csWriter, enumDecl, CaselessRawValueFate(enumDecl), simpleEnum: false);
 
             // Emit nested types and static methods
             var emissionCtx2 = context.GetEmissionContext();

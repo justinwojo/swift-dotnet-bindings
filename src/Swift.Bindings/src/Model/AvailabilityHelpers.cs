@@ -129,6 +129,50 @@ public static class AvailabilityHelpers
     }
 
     /// <summary>
+    /// Why a declaration with <paramref name="annotations"/> is unavailable to code built for
+    /// <paramref name="platform"/>, or null when it is available there. Swift refuses to name such a
+    /// declaration outside a context unavailable the same way, so a wrapper compiled for the platform
+    /// cannot reference it. Unavailable means <c>@available(*, unavailable)</c>, or
+    /// <c>@available(P, unavailable)</c> for the platform itself; Mac Catalyst also takes an iOS
+    /// unavailability unless it carries a record of its own, as Swift does. An obsoleted version is
+    /// not read here: whether it applies depends on the deployment target, not the platform.
+    /// </summary>
+    public static string? DescribeUnavailability(IReadOnlyList<AvailabilityAnnotation>? annotations, ApplePlatform platform)
+    {
+        if (annotations is not { Count: > 0 })
+            return null;
+
+        foreach (var ann in annotations)
+        {
+            if (ann.Platform == null && ann.IsUnconditionallyUnavailable)
+                return "is unavailable (@available(*, unavailable))" + RenamedSuffix(ann);
+        }
+
+        var platformName = OsSymbolFloorContext.AvailabilityPlatformOf(platform);
+        if (platformName == null)
+            return null;
+        foreach (var ann in annotations)
+        {
+            if (ann.IsUnconditionallyUnavailable && string.Equals(ann.Platform, platformName, StringComparison.Ordinal))
+                return $"is unavailable on {platformName} (@available({platformName}, unavailable))" + RenamedSuffix(ann);
+        }
+
+        if (platform == ApplePlatform.MacCatalyst
+            && !annotations.Any(a => string.Equals(a.Platform, "macCatalyst", StringComparison.Ordinal)))
+        {
+            foreach (var ann in annotations)
+            {
+                if (ann.IsUnconditionallyUnavailable && string.Equals(ann.Platform, "iOS", StringComparison.Ordinal))
+                    return "is unavailable on iOS (@available(iOS, unavailable)), which Mac Catalyst inherits" + RenamedSuffix(ann);
+            }
+        }
+        return null;
+
+        static string RenamedSuffix(AvailabilityAnnotation ann)
+            => string.IsNullOrEmpty(ann.Renamed) ? string.Empty : $", renamed to '{ann.Renamed}'";
+    }
+
+    /// <summary>
     /// Component-wise numeric comparison of dotted OS-version strings: "13.0" &lt; "26.0" and
     /// "9.0" &lt; "10.0" (not lexicographic). Missing components are treated as 0 so "13" == "13.0".
     /// Returns &gt;0 when <paramref name="left"/> is newer, &lt;0 when older, 0 when equal. Single

@@ -16,6 +16,12 @@ namespace BindingsGeneration
         /// each dropped member, instead of emitting <c>FromRawValue</c> plus one case accessor per
         /// case against wrapper symbols the discarded Swift plane never defines.
         /// </summary>
+        private const string TombstonedRawValueSurfaceDetails =
+            "module-internal raw-representable enum: the wrapper module cannot name its qualified "
+            + "path, so the init(rawValue:) and case-by-index @_cdecl wrappers this surface calls "
+            + "are never emitted, and the ABI JSON carries no real raw values to construct the "
+            + "cases from instead.";
+
         private void TombstoneRawRepresentableSurface(
             CSharpWriter csWriter,
             EnumDecl enumDecl,
@@ -23,11 +29,7 @@ namespace BindingsGeneration
             Dictionary<string, string>? propertyRenames,
             Dictionary<string, string>? caseNameMap)
         {
-            const string details =
-                "module-internal raw-representable enum: the wrapper module cannot name its qualified "
-                + "path, so the init(rawValue:) and case-by-index @_cdecl wrappers this surface calls "
-                + "are never emitted, and the ABI JSON carries no real raw values to construct the "
-                + "cases from instead.";
+            const string details = TombstonedRawValueSurfaceDetails;
 
             _logger.LogInformation(
                 "Skipping the RawRepresentable surface of enum '{Enum}' — the enum (or a type enclosing it) is module-internal, so its Swift wrapper plane is discarded and every FromRawValue / case accessor would reference an undefined wrapper symbol.",
@@ -52,10 +54,47 @@ namespace BindingsGeneration
         }
 
         /// <summary>
+        /// The enum's RawRepresentable witness <c>init(rawValue:)</c>, the initializer FromRawValue binds
+        /// (and a simple enum's C# conversions stand in for), or null when the enum declares none the
+        /// binding can name as the witness.
+        /// <para>The one labeled rawValue: and taking the raw type by value, which the wrappers call and
+        /// whose symbol and floor FromRawValue binds, ahead of another overload the enum declares
+        /// (init(rawValue:) on another type or inout, or an unlabeled init(_ rawValue:)). Only a
+        /// synchronous, non-throwing initializer with no generic parameters of its own has the
+        /// convention the raw-value P/Invokes declare (no async context, error register or extra
+        /// metadata arguments), so an async, throwing or generic overload never takes its place.
+        /// Generics the initializer inherits from an enclosing generic type are the enum's own context,
+        /// which the metadata wrapper supplies. An initializer async only by isolation has a
+        /// synchronous symbol and stays.</para>
+        /// <para>A labeled by-value initializer whose type is not a spelling of the raw type (a typealias
+        /// NamesRawType does not know) is the witness only when it is the only one: with two, nothing
+        /// says which the RawRepresentable witness is. An unlabeled or inout initializer is never the
+        /// witness.</para>
+        /// </summary>
+        internal static MethodDecl? FindRawValueInitializer(EnumDecl enumDecl)
+        {
+            if (!enumDecl.IsRawRepresentable || enumDecl.RawValueTypeName is not { } rawTypeName)
+                return null;
+            var rawValueInitializers = enumDecl.Methods.Where(m =>
+                m.IsConstructor &&
+                m.Name == "init" &&
+                m.CSSignature.Count == 2 && // Return type + rawValue parameter
+                m.CSSignature.Any(a => a.Name == "rawValue" || a.PrivateName == "rawValue") &&
+                (!m.IsAsync || m.IsAsyncByIsolation) &&
+                !m.Throws &&
+                !WrapperValidation.HasMethodOwnGenericParameters(m)).ToList();
+            var labeledByValue = rawValueInitializers.Where(m => IsLabeledByValue(m.CSSignature[1])).ToList();
+            return labeledByValue.FirstOrDefault(m => NamesRawType(m.CSSignature[1].SwiftTypeSpec, rawTypeName))
+                ?? (labeledByValue.Count == 1 ? labeledByValue[0] : null);
+        }
+
+        /// <summary>
         /// Emits RawRepresentable support for enums with simple cases.
         /// This includes a FromRawValue method and static properties for each case.
+        /// Returns the initializer FromRawValue binds (null when none was emitted) and, when FromRawValue
+        /// was refused, why (it is reported skipped with its own marker).
         /// </summary>
-        private void EmitRawRepresentableSupport(CSharpWriter csWriter, SwiftWriter swiftWriter, EnumDecl enumDecl, List<EnumCaseDecl> simpleCases, ModuleDecl moduleDecl, ITypeDatabase typeDatabase, string enumTypeName, PInvokeHelperContext? pinvokeHelperContext, bool canCacheCases = false, Dictionary<string, string>? propertyRenames = null, Dictionary<string, string>? caseNameMap = null, ModuleEmissionContext? ctx = null)
+        private (MethodDecl? Bound, string? Refusal) EmitRawRepresentableSupport(CSharpWriter csWriter, SwiftWriter swiftWriter, EnumDecl enumDecl, List<EnumCaseDecl> simpleCases, ModuleDecl moduleDecl, ITypeDatabase typeDatabase, string enumTypeName, PInvokeHelperContext? pinvokeHelperContext, bool canCacheCases = false, Dictionary<string, string>? propertyRenames = null, Dictionary<string, string>? caseNameMap = null, ModuleEmissionContext? ctx = null)
         {
             // Every route out of this method — FromRawValue and each case accessor — is backed by an
             // SBW_ @_cdecl wrapper written into swiftWriter, so the whole surface is unemittable the
@@ -98,31 +137,9 @@ namespace BindingsGeneration
                 _ => rawTypeName // Fall back to the Swift name
             };
 
-            // Find the init(rawValue:) constructor in the enum's methods: the one labeled rawValue: and
-            // taking the raw type by value, which the wrappers call and whose symbol and floor FromRawValue
-            // binds, ahead of another overload the enum declares (init(rawValue:) on another type or
-            // inout, or an unlabeled init(_ rawValue:)). Only a synchronous, non-throwing initializer with
-            // no generic parameters of its own has the convention the raw-value P/Invokes declare (no
-            // async context, error register or extra metadata arguments), so an async, throwing or
-            // generic overload never takes its place. Generics the initializer inherits from an
-            // enclosing generic type are the enum's own context, which the metadata wrapper supplies.
-            // An initializer async only by isolation has a synchronous symbol and stays.
-            var rawValueInitializers = enumDecl.Methods.Where(m =>
-                m.IsConstructor &&
-                m.Name == "init" &&
-                m.CSSignature.Count == 2 && // Return type + rawValue parameter
-                m.CSSignature.Any(a => a.Name == "rawValue" || a.PrivateName == "rawValue") &&
-                (!m.IsAsync || m.IsAsyncByIsolation) &&
-                !m.Throws &&
-                !WrapperValidation.HasMethodOwnGenericParameters(m)).ToList();
-            // A labeled by-value initializer whose type is not a spelling of the raw type (a typealias
-            // NamesRawType does not know) is bound only when it is the only one: with two, nothing says
-            // which the RawRepresentable witness is. An unlabeled or inout initializer is never the
-            // witness and never bound; an enum offering only those emits no simple cases.
-            var labeledByValue = rawValueInitializers.Where(m => IsLabeledByValue(m.CSSignature[1])).ToList();
-            var initRawValueMethod =
-                labeledByValue.FirstOrDefault(m => NamesRawType(m.CSSignature[1].SwiftTypeSpec, rawTypeName))
-                ?? (labeledByValue.Count == 1 ? labeledByValue[0] : null);
+            // The init(rawValue:) the wrappers call and FromRawValue binds (FindRawValueInitializer). An
+            // enum offering only an unlabeled or inout one emits no simple cases.
+            var initRawValueMethod = FindRawValueInitializer(enumDecl);
             if (initRawValueMethod == null)
             {
                 _logger.LogWarning($"Enum '{enumTypeName}' is RawRepresentable but init(rawValue:) constructor not found. Skipping simple case emission.");
@@ -130,7 +147,7 @@ namespace BindingsGeneration
                 {
                     _logger.LogWarning($"Skipping enum case '{enumTypeName}.{caseDecl.Name}' - init(rawValue:) constructor not found.");
                 }
-                return;
+                return (null, null);
             }
 
             // An enum nested in a generic type has no top-level Swift spelling, so its wrappers take
@@ -650,6 +667,8 @@ namespace BindingsGeneration
                 }
                 EmitSimpleCaseFromTag(csWriter, enumDecl, caseDecl, enumTypeName, canCacheCases, propertyRenames, caseNameMap);
             }
+
+            return (directFromRawValueRefusal == null ? initRawValueMethod : null, directFromRawValueRefusal);
         }
 
         /// <summary>

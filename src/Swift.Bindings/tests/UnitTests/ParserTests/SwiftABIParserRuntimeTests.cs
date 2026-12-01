@@ -486,6 +486,91 @@ public class SwiftABIParserRuntimeTests
     /// Builds an ABI subscript node with an all-public <c>(Int) -&gt; Int</c> signature:
     /// child[0] is the return type, child[1] is the single index parameter.
     /// </summary>
+    /// <summary>
+    /// A case retired with <c>@available(*, unavailable)</c>, or withheld on the binding's platform,
+    /// cannot be named by any wrapper, so the parse records it unavailable for the platform being
+    /// bound: Mac Catalyst inherits an iOS withholding, macOS does not. A case only introduced
+    /// later stays nameable (its floor guards it instead). The compiler lists no unavailable case
+    /// with a payload in the ABI at all, so those are recorded from the interface's case facts,
+    /// only so the binding can report what it leaves out.
+    /// </summary>
+    [Theory]
+    [InlineData(ApplePlatform.iOS, true)]
+    [InlineData(ApplePlatform.MacCatalyst, true)]
+    [InlineData(ApplePlatform.macOS, false)]
+    public void ParseModule_EnumCaseUnavailability_IsRecordedForTheTargetPlatform(ApplePlatform platform, bool desktopOnlyUnavailable)
+    {
+        Node Case(string name)
+        {
+            var returned = CreateNode(kind: "TypeNominal", name: "Signal");
+            returned.PrintedName = "TestModule.Signal";
+            var metatype = CreateNode(kind: "TypeNominal", name: "Signal.Type");
+            metatype.PrintedName = "TestModule.Signal.Type";
+            var function = CreateNode(kind: "TypeFunc", children: new[] { returned, metatype });
+            return CreateNode(kind: "Var", declKind: "EnumElement", name: name,
+                mangledName: $"$s10TestModule6SignalO{name.Length}{name}yA2CmF", children: new[] { function });
+        }
+        var enumNode = CreateNode(kind: "TypeDecl", declKind: "Enum", name: "Signal", mangledName: "$s10TestModule6SignalON",
+            children: new[] { Case("green"), Case("go"), Case("desktopOnly"), Case("later") });
+        var facts = SwiftInterfaceFacts.Empty with
+        {
+            AvailabilityAnnotations = new Dictionary<string, List<AvailabilityAnnotation>>
+            {
+                ["Signal.go"] = new() { new(null, null, null, null, false, true, null, "green") },
+                ["Signal.desktopOnly"] = new() { new("iOS", null, null, null, false, true, null, null) },
+                ["Signal.later"] = new() { new("iOS", "99.0", null, null, false, false, null, null) },
+                ["Signal.retired"] = new() { new(null, null, null, null, false, true, null, null) },
+                ["Signal.desktopEvent"] = new() { new("iOS", null, null, null, false, true, null, null) },
+                // A payload-free case a resilient enum's ABI omits, and a keyword-named payload case.
+                ["Signal.oldPlain"] = new() { new(null, null, null, null, false, true, null, null) },
+                ["Signal.class"] = new() { new(null, null, null, null, false, true, null, null) },
+                // Keys of the same shape that are not cases: a property, a nested type, a method.
+                ["Signal.shade"] = new() { new("iOS", null, null, null, false, true, null, null) },
+                ["Signal.Legacy"] = new() { new(null, null, null, null, false, true, null, null) },
+                ["Signal.reset()"] = new() { new(null, null, null, null, false, true, null, null) },
+                ["Other.gone"] = new() { new(null, null, null, null, false, true, null, null) },
+            },
+            // Payload cases the interface declares, keyed as written.
+            EnumCaseLabels = new Dictionary<string, List<string?>>
+            {
+                ["Signal.retired"] = new() { null },
+                ["Signal.desktopEvent"] = new() { "path" },
+                ["Signal.`class`"] = new() { null },
+                ["Signal.notInAbi"] = new() { null },
+                ["Other.retired"] = new() { null },
+            },
+            PublicMemberNames = new HashSet<string> { "Signal.shade" },
+            PublicTypeNames = new HashSet<string> { "Signal", "Signal.Legacy" },
+        };
+
+        AppleTypeSurfaceIndex.SetAmbientPlatform(platform);
+        try
+        {
+            using var fixture = CreateParserWithFacts(facts, enumNode);
+            var enumDecl = Assert.IsType<EnumDecl>(Assert.Single(fixture.Parser.ParseModule().ModuleDecl.Types));
+            var cases = enumDecl.Cases.ToDictionary(c => c.Name);
+
+            Assert.False(cases["green"].IsUnavailable);
+            Assert.False(cases["later"].IsUnavailable);
+            Assert.True(cases["go"].IsUnavailable);
+            Assert.Contains("renamed to 'green'", cases["go"].Unavailability);
+            Assert.Equal(desktopOnlyUnavailable, cases["desktopOnly"].IsUnavailable);
+            Assert.Equal(!desktopOnlyUnavailable, cases["desktopOnly"].IsNameable);
+            Assert.Equal(
+                desktopOnlyUnavailable
+                    ? new[] { "class:payload", "desktopEvent:payload", "oldPlain:none", "retired:payload" }
+                    : new[] { "class:payload", "oldPlain:none", "retired:payload" },
+                enumDecl.InterfaceOnlyUnavailableCases
+                    .Select(c => $"{c.Name}:{(c.HasPayload ? "payload" : "none")}")
+                    .OrderBy(n => n, StringComparer.Ordinal));
+            Assert.DoesNotContain(enumDecl.Cases, c => c.Name is "retired" or "desktopEvent" or "notInAbi");
+        }
+        finally
+        {
+            AppleTypeSurfaceIndex.ResetAmbientPlatform();
+        }
+    }
+
     private static Node BuildIntSubscriptNode(string[] declAttributes)
     {
         var returnTypeNode = CreateNode(kind: "TypeNominal", name: "Int", mangledName: "$sSi");

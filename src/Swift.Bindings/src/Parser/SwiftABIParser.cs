@@ -2177,6 +2177,7 @@ namespace BindingsGeneration
                 if (decl is EnumDecl enumDecl)
                 {
                     enumDecl.Cases.AddRange(childDecls.OfType<EnumCaseDecl>());
+                    RecordInterfaceOnlyUnavailableCases(enumDecl);
                 }
 
                 // Detect missing protocol requirements: count ABI JSON Function/Constructor/Var
@@ -2635,6 +2636,41 @@ namespace BindingsGeneration
         /// <param name="parentDecl">The parent declaration.</param>
         /// <param name="moduleDecl">The module declaration.</param>
         /// <returns>The enum case declaration.</returns>
+        /// <summary>The single-identifier members the interface's availability facts name, by type path.</summary>
+        private ILookup<string, string>? _annotatedMemberNamesByTypePath;
+
+        /// <summary>
+        /// Records the cases the module interface declares unavailable on the platform being bound and
+        /// the ABI does not list. The compiler gives a resilient enum no case it cannot name, and no
+        /// enum a payload case it cannot name, so the enum would otherwise lose such a case without a
+        /// trace. The interface's availability facts still key it (<c>Enum.case</c>, one key for each
+        /// case of a grouped declaration); a key that the interface's public members or nested types
+        /// also use is theirs, not a case's, and a name with a payload in the case-label facts is a
+        /// payload case. A case the ABI does list is parsed as a case (<see cref="EnumCaseDecl.Unavailability"/>).
+        /// </summary>
+        private void RecordInterfaceOnlyUnavailableCases(EnumDecl enumDecl)
+        {
+            _annotatedMemberNamesByTypePath ??= _facts.AvailabilityAnnotations.Keys
+                .Where(key => key.LastIndexOf('.') > 0 && key.IndexOf('(') < 0)
+                .ToLookup(key => key[..key.LastIndexOf('.')], key => key[(key.LastIndexOf('.') + 1)..], StringComparer.Ordinal);
+            var typePath = BuildTypeQualifiedPath(enumDecl);
+            // The member facts key a member by its type's Swift leaf name alone.
+            var memberKeyPrefix = typePath[(typePath.LastIndexOf('.') + 1)..];
+            var platform = AppleTypeSurfaceIndex.AmbientPlatform ?? ApplePlatform.iOS;
+            foreach (var name in _annotatedMemberNamesByTypePath[typePath])
+            {
+                if (enumDecl.Cases.Any(c => string.Equals(c.Name.Trim('`'), name, StringComparison.Ordinal))
+                    || _facts.PublicMemberNames.Contains($"{memberKeyPrefix}.{name}")
+                    || _facts.PublicTypeNames.Contains($"{typePath}.{name}"))
+                    continue;
+                if (AvailabilityHelpers.DescribeUnavailability(_facts.AvailabilityAnnotations[$"{typePath}.{name}"], platform) is not { } unavailability)
+                    continue;
+                var hasPayload = _facts.EnumCaseLabels.ContainsKey($"{typePath}.{name}")
+                    || _facts.EnumCaseLabels.ContainsKey($"{typePath}.`{name}`");
+                enumDecl.InterfaceOnlyUnavailableCases.Add(new InterfaceOnlyEnumCase(name, unavailability, hasPayload));
+            }
+        }
+
         private EnumCaseDecl CreateEnumCaseDecl(Node node, BaseDecl parentDecl, ModuleDecl moduleDecl)
         {
             // Strip Swift backtick escaping (e.g., `subscript` → subscript).
@@ -2937,6 +2973,11 @@ namespace BindingsGeneration
             {
                 ApplyMemberAvailability(enumCaseDecl, enumParentType, enumCaseDecl.Name);
                 ApplyMemberPosition(enumCaseDecl, enumParentType, enumCaseDecl.Name);
+                // A case unavailable to the platform being bound (retired with `@available(*,
+                // unavailable, renamed:)`, or withheld from it) cannot be named by its wrapper. The
+                // target platform is the generation's ambient one, recorded before any module is parsed.
+                enumCaseDecl.Unavailability = AvailabilityHelpers.DescribeUnavailability(
+                    enumCaseDecl.AvailabilityAnnotations, AppleTypeSurfaceIndex.AmbientPlatform ?? ApplePlatform.iOS);
             }
 
             return enumCaseDecl;

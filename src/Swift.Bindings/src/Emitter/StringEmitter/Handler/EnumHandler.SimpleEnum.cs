@@ -145,9 +145,9 @@ namespace BindingsGeneration
             // Emit the C# enum declaration
             XmlDocCommentEmitter.EmitDocComment(csWriter, enumDecl);
             // A case-identity enum that can hold a case the binding does not name (non-frozen, or with
-            // an @_spi case) says what such a case becomes here (SimpleEnumCrossing).
+            // an @_spi or unavailable case) says what such a case becomes here (SimpleEnumCrossing).
             bool carriesUnknownCases = SimpleEnumCrossing.GetCaseMap(enumDecl) is not null
-                && (!enumDecl.IsFrozen || enumDecl.Cases.Any(c => c.IsSpiProtected));
+                && (!enumDecl.IsFrozen || enumDecl.Cases.Any(c => !c.IsNameable));
             if (carriesUnknownCases && !enumDecl.CrossesAsCaseTag)
             {
                 csWriter.WriteLine("/// <remarks>");
@@ -191,10 +191,13 @@ namespace BindingsGeneration
             csWriter.WriteLine("{");
             csWriter.Indent++;
 
-            // Emit enum members (skip @_spi-protected cases)
+            // Emit enum members (skip @_spi-protected cases and cases unavailable on this platform;
+            // each still holds its constant slot)
             foreach (var caseDecl in enumDecl.Cases)
             {
-                if (caseDecl.IsSpiProtected)
+                if (caseDecl.IsUnavailable)
+                    RecordUnavailableCaseSkipped(enumDecl, caseDecl, NameProvider.GetCaseName(caseDecl.Name, caseNameMap), BindingItemKind.Property);
+                if (!caseDecl.IsNameable)
                     continue;
                 var casePascalName = NameProvider.GetCaseName(caseDecl.Name, caseNameMap);
 
@@ -210,6 +213,7 @@ namespace BindingsGeneration
                 AvailabilityAttributeEmitter.EmitAvailabilityAttributes(csWriter, caseDecl, parentDecl: enumDecl, emitObsolete: true);
                 csWriter.WriteLine($"{casePascalName} = {memberValue},");
             }
+            RecordInterfaceOnlyUnavailableCases(enumDecl, caseNameMap, simpleEnum: true);
 
             csWriter.Indent--;
             csWriter.WriteLine("}");
@@ -363,9 +367,23 @@ namespace BindingsGeneration
                     ReportCollector.RecordMemberSkipped(operatorDecl, SkipReason.UnsupportedType, $"Operator '{operatorDecl.Name}' is not supported on simple enum types.");
             }
 
-            // Record constructors as emitted
-            foreach (var methodDecl in enumDecl.Methods.Where(m => m.IsConstructor))
-                ReportCollector.RecordMemberEmitted(methodDecl);
+            // The enum's own initializers: the RawRepresentable one is stood in for by the C# enum's
+            // raw-value conversion where one is emitted (a cast for an @objc enum, whose value is its raw
+            // value; the FromRawValue helper above otherwise); a C# enum can carry no other, so the rest
+            // are reported skipped.
+            var rawValueConversionEmitted = enumDecl.IsStringRawValue
+                || (enumDecl.IsIntegralRawRepresentable && (enumDecl.IsObjC || rawValueHelpersAskSwift));
+            RecordEnumInitializers(csWriter, enumDecl,
+                rawValueConversionEmitted
+                    ? RawValueInitializerFate.Bound(GetRawValueHelperNames(enumDecl).From)
+                    : WrapperValidation.IsTypeOrEnclosingModuleInternal(enumDecl)
+                        ? RawValueInitializerFate.Withheld(SkipReason.ModuleInternal,
+                            "the enum's raw value is Swift's to report, and no wrapper entry point reaches a module-internal enum to ask it.",
+                            marked: false)
+                        : RawValueInitializerFate.Withheld(SkipReason.MissingHandler,
+                            "the enum's raw value is Swift's to report, and a main-actor enum gets no raw-value helpers (their wrapper would run the enum's members off the main actor).",
+                            marked: false),
+                simpleEnum: true);
 
             // Record synthesized protocol conformance members — C# enums handle
             // Hashable (GetHashCode), RawRepresentable (underlying value), CaseIterable
@@ -554,7 +572,7 @@ namespace BindingsGeneration
             // enum's floor (declared or inferred), which its signature names. The arms map constants
             // and reach no native code; a case floored above the enum is named under a CA1416
             // suppression, since naming it there runs nothing the OS may lack.
-            var casesFlooredAboveEnum = enumDecl.Cases.Any(c => !c.IsSpiProtected && c.AvailabilityAnnotations is { Count: > 0 });
+            var casesFlooredAboveEnum = enumDecl.Cases.Any(c => c.IsNameable && c.AvailabilityAnnotations is { Count: > 0 });
 
             // ToRawValue()
             EmitEnumFloorAttributes(csWriter, enumDecl);
@@ -569,7 +587,7 @@ namespace BindingsGeneration
             csWriter.Indent++;
             foreach (var caseDecl in enumDecl.Cases)
             {
-                if (caseDecl.IsSpiProtected) continue;
+                if (!caseDecl.IsNameable) continue;
                 var casePascalName = NameProvider.GetCaseName(caseDecl.Name, caseNameMap);
                 var rawValue = caseDecl.RawValue ?? caseDecl.Name;
                 csWriter.WriteLine($"{enumName}.{casePascalName} => \"{rawValue}\",");
@@ -595,7 +613,7 @@ namespace BindingsGeneration
             csWriter.Indent++;
             foreach (var caseDecl in enumDecl.Cases)
             {
-                if (caseDecl.IsSpiProtected) continue;
+                if (!caseDecl.IsNameable) continue;
                 var casePascalName = NameProvider.GetCaseName(caseDecl.Name, caseNameMap);
                 var rawValue = caseDecl.RawValue ?? caseDecl.Name;
                 csWriter.WriteLine($"\"{rawValue}\" => {enumName}.{casePascalName},");
@@ -1186,10 +1204,11 @@ namespace BindingsGeneration
             foreach (var caseDecl in enumDecl.Cases)
             {
                 var tag = enumDecl.GetCaseMarshalScalar(caseDecl);
-                // Skip @_spi-protected cases — inaccessible without @_spi import
-                if (caseDecl.IsSpiProtected)
+                // Skip @_spi-protected cases (inaccessible without @_spi import) and unavailable ones
+                // (Swift refuses to name them).
+                if (!caseDecl.IsNameable)
                 {
-                    swiftWriter.WriteLine($"case {tag}: Swift.fatalError(\"[SwiftBindings] Case at index \\({tag}) is @_spi protected\")");
+                    swiftWriter.WriteLine($"case {tag}: Swift.fatalError(\"[SwiftBindings] Case at index \\({tag}) {UnnameableCaseNote(caseDecl)}\")");
                     continue;
                 }
                 var caseName = NameProvider.EscapeSwiftKeyword(caseDecl.Name);
@@ -1234,15 +1253,16 @@ namespace BindingsGeneration
             swiftWriter.WriteLine($"switch {varName} {{");
             foreach (var caseDecl in enumDecl.Cases)
             {
-                // Skip @_spi-protected cases — inaccessible without @_spi import
-                if (caseDecl.IsSpiProtected)
+                // Skip @_spi-protected cases (inaccessible without @_spi import) and unavailable ones
+                // (Swift refuses to name them).
+                if (!caseDecl.IsNameable)
                     continue;
                 var tag = enumDecl.GetCaseMarshalScalar(caseDecl);
                 swiftWriter.WriteLine($"case .{NameProvider.EscapeSwiftKeyword(caseDecl.Name)}: return {tag}");
             }
             // A caller with a statement for a case the switch skips gets a default for it (the
-            // switch is not exhaustive without the @_spi cases).
-            if (unnamedCaseStatement != null && enumDecl.Cases.Any(c => c.IsSpiProtected))
+            // switch is not exhaustive without the @_spi or unavailable cases).
+            if (unnamedCaseStatement != null && enumDecl.Cases.Any(c => !c.IsNameable))
             {
                 swiftWriter.WriteLine($"default: {unnamedCaseStatement}");
             }
@@ -2475,8 +2495,8 @@ namespace BindingsGeneration
         private static string EnumParamConversionArm(EnumDecl enumDecl, EnumCaseDecl caseDecl)
         {
             var tag = enumDecl.GetCaseMarshalScalar(caseDecl);
-            if (caseDecl.IsSpiProtected)
-                return $"    case {tag}: Swift.fatalError(\"[SwiftBindings] Case at index \\({tag}) is @_spi protected\")";
+            if (!caseDecl.IsNameable)
+                return $"    case {tag}: Swift.fatalError(\"[SwiftBindings] Case at index \\({tag}) {UnnameableCaseNote(caseDecl)}\")";
             var caseName = NameProvider.EscapeSwiftKeyword(caseDecl.Name);
             var caseAvailability = GetTighterCaseAvailability(caseDecl, enumDecl);
             if (caseAvailability.Count == 0)

@@ -40,6 +40,27 @@ namespace BindingsGeneration
         public bool IsSpiProtected { get; set; } = false;
 
         /// <summary>
+        /// Why the case is unavailable on the platform the binding is generated for
+        /// (<see cref="AvailabilityHelpers.DescribeUnavailability"/>), or null when it is available
+        /// there. A case retired with <c>@available(*, unavailable, renamed:)</c> or withheld with
+        /// <c>@available(iOS, unavailable)</c> stays in <see cref="EnumDecl.Cases"/>: it still holds
+        /// its constant slot and its share of the enum's layout. But Swift refuses to name it outside an
+        /// unavailable context, so the binding names it nowhere and reports it skipped. A value of it
+        /// that still reaches the binding crosses as a case the binding does not know.
+        /// </summary>
+        public string? Unavailability { get; set; }
+
+        /// <summary>Whether the case is unavailable on the binding's platform (<see cref="Unavailability"/>).</summary>
+        public bool IsUnavailable => Unavailability != null;
+
+        /// <summary>
+        /// Whether a wrapper can name this case: neither <c>@_spi</c> (invisible to the wrapper's plain
+        /// import) nor unavailable on the binding's platform. Every table that names cases in Swift,
+        /// and every C# member that stands for one, covers only these.
+        /// </summary>
+        public bool IsNameable => !IsSpiProtected && !IsUnavailable;
+
+        /// <summary>
         /// The explicit raw value for this enum case, extracted from .swiftinterface and
         /// stored verbatim as a string: the unquoted content for a String-raw-value enum
         /// (<c>case x = "foo"</c>), or the base-10 spelling for an integer-raw-value enum
@@ -85,6 +106,17 @@ namespace BindingsGeneration
     }
 
     /// <summary>
+    /// A case the module interface declares but the ABI does not list, because it is unavailable on
+    /// the platform being bound (see <see cref="EnumDecl.InterfaceOnlyUnavailableCases"/>).
+    /// </summary>
+    /// <param name="Name">The Swift case name.</param>
+    /// <param name="Unavailability">How it is unavailable, as <see cref="EnumCaseDecl.Unavailability"/> words it.</param>
+    /// <param name="HasPayload">The interface gives it a payload. Only the first case of a grouped
+    /// declaration (<c>case a(Int), b(Int)</c>) has its payload in the interface's facts, so a later
+    /// one reads as payload-free.</param>
+    public sealed record InterfaceOnlyEnumCase(string Name, string Unavailability, bool HasPayload);
+
+    /// <summary>
     /// Represents an enum declaration.
     /// </summary>
     public sealed record EnumDecl : TypeDecl
@@ -93,6 +125,14 @@ namespace BindingsGeneration
         /// The enum cases (elements) declared in this enum.
         /// </summary>
         public List<EnumCaseDecl> Cases { get; set; } = new();
+
+        /// <summary>
+        /// Cases the module interface declares unavailable on the platform being bound that the ABI
+        /// does not list (any such case of a resilient enum; a payload case of any enum), so they are
+        /// not in <see cref="Cases"/>. They are kept here only so the binding reports the case it leaves
+        /// out instead of losing it silently. Nothing about the enum's shape is read from them.
+        /// </summary>
+        public List<InterfaceOnlyEnumCase> InterfaceOnlyUnavailableCases { get; set; } = new();
 
         /// <summary>
         /// Whether this enum has any cases with associated values.

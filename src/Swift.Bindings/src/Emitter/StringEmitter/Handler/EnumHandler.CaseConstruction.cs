@@ -38,6 +38,133 @@ namespace BindingsGeneration
         }
 
         /// <summary>
+        /// Records the skip of a member that would stand for a case unavailable on the binding's
+        /// platform (<see cref="EnumCaseDecl.Unavailability"/>): the case's constant, factory or
+        /// reader. Reported as <see cref="SkipReason.ModuleInternal"/>, the reason every other
+        /// unavailable member reports (an unavailable declaration is not usable public surface), with
+        /// the availability form and any rename in the detail.
+        /// </summary>
+        internal static void RecordUnavailableCaseSkipped(EnumDecl enumDecl, EnumCaseDecl caseDecl, string memberName, BindingItemKind kind)
+            => RecordUnavailableCaseSkipped(enumDecl, caseDecl.Name, caseDecl.Unavailability, memberName, kind);
+
+        private static void RecordUnavailableCaseSkipped(EnumDecl enumDecl, string caseName, string? unavailability, string memberName, BindingItemKind kind)
+        {
+            ReportCollector.RecordMemberSkipped(kind, memberName, enumDecl, SkipReason.ModuleInternal,
+                $"Swift case '{caseName}' {unavailability}; Swift refuses to name it, so the binding leaves it out and keeps the enum's other cases.");
+        }
+
+        /// <summary>
+        /// Reports the members each case the ABI omits as unavailable
+        /// (<see cref="EnumDecl.InterfaceOnlyUnavailableCases"/>) would have had: a payload case's
+        /// factory and reader, a payload-free case's constant. An enum bound as a C# enum has only
+        /// constants.
+        /// </summary>
+        private static void RecordInterfaceOnlyUnavailableCases(EnumDecl enumDecl, Dictionary<string, string>? caseNameMap, bool simpleEnum)
+        {
+            foreach (var omitted in enumDecl.InterfaceOnlyUnavailableCases)
+            {
+                var caseName = NameProvider.GetCaseName(omitted.Name, caseNameMap);
+                if (simpleEnum || !omitted.HasPayload)
+                {
+                    RecordUnavailableCaseSkipped(enumDecl, omitted.Name, omitted.Unavailability, caseName, BindingItemKind.Property);
+                    continue;
+                }
+                RecordUnavailableCaseSkipped(enumDecl, omitted.Name, omitted.Unavailability, caseName, BindingItemKind.Method);
+                RecordUnavailableCaseSkipped(enumDecl, omitted.Name, omitted.Unavailability, $"TryGet{caseName}", BindingItemKind.Method);
+            }
+        }
+
+        /// <summary>
+        /// How an enum's RawRepresentable <c>init(rawValue:)</c> reached C#: through the raw-value
+        /// conversion named <paramref name="BoundAs"/>, or not at all because that conversion was
+        /// withheld for <paramref name="Reason"/> (<paramref name="Details"/>);
+        /// <paramref name="Marked"/> says the withheld conversion already left its own marker.
+        /// </summary>
+        internal sealed record RawValueInitializerFate(string? BoundAs, SkipReason Reason = SkipReason.UnsupportedSignature, string? Details = null, bool Marked = false)
+        {
+            public static RawValueInitializerFate Bound(string name) => new(name);
+            public static RawValueInitializerFate Withheld(SkipReason reason, string details, bool marked) => new(null, reason, details, marked);
+
+            /// <summary>No payload-free case of the enum is available here, so no raw-value conversion is emitted.</summary>
+            public static RawValueInitializerFate NoAvailableCase { get; } = Withheld(SkipReason.ModuleInternal,
+                "every payload-free case of the enum is unavailable on this platform, so no raw value converts to a case the binding can name.",
+                marked: false);
+        }
+
+        /// <summary>
+        /// Records what became of each of the enum's own initializers, so the report claims only what
+        /// a consumer can call. The RawRepresentable <c>init(rawValue:)</c> (<see cref="FindRawValueInitializer"/>)
+        /// is covered by the enum's raw-value conversion when <paramref name="rawValueFate"/> says one
+        /// was emitted (FromRawValue for an enum bound as a class; a C# enum's own conversions), and is
+        /// reported withheld with it otherwise. No other initializer of an enum is bound: the
+        /// constructor path serves struct and class parents only, and a C# <c>enum</c> cannot declare a
+        /// constructor (its extension class carries methods, not initializers). Each is reported
+        /// skipped and leaves a marker in the enum's binding.
+        /// </summary>
+        private static void RecordEnumInitializers(CSharpWriter csWriter, EnumDecl enumDecl,
+            RawValueInitializerFate? rawValueFate, bool simpleEnum)
+        {
+            var rawValueInitializer = FindRawValueInitializer(enumDecl);
+            foreach (var init in enumDecl.Methods.Where(m => m.IsConstructor))
+            {
+                var swiftName = SwiftInitializerName(init);
+                if (ReferenceEquals(init, rawValueInitializer) && rawValueFate != null)
+                {
+                    if (rawValueFate.BoundAs is { } boundAs)
+                    {
+                        if (simpleEnum)
+                            ReportCollector.RecordMemberSynthesized(init);
+                        else
+                            ReportCollector.RecordMemberWrapped(
+                                BindingItemKind.Method, init.Name, init.MangledName, enumDecl, "RawValueFactory",
+                                "RawRepresentable initializer bound as the enum's raw-value factory.",
+                                emittedName: boundAs);
+                        continue;
+                    }
+                    var withheld = $"Swift initializer '{swiftName}' reaches C# only through the enum's raw-value conversion, which is withheld: {rawValueFate.Details}";
+                    ReportCollector.RecordMemberSkipped(init, rawValueFate.Reason, withheld);
+                    if (!rawValueFate.Marked)
+                        UnsupportedCommentEmitter.EmitMemberSkipped(
+                            csWriter, swiftName, BindingItemKind.Method, rawValueFate.Reason, withheld, containingDecl: enumDecl);
+                    continue;
+                }
+                if (init.IsModuleInternal || init.IsSpiProtected)
+                {
+                    ReportCollector.RecordMemberSkipped(init, SkipReason.ModuleInternal,
+                        init.IsSpiProtected ? "@_spi initializer suppressed from bindings." : "Internal initializer suppressed from bindings.");
+                    continue;
+                }
+
+                var details = simpleEnum
+                    ? $"Swift initializer '{swiftName}' is not bound: the enum is bound as a C# enum, which cannot declare a constructor, and its extension class carries no initializers."
+                    : $"Swift initializer '{swiftName}' is not bound: the constructor path serves struct and class parents, not an enum.";
+                ReportCollector.RecordMemberSkipped(init, SkipReason.MissingHandler, details);
+                UnsupportedCommentEmitter.EmitMemberSkipped(
+                    csWriter, swiftName, BindingItemKind.Method, SkipReason.MissingHandler, details, containingDecl: enumDecl);
+            }
+        }
+
+        /// <summary>The Swift name of an initializer as it is written at a call: <c>init(rawValue:)</c>, <c>init?(_:)</c>.</summary>
+        internal static string SwiftInitializerName(MethodDecl init)
+        {
+            var labels = init.CSSignature.Skip(1)
+                .Select(a => a.OriginalSwiftName is { Length: > 0 } original
+                    ? $"{original}:"
+                    // The parser names an unlabeled parameter argN and records no Swift label.
+                    : string.IsNullOrEmpty(a.Name) || a.Name == "_" || SwiftBuilder.IsAutoGeneratedArgName(a.Name)
+                        ? "_:"
+                        : $"{a.Name}:");
+            return $"init{(init.IsFailable ? "?" : "")}({string.Concat(labels)})";
+        }
+
+        /// <summary>
+        /// What a Swift trap arm says of a case index the wrapper cannot name
+        /// (<see cref="EnumCaseDecl.IsNameable"/>).
+        /// </summary>
+        private static string UnnameableCaseNote(EnumCaseDecl caseDecl)
+            => caseDecl.IsSpiProtected ? "is @_spi protected" : "names a case unavailable on this platform";
+
+        /// <summary>
         /// True when an associated value, or an element of a tuple payload, is a collection Swift
         /// bridges to Objective-C that the C# side cannot bridge to match
         /// (<see cref="ObjCContainerBridgeAgreement"/>). <paramref name="detail"/> then says why.

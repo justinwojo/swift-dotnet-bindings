@@ -30,8 +30,10 @@ namespace BindingsGeneration
             csWriter.WriteLine("{");
             csWriter.Indent++;
 
-            // Emit payload cases first (in declaration order)
-            foreach (var caseDecl in enumDecl.PayloadCases)
+            // Emit payload cases first (in declaration order). A case unavailable on the binding's
+            // platform gets no member: no value of it can be built or read here, and its tag stays an
+            // unnamed value.
+            foreach (var caseDecl in enumDecl.PayloadCases.Where(c => !c.IsUnavailable))
             {
                 var capitalizedName = NameProvider.GetCaseName(caseDecl.Name, caseNameMap);
                 var tag = enumDecl.GetCaseId(caseDecl);
@@ -39,7 +41,7 @@ namespace BindingsGeneration
             }
 
             // Then emit no-payload cases
-            foreach (var caseDecl in enumDecl.NoPayloadCases)
+            foreach (var caseDecl in enumDecl.NoPayloadCases.Where(c => !c.IsUnavailable))
             {
                 var capitalizedName = NameProvider.GetCaseName(caseDecl.Name, caseNameMap);
                 var tag = enumDecl.GetCaseId(caseDecl);
@@ -108,22 +110,25 @@ namespace BindingsGeneration
         /// <summary>
         /// Emits the map between the managed identity of each case and the tag the running library
         /// gives it (<c>Swift.Runtime.SwiftEnumCaseMap</c>), for an enum with
-        /// <see cref="EnumDecl.HasNameKeyedCaseIds"/>. Every case is in it, a case the binding does not
-        /// emit included, so a value of that case is read as no case the binding names rather than as
-        /// another one. The map is created on first use: cached cases are field initializers that may
-        /// come before it in the type, so a field would still be null when they read it.
+        /// <see cref="EnumDecl.HasNameKeyedCaseIds"/>. Every case a value can hold is in it, a case the
+        /// binding does not emit included, so a value of that case is read as no case the binding names
+        /// rather than as another one. A case unavailable on this platform is left out: no value of it
+        /// can exist here, and it is named in no case table. The map is created on first use: cached
+        /// cases are field initializers that may come before it in the type, so a field would still be
+        /// null when they read it.
         /// </summary>
         private static void EmitCaseTagMap(CSharpWriter csWriter, EnumDecl enumDecl, string libraryPath)
         {
+            var cases = enumDecl.Cases.Where(c => !c.IsUnavailable).ToList();
             csWriter.WriteLine($"private static global::Swift.Runtime.SwiftEnumCaseMap? {CaseTagMapField}Value;");
             csWriter.WriteLine();
             csWriter.WriteLine("/// <summary>The tags the running library gives the cases, by case identity.</summary>");
             csWriter.WriteLine($"private static global::Swift.Runtime.SwiftEnumCaseMap {CaseTagMapField} => {CaseTagMapField}Value ??= new(");
             csWriter.Indent++;
             csWriter.WriteLine($"\"{libraryPath}\",");
-            csWriter.WriteLine($"new string[] {{ {string.Join(", ", enumDecl.Cases.Select(c => $"\"{EnumDecl.GetCaseTagSymbol(c)}\""))} }},");
-            csWriter.WriteLine($"new uint[] {{ {string.Join(", ", enumDecl.Cases.Select(c => $"{enumDecl.GetCaseId(c)}u"))} }},");
-            csWriter.WriteLine($"new uint[] {{ {string.Join(", ", enumDecl.Cases.Select(c => $"{enumDecl.GetCaseTag(c)}u"))} }});");
+            csWriter.WriteLine($"new string[] {{ {string.Join(", ", cases.Select(c => $"\"{EnumDecl.GetCaseTagSymbol(c)}\""))} }},");
+            csWriter.WriteLine($"new uint[] {{ {string.Join(", ", cases.Select(c => $"{enumDecl.GetCaseId(c)}u"))} }},");
+            csWriter.WriteLine($"new uint[] {{ {string.Join(", ", cases.Select(c => $"{enumDecl.GetCaseTag(c)}u"))} }});");
             csWriter.Indent--;
             csWriter.WriteLine();
         }

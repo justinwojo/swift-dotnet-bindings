@@ -125,15 +125,16 @@ internal static class SimpleEnumCrossing
     /// <summary>
     /// The case list a simple enum crossing by identity records (<see cref="TypeRecord.CrossingCases"/>):
     /// every case Swift can name from the wrapper, with its C# constant and the availability clause a
-    /// case floored above the enum needs. An <c>@_spi</c> case is left out (the wrapper cannot name
-    /// it), but still holds its constant slot (<see cref="SlotCount(EnumDecl)"/>).
+    /// case floored above the enum needs. An <c>@_spi</c> case, and one unavailable on the binding's
+    /// platform, is left out (the wrapper cannot name it, <see cref="EnumCaseDecl.IsNameable"/>), but
+    /// still holds its constant slot (<see cref="SlotCount(EnumDecl)"/>).
     /// </summary>
     public static IReadOnlyList<SimpleEnumCrossingCase> BuildCases(EnumDecl enumDecl)
     {
         var cases = new List<SimpleEnumCrossingCase>();
         foreach (var caseDecl in enumDecl.Cases)
         {
-            if (caseDecl.IsSpiProtected || caseDecl.HasAssociatedValues)
+            if (!caseDecl.IsNameable || caseDecl.HasAssociatedValues)
                 continue;
             var floor = EnumHandler.GetTighterCaseAvailability(caseDecl, enumDecl);
             cases.Add(new SimpleEnumCrossingCase(
@@ -408,8 +409,9 @@ internal static class SimpleEnumCrossing
         sb.Append("    switch value {\n");
         foreach (var c in cases)
             sb.Append($"    case .{NameProvider.EscapeSwiftKeyword(c.SwiftName)}: return {c.Value}\n");
-        // A frozen enum whose cases are all nameable is exhaustive; one with an @_spi case needs a
-        // plain default, and a non-frozen one the @unknown default library evolution asks for.
+        // A frozen enum whose cases are all nameable is exhaustive; one with an @_spi or unavailable
+        // case needs a plain default, and a non-frozen one the @unknown default library evolution asks
+        // for. (Swift may already count an unavailable case as covered and only warn on the default.)
         if (cases.Count < map.SlotCount)
             sb.Append("    default: return nil\n");
         else if (!map.IsFrozen)

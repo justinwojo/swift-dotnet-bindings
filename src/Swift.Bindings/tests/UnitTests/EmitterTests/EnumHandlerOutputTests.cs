@@ -7934,4 +7934,332 @@ public class EnumHandlerOutputTests
         typeDatabase.AddModuleDatabase(foundationModule);
         return typeDatabase;
     }
+
+    #region Unavailable cases and enum initializers
+
+    private static readonly AvailabilityAnnotation UnconditionallyUnavailable =
+        new(null, null, null, null, false, true, null, "green");
+
+    private static readonly AvailabilityAnnotation UnavailableOnIOS =
+        new("iOS", null, null, null, false, true, null, null);
+
+    private static EnumCaseDecl UnavailableCase(string name, AvailabilityAnnotation annotation, params TypeSpec[] payload)
+    {
+        var caseDecl = CreateCase(name);
+        caseDecl.AvailabilityAnnotations = new List<AvailabilityAnnotation> { annotation };
+        caseDecl.Unavailability = AvailabilityHelpers.DescribeUnavailability(caseDecl.AvailabilityAnnotations, ApplePlatform.iOS);
+        caseDecl.AssociatedValues.AddRange(payload);
+        return caseDecl;
+    }
+
+    /// <summary>
+    /// Swift refuses to name an unavailable case outside an unavailable context, so a wrapper that
+    /// switches over one or constructs one does not compile. A payload-free enum keeps its other
+    /// cases, leaves the unavailable ones out of the C# enum and every wrapper table, and reports
+    /// each as skipped.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Emit_SimpleEnumWithUnavailableCases_LeavesThemOutAndReportsThem(bool isFrozen)
+    {
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var enumDecl = CreateEnumDecl("Signal", moduleDecl, isFrozen);
+        enumDecl.Cases.Add(CreateCase("green"));
+        enumDecl.Cases.Add(UnavailableCase("go", UnconditionallyUnavailable));
+        enumDecl.Cases.Add(UnavailableCase("desktopOnly", UnavailableOnIOS));
+        enumDecl.Cases.Add(CreateCase("red"));
+
+        var (cs, swift, report) = EmitReported(enumDecl, CreateXCFrameworkTypeDatabase());
+
+        var values = SimpleEnumValues(cs, "Signal");
+        Assert.Equal(new[] { "Green", "Red" }, values.Keys.OrderBy(k => k, StringComparer.Ordinal));
+        if (isFrozen)
+        {
+            // The remaining cases keep the slot of their declaration order, so dropping a case never
+            // renumbers the ones after it.
+            Assert.Equal(0, values["Green"]);
+            Assert.Equal(3, values["Red"]);
+        }
+        Assert.DoesNotMatch(@"\.go\b", swift);
+        Assert.DoesNotMatch(@"\.desktopOnly\b", swift);
+
+        var map = SimpleEnumCrossing.GetCaseMap(enumDecl);
+        Assert.NotNull(map);
+        Assert.Equal(new[] { "green", "red" }, map!.Cases!.Select(c => c.SwiftName));
+        var definition = SimpleEnumCrossing.GetDefinition(map, "TestModule.Signal");
+        Assert.DoesNotMatch(@"\.go\b", definition);
+        Assert.DoesNotMatch(@"\.desktopOnly\b", definition);
+        // An index naming an unnameable case has no case to become.
+        Assert.Contains("default: return nil", definition);
+
+        Assert.Contains(report!.SkippedItems, i => i.Name == "Go" && i.Reason == SkipReason.ModuleInternal
+            && i.Details!.Contains("renamed to 'green'", StringComparison.Ordinal));
+        Assert.Contains(report.SkippedItems, i => i.Name == "DesktopOnly" && i.Reason == SkipReason.ModuleInternal
+            && i.Details!.Contains("iOS", StringComparison.Ordinal));
+        AssertEmittedCSharpParses(cs);
+    }
+
+    /// <summary>
+    /// An enum with payload cases loses only an unavailable case's factory, constant and reader,
+    /// each reported, and its CaseTag names only the cases a consumer can hold.
+    /// </summary>
+    [Fact]
+    public void Emit_PayloadEnumWithUnavailableCases_DropsOnlyTheirMembersAndReportsEach()
+    {
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var enumDecl = CreateEnumDecl("Event", moduleDecl, isFrozen: false);
+        var started = CreateCase("started");
+        started.AssociatedValues.Add(new NamedTypeSpec("Swift.Int"));
+        enumDecl.Cases.Add(started);
+        enumDecl.Cases.Add(UnavailableCase("begun", UnconditionallyUnavailable, new NamedTypeSpec("Swift.Int")));
+        enumDecl.Cases.Add(UnavailableCase("closed", UnavailableOnIOS));
+        enumDecl.Cases.Add(CreateCase("idle"));
+        // A payload case the ABI omits because it is unavailable: known only from the interface.
+        enumDecl.InterfaceOnlyUnavailableCases.Add(new InterfaceOnlyEnumCase("desktopOpened", "is unavailable on iOS (@available(iOS, unavailable))", HasPayload: true));
+        // A payload-free one a resilient enum's ABI omits: a constant, with no reader.
+        enumDecl.InterfaceOnlyUnavailableCases.Add(new InterfaceOnlyEnumCase("archived", "is unavailable (@available(*, unavailable))", HasPayload: false));
+
+        var (cs, swift, report) = EmitReported(enumDecl, CreateXCFrameworkTypeDatabase());
+
+        Assert.Contains("public static Event Started(", cs);
+        Assert.Contains("public bool TryGetStarted(", cs);
+        Assert.Matches(@"public static Event Idle\b", cs);
+        Assert.DoesNotMatch(@"\bBegun\b(?!.*Unsupported)", string.Join("\n", cs.Split('\n').Where(l => !l.TrimStart().StartsWith("//", StringComparison.Ordinal))));
+        Assert.DoesNotMatch(@"\bClosed\b", string.Join("\n", cs.Split('\n').Where(l => !l.TrimStart().StartsWith("//", StringComparison.Ordinal))));
+        Assert.DoesNotMatch(@"\.begun\b", swift);
+        Assert.DoesNotMatch(@"\.closed\b", swift);
+
+        Assert.Contains(report!.SkippedItems, i => i.Name == "Begun" && i.Kind == BindingItemKind.Method && i.Reason == SkipReason.ModuleInternal);
+        Assert.Contains(report.SkippedItems, i => i.Name == "TryGetBegun" && i.Reason == SkipReason.ModuleInternal);
+        Assert.Contains(report.SkippedItems, i => i.Name == "Closed" && i.Kind == BindingItemKind.Property && i.Reason == SkipReason.ModuleInternal);
+        Assert.Contains(report.SkippedItems, i => i.Name == "DesktopOpened" && i.Kind == BindingItemKind.Method && i.Reason == SkipReason.ModuleInternal);
+        Assert.Contains(report.SkippedItems, i => i.Name == "TryGetDesktopOpened" && i.Reason == SkipReason.ModuleInternal);
+        Assert.Contains(report.SkippedItems, i => i.Name == "Archived" && i.Kind == BindingItemKind.Property && i.Reason == SkipReason.ModuleInternal);
+        Assert.DoesNotContain(report.SkippedItems, i => i.Name == "TryGetArchived");
+        Assert.DoesNotContain("DesktopOpened", cs);
+        Assert.DoesNotContain("Archived", cs);
+        // The private map of the running library's case tags holds only cases a value can be.
+        var tagMap = MemberBody(cs, "_swiftCaseTagMap =>");
+        Assert.Contains("started", tagMap);
+        Assert.DoesNotContain("begun", tagMap);
+        Assert.DoesNotContain("closed", tagMap);
+        AssertEmittedCSharpParses(cs);
+    }
+
+    private static MethodDecl CreateEnumInitializer(EnumDecl enumDecl, ModuleDecl moduleDecl,
+        bool throws, bool failable, params (string Label, string SwiftType)[] parameters)
+    {
+        var signature = new List<ArgumentDecl>
+        {
+            new()
+            {
+                SwiftTypeSpec = new NamedTypeSpec($"TestModule.{enumDecl.Name}"),
+                Name = string.Empty,
+                PrivateName = string.Empty,
+                IsInOut = false,
+                IsGeneric = false,
+                ParentDecl = null,
+                ModuleDecl = moduleDecl
+            }
+        };
+        foreach (var (label, swiftType) in parameters)
+        {
+            signature.Add(new()
+            {
+                SwiftTypeSpec = new NamedTypeSpec(swiftType),
+                // As the parser writes it: an unlabeled parameter is named argN with no Swift label.
+                Name = label == "_" ? $"arg{signature.Count - 1}" : label,
+                OriginalSwiftName = label == "_" ? null : label,
+                PrivateName = label == "_" ? "value" : label,
+                IsInOut = false,
+                IsGeneric = false,
+                ParentDecl = null,
+                ModuleDecl = moduleDecl
+            });
+        }
+        return new MethodDecl
+        {
+            Name = "init",
+            MangledName = $"$s10TestModule{enumDecl.Name.Length}{enumDecl.Name}O{string.Concat(parameters.Select(p => p.Label))}cfC",
+            MethodType = MethodType.Static,
+            IsConstructor = true,
+            IsFailable = failable,
+            CSSignature = signature,
+            GenericParameters = new List<GenericArgumentDecl>(),
+            ParentDecl = enumDecl,
+            ModuleDecl = moduleDecl,
+            Throws = throws,
+            IsAsync = false,
+            IsSynthesizedAccessor = false
+        };
+    }
+
+    /// <summary>
+    /// An enum's initializers have no constructor path, so the report must not count them as bound:
+    /// each is reported skipped with an Unsupported marker in the binding, and no member is emitted
+    /// for it. The RawRepresentable initializer FromRawValue binds is the one reported wrapped.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Emit_PayloadEnumInitializers_AreReportedAsWhatTheBindingEmits(bool rawRepresentable)
+    {
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var enumDecl = CreateEnumDecl("Status", moduleDecl, isFrozen: false);
+        var count = CreateCase("count");
+        count.AssociatedValues.Add(new NamedTypeSpec("Swift.Int"));
+        enumDecl.Cases.Add(count);
+        enumDecl.Cases.Add(CreateCase("empty"));
+        if (rawRepresentable)
+        {
+            enumDecl.RawValueTypeName = "Int";
+            enumDecl.Methods.Add(CreateRawValueInitializer(enumDecl, moduleDecl));
+        }
+        enumDecl.Methods.Add(CreateEnumInitializer(enumDecl, moduleDecl, throws: false, failable: false, ("_", "Swift.Int")));
+        enumDecl.Methods.Add(CreateEnumInitializer(enumDecl, moduleDecl, throws: false, failable: true, ("code", "Swift.Int")));
+        enumDecl.Methods.Add(CreateEnumInitializer(enumDecl, moduleDecl, throws: true, failable: false, ("parsing", "Swift.Int")));
+        var hidden = CreateEnumInitializer(enumDecl, moduleDecl, throws: false, failable: false, ("hidden", "Swift.Int"));
+        hidden.IsModuleInternal = true;
+        enumDecl.Methods.Add(hidden);
+
+        var (cs, _, report) = EmitReported(enumDecl, CreateXCFrameworkTypeDatabase());
+
+        var skippedInits = report!.SkippedItems.Where(i => i.Kind == BindingItemKind.Method && i.Name.StartsWith("init", StringComparison.Ordinal)).ToList();
+        Assert.Equal(4, skippedInits.Count);
+        Assert.Equal(3, skippedInits.Count(i => i.Reason == SkipReason.MissingHandler));
+        Assert.Single(skippedInits, i => i.Reason == SkipReason.ModuleInternal);
+        foreach (var name in new[] { "init(_:)", "init?(code:)", "init(parsing:)" })
+            Assert.Contains($"// Unsupported: method 'Status.{name}'", cs);
+        Assert.DoesNotContain("init(hidden:)", cs);
+        // Nothing stands in for them: the enum's only constructors stay its private ones.
+        Assert.DoesNotMatch(@"public Status\(", cs);
+
+        if (rawRepresentable)
+        {
+            Assert.Contains(" FromRawValue(", cs);
+            Assert.Contains(report.WrappedItems, w => w.Name == "init" && w.EmittedName == "FromRawValue");
+        }
+        else
+        {
+            Assert.DoesNotContain(report.WrappedItems, w => w.Name == "init");
+        }
+        AssertEmittedCSharpParses(cs);
+    }
+
+    /// <summary>
+    /// An enum the ABI lists no case of (every case unavailable here) binds as a caseless enum; the
+    /// cases it leaves out and its initializers are still reported, not lost.
+    /// </summary>
+    [Fact]
+    public void Emit_EnumWithOnlyUnavailableCases_ReportsTheCasesAndInitializers()
+    {
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var enumDecl = CreateEnumDecl("Retired", moduleDecl, isFrozen: false);
+        enumDecl.InterfaceOnlyUnavailableCases.Add(new InterfaceOnlyEnumCase("legacy", "is unavailable (@available(*, unavailable))", HasPayload: true));
+        enumDecl.Methods.Add(CreateEnumInitializer(enumDecl, moduleDecl, throws: false, failable: false, ("_", "Swift.Int")));
+
+        var (cs, _, report) = EmitReported(enumDecl, CreateXCFrameworkTypeDatabase());
+
+        Assert.Contains(report!.SkippedItems, i => i.Name == "Legacy" && i.Kind == BindingItemKind.Method && i.Reason == SkipReason.ModuleInternal);
+        Assert.Contains(report.SkippedItems, i => i.Name == "TryGetLegacy" && i.Reason == SkipReason.ModuleInternal);
+        Assert.Contains(report.SkippedItems, i => i.Name == "init" && i.Reason == SkipReason.MissingHandler);
+        Assert.Contains("// Unsupported: method 'Retired.init(_:)'", cs);
+        AssertEmittedCSharpParses(cs);
+    }
+
+    /// <summary>
+    /// A RawRepresentable enum none of whose cases is available here gets no raw-value conversion,
+    /// and its <c>init(rawValue:)</c> is reported withheld for that reason: whether the ABI lists the
+    /// unavailable cases (a frozen enum, bound as a class here for its nested type) or omits them
+    /// (a resilient one, bound caseless).
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Emit_RawValueEnumWithNoAvailableCase_ReportsItsInitializerWithheld(bool abiListsCases)
+    {
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var enumDecl = CreateEnumDecl("Mode", moduleDecl, isFrozen: abiListsCases);
+        enumDecl.RawValueTypeName = "Int";
+        if (abiListsCases)
+        {
+            enumDecl.Cases.Add(UnavailableCase("old", UnconditionallyUnavailable));
+            enumDecl.Cases.Add(UnavailableCase("desktop", UnavailableOnIOS));
+            enumDecl.Types.Add(CreateEnumDecl("Detail", moduleDecl, isFrozen: false));
+        }
+        else
+        {
+            enumDecl.InterfaceOnlyUnavailableCases.Add(new InterfaceOnlyEnumCase("old", "is unavailable (@available(*, unavailable))", HasPayload: false));
+        }
+        enumDecl.Methods.Add(CreateRawValueInitializer(enumDecl, moduleDecl));
+
+        var (cs, _, report) = EmitReported(enumDecl, CreateXCFrameworkTypeDatabase());
+
+        Assert.DoesNotContain(" FromRawValue(", cs);
+        var init = Assert.Single(report!.SkippedItems, i => i.Kind == BindingItemKind.Method && i.Name == "init");
+        Assert.Equal(SkipReason.ModuleInternal, init.Reason);
+        Assert.Contains("payload-free case of the enum is unavailable", init.Details);
+        Assert.Contains("// Unsupported: method 'Mode.init(rawValue:)'", cs);
+        Assert.Contains(report.SkippedItems, i => i.Name == "Old" && i.Reason == SkipReason.ModuleInternal);
+        AssertEmittedCSharpParses(cs);
+    }
+
+    /// <summary>
+    /// When the raw-value factory is refused (here: a String raw value without a wrapper library),
+    /// the RawRepresentable initializer it would have bound is reported withheld for the same
+    /// reason, and the factory's own marker is the only one written for it.
+    /// </summary>
+    [Fact]
+    public void Emit_RefusedRawValueFactory_ReportsItsInitializerWithheldForTheSameReason()
+    {
+        var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var declaration = CreateEnumDecl("Label", module, isFrozen: false);
+        declaration.RawValueTypeName = "String";
+        declaration.Cases.Add(CreateCase("first"));
+        var payload = CreateCase("payload");
+        payload.AssociatedValues.Add(new NamedTypeSpec("Swift.Int"));
+        declaration.Cases.Add(payload);
+        declaration.Methods.Add(CreateStringRawValueInitializer(declaration, module));
+
+        var (cs, _, report) = EmitReported(declaration, CreateTypeDatabaseWithString());
+
+        Assert.Contains("Unsupported: method 'Label.FromRawValue'", cs);
+        var init = Assert.Single(report!.SkippedItems, i => i.Kind == BindingItemKind.Method && i.Name == "init");
+        Assert.Equal(SkipReason.UnsupportedSignature, init.Reason);
+        Assert.Contains("raw-value conversion, which is withheld", init.Details);
+        Assert.DoesNotContain("Label.init(rawValue:)", cs);
+        Assert.DoesNotContain(report.WrappedItems, w => w.Name == "init");
+    }
+
+    /// <summary>
+    /// A payload-free enum binds as a C# enum, which carries no constructor: its raw-value
+    /// initializer is stood in for by the enum's own conversions, and any other is reported skipped.
+    /// </summary>
+    [Fact]
+    public void Emit_SimpleEnumInitializers_ReportOnlyTheRawValueOneAsCovered()
+    {
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var enumDecl = CreateEnumDecl("Level", moduleDecl, isFrozen: true);
+        enumDecl.RawValueTypeName = "Int";
+        var low = CreateCase("low");
+        low.RawValue = "0";
+        var high = CreateCase("high");
+        high.RawValue = "1";
+        enumDecl.Cases.Add(low);
+        enumDecl.Cases.Add(high);
+        enumDecl.Methods.Add(CreateRawValueInitializer(enumDecl, moduleDecl));
+        enumDecl.Methods.Add(CreateEnumInitializer(enumDecl, moduleDecl, throws: false, failable: true, ("name", "Swift.Int")));
+
+        var (cs, _, report) = EmitReported(enumDecl, CreateTypeDatabase());
+
+        Assert.Equal(1, report!.SynthesizedMembers);
+        var skipped = Assert.Single(report.SkippedItems, i => i.Kind == BindingItemKind.Method);
+        Assert.Equal(SkipReason.MissingHandler, skipped.Reason);
+        Assert.Contains("init?(name:)", skipped.Details);
+        Assert.Contains("// Unsupported: method 'Level.init?(name:)'", cs);
+        AssertEmittedCSharpParses(cs);
+    }
+
+    #endregion
 }

@@ -395,7 +395,7 @@ public static class NameProvider
             var simpleEnum = IsSimpleEnumRecord(enumDecl, typeDatabase);
             foreach (var enumCase in enumDecl.Cases)
             {
-                if (!enumCase.IsSpiProtected || EmitsSpiCaseAsMember(enumDecl, enumCase, simpleEnum))
+                if (!enumCase.IsUnavailable && (!enumCase.IsSpiProtected || EmitsSpiCaseAsMember(enumDecl, enumCase, simpleEnum)))
                     names.Add(GetCaseName(enumCase.Name, caseNameMap));
             }
         }
@@ -1644,12 +1644,13 @@ public static class NameProvider
     /// at all, and an enum projected as a class emits it after the public cases have their names,
     /// so a public case's C# name is a function of the public cases alone: an <c>@_spi</c> case a
     /// newer SDK inserts ahead of it cannot move it, nor, through the type-rename exclusions, a
-    /// sibling type named after it.</para>
+    /// sibling type named after it. A case unavailable on the binding's platform emits no member and
+    /// takes its name last for the same reason.</para>
     /// Returns null if no collisions exist (caller can use ToPascalCase directly).
     /// </summary>
     public static Dictionary<string, string>? ComputeCaseNameMap(IReadOnlyList<EnumCaseDecl> declaredCases)
     {
-        var cases = declaredCases.Where(c => !c.IsSpiProtected).Concat(declaredCases.Where(c => c.IsSpiProtected));
+        var cases = declaredCases.Where(c => c.IsNameable).Concat(declaredCases.Where(c => !c.IsNameable));
         // First pass: detect if any collisions exist (fast path — most enums have none)
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         bool hasCollision = false;
@@ -1819,13 +1820,14 @@ public static class NameProvider
         // For enums, include collision-safe case names in the collision set.
         // Enum cases produce factory methods (e.g., case "pong" → static method "Pong()"),
         // which collide with nested types of the same PascalCase name (CS0102).
-        // An @_spi case the projection skips emits no member, so it must not push a public one.
+        // An @_spi case the projection skips, or a case unavailable on the binding's platform, emits
+        // no member, so it must not push a public one.
         if (typeDecl is EnumDecl enumDecl)
         {
             var caseNameMap = ComputeCaseNameMap(enumDecl.Cases);
             var simpleEnum = IsSimpleEnumRecord(enumDecl, typeDatabase);
             var caseNames = enumDecl.Cases
-                .Where(c => !c.IsSpiProtected || EmitsSpiCaseAsMember(enumDecl, c, simpleEnum))
+                .Where(c => !c.IsUnavailable && (!c.IsSpiProtected || EmitsSpiCaseAsMember(enumDecl, c, simpleEnum)))
                 .Select(c => GetCaseName(c.Name, caseNameMap));
             memberNames = memberNames.Concat(caseNames);
         }
