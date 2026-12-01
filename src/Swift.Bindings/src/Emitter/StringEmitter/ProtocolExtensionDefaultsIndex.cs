@@ -33,6 +33,21 @@ public class ProtocolExtensionDefaultsIndex
     // Key: qualified protocol name, Value: set of qualified parent protocol names (transitive)
     private readonly Dictionary<string, HashSet<string>> _inheritsFrom = new();
 
+    // Defaults a forwarding type that conforms to the protocol alone is guaranteed to pick up as
+    // its witness: written in an unconstrained extension of that protocol, on an instance member.
+    // Keys are "m:<PrintedName>" for methods, "g:<name>" for property getters and "s:<name>" for
+    // property setters. Phantom defaults and the `Self : Q` attributions are never recorded here.
+    private readonly Dictionary<string, HashSet<string>> _unconstrainedDefaults = new();
+
+    // Every key some constrained (or static) extension member of the protocol also spells. Swift
+    // may pick the constrained member over the unconstrained one, so a key in this set is not
+    // reported as reachable by HasUnconstrainedDirectMethodDefault.
+    private readonly Dictionary<string, HashSet<string>> _otherDefaults = new();
+
+    // The unconstrained instance extension methods behind each "m:" key above, so a caller can
+    // tell an overload that only shares the requirement's name and labels from its default.
+    private readonly Dictionary<string, Dictionary<string, List<ProtocolExtensionMethodDecl>>> _unconstrainedMethods = new();
+
     public ProtocolExtensionDefaultsIndex(
         Dictionary<string, List<ProtocolExtensionMethodDecl>> extensionMethods,
         List<ProtocolDecl> protocols)
@@ -56,6 +71,7 @@ public class ProtocolExtensionDefaultsIndex
             foreach (var method in methods)
             {
                 IndexDefault(qualifiedProtoName, method);
+                IndexReachability(qualifiedProtoName, method);
 
                 // `extension P where Self : Q { ... }` is how Swift supplies the witness for one
                 // of Q's requirements to every type conforming to both. The member is spelled on
@@ -107,6 +123,106 @@ public class ProtocolExtensionDefaultsIndex
             methodSet.Add(method.PrintedName);
         }
     }
+
+    /// <summary>
+    /// Records whether the member is an unconstrained instance default of
+    /// <paramref name="qualifiedProtoName"/>, which a forwarding type conforming to that protocol
+    /// alone inherits as its witness.
+    /// </summary>
+    private void IndexReachability(string qualifiedProtoName, ProtocolExtensionMethodDecl method)
+    {
+        var target = method.WhereConstraints.Count == 0 && !method.IsStatic
+            ? _unconstrainedDefaults
+            : _otherDefaults;
+        if (!target.TryGetValue(qualifiedProtoName, out var keys))
+        {
+            keys = new HashSet<string>(StringComparer.Ordinal);
+            target[qualifiedProtoName] = keys;
+        }
+        if (method.IsProperty)
+        {
+            keys.Add("g:" + method.MethodName);
+            if (method.HasSetter)
+                keys.Add("s:" + method.MethodName);
+        }
+        else
+        {
+            keys.Add("m:" + method.PrintedName);
+            if (ReferenceEquals(target, _unconstrainedDefaults))
+            {
+                if (!_unconstrainedMethods.TryGetValue(qualifiedProtoName, out var byKey))
+                {
+                    byKey = new Dictionary<string, List<ProtocolExtensionMethodDecl>>(StringComparer.Ordinal);
+                    _unconstrainedMethods[qualifiedProtoName] = byKey;
+                }
+                if (!byKey.TryGetValue(method.PrintedName, out var members))
+                {
+                    members = new List<ProtocolExtensionMethodDecl>();
+                    byKey[method.PrintedName] = members;
+                }
+                members.Add(method);
+            }
+        }
+    }
+
+    /// <summary>
+    /// True when <paramref name="qualifiedProtocolName"/>'s own unconstrained extension supplies an
+    /// instance default for the method, and no constrained or static extension member spells the
+    /// same key. Only such a default is guaranteed to be the witness a type conforming to the
+    /// protocol alone gets, which is what reverse dispatch needs to run it for a C# implementer.
+    /// </summary>
+    public bool HasUnconstrainedDirectMethodDefault(string qualifiedProtocolName, string methodKey)
+        => HasUnconstrainedDirect(qualifiedProtocolName, "m:" + methodKey);
+
+    /// <summary>
+    /// <see cref="HasUnconstrainedDirectMethodDefault(string, string)"/> for <paramref name="requirement"/>,
+    /// also requiring one of those extension members to take the requirement's parameter types and
+    /// return its type. An extension overload that shares only the name and labels is not the
+    /// default, and a signature that does not read the same on both sides is not taken for one.
+    /// </summary>
+    public bool HasUnconstrainedDirectMethodDefault(string qualifiedProtocolName, MethodDecl requirement,
+        ITypeDatabase typeDatabase)
+    {
+        var labelKey = ProtocolExtensionEmitter.AbiLabelKey(requirement);
+        if (!HasUnconstrainedDirectMethodDefault(qualifiedProtocolName, labelKey)
+            || !_unconstrainedMethods.TryGetValue(qualifiedProtocolName, out var byKey)
+            || !byKey.TryGetValue(labelKey, out var members))
+            return false;
+        var requirementKey = ProtocolExtensionEmitter.AbiOverloadKey(requirement);
+        return members.Any(member =>
+        {
+            // A member with an effect the requirement lacks cannot witness it.
+            if (member.IsMutating && !requirement.IsMutating)
+                return false;
+            if (!requirement.Throws
+                && (ProtocolExtensionEmitter.IsThrowingSignature(member.RawSignature)
+                    || ProtocolExtensionEmitter.IsTypedThrowsSignature(member.RawSignature)
+                    || ProtocolExtensionEmitter.IsRethrowsSignature(member.RawSignature)))
+                return false;
+            // A synchronous member witnesses an async requirement, so it is that requirement's
+            // default with the async marker set aside.
+            var key = requirement.IsAsync && !ProtocolExtensionEmitter.IsAsyncSignature(member.RawSignature)
+                ? requirementKey.Replace(" async -> ", " -> ", StringComparison.Ordinal)
+                : requirementKey;
+            return string.Equals(
+                ProtocolExtensionEmitter.ExtensionOverloadKey(member, typeDatabase,
+                    Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance),
+                key, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>
+    /// Property counterpart of <see cref="HasUnconstrainedDirectMethodDefault"/>. With
+    /// <paramref name="requiresSetter"/>, the setter must be defaulted the same way.
+    /// </summary>
+    public bool HasUnconstrainedDirectPropertyDefault(string qualifiedProtocolName, string propertyName,
+        bool requiresSetter)
+        => HasUnconstrainedDirect(qualifiedProtocolName, "g:" + propertyName)
+           && (!requiresSetter || HasUnconstrainedDirect(qualifiedProtocolName, "s:" + propertyName));
+
+    private bool HasUnconstrainedDirect(string qualifiedProtocolName, string key)
+        => _unconstrainedDefaults.TryGetValue(qualifiedProtocolName, out var keys) && keys.Contains(key)
+           && !(_otherDefaults.TryGetValue(qualifiedProtocolName, out var other) && other.Contains(key));
 
     /// <summary>
     /// Yields the qualified names of the protocols named by `Self : Q` constraints on an

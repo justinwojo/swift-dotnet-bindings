@@ -36,6 +36,33 @@ public class CrossProtocolExtensionDefaultTests : TestBase
             "DefaultedRow satisfies the Swift witness through the constrained extension");
     }
 
+    private sealed class RowWithSectionTag : ITaggedRow
+    {
+        public int ModelLabel => 1;
+        public int RowIndex => 2;
+        public int SectionTag => 9;
+    }
+
+    private sealed class RowOmitsSectionTag : ITaggedRow
+    {
+        public int ModelLabel => 1;
+        public int RowIndex => 2;
+    }
+
+    /// <summary>
+    /// A C# implementation of the umbrella reaches the dependency's requirement through a witness
+    /// this module's wrapper writes, and that witness calls C# for it unconditionally. One that
+    /// implements the member answers; one that leaves it to the dependency interface's default body
+    /// is refused before Swift holds it, rather than failing inside the Swift callback.
+    /// </summary>
+    public void TestDependencyDefaultOmittedByAChildImplementationIsRefusedWhenWrapped()
+    {
+        AssertEqual(902, SwiftBindingsTestLib.Functions.ReadTaggedRow(new RowWithSectionTag()),
+            "Swift read the implemented dependency requirement through the umbrella");
+        AssertThrows<NotSupportedException>(() => SwiftBindingsTestLib.Functions.ReadTaggedRow(new RowOmitsSectionTag()),
+            "an implementation omitting the dependency's defaulted requirement is refused before Swift calls it");
+    }
+
     /// <summary>
     /// Mirror image: the extension is declared in the main module but extends a DEPENDENCY
     /// protocol, which classified it as a foreign-type extension and kept it out of this module's

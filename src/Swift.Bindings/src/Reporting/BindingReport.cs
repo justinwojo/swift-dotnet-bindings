@@ -656,6 +656,40 @@ public enum SkipReason
     ProtocolProxyVtableEmpty,
 
     /// <summary>
+    /// A protocol requirement that Swift gives a protocol-extension default, declared on the emitted
+    /// <c>I{Protocol}</c> interface as a default member, whose Swift default the EveryProtocol witness
+    /// cannot run on behalf of a C# implementation that leaves the member to the interface. The
+    /// witness reaches a Swift default by wrapping the C# conformer in a forwarding type that
+    /// forwards every other requirement; when that type cannot be built for the protocol (or the
+    /// requirement's own shape keeps the witness from consulting C#) the default is out of reach.
+    /// <para>
+    /// The outcome is safe either way and the row says which: a void requirement the C#
+    /// implementation omits does nothing; a value-returning one is refused when the C# object is
+    /// wrapped for Swift, with a <see cref="System.NotSupportedException"/> the caller can catch,
+    /// rather than reaching a callback that cannot produce a value. A C# implementation that
+    /// implements the member is unaffected. This is a DEGRADATION, not an absence — the member is
+    /// declared and works for every implementation that supplies it — so the row is recorded
+    /// through <see cref="ReportCollector.RecordMemberDegraded(MethodDecl, BaseDecl?, SkipReason, string?)"/>
+    /// without counting in <see cref="BindingReport.SkippedMembers"/>. <see cref="SkippedItem.Details"/>
+    /// names the shape that kept the default out of reach.
+    /// </para>
+    /// </summary>
+    ProtocolExtensionDefaultUnreachable,
+
+    /// <summary>
+    /// An <c>@objc optional</c> protocol requirement, declared on the emitted <c>I{Protocol}</c>
+    /// interface as a default member that does nothing, whose C# implementation Swift never calls:
+    /// the reverse-dispatch callback table has no slot for an optional requirement and the
+    /// EveryProtocol carrier does not declare it, so Swift sees every C# implementation as not
+    /// implementing it. An omitted optional callback does nothing, exactly as for a Swift conformer;
+    /// an implemented one is silently not called. Recorded only for a proxy that registers reverse
+    /// dispatch. A DEGRADATION, not an absence — the member is declared — so the row is recorded
+    /// through <see cref="ReportCollector.RecordMemberDegraded(MethodDecl, BaseDecl?, SkipReason, string?)"/>
+    /// without counting in <see cref="BindingReport.SkippedMembers"/>.
+    /// </summary>
+    ObjCOptionalRequirementNotDispatched,
+
+    /// <summary>
     /// A property was emitted, but its accessors did NOT take the <c>@_cdecl</c> property-wrapper
     /// (or native-thunk) strategy: <c>PropertyWrapperEmitter</c>'s eligibility traversal rejected
     /// them, so the accessors bind a direct <c>CallConvSwift</c> P/Invoke onto the Swift getter/setter

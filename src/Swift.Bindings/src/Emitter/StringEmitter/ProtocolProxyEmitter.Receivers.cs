@@ -2895,7 +2895,7 @@ public partial class ProtocolProxyEmitter
             /// </param>
             public unsafe {{proxyClassName}}({{interfaceName}} implementation, global::Swift.Runtime.ProxyImplOwnership ownership)
             {
-                if (implementation == null) throw new ArgumentNullException(nameof(implementation));
+                if (implementation == null) throw new ArgumentNullException(nameof(implementation));{{DefaultsRefusalConstructorSuffix()}}
                 var __consumerOwned = ownership == global::Swift.Runtime.ProxyImplOwnership.ConsumerOwned;
                 // Design B2: for a retaining sink the impl is rooted by Swift-liveness through
                 // ProxyLifetimeTracker's strong handle-keyed GCHandle (allocated in Track below),

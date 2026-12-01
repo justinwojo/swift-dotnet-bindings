@@ -13,7 +13,7 @@ namespace BindingsGeneration;
 /// 3. Creating vtable structures that store function pointers for each protocol method
 /// 4. Providing SetVtable functions that C# calls to register its vtable with Swift
 /// </summary>
-public class EveryProtocolEmitter
+public partial class EveryProtocolEmitter
 {
     private readonly ITypeDatabase _typeDatabase;
     private readonly ILogger _logger;
@@ -1628,9 +1628,16 @@ public class EveryProtocolEmitter
             ClosureEmitter.EmitAsyncClosureBoxIfNeeded(writer, realAsyncModule, realAsyncReturnType, realAsyncBoxCtx, isThrowing: realAsyncMethod.Throws);
         }
 
-        writer.WriteLine($"// {BaseClassName} conformance to {protocolDecl.Name}");
         var availAnnotations = WrapperEmitterHelpers.MergeAvailabilityFromAncestors(
             protocolDecl.AvailabilityAnnotations, protocolDecl.ParentDecl);
+
+        // Requirements Swift gives an extension default: the forwarding types that run Swift's
+        // default for a C# implementation that leaves the member out. File scope, so ahead of the
+        // conformance comment, anchor and availability that bind to the extension below.
+        BeginDefaultsPlan(protocolDecl);
+        EmitDefaultForwardingTypes(writer, protocolDecl, availAnnotations);
+
+        writer.WriteLine($"// {BaseClassName} conformance to {protocolDecl.Name}");
         // The conformance extension carries no @_cdecl symbol; a compile failure inside it (or on the
         // `extension ... {` header) would tile to the coarse module scope. The anchor — led ahead of
         // the availability, after the human-readable comment so the strip's backward scan reaches it —
@@ -1700,6 +1707,7 @@ public class EveryProtocolEmitter
                 if (plan.Owner != protocolDecl)
                 {
                     _logger.LogDebug($"Skipping property '{property.Name}' in {protocolDecl.Name}: owned by {plan.Owner.Name}");
+                    NoteSharedDefaultsWitness(property);
                     continue;
                 }
             }
@@ -1901,6 +1909,9 @@ public class EveryProtocolEmitter
                 if (methodPlan.Owner != protocolDecl)
                 {
                     _logger.LogDebug($"Skipping method '{method.Name}' in {protocolDecl.Name}: owned by {methodPlan.Owner.Name}");
+                    // The owner's witness serves this requirement too and cannot ask this
+                    // protocol's implementation.
+                    NoteSharedDefaultsWitness(method);
                     continue;
                 }
             }
@@ -2056,6 +2067,9 @@ public class EveryProtocolEmitter
         writer.Indent--;
         writer.WriteLine("}");
         writer.WriteLine();
+
+        // The query the defaulted-requirement prologues above consult, when any did.
+        EmitDefaultsQueryRegistration(writer, protocolDecl);
     }
 
     /// <summary>
@@ -3258,6 +3272,10 @@ public class EveryProtocolEmitter
         writer.WriteLine("get {");
         writer.Indent++;
         WrapperEmitterHelpers.EmitRuntimeSupportFloorGuard(writer, extensionAvailability, $"{property.ParentDecl?.Name}.{property.Name}");
+        if (branches.Count == 1 && !forceSafeFanOut)
+            EmitDefaultedPropertyGetterPrologue(writer, property, branches[0]);
+        else
+            NoteSharedDefaultsWitness(property);
 
         // Single-branch fast path — keep the original shape so generated output stays
         // byte-identical for the (overwhelming) non-sibling case. forceSafeFanOut overrides
@@ -3367,6 +3385,10 @@ public class EveryProtocolEmitter
         writer.WriteLine("set {");
         writer.Indent++;
         WrapperEmitterHelpers.EmitRuntimeSupportFloorGuard(writer, extensionAvailability, $"{property.ParentDecl?.Name}.{property.Name}");
+        if (branches.Count == 1 && !forceSafeFanOut)
+            EmitDefaultedPropertySetterPrologue(writer, property, branches[0]);
+        else
+            NoteSharedDefaultsWitness(property);
 
         if (branches.Count == 1 && !forceSafeFanOut)
         {
@@ -4692,6 +4714,13 @@ public class EveryProtocolEmitter
         writer.WriteLine($"public func {NameProvider.ParserNameToSwift(method)}({parametersString}){asyncDecl}{throwsDecl}{returnDecl} {{");
         writer.Indent++;
         WrapperEmitterHelpers.EmitRuntimeSupportFloorGuard(writer, extensionAvailability, $"{method.ParentDecl?.Name}.{method.Name}");
+        // Defaulted requirement the C# implementation leaves out: run Swift's default (or do nothing
+        // for a void member whose default cannot be reached) instead of calling C#. Single-branch
+        // witnesses only: a sibling fan-out serves several protocols' implementations.
+        if (!(plan?.Siblings.Count > 1) && plan?.HasFilteredPeers != true)
+            EmitDefaultedMethodPrologue(writer, method, protocolDecl, internalNames, allowBoxed: true);
+        else
+            NoteSharedDefaultsWitness(method);
 
         // Build argument copies for passing to vtable function
         // ObjC-bridgeable types (e.g., URL, URLRequest) need special handling:
@@ -5196,6 +5225,12 @@ public class EveryProtocolEmitter
         writer.WriteLine($"public func {NameProvider.ParserNameToSwift(method)}({parametersString}) {{");
         writer.Indent++;
         WrapperEmitterHelpers.EmitRuntimeSupportFloorGuard(writer, extensionAvailability, $"{method.ParentDecl?.Name}.{method.Name}");
+        // An omitted void callback Swift defaults does nothing (single-branch witnesses only: a
+        // sibling fan-out serves several protocols' implementations).
+        if (!(plan?.Siblings.Count > 1) && plan?.HasFilteredPeers != true)
+            EmitDefaultedMethodPrologue(writer, method, protocolDecl, internalNames, allowBoxed: false);
+        else
+            NoteSharedDefaultsWitness(method);
 
         // Build the per-parameter passing code. For each closure param, emit the
         // (fnPtr, ctx) extraction; `Optional<Closure>` adds a nil branch that passes

@@ -296,6 +296,60 @@ public class FragmentRecorderTests
         Assert.Null(recorder.InnermostOwner);
     }
 
+    /// <summary>
+    /// An in-place edit of written text (a placeholder line replaced by attribute lines, or removed)
+    /// keeps every scope over its own text: a boundary before the edit stays put, one after it moves by
+    /// the change in length, and the edited text joins the scope open where it starts.
+    /// </summary>
+    [Theory]
+    [InlineData(12, 30)]
+    [InlineData(12, 0)]
+    public void Splice_RebasesBoundariesAroundAnEditedRun(int removed, int inserted)
+    {
+        var writer = new CSharpWriter(new System.IO.StringWriter());
+        using (writer.BeginFragment(Owner("first")))
+            writer.WriteLine("int A;");
+        var editStart = writer.CurrentOffset;
+        using (writer.BeginFragment(Owner("second")))
+        {
+            writer.WriteLine("// 12 chars");
+            writer.WriteLine("int B;");
+        }
+        using (writer.BeginFragment(Owner("third")))
+            writer.WriteLine("int C;");
+        Assert.Equal(removed, "// 12 chars\n".Length);
+
+        writer.ReplaceWritten(editStart, removed, new string('x', inserted));
+
+        var text = writer.WrittenText;
+        var scopes = writer.Fragments.BuildScopes(text.Length);
+        Assert.Equal("int A;\n", Slice(text, scopes, "first"));
+        Assert.Equal(new string('x', inserted) + "int B;\n", Slice(text, scopes, "second"));
+        Assert.Equal("int C;\n", Slice(text, scopes, "third"));
+    }
+
+    [Fact]
+    public void Splice_CollapsesABoundaryInsideTheRemovedRunToItsStart()
+    {
+        var recorder = new FragmentRecorder();
+        var outer = recorder.Open(Owner("outer"), 0);
+        var inner = recorder.Open(Owner("inner"), 10);
+        recorder.Close(inner, 14);
+        recorder.Close(outer, 30);
+
+        recorder.Splice(8, 10, 2);
+
+        var scopes = recorder.BuildScopes(22);
+        Assert.Contains(scopes, s => s.Owner == Owner("inner") && s.Start == 8 && s.End == 8);
+        Assert.Contains(scopes, s => s.Owner == Owner("outer") && s.Start == 0 && s.End == 22);
+    }
+
+    private static string Slice(string text, System.Collections.Generic.IReadOnlyList<FragmentRecorder.RecordedScope> scopes, string owner)
+    {
+        var scope = Assert.Single(scopes, s => s.Owner == Owner(owner));
+        return text[scope.Start..scope.End];
+    }
+
     private static FragmentOwner Owner(string name) =>
         FragmentOwners.ForModule(DeclIdFactory.ForModule(name));
 }

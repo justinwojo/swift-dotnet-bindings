@@ -192,6 +192,11 @@ public class SkipTriageBuilderTests
         string[] frozen =
         [
             nameof(SkipReason.PropertyWrapperDeclinedDirectPInvoke),
+            // The interface member is declared and works for every C# implementation that supplies
+            // it; only an implementation that omits it loses Swift's default.
+            nameof(SkipReason.ProtocolExtensionDefaultUnreachable),
+            // Declared on the interface as a no-op default member; only Swift never calls it.
+            nameof(SkipReason.ObjCOptionalRequirementNotDispatched),
             nameof(SkipReason.ProtocolProxyVtableEmpty),
             nameof(SkipReason.ProtocolWitnessNotDispatchable),
         ];

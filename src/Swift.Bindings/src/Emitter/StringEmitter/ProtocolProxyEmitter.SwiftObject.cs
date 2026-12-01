@@ -430,6 +430,7 @@ public partial class ProtocolProxyEmitter
                 Visibility = PInvokeVisibility.Public
             });
             writer.WriteLine();
+            EmitDefaultsQuerySetterDeclaration(writer, protocolDecl, wrapperLibPath);
         }
         // The witness-table getter P/Invoke is only reachable from GetWitnessTableFromSwift().
         // Suppress the declaration when EveryProtocolEmitter did not export the matching

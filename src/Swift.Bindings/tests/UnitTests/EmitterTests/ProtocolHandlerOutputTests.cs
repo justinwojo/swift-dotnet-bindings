@@ -3021,6 +3021,113 @@ public class ProtocolHandlerOutputTests
     }
 
     [Fact]
+    public void Emit_InterfaceMemberTheProxyStubs_CarriesTheProxysSB0003Marker()
+    {
+        // Consumers hold the interface, so the SB0003 marker on the proxy's stub reached nobody: a call
+        // through IStorage on a Swift-vended value compiled clean and threw. The interface indexer now
+        // carries the same marker; the dispatchable property beside it does not.
+        var typeDatabase = CreateTypeDatabase();
+        var moduleDecl = CreateModuleDecl("TestModule");
+        var protocolDecl = new ProtocolDecl
+        {
+            Name = "Storage",
+            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Storage"),
+            MangledName = "$s10TestModule7StorageP",
+            Types = new List<TypeDecl>(),
+            Operators = new List<OperatorDecl>(),
+            AssociatedTypes = new List<AssociatedTypeDecl>(),
+            InheritedProtocols = new List<NamedTypeSpec>(),
+            IsClassBound = false,
+            HasSelfRequirement = false,
+            Properties = new List<PropertyDecl>
+            {
+                new()
+                {
+                    Name = "count",
+                    SwiftTypeSpec = new NamedTypeSpec("Swift.Int"),
+                    IsStatic = false,
+                    HasStorage = false,
+                    Accessors = new List<AccessorDecl>
+                    {
+                        new GetAccessorDecl { Method = CreateMethodDecl("count_get", moduleDecl) }
+                    },
+                    ParentDecl = null,
+                    ModuleDecl = moduleDecl
+                }
+            },
+            Methods = new List<MethodDecl>(),
+            Subscripts = new List<SubscriptDecl>
+            {
+                new()
+                {
+                    Name = "subscript",
+                    MangledName = "$s10TestModule7StorageP9subscriptig",
+                    ReturnTypeSpec = new NamedTypeSpec("Swift.Int"),
+                    IsStatic = false,
+                    IndexParameters = new List<ArgumentDecl>
+                    {
+                        CreateArgument("key", new NamedTypeSpec("Swift.Int"), moduleDecl)
+                    },
+                    Accessors = new List<AccessorDecl>
+                    {
+                        new GetAccessorDecl { Method = CreateMethodDecl("subscript_get", moduleDecl) }
+                    },
+                    ParentDecl = null,
+                    ModuleDecl = moduleDecl
+                }
+            },
+            ParentDecl = moduleDecl,
+            ModuleDecl = moduleDecl
+        };
+
+        var (csOutput, _) = EmitProtocol(protocolDecl, typeDatabase);
+
+        var interfaceStart = csOutput.IndexOf("public interface IStorage", StringComparison.Ordinal);
+        var proxyStart = csOutput.IndexOf("class StorageProxy", StringComparison.Ordinal);
+        Assert.True(interfaceStart >= 0 && proxyStart > interfaceStart, csOutput);
+        var interfaceText = csOutput[interfaceStart..proxyStart];
+
+        var indexer = interfaceText.IndexOf("this[", StringComparison.Ordinal);
+        var property = interfaceText.IndexOf(" Count", StringComparison.Ordinal);
+        Assert.True(indexer >= 0 && property >= 0, interfaceText);
+        var obsolete = interfaceText.IndexOf("[Obsolete(\"This member cannot be called on protocol-typed values: subscript dispatch is not yet supported.", StringComparison.Ordinal);
+        Assert.True(obsolete >= 0 && obsolete < indexer, interfaceText);
+        Assert.Equal(1, EmitterTestHelpers.CountOccurrences(interfaceText, "DiagnosticId = \"SB0003\""));
+        // The marker sits on the indexer, not on the property declared before it.
+        Assert.True(obsolete > property, interfaceText);
+        Assert.DoesNotContain("@@SB0003-FORWARD-STUB", csOutput);
+        // The proxy keeps its own copy.
+        Assert.Equal(1, EmitterTestHelpers.CountOccurrences(csOutput[proxyStart..], "DiagnosticId = \"SB0003\""));
+    }
+
+    [Fact]
+    public void ForwardStubMarkers_LeaveThePlaceholderPrefixInMemberTextAlone()
+    {
+        // A doc comment that quotes the placeholder prefix is member text, not a placeholder: settling
+        // must keep it and still settle the real placeholder lines around it.
+        var moduleDecl = CreateModuleDecl("TestModule");
+        var stubbed = CreateMethodDecl("stubbed", moduleDecl);
+        var plain = CreateMethodDecl("plain", moduleDecl);
+        var writer = new CSharpWriter(new System.IO.StringWriter());
+        var markers = new InterfaceForwardStubMarkers(writer);
+        writer.WriteLine("/// <summary>Quotes // @@SB0003-FORWARD-STUB:7@@ in prose.</summary>");
+        markers.WritePlaceholder(writer, stubbed, carriesObsolete: false);
+        writer.WriteLine("void Stubbed();");
+        markers.WritePlaceholder(writer, plain, carriesObsolete: false);
+        writer.WriteLine("void Plain();");
+
+        var marked = markers.Settle(new Dictionary<BaseDecl, string>(ReferenceEqualityComparer.Instance) { [stubbed] = "stubbed" });
+
+        var text = writer.WrittenText;
+        Assert.Equal(1, marked);
+        Assert.Contains("/// <summary>Quotes // @@SB0003-FORWARD-STUB:7@@ in prose.</summary>", text);
+        Assert.Equal(1, EmitterTestHelpers.CountOccurrences(text, "@@SB0003-FORWARD-STUB"));
+        var obsolete = text.IndexOf("[Obsolete(\"stubbed\"", StringComparison.Ordinal);
+        Assert.True(obsolete >= 0 && obsolete < text.IndexOf("void Stubbed();", StringComparison.Ordinal), text);
+        Assert.Equal(1, EmitterTestHelpers.CountOccurrences(text, "DiagnosticId = \"SB0003\""));
+    }
+
+    [Fact]
     public void Emit_ExistentialParamMethod_EmitsReceiverAndVtable()
     {
         // End-to-end ProtocolHandler test: a protocol with an existential-only method

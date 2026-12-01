@@ -40,6 +40,12 @@ public struct DefaultedRow: TaggedRow {
     public init() {}
 }
 
+/// Reads the dependency requirement through the umbrella protocol, so Swift reaches it through the
+/// witness this module's wrapper writes for a C# implementation of `TaggedRow`.
+public func readTaggedRow(_ row: any TaggedRow) -> Int32 {
+    row.sectionTag * 100 + row.rowIndex
+}
+
 /// The main-module capability whose default is declared below in an extension of a DEPENDENCY
 /// protocol.
 public protocol RowHeighting {

@@ -32,6 +32,57 @@ public class ProtocolExtensionDefaultsIndexTests
     }
 
     [Fact]
+    public void HasUnconstrainedDirectDefault_OnlyForUnconstrainedInstanceMembersOfTheProtocolItself()
+    {
+        // Reverse dispatch runs a Swift default for a C# implementer through a forwarding type that
+        // conforms to the protocol alone, which picks up exactly these defaults.
+        var extensionMethods = new Dictionary<string, List<ProtocolExtensionMethodDecl>>
+        {
+            ["Kit.Delegate"] = new()
+            {
+                CreateExtensionMethod("plain", "plain(value:)"),
+                CreateExtensionMethod("constrained", "constrained()", whereConstraints: new() { "Self : AnyObject" }),
+                CreateExtensionMethod("both", "both()"),
+                CreateExtensionMethod("both", "both()", whereConstraints: new() { "Self : Sendable" }),
+                CreateExtensionProperty("readOnly"),
+                CreateExtensionProperty("readWrite", hasSetter: true),
+            }
+        };
+        var index = new ProtocolExtensionDefaultsIndex(extensionMethods, new List<ProtocolDecl>());
+
+        Assert.True(index.HasUnconstrainedDirectMethodDefault("Kit.Delegate", "plain(value:)"));
+        Assert.False(index.HasUnconstrainedDirectMethodDefault("Kit.Delegate", "constrained()"));
+        // A constrained member spelling the same key may be the witness Swift picks instead.
+        Assert.False(index.HasUnconstrainedDirectMethodDefault("Kit.Delegate", "both()"));
+        Assert.False(index.HasUnconstrainedDirectMethodDefault("Kit.Other", "plain(value:)"));
+
+        Assert.True(index.HasUnconstrainedDirectPropertyDefault("Kit.Delegate", "readOnly", requiresSetter: false));
+        Assert.False(index.HasUnconstrainedDirectPropertyDefault("Kit.Delegate", "readOnly", requiresSetter: true));
+        Assert.True(index.HasUnconstrainedDirectPropertyDefault("Kit.Delegate", "readWrite", requiresSetter: true));
+    }
+
+    [Fact]
+    public void HasUnconstrainedDirectDefault_SubProtocolDefaultDoesNotCount()
+    {
+        // A default written on a refinement satisfies the parent's requirement for conformers of the
+        // refinement only; a forwarding type conforming to the parent does not get it.
+        var protocols = new List<ProtocolDecl>
+        {
+            CreateProtocolDecl("Parent", "Kit"),
+            CreateProtocolDecl("Child", "Kit", inheritedFrom: "Kit.Parent"),
+        };
+        var extensionMethods = new Dictionary<string, List<ProtocolExtensionMethodDecl>>
+        {
+            ["Kit.Child"] = new() { CreateExtensionMethod("ping", "ping()") }
+        };
+        var index = new ProtocolExtensionDefaultsIndex(extensionMethods, protocols);
+
+        Assert.True(index.HasMethodDefault("Kit.Parent", "ping()"));
+        Assert.False(index.HasUnconstrainedDirectMethodDefault("Kit.Parent", "ping()"));
+        Assert.True(index.HasUnconstrainedDirectMethodDefault("Kit.Child", "ping()"));
+    }
+
+    [Fact]
     public void HasMethodDefault_ConstrainedExtension_IsIndexed()
     {
         // Constrained extensions (where T: SomeProtocol) ARE indexed — the Swift runtime
@@ -640,7 +691,7 @@ public class ProtocolExtensionDefaultsIndexTests
         };
     }
 
-    private static ModuleDecl CreateModuleDeclWithTypes(string name)
+    internal static ModuleDecl CreateModuleDeclWithTypes(string name)
     {
         return new ModuleDecl
         {
@@ -703,7 +754,7 @@ public class ProtocolExtensionDefaultsIndexTests
         return proto;
     }
 
-    private static ClassDecl CreateClassDeclWithConformance(string name, ModuleDecl moduleDecl, string protocolName)
+    internal static ClassDecl CreateClassDeclWithConformance(string name, ModuleDecl moduleDecl, string protocolName)
     {
         var cls = new ClassDecl
         {

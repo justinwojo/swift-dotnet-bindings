@@ -102,6 +102,8 @@ namespace BindingsGeneration
             var bodyStringWriter = new System.IO.StringWriter();
             var bodyWriter = new CSharpWriter(bodyStringWriter);
             bodyWriter.Indent = csWriter.Indent + 1;
+            var forwardStubMarkers = new InterfaceForwardStubMarkers(bodyWriter);
+            _forwardStubMarkers = forwardStubMarkers;
 
             // Track emitted members to avoid duplicates
             int emittedInterfaceMemberCount = 0;
@@ -287,6 +289,7 @@ namespace BindingsGeneration
                         emittedInterfaceMemberCount++;
                         ReportCollector.RecordMemberEmitted(propertyDecl);
                         RecordInterfaceMemberDeclaration(emissionCtx, protocolDecl, propertyDecl, env.TypeDatabase);
+                        _objCOptionalMembers.Add(propertyDecl);
                     }
                     else
                     {
@@ -311,6 +314,7 @@ namespace BindingsGeneration
                 else
                 {
                     skippedPropertyNames.Add(propertyDecl.Name);
+                    _defaultedMemberSignatures.Remove(propertyDecl);
                 }
             }
 
@@ -669,6 +673,7 @@ namespace BindingsGeneration
                         emittedInterfaceMemberCount++;
                         ReportCollector.RecordMemberEmitted(methodDecl);
                         RecordInterfaceMemberDeclaration(emissionCtx, protocolDecl, methodDecl, env.TypeDatabase, emittedCSharpPropertyNames);
+                        _objCOptionalMembers.Add(methodDecl);
                     }
                     else
                     {
@@ -692,6 +697,7 @@ namespace BindingsGeneration
                     () => EmitInterfaceMethod(bodyWriter, methodDecl, env.TypeDatabase, closureHandler, protocolDecl, emittedCSharpPropertyNames, isExtensionDefault, emissionCtx: emissionCtx)))
                 {
                     skippedMethodKeys.Add(methodKey);
+                    _defaultedMemberSignatures.Remove(methodDecl);
                     continue;
                 }
                 emittedInterfaceMemberCount++;
@@ -791,6 +797,16 @@ namespace BindingsGeneration
                 csWriter.WriteLine($"public interface {interfaceName}{whereClause}");
             }
             csWriter.WriteLine("{");
+            // The proxy is rendered before the body is flushed: it decides which members it can only
+            // stub, and those members carry its SB0003 marker on the interface too.
+            var proxyDecision = ProtocolProxyEmissionPolicy.Decide(protocolDecl, env.TypeDatabase, context.EmissionContext);
+            RenderedProxy? renderedProxy = null;
+            if (proxyDecision == ProxyEmissionDecision.Emit)
+            {
+                renderedProxy = RenderProtocolProxy(csWriter, protocolDecl, env.TypeDatabase, skippedMethodKeys, skippedPropertyNames, skippedSubscriptIndices,
+                    closureSkippedMethodKeys, closureSkippedPropertyNames, staticAbstractPropertyNames, staticAbstractMethodKeys, context.EmissionContext);
+            }
+            forwardStubMarkers.Settle(renderedProxy?.ForwardStubMessages);
             // Flush the buffered body (already indented by bodyWriter), carrying across the fragment
             // boundaries bodyWriter recorded. A plain InnerWriter.Write would land the whole interface
             // body as one opaque run, collapsing every member's provenance onto the protocol itself.
@@ -817,7 +833,7 @@ namespace BindingsGeneration
             // reference gates (which replaced the retired whole-file generate-then-strip post-pass) see a
             // complete set even for free functions / earlier-declared types. RecordSuppressedProxy
             // here is now an idempotent re-record of what the pre-pass already set.
-            switch (ProtocolProxyEmissionPolicy.Decide(protocolDecl, env.TypeDatabase, context.EmissionContext))
+            switch (proxyDecision)
             {
                 // Skip proxy class if a required member references an unsupported module (SwiftUI,
                 // Combine). The Swift EveryProtocol conformance is also skipped (in ModuleHandler),
@@ -878,8 +894,7 @@ namespace BindingsGeneration
                     // direct-emit fallback in EmitProtocolProxy (unit-test path without
                     // ModuleEmissionContext). GetEmissionContext() would always be non-null and
                     // route all proxies through the deferred path.
-                    EmitProtocolProxy(csWriter, protocolDecl, env.TypeDatabase, skippedMethodKeys, skippedPropertyNames, skippedSubscriptIndices,
-                        closureSkippedMethodKeys, closureSkippedPropertyNames, staticAbstractPropertyNames, staticAbstractMethodKeys, context.EmissionContext);
+                    CommitProtocolProxy(csWriter, renderedProxy!, context.EmissionContext);
                     break;
             }
         }
@@ -963,32 +978,68 @@ namespace BindingsGeneration
         /// <summary>The parameter list each interface method was declared with (see <see cref="InterfaceMethodRecordKey"/>).</summary>
         private readonly Dictionary<MethodDecl, string> _interfaceParameterPortions = new(ReferenceEqualityComparer.Instance);
 
-        private void EmitProtocolProxy(CSharpWriter csWriter, ProtocolDecl protocolDecl, ITypeDatabase typeDatabase,
+        /// <summary>
+        /// The C# signature of every requirement emitted as a Swift extension-default interface
+        /// member, keyed by its declaration. The proxy binds a delegate to exactly that signature to
+        /// learn whether a C# implementation implements the member (see
+        /// <see cref="ReverseDispatchDefaults"/>).
+        /// </summary>
+        private readonly Dictionary<BaseDecl, DefaultedMemberSignature> _defaultedMemberSignatures = new(ReferenceEqualityComparer.Instance);
+
+        /// <summary>
+        /// The <c>@objc optional</c> requirements the interface declared, as no-op default members. The
+        /// proxy reports each one whose reverse dispatch it registers (see
+        /// <see cref="SkipReason.ObjCOptionalRequirementNotDispatched"/>).
+        /// </summary>
+        private readonly HashSet<BaseDecl> _objCOptionalMembers = new(ReferenceEqualityComparer.Instance);
+
+        /// <summary>A proxy class rendered into its own buffer, and the members it could only stub.</summary>
+        private sealed record RenderedProxy(CSharpWriter Writer, IReadOnlyDictionary<BaseDecl, string> ForwardStubMessages);
+
+        /// <summary>
+        /// Renders the proxy class into its own buffer, at the indent it will be committed at: one level
+        /// inside the deferred SwiftInterop sub-namespace, or the interface's own when there is no
+        /// <see cref="ModuleEmissionContext"/> and the proxy follows the interface directly (unit tests).
+        /// </summary>
+        private RenderedProxy RenderProtocolProxy(CSharpWriter csWriter, ProtocolDecl protocolDecl, ITypeDatabase typeDatabase,
             HashSet<string> skippedMethodKeys, HashSet<string> skippedPropertyNames, HashSet<int> skippedSubscriptIndices,
             HashSet<string> closureSkippedMethodKeys, HashSet<string> closureSkippedPropertyNames,
             HashSet<string> staticAbstractPropertyNames, HashSet<string> staticAbstractMethodKeys,
-            ModuleEmissionContext? emissionCtx = null)
+            ModuleEmissionContext? emissionCtx)
         {
             var moduleName = protocolDecl.ModuleDecl?.Name ?? "Swift";
             var proxyEmitter = new ProtocolProxyEmitter(typeDatabase, _logger, moduleName, emissionCtx);
+            proxyEmitter.DefaultedMemberSignatures = _defaultedMemberSignatures;
+            proxyEmitter.ObjCOptionalMembers = _objCOptionalMembers;
 
-            // Buffer proxy output for deferred emission in SwiftInterop sub-namespace
-            if (emissionCtx != null)
-            {
-                var proxyStringWriter = new System.IO.StringWriter();
-                var proxyWriter = new CSharpWriter(proxyStringWriter);
-                proxyWriter.Indent = 1; // One level of indent inside the sub-namespace
-                proxyEmitter.EmitProxyClass(proxyWriter, protocolDecl, skippedMethodKeys, skippedPropertyNames, skippedSubscriptIndices,
-                    closureSkippedMethodKeys, closureSkippedPropertyNames, staticAbstractPropertyNames, staticAbstractMethodKeys);
-                emissionCtx.AddDeferredProxyClass(proxyStringWriter.ToString());
-            }
-            else
-            {
-                // Fallback: emit directly (e.g., unit tests without ModuleEmissionContext)
-                proxyEmitter.EmitProxyClass(csWriter, protocolDecl, skippedMethodKeys, skippedPropertyNames, skippedSubscriptIndices,
-                    closureSkippedMethodKeys, closureSkippedPropertyNames, staticAbstractPropertyNames, staticAbstractMethodKeys);
-            }
+            var proxyWriter = new CSharpWriter(new System.IO.StringWriter());
+            proxyWriter.Indent = emissionCtx != null ? 1 : csWriter.Indent;
+            proxyEmitter.EmitProxyClass(proxyWriter, protocolDecl, skippedMethodKeys, skippedPropertyNames, skippedSubscriptIndices,
+                closureSkippedMethodKeys, closureSkippedPropertyNames, staticAbstractPropertyNames, staticAbstractMethodKeys);
+            return new RenderedProxy(proxyWriter, proxyEmitter.ForwardStubMessages);
         }
+
+        /// <summary>
+        /// Commits a rendered proxy: deferred into the SwiftInterop sub-namespace, or written directly
+        /// after the interface when there is no <see cref="ModuleEmissionContext"/> (unit tests).
+        /// </summary>
+        private static void CommitProtocolProxy(CSharpWriter csWriter, RenderedProxy proxy, ModuleEmissionContext? emissionCtx)
+        {
+            if (emissionCtx != null)
+                emissionCtx.AddDeferredProxyClass(proxy.Writer.WrittenText);
+            else
+                csWriter.WriteAbsorbing(proxy.Writer.WrittenText, proxy.Writer);
+        }
+
+        /// <summary>
+        /// Writes the SB0003 placeholder for an interface member (see <see cref="InterfaceForwardStubMarkers"/>).
+        /// Only the current protocol's interface body takes one; a member written anywhere else is not
+        /// the one the proxy stands for.
+        /// </summary>
+        private void WriteForwardStubPlaceholder(CSharpWriter csWriter, BaseDecl member, bool carriesObsolete) =>
+            _forwardStubMarkers?.WritePlaceholder(csWriter, member, carriesObsolete);
+
+        private InterfaceForwardStubMarkers? _forwardStubMarkers;
 
         /// <summary>
         /// Gets the interface name, including generic parameters for protocols with associated types.
@@ -1156,6 +1207,8 @@ namespace BindingsGeneration
                 emissionCtx, typeDatabase, closureHandler, new[] { propertyDecl.SwiftTypeSpec });
 
             AvailabilityAttributeEmitter.EmitAvailabilityAttributes(csWriter, propertyDecl, protocolContext, emitObsolete: true);
+            if (!isStaticAbstract)
+                WriteForwardStubPlaceholder(csWriter, propertyDecl, AvailabilityAttributeEmitter.EmitsUnconditionalObsolete(propertyDecl));
             if (isStaticAbstract)
             {
                 // Static virtual with throw body: provides interface-level default so the
@@ -1202,6 +1255,8 @@ namespace BindingsGeneration
             }
             if (isExtensionDefault)
             {
+                _defaultedMemberSignatures[propertyDecl] = new DefaultedMemberSignature(
+                    csharpTypeName, propertyName, "", IsProperty: true, HasGetter: hasGetter);
                 // Emit as DIM (Default Interface Method) with NotSupportedException body.
                 // Matches method DIM pattern — types with direct implementation override the DIM.
                 //
@@ -1412,6 +1467,7 @@ namespace BindingsGeneration
                 new[] { subscriptDecl.ReturnTypeSpec }.Concat(subscriptDecl.IndexParameters.Select(p => p.SwiftTypeSpec)));
 
             AvailabilityAttributeEmitter.EmitAvailabilityAttributes(csWriter, subscriptDecl, protocolContext, emitObsolete: true);
+            WriteForwardStubPlaceholder(csWriter, subscriptDecl, AvailabilityAttributeEmitter.EmitsUnconditionalObsolete(subscriptDecl));
             csWriter.WriteLine($"{returnTypeName} this[{string.Join(", ", parameters)}] {accessors}");
             return indexTypes;
         }
@@ -1537,6 +1593,8 @@ namespace BindingsGeneration
                 parameterCount: methodDecl.CSSignature.Skip(1).Count(a => !DefaultParameterOverloadEmitter.IsDebugParameter(a) && !a.SwiftTypeSpec.IsEmptyTuple),
                 isMutating: methodDecl.IsMutating);
             AvailabilityAttributeEmitter.EmitAvailabilityAttributes(csWriter, methodDecl, protocolContext, emitObsolete: true);
+            if (!isStaticAbstract)
+                WriteForwardStubPlaceholder(csWriter, methodDecl, AvailabilityAttributeEmitter.EmitsUnconditionalObsolete(methodDecl));
             if (isStaticAbstract)
             {
                 // Static virtual with throw body: provides interface-level default so the
@@ -1561,6 +1619,8 @@ namespace BindingsGeneration
                 // at runtime through this same interface slot, so a poison (even warning-level)
                 // would flag every legitimate override-dispatch call site. Only suppressed-proxy
                 // reads, which fail for every receiver, earn the compile-visible poison.
+                _defaultedMemberSignatures[methodDecl] = new DefaultedMemberSignature(
+                    returnType, methodName, string.Join(", ", parameters), IsProperty: false, HasGetter: false);
                 csWriter.WriteLine($"{returnType} {methodName}({string.Join(", ", parameters)})");
                 csWriter.Indent++;
                 csWriter.WriteLine($"=> throw new global::System.NotSupportedException(\"{ExtensionDefaultMethodMessage}\");");
@@ -2081,6 +2141,8 @@ namespace BindingsGeneration
             // The DIM forwards to the requirement, so it carries the requirement's platform floor; without
             // it the forward is a CA1416 call site reachable below the member it delegates to.
             AvailabilityAttributeEmitter.EmitAvailabilityAttributes(csWriter, methodDecl, protocolContext, emitObsolete: false);
+            // The overload forwards to the requirement, so a call through it reaches the same stub.
+            WriteForwardStubPlaceholder(csWriter, methodDecl, carriesObsolete: false);
 
             // Emit DIM — no access modifier (interface members are implicitly public)
             if (hasReturn)

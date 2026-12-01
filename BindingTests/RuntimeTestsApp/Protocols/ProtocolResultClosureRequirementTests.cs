@@ -19,6 +19,7 @@ public class ProtocolResultClosureRequirementTests : TestBase
 {
     public ProtocolResultClosureRequirementTests(TestResults results) : base(results) { }
 
+#pragma warning disable SB0003 // a concrete conformer: the interface call reaches its own implementation; SB0003 concerns Swift-vended values
     public void TestClassPayloadSuccessThroughInterface()
     {
         {
@@ -106,4 +107,5 @@ public class ProtocolResultClosureRequirementTests : TestBase
             AssertTrue(sawFailure, "Data result failure: error arm reaches the closure");
         }
     }
+#pragma warning restore SB0003
 }

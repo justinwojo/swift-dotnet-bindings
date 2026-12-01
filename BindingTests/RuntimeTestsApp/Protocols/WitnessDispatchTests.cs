@@ -90,6 +90,7 @@ public class BasicProtocolDispatchTests : TestBase
         AssertEqual("Echo: ready", iface.GetOutput(), "EchoProcessor.GetOutput through IStringProcessor");
     }
 
+#pragma warning disable SB0003 // a concrete conformer: the interface call reaches its own implementation; SB0003 concerns Swift-vended values
     public void TestStatusHandlerGetCurrentStatus()
     {
         using var handler = new SimpleStatusHandler(initialStatus: SwiftTaskStatus.Pending);
@@ -130,6 +131,7 @@ public class BasicProtocolDispatchTests : TestBase
         iface.Priority = TaskPriority.High;
         AssertEqual(TaskPriority.CaseTag.High, iface.Priority.Tag, "After set to High");
     }
+#pragma warning restore SB0003
 
     public void TestNamedPropertyGetThroughInterface()
     {

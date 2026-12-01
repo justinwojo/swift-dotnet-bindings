@@ -759,7 +759,9 @@ public class SuppressedProxyChannelTests : TestBase
                 "Receive_boxable_set receiver. This is the graceful-degradation headline assertion.");
 
             AssertThrows<NotSupportedException>(
+#pragma warning disable SB0003 // deliberately calling the member the generator marked non-dispatchable
                 () => { var _ = sink.Boxable; },
+#pragma warning restore SB0003
                 "The `any Boxable` getter on a SWIFT-VENDED existential hits the pre-existing 'Swift-backed " +
                 "existential container' forward-dispatch limitation (only supported when the proxy wraps a " +
                 "C# impl) — unrelated to B3.");
@@ -811,7 +813,9 @@ public class SuppressedProxyChannelTests : TestBase
 
             using var cell = new BoxableIntCell(21);
             AssertThrows<NotSupportedException>(
+#pragma warning disable SB0003 // deliberately calling the member the generator marked non-dispatchable
                 () => { var _ = accepting.Consume(cell); },
+#pragma warning restore SB0003
                 "Consume on a SWIFT-VENDED any BoxableAccepting hits the pre-existing 'Swift-backed " +
                 "existential container' forward-dispatch limitation (only supported when the proxy wraps a " +
                 "C# impl) — unrelated to B3. The concrete-class path round-trips in " +
@@ -873,7 +877,9 @@ public class SuppressedProxyChannelTests : TestBase
                 "suppressed Receive_subscript_*_set receiver. This is the graceful-degradation headline.");
 
             AssertThrows<NotSupportedException>(
+#pragma warning disable SB0003 // deliberately calling the member the generator marked non-dispatchable
                 () => { var _ = sink[0]; },
+#pragma warning restore SB0003
                 "The `any Boxable` subscript getter on a SWIFT-VENDED existential hits the pre-existing " +
                 "'Swift-backed existential container' forward-dispatch limitation (only supported when the " +
                 "proxy wraps a C# impl) — unrelated to B3.");

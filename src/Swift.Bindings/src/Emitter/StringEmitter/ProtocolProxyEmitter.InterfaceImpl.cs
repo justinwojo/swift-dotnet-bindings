@@ -1038,9 +1038,7 @@ public partial class ProtocolProxyEmitter
             var reasonSuffix = propReason != null
                 ? $": {propReason}. Use"
                 : ". Use";
-            writer.WriteLine($"[Obsolete(\"This member cannot be called on protocol-typed values{reasonSuffix} a concrete type instead (SB0003).\",");
-            writer.WriteLine("    DiagnosticId = \"SB0003\",");
-            writer.WriteLine("    UrlFormat = \"https://github.com/justinwojo/swift-dotnet-bindings/wiki/Troubleshooting\")]");
+            WriteForwardStubObsolete(writer, property, $"This member cannot be called on protocol-typed values{reasonSuffix} a concrete type instead (SB0003).");
         }
 
         // Mirror the Swift forwarder's merged availability: a requirement newer than its
@@ -1453,9 +1451,7 @@ public partial class ProtocolProxyEmitter
             subscript, protocolDecl, SkipReason.ProtocolWitnessNotDispatchable,
             "subscript dispatch through a witness table is not yet supported");
 
-        writer.WriteLine("[Obsolete(\"This member cannot be called on protocol-typed values: subscript dispatch is not yet supported. Use a concrete type instead (SB0003).\",");
-        writer.WriteLine("    DiagnosticId = \"SB0003\",");
-        writer.WriteLine("    UrlFormat = \"https://github.com/justinwojo/swift-dotnet-bindings/wiki/Troubleshooting\")]");
+        WriteForwardStubObsolete(writer, subscript, "This member cannot be called on protocol-typed values: subscript dispatch is not yet supported. Use a concrete type instead (SB0003).");
 
         // Same floor the property and method paths carry: a subscript introduced after the
         // protocol that declares it is reachable only above its own floor, and the indexer below
@@ -1728,9 +1724,7 @@ public partial class ProtocolProxyEmitter
             var reasonSuffix = dispatchReason != null
                 ? $": {dispatchReason}. Use"
                 : ". Use";
-            writer.WriteLine($"[Obsolete(\"This member cannot be called on protocol-typed values{reasonSuffix} a concrete type instead (SB0003).\",");
-            writer.WriteLine("    DiagnosticId = \"SB0003\",");
-            writer.WriteLine("    UrlFormat = \"https://github.com/justinwojo/swift-dotnet-bindings/wiki/Troubleshooting\")]");
+            WriteForwardStubObsolete(writer, method, $"This member cannot be called on protocol-typed values{reasonSuffix} a concrete type instead (SB0003).");
         }
 
         // Mirror the Swift forwarder's merged availability — see EmitPropertyImplementation.
@@ -3355,9 +3349,7 @@ public partial class ProtocolProxyEmitter
         var hasGetter = property.Accessors.OfType<GetAccessorDecl>().Any();
         var hasSetter = property.Accessors.OfType<SetAccessorDecl>().Any();
 
-        writer.WriteLine("[Obsolete(\"This member cannot be called on protocol-typed values: closure parameters cannot be marshalled. Use a concrete type instead (SB0003).\",");
-        writer.WriteLine("    DiagnosticId = \"SB0003\",");
-        writer.WriteLine("    UrlFormat = \"https://github.com/justinwojo/swift-dotnet-bindings/wiki/Troubleshooting\")]");
+        WriteForwardStubObsolete(writer, property, "This member cannot be called on protocol-typed values: closure parameters cannot be marshalled. Use a concrete type instead (SB0003).");
         writer.WriteLine($"public {csharpTypeName} {propertyName}");
         writer.WriteLine("{");
         writer.Indent++;
@@ -3450,9 +3442,7 @@ public partial class ProtocolProxyEmitter
             parameterCount: method.CSSignature.Skip(1).Count(a => !DefaultParameterOverloadEmitter.IsDebugParameter(a) && !a.SwiftTypeSpec.IsEmptyTuple),
             isMutating: method.IsMutating);
 
-        writer.WriteLine($"[Obsolete(\"This member cannot be called on protocol-typed values: {reason}. Use a concrete type instead (SB0003).\",");
-        writer.WriteLine("    DiagnosticId = \"SB0003\",");
-        writer.WriteLine("    UrlFormat = \"https://github.com/justinwojo/swift-dotnet-bindings/wiki/Troubleshooting\")]");
+        WriteForwardStubObsolete(writer, method, $"This member cannot be called on protocol-typed values: {reason}. Use a concrete type instead (SB0003).");
         writer.WriteLine($"public {returnTypeName} {methodName}({parametersString})");
         writer.WriteLine("{");
         writer.Indent++;

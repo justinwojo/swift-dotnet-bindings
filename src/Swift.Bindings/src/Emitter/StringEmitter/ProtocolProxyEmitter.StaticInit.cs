@@ -224,7 +224,13 @@ public partial class ProtocolProxyEmitter
         if (emitChildVtablePopulation)
         {
             EmitChildVtablePopulation(writer, fillPlan, swiftVtableName, localVtableName, setVtableName);
+            // Registered with the vtable: the witnesses of Swift-defaulted requirements ask it whether
+            // the C# implementation implements the member before calling it.
+            if (DefaultsQueryRegistrationStatement() is { } registerDefaultsQuery)
+                writer.WriteLine(registerDefaultsQuery);
         }
+        if (InheritedDefaultsRefusalRegistrationStatement(GetInterfaceNameWithGenerics(protocolDecl)) is { } registerInheritedRefusal)
+            writer.WriteLine(registerInheritedRefusal);
 
         // After registering the child's own vtable, populate each cross-module
         // parent's local vtable in the bound module's wrapper. Swift's witness

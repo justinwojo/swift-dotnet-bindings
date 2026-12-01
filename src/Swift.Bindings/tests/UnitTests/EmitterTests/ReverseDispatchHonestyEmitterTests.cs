@@ -127,6 +127,39 @@ public class ReverseDispatchHonestyEmitterTests
     }
 
     [Fact]
+    public void ObjCOptionalRequirement_RecordsThatSwiftNeverCallsItsCSharpImplementation()
+    {
+        // The callback table has no slot for an @objc optional requirement, so Swift never calls a C#
+        // implementation of it. The interface still declares it as a no-op default member, so the row
+        // is a degradation naming that member alone; the dispatched requirement beside it gets none.
+        var moduleDecl = CreateModuleDecl("TestModule");
+        var protocol = MakeProtocol("OptionalCallbacks", new List<MethodDecl>
+        {
+            MakeMethod("ping", moduleDecl),
+            MakeMethod("didFireOptional", moduleDecl) with { IsObjCOptional = true },
+        });
+
+        ReportCollector.Start(CreateModuleDecl("TestModule"));
+        try
+        {
+            var (csOutput, _) = EmitProtocol(protocol);
+            var report = ReportCollector.Complete();
+
+            Assert.Contains("void DidFireOptional(", csOutput);
+            Assert.NotNull(report);
+            var row = Assert.Single(report!.SkippedItems,
+                i => i.Reason == SkipReason.ObjCOptionalRequirementNotDispatched);
+            Assert.Equal("didFireOptional", row.Name);
+            Assert.Contains("never calls a C# implementation", row.Details);
+            Assert.True(SkipDispositionClassifier.IsDeclaredButDegraded(SkipReason.ObjCOptionalRequirementNotDispatched));
+        }
+        finally
+        {
+            ReportCollector.Reset();
+        }
+    }
+
+    [Fact]
     public void ReverseDispatchSkip_IsDeclaredButDegraded()
     {
         // The interface and its members are still emitted, so this reason must never be counted as

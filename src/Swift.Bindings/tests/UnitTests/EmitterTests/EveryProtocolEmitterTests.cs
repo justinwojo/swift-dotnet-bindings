@@ -10,7 +10,7 @@ namespace BindingsGeneration.Tests;
 /// <summary>
 /// Tests for EveryProtocolEmitter Swift code generation.
 /// </summary>
-public class EveryProtocolEmitterTests
+public partial class EveryProtocolEmitterTests
 {
     private readonly TypeDatabase _typeDatabase;
     private readonly EveryProtocolEmitter _emitter;

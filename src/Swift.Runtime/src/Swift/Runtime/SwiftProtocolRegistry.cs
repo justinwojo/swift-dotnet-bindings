@@ -39,6 +39,7 @@ public static class SwiftProtocolRegistry
     private sealed class ProtocolEntry
     {
         public required Type Interface { get; init; }
+        public required Type Proxy { get; init; }
         public required bool IsClassBound { get; init; }
         public required bool IsObjC { get; init; }
         public required Lazy<ProtocolDescriptor?> Descriptor { get; init; }
@@ -46,6 +47,10 @@ public static class SwiftProtocolRegistry
 
     private static readonly ConcurrentDictionary<Type, ProtocolEntry> s_byInterface = new();
     private static readonly ConcurrentDictionary<Type, ProtocolEntry> s_byProxy = new();
+
+    /// <summary>The proxy class registered for <paramref name="protocolInterface"/>, or null.</summary>
+    internal static Type? ProxyTypeOf(Type protocolInterface) =>
+        s_byInterface.TryGetValue(protocolInterface, out var entry) ? entry.Proxy : null;
 
     /// <summary>
     /// Registers a generated protocol interface, the proxy class that carries Swift-backed values of
@@ -65,6 +70,7 @@ public static class SwiftProtocolRegistry
         var entry = new ProtocolEntry
         {
             Interface = protocolInterface,
+            Proxy = proxyType,
             IsClassBound = isClassBound,
             IsObjC = false,
             Descriptor = new Lazy<ProtocolDescriptor?>(() =>
@@ -97,6 +103,7 @@ public static class SwiftProtocolRegistry
         var entry = new ProtocolEntry
         {
             Interface = protocolInterface,
+            Proxy = proxyType,
             IsClassBound = true,
             IsObjC = true,
             Descriptor = new Lazy<ProtocolDescriptor?>(() => null),

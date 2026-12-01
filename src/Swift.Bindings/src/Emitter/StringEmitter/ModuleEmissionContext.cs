@@ -3361,6 +3361,38 @@ public sealed class ModuleEmissionContext
 
     private readonly Dictionary<string, ProtocolConformanceDecision> _conformanceDecisions = new();
     private readonly HashSet<string> _setVtableEmitted = new();
+
+    private readonly Dictionary<string, IReadOnlySet<int>> _reverseDispatchDefaultsHandled = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Records the defaulted-requirement ordinals (<see cref="ReverseDispatchDefaults"/>) whose
+    /// EveryProtocol witness consults the C# implementation query, for the protocol keyed by its
+    /// module-qualified name. The wrapper also exported the query setter for that protocol.
+    /// </summary>
+    public void RecordReverseDispatchDefaultsHandled(string protocolKey, IEnumerable<int> ordinals) =>
+        _reverseDispatchDefaultsHandled[protocolKey] = new HashSet<int>(ordinals);
+
+    /// <summary>
+    /// The ordinals recorded by <see cref="RecordReverseDispatchDefaultsHandled"/>; empty when no
+    /// witness of the protocol consults the query (and no query setter was exported).
+    /// </summary>
+    public IReadOnlySet<int> GetReverseDispatchDefaultsHandled(string protocolKey) =>
+        _reverseDispatchDefaultsHandled.TryGetValue(protocolKey, out var handled) ? handled : new HashSet<int>();
+
+    private readonly Dictionary<string, IReadOnlyDictionary<int, string>> _reverseDispatchDefaultsUnhandledReasons = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Records why the EveryProtocol witness of a defaulted-requirement ordinal does not consult the
+    /// C# implementation query, for ordinals whose plan verdict alone does not say (a witness shared
+    /// across protocols). Keyed like <see cref="RecordReverseDispatchDefaultsHandled"/>.
+    /// </summary>
+    public void RecordReverseDispatchDefaultsUnhandledReasons(string protocolKey, IReadOnlyDictionary<int, string> reasons) =>
+        _reverseDispatchDefaultsUnhandledReasons[protocolKey] = new Dictionary<int, string>(reasons);
+
+    /// <summary>The reason recorded for <paramref name="ordinal"/>, or null.</summary>
+    public string? GetReverseDispatchDefaultsUnhandledReason(string protocolKey, int ordinal) =>
+        _reverseDispatchDefaultsUnhandledReasons.TryGetValue(protocolKey, out var reasons)
+        && reasons.TryGetValue(ordinal, out var reason) ? reason : null;
     private bool _everyProtocolCarrierEmitted;
 
     /// <summary>

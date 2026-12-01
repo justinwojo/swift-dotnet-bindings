@@ -29,8 +29,10 @@ public class SubscriptRequirementConformanceTests : TestBase
         IIndexedCatalog view = table;
 
         AssertEqual(3, view.EntryCount, "class conformer EntryCount");
+#pragma warning disable SB0003 // a concrete conformer: the interface call reaches its own implementation; SB0003 concerns Swift-vended values
         AssertEqual("alpha", view[0], "class conformer [0]");
         AssertEqual("gamma", view[2], "class conformer [2]");
+#pragma warning restore SB0003
     }
 
     public void TestCatalogRecord_StructConformerReadsThroughInterfaceIndexer()
@@ -40,8 +42,10 @@ public class SubscriptRequirementConformanceTests : TestBase
         IIndexedCatalog view = record;
 
         AssertEqual(2, view.EntryCount, "struct conformer EntryCount");
+#pragma warning disable SB0003 // a concrete conformer: the interface call reaches its own implementation; SB0003 concerns Swift-vended values
         AssertEqual("one", view[0], "struct conformer [0]");
         AssertEqual("two", view[1], "struct conformer [1]");
+#pragma warning restore SB0003
     }
 
     public void TestCatalogHost_SwiftBackedExistentialIndexerIsDocumentedGap()

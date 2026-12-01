@@ -276,6 +276,35 @@ public sealed class FragmentRecorder
     }
 
     /// <summary>
+    /// Rebases every boundary for an in-place edit of the buffer that replaced the
+    /// <paramref name="removedLength"/> characters at <paramref name="start"/> with
+    /// <paramref name="insertedLength"/> new ones.
+    /// </summary>
+    /// <remarks>
+    /// A boundary at or before <paramref name="start"/> keeps its offset, so the inserted text joins
+    /// whatever scope was open at that point; a boundary at or after the end of the removed run moves
+    /// with the text after it; one inside the removed run had nothing left to bound and collapses to
+    /// <paramref name="start"/>. The mapping never reorders boundaries, so the event list stays
+    /// monotonic.
+    /// </remarks>
+    public void Splice(int start, int removedLength, int insertedLength)
+    {
+        if (start < 0 || removedLength < 0 || insertedLength < 0)
+            throw new ArgumentOutOfRangeException(nameof(start), "A splice needs a non-negative start and lengths.");
+        var removedEnd = start + removedLength;
+        var delta = insertedLength - removedLength;
+        if (delta == 0 && removedLength == 0)
+            return;
+        for (var i = 0; i < _events.Count; i++)
+        {
+            var offset = _events[i].Offset;
+            if (offset <= start)
+                continue;
+            _events[i] = _events[i] with { Offset = offset >= removedEnd ? offset + delta : start };
+        }
+    }
+
+    /// <summary>
     /// A recorded scope and the half-open buffer interval it covers, plus its nesting depth.
     /// </summary>
     public readonly record struct RecordedScope(FragmentOwner Owner, int Start, int End, int Depth);

@@ -277,6 +277,8 @@ public partial class ProtocolProxyEmitter
         // keeps the legacy non-read-only behaviour so existing proxy tests stay green.
         _isReadOnlyProxy = !_emissionContext.IsImplicitFallback
             && _emissionContext.IsReadOnlyProxy(protocolDecl.Name);
+        PrepareDefaultsState(protocolDecl);
+        ReportObjCOptionalRequirements(protocolDecl);
 
         // Inherited protocol requirements are now handled: the proxy emits implementations
         // for inherited interface members (see EmitInheritedInterfaceImplementations).
@@ -328,6 +330,9 @@ public partial class ProtocolProxyEmitter
 
         // Emit instance fields
         EmitInstanceFields(writer, protocolDecl, interfaceNameWithGenerics);
+
+        // Probes and implementation query for requirements Swift gives an extension default
+        EmitDefaultedRequirementMembers(writer, interfaceNameWithGenerics);
 
         // Emit static constructor (registers vtable with Swift)
         EmitStaticConstructor(writer, protocolDecl);

@@ -58,6 +58,36 @@ public func invokeRequired(_ delegate: OptionalCallbackDelegate, tag: Int32) {
     delegate.didFireRequired(tag)
 }
 
+/// Calls the optional callbacks the way an Objective-C delegate owner does, through
+/// optional chaining, and reports what answered: whether the void callback ran,
+/// and the returned progress (`-1` when the delegate does not implement it). A
+/// C#-backed conformer is never seen to implement either (an accepted
+/// limitation the runtime test pins); a Swift conformer that implements them is.
+public func invokeOptionalCallbacks(_ delegate: OptionalCallbackDelegate, tag: Int32) -> Int32 {
+    let ranVoid = delegate.didFireOptionalVoid?(tag) != nil
+    let progress = delegate.didReportProgress?(tag) ?? -1
+    return ranVoid ? progress * 10 + 1 : progress * 10
+}
+
+/// Swift conformer that implements the optional callbacks, the control for
+/// `invokeOptionalCallbacks`. Kept inside the module: the control runs entirely in
+/// Swift, through `invokeOptionalCallbacksOnSwiftConformer`.
+final class RespondingOptionalConformer: NSObject, OptionalCallbackDelegate {
+    func didFireRequired(_ tag: Int32) {}
+
+    func didFireOptionalVoid(_ tag: Int32) {}
+
+    func didReportProgress(_ tag: Int32) -> Int32 {
+        return tag + 1
+    }
+}
+
+/// `invokeOptionalCallbacks` on a Swift conformer that implements both optional
+/// callbacks: what an implemented optional callback answers.
+public func invokeOptionalCallbacksOnSwiftConformer(tag: Int32) -> Int32 {
+    invokeOptionalCallbacks(RespondingOptionalConformer(), tag: tag)
+}
+
 /// Factory exposing the minimal conformer through the optional-aware
 /// existential so the C# side can round-trip through it.
 public func makeMinimalOptionalConformer() -> MinimalOptionalConformer {

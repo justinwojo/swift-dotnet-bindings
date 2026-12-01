@@ -288,6 +288,8 @@ public static class SkipCauseClassifier
         // Decided while emitting the proxy, from the generator's own fill plan, and the row names
         // every requirement that failed to wire — so both the owner and the stage are known outright.
         Add(SkipReason.ProtocolProxyVtableEmpty, CauseOwner.Generator, RecoveryStage.Emit, AttributionConfidence.High);
+        Add(SkipReason.ProtocolExtensionDefaultUnreachable, CauseOwner.Generator, RecoveryStage.Emit, AttributionConfidence.High);
+        Add(SkipReason.ObjCOptionalRequirementNotDispatched, CauseOwner.Generator, RecoveryStage.Emit, AttributionConfidence.High);
 
         // The generator's own wrapper-eligibility traversal declined the @_cdecl property wrapper at
         // emission time, and the row carries the exact guard token that did it — owner and stage are

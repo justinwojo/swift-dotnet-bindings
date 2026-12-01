@@ -101,6 +101,37 @@ namespace BindingsGeneration
         }
 
         /// <summary>
+        /// The text written so far, flushed. Paired with <see cref="ReplaceWritten"/> for an emitter
+        /// that settles a placeholder only after the text around it is written.
+        /// </summary>
+        public string WrittenText
+        {
+            get
+            {
+                Flush();
+                return _innerWriter.GetStringBuilder().ToString();
+            }
+        }
+
+        /// <summary>
+        /// Replaces <paramref name="length"/> already-written characters at <paramref name="start"/>
+        /// with <paramref name="replacement"/>, rebasing the recorded fragment boundaries so each
+        /// scope still covers its own text. Never call it while a checkpoint taken after
+        /// <paramref name="start"/> is outstanding: the checkpoint's length would no longer match.
+        /// </summary>
+        public void ReplaceWritten(int start, int length, string replacement)
+        {
+            ArgumentNullException.ThrowIfNull(replacement);
+            Flush();
+            var buffer = _innerWriter.GetStringBuilder();
+            if (start < 0 || length < 0 || start + length > buffer.Length)
+                throw new ArgumentOutOfRangeException(nameof(start), "The replaced run must lie inside the written text.");
+            buffer.Remove(start, length);
+            buffer.Insert(start, replacement);
+            Fragments.Splice(start, length, replacement.Length);
+        }
+
+        /// <summary>
         /// The current end-of-buffer character offset, flushed so pending output is
         /// materialized. Recorded at namespace and top-level-type boundaries so
         /// <see cref="StringEmitter"/> can slice the byte-identical combined output into

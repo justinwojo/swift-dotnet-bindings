@@ -912,8 +912,10 @@ public class CrossModuleTests : TestBase
             "Element of the interface-declared container dispatches into the C# impl");
         AssertEqual("CS[p]: x", asInterface.GetPrimary().GetDescribe(),
             "Interface-declared scalar existential return dispatches into the C# impl");
+#pragma warning disable SB0003 // a concrete conformer: the interface call reaches its own implementation; SB0003 concerns Swift-vended values
         AssertEqual("CS[p]: x+CS[q]: y", asInterface.Merge(new[] { (IDependencyProtocol)second }),
             "Interface-declared container parameter carried the cross-module existential into Swift");
+#pragma warning restore SB0003
     }
 
     // The members below are reached through a SECOND emitter that writes a convenience overload

@@ -150,7 +150,9 @@ public class NoProxyExistentialReturnTests : TestBase
             INoProxyKeyedProducer producer = factory;
             for (int i = 0; i < Reads; i++)
             {
+#pragma warning disable SB0003 // a concrete conformer: the interface call reaches its own implementation; SB0003 concerns Swift-vended values
                 AssertNotNull(producer.ProduceKeyed(i), $"Requirement read {i}");
+#pragma warning restore SB0003
                 AssertNotNull(factory.ProducedKeyed, $"Property requirement read {i}");
             }
         });

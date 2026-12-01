@@ -176,6 +176,8 @@ public static class SkipDispositionClassifier
             // requirement and the shape that kept its slot null, and the emitted interface carries the
             // matching SB0010 marker. Attributed, so KnownLimitation rather than Review.
             [SkipReason.ProtocolProxyVtableEmpty] = SkipDisposition.KnownLimitation,
+            [SkipReason.ProtocolExtensionDefaultUnreachable] = SkipDisposition.KnownLimitation,
+            [SkipReason.ObjCOptionalRequirementNotDispatched] = SkipDisposition.KnownLimitation,
 
             // An emitter fault is the one skip that is never defensible: the generator threw on a
             // shape it was supposed to lower. Containment keeps the rest of the module shippable, but
@@ -239,6 +241,11 @@ public static class SkipDispositionClassifier
         // The interface AND the proxy are both emitted; only the reverse-dispatch direction is dead,
         // so counting this row as lost surface would report shipped API as missing.
         || reason == SkipReason.ProtocolProxyVtableEmpty
+        // Declared on the interface and working for every C# implementation that supplies it; only
+        // an implementation that omits it loses Swift's default (void: no-op, value: refused at wrap).
+        || reason == SkipReason.ProtocolExtensionDefaultUnreachable
+        // Declared on the interface as a no-op default; only the reverse direction never fires.
+        || reason == SkipReason.ObjCOptionalRequirementNotDispatched
         // The property is fully declared and, on most shapes, fully working — only the wrapper
         // strategy differs. Counting it as lost surface would report shipped (and usually
         // perfectly functional) API as missing.

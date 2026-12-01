@@ -140,8 +140,11 @@ namespace BindingsGeneration
             // tables, not our vtable), and forward-use signatures — including another protocol's
             // requirements — that merely carry the value. Left unsuppressed, the binding cannot compile
             // itself. Consumers compile against the produced assembly, where the attribute still fires
-            // from metadata, so this cannot under-warn them.
-            csWriter.WriteLine("#pragma warning disable SB0004, SB0010 // internal references; the markers are for consumers of the interface");
+            // from metadata, so this cannot under-warn them. The forward-stub marker (SB0003) on an
+            // interface member is the same kind: it warns a consumer calling the member on a Swift-vended
+            // value, while the binding's own calls (receivers, default bodies, forwarding overloads) reach
+            // C# implementations or are themselves the stubbed path.
+            csWriter.WriteLine("#pragma warning disable SB0003, SB0004, SB0010 // internal references; the markers are for consumers of the interface");
             csWriter.WriteLine();
             // No using directive brings an external namespace in: the generated code sits inside the
             // types it binds, where a bound member of the same name captures any simple name a using

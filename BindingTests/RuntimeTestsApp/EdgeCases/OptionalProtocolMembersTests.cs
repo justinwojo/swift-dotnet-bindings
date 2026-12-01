@@ -115,6 +115,37 @@ public class OptionalProtocolMembersTests : TestBase
             "Swift reverse-dispatch landed on the required member after a leading optional property");
     }
 
+    /// <summary>
+    /// A C# conformer that implements the optional callbacks. Swift never sees them: the
+    /// reverse-dispatch callback table has no slot for an <c>@objc optional</c> requirement
+    /// and the carrier does not declare it, so optional chaining finds nothing to call.
+    /// </summary>
+    private sealed class OptionalImplementingConformer : IOptionalCallbackDelegate
+    {
+        public int OptionalVoidCalls;
+        public void DidFireRequired(int tag) { }
+        public void DidFireOptionalVoid(int tag) => OptionalVoidCalls++;
+        public int DidReportProgress(int tag) => tag + 1;
+    }
+
+    public void TestOptionalCallbacksImplementedInCSharpAreNotCalledBySwift()
+    {
+        // Accepted limitation, pinned (reported as ObjCOptionalRequirementNotDispatched). The
+        // Swift conformer shows what implementing them means: the void callback ran (1) and
+        // progress came back (6 * 10).
+        AssertEqual(61, Functions.InvokeOptionalCallbacksOnSwiftConformer(5),
+            "a Swift conformer's optional callbacks answer");
+
+        var conformer = new OptionalImplementingConformer();
+        AssertEqual(-10, Functions.InvokeOptionalCallbacks(conformer, 5),
+            "a C# conformer's optional callbacks are not seen by Swift");
+        AssertEqual(0, conformer.OptionalVoidCalls, "the C# optional void callback was not called");
+
+        // Omitting them is safe: Swift's optional chaining skips them, as for a Swift conformer.
+        AssertEqual(-10, Functions.InvokeOptionalCallbacks(new MinimalCSharpConformer(), 5),
+            "an omitted optional callback does nothing");
+    }
+
     public void TestOptionalVoidDIMIsNoOp()
     {
         // Calling the optional void method via the DIM should silently no-op.
