@@ -154,6 +154,20 @@
     <ProjectReference Include="../output-objc/ObjCUmbrella.ObjC.iOS.csproj" />
   </ItemGroup>
 
+  <!-- Direct-mode fixture: a Swift module generated with no wrapper library (output-direct/, iOS
+       only), so its P/Invokes resolve in the module itself. Exists-gated like the ObjC fixture;
+       DIRECT_MODE_FIXTURE compiles its tests in only when the bindings are there. -->
+  <PropertyGroup Condition="Exists('../output-direct/DirectModeFixture.cs')">
+    <DefineConstants>$(DefineConstants);DIRECT_MODE_FIXTURE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="Exists('../output-direct/DirectModeFixture.cs')">
+    <Compile Include="../output-direct/DirectModeFixture.cs" />
+    <Compile Include="../output-direct/DirectModeFixture.Types.*.cs" />
+    <NativeReference Include="../.build/DirectModeFixture.xcframework">
+      <Kind>Framework</Kind>
+    </NativeReference>
+  </ItemGroup>
+
   <!-- Cross-module: SwiftBindingsTestLib.cs references IDependencyProtocol from the dependency namespace.
        Using a targeted alias avoids ambiguity with identically-named types (e.g., Functions) in both namespaces. -->
   <ItemGroup Condition="Exists('../output/SwiftBindingsTestLibDependency.cs')">

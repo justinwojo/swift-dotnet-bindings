@@ -214,6 +214,7 @@ src/samples/
 BindingTests/output/
 BindingTests/output-macos/
 BindingTests/output-objc/
+BindingTests/output-direct/
 BindingTests/output-consumer-shape/
 BindingTests/output-dep/
 BindingTests/SwiftBridge/device/

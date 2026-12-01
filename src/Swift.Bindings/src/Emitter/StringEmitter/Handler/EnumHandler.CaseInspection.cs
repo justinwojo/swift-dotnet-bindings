@@ -3,6 +3,7 @@
 // Licensed under the MIT License.
 
 using System.Diagnostics.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.Extensions.Logging;
 
 namespace BindingsGeneration
@@ -364,6 +365,9 @@ namespace BindingsGeneration
                 csWriter.WriteLine();
 
                 csWriter.WriteLine($"var metadata = SwiftObjectHelper<{typeNameWithGenerics}>.GetTypeMetadata();");
+                var boxed = IsBoxedCase(enumDecl, caseDecl);
+                if (boxed)
+                    EmitBoxedPayloadMetadata(csWriter, "payloadMetadata", "metadata", enumDecl, caseDecl);
                 csWriter.WriteLine();
 
                 // Create a copy to avoid destroying the original
@@ -393,16 +397,26 @@ namespace BindingsGeneration
                 csWriter.WriteLine("metadata.ValueWitnessTable->DestructiveProjectEnumData(enumCopy, metadata);");
                 csWriter.WriteLine();
 
-                // Marshal the payload to C# type(s)
-                csWriter.WriteLine("// Marshal the payload to C# type(s)");
                 var typeConversionHandler = new TypeConversionHandler(typeDatabase);
                 var marshalGenericParams = enumDecl.IsGeneric ? enumDecl.GenericParameters : null;
+
+                // An indirect case stores a box reference where the payload would be: move the
+                // payload out of the box and read it from there.
+                var payloadSource = "enumCopy";
+                if (boxed)
+                {
+                    payloadSource = "payloadCopy";
+                    EmitTakePayloadFromBox(csWriter, "enumCopy", payloadSource, "payloadMetadata");
+                }
+
+                // Marshal the payload to C# type(s)
+                csWriter.WriteLine("// Marshal the payload to C# type(s)");
                 if (parameters.Count == 1)
                 {
                     var (type, publicType, name, typeSpec) = parameters[0];
                     if (typeConversionHandler.IsSwiftString(typeSpec))
                     {
-                        EmitPayloadMarshalWithDeclaration(csWriter, typeSpec, "__value_raw", "enumCopy", typeDatabase, marshalGenericParams, enumDecl.ModuleDecl, emissionCtx);
+                        EmitPayloadMarshalWithDeclaration(csWriter, typeSpec, "__value_raw", payloadSource, typeDatabase, marshalGenericParams, enumDecl.ModuleDecl, emissionCtx);
                         csWriter.WriteLine("value = __value_raw.ToString();");
                     }
                     else if (typeSpec is NamedTypeSpec dataSpec && dataSpec.Name == "Foundation.Data")
@@ -413,13 +427,13 @@ namespace BindingsGeneration
                         // the TryGet inspection side carries the SwiftBindings.Apple
                         // PackageReference even when construction of this case is not emitted.
                         AppleSupplementReferences.Record("Foundation.Data", "EnumHandler.CaseInspection:FoundationData");
-                        EmitPayloadMarshalWithDeclaration(csWriter, typeSpec, "__value_raw", "enumCopy", typeDatabase, marshalGenericParams, enumDecl.ModuleDecl, emissionCtx);
+                        EmitPayloadMarshalWithDeclaration(csWriter, typeSpec, "__value_raw", payloadSource, typeDatabase, marshalGenericParams, enumDecl.ModuleDecl, emissionCtx);
                         csWriter.WriteLine("value = __value_raw.ToByteArray();");
-                        EmitDataPayloadRelease(csWriter, "enumCopy", "__value");
+                        EmitDataPayloadRelease(csWriter, payloadSource, "__value");
                     }
                     else
                     {
-                        EmitPayloadMarshal(csWriter, typeSpec, "value", "enumCopy", typeDatabase, marshalGenericParams, enumDecl.ModuleDecl, emissionCtx);
+                        EmitPayloadMarshal(csWriter, typeSpec, "value", payloadSource, typeDatabase, marshalGenericParams, enumDecl.ModuleDecl, emissionCtx);
                     }
                 }
                 else
@@ -583,6 +597,8 @@ namespace BindingsGeneration
             var enumCopyName = bodyScope.Mint("enumCopy");
             var successName = bodyScope.Mint("success");
             var tupleMetadataName = bodyScope.Mint("tupleMetadata");
+            var boxed = IsBoxedCase(enumDecl, caseDecl);
+            var payloadCopyName = boxed ? bodyScope.Mint("payloadCopy") : enumCopyName;
 
             // Emit the TryGet method
             csWriter.WriteLine("/// <summary>");
@@ -627,6 +643,9 @@ namespace BindingsGeneration
                 csWriter.WriteLine();
 
                 csWriter.WriteLine($"var {metadataName} = SwiftObjectHelper<{typeNameWithGenerics}>.GetTypeMetadata();");
+                var payloadMetadataName = boxed ? bodyScope.Mint("payloadMetadata") : null;
+                if (boxed)
+                    EmitBoxedPayloadMetadata(csWriter, payloadMetadataName!, metadataName, enumDecl, caseDecl);
                 csWriter.WriteLine();
 
                 // Create a copy to avoid destroying the original
@@ -656,9 +675,19 @@ namespace BindingsGeneration
                 csWriter.WriteLine($"{metadataName}.ValueWitnessTable->DestructiveProjectEnumData({enumCopyName}, {metadataName});");
                 csWriter.WriteLine();
 
-                // Get tuple type metadata to access element offsets
-                csWriter.WriteLine("// Get tuple metadata to determine element offsets");
-                csWriter.WriteLine($"var {tupleMetadataName} = GetTupleMetadata_{capitalizedName}();");
+                if (boxed)
+                {
+                    // An indirect case stores a box reference where the tuple would be: copy the tuple
+                    // out of the box and read its elements, at the offsets of the tuple Swift boxed.
+                    EmitTakePayloadFromBox(csWriter, enumCopyName, payloadCopyName, payloadMetadataName!);
+                    csWriter.WriteLine($"var {tupleMetadataName} = (TupleTypeMetadata*){payloadMetadataName}.Handle;");
+                }
+                else
+                {
+                    // Get tuple type metadata to access element offsets
+                    csWriter.WriteLine("// Get tuple metadata to determine element offsets");
+                    csWriter.WriteLine($"var {tupleMetadataName} = GetTupleMetadata_{capitalizedName}();");
+                }
                 csWriter.WriteLine();
 
                 // Marshal each tuple element using its computed offset
@@ -669,7 +698,7 @@ namespace BindingsGeneration
                     var offsetName = bodyScope.Mint($"offset{i}");
                     csWriter.WriteLine($"var {offsetName} = {tupleMetadataName}->GetElementOffset({i});");
                     var tupleGenericParams = enumDecl.IsGeneric ? enumDecl.GenericParameters : null;
-                    EmitPayloadMarshalWithOffset(csWriter, typeSpec, name, enumCopyName, offsetName, typeDatabase, tupleGenericParams, enumDecl.ModuleDecl, emissionCtx);
+                    EmitPayloadMarshalWithOffset(csWriter, typeSpec, name, payloadCopyName, offsetName, typeDatabase, tupleGenericParams, enumDecl.ModuleDecl, emissionCtx);
                 }
                 csWriter.WriteLine();
 
@@ -697,9 +726,48 @@ namespace BindingsGeneration
             }
             csWriter.WriteLine();
 
-            // Emit the tuple metadata accessor helper
-            var metadataGenericParams = enumDecl.IsGeneric ? enumDecl.GenericParameters : null;
-            EmitTupleMetadataAccessor(csWriter, capitalizedName, parameters, typeDatabase, metadataGenericParams, enumDecl.ModuleDecl);
+            // Emit the tuple metadata accessor helper (a boxed tuple's metadata comes from the enum)
+            if (!boxed)
+            {
+                var metadataGenericParams = enumDecl.IsGeneric ? enumDecl.GenericParameters : null;
+                EmitTupleMetadataAccessor(csWriter, capitalizedName, parameters, typeDatabase, metadataGenericParams, enumDecl.ModuleDecl);
+            }
+        }
+
+        /// <summary>
+        /// Whether the case's payload lives in a heap box: the case is declared <c>indirect</c>, or the
+        /// whole enum is. The enum then stores one box reference in place of the payload.
+        /// </summary>
+        internal static bool IsBoxedCase(EnumDecl enumDecl, EnumCaseDecl caseDecl) =>
+            caseDecl.HasAssociatedValues && (caseDecl.IsIndirect || enumDecl.IsIndirect);
+
+        /// <summary>
+        /// Emits the lookup of a boxed payload's type metadata from the enum's own reflection records,
+        /// which name the exact type Swift boxed. Emitted before the enum is copied, so a lookup that
+        /// throws leaves no box reference behind.
+        /// </summary>
+        private static void EmitBoxedPayloadMetadata(CSharpWriter csWriter, string payloadMetadataName, string enumMetadataName, EnumDecl enumDecl, EnumCaseDecl caseDecl)
+        {
+            // The running library's tag for a name-keyed enum, the declaration-order tag otherwise.
+            var caseTag = enumDecl.HasNameKeyedCaseIds
+                ? $"{CaseTagMapField}.ToTag({enumDecl.GetCaseId(caseDecl)}u)"
+                : $"{enumDecl.GetCaseTag(caseDecl)}u";
+            csWriter.WriteLine("// Indirect case: the payload lives in a heap box the enum references");
+            csWriter.WriteLine($"var {payloadMetadataName} = global::Swift.Runtime.IndirectEnumPayload.GetPayloadMetadata({enumMetadataName}, {caseTag}, {SymbolDisplay.FormatLiteral(caseDecl.Name, quote: true)});");
+        }
+
+        /// <summary>
+        /// Emits the read of a boxed payload: <paramref name="projectedName"/> (the projected owned copy
+        /// of the enum) holds the box reference at +1; the payload is copied out of the box into a new
+        /// stack buffer <paramref name="payloadName"/> at +1, and the box reference is released. The
+        /// payload buffer then takes the place the enum copy has for an inline payload: the marshal
+        /// that follows adopts its +1.
+        /// </summary>
+        private static void EmitTakePayloadFromBox(CSharpWriter csWriter, string projectedName, string payloadName, string payloadMetadataName)
+        {
+            csWriter.WriteLine($"byte* {payloadName} = stackalloc byte[(int){payloadMetadataName}.Size];");
+            csWriter.WriteLine($"global::Swift.Runtime.IndirectEnumPayload.TakeFromBox({projectedName}, {payloadName}, {payloadMetadataName});");
+            csWriter.WriteLine();
         }
 
         /// <summary>

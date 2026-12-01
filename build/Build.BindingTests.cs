@@ -129,6 +129,9 @@ partial class Build
         // --- Pure-ObjC clang-umbrella fixture (W-1), iOS only ---
         BuildObjCUmbrellaXcframework(platform, includeDevice);
 
+        // --- Direct-mode fixture (no wrapper library), iOS only ---
+        BuildDirectModeXcframework(platform);
+
         // Recorded last, so a build that failed part-way leaves no stamp and is never reused. A build
         // whose symbol-graph extraction failed is complete but degraded (no doc comments), so it is
         // not recorded either: the next run extracts again rather than reusing the gap.
@@ -176,6 +179,7 @@ partial class Build
             BindingTestsDir / "Sources" / ModuleName,
             BindingTestsDir / "Sources" / DepModuleName,
             BtObjCSourceDir,
+            BtDirectModeSourceDir,
             NativeThunkProbeAssets,
         };
         foreach (var root in sourceRoots.Where(r => Directory.Exists(r)))
@@ -648,6 +652,9 @@ partial class Build
             WaitQuietly(new Task?[] { dependency, objc }.OfType<Task>().ToArray());
             throw;
         }
+
+        // Direct-mode fixture: generated with no wrapper library into output-direct/ (iOS only).
+        RegenerateDirectModeBindings(platformOverride ?? ApplePlatform.IOS, strict);
 
         // Report output
         var csCount = Directory.GetFiles(BtOutputDir, "*.cs", SearchOption.AllDirectories).Length;

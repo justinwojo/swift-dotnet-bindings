@@ -110,6 +110,7 @@
       "ISwiftObjectKeyIdentity",
       "ISwiftStruct",
       "ITypeMetadataCache",
+      "IndirectEnumPayload",
       "KvoToken",
       "MainActorGuard",
       "MetadataFlags",

@@ -25,7 +25,7 @@ public class EnumHandlerOutputTests
     {
         // A non-simple RawRepresentable model reaches the class factory; ordinary simple
         // raw enums use a separate managed-enum projection and cannot exercise this branch.
-        var database = CreateTypeDatabaseWithString();
+        var database = stringRawValue ? CreateXCFrameworkTypeDatabaseWithString() : CreateTypeDatabaseWithString();
         var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var declaration = CreateEnumDecl("RawValue", module, isFrozen: false);
         declaration.RawValueTypeName = stringRawValue ? "String" : "Int";
@@ -58,25 +58,37 @@ public class EnumHandlerOutputTests
     /// </summary>
     [Theory]
     [InlineData(false, false, false)]
-    [InlineData(false, true, false)]
+    [InlineData(false, true, true)]
     [InlineData(true, false, false)]
-    [InlineData(true, true, false)]
+    [InlineData(true, true, true)]
     [InlineData(false, false, true)]
     [InlineData(true, false, true)]
     public void Emit_RawValueFactory_RefusesBelowTheInitializersFloor(bool isFrozen, bool stringRawValue, bool xcframework)
     {
-        var database = xcframework ? CreateXCFrameworkTypeDatabase() : CreateTypeDatabaseWithString();
+        var database = xcframework ? CreateXCFrameworkTypeDatabaseWithString() : CreateTypeDatabaseWithString();
         var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var declaration = CreateEnumDecl("Stage", module, isFrozen);
-        declaration.RawValueTypeName = stringRawValue ? "String" : "Int";
+        // Without a wrapper a frozen enum's FromRawValue binds only the one-byte Optional<Self> of a
+        // payload-free enum, which an integral raw type would project as a C# enum instead.
+        var directFrozen = isFrozen && !xcframework;
+        declaration.RawValueTypeName = stringRawValue ? "String" : directFrozen ? "Double" : "Int";
         declaration.AvailabilityAnnotations = new List<AvailabilityAnnotation> { new("iOS", "13.0", null, null, false, false, null, null) };
         declaration.Cases.Add(CreateCase("early"));
-        var payload = CreateCase("payload");
-        payload.AssociatedValues.Add(new NamedTypeSpec("Swift.Int"));
-        declaration.Cases.Add(payload);
+        if (directFrozen)
+        {
+            declaration.Cases.Add(CreateCase("late"));
+        }
+        else
+        {
+            var payload = CreateCase("payload");
+            payload.AssociatedValues.Add(new NamedTypeSpec("Swift.Int"));
+            declaration.Cases.Add(payload);
+        }
         var initializer = stringRawValue
             ? CreateStringRawValueInitializer(declaration, module)
-            : CreateRawValueInitializer(declaration, module);
+            : directFrozen
+                ? CreateTypedRawValueInitializer(declaration, module, "Swift.Double")
+                : CreateRawValueInitializer(declaration, module);
         initializer.AvailabilityAnnotations = new List<AvailabilityAnnotation>
         {
             new("iOS", "27.2", null, null, false, false, null, null) { IsRuntimeSupportFloor = true, IsInferredOsFloor = true },
@@ -86,9 +98,9 @@ public class EnumHandlerOutputTests
         var (output, swift) = EmitEnum(declaration, database);
 
         EqualityFloorEmissionTests.AssertRefusesBefore(output, "FromRawValue(", "PInvoke_InitWithRawValue", "\"ios\", 27, 2");
-        Assert.Contains("SupportedOSPlatform(\"ios27.2\")", EqualityFloorEmissionTests.AttributesBefore(output, $"public static {(stringRawValue || !isFrozen ? "unsafe " : "")}Stage? FromRawValue("));
+        Assert.Contains("SupportedOSPlatform(\"ios27.2\")", EqualityFloorEmissionTests.AttributesBefore(output, $"public static {(stringRawValue || !isFrozen || directFrozen ? "unsafe " : "")}Stage? FromRawValue("));
         var wrapper = swift.IndexOf("@_cdecl(\"SBW_TestModule_Stage_InitWithRawValue\")", StringComparison.Ordinal);
-        if (stringRawValue || xcframework)
+        if (xcframework)
         {
             Assert.True(wrapper > 0, swift);
             var preamble = swift[..wrapper];
@@ -110,7 +122,7 @@ public class EnumHandlerOutputTests
     {
         var database = CreateTypeDatabaseWithString();
         var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
-        var declaration = CreateEnumDecl("Stage", module, isFrozen: true);
+        var declaration = CreateEnumDecl("Stage", module, isFrozen: false);
         declaration.RawValueTypeName = "Int";
         declaration.Cases.Add(CreateCase("early"));
         var payload = CreateCase("payload");
@@ -147,7 +159,7 @@ public class EnumHandlerOutputTests
     {
         var database = CreateTypeDatabaseWithString();
         var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
-        var declaration = CreateEnumDecl("Stage", module, isFrozen: true);
+        var declaration = CreateEnumDecl("Stage", module, isFrozen: false);
         declaration.RawValueTypeName = "Int";
         declaration.Cases.Add(CreateCase("early"));
         var payload = CreateCase("payload");
@@ -181,7 +193,7 @@ public class EnumHandlerOutputTests
     {
         var database = CreateTypeDatabaseWithString();
         var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
-        var declaration = CreateEnumDecl("Stage", module, isFrozen: true);
+        var declaration = CreateEnumDecl("Stage", module, isFrozen: false);
         declaration.RawValueTypeName = "Int";
         declaration.Cases.Add(CreateCase("early"));
         var payload = CreateCase("payload");
@@ -217,7 +229,7 @@ public class EnumHandlerOutputTests
     {
         var database = CreateTypeDatabaseWithString();
         var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
-        var declaration = CreateEnumDecl("Stage", module, isFrozen: true);
+        var declaration = CreateEnumDecl("Stage", module, isFrozen: false);
         declaration.RawValueTypeName = "Int";
         declaration.Cases.Add(CreateCase("early"));
         var payload = CreateCase("payload");
@@ -249,7 +261,7 @@ public class EnumHandlerOutputTests
     {
         var database = CreateTypeDatabaseWithString();
         var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
-        var declaration = CreateEnumDecl("Stage", module, isFrozen: true);
+        var declaration = CreateEnumDecl("Stage", module, isFrozen: false);
         declaration.RawValueTypeName = "Int";
         declaration.Cases.Add(CreateCase("early"));
         var payload = CreateCase("payload");
@@ -277,12 +289,13 @@ public class EnumHandlerOutputTests
     }
 
     /// <summary>
-    /// Without a wrapper library a blittable enum's case accessors construct their case through
-    /// FromRawValue, so they advertise the initializer's floor too (and do not call an API floored
-    /// above their own, which CA1416 would report in the binding).
+    /// Without a wrapper library a raw enum's case accessors build their case from its tag. The ABI
+    /// JSON carries no raw values, so the case's ordinal is not one: looking the case up through
+    /// FromRawValue(ordinal) throws or lands on another case whenever the raw values are not 0..n-1.
+    /// Not calling init(rawValue:), the accessor does not take on its floor; FromRawValue keeps it.
     /// </summary>
     [Fact]
-    public void Emit_CaseAccessorThroughFromRawValue_AdvertisesTheInitializersFloor()
+    public void Emit_RawEnumCaseAccessorWithoutWrapper_BuildsItsCaseFromItsTag()
     {
         var database = CreateTypeDatabaseWithString();
         var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
@@ -298,8 +311,177 @@ public class EnumHandlerOutputTests
 
         var (output, _) = EmitEnum(declaration, database);
 
-        Assert.Contains("FromRawValue(0)", output);
-        Assert.Contains("SupportedOSPlatform(\"ios27.2\")", EqualityFloorEmissionTests.AttributesBefore(output, "public static Stage Early"));
+        Assert.DoesNotMatch(@"FromRawValue\(\d+\)", output);
+        var accessor = MemberBody(output, "_lazy_early");
+        Assert.Contains("DestructiveInjectEnumTag", accessor);
+        Assert.DoesNotContain("FromRawValue", accessor);
+        Assert.DoesNotContain("SupportedOSPlatform(\"ios27.2\")", EqualityFloorEmissionTests.AttributesBefore(output, "public static Stage Early"));
+        Assert.Contains("SupportedOSPlatform(\"ios27.2\")", EqualityFloorEmissionTests.AttributesBefore(output, "public static unsafe Stage? FromRawValue"));
+    }
+
+    /// <summary>
+    /// Direct mode, frozen payload-free enum: init(rawValue:) returns Optional&lt;Self&gt; as one byte
+    /// (the case, or a spare value for nil). The import declares that byte, not a pointer the binding
+    /// would wrap as the case's storage, and the Optional's own value witnesses decide nil.
+    /// </summary>
+    [Theory]
+    [InlineData("Double", "Swift.Double", "double")]
+    [InlineData("Float", "Swift.Float", "float")]
+    public void Emit_FrozenRawEnumWithoutWrapper_ReadsTheOneByteOptional(string rawType, string swiftRawType, string csharpRawType)
+    {
+        var database = CreateTypeDatabase();
+        var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var declaration = CreateEnumDecl("Scale", module, isFrozen: true);
+        declaration.RawValueTypeName = rawType;
+        declaration.Cases.Add(CreateCase("half"));
+        declaration.Cases.Add(CreateCase("whole"));
+        declaration.Cases.Add(CreateCase("twice"));
+        declaration.Methods.Add(CreateTypedRawValueInitializer(declaration, module, swiftRawType));
+
+        var (output, swift) = EmitEnum(declaration, database);
+
+        Assert.Matches($@"\bbyte PInvoke_InitWithRawValue\({csharpRawType} rawValue\)", output);
+        Assert.DoesNotMatch(@"IntPtr\s+PInvoke_InitWithRawValue\(", output);
+        Assert.DoesNotContain("IntPtr resultPtr", output);
+        var factory = MemberBody(output, "Scale? FromRawValue(");
+        Assert.Contains("PInvokesForSwiftOptional_MetadataAccessor", factory);
+        Assert.Contains("GetEnumTag(", factory);
+        Assert.Contains("InitializeWithCopy(", factory);
+        Assert.Contains("EntryPoint = \"$sSqMa\"", output);
+        Assert.DoesNotContain("SBW_", output);
+        Assert.DoesNotContain("SBW_", swift);
+        Assert.DoesNotMatch(@"FromRawValue\(\d+\)", output);
+        Assert.Contains("DestructiveInjectEnumTag", MemberBody(output, "_lazy_twice"));
+    }
+
+    /// <summary>
+    /// Direct mode, a generic raw-value enum whose parameter carries a protocol requirement: Swift's
+    /// init(rawValue:) takes the requirement's witness table after the parameter's metadata, exactly
+    /// as the type's metadata accessor does, so the import takes both (frozen and resilient lowering).
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Emit_ConstrainedGenericRawEnumWithoutWrapper_PassesTheWitnessTableToTheInitializer(bool isFrozen)
+    {
+        var database = CreateTypeDatabaseWithStringAndProtocol("TestModule", "Weighing");
+        var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var declaration = CreateEnumDecl("Scale", module, isFrozen);
+        declaration.RawValueTypeName = "Double";
+        declaration.GenericParameters.Add(new GenericArgumentDecl(
+            "τ_0_0",
+            "T",
+            new List<GenericParameterConformance>
+            {
+                new(Array.Empty<string>(), SwiftTypeName.FromModuleQualifiedName("TestModule.Weighing"), ConformanceKind.Protocol)
+            },
+            new List<GenericParameterConformance>()));
+        declaration.Cases.Add(CreateCase("half"));
+        declaration.Cases.Add(CreateCase("whole"));
+        declaration.Methods.Add(CreateTypedRawValueInitializer(declaration, module, "Swift.Double"));
+
+        var (output, _) = EmitEnum(declaration, database);
+
+        var import = Regex.Match(output, @"PInvoke_InitWithRawValue\w*\(([^)]*)\);");
+        Assert.True(import.Success, output);
+        Assert.Matches(@"IntPtr tMetadata, IntPtr tWeighing\w*PWT$", import.Groups[1].Value);
+        var call = Regex.Match(MemberBody(output, "FromRawValue("), @"PInvoke_InitWithRawValue\w*\(([^;]*)\);");
+        Assert.True(call.Success, output);
+        Assert.Contains("TypeMetadata.GetTypeMetadataOrThrow<T>().Handle", call.Groups[1].Value);
+        Assert.Matches(@"TypeMetadata\.GetTypeMetadataOrThrow<T>\(\)\.Handle, \S*(ProtocolWitnessTable\.|PWT\()", call.Groups[1].Value);
+    }
+
+    /// <summary>
+    /// Direct mode, an @objc raw-value enum projected as a class (a nested type forces it): Swift
+    /// stores it as its raw value, which the ABI JSON does not carry, and its metadata has no enum
+    /// value witnesses to build a case from a tag. With no wrapper to construct cases by name, each
+    /// case accessor is refused and reported rather than injecting a tag.
+    /// </summary>
+    [Fact]
+    public void Emit_ObjCRawEnumWithoutWrapper_RefusesTheCasesItCannotBuild()
+    {
+        var database = CreateTypeDatabaseWithString();
+        var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var declaration = CreateEnumDecl("Mode", module, isFrozen: true);
+        declaration.IsObjC = true;
+        declaration.RawValueTypeName = "Int";
+        declaration.Cases.Add(CreateCase("first"));
+        declaration.Cases.Add(CreateCase("third"));
+        declaration.Types.Add(CreateEnumDecl("Inner", module, isFrozen: false));
+        declaration.Methods.Add(CreateRawValueInitializer(declaration, module));
+
+        var (output, _) = EmitEnum(declaration, database);
+
+        Assert.DoesNotContain("DestructiveInjectEnumTag", output);
+        Assert.DoesNotMatch(@"public static Mode (First|Third)\b", output);
+        Assert.DoesNotMatch(@"FromRawValue\(\d+\)", output);
+        Assert.Contains("an @objc enum is stored as its raw value", output);
+    }
+
+    /// <summary>
+    /// Direct mode, a frozen enum whose Optional&lt;Self&gt; lowering is not one byte (a payload case,
+    /// or a single case): there is no modeled way to read the initializer's result and no wrapper to
+    /// return it through memory, so FromRawValue is refused and reported. The cases still bind.
+    /// </summary>
+    [Fact]
+    public void Emit_FrozenRawEnumWithoutWrapper_RefusesFromRawValueItCannotRead()
+    {
+        var database = CreateTypeDatabase();
+        var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var declaration = CreateEnumDecl("Stage", module, isFrozen: true);
+        declaration.RawValueTypeName = "Double";
+        declaration.Cases.Add(CreateCase("early"));
+        var payload = CreateCase("payload");
+        payload.AssociatedValues.Add(new NamedTypeSpec("Swift.Int"));
+        declaration.Cases.Add(payload);
+        var initializer = CreateTypedRawValueInitializer(declaration, module, "Swift.Double");
+        declaration.Methods.Add(initializer);
+
+        var (output, _) = EmitEnum(declaration, database);
+
+        Assert.DoesNotContain("Stage? FromRawValue(", output);
+        Assert.DoesNotContain($"EntryPoint = \"{initializer.MangledName}\"", output);
+        Assert.Contains("Unsupported: method 'Stage.FromRawValue'", output);
+        Assert.Contains("DestructiveInjectEnumTag", MemberBody(output, "_lazy_early"));
+    }
+
+    /// <summary>
+    /// Direct mode, text raw value: init(rawValue:) takes a String, which crosses only through the
+    /// @_cdecl wrapper direct mode does not compile, so FromRawValue is refused and reported instead
+    /// of binding a symbol nothing defines; each case is built from its tag, not through the
+    /// case-by-index wrapper.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Emit_StringRawEnumWithoutWrapper_RefusesFromRawValueAndBuildsCasesFromTags(bool isFrozen)
+    {
+        var database = CreateTypeDatabaseWithString();
+        var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var declaration = CreateEnumDecl("Label", module, isFrozen);
+        declaration.RawValueTypeName = "String";
+        declaration.Cases.Add(CreateCase("first"));
+        var payload = CreateCase("payload");
+        payload.AssociatedValues.Add(new NamedTypeSpec("Swift.Int"));
+        declaration.Cases.Add(payload);
+        declaration.Methods.Add(CreateStringRawValueInitializer(declaration, module));
+
+        var (output, swift) = EmitEnum(declaration, database);
+
+        Assert.DoesNotContain("SBW_", output);
+        Assert.DoesNotContain("SBW_TestModule_Label", swift);
+        Assert.DoesNotContain("Label? FromRawValue(", output);
+        Assert.Contains("Unsupported: method 'Label.FromRawValue'", output);
+        Assert.Contains("DestructiveInjectEnumTag", MemberBody(output, "_lazy_first"));
+    }
+
+    /// <summary>The text from <paramref name="marker"/> to the end of its member (the next blank line).</summary>
+    private static string MemberBody(string output, string marker)
+    {
+        var start = output.IndexOf(marker, StringComparison.Ordinal);
+        Assert.True(start >= 0, $"'{marker}' is emitted:\n{output}");
+        var end = output.IndexOf("\n\n", start, StringComparison.Ordinal);
+        return end < 0 ? output[start..] : output[start..end];
     }
 
     [Fact]
@@ -399,7 +581,7 @@ public class EnumHandlerOutputTests
     {
         // Control for the module-internal case below: the same shape with a public enum keeps its
         // RawRepresentable surface, and that surface is backed by @_cdecl wrapper entry points.
-        var typeDatabase = CreateTypeDatabaseWithString();
+        var typeDatabase = CreateXCFrameworkTypeDatabaseWithString();
         var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("LogLevel", moduleDecl, isFrozen: false);
         enumDecl.RawValueTypeName = "String";
@@ -1812,6 +1994,107 @@ public class EnumHandlerOutputTests
         Assert.Contains("public bool TryGetPair([MaybeNullWhen(false)] out nint value0, [MaybeNullWhen(false)] out bool value1)", csOutput);
         Assert.Contains("Pair = 0,", csOutput);
         Assert.Contains("None = 1,", csOutput);
+    }
+
+    /// <summary>
+    /// An indirect case stores a reference to a heap box where its payload would be. TryGet reads the
+    /// payload out of the box (projecting it, copying it at +1, releasing the box reference the enum
+    /// copy held) and marshals from that copy, never from the enum's own bytes. Covers a case declared
+    /// indirect and every payload case of an enum declared indirect, frozen or not.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false, false)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, false)]
+    [InlineData(false, true, true)]
+    public void Emit_IndirectCaseTryGet_ReadsThePayloadOutOfItsBox(bool caseIndirect, bool enumIndirect, bool isFrozen)
+    {
+        var typeDatabase = CreateTypeDatabaseWithString();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var enumDecl = CreateEnumDecl("Node", moduleDecl, isFrozen);
+        enumDecl.IsIndirect = enumIndirect;
+        var number = CreateCase("number");
+        number.AssociatedValues.Add(new NamedTypeSpec("Swift.Int"));
+        number.IsIndirect = caseIndirect;
+        enumDecl.Cases.Add(number);
+        var text = CreateCase("text");
+        text.AssociatedValues.Add(new NamedTypeSpec("Swift.String"));
+        text.IsIndirect = caseIndirect;
+        enumDecl.Cases.Add(text);
+        var pair = CreateCase("pair");
+        pair.AssociatedValues.Add(new TupleTypeSpec(new List<TypeSpec> { new NamedTypeSpec("Swift.Int"), new NamedTypeSpec("Swift.Bool") }));
+        pair.IsIndirect = caseIndirect;
+        enumDecl.Cases.Add(pair);
+        enumDecl.Cases.Add(CreateCase("none"));
+
+        var (csOutput, _) = EmitEnum(enumDecl, typeDatabase);
+
+        // The record is found by the case's tag in the running library (payload cases first, in
+        // declaration order), which a module built without reflection names still has.
+        string TagOf(EnumCaseDecl c) => enumDecl.HasNameKeyedCaseIds
+            ? $"_swiftCaseTagMap.ToTag({enumDecl.GetCaseId(c)}u)"
+            : $"{enumDecl.GetCaseTag(c)}u";
+        if (isFrozen)
+            Assert.Equal(new[] { "0u", "1u", "2u" }, new[] { TagOf(number), TagOf(text), TagOf(pair) });
+
+        var numberBody = TryGetBody(csOutput, "TryGetNumber");
+        AssertTakesFromBoxBeforeReading(numberBody, TagOf(number), "number");
+        Assert.DoesNotMatch(@"\(\w+\*\)enumCopy|ReadUnaligned<\w+>\(enumCopy", numberBody);
+
+        var textBody = TryGetBody(csOutput, "TryGetText");
+        AssertTakesFromBoxBeforeReading(textBody, TagOf(text), "text");
+        Assert.DoesNotContain("enumCopy)", textBody[textBody.IndexOf("TakeFromBox(", StringComparison.Ordinal)..].Replace("TakeFromBox(enumCopy", ""));
+
+        // A boxed tuple is copied with, and read at the offsets of, the tuple metadata the enum names.
+        var pairBody = TryGetBody(csOutput, "TryGetPair");
+        var lookup = pairBody.IndexOf($"IndirectEnumPayload.GetPayloadMetadata(metadata, {TagOf(pair)}, \"pair\")", StringComparison.Ordinal);
+        var take = pairBody.IndexOf("IndirectEnumPayload.TakeFromBox(", StringComparison.Ordinal);
+        Assert.True(lookup >= 0 && take > lookup, pairBody);
+        Assert.True(lookup < pairBody.IndexOf("InitializeWithCopy(", StringComparison.Ordinal), pairBody);
+        Assert.Matches(@"var tupleMetadata\w* = \(TupleTypeMetadata\*\)payloadMetadata\w*\.Handle;", pairBody);
+        Assert.DoesNotContain("GetTupleMetadata_Pair()", pairBody);
+        Assert.Matches(@"payloadCopy\w* \+ \(int\)offset0", pairBody);
+        Assert.DoesNotMatch(@"enumCopy\w* \+ \(int\)offset", pairBody);
+    }
+
+    /// <summary>A case that is not indirect keeps reading its payload in place from the projected copy.</summary>
+    [Fact]
+    public void Emit_InlineCaseTryGet_ReadsThePayloadInPlace()
+    {
+        var typeDatabase = CreateTypeDatabaseWithString();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var enumDecl = CreateEnumDecl("Node", moduleDecl, isFrozen: false);
+        var number = CreateCase("number");
+        number.AssociatedValues.Add(new NamedTypeSpec("Swift.Int"));
+        enumDecl.Cases.Add(number);
+        var boxed = CreateCase("boxed");
+        boxed.AssociatedValues.Add(new NamedTypeSpec("Swift.Int"));
+        boxed.IsIndirect = true;
+        enumDecl.Cases.Add(boxed);
+        enumDecl.Cases.Add(CreateCase("none"));
+
+        var (csOutput, _) = EmitEnum(enumDecl, typeDatabase);
+
+        var numberBody = TryGetBody(csOutput, "TryGetNumber");
+        Assert.DoesNotContain("TakeFromBox", numberBody);
+        Assert.DoesNotContain("payloadCopy", numberBody);
+        Assert.Contains("TakeFromBox", TryGetBody(csOutput, "TryGetBoxed"));
+    }
+
+    // The payload's metadata is looked up from the enum's own records (by case tag) before the enum
+    // is copied; the box is taken after the projection into a buffer the marshal then reads; the enum
+    // copy is not read after that.
+    private static void AssertTakesFromBoxBeforeReading(string body, string tag, string caseName)
+    {
+        var lookup = body.IndexOf($"var payloadMetadata = global::Swift.Runtime.IndirectEnumPayload.GetPayloadMetadata(metadata, {tag}, \"{caseName}\");", StringComparison.Ordinal);
+        var copy = body.IndexOf("InitializeWithCopy(enumCopy", StringComparison.Ordinal);
+        var project = body.IndexOf("DestructiveProjectEnumData(enumCopy", StringComparison.Ordinal);
+        var take = body.IndexOf("global::Swift.Runtime.IndirectEnumPayload.TakeFromBox(enumCopy, payloadCopy, payloadMetadata);", StringComparison.Ordinal);
+        Assert.True(lookup >= 0 && copy > lookup, body);
+        Assert.True(project >= 0 && take > project, body);
+        Assert.Contains("byte* payloadCopy = stackalloc byte[(int)payloadMetadata.Size];", body);
+        Assert.Contains("payloadCopy", body[(take + 10)..].Replace("TakeFromBox(enumCopy, payloadCopy", ""));
+        Assert.DoesNotContain("enumCopy", body[(take + 1)..].Replace("TakeFromBox(enumCopy", ""));
     }
 
     // SwiftString copies the buffer it is built from into one of its own, so a TryGet that allocates
@@ -3662,7 +3945,7 @@ public class EnumHandlerOutputTests
         // Regression test: non-frozen enums with String raw values must NOT use storeBytes
         // because Optional<Enum> with String raw values is not BitwiseCopyable in Swift 6+.
         // The wrapper must use withUnsafePointer + copyMemory instead.
-        var typeDatabase = CreateTypeDatabaseWithString();
+        var typeDatabase = CreateXCFrameworkTypeDatabaseWithString();
         var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("StatusCode", moduleDecl, isFrozen: false);
         enumDecl.RawValueTypeName = "String";
@@ -3696,7 +3979,7 @@ public class EnumHandlerOutputTests
         // Regression test: same-named nested enums in different containers should
         // produce distinct SBW_*_InitWithRawValue wrapper symbols to avoid collisions.
         // Use non-frozen to keep class-based emission (frozen String enums are now C# enums).
-        var typeDatabase = CreateTypeDatabaseWithString();
+        var typeDatabase = CreateXCFrameworkTypeDatabaseWithString();
         var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
 
         // Create first nested enum: TestModule.Container1.ErrorType (non-frozen → class emission)
@@ -3797,26 +4080,6 @@ public class EnumHandlerOutputTests
         Assert.Contains("public static unsafe ErrorCode? FromRawValue(string rawValue)", csOutput);
     }
 
-    [Fact]
-    public void Emit_NonFrozenStringEnum_DllImportFallsBackToModuleLibrary()
-    {
-        var typeDatabase = CreateTypeDatabaseWithString();
-        // No AsyncLibraryName set — should fall back to module library path
-        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
-        var enumDecl = CreateEnumDecl("ErrorCode", moduleDecl, isFrozen: false);
-        enumDecl.RawValueTypeName = "String";
-        enumDecl.Cases.Add(CreateCase("unknown"));
-        enumDecl.Cases.Add(CreateCase("timeout"));
-        enumDecl.Methods.Add(CreateStringRawValueInitializer(enumDecl, moduleDecl));
-
-        // Context-based tracking: tests use default context (no parallelism)
-        var (csOutput, _) = EmitEnum(enumDecl, typeDatabase);
-
-        // Without AsyncLibraryName, wrapper P/Invoke falls back to module library path
-        Assert.Contains("LibraryImport(\"/tmp/TestModule.dylib\", EntryPoint = \"SBW_TestModule_ErrorCode_InitWithRawValue\"", csOutput);
-        Assert.DoesNotContain("LibraryImport(\"SwiftBindings\"", csOutput);
-    }
-
     /// <summary>
     /// String registered the way the shipped Swift database registers it: frozen, 16 bytes inline,
     /// and memory-managed, so a payload of it is wrapper-backed rather than a plain C# struct.
@@ -3848,6 +4111,17 @@ public class EnumHandlerOutputTests
             });
         typeDatabase.AddModuleDatabase(swiftModule);
         typeDatabase.AddModuleDatabase(new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib"));
+        return typeDatabase;
+    }
+
+    /// <summary>
+    /// <see cref="CreateTypeDatabaseWithString"/> with a companion wrapper library, which a text raw
+    /// value's conversions need.
+    /// </summary>
+    private static TypeDatabase CreateXCFrameworkTypeDatabaseWithString()
+    {
+        var typeDatabase = CreateTypeDatabaseWithString();
+        typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
         return typeDatabase;
     }
 
@@ -5789,7 +6063,7 @@ public class EnumHandlerOutputTests
     }
 
     [Fact]
-    public void Emit_NonFrozenBlittableRawValueEnum_WithoutWrapperUsesDirectRawValueAndOrdinals()
+    public void Emit_NonFrozenBlittableRawValueEnum_WithoutWrapperUsesDirectRawValueAndCaseTags()
     {
         // Without wrapper library, non-frozen blittable enum falls back to direct P/Invoke
         var typeDatabase = CreateTypeDatabase();
@@ -5808,8 +6082,10 @@ public class EnumHandlerOutputTests
         // Falls back to direct SwiftIndirectResult P/Invoke
         Assert.Contains("SwiftIndirectResult", csOutput);
 
-        // Without wrapper library, falls back to ordinal-based FromRawValue
-        Assert.Contains("FromRawValue(0)", csOutput);
+        // Without a wrapper library each case is built from its tag: the ABI JSON carries no raw
+        // values, so seconds (an ordinal of 0) is not FromRawValue(0).
+        Assert.DoesNotMatch(@"FromRawValue\(\d+\)", csOutput);
+        Assert.Contains("DestructiveInjectEnumTag", MemberBody(csOutput, "_lazy_seconds"));
         Assert.DoesNotContain("CaseByIndex", csOutput);
     }
 
@@ -6083,7 +6359,7 @@ public class EnumHandlerOutputTests
     public void Emit_ClassProjectedStringRawValueEnum_WithItsOwnFromRawValue_FactoryTakesANameThatDoesNotCollide(
         bool ownFrom, string expectedFrom)
     {
-        var typeDatabase = CreateTypeDatabaseWithString();
+        var typeDatabase = CreateXCFrameworkTypeDatabaseWithString();
         var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Level", moduleDecl, isFrozen: false);
         enumDecl.RawValueTypeName = "String";

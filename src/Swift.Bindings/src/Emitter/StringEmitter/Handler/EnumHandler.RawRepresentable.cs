@@ -162,18 +162,58 @@ namespace BindingsGeneration
                 AvailabilityAttributeEmitter.EmitRuntimeAvailabilityGuard(csWriter, rawValueFloor, $"{enumTypeName}.init(rawValue:)");
             }
 
+            // FromRawValue reads Optional<Self> through the stdlib's Optional metadata accessor.
+            string OptionalMetadataAccessorCall() => pinvokeHelperContext != null
+                ? $"{pinvokeHelperContext.HelperClassName}.PInvokesForSwiftOptional_MetadataAccessor"
+                : "PInvokesForSwiftOptional_MetadataAccessor";
+            void EmitOptionalMetadataAccessorDeclaration()
+            {
+                if (pinvokeHelperContext != null)
+                {
+                    pinvokeHelperContext.AddDeclaration(new PInvokeDeclaration
+                    {
+                        LibraryPath = "/usr/lib/swift/libswiftCore.dylib",
+                        EntryPoint = "$sSqMa",
+                        MethodName = "PInvokesForSwiftOptional_MetadataAccessor",
+                        ReturnType = "TypeMetadata",
+                        ParametersString = "TypeMetadataRequest request, TypeMetadata typeMetadata",
+                        IsAsync = false,
+                        CallingConvention = PInvokeCallingConvention.Swift,
+                        EmissionContext = ctx
+                    });
+                    return;
+                }
+                csWriter.WriteLine("// SwiftOptional metadata accessor from Swift stdlib");
+                PInvokeEmitHelper.EmitDeclaration(csWriter, new PInvokeEmissionInfo
+                {
+                    LibraryPath = "/usr/lib/swift/libswiftCore.dylib",
+                    EntryPoint = "$sSqMa",
+                    MethodName = "PInvokesForSwiftOptional_MetadataAccessor",
+                    ReturnType = "TypeMetadata",
+                    ParametersString = "TypeMetadataRequest request, TypeMetadata typeMetadata",
+                    CallingConvention = PInvokeCallingConvention.Swift,
+                    EmissionContext = ctx
+                });
+                csWriter.WriteLine();
+            }
+
+            // The SBW_ wrappers below live only in a companion wrapper library. Direct mode compiles
+            // none, so it binds init(rawValue:) only where the initializer's own convention can be
+            // called and declared, and builds every case from its tag.
+            var hasWrapperLibrary = WrapperValidation.IsXCFrameworkMode(typeDatabase);
+
             // For String raw types, emit Swift wrapper for init(rawValue:) conversion
             string? wrapperSymbol = null;
             string? caseByIndexSymbol = null;
             var sanitizedName = enumDecl.SwiftTypeName.ModuleQualifiedName.Replace(".", "_");
-            if (isStringRawType)
+            if (isStringRawType && hasWrapperLibrary)
             {
                 // Use full module-qualified name to avoid collisions for same-named nested enums
                 // (e.g., Module.Foo.ErrorType and Module.Bar.ErrorType get unique symbols)
                 wrapperSymbol = $"SBW_{sanitizedName}_InitWithRawValue";
                 EmitStringRawValueSwiftWrapper(swiftWriter, enumDecl, moduleDecl, wrapperSymbol, rawValueFloor, ctx, viaMetadata, isCharacterRawType);
             }
-            else if (WrapperValidation.IsXCFrameworkMode(typeDatabase))
+            else if (!isStringRawType && hasWrapperLibrary)
             {
                 // Non-frozen blittable enum: emit @_cdecl wrapper for init(rawValue:) to avoid
                 // CallConvSwift + SwiftIndirectResult crash on Mono JIT.
@@ -182,20 +222,103 @@ namespace BindingsGeneration
                 EmitBlittableRawValueSwiftWrapper(swiftWriter, enumDecl, rawTypeName, wrapperSymbol, rawValueFloor, ctx, viaMetadata);
             }
 
-            // Emit CaseByIndex Swift wrapper for raw-representable enums.
-            // - String enums: always (case name != raw value is common, e.g., case ok = "OK")
-            // - Non-string enums: when wrapper library exists (ABI JSON lacks actual raw values,
-            //   so ordinal-based FromRawValue(i) fails for enums like Unit: TimeInterval where seconds=1)
-            // CaseByIndex constructs cases directly (.seconds, .milliseconds) without needing raw values.
-            if (isStringRawType || WrapperValidation.IsXCFrameworkMode(typeDatabase))
+            // Emit the CaseByIndex Swift wrapper when there is a wrapper library to carry it: it
+            // constructs each case by name (.seconds, .milliseconds). The ABI JSON carries no raw
+            // values, so a case is never looked up by raw value; without the wrapper each case is
+            // built from its tag below instead.
+            if (hasWrapperLibrary)
             {
                 caseByIndexSymbol = $"SBW_{sanitizedName}_CaseByIndex";
                 EmitCaseByIndexSwiftWrapper(swiftWriter, enumDecl, simpleCases, caseByIndexSymbol, ctx, viaMetadata);
             }
 
+            // Without a wrapper, FromRawValue binds init(rawValue:) directly, which needs a raw type
+            // that crosses by value and a result whose lowering is known: a resilient enum's
+            // Optional<Self> comes back indirectly, and a frozen one is read here only as the single
+            // byte a payload-free enum of 2 to 255 cases returns. Anything else is refused and
+            // reported; the case accessors below do not depend on it.
+            var directFromRawValueRefusal = hasWrapperLibrary ? null
+                : isStringRawType
+                    ? $"init(rawValue:) takes a {rawTypeName}, which crosses only through a @_cdecl wrapper, and direct mode compiles no wrapper library."
+                    : enumDecl.IsFrozen && !ReturnsOptionalSelfInOneByte(enumDecl)
+                        ? "init(rawValue:) returns Optional<Self> in this frozen enum's own lowering, which is modeled only for a payload-free enum of 2 to 255 cases, and direct mode has no wrapper to return it through memory."
+                        : null;
+            if (directFromRawValueRefusal != null)
+            {
+                _logger.LogInformation(
+                    "Skipping FromRawValue on enum '{Enum}' — {Reason}", enumDecl.Name, directFromRawValueRefusal);
+                ReportCollector.RecordMemberSkipped(
+                    BindingItemKind.Method, fromRawValueName, enumDecl, SkipReason.UnsupportedSignature, directFromRawValueRefusal);
+                UnsupportedCommentEmitter.EmitMemberSkipped(
+                    csWriter, fromRawValueName, BindingItemKind.Method, SkipReason.UnsupportedSignature,
+                    directFromRawValueRefusal, containingDecl: enumDecl);
+            }
             // Emit FromRawValue method - different implementations for frozen vs non-frozen enums
             // Frozen enums can return directly, non-frozen enums require indirect return via SwiftOptional
-            if (enumDecl.IsFrozen)
+            else if (enumDecl.IsFrozen && wrapperSymbol == null)
+            {
+                // Frozen payload-free enum, no wrapper: init(rawValue:) returns Optional<Self> as one
+                // byte (the case, or a spare value for nil), so the import returns a byte, and the
+                // Optional's own value witnesses read it.
+                csWriter.WriteLine("/// <summary>");
+                csWriter.WriteLine($"/// Creates a {XmlDocCommentEmitter.XmlEscape(enumTypeName)} from its raw value.");
+                csWriter.WriteLine("/// Returns null if the raw value doesn't correspond to a valid case.");
+                csWriter.WriteLine("/// </summary>");
+                WriteFromRawValueOpening($"public static unsafe {enumTypeName}? {fromRawValueName}({csharpRawType} rawValue)");
+                csWriter.WriteLine($"var enumMetadata = {enumMetadataCall};");
+                csWriter.WriteLine($"var optionalMetadata = {OptionalMetadataAccessorCall()}(TypeMetadataRequest.Complete, enumMetadata);");
+                var rawInitByteCall = pinvokeHelperContext != null
+                    ? $"{pinvokeHelperContext.HelperClassName}.PInvoke_InitWithRawValue{enumPInvokeSuffix}(rawValue, {string.Join(", ", pinvokeHelperContext.GetTypeMetadataAccessorArgumentList())})"
+                    : "PInvoke_InitWithRawValue(rawValue)";
+                csWriter.WriteLine($"byte optional = {rawInitByteCall};");
+                csWriter.WriteLine("// SwiftOptionalCases.None = 1");
+                csWriter.WriteLine("if (optionalMetadata.ValueWitnessTable->GetEnumTag(&optional, optionalMetadata) == 1)");
+                csWriter.WriteLine("{");
+                csWriter.Indent++;
+                csWriter.WriteLine("return null;");
+                csWriter.Indent--;
+                csWriter.WriteLine("}");
+                csWriter.WriteLine("IntPtr enumBuffer = (IntPtr)NativeMemory.Alloc(enumMetadata.Size);");
+                csWriter.WriteLine("enumMetadata.ValueWitnessTable->InitializeWithCopy((void*)enumBuffer, &optional, enumMetadata);");
+                csWriter.WriteLine($"var result = new {enumTypeName}();");
+                csWriter.WriteLine($"result._payload = new SwiftSafeHandle<{enumTypeName}>(enumBuffer);");
+                csWriter.WriteLine("return result;");
+                csWriter.Indent--;
+                csWriter.WriteLine("}");
+                csWriter.WriteLine();
+
+                if (pinvokeHelperContext != null)
+                {
+                    pinvokeHelperContext.AddDeclaration(new PInvokeDeclaration
+                    {
+                        LibraryPath = libPath,
+                        EntryPoint = initRawValueMethod.MangledName,
+                        MethodName = $"PInvoke_InitWithRawValue{enumPInvokeSuffix}",
+                        ReturnType = "byte",
+                        ParametersString = $"{csharpRawType} rawValue",
+                        IsAsync = false,
+                        MetadataParameters = pinvokeHelperContext.GetTypeMetadataAccessorParameterDeclarations(),
+                        CallingConvention = PInvokeCallingConvention.Swift,
+                        EmissionContext = ctx
+                    });
+                }
+                else
+                {
+                    PInvokeEmitHelper.EmitDeclaration(csWriter, new PInvokeEmissionInfo
+                    {
+                        LibraryPath = libPath,
+                        EntryPoint = initRawValueMethod.MangledName,
+                        MethodName = "PInvoke_InitWithRawValue",
+                        ReturnType = "byte",
+                        ParametersString = $"{csharpRawType} rawValue",
+                        CallingConvention = PInvokeCallingConvention.Swift,
+                        EmissionContext = ctx
+                    });
+                    csWriter.WriteLine();
+                }
+                EmitOptionalMetadataAccessorDeclaration();
+            }
+            else if (enumDecl.IsFrozen)
             {
                 // Frozen enum: P/Invoke returns IntPtr directly, null check via IntPtr.Zero
                 csWriter.WriteLine("/// <summary>");
@@ -238,16 +361,12 @@ namespace BindingsGeneration
                 {
                     // Blittable raw type: direct P/Invoke
                     WriteFromRawValueOpening($"public static {enumTypeName}? {fromRawValueName}({csharpRawType} rawValue)");
-                    // With a wrapper, Swift returns a heap copy of the case or nil, as the String
-                    // branch does. The direct init returns Optional<Self> in the enum's own lowering
-                    // (a one-byte discriminator for a payload-free enum), never a pointer.
-                    var rawInitCall = wrapperSymbol != null
-                        ? (viaMetadata
-                            ? $"{wrapperCallTarget}(rawValue, {enumMetadataCall}.Handle)"
-                            : $"{wrapperCallTarget}(rawValue)")
-                        : pinvokeHelperContext != null
-                            ? $"{pinvokeHelperContext.HelperClassName}.PInvoke_InitWithRawValue{enumPInvokeSuffix}(rawValue, {string.Join(", ", pinvokeHelperContext.GetMetadataArgumentList())})"
-                            : "PInvoke_InitWithRawValue(rawValue)";
+                    // The wrapper returns a heap copy of the case or nil, as the String branch does.
+                    // (The direct init returns Optional<Self> in the enum's own lowering, never a
+                    // pointer; that route is the byte-returning branch above.)
+                    var rawInitCall = viaMetadata
+                        ? $"{wrapperCallTarget}(rawValue, {enumMetadataCall}.Handle)"
+                        : $"{wrapperCallTarget}(rawValue)";
                     csWriter.WriteLine($"IntPtr resultPtr = {rawInitCall};");
                     csWriter.WriteLine("if (resultPtr == IntPtr.Zero)");
                     csWriter.WriteLine("{");
@@ -262,41 +381,8 @@ namespace BindingsGeneration
                     csWriter.WriteLine("}");
                     csWriter.WriteLine();
 
-                    // Emit P/Invoke for init(rawValue:) - frozen version returns IntPtr directly
-                    if (wrapperSymbol != null)
-                    {
-                        EmitRawRepWrapperDeclaration(csWriter, pinvokeHelperContext, wrapperLibPath, wrapperSymbol, wrapperMethodName,
-                            "IntPtr", $"{csharpRawType} rawValue");
-                    }
-                    else if (pinvokeHelperContext != null)
-                    {
-                        pinvokeHelperContext.AddDeclaration(new PInvokeDeclaration
-                        {
-                            LibraryPath = libPath,
-                            EntryPoint = initRawValueMethod.MangledName,
-                            MethodName = $"PInvoke_InitWithRawValue{enumPInvokeSuffix}",
-                            ReturnType = "IntPtr",
-                            ParametersString = $"{csharpRawType} rawValue",
-                            IsAsync = false,
-                            MetadataParameters = pinvokeHelperContext.GetMetadataParameterDeclarations(),
-                            CallingConvention = PInvokeCallingConvention.Swift,
-                            EmissionContext = ctx
-                        });
-                    }
-                    else
-                    {
-                        PInvokeEmitHelper.EmitDeclaration(csWriter, new PInvokeEmissionInfo
-                        {
-                            LibraryPath = libPath,
-                            EntryPoint = initRawValueMethod.MangledName,
-                            MethodName = "PInvoke_InitWithRawValue",
-                            ReturnType = "IntPtr",
-                            ParametersString = $"{csharpRawType} rawValue",
-                            CallingConvention = PInvokeCallingConvention.Swift,
-                            EmissionContext = ctx
-                        });
-                        csWriter.WriteLine();
-                    }
+                    EmitRawRepWrapperDeclaration(csWriter, pinvokeHelperContext, wrapperLibPath, wrapperSymbol!, wrapperMethodName,
+                        "IntPtr", $"{csharpRawType} rawValue");
                 }
             }
             else
@@ -316,10 +402,7 @@ namespace BindingsGeneration
                 csWriter.WriteLine($"var enumMetadata = {enumMetadataCall};");
                 csWriter.WriteLine();
                 csWriter.WriteLine("// Get metadata for SwiftOptional<EnumType>");
-                var optionalMetadataAccessorCall = pinvokeHelperContext != null
-                    ? $"{pinvokeHelperContext.HelperClassName}.PInvokesForSwiftOptional_MetadataAccessor"
-                    : "PInvokesForSwiftOptional_MetadataAccessor";
-                csWriter.WriteLine($"var optionalMetadata = {optionalMetadataAccessorCall}(");
+                csWriter.WriteLine($"var optionalMetadata = {OptionalMetadataAccessorCall()}(");
                 csWriter.Indent++;
                 csWriter.WriteLine("TypeMetadataRequest.Complete, enumMetadata);");
                 csWriter.Indent--;
@@ -362,7 +445,7 @@ namespace BindingsGeneration
                     // Blittable raw type: direct P/Invoke (fallback when there is no wrapper lib)
                     csWriter.WriteLine("var swiftIndirectResult = new SwiftIndirectResult(resultBuffer);");
                     var rawInitIndirectCall = pinvokeHelperContext != null
-                        ? $"{pinvokeHelperContext.HelperClassName}.PInvoke_InitWithRawValue{enumPInvokeSuffix}(swiftIndirectResult, rawValue, {string.Join(", ", pinvokeHelperContext.GetMetadataArgumentList())})"
+                        ? $"{pinvokeHelperContext.HelperClassName}.PInvoke_InitWithRawValue{enumPInvokeSuffix}(swiftIndirectResult, rawValue, {string.Join(", ", pinvokeHelperContext.GetTypeMetadataAccessorArgumentList())})"
                         : "PInvoke_InitWithRawValue(swiftIndirectResult, rawValue)";
                     csWriter.WriteLine($"{rawInitIndirectCall};");
                 }
@@ -436,7 +519,7 @@ namespace BindingsGeneration
                         ReturnType = "void",
                         ParametersString = $"SwiftIndirectResult result, {csharpRawType} rawValue",
                         IsAsync = false,
-                        MetadataParameters = pinvokeHelperContext.GetMetadataParameterDeclarations(),
+                        MetadataParameters = pinvokeHelperContext.GetTypeMetadataAccessorParameterDeclarations(),
                         CallingConvention = PInvokeCallingConvention.Swift,
                         EmissionContext = ctx
                     });
@@ -456,36 +539,7 @@ namespace BindingsGeneration
                     csWriter.WriteLine();
                 }
 
-                // Emit P/Invoke for SwiftOptional metadata accessor (using Swift stdlib symbol)
-                if (pinvokeHelperContext != null)
-                {
-                    pinvokeHelperContext.AddDeclaration(new PInvokeDeclaration
-                    {
-                        LibraryPath = "/usr/lib/swift/libswiftCore.dylib",
-                        EntryPoint = "$sSqMa",
-                        MethodName = "PInvokesForSwiftOptional_MetadataAccessor",
-                        ReturnType = "TypeMetadata",
-                        ParametersString = "TypeMetadataRequest request, TypeMetadata typeMetadata",
-                        IsAsync = false,
-                        CallingConvention = PInvokeCallingConvention.Swift,
-                        EmissionContext = ctx
-                    });
-                }
-                else
-                {
-                    csWriter.WriteLine("// SwiftOptional metadata accessor from Swift stdlib");
-                    PInvokeEmitHelper.EmitDeclaration(csWriter, new PInvokeEmissionInfo
-                    {
-                        LibraryPath = "/usr/lib/swift/libswiftCore.dylib",
-                        EntryPoint = "$sSqMa",
-                        MethodName = "PInvokesForSwiftOptional_MetadataAccessor",
-                        ReturnType = "TypeMetadata",
-                        ParametersString = "TypeMetadataRequest request, TypeMetadata typeMetadata",
-                        CallingConvention = PInvokeCallingConvention.Swift,
-                        EmissionContext = ctx
-                    });
-                    csWriter.WriteLine();
-                }
+                EmitOptionalMetadataAccessorDeclaration();
             }
 
             // Emit CaseByIndex P/Invoke for enums with a wrapper library
@@ -512,8 +566,8 @@ namespace BindingsGeneration
                 }
             }
 
-            // Emit static properties for each simple case
-            // Simple cases use sequential raw values starting from 0 (Swift default behavior)
+            // Emit a static property for each simple case: through the CaseByIndex wrapper when there
+            // is one, from the case's tag otherwise.
             for (int i = 0; i < simpleCases.Count; i++)
             {
                 var caseDecl = simpleCases[i];
@@ -526,9 +580,7 @@ namespace BindingsGeneration
                     NameProvider.GetCaseName(caseName, caseNameMap), propertyRenames);
                 var fieldName = caseName;
 
-                // For enums with CaseByIndex wrapper: construct cases by index
-                // This avoids the ABI JSON limitation where actual raw values are unknown.
-                // FromRawValue(ordinal) fails when the raw value != ordinal (e.g., seconds=1.0 not 0).
+                // For enums with CaseByIndex wrapper: construct cases by index.
                 if (caseByIndexSymbol != null)
                 {
                     var caseByIndexCall = pinvokeHelperContext != null
@@ -581,67 +633,35 @@ namespace BindingsGeneration
                     continue;
                 }
 
-                // Non-string enums: use FromRawValue with sequential integer raw values
-                string rawValueLiteral = i.ToString();
-                // The accessor constructs its case through FromRawValue, which refuses below the
-                // initializer's floor, so it advertises that floor beside the case's own.
-                var caseReach = AvailabilityHelpers.WithIntroducedFloors(caseDecl.AvailabilityAnnotations, initRawValueMethod.AvailabilityAnnotations);
-
-                if (canCacheCases)
+                // No wrapper: build the case from its tag, as a payload-free enum without a raw
+                // value does. The ABI JSON carries no raw values, so the case's ordinal is not one.
+                // An @objc enum is stored as its raw value and its metadata carries no enum value
+                // witnesses to inject a tag with, so without the wrapper its cases are refused.
+                if (enumDecl.IsObjC)
                 {
-                    // Lazy-cached singleton: exactly one native allocation per case, thread-safe.
-                    // The factory runs inside the field's initializer, so the field carries the floor too.
-                    AvailabilityAttributeEmitter.EmitSupportedOSPlatformsFromAnnotations(csWriter,
-                        AvailabilityHelpers.MergeAvailabilityFromAncestors(caseReach, enumDecl),
-                        AvailabilityHelpers.MergeAvailabilityFromAncestors(null, enumDecl));
-                    csWriter.WriteLine($"private static readonly Lazy<{enumTypeName}> _lazy_{fieldName} = new(() =>");
-                    csWriter.WriteLine("{");
-                    csWriter.Indent++;
-                    csWriter.WriteLine($"var result = {fromRawValueName}({rawValueLiteral})");
-                    csWriter.WriteLine($"    ?? throw new InvalidOperationException(\"Failed to create {enumTypeName}.{capitalizedName} from raw value {rawValueLiteral}\");");
-                    csWriter.WriteLine("result._isCachedSingleton = true;");
-                    csWriter.WriteLine("return result;");
-                    csWriter.Indent--;
-                    csWriter.WriteLine("});");
-
-                    csWriter.WriteLine("/// <summary>");
-                    csWriter.WriteLine($"/// Gets the '{caseName}' case of {XmlDocCommentEmitter.XmlEscape(enumTypeName)}.");
-                    csWriter.WriteLine("/// </summary>");
-                    csWriter.WriteLine("/// <remarks>Cached singleton instance — does not require disposal.</remarks>");
-                    EmitCachedCaseAccessor(csWriter, caseDecl, enumDecl, enumTypeName, capitalizedName, fieldName, caseReach);
-                    csWriter.WriteLine();
+                    const string objcCaseRefusal =
+                        "an @objc enum is stored as its raw value, which the ABI JSON does not carry, and its value witnesses cannot build a case from a tag; direct mode has no wrapper to construct the case by name.";
+                    ReportCollector.RecordMemberSkipped(
+                        BindingItemKind.Property, capitalizedName, enumDecl, SkipReason.UnsupportedSignature, objcCaseRefusal);
+                    UnsupportedCommentEmitter.EmitMemberSkipped(
+                        csWriter, capitalizedName, BindingItemKind.Property, SkipReason.UnsupportedSignature,
+                        objcCaseRefusal, containingDecl: enumDecl);
+                    continue;
                 }
-                else
-                {
-                    // Per-access construction: enum has mutating methods or writable properties,
-                    // so caching would allow global mutation of a shared instance.
-                    csWriter.WriteLine("/// <summary>");
-                    csWriter.WriteLine($"/// Gets the '{caseName}' case of {XmlDocCommentEmitter.XmlEscape(enumTypeName)}.");
-                    csWriter.WriteLine("/// </summary>");
-                    AvailabilityAttributeEmitter.EmitAvailabilityAttributes(csWriter, caseReach, parentDecl: enumDecl);
-                    csWriter.WriteLine($"public static {enumTypeName} {capitalizedName}");
-                    csWriter.WriteLine("{");
-                    csWriter.Indent++;
-                    csWriter.WriteLine("get");
-                    csWriter.WriteLine("{");
-                    csWriter.Indent++;
-                    EmitCaseAccessorGuard(csWriter, caseDecl, enumDecl, $"{enumTypeName}.{capitalizedName}");
-                    csWriter.WriteLine($"var result = {fromRawValueName}({rawValueLiteral});");
-                    csWriter.WriteLine("if (result == null)");
-                    csWriter.WriteLine("{");
-                    csWriter.Indent++;
-                    csWriter.WriteLine($"throw new InvalidOperationException(\"Failed to create {enumTypeName}.{capitalizedName} from raw value {rawValueLiteral}\");");
-                    csWriter.Indent--;
-                    csWriter.WriteLine("}");
-                    csWriter.WriteLine("return result;");
-                    csWriter.Indent--;
-                    csWriter.WriteLine("}");
-                    csWriter.Indent--;
-                    csWriter.WriteLine("}");
-                    csWriter.WriteLine();
-                }
+                EmitSimpleCaseFromTag(csWriter, enumDecl, caseDecl, enumTypeName, canCacheCases, propertyRenames, caseNameMap);
             }
         }
+
+        /// <summary>
+        /// Whether a frozen enum's <c>init(rawValue:)</c> returns <c>Optional&lt;Self&gt;</c> as one
+        /// byte: a payload-free, non-<c>@objc</c> enum of 2 to 255 cases is one byte, and its
+        /// Optional folds <c>nil</c> into a spare value of that byte. (A one-case enum is never bound
+        /// as a class; 256 cases leave no spare value; an <c>@objc</c> enum is its raw integer.)
+        /// </summary>
+        private static bool ReturnsOptionalSelfInOneByte(EnumDecl enumDecl) =>
+            enumDecl is { IsFrozen: true, IsObjC: false }
+            && enumDecl.Cases.Count is > 1 and < 256
+            && enumDecl.Cases.All(c => !c.HasAssociatedValues);
 
         /// <summary>
         /// Declares the C# side of a RawRepresentable @_cdecl wrapper: in the enum's own class, or in
