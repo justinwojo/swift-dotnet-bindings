@@ -531,6 +531,15 @@ public static partial class CrossModuleExtensionEmitter
     {
         foreach (var arg in method.CSSignature)
         {
+            if (ReferencesUnemittedType(arg.SwiftTypeSpec, typeDatabase, out var unemitted))
+            {
+                var unemittedDetails = DescribeUnemittedReference("The method signature", unemitted);
+                RecordDecline(method, receiver, SkipReason.SkippedTypeReference, unemittedDetails, emissionContext);
+                UnsupportedCommentEmitter.EmitMemberSkipped(
+                    csWriter, method.Name, BindingItemKind.Method, SkipReason.SkippedTypeReference,
+                    unemittedDetails, method.ParentDecl);
+                return true;
+            }
             if (!ReferencesAbsentAppleType(arg.SwiftTypeSpec, typeDatabase, out var offending))
                 continue;
 
@@ -556,6 +565,15 @@ public static partial class CrossModuleExtensionEmitter
         CSharpWriter csWriter, PropertyDecl property, TypeDecl receiver, ITypeDatabase typeDatabase,
         ModuleEmissionContext? emissionContext)
     {
+        if (ReferencesUnemittedType(property.SwiftTypeSpec, typeDatabase, out var unemitted))
+        {
+            var unemittedDetails = DescribeUnemittedReference("The property type", unemitted);
+            RecordDecline(property, receiver, SkipReason.SkippedTypeReference, unemittedDetails, emissionContext);
+            UnsupportedCommentEmitter.EmitMemberSkipped(
+                csWriter, property.Name, BindingItemKind.Property, SkipReason.SkippedTypeReference,
+                unemittedDetails, property.ParentDecl);
+            return true;
+        }
         if (!ReferencesAbsentAppleType(property.SwiftTypeSpec, typeDatabase, out var offending))
             return false;
 

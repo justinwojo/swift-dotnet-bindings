@@ -595,6 +595,40 @@ public class ClassObjCRootedTests
     }
 
     [Fact]
+    public void GetObjCBaseTypeName_LocalObjCBaseTheCompanionDrops_FallsBackToNSObject()
+    {
+        // The module's own Objective-C class derives from a class with no .NET binding, so the
+        // companion does not declare it and its bridge record is marked Unemittable. A Swift subclass
+        // must not name it as a base (CS0234); like a base from a module with no .NET binding, the
+        // nearest declared ancestor is NSObject.
+        var cls = CreateClassDecl("SpecChild", "MixedKit",
+            superclassUsr: "c:objc(cs)MixedSpec",
+            superclassNames: new[] { "MixedKit.MixedSpec", "XCTest.XCTestCase", "ObjectiveC.NSObject" });
+        var record = MakeObjCBridgeRecord("MixedKit", "MixedSpec", "MixedKit");
+        record.Flags |= TypeRecordFlags.Unemittable;
+        var db = BuildDbFromRecords("MixedKit", record);
+
+        var result = MarshallingHelpers.GetObjCBaseTypeName(cls, "MixedKit", db);
+
+        Assert.Equal("Foundation.NSObject", result);
+    }
+
+    [Fact]
+    public void GetObjCBaseTypeName_DependencyNsAcronymBase_UsesTheSpellingItsCompanionDeclares()
+    {
+        // A dependency's companion declares an NS-prefixed acronym class under the .NET acronym
+        // spelling (NSURLBox is declared NSUrlBox), so the base built from the USR's Objective-C name
+        // has to take that spelling too.
+        var cls = CreateClassDecl("BoxChild", "ConsumerKit",
+            superclassUsr: "c:objc(cs)NSURLBox",
+            superclassNames: new[] { "BoxKit.NSURLBox", "ObjectiveC.NSObject" });
+
+        var result = MarshallingHelpers.GetObjCBaseTypeName(cls);
+
+        Assert.Equal("BoxKit.NSUrlBox", result);
+    }
+
+    [Fact]
     public void GetObjCBaseTypeName_NoContext_PreservesLegacyBehavior()
     {
         // Backward compatibility: without a module name / type database, behavior is exactly the

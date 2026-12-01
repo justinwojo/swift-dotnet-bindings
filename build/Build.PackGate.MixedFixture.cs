@@ -642,9 +642,17 @@ partial class Build
     // NS_SWIFT_NAME attribute lives on the umbrella-header interface swiftc imports, not
     // on probe.m's local implementation interface. Off by default so the other mixed
     // legs stay byte-identical.
+    //
+    // When withOwnClassExtensions is set (--mixed-direct only), the ObjC half also declares an
+    // NS-prefixed acronym class (NSURL{module}Thing, which the companion declares as
+    // NSUrl{module}Thing), and Lib.swift extends the module's own ObjC classes: the probe class with
+    // an instance method, a computed property and a method returning a module Swift enum, and the
+    // acronym class with a method. These members have no C# home but the companion's class, so
+    // they bind as extension methods on it; the acronym class also checks that a Swift member typed
+    // by it names the class the companion actually declares.
     static (AbsolutePath ProbeM, AbsolutePath LibSwift) WriteMixedFrameworkSources(
         AbsolutePath buildRoot, string module, string probeClass, bool withObjCTypeBridge = false,
-        bool withNumericInitializers = false)
+        bool withNumericInitializers = false, bool withOwnClassExtensions = false)
     {
         var probeM = buildRoot / "probe.m";
         File.WriteAllText(probeM,
@@ -654,7 +662,11 @@ partial class Build
             MixedFixtureSelectorDedupInterface(module) +
             MixedFixtureSelectorDedupImplementation(module) +
             MixedFixtureForeignCategoryInterface(module) +
-            $"@implementation NSNull ({module}Extras)\n- (int)contract{module}Answer {{ return 73; }}\n@end\n");
+            $"@implementation NSNull ({module}Extras)\n- (int)contract{module}Answer {{ return 73; }}\n@end\n" +
+            (withOwnClassExtensions
+                ? MixedFixtureAcronymClassInterface(module) +
+                  $"@implementation {MixedFixtureAcronymClass(module)}\n- (int)code {{ return {PackGateMixedAcronymClassCode}; }}\n@end\n"
+                : ""));
 
         // The open-generic struct ({module}Box<T>) is the descriptor trigger: the
         // generator records every open-generic ISwiftObject type and emits an
@@ -703,9 +715,25 @@ partial class Build
               $"public final class {module}Tally: NSObject {{ public let value: Int64; public init(value: Int64) {{ self.value = value; super.init() }} }}\n"
             : "";
 
+        // The module's own ObjC classes, extended from its Swift half (see withOwnClassExtensions).
+        var acronymClass = MixedFixtureAcronymClass(module);
+        var ownClassExtensions = withOwnClassExtensions
+            ? $"public enum {module}Tone: Int {{ case quiet = 0, bright = 1 }}\n" +
+              $"extension {probeClass} {{\n" +
+              $"    public func greetingLength() -> Int {{ return greeting().count }}\n" +
+              $"    public var doubledGreetingLength: Int {{ return greeting().count * 2 }}\n" +
+              $"    public func tone() -> {module}Tone {{ return .bright }}\n" +
+              $"}}\n" +
+              $"extension {acronymClass} {{\n" +
+              $"    public func codePlusOne() -> Int {{ return Int(code()) + 1 }}\n" +
+              $"}}\n" +
+              $"public func make{module}Thing() -> {acronymClass} {{ return {acronymClass}() }}\n" +
+              $"public func {module}ThingCode(_ t: {acronymClass}) -> Int {{ return Int(t.code()) }}\n"
+            : "";
+
         var libSwift = buildRoot / "Lib.swift";
         File.WriteAllText(libSwift,
-            (withNumericInitializers ? "import Foundation\n" : "") +
+            (withNumericInitializers || withOwnClassExtensions ? "import Foundation\n" : "") +
             $"public func {module}Marker() -> Int32 {{ return 1 }}\n" +
             $"public struct {module}Value {{ public let n: Int32; public init(n: Int32) {{ self.n = n }} }}\n" +
             $"public struct {module}Box<T> {{\n" +
@@ -715,7 +743,8 @@ partial class Build
             $"    public func first() -> T {{ return value }}\n" +
             $"}}\n" +
             bridgeMembers +
-            numericInitializers);
+            numericInitializers +
+            ownClassExtensions);
 
         return (probeM, libSwift);
     }
@@ -724,6 +753,15 @@ partial class Build
     // class exists to absorb its selector. A module-qualified selector avoids collisions.
     static string MixedFixtureForeignCategoryInterface(string module) =>
         $"@interface NSNull ({module}Extras)\n- (int)contract{module}Answer;\n@end\n";
+
+    // An NS-prefixed class with an acronym after the prefix: the companion declares it under the
+    // .NET acronym spelling (NSURL… becomes NSUrl…), while ObjC registers it under this raw name.
+    static string MixedFixtureAcronymClass(string module) => $"NSURL{module}Thing";
+
+    const int PackGateMixedAcronymClassCode = 41;
+
+    static string MixedFixtureAcronymClassInterface(string module) =>
+        $"@interface {MixedFixtureAcronymClass(module)} : NSObject\n- (int)code;\n@end\n";
 
     // Builds ONE framework slice (static `ar` archive or dynamic Mach-O dylib) for a
     // mixed framework into {sliceDir}/{module}.framework: an umbrella header +
@@ -736,8 +774,10 @@ partial class Build
         AbsolutePath sliceDir, AbsolutePath probeM, AbsolutePath libSwift,
         string module, string probeClass, bool isStatic,
         string triple, string moduleSuffix, string sdkName, string minOs, string plistPlatform,
-        bool withObjCTypeBridge = false)
+        bool withObjCTypeBridge = false, bool withOwnClassExtensions = false)
     {
+        // Lib.swift reads the framework's own ObjC half whenever it names one of its types.
+        var importsUnderlyingModule = withObjCTypeBridge || withOwnClassExtensions;
         sliceDir.CreateDirectory();
         var frameworkDir = sliceDir / $"{module}.framework";
         var modDir = frameworkDir / "Modules" / $"{module}.swiftmodule";
@@ -771,7 +811,8 @@ partial class Build
             "#import <Foundation/Foundation.h>\n" +
             probeInterface +
             MixedFixtureSelectorDedupInterface(module) +
-            MixedFixtureForeignCategoryInterface(module));
+            MixedFixtureForeignCategoryInterface(module) +
+            (withOwnClassExtensions ? MixedFixtureAcronymClassInterface(module) : ""));
 
         File.WriteAllText(frameworkDir / "Modules" / "module.modulemap",
             $"framework module {module} {{\n" +
@@ -813,7 +854,7 @@ partial class Build
             // -import-underlying-module + -F {sliceDir} lets Lib.swift resolve the framework's
             // own umbrella-header ObjC types (Greeter, {module}Level). The modulemap + umbrella
             // header written above are already on disk, so swiftc finds them via -F.
-            if (withObjCTypeBridge)
+            if (importsUnderlyingModule)
                 libSettings.AddExtraArgument("-import-underlying-module").AddFrameworkSearchPath(sliceDir);
             SwiftCompiler.Execute(libSettings);
 
@@ -842,7 +883,7 @@ partial class Build
                 .AddExtraArgument("-framework").AddExtraArgument("Foundation")
                 .AddSourceFile(libSwift)
                 .AddSourceFile(probeO);
-            if (withObjCTypeBridge)
+            if (importsUnderlyingModule)
                 dylibSettings.AddExtraArgument("-import-underlying-module").AddFrameworkSearchPath(sliceDir);
             SwiftCompiler.Execute(dylibSettings);
         }
@@ -861,7 +902,7 @@ partial class Build
             .SetModuleName(module)
             .SetSdk(sdkPath)
             .SetAbiDescriptorPath(modDir / $"{moduleSuffix}.abi.json");
-        if (withObjCTypeBridge)
+        if (importsUnderlyingModule)
             abiSettings.AddFrameworkSearchPath(sliceDir);
         SwiftFrontend.Execute(abiSettings);
 

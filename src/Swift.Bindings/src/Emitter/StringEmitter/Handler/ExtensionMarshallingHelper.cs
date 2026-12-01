@@ -439,6 +439,26 @@ public static class ExtensionMarshallingHelper
     /// withdrawal decision identical to what would be printed.
     /// </para>
     /// </summary>
+    /// <summary>
+    /// Whether <paramref name="typeSpec"/> names, anywhere inside it, a type this binding does not emit:
+    /// a local type the type skip pass withdrew, or a record marked <see cref="TypeRecordFlags.Unemittable"/>
+    /// (an Objective-C class the mixed companion binding drops, say). The extension emitters resolve C#
+    /// names straight off the record, and their cdecl classifiers accept such a class as an object
+    /// pointer, so a member naming one would print a reference to a type that is never declared.
+    /// <paramref name="offendingType"/> receives the first such type.
+    /// </summary>
+    public static bool ReferencesUnemittedType(TypeSpec? typeSpec, ITypeDatabase typeDatabase, out string? offendingType)
+    {
+        offendingType = null;
+        return typeSpec != null
+            && ValidationRuleSet.ClassifyUnsupportedReference(typeSpec, typeDatabase, out offendingType)
+                == ValidationRuleSet.UnsupportedReferenceKind.SkippedLocalType;
+    }
+
+    /// <summary>The report text for a member withdrawn by <see cref="ReferencesUnemittedType"/>.</summary>
+    public static string DescribeUnemittedReference(string position, string? offendingType)
+        => $"{position} references {ValidationRuleSet.DescribeUnsupportedReference(ValidationRuleSet.UnsupportedReferenceKind.SkippedLocalType, offendingType)}; the member cannot be bound.";
+
     public static bool ReferencesAbsentAppleType(TypeSpec? typeSpec, ITypeDatabase typeDatabase, out string? offendingType)
     {
         offendingType = null;

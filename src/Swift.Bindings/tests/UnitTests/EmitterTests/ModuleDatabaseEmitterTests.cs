@@ -729,6 +729,43 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
+        public async Task Emit_ObjCClassTheCompanionDoesNotDeclare_IsWithheld()
+        {
+            // A mixed binding's bridge record for an Objective-C class the companion drops is marked
+            // Unemittable, a mark the serialized database does not carry. Advertised, it would read
+            // downstream as an ordinary class and resolve to a C# type that does not exist. A declared
+            // sibling bridge record stays.
+            var dir = CreateTempDir();
+            try
+            {
+                var module = new ModuleTypeDatabase("MixedModule", "/fake/MixedModule.dylib");
+                var declared = SwiftTypeName.FromModuleQualifiedName("MixedModule.Declared");
+                var dropped = SwiftTypeName.FromModuleQualifiedName("MixedModule.Dropped");
+                foreach (var (name, extra) in new[] { (declared, TypeRecordFlags.None), (dropped, TypeRecordFlags.Unemittable) })
+                {
+                    module.RegisterType(name, new TypeRecord
+                    {
+                        CSharpTypeName = CSharpTypeName.FromNamespaceAndName("MixedModule", name.Name),
+                        SwiftTypeName = name,
+                        MetadataAccessor = string.Empty,
+                        Flags = TypeRecordFlags.ObjCBridged | TypeRecordFlags.RequiresMemoryManagement | extra,
+                        Kind = TypeRecordKind.Class,
+                    });
+                }
+
+                var path = ModuleDatabaseEmitter.Emit(module, dir, NullLogger.Instance);
+                Assert.NotNull(path);
+
+                var typeDatabase = new TypeDatabase();
+                await typeDatabase.LoadModuleDatabaseFromFile(path);
+
+                Assert.True(typeDatabase.TryGetTypeRecord(declared, out _));
+                Assert.False(typeDatabase.TryGetTypeRecord(dropped, out _));
+            }
+            finally { Directory.Delete(dir, true); }
+        }
+
+        [Fact]
         public async Task Emit_ResolutionOnlyRecords_SurviveWithdrawalFilter()
         {
             // The filter keys on WITHDRAWAL, never on "did this emission declare a C# type".

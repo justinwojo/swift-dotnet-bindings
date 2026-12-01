@@ -79,18 +79,39 @@ public static class ObjCBridgeRecordFactory
 
         // ObjC classes → ObjCBridged class records. The existing ObjCBridgedProjection marshals
         // these as an object pointer (IntPtr in P/Invoke, .Handle extraction in wrappers), the
-        // same path Apple-SDK ObjC classes take.
+        // same path Apple-SDK ObjC classes take. Each record names the class exactly as the companion
+        // declares it — the .NET acronym spelling, so NSURLBox is NSUrlBox — and keeps the
+        // Objective-C spelling as its runtime name when the two differ.
+        //
+        // A class the companion drops (its base-class chain has no .NET binding) still gets a record,
+        // marked Unemittable: the Swift half must not name a C# type that is never declared, and the
+        // mark is what member validation withdraws every reference to the type on, each with a skip
+        // row pointing at the class's own row in the companion's report. Without a record the type
+        // would be unknown to Swift resolution, which reports such members only as an unsupported
+        // placeholder and cannot tell a Swift subclass that its base is missing.
+        var droppedClassReasons = ApiDefinitionEmitter.PredictDroppedClasses(module);
         foreach (var cls in module.Classes)
         {
             var key = SwiftTypeName.FromModuleQualifiedName(
                 $"{moduleName}.{SwiftFacingName(cls.SwiftName, cls.Name)}");
+            var declaredName = ApiDefinitionEmitter.DeclaredClassName(cls);
+            var objcName = cls.RawObjCName ?? cls.Name;
+            var flags = TypeRecordFlags.ObjCBridged | TypeRecordFlags.RequiresMemoryManagement;
+            if (droppedClassReasons.TryGetValue(cls.Name, out var dropReason))
+            {
+                flags |= TypeRecordFlags.Unemittable;
+                logger.LogInformation(
+                    "Mixed bridge: the Objective-C companion does not declare class '{Class}' ({Reason}); Swift members that reference it are not bound.",
+                    objcName, dropReason);
+            }
             records.Add(new TypeRecord
             {
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName(resolvedNamespace, cls.Name),
+                CSharpTypeName = CSharpTypeName.FromNamespaceAndName(resolvedNamespace, declaredName),
                 SwiftTypeName = key,
                 MetadataAccessor = string.Empty,
-                Flags = TypeRecordFlags.ObjCBridged | TypeRecordFlags.RequiresMemoryManagement,
+                Flags = flags,
                 Kind = TypeRecordKind.Class,
+                ObjCRuntimeName = string.Equals(declaredName, objcName, StringComparison.Ordinal) ? null : objcName,
             });
         }
 

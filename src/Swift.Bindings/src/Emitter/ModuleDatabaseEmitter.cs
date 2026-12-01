@@ -63,13 +63,28 @@ namespace BindingsGeneration
                 .OrderBy(kvp => kvp.Key.ModuleQualifiedName, StringComparer.Ordinal)
                 .ToList();
 
-            var records = allRecords;
+            // A mixed bridge record marked Unemittable names an Objective-C class the companion binding
+            // does not declare (its base-class chain has no .NET binding). It is declared nowhere, like
+            // a withdrawn type, and the serialized form carries no Unemittable mark, so a downstream
+            // generator would read it as an ordinary class and name a type that does not exist.
+            var records = allRecords
+                .Where(kvp => !IsUndeclaredObjCBridgeRecord(kvp.Value))
+                .ToList();
+            var undeclaredBridgeRecords = allRecords.Count - records.Count;
+            if (undeclaredBridgeRecords > 0)
+            {
+                logger.LogInformation(
+                    "Module '{Module}': withheld {Count} Objective-C class record(s) the companion binding does not " +
+                    "declare from the module database.",
+                    moduleDatabase.Name, undeclaredBridgeRecords);
+            }
             if (withdrawn != null)
             {
-                records = allRecords
+                var beforeWithdrawal = records.Count;
+                records = records
                     .Where(kvp => !withdrawn.Contains(kvp.Key.ModuleQualifiedName))
                     .ToList();
-                var dropped = allRecords.Count - records.Count;
+                var dropped = beforeWithdrawal - records.Count;
                 if (dropped > 0)
                 {
                     logger.LogInformation(
@@ -152,6 +167,10 @@ namespace BindingsGeneration
             logger.LogInformation("Emitted module database: {Path} ({Count} type records)", outputPath, records.Count);
             return outputPath;
         }
+
+        private static bool IsUndeclaredObjCBridgeRecord(TypeRecord record)
+            => (record.Flags & (TypeRecordFlags.ObjCBridged | TypeRecordFlags.Unemittable))
+                == (TypeRecordFlags.ObjCBridged | TypeRecordFlags.Unemittable);
 
         private static void WriteEntity(XmlWriter writer, TypeRecord record)
         {

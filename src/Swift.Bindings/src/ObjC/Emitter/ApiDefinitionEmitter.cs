@@ -14,66 +14,13 @@ public static partial class ApiDefinitionEmitter
         var typedefMap = ObjCTypeMapper.BuildResolvedTypedefMap(module);
         var blockTypedefMap = ObjCTypeMapper.BuildBlockTypedefMap(module);
 
-        // Build known types for source-aware type resolvability.
-        // Types not in this set AND not in Apple SDK type names will be skipped.
-        var knownTypes = ObjCTypeMapper.BuildKnownMappedTypes();
-        foreach (var e in module.Enums) knownTypes.Add(e.Name);
-        foreach (var s in module.Structs) knownTypes.Add(s.Name);
-        foreach (var cls in module.Classes)
-        {
-            knownTypes.Add(cls.Name);
-            knownTypes.Add(ObjCTypeMapper.MapClassName(cls.Name));
-        }
-
-        // Names present as BOTH a class and a protocol in this module. In ObjC these are two
-        // distinct runtime entities that share a spelling (e.g. a `Foo` class and a `Foo` protocol).
-        // bgen would emit two `partial interface Foo` blocks — one for the class (with its real
-        // [BaseType]) and one for the protocol — colliding on the [BaseType] attribute (CS0579),
-        // member declarations (CS0102/CS0111), and the class's own conformance to the protocol
-        // listing `Foo` in `Foo`'s inheritance list (CS0529 self-cycle). The class keeps the bare
-        // name; the protocol's managed interface is renamed `FooProtocol` with `[Protocol(Name="Foo")]`
-        // (the canonical dotnet/macios disambiguation) so both entities survive losslessly.
-        // A class renamed to its Swift-import name still clashes under its Objective-C spelling: Swift
-        // imports a protocol sharing that spelling as `{Name}Protocol`, and the mixed bridge record
-        // names the protocol's interface the same way.
-        var classNamesForClash = new HashSet<string>(
-            module.Classes.SelectMany(c => c.RawObjCName is { } raw ? new[] { c.Name, raw } : new[] { c.Name }),
-            StringComparer.Ordinal);
-        var classProtocolClashNames = new HashSet<string>(
-            module.Protocols.Select(p => p.Name).Where(classNamesForClash.Contains), StringComparer.Ordinal);
-
-        // knownTypes is consulted by the resolvability gate, which re-maps a member's type and asks
-        // whether the RESULT is a name this binding declares. So it must hold every spelling a
-        // reference site can produce, and a protocol has more than one: `I{mapped}` for a member
-        // typed by the protocol (MapType synthesizes the interface prefix), and bare `{mapped}` for
-        // a conformance/inheritance entry and for the [Model] class a [Wrap] delegate property is
-        // typed by. The raw ObjC name is seeded too because a member can be typed by a protocol the
-        // acronym convention does not rename, where raw and mapped coincide — and because dropping
-        // it would silently change the gate for every non-NS-prefixed protocol.
-        //
-        // Removing a spelling is only safe alongside an audit of the reference sites that can emit
-        // it; a member typed by a local protocol that fails this gate vanishes with only a debug log.
-        foreach (var proto in module.Protocols)
-        {
-            knownTypes.Add(proto.Name);
-            knownTypes.Add($"I{proto.Name}");
-            knownTypes.Add($"I{ObjCTypeMapper.MapProtocolName(proto.Name)}");
-            // For a class/protocol clash, the protocol is referenced as the renamed interface
-            // (I-form for member types, bare for conformance/inheritance lists); seed both so the
-            // resolvability gate accepts members typed by the renamed protocol.
-            if (classProtocolClashNames.Contains(proto.Name))
-            {
-                knownTypes.Add($"I{ObjCTypeMapper.MapProtocolName(proto.Name, classProtocolClashNames)}");
-                knownTypes.Add(ObjCTypeMapper.MapProtocolName(proto.Name, classProtocolClashNames));
-            }
-        }
+        var classProtocolClashNames = BuildClassProtocolClashNames(module);
+        var knownTypes = BuildKnownTypes(module, classProtocolClashNames);
         // Apple SDK provenance: keys (type names) drive the resolvability gate below; values
         // (owning .NET namespaces) drive the `using` set so a referenced framework not in the
         // curated baseline still resolves. Null in -fmodules mode (no AST-expanded SDK types).
         var appleSdkTypeNamespaces = module.AppleSdkTypeNamespaces;
-        var appleSdkTypes = appleSdkTypeNamespaces is { } nsMap
-            ? new HashSet<string>(nsMap.Keys, StringComparer.Ordinal)
-            : null;
+        var appleSdkTypes = BuildAppleSdkTypes(module);
 
         // Every protocol DECLARED in this binding. Protocol-typed references to these are emitted
         // by their BARE name: bgen generates the `IFoo` interface itself, and the api-definition
@@ -176,6 +123,99 @@ public static partial class ApiDefinitionEmitter
         ObjCCategoryStaticsEmitter.Emit(categoryStaticForwarders, outputDir, resolvedNamespace, platformInfo, referencedAppleNamespaces, logger);
 
         return filePath;
+    }
+
+    /// <summary>
+    /// The C# name the companion declares <paramref name="cls"/> under: a member typed by the class
+    /// maps through <see cref="ObjCTypeMapper.MapClassName"/>, so the declaration takes that name too
+    /// (bgen then generates <c>NSUrlBox</c> for an Objective-C <c>NSURLBox</c>, registered under the
+    /// Objective-C spelling). The mixed bridge names its class records with this same function, so a
+    /// Swift member typed by the class resolves to the type the companion declares.
+    /// </summary>
+    internal static string DeclaredClassName(ObjCClassDecl cls) => ObjCTypeMapper.MapClassName(cls.Name);
+
+    /// <summary>
+    /// The classes the companion will not declare, each mapped (by <see cref="ObjCClassDecl.Name"/>)
+    /// to the reason: a base class with no .NET binding, or a base class that is itself dropped. The
+    /// same decision <see cref="Emit"/> makes, for a caller that needs it before the companion is
+    /// written — the mixed bridge must not synthesize a record for a class the companion drops. The
+    /// decision reads only class and superclass names and the module's Apple SDK names, none of which
+    /// the emission-time eligibility pass or the Swift-import rename changes (the rename moves a class
+    /// and every superclass reference to it together), so it agrees with the companion's.
+    /// </summary>
+    internal static IReadOnlyDictionary<string, string> PredictDroppedClasses(ObjCModule module)
+        => ComputeUnresolvableBaseClasses(
+            module, BuildKnownTypes(module, BuildClassProtocolClashNames(module)), BuildAppleSdkTypes(module));
+
+    /// <summary>
+    /// Names present as BOTH a class and a protocol in this module. In ObjC these are two
+    /// distinct runtime entities that share a spelling (e.g. a `Foo` class and a `Foo` protocol).
+    /// bgen would emit two `partial interface Foo` blocks — one for the class (with its real
+    /// [BaseType]) and one for the protocol — colliding on the [BaseType] attribute (CS0579),
+    /// member declarations (CS0102/CS0111), and the class's own conformance to the protocol
+    /// listing `Foo` in `Foo`'s inheritance list (CS0529 self-cycle). The class keeps the bare
+    /// name; the protocol's managed interface is renamed `FooProtocol` with `[Protocol(Name="Foo")]`
+    /// (the canonical dotnet/macios disambiguation) so both entities survive losslessly.
+    /// A class renamed to its Swift-import name still clashes under its Objective-C spelling: Swift
+    /// imports a protocol sharing that spelling as `{Name}Protocol`, and the mixed bridge record
+    /// names the protocol's interface the same way.
+    /// </summary>
+    static HashSet<string> BuildClassProtocolClashNames(ObjCModule module)
+    {
+        var classNamesForClash = new HashSet<string>(
+            module.Classes.SelectMany(c => c.RawObjCName is { } raw ? new[] { c.Name, raw } : new[] { c.Name }),
+            StringComparer.Ordinal);
+        return new HashSet<string>(
+            module.Protocols.Select(p => p.Name).Where(classNamesForClash.Contains), StringComparer.Ordinal);
+    }
+
+    /// <summary>The Apple SDK type names the module's AST expanded, or null in -fmodules mode.</summary>
+    static HashSet<string>? BuildAppleSdkTypes(ObjCModule module)
+        => module.AppleSdkTypeNamespaces is { } nsMap
+            ? new HashSet<string>(nsMap.Keys, StringComparer.Ordinal)
+            : null;
+
+    /// <summary>
+    /// Known types for source-aware type resolvability. Types not in this set AND not in Apple SDK
+    /// type names will be skipped.
+    /// </summary>
+    static HashSet<string> BuildKnownTypes(ObjCModule module, HashSet<string> classProtocolClashNames)
+    {
+        var knownTypes = ObjCTypeMapper.BuildKnownMappedTypes();
+        foreach (var e in module.Enums) knownTypes.Add(e.Name);
+        foreach (var s in module.Structs) knownTypes.Add(s.Name);
+        foreach (var cls in module.Classes)
+        {
+            knownTypes.Add(cls.Name);
+            knownTypes.Add(DeclaredClassName(cls));
+        }
+
+        // knownTypes is consulted by the resolvability gate, which re-maps a member's type and asks
+        // whether the RESULT is a name this binding declares. So it must hold every spelling a
+        // reference site can produce, and a protocol has more than one: `I{mapped}` for a member
+        // typed by the protocol (MapType synthesizes the interface prefix), and bare `{mapped}` for
+        // a conformance/inheritance entry and for the [Model] class a [Wrap] delegate property is
+        // typed by. The raw ObjC name is seeded too because a member can be typed by a protocol the
+        // acronym convention does not rename, where raw and mapped coincide — and because dropping
+        // it would silently change the gate for every non-NS-prefixed protocol.
+        //
+        // Removing a spelling is only safe alongside an audit of the reference sites that can emit
+        // it; a member typed by a local protocol that fails this gate vanishes with only a debug log.
+        foreach (var proto in module.Protocols)
+        {
+            knownTypes.Add(proto.Name);
+            knownTypes.Add($"I{proto.Name}");
+            knownTypes.Add($"I{ObjCTypeMapper.MapProtocolName(proto.Name)}");
+            // For a class/protocol clash, the protocol is referenced as the renamed interface
+            // (I-form for member types, bare for conformance/inheritance lists); seed both so the
+            // resolvability gate accepts members typed by the renamed protocol.
+            if (classProtocolClashNames.Contains(proto.Name))
+            {
+                knownTypes.Add($"I{ObjCTypeMapper.MapProtocolName(proto.Name, classProtocolClashNames)}");
+                knownTypes.Add(ObjCTypeMapper.MapProtocolName(proto.Name, classProtocolClashNames));
+            }
+        }
+        return knownTypes;
     }
 
     /// <summary>
@@ -394,7 +434,7 @@ public static partial class ApiDefinitionEmitter
         // the native registration on the ObjC spelling. (Only NS-prefixed names with a convention
         // acronym differ at all — for every other class the two spellings are identical.)
         var classRuntimeName = cls.RawObjCName ?? cls.Name;
-        var classDeclarationName = ObjCTypeMapper.MapClassName(cls.Name);
+        var classDeclarationName = DeclaredClassName(cls);
         var classNameArg = !string.Equals(classDeclarationName, classRuntimeName, StringComparison.Ordinal)
             ? $", Name = \"{classRuntimeName}\""
             : "";

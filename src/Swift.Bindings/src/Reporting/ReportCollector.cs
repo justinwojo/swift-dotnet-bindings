@@ -78,6 +78,14 @@ public static class ReportCollector
         /// </summary>
         internal readonly HashSet<string> IngestDroppedDeclIds = new(StringComparer.Ordinal);
 
+        /// <summary>
+        /// Members with no parsed declaration (those a module adds to another module's type, or to
+        /// its own Objective-C class) that this session accounts for. The totals walk parsed
+        /// declarations only, so these are added to <see cref="BindingReport.TotalMembers"/> at
+        /// completion, once each, however many emitted or skipped facts name them.
+        /// </summary>
+        internal readonly HashSet<MemberDiagnosticIdentity> UndeclaredMemberIdentities = new();
+
         // Finding 53: ambient accumulators for the two previously-silent degradation mechanisms.
         // They live on the session (not on ModuleEmissionContext like SWIFTBIND023) because their
         // emission sites — the `// Unsupported:` comment chokepoint and the scattered closure
@@ -375,6 +383,7 @@ public static class ReportCollector
 
             report.EmittedTypes = session.EmittedTypeKeys.Count;
             report.SkippedTypes = session.SkippedTypeKeys.Count;
+            report.TotalMembers += session.UndeclaredMemberIdentities.Count;
             report.EmittedMembers = session.EmittedMemberIdentities.Count;
             report.SkippedMembers = session.SkippedMemberIdentities.Count;
             report.SynthesizedMembers = session.SynthesizedMemberIdentities.Count;
@@ -584,6 +593,35 @@ public static class ReportCollector
     {
         ArgumentNullException.ThrowIfNull(operatorDecl);
         RecordMemberEmittedInternal(MemberDiagnosticIdentity.FromOperator(operatorDecl, containingDecl));
+    }
+
+    /// <summary>
+    /// Id-keyed entry point for an emitted member with no parsed declaration (one a module adds to
+    /// another module's type). Pairs with <see cref="RecordMemberSkipped(DeclId, BaseDecl?, SkipReason, string?)"/>,
+    /// so a member emitted and then reported under the same id is accounted once.
+    /// </summary>
+    public static void RecordMemberEmitted(DeclId memberId)
+        => RecordMemberEmittedInternal(MemberDiagnosticIdentity.FromDeclId(memberId));
+
+    /// <summary>
+    /// Counts the member <paramref name="memberId"/> names, which has no parsed declaration, in
+    /// <see cref="BindingReport.TotalMembers"/>: the totals are computed from the module's parsed
+    /// declarations, which never include it. Call it beside the emitted or skipped fact for the same
+    /// id; repeated calls count the member once. A member a parsed declaration already stands for
+    /// (one the cross-module path also reads from the ABI) must not be counted again. An accessor's
+    /// id counts its property: the total is of members, as the parsed totals are.
+    /// </summary>
+    public static void CountUndeclaredMember(DeclId memberId)
+    {
+        var session = Current;
+        if (session == null)
+            return;
+
+        lock (session.Sync)
+        {
+            session.UndeclaredMemberIdentities.Add(
+                MemberDiagnosticIdentity.FromDeclId(memberId with { Accessor = AccessorKind.None }));
+        }
     }
 
     /// <summary>

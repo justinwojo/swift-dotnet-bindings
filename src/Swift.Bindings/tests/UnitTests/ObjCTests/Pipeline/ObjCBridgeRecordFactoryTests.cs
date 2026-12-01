@@ -501,6 +501,63 @@ public class ObjCBridgeRecordFactoryTests
         Assert.True(MarshallingHelpers.IsOptionalObjCBridged(optional, new StubTypeDatabase(records)));
     }
 
+    // --- Parity with the companion's declarations ---
+
+    private const string MixedModule = "MixedKit";
+    private const string MixedNamespace = "MixedKit.Binding";
+
+    [Fact]
+    public void ClassRecord_NsAcronymClass_NamedAsTheCompanionDeclaresIt()
+    {
+        // The companion declares an NS-prefixed acronym class under the .NET acronym spelling
+        // (NSURLBox is declared NSUrlBox, registered as NSURLBox). A record naming the raw spelling
+        // points every Swift member typed by the class at a type that does not exist, and the whole
+        // binding fails to compile (CS0234).
+        var module = ObjCModuleBuilder.Create(MixedModule)
+            .WithClass("NSURLBox", superclass: "NSObject")
+            .WithAppleSdkTypeNames("NSObject")
+            .Build();
+
+        var record = Assert.Single(ObjCBridgeRecordFactory.CreateRecords(module, MixedModule, MixedNamespace, Logger));
+        var companion = EmitApiDefinition(module, MixedNamespace);
+
+        Assert.Equal("NSUrlBox", record.CSharpTypeName.Name);
+        Assert.Contains($"partial interface {record.CSharpTypeName.Name}", companion);
+        // The Objective-C identity superclass resolution cross-checks against a Clang USR.
+        Assert.Equal("NSURLBox", record.ObjCRuntimeName);
+        Assert.Equal("MixedKit.NSURLBox", record.SwiftTypeName.ModuleQualifiedName);
+        Assert.False(record.Flags.HasFlag(TypeRecordFlags.Unemittable));
+    }
+
+    [Fact]
+    public void ClassRecord_ClassTheCompanionDrops_IsMarkedUnemittable_WithItsSubclasses()
+    {
+        // The companion drops a class whose base has no .NET binding (an XCTest base, which is not an
+        // SDK type here) and every class deriving from it. The record must say so: an unmarked record
+        // binds Swift members to a type the companion never declares, and the whole binding fails to
+        // compile; the mark lets member validation withdraw each of them with a skip row instead.
+        // Declaration order is leaf-first to pin that the transitive drop does not depend on it.
+        var module = ObjCModuleBuilder.Create(MixedModule)
+            .WithClass("MXSpecChild", superclass: "MXSpec")
+            .WithClass("MXSpec", superclass: "XCTestCase")
+            .WithClass("MXSettings", superclass: "NSObject")
+            .WithAppleSdkTypeNames("NSObject")
+            .Build();
+
+        var records = ObjCBridgeRecordFactory.CreateRecords(module, MixedModule, MixedNamespace, Logger)
+            .ToDictionary(r => r.SwiftTypeName.Name);
+        var companion = EmitApiDefinition(module, MixedNamespace);
+
+        foreach (var dropped in new[] { "MXSpec", "MXSpecChild" })
+        {
+            Assert.DoesNotContain($"partial interface {dropped}", companion);
+            Assert.True(records[dropped].Flags.HasFlag(TypeRecordFlags.Unemittable), dropped);
+            Assert.True(records[dropped].Flags.HasFlag(TypeRecordFlags.ObjCBridged), dropped);
+        }
+        Assert.Contains("partial interface MXSettings", companion);
+        Assert.False(records["MXSettings"].Flags.HasFlag(TypeRecordFlags.Unemittable));
+    }
+
     /// <summary>
     /// Minimal ITypeDatabase seeded from a set of bridge records, keyed by their
     /// module-qualified Swift name — the same lookup shape production uses after registration.

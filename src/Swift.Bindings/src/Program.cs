@@ -846,13 +846,14 @@ namespace BindingsGeneration
 
                 // Raw ObjC class names declared in this module's own bridging header — used by
                 // RegisterClassType to re-anchor a locally-declared pure-ObjC superclass that the ABI
-                // mis-attributes to an unrelated imported module. The class records' pre-rekey C# name
-                // is the raw ObjC declaration name (ObjCBridgeRecordFactory keys by cls.Name).
+                // mis-attributes to an unrelated imported module. A class record carries the raw ObjC
+                // declaration name as its ObjC runtime name when its C# name is the .NET acronym
+                // spelling, and as its C# name otherwise.
                 var localObjCClassNames = objcBridgeRecords == null
                     ? null
                     : objcBridgeRecords
                         .Where(r => r.Kind == TypeRecordKind.Class)
-                        .Select(r => r.CSharpTypeName.Name)
+                        .Select(r => r.ObjCRuntimeName ?? r.CSharpTypeName.Name)
                         .ToHashSet(StringComparer.Ordinal);
 
                 // dylibPath is used for metadata extraction, runtimeLibraryName is used in generated DllImport

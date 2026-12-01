@@ -67,22 +67,27 @@ public static class ObjCBridgeRecordRekeyer
             // C# name the companion never emitted (CS0246). Only a projection that is this type's own
             // companion declaration moves: a record projecting onto a foreign type (a typed-enum
             // typedef projects to Foundation.NSString) keeps its projection whatever the key does.
+            // A class declaration is emitted under the .NET acronym spelling (MapClassName turns
+            // NSURLBox into NSUrlBox); an enum is emitted verbatim. The factory already named a
+            // class record that way, so its own declaration is recognised under the same mapping.
             var csharpName = record.CSharpTypeName;
             var objcRuntimeName = record.ObjCRuntimeName;
+            var declaredUnderRawName = record.Kind == TypeRecordKind.Class
+                ? ObjCTypeMapper.MapClassName(rawObjCName)
+                : rawObjCName;
             if (!string.Equals(swiftName, rawObjCName, StringComparison.Ordinal)
-                && string.Equals(csharpName.Name, rawObjCName, StringComparison.Ordinal))
+                && string.Equals(csharpName.Name, declaredUnderRawName, StringComparison.Ordinal))
             {
-                // A class declaration is emitted under the .NET acronym spelling (MapClassName turns
-                // NSURLBox into NSUrlBox); an enum is emitted verbatim. The projection has to follow
-                // the same mapping the emitter will apply, or it names a type the companion never
-                // declared — the very CS0246 this re-key exists to prevent.
+                // The projection has to follow the same mapping the emitter will apply to the renamed
+                // declaration, or it names a type the companion never declared — the very CS0246 this
+                // re-key exists to prevent.
                 var declaredName = record.Kind == TypeRecordKind.Class
                     ? ObjCTypeMapper.MapClassName(swiftName)
                     : swiftName;
                 csharpName = CSharpTypeName.FromNamespaceAndName(csharpName.Namespace, declaredName);
                 // Moving the projection off the raw name erases the only place the record carried its
                 // ObjC identity, which superclass resolution cross-checks against a Clang USR. Keep it.
-                objcRuntimeName = rawObjCName;
+                objcRuntimeName ??= rawObjCName;
             }
 
             var keyUnchanged = key.Equals(record.SwiftTypeName);

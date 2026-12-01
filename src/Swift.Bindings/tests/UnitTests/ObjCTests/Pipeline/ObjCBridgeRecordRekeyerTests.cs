@@ -92,6 +92,27 @@ public class ObjCBridgeRecordRekeyerTests
     }
 
     [Fact]
+    public void Rekey_RenamedNsAcronymClass_FromTheFactory_FollowsTheRename()
+    {
+        // The factory names an NS-prefixed acronym class as the companion declares it (NSUrlBox for
+        // NSURLBox), so the record's projection is no longer the raw spelling. The re-key must still
+        // recognise it as the class's own declaration and move it to the renamed declaration the
+        // companion emits (URLBox for NS_SWIFT_NAME(URLBox)), keeping the Objective-C identity.
+        var module = ObjCModuleBuilder.Create("MixedKit")
+            .WithClass("NSURLBox", superclass: "NSObject")
+            .WithAppleSdkTypeNames("NSObject")
+            .Build();
+        var factoryRecords = ObjCBridgeRecordFactory.CreateRecords(module, "MixedKit", "MixedKit.Binding", ObjCTestHelpers.Logger);
+
+        var record = Assert.Single(ObjCBridgeRecordRekeyer.Rekey(
+            factoryRecords, "MixedKit", new Dictionary<string, string> { ["NSURLBox"] = "URLBox" }));
+
+        Assert.Equal("MixedKit.URLBox", record.SwiftTypeName.ModuleQualifiedName);
+        Assert.Equal("URLBox", record.CSharpTypeName.Name);
+        Assert.Equal("NSURLBox", record.ObjCRuntimeName);
+    }
+
+    [Fact]
     public void Rekey_KeepsTheObjCRuntimeName_WhenTheProjectionMovesOffIt()
     {
         // The projection USED to be where the record's ObjC identity lived, and superclass resolution

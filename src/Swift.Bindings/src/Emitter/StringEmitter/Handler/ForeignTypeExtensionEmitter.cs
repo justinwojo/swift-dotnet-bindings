@@ -63,20 +63,29 @@ public static class ForeignTypeExtensionEmitter
 
             // The module's own Objective-C class crosses as the companion binding's type, which the mixed
             // bridge's class record names. A class with no record under this Swift name (a nested
-            // NS_SWIFT_NAME import) has no C# type to extend, so each member is reported instead.
-            if (moduleDecl.OwnObjCClassExtensionReceivers.Contains(foreignTypeQualifiedName)
-                && !HasCompanionClassRecord(foreignTypeQualifiedName, typeDatabase))
+            // NS_SWIFT_NAME import) has no C# type to extend, and neither has a class the companion drops
+            // (its record is marked Unemittable), so each member is reported instead.
+            if (moduleDecl.OwnObjCClassExtensionReceivers.Contains(foreignTypeQualifiedName))
             {
-                foreach (var member in members)
+                var companionClass = GetCompanionClassState(foreignTypeQualifiedName, typeDatabase);
+                if (companionClass != CompanionClassState.Declared)
                 {
-                    RecordUnbound(
-                        ctx, moduleDecl, DeclIdFactory.ForForeignExtensionMember(foreignTypeQualifiedName, member),
-                        SkipReason.UnsupportedSignature,
-                        $"Extension on the module's own Objective-C class '{foreignTypeQualifiedName}': the Objective-C "
-                        + "companion binding projects no C# type under that Swift name, so there is no type to add "
-                        + "the member to.");
+                    var dropped = companionClass == CompanionClassState.Dropped;
+                    foreach (var member in members)
+                    {
+                        RecordUnbound(
+                            ctx, moduleDecl, DeclIdFactory.ForForeignExtensionMember(foreignTypeQualifiedName, member),
+                            dropped ? SkipReason.SkippedTypeReference : SkipReason.UnsupportedSignature,
+                            dropped
+                                ? $"Extension on the module's own Objective-C class '{foreignTypeQualifiedName}': the "
+                                  + "Objective-C companion binding does not declare that class (see its own skip row), "
+                                  + "so there is no type to add the member to."
+                                : $"Extension on the module's own Objective-C class '{foreignTypeQualifiedName}': the "
+                                  + "Objective-C companion binding projects no C# type under that Swift name, so there "
+                                  + "is no type to add the member to.");
+                    }
+                    continue;
                 }
-                continue;
             }
 
             // Track the foreign module for Swift imports
@@ -135,20 +144,21 @@ public static class ForeignTypeExtensionEmitter
         ProtocolExtensionMethodDecl extMethod,
         ITypeDatabase typeDatabase,
         ILogger logger,
-        string details)
+        string details,
+        SkipReason reason = SkipReason.AbsentFrameworkType)
     {
         // The cross-module path may bind this member (or an overload of it) from the ABI of a
         // carried receiver, so its row is settled once both paths have run.
         if (IsCarriedCrossModuleReceiver(moduleDecl.Types, foreignTypeQualifiedName))
         {
             RecordCarriedDecline(ctx, foreignTypeQualifiedName, extMethod, typeDatabase, logger,
-                SkipReason.AbsentFrameworkType, details);
+                reason, details);
             return;
         }
         // Keyed by the member's own identity, so overloads withdrawn for the same reason keep a row each.
         RecordUnbound(
             ctx, moduleDecl, DeclIdFactory.ForForeignExtensionMember(foreignTypeQualifiedName, extMethod),
-            SkipReason.AbsentFrameworkType, details);
+            reason, details);
     }
 
     /// <summary>
@@ -421,6 +431,7 @@ public static class ForeignTypeExtensionEmitter
         ModuleEmissionContext ctx, ModuleDecl moduleDecl, DeclId memberId, SkipReason reason, string details)
     {
         ReportCollector.RecordMemberSkipped(memberId, moduleDecl, reason, details);
+        ReportCollector.CountUndeclaredMember(memberId);
         ctx.AddForeignExtWithdrawal(new ForeignExtensionWithdrawal(
             memberId.Kind, memberId.Name ?? string.Empty, reason, details, memberId));
     }
@@ -441,7 +452,10 @@ public static class ForeignTypeExtensionEmitter
         CarriedReceiverRows.Settle(moduleDecl, ctx);
 
         foreach (var withdrawal in ctx.ForeignExtWithdrawals)
+        {
             ReportCollector.RecordMemberSkipped(withdrawal.MemberId, moduleDecl, withdrawal.Reason, withdrawal.Details);
+            ReportCollector.CountUndeclaredMember(withdrawal.MemberId);
+        }
 
         // The parser's dropped foreign receivers never reach the pre-pass at all; it parked what they
         // carried on the module, and this is the one place every emission path publishes it.
@@ -454,6 +468,7 @@ public static class ForeignTypeExtensionEmitter
                 unbound.Kind,
                 unbound.Name,
                 symbol: unbound.Symbol);
+            ReportCollector.CountUndeclaredMember(memberId);
             // A declaration outside the public interface (`@_spi`, `@usableFromInline internal`) was never a
             // member a consumer could call: it is accounted as never public, as the module's own internal
             // members are, not as a loss of the binding.
@@ -520,12 +535,30 @@ public static class ForeignTypeExtensionEmitter
     /// withdrawals: those outlive the attempt, and a bisection probe that withdrew the member would
     /// otherwise leave a row behind for a member the settled render ships.
     /// </summary>
-    private static bool IsWithdrawn(DeclId owner, ModuleDecl? moduleDecl, bool record)
+    /// <summary>
+    /// Whether the member <paramref name="owner"/> names has no parsed declaration the report's totals
+    /// count. A member of a carried receiver has one when the ABI lists it (the cross-module path reads
+    /// the receiver's ABI members, and the totals count them there); one the ABI does not list, like
+    /// every member of a receiver that is not carried, has none.
+    /// </summary>
+    private static bool IsUndeclaredMember(DeclId owner, string receiver, ModuleDecl? moduleDecl, ModuleEmissionContext ctx)
+    {
+        if (moduleDecl is null || !IsCarriedCrossModuleReceiver(moduleDecl.Types, receiver))
+            return true;
+        var outcome = ctx.CarriedPrePassOutcomes.FirstOrDefault(o => o.Bound && o.MemberId.Equals(owner));
+        return outcome is not null && ctx.ForeignReceiverPairing is { } pairing && !pairing.IsPaired(outcome.Declaration);
+    }
+
+    private static bool IsWithdrawn(DeclId owner, ModuleDecl? moduleDecl, bool record, bool undeclared = true)
     {
         if (!EmitterFaultGate.IsDenied(owner, out var details))
             return false;
         if (record)
+        {
             ReportCollector.RecordMemberSkipped(owner, moduleDecl, SkipReason.EmitterFault, details);
+            if (undeclared)
+                ReportCollector.CountUndeclaredMember(owner);
+        }
         return true;
     }
 
@@ -544,8 +577,15 @@ public static class ForeignTypeExtensionEmitter
         {
             // A member recovery withdrew keeps no C# surface (its wrapper is gone too).
             var members = classInfo.Members
-                .Where(m => m.Owner is not { } owner || !IsWithdrawn(owner, moduleDecl, record: true))
+                .Where(m => m.Owner is not { } owner
+                    || !IsWithdrawn(owner, moduleDecl, record: true, IsUndeclaredMember(owner, foreignTypeQualifiedName, moduleDecl, ctx)))
                 .ToList();
+            foreach (var owner in members.Select(m => m.Owner).OfType<DeclId>().Distinct())
+            {
+                ReportCollector.RecordMemberEmitted(owner);
+                if (IsUndeclaredMember(owner, foreignTypeQualifiedName, moduleDecl, ctx))
+                    ReportCollector.CountUndeclaredMember(owner);
+            }
             if (members.Count == 0)
                 continue;
             EmitExtensionClass(csWriter, classInfo, members, typeDatabase, moduleName, ctx);
@@ -747,6 +787,14 @@ public static class ForeignTypeExtensionEmitter
                 $"Foreign extension on '{foreignTypeQualifiedName}': property type '{absentPropType}' is an Apple-framework type absent from the .NET binding surface; the member cannot be bound.");
             return;
         }
+        if (ReferencesUnemittedType(propertyTypeSpec, typeDatabase, out var unemittedPropType))
+        {
+            RecordWithdrawal(
+                ctx, moduleDecl, foreignTypeQualifiedName, extMethod, typeDatabase, logger,
+                $"Foreign extension on '{foreignTypeQualifiedName}': " + DescribeUnemittedReference("the property type", unemittedPropType),
+                SkipReason.SkippedTypeReference);
+            return;
+        }
 
         // Determine return category
         var returnCategory = ClassifyReturnType(propertyTypeSpec, typeDatabase);
@@ -894,6 +942,14 @@ public static class ForeignTypeExtensionEmitter
                 $"Foreign extension on '{foreignTypeQualifiedName}': return type '{absentReturnType}' is an Apple-framework type absent from the .NET binding surface; the member cannot be bound.");
             return;
         }
+        if (ReferencesUnemittedType(returnTypeSpec, typeDatabase, out var unemittedReturnType))
+        {
+            RecordWithdrawal(
+                ctx, moduleDecl, foreignTypeQualifiedName, extMethod, typeDatabase, logger,
+                $"Foreign extension on '{foreignTypeQualifiedName}': " + DescribeUnemittedReference("the return type", unemittedReturnType),
+                SkipReason.SkippedTypeReference);
+            return;
+        }
 
         // Classify return type
         ReturnKind returnCategory;
@@ -932,6 +988,7 @@ public static class ForeignTypeExtensionEmitter
         var compatibleParams = new List<(string label, TypeSpec typeSpec, string swiftType, bool hasDefault)>();
         bool hasIncompatibleNonDefault = false;
         string? absentParamType = null;
+        string? unemittedParamType = null;
 
         foreach (var (label, typeSpec, swiftType, hasDefault) in allParameters)
         {
@@ -949,6 +1006,17 @@ public static class ForeignTypeExtensionEmitter
                     break;
                 }
                 // Absent Apple type with a default — omit (Swift fills the default).
+                continue;
+            }
+            // A type the binding never declares is no different: the C# signature cannot name it.
+            if (ReferencesUnemittedType(typeSpec, typeDatabase, out var unemittedType))
+            {
+                if (!hasDefault)
+                {
+                    hasIncompatibleNonDefault = true;
+                    unemittedParamType = unemittedType;
+                    break;
+                }
                 continue;
             }
 
@@ -974,6 +1042,13 @@ public static class ForeignTypeExtensionEmitter
                 RecordWithdrawal(
                     ctx, moduleDecl, foreignTypeQualifiedName, extMethod, typeDatabase, logger,
                     $"Foreign extension on '{foreignTypeQualifiedName}': parameter type '{absentParamType}' is an Apple-framework type absent from the .NET binding surface; the member cannot be bound.");
+            }
+            else if (unemittedParamType != null)
+            {
+                RecordWithdrawal(
+                    ctx, moduleDecl, foreignTypeQualifiedName, extMethod, typeDatabase, logger,
+                    $"Foreign extension on '{foreignTypeQualifiedName}': " + DescribeUnemittedReference("a parameter type", unemittedParamType),
+                    SkipReason.SkippedTypeReference);
             }
             else
             {
@@ -1713,21 +1788,29 @@ public static class ForeignTypeExtensionEmitter
         => moduleDecl.OwnObjCClassExtensionReceivers.Contains(receiverQualifiedName)
             || IsForeignObjCClassType(receiverQualifiedName, moduleDecl.ForeignTypeDeclKinds);
 
+    private enum CompanionClassState { None, Declared, Dropped }
+
     /// <summary>
     /// Whether the type database resolves <paramref name="swiftQualifiedName"/> to an Objective-C class
-    /// record (the mixed bridge's record of the companion binding's type).
+    /// record (the mixed bridge's record of the companion binding's type), and whether the companion
+    /// declares that class: a record marked <see cref="TypeRecordFlags.Unemittable"/> is a class the
+    /// companion drops.
     /// </summary>
-    private static bool HasCompanionClassRecord(string swiftQualifiedName, ITypeDatabase typeDatabase)
+    private static CompanionClassState GetCompanionClassState(string swiftQualifiedName, ITypeDatabase typeDatabase)
     {
         try
         {
-            return typeDatabase.TryGetTypeRecord(SwiftTypeName.FromModuleQualifiedName(swiftQualifiedName), out var record)
-                && record.Kind == TypeRecordKind.Class
-                && record.Flags.HasFlag(TypeRecordFlags.ObjCBridged);
+            if (!typeDatabase.TryGetTypeRecord(SwiftTypeName.FromModuleQualifiedName(swiftQualifiedName), out var record)
+                || record.Kind != TypeRecordKind.Class
+                || !record.Flags.HasFlag(TypeRecordFlags.ObjCBridged))
+                return CompanionClassState.None;
+            return record.Flags.HasFlag(TypeRecordFlags.Unemittable)
+                ? CompanionClassState.Dropped
+                : CompanionClassState.Declared;
         }
         catch (ArgumentException)
         {
-            return false;
+            return CompanionClassState.None;
         }
     }
 

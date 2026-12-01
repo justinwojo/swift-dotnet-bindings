@@ -5879,7 +5879,10 @@ namespace BindingsGeneration
         /// members go with it, as they do for any skipped type. With
         /// <paramref name="onlyBeyondInterfaceExtensionPath"/>, only the kinds the interface's
         /// foreign-extension path never carries are parked (nested types, initializers, subscripts and
-        /// operators): that path binds or reports the receiver's methods and properties itself.
+        /// operators): that path binds or reports the receiver's methods and properties itself. A
+        /// method or property is parked too when the interface carries nothing of its name on the
+        /// receiver (with no public .swiftinterface it carries nothing at all), since that path then
+        /// never sees it.
         /// </summary>
         private void RecordUnboundForeignReceiverChildren(
             Node node, string receiverQualifiedName, ModuleDecl moduleDecl, string why,
@@ -5899,10 +5902,17 @@ namespace BindingsGeneration
                 }
                 if (!isOwn)
                     continue;
+                var reason = why;
                 if (onlyBeyondInterfaceExtensionPath &&
                     !(child.Kind is "TypeDecl" or "Constructor" or "Subscript" ||
                       (child.Kind == "Function" && IsOperator(child.Name))))
-                    continue;
+                {
+                    if (InterfaceExtensionPathCarries(receiverQualifiedName, child))
+                        continue;
+                    reason = $"it is declared in an extension of '{receiverQualifiedName}', whose methods and "
+                        + "properties are read from the module's public .swiftinterface, and that interface does "
+                        + "not declare it (or the module ships none).";
+                }
                 BindingItemKind? kind = child.Kind switch
                 {
                     "TypeDecl" => BindingItemKind.Type,
@@ -5916,8 +5926,8 @@ namespace BindingsGeneration
                 moduleDecl.UnboundForeignReceiverMembers.Add(new UnboundForeignReceiverMember(
                     receiverQualifiedName, kind.Value, child.Name,
                     droppedAtIngestion is null
-                        ? $"Not bound: {why}"
-                        : $"{IngestDroppedDeclaration.DiagnosticId}: not bound, dropped at ingestion: {why}",
+                        ? $"Not bound: {reason}"
+                        : $"{IngestDroppedDeclaration.DiagnosticId}: not bound, dropped at ingestion: {reason}",
                     string.IsNullOrEmpty(child.MangledName) ? child.usr : child.MangledName,
                     string.IsNullOrEmpty(child.PrintedName) ? null : child.PrintedName,
                     child.@static ?? false,
@@ -5930,6 +5940,31 @@ namespace BindingsGeneration
                     IsAsync: kind == BindingItemKind.Method && child.Kind == "Function" ? IsAsyncSymbol(child.MangledName) : null,
                     DroppedAtIngestion: droppedAtIngestion));
             }
+        }
+
+        /// <summary>
+        /// Whether the interface's foreign-extension path sees the ABI member <paramref name="child"/> on
+        /// <paramref name="receiverQualifiedName"/>: an extension member the interface reader took, or one
+        /// it declined (which that path reports). An extension target is matched as spelled or
+        /// unqualified; a declaration by name, staticness and labels (its printed name), with a side that
+        /// records no labels matching any. Overloads that differ only in types are not told apart, so one
+        /// of them the interface carries keeps the others off the report rather than reporting one twice.
+        /// </summary>
+        private bool InterfaceExtensionPathCarries(string receiverQualifiedName, Node child)
+        {
+            var isStatic = child.@static ?? false;
+            bool OnReceiver(string extendedTypeName)
+                => string.Equals(extendedTypeName, receiverQualifiedName, StringComparison.Ordinal)
+                   || receiverQualifiedName.EndsWith("." + extendedTypeName, StringComparison.Ordinal);
+            bool SameDeclaration(string name, string printedName, bool declaredStatic)
+                => string.Equals(name, child.Name, StringComparison.Ordinal)
+                   && declaredStatic == isStatic
+                   && (string.IsNullOrEmpty(printedName) || string.IsNullOrEmpty(child.PrintedName)
+                       || string.Equals(printedName, child.PrintedName, StringComparison.Ordinal));
+            return _facts.ExtensionMemberCandidates.Any(c =>
+                       OnReceiver(c.ExtendedTypeName) && SameDeclaration(c.MethodName, c.PrintedName, c.IsStatic))
+                   || _facts.DroppedExtensionCandidates.Any(d =>
+                       OnReceiver(d.ExtendedTypeName) && SameDeclaration(d.Name, d.PrintedName, d.IsStatic));
         }
 
         /// <summary>Whether the function <paramref name="mangledName"/> names is async, or null when it

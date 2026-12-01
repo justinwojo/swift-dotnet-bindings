@@ -221,15 +221,16 @@ partial class Build
     // (WriteMixedFrameworkSources + BuildMixedFrameworkSlice in Build.PackGate.MixedFixture.cs).
     // Slice parameters come from ApplePlatform.IOS so the device/sim triples, module suffixes,
     // sdks, min-OS, and plist platforms stay the single source of truth.
-    // withNumericInitializers adds the SDK-direct overload probes (see WriteMixedFrameworkSources);
-    // only --mixed-direct asks for them.
+    // withNumericInitializers adds the SDK-direct overload probes and withOwnClassExtensions the
+    // Swift extensions on the module's own ObjC classes (see WriteMixedFrameworkSources); only
+    // --mixed-direct asks for them.
     AbsolutePath BuildMixedPackIosXcframework(AbsolutePath buildRoot, string module, string probeClass,
-        bool withNumericInitializers = false)
+        bool withNumericInitializers = false, bool withOwnClassExtensions = false)
     {
         if (Directory.Exists(buildRoot)) buildRoot.DeleteDirectory();
         buildRoot.CreateDirectory();
         var (probeM, libSwift) = WriteMixedFrameworkSources(buildRoot, module, probeClass,
-            withNumericInitializers: withNumericInitializers);
+            withNumericInitializers: withNumericInitializers, withOwnClassExtensions: withOwnClassExtensions);
 
         var ios = ApplePlatform.IOS;
 
@@ -237,13 +238,15 @@ partial class Build
         BuildMixedFrameworkSlice(
             deviceSlice, probeM, libSwift, module, probeClass, isStatic: true,
             triple: ios.DeviceTarget!, moduleSuffix: ios.DeviceModuleSuffix!,
-            sdkName: ios.DeviceSdkName!, minOs: ios.MinOsVersion, plistPlatform: ios.DevicePlistPlatform!);
+            sdkName: ios.DeviceSdkName!, minOs: ios.MinOsVersion, plistPlatform: ios.DevicePlistPlatform!,
+            withOwnClassExtensions: withOwnClassExtensions);
 
         var simSlice = buildRoot / ios.SimulatorSliceId;
         BuildMixedFrameworkSlice(
             simSlice, probeM, libSwift, module, probeClass, isStatic: true,
             triple: ios.SimulatorTarget, moduleSuffix: ios.SimulatorModuleSuffix,
-            sdkName: ios.SimulatorSdkName, minOs: ios.MinOsVersion, plistPlatform: ios.SimulatorPlistPlatform);
+            sdkName: ios.SimulatorSdkName, minOs: ios.MinOsVersion, plistPlatform: ios.SimulatorPlistPlatform,
+            withOwnClassExtensions: withOwnClassExtensions);
 
         var xcframeworkPath = buildRoot / $"{module}.xcframework";
         if (Directory.Exists(xcframeworkPath)) xcframeworkPath.DeleteDirectory();

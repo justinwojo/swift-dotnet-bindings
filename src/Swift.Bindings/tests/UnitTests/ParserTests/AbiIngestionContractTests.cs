@@ -578,7 +578,8 @@ public class AbiIngestionContractTests
         InputResolutionReport.Reset();
         var logger = new CapturingLogger();
         var local = CreateNode("TypeDecl", declKind: "Struct", name: "Local", mangledName: "$s10TestModule5LocalV");
-        var method = CreateNode("Function", declKind: "Func", name: "doubled", mangledName: "$sSo7MXTokenC10TestModuleE7doubledSiyF");
+        var method = CreateNode("Function", declKind: "Func", name: "doubled", mangledName: "$sSo7MXTokenC10TestModuleE7doubledSiyF")
+            with { PrintedName = "doubled()" };
         var init = CreateNode("Constructor", declKind: "Constructor", name: "init", mangledName: "$sSo7MXTokenC10TestModuleE4seedABSi_tcfc");
         var extended = CreateNode(
             "TypeDecl", declKind: "Class", name: "Token", moduleName: "TestModule",
@@ -587,7 +588,9 @@ public class AbiIngestionContractTests
         var untouched = CreateNode(
             "TypeDecl", declKind: "Class", name: "Plain", moduleName: "TestModule",
             mangledName: "", usr: "c:objc(cs)MXPlain", declAttributes: ["ObjC"], isExternal: true);
-        using var fixture = CreateParser(jsonFormatVersion: ExpectedVersion, logger, local, extended, untouched);
+        using var fixture = CreateParser(
+            jsonFormatVersion: ExpectedVersion, logger, FactsWithExtensionMember("TestModule.Token", "doubled()"),
+            local, extended, untouched);
 
         var result = fixture.Parser.ParseModule();
 
@@ -599,6 +602,103 @@ public class AbiIngestionContractTests
         // The declaration supplies the rename the companion's record is keyed by, though no Swift
         // signature references the class.
         Assert.Equal("Token", fixture.Parser.ObjCImportedTypeNames["MXToken"]);
+    }
+
+    /// <summary>
+    /// Interface facts whose foreign-extension path carries the given members, as a module's public
+    /// .swiftinterface does for the extension members it declares. Each is named as its printed name: a
+    /// method with its labels (<c>scale(by:)</c>), a property bare.
+    /// </summary>
+    private static SwiftInterfaceFacts FactsWithExtensionMember(string extendedTypeName, params string[] printedNames)
+    {
+        var facts = SwiftInterfaceFacts.Empty;
+        foreach (var printedName in printedNames)
+        {
+            var paren = printedName.IndexOf('(');
+            var name = paren < 0 ? printedName : printedName[..paren];
+            facts.ExtensionMemberCandidates.Add(new ExtensionMemberCandidate
+            {
+                ExtendedTypeName = extendedTypeName,
+                MethodName = name,
+                RawSignature = paren < 0 ? $"public var {name}: Swift.Int {{ get }}" : $"public func {name}() -> Swift.Int",
+                PrintedName = printedName,
+                IsProperty = paren < 0,
+            });
+        }
+        return facts;
+    }
+
+    /// <summary>
+    /// With no public .swiftinterface the foreign-extension path reads nothing, so the methods and
+    /// properties a Swift extension adds to an Objective-C class (the module's own, or another
+    /// module's) would vanish with the class node. Each is parked for the report, saying why. A member
+    /// the interface does declare is left to that path, which binds or reports it itself.
+    /// </summary>
+    [Theory]
+    [InlineData("TestModule", "Token", "c:objc(cs)MXToken")]
+    [InlineData("Foundation", "NSWidget", "c:objc(cs)NSWidget")]
+    public void ParseModule_ObjCClassExtension_MembersTheInterfaceDoesNotDeclare_AreParked(
+        string receiverModule, string receiverName, string usr)
+    {
+        InputResolutionReport.Reset();
+        var logger = new CapturingLogger();
+        var local = CreateNode("TypeDecl", declKind: "Struct", name: "Local", mangledName: "$s10TestModule5LocalV");
+        var method = CreateNode("Function", declKind: "Func", name: "doubled", mangledName: "$s_doubled")
+            with { PrintedName = "doubled()" };
+        var property = CreateNode("Var", declKind: "Var", name: "isEven", mangledName: "$s_isEven");
+        var declared = CreateNode("Function", declKind: "Func", name: "declared", mangledName: "$s_declared")
+            with { PrintedName = "declared()" };
+        var receiver = CreateNode(
+            "TypeDecl", declKind: "Class", name: receiverName, moduleName: receiverModule,
+            mangledName: "", usr: usr, declAttributes: ["ObjC"], isExternal: true,
+            children: [method, property, declared]);
+        var receiverQualified = $"{receiverModule}.{receiverName}";
+        using var fixture = CreateParser(
+            jsonFormatVersion: ExpectedVersion, logger, FactsWithExtensionMember(receiverQualified, "declared()"),
+            local, receiver);
+
+        var result = fixture.Parser.ParseModule();
+
+        var parked = result.ModuleDecl.UnboundForeignReceiverMembers
+            .OrderBy(u => u.Name, StringComparer.Ordinal)
+            .ToArray();
+        Assert.Equal(
+            new[] { (receiverQualified, BindingItemKind.Method, "doubled"), (receiverQualified, BindingItemKind.Property, "isEven") },
+            parked.Select(u => (u.ForeignTypeQualifiedName, u.Kind, u.Name)).ToArray());
+        Assert.All(parked, u => Assert.Contains(".swiftinterface", u.Details));
+    }
+
+    /// <summary>
+    /// The interface declaring one overload of a name on an Objective-C class leaves the others to
+    /// the report: an ABI member is matched to an interface declaration by its labels and staticness,
+    /// not by its name alone.
+    /// </summary>
+    [Fact]
+    public void ParseModule_ObjCClassExtension_OverloadTheInterfaceDoesNotDeclare_IsParked()
+    {
+        InputResolutionReport.Reset();
+        var local = CreateNode("TypeDecl", declKind: "Struct", name: "Local", mangledName: "$s10TestModule5LocalV");
+        var receiver = CreateNode(
+            "TypeDecl", declKind: "Class", name: "Token", moduleName: "TestModule",
+            mangledName: "", usr: "c:objc(cs)MXToken", declAttributes: ["ObjC"], isExternal: true,
+            children:
+            [
+                CreateNode("Function", declKind: "Func", name: "scale", mangledName: "$s_scale") with { PrintedName = "scale()" },
+                CreateNode("Function", declKind: "Func", name: "scale", mangledName: "$s_scale_by") with { PrintedName = "scale(by:)" },
+                CreateNode("Function", declKind: "Func", name: "scale", mangledName: "$s_scale_static") with { PrintedName = "scale()", @static = true },
+            ]);
+        using var fixture = CreateParser(
+            jsonFormatVersion: ExpectedVersion, new CapturingLogger(), FactsWithExtensionMember("TestModule.Token", "scale()"),
+            local, receiver);
+
+        var result = fixture.Parser.ParseModule();
+
+        Assert.Equal(
+            new[] { ("scale()", true), ("scale(by:)", false) },
+            result.ModuleDecl.UnboundForeignReceiverMembers
+                .Select(u => (u.PrintedName ?? string.Empty, u.IsStatic == true))
+                .OrderBy(x => x.Item1, StringComparer.Ordinal)
+                .ToArray());
     }
 
     /// <summary>
@@ -763,8 +863,8 @@ public class AbiIngestionContractTests
 
     /// <summary>
     /// On an Objective-C class the interface's foreign-extension path binds or reports this module's
-    /// methods and properties; the kinds it never carries (nested types, initializers, subscripts) are
-    /// parked with the dropped node, and the rest are left to that path.
+    /// methods and properties the interface declares; the kinds it never carries (nested types,
+    /// initializers, subscripts) are parked with the dropped node, and the rest are left to that path.
     /// </summary>
     [Fact]
     public void ParseModule_ObjCRootedReceiver_ParksOnlyWhatTheInterfacePathDoesNotCarry()
@@ -780,9 +880,12 @@ public class AbiIngestionContractTests
                 CreateNode("TypeDecl", declKind: "Struct", name: "Style", mangledName: "$s_Style"),
                 CreateNode("Subscript", declKind: "Subscript", name: "subscript", mangledName: "$s_subscript"),
                 CreateNode("Var", declKind: "Var", name: "rank", mangledName: "$s_rank"),
-                CreateNode("Function", declKind: "Func", name: "refresh", mangledName: "$s_refresh"),
+                CreateNode("Function", declKind: "Func", name: "refresh", mangledName: "$s_refresh")
+                    with { PrintedName = "refresh()" },
             ]);
-        using var fixture = CreateParser(jsonFormatVersion: ExpectedVersion, new CapturingLogger(), local, view);
+        using var fixture = CreateParser(
+            jsonFormatVersion: ExpectedVersion, new CapturingLogger(), FactsWithExtensionMember("UIKit.UIView", "rank", "refresh()"),
+            local, view);
 
         var result = fixture.Parser.ParseModule();
 
@@ -959,6 +1062,10 @@ public class AbiIngestionContractTests
     #region Harness
 
     private static ParserFixture CreateParser(int? jsonFormatVersion, ILogger logger, params Node[] nodes)
+        => CreateParser(jsonFormatVersion, logger, SwiftInterfaceFacts.Empty, nodes);
+
+    private static ParserFixture CreateParser(
+        int? jsonFormatVersion, ILogger logger, SwiftInterfaceFacts facts, params Node[] nodes)
     {
         var root = new ABIRootNode
         {
@@ -980,7 +1087,7 @@ public class AbiIngestionContractTests
             new TypeDatabase(),
             CreateEmptyDemanglingResults(),
             logger,
-            SwiftInterfaceFacts.Empty);
+            facts);
 
         return new ParserFixture(parser, filePath);
     }

@@ -1156,9 +1156,11 @@ namespace BindingsGeneration
                         return depRecord.CSharpTypeName.ToString();
                     }
 
+                    // The dependency's companion declares the class under its .NET acronym spelling
+                    // (NSURLBox is declared NSUrlBox), so the base reference must name it that way.
                     var objcName = ExtractObjCClassName(classDecl.SuperclassUsr);
                     if (!string.IsNullOrEmpty(objcName))
-                        return $"{MapSwiftModuleToNetNamespace(module)}.{objcName}";
+                        return $"{MapSwiftModuleToNetNamespace(module)}.{ObjC.ObjCTypeMapper.MapClassName(objcName)}";
                 }
             }
 
@@ -1180,6 +1182,12 @@ namespace BindingsGeneration
         /// happens to share the same Swift-import leaf name but a different USR. Returns false when no
         /// such record exists (a genuinely external ObjC base) or the raw names disagree, leaving the
         /// caller's ABI/USR resolution unchanged.
+        /// <para>
+        /// A record marked <see cref="TypeRecordFlags.Unemittable"/> is a class the companion does not
+        /// declare, because its base-class chain reaches a class with no .NET binding. The nearest
+        /// declared ancestor then lies above that unbound class, so the base is
+        /// <c>Foundation.NSObject</c>, as for a superclass from a module with no .NET binding.
+        /// </para>
         /// </summary>
         private static bool TryResolveObjCBridgeSuperclass(
             string superclassSimpleName,
@@ -1199,7 +1207,9 @@ namespace BindingsGeneration
                 && record.Flags.HasFlag(TypeRecordFlags.ObjCBridged)
                 && (record.ObjCRuntimeName ?? record.CSharpTypeName.Name) == expectedRawObjCName)
             {
-                csharpBaseName = record.CSharpTypeName.ToString();
+                csharpBaseName = record.Flags.HasFlag(TypeRecordFlags.Unemittable)
+                    ? "Foundation.NSObject"
+                    : record.CSharpTypeName.ToString();
                 return true;
             }
             return false;

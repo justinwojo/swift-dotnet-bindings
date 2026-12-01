@@ -274,7 +274,9 @@ internal static class CarriedReceiverRows
                 continue;
             if (pairing.IsPaired(outcome.Declaration))
                 continue;
+            // The ABI lists no such member, so no parsed declaration counts it in the report's totals.
             ReportCollector.RecordMemberSkipped(outcome.MemberId, moduleDecl, outcome.Reason, outcome.Details);
+            ReportCollector.CountUndeclaredMember(outcome.MemberId);
         }
     }
 

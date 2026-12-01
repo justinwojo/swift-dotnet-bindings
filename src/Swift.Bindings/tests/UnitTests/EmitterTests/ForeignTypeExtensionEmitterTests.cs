@@ -80,10 +80,15 @@ public class ForeignTypeExtensionEmitterTests
     /// </summary>
     private static BindingReport RunPrePassAcrossASessionRestart(
         ModuleDecl moduleDecl, Dictionary<string, List<ProtocolExtensionMethodDecl>> extensions, ModuleEmissionContext ctx)
+        => RunPrePassAcrossASessionRestart(moduleDecl, extensions, ctx, CreateTypeDatabase());
+
+    private static BindingReport RunPrePassAcrossASessionRestart(
+        ModuleDecl moduleDecl, Dictionary<string, List<ProtocolExtensionMethodDecl>> extensions, ModuleEmissionContext ctx,
+        TypeDatabase typeDatabase)
     {
         ReportCollector.Reset();
         ReportCollector.Start(moduleDecl);
-        ForeignTypeExtensionEmitter.ProcessForeignTypeExtensions(moduleDecl, extensions, CreateTypeDatabase(), Logger, ctx);
+        ForeignTypeExtensionEmitter.ProcessForeignTypeExtensions(moduleDecl, extensions, typeDatabase, Logger, ctx);
         ReportCollector.Reset();
         ReportCollector.Start(moduleDecl);
         ForeignTypeExtensionEmitter.RepublishWithdrawals(moduleDecl, ctx);
@@ -2479,7 +2484,8 @@ public class ForeignTypeExtensionEmitterTests
 
     #region The module's own Objective-C class and non-public members
 
-    private static TypeDatabase CreateTypeDatabaseWithOwnObjCClass(string swiftName, string csharpName)
+    private static TypeDatabase CreateTypeDatabaseWithOwnObjCClass(
+        string swiftName, string csharpName, TypeRecordFlags extraFlags = TypeRecordFlags.None)
         => CreateTypeDatabase(module => module.RegisterType(
             SwiftTypeName.FromModuleQualifiedName(swiftName),
             new TypeRecord
@@ -2487,7 +2493,7 @@ public class ForeignTypeExtensionEmitterTests
                 CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule.ObjC", csharpName),
                 SwiftTypeName = SwiftTypeName.FromModuleQualifiedName(swiftName),
                 MetadataAccessor = string.Empty,
-                Flags = TypeRecordFlags.ObjCBridged | TypeRecordFlags.RequiresMemoryManagement,
+                Flags = TypeRecordFlags.ObjCBridged | TypeRecordFlags.RequiresMemoryManagement | extraFlags,
                 Kind = TypeRecordKind.Class,
             }));
 
@@ -2547,6 +2553,180 @@ public class ForeignTypeExtensionEmitterTests
         Assert.Equal(0, ctx.ForeignExtEmittedCount);
         Assert.Equal(2, report.SkippedItems.Count(r => r.Name == "scaled" && r.ContainingType == "TestModule.Token"));
         Assert.All(report.SkippedItems, r => Assert.Contains("companion binding", r.Details));
+    }
+
+    /// <summary>
+    /// A module whose surface is only members added to Objective-C classes (its own and another
+    /// module's) has no parsed declaration the report's totals count. Every such member is still one
+    /// member of the binding: the bound ones are emitted, the declined and parked ones skipped, and
+    /// the total is their sum.
+    /// </summary>
+    [Fact]
+    public void Report_ForeignExtensionMembers_TotalIsEmittedPlusSkipped()
+    {
+        var ctx = new ModuleEmissionContext();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
+        moduleDecl.OwnObjCClassExtensionReceivers.Add("TestModule.Token");
+        moduleDecl.ForeignTypeDeclKinds["TestModule.Token"] = "Class";
+        moduleDecl.UnboundForeignReceiverMembers.Add(new UnboundForeignReceiverMember(
+            "TestModule.Token", BindingItemKind.Method, "init", "Not bound: parked", "$s_init", "init(seed:)", IsStatic: false));
+        var typeDatabase = CreateTypeDatabaseWithOwnObjCClass("TestModule.Token", "MXToken");
+        var doubled = CreateExtMethod("doubled", "public func doubled() -> Swift.Int");
+        var isEven = CreateExtMethod("isEven", "public var isEven: Swift.Bool { get }");
+        isEven.IsProperty = true;
+        var later = CreateExtMethod("later", "public func later() async -> Swift.Int");
+
+        ReportCollector.Reset();
+        ReportCollector.Start(moduleDecl);
+        ForeignTypeExtensionEmitter.ProcessForeignTypeExtensions(
+            moduleDecl, new() { ["TestModule.Token"] = new() { doubled, isEven, later } }, typeDatabase, Logger, ctx);
+        // Emission runs in a fresh session, as containment starts one per attempt.
+        ReportCollector.Reset();
+        ReportCollector.Start(moduleDecl);
+        ForeignTypeExtensionEmitter.EmitCSharpExtensionClasses(
+            new CSharpWriter(new StringWriter()), typeDatabase, "TestModule", ctx, moduleDecl);
+        ForeignTypeExtensionEmitter.RepublishWithdrawals(moduleDecl, ctx);
+        var report = ReportCollector.Complete()!;
+        ReportCollector.Reset();
+
+        Assert.Equal(2, report.EmittedMembers);
+        Assert.Equal(2, report.SkippedMembers);
+        Assert.Equal(4, report.TotalMembers);
+        Assert.Equal(report.TotalMembers, report.EmittedMembers + report.SkippedMembers);
+    }
+
+    /// <summary>
+    /// A member whose signature names a class the companion binding drops (its record is marked
+    /// Unemittable) has no C# signature to print, whichever class it extends: it is reported, and the
+    /// C# never names the dropped class.
+    /// </summary>
+    [Theory]
+    [InlineData("spec", "public func spec() -> TestModule.Spec", false)]
+    [InlineData("adopt", "public func adopt(_ spec: TestModule.Spec) -> Swift.Int", false)]
+    [InlineData("current", "public var current: TestModule.Spec { get }", true)]
+    public void ProcessForeignTypeExtensions_SignatureNamesAClassTheCompanionDrops_ReportsTheMember(
+        string name, string signature, bool isProperty)
+    {
+        var ctx = new ModuleEmissionContext();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
+        moduleDecl.OwnObjCClassExtensionReceivers.Add("TestModule.Token");
+        moduleDecl.ForeignTypeDeclKinds["TestModule.Token"] = "Class";
+        var typeDatabase = CreateTypeDatabase(module =>
+        {
+            foreach (var (swiftName, csharpName, flags) in new[]
+            {
+                ("TestModule.Token", "MXToken", TypeRecordFlags.None),
+                ("TestModule.Spec", "MXSpec", TypeRecordFlags.Unemittable),
+            })
+            {
+                module.RegisterType(SwiftTypeName.FromModuleQualifiedName(swiftName), new TypeRecord
+                {
+                    CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule.ObjC", csharpName),
+                    SwiftTypeName = SwiftTypeName.FromModuleQualifiedName(swiftName),
+                    MetadataAccessor = string.Empty,
+                    Flags = TypeRecordFlags.ObjCBridged | TypeRecordFlags.RequiresMemoryManagement | flags,
+                    Kind = TypeRecordKind.Class,
+                });
+            }
+        });
+        var member = CreateExtMethod(name, signature);
+        member.IsProperty = isProperty;
+
+        var report = RunPrePassAcrossASessionRestart(
+            moduleDecl, new() { ["TestModule.Token"] = new() { member } }, ctx, typeDatabase);
+
+        Assert.Equal(0, ctx.ForeignExtEmittedCount);
+        var csharp = new StringWriter();
+        ForeignTypeExtensionEmitter.EmitCSharpExtensionClasses(new CSharpWriter(csharp), typeDatabase, "TestModule", ctx);
+        Assert.DoesNotContain("MXSpec", csharp.ToString());
+        var row = Assert.Single(report.SkippedItems);
+        Assert.Equal(name, row.Name);
+        Assert.Equal(SkipReason.SkippedTypeReference, row.Reason);
+        Assert.Contains("TestModule.Spec", row.Details);
+    }
+
+    /// <summary>
+    /// A member bound on a receiver the cross-module path carries is one member of the report's total
+    /// whether or not the ABI lists it: counted through the ABI's declaration when it does, and as a
+    /// member of its own when only the interface declares it.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Report_BoundMemberOfACarriedReceiver_CountedOnceInTheTotal(bool abiLists)
+    {
+        var ctx = new ModuleEmissionContext();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
+        moduleDecl.Types.Add(new ClassDecl
+        {
+            Name = "UIView",
+            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("UIKit.UIView"),
+            MangledName = "$s5UIKit6UIViewCN",
+            Properties = new List<PropertyDecl>(),
+            Methods = new List<MethodDecl>(),
+            Types = new List<TypeDecl>(),
+            Operators = new List<OperatorDecl>(),
+            Subscripts = new List<SubscriptDecl>(),
+            GenericParameters = new List<GenericArgumentDecl>(),
+            Conformances = new List<TypeConformance>(),
+            ParentDecl = moduleDecl,
+            ModuleDecl = moduleDecl,
+        });
+        if (abiLists)
+            moduleDecl.Types[^1].Methods.Add(AbiMethod("doubled", moduleDecl, moduleDecl.Types[^1], false, "Swift.Int"));
+        var typeDatabase = CreateTypeDatabase();
+        var member = CreateExtMethod("doubled", "public func doubled() -> Swift.Int");
+
+        ReportCollector.Reset();
+        ReportCollector.Start(moduleDecl);
+        ForeignTypeExtensionEmitter.ProcessForeignTypeExtensions(
+            moduleDecl, new() { ["UIKit.UIView"] = new() { member } }, typeDatabase, Logger, ctx);
+        ReportCollector.Reset();
+        ReportCollector.Start(moduleDecl);
+        ForeignTypeExtensionEmitter.EmitCSharpExtensionClasses(
+            new CSharpWriter(new StringWriter()), typeDatabase, "TestModule", ctx, moduleDecl);
+        ForeignTypeExtensionEmitter.RepublishWithdrawals(moduleDecl, ctx);
+        var report = ReportCollector.Complete()!;
+        ReportCollector.Reset();
+
+        Assert.Equal(1, ctx.ForeignExtEmittedCount);
+        Assert.Equal(1, report.EmittedMembers);
+        Assert.Equal(0, report.SkippedMembers);
+        Assert.Equal(1, report.TotalMembers);
+    }
+
+    /// <summary>
+    /// An own Objective-C class the companion binding drops (its base-class chain has no .NET binding)
+    /// has a bridge record marked Unemittable. Extending the record's C# name would name a type the
+    /// companion never declares and break the whole binding's compile; each member is reported against
+    /// the dropped class instead.
+    /// </summary>
+    [Fact]
+    public void ProcessForeignTypeExtensions_OwnObjCClassTheCompanionDrops_ReportsEachMember()
+    {
+        var ctx = new ModuleEmissionContext();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
+        moduleDecl.OwnObjCClassExtensionReceivers.Add("TestModule.Spec");
+        moduleDecl.ForeignTypeDeclKinds["TestModule.Spec"] = "Class";
+        var typeDatabase = CreateTypeDatabaseWithOwnObjCClass("TestModule.Spec", "MXSpec", TypeRecordFlags.Unemittable);
+        var code = CreateExtMethod("code", "public func code() -> Swift.Int");
+        var ready = CreateExtMethod("isReady", "public var isReady: Swift.Bool { get }");
+        ready.IsProperty = true;
+
+        var report = RunPrePassAcrossASessionRestart(
+            moduleDecl, new() { ["TestModule.Spec"] = new() { code, ready } }, ctx, typeDatabase);
+
+        Assert.Equal(0, ctx.ForeignExtEmittedCount);
+        var csharp = new StringWriter();
+        ForeignTypeExtensionEmitter.EmitCSharpExtensionClasses(new CSharpWriter(csharp), typeDatabase, "TestModule", ctx);
+        Assert.DoesNotContain("MXSpec", csharp.ToString());
+        var rows = report.SkippedItems.Where(r => r.ContainingType == "TestModule.Spec").ToList();
+        Assert.Equal(new[] { "code", "isReady" }, rows.Select(r => r.Name).OrderBy(n => n, StringComparer.Ordinal));
+        Assert.All(rows, r =>
+        {
+            Assert.Equal(SkipReason.SkippedTypeReference, r.Reason);
+            Assert.Contains("does not declare that class", r.Details);
+        });
     }
 
     /// <summary>

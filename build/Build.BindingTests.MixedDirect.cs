@@ -107,8 +107,10 @@ partial class Build
         // (a sim-only xcframework would not exercise the SDK's slice selection).
         // With the numeric-initializer probes: this is the leg whose consumer code compiles into the
         // binding's own assembly, where a visible handle constructor would capture `new T(int)`.
+        // With the own-class extensions: the consumer calls what the Swift half adds to the module's
+        // own ObjC classes, which binds as extension methods on the companion's classes.
         var xcfw = BuildMixedPackIosXcframework(scratch / "build", MixedDirectModule, MixedDirectProbeClass,
-            withNumericInitializers: true);
+            withNumericInitializers: true, withOwnClassExtensions: true);
 
         WriteMixedDirectConsumerApp(appDir, MixedDirectModule, MixedDirectProbeClass, xcfw, RuntimeLane, MixedDirectLaneVersion);
         // No fixture package in SDK-direct mode: the app resolves SwiftBindings.Sdk + the transitive
@@ -278,6 +280,7 @@ partial class Build
             using CoreFoundation;
             using Foundation;
             using UIKit;
+            using {{module}};
 
             namespace MixedDirectApp;
 
@@ -334,6 +337,18 @@ partial class Build
                         var probe = new global::{{module}}.{{probeClass}}();
                         Console.WriteLine("OBJC_GREETING:" + probe.Greeting());
                         Console.WriteLine("FOREIGN_CATEGORY:" + global::{{module}}.NSNull_{{module}}Extras.Contract{{module}}Answer(global::Foundation.NSNull.Null));
+                        // Members the module's Swift half adds to its own ObjC classes bind as extension
+                        // methods on the companion's classes.
+                        Console.WriteLine("OWN_EXT:GreetingLength:" + probe.GreetingLength());
+                        Console.WriteLine("OWN_EXT:DoubledGreetingLength:" + probe.GetDoubledGreetingLength());
+                        Console.WriteLine("OWN_EXT:Tone:" + (probe.Tone() == global::{{module}}.{{module}}Tone.Bright));
+                        // The acronym class is declared as NSUrl…; a Swift function typed by it and an
+                        // extension on it must both name that declaration.
+                        using (var thing = global::{{module}}.Functions.Make{{module}}Thing())
+                        {
+                            Console.WriteLine("OWN_EXT:ThingCode:" + global::{{module}}.Functions.{{module}}ThingCode(thing));
+                            Console.WriteLine("OWN_EXT:CodePlusOne:" + thing.CodePlusOne());
+                        }
                         // This code compiles into the binding's own assembly. Each initializer takes an
                         // int variable, which must bind to the public initializer (not a generated
                         // handle constructor) and come back as 7.
@@ -454,6 +469,27 @@ partial class Build
 
         if (!result.Output.Contains("FOREIGN_CATEGORY:73", StringComparison.Ordinal))
             Assert.Fail($"Mixed consumer: foreign category selector did not round-trip.\n{result.Output}");
+
+        // Members the module's Swift half adds to its own ObjC classes (an instance method, a computed
+        // property, a method returning a module Swift enum, and a method on the NS-acronym class)
+        // must each come back with the value the Swift side computes.
+        var greetingLength = PackGateMixedObjCGreeting.Length;
+        var ownExtensionFailures = new[]
+            {
+                $"OWN_EXT:GreetingLength:{greetingLength}",
+                $"OWN_EXT:DoubledGreetingLength:{greetingLength * 2}",
+                "OWN_EXT:Tone:True",
+                $"OWN_EXT:ThingCode:{PackGateMixedAcronymClassCode}",
+                $"OWN_EXT:CodePlusOne:{PackGateMixedAcronymClassCode + 1}",
+            }
+            // A marker is a whole value: OWN_EXT:ThingCode:410 must not pass for 41.
+            .Where(marker => !System.Text.RegularExpressions.Regex.IsMatch(
+                result.Output, System.Text.RegularExpressions.Regex.Escape(marker) + @"(?![0-9A-Za-z])"))
+            .ToList();
+        if (ownExtensionFailures.Count > 0)
+            Assert.Fail(
+                $"--mixed-direct: members the Swift half adds to the module's own ObjC classes did not round-trip; missing " +
+                $"{string.Join(", ", ownExtensionFailures)}.\noutput:\n{result.Output}");
 
         // A missing line means the call bound to something other than the public initializer: the
         // generated handle constructor adopts 7 as an object pointer, and the read crashes.
