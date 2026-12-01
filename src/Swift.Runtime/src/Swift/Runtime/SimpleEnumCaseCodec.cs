@@ -53,6 +53,18 @@ public static class SimpleEnumCaseCodecs
 {
     private static readonly ConcurrentDictionary<Type, ISimpleEnumCaseCodec> s_codecs = new();
 
+    /// <summary>
+    /// Enums this thread saw miss after running their owning module's initializer, so a later miss
+    /// answers at once instead of running it again: most enums have no codec, and this lookup runs
+    /// for each value moved through Swift memory. It is read only after <see cref="s_codecs"/>, so it
+    /// never hides a registered codec. It is per thread because a lookup made from inside the
+    /// initializer, on the thread running it, returns before the initializer has finished: a shared
+    /// entry recorded then would let another thread skip waiting for the codec that initializer is
+    /// about to register.
+    /// </summary>
+    [ThreadStatic]
+    private static HashSet<Type>? t_initializedWithoutCodec;
+
     /// <summary>Registers the case codec of the C# enum <paramref name="enumType"/>. The first registration wins.</summary>
     public static void Register(Type enumType, ISimpleEnumCaseCodec codec)
     {
@@ -63,9 +75,23 @@ public static class SimpleEnumCaseCodecs
         s_codecs.TryAdd(enumType, codec);
     }
 
-    /// <summary>The case codec registered for <paramref name="enumType"/>, if any.</summary>
+    /// <summary>
+    /// The case codec registered for <paramref name="enumType"/>, if any. The binding registers it
+    /// from its module initializer, which may not have run when another module first moves the enum
+    /// (<see cref="OwningModuleInitializers"/>); a miss runs it and looks again.
+    /// </summary>
     public static bool TryGet(Type enumType, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out ISimpleEnumCaseCodec? codec)
-        => s_codecs.TryGetValue(enumType, out codec);
+    {
+        if (s_codecs.TryGetValue(enumType, out codec))
+            return true;
+        if (t_initializedWithoutCodec?.Contains(enumType) == true)
+            return false;
+        OwningModuleInitializers.Run(enumType);
+        if (s_codecs.TryGetValue(enumType, out codec))
+            return true;
+        (t_initializedWithoutCodec ??= new()).Add(enumType);
+        return false;
+    }
 
     /// <summary>The C# enum value of a constant widened to <see cref="long"/> (truncated to the underlying width).</summary>
     internal static object ToEnum(Type enumType, long value) => Enum.ToObject(enumType, value);

@@ -26,15 +26,48 @@ public enum SwiftOptionalCases : uint
 /// </summary>
 public class SwiftOptional<T> : ISwiftObject, ISwiftStruct, IDisposable
 {
-    static nuint _payloadSize = SwiftObjectHelper<SwiftOptional<T>>.GetTypeMetadata().Size;
+    // The Optional's size, kept once resolved. Type initialization resolves it where it can (on
+    // NativeAOT that is also what registers this instantiation's payload and metadata factories),
+    // but a failure is not kept: a type initializer that throws leaves the type unusable for the
+    // rest of the process, and a second touch of it asserts inside Mono, while T's metadata can
+    // become available later, for one when the module initializer that registers it runs. Zero
+    // means unresolved (a zero-sized Optional, of an uninhabited type, is resolved again on each
+    // use, which is merely uncached).
+    static nuint s_payloadSize = TryResolvePayloadSize();
+
+    static nuint PayloadSize
+    {
+        get
+        {
+            var size = Volatile.Read(ref s_payloadSize);
+            if (size != 0)
+                return size;
+            size = SwiftObjectHelper<SwiftOptional<T>>.GetTypeMetadata().Size;
+            Volatile.Write(ref s_payloadSize, size);
+            return size;
+        }
+    }
+
+    static nuint TryResolvePayloadSize()
+    {
+        try
+        {
+            return SwiftObjectHelper<SwiftOptional<T>>.GetTypeMetadata().Size;
+        }
+        catch (Exception)
+        {
+            // Unresolved for now: the first use resolves it again and throws the cause there.
+            return 0;
+        }
+    }
 
     // The native buffer is read back as a whole machine word via `PayloadBuffer<IntPtr>`
     // (an 8-byte load on 64-bit). A sub-word Optional payload (e.g. Optional<Bool> = 1 byte)
-    // would let that 8-byte load run 7 bytes past a `_payloadSize`-sized allocation — a heap
+    // would let that 8-byte load run 7 bytes past a `PayloadSize`-sized allocation — a heap
     // over-read / UB. Always allocate at least one machine word so the word-sized
-    // read stays in bounds; the meaningful payload still occupies only the first `_payloadSize`
+    // read stays in bounds; the meaningful payload still occupies only the first `PayloadSize`
     // bytes and the zeroed tail keeps the word-load value-correct for small payloads.
-    static nuint _bufferAllocSize = _payloadSize > (nuint)IntPtr.Size ? _payloadSize : (nuint)IntPtr.Size;
+    static nuint BufferAllocSize => PayloadSize > (nuint)IntPtr.Size ? PayloadSize : (nuint)IntPtr.Size;
 
     /// <summary>
     /// Returns the tag byte offset for the Optional discriminator, or -1 if the type uses
@@ -59,7 +92,7 @@ public class SwiftOptional<T> : ISwiftObject, ISwiftStruct, IDisposable
 
         // General case: compare Optional<T>.Size vs T.Size.
         // If Optional is larger, the tag byte is at offset T.Size.
-        var optionalSize = (int)_payloadSize;
+        var optionalSize = (int)PayloadSize;
         var innerSize = (int)TypeMetadata.GetTypeMetadataOrThrow<T>().Size;
         if (optionalSize > innerSize)
             return innerSize;
@@ -90,9 +123,9 @@ public class SwiftOptional<T> : ISwiftObject, ISwiftStruct, IDisposable
             // PayloadBuffer<IntPtr> performs a whole-word (8-byte) load. It is only valid when the
             // Optional payload fits in one machine word; larger payloads must go through
             // DangerousGetHandle(). The buffer itself is always allocated to at least one word
-            // (_bufferAllocSize), so this word-load never over-reads the allocation.
-            Debug.Assert(_payloadSize <= (nuint)IntPtr.Size,
-                $"SwiftOptional<{typeof(T).Name}> payload size ({_payloadSize}) exceeds IntPtr size ({IntPtr.Size}). " +
+            // (BufferAllocSize), so this word-load never over-reads the allocation.
+            Debug.Assert(PayloadSize <= (nuint)IntPtr.Size,
+                $"SwiftOptional<{typeof(T).Name}> payload size ({PayloadSize}) exceeds IntPtr size ({IntPtr.Size}). " +
                 "Use DangerousGetHandle() instead of PayloadBuffer for large Optional types.");
             return new PayloadBuffer<IntPtr>(_payload);
         }
@@ -115,15 +148,15 @@ public class SwiftOptional<T> : ISwiftObject, ISwiftStruct, IDisposable
         var carrierSize = (nuint)sizeof(TCarrier);
 
         // Lower bound: a carrier smaller than the payload truncates, which is the bug being fixed.
-        // Upper bound: the allocation is only _bufferAllocSize, so a larger carrier reads off the
-        // end of the heap block. Because _bufferAllocSize is max(_payloadSize, IntPtr.Size), the
+        // Upper bound: the allocation is only BufferAllocSize, so a larger carrier reads off the
+        // end of the heap block. Because BufferAllocSize is max(PayloadSize, IntPtr.Size), the
         // two bounds together pin the carrier to exactly the payload size for every Optional this
         // path serves (all of which are wider than a word).
-        if (carrierSize < _payloadSize || carrierSize > _bufferAllocSize)
+        if (carrierSize < PayloadSize || carrierSize > BufferAllocSize)
         {
             throw new InvalidOperationException(
                 $"Carrier {typeof(TCarrier).Name} is {carrierSize} bytes, which cannot represent " +
-                $"SwiftOptional<{typeof(T).Name}> (payload {_payloadSize} bytes, buffer {_bufferAllocSize} bytes). " +
+                $"SwiftOptional<{typeof(T).Name}> (payload {PayloadSize} bytes, buffer {BufferAllocSize} bytes). " +
                 "The carrier must match the Optional's Swift layout exactly.");
         }
 
@@ -162,11 +195,11 @@ public class SwiftOptional<T> : ISwiftObject, ISwiftStruct, IDisposable
     /// </summary>
     unsafe SwiftOptional()
     {
-        IntPtr bufferPtr = (IntPtr)NativeMemory.AllocZeroed(_bufferAllocSize);
+        IntPtr bufferPtr = (IntPtr)NativeMemory.AllocZeroed(BufferAllocSize);
         _payload = new SwiftSafeHandle<SwiftOptional<T>>(bufferPtr);
     }
 
-    /// <summary>Adopts <paramref name="buffer"/>, a buffer of <c>_bufferAllocSize</c> bytes holding an initialized Optional.</summary>
+    /// <summary>Adopts <paramref name="buffer"/>, a buffer of <c>BufferAllocSize</c> bytes holding an initialized Optional.</summary>
     unsafe SwiftOptional(IntPtr buffer, bool adopt)
     {
         Debug.Assert(adopt);
@@ -178,10 +211,10 @@ public class SwiftOptional<T> : ISwiftObject, ISwiftStruct, IDisposable
     /// </summary>
     unsafe SwiftOptional(IntPtr handle)
     {
-        // AllocZeroed (not Alloc): only the first `_payloadSize` bytes are copied below; the
-        // zeroed tail up to `_bufferAllocSize` keeps the word-sized PayloadBuffer<IntPtr> read
+        // AllocZeroed (not Alloc): only the first `PayloadSize` bytes are copied below; the
+        // zeroed tail up to `BufferAllocSize` keeps the word-sized PayloadBuffer<IntPtr> read
         // both in-bounds and value-correct for sub-word payloads.
-        IntPtr bufferPtr = (IntPtr)NativeMemory.AllocZeroed(_bufferAllocSize);
+        IntPtr bufferPtr = (IntPtr)NativeMemory.AllocZeroed(BufferAllocSize);
 
         // A case-identity enum holds Swift's own Optional layout: copied as Swift copies it, since
         // the binary may give the enum a payload case the binding cannot see.
@@ -198,7 +231,7 @@ public class SwiftOptional<T> : ISwiftObject, ISwiftStruct, IDisposable
         // these are POD types with no retained references.
         if (typeof(T) == typeof(bool) || IsSimpleEnumType())
         {
-            Buffer.MemoryCopy((void*)handle, (void*)bufferPtr, (long)_payloadSize, (long)_payloadSize);
+            Buffer.MemoryCopy((void*)handle, (void*)bufferPtr, (long)PayloadSize, (long)PayloadSize);
             _payload = new SwiftSafeHandle<SwiftOptional<T>>(bufferPtr);
             return;
         }
@@ -234,7 +267,7 @@ public class SwiftOptional<T> : ISwiftObject, ISwiftStruct, IDisposable
             // Gate: IsNonPOD=false ensures the payload has no retained references that need
             // ref-counting on copy. Non-POD payloads with tag bytes (e.g., frozen structs
             // containing class references) must still use InitializeWithCopy.
-            Buffer.MemoryCopy((void*)handle, (void*)bufferPtr, (long)_payloadSize, (long)_payloadSize);
+            Buffer.MemoryCopy((void*)handle, (void*)bufferPtr, (long)PayloadSize, (long)PayloadSize);
         }
         else
         {
@@ -695,7 +728,7 @@ public class SwiftOptional<T> : ISwiftObject, ISwiftStruct, IDisposable
                 // payloads (so disposing the extracted wrapper does not over-release storage _payload
                 // still owns), sizing the temporary for the managed read (compact `any Error` modeled as
                 // the larger ExistentialContainer1) and balancing ARC across the adopt/copy/move shapes.
-                return SwiftMarshal.ExtractCopiedValue<T>(sourcePayload, _payloadSize);
+                return SwiftMarshal.ExtractCopiedValue<T>(sourcePayload, PayloadSize);
             }
             finally
             {
@@ -828,7 +861,7 @@ public class SwiftOptional<T> : ISwiftObject, ISwiftStruct, IDisposable
     private static unsafe SwiftOptional<T> NewFromCaseCodec(ISimpleEnumCaseCodec codec, bool hasValue, T value)
     {
         long scalar = hasValue ? SimpleEnumCaseCodecs.ToInt64(value!) : 0;
-        var bufferPtr = (IntPtr)NativeMemory.AllocZeroed(_bufferAllocSize);
+        var bufferPtr = (IntPtr)NativeMemory.AllocZeroed(BufferAllocSize);
         if (!codec.StoreOptional(hasValue, scalar, bufferPtr))
         {
             // Nothing was written, so there is nothing to destroy.
@@ -850,7 +883,7 @@ public class SwiftOptional<T> : ISwiftObject, ISwiftStruct, IDisposable
         if (metadata.ValueWitnessTable->IsNonPOD)
             metadata.ValueWitnessTable->InitializeWithCopy(destination, source, metadata);
         else
-            Buffer.MemoryCopy(source, destination, (long)_payloadSize, (long)_payloadSize);
+            Buffer.MemoryCopy(source, destination, (long)PayloadSize, (long)PayloadSize);
     }
 
     /// <summary>

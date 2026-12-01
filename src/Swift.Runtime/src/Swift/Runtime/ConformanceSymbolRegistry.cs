@@ -116,7 +116,7 @@ internal static class ConformanceSymbolRegistry
             // The declaration is read first and is what the cached resolution is validated against:
             // a resolution only answers for the registration it was computed from, so "last
             // registration wins" holds even when a Register lands mid-resolution.
-            if (!_declared.TryGetValue(key, out var declaration))
+            if (!TryGetDeclaration(key, out var declaration))
             {
                 descriptor = ProtocolConformanceDescriptor.Zero;
                 return false;
@@ -145,6 +145,24 @@ internal static class ConformanceSymbolRegistry
             if (PublishResolution(key, declaration, descriptor) || attempt >= MaxResolveAttempts)
                 return descriptor.IsValid;
         }
+    }
+
+    /// <summary>
+    /// The declaration in force for the pair. A binding declares it from its module initializer,
+    /// which may not have run when the pair is first asked for: nothing calls into a module for its
+    /// enum's sake (<see cref="OwningModuleInitializers"/>). A miss runs the conforming type's module
+    /// initializer, the one that declares its conformances, and looks again; a repeated miss costs
+    /// only the runtime's check that it has run. An <see cref="ISwiftObject"/> type is never declared
+    /// here (it supplies its own descriptor), so its lookups, which pass through here first, skip that.
+    /// </summary>
+    private static bool TryGetDeclaration(ConformanceKey key, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Declaration? declaration)
+    {
+        if (_declared.TryGetValue(key, out declaration))
+            return true;
+        if (typeof(ISwiftObject).IsAssignableFrom(key.ConformingType))
+            return false;
+        OwningModuleInitializers.Run(key.ConformingType);
+        return _declared.TryGetValue(key, out declaration);
     }
 
     /// <summary>

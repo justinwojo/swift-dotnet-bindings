@@ -31,11 +31,26 @@ public enum SwiftResultCase : uint
 /// </remarks>
 public class SwiftResult<TSuccess, TFailure> : ISwiftObject, ISwiftStruct, IDisposable
 {
-    // Lazy to avoid triggering Swift metadata resolution when the type is first accessed.
-    // C#-only subclasses (SuccessResult, FailureResult) never need Swift metadata.
-    static readonly Lazy<nuint> _payloadSizeLazy = new(() =>
-        SwiftObjectHelper<SwiftResult<TSuccess, TFailure>>.GetTypeMetadata().Size);
-    static nuint PayloadSize => _payloadSizeLazy.Value;
+    // Resolved on first use, not when the type is first accessed: C#-only subclasses
+    // (SuccessResult, FailureResult) never need Swift metadata. Only a resolved size is kept, so a
+    // failed resolution is retried on the next use instead of failing every later one: a type
+    // argument's metadata can become available later in the process, for one when the module
+    // initializer that registers it runs. Zero means unresolved (a zero-sized Result, such as one
+    // whose cases cannot hold a value, is resolved again on each use, which is merely uncached).
+    static nuint s_payloadSize;
+
+    static nuint PayloadSize
+    {
+        get
+        {
+            var size = Volatile.Read(ref s_payloadSize);
+            if (size != 0)
+                return size;
+            size = SwiftObjectHelper<SwiftResult<TSuccess, TFailure>>.GetTypeMetadata().Size;
+            Volatile.Write(ref s_payloadSize, size);
+            return size;
+        }
+    }
 
     private SwiftSafeHandle<SwiftResult<TSuccess, TFailure>>? _payload;
     private bool _disposed;

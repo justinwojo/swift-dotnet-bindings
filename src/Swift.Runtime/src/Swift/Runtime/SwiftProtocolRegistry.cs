@@ -4,7 +4,6 @@
 using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Diagnostics.CodeAnalysis;
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace Swift.Runtime;
@@ -182,20 +181,12 @@ public static class SwiftProtocolRegistry
     // Registrations come from each binding's module initializer. A runtime runs it before the
     // module's first method call, which a type's first appearance here does not imply (a base
     // interface of another module may never have had a member called), so a miss runs the owning
-    // module's initializer (a no-op once it has run, and it waits for one another thread is running)
-    // and looks again.
+    // module's initializer (OwningModuleInitializers) and looks again.
     private static bool TryLookup(ConcurrentDictionary<Type, ProtocolEntry> map, Type type, [NotNullWhen(true)] out ProtocolEntry? entry)
     {
         if (map.TryGetValue(type, out entry))
             return true;
-        try
-        {
-            RuntimeHelpers.RunModuleConstructor(type.Module.ModuleHandle);
-        }
-        catch (NotSupportedException)
-        {
-            // A runtime that runs every module initializer at startup has nothing left to run.
-        }
+        OwningModuleInitializers.Run(type);
         return map.TryGetValue(type, out entry);
     }
 

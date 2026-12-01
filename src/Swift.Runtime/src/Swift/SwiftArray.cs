@@ -25,18 +25,28 @@ public interface ISwiftCollection { }
 /// <typeparam name="Element">The element type contained in the array.</typeparam>
 public class SwiftArray<Element> : ISwiftObject, ISwiftStruct, IReadOnlyList<Element>, IList<Element>, IDisposable
 {
-    // Thread-safe lazy initialization to avoid calling Swift runtime during static construction.
-    // This prevents crashes when Element is an existential container type, where
-    // swift_getExistentialTypeMetadata called from .cctor triggers a Mono JIT/async assertion.
-    // Lazy<T> guarantees exactly one thread computes the value (ExecutionAndPublication mode).
-    private static readonly Lazy<TypeMetadata> _lazyElementMetadata =
-        new Lazy<TypeMetadata>(() => TypeMetadata.GetTypeMetadataOrThrow<Element>());
-    private static readonly Lazy<nuint> _lazyElementSize =
-        new Lazy<nuint>(() => _lazyElementMetadata.Value.Size);
+    // Resolved on first use rather than during static construction: calling the Swift runtime from
+    // the .cctor crashes Mono when Element is an existential container type
+    // (swift_getExistentialTypeMetadata triggers a JIT/async assertion). Only a resolved handle is
+    // kept, one word written once, so a failed resolution is retried on the next use instead of
+    // failing every later one: the element's metadata can become available later in the process,
+    // for one when the module initializer that registers it runs.
+    private static IntPtr s_elementMetadataHandle;
 
-    private static TypeMetadata CachedElementTypeMetadata => _lazyElementMetadata.Value;
+    private static TypeMetadata CachedElementTypeMetadata
+    {
+        get
+        {
+            var handle = Volatile.Read(ref s_elementMetadataHandle);
+            if (handle != IntPtr.Zero)
+                return TypeMetadata.FromHandle(handle);
+            var metadata = TypeMetadata.GetTypeMetadataOrThrow<Element>();
+            Volatile.Write(ref s_elementMetadataHandle, metadata.Handle);
+            return metadata;
+        }
+    }
 
-    private static nuint ElementSize => _lazyElementSize.Value;
+    private static nuint ElementSize => CachedElementTypeMetadata.Size;
 
     private SwiftSafeHandle<SwiftArray<Element>> _payload;
     private bool _disposed;

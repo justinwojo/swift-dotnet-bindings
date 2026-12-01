@@ -608,12 +608,6 @@ public readonly struct TypeMetadata : IEquatable<TypeMetadata>
             }
         }
 
-        // Simple C# enums: metadata is registered by the generated module initializer
-        // via TypeMetadata.RegisterMetadata() + P/Invoke to the @_cdecl metadata wrapper.
-        // If the enum was generated with the new pipeline, its metadata is already in the cache
-        // (registered during module initialization). No fallback to underlying type metadata —
-        // that produces wrong Optional<T> layout (tag-byte vs extra-inhabitant encoding).
-
         // SwiftVoid stands in for Swift's () empty tuple in generic contexts
         // (e.g., SwiftResult<SwiftVoid, E> for Result<(), E>). Resolve it to the
         // empty-tuple metadata via swift_getTupleTypeMetadata(0 elements).
@@ -632,8 +626,23 @@ public readonly struct TypeMetadata : IEquatable<TypeMetadata>
             }
         }
 
-        result = null;
-        return false;
+        // Registered metadata: a simple C# enum's, which the generated module initializer registers
+        // through the binding's @_cdecl metadata wrapper (RegisterMetadata), and a carrier a binding
+        // registers for its own types (SwiftObjectKey<TIdentity>). There is no fallback to an enum's
+        // underlying integer metadata: that gives the wrong Optional<T> layout (a tag byte where Swift
+        // uses extra inhabitants). Nothing calls into a module for its enum's sake, so the initializer
+        // may not have run yet; run it and look again.
+        try
+        {
+            OwningModuleInitializers.Run(type);
+        }
+        catch (Exception ex)
+        {
+            resolutionFailure = ex;
+            result = null;
+            return false;
+        }
+        return cache.TryGet(type, out result);
     }
 
     /// <summary>
