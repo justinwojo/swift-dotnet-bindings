@@ -16,5 +16,10 @@
     "Foundation.PersonNameComponents",
     "Foundation.AttributedString"
   ],
-  "typealiases": []
+  "typealiases": [],
+  "projected_members": {
+    "CryptoKit.P256.Signing.ECDSASignature": ["init(derRepresentation:)", "init(rawRepresentation:)", "derRepresentation", "rawRepresentation"],
+    "CryptoKit.P384.Signing.ECDSASignature": ["init(derRepresentation:)", "init(rawRepresentation:)", "derRepresentation", "rawRepresentation"],
+    "CryptoKit.P521.Signing.ECDSASignature": ["init(derRepresentation:)", "init(rawRepresentation:)", "derRepresentation", "rawRepresentation"]
+  }
 }

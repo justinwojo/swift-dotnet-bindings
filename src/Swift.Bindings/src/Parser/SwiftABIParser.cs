@@ -1193,16 +1193,19 @@ namespace BindingsGeneration
         /// This catches @inlinable internal members with AccessControl in declAttributes,
         /// which are indistinguishable from @inlinable public in ABI JSON alone.
         ///
-        /// Overload disambiguation: swiftinterface keys use only "TypeName.printedName" (no
-        /// parameter types), so a type with both internal and public overloads sharing a
-        /// printed name lands the same key in both sets. Example: StoreKit's
-        /// `Product.PurchaseOption.custom(key:value:)` has one `@usableFromInline internal`
-        /// `BackingValue` overload plus four public overloads; the key appears in both sets.
+        /// Keys are "Owner.Path.printedName": the owner's full nesting path below the module
+        /// (<see cref="MemberFactOwnerPath"/>), so a sibling type with the same leaf name never
+        /// shares a key. Overload disambiguation: the keys carry no parameter types, so a type
+        /// with both internal and public overloads sharing a printed name lands the same key in
+        /// both sets. The interface host leaves <c>@usableFromInline</c> members out of the
+        /// internal set (their ABI node carries <c>UsableFromInline</c>, which
+        /// <see cref="IsNodeModuleInternal"/> reads), so the collision only arises with an
+        /// <c>@inlinable internal</c> overload.
         ///
         /// Disambiguate via the ABI node's own <c>Inlinable</c> DeclAttribute. When the key
         /// appears in both internal and public swiftinterface sets, a node reaching here is an
-        /// <c>@inlinable internal</c> / <c>@usableFromInline internal</c> overload colliding with
-        /// a public overload of the same printed name. A node WITHOUT <c>Inlinable</c> cannot be
+        /// <c>@inlinable internal</c> overload colliding with a public overload of the same
+        /// printed name. A node WITHOUT <c>Inlinable</c> cannot be
         /// the inlinable-internal one, so it must be the plain-<c>public</c> overload and is safely
         /// marked public. A node WITH <c>Inlinable</c> could be either the inlinable-internal
         /// overload or an <c>@inlinable public</c> overload — stay conservative and keep it internal
@@ -1212,19 +1215,18 @@ namespace BindingsGeneration
         /// <see cref="IsNodeModuleInternal"/>'s "@inlinable without AccessControl" guess is gated
         /// OFF in that case (it is a fallback for the no-swiftinterface path only).
         /// </summary>
-        private bool IsInternalFromSwiftInterface(string parentTypeName, string printedName, Node? node)
+        private bool IsInternalFromSwiftInterface(BaseDecl parentDecl, string printedName, Node? node)
         {
             if (_facts.InternalMemberKeys.Count == 0)
                 return false;
 
-            var key = $"{parentTypeName}.{printedName}";
+            var key = $"{MemberFactOwnerPath(parentDecl)}.{printedName}";
             if (!_facts.InternalMemberKeys.Contains(key))
                 return false;
 
             // Both internal and public swiftinterface sets contain this key. If the ABI node
-            // itself lacks the Inlinable attribute, it cannot be the @inlinable internal /
-            // @usableFromInline internal overload, so it must be a plain-public overload — defer
-            // to public.
+            // itself lacks the Inlinable attribute, it cannot be the @inlinable internal
+            // overload, so it must be a plain-public overload — defer to public.
             if (_facts.PublicMemberNames.Contains(key) && node != null)
             {
                 bool nodeHasInlinable = node.DeclAttributes != null &&
@@ -1237,9 +1239,17 @@ namespace BindingsGeneration
         }
 
         /// <summary>
+        /// The owner component of a member-set key (<c>internalMemberKeys</c>,
+        /// <c>publicMemberNames</c>): a type's full nesting path below the module
+        /// (<see cref="BuildTypeQualifiedPath"/>), the shape the interface host keys members by.
+        /// </summary>
+        private static string MemberFactOwnerPath(BaseDecl parentDecl) =>
+            parentDecl is TypeDecl typeDecl ? BuildTypeQualifiedPath(typeDecl) : SwiftSpelledName(parentDecl);
+
+        /// <summary>
         /// Checks if a member is internal by negative-space detection: if the public
         /// swiftinterface has a set of public member names, any ABI member NOT in that
-        /// set is internal. For type members, the key is "TypeName.printedName".
+        /// set is internal. For type members, the key is "Owner.Path.printedName".
         /// For module-level functions, the key is the bare printedName.
         /// </summary>
         private bool IsInternalFromPublicMemberNames(BaseDecl parentDecl, string printedName, bool isCurrentModuleMember = false)
@@ -1263,7 +1273,7 @@ namespace BindingsGeneration
                 if (typeDecl.IsModuleInternal && !isCurrentModuleMember)
                     return false;
 
-                var key = $"{SwiftSpelledName(typeDecl)}.{printedName}";
+                var key = $"{BuildTypeQualifiedPath(typeDecl)}.{printedName}";
                 return !_facts.PublicMemberNames.Contains(key);
             }
 
@@ -3216,7 +3226,7 @@ namespace BindingsGeneration
                 IsOverride = node.overriding == true || node.DeclAttributes?.Contains("Override") == true,
                 IsImplicit = node.@implicit == true,
                 IsModuleInternal = IsNodeModuleInternal(node) ||
-                    IsInternalFromSwiftInterface(SwiftSpelledName(parentDecl), node.PrintedName, node),
+                    IsInternalFromSwiftInterface(parentDecl, node.PrintedName, node),
                 IsSpiProtected = IsNodeSpiProtected(node),
                 IsObjCOptional = node.DeclAttributes?.Contains("Optional") == true,
                 IsDisfavoredOverload = node.DeclAttributes?.Contains("DisfavoredOverload") == true,
@@ -3977,11 +3987,11 @@ namespace BindingsGeneration
 
             // Cross-reference with swiftinterface: if property doesn't appear in the public
             // interface, it's internal even if not explicitly flagged in the ABI JSON.
-            // Uses unqualified Name (consistent with method path at CreateMethodDecl and with
-            // swiftinterface key format — see IsInternalFromSwiftInterface doc comment).
+            // Keyed by the owner's full nesting path, as the method path at CreateMethodDecl and
+            // the swiftinterface key format are (see IsInternalFromSwiftInterface doc comment).
             if (!decl.IsModuleInternal && parentDecl is TypeDecl propParentForInternal)
             {
-                decl.IsModuleInternal = IsInternalFromSwiftInterface(SwiftSpelledName(propParentForInternal), sanitizedName, node);
+                decl.IsModuleInternal = IsInternalFromSwiftInterface(propParentForInternal, sanitizedName, node);
             }
             // Negative-space detection: property not in public swiftinterface is internal.
             if (!decl.IsModuleInternal)

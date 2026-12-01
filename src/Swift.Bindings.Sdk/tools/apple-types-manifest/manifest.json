@@ -57,7 +57,13 @@
           "storage_strategy": "vwt_opaque",
           "sequential_layout_whitelisted": false,
           "conformance_descriptors": [],
-          "status": "generated"
+          "status": "generated",
+          "projected_members": [
+            "init(derRepresentation:)",
+            "init(rawRepresentation:)",
+            "derRepresentation",
+            "rawRepresentation"
+          ]
         },
         {
           "swift_identity": "CryptoKit.P384.Signing.ECDSASignature",
@@ -100,7 +106,13 @@
           "storage_strategy": "vwt_opaque",
           "sequential_layout_whitelisted": false,
           "conformance_descriptors": [],
-          "status": "generated"
+          "status": "generated",
+          "projected_members": [
+            "init(derRepresentation:)",
+            "init(rawRepresentation:)",
+            "derRepresentation",
+            "rawRepresentation"
+          ]
         },
         {
           "swift_identity": "CryptoKit.P521.Signing.ECDSASignature",
@@ -143,7 +155,13 @@
           "storage_strategy": "vwt_opaque",
           "sequential_layout_whitelisted": false,
           "conformance_descriptors": [],
-          "status": "generated"
+          "status": "generated",
+          "projected_members": [
+            "init(derRepresentation:)",
+            "init(rawRepresentation:)",
+            "derRepresentation",
+            "rawRepresentation"
+          ]
         }
       ],
       "typealiases": []

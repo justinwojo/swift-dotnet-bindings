@@ -50,6 +50,17 @@ public sealed class TypeEntry
     [JsonProperty("sequential_layout_evidence", Order = 13, NullValueHandling = NullValueHandling.Ignore)] public SequentialLayoutEvidence? SequentialLayoutEvidence { get; set; }
     [JsonProperty("conformance_descriptors", Order = 14)] public List<ConformanceDescriptor> ConformanceDescriptors { get; set; } = new();
     [JsonProperty("status", Order = 15)] public string Status { get; set; } = "generated";
+
+    /// <summary>
+    /// The Swift members of this type that the supplement projects, by Swift printed name
+    /// (<c>init(rawRepresentation:)</c>, <c>derRepresentation</c>). The generator reports a
+    /// member of a supplement-owned type as shipping with the supplement only when it is
+    /// listed here; any other member is a reported loss. Hand-maintained in
+    /// <c>include-types.json</c> beside the hand-written partial that projects the members.
+    /// </summary>
+    [JsonProperty("projected_members", Order = 16)] public List<string> ProjectedMembers { get; set; } = new();
+
+    public bool ShouldSerializeProjectedMembers() => ProjectedMembers.Count > 0;
 }
 
 /// <summary>

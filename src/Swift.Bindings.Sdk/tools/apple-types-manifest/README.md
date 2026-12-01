@@ -57,6 +57,13 @@ reformat.
   on this type. Ownership may differ from the type's module.
 - `typealiases` (per module) — alias/projection metadata only; NOT
   duplicate type identity.
+- `projected_members` — Swift printed names (`init(rawRepresentation:)`,
+  `derRepresentation`) of the members the supplement's hand-written sources
+  under `src/Swift.Bindings.Apple/Sources/` project for the type. Maintained by
+  hand in `include-types.json` (keyed by Swift identity) and copied into the
+  entry by the builder. A binding of the type's own module reports a member as
+  shipping with the supplement only when it is listed here; every other member
+  is a reported loss. Add a name here in the same change that adds the member.
 
 ## Status tags
 

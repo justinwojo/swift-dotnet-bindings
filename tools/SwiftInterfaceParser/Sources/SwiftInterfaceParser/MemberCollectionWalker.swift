@@ -6,11 +6,11 @@ import SwiftSyntax
 import SwiftParser
 
 /// Walks declarations and surfaces two member-set facts:
-///   * `internalMemberKeys` — Set of `"Type.printedName"` keys for members marked
-///     `internal` that appear in the swiftinterface (because `@inlinable` /
-///     `@usableFromInline` exposed them despite the access level). These are the
+///   * `internalMemberKeys` — Set of `"Owner.Path.printedName"` keys for members marked
+///     `internal` that appear in the swiftinterface because `@inlinable` (or
+///     `@_alwaysEmitIntoClient`) exposed them despite the access level. These are the
 ///     "false public" entries the ABI parser uses for negative-space detection.
-///   * `publicMemberNames`  — Set of `"Type.printedName"` keys for members marked
+///   * `publicMemberNames`  — Set of `"Owner.Path.printedName"` keys for members marked
 ///     `public` or `open`. Includes free (module-level) public members with bare
 ///     keys (no type prefix).
 ///
@@ -22,13 +22,19 @@ import SwiftParser
 ///      * `publicMemberNames`: `func`, `var`/`let`, `init`, `subscript`. NOT
 ///        case, deinit, or operator decls.
 ///
-/// 2. **Type prefix uses PEEK-ONLY** (NOT a full nesting join). For
-///    `public class Outer { public class Inner { public func helper() } }`,
-///    the key is `"Inner.helper()"`, not `"Outer.Inner.helper()"`. Matches the
-///    ABI consumer's lookup via `parentDecl.Name` (simple name).
+/// 2. **Type prefix is the FULL nesting path** below the module. For
+///    `public class Outer { public class Inner { public func helper() } }` the key is
+///    `"Outer.Inner.helper()"`. The ABI consumer builds the same path from the parent
+///    chain (`BuildTypeQualifiedPath`). Keying by the innermost name alone let two
+///    sibling types that share a leaf name (`A.SealedBox` and `B.SealedBox`) share
+///    every key, so one type's internal member withdrew the other's public one.
 ///
-/// 3. **Extension scope uses LAST-dot-component** (`LastIndexOf('.')`).
-///    `extension SomeModule.AES` pushes `"AES"`. Members keyed as `"AES.foo()"`.
+/// 3. **Extension scope drops the module component** (the first dotted component,
+///    when it names the header's `-module-name`, a module the interface imports, or
+///    `Swift`): `extension SomeModule.AES.GCM`
+///    pushes `"AES.GCM"`, so members key as `"AES.GCM.foo()"`, and a type nested in
+///    the extension body extends that path. An interface that prints types as
+///    written can extend `AES.GCM` with no module; that path is kept whole.
 ///
 /// 4. **Module-level (free) members**:
 ///      * `internalMemberKeys`: module-level internals are NOT emitted (only emit
@@ -41,13 +47,20 @@ import SwiftParser
 ///        — STRICT order. One ownership modifier (`mutating`/`consuming`/`borrowing`)
 ///        IS allowed in its slot after `static`, so `internal consuming func` (on a
 ///        `~Copyable` type) matches; other keywords between `internal` and `func` do
-///        not. Note: `@usableFromInline internal` and `@inlinable internal` BOTH carry
-///        the `internal` modifier; the attribute prefix is invisible to the modifier-list scan.
+///        not.
 ///      * Var/let: `InternalVarRegex = internal\s+(?:final\s+)?(?:var|let)` —
 ///        STRICT. `internal static var` does NOT match (no `static` allowed).
 ///        `internal(set)` (setter-only visibility) is NOT internal access.
 ///      * Init: `InternalInitRegex = internal\s+(?:convenience\s+)?init` —
 ///        STRICT. `internal required init` does NOT match.
+///      * **`@usableFromInline` members are left out.** Their ABI nodes carry the
+///        `UsableFromInline` attribute, which the ABI parser reads as internal on its
+///        own. Listing them only put their key in both sets when a public overload
+///        shares the printed name (`@usableFromInline internal init(combined: Data)`
+///        beside `@inlinable public init<D>(combined: D)`), and the parser keeps an
+///        `Inlinable` node of such a key internal, which withdrew the public overload.
+///        An `@inlinable internal` member carries `Inlinable` in the ABI, the same
+///        attribute an `@inlinable public` member carries, so it stays listed.
 ///
 /// 6. **Public set follows the access level**: a func, var/let, init or subscript
 ///    enters `publicMemberNames` iff its own access modifier is `public` or `open`
@@ -66,8 +79,9 @@ final class MemberCollectionWalker: SyntaxVisitor {
     private(set) var internalMemberKeys: [String] = []
     private(set) var publicMemberNames: [String] = []
 
-    /// Single-element scope: the IMMEDIATELY enclosing type/extension name.
-    /// We track the full stack but use only the top (peek) when building keys.
+    /// The enclosing type/extension scopes, outermost first. A key's owner is the whole
+    /// stack joined with `.` (contract 2); an extension contributes its module-relative
+    /// dotted path as one entry.
     private var scopeStack: [String] = []
 
     /// Parallel stack tracking whether each visited type/extension actually pushed
@@ -78,9 +92,14 @@ final class MemberCollectionWalker: SyntaxVisitor {
     private var scopePushed: [Bool] = []
 
     private let converter: SourceLocationConverter
+    /// The module names an extension's target can be qualified by: the interface's own
+    /// `-module-name`, every module it imports, and `Swift`. Nil when the header names no
+    /// module, in which case the first component is always taken as the module.
+    private let moduleQualifiers: Set<String>?
 
-    init(converter: SourceLocationConverter) {
+    init(converter: SourceLocationConverter, moduleName: String?, importedModules: Set<String>) {
         self.converter = converter
+        self.moduleQualifiers = moduleName.map { importedModules.union([$0, "Swift"]) }
         super.init(viewMode: .sourceAccurate)
     }
 
@@ -90,7 +109,13 @@ final class MemberCollectionWalker: SyntaxVisitor {
     ) {
         let tree = Parser.parse(source: source)
         let converter = SourceLocationConverter(fileName: filePath, tree: tree)
-        let walker = MemberCollectionWalker(converter: converter)
+        // Imports name the other modules an extension can extend a type of
+        // (`extension OtherModule.Outer { public struct Inner … }`).
+        let imports = ImportCollector(viewMode: .sourceAccurate)
+        imports.walk(tree)
+        let walker = MemberCollectionWalker(converter: converter,
+                                            moduleName: ProtocolFactsWalker.extractModuleName(from: source),
+                                            importedModules: imports.modules)
         walker.walk(tree)
         return (walker.internalMemberKeys, walker.publicMemberNames)
     }
@@ -132,7 +157,7 @@ final class MemberCollectionWalker: SyntaxVisitor {
     }
     override func visitPost(_ node: ProtocolDeclSyntax) { leaveTypeScope() }
 
-    // MARK: - Extension (last-dot strip)
+    // MARK: - Extension (module component dropped)
 
     override func visit(_ node: ExtensionDeclSyntax) -> SyntaxVisitorContinueKind {
         // Any extension qualifies (no modifier filter), but the extended type must
@@ -145,13 +170,18 @@ final class MemberCollectionWalker: SyntaxVisitor {
             scopePushed.append(false)
             return .visitChildren
         }
-        let lastComponent: String
-        if let lastDot = qualified.lastIndex(of: ".") {
-            lastComponent = String(qualified[qualified.index(after: lastDot)...])
+        // Drop the module component and keep every nested owner component (contract 3). An
+        // interface printed with types as written can extend `Outer.Inner` with no module, so the
+        // first component goes only when it names a module: this one or one it imports (or the
+        // header names no module).
+        let ownerPath: String
+        if let firstDot = qualified.firstIndex(of: "."),
+           moduleQualifiers?.contains(String(qualified[..<firstDot])) ?? true {
+            ownerPath = String(qualified[qualified.index(after: firstDot)...])
         } else {
-            lastComponent = qualified
+            ownerPath = qualified
         }
-        scopeStack.append(lastComponent)
+        scopeStack.append(ownerPath)
         scopePushed.append(true)
         return .visitChildren
     }
@@ -196,7 +226,7 @@ final class MemberCollectionWalker: SyntaxVisitor {
         // function keys by its unescaped name.
         guard let name = DeclAccess.memberName(node.name) else { return .skipChildren }
         let printed = buildFuncPrintedName(name: name, params: node.signature.parameterClause.parameters)
-        let isInternal = matchesInternalFuncShape(node.modifiers)
+        let isInternal = matchesInternalFuncShape(node.modifiers) && !isUsableFromInline(node.attributes)
         let isPublic = DeclAccess.isPublicOrOpen(node.modifiers)
         emitForMember(printedName: printed, isInternal: isInternal, isPublicOrOpen: isPublic, allowInternal: true, allowFreePublic: true)
         return .skipChildren
@@ -205,7 +235,7 @@ final class MemberCollectionWalker: SyntaxVisitor {
     override func visit(_ node: InitializerDeclSyntax) -> SyntaxVisitorContinueKind {
         // Failable `init?` — key uses bare `init`.
         let printed = buildFuncPrintedName(name: "init", params: node.signature.parameterClause.parameters)
-        let isInternal = matchesInternalInitShape(node.modifiers)
+        let isInternal = matchesInternalInitShape(node.modifiers) && !isUsableFromInline(node.attributes)
         let isPublic = DeclAccess.isPublicOrOpen(node.modifiers)
         // Module-level init is invalid Swift; emit only when inside a type.
         emitForMember(printedName: printed, isInternal: isInternal, isPublicOrOpen: isPublic, allowInternal: true, allowFreePublic: false)
@@ -227,7 +257,7 @@ final class MemberCollectionWalker: SyntaxVisitor {
         // var/let — one entry per binding. Real swiftinterface output emits one binding
         // per `var`/`let`, so per-binding emission is correct; multi-binding
         // `var a, b: Int` is never produced by swiftc.
-        let isInternal = matchesInternalVarShape(node.modifiers)
+        let isInternal = matchesInternalVarShape(node.modifiers) && !isUsableFromInline(node.attributes)
         let isPublic = DeclAccess.isPublicOrOpen(node.modifiers)
         // Early-out: neither set will contribute, no need to walk bindings.
         if !isInternal && !isPublic { return .skipChildren }
@@ -249,7 +279,7 @@ final class MemberCollectionWalker: SyntaxVisitor {
 
     private func emitForMember(printedName: String, isInternal: Bool, isPublicOrOpen: Bool, allowInternal: Bool, allowFreePublic: Bool) {
         let inTypeScope = !scopeStack.isEmpty
-        let typePrefix = scopeStack.last  // peek-only
+        let typePrefix = inTypeScope ? scopeStack.joined(separator: ".") : nil  // full path (contract 2)
 
         // Internal set: only emit when (a) inside a type scope, (b) member is internal,
         // (c) decl kind allows internal collection.
@@ -289,6 +319,15 @@ final class MemberCollectionWalker: SyntaxVisitor {
     }
 
     // MARK: - Modifier-shape matchers
+
+    /// True iff the declaration carries `@usableFromInline` (contract 5): the ABI node of
+    /// such a member names the attribute, so the internal set need not list it.
+    private func isUsableFromInline(_ attributes: AttributeListSyntax) -> Bool {
+        attributes.contains { element in
+            guard case .attribute(let attr) = element else { return false }
+            return attr.attributeName.trimmedDescription == "usableFromInline"
+        }
+    }
 
     /// Iterator helper: consume modifiers until we find one whose `name.text` is in
     /// `accessTexts` AND whose `detail` is nil. Returns `true` and leaves the iterator
@@ -346,5 +385,15 @@ final class MemberCollectionWalker: SyntaxVisitor {
             current = iter.next()
         }
         return current == nil
+    }
+}
+
+/// The top-level module of every `import` in an interface, including imports under `#if`.
+private final class ImportCollector: SyntaxVisitor {
+    private(set) var modules: Set<String> = []
+
+    override func visit(_ node: ImportDeclSyntax) -> SyntaxVisitorContinueKind {
+        if let first = node.path.first { modules.insert(first.name.text) }
+        return .skipChildren
     }
 }

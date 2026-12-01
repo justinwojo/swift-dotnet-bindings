@@ -304,14 +304,27 @@ public static class SuppressedParentSkipCause
     public const string SuppressedParent = "declaring type is suppressed and emits no C# declaration";
 
     /// <summary>
-    /// The declaring type is deliberately left to the Apple supplement package, so its members ship
-    /// there with it — nothing is lost. Rows carrying this text also carry
+    /// The declaring type is deliberately left to the Apple supplement package, and the member is
+    /// one the supplement's manifest entry records as projected, so it ships there with the type —
+    /// nothing is lost. A member the entry does not record gets <see cref="SupplementUnprojected"/>
+    /// instead. Rows carrying this text also carry
     /// <see cref="SkipReason.OwnedByAppleSupplement"/> as their own reason (not
     /// <see cref="SkipReason.ParentTypeSuppressed"/>), so <see cref="ClassifyDisposition"/> never
     /// reads it; it exists so the human-facing report tells the same story the reason does.
     /// </summary>
     public const string SupplementOwnedParent =
         "declaring type is owned by the Apple supplement and its surface ships with the supplement projection";
+
+    /// <summary>
+    /// The declaring type is owned by the Apple supplement, but the supplement projects only the
+    /// type (a value-witness handle) and the members its manifest entry records, and this member is
+    /// not one of them. Unlike <see cref="SupplementOwnedParent"/> the member is missing from every
+    /// package, so the row keeps <see cref="SkipReason.ParentTypeSuppressed"/> as its reason (it is
+    /// counted as lost surface) and this token selects <see cref="SkipDisposition.KnownLimitation"/>:
+    /// the gap is the supplement's, closed by projecting the member there.
+    /// </summary>
+    public const string SupplementUnprojected =
+        "declaring type is owned by the Apple supplement, which does not project this member";
 
     /// <summary>
     /// Builds the <see cref="SkippedItem.Details"/> text for a member accounted for against a
@@ -339,6 +352,16 @@ public static class SuppressedParentSkipCause
     }
 
     /// <summary>
+    /// Builds the <see cref="SkippedItem.Details"/> text for a member of a supplement-owned
+    /// declaring type that the supplement does not project (<see cref="SupplementUnprojected"/>).
+    /// </summary>
+    public static string FormatSupplementUnprojected(string parentQualifiedName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(parentQualifiedName);
+        return $"'{parentQualifiedName}' — {SupplementUnprojected}; no package declares it.";
+    }
+
+    /// <summary>
     /// Maps a recorded parent-suppressed <see cref="SkippedItem.Details"/> string to a disposition.
     /// A never-public parent yields <see cref="SkipDisposition.ExpectedNonPublic"/> (the member was
     /// never consumer-visible); any other suppressed parent yields
@@ -353,6 +376,8 @@ public static class SuppressedParentSkipCause
             return SkipDisposition.Review;
         if (details.Contains(NeverPublicParent, StringComparison.Ordinal))
             return SkipDisposition.ExpectedNonPublic;
+        if (details.Contains(SupplementUnprojected, StringComparison.Ordinal))
+            return SkipDisposition.KnownLimitation;
         if (details.Contains(SuppressedParent, StringComparison.Ordinal))
             return SkipDisposition.ExpectedStructural;
         return SkipDisposition.Review;

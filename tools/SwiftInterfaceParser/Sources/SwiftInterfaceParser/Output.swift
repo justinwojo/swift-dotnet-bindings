@@ -76,7 +76,13 @@ import Foundation
 // `|*` key, whose parameter names are the ones every overload of the family agrees on. A v12
 // host leaves such a family unmarked, and a v13 consumer would read its label-only entry, the
 // last overload's names and defaults, for every overload that misses a refinement.
-let kSchemaVersion = 13
+// v14: `internalMemberKeys` and `publicMemberNames` key a member by its owner's full nesting
+// path (`AES.GCM.SealedBox.init(combined:)`, extension targets minus the module), not the
+// innermost type name, and `internalMemberKeys` leaves out `@usableFromInline` members, whose
+// ABI attribute already marks them internal. A v13 host keys `SealedBox.init(combined:)`, where
+// a v14 consumer no longer looks: every nested type's members would read as absent from the
+// public interface and be withdrawn as module-internal.
+let kSchemaVersion = 14
 
 /// Top-level JSON document. Mirrors the .NET-side `InterfaceFactsJson` contract.
 ///

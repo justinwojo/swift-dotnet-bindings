@@ -229,6 +229,7 @@ public sealed class AppleTypesManifestBuilder
                 StorageStrategy = "vwt_opaque",
                 SequentialLayoutWhitelisted = false,
                 Status = "generated",
+                ProjectedMembers = new List<string>(_filter.ProjectedMembersFor(swiftIdentity)),
                 MetadataAccessor = BuildMetadataAccessor(node, module),
                 ValueWitness = new ValueWitness
                 {
@@ -482,10 +483,30 @@ public sealed class IncludeFilter
 {
     private readonly HashSet<string> _identities;
 
-    public IncludeFilter(IEnumerable<string> identities)
+    private readonly IReadOnlyDictionary<string, IReadOnlyList<string>> _projectedMembers;
+
+    public IncludeFilter(
+        IEnumerable<string> identities,
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? projectedMembers = null)
     {
         _identities = new HashSet<string>(identities, StringComparer.Ordinal);
+        _projectedMembers = projectedMembers ?? new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        foreach (var identity in _projectedMembers.Keys)
+        {
+            // A member list for a type the manifest does not carry would never reach a report;
+            // a typo here would silently turn shipped surface into a reported loss.
+            if (!_identities.Contains(identity))
+                throw new InvalidDataException(
+                    $"projected_members names '{identity}', which is not an include-listed type.");
+        }
     }
+
+    /// <summary>
+    /// The Swift printed names of the members the supplement's hand-written sources project
+    /// for <paramref name="swiftIdentity"/>; empty when it projects none.
+    /// </summary>
+    public IReadOnlyList<string> ProjectedMembersFor(string swiftIdentity) =>
+        _projectedMembers.TryGetValue(swiftIdentity, out var members) ? members : Array.Empty<string>();
 
     /// <summary>
     /// Swift identities the caller asked for. Exposed so the regen command can diff
@@ -509,12 +530,15 @@ public sealed class IncludeFilter
         var ids = payload.Types ?? new List<string>();
         if (payload.Typealiases is not null)
             ids.AddRange(payload.Typealiases);
-        return new IncludeFilter(ids);
+        var projected = (payload.ProjectedMembers ?? new Dictionary<string, List<string>>())
+            .ToDictionary(p => p.Key, p => (IReadOnlyList<string>)p.Value, StringComparer.Ordinal);
+        return new IncludeFilter(ids, projected);
     }
 
     private sealed class IncludeFilterFile
     {
         [JsonProperty("types")] public List<string>? Types { get; set; }
         [JsonProperty("typealiases")] public List<string>? Typealiases { get; set; }
+        [JsonProperty("projected_members")] public Dictionary<string, List<string>>? ProjectedMembers { get; set; }
     }
 }

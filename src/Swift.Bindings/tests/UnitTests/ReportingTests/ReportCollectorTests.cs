@@ -1499,11 +1499,13 @@ public class ReportCollectorTests
     }
 
     [Fact]
-    public void SupplementOwnedParent_MembersInheritTheLossExemption()
+    public void SupplementOwnedParent_MembersItDoesNotProject_AreReportedLosses()
     {
-        // A supplement-owned type's surface exists either way — the type row is exempt from loss
-        // counting by its reason, and the members accounted against it must inherit that reason, or
-        // the report re-counts the already-provided surface as lost once per member.
+        // The supplement ships a type it owns as a bare value-witness handle unless its hand-written
+        // sources project members, which its manifest entry records. A member it does not project
+        // exists in no package, so calling it "ships with the supplement" (and exempting it from the
+        // loss count) hid real gaps: the signature type of an ECDSA curve shipped with no way to
+        // read or rebuild its bytes while the report counted every member as provided.
         var moduleDecl = CreateSuppressedParentModule();
         var parent = moduleDecl.Types[0];
 
@@ -1513,30 +1515,153 @@ public class ReportCollectorTests
         var report = ReportCollector.Complete();
         ReportCollector.Reset();
 
-        // The accounting arithmetic is unchanged by the reason substitution.
+        // The accounting arithmetic is unchanged.
         Assert.Equal(0, report!.EmittedMembers);
         Assert.Equal(report.TotalMembers, report.EmittedMembers + report.SkippedMembers);
 
-        // Every member row — including those of the nested types — carries the supplement reason.
-        Assert.DoesNotContain(report.SkippedItems, i => i.Reason == SkipReason.ParentTypeSuppressed);
-        Assert.Contains(
-            report.SkippedItems,
-            i => i.Reason == SkipReason.OwnedByAppleSupplement && i.ContainingType == "ToastModule.Toast.Style");
-
-        // And tells the same story in prose: shipped-with-the-supplement, never the
-        // parent-suppression wording that reads as a structural hole.
-        var memberRows = report.SkippedItems.Where(i => i.ContainingType is not null && i.Details is not null).ToList();
+        // No manifest entry records a member of this type, so every member row (nested types'
+        // included) is a parent-suppressed loss that names the supplement as where the gap is.
+        var memberRows = report.SkippedItems.Where(i => i.Kind != BindingItemKind.Type).ToList();
         Assert.NotEmpty(memberRows);
+        Assert.Contains(memberRows, i => i.ContainingType == "ToastModule.Toast.Style");
         Assert.All(memberRows, row =>
         {
-            Assert.Contains(SuppressedParentSkipCause.SupplementOwnedParent, row.Details!, StringComparison.Ordinal);
-            Assert.DoesNotContain(SuppressedParentSkipCause.SuppressedParent, row.Details!, StringComparison.Ordinal);
+            Assert.Equal(SkipReason.ParentTypeSuppressed, row.Reason);
+            Assert.Contains(SuppressedParentSkipCause.SupplementUnprojected, row.Details!, StringComparison.Ordinal);
+            Assert.DoesNotContain(SuppressedParentSkipCause.SupplementOwnedParent, row.Details!, StringComparison.Ordinal);
+            Assert.Equal(SkipDisposition.KnownLimitation, SkipDispositionClassifier.Classify(row));
+            Assert.True(SkipAttributionLinker.IsLoss(row));
         });
 
-        // Which is what keeps the whole family out of the loss set and the review tier.
-        Assert.Equal(0, report.SkippedItems.Count(SkipAttributionLinker.IsLoss));
+        // The type's own row still ships with the supplement and stays out of the loss set.
+        var typeRow = Assert.Single(report.SkippedItems, i => i.Kind == BindingItemKind.Type);
+        Assert.Equal(SkipReason.OwnedByAppleSupplement, typeRow.Reason);
+        Assert.False(SkipAttributionLinker.IsLoss(typeRow));
+        Assert.Equal(0, SkipTriageBuilder.Build(report.SkippedItems).ReviewCount);
+    }
+
+    [Fact]
+    public void SupplementOwnedParent_MembersTheManifestRecordsAsProjected_ShipWithTheSupplement()
+    {
+        // The supplement projects the signature's representations and the initializers from them;
+        // its manifest entry records them by Swift printed name. Those rows keep the supplement
+        // reason and the loss exemption. withUnsafeBytes is not projected and stays a loss.
+        var (moduleDecl, signature) = CreateSignatureModule("P256");
+
+        ReportCollector.Start(moduleDecl);
+        ReportCollector.RecordTypeSkipped(
+            signature, SkipReason.OwnedByAppleSupplement, "Type is provided by the Apple supplement package.");
+        var report = ReportCollector.Complete();
+        ReportCollector.Reset();
+
+        var rows = report!.SkippedItems
+            .Where(i => i.Kind != BindingItemKind.Type && i.ContainingType == "CryptoKit.P256.Signing.ECDSASignature")
+            .ToDictionary(i => i.Name, StringComparer.Ordinal);
+        Assert.Equal(["derRepresentation", "init", "rawRepresentation", "withUnsafeBytes"], rows.Keys.Order(StringComparer.Ordinal));
+
+        foreach (var shipped in new[] { "init", "rawRepresentation", "derRepresentation" })
+        {
+            Assert.Equal(SkipReason.OwnedByAppleSupplement, rows[shipped].Reason);
+            Assert.Contains(SuppressedParentSkipCause.SupplementOwnedParent, rows[shipped].Details!, StringComparison.Ordinal);
+            Assert.False(SkipAttributionLinker.IsLoss(rows[shipped]));
+        }
+
+        var lost = rows["withUnsafeBytes"];
+        Assert.Equal(SkipReason.ParentTypeSuppressed, lost.Reason);
+        Assert.Equal(SkipDisposition.KnownLimitation, SkipDispositionClassifier.Classify(lost));
+        Assert.True(SkipAttributionLinker.IsLoss(lost));
+        Assert.Contains("does not project this member", lost.RecommendedWorkaround, StringComparison.Ordinal);
+        Assert.DoesNotContain("declaring type's own skip row", lost.RecommendedWorkaround, StringComparison.Ordinal);
+        Assert.Equal(1, report.SkippedItems.Count(SkipAttributionLinker.IsLoss));
+
+        // The triage roll-up agrees with IsLoss: shipped rows are not lost public surface.
         var triage = SkipTriageBuilder.Build(report.SkippedItems);
-        Assert.Equal(0, triage.ReviewCount);
+        Assert.Equal(report.SkippedItems.Count(SkipAttributionLinker.IsLoss), triage.PublicSurfaceLost);
+    }
+
+    [Fact]
+    public void SupplementOwnedParent_ANameIsProjectedOnlyWhenEveryOverloadIs()
+    {
+        // Rows collapse overloads by name, so one unprojected overload makes the whole row a loss:
+        // reporting it as shipped would hide the overload the supplement does not carry.
+        var (moduleDecl, signature) = CreateSignatureModule("P384");
+        signature.Methods.Add(CreateLabeledMethod("init", signature, isConstructor: true, "compactRepresentation"));
+
+        ReportCollector.Start(moduleDecl);
+        ReportCollector.RecordTypeSkipped(
+            signature, SkipReason.OwnedByAppleSupplement, "Type is provided by the Apple supplement package.");
+        var report = ReportCollector.Complete();
+        ReportCollector.Reset();
+
+        var init = Assert.Single(report!.SkippedItems, i => i.Kind == BindingItemKind.Method && i.Name == "init");
+        Assert.Equal(SkipReason.ParentTypeSuppressed, init.Reason);
+        Assert.Contains(SuppressedParentSkipCause.SupplementUnprojected, init.Details!, StringComparison.Ordinal);
+        Assert.True(SkipAttributionLinker.IsLoss(init));
+    }
+
+    [Theory]
+    [InlineData("init", new[] { "rawRepresentation" }, "init(rawRepresentation:)")]
+    [InlineData("withUnsafeBytes", new[] { "_" }, "withUnsafeBytes(_:)")]
+    [InlineData("sign", new[] { "for", "arg1" }, "sign(for:_:)")]
+    [InlineData("reset", new string[0], "reset()")]
+    [InlineData("move", new[] { "_in" }, "move(in:)")]
+    public void SwiftPrintedName_SpellsTheSelectorTheManifestRecords(string name, string[] labels, string expected)
+    {
+        // "_in" is the parser's C#-keyword escape of the Swift label `in`; "arg1" is its name for an
+        // unlabeled parameter.
+        var method = CreateLabeledMethod(name, parent: null, isConstructor: name == "init", labels);
+        Assert.Equal(expected, ReportCollector.SwiftPrintedName(method));
+    }
+
+    private static (ModuleDecl Module, StructDecl Signature) CreateSignatureModule(string curve)
+    {
+        var moduleDecl = new ModuleDecl
+        {
+            Name = "CryptoKit",
+            Properties = new List<PropertyDecl>(),
+            Methods = new List<MethodDecl>(),
+            Types = new List<TypeDecl>(),
+            Dependencies = new List<string>(),
+            Protocols = new List<ProtocolDecl>(),
+            ParentDecl = null,
+            ModuleDecl = null,
+        };
+        var curveDecl = NewStruct(curve, $"CryptoKit.{curve}", moduleDecl, moduleDecl);
+        var signing = NewStruct("Signing", $"CryptoKit.{curve}.Signing", curveDecl, moduleDecl);
+        var signature = NewStruct("ECDSASignature", $"CryptoKit.{curve}.Signing.ECDSASignature", signing, moduleDecl);
+        signature.Methods.Add(CreateLabeledMethod("init", signature, isConstructor: true, "rawRepresentation"));
+        signature.Methods.Add(CreateLabeledMethod("init", signature, isConstructor: true, "derRepresentation"));
+        signature.Methods.Add(CreateLabeledMethod("withUnsafeBytes", signature, isConstructor: false, "_"));
+        foreach (var name in new[] { "rawRepresentation", "derRepresentation" })
+        {
+            var property = CreateProperty(name, moduleDecl);
+            property.ParentDecl = signature;
+            signature.Properties.Add(property);
+        }
+        signing.Types.Add(signature);
+        curveDecl.Types.Add(signing);
+        moduleDecl.Types.Add(curveDecl);
+        return (moduleDecl, signature);
+    }
+
+    private static MethodDecl CreateLabeledMethod(string name, BaseDecl? parent, bool isConstructor, params string[] labels)
+    {
+        var method = CreateMethod(name, parent);
+        method.IsConstructor = isConstructor;
+        foreach (var label in labels)
+        {
+            method.CSSignature.Add(new ArgumentDecl
+            {
+                SwiftTypeSpec = new NamedTypeSpec("Swift.Int"),
+                Name = label,
+                PrivateName = label,
+                IsInOut = false,
+                IsGeneric = false,
+                ParentDecl = parent,
+                ModuleDecl = parent?.ModuleDecl,
+            });
+        }
+        return method;
     }
 
     [Fact]
@@ -1564,10 +1689,11 @@ public class ReportCollectorTests
         Assert.All(nestedRows, row =>
             Assert.Equal(SkipDisposition.ExpectedNonPublic, SkipDispositionClassifier.Classify(row)));
 
-        // The nested type's OWN row keeps its reason-tier disposition (ExpectedStructural) — only it
-        // reaches the lost-surface arithmetic; no member row does.
+        // The nested type's OWN row keeps its supplement reason, which the lost-surface count leaves
+        // out as IsLoss does, and no member row reaches it either: nothing here is lost surface.
         var triage = SkipTriageBuilder.Build(report.SkippedItems);
-        Assert.Equal(1, triage.PublicSurfaceLost);
+        Assert.Equal(0, triage.PublicSurfaceLost);
+        Assert.False(SkipAttributionLinker.IsLoss(Assert.Single(report.SkippedItems, i => i.Name == "Style")));
     }
 
     [Fact]

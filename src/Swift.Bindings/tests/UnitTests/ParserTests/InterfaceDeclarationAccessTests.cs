@@ -89,13 +89,105 @@ public class InterfaceDeclarationAccessTests(InterfaceDeclarationAccessTests.Pub
               public internal(set) var visible: Swift.Int { get }
               @usableFromInline
               package func packaged()
+              @inlinable internal func inlined() -> Swift.Int {
+                    1
+                }
             }
             """);
         Assert.DoesNotContain("Box.hidden()", facts.PublicMemberNames!);
         Assert.DoesNotContain("Box.storage", facts.PublicMemberNames!);
         Assert.DoesNotContain("Box.packaged()", facts.PublicMemberNames!);
-        Assert.Contains("Box.hidden()", facts.InternalMemberKeys!);
+        Assert.DoesNotContain("Box.inlined()", facts.PublicMemberNames!);
         Assert.Contains("Box.visible", facts.PublicMemberNames!);
+        // The internal set lists what the ABI cannot tell apart from public: an @inlinable
+        // internal member. A @usableFromInline member's ABI node names that attribute itself.
+        Assert.Contains("Box.inlined()", facts.InternalMemberKeys!);
+        Assert.DoesNotContain("Box.hidden()", facts.InternalMemberKeys!);
+        Assert.DoesNotContain("Box.storage", facts.InternalMemberKeys!);
+    }
+
+    [SkippableFact]
+    public void MemberKeys_ExtensionOfANestedTypeSpelledWithoutItsModule_KeepsTheOuterType()
+    {
+        // An interface printed with types as written can extend `Outer.Inner` with no module
+        // component; only a leading component naming a module (this one or an import) is dropped.
+        var facts = Produce("""
+            // swift-module-flags: -module-name Kit
+            import Base
+            public struct Outer {
+              public struct Inner {
+              }
+            }
+            extension Outer.Inner {
+              public func probe()
+              @inlinable internal func check() -> Swift.Bool {
+                    true
+                }
+            }
+            extension Kit.Outer {
+              public func viaModule()
+            }
+            extension Base.Anchor {
+              public struct Hosted {
+                public init(value: Swift.Int)
+              }
+            }
+            """);
+        Assert.Contains("Outer.Inner.probe()", facts.PublicMemberNames!);
+        Assert.Contains("Anchor.Hosted.init(value:)", facts.PublicMemberNames!);
+        Assert.Contains("Outer.Inner.check()", facts.InternalMemberKeys!);
+        Assert.Contains("Outer.viaModule()", facts.PublicMemberNames!);
+        Assert.DoesNotContain("Inner.probe()", facts.PublicMemberNames!);
+    }
+
+    [SkippableFact]
+    public void MemberKeys_CarryTheOwnersFullNestingPath()
+    {
+        // Keyed by the innermost name, two sibling SealedBox types shared every key, and one
+        // type's internal init withdrew the other's public one.
+        var facts = Produce("""
+            // swift-module-flags: -module-name Kit
+            public enum Sealer {
+            }
+            public enum Cipher {
+            }
+            extension Kit.Sealer {
+              @frozen public struct SealedBox {
+                public let combined: [Swift.UInt8]
+                @inlinable public init<D>(combined: D) throws where D : Swift.Collection, D.Element == Swift.UInt8 {
+                        self.combined = Array(combined)
+                    }
+              }
+            }
+            extension Kit.Cipher {
+              public enum Mode {
+                public struct SealedBox {
+                  @usableFromInline
+                  internal init(combined: [Swift.UInt8])
+                  @inlinable internal func check() -> Swift.Bool {
+                        true
+                    }
+                  public subscript(index: Swift.Int) -> Swift.UInt8 { get }
+                }
+              }
+            }
+            public struct Outer {
+              public struct Inner {
+                public func helper()
+              }
+            }
+            public func tlMain()
+            """);
+        Assert.Contains("Sealer.SealedBox.init(combined:)", facts.PublicMemberNames!);
+        Assert.Contains("Sealer.SealedBox.combined", facts.PublicMemberNames!);
+        Assert.Contains("Cipher.Mode.SealedBox.subscript(_:)", facts.PublicMemberNames!);
+        Assert.Contains("Cipher.Mode.SealedBox.check()", facts.InternalMemberKeys!);
+        Assert.Contains("Outer.Inner.helper()", facts.PublicMemberNames!);
+        Assert.Contains("tlMain()", facts.PublicMemberNames!);
+        Assert.DoesNotContain(facts.PublicMemberNames!, k => k.StartsWith("SealedBox.", StringComparison.Ordinal));
+        Assert.DoesNotContain(facts.InternalMemberKeys!, k => k.StartsWith("SealedBox.", StringComparison.Ordinal));
+        Assert.DoesNotContain("Inner.helper()", facts.PublicMemberNames!);
+        Assert.DoesNotContain("Cipher.Mode.SealedBox.init(combined:)", facts.InternalMemberKeys!);
     }
 
     [SkippableFact]

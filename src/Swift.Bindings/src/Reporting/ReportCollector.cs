@@ -1105,7 +1105,8 @@ public static class ReportCollector
         string? details,
         SourcePosition? position = null,
         string? containingTypeName = null,
-        RecoveryUnitId? recoveryUnit = null)
+        RecoveryUnitId? recoveryUnit = null,
+        string? workaround = null)
     {
         var session = Current;
         if (session == null)
@@ -1123,7 +1124,7 @@ public static class ReportCollector
                 ContainingType = containingTypeName ?? GetContainingTypeName(containingDecl),
                 Reason = reason,
                 Details = details,
-                RecommendedWorkaround = WorkaroundRecommendations.GetRecommendation(reason),
+                RecommendedWorkaround = workaround ?? WorkaroundRecommendations.GetRecommendation(reason),
                 Position = position,
                 DeclId = identity.ToDeclId().Canonical,
                 RecoveryUnit = recoveryUnit?.Canonical,
@@ -1424,24 +1425,49 @@ public static class ReportCollector
         HashSet<MemberNameKey> accounted,
         SuppressedParentType parent)
     {
-        // A supplement-owned type's members ship with the supplement package exactly like the type
-        // itself, so they inherit its reason — and with it the loss exemption keyed on that reason —
-        // instead of being recorded as generic parent-suppression, which would count already-provided
-        // surface as lost. The details text moves with the reason: the parent-suppression wording
-        // ("emits no C# declaration") would misread surface that exists in the supplement as a
-        // structural hole. A never-public chain keeps the generic reason and wording: those members
-        // were never consumer-visible and must stay on the ExpectedNonPublic tier its token selects.
+        // A supplement-owned type ships with the supplement package as a value-witness handle; its
+        // members ship there only when the supplement's hand-written sources project them, which its
+        // manifest entry records by Swift printed name. A projected member inherits the type's reason
+        // — and with it the loss exemption keyed on that reason — and the supplement wording, so
+        // surface that exists in the supplement is not counted as lost. Any other member exists in no
+        // package: it stays a parent-suppressed loss whose token names the supplement as the place the
+        // gap closes. Only the TYPE being reconciled is consulted: a nested type inheriting the
+        // suppression from a supplement-owned ancestor has no entry, so all its members are losses.
+        // A never-public chain keeps the generic reason and wording: those members were never
+        // consumer-visible and must stay on the ExpectedNonPublic tier its token selects.
         var supplementOwned = parent is { Reason: SkipReason.OwnedByAppleSupplement, NeverPublic: false };
-        var reason = supplementOwned ? SkipReason.OwnedByAppleSupplement : SkipReason.ParentTypeSuppressed;
-        var details = supplementOwned
-            ? SuppressedParentSkipCause.FormatSupplementOwned(parent.QualifiedName)
-            : SuppressedParentSkipCause.Format(parent.QualifiedName, parent.Reason, parent.NeverPublic);
+        var projected = supplementOwned
+            ? AppleSupplementResolver.ProjectedMembers(GetTypeKey(typeDecl))
+            : NoProjectedMembers;
+        var suppressedDetails = SuppressedParentSkipCause.Format(parent.QualifiedName, parent.Reason, parent.NeverPublic);
+        var projectedDetails = SuppressedParentSkipCause.FormatSupplementOwned(parent.QualifiedName);
+        var unprojectedDetails = SuppressedParentSkipCause.FormatSupplementUnprojected(parent.QualifiedName);
 
-        foreach (var method in typeDecl.Methods.Where(m => !m.IsAccessor).DistinctBy(m => m.Name, StringComparer.Ordinal))
-            TryRecordUnaccountedMember(session, accounted, BindingItemKind.Method, method.Name, typeDecl, reason, details, method.Position);
+        // An unprojected supplement member keeps the parent-suppressed reason but not its generic
+        // advice: the declaring type's own row says the supplement ships it, so there is nothing to
+        // act on there.
+        (SkipReason Reason, string Details, string? Workaround) Attribution(bool isProjected) =>
+            !supplementOwned ? (SkipReason.ParentTypeSuppressed, suppressedDetails, null)
+            : isProjected ? (SkipReason.OwnedByAppleSupplement, projectedDetails, null)
+            : (SkipReason.ParentTypeSuppressed, unprojectedDetails, SupplementUnprojectedWorkaround);
+
+        // One row per distinct name (the totals' collapse), so the row is projected only when every
+        // overload sharing the name is: one unprojected overload is a loss the row has to report.
+        foreach (var group in typeDecl.Methods.Where(m => !m.IsAccessor).GroupBy(m => m.Name, StringComparer.Ordinal))
+        {
+            var method = group.First();
+            var (reason, details, workaround) = Attribution(group.All(m => projected.Contains(SwiftPrintedName(m))));
+            TryRecordUnaccountedMember(session, accounted, BindingItemKind.Method, method.Name, typeDecl, reason, details, method.Position, workaround);
+        }
 
         foreach (var property in typeDecl.Properties.DistinctBy(p => p.Name, StringComparer.Ordinal))
-            TryRecordUnaccountedMember(session, accounted, BindingItemKind.Property, property.Name, typeDecl, reason, details, property.Position);
+        {
+            var (reason, details, workaround) = Attribution(projected.Contains(property.Name));
+            TryRecordUnaccountedMember(session, accounted, BindingItemKind.Property, property.Name, typeDecl, reason, details, property.Position, workaround);
+        }
+
+        // Operators and subscripts are never projected by the supplement's hand-written sources.
+        var (memberReason, memberDetails, memberWorkaround) = Attribution(isProjected: false);
 
         foreach (var op in typeDecl.Operators.DistinctBy(o => o.Name, StringComparer.Ordinal))
         {
@@ -1449,7 +1475,8 @@ public static class ReportCollector
             // declaration NAME, so both spellings have to be checked before calling it unaccounted.
             if (accounted.Contains(KeyFor(BindingItemKind.Operator, op.OperatorSymbol, typeDecl)))
                 continue;
-            TryRecordUnaccountedMember(session, accounted, BindingItemKind.Operator, op.Name, typeDecl, reason, details, op.Position);
+            TryRecordUnaccountedMember(
+                session, accounted, BindingItemKind.Operator, op.Name, typeDecl, memberReason, memberDetails, op.Position, memberWorkaround);
         }
 
         // The totals give a protocol's whole subscript family a single slot regardless of overload
@@ -1458,7 +1485,8 @@ public static class ReportCollector
         {
             var subscript = typeDecl.Subscripts[0];
             TryRecordUnaccountedMember(
-                session, accounted, BindingItemKind.Subscript, subscript.Name, typeDecl, reason, details, subscript.Position);
+                session, accounted, BindingItemKind.Subscript, subscript.Name, typeDecl, memberReason, memberDetails, subscript.Position,
+                memberWorkaround);
         }
     }
 
@@ -1470,7 +1498,8 @@ public static class ReportCollector
         TypeDecl typeDecl,
         SkipReason reason,
         string details,
-        SourcePosition? position)
+        SourcePosition? position,
+        string? workaround)
     {
         // Add() doubles as the guard: false means the member is already emitted, already skipped, or
         // already recorded by this pass.
@@ -1483,7 +1512,32 @@ public static class ReportCollector
             typeDecl,
             reason,
             details,
-            position);
+            position,
+            workaround: workaround);
+    }
+
+    private static readonly IReadOnlySet<string> NoProjectedMembers = new HashSet<string>(StringComparer.Ordinal);
+
+    private const string SupplementUnprojectedWorkaround =
+        "The Apple supplement ships the declaring type as a value-witness handle but does not project this member. " +
+        "Call it from a Swift wrapper you own, or ask for it to be projected in the supplement.";
+
+    /// <summary>
+    /// A method's Swift printed name (<c>init(rawRepresentation:)</c>, <c>sign(for:)</c>,
+    /// <c>reset()</c>), the spelling the Apple supplement manifest records projected members by.
+    /// </summary>
+    internal static string SwiftPrintedName(MethodDecl method)
+    {
+        var labels = method.CSSignature
+            .Skip(1) // the first entry is the return type
+            .Select(arg =>
+            {
+                var label = NameProvider.RecoverSwiftArgumentLabel(arg);
+                return string.IsNullOrEmpty(label) || label == "_" || SwiftBuilder.IsAutoGeneratedArgName(label)
+                    ? "_:"
+                    : label + ":";
+            });
+        return $"{method.Name}({string.Concat(labels)})";
     }
 
     private static MemberNameKey KeyFor(BindingItemKind kind, string name, TypeDecl typeDecl) =>

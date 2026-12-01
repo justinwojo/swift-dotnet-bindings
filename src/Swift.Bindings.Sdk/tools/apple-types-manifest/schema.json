@@ -112,6 +112,12 @@
           "description": "Provenance tag. 'seed-placeholder' marks manually-seeded skeleton entries; 'generated' marks entries produced by Session 2's ABI-JSON pipeline.",
           "type": "string",
           "enum": ["seed-placeholder", "generated"]
+        },
+        "projected_members": {
+          "description": "Swift printed names of the members the supplement's hand-written sources project for this type, e.g. 'init(rawRepresentation:)' or 'derRepresentation'. Copied from include-types.json. The generator reports a member of a supplement-owned type as shipping with the supplement only when it is listed here; every other member is a reported loss. Omitted when empty.",
+          "type": "array",
+          "items": { "type": "string" },
+          "uniqueItems": true
         }
       }
     },

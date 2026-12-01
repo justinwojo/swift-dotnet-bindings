@@ -282,6 +282,42 @@ public class CsmDataProtocolTests : TestBase
             "BytesValidationError.empty", "SealLengthWithKey(empty byte[], 256-bit key)");
     }
 
+    // SealedDataBox (Generics/FrozenBoxInitializers.swift) is a @frozen struct holding only a Data,
+    // the shape of an AEAD sealed box; its initializers are generic over DataProtocol. It projects
+    // to a C# value struct, and the specializations of those initializers used to be refused for
+    // that projection, leaving no way to rebuild a box from bytes received elsewhere.
+
+    public void TestSealedDataBox_FromCombinedBytes_KeepsTheBytes()
+    {
+        var bytes = new byte[] { 1, 2, 3, 4, 5, 6 };
+        using var fromArray = SealedDataBox.FromByteArray(bytes);
+        AssertEqual(6, fromArray.Length, "FromByteArray(combined:): length");
+        AssertEqual("010203040506", Convert.ToHexString(fromArray.Combined), "FromByteArray(combined:): bytes");
+
+        // The box keeps a copy: the array it was built from no longer backs it once the call returns.
+        Array.Fill(bytes, (byte)0xEE);
+        AssertEqual("010203040506", Convert.ToHexString(fromArray.Combined), "FromByteArray(combined:): bytes after the source array changed");
+
+        using var data = Data.FromByteArray(new byte[] { 0xA0, 0xA1, 0xA2, 0xA3, 0xA4 });
+        using var fromData = SealedDataBox.FromData(data);
+        AssertEqual("A0A1A2A3A4", Convert.ToHexString(fromData.Combined), "FromData(combined:): bytes");
+    }
+
+    public void TestSealedDataBox_FromParts_JoinsThem()
+    {
+        using var body = Data.FromByteArray(new byte[] { 3, 4, 5 });
+        using var box = SealedDataBox.FromByteArrayData(new byte[] { 1, 2 }, body);
+        AssertEqual("0102030405", Convert.ToHexString(box.Combined), "init(header:body:) with byte[] and Data");
+    }
+
+    public void TestSealedDataBox_TooShort_ThrowsTheSwiftError()
+    {
+        AssertSwiftError(() => SealedDataBox.FromByteArray(new byte[] { 1, 2, 3 }),
+            "tooShort", "FromByteArray(combined:) of three bytes");
+        AssertSwiftError(() => SealedDataBox.FromByteArrayByteArray(new byte[] { 1 }, new byte[] { 2 }),
+            "tooShort", "FromByteArrayByteArray(header:body:) of two bytes");
+    }
+
     private static void AssertSwiftError(Action action, string expected, string label)
     {
         try

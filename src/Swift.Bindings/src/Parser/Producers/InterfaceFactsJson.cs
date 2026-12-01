@@ -120,13 +120,20 @@ internal partial class InterfaceFactsJsonContext : JsonSerializerContext
 ///   the family agrees on. A v12 host leaves such a family unmarked, and its
 ///   label-only entry (the last overload's names and defaults) would reach every overload that
 ///   misses a refinement.</item>
+/// <item><b>v14</b> — <c>internalMemberKeys</c> and <c>publicMemberNames</c> key a member by its
+///   owner's full nesting path below the module (<c>AES.GCM.SealedBox.init(combined:)</c>) instead
+///   of the innermost type name, so two types sharing a leaf name (<c>AES.GCM.SealedBox</c>,
+///   <c>ChaChaPoly.SealedBox</c>) no longer share keys, and <c>internalMemberKeys</c> leaves out
+///   <c>@usableFromInline</c> members, whose ABI <c>UsableFromInline</c> attribute already marks
+///   them internal. A v13 host keys the innermost name, where a v14 consumer no longer looks, and
+///   every member of a nested type would be withdrawn as module-internal.</item>
 /// </list>
 /// </summary>
 internal sealed class InterfaceFactsJson
 {
     /// <summary>Bump in lockstep with <c>kSchemaVersion</c> in
     /// <c>tools/SwiftInterfaceParser/Sources/SwiftInterfaceParser/Output.swift</c>.</summary>
-    public const int ExpectedSchemaVersion = 13;
+    public const int ExpectedSchemaVersion = 14;
 
     [JsonPropertyName("schemaVersion")]
     public int SchemaVersion { get; set; }

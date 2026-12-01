@@ -2925,11 +2925,18 @@ public static partial class ConcreteProtocolSpecializationEmitter
             {
                 needsIndirectResult = true;
                 var parentTypeName = parentTypeDecl.SwiftTypeName;
-                indirectReturnIsSwiftObject = parentTypeName != null
+                // A frozen, trivially-copyable parent projects to a C# value struct implementing
+                // ISwiftObject, and its initializer comes back through the pure-value
+                // indirect-result path (sized by GetSwiftTypeSize<T>, read by MarshalFromSwift<T>,
+                // wire freed with no retains to release), the same path a method returning that
+                // struct already takes. Refusing it left a @frozen box with no way to be built
+                // from its parts (an AEAD sealed box rebuilt from its combined bytes).
+                indirectReturnIsSwiftObject = (parentTypeName != null
                     && typeDatabase.TryGetTypeRecord(parentTypeName, out var ctorRecord)
                     && ctorRecord.Kind == TypeRecordKind.Struct
                     && (!ctorRecord.Flags.HasFlag(TypeRecordFlags.Frozen)
-                        || ctorRecord.Flags.HasFlag(TypeRecordFlags.RequiresMemoryManagement));
+                        || ctorRecord.Flags.HasFlag(TypeRecordFlags.RequiresMemoryManagement)))
+                    || ParentProjectsAsValueStruct(parentTypeDecl, typeDatabase);
             }
             else if (returnsGenericParam)
             {

@@ -1,5 +1,5 @@
 {
-  "git_sha": "7b0979ed",
+  "git_sha": "d9cc73635",
   "entries": [
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
@@ -520,6 +520,12 @@
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
+      "reason": "method \u0027NestedAccessSealB.Mode.SealedBox.init\u0027 \u2014 ModuleInternal (Not public in the module\u0027s public Swift interface (internal, @usableFromInline internal or unavailable): the initializer is not projected as public API.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
       "reason": "method \u0027ParentContextChoice.Seeded\u0027 \u2014 GenericEnumCaseConstructor (generic-enum payload-case constructor has no exported function symbol and no @_cdecl wrapper route; a direct mangled-symbol P/Invoke would throw EntryPointNotFoundException on first use.)",
       "count": 1
     },
@@ -665,6 +671,12 @@
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
       "reason": "method \u0027ScalarWeighedBox.totalUnits\u0027 \u2014 closure or async in generic type member (Async method on a generic parent: the wrapper needs the parent\u0027s type metadata and self in Swift\u0027s implicit registers, which a direct CallConvSwift P/Invoke cannot supply (ABI mismatch -\u003E crash).)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027SealedDataBox.init\u0027 \u2014 parameter or return type not yet supported (C# does not support generic constructors with method-own type parameters.)",
       "count": 1
     },
     {
@@ -1343,6 +1355,12 @@
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
       "reason": "property \u0027NcPort.sendName\u0027 \u2014 type not exported in the module\u0027s public ABI (Single-specialization constrained-extension property \u0027sendName\u0027 on generic type \u0027NcPort\u0027 is suppressed at the open-generic class level; emitted as a closed-generic extension method via ConstrainedExtensionEmitter.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "property \u0027NestedAccessSealB.Mode.SealedBox.storage\u0027 \u2014 ModuleInternal (Internal property suppressed from bindings.)",
       "count": 1
     },
     {

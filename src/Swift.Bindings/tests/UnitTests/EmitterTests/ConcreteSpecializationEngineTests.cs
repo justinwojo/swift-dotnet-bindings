@@ -2821,6 +2821,36 @@ public class ConcreteSpecializationEngineTests
             reason);
     }
 
+    // A generic initializer of a struct comes back through the indirect result, which the C# side
+    // sizes and reads as an ISwiftObject. Every struct projection is one: a non-frozen struct and a
+    // frozen reference-bearing one are SafeHandle classes, and a frozen trivially-copyable one is a
+    // value struct whose result is byte-copied out (the path a method returning it already takes).
+    // The last was refused, so an @frozen box like an AEAD sealed box had no way to be rebuilt from
+    // its bytes.
+    [Theory]
+    [InlineData(TypeRecordFlags.Frozen)]
+    [InlineData(TypeRecordFlags.Frozen | TypeRecordFlags.RequiresMemoryManagement)]
+    [InlineData(TypeRecordFlags.None)]
+    public void CanEmitConcreteOverload_GenericStructInitializer_IsAdmittedForEveryStructProjection(TypeRecordFlags flags)
+    {
+        var typeDatabase = MakeTypeDatabaseWithStruct("TestModule.SealedBox", flags);
+        var parent = MakeParentStructDecl("TestModule.SealedBox", isFrozen: flags.HasFlag(TypeRecordFlags.Frozen));
+        var init = DeriveKeyOverload(parent, "combined", "TestModule.Bytes", name: "init") with
+        {
+            IsConstructor = true,
+            Throws = true,
+        };
+        init.CSSignature.Clear();
+        init.CSSignature.Add(DeriveKeyArgument(init, string.Empty, new NamedTypeSpec("TestModule.SealedBox")));
+        init.CSSignature.Add(DeriveKeyArgument(init, "combined", new NamedTypeSpec("τ_0_0")));
+        parent.Methods.Add(init);
+
+        var pairing = DeriveKeyPairing(init, "TestModule.Bytes", "TestModule.ByteCarrier");
+
+        Assert.True(ConcreteProtocolSpecializationEmitter.CanEmitConcreteOverloadForPairing(
+            init, parent, pairing, typeDatabase, out var reason), reason);
+    }
+
     // ============ CSM sibling families ============
     // Static overloads that differ only by an argument label (`deriveKey(material:info:)` beside
     // `deriveKey(material:salt:)`, both generic over the same protocol) close to one C# signature

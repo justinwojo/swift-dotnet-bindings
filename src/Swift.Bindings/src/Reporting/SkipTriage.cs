@@ -26,7 +26,8 @@ public sealed class SkipTriageSummary
     /// <summary>
     /// Skips that removed something a consumer could theoretically have seen — every item whose
     /// disposition is neither <see cref="SkipDisposition.ExpectedNonPublic"/> (never public) nor
-    /// <see cref="SkipDisposition.Recovered"/> (typed surface recovered via CSM projection). Not all
+    /// <see cref="SkipDisposition.Recovered"/> (typed surface recovered via CSM projection), less the
+    /// declared-but-degraded rows and the rows the Apple supplement ships. Not all
     /// are generator bugs; this is the consumer-visible surface area, expected or not.
     /// </summary>
     public int PublicSurfaceLost { get; set; }
@@ -109,6 +110,7 @@ public static class SkipTriageBuilder
         var byReason = new Dictionary<SkipReason, int>();
         var summary = new SkipTriageSummary { Total = items.Count };
         var declaredButDegraded = 0;
+        var shippedBySupplement = 0;
 
         summary.DeclaredButDegradedReasons.AddRange(
             Enum.GetValues<SkipReason>()
@@ -122,12 +124,20 @@ public static class SkipTriageBuilder
             byDisposition[disposition] = byDisposition.GetValueOrDefault(disposition) + 1;
             byReason[item.Reason] = byReason.GetValueOrDefault(item.Reason) + 1;
 
-            // Counted only when no other exclusion already covers this row, so the three subtractions
+            // Counted only when no other exclusion already covers this row, so the subtractions
             // from PublicSurfaceLost below stay disjoint and cannot drive the figure negative.
             if (SkipDispositionClassifier.IsDeclaredButDegraded(item.Reason) &&
                 disposition is not (SkipDisposition.ExpectedNonPublic or SkipDisposition.Recovered))
             {
                 declaredButDegraded++;
+            }
+
+            // A supplement-owned row names surface the Apple supplement package ships, so it is not
+            // lost either (SkipAttributionLinker.IsLoss).
+            if (item.Reason == SkipReason.OwnedByAppleSupplement &&
+                disposition is not (SkipDisposition.ExpectedNonPublic or SkipDisposition.Recovered))
+            {
+                shippedBySupplement++;
             }
 
             if (disposition == SkipDisposition.Review)
@@ -178,12 +188,14 @@ public static class SkipTriageBuilder
         summary.DeclaredButDegradedCount = declaredButDegraded;
         // Public surface a consumer could theoretically have seen but didn't get: everything except
         // never-public members, CSM-recovered rows (whose typed surface IS callable — the skip is
-        // only the open-generic base member being accounted for), and declared-but-degraded rows
-        // (whose C# declaration was written — only one call path through it is limited).
+        // only the open-generic base member being accounted for), declared-but-degraded rows
+        // (whose C# declaration was written — only one call path through it is limited), and rows the
+        // Apple supplement ships.
         summary.PublicSurfaceLost = summary.Total
             - byDisposition.GetValueOrDefault(SkipDisposition.ExpectedNonPublic)
             - byDisposition.GetValueOrDefault(SkipDisposition.Recovered)
-            - declaredButDegraded;
+            - declaredButDegraded
+            - shippedBySupplement;
         return summary;
     }
 }

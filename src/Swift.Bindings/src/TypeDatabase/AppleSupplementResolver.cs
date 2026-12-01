@@ -31,8 +31,15 @@ internal static class AppleSupplementResolver
     private const string ManifestResourceName = "Swift.Bindings.apple-types-manifest.json";
 
     // Keyed on Swift identity (module-qualified, generic-stripped).
+    private static readonly Lazy<Manifest> s_manifest = new(LoadManifest, isThreadSafe: true);
+
     private static readonly Lazy<IReadOnlyDictionary<string, TypeRecord>> s_records =
-        new(LoadManifestAndBuildRecords, isThreadSafe: true);
+        new(() => BuildRecords(s_manifest.Value), isThreadSafe: true);
+
+    private static readonly Lazy<IReadOnlyDictionary<string, IReadOnlySet<string>>> s_projectedMembers =
+        new(() => BuildProjectedMembers(s_manifest.Value), isThreadSafe: true);
+
+    private static readonly IReadOnlySet<string> s_noMembers = new HashSet<string>(StringComparer.Ordinal);
 
     /// <summary>
     /// Tries to resolve a Swift identity to a synthetic <see cref="TypeRecord"/> for the
@@ -139,7 +146,30 @@ internal static class AppleSupplementResolver
     /// <summary>Number of types published by the supplement. Useful for smoke tests.</summary>
     public static int TypeCount => s_records.Value.Count;
 
-    private static IReadOnlyDictionary<string, TypeRecord> LoadManifestAndBuildRecords()
+    /// <summary>
+    /// The Swift printed names of the members the supplement projects for the type with this Swift
+    /// identity (the manifest entry's <c>projected_members</c>); empty for a type the supplement
+    /// projects as a bare handle or does not own. The report counts a member of a supplement-owned
+    /// type as shipped only when it is in this set.
+    /// </summary>
+    public static IReadOnlySet<string> ProjectedMembers(string swiftIdentity) =>
+        s_projectedMembers.Value.TryGetValue(swiftIdentity, out var members) ? members : s_noMembers;
+
+    private static IReadOnlyDictionary<string, IReadOnlySet<string>> BuildProjectedMembers(Manifest manifest)
+    {
+        var result = new Dictionary<string, IReadOnlySet<string>>(StringComparer.Ordinal);
+        foreach (var module in manifest.Modules.Values)
+        {
+            foreach (var entry in module.Types)
+            {
+                if (entry.ProjectedMembers.Count > 0)
+                    result[entry.SwiftIdentity] = new HashSet<string>(entry.ProjectedMembers, StringComparer.Ordinal);
+            }
+        }
+        return result;
+    }
+
+    private static Manifest LoadManifest()
     {
         var assembly = Assembly.GetExecutingAssembly();
         using var stream = assembly.GetManifestResourceStream(ManifestResourceName);
@@ -153,9 +183,12 @@ internal static class AppleSupplementResolver
         }
 
         using var reader = new StreamReader(stream);
-        var manifest = JsonConvert.DeserializeObject<Manifest>(reader.ReadToEnd())
+        return JsonConvert.DeserializeObject<Manifest>(reader.ReadToEnd())
             ?? throw new InvalidOperationException("Failed to deserialize apple-types-manifest.json.");
+    }
 
+    private static IReadOnlyDictionary<string, TypeRecord> BuildRecords(Manifest manifest)
+    {
         var result = new Dictionary<string, TypeRecord>(StringComparer.Ordinal);
         foreach (var (moduleName, module) in manifest.Modules)
         {
