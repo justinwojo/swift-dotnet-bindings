@@ -16,6 +16,20 @@ namespace BindingsGeneration;
 public static class ProtocolExtensionClosureBridge
 {
     /// <summary>
+    /// Whether the bridge, rather than the ordinary method path, emits the managed side of a
+    /// protocol-extension member taking a closure of type <paramref name="closure"/>. The Swift
+    /// wrapper's result shape follows from which one calls it.
+    /// </summary>
+    /// <remarks>
+    /// A throwing member is left to the ordinary path. So is one whose closure has an <c>inout</c>
+    /// argument: the write-back cell it needs is emitted only by the ordinary @_cdecl closure
+    /// adapter, and this bridge lowers each closure argument by value, so admitting one would hand
+    /// the caller a mutation that never reaches Swift.
+    /// </remarks>
+    internal static bool Takes(bool throws, ClosureTypeSpec closure)
+        => !throws && !ClosureHandler.HasInOutArgument(closure);
+
+    /// <summary>
     /// Attempts to emit a protocol extension closure bridge for the given method.
     /// Returns true if the method was handled (caller should skip normal emission).
     /// Returns false if the method is not eligible (caller proceeds normally).
@@ -28,7 +42,6 @@ public static class ProtocolExtensionClosureBridge
     {
         var method = env.MethodDecl;
         if (!method.IsProtocolExtensionMethod) return false;
-        if (method.Throws) return false;
 
         // Find the closure parameter
         ClosureTypeSpec? closureTypeSpec = null;
@@ -50,10 +63,7 @@ public static class ProtocolExtensionClosureBridge
         if (closureTypeSpec == null || closureArg == null)
             return false;
 
-        // The write-back cell an `inout` closure parameter needs is emitted only by the ordinary
-        // @_cdecl closure adapter. This bridge lowers each closure argument by value, so admitting
-        // one would hand the caller a mutation that never reaches Swift.
-        if (ClosureHandler.HasInOutArgument(closureTypeSpec))
+        if (!Takes(method.Throws, closureTypeSpec))
             return false;
 
         // Analyze closure shape

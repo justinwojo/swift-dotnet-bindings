@@ -706,13 +706,13 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
 
                     // Use nested type name (e.g., "OrderContainer.Status") not just leaf name ("Status")
                     // to avoid @_cdecl collisions between nested types with the same name.
-                    var nestedTypeName = parentTypeDecl3.SwiftTypeName.ModuleQualifiedName
-                        .Substring(parentTypeDecl3.SwiftTypeName.Module.Length + 1);
                     var symbol = PropertyWrapperEmitter.GetAccessorSymbolName(
                         parentTypeDecl3.SwiftTypeName.Module,
-                        nestedTypeName,
+                        TypeScopedWrapperSymbol.TypePath(parentTypeDecl3),
                         propertyDecl.Name,
-                        isGetter);
+                        isGetter,
+                        TypeScopedWrapperSymbol.PropertyDisambiguator(propertyDecl),
+                        TypeScopedWrapperSymbol.IsSpellingShared(propertyDecl));
 
                     accessor.Method.UsesCdeclPropertyWrapper = true;
                     accessor.Method.UsesWrapperLibrary = true;
@@ -762,7 +762,10 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
                         parentTypeDecl2.SwiftTypeName.Module,
                         parentTypeDecl2.Name,
                         propertyDecl.Name,
-                        isGetter);
+                        isGetter,
+                        TypeScopedWrapperSymbol.PropertyDisambiguator(propertyDecl),
+                        TypeScopedWrapperSymbol.IsSpellingShared(propertyDecl, byTypeName: true),
+                        TypeScopedWrapperSymbol.TypePath(parentTypeDecl2));
                     accessor.Method.UsesWrapperLibrary = true;
                     accessor.Method.UsesFreeFunctionWrapper = true;
                     promotedSymbol = symbol;

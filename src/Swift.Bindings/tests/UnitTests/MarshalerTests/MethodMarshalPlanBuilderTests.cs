@@ -471,6 +471,53 @@ public class MethodMarshalPlanBuilderTests
     }
 
     [Fact]
+    public void IndirectResult_SwiftConventionOptionalGenericReturn_SizesBufferFromTheOptional()
+    {
+        // `T?` on an unconstrained generic parameter spells plain `T` in C#, but Swift writes an
+        // Optional<T>: T's payload plus a tag byte when T has no spare bits. Sizing the buffer from
+        // T's metadata left Swift writing one byte past the allocation.
+        var moduleDecl = CreateModuleDecl();
+        var classDecl = CreateClassDecl("Holder", moduleDecl);
+        var method = new MethodDecl
+        {
+            Name = "peek",
+            MangledName = "$s10TestModule6HolderC4peekxSgyF",
+            MethodType = MethodType.Instance,
+            IsConstructor = false,
+            CSSignature = new List<ArgumentDecl>
+            {
+                CreateArg("", new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("T")), moduleDecl)
+            },
+            GenericParameters = new List<GenericArgumentDecl>
+            {
+                new GenericArgumentDecl(
+                    "T", "T",
+                    new List<GenericParameterConformance>(),
+                    new List<GenericParameterConformance>())
+            },
+            ParentDecl = classDecl,
+            ModuleDecl = moduleDecl,
+            Throws = false,
+            IsAsync = false,
+            IsSynthesizedAccessor = false
+        };
+        classDecl.Methods.Add(method);
+
+        var (typeDb, _) = CreateTypeDatabaseWithModule("Holder");
+        var env = new MethodEnvironment(method, typeDb);
+        Assert.False(method.UsesCdeclWrapper);
+
+        var wrapperSig = new Signature("T", Array.Empty<Parameter>());
+        var pInvokeSig = new Signature("void", Array.Empty<Parameter>());
+        var plan = BuildPlan(env, wrapperSig, pInvokeSig, requiresIndirectResult: true);
+
+        Assert.NotNull(plan.IndirectResultMethod);
+        var allocation = plan.IndirectResultMethod!.AllocationCode;
+        Assert.Contains("TypeMetadata.GetTypeMetadataOrThrow<SwiftOptional<T>>()", allocation);
+        Assert.DoesNotContain("TypeMetadata.GetTypeMetadataOrThrow<T>()", allocation);
+    }
+
+    [Fact]
     public void IndirectResult_CdeclComplexEnumReturn_CleanupDefersToDeclaredSemantics()
     {
         // Complex enums reach managed code through the same owned-buffer contract as

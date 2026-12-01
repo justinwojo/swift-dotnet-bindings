@@ -1457,11 +1457,22 @@ public static class ConstructorWrapperEmitter
     /// Gets the @_cdecl symbol name for an Optional tag helper function.
     /// One per type, shared across all failable inits on that type.
     /// </summary>
-    public static string GetOptionalTagSymbolName(string moduleName, string typeName)
-    {
-        var safeTypeName = typeName.Replace(".", "_");
-        return $"SBW_GetOptionalTag_{moduleName}_{safeTypeName}";
-    }
+    /// <param name="typeName">The type's own name, which the symbol spells.</param>
+    /// <param name="spellingShared">
+    /// Whether another type of the module shares the name (two nested types named <c>Status</c>
+    /// would otherwise share the helper, and the second would read its Optional through the first's
+    /// layout); see <see cref="TypeScopedWrapperSymbol.IsSpellingShared(TypeDecl)"/>.
+    /// </param>
+    /// <param name="typePath">The type's path inside its module, which tells sharing types apart;
+    /// null when it is <paramref name="typeName"/>.</param>
+    public static string GetOptionalTagSymbolName(string moduleName, string typeName, bool spellingShared = false, string? typePath = null)
+        => TypeScopedWrapperSymbol.Build("SBW_GetOptionalTag", moduleName, typePath ?? typeName, memberName: null,
+            spellingShared: spellingShared, spelledTypeName: typeName);
+
+    /// <summary>The Optional tag helper symbol of <paramref name="typeDecl"/>.</summary>
+    internal static string GetOptionalTagSymbolName(TypeDecl typeDecl)
+        => GetOptionalTagSymbolName(typeDecl.SwiftTypeName.Module, typeDecl.Name,
+            TypeScopedWrapperSymbol.IsSpellingShared(typeDecl), TypeScopedWrapperSymbol.TypePath(typeDecl));
 
     /// <summary>
     /// Emits a @_cdecl helper function that extracts the Optional tag from a buffer.
@@ -1478,7 +1489,7 @@ public static class ConstructorWrapperEmitter
         if (parentTypeDecl == null) return;
 
         var moduleName = parentTypeDecl.SwiftTypeName.Module;
-        var symbolName = GetOptionalTagSymbolName(moduleName, parentTypeDecl.Name);
+        var symbolName = GetOptionalTagSymbolName(parentTypeDecl);
 
         // Singleton helper per (module, type). The fixed `SBW_GetOptionalTag_` prefix
         // is uniquely shaped and cannot alias any method/property/constructor wrapper

@@ -340,8 +340,7 @@ namespace BindingsGeneration
             var parentTypeDecl = _env.ParentDecl as TypeDecl;
             if (parentTypeDecl == null) return;
 
-            var entryPoint = ConstructorWrapperEmitter.GetOptionalTagSymbolName(
-                parentTypeDecl.SwiftTypeName.Module, parentTypeDecl.Name);
+            var entryPoint = ConstructorWrapperEmitter.GetOptionalTagSymbolName(parentTypeDecl);
 
             // The tag helper is an SBW_ @_cdecl emitted into the companion wrapper, so it must bind
             // the wrapper this run was configured to emit — never a constant.

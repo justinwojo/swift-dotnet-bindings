@@ -1339,12 +1339,26 @@ internal class MethodMarshalPlanBuilder
                 swiftIndirectTracksResultLive = true;
             }
 
+            // Size the buffer from the type Swift writes, not from the C# spelling of the result.
+            // An Optional's spelling can name a different type than its Swift layout: `T?` on an
+            // unconstrained generic parameter is just T in C#, so its metadata is T's and the
+            // buffer comes up short of Optional<T> by the tag byte Swift stores after a payload
+            // with no spare bits. The Optional's wire type (SwiftOptional<X>, or its object
+            // carrier) is the one the unmarshal and the cleanup above already read, so all three
+            // agree on one layout.
+            var allocTypeName2 = _wrapperSignature.ReturnType;
+            if (MethodWrapperEmitter.IsOptionalType(returnArg2.SwiftTypeSpec)
+                && ProjectReturn(returnArg2) is OptionalProjection optionalReturnProjection2)
+            {
+                allocTypeName2 = optionalReturnProjection2.MarshalFromSwiftType;
+            }
+
             return new IndirectResultSetup
             {
                 IsConstructor = false,
                 ReturnTypeName = _wrapperSignature.ReturnType,
                 AllocationCode = $$"""
-                    var {{_env.SyntheticLocals.ReturnMetadata}} = TypeMetadata.GetTypeMetadataOrThrow<{{_wrapperSignature.ReturnType}}>();
+                    var {{_env.SyntheticLocals.ReturnMetadata}} = TypeMetadata.GetTypeMetadataOrThrow<{{allocTypeName2}}>();
                     _cdeclBuf = NativeMemory.Alloc((nuint){{_env.SyntheticLocals.ReturnMetadata}}.Size);
                     var {{_env.SyntheticLocals.SwiftIndirectResult}} = new SwiftIndirectResult(_cdeclBuf);
                     """,

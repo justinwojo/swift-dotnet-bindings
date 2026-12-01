@@ -1343,6 +1343,187 @@ public class PropertyWrapperEmitterTests
     }
 
     [Fact]
+    public void GetAccessorSymbolName_UnderscoreSpellingsSharedInAModule_ProduceDistinctSymbols()
+    {
+        // `Outer.Inner.label`, `Outer_Inner.label` and `Outer.Inner_label` all joined to one
+        // symbol when '.' was replaced by '_'. The properties share a type here, so the colliding
+        // calls would agree on arity and register widths: only distinct symbols keep them apart.
+        var module = SymbolModule(
+            ("Outer", new[] { "Inner_label", "plain" }),
+            ("Outer.Inner", new[] { "label" }),
+            ("Outer_Inner", new[] { "label" }),
+            ("Snake_Type", new[] { "user_id" }));
+
+        string Get(string type, string prop)
+        {
+            var property = FindProperty(module, type, prop);
+            Assert.True(property.ParentDecl is TypeDecl);
+            return PropertyWrapperEmitter.GetAccessorSymbolName("Mod", type, prop, isGetter: true,
+                TypeScopedWrapperSymbol.PropertyDisambiguator(property),
+                TypeScopedWrapperSymbol.IsSpellingShared(property));
+        }
+
+        var colliding = new[] { Get("Outer.Inner", "label"), Get("Outer_Inner", "label"), Get("Outer", "Inner_label") };
+        Assert.Equal(colliding.Length, colliding.Distinct().Count());
+        // Every declaration sharing the spelling is suffixed, so the result does not depend on order.
+        Assert.All(colliding, symbol => Assert.StartsWith("SBW_Get_Mod_Outer_Inner_label__", symbol));
+
+        // Spellings nothing else in the module shares keep their existing export names, underscores
+        // and all.
+        Assert.Equal("SBW_Get_Mod_Outer_plain", Get("Outer", "plain"));
+        Assert.Equal("SBW_Get_Mod_Snake_Type_user_id", Get("Snake_Type", "user_id"));
+    }
+
+    [Theory]
+    [InlineData("Outer", "x__DEADBEEF")]
+    [InlineData("Outer_", "_0123ABCD")]
+    public void GetAccessorSymbolName_SpellingThatEndsLikeASuffixedOne_IsSuffixed(string type, string prop)
+    {
+        // Every suffixed spelling ends in `__` and eight uppercase hex digits. A kept spelling that
+        // ended so could equal another declaration's suffixed one.
+        var symbol = PropertyWrapperEmitter.GetAccessorSymbolName("Mod", type, prop, isGetter: true);
+        Assert.NotEqual($"SBW_Get_Mod_{type}_{prop}", symbol);
+        Assert.StartsWith($"SBW_Get_Mod_{type}_{prop}__", symbol);
+    }
+
+    [Theory]
+    [InlineData("Outer", "_label")]
+    [InlineData("Outer", "label_")]
+    [InlineData("Outer", "a__b")]
+    [InlineData("_Outer", "label")]
+    [InlineData("Outer", "x__deadbeef")]
+    public void GetAccessorSymbolName_UnsharedUnderscoreSpelling_KeepsItsExportName(string type, string prop)
+    {
+        var symbol = PropertyWrapperEmitter.GetAccessorSymbolName("Mod", type, prop, isGetter: true);
+        Assert.Equal($"SBW_Get_Mod_{type}_{prop}", symbol);
+    }
+
+    [Fact]
+    public void GetOptionalTagSymbolName_TypesSharingASpelling_AreDistinct()
+    {
+        // The tag helper spells a type by its own name, so nested types of the same name meet.
+        var module = SymbolModule(
+            ("First", Array.Empty<string>()),
+            ("First.Status", Array.Empty<string>()),
+            ("Second", Array.Empty<string>()),
+            ("Second.Status", Array.Empty<string>()),
+            ("Outer", Array.Empty<string>()),
+            ("Outer.Inner", Array.Empty<string>()),
+            ("Lone_Type", Array.Empty<string>()));
+        string Tag(string path) => ConstructorWrapperEmitter.GetOptionalTagSymbolName(FindType(module, path));
+
+        Assert.NotEqual(Tag("First.Status"), Tag("Second.Status"));
+        Assert.StartsWith("SBW_GetOptionalTag_Mod_Status__", Tag("First.Status"));
+        Assert.StartsWith("SBW_GetOptionalTag_Mod_Status__", Tag("Second.Status"));
+        // Names nothing else shares keep their existing export names.
+        Assert.Equal("SBW_GetOptionalTag_Mod_Inner", Tag("Outer.Inner"));
+        Assert.Equal("SBW_GetOptionalTag_Mod_Lone_Type", Tag("Lone_Type"));
+    }
+
+    [Fact]
+    public void ObjCOverrideAccessorSymbolName_NestedTypesSharingAName_AreDistinct()
+    {
+        var module = SymbolModule(
+            ("First", Array.Empty<string>()),
+            ("First.Status", new[] { "label" }),
+            ("Second", Array.Empty<string>()),
+            ("Second.Status", new[] { "label" }),
+            ("Outer", Array.Empty<string>()),
+            ("Outer.Inner", new[] { "label" }));
+        string Get(string path)
+        {
+            var property = FindProperty(module, path, "label");
+            var type = (TypeDecl)property.ParentDecl!;
+            return ObjCOverridePropertyWrapperEmitter.GetAccessorSymbolName("Mod", type.Name, "label", isGetter: true,
+                spellingShared: TypeScopedWrapperSymbol.IsSpellingShared(property, byTypeName: true),
+                typePath: TypeScopedWrapperSymbol.TypePath(type));
+        }
+
+        Assert.NotEqual(Get("First.Status"), Get("Second.Status"));
+        Assert.StartsWith("SBSW_Get_Mod_Status_label__", Get("First.Status"));
+        Assert.Equal("SBSW_Get_Mod_Inner_label", Get("Outer.Inner"));
+    }
+
+    private static ModuleDecl SymbolModule(params (string Path, string[] Properties)[] types)
+    {
+        var module = new ModuleDecl
+        {
+            Name = "Mod",
+            Properties = new List<PropertyDecl>(),
+            Methods = new List<MethodDecl>(),
+            Types = new List<TypeDecl>(),
+            Dependencies = new List<string>(),
+            Protocols = new List<ProtocolDecl>(),
+            ParentDecl = null,
+            ModuleDecl = null,
+        };
+        foreach (var (path, properties) in types.OrderBy(t => t.Path.Count(c => c == '.')))
+        {
+            var lastDot = path.LastIndexOf('.');
+            BaseDecl parent = lastDot < 0 ? module : FindType(module, path.Substring(0, lastDot));
+            var type = new StructDecl
+            {
+                Name = path.Substring(lastDot + 1),
+                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName($"Mod.{path}"),
+                MangledName = "",
+                Properties = new List<PropertyDecl>(),
+                Methods = new List<MethodDecl>(),
+                Types = new List<TypeDecl>(),
+                Operators = new List<OperatorDecl>(),
+                Subscripts = new List<SubscriptDecl>(),
+                GenericParameters = new List<GenericArgumentDecl>(),
+                Conformances = new List<TypeConformance>(),
+                IsFrozen = false,
+                MetadataAccessor = "",
+                ParentDecl = parent,
+                ModuleDecl = module,
+            };
+            foreach (var name in properties)
+            {
+                var property = TestDecls.Property(name, module: "Mod");
+                property.ParentDecl = type;
+                property.ModuleDecl = module;
+                type.Properties.Add(property);
+            }
+            if (parent is TypeDecl parentType)
+                parentType.Types.Add(type);
+            else
+                module.Types.Add(type);
+        }
+        return module;
+    }
+
+    private static TypeDecl FindType(ModuleDecl module, string path)
+    {
+        IEnumerable<TypeDecl> All(IEnumerable<TypeDecl> types) => types.SelectMany(t => All(t.Types).Prepend(t));
+        return All(module.Types).Single(t => t.SwiftTypeName.ModuleQualifiedName == $"Mod.{path}");
+    }
+
+    private static PropertyDecl FindProperty(ModuleDecl module, string path, string name)
+        => FindType(module, path).Properties.Single(p => p.Name == name);
+
+    [Fact]
+    public void GetAccessorSymbolName_StaticTwinOfInstanceProperty_IsDistinct()
+    {
+        var instance = PropertyWrapperEmitter.GetAccessorSymbolName("Mod", "Thing", "shared", isGetter: true);
+        var staticTwin = PropertyWrapperEmitter.GetAccessorSymbolName("Mod", "Thing", "shared", isGetter: true, disambiguator: "static");
+
+        Assert.Equal("SBW_Get_Mod_Thing_shared", instance);
+        Assert.NotEqual(instance, staticTwin);
+    }
+
+    [Fact]
+    public void GetOptionalTagSymbolName_NestedTypesSharingLeafName_AreDistinct()
+    {
+        var a = ConstructorWrapperEmitter.GetOptionalTagSymbolName("Mod", "First.Status");
+        var b = ConstructorWrapperEmitter.GetOptionalTagSymbolName("Mod", "Second.Status");
+
+        Assert.Equal("SBW_GetOptionalTag_Mod_First_Status", a);
+        Assert.NotEqual(a, b);
+        Assert.Equal("SBW_GetOptionalTag_Mod_Thing", ConstructorWrapperEmitter.GetOptionalTagSymbolName("Mod", "Thing"));
+    }
+
+    [Fact]
     public void GetAccessorSymbolName_LeafNameOnly_WouldCollide()
     {
         // Documents the bug that was fixed: using just the leaf name "Status"

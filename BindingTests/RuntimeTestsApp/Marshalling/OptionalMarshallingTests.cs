@@ -240,6 +240,46 @@ public class OptionalMarshallingTests : TestBase
         TestLogger.Info("OptionalGenericHolder<LargeValueStruct>.GetPeek round-trip preserved");
     }
 
+    public void TestOptionalGenericSlotPeekInt64()
+    {
+        // A generic class method returning `Value?` goes straight through the Swift convention
+        // with an indirect result, so the result buffer must be the size of Optional<Value>. For
+        // Int64 that is nine bytes, inside the sixteen-byte allocation floor either way: this is
+        // the control beside the sizes where the floor does not cover the tag byte.
+        using var slot = new OptionalGenericSlot<long>(0x0102_0304_0506_0708);
+        AssertEqual(0x0102_0304_0506_0708L, slot.Peek(false), "Some(Int64) round-trips through the Optional result");
+        AssertEqual(0L, slot.Peek(true), "None(Int64) reads as default");
+        for (int i = 0; i < 256; i++)
+        {
+            AssertEqual(0x0102_0304_0506_0708L, slot.Peek(false), $"Some(Int64) round {i}");
+            AssertEqual(0L, slot.Peek(true), $"None(Int64) round {i}");
+        }
+    }
+
+    public void TestOptionalGenericSlotPeekSixteenByteStruct()
+    {
+        // Sixteen bytes with no spare bits: Optional of it is seventeen, one past a sixteen-byte
+        // allocation, the size class where a one-byte overrun lands in the next block.
+        using var slot = new OptionalGenericSlot<OptionalSlotPair>(new OptionalSlotPair(11, -22));
+        for (int i = 0; i < 256; i++)
+        {
+            var some = slot.Peek(false);
+            AssertEqual(11L, some.First, $"Some(pair).first round {i}");
+            AssertEqual(-22L, some.Second, $"Some(pair).second round {i}");
+            var none = slot.Peek(true);
+            AssertEqual(0L, none.First, $"None(pair) reads as default round {i}");
+        }
+    }
+
+    public void TestOptionalGenericSlotPeekLargeStruct()
+    {
+        using var slot = new OptionalGenericSlot<LargeValueStruct>(new LargeValueStruct(1, 2, 3, 4, 5, 6));
+        var some = slot.Peek(false);
+        AssertEqual(1L, some.A, "Some(large).a");
+        AssertEqual(6L, some.F, "Some(large).f");
+        AssertEqual(0L, slot.Peek(true).F, "None(large) reads as default");
+    }
+
     public void TestFirstNamedAnimalSome()
     {
         // Regression: decompose Optional<(String, Class)> so the tuple's SwiftString lifts

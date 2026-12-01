@@ -230,14 +230,16 @@ public static class PropertyWrapperEmitter
     }
 
     /// <summary>
-    /// Gets the @_cdecl symbol name for a property accessor wrapper.
+    /// Gets the @_cdecl symbol name for a property accessor wrapper. Unambiguous names keep the
+    /// <c>SBW_{Get|Set}_{module}_{type path}_{property}</c> spelling; see
+    /// <see cref="TypeScopedWrapperSymbol"/> for when a hash suffix is added.
     /// </summary>
-    public static string GetAccessorSymbolName(string moduleName, string typeName, string propertyName, bool isGetter)
-    {
-        var safeTypeName = typeName.Replace(".", "_");
-        var prefix = isGetter ? "Get" : "Set";
-        return $"SBW_{prefix}_{moduleName}_{safeTypeName}_{propertyName}";
-    }
+    /// <param name="typeName">The type's path inside its module, dotted for nested types.</param>
+    /// <param name="disambiguator">See <see cref="TypeScopedWrapperSymbol.PropertyDisambiguator"/>.</param>
+    /// <param name="spellingShared">See <see cref="TypeScopedWrapperSymbol.IsSpellingShared(PropertyDecl, bool)"/>.</param>
+    public static string GetAccessorSymbolName(string moduleName, string typeName, string propertyName, bool isGetter,
+        string? disambiguator = null, bool spellingShared = false)
+        => TypeScopedWrapperSymbol.Build(isGetter ? "SBW_Get" : "SBW_Set", moduleName, typeName, propertyName, disambiguator, spellingShared);
 
     /// <summary>
     /// Emits a @_cdecl Swift wrapper for a property getter.

@@ -15399,6 +15399,41 @@
     },
     {
       "module": "SwiftBindingsTestLib",
+      "signature": "GroupLoopClip.ClipName",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_GroupLoopClip_clipName"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "GroupLoopClip.Cued(Action)",
+      "symbol": "SBW_GroupLoopClip_cued_closure"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "GroupLoopClip.GroupLoopClip(string,long)",
+      "symbol": "SBW_SwiftBindingsTestLib_GroupLoopClip_init_3034DAF0"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "GroupLoopClip.Renamed(string,long)",
+      "symbol": "SBW_SwiftBindingsTestLib_GroupLoopClip_renamed_62736A1D"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "GroupLoopClip.Repeated(int)",
+      "symbol": "SBW_GroupLoopClip_repeated_countInt32"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "GroupLoopClip.RepeatingForever()",
+      "symbol": "SBW_GroupLoopClip_repeatingForever"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "GroupLoopClip.Turns",
+      "symbol": "thunk_SwiftBindingsTestLib_94ec944b"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
       "signature": "GuardedOperand.GuardedOperand(int)",
       "symbol": "SBW_SwiftBindingsTestLib_GuardedOperand_init_11CB1EC5"
     },
@@ -25549,6 +25584,16 @@
     },
     {
       "module": "SwiftBindingsTestLib",
+      "signature": "OptionalGenericSlot.OptionalGenericSlot(TValue)\u00601",
+      "symbol": "SBW_SwiftBindingsTestLib_OptionalGenericSlot_init_2CAB7363"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "OptionalGenericSlot.Peek(bool)\u00601",
+      "symbol": "SBW_SwiftBindingsTestLib_OptionalGenericSlot_peek_263E74DB"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
       "signature": "OptionalHandlerFactory.Enabled",
       "symbol": "thunk_SwiftBindingsTestLib_37e3f8ed"
     },
@@ -25764,6 +25809,21 @@
     },
     {
       "module": "SwiftBindingsTestLib",
+      "signature": "OptionalSlotPair.First",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_OptionalSlotPair_first|SBW_Set_SwiftBindingsTestLib_OptionalSlotPair_first"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "OptionalSlotPair.OptionalSlotPair(long,long)",
+      "symbol": "SBW_SwiftBindingsTestLib_OptionalSlotPair_init_D02DE29E"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "OptionalSlotPair.Second",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_OptionalSlotPair_second|SBW_Set_SwiftBindingsTestLib_OptionalSlotPair_second"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
       "signature": "OptionalStringHolder.OptionalName",
       "symbol": "SBW_Get_SwiftBindingsTestLib_OptionalStringHolder_optionalName"
     },
@@ -25911,6 +25971,51 @@
       "module": "SwiftBindingsTestLib",
       "signature": "OptionsBuilderHost.ShowMapOptions(global::System.Action\u003Cglobal::Swift.SwiftInOut\u003CSwift.SwiftDictionary\u003CSwift.SwiftString, Swift.Runtime.ExistentialContainer0\u003E\u003E\u003E)",
       "symbol": "SBW_SwiftBindingsTestLib_OptionsBuilderHost_showMapOptions_ECAE4B93"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "OrbitLoopClip.Bumped()",
+      "symbol": "SBW_OrbitLoopClip_bumped"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "OrbitLoopClip.ClipName",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_OrbitLoopClip_clipName|SBW_Set_SwiftBindingsTestLib_OrbitLoopClip_clipName"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "OrbitLoopClip.Cued(Action)",
+      "symbol": "SBW_OrbitLoopClip_cued_closure"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "OrbitLoopClip.IsMutable",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_OrbitLoopClip_isMutable"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "OrbitLoopClip.OrbitLoopClip(string,long)",
+      "symbol": "SBW_SwiftBindingsTestLib_OrbitLoopClip_init_C7BB0436"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "OrbitLoopClip.Renamed(string,long)",
+      "symbol": "SBW_SwiftBindingsTestLib_OrbitLoopClip_renamed_10DAC73F"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "OrbitLoopClip.Repeated(int)",
+      "symbol": "SBW_OrbitLoopClip_repeated_countInt32"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "OrbitLoopClip.RepeatingForever()",
+      "symbol": "SBW_OrbitLoopClip_repeatingForever"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "OrbitLoopClip.Turns",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_OrbitLoopClip_turns|SBW_Set_SwiftBindingsTestLib_OrbitLoopClip_turns"
     },
     {
       "module": "SwiftBindingsTestLib",
@@ -39696,6 +39801,66 @@
       "module": "SwiftBindingsTestLib",
       "signature": "WrapperPathValueHost.WrapperPathValueHost(int,global::System.Action\u003Cstring, Swift.SwiftArray\u003Cdouble\u003E\u003E)",
       "symbol": "SBW_SwiftBindingsTestLib_WrapperPathValueHost_init_DB6ABEA2"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "WrapperSymbolOuter.Inner.Code",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_WrapperSymbolOuter_Inner_code__7F5DD08D"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "WrapperSymbolOuter.Inner.Inner()",
+      "symbol": "SBW_SwiftBindingsTestLib_Inner_init_E630F073"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "WrapperSymbolOuter.Inner.Label",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_WrapperSymbolOuter_Inner_label__4E6297A2"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "WrapperSymbolOuter.Inner.Marker",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_WrapperSymbolOuter_Inner_marker__E618C6C4|SBW_Set_SwiftBindingsTestLib_WrapperSymbolOuter_Inner_marker__E618C6C4"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "WrapperSymbolOuter.Inner_code",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_WrapperSymbolOuter_Inner_code__D319A3F8"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "WrapperSymbolOuter.Inner_label",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_WrapperSymbolOuter_Inner_label__3AE3DB61"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "WrapperSymbolOuter.Marker",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_WrapperSymbolOuter_marker|SBW_Set_SwiftBindingsTestLib_WrapperSymbolOuter_marker"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "WrapperSymbolOuter.WrapperSymbolOuter()",
+      "symbol": "SBW_SwiftBindingsTestLib_WrapperSymbolOuter_init_B95C55AA"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "WrapperSymbolOuter_Inner.Code",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_WrapperSymbolOuter_Inner_code__44B9EDBC"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "WrapperSymbolOuter_Inner.Label",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_WrapperSymbolOuter_Inner_label__872DDAAD"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "WrapperSymbolOuter_Inner.Marker",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_WrapperSymbolOuter_Inner_marker__D47DC9C1|SBW_Set_SwiftBindingsTestLib_WrapperSymbolOuter_Inner_marker__D47DC9C1"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "WrapperSymbolOuter_Inner.WrapperSymbolOuter_Inner()",
+      "symbol": "SBW_SwiftBindingsTestLib_WrapperSymbolOuter_Inner_init_F992AE62"
     },
     {
       "module": "SwiftBindingsTestLib",

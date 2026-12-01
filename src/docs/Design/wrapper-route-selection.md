@@ -102,7 +102,7 @@ generation can select.
 | Method | `SBW_{module}_{type}_{method}_{hash8}` |
 | Constructor | `SBW_{module}_{type}_init_{hash8}` |
 | Subscript accessor | `SBW_{SubGet\|SubSet}_{module}_{type}_{hash8}` |
-| Property accessor | `SBW_{Get\|Set}_{module}_{type}_{property}` — **no hash** |
+| Property accessor | `SBW_{Get\|Set}_{module}_{type path}_{property}` — no hash unless the spelling is shared or ambiguous, then `__{hash8}` (`TypeScopedWrapperSymbol`) |
 | Reverse-conformance vtable setter | `SBW_Set{sourceModule_}{protocol}_vtable` |
 | Reverse-conformance witness table / existential size | `SBW_Get_EveryProtocol_{protocol}_{WitnessTable\|ExistentialSize}` |
 | `AsyncStream` property bridge | `SBW_{type}_{property}_AsyncStream` |

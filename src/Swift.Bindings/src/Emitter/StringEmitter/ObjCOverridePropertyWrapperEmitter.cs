@@ -66,18 +66,21 @@ public static class ObjCOverridePropertyWrapperEmitter
     /// Gets the @_silgen_name symbol for a property accessor wrapper.
     /// </summary>
     /// <param name="moduleName">The Swift module name (e.g., "MyModule").</param>
-    /// <param name="typeName">The Swift type name (e.g., "AnimationViewBase").</param>
+    /// <param name="typeName">The Swift type's own name, which the symbol spells (e.g., "AnimationViewBase").</param>
     /// <param name="propertyName">The Swift property name (e.g., "contentMode").</param>
     /// <param name="isGetter">True for getter, false for setter.</param>
-    public static string GetAccessorSymbolName(string moduleName, string typeName, string propertyName, bool isGetter)
-    {
-        var safeTypeName = typeName.Replace(".", "_");
-        var prefix = isGetter ? "Get" : "Set";
+    /// <param name="disambiguator">See <see cref="TypeScopedWrapperSymbol.PropertyDisambiguator"/>.</param>
+    /// <param name="spellingShared">See <see cref="TypeScopedWrapperSymbol.IsSpellingShared(PropertyDecl, bool)"/>, by type name.</param>
+    /// <param name="typePath">The type's path inside its module, which tells sharing types apart;
+    /// null when it is <paramref name="typeName"/>.</param>
+    public static string GetAccessorSymbolName(string moduleName, string typeName, string propertyName, bool isGetter,
+        string? disambiguator = null, bool spellingShared = false, string? typePath = null)
         // SBSW_ prefix: @_silgen_name wrapper preserves Swift CC because the property
         // type (and the class self) may not be C-representable. PInvokeEmitHelper
         // pairs the SBSW_ prefix with CallConvSwift on the C# P/Invoke side.
-        return $"SBSW_{prefix}_{moduleName}_{safeTypeName}_{propertyName}";
-    }
+        // TypeScopedWrapperSymbol keeps the unambiguous spellings and hash-suffixes the rest.
+        => TypeScopedWrapperSymbol.Build(isGetter ? "SBSW_Get" : "SBSW_Set", moduleName, typePath ?? typeName, propertyName,
+            disambiguator, spellingShared, spelledTypeName: typeName);
 
     /// <summary>
     /// Emits a @_silgen_name Swift wrapper for a property getter that overrides an ObjC-inherited property.

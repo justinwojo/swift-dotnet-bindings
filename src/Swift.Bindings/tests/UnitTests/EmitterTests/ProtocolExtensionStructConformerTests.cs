@@ -68,10 +68,10 @@ public class ProtocolExtensionStructConformerTests
         Assert.Empty(structDecl.Methods);
     }
 
-    // ─── Struct Self-return uses buffer allocation ────────────────────
+    // ─── Struct Self-return writes the caller's result buffer ─────────
 
     [Fact]
-    public void NonFrozenStruct_SelfReturnUsesBufferAndPreservesReturnType()
+    public void NonFrozenStruct_SelfReturnWritesResultBufferAndPreservesReturnType()
     {
         var (moduleDecl, structDecl, typeDatabase) = CreateStructSetup("TestModule", "MyStruct", "TestProtocol", frozen: false);
         var extMethods = CreateExtensionMethodDict("TestModule.TestProtocol",
@@ -82,10 +82,11 @@ public class ProtocolExtensionStructConformerTests
 
         Assert.Single(structDecl.Methods);
         var wrapperLines = string.Join("\n", ctx.ProtocolExtSwiftWrapperLines);
-        // Struct Self-return must use buffer allocation, not Unmanaged.passRetained
-        Assert.Contains("UnsafeMutableRawPointer.allocate", wrapperLines);
-        Assert.Contains("initializeMemory(as: TestModule.MyStruct.self", wrapperLines);
-        Assert.Contains("return buf", wrapperLines);
+        // The managed caller passes the result buffer; the wrapper initializes it and allocates
+        // nothing of its own (a heap buffer returned in the result register was never read).
+        Assert.Contains("__sbwResultPtr.initializeMemory(as: TestModule.MyStruct.self, repeating: result, count: 1)", wrapperLines);
+        Assert.DoesNotContain("UnsafeMutableRawPointer.allocate", wrapperLines);
+        Assert.DoesNotContain("return buf", wrapperLines);
         Assert.DoesNotContain("Unmanaged.passRetained", wrapperLines);
 
         Assert.Single(structDecl.Methods);
@@ -95,20 +96,78 @@ public class ProtocolExtensionStructConformerTests
         Assert.Equal("TestModule.MyStruct", ((NamedTypeSpec)returnTypeSpec).Name);
     }
 
-    // ─── Struct Self-return wrapper returns UnsafeMutableRawPointer ───
+    // ─── Struct Self-return wrapper takes the result pointer first ────
 
     [Fact]
-    public void NonFrozenStruct_SelfReturn_ReturnsPointer()
+    public void NonFrozenStruct_SelfReturn_TakesResultPointerBeforeSelfAndReturnsNothing()
     {
         var (moduleDecl, structDecl, typeDatabase) = CreateStructSetup("TestModule", "MyStruct", "TestProtocol", frozen: false);
         var extMethods = CreateExtensionMethodDict("TestModule.TestProtocol",
-            CreateSelfReturningExtMethod("chain", "public func chain() -> Self"));
+            CreateSelfReturningExtMethod("scaled", "public func scaled(by factor: Swift.Int32) -> Self"));
 
         var ctx = new ModuleEmissionContext();
         ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
 
+        Assert.Single(structDecl.Methods);
+        var signature = ctx.ProtocolExtSwiftWrapperLines.Single(l => l.Contains("func ") && l.Contains("self_"));
+
+        // The order the managed side passes (CdeclSignatureContract): result pointer, self, arguments.
+        var resultIdx = signature.IndexOf("__sbwResultPtr", System.StringComparison.Ordinal);
+        var selfIdx = signature.IndexOf("self_", System.StringComparison.Ordinal);
+        var argIdx = signature.IndexOf("Swift.Int32", System.StringComparison.Ordinal);
+        Assert.True(resultIdx >= 0, signature);
+        Assert.True(resultIdx < selfIdx && selfIdx < argIdx, signature);
+        // Nothing comes back in the return register.
+        Assert.DoesNotContain("->", signature);
+
+        var order = CdeclSignatureContract.DetermineParameterOrder(
+            new MethodEnvironment(structDecl.Methods[0], typeDatabase));
+        Assert.True(order.NeedsResultPtr);
+        Assert.Equal(CdeclPhase.ResultPtr, order.Phases[0]);
+        Assert.Equal(CdeclPhase.Self, order.Phases[1]);
+    }
+
+    [Fact]
+    public void NonFrozenStruct_ClosureBridgedSelfReturn_ReturnsAHeapCopyAndTakesNoResultPointer()
+    {
+        // A closure-bearing member is called through ProtocolExtensionClosureBridge, whose managed
+        // side passes self first and reads the returned pointer. A result pointer on the Swift side
+        // would shift every argument by one.
+        var (moduleDecl, structDecl, typeDatabase) = CreateStructSetup("TestModule", "MyStruct", "TestProtocol", frozen: false);
+        var extMethods = CreateExtensionMethodDict("TestModule.TestProtocol",
+            CreateSelfReturningExtMethod("mapped", "public func mapped(_ transform: @escaping () -> ()) -> Self"));
+
+        var ctx = new ModuleEmissionContext();
+        ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
+
+        Assert.Single(structDecl.Methods);
         var wrapperLines = string.Join("\n", ctx.ProtocolExtSwiftWrapperLines);
-        Assert.Contains("-> Swift.UnsafeMutableRawPointer", wrapperLines);
+        var signature = ctx.ProtocolExtSwiftWrapperLines.Single(l => l.Contains("func ") && l.Contains("self_"));
+        Assert.DoesNotContain("__sbwResultPtr", wrapperLines);
+        Assert.True(signature.IndexOf("self_", System.StringComparison.Ordinal) < signature.IndexOf("handlerFuncPtr", System.StringComparison.Ordinal), signature);
+        Assert.Contains("-> Swift.UnsafeMutableRawPointer", signature);
+        Assert.Contains("initializeMemory(as: TestModule.MyStruct.self, repeating: result, count: 1)", wrapperLines);
+        Assert.Contains("return buf", wrapperLines);
+    }
+
+    [Fact]
+    public void NonFrozenStruct_SelfReturn_ParameterNamedLikeTheResultPointer_IsRenamed()
+    {
+        var (moduleDecl, structDecl, typeDatabase) = CreateStructSetup("TestModule", "MyStruct", "TestProtocol", frozen: false);
+        var extMethods = CreateExtensionMethodDict("TestModule.TestProtocol",
+            CreateSelfReturningExtMethod("scaled", "public func scaled(__sbwResultPtr: Swift.Int32) -> Self"));
+
+        var ctx = new ModuleEmissionContext();
+        ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
+
+        Assert.Single(structDecl.Methods);
+        var signature = ctx.ProtocolExtSwiftWrapperLines.Single(l => l.Contains("func ") && l.Contains("self_"));
+        // One binding for the result pointer; the argument gets a name of its own and the call
+        // keeps the argument label.
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(signature, @"\b__sbwResultPtr\s*:"));
+        var wrapperLines = string.Join("\n", ctx.ProtocolExtSwiftWrapperLines);
+        Assert.Contains("instance.scaled(__sbwResultPtr: ", wrapperLines);
+        Assert.DoesNotContain("instance.scaled(__sbwResultPtr: __sbwResultPtr)", wrapperLines);
     }
 
     // ─── Generic struct conformer ─────────────────────────────────────
@@ -133,7 +192,7 @@ public class ProtocolExtensionStructConformerTests
     }
 
     [Fact]
-    public void GenericNonFrozenStruct_SelfReturn_UsesBufferWithGenericType()
+    public void GenericNonFrozenStruct_SelfReturn_ReturnsStructByValueThroughSwiftConvention()
     {
         var (moduleDecl, structDecl, typeDatabase) = CreateGenericStructSetup("TestModule", "Container", "TestProtocol");
         var extMethods = CreateExtensionMethodDict("TestModule.TestProtocol",
@@ -144,8 +203,12 @@ public class ProtocolExtensionStructConformerTests
 
         Assert.Single(structDecl.Methods);
         var wrapperLines = string.Join("\n", ctx.ProtocolExtSwiftWrapperLines);
-        Assert.Contains("MemoryLayout<TestModule.Container<Element>>.size", wrapperLines);
-        Assert.Contains("initializeMemory(as: TestModule.Container<Element>.self", wrapperLines);
+        // A generic conformer's wrapper keeps the Swift convention, where a struct result is
+        // returned like any Swift function's, so the managed side's indirect-result call matches.
+        Assert.Contains("-> TestModule.Container<Element>", wrapperLines);
+        Assert.Contains("return result", wrapperLines);
+        Assert.DoesNotContain("UnsafeMutableRawPointer.allocate", wrapperLines);
+        Assert.DoesNotContain("__sbwResultPtr", wrapperLines);
     }
 
     // ─── Class and struct both collected ───────────────────────────────
@@ -254,7 +317,7 @@ public class ProtocolExtensionStructConformerTests
     }
 
     [Fact]
-    public void NonFrozenStruct_MutatingSelfReturn_EmitsWriteBackBeforeBufferAlloc()
+    public void NonFrozenStruct_MutatingSelfReturn_EmitsWriteBackBeforeResultWrite()
     {
         var (moduleDecl, structDecl, typeDatabase) = CreateStructSetup("TestModule", "MyStruct", "TestProtocol", frozen: false);
         var extMethods = CreateExtensionMethodDict("TestModule.TestProtocol",
@@ -266,11 +329,10 @@ public class ProtocolExtensionStructConformerTests
         Assert.Single(structDecl.Methods);
         var wrapperLines = ctx.ProtocolExtSwiftWrapperLines.ToList();
         var writeBackIdx = wrapperLines.FindIndex(l => l.Contains(".pointee = instance"));
-        var allocIdx = wrapperLines.FindIndex(l => l.Contains("UnsafeMutableRawPointer.allocate"));
-        // Write-back must happen BEFORE buffer allocation
+        var resultWriteIdx = wrapperLines.FindIndex(l => l.Contains("__sbwResultPtr.initializeMemory"));
         Assert.True(writeBackIdx >= 0, "Write-back line must exist");
-        Assert.True(allocIdx >= 0, "Buffer allocation line must exist");
-        Assert.True(writeBackIdx < allocIdx, "Write-back must precede buffer allocation");
+        Assert.True(resultWriteIdx >= 0, "Result buffer write must exist");
+        Assert.True(writeBackIdx < resultWriteIdx, "Write-back must precede the result write");
     }
 
     [Fact]

@@ -1182,6 +1182,16 @@ public static class ProtocolExtensionEmitter
             // MethodHandler -> MethodWrapperEmitter pass on the synthetic MethodDecl
             // collapses into the same identity and skips a redundant @_cdecl emission
             // even if its rendered symbol string would have diverged.
+            // Build synthetic MethodDecl preserving ClosureTypeSpec. Built (side-effect free) before
+            // the claim so the wrapper's result shape is read off the member the managed side calls.
+            var syntheticMethod = BuildClosureSyntheticMethodDecl(
+                moduleDecl, conformingType, extMethod, parameters, returnTypeSpec, returnTypeName,
+                symbolName, closureTypeSpec!, methodLevelGenerics, isThrows, useCdecl);
+            var structSelfReturn = ClassifyStructSelfReturn(conformingType, extMethod, syntheticMethod, useCdecl, typeDatabase,
+                closureBridged: ProtocolExtensionClosureBridge.Takes(syntheticMethod.Throws, closureTypeSpec!));
+            if (structSelfReturn == StructSelfReturn.Unsupported)
+                return StructSelfReturnDeclined(typeName, extMethod, logger);
+
             var sourceKey = BuildSourceKey(extMethod);
             if (!ctx.TryClaimWrapperSymbol(typeName, extMethod.MethodName, sourceKey, symbolName, out var sameDeclaration))
                 return sameDeclaration ? InjectOutcome.Carried : WrapperSymbolTaken(symbolName);
@@ -1189,12 +1199,7 @@ public static class ProtocolExtensionEmitter
             // Closure-bearing method: emit Swift wrapper with closure bridging
             EmitClosureSwiftWrapper(conformingType, extMethod, parameters, returnTypeSpec,
                 symbolName, closureTypeSpec!, closureParamIndex, methodLevelGenerics, isThrows, useCdecl,
-                typeDatabase, ctx, protocolAvailability);
-
-            // Build synthetic MethodDecl preserving ClosureTypeSpec
-            var syntheticMethod = BuildClosureSyntheticMethodDecl(
-                moduleDecl, conformingType, extMethod, parameters, returnTypeSpec, returnTypeName,
-                symbolName, closureTypeSpec!, methodLevelGenerics, isThrows, useCdecl);
+                structSelfReturn, typeDatabase, ctx, protocolAvailability);
             syntheticMethod.StructuralIdentityKey = sourceKey;
             ApplyMemberFloor(syntheticMethod, memberFloor);
 
@@ -1210,12 +1215,15 @@ public static class ProtocolExtensionEmitter
 
             // Claim the wrapper symbol via structural identity — see closure path
             // comment above for the rationale.
+            var syntheticMethod = BuildSyntheticMethodDecl(
+                moduleDecl, conformingType, extMethod, parameters, returnTypeSpec, returnTypeName, symbolName, isThrows, useCdecl);
+            var structSelfReturn = ClassifyStructSelfReturn(conformingType, extMethod, syntheticMethod, useCdecl, typeDatabase);
+            if (structSelfReturn == StructSelfReturn.Unsupported)
+                return StructSelfReturnDeclined(typeName, extMethod, logger);
+
             var sourceKey = BuildSourceKey(extMethod);
             if (!ctx.TryClaimWrapperSymbol(typeName, extMethod.MethodName, sourceKey, symbolName, out var sameDeclaration))
                 return sameDeclaration ? InjectOutcome.Carried : WrapperSymbolTaken(symbolName);
-
-            var syntheticMethod = BuildSyntheticMethodDecl(
-                moduleDecl, conformingType, extMethod, parameters, returnTypeSpec, returnTypeName, symbolName, isThrows, useCdecl);
             syntheticMethod.StructuralIdentityKey = sourceKey;
             ApplyMemberFloor(syntheticMethod, memberFloor);
 
@@ -1244,7 +1252,7 @@ public static class ProtocolExtensionEmitter
             if (!routedToCsm)
             {
                 EmitSwiftWrapper(conformingType, extMethod, parameters, returnTypeSpec, symbolName, isThrows, useCdecl,
-                    typeDatabase, ctx, protocolAvailability);
+                    structSelfReturn, typeDatabase, ctx, protocolAvailability);
             }
             return InjectOutcome.Carried;
         }
@@ -2290,6 +2298,120 @@ public static class ProtocolExtensionEmitter
     }
 
     /// <summary>
+    /// How a protocol-extension wrapper hands a struct conformer's <c>Self</c> result back.
+    /// </summary>
+    /// <remarks>
+    /// The binding surfaces the member on the struct as an ordinary method returning the struct, so
+    /// the managed side calls the wrapper exactly as it calls any member returning that struct. The
+    /// wrapper's shape follows from that call, not from the Swift declaration: a <c>@_cdecl</c>
+    /// wrapper initializes a caller-provided result buffer passed ahead of self
+    /// (<see cref="CdeclSignatureContract"/>'s protocol-extension order), and a Swift-convention
+    /// wrapper returns the struct by value, which Swift lowers the way the P/Invoke expects for any
+    /// Swift function returning it. A heap pointer returned instead put the C# result buffer in
+    /// self's slot, so Swift copied uninitialized memory as the receiver.
+    /// </remarks>
+    internal enum StructSelfReturn
+    {
+        /// <summary>Not a struct conformer's <c>Self</c> result.</summary>
+        NotApplicable,
+
+        /// <summary><c>@_cdecl</c>: write the result into the leading result buffer.</summary>
+        ResultPointer,
+
+        /// <summary><c>@_silgen_name</c>: return the struct by value under the Swift convention.</summary>
+        ByValue,
+
+        /// <summary>
+        /// A closure-bearing member <see cref="ProtocolExtensionClosureBridge"/> emits: its P/Invoke
+        /// takes self first and reads the struct out of a returned pointer to a heap copy
+        /// (<c>SwiftMarshal.MarshalFromSwift</c>), so the wrapper returns one.
+        /// </summary>
+        HeapCopy,
+
+        /// <summary>
+        /// The P/Invoke does not take a leading result buffer for the struct (an Objective-C-bridgeable
+        /// value type returns its bridged object instead). No wrapper shape matches it, so the member
+        /// is declined.
+        /// </summary>
+        Unsupported,
+    }
+
+    private const string StructSelfResultPointerName = "__sbwResultPtr";
+
+    /// <summary>
+    /// Classifies the <c>Self</c> result of <paramref name="syntheticMethod"/>, the member the managed
+    /// side calls. The <c>@_cdecl</c> arm asks <see cref="CdeclSignatureContract"/> — the same
+    /// decision the P/Invoke signature is built from — whether the result travels through a buffer.
+    /// A struct result does unless the P/Invoke expects a bridged object for it; that case is
+    /// <see cref="StructSelfReturn.Unsupported"/> and the caller declines the member.
+    /// </summary>
+    internal static StructSelfReturn ClassifyStructSelfReturn(
+        TypeDecl conformingType,
+        ProtocolExtensionMethodDecl extMethod,
+        MethodDecl syntheticMethod,
+        bool useCdecl,
+        ITypeDatabase typeDatabase,
+        bool closureBridged = false)
+    {
+        if (conformingType is not StructDecl || !extMethod.ReturnsSelf)
+            return StructSelfReturn.NotApplicable;
+        if (closureBridged)
+            return StructSelfReturn.HeapCopy;
+        if (!useCdecl)
+            return StructSelfReturn.ByValue;
+
+        var order = CdeclSignatureContract.DetermineParameterOrder(new MethodEnvironment(syntheticMethod, typeDatabase));
+        return order.NeedsResultPtr && order.Phases.Count > 0 && order.Phases[0] == CdeclPhase.ResultPtr
+            ? StructSelfReturn.ResultPointer
+            : StructSelfReturn.Unsupported;
+    }
+
+    private static InjectOutcome StructSelfReturnDeclined(string typeName, ProtocolExtensionMethodDecl extMethod, ILogger logger)
+    {
+        logger.LogDebug("Skipping extension method {Type}.{Method}: struct Self result has no matching @_cdecl wrapper shape",
+            typeName, extMethod.MethodName);
+        return InjectOutcome.Declined(SkipReason.UnsupportedType,
+            "it returns Self on a struct whose binding does not take the result through a buffer");
+    }
+
+    private static string StructSelfReturnType(StructSelfReturn structSelfReturn, string qualifiedTypeName)
+        => structSelfReturn switch
+        {
+            StructSelfReturn.ByValue => qualifiedTypeName,
+            StructSelfReturn.HeapCopy => "Swift.UnsafeMutableRawPointer",
+            _ => "",
+        };
+
+    private static void EmitStructSelfReturn(
+        ModuleEmissionContext ctx,
+        StructSelfReturn structSelfReturn,
+        string callStr,
+        string qualifiedTypeName,
+        bool needsWriteBack)
+    {
+        ctx.AddProtocolExtWrapperLine($"    let result = {callStr}");
+        if (needsWriteBack)
+        {
+            ctx.AddProtocolExtWrapperLine($"    self_.assumingMemoryBound(to: {qualifiedTypeName}.self).pointee = instance");
+        }
+        if (structSelfReturn == StructSelfReturn.ResultPointer)
+        {
+            // initializeMemory copies with the value witness, retaining the struct's references.
+            ctx.AddProtocolExtWrapperLine($"    {StructSelfResultPointerName}.initializeMemory(as: {qualifiedTypeName}.self, repeating: result, count: 1)");
+        }
+        else if (structSelfReturn == StructSelfReturn.HeapCopy)
+        {
+            ctx.AddProtocolExtWrapperLine($"    let buf = Swift.UnsafeMutableRawPointer.allocate(byteCount: Swift.MemoryLayout<{qualifiedTypeName}>.size, alignment: Swift.MemoryLayout<{qualifiedTypeName}>.alignment)");
+            ctx.AddProtocolExtWrapperLine($"    buf.initializeMemory(as: {qualifiedTypeName}.self, repeating: result, count: 1)");
+            ctx.AddProtocolExtWrapperLine("    return buf");
+        }
+        else
+        {
+            ctx.AddProtocolExtWrapperLine("    return result");
+        }
+    }
+
+    /// <summary>
     /// Emits the @_silgen_name Swift wrapper function for a protocol extension method.
     /// For generic conforming types, emits a generic wrapper with unsafeBitCast and
     /// explicit T.Type metatype parameters (required by Swift 6).
@@ -2303,6 +2425,7 @@ public static class ProtocolExtensionEmitter
         string symbolName,
         bool isThrows,
         bool useCdecl,
+        StructSelfReturn structSelfReturn,
         ITypeDatabase typeDatabase,
         ModuleEmissionContext ctx,
         IReadOnlyList<AvailabilityAnnotation>? protocolAvailability = null)
@@ -2338,15 +2461,17 @@ public static class ProtocolExtensionEmitter
         // Compute unique names up front so the wrapper signature and the call args agree
         // on suffixes (e.g. `expression, expression2`) when params share a leaf type.
         var swiftParams = new List<string>();
+        // Phase order is CdeclSignatureContract's protocol-extension order — the result buffer
+        // comes first, ahead of self — and it is the order the P/Invoke is built in.
+        if (structSelfReturn == StructSelfReturn.ResultPointer)
+            swiftParams.Add($"_ {StructSelfResultPointerName}: Swift.UnsafeMutableRawPointer");
         swiftParams.Add("_ self_: Swift.UnsafeMutableRawPointer");
 
         var existentialHandler = new ExistentialHandler(typeDatabase);
-        // Reserve the appended generic-metatype bindings (`__tType`) so a user param that sanitizes to
-        // one is escaped away from it (user-vs-metatype collision).
-        var metatypeBindings = isGenericConforming
-            ? genericParamNames.Select(MetatypeBindingName).ToList()
-            : null;
-        var uniqueParamNames = ComputeUniqueParamNames(parameters, appendedSyntheticBindings: metatypeBindings);
+        // Reserve the result buffer and the appended generic-metatype bindings (`__tType`) so a user
+        // param that sanitizes to one is escaped away from it.
+        var syntheticBindings = SyntheticBindings(structSelfReturn, isGenericConforming ? genericParamNames : null);
+        var uniqueParamNames = ComputeUniqueParamNames(parameters, appendedSyntheticBindings: syntheticBindings);
 
         for (int i = 0; i < parameters.Count; i++)
         {
@@ -2370,7 +2495,12 @@ public static class ProtocolExtensionEmitter
         bool returnIsClass;
         if (extMethod.ReturnsSelf || (returnTypeSpec == null && !extMethod.ReturnsSelf))
         {
-            if (extMethod.ReturnsSelf)
+            if (structSelfReturn != StructSelfReturn.NotApplicable)
+            {
+                swiftReturnType = StructSelfReturnType(structSelfReturn, qualifiedTypeName);
+                returnIsClass = false;
+            }
+            else if (extMethod.ReturnsSelf)
             {
                 swiftReturnType = "Swift.UnsafeMutableRawPointer";
                 returnIsClass = true;
@@ -2476,20 +2606,11 @@ public static class ProtocolExtensionEmitter
         // the C# SafeHandle.
         bool needsWriteBack = isStructConformer && extMethod.IsMutating;
 
-        if (extMethod.ReturnsSelf || returnIsClass)
+        if (structSelfReturn != StructSelfReturn.NotApplicable || returnIsClass)
         {
-            if (isStructConformer && extMethod.ReturnsSelf)
+            if (structSelfReturn != StructSelfReturn.NotApplicable)
             {
-                // Struct Self-return: allocate buffer, initialize with result value, return pointer.
-                // The C# side receives this as IntPtr → SafeHandle (ClassWithOpaquePayload).
-                ctx.AddProtocolExtWrapperLine($"    let result = {callStr}");
-                if (needsWriteBack)
-                {
-                    ctx.AddProtocolExtWrapperLine($"    self_.assumingMemoryBound(to: {qualifiedTypeName}.self).pointee = instance");
-                }
-                ctx.AddProtocolExtWrapperLine($"    let buf = Swift.UnsafeMutableRawPointer.allocate(byteCount: Swift.MemoryLayout<{qualifiedTypeName}>.size, alignment: Swift.MemoryLayout<{qualifiedTypeName}>.alignment)");
-                ctx.AddProtocolExtWrapperLine($"    buf.initializeMemory(as: {qualifiedTypeName}.self, repeating: result, count: 1)");
-                ctx.AddProtocolExtWrapperLine($"    return buf");
+                EmitStructSelfReturn(ctx, structSelfReturn, callStr, qualifiedTypeName, needsWriteBack);
             }
             else
             {
@@ -2547,6 +2668,7 @@ public static class ProtocolExtensionEmitter
         List<string> methodLevelGenerics,
         bool isThrows,
         bool useCdecl,
+        StructSelfReturn structSelfReturn,
         ITypeDatabase typeDatabase,
         ModuleEmissionContext ctx,
         IReadOnlyList<AvailabilityAnnotation>? protocolAvailability = null)
@@ -2594,13 +2716,15 @@ public static class ProtocolExtensionEmitter
         // Build Swift parameter list — precompute unique names so the wrapper signature
         // and the call args agree on suffixes when params share a leaf type name.
         var existentialHandler = new ExistentialHandler(typeDatabase);
-        // Reserve the appended generic-metatype bindings (class-level + method-level) so a user param
-        // that sanitizes to one is escaped away from it (user-vs-metatype collision).
-        var metatypeBindings = genericParamNames.Count > 0
-            ? genericParamNames.Select(MetatypeBindingName).ToList()
-            : null;
-        var uniqueParamNames = ComputeUniqueParamNames(parameters, closureTypeSpec, closureParamIndex, metatypeBindings);
+        // Reserve the result buffer and the appended generic-metatype bindings (class-level +
+        // method-level) so a user param that sanitizes to one is escaped away from it.
+        var syntheticBindings = SyntheticBindings(structSelfReturn, genericParamNames);
+        var uniqueParamNames = ComputeUniqueParamNames(parameters, closureTypeSpec, closureParamIndex, syntheticBindings);
         var swiftParams = new List<string>();
+        // Phase order is CdeclSignatureContract's protocol-extension order — the result buffer
+        // comes first, ahead of self — and it is the order the P/Invoke is built in.
+        if (structSelfReturn == StructSelfReturn.ResultPointer)
+            swiftParams.Add($"_ {StructSelfResultPointerName}: Swift.UnsafeMutableRawPointer");
         swiftParams.Add("_ self_: Swift.UnsafeMutableRawPointer");
 
         for (int i = 0; i < parameters.Count; i++)
@@ -2628,7 +2752,12 @@ public static class ProtocolExtensionEmitter
         // Build return type
         string swiftReturnType;
         bool returnIsClass;
-        if (extMethod.ReturnsSelf)
+        if (structSelfReturn != StructSelfReturn.NotApplicable)
+        {
+            swiftReturnType = StructSelfReturnType(structSelfReturn, qualifiedTypeName);
+            returnIsClass = false;
+        }
+        else if (extMethod.ReturnsSelf)
         {
             swiftReturnType = "Swift.UnsafeMutableRawPointer";
             returnIsClass = true;
@@ -2874,19 +3003,11 @@ public static class ProtocolExtensionEmitter
         // For mutating methods on struct conformers, write back the mutated value
         bool needsWriteBack = isStructConformer && extMethod.IsMutating;
 
-        if (extMethod.ReturnsSelf || returnIsClass)
+        if (structSelfReturn != StructSelfReturn.NotApplicable || returnIsClass)
         {
-            if (isStructConformer && extMethod.ReturnsSelf)
+            if (structSelfReturn != StructSelfReturn.NotApplicable)
             {
-                // Struct Self-return: allocate buffer, initialize with result value, return pointer
-                ctx.AddProtocolExtWrapperLine($"    let result = {callStr}");
-                if (needsWriteBack)
-                {
-                    ctx.AddProtocolExtWrapperLine($"    self_.assumingMemoryBound(to: {qualifiedTypeName}.self).pointee = instance");
-                }
-                ctx.AddProtocolExtWrapperLine($"    let buf = Swift.UnsafeMutableRawPointer.allocate(byteCount: Swift.MemoryLayout<{qualifiedTypeName}>.size, alignment: Swift.MemoryLayout<{qualifiedTypeName}>.alignment)");
-                ctx.AddProtocolExtWrapperLine($"    buf.initializeMemory(as: {qualifiedTypeName}.self, repeating: result, count: 1)");
-                ctx.AddProtocolExtWrapperLine($"    return buf");
+                EmitStructSelfReturn(ctx, structSelfReturn, callStr, qualifiedTypeName, needsWriteBack);
             }
             else
             {
@@ -3693,6 +3814,18 @@ public static class ProtocolExtensionEmitter
     private static string MetatypeBindingName(string genericParamName)
         => $"__{genericParamName.ToLowerInvariant()}Type";
 
+    /// <summary>
+    /// The per-method synthetic bindings a wrapper adds beside the user parameters: the leading
+    /// result buffer of a struct <c>Self</c> result and a metatype binding per generic parameter.
+    /// </summary>
+    private static List<string>? SyntheticBindings(StructSelfReturn structSelfReturn, IEnumerable<string>? genericParamNames)
+    {
+        var bindings = genericParamNames?.Select(MetatypeBindingName).ToList() ?? new List<string>();
+        if (structSelfReturn == StructSelfReturn.ResultPointer)
+            bindings.Add(StructSelfResultPointerName);
+        return bindings.Count > 0 ? bindings : null;
+    }
+
     private static List<string> ComputeUniqueParamNames(
         List<(string label, TypeSpec typeSpec, string swiftType)> parameters,
         ClosureTypeSpec? closureTypeSpec = null,
@@ -3735,8 +3868,9 @@ public static class ProtocolExtensionEmitter
         // This renames only the source-local binding; the external forwarding labels (RenderCallArg's
         // `label`) are computed separately and stay unchanged. The fixed injected synthetics (self_,
         // cdecl, …) are covered by ReservedSwiftWrapperParamNames inside the escape; per-method
-        // synthetics appended AFTER the user params — the generic metatype bindings (`__tType`) — are
-        // not fixed and so are passed via `appendedSyntheticBindings`. They must be unioned into each
+        // synthetics added beside the user params — the generic metatype bindings (`__tType`) and a
+        // struct Self result's leading buffer (`__sbwResultPtr`) — are not fixed and so are passed via
+        // `appendedSyntheticBindings`. They must be unioned into each
         // param's reserved set AFTER ExcludeSelf, never before: a user param literally named `__tType`
         // is its own ExcludeSelf target, so folding the metatype name into the same set would strip it
         // and the collision would slip through. So the global set closes user-vs-fixed-synthetic, the
