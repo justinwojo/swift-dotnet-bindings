@@ -521,7 +521,7 @@ public class MemberValidationPipeline
             MethodValidationGates.HasUnsupportedProtocolConstraints(methodDecl, _typeDatabase))
         {
             return ValidationResult.Skip(SkipReason.GenericProtocolConstraint,
-                "Method has constraints on protocols with associated types or self requirements.");
+                MethodValidationGates.DescribeUnsupportedProtocolConstraints(methodDecl, _typeDatabase, "Method"));
         }
 
         // Constrained-extension method on a generic parent — same routing as the

@@ -492,6 +492,10 @@ namespace BindingsGeneration
                 InheritedRequirementForwarding.EmitRenamedInheritedPropertyForwarding(
                     csWriter, classDecl, interfaces, env.TypeDatabase, context.GetEmissionContext(), conductor.CompositionInterfaces);
 
+                // A listed interface's method requirement whose witness this class emits under its own
+                // C# name is implemented explicitly under the interface's name, forwarding to it.
+                RequirementBridgeEmitter.Emit(csWriter, classDecl, interfaces, typeNameWithGenerics, conformanceValidator, env.TypeDatabase);
+
                 csWriter.Indent--;
                 csWriter.WriteLine("}");
                 csWriter.WriteLine();

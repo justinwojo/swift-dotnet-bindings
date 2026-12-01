@@ -1377,9 +1377,7 @@ internal static class ProtocolConformanceHelper
                     }
                 }
 
-                var resolvedModule = ResolveProtocolEmissionModule(conformance, typeDatabase);
-                var iface = NameProvider.GetInterfaceName(conformance.Protocol.Name, typeNameWithGenerics, resolvedModule, moduleName);
-                iface = QualifyNestedProtocolInterface(iface, conformance.Protocol);
+                var iface = ListedInterfaceName(conformance, typeNameWithGenerics, moduleName, typeDatabase);
                 if (emitted.Add(iface))
                 {
                     interfaces.Add(iface);
@@ -1806,6 +1804,19 @@ internal static class ProtocolConformanceHelper
     }
 
     /// <summary>
+    /// The base-list spelling of a non-generic conformance's interface, as
+    /// <see cref="GetImplementedInterfaces"/> writes it. Shared with the emitters that must find a
+    /// listed interface again after the base list is final.
+    /// </summary>
+    internal static string ListedInterfaceName(
+        TypeConformance conformance, string typeNameWithGenerics, string moduleName, ITypeDatabase typeDatabase)
+    {
+        var resolvedModule = ResolveProtocolEmissionModule(conformance, typeDatabase);
+        var iface = NameProvider.GetInterfaceName(conformance.Protocol.Name, typeNameWithGenerics, resolvedModule, moduleName);
+        return QualifyNestedProtocolInterface(iface, conformance.Protocol);
+    }
+
+    /// <summary>
     /// Prepends the nested-parent type path (e.g. "AssistantSchemas.") onto an
     /// already-I-prefixed interface name when the protocol is nested inside one
     /// or more parent types under its declaring module. Nested protocols emit
@@ -1969,6 +1980,23 @@ internal static class ProtocolConformanceHelper
                 $"the type database resolves {conformance.Protocol.ModuleQualifiedName} to a "
                 + $"{record.Kind}, not a protocol, so the conformance cannot be projected as an "
                 + "interface — the entry is likely from a different declaration of the same name");
+            return false;
+        }
+
+        // The stdlib coding protocols carry the associated-type flag only as their witness-table
+        // routing signal (see IsStdlibCodingProtocol); they have no associated types. What actually
+        // keeps them out of the base list is their requirement, which no C# member can represent.
+        if (TypeDatabaseExtensions.IsStdlibCodingProtocol(conformance.Protocol.ModuleQualifiedName))
+        {
+            var requirement = conformance.Protocol.ModuleQualifiedName == "Swift.Encodable"
+                ? "method 'encode(to:)' takes the stdlib encoder existential (any Encoder)"
+                : "initializer 'init(from:)' takes the stdlib decoder existential (any Decoder)";
+            drop = new ConformanceDrop(
+                SkipReason.ConformanceNotFullyImplementable,
+                $"first unmet requirement: {requirement}, which has no C# projection, so no C# interface "
+                + "carries the requirement and the runtime's marker interface for the protocol is not named "
+                + "in base lists; a Codable type's coding surface is its JSON round-trip helpers where those "
+                + "are emitted");
             return false;
         }
 

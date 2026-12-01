@@ -541,7 +541,7 @@ internal static class ProtocolSignatureHelper
     /// a nullable annotation on a CLR reference type — meaning <c>T?</c> and <c>T</c> are
     /// indistinguishable for C# overload resolution.
     /// </summary>
-    private static bool IsReferenceLikeForOverloadIdentity(
+    internal static bool IsReferenceLikeForOverloadIdentity(
         TypeSpec spec,
         ITypeDatabase typeDatabase,
         IReadOnlyCollection<string>? genericParamNamesInScope)

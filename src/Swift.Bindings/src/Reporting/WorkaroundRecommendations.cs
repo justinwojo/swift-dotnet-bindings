@@ -29,7 +29,7 @@ public static class WorkaroundRecommendations
         SkipReason.CombineFramework =>
             "Combine types are excluded. Use Swift wrappers that convert to async/callback APIs.",
         SkipReason.GenericProtocolConstraint =>
-            "Use a Swift wrapper with type erasure for protocols with associated types.",
+            "Use a Swift wrapper that hides the constrained generic parameter behind a concrete or type-erased type.",
         SkipReason.UnsatisfiedGenericConstraint =>
             "Use a Swift wrapper that constructs the generic type internally.",
         SkipReason.UnsupportedClosure =>
@@ -154,7 +154,7 @@ public static class WorkaroundRecommendations
         SkipReason.CombineFramework =>
             "Combine framework type excluded",
         SkipReason.GenericProtocolConstraint =>
-            "protocol with associated types used as constraint",
+            "generic or protocol constraint the binding cannot express",
         SkipReason.UnsatisfiedGenericConstraint =>
             "generic constraint could not be satisfied",
         SkipReason.UnsupportedClosure =>

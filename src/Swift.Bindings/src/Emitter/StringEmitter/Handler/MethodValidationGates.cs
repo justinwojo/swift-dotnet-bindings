@@ -161,6 +161,54 @@ internal static class MethodValidationGates
     }
 
     /// <summary>
+    /// The skip text for a generic method or accessor blocked by
+    /// <see cref="IsUnsupportedProtocolConstraint"/>: every blocking constraint, each with the
+    /// reason its protocol cannot be a C# constraint. The reasons differ — a <c>Self</c>
+    /// requirement, associated types, or (for the stdlib coding protocols) no C# interface
+    /// carrying the requirements at all — and a constraint set can mix them
+    /// (<c>T: Hashable &amp; Codable</c>), so each is named rather than one blanket claim.
+    /// </summary>
+    /// <param name="excludeParentBaseline">Leave out constraints the parent type's own generic
+    /// parameters declare (the accessor-own gate ignores those).</param>
+    internal static string DescribeUnsupportedProtocolConstraints(
+        MethodDecl methodDecl, ITypeDatabase typeDatabase, string memberDescription, bool excludeParentBaseline = false)
+    {
+        var parentTypeGenericParams = methodDecl.ParentDecl is TypeDecl parentType ? parentType.GenericParameters : null;
+        var blocking = new List<string>();
+        foreach (var param in methodDecl.GenericParameters)
+        {
+            foreach (var conformance in param.GenericConformances)
+            {
+                if (conformance.Kind != ConformanceKind.Protocol
+                    || !IsUnsupportedProtocolConstraint(conformance.ConformanceTarget, typeDatabase))
+                    continue;
+                if (excludeParentBaseline && IsParentBaselineConstraint(param, conformance, parentTypeGenericParams))
+                    continue;
+                var entry = $"{param.SugaredTypeName}: {conformance.ConformanceTarget.ModuleQualifiedName} "
+                    + $"({DescribeUnsupportedProtocol(conformance.ConformanceTarget, typeDatabase)})";
+                if (!blocking.Contains(entry))
+                    blocking.Add(entry);
+            }
+        }
+        if (blocking.Count == 0)
+            return $"{memberDescription} has constraints on protocols with associated types or self requirements.";
+        return $"{memberDescription} is generic over a parameter constrained by a protocol that has no non-generic C# "
+            + "interface to constrain it by, so the witness table the Swift call needs has nothing to arrive through: "
+            + string.Join("; ", blocking) + ".";
+    }
+
+    /// <summary>Why <paramref name="protocolTypeName"/> (an <see cref="IsUnsupportedProtocolConstraint"/> protocol) cannot be a C# constraint.</summary>
+    internal static string DescribeUnsupportedProtocol(SwiftTypeName protocolTypeName, ITypeDatabase typeDatabase)
+    {
+        if (TypeDatabaseExtensions.IsStdlibCodingProtocol(protocolTypeName.ModuleQualifiedName))
+            return "no C# interface carries its requirements; its witness table is reachable only through its runtime protocol descriptor";
+        if (typeDatabase.TryGetTypeRecord(protocolTypeName, out var record)
+            && record.Flags.HasFlag(TypeRecordFlags.HasSelfRequirement))
+            return "it has a Self requirement, which its C# interface does not carry, so the interface cannot stand in for it as a constraint";
+        return "associated types make its C# interface generic over them";
+    }
+
+    /// <summary>
     /// Decides whether a protocol can be emitted as a generic constraint in C# (i.e., as
     /// <c>I{Protocol}</c> in a <c>where T : ISwiftObject, I{Protocol}</c> clause and as a
     /// matching <c>ProtocolWitnessTable.GetOrThrow&lt;T, I{Protocol}&gt;()</c> extraction).

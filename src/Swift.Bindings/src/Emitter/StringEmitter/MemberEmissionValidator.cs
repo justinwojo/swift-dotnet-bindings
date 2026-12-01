@@ -528,7 +528,8 @@ public static class MemberEmissionValidator
                 !ClosedStaticFactoryGate.IsClosedStaticFactoryAccessor(property, accessorMethod) &&
                 MethodValidationGates.HasAccessorOwnUnsupportedProtocolConstraints(accessorMethod, typeDatabase))
             {
-                skipDetails = $"Accessor '{accessorMethod.Name}' has constraints on protocols with associated types or self requirements.";
+                skipDetails = MethodValidationGates.DescribeUnsupportedProtocolConstraints(
+                    accessorMethod, typeDatabase, $"Accessor '{accessorMethod.Name}'", excludeParentBaseline: true);
                 return SkipReason.GenericProtocolConstraint;
             }
 
@@ -650,7 +651,7 @@ public static class MemberEmissionValidator
                     // Block if unsupported (associated types or Self)
                     if (MethodValidationGates.IsUnsupportedProtocolConstraint(conformance.ConformanceTarget, typeDatabase))
                     {
-                        skipDetails = "Method has constraints on protocols with associated types or self requirements.";
+                        skipDetails = MethodValidationGates.DescribeUnsupportedProtocolConstraints(method, typeDatabase, "Method");
                         return SkipReason.GenericProtocolConstraint;
                     }
                 }

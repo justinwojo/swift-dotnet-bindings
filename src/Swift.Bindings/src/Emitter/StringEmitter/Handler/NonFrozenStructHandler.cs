@@ -386,6 +386,10 @@ namespace BindingsGeneration
                     isReferenceType: true,
                     emittedOperatorSymbols, propertyNames, _logger);
 
+                // A listed interface's method requirement whose witness this type emits under its own
+                // C# name is implemented explicitly under the interface's name, forwarding to it.
+                RequirementBridgeEmitter.Emit(csWriter, structDecl, interfaces, typeNameWithGenerics, conformanceValidator, env.TypeDatabase);
+
                 // Codable JSON round-trip — non-generic structs projected as classes.
                 // Non-frozen structs are always class-projected; pass isProjectedAsClass: true.
                 if (CodableJsonEmitter.ShouldEmit(structDecl, isProjectedAsClass: true))

@@ -380,6 +380,20 @@ public static class TypeDatabaseExtensions
             or "_Concurrency.Actor";
 
     /// <summary>
+    /// The stdlib coding protocols, <c>Swift.Encodable</c> and <c>Swift.Decodable</c>. Neither has
+    /// associated types or a <c>Self</c> requirement; their requirements take the encoder and decoder
+    /// existentials, which no C# interface carries, so the runtime's <c>ISwiftEncodable</c> /
+    /// <c>ISwiftDecodable</c> are members-free markers. Their type-database records nonetheless carry
+    /// <see cref="TypeRecordFlags.HasAssociatedTypes"/>: that flag is what routes a generic parameter
+    /// constrained by them to the runtime protocol-descriptor witness-table path (and keeps it off the
+    /// C# constraint path, which has no interface to bind through). Gates that report a skip or a
+    /// dropped conformance ask this first, so the reason they give is the protocols' real shape and
+    /// not the routing flag's.
+    /// </summary>
+    public static bool IsStdlibCodingProtocol(string moduleQualifiedName)
+        => moduleQualifiedName is "Swift.Encodable" or "Swift.Decodable";
+
+    /// <summary>
     /// The marker subset of <see cref="IsWellKnownRuntimeProtocol"/>: stdlib protocols
     /// that the compiler erases at runtime and that have no witness table, no protocol
     /// descriptor symbol, and no slot in any <c>...Ma</c> metadata accessor signature

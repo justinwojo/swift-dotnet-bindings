@@ -467,6 +467,10 @@ namespace BindingsGeneration
                     isReferenceType: isProjectedAsClass,
                     emittedOperatorSymbols, propertyNames, _logger);
 
+                // A listed interface's method requirement whose witness this type emits under its own
+                // C# name is implemented explicitly under the interface's name, forwarding to it.
+                RequirementBridgeEmitter.Emit(csWriter, structDecl, interfaces, typeNameWithGenerics, conformanceValidator, env.TypeDatabase);
+
                 // Codable JSON round-trip is intentionally NOT emitted here. FrozenStructHandler
                 // covers ClassWithBufferStruct projections, which expose `_payload` + `PayloadBuffer<Buffer>`
                 // but NOT the `_payloadSize`/`NewFromPayloadCore` primitives the JSON decoder factory

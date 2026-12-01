@@ -663,6 +663,10 @@ namespace BindingsGeneration
             emissionCtx?.PopTypeNesting();
             base.HandleBaseDecl(csWriter, swiftWriter, enumDecl.Methods.Where(m => !m.IsConstructor).ToList(), conductor, env.TypeDatabase, childContext, propertyNames);
 
+            // A listed interface's method requirement whose witness this type emits under its own
+            // C# name is implemented explicitly under the interface's name, forwarding to it.
+            RequirementBridgeEmitter.Emit(csWriter, enumDecl, interfaces, typeNameWithGenerics, conformanceValidator, env.TypeDatabase);
+
             csWriter.Indent--;
             csWriter.WriteLine("}");
             csWriter.WriteLine();

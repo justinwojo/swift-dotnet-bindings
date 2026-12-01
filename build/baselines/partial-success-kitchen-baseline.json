@@ -1,5 +1,5 @@
 {
-  "git_sha": "32bcf10a",
+  "git_sha": "999486b45",
   "review_count": 0,
   "by_reason": [
     {
@@ -7,7 +7,7 @@
       "count": 1
     },
     {
-      "key": "ConformanceProtocolHasAssociatedTypes",
+      "key": "ConformanceNotFullyImplementable",
       "count": 4
     },
     {

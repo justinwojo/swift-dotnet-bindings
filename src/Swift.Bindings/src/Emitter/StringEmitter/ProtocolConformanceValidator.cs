@@ -235,10 +235,35 @@ public class ProtocolConformanceValidator
         return result.Satisfied;
     }
 
+    /// <summary>
+    /// The requirements of <paramref name="protocolDecl"/> (and of the same-module protocols it
+    /// inherits) whose Swift witness the conforming type emits under a C# name other than the one
+    /// the interface declares, each with the explicit interface implementation that bridges it.
+    /// Empty when the conformance is not implementable at all.
+    /// </summary>
+    /// <remarks>
+    /// The interface and the conforming type name their members on separate paths: the protocol's
+    /// overload disambiguation, the type's own (a collision with a property, a member named like its
+    /// type, a sibling overload), and the async suffix when a synchronous Swift method witnesses an
+    /// async requirement. Rather than bend either name toward the other, the conforming type keeps its
+    /// public name and implements the interface member explicitly under the interface's name,
+    /// forwarding to that public member. This runs the same decision
+    /// <see cref="CanFullyImplementProtocol(TypeDecl, ProtocolDecl, out ConformanceGap?, HashSet{string})"/>
+    /// makes, so a conformance kept on the strength of a bridge always gets that bridge.
+    /// </remarks>
+    public IReadOnlyList<RequirementBridge> GetRequirementBridges(TypeDecl concreteType, ProtocolDecl protocolDecl)
+    {
+        var bridges = new List<RequirementBridge>();
+        return Validate(concreteType, protocolDecl, visited: null, bridges).Satisfied
+            ? bridges
+            : Array.Empty<RequirementBridge>();
+    }
+
     private ConformanceValidation Validate(
         TypeDecl concreteType,
         ProtocolDecl protocolDecl,
-        HashSet<string>? visited)
+        HashSet<string>? visited,
+        List<RequirementBridge>? bridges = null)
     {
         // Records the requirement that blocked the conformance as the validator bails out of it. Every
         // `return false` in this method goes through here so a drop can never become silent again by
@@ -513,7 +538,7 @@ public class ProtocolConformanceValidator
                 continue;
 
             // Find matching method in CONCRETE TYPE
-            var concreteMethod = FindMatchingMethod(concreteType, protoMethod, protocolDecl);
+            var concreteMethod = FindMatchingMethod(concreteType, protoMethod, protocolDecl, out var witnessIsAmbiguous);
             if (concreteMethod == null)
             {
                 // Check if a protocol extension provides a default implementation
@@ -582,26 +607,22 @@ public class ProtocolConformanceValidator
             // suffix, the emitted name won't match the interface member name → CS0535.
             // GetPublicMethodName accounts for Get prefix (noun-only + return value), Async suffix,
             // and property collision — so we must use it, not just ToPascalCase.
-            var concreteProperties = concreteType switch
-            {
-                ClassDecl cd => cd.Properties,
-                StructDecl sd => sd.Properties,
-                EnumDecl ed => ed.Properties,
-                _ => Enumerable.Empty<PropertyDecl>()
-            };
+            // The witness is named in the body of the type that declares it, which for an inherited
+            // witness is the ancestor, against that ancestor's properties rather than the conformer's.
+            var witnessOwner = concreteMethod.ParentDecl as TypeDecl ?? concreteType;
             var concretePropertyNames = new HashSet<string>(
-                concreteProperties.Select(p => NameProvider.GetPropertyName(p)));
+                DeclaredProperties(witnessOwner).Select(p => NameProvider.GetPropertyName(p)));
             // The emitter shapes this method's name against the NSObject properties an ObjC-rooted
             // class inherits, not just the type's own declared ones. Predicting the name from the
             // declared properties alone reads `handle(url:)` as `Handle`, matches the interface
             // slot, and keeps a conformance the emitter then contradicts by emitting `HandleMethod`
             // — the class ends up declaring an interface member it never defines (CS0535). Seed
             // from the same fact the emitter seeds from so the prediction tracks the emission.
-            NameProvider.SeedObjCRootedInheritedPropertyNames(concretePropertyNames, concreteType);
+            NameProvider.SeedObjCRootedInheritedPropertyNames(concretePropertyNames, witnessOwner);
             // Likewise the members the generator adds to the type's C# projection (the Payload
             // handle, a Buffer-backed struct's PayloadBuffer and Buffer): a witness projecting onto
             // one is emitted with the method rename, so the prediction must see them too.
-            NameProvider.AddSynthesizedMemberNames(concreteType, _typeDatabase, concretePropertyNames);
+            NameProvider.AddSynthesizedMemberNames(witnessOwner, _typeDatabase, concretePropertyNames);
             // Predict via ForMethod — the SAME context builder the emitted name
             // (MethodEnvironment.CSharpMethodName) derives from — so the prediction can never
             // silently drop a collision-shaping axis (e.g. ParentGenericParameterNames: a witness
@@ -618,35 +639,97 @@ public class ProtocolConformanceValidator
             var concreteOverloadName = OverloadNameDisambiguator.ForMethod(concreteMethod, _typeDatabase);
             if (concreteOverloadName.IsRefused)
                 return Fail(BindingItemKind.Method, protoMethod.Name, "the conforming type's method is dropped as a duplicate C# signature at emission");
+            // A witness whose Swift-level signature key an earlier sibling already holds never emits:
+            // the C# method its name resolves to belongs to that sibling, a different Swift function
+            // (two existential parameters of different protocols both key as `AnyType`). Binding the
+            // requirement to that name — directly or through a bridge — would dispatch to the wrong
+            // witness, so the requirement has no C# witness at all.
+            if (IsShadowedByEarlierSibling(concreteMethod, emissionPipeline, emissionValidationCtx))
+            {
+                if (_extensionDefaultsIndex != null &&
+                    _extensionDefaultsIndex.HasMethodDefault(qualifiedName, ProtocolExtensionEmitter.BuildMethodKey(protoMethod)))
+                    continue; // Satisfied by DIM in interface
+                return Fail(BindingItemKind.Method, protoMethod.Name, "the conforming type's method is dropped at emission because an earlier method has the same Swift signature key, so its C# name belongs to a different Swift function, and no default interface member covers it");
+            }
             if (concreteOverloadName.NameInput != null)
                 concreteNameCtx = concreteNameCtx with { MethodName = concreteOverloadName.NameInput };
-            var concreteEmittedName = NameProvider.GetPublicMethodName(concreteNameCtx);
+            // Once the witness is emitted its stamped name is the truth: the emission loop can still
+            // move it off the predicted name (a sibling already holding `ReadingMethod` escalates the
+            // collision-renamed witness to `ReadingScaledBy`), and a bridge forwarding to the
+            // predicted name would then call that sibling. The bridges are collected again after the
+            // type's methods are emitted, so they forward to the name the witness actually took.
+            var concreteEmittedName = EmittedName(concreteMethod) ?? NameProvider.GetPublicMethodName(concreteNameCtx);
 
-            // Compare with the interface method name (computed without property collision context)
-            var protoReturnTypeSpec = protoMethod.CSSignature.FirstOrDefault()?.SwiftTypeSpec;
-            bool protoHasReturn = protoReturnTypeSpec != null && !protoReturnTypeSpec.IsEmptyTuple;
-            var protoIsSelfReturning = MethodEnvironment.IsSelfReturningMethod(protoMethod);
-            var interfaceMethodName = NameProvider.GetPublicMethodName(
-                ProtocolMethodDisambiguator.EffectiveNameInput(protoMethod, protocolDecl, _typeDatabase), protoMethod.IsAsync,
-                hasReturnValue: protoHasReturn,
-                isSelfReturning: protoIsSelfReturning,
-                parameterCount: protoMethod.CSSignature.Skip(1).Count(a => !DefaultParameterOverloadEmitter.IsDebugParameter(a) && !a.SwiftTypeSpec.IsEmptyTuple),
-                isMutating: protoMethod.IsMutating);
+            // The interface method's name, shaped exactly as ProtocolHandler shapes it — including the
+            // interface's own emitted property names, which rename a colliding method `Foo` to
+            // `FooMethod` on the interface just as they do on a type.
+            var interfaceMethodName = GetInterfaceMethodName(protoMethod, protocolDecl, qualifiedName);
 
-            if (concreteEmittedName != interfaceMethodName)
-                return Fail(BindingItemKind.Method, protoMethod.Name, $"emitted-name divergence: the interface declares '{interfaceMethodName}' but the conforming type emits '{concreteEmittedName}'");
+            // A synchronous Swift method can witness an async requirement. The interface then declares
+            // the Task-returning `…Async` form while the type emits the plain synchronous method, so the
+            // two can only meet through a bridge that completes the task with the synchronous result.
+            var witnessIsSyncForAsync = protoMethod.IsAsync && !concreteMethod.IsAsync;
+            var witnessReturnAsRequired = witnessIsSyncForAsync
+                ? (concreteReturnType == "void" ? "Task" : $"Task<{concreteReturnType}>")
+                : concreteReturnType;
 
-            // Check return type compatibility (CS0738)
+            // Return type compatibility (CS0738). For an @objc protocol, Swift accepts a method returning
+            // a non-optional reference as the witness of a requirement returning it optional, and C#
+            // accepts `string` implementing `string?`. A pure-Swift protocol does not: there the
+            // non-optional method is an overload, not the witness (see IsNullableReferenceWidening).
             var interfaceReturnType = GetInterfaceMethodReturnType(protoMethod, protocolDecl, boundGenericsHandler);
-            if (!AreTypesCompatible(interfaceReturnType, concreteReturnType, conformingTypeName))
-                return Fail(BindingItemKind.Method, protoMethod.Name, $"return type mismatch: the interface declares '{interfaceReturnType}', the conforming type emits '{concreteReturnType}'");
+            var returnCompatible = AreTypesCompatible(interfaceReturnType, witnessReturnAsRequired, conformingTypeName)
+                || (protocolDecl.IsObjC && !witnessIsSyncForAsync
+                    && IsNullableReferenceWidening(interfaceReturnType, witnessReturnAsRequired,
+                        concreteMethod.CSSignature.FirstOrDefault()?.SwiftTypeSpec, conformingTypeName));
 
-            // Check parameter type compatibility (CS0535/CS0738)
-            // The interface emits projected types for protocol params (e.g., τ_0_0 → AnyType),
-            // but the concrete type uses its actual types (e.g., AnyDifferentiable).
-            // If these don't match, C# will reject the conformance.
-            if (!AreMethodParamsCompatible(protoMethod, concreteMethod, protocolDecl, conformingTypeName))
-                return Fail(BindingItemKind.Method, protoMethod.Name, "parameter type mismatch between the interface requirement and the conforming type's method");
+            // Parameter type compatibility (CS0535/CS0738). The interface emits projected types for
+            // protocol params (e.g., τ_0_0 → AnyType), but the concrete type uses its actual types
+            // (e.g., AnyDifferentiable). If these don't match, C# will reject the conformance.
+            var paramsCompatible = AreMethodParamsCompatible(protoMethod, concreteMethod, protocolDecl, conformingTypeName);
+
+            if (concreteEmittedName == interfaceMethodName && !witnessIsSyncForAsync)
+            {
+                if (!returnCompatible)
+                    return Fail(BindingItemKind.Method, protoMethod.Name, DescribeReturnMismatch(interfaceReturnType, concreteReturnType, concreteMethod, conformingTypeName));
+                if (!paramsCompatible)
+                    return Fail(BindingItemKind.Method, protoMethod.Name, "parameter type mismatch between the interface requirement and the conforming type's method");
+                continue;
+            }
+
+            // The names diverge. The interface's name is the protocol's resolved name and the type's
+            // public name is its own; neither is renamed toward the other. When the type's method is
+            // the requirement's real Swift witness, the type implements the interface member
+            // explicitly under the interface's name and forwards to its public method — by name, so
+            // only when the lookup singled out that method (two same-labelled methods whose types
+            // both project to AnyType leave the witness undetermined, and forwarding to the first
+            // would send the other requirement to the wrong Swift function).
+            // An inherited witness is named by its declaring class's emission, which may or may not have
+            // run yet. When a sibling there predicts the same C# name with the same arity, that emission
+            // moves the witness off the name or drops it, and a bridge to the predicted name could reach
+            // the sibling. The bridge is refused, so the decision does not depend on emission order.
+            var inheritedWitnessNameContested = !ReferenceEquals(witnessOwner, concreteType)
+                && IsPredictedNameContested(concreteMethod, witnessOwner, concretePropertyNames,
+                    NameProvider.GetPublicMethodName(concreteNameCtx));
+            if (returnCompatible && paramsCompatible && !witnessIsAmbiguous && !inheritedWitnessNameContested
+                && TryBuildRequirementBridge(protoMethod, concreteMethod, concreteType, protocolDecl,
+                    interfaceMethodName, interfaceReturnType, concreteEmittedName, witnessIsSyncForAsync, out var bridge))
+            {
+                bridges?.Add(bridge);
+                continue;
+            }
+
+            // No bridge (the type's method is not the requirement's own witness, or the interface's
+            // signature cannot be restated): a default interface member, when the interface carries
+            // one, satisfies the requirement as it does for every other unmatched witness above.
+            // The type's own method keeps its distinct C# name, so the two cannot collide.
+            if (_extensionDefaultsIndex != null &&
+                _extensionDefaultsIndex.HasMethodDefault(qualifiedName, ProtocolExtensionEmitter.BuildMethodKey(protoMethod)))
+                continue; // Satisfied by DIM in interface
+
+            if (witnessIsAmbiguous)
+                return Fail(BindingItemKind.Method, protoMethod.Name, $"emitted-name divergence: the interface declares '{interfaceMethodName}', and the conforming type has several same-labelled '{protoMethod.Name}' methods whose types project alike, so which one witnesses the requirement cannot be told apart to forward to it");
+            return Fail(BindingItemKind.Method, protoMethod.Name, $"emitted-name divergence: the interface declares '{interfaceMethodName}' but the conforming type emits '{concreteEmittedName}', and the method cannot be bridged under the interface's name");
         }
 
         // Static methods: lenient validation. If the concrete type HAS a matching static method,
@@ -692,22 +775,16 @@ public class ProtocolConformanceValidator
             }
 
             // Check C# name parity (same logic as instance methods)
-            var concreteProperties = concreteType switch
-            {
-                ClassDecl cd => cd.Properties,
-                StructDecl sd => sd.Properties,
-                EnumDecl ed => ed.Properties,
-                _ => Enumerable.Empty<PropertyDecl>()
-            };
+            var witnessOwner = concreteMethod.ParentDecl as TypeDecl ?? concreteType;
             var concretePropertyNames = new HashSet<string>(
-                concreteProperties.Select(p => NameProvider.GetPropertyName(p)));
+                DeclaredProperties(witnessOwner).Select(p => NameProvider.GetPropertyName(p)));
             // The emitter shapes this method's name against the NSObject properties an ObjC-rooted
             // class inherits, not just the type's own declared ones. Predicting the name from the
             // declared properties alone reads `handle(url:)` as `Handle`, matches the interface
             // slot, and keeps a conformance the emitter then contradicts by emitting `HandleMethod`
             // — the class ends up declaring an interface member it never defines (CS0535). Seed
             // from the same fact the emitter seeds from so the prediction tracks the emission.
-            NameProvider.SeedObjCRootedInheritedPropertyNames(concretePropertyNames, concreteType);
+            NameProvider.SeedObjCRootedInheritedPropertyNames(concretePropertyNames, witnessOwner);
             // Same ForMethod parity rationale as the instance-method path above: the prediction
             // must fold in every axis the emission folds in (ParentGenericParameterNames included).
             var concreteEmittedName = NameProvider.GetPublicMethodName(
@@ -732,6 +809,14 @@ public class ProtocolConformanceValidator
             if (concreteEmittedName != interfaceMethodName)
                 continue;
 
+            // The names agree, so C# binds the `static virtual` member to whatever public static
+            // method the type emits under that name. When this witness is a primary-signature
+            // duplicate it never emits and that method is a sibling's — a different Swift function —
+            // so keeping the conformance would dispatch the requirement to the wrong witness (see the
+            // instance-method path). The default body cannot help: the sibling still binds over it.
+            if (IsShadowedByEarlierSibling(concreteMethod, emissionPipeline, emissionValidationCtx))
+                return Fail(BindingItemKind.Method, protoMethod.Name, "the conforming type's static method is dropped at emission because an earlier method has the same Swift signature key, and the method that takes its C# name is a different Swift function");
+
             // Same unspellable-Self leniency as the static property path: a static requirement
             // that references Self degrades to AnyType in a non-Self-requirement interface, but
             // the `static virtual` throwing default makes the signature mismatch compile-benign,
@@ -741,7 +826,11 @@ public class ProtocolConformanceValidator
 
             // Check return type compatibility (CS0738)
             var interfaceReturnType = GetInterfaceMethodReturnType(protoMethod, protocolDecl, boundGenericsHandler);
+            // An @objc static requirement returning an optional reference takes a non-optional witness
+            // as the instance path's does (see IsNullableReferenceWidening).
             if (!AreTypesCompatible(interfaceReturnType, concreteReturnType, conformingTypeName)
+                && !(protocolDecl.IsObjC && IsNullableReferenceWidening(interfaceReturnType, concreteReturnType,
+                    concreteMethod.CSSignature.FirstOrDefault()?.SwiftTypeSpec, conformingTypeName))
                 && !staticMismatchIsUnspellableSelf)
                 return Fail(BindingItemKind.Method, protoMethod.Name, $"static return type mismatch: the interface declares '{interfaceReturnType}', the conforming type emits '{concreteReturnType}'");
 
@@ -789,7 +878,7 @@ public class ProtocolConformanceValidator
                 _emissionContext.IsUnderscoreSuppressed(swiftTypeName.ToString()))
                 continue;
 
-            var inherited = Validate(concreteType, inheritedDecl, visited);
+            var inherited = Validate(concreteType, inheritedDecl, visited, bridges);
             if (!inherited.Satisfied)
             {
                 // Carry the inherited protocol's own gap up rather than restating it as "an inherited
@@ -1073,8 +1162,9 @@ public class ProtocolConformanceValidator
     /// Falls back to position-aware Self matching for Self-requirement protocols where
     /// τ_0_0 in the protocol resolves to AnyType but the concrete type uses its actual name.
     /// </summary>
-    private MethodDecl? FindMatchingMethod(TypeDecl type, MethodDecl protoMethod, ProtocolDecl protocolContext)
+    private MethodDecl? FindMatchingMethod(TypeDecl type, MethodDecl protoMethod, ProtocolDecl protocolContext, out bool ambiguous)
     {
+        ambiguous = false;
         // Concrete-conformance matching stays async-agnostic (includeAsyncEffect: false) to preserve
         // the existing lenient witness matching — both sides of the comparison must opt out so a
         // requirement and its witness key alike regardless of the async effect.
@@ -1088,20 +1178,80 @@ public class ProtocolConformanceValidator
         // argument labels, so that spelling is the Swift full name on both sides. Ambiguity is the only
         // trigger: a single keyed match, or a family whose labels the parser did not preserve, still
         // resolves exactly as before.
+        //
+        // The key is also type-coarse: it reads each type through its C# projection, so `any A` and
+        // `any B` (both projecting to AnyType) key alike, and the return type is not in it at all.
+        // Among the label matches, the one whose Swift types are the requirement's own spelling is the
+        // witness. When neither labels nor types single one out, which Swift function witnesses the
+        // requirement is not determinable here; the first is still returned (a same-named interface
+        // member binds by C# signature, not by this choice), and `ambiguous` tells a caller that would
+        // otherwise call the returned method BY NAME on the requirement's behalf not to.
+        //
+        // Across the class chain the nearest ancestor's pick wins, except that an async requirement takes
+        // an inherited async method with its labels over a nearer synchronous one: Swift ranks the
+        // matching effect above the nearer declaration (its witness thunk calls the ancestor's method).
         var protoLabelInput = OverloadNameDisambiguator.BuildLabelDerivedNameInput(protoMethod);
+        MethodDecl? synchronousPick = null;
+        var synchronousPickIsAmbiguous = false;
         foreach (var ancestor in GetEmittableAncestors(type))
         {
+            var pick = PickWitnessIn(ancestor, out var pickIsAmbiguous);
+            if (pick == null)
+                continue;
+            if (protoMethod.IsAsync && !pick.IsAsync)
+            {
+                if (synchronousPick == null)
+                    (synchronousPick, synchronousPickIsAmbiguous) = (pick, pickIsAmbiguous);
+                continue;
+            }
+            // Over a nearer synchronous pick, only an inherited async method Swift could take as the
+            // witness wins: the requirement's labels in place, and no `throws` a nonthrowing
+            // requirement cannot carry.
+            if (synchronousPick != null && (!string.Equals(ProtocolExtensionEmitter.AbiLabelKey(pick),
+                    ProtocolExtensionEmitter.AbiLabelKey(protoMethod), StringComparison.Ordinal)
+                    || (pick.Throws && !protoMethod.Throws)))
+                continue;
+            ambiguous = pickIsAmbiguous;
+            return pick;
+        }
+        if (synchronousPick != null)
+        {
+            ambiguous = synchronousPickIsAmbiguous;
+            return synchronousPick;
+        }
+
+        MethodDecl? PickWitnessIn(TypeDecl ancestor, out bool pickAmbiguous)
+        {
+            pickAmbiguous = false;
             var candidates = ancestor.Methods.Where(m =>
                 !m.IsConstructor && m.MethodType != MethodType.Static && IsInterfacePublic(m) &&
                 ProtocolSignatureHelper.GetMethodSignatureKey(m, _typeDatabase, null, includeAsyncEffect: false) == protoKey).ToList();
             if (candidates.Count == 0)
-                continue;
+                return null;
             if (candidates.Count > 1)
             {
-                var labelMatch = candidates.FirstOrDefault(m => string.Equals(
-                    OverloadNameDisambiguator.BuildLabelDerivedNameInput(m), protoLabelInput, StringComparison.Ordinal));
-                if (labelMatch != null)
-                    return labelMatch;
+                var labelMatches = candidates.Where(m => string.Equals(
+                    OverloadNameDisambiguator.BuildLabelDerivedNameInput(m), protoLabelInput, StringComparison.Ordinal)).ToList();
+                var pool = labelMatches.Count > 0 ? labelMatches : candidates;
+                if (pool.Count > 1)
+                {
+                    var exactTypes = pool.Where(m => HasSameSwiftTypes(m, protoMethod)).ToList();
+                    // A synchronous and an async overload with the same types: Swift takes the one
+                    // whose effect matches the requirement (an async witness cannot satisfy a
+                    // synchronous requirement, and an async requirement prefers its async overload).
+                    if (exactTypes.Count > 1)
+                    {
+                        var sameEffect = exactTypes.Where(m => m.IsAsync == protoMethod.IsAsync).ToList();
+                        if (sameEffect.Count == 1)
+                            return sameEffect[0];
+                    }
+                    if (exactTypes.Count == 1)
+                        return exactTypes[0];
+                    pickAmbiguous = true;
+                    return exactTypes.Count > 1 ? exactTypes[0] : pool[0];
+                }
+                if (labelMatches.Count == 1)
+                    return labelMatches[0];
             }
             return candidates[0];
         }
@@ -1142,6 +1292,101 @@ public class ProtocolConformanceValidator
     private static bool IsInterfacePublic(MethodDecl method) => !method.IsModuleInternal && !method.IsSpiProtected;
 
     /// <summary>
+    /// Whether <paramref name="candidate"/> spells every Swift type of <paramref name="requirement"/>
+    /// — return and parameters — exactly as the requirement does: the witness of a requirement whose
+    /// types name no Self or associated type.
+    /// </summary>
+    private static bool HasSameSwiftTypes(MethodDecl candidate, MethodDecl requirement)
+    {
+        if (candidate.CSSignature.Count != requirement.CSSignature.Count)
+            return false;
+        for (var i = 0; i < candidate.CSSignature.Count; i++)
+        {
+            if (!string.Equals(candidate.CSSignature[i].SwiftTypeSpec?.ToString(),
+                    requirement.CSSignature[i].SwiftTypeSpec?.ToString(), StringComparison.Ordinal))
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Whether the type body drops <paramref name="witness"/> as a primary-signature duplicate: an
+    /// earlier sibling that itself emits has the same Swift signature key
+    /// (<see cref="BaseHandler.GetMethodSignatureKey"/>, which reads types through their C#
+    /// projection and leaves the return type out), so the C# method the witness's name resolves to
+    /// is that sibling — a different Swift function. Replays the emission loop's order: validation
+    /// first (a sibling the loop skips reserves nothing), then the first-wins key reservation.
+    /// </summary>
+    private static IEnumerable<PropertyDecl> DeclaredProperties(TypeDecl type) => type switch
+    {
+        ClassDecl cd => cd.Properties,
+        StructDecl sd => sd.Properties,
+        EnumDecl ed => ed.Properties,
+        _ => Enumerable.Empty<PropertyDecl>()
+    };
+
+    /// <summary>The C# name the emission loop stamped on <paramref name="method"/>, or null while it is not emitted.</summary>
+    private static string? EmittedName(MethodDecl method) => method.WasEmitted ? method.EmittedCSharpName : null;
+
+    private static bool HasGenericEnclosingType(TypeDecl type)
+    {
+        for (var parent = type.ParentDecl as TypeDecl; parent != null; parent = parent.ParentDecl as TypeDecl)
+        {
+            if (parent.IsGeneric)
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Whether another method of <paramref name="owner"/> with the witness's arity predicts the same
+    /// public C# name, so the owner's emission could place the witness elsewhere or drop it.
+    /// </summary>
+    private bool IsPredictedNameContested(MethodDecl witness, TypeDecl owner, HashSet<string> ownerPropertyNames, string predictedName)
+    {
+        foreach (var sibling in owner.Methods)
+        {
+            if (ReferenceEquals(sibling, witness) || sibling.IsConstructor || sibling.MethodType != witness.MethodType
+                || sibling.CSSignature.Count != witness.CSSignature.Count)
+                continue;
+            var siblingOverloadName = OverloadNameDisambiguator.ForMethod(sibling, _typeDatabase);
+            if (siblingOverloadName.IsRefused)
+                continue;
+            var siblingNameCtx = PublicMethodNameContext.ForMethod(sibling, ownerPropertyNames);
+            if (siblingOverloadName.NameInput != null)
+                siblingNameCtx = siblingNameCtx with { MethodName = siblingOverloadName.NameInput };
+            if (string.Equals(NameProvider.GetPublicMethodName(siblingNameCtx), predictedName, StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
+    private bool IsShadowedByEarlierSibling(MethodDecl witness, MemberValidationPipeline emissionPipeline,
+        ValidationContext? emissionValidationCtx)
+    {
+        if (witness.ParentDecl is not TypeDecl parent)
+            return false;
+        string? witnessKey = null;
+        foreach (var sibling in parent.Methods)
+        {
+            if (ReferenceEquals(sibling, witness))
+                return false;
+            if (sibling.IsConstructor || sibling.IsAccessor || sibling.IsSubscriptAccessor
+                || sibling.Name != witness.Name || !IsInterfacePublic(sibling))
+                continue;
+            witnessKey ??= BaseHandler.GetMethodSignatureKey(witness, _typeDatabase, null);
+            if (BaseHandler.GetMethodSignatureKey(sibling, _typeDatabase, null) != witnessKey)
+                continue;
+            if (MemberEmissionValidator.CanEmitMethod(sibling, _typeDatabase, out _, out _) != null)
+                continue;
+            var siblingEmission = emissionPipeline.ValidateMethodEmission(sibling, emissionValidationCtx);
+            if (siblingEmission.ShouldEmit || siblingEmission.IsSynthesized)
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
     /// Finds matching static method in concrete type or its emittable ancestors by signature.
     /// </summary>
     private MethodDecl? FindMatchingStaticMethod(TypeDecl type, MethodDecl protoMethod, ProtocolDecl protocolContext)
@@ -1149,13 +1394,16 @@ public class ProtocolConformanceValidator
         // Async-agnostic concrete matching, same rationale as FindMatchingMethod — both sides opt out.
         var protoKey = ProtocolSignatureHelper.GetMethodSignatureKey(protoMethod, _typeDatabase, protocolContext, includeAsyncEffect: false);
 
+        // The key is type-coarse and leaves the return type out, so among same-keyed statics the one
+        // spelling the requirement's own Swift types is the witness (an earlier `String` overload of a
+        // `String?` requirement is not); the caller's shadow check then sees the earlier sibling.
         foreach (var ancestor in GetEmittableAncestors(type))
         {
-            var match = ancestor.Methods.FirstOrDefault(m =>
+            var matches = ancestor.Methods.Where(m =>
                 !m.IsConstructor && m.MethodType == MethodType.Static && IsInterfacePublic(m) &&
-                ProtocolSignatureHelper.GetMethodSignatureKey(m, _typeDatabase, null, includeAsyncEffect: false) == protoKey);
-            if (match != null)
-                return match;
+                ProtocolSignatureHelper.GetMethodSignatureKey(m, _typeDatabase, null, includeAsyncEffect: false) == protoKey).ToList();
+            if (matches.Count > 0)
+                return matches.FirstOrDefault(m => HasSameSwiftTypes(m, protoMethod)) ?? matches[0];
         }
 
         return null;
@@ -1245,6 +1493,238 @@ public class ProtocolConformanceValidator
 
     private static string NormalizeTypeName(string typeName)
         => typeName.Replace(" ", "").Trim();
+
+    /// <summary>
+    /// True when the interface declares a nullable reference type (<c>string?</c>, <c>Foo?</c>) where
+    /// the conforming type's method returns the same type without the annotation, and that type is a
+    /// CLR reference type. C# accepts the non-nullable return as the implementation (the two are one
+    /// CLR type), so the mismatch is annotation-only. A value type is excluded: there <c>int?</c> is
+    /// <c>Nullable&lt;int&gt;</c>, a different type from <c>int</c>.
+    /// </summary>
+    /// <remarks>
+    /// Sound only where Swift itself takes the non-optional method as the witness, which is a method
+    /// result in an <c>@objc</c> protocol (accepted with a warning). A pure-Swift protocol requires
+    /// the witness's optionality to match, for methods, properties and subscripts alike, so there a
+    /// same-named non-optional method is an overload and the requirement is witnessed by something
+    /// else — typically a protocol-extension default. Accepting the widening there would bind the
+    /// overload to the interface member and run a function Swift never dispatches to.
+    /// </remarks>
+    private bool IsNullableReferenceWidening(string? interfaceType, string? implType, TypeSpec? witnessSwiftType, string? conformingTypeName)
+    {
+        if (!IsOptionalityOnlyMismatch(interfaceType, implType, conformingTypeName) || witnessSwiftType == null)
+            return false;
+        // The witness's own Swift type decides reference-ness: it is the type the C# member returns.
+        if (witnessSwiftType is NamedTypeSpec { Name: "Swift.Optional" })
+            return false;
+        return ProtocolSignatureHelper.IsReferenceLikeForOverloadIdentity(witnessSwiftType, _typeDatabase, genericParamNamesInScope: null);
+    }
+
+    /// <summary>
+    /// True when <paramref name="interfaceType"/> is <paramref name="implType"/> with a trailing <c>?</c>,
+    /// directly or as the result of an async member (<c>Task&lt;string?&gt;</c> against <c>Task&lt;string&gt;</c>).
+    /// </summary>
+    private bool IsOptionalityOnlyMismatch(string? interfaceType, string? implType, string? conformingTypeName)
+    {
+        if (interfaceType == null || implType == null)
+            return false;
+        if (TryGetTaskResult(interfaceType, out var interfaceResult) && TryGetTaskResult(implType, out var implResult))
+            return IsOptionalityOnlyMismatch(interfaceResult, implResult, conformingTypeName);
+        var normalizedInterface = NormalizeTypeName(interfaceType);
+        return normalizedInterface.EndsWith('?')
+            && AreTypesCompatible(normalizedInterface.Substring(0, normalizedInterface.Length - 1), implType, conformingTypeName);
+    }
+
+    private static bool TryGetTaskResult(string type, out string result)
+    {
+        result = string.Empty;
+        var normalized = NormalizeTypeName(type);
+        foreach (var prefix in new[] { "global::System.Threading.Tasks.Task<", "System.Threading.Tasks.Task<", "Task<" })
+        {
+            if (normalized.StartsWith(prefix, StringComparison.Ordinal) && normalized.EndsWith('>'))
+            {
+                result = normalized.Substring(prefix.Length, normalized.Length - prefix.Length - 1);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// The gap text for a same-named method whose return type does not match the requirement's. When
+    /// the two differ only by optionality the method is not the requirement's witness at all (a
+    /// pure-Swift witness must match the requirement's optionality), and the text says so: keeping
+    /// the conformance would bind that overload to the interface member under the same C# signature.
+    /// </summary>
+    private string DescribeReturnMismatch(string? interfaceReturnType, string? concreteReturnType, MethodDecl concreteMethod, string? conformingTypeName)
+    {
+        var mismatch = $"return type mismatch: the interface declares '{interfaceReturnType}', the conforming type emits '{concreteReturnType}'";
+        if (!IsOptionalityOnlyMismatch(interfaceReturnType, concreteReturnType, conformingTypeName))
+            return mismatch;
+        return mismatch + $" — the type's '{concreteMethod.Name}' returns a non-optional value, so in Swift it is an "
+            + "overload rather than the requirement's witness (Swift dispatches the requirement elsewhere, typically to a "
+            + "protocol-extension default), and declaring the interface would bind that overload to the interface member";
+    }
+
+    /// <summary>
+    /// The C# name <c>ProtocolHandler.EmitInterfaceMethod</c> gives <paramref name="protoMethod"/>:
+    /// the protocol's disambiguated name input, shaped against the interface's own emitted property
+    /// names (the precomputed set, or the protocol's declared properties when it is absent — the same
+    /// fallback the interface emitter uses).
+    /// </summary>
+    private string GetInterfaceMethodName(MethodDecl protoMethod, ProtocolDecl protocolDecl, string qualifiedName)
+    {
+        IReadOnlySet<string> interfacePropertyNames = _emissionContext?.GetInterfacePropertyNames(qualifiedName)
+            ?? new HashSet<string>(protocolDecl.Properties.Select(p => NameProvider.GetPropertyName(p)));
+        var protoReturnTypeSpec = protoMethod.CSSignature.FirstOrDefault()?.SwiftTypeSpec;
+        return NameProvider.GetPublicMethodName(
+            ProtocolMethodDisambiguator.EffectiveNameInput(protoMethod, protocolDecl, _typeDatabase), protoMethod.IsAsync,
+            hasReturnValue: protoReturnTypeSpec != null && !protoReturnTypeSpec.IsEmptyTuple,
+            propertyNames: interfacePropertyNames,
+            isSelfReturning: MethodEnvironment.IsSelfReturningMethod(protoMethod),
+            parameterCount: protoMethod.CSSignature.Skip(1).Count(a => !DefaultParameterOverloadEmitter.IsDebugParameter(a) && !a.SwiftTypeSpec.IsEmptyTuple),
+            isMutating: protoMethod.IsMutating);
+    }
+
+    /// <summary>
+    /// Builds the explicit interface implementation that lets <paramref name="witness"/>, emitted under
+    /// <paramref name="witnessEmittedName"/>, implement <paramref name="requirement"/> under the
+    /// interface's <paramref name="interfaceMethodName"/>. Declines — leaving the requirement to the
+    /// interface's default member or the conformance to drop — whenever the bridge could not be
+    /// written exactly:
+    /// <list type="bullet">
+    /// <item><description>the method is not the requirement's own Swift witness (a different base
+    /// name or argument labels, or a match found only by the underscore/Self heuristic), so
+    /// forwarding to it could run a different function from the one Swift dispatches to;</description></item>
+    /// <item><description>the interface is generic (Self or associated-type requirements) or the
+    /// signature names a type parameter, which an explicit implementation would have to restate
+    /// through the conformance's bindings;</description></item>
+    /// <item><description>an interface type does not project through the type-projection factory
+    /// (the interface then spells it through a fallback this does not reproduce) or projects to
+    /// <c>AnyType</c>.</description></item>
+    /// </list>
+    /// A synchronous witness for an async requirement is bridged even when a protocol extension
+    /// also provides an async default: Swift takes the conforming type's own method as the witness
+    /// over the extension's.
+    /// </summary>
+    private bool TryBuildRequirementBridge(
+        MethodDecl requirement, MethodDecl witness, TypeDecl conformingType, ProtocolDecl protocolDecl,
+        string interfaceMethodName, string interfaceReturnType, string witnessEmittedName,
+        bool witnessIsSyncForAsync, out RequirementBridge bridge)
+    {
+        bridge = default!;
+
+        // A Swift witness carries the requirement's full name — every argument label in its position —
+        // and its parameters' inout-ness. The lookup's key is label-blind and keeps a lone same-keyed
+        // method even when either differs, and that method is an overload: the requirement is
+        // witnessed elsewhere (an extension default).
+        if (!string.Equals(ProtocolExtensionEmitter.AbiLabelKey(requirement), ProtocolExtensionEmitter.AbiLabelKey(witness), StringComparison.Ordinal)
+            || !requirement.CSSignature.Skip(1).Select(a => a.IsInOut).SequenceEqual(witness.CSSignature.Skip(1).Select(a => a.IsInOut)))
+            return false;
+        var requirementKey = ProtocolSignatureHelper.GetMethodSignatureKey(requirement, _typeDatabase, protocolDecl, includeAsyncEffect: false);
+        var witnessKey = ProtocolSignatureHelper.GetMethodSignatureKey(witness, _typeDatabase, null, includeAsyncEffect: false);
+        if (!string.Equals(requirementKey, witnessKey, StringComparison.Ordinal))
+            return false;
+
+        if (protocolDecl.HasSelfRequirement || protocolDecl.AssociatedTypes.Count > 0)
+            return false;
+        if (protocolDecl.SwiftTypeName is null
+            || !_typeDatabase.TryGetTypeRecord(protocolDecl.SwiftTypeName, out var protocolRecord)
+            || protocolRecord.Kind != TypeRecordKind.Protocol)
+            return false;
+
+        var visibleSignature = requirement.CSSignature.Skip(1)
+            .Where(a => !DefaultParameterOverloadEmitter.IsDebugParameter(a) && !a.SwiftTypeSpec.IsEmptyTuple)
+            .ToList();
+        var returnSpec = requirement.CSSignature.FirstOrDefault()?.SwiftTypeSpec;
+        if ((returnSpec != null && NamesTypeParameter(returnSpec)) || visibleSignature.Any(a => NamesTypeParameter(a.SwiftTypeSpec)))
+            return false;
+
+        var currentModuleName = protocolDecl.ModuleDecl?.Name;
+        var parameters = new List<RequirementBridgeParameter>(visibleSignature.Count);
+        foreach (var arg in visibleSignature)
+        {
+            if (!TryProjectInterfaceType(arg.SwiftTypeSpec, isParameter: true, currentModuleName, out var parameterType))
+                return false;
+            parameters.Add(new RequirementBridgeParameter(parameterType, arg.IsInOut));
+        }
+
+        // The return type as the interface spells it, re-projected with the interface emitter's module
+        // context; it must agree with the type the validator compared, or the bridge would restate a
+        // different signature from the one it was checked against.
+        string resultType = "void";
+        if (returnSpec != null && !returnSpec.IsEmptyTuple)
+        {
+            if (!TryProjectInterfaceType(returnSpec, isParameter: false, currentModuleName, out resultType))
+                return false;
+        }
+        var declaredReturnType = requirement.IsAsync
+            ? (resultType == "void" ? "Task" : $"Task<{resultType}>")
+            : resultType;
+        if (NormalizeTypeName(declaredReturnType) != NormalizeTypeName(interfaceReturnType))
+            return false;
+
+        // An inherited witness is called through its declaring class: a member of the conforming type
+        // (or a class between the two) emitted under the same C# name and signature hides it from
+        // `this.`, and would take the call. A declaring class that is generic, or nested in a generic
+        // type, has no closed name to cast to, so its witness is not bridged.
+        string? witnessReceiver = null;
+        if (witness.ParentDecl is TypeDecl witnessOwner && !ReferenceEquals(witnessOwner, conformingType))
+        {
+            if (witnessOwner is not ClassDecl { GenericParameters.Count: 0 } ownerClass
+                || HasGenericEnclosingType(ownerClass)
+                || ownerClass.SwiftTypeName is null
+                || !_typeDatabase.TryGetTypeRecord(ownerClass.SwiftTypeName, out var ownerRecord))
+                return false;
+            witnessReceiver = $"global::{ownerRecord.CSharpTypeName.FullyQualifiedName}";
+        }
+
+        bridge = new RequirementBridge(
+            InterfaceTypeName: $"global::{protocolRecord.CSharpTypeName.FullyQualifiedName}",
+            InterfaceMethodName: interfaceMethodName,
+            ResultType: resultType,
+            IsAsync: requirement.IsAsync,
+            WitnessIsSynchronous: witnessIsSyncForAsync,
+            Parameters: parameters,
+            WitnessMethodName: witnessEmittedName)
+        {
+            Witness = witness,
+            WitnessReceiver = witnessReceiver,
+        };
+        return true;
+    }
+
+    /// <summary>
+    /// Projects an interface member type exactly as <c>ProtocolHandler</c>'s factory-first path does for
+    /// a non-generic interface. False when the factory declines or yields <c>AnyType</c>.
+    /// </summary>
+    private bool TryProjectInterfaceType(TypeSpec typeSpec, bool isParameter, string? currentModuleName, out string csharpType)
+    {
+        csharpType = string.Empty;
+        if (typeSpec is AssociatedTypeReferenceSpec)
+            return false;
+        var projection = new TypeProjectionFactory().Project(typeSpec, new ProjectionContext
+        {
+            TypeDatabase = _typeDatabase,
+            IsParameter = isParameter,
+            GenericContext = GenericContext.Empty,
+            CurrentModuleName = currentModuleName,
+        });
+        if (projection == null || projection.PublicType.Contains("AnyType", StringComparison.Ordinal))
+            return false;
+        csharpType = projection.PublicType;
+        return true;
+    }
+
+    /// <summary>True when <paramref name="spec"/> names a generic type parameter (Self included) or an associated type anywhere inside it.</summary>
+    private static bool NamesTypeParameter(TypeSpec spec) => spec switch
+    {
+        AssociatedTypeReferenceSpec => true,
+        NamedTypeSpec named => TypeSpecHelpers.IsGenericTypeParameter(named.Name)
+            || named.GenericParameters.Any(NamesTypeParameter),
+        TupleTypeSpec tuple => tuple.Elements.Any(NamesTypeParameter),
+        ClosureTypeSpec closure => closure.EachArgument().Any(NamesTypeParameter) || NamesTypeParameter(closure.ReturnType),
+        _ => false,
+    };
 
     /// <summary>
     /// Validates that the projected parameter types in the interface method match
@@ -1371,6 +1851,49 @@ public class ProtocolConformanceValidator
         return result.IsSkipped;
     }
 }
+
+/// <summary>
+/// An explicit interface implementation that lets a conforming type satisfy a protocol method
+/// requirement whose Swift witness it emits under a different public C# name: the interface member is
+/// implemented under the interface's name and forwards to the type's public method. Produced by
+/// <see cref="ProtocolConformanceValidator.GetRequirementBridges"/> and written by
+/// <see cref="RequirementBridgeEmitter"/>.
+/// </summary>
+/// <param name="InterfaceTypeName">The declaring interface, <c>global::</c>-qualified.</param>
+/// <param name="InterfaceMethodName">The member name the interface declares.</param>
+/// <param name="ResultType">The requirement's result type before any Task wrapping (<c>void</c> for none).</param>
+/// <param name="IsAsync">The requirement is async: the member returns a Task and takes a trailing CancellationToken.</param>
+/// <param name="WitnessIsSynchronous">The witness is a synchronous method standing in for the async requirement.</param>
+/// <param name="Parameters">The interface member's parameters, in order, excluding the CancellationToken.</param>
+/// <param name="WitnessMethodName">The conforming type's public method the bridge calls.</param>
+public sealed record RequirementBridge(
+    string InterfaceTypeName,
+    string InterfaceMethodName,
+    string ResultType,
+    bool IsAsync,
+    bool WitnessIsSynchronous,
+    IReadOnlyList<RequirementBridgeParameter> Parameters,
+    string WitnessMethodName)
+{
+    /// <summary>The Swift method the bridge forwards to (null for a bridge built outside the validator).</summary>
+    public MethodDecl? Witness { get; init; }
+
+    /// <summary>
+    /// For an inherited witness, the declaring class (<c>global::</c>-qualified) the call is made
+    /// through; null to call it on <c>this</c>.
+    /// </summary>
+    public string? WitnessReceiver { get; init; }
+
+    /// <summary>
+    /// The C# member identity the bridge implements, CancellationToken included; two bridges with the
+    /// same key are one member.
+    /// </summary>
+    public string MemberKey =>
+        $"{InterfaceTypeName}.{InterfaceMethodName}({string.Join(",", Parameters.Select(p => (p.IsRef ? "ref " : "") + p.Type).Concat(IsAsync ? new[] { "global::System.Threading.CancellationToken" } : Array.Empty<string>()))})";
+}
+
+/// <summary>One parameter of a <see cref="RequirementBridge"/>: its C# type and whether it is passed by <c>ref</c> (Swift <c>inout</c>).</summary>
+public readonly record struct RequirementBridgeParameter(string Type, bool IsRef);
 
 /// <summary>
 /// The single protocol requirement that blocked a conformance, as reported by
