@@ -47,10 +47,9 @@ public class ProtocolExtensionStructConformerTests
         // Must NOT use Unmanaged (class-only ABI)
         Assert.DoesNotContain("Unmanaged", wrapperLines);
 
-        Assert.Contains("var instance =", wrapperLines);
-        Assert.DoesNotContain("let instance =", wrapperLines);
-
-        Assert.DoesNotContain(".pointee = instance", wrapperLines);
+        // A non-mutating member reads a copy of the caller's value and writes nothing back.
+        Assert.Contains("let __sbwSelf = self_.assumingMemoryBound(to: TestModule.MyStruct.self).pointee", wrapperLines);
+        Assert.DoesNotContain(".pointee =", wrapperLines);
     }
 
     // ─── Frozen struct conformer: method NOT injected ─────────────────
@@ -84,7 +83,7 @@ public class ProtocolExtensionStructConformerTests
         var wrapperLines = string.Join("\n", ctx.ProtocolExtSwiftWrapperLines);
         // The managed caller passes the result buffer; the wrapper initializes it and allocates
         // nothing of its own (a heap buffer returned in the result register was never read).
-        Assert.Contains("__sbwResultPtr.initializeMemory(as: TestModule.MyStruct.self, repeating: result, count: 1)", wrapperLines);
+        Assert.Contains("resultPtr.initializeMemory(as: TestModule.MyStruct.self", wrapperLines);
         Assert.DoesNotContain("UnsafeMutableRawPointer.allocate", wrapperLines);
         Assert.DoesNotContain("return buf", wrapperLines);
         Assert.DoesNotContain("Unmanaged.passRetained", wrapperLines);
@@ -112,7 +111,7 @@ public class ProtocolExtensionStructConformerTests
         var signature = ctx.ProtocolExtSwiftWrapperLines.Single(l => l.Contains("func ") && l.Contains("self_"));
 
         // The order the managed side passes (CdeclSignatureContract): result pointer, self, arguments.
-        var resultIdx = signature.IndexOf("__sbwResultPtr", System.StringComparison.Ordinal);
+        var resultIdx = signature.IndexOf("resultPtr", System.StringComparison.Ordinal);
         var selfIdx = signature.IndexOf("self_", System.StringComparison.Ordinal);
         var argIdx = signature.IndexOf("Swift.Int32", System.StringComparison.Ordinal);
         Assert.True(resultIdx >= 0, signature);
@@ -155,7 +154,7 @@ public class ProtocolExtensionStructConformerTests
     {
         var (moduleDecl, structDecl, typeDatabase) = CreateStructSetup("TestModule", "MyStruct", "TestProtocol", frozen: false);
         var extMethods = CreateExtensionMethodDict("TestModule.TestProtocol",
-            CreateSelfReturningExtMethod("scaled", "public func scaled(__sbwResultPtr: Swift.Int32) -> Self"));
+            CreateSelfReturningExtMethod("scaled", "public func scaled(resultPtr: Swift.Int32) -> Self"));
 
         var ctx = new ModuleEmissionContext();
         ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
@@ -164,10 +163,10 @@ public class ProtocolExtensionStructConformerTests
         var signature = ctx.ProtocolExtSwiftWrapperLines.Single(l => l.Contains("func ") && l.Contains("self_"));
         // One binding for the result pointer; the argument gets a name of its own and the call
         // keeps the argument label.
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(signature, @"\b__sbwResultPtr\s*:"));
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(signature, @"\bresultPtr\s*:"));
         var wrapperLines = string.Join("\n", ctx.ProtocolExtSwiftWrapperLines);
-        Assert.Contains("instance.scaled(__sbwResultPtr: ", wrapperLines);
-        Assert.DoesNotContain("instance.scaled(__sbwResultPtr: __sbwResultPtr)", wrapperLines);
+        Assert.Contains(".scaled(resultPtr: ", wrapperLines);
+        Assert.DoesNotContain(".scaled(resultPtr: resultPtr)", wrapperLines);
     }
 
     // ─── Generic struct conformer ─────────────────────────────────────
@@ -216,9 +215,7 @@ public class ProtocolExtensionStructConformerTests
     [Fact]
     public void MixedConformers_BothClassAndStruct_BothInjected()
     {
-        var typeDatabase = new TypeDatabase();
-        var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");
-        typeDatabase.AddModuleDatabase(swiftModule);
+        var typeDatabase = ProtocolExtensionTestHelpers.CreateStdlibTypeDatabase();
 
         var testModule = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
         testModule.RegisterType(
@@ -294,7 +291,7 @@ public class ProtocolExtensionStructConformerTests
 
         Assert.Single(conformingType.Methods);
         var wrapperLines = string.Join("\n", ctx.ProtocolExtSwiftWrapperLines);
-        Assert.Contains("Swift.Unmanaged.passRetained(result as Swift.AnyObject).toOpaque()", wrapperLines);
+        Assert.Contains("Swift.Unmanaged.passRetained((__sbwSelf.chain() as TestModule.MyClass) as Swift.AnyObject).toOpaque()", wrapperLines);
         Assert.DoesNotContain("UnsafeMutableRawPointer.allocate", wrapperLines);
     }
 
@@ -312,8 +309,8 @@ public class ProtocolExtensionStructConformerTests
 
         Assert.Single(structDecl.Methods);
         var wrapperLines = string.Join("\n", ctx.ProtocolExtSwiftWrapperLines);
-        // Must write back mutated value to the original pointer
-        Assert.Contains("self_.assumingMemoryBound(to: TestModule.MyStruct.self).pointee = instance", wrapperLines);
+        // The mutation runs in place on the caller's buffer, so the caller sees it.
+        Assert.Contains("self_.assumingMemoryBound(to: TestModule.MyStruct.self).pointee.mutate()", wrapperLines);
     }
 
     [Fact]
@@ -328,11 +325,12 @@ public class ProtocolExtensionStructConformerTests
 
         Assert.Single(structDecl.Methods);
         var wrapperLines = ctx.ProtocolExtSwiftWrapperLines.ToList();
-        var writeBackIdx = wrapperLines.FindIndex(l => l.Contains(".pointee = instance"));
-        var resultWriteIdx = wrapperLines.FindIndex(l => l.Contains("__sbwResultPtr.initializeMemory"));
-        Assert.True(writeBackIdx >= 0, "Write-back line must exist");
+        // The mutation runs in place on the caller's buffer, before the result is written.
+        var inPlaceCallIdx = wrapperLines.FindIndex(l => l.Contains(".pointee.mutateAndReturn()"));
+        var resultWriteIdx = wrapperLines.FindIndex(l => l.Contains("resultPtr.initializeMemory"));
+        Assert.True(inPlaceCallIdx >= 0, "The call must run on the caller's buffer");
         Assert.True(resultWriteIdx >= 0, "Result buffer write must exist");
-        Assert.True(writeBackIdx < resultWriteIdx, "Write-back must precede the result write");
+        Assert.True(inPlaceCallIdx < resultWriteIdx, "The mutation must precede the result write");
     }
 
     [Fact]
@@ -369,9 +367,7 @@ public class ProtocolExtensionStructConformerTests
     public void NonFrozenStruct_MutatingClassReturn_EmitsWriteBack()
     {
         // Class return hits the `returnIsClass` branch — write-back must still happen
-        var typeDatabase = new TypeDatabase();
-        var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");
-        typeDatabase.AddModuleDatabase(swiftModule);
+        var typeDatabase = ProtocolExtensionTestHelpers.CreateStdlibTypeDatabase();
 
         var testModule = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
         testModule.RegisterType(
@@ -419,9 +415,9 @@ public class ProtocolExtensionStructConformerTests
         ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
 
         var wrapperLines = string.Join("\n", ctx.ProtocolExtSwiftWrapperLines);
-        // Class return on mutating struct method — write-back must still happen
-        // (class returns use Unmanaged.passRetained, but self is still mutated)
-        Assert.Contains(".pointee = instance", wrapperLines);
+        // Class return on mutating struct method — the mutation still lands on the caller's
+        // buffer (class returns use Unmanaged.passRetained, but self is still mutated)
+        Assert.Contains(".pointee.pop()", wrapperLines);
         Assert.Contains("Unmanaged.passRetained", wrapperLines);
     }
 
@@ -435,9 +431,7 @@ public class ProtocolExtensionStructConformerTests
     private static (ModuleDecl moduleDecl, StructDecl structDecl, TypeDatabase typeDatabase)
         CreateStructSetup(string moduleName, string structName, string protocolName, bool frozen)
     {
-        var typeDatabase = new TypeDatabase();
-        var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");
-        typeDatabase.AddModuleDatabase(swiftModule);
+        var typeDatabase = ProtocolExtensionTestHelpers.CreateStdlibTypeDatabase();
 
         var testModule = new ModuleTypeDatabase(moduleName, $"/tmp/{moduleName}.dylib");
         testModule.RegisterType(
@@ -475,9 +469,7 @@ public class ProtocolExtensionStructConformerTests
     private static (ModuleDecl moduleDecl, StructDecl structDecl, TypeDatabase typeDatabase)
         CreateGenericStructSetup(string moduleName, string structName, string protocolName)
     {
-        var typeDatabase = new TypeDatabase();
-        var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");
-        typeDatabase.AddModuleDatabase(swiftModule);
+        var typeDatabase = ProtocolExtensionTestHelpers.CreateStdlibTypeDatabase();
 
         var testModule = new ModuleTypeDatabase(moduleName, $"/tmp/{moduleName}.dylib");
         testModule.RegisterType(
@@ -522,9 +514,7 @@ public class ProtocolExtensionStructConformerTests
     private static (ModuleDecl moduleDecl, ClassDecl conformingType, TypeDatabase typeDatabase)
         CreateClassSetup(string moduleName, string className, string protocolName)
     {
-        var typeDatabase = new TypeDatabase();
-        var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");
-        typeDatabase.AddModuleDatabase(swiftModule);
+        var typeDatabase = ProtocolExtensionTestHelpers.CreateStdlibTypeDatabase();
 
         var testModule = new ModuleTypeDatabase(moduleName, $"/tmp/{moduleName}.dylib");
         testModule.RegisterType(

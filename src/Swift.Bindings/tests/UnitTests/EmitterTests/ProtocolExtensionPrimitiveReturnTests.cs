@@ -35,7 +35,8 @@ public class ProtocolExtensionPrimitiveReturnTests
         var wrapper = string.Join("\n", context.ProtocolExtSwiftWrapperLines);
         Assert.DoesNotContain("-> Swift.UnsafeMutableRawPointer", wrapper);
         Assert.DoesNotContain("Unmanaged.passRetained", wrapper);
-        Assert.Contains($"-> {swiftType}", wrapper);
-        Assert.Contains($"return instance.{name}()", wrapper);
+        // The primitive comes back in the return register, read from the call the wrapper makes.
+        Assert.Contains($".{name}() as {swiftType})", wrapper);
+        Assert.Contains("return (", wrapper);
     }
 }

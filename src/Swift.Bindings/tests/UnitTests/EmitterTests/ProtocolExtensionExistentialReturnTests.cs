@@ -131,7 +131,10 @@ public class ProtocolExtensionExistentialReturnTests
         var ctx = new ModuleEmissionContext();
         ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
 
-        Assert.Empty(conformingType.Methods);
+        // Bound as an ordinary method's struct result: written into the caller's buffer.
+        Assert.Single(conformingType.Methods);
+        Assert.Contains("resultPtr.initializeMemory(as: TestModule.MyStruct.self",
+            string.Join("\n", ctx.ProtocolExtSwiftWrapperLines));
     }
 
     // ─── Zero-protocol Any return allowed ────────────────────────────

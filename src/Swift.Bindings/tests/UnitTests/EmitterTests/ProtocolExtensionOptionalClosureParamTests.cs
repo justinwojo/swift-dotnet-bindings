@@ -11,28 +11,26 @@ using static BindingsGeneration.Tests.ProtocolExtensionTestHelpers;
 namespace BindingsGeneration.Tests;
 
 /// <summary>
-/// An <c>Optional</c> closure parameter on a protocol-extension default implementation has no
-/// carrier on this path, so the member must not be injected onto the conforming type.
+/// An <c>Optional</c> closure parameter on a protocol-extension default implementation crosses as
+/// the two C ABI words a closure occupies everywhere — a function pointer and a context — on both
+/// sides of the wrapper.
 ///
-/// A closure occupies TWO C ABI words wherever it crosses the boundary — a function pointer and a
-/// context — and the C# P/Invoke synthesized for an extension member renders exactly that (a
-/// by-value two-word <c>SwiftClosureData</c>), because the P/Invoke's closure classifier looks
-/// through <c>Optional</c>. This emitter's parameter renderer does not: it has a closure arm only
-/// for a BARE closure (which is handed to the separate protocol-extension closure bridge), so an
-/// <c>Optional</c> closure fell through to the ordinary one-word <c>UnsafeRawPointer</c> +
-/// <c>assumingMemoryBound(to: Optional&lt;…&gt;)</c> treatment. Both sides compiled; at runtime the
-/// argument after the callback — and the receiver behind it — shifted by a register, and the Swift
-/// body dereferenced a function pointer as if it were memory.
+/// The C# P/Invoke synthesized for an extension member renders an optional closure as that two-word
+/// pair, because its closure classifier looks through <c>Optional</c>. The wrapper once rendered it
+/// as a one-word <c>UnsafeRawPointer</c> read as <c>Optional&lt;…&gt;</c>, so the argument after the
+/// callback, and the receiver behind it, shifted by a register; the member was refused for that
+/// reason. It now rides the ordinary method wrapper, whose closure lowering is the same two-word
+/// pair, so the words line up and the member binds.
 ///
-/// The positive controls below keep the gate narrow: it rejects an Optional whose payload is a
-/// closure, not Optionals in general and not closures in general.
+/// The positive controls below keep the shapes around it bound: an Optional whose payload is not a
+/// closure, and a bare closure on its own bridge.
 /// </summary>
 public class ProtocolExtensionOptionalClosureParamTests
 {
     private static readonly ILogger Logger = NullLogger.Instance;
 
     [Fact]
-    public void OptionalClosureParam_RefusesManagedMemberAndSwiftWrapper()
+    public void OptionalClosureParam_CrossesAsTwoWordsBeforeTheNextArgument()
     {
         var (moduleDecl, conformingType, typeDatabase) = CreateSetup("TestModule", "MyClass", "TestProtocol");
         var extMethods = CreateExtensionMethodDict("TestModule.TestProtocol",
@@ -42,8 +40,15 @@ public class ProtocolExtensionOptionalClosureParamTests
         var ctx = new ModuleEmissionContext();
         ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
 
-        Assert.Empty(conformingType.Methods);
-        Assert.DoesNotContain("notify", string.Join("\n", ctx.ProtocolExtSwiftWrapperLines));
+        var method = Assert.Single(conformingType.Methods);
+        Assert.True(method.HasClosureParams);
+        var signature = Assert.Single(ctx.ProtocolExtSwiftWrapperLines, l => l.Contains("func SBW_") && l.Contains("self_"));
+        var funcPtr = signature.IndexOf("FuncPtr: Swift.UnsafeMutableRawPointer?", System.StringComparison.Ordinal);
+        var context = signature.IndexOf("Context: Swift.UnsafeMutableRawPointer?", System.StringComparison.Ordinal);
+        var trailing = signature.IndexOf("Swift.Int32", System.StringComparison.Ordinal);
+        Assert.True(funcPtr >= 0 && funcPtr < context && context < trailing, signature);
+        // Never the one-word read of the closure's storage.
+        Assert.DoesNotContain("assumingMemoryBound(to: Swift.Optional<(", string.Join("\n", ctx.ProtocolExtSwiftWrapperLines));
     }
 
     [Fact]

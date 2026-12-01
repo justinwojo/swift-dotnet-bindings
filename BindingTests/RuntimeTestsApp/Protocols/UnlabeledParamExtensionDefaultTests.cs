@@ -63,27 +63,44 @@ public class UnlabeledParamExtensionDefaultTests : TestBase
             "ExplicitStage apply via Swift existential");
     }
 
-    // ─── The recovered requirement's interface body is honest about what it can't do. ───
+    // ─── A default-relying conformer carries Swift's extension default as a member of its own, so
+    //     the interface call reaches Swift rather than the interface's default body. ───
 
-    public void TestDefaultRelyingConformerReportsUnsupportedOnInterfaceDefault()
+    public void TestDefaultRelyingConformerRunsSwiftsExtensionDefault()
     {
-        using var stage = SwiftBindingsTestLib.Functions.MakeDoublingStage();
         using var outcome = new StageOutcome(10);
         using var context = new StageContext(3);
 
-        IFrameStage asInterface = stage;
-        // DoublingStage has no C# member for the defaulted requirement, so the call lands on the
-        // interface default body. That body must say so plainly rather than mis-dispatching —
-        // Swift's own default is reachable on the concrete type, not through this slot.
-        var threw = false;
-        try
-        {
-            using var _ = asInterface.Apply(outcome, context);
-        }
-        catch (NotSupportedException)
-        {
-            threw = true;
-        }
-        AssertTrue(threw, "DoublingStage interface default throws NotSupportedException");
+        using var doubling = SwiftBindingsTestLib.Functions.MakeDoublingStage();
+        IFrameStage asInterface = doubling;
+        using (var applied = asInterface.Apply(outcome, context))
+            AssertEqual(60, applied.Width, "DoublingStage: Swift's default, apply(10) * 3, via IFrameStage");
+        AssertEqual(23, asInterface.Measure(outcome, context), "DoublingStage: Swift's default, apply(10) + 3, via IFrameStage");
+
+        using var offset = SwiftBindingsTestLib.Functions.MakeOffsetStage(5);
+        using (var applied = offset.Apply(outcome, context))
+            AssertEqual(45, applied.Width, "OffsetStage: Swift's default, apply(10) * 3, on the concrete type");
+        AssertEqual(18, offset.Measure(outcome, context), "OffsetStage: Swift's default, apply(10) + 3, on the concrete type");
+    }
+
+    // ─── A conformer with no member for the defaulted requirement lands on the interface default
+    //     body, which says so plainly rather than mis-dispatching. ───
+
+    private sealed class ManagedStage : IFrameStage
+    {
+        public string StageIdentifier => "managed";
+        public int Apply(int value) => value;
+    }
+
+    public void TestConformerWithoutTheMemberReportsUnsupportedOnInterfaceDefault()
+    {
+        using var outcome = new StageOutcome(10);
+        using var context = new StageContext(3);
+        IFrameStage asInterface = new ManagedStage();
+
+        AssertThrows<NotSupportedException>(() => asInterface.Apply(outcome, context),
+            "the interface default of Apply(StageOutcome, StageContext) throws NotSupportedException");
+        AssertThrows<NotSupportedException>(() => asInterface.Measure(outcome, context),
+            "the interface default of Measure throws NotSupportedException");
     }
 }

@@ -101,8 +101,9 @@ public class ProtocolExtensionThrowingTests
         Assert.True(conformingType.Methods[0].Throws, "MethodDecl.Throws should be true");
 
         var wrapperLines = string.Join("\n", ctx.ProtocolExtSwiftWrapperLines);
-        Assert.Contains(" throws {", wrapperLines);
-        Assert.Contains("try instance.save()", wrapperLines);
+        // The error reaches the managed side through the wrapper's error slot.
+        Assert.Contains("_ errorOut: Swift.UnsafeMutablePointer<Swift.UnsafeMutableRawPointer?>", wrapperLines);
+        Assert.Contains("try __sbwSelf.save()", wrapperLines);
     }
 
     // ─── Throwing method with return value ─────────────────────────────
@@ -121,8 +122,8 @@ public class ProtocolExtensionThrowingTests
         Assert.True(conformingType.Methods[0].Throws);
 
         var wrapperLines = string.Join("\n", ctx.ProtocolExtSwiftWrapperLines);
-        Assert.Contains(" throws -> Swift.Int", wrapperLines);
-        Assert.Contains("return try instance.load()", wrapperLines);
+        Assert.Contains("_ errorOut: Swift.UnsafeMutablePointer<Swift.UnsafeMutableRawPointer?>) -> Swift.Int", wrapperLines);
+        Assert.Contains("return try (__sbwSelf.load() as Swift.Int)", wrapperLines);
     }
 
     // ─── Typed throws stays blocked ────────────────────────────────────
@@ -175,8 +176,8 @@ public class ProtocolExtensionThrowingTests
         Assert.True(conformingType.Methods[0].Throws);
 
         var wrapperLines = string.Join("\n", ctx.ProtocolExtSwiftWrapperLines);
-        Assert.Contains(" throws {", wrapperLines);
-        Assert.Contains("try instance.setTarget(", wrapperLines);
+        Assert.Contains("_ errorOut: Swift.UnsafeMutablePointer<Swift.UnsafeMutableRawPointer?>", wrapperLines);
+        Assert.Contains("try __sbwSelf.setTarget(", wrapperLines);
     }
 
     // ─── Throws + primitive param combo ────────────────────────────────

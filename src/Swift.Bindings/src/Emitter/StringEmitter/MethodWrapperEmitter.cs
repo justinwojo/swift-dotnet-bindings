@@ -83,6 +83,50 @@ public static class MethodWrapperEmitter
                 return WrapperEligibility.Reject("generic_parent_inout");
         }
 
+        var parameterVerdict = EvaluateParameterShapeEligibility(env);
+        if (!parameterVerdict.IsWrappable)
+            return parameterVerdict;
+
+        // 13. Not already using wrapper library (DebugParam, ArraySlice, etc. own the wrapper)
+        if (env.MethodDecl.UsesWrapperLibrary)
+            return WrapperEligibility.Reject("uses_wrapper_library");
+
+        // 14-15d. Type-signature checks (metatype, opaque, DynamicSelf, unsupported generics).
+        var typeSigReason = GetUnsupportedTypeSignatureReason(env);
+        if (typeSigReason != null)
+            return WrapperEligibility.Reject(typeSigReason);
+
+        // 17. Nested type returns — ALLOWED. @_cdecl wrapper return types use C-compatible types
+        //     (Int32 for simple enums, void+resultPtr for indirect results, UnsafeMutableRawPointer
+        //     for class pointers). The nested type only appears in the function BODY.
+
+        return WrapperEligibility.Wrappable;
+    }
+
+    /// <summary>
+    /// The signature half of <see cref="EvaluateWrapperEligibility"/>: whether the @_cdecl method
+    /// wrapper can carry this member's parameters and result, leaving aside who owns the member
+    /// (its parent, isolation, visibility, or a wrapper another route already claimed). A member
+    /// synthesized from a protocol extension asks this, so the shapes it is bound with are the
+    /// shapes an ordinary method of the conformer is bound with.
+    /// </summary>
+    internal static WrapperEligibility EvaluateSignatureEligibility(MethodEnvironment env)
+    {
+        var parameterVerdict = EvaluateParameterShapeEligibility(env);
+        if (!parameterVerdict.IsWrappable)
+            return parameterVerdict;
+        var typeSigReason = GetUnsupportedTypeSignatureReason(env);
+        return typeSigReason != null ? WrapperEligibility.Reject(typeSigReason) : WrapperEligibility.Wrappable;
+    }
+
+    /// <summary>
+    /// Guards 6 through 12 of <see cref="EvaluateWrapperEligibility"/>, in their order: the
+    /// parameter shapes the wrapper's argument lowering can and cannot carry.
+    /// </summary>
+    private static WrapperEligibility EvaluateParameterShapeEligibility(MethodEnvironment env)
+    {
+        var parentTypeDecl = env.ParentDecl as TypeDecl;
+
         // 6. Method-level generics (e.g., func pair<T,U>(...)) have no C-callable ABI of their
         // own, so they route through the opening wrapper when their constraint shape can be
         // reconstructed from type-argument metadata alone, and are refused otherwise.
@@ -157,19 +201,6 @@ public static class MethodWrapperEmitter
 
         // 12b. Non-primitive frozen struct parameters are now handled via UnsafeRawPointer
         // in @_cdecl wrappers — no longer a skip reason.
-
-        // 13. Not already using wrapper library (DebugParam, ArraySlice, etc. own the wrapper)
-        if (env.MethodDecl.UsesWrapperLibrary)
-            return WrapperEligibility.Reject("uses_wrapper_library");
-
-        // 14-15d. Type-signature checks (metatype, opaque, DynamicSelf, unsupported generics).
-        var typeSigReason = GetUnsupportedTypeSignatureReason(env);
-        if (typeSigReason != null)
-            return WrapperEligibility.Reject(typeSigReason);
-
-        // 17. Nested type returns — ALLOWED. @_cdecl wrapper return types use C-compatible types
-        //     (Int32 for simple enums, void+resultPtr for indirect results, UnsafeMutableRawPointer
-        //     for class pointers). The nested type only appears in the function BODY.
 
         return WrapperEligibility.Wrappable;
     }
@@ -356,22 +387,7 @@ public static class MethodWrapperEmitter
         bool consumesSelf = isNonCopyableParent && methodDecl.IsConsuming;
 
         // Determine return mapping
-        var returnTypeSpec = methodDecl.CSSignature.First().SwiftTypeSpec;
-        bool isVoidReturn = returnTypeSpec.IsEmptyTuple;
-        // LocalizedStringResource projects to a C# string and rides the SBW_Utf8Slice String return
-        // path; broaden locally rather than touching WitnessDispatchEmitter.IsStringType so the
-        // resilient type stays out of witness/protocol dispatch (where it remains gate-dropped).
-        bool isLsrReturn = !isVoidReturn && MarshallingHelpers.IsLocalizedStringResource(returnTypeSpec);
-        bool isString = !isVoidReturn &&
-            (WitnessDispatchEmitter.IsStringType(returnTypeSpec) || isLsrReturn);
-
-        var (returnMapping, needsResultPtr) = isVoidReturn
-            ? (new CdeclReturnMapping("Swift.Void", CdeclReturnKind.Direct), false)
-            : CdeclReturnMapping.Classify(returnTypeSpec, env.TypeDatabase);
-
-        // String returns always need result ptr (SBW_Utf8Slice)
-        if (isString)
-            needsResultPtr = true;
+        var (returnTypeSpec, isVoidReturn, isString, isLsrReturn, returnMapping, needsResultPtr) = ClassifyCdeclReturn(env);
 
         // Ensure SBW_Utf8Slice infrastructure is emitted for string returns
         if (isString)
@@ -439,98 +455,13 @@ public static class MethodWrapperEmitter
                     break;
 
                 case CdeclPhase.Arguments:
-                    var closureParamCount = keptArgs.Count(env.ClosureHandler.IsClosure);
-                    // Sibling bindings so each user param's reserved-collision escape also dodges its
-                    // siblings.
-                    var siblings = CdeclParamMapper.CollectSiblingBindingNames(keptArgs);
-                    for (int i = 0; i < keptArgs.Count; i++)
-                    {
-                        var arg = keptArgs[i];
-                        if (DefaultParameterOverloadEmitter.IsDebugParameter(arg))
-                            continue;
-                        // A Void (empty-tuple) parameter carries no bytes: it contributes no
-                        // @_cdecl ABI parameter and no reconstruction. But Swift still requires
-                        // the argument at the call site, so forward the unique Void value `()`
-                        // with its label — e.g. `buildPartialBlock(first: ())` — instead of
-                        // silently dropping it to `buildPartialBlock()`, which fails to compile.
-                        if (arg.SwiftTypeSpec.IsEmptyTuple)
-                        {
-                            var voidLabel = omitLabels ? "" : ClosureEmitter.GetSwiftArgLabelForCdecl(arg);
-                            callArgs.Add($"{voidLabel}()");
-                            continue;
-                        }
-
-                        // A C function pointer: one word with no context, declared with its own
-                        // @convention(c) type and handed to the member unchanged — no adapter.
-                        if (ClosureEmitter.IsConventionCPassThrough(arg, env.ClosureHandler, methodDecl.MangledName, closureParamCount))
-                        {
-                            var rawName = !string.IsNullOrEmpty(arg.PrivateName) ? arg.PrivateName : arg.Name;
-                            var bindingName = CdeclParamMapper.BuildSwiftBindingName(
-                                string.IsNullOrEmpty(rawName) || rawName == "_" ? $"arg{i}" : rawName, siblings);
-                            var (passParam, passArg) = ClosureEmitter.MapConventionCPassThrough(
-                                arg, bindingName,
-                                omitLabels ? "" : ClosureEmitter.GetSwiftArgLabelForCdecl(arg),
-                                methodDecl.ModuleDecl?.Name);
-                            swiftParams.Add(passParam);
-                            callArgs.Add(passArg);
-                            continue;
-                        }
-
-                        // Closure parameters: two @_cdecl params (funcPtr + context) + adapter code
-                        var closureTypeSpec = env.ClosureHandler.GetClosureTypeSpec(arg);
-                        if (closureTypeSpec != null &&
-                            env.ClosureHandler.IsSupportedClosure(closureTypeSpec) &&
-                            env.ClosureHandler.RequiresThunk(closureTypeSpec, env.EmissionSymbol, closureParamCount) &&
-                            !env.ClosureHandler.IsAsyncClosure(closureTypeSpec))
-                        {
-                            var csName = NameProvider.StripVerbatimPrefix(
-                                NameProvider.GetCSharpParameterName(arg));
-                            swiftParams.Add($"_ {csName}FuncPtr: Swift.UnsafeMutableRawPointer?");
-                            swiftParams.Add($"_ {csName}Context: Swift.UnsafeMutableRawPointer?");
-
-                            bool isOptional = env.ClosureHandler.IsOptionalClosure(arg.SwiftTypeSpec);
-                            bool isEscaping = WrapperValidation.IsEffectivelyEscaping(
-                                closureTypeSpec, arg.SwiftTypeSpec, env.ClosureHandler);
-                            if (isEscaping)
-                                ClosureContextHelperEmitter.EmitIfNeeded(swiftWriter, ctx);
-                            closureAdapterLines.AddRange(
-                                ClosureEmitter.GetSwiftClosureAdapterCode(
-                                    csName, closureTypeSpec, env.ClosureHandler, isOptional, isEscaping,
-                                    swiftWriter, ctx, methodDecl.ModuleDecl?.Name ?? "SwiftBindings"));
-
-                            var adapterName = $"_adapted_{csName}";
-                            var argLabel = omitLabels ? "" : ClosureEmitter.GetSwiftArgLabelForCdecl(arg);
-                            // A _dbw_ default-param shim (silgenTarget != null) redeclares an
-                            // autoclosure parameter as an explicit `@escaping () -> T` and invokes it
-                            // in its own body, so it takes the closure itself.
-                            callArgs.Add($"{argLabel}{SwiftClosureArgument.Render(adapterName, closureTypeSpec, calleeTakesAFunction: silgenTarget != null)}");
-                            continue;
-                        }
-
-                        var label = !string.IsNullOrEmpty(arg.PrivateName) ? arg.PrivateName : arg.Name;
-                        if (label == "_")
-                            label = $"arg{i}";
-
-                        // Inout parameters: use UnsafeMutableRawPointer with write-back semantics.
-                        // The wrapper creates a var binding, passes &ref, and writes back after the call.
-                        if (arg.IsInOut)
-                        {
-                            var (cdeclParam, reconstruction, callArg, writeBack) =
-                                CdeclParamMapper.MapInout(arg, label, env, omitLabels, reservedSiblings: siblings);
-                            swiftParams.Add(cdeclParam);
-                            reconstructionLines.Add(reconstruction);
-                            callArgs.Add(callArg);
-                            writeBackLines.Add(writeBack);
-                        }
-                        else
-                        {
-                            var (cdeclParam, reconstruction, callArg) = CdeclParamMapper.Map(arg, label, env, omitLabels, reservedSiblings: siblings);
-                            swiftParams.Add(cdeclParam);
-                            if (reconstruction != null)
-                                reconstructionLines.Add(reconstruction);
-                            callArgs.Add(callArg);
-                        }
-                    }
+                    var lowered = LowerArguments(swiftWriter, env, ctx, keptArgs, omitLabels,
+                        calleeTakesAFunction: silgenTarget != null);
+                    swiftParams.AddRange(lowered.SwiftParams);
+                    reconstructionLines.AddRange(lowered.ReconstructionLines);
+                    closureAdapterLines.AddRange(lowered.ClosureAdapterLines);
+                    callArgs.AddRange(lowered.CallArgs);
+                    writeBackLines.AddRange(lowered.WriteBackLines);
                     break;
 
                 case CdeclPhase.Metadata:
@@ -754,39 +685,10 @@ public static class MethodWrapperEmitter
             // The @_silgen_name function writes to _resultBuf directly — just call it.
             swiftWriter.WriteLine(callExpr);
         }
-        else if (isVoidReturn)
-        {
-            swiftWriter.WriteLine(callExpr);
-        }
-        else if (isString)
-        {
-            EmitStringReturnBody(swiftWriter, callExpr);
-        }
-        else if (needsResultPtr)
-        {
-            // Non-frozen struct, complex enum, Optional<value-type>: write to result buffer
-            var swiftType = ExistentialBypassEmitter.RenderModuleQualifiedSwiftTypeSpec(returnTypeSpec);
-
-            // Noncopyable return types: initializeMemory(as:repeating:count:) requires Copyable.
-            // Use assumingMemoryBound(to:).initialize(to:) which takes consuming T instead.
-            bool isNonCopyableReturn = returnTypeSpec is NamedTypeSpec returnNamed &&
-                env.TypeDatabase.TryGetTypeRecord(returnNamed, out var returnRecord) &&
-                returnRecord.Flags.HasFlag(TypeRecordFlags.NonCopyable);
-
-            if (isNonCopyableReturn)
-            {
-                swiftWriter.WriteLine($"let result = {callExpr}");
-                swiftWriter.WriteLine($"resultPtr.assumingMemoryBound(to: {swiftType}.self).initialize(to: result)");
-            }
-            else
-            {
-                swiftWriter.WriteLine($"let result = {callExpr}");
-                swiftWriter.WriteLine(RenderIndirectResultStore(returnTypeSpec, "result"));
-            }
-        }
         else
         {
-            EmitDirectReturn(swiftWriter, callExpr, returnTypeSpec, env.TypeDatabase, returnMapping);
+            EmitNonThrowingResultBody(swiftWriter, callExpr, returnTypeSpec, returnMapping,
+                needsResultPtr, isVoidReturn, isString, env.TypeDatabase);
         }
 
         // For mutating struct methods, write back the mutated value
@@ -801,6 +703,135 @@ public static class MethodWrapperEmitter
         swiftWriter.WriteLine("}");
 
         EmitClosureReturnInvokeThunkIfNeeded(swiftWriter, env, ctx, symbolName, returnTypeSpec, needsResultPtr);
+    }
+
+    /// <summary>
+    /// The @_cdecl wrapper's Arguments phase: each kept parameter's wrapper signature text, body
+    /// reconstruction, closure adapter, inout write-back and call-site argument, decided once per
+    /// parameter by <see cref="CdeclParamMapper"/> (and the closure adapter for a closure). Shared by
+    /// the ordinary method wrapper and the protocol-extension wrapper, so a member inherited from a
+    /// protocol extension crosses the boundary exactly as an ordinary method of the same shape does.
+    /// Helper declarations a closure adapter needs are written to <paramref name="swiftWriter"/>.
+    /// </summary>
+    /// <param name="calleeTakesAFunction">True when the callee is a <c>_dbw_</c> default-parameter
+    /// shim, which redeclares an autoclosure parameter as an explicit function.</param>
+    /// <param name="debugPins">The caller-location parameters (<c>#file</c>, <c>#line</c>, …) the call
+    /// spells out to stay on this member, as <see cref="SwiftOverloadCallPinning"/> planned them; every
+    /// other one is left to Swift. Null leaves them all out, as the ordinary method wrapper does: its
+    /// debug-parameter strip owns that choice.</param>
+    internal static CdeclArgumentLowering LowerArguments(
+        SwiftWriter swiftWriter,
+        MethodEnvironment env,
+        ModuleEmissionContext ctx,
+        IReadOnlyList<ArgumentDecl> keptArgs,
+        bool omitLabels,
+        bool calleeTakesAFunction,
+        SwiftCallPinPlan? debugPins = null)
+    {
+        var swiftParams = new List<string>();
+        var reconstructionLines = new List<string>();
+        var closureAdapterLines = new List<string>();
+        var writeBackLines = new List<string>();
+        var callArgs = new List<string>();
+
+        var closureParamCount = keptArgs.Count(env.ClosureHandler.IsClosure);
+        // Sibling bindings so each user param's reserved-collision escape also dodges its
+        // siblings.
+        var siblings = CdeclParamMapper.CollectSiblingBindingNames(keptArgs);
+        for (int i = 0; i < keptArgs.Count; i++)
+        {
+            var arg = keptArgs[i];
+            if (DefaultParameterOverloadEmitter.IsDebugParameter(arg))
+            {
+                if (debugPins?.PinFor(arg) is { } pin)
+                    callArgs.Add(pin);
+                continue;
+            }
+            // A Void (empty-tuple) parameter carries no bytes: it contributes no
+            // @_cdecl ABI parameter and no reconstruction. But Swift still requires
+            // the argument at the call site, so forward the unique Void value `()`
+            // with its label — e.g. `buildPartialBlock(first: ())` — instead of
+            // silently dropping it to `buildPartialBlock()`, which fails to compile.
+            if (arg.SwiftTypeSpec.IsEmptyTuple)
+            {
+                var voidLabel = omitLabels ? "" : ClosureEmitter.GetSwiftArgLabelForCdecl(arg);
+                callArgs.Add($"{voidLabel}()");
+                continue;
+            }
+
+            // A C function pointer: one word with no context, declared with its own
+            // @convention(c) type and handed to the member unchanged — no adapter.
+            if (ClosureEmitter.IsConventionCPassThrough(arg, env.ClosureHandler, env.MethodDecl.MangledName, closureParamCount))
+            {
+                var rawName = !string.IsNullOrEmpty(arg.PrivateName) ? arg.PrivateName : arg.Name;
+                var bindingName = CdeclParamMapper.BuildSwiftBindingName(
+                    string.IsNullOrEmpty(rawName) || rawName == "_" ? $"arg{i}" : rawName, siblings);
+                var (passParam, passArg) = ClosureEmitter.MapConventionCPassThrough(
+                    arg, bindingName,
+                    omitLabels ? "" : ClosureEmitter.GetSwiftArgLabelForCdecl(arg),
+                    env.MethodDecl.ModuleDecl?.Name);
+                swiftParams.Add(passParam);
+                callArgs.Add(passArg);
+                continue;
+            }
+
+            // Closure parameters: two @_cdecl params (funcPtr + context) + adapter code
+            var closureTypeSpec = env.ClosureHandler.GetClosureTypeSpec(arg);
+            if (closureTypeSpec != null &&
+                env.ClosureHandler.IsSupportedClosure(closureTypeSpec) &&
+                env.ClosureHandler.RequiresThunk(closureTypeSpec, env.EmissionSymbol, closureParamCount) &&
+                !env.ClosureHandler.IsAsyncClosure(closureTypeSpec))
+            {
+                var csName = NameProvider.StripVerbatimPrefix(
+                    NameProvider.GetCSharpParameterName(arg));
+                swiftParams.Add($"_ {csName}FuncPtr: Swift.UnsafeMutableRawPointer?");
+                swiftParams.Add($"_ {csName}Context: Swift.UnsafeMutableRawPointer?");
+
+                bool isOptional = env.ClosureHandler.IsOptionalClosure(arg.SwiftTypeSpec);
+                bool isEscaping = WrapperValidation.IsEffectivelyEscaping(
+                    closureTypeSpec, arg.SwiftTypeSpec, env.ClosureHandler);
+                if (isEscaping)
+                    ClosureContextHelperEmitter.EmitIfNeeded(swiftWriter, ctx);
+                closureAdapterLines.AddRange(
+                    ClosureEmitter.GetSwiftClosureAdapterCode(
+                        csName, closureTypeSpec, env.ClosureHandler, isOptional, isEscaping,
+                        swiftWriter, ctx, env.MethodDecl.ModuleDecl?.Name ?? "SwiftBindings"));
+
+                var adapterName = $"_adapted_{csName}";
+                var argLabel = omitLabels ? "" : ClosureEmitter.GetSwiftArgLabelForCdecl(arg);
+                // A _dbw_ default-param shim (silgenTarget != null) redeclares an
+                // autoclosure parameter as an explicit `@escaping () -> T` and invokes it
+                // in its own body, so it takes the closure itself.
+                callArgs.Add($"{argLabel}{SwiftClosureArgument.Render(adapterName, closureTypeSpec, calleeTakesAFunction: calleeTakesAFunction)}");
+                continue;
+            }
+
+            var label = !string.IsNullOrEmpty(arg.PrivateName) ? arg.PrivateName : arg.Name;
+            if (label == "_")
+                label = $"arg{i}";
+
+            // Inout parameters: use UnsafeMutableRawPointer with write-back semantics.
+            // The wrapper creates a var binding, passes &ref, and writes back after the call.
+            if (arg.IsInOut)
+            {
+                var (cdeclParam, reconstruction, callArg, writeBack) =
+                    CdeclParamMapper.MapInout(arg, label, env, omitLabels, reservedSiblings: siblings);
+                swiftParams.Add(cdeclParam);
+                reconstructionLines.Add(reconstruction);
+                callArgs.Add(callArg);
+                writeBackLines.Add(writeBack);
+            }
+            else
+            {
+                var (cdeclParam, reconstruction, callArg) = CdeclParamMapper.Map(arg, label, env, omitLabels, reservedSiblings: siblings);
+                swiftParams.Add(cdeclParam);
+                if (reconstruction != null)
+                    reconstructionLines.Add(reconstruction);
+                callArgs.Add(callArg);
+            }
+        }
+
+        return new CdeclArgumentLowering(swiftParams, reconstructionLines, closureAdapterLines, writeBackLines, callArgs);
     }
 
     /// <summary>
@@ -1443,6 +1474,87 @@ public static class MethodWrapperEmitter
     internal static void EmitSelfReconstruction(SwiftWriter swiftWriter, bool isClass, bool isMutating, string moduleQualifiedSwiftName, bool isNonCopyable = false)
     {
         SelfReconstructionEmitter.Emit(swiftWriter, isClass, isMutating, moduleQualifiedSwiftName, isNonCopyable);
+    }
+
+    /// <summary>
+    /// How a @_cdecl method wrapper returns its member's result: the declared result, whether it
+    /// is Void, whether it rides the <c>SBW_Utf8Slice</c> String return (a String, or a
+    /// <c>LocalizedStringResource</c> resolved to one), the <see cref="CdeclReturnMapping"/>, and
+    /// whether the result travels through the leading <c>resultPtr</c> buffer.
+    /// </summary>
+    internal static (TypeSpec ReturnTypeSpec, bool IsVoid, bool IsString, bool IsLocalizedStringResource,
+        CdeclReturnMapping Mapping, bool NeedsResultPtr) ClassifyCdeclReturn(MethodEnvironment env)
+    {
+        var returnTypeSpec = env.MethodDecl.CSSignature.First().SwiftTypeSpec;
+        bool isVoidReturn = returnTypeSpec.IsEmptyTuple;
+        // LocalizedStringResource projects to a C# string and rides the SBW_Utf8Slice String return
+        // path; broaden locally rather than touching WitnessDispatchEmitter.IsStringType so the
+        // resilient type stays out of witness/protocol dispatch (where it remains gate-dropped).
+        bool isLsrReturn = !isVoidReturn && MarshallingHelpers.IsLocalizedStringResource(returnTypeSpec);
+        bool isString = !isVoidReturn &&
+            (WitnessDispatchEmitter.IsStringType(returnTypeSpec) || isLsrReturn);
+
+        var (returnMapping, needsResultPtr) = isVoidReturn
+            ? (new CdeclReturnMapping("Swift.Void", CdeclReturnKind.Direct), false)
+            : CdeclReturnMapping.Classify(returnTypeSpec, env.TypeDatabase);
+
+        // String returns always need result ptr (SBW_Utf8Slice)
+        if (isString)
+            needsResultPtr = true;
+
+        return (returnTypeSpec, isVoidReturn, isString, isLsrReturn, returnMapping, needsResultPtr);
+    }
+
+    /// <summary>
+    /// The tail of a non-throwing @_cdecl wrapper: makes the call and hands its result back the
+    /// way <see cref="CdeclReturnMapping"/> decided — nothing for Void, an <c>SBW_Utf8Slice</c> for a
+    /// String, the leading <c>resultPtr</c> buffer for an indirect result, and the return register
+    /// otherwise. Shared by the ordinary method wrapper and the protocol-extension wrapper.
+    /// </summary>
+    internal static void EmitNonThrowingResultBody(
+        SwiftWriter swiftWriter,
+        string callExpr,
+        TypeSpec returnTypeSpec,
+        CdeclReturnMapping returnMapping,
+        bool needsResultPtr,
+        bool isVoidReturn,
+        bool isString,
+        ITypeDatabase typeDatabase)
+    {
+        if (isVoidReturn)
+        {
+            swiftWriter.WriteLine(callExpr);
+        }
+        else if (isString)
+        {
+            EmitStringReturnBody(swiftWriter, callExpr);
+        }
+        else if (needsResultPtr)
+        {
+            // Non-frozen struct, complex enum, Optional<value-type>: write to result buffer
+            var swiftType = ExistentialBypassEmitter.RenderModuleQualifiedSwiftTypeSpec(returnTypeSpec);
+
+            // Noncopyable return types: initializeMemory(as:repeating:count:) requires Copyable.
+            // Use assumingMemoryBound(to:).initialize(to:) which takes consuming T instead.
+            bool isNonCopyableReturn = returnTypeSpec is NamedTypeSpec returnNamed &&
+                typeDatabase.TryGetTypeRecord(returnNamed, out var returnRecord) &&
+                returnRecord.Flags.HasFlag(TypeRecordFlags.NonCopyable);
+
+            if (isNonCopyableReturn)
+            {
+                swiftWriter.WriteLine($"let result = {callExpr}");
+                swiftWriter.WriteLine($"resultPtr.assumingMemoryBound(to: {swiftType}.self).initialize(to: result)");
+            }
+            else
+            {
+                swiftWriter.WriteLine($"let result = {callExpr}");
+                swiftWriter.WriteLine(RenderIndirectResultStore(returnTypeSpec, "result"));
+            }
+        }
+        else
+        {
+            EmitDirectReturn(swiftWriter, callExpr, returnTypeSpec, typeDatabase, returnMapping);
+        }
     }
 
     /// <summary>
@@ -2132,3 +2244,15 @@ public static class MethodWrapperEmitter
         return arrayParamCount == 1;
     }
 }
+
+/// <summary>
+/// The Arguments phase of a @_cdecl wrapper, as <see cref="MethodWrapperEmitter.LowerArguments"/>
+/// lowers it: the wrapper's parameter declarations, the body lines that rebuild each Swift value
+/// (reconstructions, then closure adapters), the inout write-backs, and the call's arguments.
+/// </summary>
+internal sealed record CdeclArgumentLowering(
+    List<string> SwiftParams,
+    List<string> ReconstructionLines,
+    List<string> ClosureAdapterLines,
+    List<string> WriteBackLines,
+    List<string> CallArgs);

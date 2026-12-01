@@ -585,17 +585,22 @@ public class ProtocolExtensionDeclineReportingTests
     }
 
     [Fact]
-    public void SignatureWhoseDefaultValueHoldsAParenthesis_IsReportedWithoutFailing()
+    public void SignatureWhoseDefaultValueHoldsAParenthesis_IsReadWithoutFailing()
     {
         var (moduleDecl, _, typeDatabase) = CreateSetup("TestModule", "Widget", "Gadget");
         var member = CreateExtMethod("mark", "public static func mark(_ value: Swift.String = \"(\")");
         member.IsStatic = true;
         moduleDecl.Protocols.Add(TestDecls.Protocol("Gadget", "TestModule", TestDecls.Method("mark", module: "TestModule")));
 
+        var widget = moduleDecl.Types.OfType<ClassDecl>().Single();
         var skipped = Inject(moduleDecl, CreateExtensionMethodDict("TestModule.Gadget", member), typeDatabase,
             new ModuleEmissionContext());
 
-        Assert.Single(skipped, s => s.Name == "mark");
+        // The parenthesis inside the string literal neither ends the parameter list nor hides the
+        // default: the member binds and keeps its declared default.
+        Assert.DoesNotContain(skipped, s => s.Name == "mark");
+        var bound = Assert.Single(widget.Methods, m => m.Name == "mark");
+        Assert.Equal("\"(\"", bound.CSSignature[1].SwiftDefaultExpression);
     }
 
     [Fact]

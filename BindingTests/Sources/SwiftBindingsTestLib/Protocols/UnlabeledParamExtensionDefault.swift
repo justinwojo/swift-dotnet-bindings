@@ -18,13 +18,12 @@ import Foundation
 // dropped from the conforming type. Conformers that spell the member out explicitly kept theirs,
 // which is the asymmetry that makes the defect look type-specific rather than key-specific.
 //
-// The parameter/return types are deliberately non-frozen structs so the extension default is not
-// eligible for injection as a real member: recovery here has to come from the interface's default
-// member, not from a synthesized witness. `throws` is present on one defaulted requirement and
-// absent on the other — both drop today, which pins the axis as the label, not the effect.
+// The parameter/return types are non-frozen structs, which the conformer's injected member carries
+// as an ordinary method's are, so each default-relying conformer also gets the extension default as
+// a real member. `throws` is present on one defaulted requirement and absent on the other, which
+// pins the axis as the label, not the effect.
 
-/// Non-frozen struct payload — projects as an opaque-handle C# class, and (deliberately) fails the
-/// extension-method injection return gate.
+/// Non-frozen struct payload — projects as an opaque-handle C# class.
 public struct StageOutcome {
     public let width: Int32
 

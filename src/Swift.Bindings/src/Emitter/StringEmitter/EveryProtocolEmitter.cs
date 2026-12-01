@@ -3277,13 +3277,20 @@ public partial class EveryProtocolEmitter
         else
             NoteSharedDefaultsWitness(property);
 
-        // Single-branch fast path — keep the original shape so generated output stays
-        // byte-identical for the (overwhelming) non-sibling case. forceSafeFanOut overrides
-        // the fast path when the plan recorded filtered peers (see HasFilteredPeers).
+        // Single-branch fast path. forceSafeFanOut overrides it when the plan recorded filtered
+        // peers (see HasFilteredPeers). The slot is null whenever the managed side has no
+        // projection for the requirement (ProtocolVtableFillPlan leaves it unfilled while the
+        // conformance must still provide the getter), so the guard stops an empty slot with the
+        // branded message naming the requirement and the unwrap below it never sees nil.
         if (branches.Count == 1 && !forceSafeFanOut)
         {
             var soloVtable = GetVtableInstanceName(branches[0]);
             var soloProtoName = branches[0].SwiftTypeName.ModuleQualifiedName;
+            writer.WriteLine($"guard {soloVtable}.func_{property.Name}_get != nil else {{");
+            writer.Indent++;
+            writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] EveryProtocol: no C# callback is registered for the getter of '{property.Name}' on {soloProtoName}; the binding does not project this requirement to C#\")");
+            writer.Indent--;
+            writer.WriteLine("}");
             writer.WriteLine($"var selfProto: {soloProtoName} = self");
             writer.WriteLine($"let resultPtr = {soloVtable}.func_{property.Name}_get!(");
             writer.WriteLine($"    {soloVtable}.csVTHandle, &selfProto)");

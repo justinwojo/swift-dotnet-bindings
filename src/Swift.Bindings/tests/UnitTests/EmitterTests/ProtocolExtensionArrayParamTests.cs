@@ -42,38 +42,27 @@ public class ProtocolExtensionArrayParamTests
         Assert.Single(namedParam.GenericParameters);
 
         var wrapperLines = string.Join("\n", ctx.ProtocolExtSwiftWrapperLines);
-        // Array param should be UnsafeMutableRawPointer in the wrapper signature
-        Assert.Contains("UnsafeMutableRawPointer", wrapperLines);
         // The C# side of this C-convention wrapper passes the address of the array value it owns,
-        // which is loaded as module-qualified [Swift.Int]
-        // (Module-qualified to avoid leaf-name ambiguity when the wrapper compiles against
-        // multiple modules that declare the same protocol/type name — e.g.
-        // Foundation.Expression vs a same-named type from another module.)
+        // which the wrapper reads as the module-qualified Swift.Array<Swift.Int>, as it reads an
+        // ordinary method's array argument.
         Assert.Contains("@_cdecl(", wrapperLines);
-        Assert.Contains(".load(as: [Swift.Int].self)", wrapperLines);
+        Assert.Contains("Swift.UnsafeRawPointer", wrapperLines);
+        Assert.Contains("assumingMemoryBound(to: Swift.Array<Swift.Int>.self).pointee", wrapperLines);
         Assert.DoesNotContain("unsafeBitCast(", wrapperLines);
     }
 
     // ─── Array of an Objective-C-bridged element ──────────────────────
 
     [Fact]
-    public void ArrayParam_OfAnObjCBridgedElement_CastsTheBridgedCollectionBack()
+    public async System.Threading.Tasks.Task ArrayParam_OfAnObjCBridgedElement_CastsTheBridgedCollectionBack()
     {
         // The C# side bridges such an array whole and passes the NSArray's handle, which the
         // wrapper casts back to the typed array rather than reading as Swift array storage.
         var (moduleDecl, conformingType, typeDatabase) = CreateSetup("TestModule", "MyClass", "TestProtocol");
-        var foundation = new ModuleTypeDatabase("Foundation", "/System/Library/Frameworks/Foundation.framework/Foundation");
-        foundation.RegisterType(
-            SwiftTypeName.FromModuleQualifiedName("Foundation.URL"),
-            new TypeRecord
-            {
-                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("Foundation", "NSUrl"),
-                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("Foundation.URL"),
-                MetadataAccessor = "",
-                Flags = TypeRecordFlags.ObjCBridgeable,
-                Kind = TypeRecordKind.Struct
-            });
-        typeDatabase.AddModuleDatabase(foundation);
+        // Foundation's records as the generator loads them: the member gates judge the bridged
+        // element exactly as they judge it on an ordinary method.
+        await typeDatabase.LoadModuleDatabaseFromFile(
+            System.IO.Path.Combine(System.AppContext.BaseDirectory, "Swift", "FoundationDatabase.xml"));
         var extMethods = CreateExtensionMethodDict("TestModule.TestProtocol",
             CreateExtMethod("open", "public func open(_ links: Swift.Array<Foundation.URL>) -> Swift.Int32"));
 
@@ -101,10 +90,10 @@ public class ProtocolExtensionArrayParamTests
         Assert.Single(conformingType.Methods);
     }
 
-    // ─── Optional<Array<Int>> blocked ──────────────────────────────────
+    // ─── Optional<Array<Int>> bound as an ordinary method's is ─────────
 
     [Fact]
-    public void OptionalArray_MethodNotInjected()
+    public void OptionalArray_IsReadAsTheOptionalTheManagedSidePasses()
     {
         var (moduleDecl, conformingType, typeDatabase) = CreateSetup("TestModule", "MyClass", "TestProtocol");
         var extMethods = CreateExtensionMethodDict("TestModule.TestProtocol",
@@ -113,7 +102,9 @@ public class ProtocolExtensionArrayParamTests
         var ctx = new ModuleEmissionContext();
         ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
 
-        Assert.Empty(conformingType.Methods);
+        Assert.Single(conformingType.Methods);
+        Assert.Contains("assumingMemoryBound(to: Swift.Optional<Swift.Array<Swift.Int>>.self).pointee",
+            string.Join("\n", ctx.ProtocolExtSwiftWrapperLines));
     }
 
     // ─── Optional<Class> still accepted (regression check) ─────────────

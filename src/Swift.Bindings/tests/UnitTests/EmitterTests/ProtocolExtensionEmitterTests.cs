@@ -76,10 +76,9 @@ public class ProtocolExtensionEmitterTests
         Assert.DoesNotContain("Swift.Optional<TestModule.OtherClass>", wrapperLines);
         Assert.DoesNotContain("Optional<TestModule.OtherClass>", wrapperLines);
 
-        // Call site must reconstruct via Unmanaged<AnyObject>.fromOpaque mapped over
-        // the nullable pointer (matches CdeclParamMapper's AnyObject-bridge path so
-        // ObjC-bridged structs like IndexPath round-trip too).
-        Assert.Contains("Swift.Unmanaged<Swift.AnyObject>.fromOpaque", wrapperLines);
+        // Call site reconstructs the class mapped over the nullable pointer, as CdeclParamMapper
+        // does for an ordinary method's optional class argument.
+        Assert.Contains("Swift.Unmanaged<TestModule.OtherClass>.fromOpaque", wrapperLines);
         Assert.Contains(".map", wrapperLines);
     }
 
@@ -372,10 +371,11 @@ public class ProtocolExtensionEmitterTests
 
         var wrapperLines = string.Join("\n", ctx.ProtocolExtSwiftWrapperLines);
         Assert.Contains("@_cdecl(\"SBW_WelcomeTip_shouldDisplayTip\")", wrapperLines);
-        Assert.Contains("-> Swift.Bool", wrapperLines);
+        // A Bool crosses the C boundary as a byte, as an ordinary method's Bool result does.
+        Assert.Contains("-> Swift.Int8", wrapperLines);
         // Property read, NOT an invocation.
-        Assert.Contains("return instance.shouldDisplayTip", wrapperLines);
-        Assert.DoesNotContain("instance.shouldDisplayTip(", wrapperLines);
+        Assert.Contains("__sbwSelf.shouldDisplayTip as Swift.Bool", wrapperLines);
+        Assert.DoesNotContain(".shouldDisplayTip(", wrapperLines);
         // Class conformer self-reconstruction.
         Assert.Contains("Swift.Unmanaged<TestModule.WelcomeTip>.fromOpaque(self_).takeUnretainedValue()", wrapperLines);
     }
@@ -518,7 +518,7 @@ public class ProtocolExtensionEmitterTests
         Assert.True(getter.IsExtensionPropertyGetter);
         Assert.Equal("TestModule.WelcomeTip", getter.CSSignature[0].SwiftTypeSpec.ToString());
         var wrapperLines = string.Join("\n", ctx.ProtocolExtSwiftWrapperLines);
-        Assert.Contains("instance.selfCopy", wrapperLines);
+        Assert.Contains("__sbwSelf.selfCopy", wrapperLines);
         Assert.Contains("passRetained", wrapperLines);
     }
 

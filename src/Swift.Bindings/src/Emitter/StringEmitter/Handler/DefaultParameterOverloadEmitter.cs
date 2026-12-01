@@ -1073,6 +1073,8 @@ public static class DefaultParameterOverloadEmitter
             {
                 SwiftTypeSpec = arg.SwiftTypeSpec,
                 Name = arg.Name,
+                // The parser-captured Swift label, so the shim's call spells it as the member does.
+                OriginalSwiftName = arg.OriginalSwiftName,
                 PrivateName = arg.PrivateName,
                 IsInOut = arg.IsInOut,
                 Ownership = arg.Ownership,
@@ -1443,6 +1445,13 @@ public static class DefaultParameterOverloadEmitter
             foreach (var line in derefLines)
                 swiftWriter.WriteLine(line);
 
+            // A mutating protocol-extension member reached through a class conformer is called on a
+            // mutable reference: a class method's own `self` is immutable.
+            if (!isStatic && originalMethodDecl.IsMutating && parentTypeDecl is ClassDecl)
+            {
+                swiftWriter.WriteLine("var __sbwMutableSelf = self");
+                selfPrefix = "__sbwMutableSelf";
+            }
             var callExpr = $"{tryPrefix}{awaitPrefix}{selfPrefix}.{originalMethodName}({callArgString})";
             if (hasLargeOptionalReturn)
             {

@@ -85,13 +85,13 @@ public class ProtocolExtensionConformerShapeTests
         Assert.Contains("TestModule.Thing.doubledBase", wrappers);
         Assert.Contains("TestModule.Thing.make(tag: ", wrappers);
         // The factory's struct result is handed back in a buffer the C# value owns.
-        Assert.Contains("__sbwResultPtr.initializeMemory(as: TestModule.Thing.self", wrappers);
+        Assert.Contains("resultPtr.initializeMemory(as: TestModule.Thing.self", wrappers);
         Assert.DoesNotContain("self_", wrappers);
 
         // With no receiver, the buffer leads the arguments, in the order the P/Invoke passes them.
         var make = thing.Methods.Single(m => m.Name == "make");
-        var signature = ctx.ProtocolExtSwiftWrapperLines.Single(l => l.Contains("func ") && l.Contains("__sbwResultPtr"));
-        Assert.Contains("(_ __sbwResultPtr: Swift.UnsafeMutableRawPointer, _ ", signature);
+        var signature = ctx.ProtocolExtSwiftWrapperLines.Single(l => l.Contains("func ") && l.Contains("make") && l.Contains("resultPtr"));
+        Assert.Contains("(_ resultPtr: Swift.UnsafeMutableRawPointer, _ ", signature);
         Assert.DoesNotContain("->", signature);
         var order = CdeclSignatureContract.DetermineParameterOrder(new MethodEnvironment(make, typeDatabase));
         Assert.Equal(new[] { CdeclPhase.ResultPtr, CdeclPhase.Arguments }, order.Phases.Take(2));
@@ -387,9 +387,9 @@ public class ProtocolExtensionConformerShapeTests
 
         Assert.Empty(skipped);
         var wrappers = Wrappers(ctx);
-        Assert.Contains("(_ __sbwResultPtr: Swift.UnsafeMutableRawPointer) {", wrappers);
-        Assert.Contains("(_ __sbwResultPtr: Swift.UnsafeMutableRawPointer, _ self_: Swift.UnsafeMutableRawPointer, _ by: Swift.Double) {", wrappers);
-        Assert.Equal(2, CountOf(wrappers, "__sbwResultPtr.initializeMemory(as: "));
+        Assert.Contains("(_ resultPtr: Swift.UnsafeMutableRawPointer) {", wrappers);
+        Assert.Contains("(_ resultPtr: Swift.UnsafeMutableRawPointer, _ self_: Swift.UnsafeMutableRawPointer, _ by: Swift.Double) {", wrappers);
+        Assert.Equal(2, CountOf(wrappers, "resultPtr.initializeMemory(as: "));
         Assert.DoesNotContain("->", wrappers);
     }
 
@@ -494,13 +494,13 @@ public class ProtocolExtensionConformerShapeTests
         var skipped = Inject(moduleDecl, CreateExtensionMethodDict("TestModule.Gadget", property), typeDatabase, ctx);
 
         Assert.Empty(skipped);
-        Assert.Contains("let result: TestModule.Box<TestModule.Widget> = instance.held", Wrappers(ctx));
+        Assert.Contains("__sbwSelf.held as TestModule.Box<TestModule.Widget>)", Wrappers(ctx));
     }
 
     [Fact]
     public void ExtensionGetter_BesideTheConformersPropertyOfAnotherType_ReadsTheExtensionsProperty()
     {
-        // An unannotated `instance.link` resolves to the conformer's own String property, whose
+        // An unannotated `receiver.link` resolves to the conformer's own String property, whose
         // result would then be handed to C# as the extension's class.
         var (moduleDecl, widget, typeDatabase) = CreateSetup("TestModule", "Widget", "Gadget");
         widget.Properties.Add(TestDecls.Property("link", new NamedTypeSpec("Swift.String")));
@@ -511,7 +511,7 @@ public class ProtocolExtensionConformerShapeTests
 
         Assert.Empty(skipped);
         Assert.Single(widget.Methods, m => m.IsExtensionPropertyGetter);
-        Assert.Contains("let result: TestModule.Widget = instance.link", Wrappers(ctx));
+        Assert.Contains("__sbwSelf.link as TestModule.Widget)", Wrappers(ctx));
     }
 
     // ─── Mutating getters ────────────────────────────────────────────
@@ -528,10 +528,8 @@ public class ProtocolExtensionConformerShapeTests
 
         Assert.Empty(skipped);
         var wrappers = Wrappers(ctx);
-        var read = wrappers.IndexOf("= instance.tick\n", System.StringComparison.Ordinal);
-        Assert.True(read >= 0, wrappers);
-        Assert.Contains("self_.assumingMemoryBound(to: TestModule.Thing.self).pointee = instance",
-            wrappers.Substring(read, wrappers.IndexOf('}', read) - read));
+        // The getter runs in place on the caller's buffer, so the mutation it makes is the caller's.
+        Assert.Contains("self_.assumingMemoryBound(to: TestModule.Thing.self).pointee.tick as Swift.Int32", wrappers);
     }
 
     [Fact]
@@ -546,8 +544,8 @@ public class ProtocolExtensionConformerShapeTests
 
         Assert.Empty(skipped);
         var wrappers = Wrappers(ctx);
-        Assert.Contains("var instance = Swift.Unmanaged<TestModule.Widget>.fromOpaque(self_)", wrappers);
-        Assert.DoesNotContain("let instance", wrappers);
+        Assert.Contains("var __sbwSelf = Swift.Unmanaged<TestModule.Widget>.fromOpaque(self_)", wrappers);
+        Assert.DoesNotContain("let __sbwSelf", wrappers);
     }
 
     // ─── Helpers ─────────────────────────────────────────────────────
@@ -601,8 +599,7 @@ public class ProtocolExtensionConformerShapeTests
     private static (ModuleDecl moduleDecl, StructDecl structDecl, TypeDatabase typeDatabase)
         CreateStructSetup(string moduleName, string structName, string protocolName)
     {
-        var typeDatabase = new TypeDatabase();
-        typeDatabase.AddModuleDatabase(new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib"));
+        var typeDatabase = CreateStdlibTypeDatabase();
         var testModule = new ModuleTypeDatabase(moduleName, $"/tmp/{moduleName}.dylib");
         testModule.RegisterType(
             SwiftTypeName.FromModuleQualifiedName($"{moduleName}.{protocolName}"),

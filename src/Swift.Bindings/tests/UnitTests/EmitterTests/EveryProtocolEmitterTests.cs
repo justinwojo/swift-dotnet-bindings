@@ -100,7 +100,7 @@ public partial class EveryProtocolEmitterTests
         Assert.Contains("public func doSomething()", witnesses);
         Assert.Equal(expectedSlots.OrderBy(name => name, StringComparer.Ordinal),
             System.Text.RegularExpressions.Regex.Matches(witnesses, @"_testProtocol_vtable\.(func_\w+)")
-            .Select(m => m.Groups[1].Value).OrderBy(name => name, StringComparer.Ordinal));
+            .Select(m => m.Groups[1].Value).Distinct().OrderBy(name => name, StringComparer.Ordinal));
     }
 
     [Fact]
@@ -211,6 +211,24 @@ public partial class EveryProtocolEmitterTests
 
         Assert.Contains("public var `repeat`:", output);
         Assert.DoesNotContain("public var repeat:", output);
+    }
+
+    [Fact]
+    public void EmitProtocolExtension_SingleBranchGetter_RefusesAnEmptySlotByName()
+    {
+        // The managed proxy leaves a getter slot null when it has no projection for the
+        // requirement's type, while the conformance must still provide the getter. An empty slot
+        // stops with the branded message naming the requirement before anything unwraps it.
+        var protocolDecl = CreateProtocolWithProperty("TestProtocol", "progressDelegate", hasGetter: true, hasSetter: false);
+        var output = EmitProtocolExtension(protocolDecl);
+
+        var guardAt = output.IndexOf("guard _testProtocol_vtable.func_progressDelegate_get != nil else {", StringComparison.Ordinal);
+        var brandAt = output.IndexOf(
+            "[SwiftBindings] EveryProtocol: no C# callback is registered for the getter of 'progressDelegate' on TestModule.TestProtocol",
+            StringComparison.Ordinal);
+        var unwrapAt = output.IndexOf("_testProtocol_vtable.func_progressDelegate_get!(", StringComparison.Ordinal);
+        Assert.True(guardAt >= 0 && brandAt > guardAt && unwrapAt > brandAt,
+            "the slot is checked, with the branded stop, before the call unwraps it");
     }
 
     [Fact]

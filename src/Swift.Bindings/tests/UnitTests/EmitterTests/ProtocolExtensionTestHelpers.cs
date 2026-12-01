@@ -3,7 +3,9 @@
 
 #nullable enable
 
+using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 
 namespace BindingsGeneration.Tests;
@@ -18,10 +20,7 @@ internal static class ProtocolExtensionTestHelpers
     internal static (ModuleDecl moduleDecl, ClassDecl conformingType, TypeDatabase typeDatabase)
         CreateSetup(string moduleName, string className, string protocolName)
     {
-        var typeDatabase = new TypeDatabase();
-
-        var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");
-        typeDatabase.AddModuleDatabase(swiftModule);
+        var typeDatabase = CreateStdlibTypeDatabase();
 
         var testModule = new ModuleTypeDatabase(moduleName, $"/tmp/{moduleName}.dylib");
         testModule.RegisterType(
@@ -54,6 +53,19 @@ internal static class ProtocolExtensionTestHelpers
             ""));
 
         return (moduleDecl, conformingType, typeDatabase);
+    }
+
+    /// <summary>
+    /// A database holding the standard library's records, as the generator loads them. An injected
+    /// member on the ordinary lane is judged by the member gates an ordinary method is, and those
+    /// gates resolve every stdlib type the signature names.
+    /// </summary>
+    internal static TypeDatabase CreateStdlibTypeDatabase()
+    {
+        var typeDatabase = new TypeDatabase();
+        typeDatabase.LoadModuleDatabaseFromFile(
+            Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Swift", "SwiftDatabase.xml")).Wait();
+        return typeDatabase;
     }
 
     internal static ModuleDecl CreateModuleDecl(string name)
