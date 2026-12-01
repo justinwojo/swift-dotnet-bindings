@@ -27,6 +27,7 @@ Parser initially sets `StructDecl.IsFrozen` from the `@frozen` attribute (`Swift
 3. **`@frozen`**: set `TypeRecordFlags.Frozen`, then walk **instance** stored properties:
    - Nested **non-frozen struct** field → clear `Frozen` (struct is not effectively frozen).
    - Field with `RequiresMemoryManagement`, or `TypeRecordKind.Class` → set `RequiresMemoryManagement`.
+   - `Foundation.Data` field → set `RequiresMemoryManagement` too. Data's own record leaves the flag off (its C# projection aliases a payload another seam owns), but a struct storing a Data owns that payload, and a value projection would never release it.
    - Unregistered field type (e.g. some generics) → clear `Frozen` and set `RequiresMemoryManagement` (fail safe).
    - Float / Bool field classification also sets `HasFloatFields` / `HasBoolFields` (CallConvSwift register safety), using the same field classifier as ABI layout.
 

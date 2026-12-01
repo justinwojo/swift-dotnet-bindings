@@ -588,6 +588,104 @@ namespace BindingsGeneration
                 (inOut[k] ? "inout " : string.Empty) + MemberSignatureNormalizer.BuildSignature(new[] { printed })));
         }
 
+        /// <summary>
+        /// <paramref name="parameterSignature"/> refined by the declaration's own generic requirements
+        /// (<see cref="MemberSignatureNormalizer.WithRequirements"/>), the key part under which the
+        /// interface producer enters an overload that shares its parameter-type signature with a
+        /// sibling and differs from it only in a where clause or a generic parameter's constraint.
+        /// Null when the parameter signature could not be spelled or the requirements cannot be rebuilt.
+        /// </summary>
+        internal static string? ComputeConstrainedParamSignature(Node node, BaseDecl? parentDecl, string parameterSignature)
+        {
+            if (string.IsNullOrEmpty(parameterSignature))
+                return null;
+            var requirements = ComputeOwnGenericRequirements(node.GenericSig, node.sugared_genericSig, EnclosingGenericDepth(parentDecl));
+            return requirements is null ? null : MemberSignatureNormalizer.WithRequirements(parameterSignature, requirements);
+        }
+
+        /// <summary>
+        /// The requirements a declaration's own generic parameters carry, as the interface producer
+        /// keys them (<see cref="MemberSignatureNormalizer.NormalizeRequirements"/>) from the
+        /// declaration's inline constraints and where clause. The ABI signature lists every enclosing
+        /// generic parameter and requirement as well; the declaration's own parameters are the ones
+        /// at its deepest depth when that depth is below <paramref name="enclosingDepth"/> (the deepest
+        /// depth of the enclosing context, -1 when there is none), and only requirements rooted in one
+        /// of them count, spelled with the source names of the sugared signature. An opaque
+        /// (<c>some P</c>) parameter has no source name and so contributes nothing, as the interface's
+        /// generic clause does not list it. Empty when the declaration declares no generic parameter;
+        /// null when the signature is not in depth-and-index spelling or has no sugared twin to name
+        /// its parameters (a protocol scope of an SDK dump), so the requirements cannot be rebuilt.
+        /// </summary>
+        internal static string? ComputeOwnGenericRequirements(string? genericSig, string? sugaredGenericSig, int enclosingDepth)
+        {
+            if (string.IsNullOrEmpty(genericSig))
+                return string.Empty;
+            var parameters = GenericParameterNames(genericSig);
+            var depths = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var parameter in parameters)
+            {
+                var match = DepthIndexParameter.Match(parameter);
+                if (!match.Success)
+                    return null;
+                depths[parameter] = int.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+            }
+            if (depths.Count == 0)
+                return string.Empty;
+            var ownDepth = depths.Values.Max();
+            if (ownDepth <= enclosingDepth)
+                return string.Empty;
+            var sourceNames = MapGenericParametersToSourceNames(genericSig, sugaredGenericSig);
+            if (sourceNames is null)
+                return null;
+            var ownNames = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var (parameter, depth) in depths)
+            {
+                if (depth == ownDepth && sourceNames.TryGetValue(parameter, out var name))
+                    ownNames.Add(name);
+            }
+            if (ownNames.Count == 0)
+                return string.Empty;
+            var body = genericSig.Trim();
+            if (body.StartsWith('<') && body.EndsWith('>'))
+                body = body[1..^1];
+            var whereIndex = body.IndexOf(" where ", StringComparison.Ordinal);
+            if (whereIndex < 0)
+                return string.Empty;
+            var requirements = SwiftTypeListText.SplitTopLevelCommas(body[(whereIndex + " where ".Length)..])
+                .Select(requirement => SpellGenericParameters(requirement, sourceNames));
+            return MemberSignatureNormalizer.NormalizeRequirements(requirements, ownNames);
+        }
+
+        /// <summary>
+        /// The deepest generic depth of the context a member is declared in: its type's signature
+        /// (or the nearest enclosing type's that has one), 0 for a protocol (<c>Self</c>), -1 for a
+        /// free function or a context with no generic parameter.
+        /// </summary>
+        private static int EnclosingGenericDepth(BaseDecl? parentDecl)
+        {
+            for (var decl = parentDecl; decl is not null; decl = decl.ParentDecl)
+            {
+                if (decl is ProtocolDecl)
+                    return 0;
+                if (decl is TypeDecl { RawGenericSig: { Length: > 0 } sig })
+                {
+                    var deepest = -1;
+                    foreach (System.Text.RegularExpressions.Match match in DepthIndexGenericParameterName.Matches(sig))
+                    {
+                        var depth = DepthIndexParameter.Match(match.Value);
+                        if (depth.Success)
+                            deepest = Math.Max(deepest, int.Parse(depth.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture));
+                    }
+                    if (deepest >= 0)
+                        return deepest;
+                }
+            }
+            return -1;
+        }
+
+        private static readonly System.Text.RegularExpressions.Regex DepthIndexParameter =
+            new(@"^τ_([0-9]+)_[0-9]+$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
         // A depth-and-index name standing alone: `Probe.τ_0_0` is a concrete type of that name.
         private static readonly System.Text.RegularExpressions.Regex DepthIndexGenericParameterName =
             new(@"(?<![\w.])τ_[0-9]+_[0-9]+(?!\w)", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
@@ -883,9 +981,18 @@ namespace BindingsGeneration
         /// values, so an overload whose own entry is missing (its signature matched none the producer
         /// recorded) reads it only when every overload of the family has those same values; when the
         /// family disagrees it gets no fact rather than a sibling's.
+        /// <para/>
+        /// Overloads that share their parameter-type signature too and differ only in their own generic
+        /// requirements are entered under <c>key|signature@where:requirements</c>;
+        /// <paramref name="constrainedSignature"/> (<see cref="ComputeConstrainedParamSignature"/>) is
+        /// that refinement for this overload, read before the signature alone.
         /// </summary>
-        internal static bool TryGetOverloadFact<T>(Dictionary<string, T> facts, string key, string parameterSignature, [System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out T value)
+        internal static bool TryGetOverloadFact<T>(Dictionary<string, T> facts, string key, string parameterSignature, [System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out T value,
+            string? constrainedSignature = null)
         {
+            if (!string.IsNullOrEmpty(constrainedSignature)
+                && facts.TryGetValue(MemberSignatureNormalizer.ComposeKey(key, constrainedSignature), out value))
+                return true;
             // An empty signature (a parameter type the signature cannot spell) composes to the
             // label-only key itself, which is no refinement: it answers only when the family agrees.
             if (!string.IsNullOrEmpty(parameterSignature)
@@ -946,14 +1053,18 @@ namespace BindingsGeneration
         /// under its type-scoped key never reads the module-level entries, which belong to free
         /// functions that share its labels, and a free function (no scoped key) reads only those.
         /// </summary>
-        private void ApplyOverloadParameterNames(MethodDecl methodDecl, string? paramScopedKey, string printedName, string parameterSignature)
+        private void ApplyOverloadParameterNames(MethodDecl methodDecl, string? paramScopedKey, string printedName, string parameterSignature, string? constrainedSignature)
         {
             var scopedRefinedKey = paramScopedKey is null ? null : MemberSignatureNormalizer.ComposeKey(paramScopedKey, parameterSignature);
             var scopedFamily = paramScopedKey is not null
-                && (_facts.ParameterNames.ContainsKey(paramScopedKey) || _facts.ParameterNames.ContainsKey(scopedRefinedKey!));
+                && (_facts.ParameterNames.ContainsKey(paramScopedKey) || _facts.ParameterNames.ContainsKey(scopedRefinedKey!)
+                    || (!string.IsNullOrEmpty(constrainedSignature)
+                        && _facts.ParameterNames.ContainsKey(MemberSignatureNormalizer.ComposeKey(paramScopedKey, constrainedSignature))));
             var bareKey = scopedFamily ? paramScopedKey! : printedName;
-            if (!string.IsNullOrEmpty(parameterSignature)
-                && _facts.ParameterNames.TryGetValue(MemberSignatureNormalizer.ComposeKey(bareKey, parameterSignature), out var names))
+            if ((!string.IsNullOrEmpty(constrainedSignature)
+                    && _facts.ParameterNames.TryGetValue(MemberSignatureNormalizer.ComposeKey(bareKey, constrainedSignature), out var names))
+                || (!string.IsNullOrEmpty(parameterSignature)
+                    && _facts.ParameterNames.TryGetValue(MemberSignatureNormalizer.ComposeKey(bareKey, parameterSignature), out names)))
             {
                 for (int i = 1; i < methodDecl.CSSignature.Count && i - 1 < names.Count; i++)
                     methodDecl.CSSignature[i].PrivateName = names[i - 1];
@@ -1012,10 +1123,10 @@ namespace BindingsGeneration
         /// Applies default parameter value expressions from swiftinterface data to a method's arguments.
         /// Must be called AFTER all ArgumentDecl instances have been added to CSSignature.
         /// </summary>
-        private void ApplyMemberDefaultValues(MethodDecl methodDecl, TypeDecl parentTypeDecl, string printedName, string parameterSignature)
+        private void ApplyMemberDefaultValues(MethodDecl methodDecl, TypeDecl parentTypeDecl, string printedName, string parameterSignature, string? constrainedSignature)
         {
             var key = $"{BuildTypeQualifiedPath(parentTypeDecl)}.{printedName}";
-            if (!TryGetOverloadFact(_facts.DefaultParameterValues, key, parameterSignature, out var defaultValues))
+            if (!TryGetOverloadFact(_facts.DefaultParameterValues, key, parameterSignature, out var defaultValues, constrainedSignature))
                 return;
             // Apply to arguments (skip i=0, the return type)
             for (int i = 1; i < methodDecl.CSSignature.Count; i++)
@@ -1030,9 +1141,9 @@ namespace BindingsGeneration
         /// Applies default parameter values for free functions (module-level, not inside a type).
         /// Uses the bare printedName as key (matching the swiftinterface parser's output for top-level funcs).
         /// </summary>
-        private void ApplyFreeFunctionDefaultValues(MethodDecl methodDecl, string printedName, string parameterSignature)
+        private void ApplyFreeFunctionDefaultValues(MethodDecl methodDecl, string printedName, string parameterSignature, string? constrainedSignature)
         {
-            if (!TryGetOverloadFact(_facts.DefaultParameterValues, printedName, parameterSignature, out var defaultValues))
+            if (!TryGetOverloadFact(_facts.DefaultParameterValues, printedName, parameterSignature, out var defaultValues, constrainedSignature))
                 return;
             for (int i = 1; i < methodDecl.CSSignature.Count; i++)
             {
@@ -1047,17 +1158,17 @@ namespace BindingsGeneration
         /// Sets the "autoclosure" attribute on ClosureTypeSpec parameters so that wrapper
         /// emitters can add "()" when forwarding autoclosure arguments.
         /// </summary>
-        private void ApplyMemberAutoclosureFlags(MethodDecl methodDecl, TypeDecl parentTypeDecl, string printedName, string parameterSignature)
+        private void ApplyMemberAutoclosureFlags(MethodDecl methodDecl, TypeDecl parentTypeDecl, string printedName, string parameterSignature, string? constrainedSignature)
         {
             var key = $"{BuildTypeQualifiedPath(parentTypeDecl)}.{printedName}";
-            if (!TryGetOverloadFact(_facts.AutoclosureParameters, key, parameterSignature, out var flags))
+            if (!TryGetOverloadFact(_facts.AutoclosureParameters, key, parameterSignature, out var flags, constrainedSignature))
                 return;
             ApplyAutoclosureFlagsToSignature(methodDecl, flags);
         }
 
-        private void ApplyFreeFunctionAutoclosureFlags(MethodDecl methodDecl, string printedName, string parameterSignature)
+        private void ApplyFreeFunctionAutoclosureFlags(MethodDecl methodDecl, string printedName, string parameterSignature, string? constrainedSignature)
         {
-            if (!TryGetOverloadFact(_facts.AutoclosureParameters, printedName, parameterSignature, out var flags))
+            if (!TryGetOverloadFact(_facts.AutoclosureParameters, printedName, parameterSignature, out var flags, constrainedSignature))
                 return;
             ApplyAutoclosureFlagsToSignature(methodDecl, flags);
         }
@@ -1084,17 +1195,17 @@ namespace BindingsGeneration
         /// emission for the affected member. The annotation lives in the swiftinterface
         /// only — ABI JSON strips it.
         /// </summary>
-        private void ApplyMemberConstLiteralFlags(MethodDecl methodDecl, TypeDecl parentTypeDecl, string printedName, string parameterSignature)
+        private void ApplyMemberConstLiteralFlags(MethodDecl methodDecl, TypeDecl parentTypeDecl, string printedName, string parameterSignature, string? constrainedSignature)
         {
             var key = $"{BuildTypeQualifiedPath(parentTypeDecl)}.{printedName}";
-            if (!TryGetOverloadFact(_facts.ConstLiteralParameters, key, parameterSignature, out var flags))
+            if (!TryGetOverloadFact(_facts.ConstLiteralParameters, key, parameterSignature, out var flags, constrainedSignature))
                 return;
             ApplyConstLiteralFlagsToSignature(methodDecl, flags);
         }
 
-        private void ApplyFreeFunctionConstLiteralFlags(MethodDecl methodDecl, string printedName, string parameterSignature)
+        private void ApplyFreeFunctionConstLiteralFlags(MethodDecl methodDecl, string printedName, string parameterSignature, string? constrainedSignature)
         {
-            if (!TryGetOverloadFact(_facts.ConstLiteralParameters, printedName, parameterSignature, out var flags))
+            if (!TryGetOverloadFact(_facts.ConstLiteralParameters, printedName, parameterSignature, out var flags, constrainedSignature))
                 return;
             ApplyConstLiteralFlagsToSignature(methodDecl, flags);
         }
@@ -1121,10 +1232,10 @@ namespace BindingsGeneration
         /// Restricted to protocol parents — non-protocol method wrappers define their own
         /// <c>@_cdecl</c> signatures and don't need (and could be perturbed by) these attributes.
         /// </summary>
-        private void ApplyMemberClosureAttributeFlags(MethodDecl methodDecl, TypeDecl parentTypeDecl, string printedName, string parameterSignature)
+        private void ApplyMemberClosureAttributeFlags(MethodDecl methodDecl, TypeDecl parentTypeDecl, string printedName, string parameterSignature, string? constrainedSignature)
         {
             var key = $"{BuildTypeQualifiedPath(parentTypeDecl)}.{printedName}";
-            if (!TryGetOverloadFact(_facts.ClosureParameterAttributes, key, parameterSignature, out var perParam))
+            if (!TryGetOverloadFact(_facts.ClosureParameterAttributes, key, parameterSignature, out var perParam, constrainedSignature))
                 return;
             ApplyClosureAttributeFlagsToSignature(methodDecl, perParam);
         }
@@ -3548,23 +3659,24 @@ namespace BindingsGeneration
             // parameter and an array-typed sibling print identically in the ABI descriptor, and only
             // the per-parameter variadic flag tells the two overloads' keys apart.
             var parameterSignature = ApplySignatureKeyedFacts(methodDecl, parentDecl, node);
-            ApplyOverloadParameterNames(methodDecl, paramScopedKey, node.PrintedName, parameterSignature);
+            var constrainedSignature = ComputeConstrainedParamSignature(node, parentDecl, parameterSignature);
+            ApplyOverloadParameterNames(methodDecl, paramScopedKey, node.PrintedName, parameterSignature, constrainedSignature);
 
             // Apply default parameter value expressions from swiftinterface data.
             // Must happen after the argument-construction loop since it mutates CSSignature entries.
             if (parentDecl is TypeDecl parentTypeForDefaults)
             {
-                ApplyMemberDefaultValues(methodDecl, parentTypeForDefaults, node.PrintedName, parameterSignature);
-                ApplyMemberAutoclosureFlags(methodDecl, parentTypeForDefaults, node.PrintedName, parameterSignature);
-                ApplyMemberConstLiteralFlags(methodDecl, parentTypeForDefaults, node.PrintedName, parameterSignature);
+                ApplyMemberDefaultValues(methodDecl, parentTypeForDefaults, node.PrintedName, parameterSignature, constrainedSignature);
+                ApplyMemberAutoclosureFlags(methodDecl, parentTypeForDefaults, node.PrintedName, parameterSignature, constrainedSignature);
+                ApplyMemberConstLiteralFlags(methodDecl, parentTypeForDefaults, node.PrintedName, parameterSignature, constrainedSignature);
                 if (parentTypeForDefaults is ProtocolDecl)
-                    ApplyMemberClosureAttributeFlags(methodDecl, parentTypeForDefaults, node.PrintedName, parameterSignature);
+                    ApplyMemberClosureAttributeFlags(methodDecl, parentTypeForDefaults, node.PrintedName, parameterSignature, constrainedSignature);
             }
             else
             {
-                ApplyFreeFunctionDefaultValues(methodDecl, node.PrintedName, parameterSignature);
-                ApplyFreeFunctionAutoclosureFlags(methodDecl, node.PrintedName, parameterSignature);
-                ApplyFreeFunctionConstLiteralFlags(methodDecl, node.PrintedName, parameterSignature);
+                ApplyFreeFunctionDefaultValues(methodDecl, node.PrintedName, parameterSignature, constrainedSignature);
+                ApplyFreeFunctionAutoclosureFlags(methodDecl, node.PrintedName, parameterSignature, constrainedSignature);
+                ApplyFreeFunctionConstLiteralFlags(methodDecl, node.PrintedName, parameterSignature, constrainedSignature);
             }
 
             return methodDecl;

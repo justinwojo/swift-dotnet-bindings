@@ -118,6 +118,10 @@ final class SignatureFactsWalker: SyntaxVisitor {
         /// The parameter types as written first, then (when it differs) as the ABI descriptor of
         /// a module compiled from source prints them, with this interface's typealiases desugared.
         let signatures: [String]
+        /// The declaration's own generic requirements (`requirementsSignature`), which tell apart
+        /// overloads whose parameter types are spelled the same and that differ only in a where
+        /// clause or a generic parameter's constraint.
+        let requirements: String
         let value: Value
     }
     private var stagedParameterNames: [String: [Staged<[String]>]] = [:]
@@ -307,7 +311,8 @@ final class SignatureFactsWalker: SyntaxVisitor {
             params: node.signature.parameterClause.parameters,
             modifiers: node.modifiers,
             isInit: false,
-            isFailableInit: false
+            isFailableInit: false,
+            requirements: Self.requirementsSignature(node.genericParameterClause, node.genericWhereClause)
         )
         return .skipChildren
     }
@@ -332,6 +337,7 @@ final class SignatureFactsWalker: SyntaxVisitor {
             modifiers: node.modifiers,
             isInit: true,
             isFailableInit: node.optionalMark != nil,
+            requirements: Self.requirementsSignature(node.genericParameterClause, node.genericWhereClause),
             collapsePrintedNameToZeroArg: !initHasSameLineLeadingToken(node)
         )
         return .skipChildren
@@ -401,7 +407,28 @@ final class SignatureFactsWalker: SyntaxVisitor {
             for (signature, values) in valuesBySignature where !signature.isEmpty {
                 guard let value = values.first,
                       values.allSatisfy({ $0 == value }) else {
-                    ambiguous = true
+                    // The declarations sharing this signature disagree. Overloads that differ
+                    // only in their own generic requirements (`signature<D>(for data: D) where D:
+                    // DataProtocol` beside `signature<D>(for digest: D) where D: Digest`) are
+                    // still told apart by those, so each is entered under
+                    // `signature@where:requirements`. Declarations that also share their
+                    // requirements and still disagree leave the family marked ambiguous.
+                    var valuesByRequirements: [String: [Value]] = [:]
+                    for declaration in declarations where declaration.signatures.contains(signature) {
+                        valuesByRequirements[declaration.requirements, default: []].append(declaration.value)
+                    }
+                    var placed: [String: Value] = [:]
+                    for (requirements, grouped) in valuesByRequirements {
+                        guard let first = grouped.first, grouped.allSatisfy({ $0 == first }) else { break }
+                        placed[requirements] = first
+                    }
+                    if placed.count == valuesByRequirements.count {
+                        for (requirements, placedValue) in placed {
+                            facts["\(bareKey)|\(constrainedSignature(signature, requirements: requirements))"] = placedValue
+                        }
+                    } else {
+                        ambiguous = true
+                    }
                     continue
                 }
                 if refines {
@@ -430,9 +457,125 @@ final class SignatureFactsWalker: SyntaxVisitor {
     /// No parameter type normalizes to it. Mirrors `MemberSignatureNormalizer` on the .NET side.
     static let ambiguousFamilySignature = "*"
 
-    private static func stage<Value: Equatable>(_ value: Value, signatures: [String], key: String,
+    /// Separates a parameter-type signature from the generic requirements that refine it. `@`
+    /// starts no parameter type and `|` appears in neither part, so the family of a
+    /// `bareKey|signature@where:requirements` key is still everything before its last `|`.
+    /// Mirrors `MemberSignatureNormalizer.RequirementsMarker`.
+    static let requirementsMarker = "@where:"
+
+    /// `signature@where:requirements`: the key part of an overload that shares its parameter-type
+    /// signature with a sibling and differs from it only in its own generic requirements.
+    /// Mirrors `MemberSignatureNormalizer.WithRequirements`.
+    static func constrainedSignature(_ signature: String, requirements: String) -> String {
+        signature + requirementsMarker + requirements
+    }
+
+    /// The declaration's OWN generic requirements, normalized so the .NET side rebuilds the same
+    /// text from an ABI node's generic signature (`MemberSignatureNormalizer.NormalizeRequirements`):
+    /// each inline constraint (`<D: P>`) and each where-clause requirement whose subject is rooted
+    /// in a generic parameter the declaration itself declares. A requirement on an enclosing
+    /// type's parameter is left out: the ABI lists it in the member's generic signature, but the
+    /// interface writes it on the type or extension, not on the member. Empty when the
+    /// declaration declares no generic parameter.
+    static func requirementsSignature(_ parameters: GenericParameterClauseSyntax?,
+                                      _ whereClause: GenericWhereClauseSyntax?) -> String {
+        guard let parameters = parameters, !parameters.parameters.isEmpty else { return "" }
+        let ownNames = Set(parameters.parameters.map { DeclAccess.unescape($0.name.text) })
+        var texts: [String] = []
+        for parameter in parameters.parameters {
+            if let inherited = parameter.inheritedType {
+                texts.append("\(parameter.name.text): \(inherited.dottedDescription)")
+            }
+        }
+        for clause in [parameters.genericWhereClause, whereClause] {
+            guard let clause = clause else { continue }
+            for requirement in clause.requirements {
+                texts.append(requirement.requirement.dottedDescription)
+            }
+        }
+        return normalizeRequirements(texts, ownNames: ownNames)
+    }
+
+    /// Reduces requirement texts (`D: P & Q`, `D.Element == Swift.UInt8`, the ABI's
+    /// `D : Foundation.DataProtocol`) to one canonical string: one entry per constraint
+    /// (`D: P & Q` is `D:P` and `D:Q`, as the ABI prints it), spelled `Subject:Constraint` or
+    /// `Subject==Type`, the subject without whitespace or backticks and the right-hand side
+    /// normalized like a parameter type (module qualification dropped); only requirements whose
+    /// subject is rooted in one of `ownNames`; deduplicated, sorted by UTF-16 code units (the
+    /// order of .NET's ordinal comparison) and joined with `,`.
+    /// Mirrors `MemberSignatureNormalizer.NormalizeRequirements` byte for byte.
+    static func normalizeRequirements(_ texts: [String], ownNames: Set<String>) -> String {
+        var normalized: [String] = []
+        func add(_ requirement: String) {
+            if !normalized.contains(where: { $0.utf16.elementsEqual(requirement.utf16) }) {
+                normalized.append(requirement)
+            }
+        }
+        for text in texts {
+            let chars = Array(text)
+            var depth = 0
+            var sameType: Int? = nil
+            var conformance: Int? = nil
+            var i = 0
+            while i < chars.count {
+                let c = chars[i]
+                if c == "<" || c == "(" || c == "[" {
+                    depth += 1
+                } else if c == ">" || c == ")" || c == "]" {
+                    depth -= 1
+                } else if depth == 0 && c == "=" && i + 1 < chars.count && chars[i + 1] == "=" {
+                    sameType = i
+                    break
+                } else if depth == 0 && c == ":" && conformance == nil {
+                    conformance = i
+                }
+                i += 1
+            }
+            guard let at = sameType ?? conformance else { continue }
+            let subject = String(chars[..<at]).filter { !$0.isWhitespace && $0 != "`" }
+            let root = subject.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+                .first.map(String.init) ?? ""
+            guard ownNames.contains(root) else { continue }
+            if sameType != nil {
+                add(subject + "==" + AvailabilityWalker.normalizeParamType(String(chars[(at + 2)...])))
+            } else {
+                let constraint = AvailabilityWalker.normalizeParamType(String(chars[(at + 1)...]))
+                for member in splitTopLevelAmpersands(constraint) {
+                    add(subject + ":" + member)
+                }
+            }
+        }
+        return normalized
+            .sorted { $0.utf16.lexicographicallyPrecedes($1.utf16) }
+            .joined(separator: ",")
+    }
+
+    /// Splits a normalized constraint at each `&` outside any bracket, dropping empty parts.
+    /// Mirrors `MemberSignatureNormalizer.SplitTopLevelAmpersands`.
+    private static func splitTopLevelAmpersands(_ text: String) -> [String] {
+        var parts: [String] = []
+        var depth = 0
+        var current = ""
+        for c in text {
+            if c == "<" || c == "(" || c == "[" {
+                depth += 1
+            } else if c == ">" || c == ")" || c == "]" {
+                depth -= 1
+            }
+            if c == "&" && depth == 0 {
+                parts.append(current)
+                current = ""
+            } else {
+                current.append(c)
+            }
+        }
+        parts.append(current)
+        return parts.filter { !$0.isEmpty }
+    }
+
+    private static func stage<Value: Equatable>(_ value: Value, signatures: [String], requirements: String, key: String,
                                      in staged: inout [String: [Staged<Value>]]) {
-        staged[key, default: []].append(Staged(signatures: signatures, value: value))
+        staged[key, default: []].append(Staged(signatures: signatures, requirements: requirements, value: value))
     }
 
     /// The normalized parameter-type signatures the .NET side rebuilds from the ABI
@@ -463,6 +606,7 @@ final class SignatureFactsWalker: SyntaxVisitor {
         modifiers: DeclModifierListSyntax,
         isInit: Bool,
         isFailableInit: Bool,
+        requirements: String,
         collapsePrintedNameToZeroArg: Bool = false
     ) {
         let (printedName, internalNames, defaults, autoclosures, variadicHit, constFlags, closureAttrs) =
@@ -482,7 +626,7 @@ final class SignatureFactsWalker: SyntaxVisitor {
         let signatures = parameterSignatures(params)
         if !internalNames.isEmpty {
             parameterNames[paramNamesKey] = internalNames
-            Self.stage(internalNames, signatures: signatures, key: paramNamesKey, in: &stagedParameterNames)
+            Self.stage(internalNames, signatures: signatures, requirements: requirements, key: paramNamesKey, in: &stagedParameterNames)
         }
 
         let publicShapeOk = DeclAccess.isPublicOrOpen(modifiers)
@@ -500,7 +644,7 @@ final class SignatureFactsWalker: SyntaxVisitor {
             if closureAttrs.contains(where: { !$0.isEmpty }) {
                 closureParameterAttributes[trackerKey] = closureAttrs
             }
-            Self.stage(closureAttrs, signatures: signatures, key: trackerKey, in: &stagedClosureParameterAttributes)
+            Self.stage(closureAttrs, signatures: signatures, requirements: requirements, key: trackerKey, in: &stagedClosureParameterAttributes)
         }
 
         // Defaults / Autoclosure / Variadic / ConstLiteral — public members only
@@ -510,11 +654,11 @@ final class SignatureFactsWalker: SyntaxVisitor {
         if defaults.contains(where: { $0 != nil }) {
             defaultParameterValues[trackerKey] = defaults
         }
-        Self.stage(defaults, signatures: signatures, key: trackerKey, in: &stagedDefaultParameterValues)
+        Self.stage(defaults, signatures: signatures, requirements: requirements, key: trackerKey, in: &stagedDefaultParameterValues)
         if autoclosures.contains(where: { $0 }) {
             autoclosureParameters[trackerKey] = autoclosures
         }
-        Self.stage(autoclosures, signatures: signatures, key: trackerKey, in: &stagedAutoclosureParameters)
+        Self.stage(autoclosures, signatures: signatures, requirements: requirements, key: trackerKey, in: &stagedAutoclosureParameters)
         if variadicHit {
             variadicMembers.append(trackerKey)
         }
@@ -525,7 +669,7 @@ final class SignatureFactsWalker: SyntaxVisitor {
             if constFlags.contains(where: { $0 }) {
                 constLiteralParameters[trackerKey] = constFlags
             }
-            Self.stage(constFlags, signatures: signatures, key: trackerKey, in: &stagedConstLiteralParameters)
+            Self.stage(constFlags, signatures: signatures, requirements: requirements, key: trackerKey, in: &stagedConstLiteralParameters)
         }
     }
 

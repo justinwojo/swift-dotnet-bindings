@@ -325,6 +325,111 @@ internal static class MemberSignatureNormalizer
     public const string AmbiguousFamilySignature = "*";
 
     /// <summary>
+    /// Separates a parameter-type signature from the generic requirements that refine it. The
+    /// producer enters an overload under <c>{bareKey}|{signature}@where:{requirements}</c> when it
+    /// shares its parameter-type signature with a sibling and differs from it only in its own
+    /// generic requirements (<c>signature&lt;D&gt;(for data: D) where D: DataProtocol</c> beside
+    /// <c>signature&lt;D&gt;(for digest: D) where D: Digest</c>). <c>@</c> starts no parameter type and
+    /// <c>|</c> appears in neither part, so the family of such a key is still everything before its
+    /// last <c>|</c>. Mirrors the interface producer's <c>requirementsMarker</c>.
+    /// </summary>
+    public const string RequirementsMarker = "@where:";
+
+    /// <summary><paramref name="signature"/> refined by <paramref name="requirements"/>
+    /// (<see cref="NormalizeRequirements"/>). Mirrors the producer's <c>constrainedSignature</c>.</summary>
+    public static string WithRequirements(string signature, string requirements)
+        => signature + RequirementsMarker + requirements;
+
+    /// <summary>
+    /// Reduces generic requirement texts (the interface's <c>D: P &amp; Q</c> and
+    /// <c>D.Element == Swift.UInt8</c>, or the ABI's <c>D : Foundation.DataProtocol</c>) to one
+    /// canonical string: one entry per constraint (<c>D: P &amp; Q</c> is <c>D:P</c> and <c>D:Q</c>, as
+    /// the ABI prints it), spelled <c>Subject:Constraint</c> or <c>Subject==Type</c>, the subject
+    /// without whitespace or backticks and the right-hand side normalized like a parameter type
+    /// (<see cref="NormalizeParamType"/>, which drops module qualification); only requirements whose
+    /// subject is rooted in one of <paramref name="ownNames"/>, the generic parameters the
+    /// declaration itself declares; deduplicated, sorted ordinally and joined with <c>,</c>.
+    /// <para/>
+    /// Mirrors the interface producer's <c>SignatureFactsWalker.normalizeRequirements</c> byte for
+    /// byte, under the same hand-maintained parity contract as <see cref="NormalizeParamType"/>. A
+    /// requirement the ABI keeps but the interface does not spell the same way (a redundant
+    /// constraint the ABI minimizes away, an implied one it adds) leaves the two keys apart, and
+    /// the overload falls back to the family's agreed facts: a miss, never a sibling's facts.
+    /// </summary>
+    public static string NormalizeRequirements(IEnumerable<string> requirementTexts, IReadOnlySet<string> ownNames)
+    {
+        var normalized = new List<string>();
+        void Add(string requirement)
+        {
+            if (!normalized.Contains(requirement, StringComparer.Ordinal))
+                normalized.Add(requirement);
+        }
+        foreach (var text in requirementTexts)
+        {
+            int depth = 0;
+            int sameType = -1;
+            int conformance = -1;
+            for (int i = 0; i < text.Length; i++)
+            {
+                var c = text[i];
+                if (c is '<' or '(' or '[')
+                    depth++;
+                else if (c is '>' or ')' or ']')
+                    depth--;
+                else if (depth == 0 && c == '=' && i + 1 < text.Length && text[i + 1] == '=')
+                {
+                    sameType = i;
+                    break;
+                }
+                else if (depth == 0 && c == ':' && conformance < 0)
+                    conformance = i;
+            }
+            var at = sameType >= 0 ? sameType : conformance;
+            if (at < 0)
+                continue;
+            var subject = new string(text[..at].Where(c => !char.IsWhiteSpace(c) && c != '`').ToArray());
+            var dot = subject.IndexOf('.');
+            var root = dot < 0 ? subject : subject[..dot];
+            if (!ownNames.Contains(root))
+                continue;
+            if (sameType >= 0)
+            {
+                Add(subject + "==" + NormalizeParamType(text[(at + 2)..]));
+                continue;
+            }
+            foreach (var member in SplitTopLevelAmpersands(NormalizeParamType(text[(at + 1)..])))
+                Add(subject + ":" + member);
+        }
+        normalized.Sort(StringComparer.Ordinal);
+        return string.Join(",", normalized);
+    }
+
+    /// <summary>Splits a normalized constraint at each <c>&amp;</c> outside any bracket, dropping
+    /// empty parts. Mirrors the producer's <c>splitTopLevelAmpersands</c>.</summary>
+    private static IEnumerable<string> SplitTopLevelAmpersands(string text)
+    {
+        var parts = new List<string>();
+        int depth = 0;
+        var current = new StringBuilder();
+        foreach (var c in text)
+        {
+            if (c is '<' or '(' or '[')
+                depth++;
+            else if (c is '>' or ')' or ']')
+                depth--;
+            if (c == '&' && depth == 0)
+            {
+                parts.Add(current.ToString());
+                current.Clear();
+            }
+            else
+                current.Append(c);
+        }
+        parts.Add(current.ToString());
+        return parts.Where(p => p.Length > 0);
+    }
+
+    /// <summary>
     /// Looks up a member's availability: under <c>{bareKey}|{signature}</c> first, then under the
     /// bare key, which holds a member whose name has one overload. Unlike <see cref="ComposeKey"/>
     /// an empty signature (no parameters) is tried as <c>{bareKey}|</c>, where the interface

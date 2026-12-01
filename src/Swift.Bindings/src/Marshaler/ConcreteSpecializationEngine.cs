@@ -933,7 +933,29 @@ public class ConcreteSpecializationEngine
         }
 
         PublishDiscovery(typeDecl, result);
+        s_publishedEngine.AddOrUpdate(typeDecl, this);
         return result;
+    }
+
+    // The engine that made the latest discovery per type, so a family that names constructor
+    // factories can ask the same per-method where-clause question the emission walk asks.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<TypeDecl, ConcreteSpecializationEngine> s_publishedEngine = new();
+
+    /// <summary>
+    /// Whether the emission walk would emit <paramref name="method"/> for the parent-generic
+    /// conformers in <paramref name="pairing"/>: the per-method where-clause check
+    /// (<see cref="ParentTupleSatisfiesMethodConstraints"/>) run by the engine that discovered the
+    /// type. True when the pairing binds no parent generic or no engine has discovered the type.
+    /// </summary>
+    internal static bool PublishedParentTupleSatisfiesMethodConstraints(
+        MethodDecl method,
+        TypeDecl typeDecl,
+        IReadOnlyList<(SpecializableParam Param, ConcreteConformer Conformer)> pairing)
+    {
+        var parentTuple = pairing.Where(p => p.Param.IsParentGeneric).ToList();
+        if (parentTuple.Count == 0 || !s_publishedEngine.TryGetValue(typeDecl, out var engine))
+            return true;
+        return engine.ParentTupleSatisfiesMethodConstraints(method, typeDecl, parentTuple);
     }
 
     // The latest discovery per type, so the CSM emitter can tell which same-named siblings a

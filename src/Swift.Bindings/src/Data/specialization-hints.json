@@ -77,6 +77,13 @@
       ]
     },
     {
+      "protocol": "Swift.RandomAccessCollection",
+      "conformers": [
+        { "swiftType": "Swift.Array<Swift.UInt8>", "csharpType": "byte[]", "swiftLiteral": "[Swift.UInt8]", "associatedTypes": { "Element": "Swift.UInt8", "SubSequence.Element": "Swift.UInt8" } },
+        { "swiftType": "Foundation.Data", "csharpType": "Data", "associatedTypes": { "Element": "Swift.UInt8", "SubSequence.Element": "Swift.UInt8" } }
+      ]
+    },
+    {
       "protocol": "Swift.Collection",
       "conformers": [
         { "swiftType": "Swift.Array<Swift.String>", "csharpType": "Swift.SwiftArray<Swift.SwiftString>", "swiftLiteral": "[Swift.String]", "associatedTypes": { "Element": "Swift.String", "SubSequence.Element": "Swift.String" } },

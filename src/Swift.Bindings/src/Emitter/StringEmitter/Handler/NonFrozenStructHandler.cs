@@ -372,6 +372,11 @@ namespace BindingsGeneration
                         env.TypeDatabase, context.GetEmissionContext(), specEngine, _logger);
                 }
 
+                // ContiguousBytes → byte[] ToArray(): the bytes `withUnsafeBytes` exposes.
+                ContiguousBytesExportEmitter.EmitIfContiguousBytes(
+                    csWriter, swiftWriter, structDecl, typeNameWithGenerics, env.TypeDatabase,
+                    context.GetEmissionContext(), pinvokeHelperContext, propertyNames, _logger);
+
                 // AsyncSequence → IAsyncEnumerable<T>: emit GetAsyncEnumerator that
                 // adapts the Swift iterator's NextAsync(ct) → Task<T?> to
                 // IAsyncEnumerator<T>. Interface adoption is added by GetImplementedInterfaces.

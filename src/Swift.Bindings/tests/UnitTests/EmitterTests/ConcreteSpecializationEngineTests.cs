@@ -759,6 +759,20 @@ public class ConcreteSpecializationEngineTests
     }
 
     [Fact]
+    public void GetConformers_RandomAccessCollection_OffersTheByteBuffers()
+    {
+        // `init<Bytes: RandomAccessCollection>(derRepresentation:) where Bytes.Element == UInt8`
+        // closes over the byte buffers; with no census for the stdlib protocol it had no conformer
+        // and the initializer was unreachable.
+        var engine = new ConcreteSpecializationEngine(CreateEmptyTypeDatabase());
+
+        var conformers = engine.GetConformers(SwiftTypeName.FromModuleQualifiedName("Swift.RandomAccessCollection"));
+
+        Assert.Contains(conformers, c => c.CSharpType == "byte[]" && c.AssociatedTypes!["Element"] == "Swift.UInt8");
+        Assert.Contains(conformers, c => c.CSharpType == "Data" && c.AssociatedTypes!["Element"] == "Swift.UInt8");
+    }
+
+    [Fact]
     public void GetConformers_HintProtocol_ProvidesConformersEvenWithoutAbiDeclarations()
     {
         var engine = new ConcreteSpecializationEngine(CreateEmptyTypeDatabase());

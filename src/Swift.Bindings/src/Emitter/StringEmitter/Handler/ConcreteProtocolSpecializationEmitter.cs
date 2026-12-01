@@ -210,10 +210,14 @@ public static partial class ConcreteProtocolSpecializationEmitter
                     {
                         if (method.IsAsync)
                         {
-                            TryEmitConcreteOverloadAsync(
+                            if (TryEmitConcreteOverloadAsync(
                                 csWriter, swiftWriter, method, typeDecl,
                                 pairing,
-                                moduleName, typeDatabase, emissionContext, logger, overloadLedger, surfaceOwner: specId);
+                                moduleName, typeDatabase, emissionContext, logger, overloadLedger, surfaceOwner: specId))
+                            {
+                                ReportCollector.RecordMemberRecovered(methodId,
+                                    $"{typeDecl.Name}.{method.Name}<{string.Join(", ", pairing.Select(p => p.Item2.CSharpType))}>");
+                            }
                         }
                         else
                         {
@@ -253,10 +257,14 @@ public static partial class ConcreteProtocolSpecializationEmitter
                     {
                         if (method.IsAsync)
                         {
-                            TryEmitConcreteOverloadAsync(
+                            if (TryEmitConcreteOverloadAsync(
                                 csWriter, swiftWriter, method, typeDecl,
                                 pairing,
-                                moduleName, typeDatabase, emissionContext, logger, overloadLedger, surfaceOwner: specId);
+                                moduleName, typeDatabase, emissionContext, logger, overloadLedger, surfaceOwner: specId))
+                            {
+                                ReportCollector.RecordMemberRecovered(methodId,
+                                    $"{typeDecl.Name}.{method.Name}<{string.Join(", ", pairing.Select(p => p.Item2.CSharpType))}>");
+                            }
                         }
                         else
                         {
@@ -485,12 +493,13 @@ public static partial class ConcreteProtocolSpecializationEmitter
         // In a label-only sibling family that reaches this lane (see the sibling-collision gate in
         // CanEmitConcreteOverloadForPairing) the first-declared member keeps the Swift name and
         // later ones emit under label- or type-derived names; everything else keeps the Swift
-        // name. The preflight already refused a member no name separates.
+        // name. The preflight already refused a member no name separates. Constructors are named the
+        // same way through their factory family (ResolveCsmConstructorFactoryName).
         var csmNameInput = isConstructor
             ? method.Name
             : ResolveCsmMethodNameInput(method, parentTypeDecl, pairing, typeDatabase) ?? method.Name;
         var csMethodName = isConstructor
-            ? BuildFactoryConstructorName(pairing)
+            ? ResolveCsmConstructorFactoryName(method, parentTypeDecl, pairing, typeDatabase) ?? BuildFactoryConstructorName(pairing)
             : NameProvider.ToPascalCase(csmNameInput);
         var sigKey = BuildCSharpSignatureKey(csMethodName, method, pairing, typeDatabase);
         if (!emittedSignatures.Add(sigKey))
@@ -499,6 +508,15 @@ public static partial class ConcreteProtocolSpecializationEmitter
                 "ConcreteSpecializationEmitter: Skipping {Method} for {Pairing} — duplicate C# signature: {Sig}.",
                 method.Name, safeConformerName, sigKey);
             return false;
+        }
+        if (isConstructor && !string.Equals(csMethodName, BuildFactoryConstructorName(pairing), StringComparison.Ordinal))
+        {
+            ReportCollector.RecordOverloadRenamed(
+                parentTypeDecl.Name,
+                DescribeCsmConstructor(method, pairing),
+                BuildFactoryConstructorName(pairing),
+                csMethodName,
+                nameof(OverloadNameOutcome.LabelDerived));
         }
 
         // Registry guard — catches different pairings producing the same cdeclSymbol.
@@ -563,6 +581,23 @@ public static partial class ConcreteProtocolSpecializationEmitter
                 disambiguatedNameInput: string.Equals(csmNameInput, method.Name, StringComparison.Ordinal)
                     ? null
                     : csmNameInput);
+        }
+
+        // Emission fact: this closed member recovers the open-generic declaration the member pipeline
+        // skipped. Keyed on that declaration's identity, so the row of a same-named overload that
+        // never specialized (a different parameter shape, a refused conformer set) stays a loss.
+        // A synthesized property getter stands for its property, which its own arm records.
+        if (!method.IsExtensionPropertyGetter)
+        {
+            // Spelled as the member a consumer reaches: on a closed generic parent the closed
+            // receiver and the Swift name (each closed receiver once, however many method-own
+            // pairings emitted on it), otherwise the parent and the C# name it emitted under.
+            var parentTuple = pairing.Where(p => p.Param.IsParentGeneric).ToArray();
+            ReportCollector.RecordMemberRecovered(
+                DeclIdFactory.ForMethod(method),
+                parentTuple.Length > 0
+                    ? $"{SpellClosedReceiver(parentTypeDecl, parentTuple)}.{method.Name}"
+                    : $"{parentTypeDecl.Name}.{csMethodName}");
         }
 
         logger.LogInformation(
@@ -1037,15 +1072,20 @@ public static partial class ConcreteProtocolSpecializationEmitter
                         callArgs.Add($"{argLabel}Swift.unsafeBitCast(Swift.OpaquePointer({b}), to: {concreteSwiftType}.self)");
                         break;
                     case ConformerCategory.RawBuffer:
-                        // byte[] / [UInt8]: receive (ptr, length), reconstruct as Foundation.Data
-                        // zero-copy. The C# side pins via fixed(byte*) for the duration of the
-                        // @_cdecl call, so .none deallocator is safe (Swift never outlives the
-                        // pin — this is a synchronous call). Swift infers D = Foundation.Data
-                        // at the call site regardless of the conformer's nominal [UInt8] identity,
-                        // which is fine: both [UInt8] and Data conform to DataProtocol.
+                        // byte[] / [UInt8]: receive (ptr, length) and hand Swift a Foundation.Data
+                        // that owns a copy of the bytes. The C# side pins the array only for the
+                        // duration of the @_cdecl call, but the callee may keep what it is given (a
+                        // stored property, an existential, a key or sealed box built over the
+                        // value), and a Data that borrowed the pinned memory would outlive the pin:
+                        // it would follow the array when the caller reuses it and dangle once the
+                        // collector moves or frees it. Nothing at the call site can prove the callee
+                        // does not keep its argument, so the bytes are always copied. Swift infers
+                        // D = Foundation.Data at the call site regardless of the conformer's nominal
+                        // [UInt8] identity, which is fine: both conform to DataProtocol and
+                        // ContiguousBytes.
                         swiftParams.Add($"_ {b}: Swift.UnsafeRawPointer");
                         swiftParams.Add($"_ {b}Len: Swift.Int");
-                        callArgs.Add($"{argLabel}Data(bytesNoCopy: Swift.UnsafeMutableRawPointer(mutating: {b}), count: {b}Len, deallocator: .none)");
+                        callArgs.Add($"{argLabel}Data(bytes: {b}, count: {b}Len)");
                         break;
                     case ConformerCategory.InlineSwiftStruct:
                         // Foundation.Data (and future allowlisted value structs): the C# side
@@ -1578,8 +1618,8 @@ public static partial class ConcreteProtocolSpecializationEmitter
                         break;
                     case ConformerCategory.RawBuffer:
                         // byte[] / [UInt8]: pin via fixed(byte*), pass (ptr, length).
-                        // Swift reconstructs as Data(bytesNoCopy:...,deallocator:.none);
-                        // pin lifetime covers the entire @_cdecl call.
+                        // Swift copies the bytes into a Data it owns (Data(bytes:count:)),
+                        // so the pin only has to cover the @_cdecl call.
                         // The pinned local is named after the parameter without its keyword
                         // escape (`_p@for` is not an identifier), clear of the user's names.
                         var pinnedName = syntheticScope.Reserve($"_p{NameProvider.StripVerbatimPrefix(csName)}");
@@ -2163,8 +2203,8 @@ public static partial class ConcreteProtocolSpecializationEmitter
             csWriter.WriteLine(preludeStmt);
 
         // Emit nested fixed statements (if any) wrapping the pinvoke call + marshalling.
-        // Holding pins across the marshal is harmless — Data(bytesNoCopy:...) was already
-        // consumed on the Swift side by the time the wrapper returns, and the marginal
+        // Holding pins across the marshal is harmless — the Swift side copied any pinned
+        // byte[] into a Data it owns before the wrapper returned, and the marginal
         // cost of keeping the pin a few instructions longer is not worth the complexity
         // of splitting the call and the marshal.
         LiveHandleExpressions.WriteHeldRegion(csWriter, heldOwners, () =>
@@ -2438,8 +2478,8 @@ public static partial class ConcreteProtocolSpecializationEmitter
         NonFrozenStruct,
         Class,
         // byte[] / [UInt8] — marshalled via (IntPtr, nint) pair with fixed(byte*) pin on
-        // the C# side and Data(bytesNoCopy:count:deallocator:.none) reconstruction on the
-        // Swift side. Never an indirect-result return type.
+        // the C# side and a Data(bytes:count:) copy on the Swift side, which the callee
+        // may keep. Never an indirect-result return type.
         RawBuffer,
         // Hand-written ISwiftObject value structs (currently only Foundation.Data). The
         // C# binding is a blittable struct rather than a class with SafeHandle, so the
@@ -3068,13 +3108,18 @@ public static partial class ConcreteProtocolSpecializationEmitter
         // `…(inputKeyMaterial:salt:outputByteCount:)`) — this lane is the method's only
         // surface: the first-declared member keeps the Swift name and later ones are named by
         // the ladder (ResolveCsmMethodNameInput), refusing only a member no label or type
-        // separates. Constructors don't collide here because their CSM C# name is
-        // `From{Conformers}` (pairing-derived), not pascal-cased Swift name.
+        // separates. Constructors are named through their own family (above): their CSM C# name is
+        // `From{Conformers}` (pairing-derived), not the pascal-cased Swift name.
         // This gate runs last so only a member every other gate admits asks for its family, and
         // the family holds only siblings the emission walk really emits for these conformers
         // (discovered for them, coupling- and gate-admitted) — each emitting member sees the same
         // family. checkSiblingCollision is false only when this preflight is asked on behalf of a
         // sibling's family (CollectCsmSiblingFamily), which must not recurse back into it.
+        // Constructors close to a `From{Conformers}` factory whatever their labels, so label-only
+        // sibling initializers (`init<B: ContiguousBytes>(rawRepresentation:)` beside
+        // `init<B: ContiguousBytes>(x963Representation:)`) all close to one factory per conformer.
+        // The first-declared keeps it and the rest are named by their labels; a member whose label
+        // name is taken too is refused here rather than dropped after its siblings emitted.
         if (!isConstructor && checkSiblingCollision && HasUnresolvableCsmSiblingCollision(method, parentTypeDecl, pairing, typeDatabase))
         {
             if (!MethodValidationGates.HasUnsupportedProtocolConstraints(method, typeDatabase))
@@ -3095,6 +3140,13 @@ public static partial class ConcreteProtocolSpecializationEmitter
         if (PlanCsmSyncCall(method, pairing, typeDatabase).WinningSibling is { } winningSibling)
         {
             rejectReason = $"{AmbiguousSwiftCallRejectPrefix} '{winningSibling}'";
+            return false;
+        }
+
+        // Last, so the family it consults holds only members every other gate admits.
+        if (isConstructor && checkSiblingCollision && ResolveCsmConstructorFactoryName(method, parentTypeDecl, pairing, typeDatabase) is null)
+        {
+            rejectReason = "sibling initializer closes to the same factory signature and its label-derived factory name is taken";
             return false;
         }
 
@@ -3607,6 +3659,188 @@ public static partial class ConcreteProtocolSpecializationEmitter
     // Keyed by reference identity of the parent (TypeDecl is a record), so it lives exactly as
     // long as the declaration model it describes.
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<TypeDecl, Dictionary<string, Dictionary<MethodDecl, OverloadNameAssignment>>> s_csmFamilyAssignments = new();
+
+    /// <summary>
+    /// The C# factory name a constructor specialization emits under, or null when it is refused.
+    /// Every generic initializer closes to <c>From{Conformers}</c> under a pairing, whatever its
+    /// argument labels, so initializers that differ only by label
+    /// (<c>init&lt;B: ContiguousBytes&gt;(x963Representation:)</c>,
+    /// <c>init&lt;B: ContiguousBytes&gt;(rawRepresentation:)</c>,
+    /// <c>init&lt;B: RandomAccessCollection&gt;(derRepresentation:)</c>) contend for one factory per
+    /// conformer. The family is every initializer the emission walk really emits for the same
+    /// conformers whose factory closes to the same C# signature, whichever protocol its generic
+    /// parameter is constrained to.
+    /// <para>
+    /// The first-declared member keeps <c>From{Conformers}</c>: it is the one the per-type signature
+    /// set let ship under that name, so shipped call sites keep their Swift initializer. Every later
+    /// member is named <c>From{Labels}</c> (<c>FromRawRepresentation</c>), a function of its own labels
+    /// only, so inserting a sibling cannot rename it. A later member with no label, or whose label
+    /// name is another member's natural factory or another later member's label name, is refused
+    /// (null): no name in this lane separates it, and a C# overload cannot be told apart by labels.
+    /// </para>
+    /// A pure function of the method set and the pairing, so the preflight and the emitter agree.
+    /// </summary>
+    internal static string? ResolveCsmConstructorFactoryName(
+        MethodDecl method,
+        TypeDecl parentTypeDecl,
+        (ConcreteSpecializationEngine.SpecializableParam Param, ConcreteSpecializationEngine.ConcreteConformer Conformer)[] pairing,
+        ITypeDatabase typeDatabase)
+    {
+        var natural = BuildFactoryConstructorName(pairing);
+        if (!method.IsConstructor)
+            return natural;
+        var thisKey = BuildCSharpSignatureKey(natural, method, pairing, typeDatabase);
+        var memoKey = thisKey + "#" + string.Join("|", pairing.Select(p =>
+            (p.Param.IsParentGeneric ? "^" : "") + p.Param.GenericParam.TypeName + "=" + p.Conformer.SwiftQualifiedName));
+
+        // The names depend on which specializations the current attempt withdrew, so a retry
+        // (a new EmissionAttempt over the same declarations) resolves them afresh.
+        var familyMemo = s_csmCtorFamilyNames.GetValue(parentTypeDecl, _ => new CtorFamilyMemo());
+        Dictionary<string, Dictionary<MethodDecl, string?>> memo;
+        lock (familyMemo)
+        {
+            if (!ReferenceEquals(familyMemo.Attempt, EmissionAttempt.Current))
+            {
+                familyMemo.Attempt = EmissionAttempt.Current;
+                familyMemo.Names.Clear();
+            }
+            memo = familyMemo.Names;
+            if (memo.TryGetValue(memoKey, out var cached) && cached.TryGetValue(method, out var cachedName))
+                return cachedName;
+        }
+
+        var discovery = ConcreteSpecializationEngine.PublishedDiscovery(parentTypeDecl);
+        // (member, its rebound pairing) in declaration order — the order the emission walk visits.
+        var family = new List<(MethodDecl Member, (ConcreteSpecializationEngine.SpecializableParam Param, ConcreteSpecializationEngine.ConcreteConformer Conformer)[] Pairing)>();
+        // The natural factory keys every other initializer claims for these conformers; a label
+        // name must not land on one of them.
+        var reservedKeys = new HashSet<string>(StringComparer.Ordinal) { thisKey };
+        foreach (var other in parentTypeDecl.Methods)
+        {
+            if (!other.IsConstructor) continue;
+            var otherPairing = ReferenceEquals(other, method)
+                ? pairing
+                : RebindConstructorPairingToSibling(other, pairing, discovery);
+            if (otherPairing is null) continue;
+            // Only an initializer the emission walk really emits for these conformers holds a
+            // factory: every gate but this naming one, the walk's per-method where clause on a
+            // generic parent, no async initializer (the async lane emits no constructors), and no
+            // specialization an earlier attempt withdrew (EmitSpecializationOwned refuses it).
+            // The asking member is held to the same gates, so a member refused after naming (an
+            // ambiguous shortened call) never takes the shipped name from the one that emits.
+            if (other.IsAsync
+                || EmissionAttempt.TryGetFault(DeclIdFactory.ForSpecialization(DeclIdFactory.ForMethod(other), SpecializationKey(otherPairing)), out _)
+                || !ConformerPairingSatisfiesCoupling(otherPairing)
+                || !ConcreteSpecializationEngine.PublishedParentTupleSatisfiesMethodConstraints(other, parentTypeDecl, otherPairing)
+                || !CanEmitConcreteOverloadForPairing(other, parentTypeDecl, otherPairing, typeDatabase, out _, checkSiblingCollision: false))
+                continue;
+            var otherKey = ReferenceEquals(other, method)
+                ? thisKey
+                : BuildCSharpSignatureKey(BuildFactoryConstructorName(otherPairing), other, otherPairing, typeDatabase);
+            if (!string.Equals(otherKey, thisKey, StringComparison.Ordinal))
+            {
+                reservedKeys.Add(otherKey);
+                continue;
+            }
+            family.Add((other, otherPairing));
+        }
+
+        var names = new Dictionary<MethodDecl, string?>(ReferenceEqualityComparer.Instance);
+        if (family.Count < 2)
+        {
+            foreach (var (member, _) in family)
+                names[member] = natural;
+        }
+        else
+        {
+            names[family[0].Member] = natural;
+            // A label name must not land on a member the type already declares under that name.
+            var declaredNames = new HashSet<string>(
+                parentTypeDecl.Methods.Where(m => !m.IsConstructor).Select(m => NameProvider.ToPascalCase(m.Name))
+                    .Concat(parentTypeDecl.Properties.Select(p => NameProvider.ToPascalCase(p.Name))),
+                StringComparer.Ordinal);
+            var suffixes = family.Select(f => BaseHandler.BuildFactoryLabelSuffix(f.Member)).ToList();
+            for (var i = 1; i < family.Count; i++)
+            {
+                var (member, memberPairing) = family[i];
+                var suffix = suffixes[i];
+                // No labels, or the labels of another member of the family: the labels do not tell
+                // the two apart, and Swift itself picks between same-labelled initializers by
+                // their constraints, so a label-named factory could reach the other one. Distinct
+                // suffixes give distinct names, so two label names never share a key.
+                var name = "From" + suffix;
+                var refused = suffix.Length == 0
+                    || suffixes.Where((other, j) => j != i && string.Equals(other, suffix, StringComparison.Ordinal)).Any()
+                    || declaredNames.Contains(name)
+                    || reservedKeys.Contains(BuildCSharpSignatureKey(name, member, memberPairing, typeDatabase));
+                names[member] = refused ? null : name;
+            }
+        }
+
+        lock (familyMemo)
+        {
+            if (!memo.TryGetValue(memoKey, out var stored))
+                memo[memoKey] = stored = new Dictionary<MethodDecl, string?>(ReferenceEqualityComparer.Instance);
+            foreach (var (member, name) in names)
+                stored[member] = name;
+        }
+        return names.TryGetValue(method, out var resolved) ? resolved : natural;
+    }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<TypeDecl, CtorFamilyMemo> s_csmCtorFamilyNames = new();
+
+    private sealed class CtorFamilyMemo
+    {
+        public EmissionAttempt? Attempt;
+        public readonly Dictionary<string, Dictionary<MethodDecl, string?>> Names = new(StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// The pairing the emission walk builds for the sibling initializer <paramref name="sibling"/>
+    /// with the same conformers: each of the pairing's parameters matched to the sibling's discovered
+    /// parameter of the same (positional) spelling that holds the same conformer, whatever protocol
+    /// discovery selected for it — a conformer of two protocols closes initializers constrained to
+    /// either one to the same factory. Null when discovery did not specialize the sibling for exactly
+    /// these conformers.
+    /// </summary>
+    private static (ConcreteSpecializationEngine.SpecializableParam Param, ConcreteSpecializationEngine.ConcreteConformer Conformer)[]? RebindConstructorPairingToSibling(
+        MethodDecl sibling,
+        (ConcreteSpecializationEngine.SpecializableParam Param, ConcreteSpecializationEngine.ConcreteConformer Conformer)[] pairing,
+        IReadOnlyList<ConcreteSpecializationEngine.SpecializableMethod>? discovery)
+    {
+        var discovered = discovery?.FirstOrDefault(s => ReferenceEquals(s.Method, sibling));
+        if (discovered is null || discovered.SpecializableParams.Count != pairing.Length)
+            return null;
+        if (discovered.SpecializableParams.Count > 1
+            && ComputePairingCount(discovered.SpecializableParams) > MaxCsmCartesianProductSize)
+            return null;
+
+        var rebound = new (ConcreteSpecializationEngine.SpecializableParam Param, ConcreteSpecializationEngine.ConcreteConformer Conformer)[pairing.Length];
+        for (int i = 0; i < pairing.Length; i++)
+        {
+            var (param, conformer) = pairing[i];
+            var siblingParam = discovered.SpecializableParams.FirstOrDefault(p =>
+                p.IsParentGeneric == param.IsParentGeneric
+                && string.Equals(p.GenericParam.TypeName, param.GenericParam.TypeName, StringComparison.Ordinal));
+            var siblingConformer = siblingParam?.Conformers.FirstOrDefault(c =>
+                string.Equals(c.SwiftQualifiedName, conformer.SwiftQualifiedName, StringComparison.Ordinal));
+            if (siblingParam is null || siblingConformer is null)
+                return null;
+            rebound[i] = (siblingParam, siblingConformer);
+        }
+        return rebound;
+    }
+
+    /// <summary>Swift-source-shaped rendering of a constructor specialization, for the rename record.</summary>
+    private static string DescribeCsmConstructor(
+        MethodDecl method,
+        (ConcreteSpecializationEngine.SpecializableParam Param, ConcreteSpecializationEngine.ConcreteConformer Conformer)[] pairing)
+    {
+        var labels = string.Concat(method.CSSignature.Skip(1)
+            .Where(a => a.SwiftTypeSpec is { IsEmptyTuple: false })
+            .Select(a => (string.IsNullOrEmpty(a.GetSwiftName()) ? "_" : a.GetSwiftName()) + ":"));
+        return $"init({labels}) [{string.Join(", ", pairing.Select(p => $"{p.Param.GenericParam.TypeName} = {p.Conformer.SwiftQualifiedName}"))}]";
+    }
 
     private static bool AreNonGenericParamsCompatible(
         MethodDecl method,
@@ -4605,13 +4839,11 @@ public static partial class ConcreteProtocolSpecializationEmitter
                     // No method-generic params: emit one overload per parent tuple.
                     EmitSpecializationOwned(csWriter, swiftWriter, method, methodId, parentTuple, specId =>
                     {
-                        if (TryEmitConcreteOverload(
+                        // A specialization that emits records the recovery of this declaration's skip row.
+                        TryEmitConcreteOverload(
                             csWriter, swiftWriter, method, typeDecl, parentTuple,
                             moduleName, wrapperLibPath, typeDatabase, emissionContext,
-                            emittedSignatures, overloadLedger, logger, isExtension: true, surfaceOwner: specId, extensionClassName: extClassName))
-                        {
-                            RecordCsmMethodRecovered(method, typeDecl, parentTuple);
-                        }
+                            emittedSignatures, overloadLedger, logger, isExtension: true, surfaceOwner: specId, extensionClassName: extClassName);
                     });
                     continue;
                 }
@@ -4641,17 +4873,11 @@ public static partial class ConcreteProtocolSpecializationEmitter
 
                     EmitSpecializationOwned(csWriter, swiftWriter, method, methodId, fullPairing, specId =>
                     {
-                        if (TryEmitConcreteOverload(
+                        // A specialization that emits records the recovery of this declaration's skip row.
+                        TryEmitConcreteOverload(
                             csWriter, swiftWriter, method, typeDecl, fullPairing,
                             moduleName, wrapperLibPath, typeDatabase, emissionContext,
-                            emittedSignatures, overloadLedger, logger, isExtension: true, surfaceOwner: specId, extensionClassName: extClassName))
-                        {
-                            // Keyed on parentTuple, not fullPairing: the receiver a consumer names is the
-                            // closed parent, and the method-own conformers vary across overloads that all
-                            // recover the same skipped member. RecordMemberRecovered de-duplicates, so the
-                            // several pairings annotate the skip row once per closed receiver.
-                            RecordCsmMethodRecovered(method, typeDecl, parentTuple);
-                        }
+                            emittedSignatures, overloadLedger, logger, isExtension: true, surfaceOwner: specId, extensionClassName: extClassName);
                     });
                 }
             }
@@ -4701,13 +4927,6 @@ public static partial class ConcreteProtocolSpecializationEmitter
     }
 
     /// <summary>
-    /// Annotates the skip row for an open-generic method that a closed CSM overload has just recovered.
-    /// The mirror of the property arm above: the member-validation pipeline withdraws the open-generic
-    /// method on the shell, and the closed extension re-surfaces it per closed parent, so the report
-    /// would otherwise keep calling a reachable member unreachable. Keyed on the ORIGINAL method decl so
-    /// the containing-type + name matches the recorded skip.
-    /// </summary>
-    /// <summary>
     /// Records an emitted specialization in the module's Swift declaration record: keyed by the C#
     /// member it declares (its owner, the generic type's extension class
     /// <paramref name="extensionClassName"/> or the Swift parent's C# type, its name and its parameter
@@ -4744,14 +4963,6 @@ public static partial class ConcreteProtocolSpecializationEmitter
         var assignment = declaration.IndexOf(" = ", StringComparison.Ordinal);
         var declared = assignment >= 0 ? declaration[..assignment] : declaration;
         return declared[..declared.TrimEnd().LastIndexOf(' ')];
-    }
-
-    private static void RecordCsmMethodRecovered(
-        MethodDecl method,
-        TypeDecl typeDecl,
-        (ConcreteSpecializationEngine.SpecializableParam Param, ConcreteSpecializationEngine.ConcreteConformer Conformer)[] parentTuple)
-    {
-        ReportCollector.RecordMemberRecovered(method, $"{SpellClosedReceiver(typeDecl, parentTuple)}.{method.Name}");
     }
 
     /// <summary>

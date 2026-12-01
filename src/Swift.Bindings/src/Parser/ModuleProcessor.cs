@@ -472,9 +472,18 @@ namespace BindingsGeneration
         /// retains when it copies the value and releases when it destroys it: a class instance, an
         /// <c>AnyObject</c>, a class-bound or <c>Error</c> existential (one reference, the Error's to
         /// its box), a Swift or block function value (the context, or the block), any of those
-        /// inside an Optional or a tuple, and a type whose record says it needs memory management.
+        /// inside an Optional or a tuple, a type whose record says it needs memory management, and
+        /// <c>Foundation.Data</c>, whose record does not say so though its storage is a reference.
         /// A C or thin function pointer, a metatype and a trivial value hold none. An address-only
         /// value is not answered here: storing one already leaves the struct non-frozen.
+        /// <para>
+        /// Data's record leaves the flag off because its own C# projection is a value that aliases a
+        /// payload some other seam owns (see the runtime's <c>Data.Dispose</c>). A struct storing one
+        /// owns that payload, though: projected by value it would be copied by every C# assignment and
+        /// released by none of them, so each instance a call hands back would keep its storage alive
+        /// for good. Counting the field makes the struct a payload-owning class, whose handle releases
+        /// the Data with the rest of the value.
+        /// </para>
         /// </summary>
         private bool StoresStrongReference(TypeSpec spec, int depth)
         {
@@ -500,7 +509,7 @@ namespace BindingsGeneration
                     if (named.Name == "Swift.Optional" && named.GenericParameters.Count == 1 && named.InnerType is null)
                         return StoresStrongReference(named.GenericParameters[0], depth + 1);
                     var name = SwiftLayoutResolver.FullNameOf(named);
-                    if (name is "AnyObject" or "Swift.AnyObject" or "Swift.Error")
+                    if (name is "AnyObject" or "Swift.AnyObject" or "Swift.Error" or "Foundation.Data")
                         return true;
                     if (!named.HasModule())
                         return false;

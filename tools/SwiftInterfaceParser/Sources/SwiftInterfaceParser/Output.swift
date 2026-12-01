@@ -85,7 +85,13 @@ import Foundation
 // v15: `classInheritedTypes` carries each class's and extension's inheritance clause, the only
 // record of a conformance to a protocol declared in Objective-C. A v14 host emits no such key and
 // declares no coverage, so every such conformance would vanish from the binding silently.
-let kSchemaVersion = 15
+// v16: an overload family whose declarations share a parameter-type signature and differ only in
+// their own generic requirements (`signature<D>(for data: D) where D: DataProtocol` beside
+// `signature<D>(for digest: D) where D: Digest`) enters each overload's per-parameter facts under
+// `bareKey|signature@where:requirements` instead of marking the family `|*`. A v15 host marks it
+// ambiguous, and a v16 consumer would give each overload the label shared by the family rather
+// than its own parameter name.
+let kSchemaVersion = 16
 
 /// Top-level JSON document. Mirrors the .NET-side `InterfaceFactsJson` contract.
 ///

@@ -4334,6 +4334,21 @@
     },
     {
       "module": "SwiftBindingsTestLib",
+      "signature": "ByteBlock.ByteBlock(nint,byte)",
+      "symbol": "SBW_SwiftBindingsTestLib_ByteBlock_init_1011DCFA"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "ByteBlock.Count",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_ByteBlock_count"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "ByteBlock.CountNative",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_ByteBlock_count"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
       "signature": "ByteQuintWide.B0",
       "symbol": "SBW_Get_SwiftBindingsTestLib_ByteQuintWide_b0|SBW_Set_SwiftBindingsTestLib_ByteQuintWide_b0"
     },
@@ -4371,6 +4386,16 @@
       "module": "SwiftBindingsTestLib",
       "signature": "ByteQuintWide.Second",
       "symbol": "SBW_Get_SwiftBindingsTestLib_ByteQuintWide_second|SBW_Set_SwiftBindingsTestLib_ByteQuintWide_second"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "ByteSealer.SealXor(IEnumerable\u003Cbyte\u003E)",
+      "symbol": "SBW_SwiftBindingsTestLib_ByteSealer_sealXor_BF041F45"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "ByteSealer.VerifyXor(C,D)\u00602",
+      "symbol": "SBW_SwiftBindingsTestLib_ByteSealer_verifyXor_D231F829"
     },
     {
       "module": "SwiftBindingsTestLib",
@@ -13694,6 +13719,16 @@
     },
     {
       "module": "SwiftBindingsTestLib",
+      "signature": "FrozenByteBox.FrozenByteBox(IEnumerable\u003Cbyte\u003E)",
+      "symbol": "SBW_SwiftBindingsTestLib_FrozenByteBox_init_33ECD867"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "FrozenByteBox.PayloadValue",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_FrozenByteBox_payload|SBW_Set_SwiftBindingsTestLib_FrozenByteBox_payload"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
       "signature": "FrozenFieldPair.Count",
       "symbol": "SBW_Get_SwiftBindingsTestLib_FrozenFieldPair_count|SBW_Set_SwiftBindingsTestLib_FrozenFieldPair_count"
     },
@@ -18191,6 +18226,31 @@
       "module": "SwiftBindingsTestLib",
       "signature": "LabeledItem.Tag",
       "symbol": "SBW_Get_SwiftBindingsTestLib_LabeledItem_tag|SBW_Set_SwiftBindingsTestLib_LabeledItem_tag"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "LabeledKeyCurve.Signing.LabeledSigningKey.Checksum",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_LabeledKeyCurve_Signing_LabeledSigningKey_checksum"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "LabeledKeyCurve.Signing.LabeledSigningKey.ChecksumNative",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_LabeledKeyCurve_Signing_LabeledSigningKey_checksum"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "LabeledKeyCurve.Signing.LabeledSigningKey.Encoding",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_LabeledKeyCurve_Signing_LabeledSigningKey_encoding"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "LabeledKeyCurve.Signing.LabeledSigningKey.EncodingNative",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_LabeledKeyCurve_Signing_LabeledSigningKey_encoding"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "LabeledKeyCurve.Signing.LabeledSigningKey.LabeledSigningKey(string)",
+      "symbol": "SBW_SwiftBindingsTestLib_LabeledSigningKey_init_648EC294"
     },
     {
       "module": "SwiftBindingsTestLib",
@@ -31329,6 +31389,51 @@
     },
     {
       "module": "SwiftBindingsTestLib",
+      "signature": "RetainedBytesKeeper.Keep(D)\u00601",
+      "symbol": "SBW_SwiftBindingsTestLib_RetainedBytesKeeper_keep_2AD9A476"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "RetainedBytesKeeper.KeepContiguous(B)\u00601",
+      "symbol": "SBW_SwiftBindingsTestLib_RetainedBytesKeeper_keepContiguous_0360B1DB"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "RetainedBytesKeeper.KeptChecksum",
+      "symbol": "thunk_SwiftBindingsTestLib_1699fbd5"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "RetainedBytesKeeper.KeptChecksumNative",
+      "symbol": "thunk_SwiftBindingsTestLib_1699fbd5"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "RetainedBytesKeeper.KeptContiguousChecksum",
+      "symbol": "thunk_SwiftBindingsTestLib_37682d06"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "RetainedBytesKeeper.KeptContiguousChecksumNative",
+      "symbol": "thunk_SwiftBindingsTestLib_37682d06"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "RetainedBytesKeeper.KeptCount",
+      "symbol": "thunk_SwiftBindingsTestLib_2257bf7b"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "RetainedBytesKeeper.KeptCountNative",
+      "symbol": "thunk_SwiftBindingsTestLib_2257bf7b"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "RetainedBytesKeeper.RetainedBytesKeeper()",
+      "symbol": "thunk_SwiftBindingsTestLib_b2e8d4e5"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
       "signature": "RetainingCollidableVendor.BorrowCollidableIf(bool)",
       "symbol": "SBW_SwiftBindingsTestLib_RetainingCollidableVendor_borrowCollidableIf_90411AD8"
     },
@@ -32709,6 +32814,21 @@
     },
     {
       "module": "SwiftBindingsTestLib",
+      "signature": "SealedDataBox.Combined",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_SealedDataBox_combined"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "SealedDataBox.Length",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_SealedDataBox_length"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "SealedDataBox.LengthNative",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_SealedDataBox_length"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
       "signature": "SealedKey.Descriptor",
       "symbol": "SBW_Get_SwiftBindingsTestLib_SealedKey_descriptor"
     },
@@ -32716,6 +32836,16 @@
       "module": "SwiftBindingsTestLib",
       "signature": "SealedKey.SealedKey(string)",
       "symbol": "SBW_SwiftBindingsTestLib_SealedKey_init_8BFBADCF"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "SealedTag.Count",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_SealedTag_count"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "SealedTag.CountNative",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_SealedTag_count"
     },
     {
       "module": "SwiftBindingsTestLib",
@@ -37179,6 +37309,46 @@
     },
     {
       "module": "SwiftBindingsTestLib",
+      "signature": "TrackedDataEnvelope.FirstByte",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_TrackedDataEnvelope_firstByte"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "TrackedDataEnvelope.Length",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_TrackedDataEnvelope_length"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "TrackedDataEnvelope.LengthNative",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_TrackedDataEnvelope_length"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "TrackedDataEnvelope.Make(int)",
+      "symbol": "SBW_SwiftBindingsTestLib_TrackedDataEnvelope_make_7B81B264"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "TrackedDataEnvelope.PayloadValue",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_TrackedDataEnvelope_payload"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "TrackedDataEnvelope.TrackedDataEnvelope(byte[])",
+      "symbol": "SBW_SwiftBindingsTestLib_TrackedDataEnvelope_init_3DA79B3C"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "TrackedDataEnvelopeHolder.Envelope",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_TrackedDataEnvelopeHolder_envelope"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "TrackedDataEnvelopeHolder.TrackedDataEnvelopeHolder(int)",
+      "symbol": "thunk_SwiftBindingsTestLib_0ec5818a"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
       "signature": "TrackedError.Tag",
       "symbol": "thunk_SwiftBindingsTestLib_ed26bc68"
     },
@@ -39584,6 +39754,66 @@
     },
     {
       "module": "SwiftBindingsTestLib",
+      "signature": "WhereOnlyHash.DigestWord",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_WhereOnlyHash_digestWord"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "WhereOnlyHash.WhereOnlyHash(long)",
+      "symbol": "SBW_SwiftBindingsTestLib_WhereOnlyHash_init_A422E19C"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "WhereOnlyLongHash.DigestWord",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_WhereOnlyLongHash_digestWord"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "WhereOnlyLongHash.High",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_WhereOnlyLongHash_high"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "WhereOnlyLongHash.Low",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_WhereOnlyLongHash_low"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "WhereOnlyLongHash.WhereOnlyLongHash(long,long)",
+      "symbol": "SBW_SwiftBindingsTestLib_WhereOnlyLongHash_init_F994DC74"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "WhereOnlySignature.Value",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_WhereOnlySignature_value"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "WhereOnlySignature.WhereOnlySignature(long)",
+      "symbol": "SBW_SwiftBindingsTestLib_WhereOnlySignature_init_4B87D70A"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "WhereOnlySigningKey.IsValidSignature(SwiftBindingsTestLib.WhereOnlySignature,D)\u00601",
+      "symbol": "SBW_SwiftBindingsTestLib_WhereOnlySigningKey_isValidSignature_9998E4B4"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "WhereOnlySigningKey.Seed",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_WhereOnlySigningKey_seed"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "WhereOnlySigningKey.Signature(D)\u00601",
+      "symbol": "SBW_SwiftBindingsTestLib_WhereOnlySigningKey_signature_8B950E71"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "WhereOnlySigningKey.WhereOnlySigningKey(long)",
+      "symbol": "SBW_SwiftBindingsTestLib_WhereOnlySigningKey_init_C7714A6E"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
       "signature": "WideCase(nint)",
       "symbol": "SBW_SwiftBindingsTestLib_Free_wideCase_F7B2554B"
     },
@@ -40251,6 +40481,16 @@
       "module": "SwiftBindingsTestLib",
       "signature": "WriteSiblingTagViaGetSetAlt(ISiblingMutableTaggedAlt,string)",
       "symbol": "SBW_SwiftBindingsTestLib_Free_writeSiblingTagViaGetSetAlt_C70359EC"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "XorByteHasher.Marker",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_XorByteHasher_marker"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "XorByteHasher.XorByteHasher()",
+      "symbol": "SBW_SwiftBindingsTestLib_XorByteHasher_init_1B435F73"
     },
     {
       "module": "SwiftBindingsTestLib",

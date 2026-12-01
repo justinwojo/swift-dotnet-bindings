@@ -1,5 +1,5 @@
 {
-  "git_sha": "d9cc73635",
+  "git_sha": "d2c2d3aa5",
   "entries": [
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
@@ -148,6 +148,12 @@
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
+      "reason": "method \u0027ByteBlock.withUnsafeBytes\u0027 \u2014 closure signature not yet supported (Parameter \u0027arg0\u0027 has unsupported closure type that cannot be marshalled.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
       "reason": "method \u0027CRTPropertyImpl.makeColumn\u0027 \u2014 C# signature collides with another member",
       "count": 1
     },
@@ -263,6 +269,12 @@
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
       "reason": "method \u0027FlooredHost.init\u0027 \u2014 parameter or return type not yet supported (C# does not support generic constructors with method-own type parameters.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027FrozenByteBox.withUnsafeBytes\u0027 \u2014 closure signature not yet supported (Parameter \u0027arg0\u0027 has unsupported closure type that cannot be marshalled.)",
       "count": 1
     },
     {
@@ -442,6 +454,18 @@
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
+      "reason": "method \u0027LabeledKeyCurve.Signing.LabeledSigningKey.init\u0027 \u2014 ModuleInternal (Not public in the module\u0027s public Swift interface (internal, @usableFromInline internal or unavailable): the initializer is not projected as public API.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027LabeledKeyCurve.Signing.LabeledSigningKey.init\u0027 \u2014 parameter or return type not yet supported (C# does not support generic constructors with method-own type parameters.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
       "reason": "method \u0027LeasedResultBox.init\u0027 \u2014 parameter or return type not yet supported (C# does not support generic constructors with method-own type parameters.)",
       "count": 1
     },
@@ -580,6 +604,12 @@
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
+      "reason": "method \u0027RetainedBytesKeeper.init\u0027 \u2014 parameter or return type not yet supported (C# does not support generic constructors with method-own type parameters.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
       "reason": "method \u0027ReturnTypeOnlyOverloadHost.selectExpression\u0027 \u2014 C# signature collides with another member",
       "count": 1
     },
@@ -659,6 +689,12 @@
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
       "reason": "method \u0027SealedKey.init\u0027 \u2014 parameter or return type not yet supported (C# does not support generic constructors with method-own type parameters.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027SealedTag.withUnsafeBytes\u0027 \u2014 closure signature not yet supported (Parameter \u0027arg0\u0027 has unsupported closure type that cannot be marshalled.)",
       "count": 1
     },
     {
@@ -827,6 +863,18 @@
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
       "reason": "method \u0027VerificationOutcome.Verified\u0027 \u2014 GenericEnumCaseConstructor (generic-enum payload-case constructor has no exported function symbol and no @_cdecl wrapper route; a direct mangled-symbol P/Invoke would throw EntryPointNotFoundException on first use.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027WhereOnlySigningKey.isValidSignature\u0027 \u2014 C# signature collides with another member",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027WhereOnlySigningKey.signature\u0027 \u2014 C# signature collides with another member",
       "count": 1
     },
     {

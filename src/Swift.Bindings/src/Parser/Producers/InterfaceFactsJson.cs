@@ -132,13 +132,19 @@ internal partial class InterfaceFactsJsonContext : JsonSerializerContext
 ///   (the ABI descriptor omits it). Bumped despite being additive, as v4 was: a v14 host emits no
 ///   such key and declares no coverage, so every such conformance would drop out of the binding
 ///   silently.</item>
+/// <item><b>v16</b> — an overload family whose declarations share a parameter-type signature and
+///   differ only in their own generic requirements enters each overload's per-parameter facts
+///   under <c>bareKey|signature@where:requirements</c>
+///   (<see cref="MemberSignatureNormalizer.WithRequirements"/>) instead of marking the family
+///   <c>|*</c>. A v15 host marks such a family ambiguous, and every overload would take the
+///   family's shared label as its parameter name.</item>
 /// </list>
 /// </summary>
 internal sealed class InterfaceFactsJson
 {
     /// <summary>Bump in lockstep with <c>kSchemaVersion</c> in
     /// <c>tools/SwiftInterfaceParser/Sources/SwiftInterfaceParser/Output.swift</c>.</summary>
-    public const int ExpectedSchemaVersion = 15;
+    public const int ExpectedSchemaVersion = 16;
 
     [JsonPropertyName("schemaVersion")]
     public int SchemaVersion { get; set; }

@@ -94,6 +94,43 @@ public class CsmGenericParentRecoveryTests
     }
 
     [Fact]
+    public void RecoveryIsPerDeclaration_ASameNamedOverloadThatNeverEmits_StaysUnrecovered()
+    {
+        // Two `coarse` overloads on the closed parents: one specializes, the other names a type the
+        // binding cannot project and never emits. Recovery recorded under the member's name marked
+        // both rows recovered, so the lost overload read as reachable; it is keyed by declaration.
+        var (db, engine, typeDecl) = CreateFixture(withUnprojectableSibling: true);
+        var emitting = typeDecl.Methods.Single(m => m.Name == "coarse" && m.CSSignature.Count == 1);
+        var lost = typeDecl.Methods.Single(m => m.Name == "coarse" && m.CSSignature.Count == 2);
+
+        string cs;
+        BindingReport? report;
+        ReportCollector.Reset();
+        try
+        {
+            ReportCollector.Start(CreateModuleWithConformers());
+            ReportCollector.RecordMemberSkipped(emitting, SkipReason.UnsupportedSignature, "pinned constrained-extension static");
+            ReportCollector.RecordMemberSkipped(lost, SkipReason.UnsupportedSignature, "pinned constrained-extension static");
+            cs = EmitGenericParent(db, engine, typeDecl);
+            report = ReportCollector.Complete();
+        }
+        finally
+        {
+            ReportCollector.Reset();
+        }
+
+        // Positive control: the emitting overload was written, the other was not.
+        Assert.Contains("Coarse(", cs);
+        Assert.DoesNotContain("seal", cs);
+
+        var emittingRow = Assert.Single(report!.SkippedItems, r => r.DeclId == DeclIdFactory.ForMethod(emitting).Canonical);
+        var lostRow = Assert.Single(report.SkippedItems, r => r.DeclId == DeclIdFactory.ForMethod(lost).Canonical);
+        Assert.Equal(SkipDisposition.Recovered, SkipDispositionClassifier.Classify(emittingRow));
+        Assert.Null(lostRow.RecoveredBy);
+        Assert.NotEqual(SkipDisposition.Recovered, SkipDispositionClassifier.Classify(lostRow));
+    }
+
+    [Fact]
     public void IsCsmSyncEligibleForGenericParent_EveryEligibleMethod_HasAClosedOverloadEmitted()
     {
         // The shared-preflight invariant, pinned behaviourally.
@@ -241,7 +278,7 @@ public class CsmGenericParentRecoveryTests
     /// shape a constrained extension pinning one parent parameter produces. Two conformers on two
     /// parameters give four parent pairings, so the enumeration above is not a single-tuple case.
     /// </summary>
-    private static (ResolvingTypeDatabase Db, ConcreteSpecializationEngine Engine, StructDecl TypeDecl) CreateFixture()
+    private static (ResolvingTypeDatabase Db, ConcreteSpecializationEngine Engine, StructDecl TypeDecl) CreateFixture(bool withUnprojectableSibling = false)
     {
         // A non-empty AsyncLibraryName is what IsXCFrameworkMode keys on, and the generic-parent
         // path returns early without it.
@@ -253,7 +290,7 @@ public class CsmGenericParentRecoveryTests
         var engine = new ConcreteSpecializationEngine(db);
         engine.IndexModuleConformances(CreateModuleWithConformers());
 
-        return (db, engine, CreatePinnedExtensionStruct());
+        return (db, engine, CreatePinnedExtensionStruct(withUnprojectableSibling));
     }
 
     private static string EmitGenericParent(
@@ -307,7 +344,7 @@ public class CsmGenericParentRecoveryTests
         };
     }
 
-    private static StructDecl CreatePinnedExtensionStruct()
+    private static StructDecl CreatePinnedExtensionStruct(bool withUnprojectableSibling = false)
     {
         var protocolTypeName = SwiftTypeName.FromModuleQualifiedName(Protocol);
 
@@ -352,6 +389,30 @@ public class CsmGenericParentRecoveryTests
 
         var instanceMethod = Member("coarseUnitsTwice", MethodType.Instance);
         var staticMethod = Member("coarse", MethodType.Static);
+        var methods = new List<MethodDecl> { instanceMethod, staticMethod };
+        if (withUnprojectableSibling)
+        {
+            // A same-named overload whose parameter names a type the binding cannot project, so no
+            // closed overload of it is ever written.
+            var sibling = Member("coarse", MethodType.Static) with
+            {
+                MangledName = "$sTestLib6PinBagV6coarse10unresolved",
+                CSSignature = new List<ArgumentDecl>
+                {
+                    new()
+                    {
+                        Name = "", PrivateName = "", IsInOut = false, ParentDecl = null, ModuleDecl = null,
+                        SwiftTypeSpec = new NamedTypeSpec("Swift.Int"), IsGeneric = false
+                    },
+                    new()
+                    {
+                        Name = "seal", PrivateName = "seal", IsInOut = false, ParentDecl = null, ModuleDecl = null,
+                        SwiftTypeSpec = new NamedTypeSpec("OtherLib.Unresolved"), IsGeneric = false
+                    }
+                },
+            };
+            methods.Add(sibling);
+        }
 
         var structDecl = new StructDecl
         {
@@ -363,7 +424,7 @@ public class CsmGenericParentRecoveryTests
             IsFrozen = true,
             GenericParameters = new List<GenericArgumentDecl> { Param("τ_0_0", "Lo"), Param("τ_0_1", "Hi") },
             Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl> { instanceMethod, staticMethod },
+            Methods = methods,
             Types = new List<TypeDecl>(),
             Operators = new List<OperatorDecl>(),
             Conformances = new List<TypeConformance>(),
@@ -371,8 +432,8 @@ public class CsmGenericParentRecoveryTests
             AvailabilityAnnotations = null
         };
 
-        instanceMethod.ParentDecl = structDecl;
-        staticMethod.ParentDecl = structDecl;
+        foreach (var method in methods)
+            method.ParentDecl = structDecl;
         return structDecl;
     }
 

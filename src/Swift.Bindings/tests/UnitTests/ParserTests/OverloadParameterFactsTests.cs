@@ -180,6 +180,46 @@ public class OverloadParameterFactsTests
     }
 
     [Fact]
+    public void AnOverloadReadsTheEntryOfItsOwnGenericRequirementsFirst()
+    {
+        // Two overloads share the parameter-type signature `D` and differ only in a where clause, so
+        // the producer entered each under its requirements and recorded nothing under `D` alone.
+        var family = "Signer.signature(for:)";
+        var facts = new Dictionary<string, List<string>>
+        {
+            [family] = new() { "digest" },
+            [MemberSignatureNormalizer.ComposeKey(family, MemberSignatureNormalizer.WithRequirements("D", "D:DataProtocol"))] = new() { "data" },
+            [MemberSignatureNormalizer.ComposeKey(family, MemberSignatureNormalizer.WithRequirements("D", "D:Digest"))] = new() { "digest" },
+        };
+
+        Assert.True(SwiftABIParser.TryGetOverloadFact(facts, family, "D", out var data,
+            MemberSignatureNormalizer.WithRequirements("D", "D:DataProtocol")));
+        Assert.Equal(new[] { "data" }, data);
+        Assert.True(SwiftABIParser.TryGetOverloadFact(facts, family, "D", out var digest,
+            MemberSignatureNormalizer.WithRequirements("D", "D:Digest")));
+        Assert.Equal(new[] { "digest" }, digest);
+        // Requirements the producer did not record (a constraint the ABI adds or minimizes away) find
+        // no entry, and the family's overloads disagree, so the label-only entry is not read either.
+        Assert.False(SwiftABIParser.TryGetOverloadFact(facts, family, "D", out _,
+            MemberSignatureNormalizer.WithRequirements("D", "D:Digest,D:Sendable")));
+    }
+
+    [Theory]
+    // No generic signature, or one that adds nothing below the enclosing context: no requirement.
+    [InlineData(null, null, -1, "")]
+    [InlineData("<τ_0_0 where τ_0_0 : Kit.P>", "<T where T : Kit.P>", 0, "")]
+    // An opaque (`some P`) parameter has no source name, and the interface's generic clause omits it.
+    [InlineData("<τ_0_0, τ_0_1 where τ_0_0 : Kit.P, τ_0_1 : Kit.Q>", "<D where D : Kit.P>", -1, "D:P")]
+    // The enclosing type's requirements belong to the type.
+    [InlineData("<τ_0_0, τ_1_0 where τ_0_0 : Kit.H, τ_1_0 : Foundation.DataProtocol>", "<H, D where H : Kit.H, D : Foundation.DataProtocol>", 0, "D:DataProtocol")]
+    // Sorted ordinally; a same-type requirement keeps its subject's path and normalizes its type.
+    [InlineData("<τ_0_0 where τ_0_0 : Swift.RandomAccessCollection, τ_0_0.Element == Swift.UInt8>", "<B where B : Swift.RandomAccessCollection, B.Element == Swift.UInt8>", -1, "B.Element==UInt8,B:RandomAccessCollection")]
+    // Not in depth-and-index spelling (a protocol scope of a dump): cannot be rebuilt.
+    [InlineData("<Self where Self : Kit.P>", null, -1, null)]
+    public void OwnGenericRequirementsAreRebuiltFromTheAbiSignature(string genericSig, string sugaredSig, int enclosingDepth, string expected)
+        => Assert.Equal(expected, SwiftABIParser.ComputeOwnGenericRequirements(genericSig, sugaredSig, enclosingDepth));
+
+    [Fact]
     public void AMemberWithoutOverloadsStillReadsItsLabelOnlyEntry()
     {
         var result = Parse(SwiftInterfaceFacts.Empty with
@@ -395,8 +435,9 @@ public class OverloadParameterFactsTests
     public void Producer_MarksAFamilyWhoseOverloadsShareASignatureAmbiguous()
     {
         // `f`: each alias names a type whose last name is the other alias's, so the written key of
-        // one overload is the desugared key of the other. `g`: two overloads differ only in a where
-        // clause. Neither family can place every overload, so the producer marks it; `h` can.
+        // one overload is the desugared key of the other, and nothing else tells them apart: the
+        // producer marks the family. `g`: two overloads differ only in a where clause, which keys
+        // each of them, so the family is not marked; neither is `h`, which its types separate.
         var source = """
             // swift-module-flags: -target arm64-apple-ios15.0 -module-name Kit
             public enum Left { public struct B {} }
@@ -417,26 +458,104 @@ public class OverloadParameterFactsTests
         string Marker(string key) => MemberSignatureNormalizer.ComposeKey(key, MemberSignatureNormalizer.AmbiguousFamilySignature);
         Assert.True(facts.ParameterNames!.ContainsKey(Marker("Box.f(_:n:)")));
         Assert.True(facts.DefaultParameterValues!.ContainsKey(Marker("Box.f(_:n:)")));
-        Assert.True(facts.ParameterNames!.ContainsKey(Marker("Box.g(_:n:)")));
+        Assert.False(facts.ParameterNames!.ContainsKey(Marker("Box.g(_:n:)")));
         Assert.False(facts.ParameterNames!.ContainsKey(Marker("Box.h(_:n:)")));
     }
 
     [SkippableFact]
     public void Producer_MarksAnAmbiguousFamilyWithTheNamesEveryOverloadAgreesOn()
     {
-        // Overloads that differ only in a where clause share the written signature `T,Swift.Int32`
-        // and cannot be told apart. They agree on `n` and differ on the first name.
+        // Each alias names a type whose last name is the other alias's, so the two overloads share
+        // both of their signatures and declare no generic requirement that could tell them apart.
+        // They agree on `n` and differ on the first name.
         var source = """
             // swift-module-flags: -target arm64-apple-ios15.0 -module-name Kit
+            public enum Left { public struct B {} }
+            public enum Right { public struct A {} }
+            public typealias A = Kit.Left.B
+            public typealias B = Kit.Right.A
             public class Box {
-              public func g<T>(_ first: T, n: Swift.Int32) where T : Swift.Equatable
-              public func g<T>(_ second: T, n: Swift.Int32) where T : Swift.Hashable
+              public func f(_ left: Kit.A, n: Swift.Int32)
+              public func f(_ right: Kit.B, n: Swift.Int32)
             }
             """;
         var facts = ProduceFacts(source);
 
-        var marker = MemberSignatureNormalizer.ComposeKey("Box.g(_:n:)", MemberSignatureNormalizer.AmbiguousFamilySignature);
+        var marker = MemberSignatureNormalizer.ComposeKey("Box.f(_:n:)", MemberSignatureNormalizer.AmbiguousFamilySignature);
         Assert.Equal(new[] { "", "n" }, facts.ParameterNames![marker]);
+    }
+
+    [SkippableFact]
+    public void Producer_KeysOverloadsThatDifferOnlyInTheirGenericRequirementsByThoseRequirements()
+    {
+        // Overloads with the same labels and the same parameter types, told apart only by their
+        // generic parameter's constraint (a where clause or an inline constraint). Each keeps its own
+        // parameter names and defaults under `signature@where:requirements`, and the key the ABI side
+        // rebuilds from the declaration's generic signature finds it. A requirement on the enclosing
+        // type's parameter is the type's, not the overload's, so both sides leave it out of the key.
+        var source = """
+            // swift-module-flags: -target arm64-apple-ios15.0 -module-name Kit
+            import Foundation
+            public protocol Digest {}
+            public struct Sig {}
+            public struct Signer {
+              public func signature<D>(for data: D) throws -> Kit.Sig where D : Foundation.DataProtocol
+              public func signature<D>(for digest: D) throws -> Kit.Sig where D : Kit.Digest
+              public func check<D>(_ sig: Kit.Sig, for data: D, strict: Swift.Bool = true) -> Swift.Bool where D : Foundation.DataProtocol
+              public func check<D: Kit.Digest>(_ sig: Kit.Sig, for digest: D, strict: Swift.Bool = false) -> Swift.Bool
+              public func mixed<D>(_ bytes: D) where D : Swift.Collection, D.Element == Swift.UInt8
+              public func mixed<D>(_ tagged: D) where D : Kit.Digest & Swift.Sendable
+            }
+            public struct Box<T> {
+              public func put<D>(_ plain: D) where D : Kit.Digest
+              public func put<D>(_ equatable: D) where D : Kit.Digest, T : Swift.Equatable, D : Swift.Hashable
+            }
+            """;
+        var facts = ProduceFacts(source);
+
+        string Key(string bareKey, string[] parameterTypes, string genericSig, string sugaredSig, int enclosingDepth)
+        {
+            var requirements = SwiftABIParser.ComputeOwnGenericRequirements(genericSig, sugaredSig, enclosingDepth);
+            Assert.NotNull(requirements);
+            return MemberSignatureNormalizer.ComposeKey(bareKey, MemberSignatureNormalizer.WithRequirements(
+                MemberSignatureNormalizer.BuildSignature(parameterTypes), requirements!));
+        }
+
+        var dataSignature = Key("Signer.signature(for:)", new[] { "D" },
+            "<τ_0_0 where τ_0_0 : Foundation.DataProtocol>", "<D where D : Foundation.DataProtocol>", -1);
+        var digestSignature = Key("Signer.signature(for:)", new[] { "D" },
+            "<τ_0_0 where τ_0_0 : Kit.Digest>", "<D where D : Kit.Digest>", -1);
+        Assert.Equal(new[] { "data" }, facts.ParameterNames![dataSignature]);
+        Assert.Equal(new[] { "digest" }, facts.ParameterNames![digestSignature]);
+
+        var dataCheck = Key("Signer.check(_:for:strict:)", new[] { "Kit.Sig", "D", "Swift.Bool" },
+            "<τ_0_0 where τ_0_0 : Foundation.DataProtocol>", "<D where D : Foundation.DataProtocol>", -1);
+        var digestCheck = Key("Signer.check(_:for:strict:)", new[] { "Kit.Sig", "D", "Swift.Bool" },
+            "<τ_0_0 where τ_0_0 : Kit.Digest>", "<D where D : Kit.Digest>", -1);
+        Assert.Equal(new[] { "sig", "data", "strict" }, facts.ParameterNames![dataCheck]);
+        Assert.Equal(new[] { "sig", "digest", "strict" }, facts.ParameterNames![digestCheck]);
+        Assert.Equal("true", facts.DefaultParameterValues![dataCheck][2]);
+        Assert.Equal("false", facts.DefaultParameterValues![digestCheck][2]);
+
+        // The ABI lists each constraint of a composition as its own requirement, and a same-type
+        // requirement on an associated type with the subject's path.
+        Assert.Equal(new[] { "bytes" }, facts.ParameterNames![Key("Signer.mixed(_:)", new[] { "D" },
+            "<τ_0_0 where τ_0_0 : Swift.Collection, τ_0_0.Element == Swift.UInt8>",
+            "<D where D : Swift.Collection, D.Element == Swift.UInt8>", -1)]);
+        Assert.Equal(new[] { "tagged" }, facts.ParameterNames![Key("Signer.mixed(_:)", new[] { "D" },
+            "<τ_0_0 where τ_0_0 : Kit.Digest, τ_0_0 : Swift.Sendable>",
+            "<D where D : Kit.Digest, D : Swift.Sendable>", -1)]);
+
+        // A generic method of a generic type: its own parameter sits one depth below the type's.
+        Assert.Equal(new[] { "plain" }, facts.ParameterNames![Key("Box.put(_:)", new[] { "D" },
+            "<τ_0_0, τ_1_0 where τ_1_0 : Kit.Digest>", "<T, D where D : Kit.Digest>", 0)]);
+        Assert.Equal(new[] { "equatable" }, facts.ParameterNames![Key("Box.put(_:)", new[] { "D" },
+            "<τ_0_0, τ_1_0 where τ_0_0 : Swift.Equatable, τ_1_0 : Kit.Digest, τ_1_0 : Swift.Hashable>",
+            "<T, D where T : Swift.Equatable, D : Kit.Digest, D : Swift.Hashable>", 0)]);
+
+        string Marker(string key) => MemberSignatureNormalizer.ComposeKey(key, MemberSignatureNormalizer.AmbiguousFamilySignature);
+        Assert.False(facts.ParameterNames!.ContainsKey(Marker("Signer.signature(for:)")));
+        Assert.False(facts.ParameterNames!.ContainsKey(Marker("Signer.check(_:for:strict:)")));
     }
 
     private static PartialSwiftInterfaceFacts ProduceFacts(string source)

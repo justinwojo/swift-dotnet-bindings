@@ -253,6 +253,40 @@ public class ModuleProcessorCycleTests
         Assert.Null(record.AbiFieldLayout);
     }
 
+    [Theory]
+    [InlineData("Data", true)]
+    [InlineData("Decimal", false)]
+    public void FinalizeTypeProcessing_FrozenStructStoringAFoundationValue_OwnsItOnlyWhenItIsData(
+        string foundationType, bool expectMemoryManagement)
+    {
+        // Data's record keeps RequiresMemoryManagement off (its own projection aliases a payload
+        // another seam owns), but a struct storing a Data holds a +1 on its storage, so the struct
+        // must project as a payload-owning class. Decimal, registered with the same flags, holds no
+        // reference and must leave the struct a plain value.
+        var typeDatabase = new TypeDatabase();
+        var fieldName = SwiftTypeName.FromModuleQualifiedName($"Foundation.{foundationType}");
+        var foundation = new ModuleTypeDatabase("Foundation", "/tmp/Foundation.dylib");
+        foundation.RegisterType(fieldName, new TypeRecord
+        {
+            CSharpTypeName = CSharpTypeName.FromNamespaceAndName("Swift.Foundation", foundationType),
+            SwiftTypeName = fieldName,
+            MetadataAccessor = $"$s10Foundation{foundationType.Length}{foundationType}VMa",
+            Flags = TypeRecordFlags.Frozen,
+            Kind = TypeRecordKind.Struct,
+        });
+        typeDatabase.AddModuleDatabase(foundation);
+
+        var typeSpecS = new NamedTypeSpec("TestModule.Envelope");
+        var structS = CreateStructDecl("Envelope", typeSpecS, ("payload", new NamedTypeSpec($"Foundation.{foundationType}")));
+        typeDatabase.AddModuleDatabase(Process(typeDatabase, "TestModule", structS));
+
+        Assert.True(typeDatabase.TryGetTypeRecord(
+            SwiftTypeName.FromModuleQualifiedName("TestModule.Envelope"), out var record));
+        // Still frozen: the field's record was found, so the flag is not the unknown-field fallback.
+        Assert.True(record!.Flags.HasFlag(TypeRecordFlags.Frozen));
+        Assert.Equal(expectMemoryManagement, record.Flags.HasFlag(TypeRecordFlags.RequiresMemoryManagement));
+    }
+
     private static ModuleTypeDatabase Process(TypeDatabase database, string module, params TypeDecl[] declarations)
     {
         var types = declarations.ToDictionary(decl => new NamedTypeSpec(decl.SwiftTypeName.ModuleQualifiedName));
