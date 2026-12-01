@@ -39,40 +39,22 @@ public class KeyPathRouteCTests : TestBase
 
     public void TestSort_StringKeyPath_Ascending()
     {
-        RouteC_SortTracker.Reset();
-        var req = new RouteC_GenericRequest<RouteC_Album>();
-        req.Sort(RouteC_AlbumSortBagKeyPaths.Title, ascending: true);
-        AssertEqual("asc", RouteC_SortTracker.LastDescription.ToString(),
-            "Sort(Title, ascending=true) records ascending flag");
-        AssertTrue((bool)RouteC_SortTracker.LastAscending, "LastAscending is true after asc sort");
-    }
+        using var req = new RouteC_GenericRequest<RouteC_Album>();
+        foreach (var (ascending, expected) in new[] { (true, "asc"), (false, "desc") })
+        {
+            RouteC_SortTracker.Reset();
+            req.Sort(RouteC_AlbumSortBagKeyPaths.Title, ascending: ascending);
+            AssertEqual(expected, RouteC_SortTracker.LastDescription.ToString(), $"Sort(Title, ascending={ascending}): direction");
+            AssertEqual(ascending, (bool)RouteC_SortTracker.LastAscending, $"Sort(Title, ascending={ascending}): flag");
+        }
 
-    public void TestSort_StringKeyPath_Descending()
-    {
         RouteC_SortTracker.Reset();
-        var req = new RouteC_GenericRequest<RouteC_Album>();
-        req.Sort(RouteC_AlbumSortBagKeyPaths.Title, ascending: false);
-        AssertEqual("desc", RouteC_SortTracker.LastDescription.ToString(),
-            "Sort(Title, ascending=false) records descending flag");
-        AssertFalse((bool)RouteC_SortTracker.LastAscending, "LastAscending is false after desc sort");
-    }
-
-    public void TestSort_IntKeyPath_Ascending()
-    {
-        RouteC_SortTracker.Reset();
-        var req = new RouteC_GenericRequest<RouteC_Album>();
         req.Sort(RouteC_AlbumSortBagKeyPaths.Year, ascending: true);
-        AssertEqual("asc", RouteC_SortTracker.LastDescription.ToString(),
-            "Sort(Year, ascending=true) dispatches through the nint overload");
-    }
+        AssertEqual("asc", RouteC_SortTracker.LastDescription.ToString(), "Sort(Year): nint overload dispatched");
 
-    public void TestSort_BoolKeyPath_Ascending()
-    {
         RouteC_SortTracker.Reset();
-        var req = new RouteC_GenericRequest<RouteC_Album>();
         req.Sort(RouteC_AlbumSortBagKeyPaths.IsAvailable, ascending: true);
-        AssertEqual("asc", RouteC_SortTracker.LastDescription.ToString(),
-            "Sort(IsAvailable, ascending=true) dispatches through the bool overload");
+        AssertEqual("asc", RouteC_SortTracker.LastDescription.ToString(), "Sort(IsAvailable): bool overload dispatched");
     }
 
     public void TestSort_DistinctKeyPaths_DistinctHashes()
@@ -96,7 +78,7 @@ public class KeyPathRouteCTests : TestBase
     // conformer's C# name was cached as "...Catalog" at conformance-index time, before the rename
     // pre-pass ran; without the emitter re-resolving the live name at emission, the generated Sort
     // extension would name the non-existent RouteC_GenericRequest<...Catalog> and fail to bind.
-    // These two tests dispatch on the renamed receiver through both projectable Value overloads —
+    // These calls dispatch on the renamed receiver through both projectable Value overloads —
     // the only coverage that exercises Route C's post-rename type-reference re-resolution.
 
     public void TestSort_CollisionRenamedNestedConformer_StringKeyPath()
@@ -108,12 +90,7 @@ public class KeyPathRouteCTests : TestBase
             "Sort(Name, ascending=true) dispatches on the renamed nested conformer receiver");
         AssertTrue((bool)RouteC_SortTracker.LastAscending,
             "LastAscending true after asc sort on CatalogInfo");
-    }
-
-    public void TestSort_CollisionRenamedNestedConformer_IntKeyPath()
-    {
         RouteC_SortTracker.Reset();
-        var req = new RouteC_GenericRequest<SwiftBindingsTestLib.RouteC_CollisionScope.CatalogInfo>();
         req.Sort(RouteC_CollisionScope_CatalogSortBagKeyPaths.Rank, ascending: false);
         AssertEqual("desc", RouteC_SortTracker.LastDescription.ToString(),
             "Sort(Rank, ascending=false) dispatches through the nint overload on CatalogInfo");

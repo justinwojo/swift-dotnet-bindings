@@ -1,186 +1,113 @@
 // Copyright (c) 2026 Justin Wojciechowski.
 // Licensed under the MIT License.
 
+using Foundation;
 using RuntimeTestsApp.Infrastructure;
+using SwiftBindingsTestLib;
 
 namespace RuntimeTestsApp.Marshalling;
 
 /// <summary>
-/// Tests ObjC bridge projection for containers of ObjC-bridgeable elements.
-/// When a container holds ObjC-bridgeable elements (URL), the entire container bridges
-/// to its ObjC collection counterpart (NSArray/NSDictionary/NSSet) at the @_cdecl boundary.
+/// Exercises the ObjC collection bridge for array, dictionary, set and nested URL containers.
 /// </summary>
 public class URLContainerBridgeTests : TestBase
 {
     public URLContainerBridgeTests(TestResults results) : base(results) { }
 
-    #region Array Return
-
     public void TestGetURLArray()
     {
-        using var helper = new SwiftBindingsTestLib.URLContainerTestHelper();
+        using var helper = new URLContainerTestHelper();
         var urls = helper.GetURLArray();
-        AssertNotNull(urls, "GetURLArray returns non-null");
-        AssertEqual(2, urls!.Count, "GetURLArray returns 2 elements");
-        AssertEqual("https://example.com", urls[0]!.AbsoluteString, "First URL preserved");
-        AssertEqual("https://test.com", urls[1]!.AbsoluteString, "Second URL preserved");
+        AssertNotNull(urls, "GetURLArray returns a non-null collection");
+        AssertEqual(2, urls!.Count, "GetURLArray preserves the element count");
+        AssertEqual("https://example.com", urls[0]!.AbsoluteString, "GetURLArray preserves the first URL");
+        AssertEqual("https://test.com", urls[1]!.AbsoluteString, "GetURLArray preserves the second URL");
+
+        var empty = helper.GetEmptyURLArray();
+        AssertNotNull(empty, "GetEmptyURLArray returns a non-null collection");
+        AssertEqual(0, empty!.Count, "GetEmptyURLArray returns zero elements");
     }
 
-    public void TestGetEmptyURLArray()
+    public void TestDescribeURLOverloads()
     {
-        using var helper = new SwiftBindingsTestLib.URLContainerTestHelper();
-        var urls = helper.GetEmptyURLArray();
-        AssertNotNull(urls, "GetEmptyURLArray returns non-null");
-        AssertEqual(0, urls!.Count, "Empty array has 0 elements");
+        using var helper = new URLContainerTestHelper();
+        // The additive string overload and the NSUrl primary both reach the Swift entry point.
+        AssertEqual("https://example.com", helper.DescribeURL("https://example.com"),
+            "DescribeURL string overload preserves the absolute URL");
+
+        var url = NSUrl.FromString("https://primary.example.com")!;
+        AssertEqual("https://primary.example.com", helper.DescribeURL(url),
+            "DescribeURL NSUrl primary overload preserves the absolute URL");
     }
-
-    #endregion
-
-    #region Scalar URL parameter — string convenience overload
-
-    // A scalar `URL` parameter projects to an `NSUrl` primary; the generator emits an
-    // additive `string`-taking overload that forwards through `new NSUrl(s)`. Both the
-    // primary and the string overload must reach the same Swift entry point and round-trip.
-
-    public void TestDescribeURL_StringOverload_RoundTrips()
-    {
-        using var helper = new SwiftBindingsTestLib.URLContainerTestHelper();
-        // Calls the additive `string` overload — no hand-constructed NSUrl at the call site.
-        var described = helper.DescribeURL("https://example.com");
-        AssertEqual("https://example.com", described, "String overload round-trips URL through absoluteString");
-    }
-
-    public void TestDescribeURL_NSUrlPrimary_RoundTrips()
-    {
-        using var helper = new SwiftBindingsTestLib.URLContainerTestHelper();
-        // The NSUrl primary the overload forwards to still works directly.
-        var described = helper.DescribeURL(Foundation.NSUrl.FromString("https://primary.example.com")!);
-        AssertEqual("https://primary.example.com", described, "NSUrl primary round-trips URL through absoluteString");
-    }
-
-    #endregion
-
-    #region Array Parameter
 
     public void TestAcceptURLArray()
     {
-        using var helper = new SwiftBindingsTestLib.URLContainerTestHelper();
+        using var helper = new URLContainerTestHelper();
         var urls = new[]
         {
-            Foundation.NSUrl.FromString("https://one.com")!,
-            Foundation.NSUrl.FromString("https://two.com")!,
-            Foundation.NSUrl.FromString("https://three.com")!
+            NSUrl.FromString("https://one.com")!,
+            NSUrl.FromString("https://two.com")!,
+            NSUrl.FromString("https://three.com")!
         };
-        var count = helper.AcceptURLArray(urls);
-        AssertEqual(3, count, "AcceptURLArray receives correct count");
+        AssertEqual(3, helper.AcceptURLArray(urls), "AcceptURLArray receives three managed-built elements");
+        AssertEqual(0, helper.AcceptEmptyURLArray(Array.Empty<NSUrl>()), "AcceptEmptyURLArray receives zero elements");
     }
-
-    public void TestAcceptEmptyURLArray()
-    {
-        using var helper = new SwiftBindingsTestLib.URLContainerTestHelper();
-        var count = helper.AcceptEmptyURLArray(Array.Empty<Foundation.NSUrl>());
-        AssertEqual(0, count, "AcceptEmptyURLArray receives 0 elements");
-    }
-
-    #endregion
-
-    #region Dictionary Return
 
     public void TestGetURLDictionary()
     {
-        using var helper = new SwiftBindingsTestLib.URLContainerTestHelper();
+        using var helper = new URLContainerTestHelper();
         var dict = helper.GetURLDictionary();
-        AssertNotNull(dict, "GetURLDictionary returns non-null");
-        AssertEqual(2, dict!.Count, "Dictionary has 2 entries");
-        AssertTrue(dict.ContainsKey("home"), "Dictionary contains 'home' key");
-        AssertTrue(dict.ContainsKey("api"), "Dictionary contains 'api' key");
-        AssertEqual("https://example.com", dict["home"]!.AbsoluteString, "'home' URL preserved");
-        AssertEqual("https://api.example.com", dict["api"]!.AbsoluteString, "'api' URL preserved");
+        AssertNotNull(dict, "GetURLDictionary returns a non-null collection");
+        AssertEqual(2, dict!.Count, "GetURLDictionary returns two entries");
+        AssertTrue(dict.ContainsKey("home"), "GetURLDictionary preserves the home key");
+        AssertTrue(dict.ContainsKey("api"), "GetURLDictionary preserves the api key");
+        AssertEqual("https://example.com", dict["home"]!.AbsoluteString, "GetURLDictionary preserves the home URL");
+        AssertEqual("https://api.example.com", dict["api"]!.AbsoluteString, "GetURLDictionary preserves the api URL");
+
+        // Regression #20: NSDictionary stores the Int keys as NSNumber. The generated
+        // projection must unbox via NIntValue instead of trying to cast NSObject to nint.
+        var bySample = helper.GetURLsBySample();
+        AssertNotNull(bySample, "GetURLsBySample returns a non-null collection");
+        AssertEqual(2, bySample!.Count, "GetURLsBySample returns two entries");
+        AssertTrue(bySample.ContainsKey(10), "GetURLsBySample preserves the NSNumber key 10");
+        AssertTrue(bySample.ContainsKey(42), "GetURLsBySample preserves the NSNumber key 42");
+        AssertEqual("https://sample-10.example.com", bySample[10]!.AbsoluteString, "GetURLsBySample preserves the URL for key 10");
+        AssertEqual("https://sample-42.example.com", bySample[42]!.AbsoluteString, "GetURLsBySample preserves the URL for key 42");
     }
 
-    public void TestGetURLsBySample()
+    public void TestURLSetBridging()
     {
-        // Pins the [Int: URL] NSDictionary integer-key unboxing fix. Before the fix,
-        // FromNSObject emitted (nint)_nsKey for the Swift.Int → nint key, which
-        // failed CS0030 because NSDictionary.Keys is NSObject[] holding boxed NSNumber.
-        // The fix routes BlittableProjection numeric keys through NSNumber accessors
-        // (NIntValue here). RealityFoundation's UrlsBySample triggered the original error.
-        using var helper = new SwiftBindingsTestLib.URLContainerTestHelper();
-        var dict = helper.GetURLsBySample();
-        AssertNotNull(dict, "GetURLsBySample returns non-null");
-        AssertEqual(2, dict!.Count, "Dictionary has 2 entries");
-        AssertTrue(dict.ContainsKey(10), "Dictionary contains key 10");
-        AssertTrue(dict.ContainsKey(42), "Dictionary contains key 42");
-        AssertEqual("https://sample-10.example.com", dict[10]!.AbsoluteString,
-            "Key 10 URL preserved (NSNumber unbox round-trip)");
-        AssertEqual("https://sample-42.example.com", dict[42]!.AbsoluteString,
-            "Key 42 URL preserved (NSNumber unbox round-trip)");
-    }
-
-    #endregion
-
-    #region Set Return
-
-    public void TestGetURLSet()
-    {
-        using var helper = new SwiftBindingsTestLib.URLContainerTestHelper();
+        using var helper = new URLContainerTestHelper();
         var set = helper.GetURLSet();
-        AssertNotNull(set, "GetURLSet returns non-null");
-        AssertEqual(2, set!.Count, "Set has 2 elements");
-    }
+        AssertNotNull(set, "GetURLSet returns a non-null set");
+        AssertEqual(2, set!.Count, "GetURLSet returns two URLs");
 
-    #endregion
-
-    #region Set Parameter
-
-    public void TestAcceptURLSet()
-    {
-        // Swift `Set<URL>` parameter projects to `IReadOnlySet<NSUrl>` post-Bundle-04 #9
-        // (was `IEnumerable<NSUrl>` pre-fix — the uniqueness invariant was being dropped
-        // at the public API surface). Caller must construct an IReadOnlySet<NSUrl>;
-        // HashSet<NSUrl> is the natural shape on the C# side.
-        using var helper = new SwiftBindingsTestLib.URLContainerTestHelper();
-        var urls = new HashSet<Foundation.NSUrl>
+        // Regression Bundle-04 #9: the parameter projects as IReadOnlySet<NSUrl>.
+        IReadOnlySet<NSUrl> input = new HashSet<NSUrl>
         {
-            Foundation.NSUrl.FromString("https://one.com")!,
-            Foundation.NSUrl.FromString("https://two.com")!
+            NSUrl.FromString("https://one.com")!,
+            NSUrl.FromString("https://two.com")!
         };
-        var count = helper.AcceptURLSet(urls);
-        AssertEqual(2, count, "AcceptURLSet receives correct count");
+        AssertEqual(2, helper.AcceptURLSet(input), "AcceptURLSet receives two managed-built URLs");
     }
 
-    #endregion
-
-    #region Nested Array Parameter
-
-    public void TestAcceptNestedURLArray()
+    public void TestNestedURLArrayBridging()
     {
-        using var helper = new SwiftBindingsTestLib.URLContainerTestHelper();
-        var nested = new[]
+        using var helper = new URLContainerTestHelper();
+        var input = new IEnumerable<NSUrl>[]
         {
-            new[] { Foundation.NSUrl.FromString("https://a.com")! } as IEnumerable<Foundation.NSUrl>,
-            new[] { Foundation.NSUrl.FromString("https://b.com")!, Foundation.NSUrl.FromString("https://c.com")! } as IEnumerable<Foundation.NSUrl>
+            new[] { NSUrl.FromString("https://a.com")! },
+            new[] { NSUrl.FromString("https://b.com")!, NSUrl.FromString("https://c.com")! }
         };
-        var totalCount = helper.AcceptNestedURLArray(nested);
-        AssertEqual(3, totalCount, "AcceptNestedURLArray receives correct total count");
-    }
+        AssertEqual(3, helper.AcceptNestedURLArray(input), "AcceptNestedURLArray receives all three managed-built URLs");
 
-    #endregion
-
-    #region Nested Array Return
-
-    public void TestGetNestedURLArray()
-    {
-        using var helper = new SwiftBindingsTestLib.URLContainerTestHelper();
         var nested = helper.GetNestedURLArray();
-        AssertNotNull(nested, "GetNestedURLArray returns non-null");
-        AssertEqual(2, nested!.Count, "Outer array has 2 elements");
-        AssertEqual(1, nested[0]!.Count, "First inner array has 1 element");
-        AssertEqual(2, nested[1]!.Count, "Second inner array has 2 elements");
-        AssertEqual("https://a.com", nested[0][0]!.AbsoluteString, "Nested URL a.com preserved");
-        AssertEqual("https://b.com", nested[1][0]!.AbsoluteString, "Nested URL b.com preserved");
-        AssertEqual("https://c.com", nested[1][1]!.AbsoluteString, "Nested URL c.com preserved");
+        AssertNotNull(nested, "GetNestedURLArray returns a non-null outer array");
+        AssertEqual(2, nested!.Count, "GetNestedURLArray returns two inner arrays");
+        AssertEqual(1, nested[0]!.Count, "GetNestedURLArray returns one URL in the first inner array");
+        AssertEqual(2, nested[1]!.Count, "GetNestedURLArray returns two URLs in the second inner array");
+        AssertEqual("https://a.com", nested[0][0]!.AbsoluteString, "GetNestedURLArray preserves URL a.com");
+        AssertEqual("https://b.com", nested[1][0]!.AbsoluteString, "GetNestedURLArray preserves URL b.com");
+        AssertEqual("https://c.com", nested[1][1]!.AbsoluteString, "GetNestedURLArray preserves URL c.com");
     }
-
-    #endregion
 }

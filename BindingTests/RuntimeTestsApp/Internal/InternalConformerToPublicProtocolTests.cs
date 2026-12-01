@@ -61,7 +61,9 @@ public class InternalConformerToPublicProtocolTests : TestBase
     // GetMethod/GetProperty would return null without an explicit trim root. Root the conformer's
     // public surface so the presence assertions observe emission rather than trim-survival; it can
     // only root members that exist, so a real drop still surfaces as a null lookup here.
-    [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods | DynamicallyAccessedMemberTypes.PublicProperties, typeof(InternalContractConformer))]
+    // Root any public constructors too so the absence check detects an accidentally emitted one.
+    [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods | DynamicallyAccessedMemberTypes.PublicProperties
+        | DynamicallyAccessedMemberTypes.PublicConstructors, typeof(InternalContractConformer))]
     public void TestInternalConformerImplementsPublicInterface()
     {
         // Projected as a public class implementing the public interface. If arm 2b
@@ -83,18 +85,8 @@ public class InternalConformerToPublicProtocolTests : TestBase
             "Combined must be kept");
         AssertNotNull(conformer.GetProperty("ContractTag", BindingFlags.Public | BindingFlags.Instance),
             "ContractTag must be kept");
-        TestLogger.Info("InternalContractConformer implements IInternalReceiverContract with all three members.");
-    }
-
-    public void TestInternalConformerHasNoPublicConstructor()
-    {
-        // Construction barrier: @usableFromInline internal init => no public C# ctor.
-        var conformer = FindGeneratedType("InternalContractConformer");
-        AssertNotNull(conformer, "InternalContractConformer must be emitted");
-        var publicCtors = conformer!.GetConstructors(BindingFlags.Public | BindingFlags.Instance);
-        AssertEqual(0, publicCtors.Length,
-            "InternalContractConformer must expose no public constructor (internal init)");
-        TestLogger.Info("InternalContractConformer has no public constructor (construction barrier intact).");
+        var publicCtors = conformer.GetConstructors(BindingFlags.Public | BindingFlags.Instance);
+        AssertEqual(0, publicCtors.Length, "InternalContractConformer: its internal initializer stays unconstructible");
     }
 
     #endregion
@@ -129,19 +121,10 @@ public class InternalConformerToPublicProtocolTests : TestBase
         AssertEqual(4, p.GetContractValue(), "public conformer contractValue");
         AssertEqual(10, p.Combined(other: 6), "public conformer combined(with: 6)");
         AssertEqual(40, p.ContractTag, "public conformer contractTag");
-        TestLogger.Info("PublicContractConformer round-trips directly (public-parent path unchanged).");
-    }
-
-    public void TestPublicConformerRoundTripsViaInterface()
-    {
-        // Same instance through the interface — polymorphic dispatch must work so a
-        // consumer can treat both conformers uniformly.
-        using var p = new PublicContractConformer(seed: 9);
-        IInternalReceiverContract c = p;
-        AssertEqual(9, c.GetContractValue(), "interface dispatch contractValue");
-        AssertEqual(11, c.Combined(other: 2), "interface dispatch combined");
-        AssertEqual(90, c.ContractTag, "interface dispatch contractTag");
-        TestLogger.Info("PublicContractConformer dispatches through IInternalReceiverContract.");
+        IInternalReceiverContract viaInterface = p;
+        AssertEqual(4, viaInterface.GetContractValue(), "public conformer via interface: contractValue");
+        AssertEqual(6, viaInterface.Combined(other: 2), "public conformer via interface: combined(with: 2)");
+        AssertEqual(40, viaInterface.ContractTag, "public conformer via interface: contractTag");
     }
 
     #endregion

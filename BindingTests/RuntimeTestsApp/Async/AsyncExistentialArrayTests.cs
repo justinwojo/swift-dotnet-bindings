@@ -39,15 +39,12 @@ public class AsyncExistentialArrayTests : TestBase
             new TextPart("beta"),
         };
         var result = await WithTimeout(client.GenerateContentAsync(parts), DefaultAsyncTimeout);
-        AssertEqual("alpha,beta", result, "GenerateContentAsync should join labels with comma");
-        TestLogger.Info($"GenerateContentAsync -> {result}");
-    }
+        AssertEqual("alpha,beta", result, "GenerateContentAsync joins the two populated labels in order");
 
-    public async Task TestWorkingAsyncShape_EmptyArray()
-    {
-        var client = new GenerateContentClient();
-        var result = await WithTimeout(client.GenerateContentAsync(Array.Empty<IPartsRepresentable>()), DefaultAsyncTimeout);
-        AssertEqual("", result, "GenerateContentAsync with empty array");
+        var empty = await WithTimeout(
+            client.GenerateContentAsync(Array.Empty<IPartsRepresentable>()),
+            DefaultAsyncTimeout);
+        AssertEqual("", empty, "GenerateContentAsync joins an empty array to an empty string");
     }
 
     public async Task TestWorkingAsyncFreeFunction_RoundTrips()
@@ -103,18 +100,14 @@ public class AsyncExistentialArrayTests : TestBase
             }
         });
 
-        AssertEqual(1, calls, "GenerateContentStream invokes its callback exactly once");
-        AssertEqual(2, labels.Count, "callback preserves the existential array count");
-        AssertEqual("first", labels[0], "callback preserves first label and order");
-        AssertEqual("second", labels[1], "callback preserves second label and order");
-    }
+        AssertEqual(1, calls, "GenerateContentStream's populated input invokes the callback once");
+        AssertEqual(2, labels.Count, "GenerateContentStream's populated callback array keeps both labels");
+        AssertEqual("first", labels[0], "GenerateContentStream's populated callback preserves the first label");
+        AssertEqual("second", labels[1], "GenerateContentStream's populated callback preserves the second label");
 
-    public void TestStreamShape_EmptyArray()
-    {
-        using var client = new GenerateContentClient();
-        int count = -1;
-        client.GenerateContentStream(Array.Empty<IPartsRepresentable>(), values => count = values.Count);
-        AssertEqual(0, count, "empty existential array survives both edges");
+        int emptyCount = -1;
+        client.GenerateContentStream(Array.Empty<IPartsRepresentable>(), values => emptyCount = values.Count);
+        AssertEqual(0, emptyCount, "GenerateContentStream's empty input yields an empty callback array");
     }
 
     public void TestStreamShape_NotMarkedSb0001()

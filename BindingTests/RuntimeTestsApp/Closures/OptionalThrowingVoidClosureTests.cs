@@ -35,7 +35,7 @@ public class OptionalThrowingVoidClosureTests : TestBase
 {
     public OptionalThrowingVoidClosureTests(TestResults results) : base(results) { }
 
-    #region Nil / default-parameter paths (no managed callback invoked — run everywhere)
+    #region Nil and default-parameter paths, and OnComplete assignment
 
     public void TestRunWithOptionalModifier_Nil_ReturnsFalse()
     {
@@ -49,27 +49,15 @@ public class OptionalThrowingVoidClosureTests : TestBase
         TestLogger.Info($"RunWithOptionalModifier(nil) = {result}");
     }
 
-    public void TestHolderDefaultCtor_RunValidator_ReturnsTrue()
+    public void TestHolderDefaultCtor_RunsDefaultsAndAssignedOnComplete()
     {
-        // Video-player library init shape with both parameters defaulted: the non-optional `validator`
-        // resolves to the Swift default closure `{ }` (the default-parameter shim bypass
-        // site), and `modifier` defaults to nil. RunValidator invokes the *Swift* default
-        // closure — no managed callback — so it round-trips on simulator and device.
-        var holder = new OptionalThrowingModifierHolder();
-        var result = holder.RunValidator();
-        AssertTrue(result, "Default-parameter validator runs without throwing");
-        TestLogger.Info($"OptionalThrowingModifierHolder().RunValidator() = {result}");
-    }
+        // The omitted validator runs its Swift default. The omitted modifier stays nil.
+        using var holder = new OptionalThrowingModifierHolder();
+        AssertTrue(holder.RunValidator(), "Default constructor: Swift default validator succeeds");
+        AssertFalse(holder.RunStoredModifier(7), "Default constructor: nil stored modifier returns false");
 
-    public void TestHolderDefaultCtor_RunStoredModifier_NilReturnsFalse()
-    {
-        // Initializer with the optional throwing-void closure defaulted to nil (the video-player
-        // library `init(htmlProvider:)` _optbuf path). The stored modifier is nil, so RunStoredModifier
-        // takes the nil branch without invoking a callback — safe everywhere.
-        var holder = new OptionalThrowingModifierHolder();
-        var result = holder.RunStoredModifier(7);
-        AssertFalse(result, "RunStoredModifier with nil init modifier returns false");
-        TestLogger.Info($"OptionalThrowingModifierHolder().RunStoredModifier(7) = {result}");
+        holder.OnComplete = () => Swift.SwiftResult<Swift.SwiftVoid, SwiftError>.FromSuccess(Swift.SwiftVoid.Value);
+        AssertTrue(holder.RunOnComplete(), "Default constructor followed by OnComplete setter: callback succeeds");
     }
 
     #endregion
@@ -99,16 +87,6 @@ public class OptionalThrowingVoidClosureTests : TestBase
         TestLogger.Info($"InitModifier RunStoredModifier(9) = {result}");
     }
 
-    public void TestHolder_SetOnComplete_Success()
-    {
-        // Settable OPTIONAL throwing-void closure property (optional closure-setter branch).
-        var holder = new OptionalThrowingModifierHolder();
-        holder.OnComplete = () => Swift.SwiftResult<Swift.SwiftVoid, SwiftError>.FromSuccess(Swift.SwiftVoid.Value);
-        var result = holder.RunOnComplete();
-        AssertTrue(result, "OnComplete setter closure runs without throwing");
-        TestLogger.Info($"SetOnComplete RunOnComplete() = {result}");
-    }
-
     #endregion
 
     #region Closure RETURN direction — throwing getter with by-value struct arg
@@ -127,33 +105,19 @@ public class OptionalThrowingVoidClosureTests : TestBase
         // whose body is a Swift closure. Invoking it with a positive timeout records the value into
         // the holder, so `LastObservedTimeout` proves the by-value struct argument round-tripped TO
         // Swift through the throwing-closure RETURN invoker.
-        var holder = new OptionalThrowingModifierHolder();
+        using var holder = new OptionalThrowingModifierHolder();
         var validator = holder.ConfigValidator;
-        AssertNotNull(validator, "configValidator getter returns a non-null delegate");
+        AssertNotNull(validator, "ConfigValidator getter: delegate");
 
-        var result = validator(new RequestConfig(42));
-        AssertTrue(result.IsSuccess, "Positive timeout does not throw → SwiftResult.IsSuccess");
-        AssertFalse(result.IsFailure, "Positive timeout is not the failure case");
-        AssertEqual(42, holder.LastObservedTimeout,
-            "By-value RequestConfig struct arg round-tripped TO Swift through the throwing-closure return func-ptr");
-        TestLogger.Info($"ConfigValidator(42) success; LastObservedTimeout = {holder.LastObservedTimeout}");
-    }
+        var accepted = validator(new RequestConfig(42));
+        AssertTrue(accepted.IsSuccess, "ConfigValidator(42): success tag");
+        AssertFalse(accepted.IsFailure, "ConfigValidator(42): failure tag unset");
+        AssertEqual(42, holder.LastObservedTimeout, "ConfigValidator(42): Swift reads the by-value argument");
 
-    public void TestHolder_ConfigValidator_NonPositive_SurfacesError()
-    {
-        // Same returned delegate, failure branch: a non-positive timeout makes the Swift closure
-        // `throw ConfigError.invalidTimeout`. The throwing-closure return invoker must surface that as
-        // a SwiftResult.Failure (via the errorOut pointer), never an unhandled native unwind. The
-        // struct arg still had to marshal correctly for Swift to evaluate the `<= 0` guard.
-        var holder = new OptionalThrowingModifierHolder();
-        var validator = holder.ConfigValidator;
-
-        var result = validator(new RequestConfig(0));
-        AssertTrue(result.IsFailure, "Non-positive timeout throws → SwiftResult.IsFailure");
-        AssertFalse(result.IsSuccess, "Non-positive timeout is not the success case");
-        AssertEqual(0, holder.LastObservedTimeout,
-            "Throwing branch never reached the assignment, so LastObservedTimeout is unchanged");
-        TestLogger.Info($"ConfigValidator(0) failure surfaced as SwiftResult; LastObservedTimeout = {holder.LastObservedTimeout}");
+        var rejected = validator(new RequestConfig(0));
+        AssertTrue(rejected.IsFailure, "ConfigValidator(0): failure tag");
+        AssertFalse(rejected.IsSuccess, "ConfigValidator(0): success tag unset");
+        AssertEqual(42, holder.LastObservedTimeout, "ConfigValidator(0): rejection preserves the previous timeout");
     }
 
     #endregion

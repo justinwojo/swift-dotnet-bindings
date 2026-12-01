@@ -32,40 +32,28 @@ public class PatParentPlainPropertiesTests : TestBase
     public void TestBagPlainStringItem_DefaultValues()
     {
         using var bag = Functions.MakeBagPlainStringItem();
-        AssertEqual(25, (int)bag.Limit, "Limit default value is 25");
-        AssertEqual(0, (int)bag.Offset, "Offset default value is 0");
-        AssertTrue(bag.IncludeArchived is null, "IncludeArchived default value is null");
-    }
+        AssertEqual(25, (int)bag.Limit, "PlainStringItem Limit default value is 25");
+        AssertEqual(0, (int)bag.Offset, "PlainStringItem Offset default value is 0");
+        AssertTrue(bag.IncludeArchived is null, "PlainStringItem IncludeArchived default value is null");
 
-    public void TestBagPlainStringItem_LimitRoundTrips()
-    {
-        using var bag = Functions.MakeBagPlainStringItem();
         bag.Limit = 100;
-        AssertEqual(100, (int)bag.Limit, "Limit setter persists 100");
+        AssertEqual(100, (int)bag.Limit, "PlainStringItem Limit setter persists 100");
         bag.Limit = 0;
-        AssertEqual(0, (int)bag.Limit, "Limit setter persists 0");
+        AssertEqual(0, (int)bag.Limit, "PlainStringItem Limit setter persists 0");
         bag.Limit = -7;
-        AssertEqual(-7, (int)bag.Limit, "Limit setter persists negative value");
-    }
+        AssertEqual(-7, (int)bag.Limit, "PlainStringItem Limit setter persists negative value");
 
-    public void TestBagPlainStringItem_OffsetRoundTrips()
-    {
-        using var bag = Functions.MakeBagPlainStringItem();
         bag.Offset = 50;
-        AssertEqual(50, (int)bag.Offset, "Offset setter persists 50");
+        AssertEqual(50, (int)bag.Offset, "PlainStringItem Offset setter persists 50");
         bag.Offset = 12345;
-        AssertEqual(12345, (int)bag.Offset, "Offset setter persists 12345");
-    }
+        AssertEqual(12345, (int)bag.Offset, "PlainStringItem Offset setter persists 12345");
 
-    public void TestBagPlainStringItem_IncludeArchivedRoundTrips()
-    {
-        using var bag = Functions.MakeBagPlainStringItem();
         bag.IncludeArchived = true;
-        AssertTrue(bag.IncludeArchived == true, "IncludeArchived setter persists true");
+        AssertTrue(bag.IncludeArchived == true, "PlainStringItem IncludeArchived setter persists true");
         bag.IncludeArchived = false;
-        AssertTrue(bag.IncludeArchived == false, "IncludeArchived setter persists false");
+        AssertTrue(bag.IncludeArchived == false, "PlainStringItem IncludeArchived setter persists false");
         bag.IncludeArchived = null;
-        AssertTrue(bag.IncludeArchived is null, "IncludeArchived setter persists null");
+        AssertTrue(bag.IncludeArchived is null, "PlainStringItem IncludeArchived setter persists null");
     }
 
     public void TestBagPlainIntItem_SecondConformerEmitsIndependently()

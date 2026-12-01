@@ -35,38 +35,18 @@ public class KeyPathGenericReturnTests : TestBase
 
     public void TestKeyPathGenericSort_ByAccessorReturnsTypedPartialKeyPath()
     {
-        using var seedPath = KeyPathFactory.MakeReferenceWritableBoxNPath();
-        using var sort = new KeyPathGenericSort<BoxKP>(seedPath);
-        using var by = sort.By;
-        AssertNotNull(by, "Sort.By returns non-null PartialKeyPath");
-        AssertTrue(by is global::Swift.PartialKeyPath<BoxKP>, "Sort.By is typed PartialKeyPath<BoxKP>");
-    }
+        using var seed = KeyPathFactory.MakeReferenceWritableBoxNPath();
+        using var sort = new KeyPathGenericSort<BoxKP>(seed);
+        using var stored = sort.By;
+        using var computed = sort.Lookup;
+        AssertTrue(stored is global::Swift.PartialKeyPath<BoxKP>, "GenericSort.By: typed non-null path");
+        AssertTrue(computed is global::Swift.PartialKeyPath<BoxKP>, "GenericSort.Lookup: typed non-null path");
 
-    public void TestKeyPathGenericSort_LookupAccessorReturnsTypedPartialKeyPath()
-    {
-        using var seedPath = KeyPathFactory.MakeReferenceWritableBoxNPath();
-        using var sort = new KeyPathGenericSort<BoxKP>(seedPath);
-        using var lookup = sort.Lookup;
-        AssertNotNull(lookup, "Sort.Lookup returns non-null PartialKeyPath");
-        AssertTrue(lookup is global::Swift.PartialKeyPath<BoxKP>, "Sort.Lookup is typed PartialKeyPath<BoxKP>");
-    }
-
-    public void TestKeyPathGenericContainer_ByPropertyReturnsTypedPartialKeyPath()
-    {
-        using var seedPath = KeyPathFactory.MakeReferenceWritableBoxNPath();
-        using var container = new KeyPathGenericContainer<BoxKP>(seedPath);
-        using var by = container.By;
-        AssertNotNull(by, "Container.By returns non-null PartialKeyPath");
-        AssertTrue(by is global::Swift.PartialKeyPath<BoxKP>, "Container.By is typed PartialKeyPath<BoxKP>");
-    }
-
-    public void TestKeyPathGenericContainer_LookupAccessorReturnsTypedPartialKeyPath()
-    {
-        using var seedPath = KeyPathFactory.MakeReferenceWritableBoxNPath();
-        using var container = new KeyPathGenericContainer<BoxKP>(seedPath);
-        using var lookup = container.Lookup;
-        AssertNotNull(lookup, "Container.Lookup returns non-null PartialKeyPath");
-        AssertTrue(lookup is global::Swift.PartialKeyPath<BoxKP>, "Container.Lookup is typed PartialKeyPath<BoxKP>");
+        using var container = new KeyPathGenericContainer<BoxKP>(seed);
+        using var containerStored = container.By;
+        using var containerComputed = container.Lookup;
+        AssertTrue(containerStored is global::Swift.PartialKeyPath<BoxKP>, "GenericContainer.By: typed non-null path");
+        AssertTrue(containerComputed is global::Swift.PartialKeyPath<BoxKP>, "GenericContainer.Lookup: typed non-null path");
     }
 
     public void TestKeyPathGenericSettableSort_SetterStoresIncomingKeyPath()
@@ -86,20 +66,16 @@ public class KeyPathGenericReturnTests : TestBase
 
     public void TestKeyPathGenericTypedSort_KeyPathArityTwoCtor()
     {
-        using var seedPath = KeyPathFactory.MakePointXPath();
-        using var sort = new KeyPathGenericTypedSort<PointKP>(seedPath);
-        using var kp = sort.Kp;
-        AssertNotNull(kp, "TypedSort.Kp returns non-null KeyPath");
-        AssertTrue(kp is global::Swift.KeyPath<PointKP, nint>, "TypedSort.Kp is typed KeyPath<PointKP, nint>");
-    }
+        using var readPath = KeyPathFactory.MakePointXPath();
+        using var typed = new KeyPathGenericTypedSort<PointKP>(readPath);
+        using var typedResult = typed.Kp;
+        AssertTrue(typedResult is global::Swift.KeyPath<PointKP, nint>, "TypedSort.Kp: non-null KeyPath<PointKP, nint>");
 
-    public void TestKeyPathGenericWritableSort_WritableKeyPathArityTwoCtor()
-    {
-        using var seedPath = KeyPathFactory.MakeWritablePointXPath();
-        using var sort = new KeyPathGenericWritableSort<PointKP>(seedPath);
-        using var kp = sort.Kp;
-        AssertNotNull(kp, "WritableSort.Kp returns non-null WritableKeyPath");
-        AssertTrue(kp is global::Swift.WritableKeyPath<PointKP, nint>, "WritableSort.Kp is typed WritableKeyPath<PointKP, nint>");
+        using var writePath = KeyPathFactory.MakeWritablePointXPath();
+        using var writable = new KeyPathGenericWritableSort<PointKP>(writePath);
+        using var writableResult = writable.Kp;
+        AssertTrue(writableResult is global::Swift.WritableKeyPath<PointKP, nint>,
+            "WritableSort.Kp: non-null WritableKeyPath<PointKP, nint>");
     }
 
     public void TestKeyPathGenericRefSort_ReferenceWritableKeyPathArityTwoCtor()

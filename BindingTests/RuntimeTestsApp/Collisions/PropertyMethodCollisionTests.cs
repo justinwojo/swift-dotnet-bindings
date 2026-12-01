@@ -32,35 +32,17 @@ public class PropertyMethodCollisionTests : TestBase
 
     #region Collider — property forces the rename + numeric suffix
 
-    public void TestPropertyGetterUnaffected()
-    {
-        using var c = new PropertyMethodCollider(5);
-        AssertEqual(5, c.Conflict, "stored property `conflict` projects to the `Conflict` getter");
-    }
-
-    public void TestRenamedMethodBindsToConflictBody()
-    {
-        using var c = new PropertyMethodCollider(5);
-        // ConflictMethod is the renamed `conflict(_:)` (conflict + x), NOT the property and NOT conflictMethod.
-        AssertEqual(8, c.ConflictMethod(3), "ConflictMethod(3) -> Swift conflict(_:) = 5 + 3");
-    }
-
-    public void TestSuffixedMethodBindsToConflictMethodBody()
-    {
-        using var c = new PropertyMethodCollider(5);
-        // ConflictMethodWithInt32 is the numeric-suffixed `conflictMethod(_:)` (conflict*10 + x).
-        AssertEqual(53, c.ConflictMethodWithInt32(3), "ConflictMethodWithInt32(3) -> Swift conflictMethod(_:) = 5*10 + 3");
-    }
-
     public void TestBothOverloadsReachDistinctBodies()
     {
-        using var c = new PropertyMethodCollider(2);
-        // No wrong-slot aliasing: the two renamed overloads return their own distinct bodies.
-        int a = c.ConflictMethod(4);    // conflict + x  = 2 + 4  = 6
-        int b = c.ConflictMethodWithInt32(4);   // conflict*10+x = 20 + 4 = 24
-        AssertEqual(6, a, "ConflictMethod -> conflict(_:)");
-        AssertEqual(24, b, "ConflictMethodWithInt32 -> conflictMethod(_:)");
-        AssertTrue(a != b, "the two renamed overloads bind to DIFFERENT Swift bodies, not the same slot");
+        using var collider = new PropertyMethodCollider(5);
+        AssertEqual(5, collider.Conflict, "stored property `conflict` projects to the `Conflict` getter");
+        AssertEqual(8, collider.ConflictMethod(3), "ConflictMethod(3) -> Swift conflict(_:) = 5 + 3");
+        AssertEqual(53, collider.ConflictMethodWithInt32(3), "ConflictMethodWithInt32(3) -> Swift conflictMethod(_:) = 5*10 + 3");
+
+        using var secondCollider = new PropertyMethodCollider(2);
+        AssertEqual(6, secondCollider.ConflictMethod(4), "ConflictMethod(4) -> conflict(_:) = 2 + 4");
+        AssertEqual(24, secondCollider.ConflictMethodWithInt32(4),
+            "ConflictMethodWithInt32(4) -> conflictMethod(_:) = 2*10 + 4");
     }
 
     #endregion

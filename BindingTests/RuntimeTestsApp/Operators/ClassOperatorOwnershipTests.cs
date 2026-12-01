@@ -128,49 +128,37 @@ public class ClassOperatorOwnershipTests : TestBase
 
     #region Throwing operators
 
-    public void TestThrowingScalarOperatorReturnsOnSuccess()
-    {
-        using var lhs = new OperatorToken(6);
-        using var rhs = new OperatorToken(7);
-        AssertEqual(42, lhs * rhs, "throwing operator returns its result when it does not throw");
-    }
-
     public void TestThrowingScalarOperatorSurfacesTheSwiftError()
     {
         using var lhs = new OperatorToken(6);
-        using var rhs = new OperatorToken(-3);
-        var expectedType = OrdinaryMemberExceptionType();
+        using var positive = new OperatorToken(7);
+        AssertEqual(42, lhs * positive, "Throwing scalar operator with positive operand: product");
 
-        var caught = CatchSwiftException(() => _ = lhs * rhs, "throwing scalar operator");
-        AssertTrue(caught.GetType() == expectedType,
-            $"operator surfaces the same exception type an ordinary throwing member does: expected {expectedType.Name}, got {caught.GetType().Name}");
+        using var negative = new OperatorToken(-3);
+        var expectedType = OrdinaryMemberExceptionType();
+        var caught = CatchSwiftException(() => _ = lhs * negative, "throwing scalar operator");
+        AssertEqual(expectedType, caught.GetType(), "Throwing scalar operator: matches the ordinary member's exception type");
         var typed = (SwiftException<OperatorTokenFailure>)caught;
         using var payload = typed.Error;
-        AssertNotNull(payload, "the thrown error is marshalled");
-        AssertEqual(-3, payload!.Code, "the payload carries the thrown value");
-    }
-
-    public void TestThrowingClassOperatorReturnsOnSuccess()
-    {
-        using var lhs = new OperatorToken(84);
-        using var rhs = new OperatorToken(2);
-        using var result = lhs / rhs;
-        AssertEqual(42, result.Value, "throwing class-returning operator returns its result when it does not throw");
+        AssertNotNull(payload, "Throwing scalar operator with negative operand: typed error");
+        AssertEqual(-3, payload!.Code, "Throwing scalar operator with negative operand: payload carries -3");
     }
 
     public void TestThrowingClassOperatorSurfacesTheSwiftError()
     {
         using var lhs = new OperatorToken(84);
-        using var rhs = new OperatorToken(0);
-        var expectedType = OrdinaryMemberExceptionType();
+        using var positive = new OperatorToken(2);
+        using (var result = lhs / positive)
+            AssertEqual(42, result.Value, "Throwing class operator with positive divisor: quotient");
 
-        var caught = CatchSwiftException(() => { using var _ = lhs / rhs; }, "throwing class-returning operator");
-        AssertTrue(caught.GetType() == expectedType,
-            $"operator surfaces the same exception type an ordinary throwing member does: expected {expectedType.Name}, got {caught.GetType().Name}");
+        using var zero = new OperatorToken(0);
+        var expectedType = OrdinaryMemberExceptionType();
+        var caught = CatchSwiftException(() => { using var _ = lhs / zero; }, "throwing class-returning operator");
+        AssertEqual(expectedType, caught.GetType(), "Throwing class operator: matches the ordinary member's exception type");
         var typed = (SwiftException<OperatorTokenFailure>)caught;
         using var payload = typed.Error;
-        AssertNotNull(payload, "the thrown error is marshalled");
-        AssertEqual(0, payload!.Code, "the payload carries the thrown value");
+        AssertNotNull(payload, "Throwing class operator with zero divisor: typed error");
+        AssertEqual(0, payload!.Code, "Throwing class operator with zero divisor: payload carries 0");
     }
 
     public void TestThrowingOperatorsReleaseTheErrorBoxExactlyOnce()

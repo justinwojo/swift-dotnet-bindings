@@ -19,50 +19,35 @@ public class AsyncNonFrozenStructDictionaryParamTests : TestBase
 {
     public AsyncNonFrozenStructDictionaryParamTests(TestResults results) : base(results) { }
 
-    public async Task TestCountPointsWithMagnitudeAsyncEmpty()
-    {
-        var result = await WithTimeout(
-            Functions.CountPointsWithMagnitudeAsync(
-                new Dictionary<string, NonFrozenPoint>(),
-                threshold:1.0),
-            DefaultAsyncTimeout);
-        AssertEqual((nint)0, result, "Empty dictionary async count");
-        TestLogger.Info($"CountPointsWithMagnitudeAsync(empty) = {result}");
-    }
-
-    public async Task TestCountPointsWithMagnitudeAsyncPopulated()
-    {
-        var points = new Dictionary<string, NonFrozenPoint>
-        {
-            ["origin"] = new NonFrozenPoint(0.0, 0.0),    // magnitude 0
-            ["near"] = new NonFrozenPoint(3.0, 4.0),      // magnitude 5
-            ["far"] = new NonFrozenPoint(6.0, 8.0),       // magnitude 10
-            ["very-far"] = new NonFrozenPoint(30.0, 40.0), // magnitude 50
-        };
-        var result = await WithTimeout(
-            Functions.CountPointsWithMagnitudeAsync(points, threshold:5.0),
-            DefaultAsyncTimeout);
-        AssertEqual((nint)3, result, "3 entries have magnitude ≥ 5");
-        TestLogger.Info($"CountPointsWithMagnitudeAsync(4 entries, threshold=5) = {result}");
-    }
-
-    /// <summary>
-    /// Larger payload — same rationale as the sister Array fixture's
-    /// many-points test. More bytes = larger use-after-free window if
-    /// the buffer is disposed before the Swift continuation reads it.
-    /// </summary>
     public async Task TestCountPointsWithMagnitudeAsyncManyEntries()
     {
+        var empty = await WithTimeout(
+            Functions.CountPointsWithMagnitudeAsync(new Dictionary<string, NonFrozenPoint>(), threshold: 1.0),
+            DefaultAsyncTimeout);
+        AssertEqual((nint)0, empty, "CountPointsWithMagnitudeAsync on an empty dictionary");
+
+        var small = new Dictionary<string, NonFrozenPoint>
+        {
+            ["origin"] = new NonFrozenPoint(0.0, 0.0),
+            ["near"] = new NonFrozenPoint(3.0, 4.0),
+            ["far"] = new NonFrozenPoint(6.0, 8.0),
+            ["very-far"] = new NonFrozenPoint(30.0, 40.0),
+        };
+        var smallCount = await WithTimeout(
+            Functions.CountPointsWithMagnitudeAsync(small, threshold: 5.0),
+            DefaultAsyncTimeout);
+        AssertEqual((nint)3, smallCount, "CountPointsWithMagnitudeAsync on four entries includes magnitude 5");
+
+        // A larger payload widens the window for detecting a buffer released before Swift resumes.
         var points = new Dictionary<string, NonFrozenPoint>();
         for (int i = 0; i < 64; i++)
         {
             points[$"k{i}"] = new NonFrozenPoint(i, i);
         }
-        // distanceFromOrigin = sqrt(2)*i; want all entries with i ≥ 10 (magnitude ≥ 14.14)
-        var result = await WithTimeout(
-            Functions.CountPointsWithMagnitudeAsync(points, threshold:14.14),
+        // The magnitude is sqrt(2) * i, so indices 10 through 63 reach the threshold.
+        var count = await WithTimeout(
+            Functions.CountPointsWithMagnitudeAsync(points, threshold: 14.14),
             DefaultAsyncTimeout);
-        AssertEqual((nint)54, result, "Entries 10..63 inclusive ≥ threshold (54 total)");
-        TestLogger.Info($"CountPointsWithMagnitudeAsync(64 entries) = {result}");
+        AssertEqual((nint)54, count, "CountPointsWithMagnitudeAsync on 64 entries at threshold 14.14");
     }
 }

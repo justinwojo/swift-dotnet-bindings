@@ -25,13 +25,9 @@ public class ObjCInheritedMemberTests : TestBase
         AssertEqual("described:alpha", value.ToString(), "ToString returns the Swift description");
         AssertEqual("described:alpha", ((object)value).ToString(), "ToString through object");
         AssertEqual("<described:alpha>", $"<{value}>", "String interpolation uses the Swift description");
-    }
 
-    public void TestDebugDescriptionOverrideReachesSwift()
-    {
-        using var value = new InheritedDescriptionObject("beta");
-        AssertEqual("debug-described:beta", value.DebugDescription, "DebugDescription through the binding type");
-        AssertEqual("debug-described:beta", ((NSObject)value).DebugDescription, "DebugDescription through NSObject");
+        AssertEqual("debug-described:alpha", value.DebugDescription, "DebugDescription through the binding type");
+        AssertEqual("debug-described:alpha", ((NSObject)value).DebugDescription, "DebugDescription through NSObject");
     }
 
     public void TestSecondLevelDescriptionOverride()
@@ -76,17 +72,13 @@ public class ObjCInheritedMemberTests : TestBase
         ((NSObject)hook).DidChangeValue("through-base");
         AssertEqual(before + 2, TestLibFunctions.GetInheritedKeyChangeCount(), "NSObject-typed call reaches the Swift override");
         AssertEqual("through-base", TestLibFunctions.GetInheritedLastChangedKey(), "NSObject-typed call passes its key");
-    }
 
-    public void TestMembersRenamedAwayFromNSObjectSurface()
-    {
-        using var hook = new InheritedHookObject(7);
-        AssertEqual(7, hook.HandleValue, "Swift `handle` reads as HandleValue");
-        AssertTrue(hook.Handle != IntPtr.Zero, "NSObject.Handle stays the native handle");
+        AssertEqual(3, hook.HandleValue, "InheritedHookObject.HandleValue: initial Swift value");
+        AssertTrue(hook.Handle != IntPtr.Zero, "InheritedHookObject.Handle: native handle");
         hook.HandleValue = 10;
-        AssertEqual(10, hook.HandleValue, "HandleValue round-trips");
-        AssertEqual(11, hook.GetMarkDirty(), "Swift markDirty() runs under its own name");
-        AssertEqual(11, hook.HandleValue, "markDirty() mutated the Swift property");
+        AssertEqual(10, hook.HandleValue, "InheritedHookObject.HandleValue: setter round-trip");
+        AssertEqual(11, hook.GetMarkDirty(), "InheritedHookObject.GetMarkDirty: Swift return");
+        AssertEqual(11, hook.HandleValue, "InheritedHookObject.GetMarkDirty: mutation reaches Swift storage");
     }
 
     public void TestOverrideOfRenamedPropertyKeepsTheRenamedName()

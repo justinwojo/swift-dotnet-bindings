@@ -20,26 +20,25 @@ public class ExistentialClosureInitSiblingsTests : TestBase
 {
     public ExistentialClosureInitSiblingsTests(TestResults results) : base(results) { }
 
-    public void TestTrimmedProviderConstructorReachesTheExistentialInitializer()
-    {
-        using var provider = new FixedProvidedCountSource(providedCount: 4);
-        using var value = new ExistentialClosureInitSiblings(provider);
-        AssertEqual("provider", value.Source, "(provider) reaches init(version:entries:) over the existential");
-        AssertEqual(1, (int)value.Version, "(provider) leaves version to Swift's default (1)");
-        AssertEqual(4, (int)value.Count, "(provider) passes the provider");
-    }
-
     sealed class ManagedCountSource : IProvidedCountSource
     {
         public int ProvidedCount => 6;
     }
 
-    public void TestTrimmedProviderConstructorTakesACSharpConformer()
+    public void TestTrimmedProviderConstructorReachesTheExistentialInitializer()
     {
-        using var value = new ExistentialClosureInitSiblings(new ManagedCountSource());
-        AssertEqual("provider", value.Source, "(C# conformer) reaches the existential initializer");
-        AssertEqual(1, (int)value.Version, "(C# conformer) leaves version to Swift's default (1)");
-        AssertEqual(6, (int)value.Count, "Swift reads the C# conformer's providedCount");
+        using var swift = new FixedProvidedCountSource(providedCount: 4);
+        var cases = new (string Name, IProvidedCountSource Provider, int Count)[]
+        {
+            ("Swift conformer", swift, 4), ("managed conformer", new ManagedCountSource(), 6),
+        };
+        foreach (var (name, provider, count) in cases)
+        {
+            using var value = new ExistentialClosureInitSiblings(provider);
+            AssertEqual("provider", value.Source, $"{name}: reaches the existential initializer");
+            AssertEqual(1, (int)value.Version, $"{name}: Swift defaults version to 1");
+            AssertEqual(count, (int)value.Count, $"{name}: Swift reads the provided count");
+        }
     }
 
     public void TestEmptyConstructorReachesTheArrayInitializer()

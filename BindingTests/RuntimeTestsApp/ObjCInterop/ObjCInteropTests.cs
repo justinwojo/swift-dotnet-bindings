@@ -20,14 +20,8 @@ public class ObjCInteropTests : TestBase
     public void TestSimpleNSObjectCreation()
     {
         using var obj = TestLibFunctions.CreateSimpleNSObject("test-label");
-        AssertEqual("test-label", obj.Label.ToString(), "SimpleNSObject label preserved");
-    }
-
-    public void TestSimpleNSObjectDescribe()
-    {
-        using var obj = TestLibFunctions.CreateSimpleNSObject("my-obj");
-        var desc = obj.GetDescribe();
-        AssertTrue(desc.Contains("my-obj"), "Describe contains label");
+        AssertEqual("test-label", obj.Label.ToString(), "CreateSimpleNSObject: label getter");
+        AssertTrue(obj.GetDescribe().Contains("test-label"), "SimpleNSObject.GetDescribe: observes the label");
     }
 
     #endregion
@@ -37,16 +31,11 @@ public class ObjCInteropTests : TestBase
     public void TestLabeledItemCreation()
     {
         using var item = new LabeledItem("Widget", 5);
-        AssertEqual("Widget", item.Name.ToString(), "LabeledItem name preserved");
-        AssertEqual(5, item.Tag, "LabeledItem tag preserved");
-    }
-
-    public void TestLabeledItemDisplayName()
-    {
-        using var item = new LabeledItem("Item", 3);
+        AssertEqual("Widget", item.Name.ToString(), "LabeledItem(Widget, 5): name");
+        AssertEqual(5, item.Tag, "LabeledItem(Widget, 5): tag");
         var display = item.DisplayName.ToString();
-        AssertTrue(display.Contains("Item"), "DisplayName contains name");
-        AssertTrue(display.Contains("3"), "DisplayName contains tag");
+        AssertTrue(display.Contains("Widget"), "LabeledItem(Widget, 5): display name includes name");
+        AssertTrue(display.Contains("5"), "LabeledItem(Widget, 5): display name includes tag");
     }
 
     public void TestLabeledItemStaticFactory()
@@ -62,18 +51,13 @@ public class ObjCInteropTests : TestBase
 
     public void TestSpecialItemCreation()
     {
-        using var special = new SpecialItem("Special", 1, 10);
-        AssertEqual("Special", special.Name.ToString(), "Inherited name preserved");
-        AssertEqual(1, special.Tag, "Inherited tag preserved");
-        AssertEqual(10, special.Priority, "SpecialItem priority preserved");
-    }
-
-    public void TestSpecialItemOverriddenDisplayName()
-    {
-        using var special = new SpecialItem("Override", 2, 5);
-        var display = special.DisplayName.ToString();
-        AssertTrue(display.Contains("Override"), "Overridden DisplayName contains name");
-        AssertTrue(display.Contains("P5") || display.Contains("5"), "Overridden DisplayName contains priority");
+        using var item = new SpecialItem("Special", 1, 10);
+        AssertEqual("Special", item.Name.ToString(), "SpecialItem: inherited name");
+        AssertEqual(1, item.Tag, "SpecialItem: inherited tag");
+        AssertEqual(10, item.Priority, "SpecialItem: own priority");
+        var display = item.DisplayName.ToString();
+        AssertTrue(display.Contains("Special"), "SpecialItem.DisplayName override: name");
+        AssertTrue(display.Contains("P10"), "SpecialItem.DisplayName override: priority");
     }
 
     #endregion
@@ -82,22 +66,10 @@ public class ObjCInteropTests : TestBase
 
     public void TestObjCAnnotatedCreation()
     {
-        using var annotated = TestLibFunctions.CreateObjCAnnotated("Annotated");
-        AssertEqual("Annotated", annotated.Title.ToString(), "ObjCAnnotated title preserved");
-    }
-
-    public void TestObjCAnnotatedMethod()
-    {
-        using var annotated = TestLibFunctions.CreateObjCAnnotated("Hello");
-        var result = annotated.GetObjcMethod();
-        AssertTrue(result.Contains("Hello"), "ObjC method returns expected value");
-    }
-
-    public void TestObjCAnnotatedSwiftOnlyMethod()
-    {
         using var annotated = TestLibFunctions.CreateObjCAnnotated("Test");
-        var count = annotated.GetSwiftOnlyMethod();
-        AssertEqual(4, count, "Swift-only method returns string length");
+        AssertEqual("Test", annotated.Title.ToString(), "CreateObjCAnnotated(Test): title");
+        AssertTrue(annotated.GetObjcMethod().Contains("Test"), "ObjCAnnotated.GetObjcMethod: uses title");
+        AssertEqual(4, annotated.GetSwiftOnlyMethod(), "ObjCAnnotated.GetSwiftOnlyMethod: title length");
     }
 
     #endregion
@@ -107,22 +79,12 @@ public class ObjCInteropTests : TestBase
     public void TestFullyObjCExposedCreation()
     {
         using var exposed = new FullyObjCExposed("test-id", 42);
-        AssertEqual("test-id", exposed.Identifier.ToString(), "Identifier preserved");
-        AssertEqual(42, exposed.Value, "Value preserved");
-    }
-
-    public void TestFullyObjCExposedSummary()
-    {
-        using var exposed = new FullyObjCExposed("abc", 10);
+        AssertEqual("test-id", exposed.Identifier.ToString(), "FullyObjCExposed: identifier");
+        AssertEqual(42, exposed.Value, "FullyObjCExposed: value");
         var summary = exposed.GetSummary();
-        AssertTrue(summary.Contains("abc"), "Summary contains identifier");
-        AssertTrue(summary.Contains("10"), "Summary contains value");
-    }
-
-    public void TestFullyObjCExposedDoubleValue()
-    {
-        using var exposed = new FullyObjCExposed("x", 21);
-        AssertEqual(42, exposed.GetDoubleValue(), "DoubleValue returns 2x");
+        AssertTrue(summary.Contains("test-id"), "FullyObjCExposed.GetSummary: includes identifier");
+        AssertTrue(summary.Contains("42"), "FullyObjCExposed.GetSummary: includes value");
+        AssertEqual(84, exposed.GetDoubleValue(), "FullyObjCExposed.GetDoubleValue: twice stored value");
     }
 
     public void TestFullyObjCExposedDefaultItem()
@@ -142,10 +104,7 @@ public class ObjCInteropTests : TestBase
         AssertEqual(1, (int)ObjCPriority.Medium, "Medium = 1");
         AssertEqual(2, (int)ObjCPriority.High, "High = 2");
         AssertEqual(3, (int)ObjCPriority.Critical, "Critical = 3");
-    }
 
-    public void TestPriorityLabelFunction()
-    {
         AssertEqual("Low", TestLibFunctions.PriorityLabel(ObjCPriority.Low), "Low label");
         AssertEqual("Critical", TestLibFunctions.PriorityLabel(ObjCPriority.Critical), "Critical label");
     }
@@ -154,43 +113,18 @@ public class ObjCInteropTests : TestBase
 
     #region Selectors
 
-    public void TestSelectorCreation()
-    {
-        // SelectorTarget.actionSelector() returns the Selector for handleAction
-        using var target = TestLibFunctions.CreateSelectorTarget();
-        var sel = target.GetActionSelector();
-        var name = TestLibFunctions.SelectorName(sel);
-        AssertEqual("handleAction", name, "actionSelector returns handleAction selector");
-    }
-
     public void TestSelectorNames()
     {
-        // Verify both action and actionWithSender selectors resolve to the expected ObjC names
         using var target = TestLibFunctions.CreateSelectorTarget();
-        var actionSel = target.GetActionSelector();
-        var actionWithSenderSel = target.GetActionWithSenderSelector();
+        var action = target.GetActionSelector();
+        var actionWithSender = target.GetActionWithSenderSelector();
+        AssertEqual("handleAction", TestLibFunctions.SelectorName(action), "Action selector: Objective-C spelling");
+        AssertEqual("handleActionWithSender:", TestLibFunctions.SelectorName(actionWithSender),
+            "Action with sender selector: Objective-C spelling preserves the colon");
 
-        // Verify the selectors have the expected names
-        var actionName = TestLibFunctions.SelectorName(actionSel);
-        var actionWithSenderName = TestLibFunctions.SelectorName(actionWithSenderSel);
-        AssertEqual("handleAction", actionName, "Action selector name");
-        AssertEqual("handleActionWithSender:", actionWithSenderName, "Action with sender selector name");
-    }
-
-    public void TestObjectRespondsToSelector()
-    {
-        // objectRespondsTo checks whether an NSObject responds to a selector
-        using var target = TestLibFunctions.CreateSelectorTarget();
-        var actionSel = target.GetActionSelector();
-
-        // SelectorTarget responds to handleAction
-        var responds = TestLibFunctions.ObjectRespondsTo(target, actionSel);
-        AssertTrue(responds, "SelectorTarget responds to handleAction");
-
-        // Create a selector for a method that doesn't exist
-        var fakeSel = new ObjCRuntime.Selector("nonExistentMethod").Handle;
-        var notResponds = TestLibFunctions.ObjectRespondsTo(target, fakeSel);
-        AssertTrue(!notResponds, "SelectorTarget does not respond to nonExistentMethod");
+        AssertTrue(TestLibFunctions.ObjectRespondsTo(target, action), "SelectorTarget: responds to handleAction");
+        var missing = new ObjCRuntime.Selector("nonExistentMethod").Handle;
+        AssertFalse(TestLibFunctions.ObjectRespondsTo(target, missing), "SelectorTarget: rejects nonExistentMethod");
     }
 
     public void TestHandleActionWithSenderTakesPlainString()
@@ -211,15 +145,11 @@ public class ObjCInteropTests : TestBase
         // `static let shared` on an @objcMembers NSObject subclass.
         using var instance = StoredSingleton.Shared;
         AssertNotNull(instance, "StoredSingleton.Shared is non-null");
-        AssertEqual("stored", instance.Label.ToString(), "StoredSingleton label round-trips");
-    }
+        AssertEqual("stored", instance.Label.ToString(), "StoredSingleton.Shared: label");
 
-    public void TestComputedSingletonOnObjCClass()
-    {
-        // `static var { get }` on an @objcMembers NSObject subclass.
-        using var instance = ComputedSingleton.Shared;
-        AssertNotNull(instance, "ComputedSingleton.Shared is non-null");
-        AssertEqual("computed", instance.Label.ToString(), "ComputedSingleton label round-trips");
+        using var computed = ComputedSingleton.Shared;
+        AssertNotNull(computed, "ComputedSingleton.Shared: result");
+        AssertEqual("computed", computed.Label.ToString(), "ComputedSingleton.Shared: label");
     }
 
     public void TestPlainSwiftSingletonControl()
@@ -236,10 +166,7 @@ public class ObjCInteropTests : TestBase
         // on an `@objc public class` (per-member @objc, not @objcMembers).
         using var instance = ExplicitObjcSingleton.Shared;
         AssertNotNull(instance, "ExplicitObjcSingleton.Shared is non-null");
-    }
 
-    public void TestExplicitObjcSingletonErrorDomainStaticLet()
-    {
         // Sibling `@objc public static let` of a different type on the same class.
         var s = ExplicitObjcSingleton.ErrorDomain.ToString();
         AssertTrue(s.Contains("errordomain"), "errorDomain round-trips");

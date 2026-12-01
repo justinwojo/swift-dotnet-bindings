@@ -26,41 +26,29 @@ public class EnumEqualityTests : TestBase
 
     public void TestEqualPayloadEnumValuesAreEqual()
     {
-        var a = TestLibFunctions.EquatablePayloadInteger(7);
-        var b = TestLibFunctions.EquatablePayloadInteger(7);
-
-        AssertTrue(a.Equals(b), "Equals(other) must use Swift == for payload enum");
-        AssertTrue(a == b, "operator == must route through the Swift wrapper");
-        AssertTrue(!(a != b), "operator != must mirror operator ==");
-        AssertEqual(a.GetHashCode(), b.GetHashCode(),
-            "Equal payload values must produce the same hash code");
-
-        // Swift authoritative cross-check.
-        AssertTrue(TestLibFunctions.EquatablePayloadEnumSwiftEquals(a, b),
-            "Swift's own == must agree with the C# projection");
-    }
-
-    public void TestDifferentPayloadEnumValuesAreNotEqual()
-    {
-        var a = TestLibFunctions.EquatablePayloadInteger(7);
-        var b = TestLibFunctions.EquatablePayloadInteger(8);
-
-        AssertTrue(!a.Equals(b), "Unequal integer payloads must not be Equals");
-        AssertTrue(a != b, "operator != must report inequality");
-        AssertTrue(!(a == b), "operator == must report inequality");
-        AssertTrue(!TestLibFunctions.EquatablePayloadEnumSwiftEquals(a, b),
-            "Swift cross-check");
+        using var seven = TestLibFunctions.EquatablePayloadInteger(7);
+        foreach (var (value, equal) in new[] { (7, true), (8, false) })
+        {
+            using var other = TestLibFunctions.EquatablePayloadInteger(value);
+            AssertEqual(equal, seven.Equals(other), $"Integer(7) versus Integer({value}): Equals");
+            AssertEqual(equal, seven == other, $"Integer(7) versus Integer({value}): operator ==");
+            AssertEqual(!equal, seven != other, $"Integer(7) versus Integer({value}): operator !=");
+            AssertEqual(equal, TestLibFunctions.EquatablePayloadEnumSwiftEquals(seven, other),
+                $"Integer(7) versus Integer({value}): Swift equality");
+            if (equal)
+                AssertEqual(seven.GetHashCode(), other.GetHashCode(), "Equal integer payloads share a hash");
+        }
     }
 
     public void TestDifferentCasesAreNotEqual()
     {
-        var integerCase = TestLibFunctions.EquatablePayloadInteger(7);
-        var labelledCase = TestLibFunctions.EquatablePayloadLabelled("seven", 7);
-        var emptyCase = TestLibFunctions.GetEquatablePayloadEmpty();
-
-        AssertTrue(!integerCase.Equals(labelledCase), "different cases compare unequal");
-        AssertTrue(!labelledCase.Equals(emptyCase), "different cases compare unequal");
-        AssertTrue(!emptyCase.Equals(integerCase), "different cases compare unequal");
+        using var integer = TestLibFunctions.EquatablePayloadInteger(7);
+        using var labelled = TestLibFunctions.EquatablePayloadLabelled("seven", 7);
+        using var empty = TestLibFunctions.GetEquatablePayloadEmpty();
+        AssertTrue(empty is IEquatable<EquatablePayloadEnum>, "Empty payload enum exposes IEquatable<T>");
+        AssertFalse(integer.Equals(labelled), "Integer versus Labelled: cases compare unequal");
+        AssertFalse(labelled.Equals(empty), "Labelled versus Empty: cases compare unequal");
+        AssertFalse(empty.Equals(integer), "Empty versus Integer: cases compare unequal");
     }
 
     public void TestLabelledPayloadEqualityRoundTrips()
@@ -74,12 +62,5 @@ public class EnumEqualityTests : TestBase
         AssertTrue(a != c, "Different name field must be !=");
         AssertTrue(a != d, "Different count field must be !=");
         AssertEqual(a.GetHashCode(), b.GetHashCode(), "Equal labelled payloads share a hash");
-    }
-
-    public void TestPayloadEnumImplementsIEquatable()
-    {
-        var a = TestLibFunctions.GetEquatablePayloadEmpty();
-        AssertTrue(a is IEquatable<EquatablePayloadEnum>,
-            "Generated payload enum must expose IEquatable<T> after the lowering fix");
     }
 }

@@ -182,13 +182,10 @@ public class ConventionCWrapperTests : TestBase
     public void TestSeededClassInitializer()
     {
         using var seeded = new CCallbackSeeded(6, v => v * 7);
-        AssertEqual(42L, seeded.Value, "the initializer stored map(seed)");
-    }
+        AssertEqual(42L, seeded.Value, "CCallbackSeeded class initializer: stored map(seed)");
 
-    public void TestSeedFrozenStructInitializer()
-    {
         var seed = new CCallbackSeed(9, v => v + 33);
-        AssertEqual(42L, seed.Value, "the initializer stored map(seed)");
+        AssertEqual(42L, seed.Value, "CCallbackSeed frozen initializer: stored map(seed)");
     }
 
     // ---- a resilient struct ----------------------------------------------------------------------
@@ -196,15 +193,12 @@ public class ConventionCWrapperTests : TestBase
     public void TestTally_InitializerAndInstanceMember()
     {
         using var tally = new CCallbackTally(6, v => v + 1);
-        AssertEqual(7L, tally.Count, "the initializer stored map(seed)");
-        AssertEqual(70L, tally.Scaled(5, v => v * 2), "count * map(x)");
-        AssertEqual(7L, tally.Count, "scaled leaves the value unchanged");
-    }
+        AssertEqual(7L, tally.Count, "CCallbackTally initializer: stored map(seed)");
+        AssertEqual(70L, tally.Scaled(5, v => v * 2), "CCallbackTally.Scaled: count times map(x)");
+        AssertEqual(7L, tally.Count, "CCallbackTally.Scaled: receiver stays unchanged");
 
-    public void TestTally_StaticMember()
-    {
-        AssertEqual(23L, CCallbackTally.Combine(3, 20, (x, y) => x + y), "map(x, y)");
-        AssertEqual(-17L, CCallbackTally.Combine(3, 20, (x, y) => x - y), "a second callback replaces the first");
+        AssertEqual(23L, CCallbackTally.Combine(3, 20, (x, y) => x + y), "CCallbackTally.Combine: addition callback");
+        AssertEqual(-17L, CCallbackTally.Combine(3, 20, (x, y) => x - y), "CCallbackTally.Combine: replacement subtraction callback");
     }
 
     /// <summary>

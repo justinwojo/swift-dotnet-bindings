@@ -25,26 +25,6 @@ public class AsyncOptionalClosureParamTests : TestBase
 {
     public AsyncOptionalClosureParamTests(TestResults results) : base(results) { }
 
-    public async Task TestInstanceNullCallbackTrailingValueSurvives()
-    {
-        var carrier = new AsyncOptionalClosureCarrier();
-        var result = await WithTimeout(
-            carrier.SumWithProgressAsync(11, null, 31),
-            DefaultAsyncTimeout);
-        AssertEqual(42L, result, "explicit-null callback must not shift the trailing parameter");
-    }
-
-    public async Task TestInstanceOmittedCallbackTrailingValueSurvives()
-    {
-        // The defaulted-parameter trim overload drops the closure at the call site entirely; the
-        // wrapper still declares both carrier words, so the same register layout has to hold.
-        var carrier = new AsyncOptionalClosureCarrier();
-        var result = await WithTimeout(
-            carrier.SumWithDefaultedProgressAsync(70, 5),
-            DefaultAsyncTimeout);
-        AssertEqual(75L, result, "omitted callback must not shift the trailing parameter");
-    }
-
     public async Task TestInstanceCallbackInvokedAfterSuspension()
     {
         var carrier = new AsyncOptionalClosureCarrier();
@@ -52,14 +32,20 @@ public class AsyncOptionalClosureParamTests : TestBase
         long seenTrailing = -1;
         int calls = 0;
 
-        var result = await WithTimeout(
+        var supplied = await WithTimeout(
             carrier.SumWithProgressAsync(100, (b, t) => { seenBase = b; seenTrailing = t; calls++; }, 23),
             DefaultAsyncTimeout);
+        AssertEqual(123L, supplied, "Instance supplied callback preserves the trailing argument");
+        AssertEqual(1, calls, "Instance supplied callback runs exactly once after suspension");
+        AssertEqual(100L, seenBase, "Instance supplied callback sees the base argument");
+        AssertEqual(23L, seenTrailing, "Instance supplied callback sees the trailing argument");
 
-        AssertEqual(123L, result, "non-null callback must not shift the trailing parameter");
-        AssertEqual(1, calls, "callback invoked exactly once");
-        AssertEqual(100L, seenBase, "callback saw the base argument");
-        AssertEqual(23L, seenTrailing, "callback saw the trailing argument");
+        var explicitNull = await WithTimeout(carrier.SumWithProgressAsync(11, null, 31), DefaultAsyncTimeout);
+        AssertEqual(42L, explicitNull, "Instance explicit-null callback preserves the trailing argument");
+
+        // The trim overload omits the callback at the call site while the native carrier reserves both words.
+        var omitted = await WithTimeout(carrier.SumWithDefaultedProgressAsync(70, 5), DefaultAsyncTimeout);
+        AssertEqual(75L, omitted, "Instance omitted callback preserves the trailing argument");
     }
 
     public async Task TestInstanceCallbackWithClassTypedArgument()
@@ -77,153 +63,101 @@ public class AsyncOptionalClosureParamTests : TestBase
 
     public async Task TestTwoOptionalCallbacksBothInvoked()
     {
-        // Two carriers back to back: the trailing parameter now sits four C ABI words past the
-        // first closure, so a one-word-per-closure disagreement is doubly visible.
+        // Two carriers occupy four C ABI words ahead of the trailing argument.
         var carrier = new AsyncOptionalClosureCarrier();
         long seenFirst = -1;
         long seenSecond = -1;
 
-        var result = await WithTimeout(
+        var supplied = await WithTimeout(
             carrier.SumWithTwoProgressBlocksAsync(9, v => seenFirst = v, v => seenSecond = v, 33),
             DefaultAsyncTimeout);
+        AssertEqual(42L, supplied, "Two supplied callbacks preserve the trailing argument");
+        AssertEqual(9L, seenFirst, "With both supplied, the first callback sees the base argument");
+        AssertEqual(33L, seenSecond, "With both supplied, the second callback sees the trailing argument");
 
-        AssertEqual(42L, result, "two callbacks must not shift the trailing parameter");
-        AssertEqual(9L, seenFirst, "first callback saw the base argument");
-        AssertEqual(33L, seenSecond, "second callback saw the trailing argument");
-    }
-
-    public async Task TestTwoOptionalCallbacksMixedNull()
-    {
-        var carrier = new AsyncOptionalClosureCarrier();
-        long seenSecond = -1;
-
-        var result = await WithTimeout(
+        seenSecond = -1;
+        var mixed = await WithTimeout(
             carrier.SumWithTwoProgressBlocksAsync(9, null, v => seenSecond = v, 33),
             DefaultAsyncTimeout);
-
-        AssertEqual(42L, result, "null-then-non-null callbacks must not shift the trailing parameter");
-        AssertEqual(33L, seenSecond, "second callback still saw the trailing argument");
+        AssertEqual(42L, mixed, "Null-first and supplied-second callbacks preserve the trailing argument");
+        AssertEqual(33L, seenSecond, "With the first callback null, the second sees the trailing argument");
     }
 
     public async Task TestStaticCallbackInvoked()
     {
-        // Static parent: no `self` word after the trailing parameter, so this isolates the
-        // parameter-list shift from the receiver.
+        // A static call isolates the parameter layout from the receiver word.
         long seenBase = -1;
-        var result = await WithTimeout(
+        var supplied = await WithTimeout(
             AsyncOptionalClosureCarrier.StaticSumWithProgressAsync(20, (b, _) => seenBase = b, 22),
             DefaultAsyncTimeout);
+        AssertEqual(42L, supplied, "Static supplied callback preserves the trailing argument");
+        AssertEqual(20L, seenBase, "Static supplied callback sees the base argument");
 
-        AssertEqual(42L, result, "static method must not shift the trailing parameter");
-        AssertEqual(20L, seenBase, "static callback saw the base argument");
-    }
-
-    public async Task TestStaticNullCallback()
-    {
-        var result = await WithTimeout(
+        var explicitNull = await WithTimeout(
             AsyncOptionalClosureCarrier.StaticSumWithProgressAsync(20, null, 22),
             DefaultAsyncTimeout);
-        AssertEqual(42L, result, "static null callback must not shift the trailing parameter");
+        AssertEqual(42L, explicitNull, "Static explicit-null callback preserves the trailing argument");
     }
 
     public async Task TestStructReceiverCallbackInvoked()
     {
-        // Value-typed receiver: the result folds in the struct's stored `bias`, so a corrupted
-        // `self` word shows up as a wrong sum rather than only as a crash.
+        // The stored bias makes a corrupted receiver word visible in the sum.
         using var carrier = new AsyncOptionalClosureValueCarrier(1000);
         long seenTrailing = -1;
 
-        var result = await WithTimeout(
+        var supplied = await WithTimeout(
             carrier.SumWithProgressAsync(30, (_, t) => seenTrailing = t, 12),
             DefaultAsyncTimeout);
+        AssertEqual(1042L, supplied, "Struct receiver with supplied callback preserves bias, base and trailing");
+        AssertEqual(12L, seenTrailing, "Struct receiver's supplied callback sees the trailing argument");
 
-        AssertEqual(1042L, result, "struct receiver: bias + base + trailing all survived");
-        AssertEqual(12L, seenTrailing, "struct-receiver callback saw the trailing argument");
+        var explicitNull = await WithTimeout(carrier.SumWithProgressAsync(30, null, 12), DefaultAsyncTimeout);
+        AssertEqual(1042L, explicitNull, "Struct receiver with explicit-null callback preserves bias, base and trailing");
     }
 
-    public async Task TestStructReceiverNullCallback()
-    {
-        using var carrier = new AsyncOptionalClosureValueCarrier(1000);
-        var result = await WithTimeout(
-            carrier.SumWithProgressAsync(30, null, 12),
-            DefaultAsyncTimeout);
-        AssertEqual(1042L, result, "struct receiver with null callback kept bias, base and trailing");
-    }
-
-    // The tests above prove the null arm does not crash and does not shift a register. These prove
-    // the stronger property the crash tests cannot see: that Swift observed a genuine `nil`, not a
-    // non-nil closure that happens to do nothing. `progress?(…)` returns the same value either way,
-    // so the fixture folds the observation into the SIGN of the result and each null case is paired
-    // with a non-null control — without the control a hardcoded sign would pass.
+    // The sign of each result reports whether Swift observed nil. The supplied-callback arms
+    // verify the opposite sign and actual invocation so an unconditional sign cannot pass.
 
     public async Task TestInstanceNullCallbackObservedAsNilBySwift()
     {
         var carrier = new AsyncOptionalClosureCarrier();
-        var result = await WithTimeout(
-            carrier.ObservedNilnessSumAsync(11, null, 31),
-            DefaultAsyncTimeout);
-        AssertEqual(-42L, result, "Swift must observe an explicit-null callback as nil");
-    }
+        var explicitNull = await WithTimeout(carrier.ObservedNilnessSumAsync(11, null, 31), DefaultAsyncTimeout);
+        AssertEqual(-42L, explicitNull, "Instance explicit-null callback reaches Swift as nil");
 
-    public async Task TestInstanceOmittedCallbackObservedAsNilBySwift()
-    {
-        var carrier = new AsyncOptionalClosureCarrier();
-        var result = await WithTimeout(
-            carrier.ObservedNilnessSumAsync(11, 31),
-            DefaultAsyncTimeout);
-        AssertEqual(-42L, result, "Swift must observe an omitted callback as nil");
-    }
+        var omitted = await WithTimeout(carrier.ObservedNilnessSumAsync(11, 31), DefaultAsyncTimeout);
+        AssertEqual(-42L, omitted, "Instance omitted callback reaches Swift as nil");
 
-    public async Task TestInstanceNonNullCallbackObservedAsPresentBySwift()
-    {
-        var carrier = new AsyncOptionalClosureCarrier();
         int calls = 0;
-        var result = await WithTimeout(
-            carrier.ObservedNilnessSumAsync(11, (_, _) => calls++, 31),
-            DefaultAsyncTimeout);
-
-        AssertEqual(42L, result, "Swift must observe a supplied callback as non-nil");
-        AssertEqual(1, calls, "the supplied callback still ran");
+        var supplied = await WithTimeout(carrier.ObservedNilnessSumAsync(11, (_, _) => calls++, 31), DefaultAsyncTimeout);
+        AssertEqual(42L, supplied, "Instance supplied callback reaches Swift as present");
+        AssertEqual(1, calls, "Instance nilness probe invokes the supplied callback once");
     }
 
     public async Task TestStaticNullCallbackObservedAsNilBySwift()
     {
-        var result = await WithTimeout(
+        var explicitNull = await WithTimeout(
             AsyncOptionalClosureCarrier.StaticObservedNilnessSumAsync(20, null, 22),
             DefaultAsyncTimeout);
-        AssertEqual(-42L, result, "static method: Swift must observe a null callback as nil");
-    }
+        AssertEqual(-42L, explicitNull, "Static explicit-null callback reaches Swift as nil");
 
-    public async Task TestStaticNonNullCallbackObservedAsPresentBySwift()
-    {
         int calls = 0;
-        var result = await WithTimeout(
+        var supplied = await WithTimeout(
             AsyncOptionalClosureCarrier.StaticObservedNilnessSumAsync(20, (_, _) => calls++, 22),
             DefaultAsyncTimeout);
-
-        AssertEqual(42L, result, "static method: Swift must observe a supplied callback as non-nil");
-        AssertEqual(1, calls, "the supplied static callback still ran");
+        AssertEqual(42L, supplied, "Static supplied callback reaches Swift as present");
+        AssertEqual(1, calls, "Static nilness probe invokes the supplied callback once");
     }
 
     public async Task TestStructReceiverNullCallbackObservedAsNilBySwift()
     {
         using var carrier = new AsyncOptionalClosureValueCarrier(1000);
-        var result = await WithTimeout(
-            carrier.ObservedNilnessSumAsync(30, null, 12),
-            DefaultAsyncTimeout);
-        AssertEqual(-1042L, result, "struct receiver: Swift must observe a null callback as nil");
-    }
+        var explicitNull = await WithTimeout(carrier.ObservedNilnessSumAsync(30, null, 12), DefaultAsyncTimeout);
+        AssertEqual(-1042L, explicitNull, "Struct receiver's explicit-null callback reaches Swift as nil");
 
-    public async Task TestStructReceiverNonNullCallbackObservedAsPresentBySwift()
-    {
-        using var carrier = new AsyncOptionalClosureValueCarrier(1000);
         int calls = 0;
-        var result = await WithTimeout(
-            carrier.ObservedNilnessSumAsync(30, (_, _) => calls++, 12),
-            DefaultAsyncTimeout);
-
-        AssertEqual(1042L, result, "struct receiver: Swift must observe a supplied callback as non-nil");
-        AssertEqual(1, calls, "the supplied struct-receiver callback still ran");
+        var supplied = await WithTimeout(carrier.ObservedNilnessSumAsync(30, (_, _) => calls++, 12), DefaultAsyncTimeout);
+        AssertEqual(1042L, supplied, "Struct receiver's supplied callback reaches Swift as present");
+        AssertEqual(1, calls, "Struct receiver's nilness probe invokes the supplied callback once");
     }
 
     public async Task TestBareEscapingCallbackRidesTheSameCarrier()

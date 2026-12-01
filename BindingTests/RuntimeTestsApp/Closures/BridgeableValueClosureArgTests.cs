@@ -39,39 +39,27 @@ public class BridgeableValueClosureArgTests : TestBase
 
     public void TestRequestArgumentCarriesItsContent()
     {
-        var lab = new BridgeableValueClosureLab();
-        NSUrlRequest? seen = null;
-        lab.DeliverRequest(r => seen = r);
+        using var lab = new BridgeableValueClosureLab();
+        NSUrlRequest? request = null;
+        lab.DeliverRequest(r => request = r);
         // Read after the callback returned: the managed peer must own its own reference.
-        AssertProbeRequest(seen, RequestUrl, "DeliverRequest");
-    }
+        AssertProbeRequest(request, RequestUrl, "DeliverRequest");
 
-    public void TestUrlArgumentCarriesItsContent()
-    {
-        var lab = new BridgeableValueClosureLab();
-        string? seen = null;
-        lab.DeliverURL(u => seen = u.AbsoluteString);
-        AssertEqual(UrlText, seen, "DeliverURL: the handler read the URL");
-    }
+        string? url = null;
+        lab.DeliverURL(u => url = u.AbsoluteString);
+        AssertEqual(UrlText, url, "DeliverURL: handler read the URL");
 
-    public void TestIndexPathArgumentCarriesItsContent()
-    {
-        var lab = new BridgeableValueClosureLab();
-        var seen = new List<long>();
-        lab.DeliverIndexPath(p =>
+        var indices = new List<long>();
+        lab.DeliverIndexPath(path =>
         {
-            for (nuint i = 0; i < (nuint)p.Length; i++)
-                seen.Add((long)p.IndexAtPosition((nint)i));
+            for (nuint i = 0; i < (nuint)path.Length; i++)
+                indices.Add((long)path.IndexAtPosition((nint)i));
         });
-        AssertEqual("3,1,4", string.Join(",", seen), "DeliverIndexPath: the handler read every index");
-    }
+        AssertEqual("3,1,4", string.Join(",", indices), "DeliverIndexPath: handler read every index");
 
-    public void TestLocaleArgumentCarriesItsContent()
-    {
-        var lab = new BridgeableValueClosureLab();
-        string? seen = null;
-        lab.DeliverLocale(l => seen = l.LocaleIdentifier);
-        AssertEqual(LocaleIdentifier, seen, "DeliverLocale: the handler read the identifier");
+        string? locale = null;
+        lab.DeliverLocale(l => locale = l.LocaleIdentifier);
+        AssertEqual(LocaleIdentifier, locale, "DeliverLocale: handler read the identifier");
     }
 
     public void TestMixedArgumentsKeepTheirSlots()
@@ -163,35 +151,26 @@ public class BridgeableValueClosureArgTests : TestBase
 
     public void TestUrlReturnBridgesBack()
     {
-        var lab = new BridgeableValueClosureLab();
+        using var lab = new BridgeableValueClosureLab();
         AssertEqual(UrlText, lab.ProduceURL(() => new NSUrl(UrlText)), "ProduceURL: Swift read the returned URL");
-    }
-
-    public void TestOptionalUrlReturnBridgesBack()
-    {
-        var lab = new BridgeableValueClosureLab();
         AssertEqual(UrlText, lab.ProduceOptionalURL(() => new NSUrl(UrlText)), "ProduceOptionalURL(present)");
         AssertEqual("nil", lab.ProduceOptionalURL(() => null), "ProduceOptionalURL(absent)");
     }
 
     public void TestThrowingUrlReturnBridgesBack()
     {
-        var lab = new BridgeableValueClosureLab();
+        using var lab = new BridgeableValueClosureLab();
         Func<NSUrl> produce = () => new NSUrl(UrlText);
-        AssertEqual(UrlText, lab.ProduceURLThrowing(produce), "ProduceURLThrowing: Swift read the returned URL");
         Func<NSUrl> fail = () => throw new InvalidOperationException("bridge-boom");
+        AssertEqual(UrlText, lab.ProduceURLThrowing(produce), "ProduceURLThrowing: Swift read the returned URL");
         AssertEqual("threw", lab.ProduceURLThrowing(fail), "ProduceURLThrowing: the throw reached Swift");
-    }
 
-    public void TestThrowingOptionalUrlReturnBridgesBack()
-    {
-        var lab = new BridgeableValueClosureLab();
-        Func<NSUrl?> produce = () => new NSUrl(UrlText);
+        Func<NSUrl?> produceOptional = () => new NSUrl(UrlText);
         Func<NSUrl?> absent = () => null;
-        Func<NSUrl?> fail = () => throw new InvalidOperationException("bridge-boom");
-        AssertEqual(UrlText, lab.ProduceOptionalURLThrowing(produce), "ProduceOptionalURLThrowing(present)");
+        Func<NSUrl?> failOptional = () => throw new InvalidOperationException("bridge-boom");
+        AssertEqual(UrlText, lab.ProduceOptionalURLThrowing(produceOptional), "ProduceOptionalURLThrowing(present)");
         AssertEqual("nil", lab.ProduceOptionalURLThrowing(absent), "ProduceOptionalURLThrowing(absent)");
-        AssertEqual("threw", lab.ProduceOptionalURLThrowing(fail), "ProduceOptionalURLThrowing(throws)");
+        AssertEqual("threw", lab.ProduceOptionalURLThrowing(failOptional), "ProduceOptionalURLThrowing(throws)");
     }
 
     public void TestEscapingUrlProviderAnswersLater()

@@ -55,211 +55,76 @@ public class KeyPathProtocolBagTests : TestBase
 {
     public KeyPathProtocolBagTests(TestResults results) : base(results) { }
 
-    // ---------------------------------------------------------------------------------------
-    // Singleton existence + static type shape
-    // ---------------------------------------------------------------------------------------
-
-    public void TestBookContainer_TitleSingleton_NonNull()
-    {
-        var kp = ProtocolBag_BookProtocolBag_BookFilterKeyPaths.Title;
-        AssertNotNull(kp, "Title singleton resolves to non-null KeyPath");
-        AssertFalse(kp.IsInvalid, "Title singleton handle is valid");
-    }
-
-    public void TestBookContainer_YearSingleton_NonNull()
-    {
-        var kp = ProtocolBag_BookProtocolBag_BookFilterKeyPaths.Year;
-        AssertNotNull(kp, "Year singleton resolves to non-null KeyPath");
-        AssertFalse(kp.IsInvalid, "Year singleton handle is valid");
-    }
-
-    public void TestBookContainer_IsFictionSingleton_NonNull()
-    {
-        var kp = ProtocolBag_BookProtocolBag_BookFilterKeyPaths.IsFiction;
-        AssertNotNull(kp, "IsFiction singleton resolves to non-null KeyPath");
-        AssertFalse(kp.IsInvalid, "IsFiction singleton handle is valid");
-    }
-
-    public void TestBookContainer_RatingSingleton_NonNull()
-    {
-        var kp = ProtocolBag_BookProtocolBag_BookFilterKeyPaths.Rating;
-        AssertNotNull(kp, "Rating (Optional<Int>) singleton resolves to non-null KeyPath");
-        AssertFalse(kp.IsInvalid, "Rating singleton handle is valid");
-    }
-
-    public void TestMovieContainer_TitleSingleton_NonNull()
-    {
-        var kp = ProtocolBag_MovieProtocolBag_MovieFilterKeyPaths.Title;
-        AssertNotNull(kp, "Movie Title singleton resolves to non-null KeyPath");
-        AssertFalse(kp.IsInvalid, "Movie Title singleton handle is valid");
-    }
-
-    public void TestMovieContainer_RuntimeMinutesSingleton_NonNull()
-    {
-        var kp = ProtocolBag_MovieProtocolBag_MovieFilterKeyPaths.RuntimeMinutes;
-        AssertNotNull(kp, "RuntimeMinutes singleton resolves to non-null KeyPath");
-        AssertFalse(kp.IsInvalid, "RuntimeMinutes singleton handle is valid");
-    }
-
-    // ---------------------------------------------------------------------------------------
-    // Read-only flavor: protocol property requirements with `{ get }` surface as KeyPath
-    // (not WritableKeyPath — protocol requirement has no setter requirement to refer to).
-    // ---------------------------------------------------------------------------------------
-
-    public void TestTitleSingleton_IsReadOnlyKeyPath()
-    {
-        var kp = ProtocolBag_BookProtocolBag_BookFilterKeyPaths.Title;
-        AssertTrue(
-            kp is global::Swift.KeyPath<IProtocolBag_BookFilter, string>,
-            "title { get } surfaces as KeyPath<IProtocolBag_BookFilter, string>");
-        AssertTrue(
-            kp is global::Swift.PartialKeyPath<IProtocolBag_BookFilter>,
-            "KeyPath is-a PartialKeyPath (hierarchy)");
-        AssertTrue(kp is global::Swift.AnyKeyPath, "And is-a AnyKeyPath");
-        AssertFalse(
-            kp is global::Swift.WritableKeyPath<IProtocolBag_BookFilter, string>,
-            "protocol get-only requirement is NOT a WritableKeyPath");
-    }
-
-    public void TestRatingSingleton_IsKeyPathOfOptional()
-    {
-        var kp = ProtocolBag_BookProtocolBag_BookFilterKeyPaths.Rating;
-        AssertTrue(
-            kp is global::Swift.KeyPath<IProtocolBag_BookFilter, nint?>,
-            "Optional<Int> property projects to KeyPath<IProtocolBag_BookFilter, nint?>");
-    }
-
-    // ---------------------------------------------------------------------------------------
-    // Lazy initialisation + caching
-    // ---------------------------------------------------------------------------------------
-
-    public void TestSingleton_RepeatedAccess_ReturnsSameInstance()
-    {
-        var a = ProtocolBag_BookProtocolBag_BookFilterKeyPaths.Title;
-        var b = ProtocolBag_BookProtocolBag_BookFilterKeyPaths.Title;
-        AssertTrue(ReferenceEquals(a, b),
-            "Lazy<T>-backed protocol-rooted singleton returns the same reference on repeated access");
-    }
-
-    public void TestSingleton_ValueEqualsItself()
-    {
-        var kp = ProtocolBag_BookProtocolBag_BookFilterKeyPaths.Title;
-        AssertTrue(kp.Equals(kp), "Protocol-rooted singleton value-equals itself");
-        AssertEqual(kp.GetHashCode(), kp.GetHashCode(),
-            "Hash is stable across repeated calls");
-    }
-
-    // ---------------------------------------------------------------------------------------
-    // Two-conformer separation: Book.Filter ≠ Movie.Filter
-    // ---------------------------------------------------------------------------------------
-
-    public void TestBookTitle_AndMovieTitle_AreSeparate()
-    {
-        var bookTitle = ProtocolBag_BookProtocolBag_BookFilterKeyPaths.Title;
-        var movieTitle = ProtocolBag_MovieProtocolBag_MovieFilterKeyPaths.Title;
-
-        AssertTrue(
-            bookTitle is global::Swift.KeyPath<IProtocolBag_BookFilter, string>,
-            "Book.Title Root is IProtocolBag_BookFilter");
-        AssertTrue(
-            movieTitle is global::Swift.KeyPath<IProtocolBag_MovieFilter, string>,
-            "Movie.Title Root is IProtocolBag_MovieFilter");
-
-        global::Swift.AnyKeyPath bookErased = bookTitle;
-        global::Swift.AnyKeyPath movieErased = movieTitle;
-        AssertFalse(bookErased.Equals(movieErased),
-            "Different protocol-rooted singletons are value-distinct");
-    }
-
-    // ---------------------------------------------------------------------------------------
-    // Round-trip through a Swift consumer (the IN-path proof for protocol-bag shape)
-    //
-    // The C# singleton is passed as typed
-    // `Swift.KeyPath<IProtocolBag_*Filter, TValue>` directly — no `Swift.AnyKeyPath` boxing
-    // and no Swift-side `as!` cast. The Swift body upcasts only the receiver
-    // (`filter as ProtocolBag_*Filter`), which is required by Swift's typed-KeyPath
-    // subscript rules when the KeyPath Root is existential; that upcast is a language
-    // invariant, not a workaround. If the descriptor were malformed the witness-table
-    // dispatch would trap inside the Swift body — passing the assert proves the
-    // singleton is well-formed and runtime-resolvable through the conformer's witness.
-    // ---------------------------------------------------------------------------------------
-
     public void TestSingleton_ReadTitle_RoundTripsThroughSwiftConsumer()
     {
         using var filter = new ProtocolBag_BookFilterImpl(
-            title: "Pride and Prejudice", year: 1813, isFiction: true, rating: null);
-        var kp = ProtocolBag_BookProtocolBag_BookFilterKeyPaths.Title;
-        var read = ProtocolBag_BookConsumer.ReadTitle(filter, kp);
-        AssertEqual("Pride and Prejudice", read,
-            "Protocol-rooted singleton reads through witness-table dispatch");
-    }
+            title: "Pride and Prejudice", year: 1813, isFiction: true, rating: 4);
+        var title = ProtocolBag_BookProtocolBag_BookFilterKeyPaths.Title;
+        AssertNotNull(title, "Book.Title: singleton");
+        AssertFalse(title.IsInvalid, "Book.Title: valid handle");
+        AssertTrue(title is global::Swift.KeyPath<IProtocolBag_BookFilter, string>, "Book.Title: typed path");
+        AssertTrue(title is global::Swift.PartialKeyPath<IProtocolBag_BookFilter>, "Book.Title: partial path");
+        AssertTrue(title is global::Swift.AnyKeyPath, "Book.Title: erased path");
+        AssertFalse(title is global::Swift.WritableKeyPath<IProtocolBag_BookFilter, string>, "Book.Title: read-only requirement");
+        AssertEqual("Pride and Prejudice", ProtocolBag_BookConsumer.ReadTitle(filter, title),
+            "Book.Title: Swift witness dispatch reads the title");
 
-    public void TestSingleton_ReadYear_RoundTripsThroughSwiftConsumer()
-    {
-        using var filter = new ProtocolBag_BookFilterImpl(
-            title: "Anything", year: 1949, isFiction: false, rating: 5);
-        var kp = ProtocolBag_BookProtocolBag_BookFilterKeyPaths.Year;
-        var read = ProtocolBag_BookConsumer.ReadYear(filter, kp);
-        AssertEqual<nint>(1949, read,
-            "Int property reads through protocol-rooted singleton");
-    }
+        var year = ProtocolBag_BookProtocolBag_BookFilterKeyPaths.Year;
+        AssertNotNull(year, "Book.Year: singleton");
+        AssertFalse(year.IsInvalid, "Book.Year: valid handle");
+        AssertEqual<nint>(1813, ProtocolBag_BookConsumer.ReadYear(filter, year), "Book.Year: reads Swift Int");
 
-    public void TestSingleton_ReadIsFiction_RoundTripsThroughSwiftConsumer()
-    {
-        using var filter = new ProtocolBag_BookFilterImpl(
-            title: "Hobbit", year: 1937, isFiction: true, rating: null);
-        var kp = ProtocolBag_BookProtocolBag_BookFilterKeyPaths.IsFiction;
-        var read = ProtocolBag_BookConsumer.ReadIsFiction(filter, kp);
-        AssertTrue(read, "Bool property reads through protocol-rooted singleton");
+        var fiction = ProtocolBag_BookProtocolBag_BookFilterKeyPaths.IsFiction;
+        AssertNotNull(fiction, "Book.IsFiction: singleton");
+        AssertFalse(fiction.IsInvalid, "Book.IsFiction: valid handle");
+        AssertTrue(ProtocolBag_BookConsumer.ReadIsFiction(filter, fiction), "Book.IsFiction: reads Swift Bool");
     }
 
     public void TestSingleton_ReadRating_Some_RoundTripsThroughSwiftConsumer()
     {
-        using var filter = new ProtocolBag_BookFilterImpl(
-            title: "Ratings Test", year: 2000, isFiction: true, rating: 4);
-        var kp = ProtocolBag_BookProtocolBag_BookFilterKeyPaths.Rating;
-        var read = ProtocolBag_BookConsumer.ReadRating(filter, kp);
-        AssertTrue(read.HasValue, "Optional<Int> .some round-trips with value present");
-        AssertEqual<nint>(4, read!.Value, "Optional<Int> .some value matches");
-    }
+        var rating = ProtocolBag_BookProtocolBag_BookFilterKeyPaths.Rating;
+        AssertNotNull(rating, "Book.Rating: singleton");
+        AssertFalse(rating.IsInvalid, "Book.Rating: valid handle");
+        AssertTrue(rating is global::Swift.KeyPath<IProtocolBag_BookFilter, nint?>, "Book.Rating: optional value type");
 
-    public void TestSingleton_ReadRating_None_RoundTripsThroughSwiftConsumer()
-    {
-        using var filter = new ProtocolBag_BookFilterImpl(
-            title: "No Rating", year: 2000, isFiction: false, rating: null);
-        var kp = ProtocolBag_BookProtocolBag_BookFilterKeyPaths.Rating;
-        var read = ProtocolBag_BookConsumer.ReadRating(filter, kp);
-        AssertFalse(read.HasValue, "Optional<Int> .none round-trips as null");
+        using var rated = new ProtocolBag_BookFilterImpl(title: "Rated", year: 2000, isFiction: true, rating: 4);
+        var some = ProtocolBag_BookConsumer.ReadRating(rated, rating);
+        AssertTrue(some.HasValue, "Book.Rating with some: value is present");
+        AssertEqual<nint>(4, some!.Value, "Book.Rating with some: Swift reads payload");
+
+        using var unrated = new ProtocolBag_BookFilterImpl(title: "Unrated", year: 2000, isFiction: false, rating: null);
+        AssertFalse(ProtocolBag_BookConsumer.ReadRating(unrated, rating).HasValue, "Book.Rating with nil: no value");
     }
 
     public void TestMovieSingleton_ReadTitle_RoundTripsThroughSwiftConsumer()
     {
-        using var filter = new ProtocolBag_MovieFilterImpl(
-            title: "Casablanca", runtimeMinutes: 102);
-        var kp = ProtocolBag_MovieProtocolBag_MovieFilterKeyPaths.Title;
-        var read = ProtocolBag_MovieConsumer.ReadTitle(filter, kp);
-        AssertEqual("Casablanca", read,
-            "Second protocol-rooted conformer reads through its own singleton");
-    }
+        using var filter = new ProtocolBag_MovieFilterImpl(title: "Casablanca", runtimeMinutes: 102);
 
-    public void TestMovieSingleton_ReadRuntimeMinutes_RoundTripsThroughSwiftConsumer()
-    {
-        using var filter = new ProtocolBag_MovieFilterImpl(
-            title: "Casablanca", runtimeMinutes: 102);
-        var kp = ProtocolBag_MovieProtocolBag_MovieFilterKeyPaths.RuntimeMinutes;
-        var read = ProtocolBag_MovieConsumer.ReadRuntimeMinutes(filter, kp);
-        AssertEqual<nint>(102, read,
-            "Movie Int property reads through protocol-rooted singleton");
-    }
+        var title = ProtocolBag_MovieProtocolBag_MovieFilterKeyPaths.Title;
+        AssertNotNull(title, "Movie.Title: singleton");
+        AssertFalse(title.IsInvalid, "Movie.Title: valid handle");
+        AssertTrue(title is global::Swift.KeyPath<IProtocolBag_MovieFilter, string>, "Movie.Title: typed path");
+        AssertEqual("Casablanca", ProtocolBag_MovieConsumer.ReadTitle(filter, title), "Movie.Title: Swift reads title");
 
-    // ---------------------------------------------------------------------------------------
-    // Value-equality through Swift dispatch
-    // ---------------------------------------------------------------------------------------
+        var runtime = ProtocolBag_MovieProtocolBag_MovieFilterKeyPaths.RuntimeMinutes;
+        AssertNotNull(runtime, "Movie.RuntimeMinutes: singleton");
+        AssertFalse(runtime.IsInvalid, "Movie.RuntimeMinutes: valid handle");
+        AssertEqual<nint>(102, ProtocolBag_MovieConsumer.ReadRuntimeMinutes(filter, runtime),
+            "Movie.RuntimeMinutes: Swift reads duration");
+    }
 
     public void TestSingleton_SwiftSidedEquality_OnSamePath()
     {
-        var kp = ProtocolBag_BookProtocolBag_BookFilterKeyPaths.Title;
-        AssertTrue(ProtocolBag_BookConsumer.SamePath(kp, kp),
-            "Swift-side AnyKeyPath.== on identical protocol-rooted singleton returns true");
+        var book = ProtocolBag_BookProtocolBag_BookFilterKeyPaths.Title;
+        var repeatedBook = ProtocolBag_BookProtocolBag_BookFilterKeyPaths.Title;
+        var movie = ProtocolBag_MovieProtocolBag_MovieFilterKeyPaths.Title;
+        AssertTrue(ReferenceEquals(book, repeatedBook), "Book.Title: repeated access returns the cached wrapper");
+        AssertTrue(book.Equals(repeatedBook), "Book.Title: repeated access returns an equal path");
+        AssertEqual(book.GetHashCode(), repeatedBook.GetHashCode(), "Book.Title: stable hash across accesses");
+        AssertTrue(ProtocolBag_BookConsumer.SamePath(book, repeatedBook), "Book.Title: Swift agrees the paths are equal");
+
+        global::Swift.AnyKeyPath bookPath = book;
+        global::Swift.AnyKeyPath moviePath = movie;
+        AssertFalse(bookPath.Equals(moviePath), "Book.Title and Movie.Title: different protocol roots compare unequal");
     }
 }

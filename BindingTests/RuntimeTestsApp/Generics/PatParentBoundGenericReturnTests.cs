@@ -30,19 +30,16 @@ public class PatParentBoundGenericReturnTests : TestBase
 
     public void TestFinalize_ReturnsTagClosedOverTheParentParameter()
     {
-        using var authenticator = Functions.MakeMacSumAuthenticator(7);
-        authenticator.Absorb(3);
-        using var tag = authenticator.Finalize();
-        AssertEqual(Expected(11, 7, 3), tag.Value, "MacAuthenticator<MacSum>.finalize() tag value");
-    }
+        using var sum = Functions.MakeMacSumAuthenticator(7);
+        sum.Absorb(3);
+        using var sumTag = sum.Finalize();
+        AssertEqual(Expected(11, 7, 3), sumTag.Value, "MacAuthenticator<MacSum>.finalize() tag value");
 
-    public void TestFinalize_SecondConformerSpecializesIndependently()
-    {
-        using var authenticator = Functions.MakeMacXorAuthenticator(40);
-        authenticator.Absorb(1);
-        authenticator.Absorb(2);
-        using var tag = authenticator.Finalize();
-        AssertEqual(Expected(5, 40, 1, 2), tag.Value, "MacAuthenticator<MacXor>.finalize() tag value");
+        using var xor = Functions.MakeMacXorAuthenticator(40);
+        xor.Absorb(1);
+        xor.Absorb(2);
+        using var xorTag = xor.Finalize();
+        AssertEqual(Expected(5, 40, 1, 2), xorTag.Value, "MacAuthenticator<MacXor>.finalize() tag value");
     }
 
     public void TestStaticTag_OwnParameterStaysDistinctFromTheParents()

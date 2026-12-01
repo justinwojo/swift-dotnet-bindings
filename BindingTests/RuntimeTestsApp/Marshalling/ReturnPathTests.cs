@@ -18,9 +18,9 @@ namespace RuntimeTestsApp.Marshalling;
 /// - Self return on struct (MethodWrapperEmitter:145-146)
 /// - String return via @_cdecl (WrapperEmitter.Return:102-117)
 ///
-/// Note: All return path methods use CallConvCdecl wrappers with indirect result buffers.
-/// The crashes are in the marshalling layer (ValueTuple StructLayout.Auto, closure 16-byte
-/// struct return), not in CallConvSwift register assignment.
+/// Tuple and closure cases exercise indirect result buffers, including the regressions
+/// involving ValueTuple's automatic layout and the 16-byte closure return.
+/// The DynamicSelf cases also cover Swift-convention return registers.
 /// </summary>
 public class ReturnPathTests : TestBase
 {
@@ -28,16 +28,10 @@ public class ReturnPathTests : TestBase
 
     #region PairMaker — Tuple Return
 
-    public void TestPairMakerConstruction()
-    {
-        var maker = new PairMaker(label: "test");
-        AssertNotNull(maker, "PairMaker constructed");
-        TestLogger.Info("PairMaker construction passed");
-    }
-
     public void TestPairMakerTupleReturn()
     {
         var maker = new PairMaker(label: "item");
+        AssertNotNull(maker, "PairMaker constructed with label item");
         var pair = maker.MakePair(value: 42);
         AssertEqual(42, pair.Item1, "Tuple.Item1 (Int32)");
         AssertEqual("item:42", pair.Item2, "Tuple.Item2 (String)");
@@ -48,16 +42,10 @@ public class ReturnPathTests : TestBase
 
     #region TransformFactory — Closure Return
 
-    public void TestTransformFactoryConstruction()
-    {
-        var factory = new TransformFactory(multiplier: 3);
-        AssertNotNull(factory, "TransformFactory constructed");
-        TestLogger.Info("TransformFactory construction passed");
-    }
-
     public void TestTransformFactoryClosureReturn()
     {
         var factory = new TransformFactory(multiplier: 3);
+        AssertNotNull(factory, "TransformFactory constructed with multiplier 3");
         var transform = factory.MakeTransform();
         AssertNotNull(transform, "MakeTransform returned non-null");
         var result = transform(10);
@@ -69,13 +57,6 @@ public class ReturnPathTests : TestBase
 
     #region StringArgTransformFactory — Closure Return with String arg (invoke-thunk)
 
-    public void TestStringArgTransformFactoryConstruction()
-    {
-        var factory = new StringArgTransformFactory(factor: 2);
-        AssertNotNull(factory, "StringArgTransformFactory constructed");
-        TestLogger.Info("StringArgTransformFactory construction passed");
-    }
-
     /// <summary>
     /// Returned closure takes a String arg. The invoke thunk must convert the
     /// incoming string to Swift.SwiftString and marshal it through a retaining
@@ -85,6 +66,7 @@ public class ReturnPathTests : TestBase
     public void TestStringArgTransformFactoryClosureReturn()
     {
         var factory = new StringArgTransformFactory(factor: 2);
+        AssertNotNull(factory, "StringArgTransformFactory constructed with factor 2");
         var lengthOf = factory.MakeStringLength();
         AssertNotNull(lengthOf, "MakeStringLength returned non-null");
         var result = lengthOf("hello");
@@ -96,13 +78,6 @@ public class ReturnPathTests : TestBase
 
     #region DataArgTransformFactory — Closure Return with Data arg (invoke-thunk)
 
-    public void TestDataArgTransformFactoryConstruction()
-    {
-        var factory = new DataArgTransformFactory(factor: 3);
-        AssertNotNull(factory, "DataArgTransformFactory constructed");
-        TestLogger.Info("DataArgTransformFactory construction passed");
-    }
-
     /// <summary>
     /// Returned closure takes a Foundation.Data arg. The invoke thunk must
     /// convert the incoming byte[] via Swift.Foundation.Data.FromByteArray —
@@ -112,6 +87,7 @@ public class ReturnPathTests : TestBase
     public void TestDataArgTransformFactoryClosureReturn()
     {
         var factory = new DataArgTransformFactory(factor: 3);
+        AssertNotNull(factory, "DataArgTransformFactory constructed with factor 3");
         var byteCount = factory.MakeByteCount();
         AssertNotNull(byteCount, "MakeByteCount returned non-null");
         var result = byteCount(new byte[] { 1, 2, 3, 4 });
@@ -123,49 +99,32 @@ public class ReturnPathTests : TestBase
 
     #region OptionalHandlerFactory — Optional<Closure> Return
 
-    public void TestOptionalHandlerFactoryConstruction()
+    public void TestOptionalHandlerReturn()
     {
         var factory = new OptionalHandlerFactory(enabled: true);
-        AssertNotNull(factory, "OptionalHandlerFactory constructed");
-        TestLogger.Info("OptionalHandlerFactory construction passed");
-    }
-
-    public void TestOptionalHandlerReturnsValue()
-    {
-        var factory = new OptionalHandlerFactory(enabled: true);
+        AssertNotNull(factory, "OptionalHandlerFactory constructed with enabled true");
         var handler = factory.MakeHandler();
-        AssertNotNull(handler, "MakeHandler should return non-null when enabled");
+        AssertNotNull(handler, "MakeHandler returns Some when the factory is enabled");
         var result = handler!(10);
-        AssertEqual(20, result, "Handler should double the value");
+        AssertEqual(20, result, "MakeHandler Some callback doubles input 10");
         TestLogger.Info($"OptionalHandlerFactory.MakeHandler(10) = {result}");
-    }
 
-    public void TestOptionalHandlerReturnsNil()
-    {
-        var factory = new OptionalHandlerFactory(enabled: false);
-        var handler = factory.MakeHandler();
-        AssertNull(handler, "MakeHandler should return null when disabled");
-        TestLogger.Info("OptionalHandlerFactory.MakeHandler null passed");
+        var disabled = new OptionalHandlerFactory(enabled: false);
+        AssertNull(disabled.MakeHandler(), "MakeHandler returns None when the factory is disabled");
     }
 
     #endregion
 
     #region Buildable — DynamicSelf Return on Class
 
-    public void TestBuildableConstruction()
-    {
-        var b = new Buildable(tag: 1);
-        AssertNotNull(b, "Buildable constructed");
-        AssertEqual(1, b.Tag, "Buildable.Tag");
-        TestLogger.Info("Buildable construction passed");
-    }
-
     public void TestBuildableDynamicSelfReturn()
     {
         var b = new Buildable(tag: 1);
+        AssertNotNull(b, "Buildable constructed with tag 1");
+        AssertEqual(1, b.Tag, "Buildable initially has tag 1");
         var b2 = b.WithTag(42);
-        AssertNotNull(b2, "WithTag returned non-null");
-        AssertEqual(42, b2.Tag, "New tag value");
+        AssertNotNull(b2, "Buildable.WithTag returns a receiver for tag 42");
+        AssertEqual(42, b2.Tag, "Buildable.WithTag returns tag 42");
         TestLogger.Info("Buildable.WithTag DynamicSelf return passed");
     }
 
@@ -180,23 +139,22 @@ public class ReturnPathTests : TestBase
     // C-convention wrappers, and their handlers must still see the URLRequest Swift passed.
 
 #pragma warning disable SB0001 // The Swift-convention routes call the library directly; their result convention is what is under test.
-    public void TestSelfChainingTrimmedTagSetOverloadReturnsSameInstance()
+    public void TestSelfChainingTagSetOverloadsReturnSameInstance()
     {
-        using var builder = new SelfChainingBuilder(tag: 7);
-        using var returned = builder.OnTagSet(_ => { });
-        AssertSameBuilder(builder, returned, 7, "trimmed OnTagSet");
-        AssertEqual(1, returned.Registrations, "the call registered once on the returned object");
-        AssertEqual("com.apple.main-thread", builder.LastQueueLabel, "the trimmed overload passed the main-queue default");
-    }
+        using (var builder = new SelfChainingBuilder(tag: 7))
+        {
+            using var returned = builder.OnTagSet(_ => { });
+            AssertSameBuilder(builder, returned, 7, "trimmed OnTagSet");
+            AssertEqual(1, returned.Registrations, "trimmed OnTagSet registers once on the returned object");
+            AssertEqual("com.apple.main-thread", builder.LastQueueLabel, "trimmed OnTagSet passes the main-queue default");
+        }
 
-    public void TestSelfChainingFullTagSetOverloadReturnsSameInstance()
-    {
-        using var builder = new SelfChainingBuilder(tag: 8);
+        using var full = new SelfChainingBuilder(tag: 8);
         using var queue = Swift.DispatchQueue.Global();
-        using var returned = builder.OnTagSet(queue, _ => { });
-        AssertSameBuilder(builder, returned, 8, "full OnTagSet");
-        AssertEqual(queue.Label, builder.LastQueueLabel, "the full form passed the given queue");
-        AssertEqual(1, builder.Registrations, "the call registered once");
+        using var result = full.OnTagSet(queue, _ => { });
+        AssertSameBuilder(full, result, 8, "full OnTagSet");
+        AssertEqual(queue.Label, full.LastQueueLabel, "full OnTagSet passes the supplied queue");
+        AssertEqual(1, full.Registrations, "full OnTagSet registers once");
     }
 
     public void TestSelfChainingOptionalSelfOnSwiftConventionRoute()
@@ -239,41 +197,37 @@ public class ReturnPathTests : TestBase
     }
 #pragma warning restore SB0001
 
+    // Swift supplies a URLRequest to each managed callback as its NSUrlRequest peer.
     public void TestSelfChainingRequestRoutesReturnSameInstance()
-    {
-        using var builder = new SelfChainingBuilder(tag: 17);
-        using var queue = Swift.DispatchQueue.Global();
-        using (var r = builder.OnRequestCreation(_ => { })) AssertSameBuilder(builder, r, 17, "trimmed OnRequestCreation");
-        AssertEqual("com.apple.main-thread", builder.LastQueueLabel, "the trimmed overload passed the main-queue default");
-        using (var r = builder.OnRequestCreation(queue, _ => { })) AssertSameBuilder(builder, r, 17, "full OnRequestCreation");
-        AssertEqual(queue.Label, builder.LastQueueLabel, "the full form passed the given queue");
-        using (var tagged = builder.OnRequestIfTagged(17, _ => { })) AssertSameBuilder(builder, tagged!, 17, "OnRequestIfTagged");
-        AssertNull(builder.OnRequestIfTagged(18, _ => { }), "OnRequestIfTagged with another tag is nil");
-        AssertEqual(3, builder.Registrations, "only the matching calls registered");
-        using var made = SelfChainingBuilder.MakeForRequests(tag: 12, _ => { });
-        AssertEqual(12, made.Tag, "request factory instance keeps its tag");
-        AssertEqual(1, made.Registrations, "request factory registered its handler");
-    }
-
-    // The request handlers registered on every route must also run: Swift calls each with a
-    // URLRequest value, which reaches the managed handler as its NSUrlRequest peer.
-    public void TestSelfChainingRequestHandlersReceiveTheRequest()
     {
         const string url = "https://example.invalid/self-chaining?fire=1";
         var seen = new List<string>();
-        using var builder = new SelfChainingBuilder(tag: 13);
+        using var builder = new SelfChainingBuilder(tag: 17);
         using var queue = Swift.DispatchQueue.Global();
-        using (builder.OnRequestCreation(r => seen.Add("trimmed " + r.Url!.AbsoluteString))) { }
-        using (builder.OnRequestCreation(queue, r => seen.Add("full " + r.Url!.AbsoluteString))) { }
-        using (builder.OnRequestIfTagged(13, r => seen.Add("tagged " + r.Url!.AbsoluteString))) { }
-        AssertEqual(3, builder.FireRequests(url), "three request handlers registered");
+
+        using (var result = builder.OnRequestCreation(r => seen.Add("trimmed " + r.Url!.AbsoluteString)))
+            AssertSameBuilder(builder, result, 17, "trimmed OnRequestCreation");
+        AssertEqual("com.apple.main-thread", builder.LastQueueLabel, "trimmed OnRequestCreation passes the main-queue default");
+
+        using (var result = builder.OnRequestCreation(queue, r => seen.Add("full " + r.Url!.AbsoluteString)))
+            AssertSameBuilder(builder, result, 17, "full OnRequestCreation");
+        AssertEqual(queue.Label, builder.LastQueueLabel, "full OnRequestCreation passes the supplied queue");
+
+        using (var tagged = builder.OnRequestIfTagged(17, r => seen.Add("tagged " + r.Url!.AbsoluteString)))
+            AssertSameBuilder(builder, tagged!, 17, "OnRequestIfTagged with matching tag 17");
+        AssertNull(builder.OnRequestIfTagged(18, _ => { }), "OnRequestIfTagged returns None for nonmatching tag 18");
+        AssertEqual(3, builder.Registrations, "trimmed, full and matching tagged request calls each register once");
+
+        AssertEqual(3, builder.FireRequests(url), "FireRequests calls the trimmed, full and tagged handlers");
         AssertEqual(string.Join(" | ", "trimmed " + url, "full " + url, "tagged " + url), string.Join(" | ", seen),
-            "every request handler saw the request URL");
+            "FireRequests passes the entire URL to each request handler in registration order");
 
         string? factorySeen = null;
-        using var made = SelfChainingBuilder.MakeForRequests(tag: 14, r => factorySeen = r.Url!.AbsoluteString);
-        AssertEqual(1, made.FireRequests(url), "factory registered one request handler");
-        AssertEqual(url, factorySeen, "factory handler saw the request URL");
+        using var made = SelfChainingBuilder.MakeForRequests(tag: 12, r => factorySeen = r.Url!.AbsoluteString);
+        AssertEqual(12, made.Tag, "MakeForRequests preserves factory tag 12");
+        AssertEqual(1, made.Registrations, "MakeForRequests registers one handler");
+        AssertEqual(1, made.FireRequests(url), "FireRequests calls the handler registered by MakeForRequests");
+        AssertEqual(url, factorySeen, "FireRequests passes the entire URL to the MakeForRequests handler");
     }
 
     public void TestSelfChainingClosureRoutesReturnSameInstance()
@@ -407,46 +361,29 @@ public class ReturnPathTests : TestBase
 
     #region CopyableValue — Self Return on Struct
 
-    public void TestCopyableValueConstruction()
-    {
-        var val = new CopyableValue(value: 10);
-        AssertEqual(10, val.Value, "Initial value");
-        TestLogger.Info("CopyableValue construction passed");
-    }
-
     public void TestCopyableValueSelfReturn()
     {
         var val = new CopyableValue(value: 10);
+        AssertEqual(10, val.Value, "CopyableValue constructor preserves value 10");
         var val2 = val.WithValue(42);
-        AssertEqual(42, val2.Value, "New value after WithValue");
-        AssertEqual(10, val.Value, "Original unchanged");
+        AssertEqual(42, val2.Value, "CopyableValue.WithValue returns value 42");
+        AssertEqual(10, val.Value, "CopyableValue.WithValue preserves original value 10");
         TestLogger.Info("CopyableValue.WithValue passed");
-    }
 
-    public void TestCopyableValueDescribe()
-    {
-        var val = new CopyableValue(value: 99);
-        var desc = val.GetDescribe();
-        AssertTrue(desc.Contains("99"), "Description contains value");
-        TestLogger.Info($"CopyableValue.GetDescribe() = {desc}");
+        var described = new CopyableValue(value: 99);
+        AssertTrue(described.GetDescribe().Contains("99"), "CopyableValue.GetDescribe includes the original value 99");
     }
 
     #endregion
 
     #region Greeter — String Return via @_cdecl
 
-    public void TestGreeterConstruction()
-    {
-        var g = new Greeter(name: "World");
-        AssertNotNull(g, "Greeter constructed");
-        TestLogger.Info("Greeter construction passed");
-    }
-
     public void TestGreeterStringReturn()
     {
         var g = new Greeter(name: "World");
+        AssertNotNull(g, "Greeter constructed with name World");
         var greeting = g.Greet(greeting: "Hello");
-        AssertEqual("Hello, World!", greeting, "Greeting string");
+        AssertEqual("Hello, World!", greeting, "Greeter.Greet preserves the inline greeting and the name");
         TestLogger.Info($"Greeter.Greet = {greeting}");
     }
 
@@ -473,8 +410,7 @@ public class ReturnPathTests : TestBase
     /// Regression: a static method whose only parameter is Void (empty tuple) and
     /// whose Array return routes through the @_cdecl wrapper. The wrapper must
     /// forward the call as `make(first: ())`; dropping the Void argument emitted
-    /// invalid Swift ("missing argument for parameter 'first'"). Models TipKit's
-    /// `Tips.GroupBuilder.buildPartialBlock(first: Void) -> [any Tip]`.
+    /// invalid Swift ("missing argument for parameter 'first'").
     /// </summary>
     public void TestVoidParamArrayReturn()
     {

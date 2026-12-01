@@ -366,12 +366,12 @@ public abstract class TestBase
         try
         {
             action();
-            throw new AssertionException(message.Length > 0 ? message : $"Expected {typeof(TException).Name} but no exception was thrown");
         }
         catch (TException)
         {
-            // Expected
+            return;
         }
+        throw new AssertionException(message.Length > 0 ? message : $"Expected {typeof(TException).Name} but no exception was thrown");
     }
 
     #endregion

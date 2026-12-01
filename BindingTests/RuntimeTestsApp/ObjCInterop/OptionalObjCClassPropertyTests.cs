@@ -8,34 +8,13 @@ using SwiftBindingsTestLib;
 namespace RuntimeTestsApp.ObjCInterop;
 
 /// <summary>
-/// Round-trips an Optional-typed ObjC-rooted (NSObject-derived) class property, then
-/// reads String properties off the returned object. Mirrors the Stripe
-/// <c>STPAPIClient.appInfo: STPAppInfo?</c> / <c>STPAppInfo.name: String</c> shape that
-/// surfaced a confirmed string-corruption bug: the Optional accessor getter returned
-/// <c>SwiftOptional&lt;T&gt;</c> (MarshalFromSwift + NewSome), whose two VWT InitializeWithCopy
-/// copies mangled the returned object's inline small-string storage ("TestApp" -> "TestCpp",
-/// byte at offset 4 drifting up by 2 on each getter call). These tests must round-trip
-/// exactly and show no cumulative drift across repeated getter calls. Coverage spans both
-/// emitter copy-out paths for the shape: the property accessor (AccessorConversionVisitors,
-/// which had the bug) and a method return of <c>Optional&lt;InfoCarrier&gt;</c>
-/// (OptionalProjection, which always bypassed SwiftOptional — gated here for string integrity).
+/// Reads strings both through an optional NSObject-derived property accessor and
+/// through distinct optional native method returns. The original getter corruption
+/// changed an inline byte on each read, so the repeated reads must stay stable.
 /// </summary>
 public class OptionalObjCClassPropertyTests : TestBase
 {
     public OptionalObjCClassPropertyTests(TestResults results) : base(results) { }
-
-    public void TestOptionalObjCClassPropertyNameRoundTrip()
-    {
-        using var client = new ClientCarrier();
-        using var info = new InfoCarrier("TestApp", null, "2.0", null);
-        client.Info = info;
-
-        var readBack = client.Info;
-        AssertNotNull(readBack, "ClientCarrier.Info should be Some after set");
-        AssertEqual("TestApp", readBack!.Name.ToString(),
-            "InfoCarrier.Name round-trips through Optional ObjC-class getter");
-        TestLogger.Info($"ClientCarrier.Info.Name = \"{readBack.Name}\"");
-    }
 
     public void TestOptionalObjCClassPropertyNoCumulativeDrift()
     {
@@ -43,6 +22,8 @@ public class OptionalObjCClassPropertyTests : TestBase
         // returned object and bumped its inline small-string storage, so the same name read
         // worse on each iteration. Reading the getter many times must keep the value stable.
         using var client = new ClientCarrier();
+        AssertNull(client.Info, "ClientCarrier.Info before set: nil");
+
         using var info = new InfoCarrier("TestApp", null, "2.0", null);
         client.Info = info;
 
@@ -75,8 +56,6 @@ public class OptionalObjCClassPropertyTests : TestBase
 
     public void TestOptionalObjCClassPropertyOptionalStringFields()
     {
-        // STPAppInfo also carries optional String fields (partnerId/version/url). Verify the
-        // optional-String getters on the round-tripped object are equally uncorrupted.
         using var client = new ClientCarrier();
         using var info = new InfoCarrier("PartnerApp", "partner-123", "9.9", "https://example.com");
         client.Info = info;
@@ -89,58 +68,22 @@ public class OptionalObjCClassPropertyTests : TestBase
         AssertEqual("https://example.com", readBack.Url, "Url round-trips");
     }
 
-    public void TestOptionalObjCClassPropertyNone()
-    {
-        using var client = new ClientCarrier();
-        var readBack = client.Info;
-        AssertNull(readBack, "ClientCarrier.Info should be None before set");
-    }
-
-    // ---- Method-return path (OptionalProjection copy-out, distinct from the property accessor) ----
-    //
-    // The `Info` property getter above crosses AccessorConversionVisitors; a *method* returning
-    // Optional<InfoCarrier> (snapshotInfo / makeInfoCarrier) crosses OptionalProjection — a
-    // separate emitter path. Only the ACCESSOR path historically had the double-VWT
-    // InitializeWithCopy small-string corruption (the SwiftOptional<T> + MarshalFromSwift + NewSome
-    // return); OptionalProjection has always bypassed SwiftOptional (the IntPtr result IS the
-    // payload), so it never exhibited that bug. These tests extend string-integrity gating to the
-    // return copy-out anyway: the existing return-path coverage
-    // (ClassParamCallbackTests.TestOptionalObjCPayloadReturnReads) reads only an Int32 field, so it
-    // cannot observe string corruption; these pin the multi-String-field Stripe shape through the
-    // return copy-out so a future OptionalProjection refactor can't silently introduce it there.
-
-    public void TestSnapshotInfoReturnNameRoundTrip()
-    {
-        using var client = new ClientCarrier();
-        using var info = new InfoCarrier("TestApp", "partner-123", "9.9", "https://example.com");
-        client.Info = info;
-
-        // snapshotInfo() returns the stored peer; not disposed here (the `info` using owns it),
-        // mirroring the property-accessor tests above to avoid double-disposing a shared peer.
-        // Swift `snapshotInfo()` emits as `GetSnapshotInfo()` (noun-only, zero-arg, non-void → Get prefix).
-        var readBack = client.GetSnapshotInfo();
-        AssertNotNull(readBack, "ClientCarrier.GetSnapshotInfo() should be Some after set");
-        AssertEqual("TestApp", readBack!.Name.ToString(),
-            "InfoCarrier.Name round-trips through the Optional method-return copy-out");
-        AssertEqual("partner-123", readBack.PartnerId, "PartnerId round-trips through method return");
-        AssertEqual("9.9", readBack.Version, "Version round-trips through method return");
-        AssertEqual("https://example.com", readBack.Url, "Url round-trips through method return");
-    }
-
     public void TestSnapshotInfoReturnNoCumulativeDrift()
     {
-        // Return-path analogue of the accessor no-drift loop: the original corruption bumped the
-        // inline storage on every getter call, so repeated method returns must stay stable.
         using var client = new ClientCarrier();
-        using var info = new InfoCarrier("TestApp", null, "2.0", null);
+        AssertNull(client.GetSnapshotInfo(), "GetSnapshotInfo before set: nil");
+        using var info = new InfoCarrier("TestApp", "partner-123", "9.9", "https://example.com");
         client.Info = info;
 
         for (int i = 0; i < 8; i++)
         {
-            var readBack = client.GetSnapshotInfo();
-            AssertNotNull(readBack, $"GetSnapshotInfo() should be Some (iteration {i})");
-            AssertEqual("TestApp", readBack!.Name.ToString(),
-                $"Name stable through method return with no cumulative drift (iteration {i})");
+            // The accessor can return the same managed peer; its owner is the using above.
+            var returned = client.GetSnapshotInfo();
+            AssertNotNull(returned, $"GetSnapshotInfo after set, read {i}: non-nil");
+            AssertEqual("TestApp", returned!.Name.ToString(), $"GetSnapshotInfo after set, read {i}: name");
+            AssertEqual("partner-123", returned.PartnerId, $"GetSnapshotInfo after set, read {i}: partner ID");
+            AssertEqual("9.9", returned.Version, $"GetSnapshotInfo after set, read {i}: version");
+            AssertEqual("https://example.com", returned.Url, $"GetSnapshotInfo after set, read {i}: URL");
         }
     }
 
@@ -157,18 +100,7 @@ public class OptionalObjCClassPropertyTests : TestBase
             AssertEqual(expected, readBack!.Name.ToString(),
                 $"Swift-origin Name round-trips through the Optional method return for \"{expected}\"");
         }
-    }
 
-    public void TestMakeInfoCarrierReturnNone()
-    {
-        var readBack = TestLibFunctions.MakeNilInfoCarrier();
-        AssertNull(readBack, "MakeNilInfoCarrier returns None through the Optional method-return path");
-    }
-
-    public void TestSnapshotInfoReturnNoneBeforeSet()
-    {
-        using var client = new ClientCarrier();
-        var readBack = client.GetSnapshotInfo();
-        AssertNull(readBack, "GetSnapshotInfo() is None before Info is set");
+        AssertNull(TestLibFunctions.MakeNilInfoCarrier(), "MakeNilInfoCarrier: nil method return");
     }
 }

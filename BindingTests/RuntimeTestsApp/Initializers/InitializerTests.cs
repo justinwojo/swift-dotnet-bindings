@@ -3,6 +3,7 @@
 
 using RuntimeTestsApp.Infrastructure;
 using Swift;
+using Swift.Runtime;
 using SwiftBindingsTestLib;
 
 namespace RuntimeTestsApp.Initializers;
@@ -19,23 +20,17 @@ public class InitializerTests : TestBase
 
     public void TestBasicInitDefault()
     {
-        var b = new BasicInit();
-        AssertEqual(0, b.X, "Default init sets X=0");
-        AssertEqual(0, b.Y, "Default init sets Y=0");
-    }
+        var defaulted = new BasicInit();
+        AssertEqual(0, defaulted.X, "BasicInit(): X");
+        AssertEqual(0, defaulted.Y, "BasicInit(): Y");
 
-    public void TestBasicInitSingleValue()
-    {
-        var b = new BasicInit(42);
-        AssertEqual(42, b.X, "Single-value init sets X");
-        AssertEqual(42, b.Y, "Single-value init sets Y equal to X");
-    }
+        var single = new BasicInit(42);
+        AssertEqual(42, single.X, "BasicInit(42): X");
+        AssertEqual(42, single.Y, "BasicInit(42): Y defaults to X");
 
-    public void TestBasicInitTwoValues()
-    {
-        var b = new BasicInit(10, 20);
-        AssertEqual(10, b.X, "Two-value init sets X");
-        AssertEqual(20, b.Y, "Two-value init sets Y");
+        var pair = new BasicInit(10, 20);
+        AssertEqual(10, pair.X, "BasicInit(10, 20): X");
+        AssertEqual(20, pair.Y, "BasicInit(10, 20): Y");
     }
 
     #endregion
@@ -44,30 +39,21 @@ public class InitializerTests : TestBase
 
     public void TestConvenienceInitDesignated()
     {
-        using var c = new ConvenienceInit("test", 42);
-        AssertEqual("test", c.Name.ToString(), "Designated init sets name");
-        AssertEqual(42, c.Value, "Designated init sets value");
-    }
+        using var designated = new ConvenienceInit("test", 42);
+        AssertEqual("test", designated.Name.ToString(), "ConvenienceInit(test, 42): name");
+        AssertEqual(42, designated.Value, "ConvenienceInit(test, 42): value");
 
-    public void TestConvenienceInitNameOnly()
-    {
-        using var c = new ConvenienceInit("nameonly");
-        AssertEqual("nameonly", c.Name.ToString(), "Name-only convenience init sets name");
-        AssertEqual(0, c.Value, "Name-only convenience init defaults value to 0");
-    }
+        using var nameOnly = new ConvenienceInit("nameonly");
+        AssertEqual("nameonly", nameOnly.Name.ToString(), "ConvenienceInit(name only): name");
+        AssertEqual(0, nameOnly.Value, "ConvenienceInit(name only): default value");
 
-    public void TestConvenienceInitValueOnly()
-    {
-        using var c = new ConvenienceInit(99);
-        AssertEqual("unnamed", c.Name.ToString(), "Value-only convenience init defaults name");
-        AssertEqual(99, c.Value, "Value-only convenience init sets value");
-    }
+        using var valueOnly = new ConvenienceInit(99);
+        AssertEqual("unnamed", valueOnly.Name.ToString(), "ConvenienceInit(value only): default name");
+        AssertEqual(99, valueOnly.Value, "ConvenienceInit(value only): value");
 
-    public void TestConvenienceInitDefault()
-    {
-        using var c = new ConvenienceInit();
-        AssertEqual("default", c.Name.ToString(), "Default convenience init sets name");
-        AssertEqual(-1, c.Value, "Default convenience init sets value to -1");
+        using var defaulted = new ConvenienceInit();
+        AssertEqual("default", defaulted.Name.ToString(), "ConvenienceInit(): default name");
+        AssertEqual(-1, defaulted.Value, "ConvenienceInit(): default value");
     }
 
     #endregion
@@ -77,16 +63,11 @@ public class InitializerTests : TestBase
     public void TestSafeDivSuccess()
     {
         var ok = SafeDiv.TryCreate(10, 3, out var div);
-        AssertTrue(ok, "TryCreate succeeds for valid denominator");
-        AssertEqual(10, div.Numerator, "Numerator preserved");
-        AssertEqual(3, div.Denominator, "Denominator preserved");
-        AssertApproxEqual(3.333, div.Result, 0.01, "Result computed correctly");
-    }
-
-    public void TestSafeDivFailure()
-    {
-        var ok = SafeDiv.TryCreate(10, 0, out _);
-        AssertFalse(ok, "TryCreate fails for zero denominator");
+        AssertTrue(ok, "SafeDiv.TryCreate(10, 3): succeeds");
+        AssertEqual(10, div.Numerator, "SafeDiv.TryCreate(10, 3): numerator");
+        AssertEqual(3, div.Denominator, "SafeDiv.TryCreate(10, 3): denominator");
+        AssertApproxEqual(3.333, div.Result, 0.01, "SafeDiv.TryCreate(10, 3): quotient");
+        AssertFalse(SafeDiv.TryCreate(10, 0, out _), "SafeDiv.TryCreate(10, 0): nil for zero denominator");
     }
 
     #endregion
@@ -95,23 +76,16 @@ public class InitializerTests : TestBase
 
     public void TestNonEmptyStringSuccess()
     {
-        // Failable initializer on a non-frozen (class-projected) struct: init?(_:) succeeds for a
-        // non-empty string and the stored value + Swift-computed length round-trip.
-        var ok = NonEmptyString.TryCreate("café", out var s);
-        AssertTrue(ok, "NonEmptyString.TryCreate succeeds for a non-empty string");
-        AssertNotNull(s, "successful TryCreate yields a non-null result");
-        AssertEqual("café", s.Value, "Value round-trips the constructor string");
-        AssertEqual(4, s.Length, "Length is the Swift String.count (grapheme count), not the UTF-8 byte count");
-        s.Dispose();
-        TestLogger.Info("NonEmptyString.TryCreate (initializer domain) success passed");
-    }
+        AssertTrue(NonEmptyString.TryCreate("café", out var nonempty), "NonEmptyString(café): succeeds");
+        using (nonempty)
+        {
+            AssertNotNull(nonempty, "NonEmptyString(café): projected value");
+            AssertEqual("café", nonempty.Value, "NonEmptyString(café): stored text");
+            AssertEqual(4, nonempty.Length, "NonEmptyString(café): Swift grapheme count");
+        }
 
-    public void TestNonEmptyStringFailure()
-    {
-        var ok = NonEmptyString.TryCreate("", out var s);
-        AssertFalse(ok, "NonEmptyString.TryCreate fails for an empty string (init? returns nil)");
-        AssertNull(s, "failed TryCreate yields a null result");
-        TestLogger.Info("NonEmptyString.TryCreate (initializer domain) failure passed");
+        AssertFalse(NonEmptyString.TryCreate("", out var empty), "NonEmptyString(empty): reports nil");
+        AssertNull(empty, "NonEmptyString(empty): no projected value");
     }
 
     #endregion
@@ -120,34 +94,17 @@ public class InitializerTests : TestBase
 
     public void TestRangedIntSuccess()
     {
-        var ok = RangedInt.TryCreate(5, 1, 10, out var ri);
-        AssertTrue(ok, "TryCreate succeeds for value in range");
-        AssertEqual(5, ri.Value, "Value preserved");
-        AssertEqual(1, ri.Min, "Min preserved");
-        AssertEqual(10, ri.Max, "Max preserved");
-    }
-
-    public void TestRangedIntTooLow()
-    {
-        var ok = RangedInt.TryCreate(0, 1, 10, out _);
-        AssertFalse(ok, "TryCreate fails for value below min");
-    }
-
-    public void TestRangedIntTooHigh()
-    {
-        var ok = RangedInt.TryCreate(11, 1, 10, out _);
-        AssertFalse(ok, "TryCreate fails for value above max");
-    }
-
-    public void TestRangedIntBoundary()
-    {
-        var okMin = RangedInt.TryCreate(1, 1, 10, out var riMin);
-        AssertTrue(okMin, "TryCreate succeeds at min boundary");
-        AssertEqual(1, riMin.Value, "Min boundary value preserved");
-
-        var okMax = RangedInt.TryCreate(10, 1, 10, out var riMax);
-        AssertTrue(okMax, "TryCreate succeeds at max boundary");
-        AssertEqual(10, riMax.Value, "Max boundary value preserved");
+        foreach (var (value, expected) in new[] { (0, false), (1, true), (5, true), (10, true), (11, false) })
+        {
+            var created = RangedInt.TryCreate(value, 1, 10, out var ranged);
+            AssertEqual(expected, created, $"RangedInt({value}, 1, 10): constructed");
+            if (expected)
+            {
+                AssertEqual(value, ranged.Value, $"RangedInt({value}, 1, 10): value");
+                AssertEqual(1, ranged.Min, $"RangedInt({value}, 1, 10): minimum");
+                AssertEqual(10, ranged.Max, $"RangedInt({value}, 1, 10): maximum");
+            }
+        }
     }
 
     #endregion
@@ -161,20 +118,26 @@ public class InitializerTests : TestBase
         AssertEqual(30, config.Timeout, "Timeout preserved on valid config");
     }
 
-    public void TestValidatedConfigEmptyNameThrows()
+    public void TestValidatedConfigRejectsEmptyNameAndNegativeTimeout()
     {
-        AssertThrows<Exception>(() =>
+        foreach (var (name, timeout, expectedError) in new[]
         {
-            using var config = new ValidatedConfig("", 30);
-        }, "Empty name should throw");
-    }
-
-    public void TestValidatedConfigNegativeTimeoutThrows()
-    {
-        AssertThrows<Exception>(() =>
+            ("", 30, ConfigError.EmptyName),
+            ("myapp", -1, ConfigError.InvalidTimeout),
+        })
         {
-            using var config = new ValidatedConfig("myapp", -1);
-        }, "Negative timeout should throw");
+            var label = $"ValidatedConfig(\"{name}\", {timeout})";
+            try
+            {
+                using var config = new ValidatedConfig(name, timeout);
+            }
+            catch (SwiftException<ConfigError> error)
+            {
+                AssertEqual(expectedError, error.Error, $"{label}: Swift error case");
+                continue;
+            }
+            throw new AssertionException($"{label}: expected {expectedError}");
+        }
     }
 
     #endregion
@@ -197,18 +160,10 @@ public class InitializerTests : TestBase
         AssertEqual("email", config.Permission(1), "Second permission round-trips");
         AssertEqual(TrackingPreference.Limited, config.Tracking, "Enum argument round-trips");
         config.Dispose();
-        TestLogger.Info("AccessConfiguration failable-class success passed");
-    }
 
-    public void TestAccessConfigurationFailure()
-    {
-        var ok = AccessConfiguration.TryCreate(
-            System.Array.Empty<string>(),
-            TrackingPreference.Disabled,
-            out var config);
-        AssertFalse(ok, "AccessConfiguration.TryCreate fails for an empty permission list (init? returns nil)");
-        AssertNull(config, "failed TryCreate yields a null result");
-        TestLogger.Info("AccessConfiguration failable-class failure passed");
+        AssertFalse(AccessConfiguration.TryCreate(Array.Empty<string>(), TrackingPreference.Disabled, out var empty),
+            "AccessConfiguration(empty permissions): reports nil");
+        AssertNull(empty, "AccessConfiguration(empty permissions): no projected instance");
     }
 
     #endregion
@@ -225,15 +180,9 @@ public class InitializerTests : TestBase
         AssertNotNull(token, "successful TryCreate yields a non-null NSObject-rooted instance");
         AssertEqual("session", token!.Label.ToString(), "Label round-trips after construction");
         token.Dispose();
-        TestLogger.Info("NamedToken failable-class (NSObject) success passed");
-    }
 
-    public void TestNamedTokenFailure()
-    {
-        var ok = NamedToken.TryCreate("", out var token);
-        AssertFalse(ok, "NamedToken.TryCreate fails for an empty label (init? returns nil)");
-        AssertNull(token, "failed TryCreate yields a null result");
-        TestLogger.Info("NamedToken failable-class (NSObject) failure passed");
+        AssertFalse(NamedToken.TryCreate("", out var empty), "NamedToken(empty label): reports nil");
+        AssertNull(empty, "NamedToken(empty label): no projected instance");
     }
 
     #endregion

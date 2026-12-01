@@ -49,7 +49,7 @@ public class PackedBoolStructTests : TestBase
     }
     static PackedBoolFloat ExpectedPackedBoolFloat(nint raw) => new PackedBoolFloat((raw & 1) != 0, (float)(raw >> 8));
 
-    public void TestPackedBoolFloat_ReturnedByValue()
+    public void TestPackedBoolFloat_ReturnsAndRoundTrips()
     {
         var host = new PackedBoolHost();
         foreach (var raw in Raws)
@@ -57,11 +57,7 @@ public class PackedBoolStructTests : TestBase
             AssertPackedBoolFloat(ExpectedPackedBoolFloat(raw), TestLibFunctions.MakePackedBoolFloat(raw), $"free MakePackedBoolFloat(0x{raw:X})");
             AssertPackedBoolFloat(ExpectedPackedBoolFloat(raw), host.MakePackedBoolFloat(raw), $"PackedBoolHost.MakePackedBoolFloat(0x{raw:X})");
         }
-    }
 
-    public void TestPackedBoolFloat_PassedAndReturnedByValue()
-    {
-        var host = new PackedBoolHost();
         for (int variant = 0; variant < 2; variant++)
         {
             var value = new PackedBoolFloat(((variant >> 0) & 1) != 0, variant + 0.5f - 3f);
@@ -77,7 +73,7 @@ public class PackedBoolStructTests : TestBase
     }
     static PackedFloatBool ExpectedPackedFloatBool(nint raw) => new PackedFloatBool((float)(raw >> 8), (raw & 2) != 0);
 
-    public void TestPackedFloatBool_ReturnedByValue()
+    public void TestPackedFloatBool_ReturnsAndRoundTrips()
     {
         var host = new PackedBoolHost();
         foreach (var raw in Raws)
@@ -85,11 +81,7 @@ public class PackedBoolStructTests : TestBase
             AssertPackedFloatBool(ExpectedPackedFloatBool(raw), TestLibFunctions.MakePackedFloatBool(raw), $"free MakePackedFloatBool(0x{raw:X})");
             AssertPackedFloatBool(ExpectedPackedFloatBool(raw), host.MakePackedFloatBool(raw), $"PackedBoolHost.MakePackedFloatBool(0x{raw:X})");
         }
-    }
 
-    public void TestPackedFloatBool_PassedAndReturnedByValue()
-    {
-        var host = new PackedBoolHost();
         for (int variant = 0; variant < 2; variant++)
         {
             var value = new PackedFloatBool(variant + 0.5f - 3f, ((variant >> 0) & 1) != 0);
@@ -106,7 +98,7 @@ public class PackedBoolStructTests : TestBase
     }
     static PackedBoolFloatBool ExpectedPackedBoolFloatBool(nint raw) => new PackedBoolFloatBool((raw & 1) != 0, (float)(raw >> 8), (raw & 4) != 0);
 
-    public void TestPackedBoolFloatBool_ReturnedByValue()
+    public void TestPackedBoolFloatBool_ReturnsAndRoundTrips()
     {
         var host = new PackedBoolHost();
         foreach (var raw in Raws)
@@ -114,11 +106,7 @@ public class PackedBoolStructTests : TestBase
             AssertPackedBoolFloatBool(ExpectedPackedBoolFloatBool(raw), TestLibFunctions.MakePackedBoolFloatBool(raw), $"free MakePackedBoolFloatBool(0x{raw:X})");
             AssertPackedBoolFloatBool(ExpectedPackedBoolFloatBool(raw), host.MakePackedBoolFloatBool(raw), $"PackedBoolHost.MakePackedBoolFloatBool(0x{raw:X})");
         }
-    }
 
-    public void TestPackedBoolFloatBool_PassedAndReturnedByValue()
-    {
-        var host = new PackedBoolHost();
         for (int variant = 0; variant < 4; variant++)
         {
             var value = new PackedBoolFloatBool(((variant >> 0) & 1) != 0, variant + 0.5f - 3f, ((variant >> 1) & 1) != 0);
@@ -135,7 +123,7 @@ public class PackedBoolStructTests : TestBase
     }
     static PackedBoolBoolInt32 ExpectedPackedBoolBoolInt32(nint raw) => new PackedBoolBoolInt32((raw & 1) != 0, (raw & 2) != 0, unchecked((int)(long)(raw >> 8)));
 
-    public void TestPackedBoolBoolInt32_ReturnedByValue()
+    public void TestPackedBoolBoolInt32_ReturnsAndRoundTrips()
     {
         var host = new PackedBoolHost();
         foreach (var raw in Raws)
@@ -143,11 +131,7 @@ public class PackedBoolStructTests : TestBase
             AssertPackedBoolBoolInt32(ExpectedPackedBoolBoolInt32(raw), TestLibFunctions.MakePackedBoolBoolInt32(raw), $"free MakePackedBoolBoolInt32(0x{raw:X})");
             AssertPackedBoolBoolInt32(ExpectedPackedBoolBoolInt32(raw), host.MakePackedBoolBoolInt32(raw), $"PackedBoolHost.MakePackedBoolBoolInt32(0x{raw:X})");
         }
-    }
 
-    public void TestPackedBoolBoolInt32_PassedAndReturnedByValue()
-    {
-        var host = new PackedBoolHost();
         for (int variant = 0; variant < 4; variant++)
         {
             var value = new PackedBoolBoolInt32(((variant >> 0) & 1) != 0, ((variant >> 1) & 1) != 0, variant * -40503);
@@ -163,7 +147,7 @@ public class PackedBoolStructTests : TestBase
     }
     static PackedInt32Bool ExpectedPackedInt32Bool(nint raw) => new PackedInt32Bool(unchecked((int)(long)(raw >> 8)), (raw & 2) != 0);
 
-    public void TestPackedInt32Bool_ReturnedByValue()
+    public void TestPackedInt32Bool_ReturnsAndRoundTrips()
     {
         var host = new PackedBoolHost();
         foreach (var raw in Raws)
@@ -171,11 +155,7 @@ public class PackedBoolStructTests : TestBase
             AssertPackedInt32Bool(ExpectedPackedInt32Bool(raw), TestLibFunctions.MakePackedInt32Bool(raw), $"free MakePackedInt32Bool(0x{raw:X})");
             AssertPackedInt32Bool(ExpectedPackedInt32Bool(raw), host.MakePackedInt32Bool(raw), $"PackedBoolHost.MakePackedInt32Bool(0x{raw:X})");
         }
-    }
 
-    public void TestPackedInt32Bool_PassedAndReturnedByValue()
-    {
-        var host = new PackedBoolHost();
         for (int variant = 0; variant < 2; variant++)
         {
             var value = new PackedInt32Bool(variant * -40503, ((variant >> 0) & 1) != 0);
@@ -192,7 +172,7 @@ public class PackedBoolStructTests : TestBase
     }
     static PackedBoolInt32Bool ExpectedPackedBoolInt32Bool(nint raw) => new PackedBoolInt32Bool((raw & 1) != 0, unchecked((int)(long)(raw >> 8)), (raw & 4) != 0);
 
-    public void TestPackedBoolInt32Bool_ReturnedByValue()
+    public void TestPackedBoolInt32Bool_ReturnsAndRoundTrips()
     {
         var host = new PackedBoolHost();
         foreach (var raw in Raws)
@@ -200,11 +180,7 @@ public class PackedBoolStructTests : TestBase
             AssertPackedBoolInt32Bool(ExpectedPackedBoolInt32Bool(raw), TestLibFunctions.MakePackedBoolInt32Bool(raw), $"free MakePackedBoolInt32Bool(0x{raw:X})");
             AssertPackedBoolInt32Bool(ExpectedPackedBoolInt32Bool(raw), host.MakePackedBoolInt32Bool(raw), $"PackedBoolHost.MakePackedBoolInt32Bool(0x{raw:X})");
         }
-    }
 
-    public void TestPackedBoolInt32Bool_PassedAndReturnedByValue()
-    {
-        var host = new PackedBoolHost();
         for (int variant = 0; variant < 4; variant++)
         {
             var value = new PackedBoolInt32Bool(((variant >> 0) & 1) != 0, variant * -40503, ((variant >> 1) & 1) != 0);
@@ -221,7 +197,7 @@ public class PackedBoolStructTests : TestBase
     }
     static PackedBoolDoubleBool ExpectedPackedBoolDoubleBool(nint raw) => new PackedBoolDoubleBool((raw & 1) != 0, (double)(raw >> 8), (raw & 4) != 0);
 
-    public void TestPackedBoolDoubleBool_ReturnedByValue()
+    public void TestPackedBoolDoubleBool_ReturnsAndRoundTrips()
     {
         var host = new PackedBoolHost();
         foreach (var raw in Raws)
@@ -229,11 +205,7 @@ public class PackedBoolStructTests : TestBase
             AssertPackedBoolDoubleBool(ExpectedPackedBoolDoubleBool(raw), TestLibFunctions.MakePackedBoolDoubleBool(raw), $"free MakePackedBoolDoubleBool(0x{raw:X})");
             AssertPackedBoolDoubleBool(ExpectedPackedBoolDoubleBool(raw), host.MakePackedBoolDoubleBool(raw), $"PackedBoolHost.MakePackedBoolDoubleBool(0x{raw:X})");
         }
-    }
 
-    public void TestPackedBoolDoubleBool_PassedAndReturnedByValue()
-    {
-        var host = new PackedBoolHost();
         for (int variant = 0; variant < 4; variant++)
         {
             var value = new PackedBoolDoubleBool(((variant >> 0) & 1) != 0, variant + 0.25 - 7.0, ((variant >> 1) & 1) != 0);
@@ -250,7 +222,7 @@ public class PackedBoolStructTests : TestBase
     }
     static PackedIntBoolInt ExpectedPackedIntBoolInt(nint raw) => new PackedIntBoolInt(raw >> 8, (raw & 2) != 0, raw >> 8);
 
-    public void TestPackedIntBoolInt_ReturnedByValue()
+    public void TestPackedIntBoolInt_ReturnsAndRoundTrips()
     {
         var host = new PackedBoolHost();
         foreach (var raw in Raws)
@@ -258,11 +230,7 @@ public class PackedBoolStructTests : TestBase
             AssertPackedIntBoolInt(ExpectedPackedIntBoolInt(raw), TestLibFunctions.MakePackedIntBoolInt(raw), $"free MakePackedIntBoolInt(0x{raw:X})");
             AssertPackedIntBoolInt(ExpectedPackedIntBoolInt(raw), host.MakePackedIntBoolInt(raw), $"PackedBoolHost.MakePackedIntBoolInt(0x{raw:X})");
         }
-    }
 
-    public void TestPackedIntBoolInt_PassedAndReturnedByValue()
-    {
-        var host = new PackedBoolHost();
         for (int variant = 0; variant < 2; variant++)
         {
             var value = new PackedIntBoolInt((nint)(variant * -0x1_0000_0003L), ((variant >> 0) & 1) != 0, (nint)(variant * -0x1_0000_0003L));
@@ -278,7 +246,7 @@ public class PackedBoolStructTests : TestBase
     }
     static PackedBoolPair ExpectedPackedBoolPair(nint raw) => new PackedBoolPair((raw & 1) != 0, raw >> 8);
 
-    public void TestPackedBoolPair_ReturnedByValue()
+    public void TestPackedBoolPair_ReturnsAndRoundTrips()
     {
         var host = new PackedBoolHost();
         foreach (var raw in Raws)
@@ -286,11 +254,7 @@ public class PackedBoolStructTests : TestBase
             AssertPackedBoolPair(ExpectedPackedBoolPair(raw), TestLibFunctions.MakePackedBoolPair(raw), $"free MakePackedBoolPair(0x{raw:X})");
             AssertPackedBoolPair(ExpectedPackedBoolPair(raw), host.MakePackedBoolPair(raw), $"PackedBoolHost.MakePackedBoolPair(0x{raw:X})");
         }
-    }
 
-    public void TestPackedBoolPair_PassedAndReturnedByValue()
-    {
-        var host = new PackedBoolHost();
         for (int variant = 0; variant < 2; variant++)
         {
             var value = new PackedBoolPair(((variant >> 0) & 1) != 0, (nint)(variant * -0x1_0000_0003L));
@@ -307,7 +271,7 @@ public class PackedBoolStructTests : TestBase
     }
     static PackedBoolQuad ExpectedPackedBoolQuad(nint raw) => new PackedBoolQuad((raw & 1) != 0, (raw & 2) != 0, unchecked((ushort)(long)(raw >> 8)));
 
-    public void TestPackedBoolQuad_ReturnedByValue()
+    public void TestPackedBoolQuad_ReturnsAndRoundTrips()
     {
         var host = new PackedBoolHost();
         foreach (var raw in Raws)
@@ -315,11 +279,7 @@ public class PackedBoolStructTests : TestBase
             AssertPackedBoolQuad(ExpectedPackedBoolQuad(raw), TestLibFunctions.MakePackedBoolQuad(raw), $"free MakePackedBoolQuad(0x{raw:X})");
             AssertPackedBoolQuad(ExpectedPackedBoolQuad(raw), host.MakePackedBoolQuad(raw), $"PackedBoolHost.MakePackedBoolQuad(0x{raw:X})");
         }
-    }
 
-    public void TestPackedBoolQuad_PassedAndReturnedByValue()
-    {
-        var host = new PackedBoolHost();
         for (int variant = 0; variant < 4; variant++)
         {
             var value = new PackedBoolQuad(((variant >> 0) & 1) != 0, ((variant >> 1) & 1) != 0, (ushort)(variant * 4099));
@@ -345,12 +305,12 @@ public class PackedBoolStructTests : TestBase
         foreach (var raw in Raws)
             AssertPackedBoolPair(ExpectedPackedBoolPair(raw), PackedBoolHost.MakePair(raw), $"PackedBoolHost.MakePair(0x{raw:X})");
         var host = new PackedBoolHost();
-        AssertPackedBoolQuad(new PackedBoolQuad(false, true, 7), host.Stored, "initial stored value");
+        AssertPackedBoolQuad(new PackedBoolQuad(false, true, 7), host.Stored, "PackedBoolHost.Stored initial Quad(false, true, 7)");
         for (int variant = 0; variant < 4; variant++)
         {
             var value = new PackedBoolQuad((variant & 1) != 0, (variant & 2) != 0, (ushort)(0xFF00 | variant));
             host.Stored = value;
-            AssertPackedBoolQuad(value, host.Stored, $"stored value variant {variant}");
+            AssertPackedBoolQuad(value, host.Stored, $"PackedBoolHost.Stored Quad variant {variant}");
         }
     }
 

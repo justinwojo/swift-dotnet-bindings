@@ -75,26 +75,10 @@ public class ClosureTests : TestBase
 
     public void TestConventionCFunction()
     {
-        var result = TestLibFunctions.CallCFunction(x => x + 8);
-        AssertEqual(50, result, "CallCFunction(x => x + 8) with 42");
-        TestLogger.Info($"CallCFunction(x => x + 8) = {result}");
-    }
-
-    public void TestCBinaryFunction()
-    {
-        var result = TestLibFunctions.CallCBinaryFunction((a, b) => a * b);
-        AssertEqual(200, result, "CallCBinaryFunction(10 * 20)");
-        TestLogger.Info($"CallCBinaryFunction((a,b) => a*b) = {result}");
-    }
-
-    public void TestCPredicate()
-    {
-        var result = TestLibFunctions.CallCPredicate(x => x > 5, 10);
-        AssertTrue(result, "CPredicate(10 > 5)");
-
-        result = TestLibFunctions.CallCPredicate(x => x > 5, 3);
-        AssertFalse(result, "CPredicate(3 not > 5)");
-        TestLogger.Info("CallCPredicate passed");
+        AssertEqual(50, TestLibFunctions.CallCFunction(x => x + 8), "CallCFunction(42): 42 + 8");
+        AssertEqual(200, TestLibFunctions.CallCBinaryFunction((a, b) => a * b), "CallCBinaryFunction(10, 20): product");
+        AssertTrue(TestLibFunctions.CallCPredicate(x => x > 5, 10), "CallCPredicate(10): above threshold");
+        AssertFalse(TestLibFunctions.CallCPredicate(x => x > 5, 3), "CallCPredicate(3): below threshold");
     }
 
     // A NON-optional @convention(c) closure marshals through a per-(method+parameter) [ThreadStatic]
@@ -211,19 +195,12 @@ public class ClosureTests : TestBase
     public void TestMakeAdder()
     {
         var adder = TestLibFunctions.MakeAdder(10);
-        AssertNotNull(adder, "MakeAdder returned delegate");
-        var result = adder!(5);
-        AssertEqual(15, result, "Adder(5) = 15");
-        TestLogger.Info($"MakeAdder(10)(5) = {result}");
-    }
+        AssertNotNull(adder, "MakeAdder(10): delegate");
+        AssertEqual(15, adder!(5), "MakeAdder(10): invoked with 5");
 
-    public void TestMakeMultiplier()
-    {
         var multiplier = TestLibFunctions.MakeMultiplier(3);
-        AssertNotNull(multiplier, "MakeMultiplier returned delegate");
-        var result = multiplier!(7);
-        AssertEqual(21, result, "Multiplier(7) = 21");
-        TestLogger.Info($"MakeMultiplier(3)(7) = {result}");
+        AssertNotNull(multiplier, "MakeMultiplier(3): delegate");
+        AssertEqual(21, multiplier!(7), "MakeMultiplier(3): invoked with 7");
     }
 
     public void TestMakeGreaterThan()
@@ -350,17 +327,10 @@ public class ClosureTests : TestBase
     public void TestExecuteIfPresentWithAction()
     {
         var called = false;
-        var result = TestLibFunctions.ExecuteIfPresent(() => { called = true; }, 99);
-        AssertEqual(1, result, "Returns 1 when action executed");
-        AssertTrue(called, "Action was called");
-        TestLogger.Info("ExecuteIfPresent with action passed");
-    }
-
-    public void TestExecuteIfPresentWithNull()
-    {
-        var result = TestLibFunctions.ExecuteIfPresent(null, 42);
-        AssertEqual(42, result, "Returns fallback when null");
-        TestLogger.Info("ExecuteIfPresent with null passed");
+        AssertEqual(1, TestLibFunctions.ExecuteIfPresent(() => { called = true; }, 99),
+            "ExecuteIfPresent(some): Swift reports callback invocation");
+        AssertTrue(called, "ExecuteIfPresent(some): callback ran");
+        AssertEqual(42, TestLibFunctions.ExecuteIfPresent(null, 42), "ExecuteIfPresent(nil): fallback");
     }
 
     #endregion
@@ -369,44 +339,19 @@ public class ClosureTests : TestBase
 
     public void TestClosureWithFrozenStructParam()
     {
-        // Tests closure with frozen struct parameter via @_cdecl heap allocation path.
-        // Swift adapter: allocates FrozenPoint on heap via initializeMemory, passes UnsafeMutableRawPointer.
-        // C# callback: receives void*, unmarshals via SwiftMarshal.MarshalFromSwift<FrozenPoint>.
-        // Swift function creates FrozenPoint(x: 3.0, y: 4.0) and passes to callback.
-        var result = TestLibFunctions.CallWithFrozenStruct(point => point.X + point.Y);
-        AssertEqual(7.0, result, "CallWithFrozenStruct: 3.0 + 4.0 = 7.0");
-        TestLogger.Info($"CallWithFrozenStruct(x+y) = {result}");
-    }
-
-    public void TestClosureWithFrozenStructParamComplex()
-    {
-        // Tests that the frozen struct data is correctly marshalled through the closure boundary.
-        // Compute distance from origin: sqrt(x^2 + y^2) for FrozenPoint(3.0, 4.0) = 5.0.
-        var result = TestLibFunctions.CallWithFrozenStruct(point =>
+        var sum = TestLibFunctions.CallWithFrozenStruct(point => point.X + point.Y);
+        AssertEqual(7.0, sum, "CallWithFrozenStruct(3, 4): sum");
+        var distance = TestLibFunctions.CallWithFrozenStruct(point =>
             Math.Sqrt(point.X * point.X + point.Y * point.Y));
-        AssertEqual(5.0, result, "CallWithFrozenStruct: distance(3,4) = 5.0");
-        TestLogger.Info($"CallWithFrozenStruct(distance) = {result}");
+        AssertEqual(5.0, distance, "CallWithFrozenStruct(3, 4): distance");
     }
 
     public void TestClosureWithNonFrozenStructParam()
     {
-        // Non-frozen struct closure arg (StoreKit2 Storefront pattern). The Swift adapter
-        // heap-allocates NonFrozenInfo via initializeMemory (VWT copy retains the ARC-owning
-        // String field) and transfers ownership to C#. MarshalFromSwift<T> wraps the buffer
-        // in a SafeHandle whose ReleaseHandle pairs VWT.Destroy + NativeMemory.Free on
-        // finalize/dispose.
-        var result = TestLibFunctions.CallWithNonFrozenStruct(info => info.Value * 3);
-        AssertEqual(21, result, "CallWithNonFrozenStruct: value(7) * 3 = 21");
-        TestLogger.Info($"CallWithNonFrozenStruct(value*3) = {result}");
-    }
-
-    public void TestClosureWithNonFrozenStructParamLabel()
-    {
-        // Verifies the ARC-owning String field survives the heap copy and callback invocation.
+        // Both the scalar and the ARC-owning String must survive the native copy to the callback.
         var result = TestLibFunctions.CallWithNonFrozenStruct(info =>
-            info.Label.ToString() == "nonfrozen" ? info.Value : -1);
-        AssertEqual(7, result, "CallWithNonFrozenStruct: label round-trip");
-        TestLogger.Info($"CallWithNonFrozenStruct(label==nonfrozen ? value : -1) = {result}");
+            info.Label.ToString() == "nonfrozen" ? info.Value * 3 : -1);
+        AssertEqual(21, result, "CallWithNonFrozenStruct: label round-trips and value triples");
     }
 
     public void TestClosureWithNonFrozenStructParamEscapes()
@@ -452,127 +397,62 @@ public class ClosureTests : TestBase
 
     public void TestClosureWithOptionalIntSome()
     {
-        // Swift calls callback(42), C# receives int? = 42
-        var result = TestLibFunctions.CallWithOptionalInt(x => x.HasValue ? x.Value * 2 : -1);
-        AssertEqual(84, result, "CallWithOptionalInt(42) → x*2 = 84");
-        TestLogger.Info($"CallWithOptionalInt(some) = {result}");
-    }
-
-    public void TestClosureWithOptionalIntNone()
-    {
-        // Swift calls callback(nil), C# receives int? = null
-        var result = TestLibFunctions.CallWithNilInt(x => x.HasValue ? x.Value : -1);
-        AssertEqual(-1, result, "CallWithNilInt(nil) → -1");
-        TestLogger.Info($"CallWithNilInt(none) = {result}");
+        AssertEqual(84, TestLibFunctions.CallWithOptionalInt(x => x.HasValue ? x.Value * 2 : -1),
+            "CallWithOptionalInt(some 42): double the payload");
+        AssertEqual(-1, TestLibFunctions.CallWithNilInt(x => x ?? -1), "CallWithNilInt(nil): sentinel");
     }
 
     public void TestClosureWithOptionalBoolSome()
     {
-        // Swift calls callback(true), C# receives bool? = true
-        var result = TestLibFunctions.CallWithOptionalBool(x => x.HasValue && x.Value);
-        AssertTrue(result, "CallWithOptionalBool(true) → true");
-        TestLogger.Info($"CallWithOptionalBool(some) = {result}");
-    }
-
-    public void TestClosureWithOptionalBoolNone()
-    {
-        // Swift calls callback(nil), C# receives bool? = null
-        var result = TestLibFunctions.CallWithNilBool(x => x.HasValue ? x.Value : false);
-        AssertFalse(result, "CallWithNilBool(nil) → false");
-        TestLogger.Info($"CallWithNilBool(none) = {result}");
+        AssertTrue(TestLibFunctions.CallWithOptionalBool(x => x == true), "CallWithOptionalBool(some true): payload");
+        AssertTrue(TestLibFunctions.CallWithNilBool(x => x is null), "CallWithNilBool(nil): absent");
     }
 
     public void TestClosureWithOptionalEnumSome()
     {
-        // Swift calls callback(.blue), C# receives Color? = Color.Blue
-        var result = TestLibFunctions.CallWithOptionalEnum(x => x.HasValue ? (int)x.Value : -1);
-        AssertEqual((int)Color.Blue, result, "CallWithOptionalEnum(.blue) → 2");
-        TestLogger.Info($"CallWithOptionalEnum(some) = {result}");
-    }
-
-    public void TestClosureWithOptionalEnumNone()
-    {
-        // Swift calls callback(nil), C# receives Color? = null
-        var result = TestLibFunctions.CallWithNilEnum(x => x.HasValue ? (int)x.Value : -1);
-        AssertEqual(-1, result, "CallWithNilEnum(nil) → -1");
-        TestLogger.Info($"CallWithNilEnum(none) = {result}");
+        AssertEqual((int)Color.Blue, TestLibFunctions.CallWithOptionalEnum(x => x.HasValue ? (int)x.Value : -1),
+            "CallWithOptionalEnum(some Blue): payload");
+        AssertEqual(-1, TestLibFunctions.CallWithNilEnum(x => x.HasValue ? (int)x.Value : -1),
+            "CallWithNilEnum(nil): sentinel");
     }
 
     public void TestClosureWithOptionalDoubleSome()
     {
-        // Swift calls callback(3.14), C# receives double? = 3.14
-        var result = TestLibFunctions.CallWithOptionalDouble(x => x.HasValue ? x.Value * 2.0 : 0.0);
-        AssertEqual(6.28, result, "CallWithOptionalDouble(3.14) → 6.28");
-        TestLogger.Info($"CallWithOptionalDouble(some) = {result}");
+        AssertEqual(6.28, TestLibFunctions.CallWithOptionalDouble(x => x.HasValue ? x.Value * 2.0 : 0.0),
+            "CallWithOptionalDouble(some 3.14): double the payload");
     }
 
     public void TestClosureWithOptionalFrozenStructSome()
     {
-        // Fix 11B: Swift calls callback(FrozenPoint(3,4)), C# receives FrozenPoint? with value.
-        var result = TestLibFunctions.CallWithOptionalFrozenStruct(
-            p => p.HasValue ? p.Value.X + p.Value.Y : -1.0);
-        AssertEqual(7.0, result, "CallWithOptionalFrozenStruct(FrozenPoint(3,4)) → 7.0");
-        TestLogger.Info($"CallWithOptionalFrozenStruct(some) = {result}");
-    }
-
-    public void TestClosureWithOptionalFrozenStructNone()
-    {
-        // Fix 11B: Swift calls callback(nil), C# receives FrozenPoint? = null.
-        var result = TestLibFunctions.CallWithNilFrozenStruct(
-            p => p.HasValue ? p.Value.X : -99.0);
-        AssertEqual(-99.0, result, "CallWithNilFrozenStruct(nil) → -99.0");
-        TestLogger.Info($"CallWithNilFrozenStruct(none) = {result}");
+        AssertEqual(7.0, TestLibFunctions.CallWithOptionalFrozenStruct(p => p.HasValue ? p.Value.X + p.Value.Y : -1.0),
+            "CallWithOptionalFrozenStruct(some (3, 4)): sum");
+        AssertEqual(-99.0, TestLibFunctions.CallWithNilFrozenStruct(p => p.HasValue ? p.Value.X : -99.0),
+            "CallWithNilFrozenStruct(nil): sentinel");
     }
 
     #endregion
 
     #region P1: Optional Closure Property Setter (ClosureHolder regression)
 
-    public void TestClosureHolderSetCallback()
-    {
-        // Optional closure property setter emission (68926ecd): the @_cdecl setter
-        // accepts an optional function pointer — nil clears, non-nil wraps.
-        var captured = -1;
-        using var holder = new ClosureHolder();
-        holder.OnValueChanged = v => { captured = v; };
-        holder.TriggerChange(42);
-        AssertEqual(42, captured, "Callback captured value from TriggerChange");
-        TestLogger.Info("ClosureHolder.OnValueChanged setter + trigger passed");
-    }
-
-    public void TestClosureHolderSetCallbackToNull()
-    {
-        using var holder = new ClosureHolder();
-        holder.OnValueChanged = v => { }; // set first
-        holder.OnValueChanged = null;      // clear
-        // TriggerChange should not crash when callback is nil
-        holder.TriggerChange(99);
-        TestLogger.Info("ClosureHolder.OnValueChanged set-to-null + trigger passed (no crash)");
-    }
-
-    public void TestClosureHolderGetCallbackNull()
-    {
-        using var holder = new ClosureHolder();
-        var cb = holder.OnValueChanged;
-        AssertNull(cb, "OnValueChanged initially null");
-        TestLogger.Info("ClosureHolder.OnValueChanged getter (null) passed");
-    }
-
     public void TestClosureHolderRoundTrip()
     {
-        // Set callback → trigger → verify → change callback → trigger → verify new value
+        using var holder = new ClosureHolder();
+        AssertNull(holder.OnValueChanged, "ClosureHolder: initially nil");
+
         var first = -1;
         var second = -1;
-        using var holder = new ClosureHolder();
-        holder.OnValueChanged = v => { first = v; };
+        holder.OnValueChanged = value => first = value;
         holder.TriggerChange(10);
-        AssertEqual(10, first, "First callback captured 10");
+        AssertEqual(10, first, "ClosureHolder: first handler observes 10");
 
-        holder.OnValueChanged = v => { second = v; };
+        holder.OnValueChanged = value => second = value;
         holder.TriggerChange(20);
-        AssertEqual(20, second, "Second callback captured 20");
-        AssertEqual(10, first, "First callback unchanged");
-        TestLogger.Info("ClosureHolder round-trip passed");
+        AssertEqual(20, second, "ClosureHolder: replacement handler observes 20");
+        AssertEqual(10, first, "ClosureHolder: replaced handler stays unchanged");
+
+        holder.OnValueChanged = null;
+        holder.TriggerChange(99);
+        AssertEqual(20, second, "ClosureHolder: cleared handler stays unchanged");
     }
 
     #endregion
@@ -582,28 +462,21 @@ public class ClosureTests : TestBase
     public void TestLogRouterSetHandler()
     {
         var captured = "";
-        LogRouter.LogHandler = msg => { captured = msg; };
-        LogRouter.Route("hello");
-        AssertEqual("hello", captured, "LogHandler captured message");
-        LogRouter.LogHandler = null; // cleanup
-        TestLogger.Info("LogRouter.LogHandler setter + route passed");
-    }
+        try
+        {
+            LogRouter.LogHandler = message => captured = message;
+            LogRouter.Route("hello");
+            AssertEqual("hello", captured, "LogRouter: set handler observes hello");
 
-    public void TestLogRouterClearHandler()
-    {
-        LogRouter.LogHandler = msg => { };
-        LogRouter.LogHandler = null;
-        // Route should not crash when handler is nil
-        LogRouter.Route("ignored");
-        TestLogger.Info("LogRouter.LogHandler clear + route passed (no crash)");
-    }
-
-    public void TestLogRouterGetHandlerNull()
-    {
-        LogRouter.LogHandler = null;
-        var handler = LogRouter.LogHandler;
-        AssertNull(handler, "LogHandler is null after clear");
-        TestLogger.Info("LogRouter.LogHandler getter (null) passed");
+            LogRouter.LogHandler = null;
+            AssertNull(LogRouter.LogHandler, "LogRouter: getter after clearing handler");
+            LogRouter.Route("ignored");
+            AssertEqual("hello", captured, "LogRouter: cleared handler ignores subsequent messages");
+        }
+        finally
+        {
+            LogRouter.LogHandler = null;
+        }
     }
 
     #endregion
@@ -617,20 +490,15 @@ public class ClosureTests : TestBase
 
     public void TestClosureWithExistentialArrayInit()
     {
-        var modes = new IProcessingMode[] { new SimpleMode(), new StrictMode() };
-        using var obj = new ClosureWithExistentialArray(modes, x => x * 10);
-        AssertEqual(2, obj.GetModeCount(), "Should have 2 modes");
-        AssertEqual(20, obj.GetTransformResult(), "transform(2 modes) = 2 * 10 = 20");
-        TestLogger.Info($"ClosureWithExistentialArray: modes={obj.GetModeCount()}, result={obj.GetTransformResult()}");
-    }
+        using var simple = new SimpleMode();
+        using var strict = new StrictMode();
+        using var populated = new ClosureWithExistentialArray(new IProcessingMode[] { simple, strict }, x => x * 10);
+        AssertEqual(2, populated.GetModeCount(), "Constructor with two modes: count");
+        AssertEqual(20, populated.GetTransformResult(), "Constructor with two modes: transform receives count");
 
-    public void TestClosureWithExistentialArrayEmptyModes()
-    {
-        var modes = Array.Empty<IProcessingMode>();
-        using var obj = new ClosureWithExistentialArray(modes, x => x + 100);
-        AssertEqual(0, obj.GetModeCount(), "Should have 0 modes");
-        AssertEqual(100, obj.GetTransformResult(), "transform(0 modes) = 0 + 100 = 100");
-        TestLogger.Info("ClosureWithExistentialArray empty modes passed");
+        using var empty = new ClosureWithExistentialArray(Array.Empty<IProcessingMode>(), x => x + 100);
+        AssertEqual(0, empty.GetModeCount(), "Constructor with empty modes: count");
+        AssertEqual(100, empty.GetTransformResult(), "Constructor with empty modes: transform receives zero");
     }
 
     #endregion
@@ -641,47 +509,38 @@ public class ClosureTests : TestBase
     // it in the protocol proxy — same bridge as existential closure params. The getter hands the
     // stored closure back through the invoke thunk.
 
-    public void TestSetterOnlyCallbackHolder_SetAndTrigger()
-    {
-        var called = false;
-        using var holder = new SetterOnlyCallbackHolder();
-        holder.OnConfigChanged = (mode) => { called = true; };
-        holder.NotifyConfigChanged();
-        AssertTrue(called, "Setter-only callback was invoked from Swift");
-        TestLogger.Info("SetterOnlyCallbackHolder set+trigger passed");
-    }
-
-    public void TestSetterOnlyCallbackHolder_SetToNull()
-    {
-        using var holder = new SetterOnlyCallbackHolder();
-        holder.OnConfigChanged = (mode) => { };
-        holder.OnConfigChanged = null;
-        holder.NotifyConfigChanged();
-        TestLogger.Info("SetterOnlyCallbackHolder set-to-null + trigger passed (no crash)");
-    }
-
     public void TestSetterOnlyCallbackHolder_GetterInvokesStoredCallback()
     {
-        // Read the stored closure back and call it from C#: the invoke thunk boxes the C#-held
-        // argument as an existential, Swift calls the stored closure, and that reaches the C#
-        // callback set below with the argument rewrapped in the protocol proxy.
         using var holder = new SetterOnlyCallbackHolder();
-        AssertNull(holder.OnConfigChanged, "an unset closure property reads null");
+        AssertNull(holder.OnConfigChanged, "OnConfigChanged: unset getter");
 
         var recorder = new ModeNameRecorder();
         holder.OnConfigChanged = recorder.Record;
-        var callback = holder.OnConfigChanged;
-        AssertNotNull(callback, "the getter returns the stored closure");
+        holder.NotifyConfigChanged();
+        AssertEqual(1, recorder.Count, "OnConfigChanged: Swift invoked the stored handler");
 
+        var callback = holder.OnConfigChanged;
+        AssertNotNull(callback, "OnConfigChanged: getter returns the stored handler");
         using var mode = new SimpleMode();
         callback!(mode);
-        AssertEqual("simple", recorder.Name, "the stored C# callback received the argument");
+        AssertEqual("simple", recorder.Name, "OnConfigChanged: returned handler forwards its argument");
+        AssertEqual(2, recorder.Count, "OnConfigChanged: returned handler invoked the stored callback");
+
+        holder.OnConfigChanged = null;
+        holder.NotifyConfigChanged();
+        AssertEqual(2, recorder.Count, "OnConfigChanged: cleared handler is no longer invoked");
     }
 
     private sealed class ModeNameRecorder
     {
         public string? Name { get; private set; }
-        public void Record(IProcessingMode mode) => Name = mode.ModeName;
+        public int Count { get; private set; }
+
+        public void Record(IProcessingMode mode)
+        {
+            Count++;
+            Name = mode.ModeName;
+        }
     }
 
     #endregion

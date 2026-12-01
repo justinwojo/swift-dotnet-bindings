@@ -6,127 +6,66 @@ using SwiftBindingsTestLib;
 
 namespace RuntimeTestsApp.Patterns;
 
-/// <summary>
-/// Tests for RequestBuilder — a fluent builder pattern with string/int properties
-/// and chaining methods (WithMethod, WithTimeout, WithRetryCount).
-/// </summary>
 public class BuilderPatternTests : TestBase
 {
     public BuilderPatternTests(TestResults results) : base(results) { }
 
-    #region Tier 1 — Construction + Default Blittable Properties
-
     public void TestRequestBuilderDefaultTimeout()
     {
-        var builder = new RequestBuilder("https://example.com");
-        AssertEqual(30, builder.Timeout, "Default Timeout is 30");
-        TestLogger.Info($"RequestBuilder default Timeout = {builder.Timeout}");
-    }
-
-    public void TestRequestBuilderDefaultRetryCount()
-    {
-        var builder = new RequestBuilder("https://example.com");
-        AssertEqual(0, builder.RetryCount, "Default RetryCount is 0");
-        TestLogger.Info($"RequestBuilder default RetryCount = {builder.RetryCount}");
-    }
-
-    #endregion
-
-    #region Tier 2 — Chaining + String Properties
-
-    public void TestRequestBuilderUrlProperty()
-    {
-        var builder = new RequestBuilder("https://example.com/api");
-        AssertEqual("https://example.com/api", builder.Url, "Url getter returns constructor value");
-        TestLogger.Info($"RequestBuilder.Url = \"{builder.Url}\"");
+        using var builder = new RequestBuilder("https://example.com/api");
+        AssertEqual("https://example.com/api", builder.Url, "Constructor URL");
+        AssertEqual("GET", builder.Method, "Default method");
+        AssertEqual(30, builder.Timeout, "Default timeout");
+        AssertEqual(0, builder.RetryCount, "Default retry count");
     }
 
     public void TestRequestBuilderUrlSetter()
     {
-        var builder = new RequestBuilder("https://example.com");
+        using var builder = new RequestBuilder("https://example.com");
         builder.Url = "https://updated.com";
-        AssertEqual("https://updated.com", builder.Url, "Url setter updates value");
-        TestLogger.Info($"RequestBuilder.Url after set = \"{builder.Url}\"");
-    }
-
-    public void TestRequestBuilderMethodProperty()
-    {
-        var builder = new RequestBuilder("https://example.com");
-        // Default method — read the initial value
-        var defaultMethod = builder.Method;
-        AssertNotNull(defaultMethod, "Default Method is not null");
-        TestLogger.Info($"RequestBuilder default Method = \"{defaultMethod}\"");
-    }
-
-    public void TestRequestBuilderMethodSetter()
-    {
-        var builder = new RequestBuilder("https://example.com");
+        AssertEqual("https://updated.com", builder.Url, "URL after direct set");
         builder.Method = "POST";
-        AssertEqual("POST", builder.Method, "Method setter updates value");
-        TestLogger.Info($"RequestBuilder.Method after set = \"{builder.Method}\"");
-    }
-
-    public void TestWithMethodChaining()
-    {
-        var builder = new RequestBuilder("https://example.com");
-        var result = builder.WithMethod("PUT");
-        AssertNotNull(result, "WithMethod returns non-null builder");
-        AssertEqual("PUT", result.Method, "WithMethod sets Method to PUT");
-        TestLogger.Info($"WithMethod(\"PUT\").Method = \"{result.Method}\"");
-    }
-
-    public void TestWithTimeoutChaining()
-    {
-        var builder = new RequestBuilder("https://example.com");
-        var result = builder.WithTimeout(60);
-        AssertNotNull(result, "WithTimeout returns non-null builder");
-        AssertEqual(60, result.Timeout, "WithTimeout sets Timeout to 60");
-        TestLogger.Info($"WithTimeout(60).Timeout = {result.Timeout}");
-    }
-
-    public void TestWithRetryCountChaining()
-    {
-        var builder = new RequestBuilder("https://example.com");
-        var result = builder.WithRetryCount(3);
-        AssertNotNull(result, "WithRetryCount returns non-null builder");
-        AssertEqual(3, result.RetryCount, "WithRetryCount sets RetryCount to 3");
-        TestLogger.Info($"WithRetryCount(3).RetryCount = {result.RetryCount}");
+        AssertEqual("POST", builder.Method, "Method after direct set");
+        AssertEqual("https://updated.com", builder.Url, "URL preserved after method set");
     }
 
     public void TestFluentChaining()
     {
-        var builder = new RequestBuilder("https://api.example.com")
-            .WithMethod("DELETE")
-            .WithTimeout(120)
-            .WithRetryCount(5);
+        using var builder = new RequestBuilder("https://api.example.com");
+        using var withMethod = builder.WithMethod("PUT");
+        AssertNotNull(withMethod, "WithMethod return");
+        AssertEqual("PUT", withMethod.Method, "Method after first fluent step");
 
-        AssertEqual("DELETE", builder.Method, "Chained Method is DELETE");
-        AssertEqual(120, builder.Timeout, "Chained Timeout is 120");
-        AssertEqual(5, builder.RetryCount, "Chained RetryCount is 5");
-        TestLogger.Info("Fluent chaining: Method/Timeout/RetryCount all set correctly");
+        using var withTimeout = withMethod.WithTimeout(60);
+        AssertNotNull(withTimeout, "WithTimeout return");
+        AssertEqual(60, withTimeout.Timeout, "Timeout after second fluent step");
+        AssertEqual("PUT", withTimeout.Method, "Method preserved after timeout step");
+
+        using var withRetryCount = withTimeout.WithRetryCount(3);
+        AssertNotNull(withRetryCount, "WithRetryCount return");
+        AssertEqual(3, withRetryCount.RetryCount, "Retry count after third fluent step");
+        AssertEqual("PUT", withRetryCount.Method, "Final chained method");
+        AssertEqual(60, withRetryCount.Timeout, "Final chained timeout");
     }
 
     public void TestWithMethodReturnsSameInstance()
     {
-        var builder = new RequestBuilder("https://example.com");
-        var returned = builder.WithMethod("PATCH");
-        // Builder pattern returns Self — the returned handle should be the same Swift object
-        AssertEqual(builder.Timeout, returned.Timeout, "Same instance: Timeout matches");
-        AssertEqual("PATCH", builder.Method, "Original builder also sees the mutation");
-        TestLogger.Info("WithMethod returns same builder instance");
+        using var builder = new RequestBuilder("https://example.com");
+        using var returned = builder.WithMethod("PATCH");
+        AssertEqual(builder.Timeout, returned.Timeout, "Timeout on original and returned builder");
+        AssertEqual("PATCH", builder.Method, "Original builder observes WithMethod mutation");
+
+        builder.Url = "https://updated.com";
+        AssertEqual("https://updated.com", returned.Url, "Returned builder observes later mutation on original");
     }
 
     public void TestGetDescribe()
     {
-        var builder = new RequestBuilder("https://example.com")
-            .WithMethod("POST")
-            .WithTimeout(45);
-
-        var desc = builder.GetDescribe();
-        AssertTrue(desc.Contains("POST"), "GetDescribe contains method");
-        AssertTrue(desc.Contains("45"), "GetDescribe contains timeout");
-        TestLogger.Info($"RequestBuilder.GetDescribe() = \"{desc}\"");
+        using var builder = new RequestBuilder("https://api.example.com");
+        using var withMethod = builder.WithMethod("POST");
+        using var withTimeout = withMethod.WithTimeout(45);
+        var description = withTimeout.GetDescribe();
+        AssertTrue(description.Contains("POST"), "Description after fluent method change contains POST");
+        AssertTrue(description.Contains("45"), "Description after fluent timeout change contains 45");
     }
-
-    #endregion
 }

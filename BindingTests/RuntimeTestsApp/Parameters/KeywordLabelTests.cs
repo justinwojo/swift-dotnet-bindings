@@ -27,29 +27,25 @@ public class KeywordLabelTests : TestBase
 
     public void TestKeywordLabelledBareAnyPayloadExtracts()
     {
-        // `case failed(object: Any, reason: String)` — the zero-witness existential extraction,
-        // whose container temp and witness-table metadata are both named after the payload label.
-        using var payload = TestLibFunctions.MakeKeywordLabelFailed("timeout", 42);
-        AssertEqual(KeywordLabelPayload.CaseTag.Failed, payload.Tag, "Tag == Failed");
+        // `case failed(object: Any, reason: String)` uses the keyword in zero-witness
+        // extraction temporaries for both the value and the value-witness metadata.
+        using (var payload = TestLibFunctions.MakeKeywordLabelFailed("timeout", 42))
+        {
+            AssertEqual(KeywordLabelPayload.CaseTag.Failed, payload.Tag, "Single Failed extraction tag");
+            AssertTrue(payload.TryGetFailed(out var value, out var reason), "Single TryGetFailed extraction succeeds");
+            AssertEqual(42L, Convert.ToInt64(value!), "Single Failed extraction unboxes its Any payload");
+            AssertEqual("timeout", reason, "Single Failed extraction preserves the sibling reason");
+        }
 
-        AssertTrue(payload.TryGetFailed(out var value, out var reason), "TryGetFailed returns true");
-        // The existential arrives boxed as whatever Swift put in it (here the Swift Int32), so the
-        // assertion is on the numeric value rather than on one particular boxed width.
-        AssertEqual(42L, Convert.ToInt64(value!), "the Any payload under the keyword label unboxes");
-        AssertEqual("timeout", reason, "the sibling payload round-trips");
-    }
-
-    public void TestKeywordLabelledBareAnyPayloadRepeatedExtraction()
-    {
-        // The metadata temp drives the value-witness Destroy that releases the enum copy's +1.
-        // Repeating the extraction is what would show a mis-wired or skipped release.
-        using var payload = TestLibFunctions.MakeKeywordLabelFailed(new string('r', 64), 7);
-
+        // Repeat with a separate case whose reason uses heap storage. The metadata temp drives
+        // the value-witness Destroy that releases each copied enum payload.
+        var longReason = new string('r', 64);
+        using var repeated = TestLibFunctions.MakeKeywordLabelFailed(longReason, 7);
         for (int i = 0; i < 16; i++)
         {
-            AssertTrue(payload.TryGetFailed(out var value, out var reason), $"iter {i}: TryGetFailed returns true");
-            AssertEqual(7L, Convert.ToInt64(value!), $"iter {i}: payload round-trips");
-            AssertEqual(new string('r', 64), reason, $"iter {i}: reason round-trips");
+            AssertTrue(repeated.TryGetFailed(out var value, out var reason), $"Repeated Failed extraction {i} succeeds");
+            AssertEqual(7L, Convert.ToInt64(value!), $"Repeated Failed extraction {i} unboxes its Any payload");
+            AssertEqual(longReason, reason, $"Repeated Failed extraction {i} preserves the heap-backed reason");
         }
     }
 
@@ -99,9 +95,15 @@ public class KeywordLabelTests : TestBase
     public void TestKeywordNamedParametersRoundTrip()
     {
         using var carrier = new KeywordLabelCarrier(5);
+        AssertEqual("hi#3#5", carrier.Describe("hi", 3), "Describe passes two keyword-named parameters in order");
+        AssertEqual("s[a,b]", carrier.Combine("s", new[] { "a", "b" }), "Combine passes a keyword-named container parameter");
 
-        AssertEqual("hi#3#5", carrier.Describe("hi", 3), "both keyword-named parameters reach Swift in order");
-        AssertEqual("s[a,b]", carrier.Combine("s", new[] { "a", "b" }), "a keyword-named container parameter round-trips");
+        // The subscript path synthesizes its parameter name positionally.
+        using var indexed = new KeywordLabelCarrier(4);
+        AssertEqual(7, indexed["abc"], "Subscript with a keyword label binds and dispatches");
+
+        AssertEqual("h!a,b", TestLibFunctions.KeywordLabelJoin("h", new[] { "a", "b" }),
+            "KeywordLabelJoin passes keyword-named labels through the free-function wrapper");
     }
 
     public void TestKeywordNamedParameterWithSiblingShadowingItsDerivedLocal()
@@ -124,21 +126,6 @@ public class KeywordLabelTests : TestBase
 
         AssertEqual("left/right", carrier.Merge("left", "right"),
             "the keyword-named String and the sibling spelled like its conversion local stay distinct");
-    }
-
-    public void TestKeywordNamedSubscriptParameter()
-    {
-        // The subscript path renames its parameters positionally, so the keyword never reaches the
-        // C# signature here — the assertion is that the member still binds and dispatches.
-        using var carrier = new KeywordLabelCarrier(4);
-
-        AssertEqual(7, carrier["abc"], "a subscript declared with a keyword label still dispatches");
-    }
-
-    public void TestKeywordNamedParametersOnAFreeFunction()
-    {
-        AssertEqual("h!a,b", TestLibFunctions.KeywordLabelJoin("h", new[] { "a", "b" }),
-            "keyword-named labels round-trip off the free-function path too");
     }
 
     #endregion

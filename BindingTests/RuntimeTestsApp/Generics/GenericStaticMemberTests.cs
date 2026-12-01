@@ -26,36 +26,24 @@ public class GenericStaticMemberTests : TestBase
 
     public void TestEnumStaticFactoryWrapsScalar()
     {
-        using var choice = StaticChoice<long>.Wrapping(42L);
-        AssertFalse(choice.IsNothing, "wrapping(_:) builds the payload case");
-        AssertEqual(42L, choice.Boxed, "wrapping(_:) stores the value it was given");
-    }
+        using var scalar = StaticChoice<long>.Wrapping(42L);
+        AssertFalse(scalar.IsNothing, "StaticChoice<long>.Wrapping(42) builds the payload case");
+        AssertEqual(42L, scalar.Boxed, "StaticChoice<long>.Wrapping(42) stores 42");
+        using var emptyScalar = StaticChoice<long>.GetEmpty();
+        AssertTrue(emptyScalar.IsNothing, "StaticChoice<long>.GetEmpty() builds the payload-free case");
+        AssertEqual(1234L, StaticChoice<long>.Echo(1234L), "StaticChoice<long>.Echo(1234) returns 1234");
 
-    public void TestEnumStaticFactoryWrapsString()
-    {
         using var input = new SwiftString("static factory");
         using var choice = StaticChoice<SwiftString>.Wrapping(input);
-        AssertFalse(choice.IsNothing, "wrapping(_:) builds the payload case for a string payload");
+        AssertFalse(choice.IsNothing, "StaticChoice<SwiftString>.Wrapping builds the payload case");
         using var boxed = choice.Boxed;
-        AssertEqual("static factory", boxed?.ToString(), "wrapping(_:) stores a reference-counted payload");
-    }
-
-    public void TestEnumStaticFactoryWithoutArguments()
-    {
-        using var choice = StaticChoice<SwiftString>.GetEmpty();
-        AssertTrue(choice.IsNothing, "empty() builds the payload-free case");
-        AssertNull(choice.Boxed, "the payload-free case has no value");
-
-        using var scalar = StaticChoice<long>.GetEmpty();
-        AssertTrue(scalar.IsNothing, "empty() builds the payload-free case for a scalar payload");
-    }
-
-    public void TestEnumStaticReturnsGenericParameter()
-    {
-        AssertEqual(1234L, StaticChoice<long>.Echo(1234L), "echo(_:) returns its argument");
+        AssertEqual("static factory", boxed?.ToString(), "StaticChoice<SwiftString>.Wrapping stores the string payload");
+        using var emptyChoice = StaticChoice<SwiftString>.GetEmpty();
+        AssertTrue(emptyChoice.IsNothing, "StaticChoice<SwiftString>.GetEmpty() builds the payload-free case");
+        AssertNull(emptyChoice.Boxed, "StaticChoice<SwiftString>.GetEmpty() has no payload");
         using var echoIn = new SwiftString("echoed");
         using var echoed = StaticChoice<SwiftString>.Echo(echoIn);
-        AssertEqual("echoed", echoed.ToString(), "echo(_:) returns a string argument");
+        AssertEqual("echoed", echoed.ToString(), "StaticChoice<SwiftString>.Echo returns the string argument");
     }
 
     public void TestEnumStaticReadsGenericParameterMetadata()
@@ -71,22 +59,18 @@ public class GenericStaticMemberTests : TestBase
     public void TestStructStaticFactory()
     {
         using var box = StaticBox<long>.Make(7L);
-        AssertEqual(7L, box.Value, "make(_:) builds a box holding the value");
+        AssertEqual(7L, box.Value, "StaticBox<long>.Make(7) stores 7");
+        AssertEqual(3L, StaticBox<long>.Pick(3L, 4L, takeFirst: true), "StaticBox<long>.Pick chooses the first argument");
+        AssertEqual(4L, StaticBox<long>.Pick(3L, 4L, takeFirst: false), "StaticBox<long>.Pick chooses the second argument");
 
         using var textIn = new SwiftString("boxed");
         using var text = StaticBox<SwiftString>.Make(textIn);
         using var textValue = text.Value;
-        AssertEqual("boxed", textValue.ToString(), "make(_:) builds a box holding a string");
-    }
-
-    public void TestStructStaticReturnsGenericParameter()
-    {
-        AssertEqual(3L, StaticBox<long>.Pick(3L, 4L, takeFirst: true), "pick returns the first argument");
-        AssertEqual(4L, StaticBox<long>.Pick(3L, 4L, takeFirst: false), "pick returns the second argument");
+        AssertEqual("boxed", textValue.ToString(), "StaticBox<SwiftString>.Make stores the string argument");
         using var first = new SwiftString("first");
         using var second = new SwiftString("second");
         using var picked = StaticBox<SwiftString>.Pick(first, second, takeFirst: false);
-        AssertEqual("second", picked.ToString(), "pick returns a string argument");
+        AssertEqual("second", picked.ToString(), "StaticBox<SwiftString>.Pick chooses the second string argument");
     }
 
     public void TestStructStaticReadsGenericParameterMetadata()
@@ -122,21 +106,14 @@ public class GenericStaticMemberTests : TestBase
     public void TestClassStaticFactory()
     {
         using var made = StaticGen<long>.Make(seed: 31);
-        AssertEqual(31, made.Seed, "make(seed:) builds an instance with the given seed");
-    }
+        AssertEqual(31, made.Seed, "StaticGen<long>.Make(31) stores seed 31");
+        AssertEqual(99L, StaticGen<long>.Echo(99L), "StaticGen<long>.Echo(99) returns 99");
+        AssertEqual(1, StaticGen<long>.GetKind(), "StaticGen<long>.GetKind() dispatches on the base metatype");
+        AssertEqual(2, StaticGenSub<long>.GetKind(), "StaticGenSub<long>.GetKind() dispatches on the subclass metatype");
 
-    public void TestClassStaticReturnsGenericParameter()
-    {
-        AssertEqual(99L, StaticGen<long>.Echo(99L), "echo(_:) returns its argument");
         using var classEchoIn = new SwiftString("class echo");
         using var classEcho = StaticGen<SwiftString>.Echo(classEchoIn);
-        AssertEqual("class echo", classEcho.ToString(), "echo(_:) returns a string argument");
-    }
-
-    public void TestClassFuncDispatchesOnMetatype()
-    {
-        AssertEqual(1, StaticGen<long>.GetKind(), "the base class func answers 1");
-        AssertEqual(2, StaticGenSub<long>.GetKind(), "the subclass override answers 2");
+        AssertEqual("class echo", classEcho.ToString(), "StaticGen<SwiftString>.Echo returns the string argument");
     }
 
     public void TestClassStaticClosureBridge()
@@ -155,12 +132,9 @@ public class GenericStaticMemberTests : TestBase
 
     public void TestPinnedExtensionStaticScalarMethod()
     {
-        AssertEqual((nint)42, PinnedQuery<PinnedPayload<int>>.Doubled(21), "doubled(_:) round-trips through the pinned extension");
-    }
-
-    public void TestPinnedExtensionStaticProperty()
-    {
-        AssertEqual(17, PinnedQuery<PinnedPayload<int>>.PinnedLimit, "pinnedLimit reads through the pinned extension");
+        AssertEqual((nint)42, PinnedQuery<PinnedPayload<int>>.Doubled(21),
+            "PinnedQuery<PinnedPayload<int>>.Doubled(21) returns 42");
+        AssertEqual(17, PinnedQuery<PinnedPayload<int>>.PinnedLimit, "PinnedQuery<PinnedPayload<int>>.PinnedLimit");
     }
 
     /// <summary>
@@ -205,30 +179,24 @@ public class GenericStaticMemberTests : TestBase
     public void TestStaticReturnsNestedStruct()
     {
         using var leaf = StaticNestOuter<int>.MakeLeaf(50);
-        AssertEqual(50, leaf.Value, "makeLeaf(value:) returns the nested struct through the indirect result");
+        AssertEqual(50, leaf.Value, "StaticNestOuter<int>.MakeLeaf(50) returns a nested struct");
         using var other = StaticNestOuter<SwiftString>.MakeLeaf(-7);
-        AssertEqual(-7, other.Value, "makeLeaf(value:) works for a reference-counted outer argument");
-    }
-
-    public void TestStaticReturnsNestedClass()
-    {
+        AssertEqual(-7, other.Value, "StaticNestOuter<SwiftString>.MakeLeaf(-7) returns a nested struct");
         using var node = StaticNestOuter<long>.MakeNode(51);
-        AssertEqual(51, node.Value, "makeNode(value:) returns the nested class");
+        AssertEqual(51, node.Value, "StaticNestOuter<long>.MakeNode(51) returns a nested class");
     }
 
     // ── Statics from an extension narrowing the parameter ───────────────
 
     public void TestNarrowedExtensionStaticScalar()
     {
-        AssertEqual(21, StaticNarrowHolder<StaticNarrowBase>.Scaled(7), "scaled(_:) round-trips through the narrowed extension");
-    }
-
-    public void TestNarrowedExtensionStaticReturnsClass()
-    {
+        AssertEqual(21, StaticNarrowHolder<StaticNarrowBase>.Scaled(7),
+            "StaticNarrowHolder<StaticNarrowBase>.Scaled(7) returns 21");
         using var made = StaticNarrowHolder<StaticNarrowBase>.MakeBase(12);
-        AssertNotNull(made, "makeBase(tag:) returns an instance");
-        AssertEqual(12, made?.Tag, "makeBase(tag:) builds the instance with the given tag");
-        AssertNull(StaticNarrowHolder<StaticNarrowBase>.MakeBase(-1), "makeBase(tag:) returns nil for a negative tag");
+        AssertNotNull(made, "StaticNarrowHolder<StaticNarrowBase>.MakeBase(12) returns an instance");
+        AssertEqual(12, made?.Tag, "StaticNarrowHolder<StaticNarrowBase>.MakeBase(12) stores tag 12");
+        AssertNull(StaticNarrowHolder<StaticNarrowBase>.MakeBase(-1),
+            "StaticNarrowHolder<StaticNarrowBase>.MakeBase(-1) returns nil");
     }
 
     /// <summary>

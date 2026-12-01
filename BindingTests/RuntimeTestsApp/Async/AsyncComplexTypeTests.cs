@@ -7,15 +7,8 @@ using SwiftBindingsTestLib;
 namespace RuntimeTestsApp.Async;
 
 /// <summary>
-/// Tests for AsyncComplexWorker — async methods returning frozen structs, enums, classes, and optionals.
-/// Validates complex type marshalling through async callbacks.
-///
-/// Tier 2: Constructors take string params (SwiftString through CallConvSwift).
-/// Async callbacks use Cdecl (not CallConvSwift), avoiding the Mono JIT assertion.
+/// Tests async callback marshalling for complex returns, including value, reference and optional carriers.
 /// </summary>
-/// Tier 3: Async P/Invoke entry points are in the SwiftBindings wrapper library but
-/// DllImport targets "SwiftBindingsTestLib" → EntryPointNotFoundException at runtime.
-/// Tests are ready for when the generator routes async DllImports to the wrapper library.
 public class AsyncComplexTypeTests : TestBase
 {
     public AsyncComplexTypeTests(TestResults results) : base(results) { }
@@ -102,9 +95,8 @@ public class AsyncComplexTypeTests : TestBase
     public async Task TestAsyncGetReport_ConcurrentCallsNoAliasing()
     {
         var worker = new AsyncComplexWorker("concurrent-worker");
-        // Kick off several overlapping async calls; each must land on its own
-        // VWT-copied buffer. Cross-buffer aliasing would show up as two reports
-        // reading identical field values from the last-completed carrier.
+        // Kick off overlapping calls on the same receiver. Since their payload values are
+        // identical, verify that each result owns a distinct buffer as well as valid contents.
         var tasks = new Task<AsyncReport>[8];
         for (int i = 0; i < tasks.Length; i++)
         {
@@ -112,9 +104,12 @@ public class AsyncComplexTypeTests : TestBase
         }
         var reports = await WithTimeout(Task.WhenAll(tasks), DefaultAsyncTimeout);
         AssertEqual(8, reports.Length, "All concurrent reports returned");
+        var buffers = new HashSet<nint>();
         for (int i = 0; i < reports.Length; i++)
         {
             AssertNotNull(reports[i], $"Report {i} not null");
+            var buffer = ((global::Swift.Runtime.ISwiftObject)reports[i]).SwiftHandle;
+            AssertTrue(buffer != 0 && buffers.Add(buffer), $"Report {i} owns a distinct nonzero buffer");
             AssertEqual("Report for concurrent-worker", reports[i].Title.ToString(), $"Report {i} title preserved");
             AssertEqual(1234, reports[i].TokenCount, $"Report {i} tokenCount preserved");
         }
@@ -142,22 +137,15 @@ public class AsyncComplexTypeTests : TestBase
     public async Task TestAsyncGetStatus()
     {
         var worker = new AsyncComplexWorker("status-worker");
-        var status = await WithTimeout(worker.GetStatusAsync(), DefaultAsyncTimeout);
-        AssertNotNull(status, "AsyncGetStatus not null");
-        // Swift returns .completed(message: "Task finished")
-        AssertEqual(AsyncStatus.CaseTag.Completed, status.Tag, "AsyncStatus.Tag == Completed");
-        AssertTrue(status.TryGetCompleted(out var message), "TryGetCompleted should succeed");
-        AssertEqual("Task finished", message!.ToString(), "Completed message");
-        TestLogger.Info($"AsyncComplexWorker.AsyncGetStatus() = Completed(\"{message}\")");
-    }
+        var completed = await WithTimeout(worker.GetStatusAsync(), DefaultAsyncTimeout);
+        AssertNotNull(completed, "GetStatusAsync returns an enum");
+        AssertEqual(AsyncStatus.CaseTag.Completed, completed.Tag, "GetStatusAsync returns the Completed case");
+        AssertTrue(completed.TryGetCompleted(out var message), "GetStatusAsync's Completed payload is accessible");
+        AssertEqual("Task finished", message!.ToString(), "GetStatusAsync's Completed message");
 
-    public async Task TestAsyncGetPendingStatus()
-    {
-        var worker = new AsyncComplexWorker("pending-worker");
-        var status = await WithTimeout(worker.GetPendingStatusAsync(), DefaultAsyncTimeout);
-        AssertNotNull(status, "AsyncGetPendingStatus not null");
-        AssertEqual(AsyncStatus.CaseTag.Pending, status.Tag, "AsyncStatus.Tag == Pending");
-        TestLogger.Info("AsyncComplexWorker.AsyncGetPendingStatus() = Pending");
+        var pending = await WithTimeout(worker.GetPendingStatusAsync(), DefaultAsyncTimeout);
+        AssertNotNull(pending, "GetPendingStatusAsync returns an enum");
+        AssertEqual(AsyncStatus.CaseTag.Pending, pending.Tag, "GetPendingStatusAsync returns the Pending case");
     }
 
     #endregion
@@ -191,22 +179,14 @@ public class AsyncComplexTypeTests : TestBase
     public async Task TestAsyncGetOptionalResultSome()
     {
         var worker = new AsyncComplexWorker("optional-worker");
-        var result = await WithTimeout(worker.GetOptionalResultAsync(), DefaultAsyncTimeout);
-        // Swift returns AsyncResult(id: 100, message: "Optional result", success: true)
-        AssertNotNull(result, "AsyncGetOptionalResult should return Some");
-        AssertEqual(100, result!.Id, "Optional AsyncResult.Id");
-        AssertEqual("Optional result", result.Message.ToString(), "Optional AsyncResult.Message");
-        AssertEqual(true, result.Success, "Optional AsyncResult.Success");
-        TestLogger.Info($"AsyncComplexWorker.AsyncGetOptionalResult() = Some(id={result.Id})");
-    }
+        var some = await WithTimeout(worker.GetOptionalResultAsync(), DefaultAsyncTimeout);
+        AssertNotNull(some, "GetOptionalResultAsync returns Some");
+        AssertEqual(100, some!.Id, "GetOptionalResultAsync's Some result ID");
+        AssertEqual("Optional result", some.Message.ToString(), "GetOptionalResultAsync's Some result message");
+        AssertEqual(true, some.Success, "GetOptionalResultAsync's Some result success flag");
 
-    public async Task TestAsyncGetNilResult()
-    {
-        var worker = new AsyncComplexWorker("nil-worker");
-        var result = await WithTimeout(worker.GetNilResultAsync(), DefaultAsyncTimeout);
-        // Swift returns nil
-        AssertNull(result, "AsyncGetNilResult should return null");
-        TestLogger.Info("AsyncComplexWorker.AsyncGetNilResult() = null");
+        var nil = await WithTimeout(worker.GetNilResultAsync(), DefaultAsyncTimeout);
+        AssertNull(nil, "GetNilResultAsync returns null");
     }
 
     public async Task TestAsyncGetOptionalResult_RepeatedCalls_NoCarrierLeak()
@@ -316,15 +296,10 @@ public class AsyncComplexTypeTests : TestBase
 
     #endregion
 
-    #region X1: AsyncStream<Int32> (primitive element type)
-    // The real coverage for this fix is the compile-check step: generated code references
-    // SwiftAsyncStream<int> which wouldn't compile without removing the ISwiftObject constraint.
-    // The async stream ITERATION targets the wrong DllImport module (Tier 3), so only the
-    // synchronous construction below is exercised at runtime — there is no class-level [Skip].
+    #region AsyncStream<Int32> (primitive element type)
+    // Compiling the binding proves SwiftAsyncStream<int> accepts a primitive element type.
+    // This case checks synchronous construction. AsyncStreamOwnershipTests drains Counts.
 
-    // NOTE: must NOT be `async void` — the discovery invoker cannot await it, so any failure
-    // would detach and falsely pass (now enforced by SBTD001 in TestDiscoveryGenerator). There is
-    // no await here, so a plain sync method is correct.
     public void TestAsyncValueSourceCreation()
     {
         var source = new AsyncValueSource();
@@ -340,7 +315,6 @@ public class AsyncComplexTypeTests : TestBase
     // the runtime helper container at the public API boundary. Post-fix the property
     // surfaces `IAsyncEnumerable<IReadOnlyList<int>>`. This test method is compile-only
     // coverage — the assignment below fails to compile if the boundary type is wrong.
-    // Same Tier-3 caveat as TestAsyncValueSourceCreation applies for runtime iteration.
 #pragma warning disable CS0219 // assigned but never used — the assignment IS the test.
     public void TestAsyncValueSourceBatchesBoundaryType()
     {

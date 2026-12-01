@@ -41,40 +41,35 @@ public class OptionalKeyShapesTests : TestBase
         var index = TestLibFunctions.OptionalKeyMakeIntIndex(new nint?[] { 7, null, 9 });
         try
         {
-            AssertEqual(3, index.Count, "every entry comes back");
-            AssertTrue(index.TryGetValue(7, out var seven) && seven == 0, "a present key is found");
-            AssertTrue(index.TryGetValue(null, out var nil) && nil == 1, "the nil key is found");
-            AssertTrue(index.TryGetValue(9, out var nine) && nine == 2, "and the last key");
-            AssertFalse(index.ContainsKey(8), "an absent key is not");
+            AssertEqual(3, index.Count, "Swift-returned optional Int dictionary has three keys");
+            AssertTrue(index.TryGetValue(7, out var seven) && seven == 0, "Swift-returned dictionary has key 7 with value 0");
+            AssertTrue(index.TryGetValue(null, out var nil) && nil == 1, "Swift-returned dictionary has nil key with value 1");
+            AssertTrue(index.TryGetValue(9, out var nine) && nine == 2, "Swift-returned dictionary has key 9 with value 2");
+            AssertFalse(index.ContainsKey(8), "Swift-returned dictionary excludes key 8");
         }
         finally
         {
             Release(index);
         }
-    }
 
-    public void TestSwiftLooksUpOptionalIntKeysCSharpBuilt()
-    {
-        var index = new NilKeyDictionary<nint?, nint> { [3] = 30, [null] = 40 };
-        AssertEqual("3=30,nil=40", TestLibFunctions.OptionalKeyIntEntries(index), "Swift sees every key, nil included");
-        AssertEqual(30L, Long(TestLibFunctions.OptionalKeyIntLookUp(index, (nint?)3)), "Swift finds a present key");
-        AssertEqual(40L, Long(TestLibFunctions.OptionalKeyIntLookUp(index, (nint?)null)), "and the nil key");
-        AssertEqual(null, Long(TestLibFunctions.OptionalKeyIntLookUp(index, (nint?)4)), "and misses an absent one");
-    }
-
-    public void TestNestedOptionalIntKeyedDictionariesKeepTheirKeys()
-    {
         var list = TestLibFunctions.OptionalKeyMakeIntIndexList(new nint?[] { 5, null });
         try
         {
-            AssertEqual(2, list.Count, "both dictionaries come back");
-            AssertTrue(list[0].TryGetValue(5, out var five) && five == 0, "the first holds its key");
-            AssertTrue(list[1].TryGetValue(null, out var nil) && nil == 1, "the second its nil key");
+            AssertEqual(2, list.Count, "Swift returns two nested optional Int dictionaries");
+            AssertTrue(list[0].TryGetValue(5, out var five) && five == 0, "First nested dictionary contains key 5 with value 0");
+            AssertTrue(list[1].TryGetValue(null, out var nil) && nil == 1, "Second nested dictionary contains nil key with value 1");
         }
         finally
         {
             Release(list);
         }
+
+        var built = new NilKeyDictionary<nint?, nint> { [3] = 30, [null] = 40 };
+        AssertEqual("3=30,nil=40", TestLibFunctions.OptionalKeyIntEntries(built),
+            "Swift sees both keys in the managed optional Int dictionary");
+        AssertEqual(30L, Long(TestLibFunctions.OptionalKeyIntLookUp(built, (nint?)3)), "Swift looks up key 3 in the managed dictionary");
+        AssertEqual(40L, Long(TestLibFunctions.OptionalKeyIntLookUp(built, (nint?)null)), "Swift looks up the nil key in the managed dictionary");
+        AssertEqual(null, Long(TestLibFunctions.OptionalKeyIntLookUp(built, (nint?)4)), "Swift misses key 4 in the managed dictionary");
     }
 
     public void TestASetOfOptionalIntsHoldsNilOnce()
@@ -163,46 +158,40 @@ public class OptionalKeyShapesTests : TestBase
         var list = TestLibFunctions.SwiftBoxMakeOptionalIndexList(new[] { "alpha", null });
         try
         {
-            AssertEqual(2, list.Count, "both dictionaries come back");
+            AssertEqual(2, list.Count, "Swift returns two dictionaries in the list keyed by optional boxes");
             using var alpha = Box("alpha");
-            AssertTrue(list[0].TryGetValue(alpha, out var found) && found == 0, "a fresh box of a present value is found");
+            AssertTrue(list[0].TryGetValue(alpha, out var found) && found == 0, "First dictionary finds a fresh alpha box");
             using var beta = Box("beta");
-            AssertFalse(list[0].ContainsKey(beta), "a box of an absent value is not");
-            AssertTrue(list[1].TryGetValue(null, out var nil) && nil == 1, "the nil key is found");
+            AssertFalse(list[0].ContainsKey(beta), "First dictionary excludes an absent beta box");
+            AssertTrue(list[1].TryGetValue(null, out var nil) && nil == 1, "Second dictionary has the nil box key");
         }
         finally
         {
             Release(list);
         }
-    }
 
-    public void TestDictionaryValuedOptionalBoxDictionariesFindFreshEqualBoxes()
-    {
         var groups = TestLibFunctions.SwiftBoxMakeOptionalIndexGroups(new[] { "alpha", null, "beta" });
         try
         {
             var all = groups["all"];
-            AssertEqual(3, all.Count, "every entry comes back");
+            AssertEqual(3, all.Count, "Dictionary-valued group all has three optional box keys");
             using var beta = Box("beta");
-            AssertTrue(all.TryGetValue(beta, out var found) && found == 2, "a fresh box of a present value is found");
-            AssertTrue(all.TryGetValue(null, out var nil) && nil == 1, "and the nil key");
+            AssertTrue(all.TryGetValue(beta, out var found) && found == 2, "Group all finds a fresh beta box with value 2");
+            AssertTrue(all.TryGetValue(null, out var nil) && nil == 1, "Group all finds its nil box key with value 1");
         }
         finally
         {
             Release(groups);
         }
-    }
 
-    public void TestNestedOptionalBoxSetsFindFreshEqualBoxes()
-    {
         var sets = TestLibFunctions.SwiftBoxMakeOptionalSetList(new[] { "alpha", null });
         try
         {
             using var alpha = Box("alpha");
-            AssertTrue(sets[0].Contains(alpha), "a fresh box of a present value is an element");
-            AssertTrue(sets[0].Contains(null), "and so is nil");
+            AssertTrue(sets[0].Contains(alpha), "Nested optional box set finds a fresh alpha box");
+            AssertTrue(sets[0].Contains(null), "Nested optional box set includes nil");
             using var gamma = Box("gamma");
-            AssertFalse(sets[0].Contains(gamma), "a box of an absent value is not");
+            AssertFalse(sets[0].Contains(gamma), "Nested optional box set excludes an absent gamma box");
         }
         finally
         {
@@ -313,10 +302,20 @@ public class OptionalKeyShapesTests : TestBase
     public void TestCSharpReadsTheNilKeyOfABridgedDictionarySwiftReturned()
     {
         var index = TestLibFunctions.SwiftUUIDMakeOptionalURLIndex(new[] { First, null });
-        AssertEqual(2, index.Count, "every entry comes back");
-        AssertTrue(index.TryGetValue(null, out var nil) && nil.AbsoluteString == Url(1), "the nil key reads back as null");
+        AssertEqual(2, index.Count, "Swift returns two bridged dictionary entries");
+        AssertTrue(index.TryGetValue(null, out var nil) && nil.AbsoluteString == Url(1),
+            "Swift-returned bridged dictionary finds the nil key");
         AssertTrue(index.TryGetValue(new Foundation.NSUuid(First), out var first) && first.AbsoluteString == Url(0),
-            "beside a fresh, equal UUID");
+            "Swift-returned bridged dictionary finds a fresh UUID key");
+
+        AssertTrue(TestLibFunctions.SwiftUUIDMakeOptionalURLIndexOrNil(null) is null,
+            "Swift returns null when the optional dictionary is nil");
+        var optionalIndex = TestLibFunctions.SwiftUUIDMakeOptionalURLIndexOrNil(new[] { null, Second });
+        AssertTrue(optionalIndex is not null, "Swift returns a dictionary for Some");
+        AssertTrue(optionalIndex!.TryGetValue(null, out var optionalNil) && optionalNil.AbsoluteString == Url(0),
+            "Some bridged dictionary finds the nil key");
+        AssertTrue(optionalIndex.TryGetValue(new Foundation.NSUuid(Second), out var second) && second.AbsoluteString == Url(1),
+            "Some bridged dictionary finds a fresh UUID key");
     }
 
     public void TestSwiftSeesTheNilKeyOfABridgedDictionaryCSharpBuilt()
@@ -326,15 +325,6 @@ public class OptionalKeyShapesTests : TestBase
         AssertEqual(Url(1), TestLibFunctions.SwiftUUIDOptionalURLLookUp(index, null), "Swift finds the nil key");
         AssertEqual(Url(0), TestLibFunctions.SwiftUUIDOptionalURLLookUp(index, First), "and the UUID key");
         AssertEqual(null, TestLibFunctions.SwiftUUIDOptionalURLLookUp(index, Second), "and misses an absent one");
-    }
-
-    public void TestAnOptionalBridgedDictionaryKeepsTheNilKey()
-    {
-        AssertTrue(TestLibFunctions.SwiftUUIDMakeOptionalURLIndexOrNil(null) is null, "a nil dictionary reads back as null");
-        var index = TestLibFunctions.SwiftUUIDMakeOptionalURLIndexOrNil(new[] { null, Second });
-        AssertTrue(index is not null, "a dictionary reads back");
-        AssertTrue(index!.TryGetValue(null, out var nil) && nil.AbsoluteString == Url(0), "with its nil key");
-        AssertTrue(index.TryGetValue(new Foundation.NSUuid(Second), out var second) && second.AbsoluteString == Url(1), "and its UUID key");
     }
 
     sealed class UrlSource : ISwiftUUIDURLSource
@@ -350,17 +340,23 @@ public class OptionalKeyShapesTests : TestBase
 
     public void TestAConformerReadsTheNilKeyOfABridgedDictionarySwiftHandsIt()
     {
-        var source = new UrlSource();
-        AssertEqual($"2:{Url(1)}", TestLibFunctions.SwiftUUIDAskURLSource(source, new[] { First, null }, null), "the conformer finds the nil key");
-        AssertEqual($"2:{Url(0)}", TestLibFunctions.SwiftUUIDAskURLSource(source, new[] { First, null }, First), "and a fresh, equal UUID");
-        AssertEqual("2:missing", TestLibFunctions.SwiftUUIDAskURLSource(source, new[] { First, null }, Second), "and misses an absent one");
-    }
+        {
+            var source = new UrlSource();
+            AssertEqual($"2:{Url(1)}", TestLibFunctions.SwiftUUIDAskURLSource(source, new[] { First, null }, null),
+                "C# conformer finds the nil key in the dictionary Swift supplies");
+            AssertEqual($"2:{Url(0)}", TestLibFunctions.SwiftUUIDAskURLSource(source, new[] { First, null }, First),
+                "C# conformer finds a fresh UUID key in the dictionary Swift supplies");
+            AssertEqual("2:missing", TestLibFunctions.SwiftUUIDAskURLSource(source, new[] { First, null }, Second),
+                "C# conformer misses an absent UUID key in the dictionary Swift supplies");
+        }
 
-    public void TestAConformerReturnsTheNilKeyOfABridgedDictionary()
-    {
-        var source = new UrlSource();
-        AssertEqual(Url(1), TestLibFunctions.SwiftUUIDURLFromSource(source, null), "Swift finds the nil key of the dictionary a conformer returned");
-        AssertEqual(Url(0), TestLibFunctions.SwiftUUIDURLFromSource(source, First), "and its UUID key");
+        {
+            var source = new UrlSource();
+            AssertEqual(Url(1), TestLibFunctions.SwiftUUIDURLFromSource(source, null),
+                "Swift finds the nil key in the dictionary the C# conformer returns");
+            AssertEqual(Url(0), TestLibFunctions.SwiftUUIDURLFromSource(source, First),
+                "Swift finds the UUID key in the dictionary the C# conformer returns");
+        }
     }
 
     /// <summary>

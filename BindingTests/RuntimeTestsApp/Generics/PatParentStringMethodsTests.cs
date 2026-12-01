@@ -37,43 +37,26 @@ public class PatParentStringMethodsTests : TestBase
 {
     public PatParentStringMethodsTests(TestResults results) : base(results) { }
 
-    public void TestTaggedBagStringTagger_DefaultLengthIsZero()
-    {
-        using var bag = Functions.MakeTaggedBagStringTagger();
-        AssertEqual(0, bag.Length(), "Default lastTagLength is 0");
-    }
-
     public void TestTaggedBagStringTagger_TagWithStringParamRoundTrips()
     {
-        // The minimum-viable Utf8Slice CSM admission case: a parent-only
-        // mutating method taking a single Swift.String parameter, with a
-        // primitive read-back witness on the same instance. Before the
-        // admission lift this method never reached the per-conformer
-        // extension emission path; after the lift it dispatches through
-        // TaggedBagStringTaggerCsmExtensions with an SBW_Utf8Slice arg.
+        // Tag uses Utf8Slice alone. TagWithBonus crosses the same bridge with an additional Int32
+        // and returns the computed length while also mutating self.
         using var bag = Functions.MakeTaggedBagStringTagger();
-        bag.Tag(new SwiftString("hello"));
-        AssertEqual(5, bag.Length(), "Length after Tag(\"hello\") is 5");
-        bag.Tag(new SwiftString("hi"));
-        AssertEqual(2, bag.Length(), "Length after Tag(\"hi\") is 2");
-    }
+        AssertEqual(0, bag.Length(), "StringTagger default length");
 
-    public void TestTaggedBagStringTagger_MixedUtf8SliceAndPrimitiveParams()
-    {
-        // The mixed-category case: TagWithBonus takes a String (Utf8Slice)
-        // AND an Int32 (Primitive) and returns Int32. Exercises that the
-        // admission allowlist accepts BOTH categories in a single method
-        // signature — not just Utf8Slice in isolation. Witnesses both the
-        // returned Int32 (recomputed length + bonus) AND the mutated self
-        // via Length() on the same instance.
-        using var bag = Functions.MakeTaggedBagStringTagger();
-        var first = bag.TagWithBonus(new SwiftString("abc"), 10);
-        AssertEqual(13, first, "TagWithBonus(\"abc\", 10) returns 13");
-        AssertEqual(13, bag.Length(), "Length after TagWithBonus is 13");
+        using var hello = new SwiftString("hello");
+        bag.Tag(hello);
+        AssertEqual(5, bag.Length(), "StringTagger length after Tag(hello)");
+        using var hi = new SwiftString("hi");
+        bag.Tag(hi);
+        AssertEqual(2, bag.Length(), "StringTagger length after Tag(hi)");
 
-        var second = bag.TagWithBonus(new SwiftString("hello world"), 1);
-        AssertEqual(12, second, "TagWithBonus(\"hello world\", 1) returns 12");
-        AssertEqual(12, bag.Length(), "Length after second TagWithBonus is 12");
+        using var abc = new SwiftString("abc");
+        AssertEqual(13, bag.TagWithBonus(abc, 10), "StringTagger TagWithBonus(abc, 10) result");
+        AssertEqual(13, bag.Length(), "StringTagger length after TagWithBonus(abc, 10)");
+        using var helloWorld = new SwiftString("hello world");
+        AssertEqual(12, bag.TagWithBonus(helloWorld, 1), "StringTagger TagWithBonus(hello world, 1) result");
+        AssertEqual(12, bag.Length(), "StringTagger length after TagWithBonus(hello world, 1)");
     }
 
     public void TestTaggedBagIntTagger_SecondConformerAdmitsUtf8SliceIndependently()
@@ -108,24 +91,19 @@ public class PatParentStringMethodsTests : TestBase
 
     public async Task TestTaggedBagStringTagger_MeasureAsyncWithUtf8SlicePassthrough()
     {
-        // Async sibling of the Utf8Slice admission case: the async
-        // method-generic bridge's IsCsmAsyncEligibleForGenericParent shares
-        // the same admission allowlist via IsAbiCategoryPassable. The String
-        // argument must reach the per-conformer async @_cdecl wrapper and
-        // the awaited Int32 result must round-trip the byte length.
-        using var bag = Functions.MakeTaggedBagStringTagger();
-        var len = await WithTimeout(bag.MeasureAsync(new SwiftString("async-utf8")), DefaultAsyncTimeout);
-        AssertEqual((nint)10, (nint)len, "MeasureAsync(\"async-utf8\") returns 10");
-    }
+        // Exercise the shared Utf8Slice admission rule for both per-conformer async wrappers.
+        {
+            using var stringBag = Functions.MakeTaggedBagStringTagger();
+            using var ascii = new SwiftString("async-utf8");
+            var stringLength = await WithTimeout(stringBag.MeasureAsync(ascii), DefaultAsyncTimeout);
+            AssertEqual((nint)10, (nint)stringLength, "StringTagger MeasureAsync(async-utf8)");
+        }
 
-    public async Task TestTaggedBagIntTagger_MeasureAsyncOnSecondConformer()
-    {
-        // Async cross-conformer admission: the second conformer's async
-        // extension must emit independently with the same Utf8Slice arg
-        // handling. Confirms the async admission predicate is conformer-
-        // agnostic on the param ABI category.
-        using var bag = Functions.MakeTaggedBagIntTagger();
-        var len = await WithTimeout(bag.MeasureAsync(new SwiftString("hi")), DefaultAsyncTimeout);
-        AssertEqual((nint)2, (nint)len, "IntTagger MeasureAsync(\"hi\") returns 2");
+        {
+            using var intBag = Functions.MakeTaggedBagIntTagger();
+            using var hi = new SwiftString("hi");
+            var intLength = await WithTimeout(intBag.MeasureAsync(hi), DefaultAsyncTimeout);
+            AssertEqual((nint)2, (nint)intLength, "IntTagger MeasureAsync(hi)");
+        }
     }
 }

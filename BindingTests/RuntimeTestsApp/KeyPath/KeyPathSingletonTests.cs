@@ -45,182 +45,11 @@ public class KeyPathSingletonTests : TestBase
 {
     public KeyPathSingletonTests(TestResults results) : base(results) { }
 
-    // ---------------------------------------------------------------------------------------
-    // Container existence
-    // ---------------------------------------------------------------------------------------
-
-    public void TestMockBookContainer_TitleSingleton_NonNull()
-    {
-        var kp = MockBookSession4LibraryFilterKeyPaths.Title;
-        AssertNotNull(kp, "Title singleton resolves to non-null KeyPath");
-        AssertFalse(kp.IsInvalid, "Title singleton handle is valid");
-    }
-
-    public void TestMockBookContainer_YearSingleton_NonNull()
-    {
-        var kp = MockBookSession4LibraryFilterKeyPaths.Year;
-        AssertNotNull(kp, "Year singleton resolves to non-null KeyPath");
-        AssertFalse(kp.IsInvalid, "Year singleton handle is valid");
-    }
-
-    public void TestMockBookContainer_IsFictionSingleton_NonNull()
-    {
-        var kp = MockBookSession4LibraryFilterKeyPaths.IsFiction;
-        AssertNotNull(kp, "IsFiction singleton resolves to non-null KeyPath");
-        AssertFalse(kp.IsInvalid, "IsFiction singleton handle is valid");
-    }
-
-    public void TestMockMovieContainer_RuntimeMinutesSingleton_NonNull()
-    {
-        var kp = MockMovieSession4LibraryFilterKeyPaths.RuntimeMinutes;
-        AssertNotNull(kp, "RuntimeMinutes singleton resolves to non-null KeyPath");
-        AssertFalse(kp.IsInvalid, "RuntimeMinutes singleton handle is valid");
-    }
-
-    // ---------------------------------------------------------------------------------------
-    // Writable flavor: var properties surface as WritableKeyPath
-    // ---------------------------------------------------------------------------------------
-
-    public void TestTitleSingleton_IsWritableKeyPath()
-    {
-        var kp = MockBookSession4LibraryFilterKeyPaths.Title;
-        AssertTrue(
-            kp is global::Swift.WritableKeyPath<MockBookSession4.LibraryFilter, string>,
-            "var property surfaces as WritableKeyPath");
-        AssertTrue(
-            kp is global::Swift.KeyPath<MockBookSession4.LibraryFilter, string>,
-            "WritableKeyPath is-a KeyPath (inheritance chain)");
-        AssertTrue(
-            kp is global::Swift.PartialKeyPath<MockBookSession4.LibraryFilter>,
-            "WritableKeyPath is-a PartialKeyPath");
-        AssertTrue(kp is global::Swift.AnyKeyPath, "And is-a AnyKeyPath");
-    }
-
-    // ---------------------------------------------------------------------------------------
-    // Lazy initialisation + caching
-    // ---------------------------------------------------------------------------------------
-
-    public void TestSingleton_RepeatedAccess_ReturnsSameInstance()
-    {
-        // Lazy<T>.Value contract: same instance returned on every access. This is
-        // not the value-equality test (which compares AnyKeyPath.==); it's the
-        // C#-side caching contract. Pointer identity is allowed and expected here
-        // because the singleton lives as a static field.
-        var a = MockBookSession4LibraryFilterKeyPaths.Title;
-        var b = MockBookSession4LibraryFilterKeyPaths.Title;
-        AssertTrue(ReferenceEquals(a, b),
-            "Lazy<T>-backed singleton returns the same reference on repeated access");
-    }
-
-    public void TestSingleton_ValueEqualsItself()
-    {
-        // AnyKeyPath.==-driven value equality.
-        var kp = MockBookSession4LibraryFilterKeyPaths.Title;
-        AssertTrue(kp.Equals(kp), "Singleton value-equals itself");
-        AssertEqual(kp.GetHashCode(), kp.GetHashCode(),
-            "Hash is stable across repeated calls");
-    }
-
-    // ---------------------------------------------------------------------------------------
-    // Two-conformer separation: same Swift property name, different Roots
-    // ---------------------------------------------------------------------------------------
-
-    public void TestMockBookTitle_AndMockMovieTitle_AreSeparate()
-    {
-        var bookTitle = MockBookSession4LibraryFilterKeyPaths.Title;
-        var movieTitle = MockMovieSession4LibraryFilterKeyPaths.Title;
-
-        // Static type: same Value (Swift String → C# `string` via idiomatic
-        // projection) but different Root, so they're not assignable to each other.
-        AssertTrue(
-            bookTitle is global::Swift.KeyPath<MockBookSession4.LibraryFilter, string>,
-            "Book.Title Root is MockBookSession4.LibraryFilter");
-        AssertTrue(
-            movieTitle is global::Swift.KeyPath<MockMovieSession4.LibraryFilter, string>,
-            "Movie.Title Root is MockMovieSession4.LibraryFilter");
-
-        // Dynamic check: as AnyKeyPath, both share the runtime base type. The
-        // KeyPath equality dispatches to AnyKeyPath.==, which compares path
-        // content; different Roots produce different paths.
-        global::Swift.AnyKeyPath bookErased = bookTitle;
-        global::Swift.AnyKeyPath movieErased = movieTitle;
-        AssertFalse(bookErased.Equals(movieErased),
-            "Different conformers' same-named KeyPaths are value-distinct");
-    }
-
-    // ---------------------------------------------------------------------------------------
-    // Round-trip through a Swift consumer (IN path proves end-to-end marshalling)
-    // ---------------------------------------------------------------------------------------
-
-    public void TestSingleton_ReadTitle_RoundTripsThroughSwiftConsumer()
-    {
-        using var filter = new MockBookSession4.LibraryFilter("Pride and Prejudice", 1813, true);
-        var kp = MockBookSession4LibraryFilterKeyPaths.Title;
-        // Idiomatic-string projection: the consumer's Swift `String` return surfaces
-        // as a plain C# `string` here, owned by the runtime — no `using` needed.
-        var read = MockBookSession4Consumer.ReadTitle(filter, kp);
-        AssertEqual("Pride and Prejudice", read,
-            "Swift consumer reads through C#-originated singleton correctly");
-    }
-
-    public void TestSingleton_ReadYear_RoundTripsThroughSwiftConsumer()
-    {
-        using var filter = new MockBookSession4.LibraryFilter("Title", 1949, false);
-        var kp = MockBookSession4LibraryFilterKeyPaths.Year;
-        var read = MockBookSession4Consumer.ReadYear(filter, kp);
-        AssertEqual<nint>(1949, read, "Swift Int property reads through singleton");
-    }
-
-    public void TestSingleton_ReadIsFiction_RoundTripsThroughSwiftConsumer()
-    {
-        using var filter = new MockBookSession4.LibraryFilter("Title", 1937, true);
-        var kp = MockBookSession4LibraryFilterKeyPaths.IsFiction;
-        var read = MockBookSession4Consumer.ReadIsFiction(filter, kp);
-        AssertTrue(read, "Swift Bool property reads through singleton");
-    }
-
-    public void TestMovieSingleton_ReadTitle_RoundTripsThroughSwiftConsumer()
-    {
-        using var filter = new MockMovieSession4.LibraryFilter("Casablanca", 102);
-        var kp = MockMovieSession4LibraryFilterKeyPaths.Title;
-        var read = MockMovieSession4Consumer.ReadTitle(filter, kp);
-        AssertEqual("Casablanca", read,
-            "Second conformer's singleton reads through its own consumer correctly");
-    }
-
-    public void TestMovieSingleton_ReadRuntimeMinutes_RoundTripsThroughSwiftConsumer()
-    {
-        using var filter = new MockMovieSession4.LibraryFilter("Casablanca", 102);
-        var kp = MockMovieSession4LibraryFilterKeyPaths.RuntimeMinutes;
-        var read = MockMovieSession4Consumer.ReadRuntimeMinutes(filter, kp);
-        AssertEqual<nint>(102, read, "Movie Int property reads through singleton");
-    }
-
-    // ---------------------------------------------------------------------------------------
-    // Value-equality through a Swift consumer
-    // ---------------------------------------------------------------------------------------
-
-    public void TestSingleton_SwiftSidedEquality_OnSamePath()
-    {
-        // SamePath calls AnyKeyPath.== on the Swift side from two C#-originated
-        // singleton handles (in this case, the same singleton). Identity-equal
-        // handles must also produce true under value equality.
-        var kp = MockBookSession4LibraryFilterKeyPaths.Title;
-        AssertTrue(MockBookSession4Consumer.SamePath(kp, kp),
-            "AnyKeyPath.== on identical singleton returns true");
-    }
-
-    // ---------------------------------------------------------------------------------------
-    // Concurrent first-access — Lazy<T> default mode is ExecutionAndPublication
-    // ---------------------------------------------------------------------------------------
-
     public void TestSingleton_ConcurrentFirstAccess_NoCrash()
     {
-        // Risk C from the design doc: multiple threads racing the first access.
-        // Lazy<T> with default ExecutionAndPublication mode serialises construction,
-        // so all threads should observe the same singleton instance.
+        // Run before other methods in this class access Title so the workers race its initialization.
         const int threadCount = 8;
-        var barrier = new System.Threading.Barrier(threadCount);
+        using var barrier = new System.Threading.Barrier(threadCount);
         var results = new global::Swift.WritableKeyPath<MockBookSession4.LibraryFilter, string>?[threadCount];
         var threads = new System.Threading.Thread[threadCount];
         for (int i = 0; i < threadCount; i++)
@@ -240,5 +69,57 @@ public class KeyPathSingletonTests : TestBase
         for (int i = 1; i < threadCount; i++)
             AssertTrue(ReferenceEquals(results[0], results[i]),
                 $"Thread {i}: same singleton instance as thread 0 (Lazy<T> publishing)");
+    }
+
+    public void TestSingleton_ReadTitle_RoundTripsThroughSwiftConsumer()
+    {
+        using var filter = new MockBookSession4.LibraryFilter("Pride and Prejudice", 1813, true);
+        var title = MockBookSession4LibraryFilterKeyPaths.Title;
+        AssertNotNull(title, "Book.Title: singleton");
+        AssertFalse(title.IsInvalid, "Book.Title: valid handle");
+        AssertTrue(title is global::Swift.WritableKeyPath<MockBookSession4.LibraryFilter, string>,
+            "Book.Title: mutable property exposes a WritableKeyPath");
+        AssertTrue(title is global::Swift.KeyPath<MockBookSession4.LibraryFilter, string>, "Book.Title: typed path");
+        AssertTrue(title is global::Swift.PartialKeyPath<MockBookSession4.LibraryFilter>, "Book.Title: partial path");
+        AssertTrue(title is global::Swift.AnyKeyPath, "Book.Title: erased path");
+        AssertEqual("Pride and Prejudice", MockBookSession4Consumer.ReadTitle(filter, title), "Book.Title: Swift read");
+
+        var year = MockBookSession4LibraryFilterKeyPaths.Year;
+        AssertNotNull(year, "Book.Year: singleton");
+        AssertFalse(year.IsInvalid, "Book.Year: valid handle");
+        AssertEqual<nint>(1813, MockBookSession4Consumer.ReadYear(filter, year), "Book.Year: Swift Int read");
+
+        var fiction = MockBookSession4LibraryFilterKeyPaths.IsFiction;
+        AssertNotNull(fiction, "Book.IsFiction: singleton");
+        AssertFalse(fiction.IsInvalid, "Book.IsFiction: valid handle");
+        AssertTrue(MockBookSession4Consumer.ReadIsFiction(filter, fiction), "Book.IsFiction: Swift Bool read");
+    }
+
+    public void TestMovieSingleton_ReadTitle_RoundTripsThroughSwiftConsumer()
+    {
+        using var filter = new MockMovieSession4.LibraryFilter("Casablanca", 102);
+        var title = MockMovieSession4LibraryFilterKeyPaths.Title;
+        AssertTrue(title is global::Swift.KeyPath<MockMovieSession4.LibraryFilter, string>, "Movie.Title: typed path");
+        AssertEqual("Casablanca", MockMovieSession4Consumer.ReadTitle(filter, title), "Movie.Title: Swift read");
+
+        var runtime = MockMovieSession4LibraryFilterKeyPaths.RuntimeMinutes;
+        AssertNotNull(runtime, "Movie.RuntimeMinutes: singleton");
+        AssertFalse(runtime.IsInvalid, "Movie.RuntimeMinutes: valid handle");
+        AssertEqual<nint>(102, MockMovieSession4Consumer.ReadRuntimeMinutes(filter, runtime), "Movie.RuntimeMinutes: Swift Int read");
+    }
+
+    public void TestSingleton_SwiftSidedEquality_OnSamePath()
+    {
+        var book = MockBookSession4LibraryFilterKeyPaths.Title;
+        var repeatedBook = MockBookSession4LibraryFilterKeyPaths.Title;
+        var movie = MockMovieSession4LibraryFilterKeyPaths.Title;
+        AssertTrue(ReferenceEquals(book, repeatedBook), "Book.Title: repeat returns the cached wrapper");
+        AssertTrue(book.Equals(repeatedBook), "Book.Title: repeated path compares equal");
+        AssertEqual(book.GetHashCode(), repeatedBook.GetHashCode(), "Book.Title: hash is stable across accesses");
+        AssertTrue(MockBookSession4Consumer.SamePath(book, repeatedBook), "Book.Title: Swift compares the repeated path equal");
+
+        global::Swift.AnyKeyPath bookPath = book;
+        global::Swift.AnyKeyPath moviePath = movie;
+        AssertFalse(bookPath.Equals(moviePath), "Book.Title and Movie.Title: different roots compare unequal");
     }
 }

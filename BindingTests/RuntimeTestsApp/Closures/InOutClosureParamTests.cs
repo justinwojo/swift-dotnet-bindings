@@ -28,16 +28,9 @@ public class InOutClosureParamTests : TestBase
             observed = slot.Value;
             slot.Value = slot.Value + 5;
         });
-        AssertEqual(7, observed, "Block observes the value Swift seeded");
-        AssertEqual(12, result, "Swift observes the value the block left in the slot");
-    }
-
-    /// <summary>A block that never assigns must leave the seeded value untouched.</summary>
-    public void TestScalarInOutWithoutAssignmentPreservesSeed()
-    {
-        var carriers = new InOutClosureCarriers();
-        var result = carriers.AdjustCount(_ => { });
-        AssertEqual(7, result, "An untouched slot writes the seeded value back unchanged");
+        AssertEqual(7, observed, "AdjustCount with assignment: callback observes the Swift seed");
+        AssertEqual(12, result, "AdjustCount with assignment: Swift observes the replacement");
+        AssertEqual(7, carriers.AdjustCount(_ => { }), "AdjustCount without assignment: preserves the Swift seed");
     }
 
     /// <summary>Frozen-struct carrier — the whole value is replaced through the slot.</summary>
@@ -108,15 +101,12 @@ public class InOutClosureParamTests : TestBase
             observed = slot.Value;
             slot.Value = BuilderStage.Settled;
         });
-        AssertEqual(BuilderStage.Running, observed, "Block observes the case Swift seeded");
-        AssertEqual(4300, result, "Swift observes the case the block left in the slot, by raw value");
+        AssertEqual(BuilderStage.Running, observed, "AdvanceStage with assignment: Swift seeded Running");
+        AssertEqual(4300, result, "AdvanceStage with assignment: Swift sees the new raw value");
+        AssertEqual(4200, carriers.AdvanceStage(_ => { }), "AdvanceStage without assignment: Swift preserves the raw value");
     }
 
-    /// <summary>
-    /// Tag-only sibling: no raw value exists, so the case tag IS the representation and the cell
-    /// carries a widened copy of it. The Swift host reports a number its own switch derives, which
-    /// is independent of both the tag and any raw value.
-    /// </summary>
+    /// <summary>Without a raw value, the slot carries the widened Swift case tag.</summary>
     public void TestTagOnlyEnumInOutMutationReachesSwift()
     {
         var carriers = new InOutClosureCarriers();
@@ -126,18 +116,9 @@ public class InOutClosureParamTests : TestBase
             observed = slot.Value;
             slot.Value = BuilderPhase.End;
         });
-        AssertEqual(BuilderPhase.Middle, observed, "Block observes the case Swift seeded");
-        AssertEqual(30, result, "Swift observes the case the block left in the slot");
-    }
-
-    /// <summary>An enum slot the block never assigns must leave the seeded case untouched.</summary>
-    public void TestEnumInOutWithoutAssignmentPreservesSeed()
-    {
-        var carriers = new InOutClosureCarriers();
-        AssertEqual(4200, carriers.AdvanceStage(_ => { }),
-            "An untouched raw-valued enum slot writes the seeded case back unchanged");
-        AssertEqual(20, carriers.AdvancePhase(_ => { }),
-            "An untouched tag-only enum slot writes the seeded case back unchanged");
+        AssertEqual(BuilderPhase.Middle, observed, "AdvancePhase with assignment: Swift seeded Middle");
+        AssertEqual(30, result, "AdvancePhase with assignment: Swift sees the new tag");
+        AssertEqual(20, carriers.AdvancePhase(_ => { }), "AdvancePhase without assignment: Swift preserves the tag");
     }
 
     /// <summary>Two slots plus a by-value sibling in one signature stay distinct.</summary>
@@ -204,24 +185,17 @@ public class InOutClosureParamTests : TestBase
     public void TestDictionaryInOutBuilderSeedIsObservable()
     {
         var seeded = OptionsBuilderHost.ShowMapOptions();
-        AssertEqual(1, seeded.Count, "Default-argument overload returns the seeded bag");
-        AssertTrue(seeded.ContainsKey("mode"), "Seeded bag carries its key");
-    }
+        AssertEqual(1, seeded.Count, "ShowMapOptions with omitted callback: seeded dictionary count");
+        AssertTrue(seeded.ContainsKey("mode"), "ShowMapOptions with omitted callback: seeded key");
 
-    /// <summary>
-    /// Removing through the slot is visible to Swift — the discriminator between a real
-    /// write-back and a by-value bridge that returns the seed regardless.
-    /// </summary>
-    public void TestDictionaryInOutMutationReachesSwift()
-    {
         var observedCount = -1;
         var result = OptionsBuilderHost.FocusOptions(slot =>
         {
             observedCount = slot.Value.Count;
             slot.Value.RemoveAll();
         });
-        AssertEqual(1, observedCount, "Block observes the bag Swift seeded");
-        AssertEqual(0, result.Count, "Swift observes the emptied bag");
+        AssertEqual(1, observedCount, "FocusOptions with callback: callback observes the Swift seed");
+        AssertEqual(0, result.Count, "FocusOptions with callback: Swift observes the emptied dictionary");
     }
 
     /// <summary>A read-only sibling parameter rides alongside the slot unchanged.</summary>

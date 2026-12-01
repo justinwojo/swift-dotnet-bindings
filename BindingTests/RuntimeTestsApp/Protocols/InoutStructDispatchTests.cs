@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 using RuntimeTestsApp.Infrastructure;
+using Swift.Runtime;
 using SwiftBindingsTestLib;
 using SwiftBindingsTestLib.SwiftInterop;
 
@@ -177,7 +178,8 @@ public class InoutStructDispatchTests : TestBase
         AssertEqual((nint)30, doubled, "return value alongside the inout mutation");
 
         nint failing = 10;
-        AssertThrows<Exception>(() => counter.Bump(ref failing, (nint)5, true), "Swift error surfaced");
+        AssertThrows<SwiftException<InOutCounterFailure>>(() => counter.Bump(ref failing, (nint)5, true),
+            "Bump(failing: true) surfaces InOutCounterFailure");
         AssertEqual((nint)15, failing, "inout mutated before the throw");
 
         var name = "swift";
@@ -185,7 +187,8 @@ public class InoutStructDispatchTests : TestBase
         AssertEqual("SWIFT", name, "inout String mutated on the returning path");
 
         var failingName = "dotnet";
-        AssertThrows<Exception>(() => counter.Rename(ref failingName, true), "Swift error surfaced");
+        AssertThrows<SwiftException<InOutCounterFailure>>(() => counter.Rename(ref failingName, true),
+            "Rename(failing: true) surfaces InOutCounterFailure");
         AssertEqual("DOTNET", failingName, "inout String mutated before the throw");
     }
 

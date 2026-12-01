@@ -18,49 +18,33 @@ public class ClosureEdgeCaseTests : TestBase
 
     #region Completion Handler Callbacks
 
-    public void TestCompletionServiceFetchData()
+    public void TestCompletionServiceCallbacksDeliverTheirResults()
     {
-        var service = new CompletionService();
+        using var service = new CompletionService();
         var called = false;
-        service.FetchData(() => { called = true; });
-        AssertTrue(called, "FetchData completion handler called");
-        TestLogger.Info("CompletionService.FetchData callback passed");
+        service.FetchData(() => called = true);
+        AssertTrue(called, "FetchData: completion handler ran");
+
+        var value = 0;
+        service.FetchValue(v => value = v);
+        AssertEqual(42, value, "FetchValue: completion value");
+
+        var flaggedValue = 0;
+        var flag = false;
+        service.FetchWithFlag((v, f) => { flaggedValue = v; flag = f; });
+        AssertEqual(100, flaggedValue, "FetchWithFlag: completion value");
+        AssertTrue(flag, "FetchWithFlag: completion flag");
     }
 
-    public void TestCompletionServiceFetchValue()
-    {
-        var service = new CompletionService();
-        var capturedValue = 0;
-        service.FetchValue(v => { capturedValue = v; });
-        AssertEqual(42, capturedValue, "FetchValue completion returns 42");
-        TestLogger.Info($"CompletionService.FetchValue callback = {capturedValue}");
-    }
-
-    public void TestCompletionServiceFetchWithFlag()
-    {
-        var service = new CompletionService();
-        var capturedValue = 0;
-        var capturedFlag = false;
-        service.FetchWithFlag((v, f) => { capturedValue = v; capturedFlag = f; });
-        AssertEqual(100, capturedValue, "FetchWithFlag value = 100");
-        AssertTrue(capturedFlag, "FetchWithFlag flag = true");
-        TestLogger.Info($"CompletionService.FetchWithFlag = ({capturedValue}, {capturedFlag})");
-    }
-
-    public void TestPerformActionCallback()
+    public void TestPerformActionAndComputeValueCallbacks()
     {
         var called = false;
-        TestLibFunctions.PerformAction(() => { called = true; });
-        AssertTrue(called, "PerformAction completion handler called");
-        TestLogger.Info("PerformAction callback passed");
-    }
+        TestLibFunctions.PerformAction(() => called = true);
+        AssertTrue(called, "PerformAction: completion handler ran");
 
-    public void TestComputeValueCallback()
-    {
-        var capturedValue = 0;
-        TestLibFunctions.ComputeValue(v => { capturedValue = v; });
-        AssertEqual(99, capturedValue, "ComputeValue completion returns 99");
-        TestLogger.Info($"ComputeValue callback = {capturedValue}");
+        var value = 0;
+        TestLibFunctions.ComputeValue(v => value = v);
+        AssertEqual(99, value, "ComputeValue: completion value");
     }
 
     #endregion
@@ -69,32 +53,17 @@ public class ClosureEdgeCaseTests : TestBase
 
     public async Task TestFetchDataAsync()
     {
-        var service = new CompletionService();
+        using var service = new CompletionService();
         await WithTimeout(service.FetchDataAsync(), DefaultAsyncTimeout);
-        TestLogger.Info("CompletionService.FetchDataAsync completed");
-    }
-
-    public async Task TestFetchValueAsync()
-    {
-        var service = new CompletionService();
-        var result = await WithTimeout(service.FetchValueAsync(), DefaultAsyncTimeout);
-        AssertEqual(42, result, "FetchValueAsync returns 42");
-        TestLogger.Info($"CompletionService.FetchValueAsync = {result}");
+        AssertEqual(42, await WithTimeout(service.FetchValueAsync(), DefaultAsyncTimeout),
+            "FetchValueAsync: completion value");
     }
 
     public async Task TestPerformActionAsync()
     {
-        // The Task-returning overload of a free function is static on the holder class, like the
-        // completion-handler primary it wraps.
         await WithTimeout(TestLibFunctions.PerformActionAsync(), DefaultAsyncTimeout);
-        TestLogger.Info("PerformActionAsync completed");
-    }
-
-    public async Task TestComputeValueAsync()
-    {
-        var result = await WithTimeout(TestLibFunctions.ComputeValueAsync(), DefaultAsyncTimeout);
-        AssertEqual(99, result, "ComputeValueAsync returns 99");
-        TestLogger.Info($"ComputeValueAsync = {result}");
+        AssertEqual(99, await WithTimeout(TestLibFunctions.ComputeValueAsync(), DefaultAsyncTimeout),
+            "ComputeValueAsync: completion value");
     }
 
     // Existential-param + completion handler: a method whose non-closure params include an
@@ -121,28 +90,18 @@ public class ClosureEdgeCaseTests : TestBase
 
     public void TestClosureReturningFrozenPoint()
     {
-        // () -> FrozenPoint — frozen struct returned directly by value
-        var result = TestLibFunctions.CallWithFrozenPointReturn(() => new FrozenPoint(x: 3.0, y: 4.0));
-        AssertEqual(3.0, result.X, "FrozenPoint.X = 3.0");
-        AssertEqual(4.0, result.Y, "FrozenPoint.Y = 4.0");
-        TestLogger.Info($"CallWithFrozenPointReturn = ({result.X}, {result.Y})");
+        var point = TestLibFunctions.CallWithFrozenPointReturn(() => new FrozenPoint(x: 3.0, y: 4.0));
+        AssertEqual(3.0, point.X, "Parameterless Point callback: X");
+        AssertEqual(4.0, point.Y, "Parameterless Point callback: Y");
+
+        var transformed = TestLibFunctions.CallWithFrozenPointTransform(5.0, v => new FrozenPoint(x: v, y: v * 2));
+        AssertEqual(5.0, transformed.X, "Point transform callback: X");
+        AssertEqual(10.0, transformed.Y, "Point transform callback: Y");
     }
 
     public void TestClosureReturningEnum()
     {
-        // () -> Color — simple enum returned as underlying integer
-        var result = TestLibFunctions.CallWithEnumReturn(() => Color.Blue);
-        AssertEqual(Color.Blue, result, "CallWithEnumReturn returns Blue");
-        TestLogger.Info($"CallWithEnumReturn = {result}");
-    }
-
-    public void TestClosureReturningFrozenPointWithParam()
-    {
-        // (Double) -> FrozenPoint — direct return with parameter
-        var result = TestLibFunctions.CallWithFrozenPointTransform(5.0, v => new FrozenPoint(x: v, y: v * 2));
-        AssertEqual(5.0, result.X, "FrozenPointTransform.X = 5.0");
-        AssertEqual(10.0, result.Y, "FrozenPointTransform.Y = 10.0");
-        TestLogger.Info($"CallWithFrozenPointTransform = ({result.X}, {result.Y})");
+        AssertEqual(Color.Blue, TestLibFunctions.CallWithEnumReturn(() => Color.Blue), "CallWithEnumReturn: Blue");
     }
 
     public void TestClosureReturningBool()
@@ -265,7 +224,7 @@ public class ClosureEdgeCaseTests : TestBase
         TestLogger.Info($"CallThrowingBool success = {result}");
     }
 
-    public void TestThrowingWithSetParam_SimplifiedOverloadReceivesTheCollection()
+    public void TestThrowingWithSetParam_SimplifiedOverloadDeliversCollectionAndForwardsException()
     {
         // (Set<String>) throws -> Void through the simplified Action<…> overload. The overload's
         // wrapper lambda hands the collection argument straight through to this delegate, so the
@@ -289,21 +248,10 @@ public class ClosureEdgeCaseTests : TestBase
         AssertEqual(3, result, "Swift reports the three members it handed over");
         AssertEqual(3, seen, "the simplified overload delivered the three-element set");
         AssertTrue(hasBeta, "the delivered set carries the Swift-side members");
-        TestLogger.Info($"CallThrowingWithSetParam(simplified) = {result}, seen = {seen}");
-    }
-
-    public void TestThrowingWithSetParam_SimplifiedOverloadPropagatesTheThrow()
-    {
-        // A managed exception thrown from the simplified overload's delegate passes through the
-        // wrapper lambda (which only translates SwiftErrorException) to the callback boundary, which
-        // mints a Swift error; Swift's catch then yields the -1 sentinel instead of the member count.
         Action<Swift.SwiftSet<Swift.SwiftString>> reject = _ =>
             throw new InvalidOperationException("cs-boom-set");
-
-        var result = TestLibFunctions.CallThrowingWithSetParam(reject);
-
-        AssertEqual(-1, result, "a managed exception thrown from the simplified overload surfaces as the Swift error arm, never SIGABRT");
-        TestLogger.Info($"CallThrowingWithSetParam(simplified, throws) = {result}");
+        AssertEqual(-1, TestLibFunctions.CallThrowingWithSetParam(reject),
+            "CallThrowingWithSetParam: a managed throw reaches the Swift catch arm");
     }
 
     #endregion

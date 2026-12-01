@@ -20,24 +20,16 @@ public class MainActorNonisolatedDefaultTests : TestBase
     public void TestNonisolatedInit_TrimmedOverloadUsesTheSwiftDefault()
     {
         using var host = new MainActorNonisolatedDefaults("n");
-        AssertEqual("n", host.Name, "The kept argument must reach Swift");
-        AssertEqual("autoauto", host.Token, "Swift must evaluate the trimmed initializer argument's default");
+        AssertEqual("n", host.Name, "Trimmed nonisolated initializer preserves the supplied name");
+        AssertEqual("autoauto", host.Token, "Trimmed nonisolated initializer evaluates the default token");
 
         using var explicitToken = new MainActorNonisolatedDefaults("n", "t");
-        AssertEqual("t", explicitToken.Token, "The full initializer must pass the caller's value through");
-    }
+        AssertEqual("t", explicitToken.Token, "Full nonisolated initializer preserves the supplied token");
+        AssertEqual("p:n:t:end", explicitToken.Label("p"), "Trimmed nonisolated method evaluates the default suffix");
+        AssertEqual("p:n:t:s", explicitToken.Label("p", "s"), "Full nonisolated method preserves the supplied suffix");
 
-    public void TestNonisolatedMethod_TrimmedOverloadUsesTheSwiftDefault()
-    {
-        using var host = new MainActorNonisolatedDefaults("n", "t");
-        AssertEqual("p:n:t:end", host.Label("p"), "Swift must evaluate the trimmed method argument's default");
-        AssertEqual("p:n:t:s", host.Label("p", "s"), "The full method must pass the caller's value through");
-    }
-
-    public void TestNonisolatedStaticMethod_TrimmedOverloadUsesTheSwiftDefault()
-    {
-        AssertEqual("made:tag", MainActorNonisolatedDefaults.Make(), "Swift must evaluate the static method's default");
-        AssertEqual("made:x", MainActorNonisolatedDefaults.Make("x"), "The full static method must pass the caller's value through");
+        AssertEqual("made:tag", MainActorNonisolatedDefaults.Make(), "Trimmed nonisolated static method evaluates the default tag");
+        AssertEqual("made:x", MainActorNonisolatedDefaults.Make("x"), "Full nonisolated static method preserves the supplied tag");
     }
 
     public void TestIsolatedMethod_TrimmedOverloadKeepsTheClassIsolation()

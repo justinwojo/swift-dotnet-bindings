@@ -52,21 +52,14 @@ public class AsyncFrozenStructParamTests : TestBase
 
     public async Task TestAsyncValidateFrozenPointValid()
     {
-        var point = new FrozenPoint(1.0, 2.0);
-        var result = await WithTimeout(
-            Functions.ValidateFrozenPointAsync(point),
+        var valid = await WithTimeout(
+            Functions.ValidateFrozenPointAsync(new FrozenPoint(1.0, 2.0)),
             DefaultAsyncTimeout);
-        AssertTrue(result, "Valid point should pass validation");
-        TestLogger.Info($"AsyncValidateFrozenPoint((1.0, 2.0)) = {result}");
-    }
+        AssertTrue(valid, "ValidateFrozenPointAsync accepts a point with positive X");
 
-    public async Task TestAsyncValidateFrozenPointInvalid()
-    {
-        var point = new FrozenPoint(-1.0, 2.0);
-        var result = await WithTimeout(
-            Functions.ValidateFrozenPointAsync(point),
+        var invalid = await WithTimeout(
+            Functions.ValidateFrozenPointAsync(new FrozenPoint(-1.0, 2.0)),
             DefaultAsyncTimeout);
-        AssertFalse(result, "Negative X should fail validation");
-        TestLogger.Info($"AsyncValidateFrozenPoint((-1.0, 2.0)) = {result}");
+        AssertFalse(invalid, "ValidateFrozenPointAsync rejects a point with negative X");
     }
 }

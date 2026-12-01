@@ -108,27 +108,13 @@ public class InternalTypeReachTests : TestBase
 
     public void TestInternalFreeFunctionsAreAbsent()
     {
-        // makeCarrier + readCarrier are @usableFromInline internal free functions.
-        // Caught by the pre-existing early gate at MemberValidationPipeline.cs:70
-        // (`IsModuleInternal && parent is ModuleDecl`) BEFORE the new walker gate.
-        // Kept as runtime absence assertion against an early-gate regression.
-        var ns = typeof(DoesNotReachInternal).Namespace
-            ?? throw new AssertionException("Cannot resolve binding namespace");
-        var moduleType = BindingsAssembly.GetTypes()
-            .FirstOrDefault(t => t.Namespace == ns && t.Name == "InternalTypeReach")
-            ?? BindingsAssembly.GetTypes()
-                .FirstOrDefault(t => t.Namespace == ns && t.Name.EndsWith("GlobalFunctions"));
-
-        // Either way, neither MakeCarrier nor ReadCarrier should be findable
-        // by name across any generated container in the binding namespace.
-        foreach (var t in BindingsAssembly.GetTypes().Where(t => t.Namespace == ns))
+        var bindingNamespace = typeof(DoesNotReachInternal).Namespace;
+        foreach (var type in BindingsAssembly.GetTypes().Where(t => t.Namespace == bindingNamespace))
         {
-            var make = t.GetMethod("MakeCarrier", BindingFlags.Public | BindingFlags.Static | BindingFlags.Instance);
-            AssertNull(make, $"MakeCarrier should not be exposed (found on {t.FullName})");
-            var read = t.GetMethod("ReadCarrier", BindingFlags.Public | BindingFlags.Static | BindingFlags.Instance);
-            AssertNull(read, $"ReadCarrier should not be exposed (found on {t.FullName})");
+            const BindingFlags flags = BindingFlags.Public | BindingFlags.Static | BindingFlags.Instance;
+            AssertNull(type.GetMethod("MakeCarrier", flags), $"Internal free function MakeCarrier is absent on {type}");
+            AssertNull(type.GetMethod("ReadCarrier", flags), $"Internal free function ReadCarrier is absent on {type}");
         }
-        TestLogger.Info("makeCarrier/readCarrier absent from binding surface (gate suppressed).");
     }
 
     public void TestPublicWithInternalStoredConstructible()
@@ -138,28 +124,9 @@ public class InternalTypeReachTests : TestBase
         using var holder = new PublicWithInternalStored(seed: 7);
         AssertNotNull(holder, "PublicWithInternalStored ctor returned null");
         AssertEqual(14, holder.GetSeedDoubled(), "seedDoubled should round-trip the internal stored seed");
-        TestLogger.Info("PublicWithInternalStored constructed; GetSeedDoubled() = 14 as expected.");
-    }
 
-    public void TestPublicWithInternalStoredCarrierAccessorAbsent()
-    {
-        // The internal-typed stored property's accessor must not appear in C#.
-        var prop = typeof(PublicWithInternalStored)
-            .GetProperty("Carrier", BindingFlags.Public | BindingFlags.Instance);
-        AssertNull(prop, "PublicWithInternalStored.Carrier accessor must stay suppressed");
-        TestLogger.Info("PublicWithInternalStored.Carrier accessor absent (expected).");
-    }
-
-    public void TestPublicHostConstructibleAndPlainEmits()
-    {
-        // The host type itself is public — it must keep emitting along with its
-        // public-only `Plain` method, even though it carries internal members
-        // alongside. Catches the "host with at least one internal member"
-        // over-stripping regression.
-        using var host = new PublicHostWithInternalMembers();
-        AssertNotNull(host, "PublicHostWithInternalMembers ctor returned null");
-        AssertEqual(42, host.Plain(value: 21), "plain(21) doubled");
-        TestLogger.Info("PublicHostWithInternalMembers public surface intact.");
+        var prop = typeof(PublicWithInternalStored).GetProperty("Carrier", BindingFlags.Public | BindingFlags.Instance);
+        AssertNull(prop, "PublicWithInternalStored.Carrier stays inaccessible behind the public surface");
     }
 
     [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods | DynamicallyAccessedMemberTypes.PublicProperties | DynamicallyAccessedMemberTypes.PublicConstructors, typeof(InternalHolder))]
@@ -327,6 +294,8 @@ public class InternalTypeReachTests : TestBase
         // Behavioral check on the public subscript (Int32(k.count) &* 3).
         using (var host = new PublicHostWithInternalMembers())
         {
+            AssertNotNull(host, "PublicHostWithInternalMembers: public constructor remains accessible");
+            AssertEqual(42, host.Plain(value: 21), "PublicHostWithInternalMembers.Plain(21): doubled");
             AssertEqual(9, host["abc"], "Public String subscript must round-trip (over-suppression guard)");
         }
 
@@ -339,55 +308,23 @@ public class InternalTypeReachTests : TestBase
 
     public void TestDoesNotReachInternalConstructible()
     {
-        using var v = new DoesNotReachInternal(label: "alpha");
-        AssertEqual("alpha", v.Label.ToString(), "Label round-trip");
-        TestLogger.Info("DoesNotReachInternal ctor + Label getter pass.");
-    }
+        using var value = new DoesNotReachInternal(label: "alpha");
+        AssertEqual("alpha", value.Label.ToString(), "DoesNotReachInternal(alpha): label");
+        AssertEqual(42, value.Plain(value: 21), "DoesNotReachInternal.Plain(21): doubled");
 
-    public void TestDoesNotReachInternalPlain()
-    {
-        using var v = new DoesNotReachInternal(label: "x");
-        AssertEqual(42, v.Plain(value: 21), "plain(21) doubled");
-        TestLogger.Info("DoesNotReachInternal.Plain emitted and called successfully.");
-    }
+        var some = value.OptionalString(value: 9);
+        AssertNotNull(some, "OptionalString(some 9): result");
+        AssertEqual("9", some!.ToString(), "OptionalString(some 9): formatted value");
+        AssertNull(value.OptionalString(value: null), "OptionalString(nil): result");
 
-    public void TestDoesNotReachInternalOptionalString()
-    {
-        using var v = new DoesNotReachInternal(label: "x");
-        var some = v.OptionalString(value: 9);
-        AssertNotNull(some, "Some-case should not be null");
-        AssertEqual("9", some!.ToString(), "Some(9) -> \"9\"");
+        var described = value.Describe(values: new[] { 1, 2, 3 });
+        AssertNotNull(described, "Describe([1, 2, 3]): result");
+        AssertEqual(3, described.Count, "Describe([1, 2, 3]): maps each element");
+        AssertEqual("v=1", described[0].ToString(), "Describe([1, 2, 3]): first element");
+        AssertEqual("v=3", described[2].ToString(), "Describe([1, 2, 3]): last element");
 
-        var none = v.OptionalString(value: null);
-        AssertNull(none, "None-case should be null");
-        TestLogger.Info("DoesNotReachInternal.OptionalString round-trips Some/None.");
-    }
-
-    public void TestDoesNotReachInternalDescribeArray()
-    {
-        using var v = new DoesNotReachInternal(label: "x");
-        var values = new int[] { 1, 2, 3 };
-        var described = v.Describe(values: values);
-        AssertNotNull(described, "Describe returned null");
-        AssertEqual(3, described.Count, "Describe should map every element");
-        AssertEqual("v=1", described[0].ToString(), "first element");
-        AssertEqual("v=3", described[2].ToString(), "last element");
-        TestLogger.Info("DoesNotReachInternal.Describe round-trips array map.");
-    }
-
-    public void TestDoesNotReachInternalSeedValue()
-    {
-        using var v = new DoesNotReachInternal(label: "x");
-        AssertEqual(11, v.SeedValue, "SeedValue computed property");
-        TestLogger.Info("DoesNotReachInternal.SeedValue accessor emitted.");
-    }
-
-    public void TestDoesNotReachInternalSubscript()
-    {
-        using var v = new DoesNotReachInternal(label: "x");
-        var s = v[stringAt: 4];
-        AssertEqual("[4]", s.ToString(), "Subscript should format index");
-        TestLogger.Info("DoesNotReachInternal subscript emitted and called successfully.");
+        AssertEqual(11, value.SeedValue, "DoesNotReachInternal.SeedValue: computed property");
+        AssertEqual("[4]", value[stringAt: 4].ToString(), "DoesNotReachInternal[4]: formatted index");
     }
 
     #endregion

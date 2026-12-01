@@ -29,7 +29,7 @@ public class ExplicitRawValueEnumTests : TestBase
     private static readonly (RawGapped Case, nint Raw)[] Gapped =
         { (RawGapped.A, 1), (RawGapped.B, 5), (RawGapped.C, 100), (RawGapped.D, 101) };
 
-    #region Constants and the Swift-backed raw-value helpers
+    #region Managed case keys and Swift raw values
 
     public void TestConstantsAreKeyedByCaseNameNotRawValue()
     {
@@ -41,14 +41,11 @@ public class ExplicitRawValueEnumTests : TestBase
         AssertEqual((long)NameKeyedCase.Of("d"), (long)RawGapped.D, "RawGapped.D is keyed by its name");
         AssertEqual(NameKeyedCase.Of("minus"), (int)RawSigned.Minus, "RawSigned.Minus is keyed by its name");
         AssertEqual((byte)1, (byte)RawByte.High, "RawByte.High is case 1");
-    }
 
-    public void TestToRawValueAsksSwift()
-    {
         foreach (var (c, raw) in Shades)
-            AssertEqual((long)raw, c.ToRawValue(), $"{c}.ToRawValue()");
+            AssertEqual((long)raw, c.ToRawValue(), $"RawShade.{c}.ToRawValue()");
         foreach (var (c, raw) in Gapped)
-            AssertEqual((long)raw, c.ToRawValue(), $"{c}.ToRawValue()");
+            AssertEqual((long)raw, c.ToRawValue(), $"RawGapped.{c}.ToRawValue()");
         AssertEqual(-7, RawSigned.Minus.ToRawValue(), "RawSigned.Minus raw value");
         AssertEqual(0, RawSigned.Zero.ToRawValue(), "RawSigned.Zero raw value");
         AssertEqual(9, RawSigned.Plus.ToRawValue(), "RawSigned.Plus raw value");
@@ -57,18 +54,15 @@ public class ExplicitRawValueEnumTests : TestBase
         AssertEqual((byte)250, RawByte.High.ToRawValue(), "RawByte.High raw value");
         AssertEqual(8L, RawPalette.Tone.Cool.ToRawValue(), "Nested Tone.Cool raw value");
         AssertEqual(2, RawStaged.Base.ToRawValue(), "RawStaged.Base raw value");
-    }
 
-    public void TestFromRawValueAsksSwift()
-    {
         foreach (var (c, raw) in Gapped)
-            AssertEqual<RawGapped?>(c, RawGappedExtensions.FromRawValue(raw), $"FromRawValue({raw})");
+            AssertEqual<RawGapped?>(c, RawGappedExtensions.FromRawValue(raw), $"RawGapped.FromRawValue({raw})");
         AssertEqual<RawGapped?>(null, RawGappedExtensions.FromRawValue(2), "2 names no RawGapped case");
-        AssertEqual<RawGapped?>(null, RawGappedExtensions.FromRawValue(0), "the index 0 is not a raw value");
-        AssertEqual<RawSigned?>(RawSigned.Minus, RawSignedExtensions.FromRawValue(-7), "FromRawValue(-7)");
-        AssertEqual<RawLarge?>(RawLarge.Huge, RawLargeExtensions.FromRawValue(9_000_000_000_000L), "FromRawValue(huge)");
-        AssertEqual<RawByte?>(RawByte.High, RawByteExtensions.FromRawValue(250), "FromRawValue(250)");
-        AssertEqual<RawSolo?>(RawSolo.Only, RawSoloExtensions.FromRawValue(7), "FromRawValue(7)");
+        AssertEqual<RawGapped?>(null, RawGappedExtensions.FromRawValue(0), "RawGapped.FromRawValue(0) rejects a case index");
+        AssertEqual<RawSigned?>(RawSigned.Minus, RawSignedExtensions.FromRawValue(-7), "RawSigned.FromRawValue(-7)");
+        AssertEqual<RawLarge?>(RawLarge.Huge, RawLargeExtensions.FromRawValue(9_000_000_000_000L), "RawLarge.FromRawValue(9,000,000,000,000)");
+        AssertEqual<RawByte?>(RawByte.High, RawByteExtensions.FromRawValue(250), "RawByte.FromRawValue(250)");
+        AssertEqual<RawSolo?>(RawSolo.Only, RawSoloExtensions.FromRawValue(7), "RawSolo.FromRawValue(7)");
         AssertEqual<RawSolo?>(null, RawSoloExtensions.FromRawValue(0), "0 names no RawSolo case");
         AssertEqual<RawPalette.Tone?>(RawPalette.Tone.Warm, RawPaletteToneExtensions.FromRawValue(3), "Tone FromRawValue(3)");
     }
@@ -81,40 +75,41 @@ public class ExplicitRawValueEnumTests : TestBase
     {
         foreach (var (c, raw) in Shades)
         {
-            AssertEqual(raw, TestLibFunctions.RawShadeValue(c), $"{c} argument");
-            AssertEqual(c == RawShade.Light ? "light" : "dark", TestLibFunctions.RawShadeName(c), $"{c} name");
+            AssertEqual(raw, TestLibFunctions.RawShadeValue(c), $"RawShade.{c} argument raw value");
+            AssertEqual(c == RawShade.Light ? "light" : "dark", TestLibFunctions.RawShadeName(c), $"RawShade.{c} argument name");
+            AssertEqual(c, TestLibFunctions.RawShadeFor(raw), $"RawShade for raw value {raw}");
+            AssertEqual(c, TestLibFunctions.RawShadeEcho(c), $"RawShade.{c} echo");
         }
+
         foreach (var (c, raw) in Gapped)
-            AssertEqual(raw, TestLibFunctions.RawGappedValue(c), $"{c} argument");
+        {
+            AssertEqual(raw, TestLibFunctions.RawGappedValue(c), $"RawGapped.{c} argument");
+            AssertEqual(c, TestLibFunctions.RawGappedFor(raw), $"RawGapped for raw value {raw}");
+        }
+
         AssertEqual(-7, TestLibFunctions.RawSignedValue(RawSigned.Minus), "RawSigned.Minus argument");
         AssertEqual(0, TestLibFunctions.RawSignedValue(RawSigned.Zero), "RawSigned.Zero argument");
         AssertEqual(9, TestLibFunctions.RawSignedValue(RawSigned.Plus), "RawSigned.Plus argument");
-        AssertEqual(3L, TestLibFunctions.RawLargeValue(RawLarge.Small), "RawLarge.Small argument");
-        AssertEqual(9_000_000_000_000L, TestLibFunctions.RawLargeValue(RawLarge.Huge), "RawLarge.Huge argument");
-        AssertEqual((nint)7, TestLibFunctions.RawSoloValue(RawSolo.Only), "RawSolo.Only argument");
-        AssertEqual((byte)10, TestLibFunctions.RawByteValue(RawByte.Low), "RawByte.Low argument");
-        AssertEqual((byte)250, TestLibFunctions.RawByteValue(RawByte.High), "RawByte.High argument");
-        AssertEqual((nint)3, TestLibFunctions.RawToneValue(RawPalette.Tone.Warm), "Tone.Warm argument");
-        AssertEqual((nint)8, TestLibFunctions.RawToneValue(RawPalette.Tone.Cool), "Tone.Cool argument");
-        AssertEqual(2, TestLibFunctions.RawStagedValue(RawStaged.Base), "RawStaged.Base argument");
-    }
-
-    public void TestEveryCaseComesBackFromSwiftAsItsOwnCase()
-    {
-        foreach (var (c, raw) in Shades)
-        {
-            AssertEqual(c, TestLibFunctions.RawShadeFor(raw), $"case for raw {raw}");
-            AssertEqual(c, TestLibFunctions.RawShadeEcho(c), $"{c} echo");
-        }
-        foreach (var (c, raw) in Gapped)
-            AssertEqual(c, TestLibFunctions.RawGappedFor(raw), $"case for raw {raw}");
         AssertEqual(RawSigned.Minus, TestLibFunctions.RawSignedFor(-7), "RawSigned for -7");
         AssertEqual(RawSigned.Plus, TestLibFunctions.RawSignedFor(9), "RawSigned for 9");
-        AssertEqual(RawLarge.Huge, TestLibFunctions.RawLargeFor(9_000_000_000_000L), "RawLarge for huge");
-        AssertEqual(RawSolo.Only, TestLibFunctions.GetRawSoloMake(), "RawSolo returned");
+
+        AssertEqual(3L, TestLibFunctions.RawLargeValue(RawLarge.Small), "RawLarge.Small argument");
+        AssertEqual(9_000_000_000_000L, TestLibFunctions.RawLargeValue(RawLarge.Huge), "RawLarge.Huge argument");
+        AssertEqual(RawLarge.Huge, TestLibFunctions.RawLargeFor(9_000_000_000_000L), "RawLarge for 9,000,000,000,000");
+
+        AssertEqual((nint)7, TestLibFunctions.RawSoloValue(RawSolo.Only), "RawSolo.Only argument");
+        AssertEqual(RawSolo.Only, TestLibFunctions.GetRawSoloMake(), "GetRawSoloMake returns RawSolo.Only");
+
+        AssertEqual((byte)10, TestLibFunctions.RawByteValue(RawByte.Low), "RawByte.Low argument");
+        AssertEqual((byte)250, TestLibFunctions.RawByteValue(RawByte.High), "RawByte.High argument");
         AssertEqual(RawByte.High, TestLibFunctions.RawByteFor(250), "RawByte for 250");
+
+        AssertEqual((nint)3, TestLibFunctions.RawToneValue(RawPalette.Tone.Warm), "Tone.Warm argument");
+        AssertEqual((nint)8, TestLibFunctions.RawToneValue(RawPalette.Tone.Cool), "Tone.Cool argument");
         AssertEqual(RawPalette.Tone.Cool, TestLibFunctions.RawToneFor(8), "Tone for 8");
-        AssertEqual(RawStaged.Base, TestLibFunctions.GetRawStagedBase(), "RawStaged.Base returned");
+
+        AssertEqual(2, TestLibFunctions.RawStagedValue(RawStaged.Base), "RawStaged.Base argument");
+        AssertEqual(RawStaged.Base, TestLibFunctions.GetRawStagedBase(), "GetRawStagedBase returns RawStaged.Base");
     }
 
     public void TestOptionalCrossings()
@@ -137,19 +132,16 @@ public class ExplicitRawValueEnumTests : TestBase
     public void TestArrayElementsCrossAsTheirCases()
     {
         var all = TestLibFunctions.GetRawGappedAll();
-        AssertEqual(4, all.Count, "four elements");
+        AssertEqual(4, all.Count, "GetRawGappedAll returns four elements");
         for (int i = 0; i < Gapped.Length; i++)
-            AssertEqual(Gapped[i].Case, all[i], $"element {i} returned");
+            AssertEqual(Gapped[i].Case, all[i], $"GetRawGappedAll element {i} is RawGapped.{Gapped[i].Case}");
 
         var raws = TestLibFunctions.RawGappedRawValues(new[] { RawGapped.D, RawGapped.A, RawGapped.C, RawGapped.B });
-        AssertEqual("101,1,100,5", string.Join(",", raws), "array argument elements reach Swift as their cases");
-    }
+        AssertEqual("101,1,100,5", string.Join(",", raws), "RawGappedRawValues([D, A, C, B])");
 
-    public void TestSetElementsCrossAsTheirCases()
-    {
-        AssertTrue(TestLibFunctions.RawShadeSetContainsDark(new HashSet<RawShade> { RawShade.Dark }), "{dark} contains dark");
-        AssertFalse(TestLibFunctions.RawShadeSetContainsDark(new HashSet<RawShade> { RawShade.Light }), "{light} lacks dark");
-        AssertEqual((nint)2, TestLibFunctions.RawShadeSetCount(new HashSet<RawShade> { RawShade.Light, RawShade.Dark }), "two-element set");
+        AssertTrue(TestLibFunctions.RawShadeSetContainsDark(new HashSet<RawShade> { RawShade.Dark }), "RawShadeSetContainsDark({Dark}) returns true");
+        AssertFalse(TestLibFunctions.RawShadeSetContainsDark(new HashSet<RawShade> { RawShade.Light }), "RawShadeSetContainsDark({Light}) returns false");
+        AssertEqual((nint)2, TestLibFunctions.RawShadeSetCount(new HashSet<RawShade> { RawShade.Light, RawShade.Dark }), "RawShadeSetCount({Light, Dark})");
     }
 
     #endregion
@@ -173,37 +165,36 @@ public class ExplicitRawValueEnumTests : TestBase
 
     public void TestClassPropertiesAndSubscripts()
     {
-        using var holder = new RawEnumHolder();
-        AssertEqual(RawShade.Dark, holder.Shade, "initial shade read back");
-        AssertEqual(RawPalette.Tone.Cool, holder.Tone, "initial tone read back");
-        AssertEqual(RawSigned.Minus, holder.Signed, "initial signed read back");
-        AssertEqual<RawShade?>(null, holder.MaybeShade, "initial optional shade");
-
-        holder.Shade = RawShade.Light;
-        AssertEqual(1, holder.ShadeRawValue, "setter stored light");
-        holder.Tone = RawPalette.Tone.Warm;
-        AssertEqual(3, holder.ToneRawValue, "setter stored warm");
-        holder.Signed = RawSigned.Plus;
-        AssertEqual(9, holder.SignedRawValue, "setter stored plus");
-        holder.MaybeShade = RawShade.Dark;
-        AssertEqual<RawShade?>(RawShade.Dark, holder.MaybeShade, "optional setter round-trips");
-        holder.MaybeShade = null;
-        AssertEqual<RawShade?>(null, holder.MaybeShade, "optional setter clears");
-
-        foreach (var (c, raw) in Gapped)
+        using (var holder = new RawEnumHolder())
         {
-            AssertEqual(c, holder[raw], $"subscript returns the case for {raw}");
-            AssertEqual(raw, holder[c], $"subscript key {c} reaches Swift");
-        }
-    }
+            AssertEqual(RawShade.Dark, holder.Shade, "RawEnumHolder.Shade initial Dark value");
+            AssertEqual(RawPalette.Tone.Cool, holder.Tone, "RawEnumHolder.Tone initial Cool value");
+            AssertEqual(RawSigned.Minus, holder.Signed, "RawEnumHolder.Signed initial Minus value");
+            AssertEqual<RawShade?>(null, holder.MaybeShade, "RawEnumHolder.MaybeShade initially nil");
 
-    public void TestStructProperty()
-    {
+            holder.Shade = RawShade.Light;
+            AssertEqual(1, holder.ShadeRawValue, "RawEnumHolder.ShadeRawValue after setting Light");
+            holder.Tone = RawPalette.Tone.Warm;
+            AssertEqual(3, holder.ToneRawValue, "RawEnumHolder.ToneRawValue after setting Warm");
+            holder.Signed = RawSigned.Plus;
+            AssertEqual(9, holder.SignedRawValue, "RawEnumHolder.SignedRawValue after setting Plus");
+            holder.MaybeShade = RawShade.Dark;
+            AssertEqual<RawShade?>(RawShade.Dark, holder.MaybeShade, "RawEnumHolder.MaybeShade after setting Dark");
+            holder.MaybeShade = null;
+            AssertEqual<RawShade?>(null, holder.MaybeShade, "RawEnumHolder.MaybeShade after setting nil");
+
+            foreach (var (c, raw) in Gapped)
+            {
+                AssertEqual(c, holder[raw], $"RawEnumHolder[{raw}] returns RawGapped.{c}");
+                AssertEqual(raw, holder[c], $"RawEnumHolder[RawGapped.{c}] returns raw value {raw}");
+            }
+        }
+
         using var box = new RawEnumValueBox(RawShade.Dark);
-        AssertEqual(2, box.ShadeRawValue, "init argument");
-        AssertEqual(RawShade.Dark, box.Shade, "getter");
+        AssertEqual(2, box.ShadeRawValue, "RawEnumValueBox(Dark).ShadeRawValue");
+        AssertEqual(RawShade.Dark, box.Shade, "RawEnumValueBox(Dark).Shade");
         box.Shade = RawShade.Light;
-        AssertEqual(1, box.ShadeRawValue, "setter");
+        AssertEqual(1, box.ShadeRawValue, "RawEnumValueBox.ShadeRawValue after setting Light");
     }
 
     #endregion

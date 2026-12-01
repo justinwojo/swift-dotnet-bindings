@@ -18,36 +18,33 @@ public class DefaultOptionalExistentialParamTests : TestBase
 
     public void TestInitOptionalExistential_Nil()
     {
-        using var session = new DefaultOptionalAdjustedSession(adjuster: null);
-        AssertEqual(-1, session.Adjusted, "no adjuster");
-        AssertEqual(-1, session.Code, "code defaulted");
-        AssertEqual("nil", session.TagDescription, "tag defaulted");
-        AssertFalse(session.Verbose, "flag defaulted");
-    }
+        using (var session = new DefaultOptionalAdjustedSession(adjuster: null))
+        {
+            AssertEqual(-1, session.Adjusted, "Nil adjuster leaves the sentinel value");
+            AssertEqual(-1, session.Code, "Nil adjuster constructor defaults the code");
+            AssertEqual("nil", session.TagDescription, "Nil adjuster constructor defaults the tag");
+            AssertFalse(session.Verbose, "Nil adjuster constructor defaults the flag");
+        }
 
-    public void TestInitOptionalExistential_SwiftConformer()
-    {
-        using var doubler = new DefaultOptionalDoubler();
-        using var session = new DefaultOptionalAdjustedSession(adjuster: doubler);
-        AssertEqual(42, session.Adjusted, "Swift conformer applied to 21");
-        AssertEqual(-1, session.Code, "code defaulted");
-    }
+        using (var doubler = new DefaultOptionalDoubler())
+        using (var session = new DefaultOptionalAdjustedSession(adjuster: doubler))
+        {
+            AssertEqual(42, session.Adjusted, "Swift conformer doubles 21");
+            AssertEqual(-1, session.Code, "Swift conformer constructor defaults the code");
+        }
 
-    public void TestInitOptionalExistential_CSharpConformer()
-    {
-        using var session = new DefaultOptionalAdjustedSession(adjuster: new CSharpAdjuster(100));
-        AssertEqual(121, session.Adjusted, "C# conformer applied to 21");
-    }
+        using (var session = new DefaultOptionalAdjustedSession(adjuster: new CSharpAdjuster(100)))
+            AssertEqual(121, session.Adjusted, "C# conformer adds 100 to 21");
 
-    public void TestInitOptionalExistentialAndSmallOptional()
-    {
-        using var withCode = new DefaultOptionalAdjustedSession(new CSharpAdjuster(1), 7);
-        AssertEqual(22, withCode.Adjusted, "C# conformer beside a code");
-        AssertEqual(7, withCode.Code, "code passed by value");
+        using (var withCode = new DefaultOptionalAdjustedSession(new CSharpAdjuster(1), 7))
+        {
+            AssertEqual(22, withCode.Adjusted, "C# conformer adds one beside a supplied code");
+            AssertEqual(7, withCode.Code, "Supplied code survives beside a C# conformer");
+        }
 
         using var nilCode = new DefaultOptionalAdjustedSession(null, (int?)null);
-        AssertEqual(-1, nilCode.Adjusted, "no adjuster beside a nil code");
-        AssertEqual(-1, nilCode.Code, "nil code");
+        AssertEqual(-1, nilCode.Adjusted, "Explicit nil adjuster leaves the sentinel value beside nil code");
+        AssertEqual(-1, nilCode.Code, "Explicit nil code leaves the sentinel value beside nil adjuster");
     }
 
     public void TestInitOptionalExistentialSmallOptionalAndAny()

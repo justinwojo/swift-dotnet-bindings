@@ -20,8 +20,16 @@ public class ZeroWitnessExistentialParameterTests : TestBase
     public void TestAnyParameterTakesPlainString()
     {
         using var sink = new ZeroWitnessParameterSink();
-        AssertEqual("String:hello", sink.AcceptAny("hello"), "string arrives as Swift String");
-        AssertEqual("String:hello", sink.LastDescription, "Swift recorded the same value");
+        AssertEqual("String:hello", sink.AcceptAny("hello"), "Any receives a small Swift String");
+        AssertEqual("String:hello", sink.LastDescription, "Any small-string call records the same value");
+        AssertEqual("Int:42", sink.AcceptAny(42L), "Any boxes long as Swift Int");
+        AssertEqual("Int32:7", sink.AcceptAny(7), "Any boxes int as Swift Int32");
+        AssertEqual("Double:2.5", sink.AcceptAny(2.5), "Any boxes double as Swift Double");
+        AssertEqual("Bool:true", sink.AcceptAny(true), "Any boxes bool as Swift Bool");
+
+        using var point = new ZeroWitnessParamPoint(3, 4);
+        AssertEqual("ZeroWitnessParamPoint:ZeroWitnessParamPoint(x: 3, y: 4)", sink.AcceptAny(point),
+            "Any preserves the dynamic type and fields of a Swift struct");
     }
 
     public void TestAnyParameterTakesHeapString()
@@ -31,23 +39,6 @@ public class ZeroWitnessExistentialParameterTests : TestBase
         using var sink = new ZeroWitnessParameterSink();
         for (int i = 0; i < 32; i++)
             AssertEqual($"String:{text}", sink.AcceptAny(text), $"iter {i}: heap string round-trips");
-    }
-
-    public void TestAnyParameterTakesPrimitives()
-    {
-        using var sink = new ZeroWitnessParameterSink();
-        AssertEqual("Int:42", sink.AcceptAny(42L), "long arrives as Swift Int");
-        AssertEqual("Int32:7", sink.AcceptAny(7), "int arrives as Swift Int32");
-        AssertEqual("Double:2.5", sink.AcceptAny(2.5), "double arrives as Swift Double");
-        AssertEqual("Bool:true", sink.AcceptAny(true), "bool arrives as Swift Bool");
-    }
-
-    public void TestAnyParameterTakesSwiftStruct()
-    {
-        using var sink = new ZeroWitnessParameterSink();
-        using var point = new ZeroWitnessParamPoint(3, 4);
-        AssertEqual("ZeroWitnessParamPoint:ZeroWitnessParamPoint(x: 3, y: 4)", sink.AcceptAny(point),
-            "Swift struct arrives with its own type");
     }
 
     public void TestAnyParameterReleasesBoxedClassReference()
@@ -79,27 +70,22 @@ public class ZeroWitnessExistentialParameterTests : TestBase
     {
         using var sink = new ZeroWitnessParameterSink();
         AssertEqual("pre|String:mid|3", sink.AcceptLabeled("pre", "mid", 3),
-            "neighbouring parameters keep their positions");
-    }
+            "AcceptLabeled preserves the positions around its Any argument");
 
-    public void TestVoidMethodStoresValue()
-    {
-        using var sink = new ZeroWitnessParameterSink();
         sink.Store(11L);
-        AssertEqual("Int:11", sink.LastDescription, "void method delivered the value");
+        AssertEqual("Int:11", sink.LastDescription, "Void Store records its boxed Swift Int");
     }
 
     public async Task TestAsyncAnyParameterTakesPlainString()
     {
-        using var sink = new ZeroWitnessParameterSink();
-        var text = new string('a', 40);
-        AssertEqual($"String:{text}", await sink.AcceptAnyAsync(text), "async Any parameter round-trips");
-    }
+        using (var sink = new ZeroWitnessParameterSink())
+        {
+            var text = new string('a', 40);
+            AssertEqual($"String:{text}", await sink.AcceptAnyAsync(text), "Async Any preserves the heap-backed string");
+        }
 
-    public async Task TestAsyncSendableParameterTakesPlainValue()
-    {
-        using var sink = new ZeroWitnessParameterSink();
-        AssertEqual("Int:21", await sink.AcceptSendableAsync(21L), "async any Sendable parameter round-trips");
+        using (var sink = new ZeroWitnessParameterSink())
+            AssertEqual("Int:21", await sink.AcceptSendableAsync(21L), "Async any Sendable preserves the Swift Int");
     }
 
     public async Task TestAsyncAnyParameterReleasesBoxedClassReference()

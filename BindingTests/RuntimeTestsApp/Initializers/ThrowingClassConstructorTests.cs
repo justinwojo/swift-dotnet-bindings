@@ -26,22 +26,13 @@ public class ThrowingClassConstructorTests : TestBase
 
     public void TestRangeBoxValidConstructionPreservesArgs()
     {
-        // Success path: lo/hi must survive the error-leads register shift. A mis-shifted thunk would
-        // read garbage (or the error pointer's bits) into one of them.
-        using var box = new RangeBox(3, 11);
-        AssertEqual(3, box.Lo, "lo survived the error-leads register shift");
-        AssertEqual(11, box.Hi, "hi survived the error-leads register shift");
-        AssertEqual(8, box.GetSpan(), "span = hi - lo = 8 (both args intact)");
-        TestLogger.Info($"RangeBox(3, 11) → lo={box.Lo}, hi={box.Hi}, span={box.GetSpan()}");
-    }
-
-    public void TestRangeBoxBoundaryEqualLoHi()
-    {
-        // lo == hi is the success boundary (guard is lo <= hi). Confirms no off-by-one in the shift.
-        using var box = new RangeBox(5, 5);
-        AssertEqual(5, box.Lo, "lo == hi boundary: lo preserved");
-        AssertEqual(5, box.Hi, "lo == hi boundary: hi preserved");
-        AssertEqual(0, box.GetSpan(), "span = 0 at lo == hi");
+        foreach (var (lo, hi) in new[] { (3, 11), (5, 5) })
+        {
+            using var box = new RangeBox(lo, hi);
+            AssertEqual(lo, box.Lo, $"RangeBox({lo}, {hi}): lo after the error-register shift");
+            AssertEqual(hi, box.Hi, $"RangeBox({lo}, {hi}): hi after the error-register shift");
+            AssertEqual(hi - lo, box.GetSpan(), $"RangeBox({lo}, {hi}): span");
+        }
     }
 
     public void TestRangeBoxInvalidRangeThrowsAndCapturesError()

@@ -34,27 +34,20 @@ public class ObjCClassBoundExistentialTests : TestBase
     /// `SwiftOptional&lt;ClassExistentialContainer1&gt;` static initializer before any value
     /// was even marshalled.
     /// </summary>
-    public void TestNullObjCExistentialCtorDoesNotThrow()
+    public void TestObjCExistentialConstructorAndGetterRoundTripOptionalContent()
     {
         using var box = new ObjCShapeBox(null);
         AssertNotNull(box, "ObjCShapeBox(null) constructed without a metadata crash");
         AssertEqual(-1, box.GetStoredTag(), "nil content reports the empty sentinel through the witness");
-    }
 
-    /// <summary>
-    /// Forward direction with a Swift-vended conformer: store and read back the
-    /// class-bound @objc existential through the constructor + property getter.
-    /// </summary>
-    public void TestSwiftVendedObjCExistentialRoundTrips()
-    {
         var shape = TestLibFunctions.MakeObjCShape(7);
         AssertNotNull(shape, "Swift vended a non-null any ObjCClassBoundShape");
         AssertEqual(7, shape.Tag, "vended conformer carries its tag");
 
-        using var box = new ObjCShapeBox(shape);
-        AssertEqual(7, box.GetStoredTag(), "stored conformer dispatches its witness through the existential");
+        using var populated = new ObjCShapeBox(shape);
+        AssertEqual(7, populated.GetStoredTag(), "stored conformer dispatches its witness through the existential");
 
-        var read = box.Stored;
+        var read = populated.Stored;
         AssertNotNull(read, "Optional class-bound @objc existential getter returned the stored value");
         AssertEqual(7, read!.Tag, "getter round-tripped the conformer identity");
     }
@@ -118,20 +111,12 @@ public class ObjCClassBoundExistentialTests : TestBase
         // A distinct impl instance must get its own proxy → its own tag.
         AssertEqual(58, TestLibFunctions.ReadObjCShapeTag(new ManagedShape(58)),
             "a second plain conformer dispatches its own tag");
-    }
 
-    /// <summary>
-    /// The same plain managed conformer flowing INTO the Optional class-bound @objc existential
-    /// parameter (nil → -1). Reverse dispatch through the Optional projection path — the shape
-    /// the fail-closed guard used to reject.
-    /// </summary>
-    public void TestPlainConformerReverseDispatchOptional()
-    {
         AssertEqual(-1, TestLibFunctions.ReadOptionalObjCShapeTag(null),
             "nil Optional @objc existential reports the empty sentinel");
 
-        var shape = new ManagedShape(64);
-        AssertEqual(64, TestLibFunctions.ReadOptionalObjCShapeTag(shape),
+        var optional = new ManagedShape(64);
+        AssertEqual(64, TestLibFunctions.ReadOptionalObjCShapeTag(optional),
             "Swift dispatched .tag back into the plain C# conformer through the Optional @objc existential");
     }
 

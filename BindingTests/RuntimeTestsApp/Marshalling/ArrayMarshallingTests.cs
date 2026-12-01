@@ -15,58 +15,46 @@ public class ArrayMarshallingTests : TestBase
 {
     public ArrayMarshallingTests(TestResults results) : base(results) { }
 
-    #region Tier 1 — Smoke Tests
-
     public void TestArrayParameterCount()
     {
-        var count = TestLibFunctions.ArrayCount(new[] { 10, 20, 30 });
-        AssertEqual(3, count, "Array count");
-        TestLogger.Info($"ArrayCount([10,20,30]) = {count}");
+        var many = new[] { 1, 2, 3, 4, 5 };
+        AssertEqual(5, TestLibFunctions.ArrayCount(many), "ArrayCount(multiple elements)");
+        AssertEqual(15, TestLibFunctions.SumArray(many), "SumArray(multiple elements)");
+
+        var one = new[] { 99 };
+        AssertEqual(1, TestLibFunctions.ArrayCount(one), "ArrayCount(single element)");
+        AssertEqual(99, TestLibFunctions.SumArray(one), "SumArray(single element)");
+        AssertFalse(TestLibFunctions.IsEmptyArray(one), "IsEmptyArray(single element)");
+
+        var empty = Array.Empty<int>();
+        AssertEqual(0, TestLibFunctions.ArrayCount(empty), "ArrayCount(empty)");
+        AssertTrue(TestLibFunctions.IsEmptyArray(empty), "IsEmptyArray(empty)");
     }
 
     public void TestArrayReturn()
     {
-        var result = TestLibFunctions.CreateIntArray(3, 42);
-        AssertEqual(3, result.Count, "Created array count");
-        TestLogger.Info($"CreateIntArray(3, 42) returned {result.Count} elements");
+        var result = TestLibFunctions.CreateIntArray(4, 7);
+        AssertEqual(4, result.Count, "CreateIntArray(4, 7): count");
+        for (int i = 0; i < result.Count; i++)
+            AssertEqual(7, result[i], $"CreateIntArray(4, 7): element {i}");
     }
 
-    public void TestEmptyArray()
-    {
-        AssertTrue(TestLibFunctions.IsEmptyArray(Array.Empty<int>()), "Empty array is empty");
-        AssertEqual(0, TestLibFunctions.ArrayCount(Array.Empty<int>()), "Empty array count is 0");
-        TestLogger.Info("Empty array tests passed");
-    }
-
-    #endregion
-
-    #region Tier 2 — Functional Tests
-
-    public void TestSumArray()
-    {
-        var sum = TestLibFunctions.SumArray(new[] { 1, 2, 3, 4, 5 });
-        AssertEqual(15, sum, "Sum of [1..5]");
-        TestLogger.Info($"SumArray([1,2,3,4,5]) = {sum}");
-    }
-
-    public void TestReverseIntArray()
+    public void TestFilterPositive()
     {
         var reversed = TestLibFunctions.ReverseIntArray(new[] { 1, 2, 3 });
         AssertEqual(3, reversed.Count, "Reversed count");
         AssertEqual(3, reversed[0], "Reversed[0]");
         AssertEqual(2, reversed[1], "Reversed[1]");
         AssertEqual(1, reversed[2], "Reversed[2]");
-        TestLogger.Info("ReverseIntArray passed");
-    }
 
-    public void TestFilterPositive()
-    {
         var filtered = TestLibFunctions.FilterPositive(new[] { -2, -1, 0, 1, 2, 3 });
-        AssertEqual(3, filtered.Count, "Filtered count");
-        AssertEqual(1, filtered[0], "Filtered[0]");
-        AssertEqual(2, filtered[1], "Filtered[1]");
-        AssertEqual(3, filtered[2], "Filtered[2]");
-        TestLogger.Info("FilterPositive passed");
+        AssertEqual(3, filtered.Count, "FilterPositive(mixed signs): count");
+        AssertEqual(1, filtered[0], "FilterPositive(mixed signs): element 0");
+        AssertEqual(2, filtered[1], "FilterPositive(mixed signs): element 1");
+        AssertEqual(3, filtered[2], "FilterPositive(mixed signs): element 2");
+
+        var empty = TestLibFunctions.FilterPositive(new[] { -3, -2, -1 });
+        AssertEqual(0, empty.Count, "FilterPositive(all negative): empty result");
     }
 
     public void TestCreateStringArray()
@@ -89,34 +77,6 @@ public class ArrayMarshallingTests : TestBase
         TestLogger.Info("DescribeAnimals passed");
     }
 
-    public void TestCreateIntArrayValues()
-    {
-        var result = TestLibFunctions.CreateIntArray(4, 7);
-        AssertEqual(4, result.Count, "Created array count");
-        for (int i = 0; i < result.Count; i++)
-        {
-            AssertEqual(7, result[i], $"Element[{i}]");
-        }
-        TestLogger.Info("CreateIntArray values verified");
-    }
-
-    public void TestSingleElementArray()
-    {
-        AssertEqual(1, TestLibFunctions.ArrayCount(new[] { 99 }), "Single element count");
-        AssertEqual(99, TestLibFunctions.SumArray(new[] { 99 }), "Single element sum");
-        AssertFalse(TestLibFunctions.IsEmptyArray(new[] { 99 }), "Single element not empty");
-        TestLogger.Info("Single element array tests passed");
-    }
-
-    public void TestFilterPositiveAllNegative()
-    {
-        var filtered = TestLibFunctions.FilterPositive(new[] { -3, -2, -1 });
-        AssertEqual(0, filtered.Count, "All negative filtered to empty");
-        TestLogger.Info("FilterPositive all negative passed");
-    }
-
-    #endregion
-
     #region IEnumerable<NonFrozenStruct> sync round-trip
     // Regression coverage for IEnumerable<NonFrozenStruct> raw-IntPtr packing defect A.
     // Pre-fix the generator emitted SwiftArray<IntPtr>.FromEnumerable(seq.Select(e =>
@@ -127,15 +87,11 @@ public class ArrayMarshallingTests : TestBase
     // The same flip applies to dictionary/set/optional containers of NonFrozenStruct
     // elements; the array shape is the canonical regression carrier.
 
-    public void TestSumPointMagnitudesEmpty()
-    {
-        var sum = TestLibFunctions.SumPointMagnitudes(Array.Empty<NonFrozenPoint>());
-        AssertEqual(0.0, sum, "Empty NonFrozenPoint array sum is 0");
-        TestLogger.Info("SumPointMagnitudes([]) = 0");
-    }
-
     public void TestSumPointMagnitudesPayloadByValue()
     {
+        AssertEqual(0.0, TestLibFunctions.SumPointMagnitudes(Array.Empty<NonFrozenPoint>()),
+            "SumPointMagnitudes(empty): zero");
+
         // Each point's distance-from-origin must equal sqrt(x² + y²) — pre-fix this
         // produced garbage because Swift dereferenced uninitialized payload bytes.
         var points = new[]
@@ -168,37 +124,19 @@ public class ArrayMarshallingTests : TestBase
 
     #endregion
 
-    #region Pass 2 — O3: Array of Class Instances Property (TeamRoster)
-
     public void TestTeamRosterCreation()
     {
-        var animals = new List<Animal>
-        {
-            new Animal("Rex", "Bark"),
-            new Animal("Kitty", "Meow"),
-        };
-        var roster = new TeamRoster(animals);
-        AssertNotNull(roster, "TeamRoster created");
-        AssertEqual(2, roster.GetSize(), "TeamRoster size = 2");
-        TestLogger.Info("TeamRoster creation passed");
-    }
+        using var dog = new Animal("Rex", "Bark");
+        using var cat = new Animal("Kitty", "Meow");
+        using var bird = new Animal("Birdy", "Tweet");
+        using var roster = new TeamRoster(new[] { dog, cat, bird });
+        AssertNotNull(roster, "TeamRoster(three animals): result");
+        AssertEqual(3, roster.GetSize(), "TeamRoster(three animals): Swift size");
 
-    public void TestTeamRosterMembersPropertyGet()
-    {
-        var animals = new List<Animal>
-        {
-            new Animal("Rex", "Bark"),
-            new Animal("Kitty", "Meow"),
-            new Animal("Birdy", "Tweet"),
-        };
-        var roster = new TeamRoster(animals);
         var members = roster.Members;
-        AssertEqual(3, members.Count, "Members.Count = 3");
-        AssertEqual("Rex", members[0].Name.ToString(), "Members[0].Name = Rex");
-        AssertEqual("Kitty", members[1].Name.ToString(), "Members[1].Name = Kitty");
-        AssertEqual("Birdy", members[2].Name.ToString(), "Members[2].Name = Birdy");
-        TestLogger.Info("TeamRoster.Members getter passed");
+        AssertEqual(3, members.Count, "TeamRoster.Members: projected count");
+        AssertEqual("Rex", members[0].Name.ToString(), "TeamRoster.Members: first name");
+        AssertEqual("Kitty", members[1].Name.ToString(), "TeamRoster.Members: second name");
+        AssertEqual("Birdy", members[2].Name.ToString(), "TeamRoster.Members: third name");
     }
-
-    #endregion
 }

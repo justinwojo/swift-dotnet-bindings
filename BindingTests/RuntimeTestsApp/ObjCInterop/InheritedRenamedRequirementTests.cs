@@ -32,24 +32,21 @@ public class InheritedRenamedRequirementTests : TestBase
     {
         using var child = new RecordTagChild(3);
         var tagged = (IRecordTagged)child;
-        AssertEqual(3, tagged.RecordTag, "The interface getter forwards to the inherited RecordTagValue");
+        AssertEqual(3, tagged.RecordTag, "Child interface getter: reads ancestor");
         tagged.RecordTag = 10;
-        AssertEqual(10, ((RecordTag)child).RecordTagValue, "The interface setter writes the inherited property");
-        AssertEqual(99, child.RecordTagValue, "The subclass's own member of the same C# name is untouched");
-        AssertEqual(10, TestLibFunctions.BumpRecordTagged(child), "Swift reads the value the interface wrote");
-        AssertEqual(11, tagged.RecordTag, "Swift's write is visible through the interface");
-    }
+        AssertEqual(10, ((RecordTag)child).RecordTagValue, "Child interface setter: writes ancestor");
+        AssertEqual(99, child.RecordTagValue, "Child interface setter: leaves shadowing property alone");
+        AssertEqual(10, TestLibFunctions.BumpRecordTagged(child), "Child: Swift reads the value the interface wrote");
+        AssertEqual(11, tagged.RecordTag, "Child: Swift's increment is visible through the interface");
 
-    public void TestInheritedRequirementForwardsPastAnIntermediateClassMember()
-    {
         using var leaf = new RecordTagGrandchild(4);
-        var tagged = (IRecordTagged)leaf;
-        AssertEqual(4, tagged.RecordTag, "The interface getter reads the declaring ancestor's property");
-        tagged.RecordTag = 20;
-        AssertEqual(20, ((RecordTag)leaf).RecordTagValue, "The interface setter writes the declaring ancestor's property");
-        AssertEqual(77, ((RecordTagMiddle)leaf).RecordTagValue, "The intermediate class's own member of the same C# name is untouched");
-        AssertEqual(20, TestLibFunctions.BumpRecordTagged(leaf), "Swift reads the value the interface wrote");
-        AssertEqual(21, tagged.RecordTag, "Swift's write is visible through the interface");
+        var leafTagged = (IRecordTagged)leaf;
+        AssertEqual(4, leafTagged.RecordTag, "Grandchild interface getter: reads declaring ancestor");
+        leafTagged.RecordTag = 20;
+        AssertEqual(20, ((RecordTag)leaf).RecordTagValue, "Grandchild interface setter: writes declaring ancestor");
+        AssertEqual(77, ((RecordTagMiddle)leaf).RecordTagValue, "Grandchild interface setter: leaves middle property alone");
+        AssertEqual(20, TestLibFunctions.BumpRecordTagged(leaf), "Grandchild: Swift reads the value the interface wrote");
+        AssertEqual(21, leafTagged.RecordTag, "Grandchild: Swift's increment is visible through the interface");
     }
 
     public void TestSubclassPropertyHidingARenamedAncestorPropertyStaysDistinct()
@@ -61,14 +58,11 @@ public class InheritedRenamedRequirementTests : TestBase
         AssertEqual((nint)3, ((RecordSize)child).RecordSizeValueNative, "The ancestor's companion reads the ancestor's");
         child.RecordSizeValue = 6;
         AssertEqual(3, ((RecordSize)child).RecordSizeValue, "Writing the subclass's property leaves the ancestor's untouched");
-    }
 
-    public void TestSubclassCompanionWithNoAncestorCompanionIsItsOwn()
-    {
-        using var child = new RecordCountChild(1);
-        AssertEqual(2, child.RecordCountValue, "The subclass's own property reads its own storage");
-        AssertEqual((nint)2, child.RecordCountValueNative, "Its companion reads the same storage");
-        AssertEqual(1, ((RecordCount)child).RecordCountValue, "The ancestor's renamed property reads the ancestor's");
+        using var countChild = new RecordCountChild(1);
+        AssertEqual(2, countChild.RecordCountValue, "RecordCountChild: its own value");
+        AssertEqual((nint)2, countChild.RecordCountValueNative, "RecordCountChild: native-width companion");
+        AssertEqual(1, ((RecordCount)countChild).RecordCountValue, "RecordCountChild: unchanged ancestor value");
     }
 
     public void TestRequirementWitnessedOnlyByInheritanceIsNotADefault()

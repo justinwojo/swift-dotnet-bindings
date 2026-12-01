@@ -11,9 +11,7 @@ namespace RuntimeTestsApp.Generics;
 /// <para>
 /// <c>KeyedBag&lt;Item: KeyTag&gt;</c> declares two non-throwing <c>init</c>s
 /// whose only parameters are concrete (non-generic) Swift types — a single
-/// <c>Swift.String</c> arg and the <c>String + Int32</c> mixed pair. This
-/// mirrors the CryptoKit <c>HMAC&lt;H : HashFunction&gt;(key: SymmetricKey)</c>
-/// shape that the apple-framework gap campaign needs to confirm working.
+/// <c>Swift.String</c> arg and the <c>String + Int32</c> mixed pair.
 /// </para>
 /// <para>
 /// The CSM emitter routes parent-generic non-throwing ctors through
@@ -34,23 +32,13 @@ public class PatParentCtorWithArgTests : TestBase
 
     public void TestKeyedBagStringKeyTag_SingleArgCtorFactoryRoundTrips()
     {
-        // FromStringKeyTag(string) is the canonical HMAC<H>(SymmetricKey)
-        // shape: a non-throwing parent-generic ctor with one concrete arg.
-        // The factory must route through SBW_CSM_..._init_* (not the open
-        // generic BoundGenericsHandler path) and the resulting payload must
-        // reflect the seed length.
-        using var bag = KeyedBagStringKeyTagCsmExtensions.FromStringKeyTag("alpha");
-        AssertEqual(5, bag.Length(), "FromStringKeyTag(\"alpha\") seedLength is 5");
-    }
+        // Both closed factory overloads dispatch through SBW_CSM_..._init_*.
+        // Length witnesses the string and, for the mixed String + Int32 route, the bonus.
+        using var single = KeyedBagStringKeyTagCsmExtensions.FromStringKeyTag("alpha");
+        AssertEqual(5, single.Length(), "FromStringKeyTag(\"alpha\") seedLength is 5");
 
-    public void TestKeyedBagStringKeyTag_TwoArgCtorFactoryRoundTrips()
-    {
-        // FromStringKeyTag(string, int) closes the multi-arg threading path:
-        // String + Int32 mixed-category args through one CSM @_cdecl shim.
-        // length() returns seedLength + bonus, so a correct ctor round-trip
-        // produces 5 (length of "alpha") + 7 = 12.
-        using var bag = KeyedBagStringKeyTagCsmExtensions.FromStringKeyTag("alpha", 7);
-        AssertEqual(12, bag.Length(), "FromStringKeyTag(\"alpha\", 7) length() is 12");
+        using var withBonus = KeyedBagStringKeyTagCsmExtensions.FromStringKeyTag("alpha", 7);
+        AssertEqual(12, withBonus.Length(), "FromStringKeyTag(\"alpha\", 7) length is 12");
     }
 
     public void TestKeyedBagIntKeyTag_SecondConformerEmitsIndependently()

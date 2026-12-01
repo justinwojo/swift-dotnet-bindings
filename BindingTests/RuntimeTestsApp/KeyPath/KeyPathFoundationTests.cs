@@ -33,61 +33,23 @@ public class KeyPathFoundationTests : TestBase
     // OUT path
     // ---------------------------------------------------------------------------------------
 
-    public void TestMakePointXPath_ReturnsTypedKeyPath()
-    {
-        using var kp = KeyPathFactory.MakePointXPath();
-        AssertNotNull(kp, "MakePointXPath should return non-null KeyPath");
-        AssertFalse(kp.IsInvalid, "KeyPath handle should be valid (non-null pointer)");
-        AssertTrue(kp is global::Swift.KeyPath<PointKP, nint>, "Static type is KeyPath<PointKP, nint>");
-    }
-
-    public void TestMakeWritablePointXPath_IsWritableKeyPathSubclass()
-    {
-        using var wkp = KeyPathFactory.MakeWritablePointXPath();
-        AssertNotNull(wkp, "MakeWritablePointXPath returns non-null");
-        AssertTrue(wkp is global::Swift.WritableKeyPath<PointKP, nint>, "Static type is WritableKeyPath");
-        AssertTrue(wkp is global::Swift.KeyPath<PointKP, nint>, "Also is-a KeyPath (inheritance chain)");
-        AssertTrue(wkp is global::Swift.PartialKeyPath<PointKP>, "Also is-a PartialKeyPath");
-        AssertTrue(wkp is global::Swift.AnyKeyPath, "Also is-a AnyKeyPath");
-    }
-
-    public void TestMakeReferenceWritableBoxNPath_IsRefWritableSubclass()
-    {
-        using var rwkp = KeyPathFactory.MakeReferenceWritableBoxNPath();
-        AssertNotNull(rwkp, "MakeReferenceWritableBoxNPath returns non-null");
-        AssertTrue(rwkp is global::Swift.ReferenceWritableKeyPath<BoxKP, nint>, "Static type");
-        AssertTrue(rwkp is global::Swift.WritableKeyPath<BoxKP, nint>, "Inherits WritableKeyPath");
-        AssertTrue(rwkp is global::Swift.KeyPath<BoxKP, nint>, "Inherits KeyPath");
-        AssertTrue(rwkp is global::Swift.PartialKeyPath<BoxKP>, "Inherits PartialKeyPath");
-        AssertTrue(rwkp is global::Swift.AnyKeyPath, "Inherits AnyKeyPath");
-    }
-
     public void TestMakePartialPointXPath_TypeErasedValue()
     {
         using var partial = KeyPathFactory.MakePartialPointXPath();
-        AssertNotNull(partial, "MakePartialPointXPath returns non-null");
-        AssertTrue(partial is global::Swift.PartialKeyPath<PointKP>, "Static type");
-        AssertTrue(partial is global::Swift.AnyKeyPath, "Inherits AnyKeyPath");
-    }
+        AssertNotNull(partial, "MakePartialPointXPath: partial erasure preserves the root type");
+        AssertTrue(partial is global::Swift.PartialKeyPath<PointKP>, "MakePartialPointXPath: PartialKeyPath<PointKP>");
+        AssertTrue(partial is global::Swift.AnyKeyPath, "MakePartialPointXPath: inherits AnyKeyPath");
 
-    public void TestMakeAnyPointXPath_FullyTypeErased()
-    {
         using var any = KeyPathFactory.MakeAnyPointXPath();
-        AssertNotNull(any, "MakeAnyPointXPath returns non-null");
-        AssertTrue(any is global::Swift.AnyKeyPath, "Static type AnyKeyPath");
+        AssertNotNull(any, "MakeAnyPointXPath: fully erased path");
+        AssertTrue(any is global::Swift.AnyKeyPath, "MakeAnyPointXPath: AnyKeyPath");
     }
 
     public void TestMaybePath_NoneReturnsNull()
     {
-        var maybe = KeyPathFactory.MaybePath(false);
-        AssertNull(maybe, "MaybePath(false) returns null");
-    }
-
-    public void TestMaybePath_SomeReturnsKeyPath()
-    {
-        var maybe = KeyPathFactory.MaybePath(true);
-        AssertNotNull(maybe, "MaybePath(true) returns non-null KeyPath");
-        maybe!.Dispose();
+        AssertNull(KeyPathFactory.MaybePath(false), "MaybePath(false): nil");
+        using var some = KeyPathFactory.MaybePath(true);
+        AssertNotNull(some, "MaybePath(true): a typed path");
     }
 
     public void TestGetAllPointPaths_ReturnsTwoTypedPaths()
@@ -107,26 +69,27 @@ public class KeyPathFoundationTests : TestBase
     // IN path
     // ---------------------------------------------------------------------------------------
 
-    public void TestReadInt_ThroughKeyPath()
-    {
-        using var kpX = KeyPathFactory.MakePointXPath();
-        var p = new PointKP(7, 42);
-        var x = KeyPathConsumer.ReadInt(p, kpX);
-        AssertEqual<nint>(7, x, "ReadInt via x KeyPath returns 7");
-    }
-
     public void TestReadInt_DistinctPathsReadDistinctFields()
     {
-        using var kpX = KeyPathFactory.MakePointXPath();
-        using var kpY = KeyPathFactory.MakePointYPath();
-        var p = new PointKP(11, 22);
-        AssertEqual<nint>(11, KeyPathConsumer.ReadInt(p, kpX), "x slot");
-        AssertEqual<nint>(22, KeyPathConsumer.ReadInt(p, kpY), "y slot");
+        using var x = KeyPathFactory.MakePointXPath();
+        AssertNotNull(x, "MakePointXPath: non-null KeyPath");
+        AssertFalse(x.IsInvalid, "MakePointXPath: valid handle");
+        AssertTrue(x is global::Swift.KeyPath<PointKP, nint>, "MakePointXPath: KeyPath<PointKP, nint>");
+        using var y = KeyPathFactory.MakePointYPath();
+
+        var point = new PointKP(11, 22);
+        AssertEqual<nint>(11, KeyPathConsumer.ReadInt(point, x), "ReadInt through PointKP.x");
+        AssertEqual<nint>(22, KeyPathConsumer.ReadInt(point, y), "ReadInt through PointKP.y");
     }
 
     public void TestWriteInt_MutatesValueTypeViaWritableKeyPath()
     {
         using var wkp = KeyPathFactory.MakeWritablePointXPath();
+        AssertNotNull(wkp, "MakeWritablePointXPath: non-null path");
+        AssertTrue(wkp is global::Swift.WritableKeyPath<PointKP, nint>, "MakeWritablePointXPath: WritableKeyPath");
+        AssertTrue(wkp is global::Swift.KeyPath<PointKP, nint>, "MakeWritablePointXPath: inherits KeyPath");
+        AssertTrue(wkp is global::Swift.PartialKeyPath<PointKP>, "MakeWritablePointXPath: inherits PartialKeyPath");
+        AssertTrue(wkp is global::Swift.AnyKeyPath, "MakeWritablePointXPath: inherits AnyKeyPath");
         using var kpX = KeyPathFactory.MakePointXPath();
         var p = new PointKP(0, 0);
 
@@ -139,6 +102,12 @@ public class KeyPathFoundationTests : TestBase
     public void TestWriteIntRef_MutatesReferenceTypePropertyInPlace()
     {
         using var rwkp = KeyPathFactory.MakeReferenceWritableBoxNPath();
+        AssertNotNull(rwkp, "MakeReferenceWritableBoxNPath: non-null path");
+        AssertTrue(rwkp is global::Swift.ReferenceWritableKeyPath<BoxKP, nint>, "MakeReferenceWritableBoxNPath: ReferenceWritableKeyPath");
+        AssertTrue(rwkp is global::Swift.WritableKeyPath<BoxKP, nint>, "MakeReferenceWritableBoxNPath: inherits WritableKeyPath");
+        AssertTrue(rwkp is global::Swift.KeyPath<BoxKP, nint>, "MakeReferenceWritableBoxNPath: inherits KeyPath");
+        AssertTrue(rwkp is global::Swift.PartialKeyPath<BoxKP>, "MakeReferenceWritableBoxNPath: inherits PartialKeyPath");
+        AssertTrue(rwkp is global::Swift.AnyKeyPath, "MakeReferenceWritableBoxNPath: inherits AnyKeyPath");
         using var b = new BoxKP();
         AssertEqual(0, b.N, "Initial N = 0");
 
@@ -148,17 +117,10 @@ public class KeyPathFoundationTests : TestBase
 
     public void TestReadOrDefault_WithOptionalKeyPathNull()
     {
-        var p = new PointKP(5, 6);
-        var v = KeyPathConsumer.ReadOrDefault(p, null, -1);
-        AssertEqual<nint>(-1, v, "Null KeyPath returns the default");
-    }
-
-    public void TestReadOrDefault_WithOptionalKeyPathPresent()
-    {
-        var p = new PointKP(5, 6);
-        using var kpY = KeyPathFactory.MakePointYPath();
-        var v = KeyPathConsumer.ReadOrDefault(p, kpY, -1);
-        AssertEqual<nint>(6, v, "Present KeyPath returns the value (6)");
+        var point = new PointKP(5, 6);
+        AssertEqual<nint>(-1, KeyPathConsumer.ReadOrDefault(point, null, -1), "ReadOrDefault(nil): fallback");
+        using var y = KeyPathFactory.MakePointYPath();
+        AssertEqual<nint>(6, KeyPathConsumer.ReadOrDefault(point, y, -1), "ReadOrDefault(some y path): field value");
     }
 
     // ---------------------------------------------------------------------------------------
@@ -167,26 +129,18 @@ public class KeyPathFoundationTests : TestBase
 
     public void TestRoundTrip_PreservesValueEquality()
     {
-        using var a = KeyPathFactory.MakePointXPath();
-        using var b = KeyPathConsumer.RoundTrip(a);
-        AssertNotNull(b, "RoundTrip returns non-null");
-        AssertTrue(a.Equals(b), "Round-tripped KeyPath value-equals the original");
-        AssertEqual(a.GetHashCode(), b.GetHashCode(), "Equal KeyPaths hash equal");
-    }
+        using var original = KeyPathFactory.MakePointXPath();
+        using var roundTripped = KeyPathConsumer.RoundTrip(original);
+        AssertNotNull(roundTripped, "RoundTrip(PointKP.x): returns a path");
+        AssertTrue(original.Equals(roundTripped), "RoundTrip(PointKP.x): equal to its input");
+        AssertEqual(original.GetHashCode(), roundTripped.GetHashCode(), "RoundTrip(PointKP.x): preserves hash");
 
-    public void TestCrossInstanceEquality_SameFactoryTwiceValueEquals()
-    {
-        using var a = KeyPathFactory.MakePointXPath();
-        using var b = KeyPathFactory.MakePointXPath();
-        AssertTrue(a.Equals(b), "Two calls to MakePointXPath produce value-equal KeyPaths");
-        AssertEqual(a.GetHashCode(), b.GetHashCode(), "Equal KeyPaths hash equal");
-    }
+        using var sameField = KeyPathFactory.MakePointXPath();
+        AssertTrue(original.Equals(sameField), "Independent PointKP.x paths compare equal");
+        AssertEqual(original.GetHashCode(), sameField.GetHashCode(), "Independent PointKP.x paths hash equally");
 
-    public void TestInequality_DifferentFieldsNotEqual()
-    {
-        using var a = KeyPathFactory.MakePointXPath();
-        using var b = KeyPathFactory.MakePointYPath();
-        AssertFalse(a.Equals(b), "x and y KeyPaths are not value-equal");
+        using var differentField = KeyPathFactory.MakePointYPath();
+        AssertFalse(original.Equals(differentField), "PointKP.x and PointKP.y compare unequal");
     }
 
     public void TestSamePath_SwiftEqualityRoundTrips()

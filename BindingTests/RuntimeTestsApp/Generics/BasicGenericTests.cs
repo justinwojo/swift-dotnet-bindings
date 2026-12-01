@@ -20,34 +20,13 @@ public class BasicGenericTests : TestBase
 
     public void TestBoundIntPairCreation()
     {
-        var pair = new BoundIntPair(first: 10, second: 20);
-        AssertEqual(10, pair.First, "BoundIntPair.First");
-        AssertEqual(20, pair.Second, "BoundIntPair.Second");
-        TestLogger.Info($"BoundIntPair(10, 20) = ({pair.First}, {pair.Second})");
-    }
-
-    public void TestBoundIntPairSum()
-    {
-        var pair = new BoundIntPair(first: 3, second: 7);
-        var sum = pair.Sum();
-        AssertEqual(10, sum, "BoundIntPair.Sum()");
-        TestLogger.Info($"BoundIntPair(3, 7).Sum() = {sum}");
-    }
-
-    public void TestBoundIntPairZero()
-    {
-        var pair = new BoundIntPair(first: 0, second: 0);
-        AssertEqual(0, pair.First, "Zero first");
-        AssertEqual(0, pair.Second, "Zero second");
-        AssertEqual(0, pair.Sum(), "Zero sum");
-    }
-
-    public void TestBoundIntPairNegative()
-    {
-        var pair = new BoundIntPair(first: -5, second: 15);
-        AssertEqual(-5, pair.First, "Negative first");
-        AssertEqual(15, pair.Second, "Positive second");
-        AssertEqual(10, pair.Sum(), "Mixed sign sum");
+        foreach (var (first, second, sum) in new[] { (10, 20, 30), (3, 7, 10), (0, 0, 0), (-5, 15, 10) })
+        {
+            var pair = new BoundIntPair(first: first, second: second);
+            AssertEqual(first, pair.First, $"BoundIntPair({first}, {second}).First");
+            AssertEqual(second, pair.Second, $"BoundIntPair({first}, {second}).Second");
+            AssertEqual(sum, pair.Sum(), $"BoundIntPair({first}, {second}).Sum()");
+        }
     }
 
     #endregion
@@ -56,35 +35,21 @@ public class BasicGenericTests : TestBase
 
     public void TestSummableInt32Creation()
     {
-        var s = new SummableInt32(value: 42);
-        AssertEqual(42, s.Value, "SummableInt32.Value");
-        TestLogger.Info($"SummableInt32(42).Value = {s.Value}");
-    }
+        var fortyTwo = new SummableInt32(value: 42);
+        AssertEqual(42, fortyTwo.Value, "SummableInt32(42).Value");
 
-    public void TestSummableInt32Add()
-    {
-        var a = new SummableInt32(value: 10);
-        var b = new SummableInt32(value: 20);
-        var result = a.Add(b);
-        AssertEqual(30, result.Value, "SummableInt32.Add()");
-        TestLogger.Info($"SummableInt32(10).Add(SummableInt32(20)) = {result.Value}");
-    }
+        var ten = new SummableInt32(value: 10);
+        var twenty = new SummableInt32(value: 20);
+        AssertEqual(30, ten.Add(twenty).Value, "SummableInt32(10).Add(20).Value");
 
-    public void TestSummableInt32AddZero()
-    {
-        var a = new SummableInt32(value: 7);
+        var seven = new SummableInt32(value: 7);
         var zero = new SummableInt32(value: 0);
-        var result = a.Add(zero);
-        AssertEqual(7, result.Value, "Add zero identity");
-    }
+        AssertEqual(7, seven.Add(zero).Value, "SummableInt32(7).Add(0).Value");
 
-    public void TestSummableInt32ChainedAdd()
-    {
-        var a = new SummableInt32(value: 1);
-        var b = new SummableInt32(value: 2);
-        var c = new SummableInt32(value: 3);
-        var result = a.Add(b).Add(c);
-        AssertEqual(6, result.Value, "Chained Add: 1+2+3");
+        var one = new SummableInt32(value: 1);
+        var two = new SummableInt32(value: 2);
+        var three = new SummableInt32(value: 3);
+        AssertEqual(6, one.Add(two).Add(three).Value, "SummableInt32(1).Add(2).Add(3).Value");
     }
 
     #endregion
@@ -94,26 +59,15 @@ public class BasicGenericTests : TestBase
     public void TestMutableItemCreation()
     {
         var item = new MutableItem(value: 100);
-        AssertEqual(100, item.Value, "MutableItem.Value via property");
-        AssertEqual(100, item.GetValue(), "MutableItem.GetValue()");
-        TestLogger.Info($"MutableItem(100).Value = {item.Value}");
-    }
-
-    public void TestMutableItemSetValue()
-    {
-        var item = new MutableItem(value: 10);
-        AssertEqual(10, item.Value, "Initial value");
+        AssertEqual(100, item.Value, "MutableItem(100).Value before SetValue");
+        AssertEqual(100, item.GetValue(), "MutableItem(100).GetValue() before SetValue");
         item.SetValue(42);
-        AssertEqual(42, item.GetValue(), "After SetValue(42)");
-        TestLogger.Info($"MutableItem.SetValue(42) -> GetValue() = {item.GetValue()}");
-    }
+        AssertEqual(42, item.GetValue(), "MutableItem.GetValue() after SetValue(42)");
 
-    public void TestMutableItemPropertySetter()
-    {
-        var item = new MutableItem(value: 0);
-        AssertEqual(0, item.Value, "Initial zero");
-        item.Value = 99;
-        AssertEqual(99, item.Value, "After Value = 99");
+        var zero = new MutableItem(value: 0);
+        AssertEqual(0, zero.Value, "MutableItem(0).Value before setting the property");
+        zero.Value = 99;
+        AssertEqual(99, zero.Value, "MutableItem.Value after setting the property to 99");
     }
 
     public void TestMutableItemDispose()
@@ -130,18 +84,11 @@ public class BasicGenericTests : TestBase
 
     public void TestBoundStringPairCreation()
     {
-        var pair = new BoundStringPair(first: "hello", second: "world");
-        // Properties return SwiftString (Tier 3 — Mono JIT crash on property getter),
-        // so we test via the Joined() method which returns idiomatic string.
-        var joined = pair.GetJoined();
-        AssertEqual("hello world", joined, "BoundStringPair.GetJoined()");
-        TestLogger.Info($"BoundStringPair(\"hello\", \"world\").GetJoined() = \"{joined}\"");
-    }
-
-    public void TestBoundStringPairEmpty()
-    {
-        var pair = new BoundStringPair(first: "", second: "");
-        AssertEqual(" ", pair.GetJoined(), "Empty strings joined with space");
+        foreach (var (first, second, joined) in new[] { ("hello", "world", "hello world"), ("", "", " ") })
+        {
+            var pair = new BoundStringPair(first: first, second: second);
+            AssertEqual(joined, pair.GetJoined(), $"BoundStringPair(\"{first}\", \"{second}\").GetJoined()");
+        }
     }
 
     #endregion
@@ -165,17 +112,8 @@ public class BasicGenericTests : TestBase
     public void TestDisplayItemDescribe()
     {
         var item = new DisplayItem(text: "Hello");
-        var desc = item.GetDescribe();
-        AssertEqual("Describe: Hello", desc, "DisplayItem.GetDescribe()");
-        TestLogger.Info($"DisplayItem(\"Hello\").GetDescribe() = \"{desc}\"");
-    }
-
-    public void TestDisplayItemDisplay()
-    {
-        var item = new DisplayItem(text: "Hello");
-        var disp = item.GetDisplay();
-        AssertEqual("Display: Hello", disp, "DisplayItem.GetDisplay()");
-        TestLogger.Info($"DisplayItem(\"Hello\").GetDisplay() = \"{disp}\"");
+        AssertEqual("Describe: Hello", item.GetDescribe(), "DisplayItem(\"Hello\").GetDescribe()");
+        AssertEqual("Display: Hello", item.GetDisplay(), "DisplayItem(\"Hello\").GetDisplay()");
     }
 
     #endregion
@@ -184,24 +122,13 @@ public class BasicGenericTests : TestBase
 
     public void TestIntContainerCreation()
     {
-        var container = new IntContainer(items: new int[] { 10, 20, 30 });
-        AssertEqual(3, container.Count, "IntContainer.Count");
-        TestLogger.Info($"IntContainer([10, 20, 30]).Count = {container.Count}");
-    }
+        var container = new IntContainer(items: new int[] { 100, 200, 30 });
+        AssertEqual(3, container.Count, "IntContainer([100, 200, 30]).Count");
+        AssertEqual(100, container.Element(index: 0), "IntContainer([100, 200, 30]).Element(0)");
+        AssertEqual(200, container.Element(index: 1), "IntContainer([100, 200, 30]).Element(1)");
 
-    public void TestIntContainerElementAt()
-    {
-        var container = new IntContainer(items: new int[] { 100, 200 });
-        var first = container.Element(index: 0);
-        var second = container.Element(index: 1);
-        AssertEqual(100, first, "Element at 0");
-        AssertEqual(200, second, "Element at 1");
-    }
-
-    public void TestIntContainerEmpty()
-    {
-        var container = new IntContainer(items: Array.Empty<int>());
-        AssertEqual(0, container.Count, "Empty container count");
+        var empty = new IntContainer(items: Array.Empty<int>());
+        AssertEqual(0, empty.Count, "Empty IntContainer.Count");
     }
 
     #endregion
@@ -214,18 +141,8 @@ public class BasicGenericTests : TestBase
     {
         var inner = new SummableInt32(value: 42);
         var wrapper = new Wrapper<SummableInt32>(wrapped: inner);
-        var unwrapped = wrapper.Wrapped;
-        AssertEqual(42, unwrapped.Value, "Wrapper<SummableInt32>.Wrapped.Value");
-        TestLogger.Info($"Wrapper<SummableInt32>(42).Wrapped.Value = {unwrapped.Value}");
-    }
-
-    public void TestWrapperUnwrap()
-    {
-        var inner = new SummableInt32(value: 99);
-        var wrapper = new Wrapper<SummableInt32>(wrapped: inner);
-        var result = wrapper.Unwrap();
-        AssertEqual(99, result.Value, "Wrapper.Unwrap().Value");
-        TestLogger.Info($"Wrapper<SummableInt32>(99).Unwrap().Value = {result.Value}");
+        AssertEqual(42, wrapper.Wrapped.Value, "Wrapper<SummableInt32>(42).Wrapped.Value");
+        AssertEqual(42, wrapper.Unwrap().Value, "Wrapper<SummableInt32>(42).Unwrap().Value");
     }
 
     public void TestGenericPairCreation()
@@ -250,28 +167,11 @@ public class BasicGenericTests : TestBase
 
     public void TestGenericClassCreation()
     {
-        var inner = new SummableInt32(value: 77);
-        var gc = new GenericClass<SummableInt32>(value: inner);
-        var val = gc.Value;
-        AssertEqual(77, val.Value, "GenericClass<SummableInt32>.Value.Value");
-        TestLogger.Info($"GenericClass<SummableInt32>(77).Value.Value = {val.Value}");
-    }
-
-    public void TestGenericClassGetMethod()
-    {
-        var inner = new SummableInt32(value: 33);
-        var gc = new GenericClass<SummableInt32>(value: inner);
-        var result = gc.Get();
-        AssertEqual(33, result.Value, "GenericClass.Get().Value");
-    }
-
-    public void TestGenericClassValueSetter()
-    {
-        var gc = new GenericClass<SummableInt32>(value: new SummableInt32(value: 1));
-        AssertEqual(1, gc.Value.Value, "Initial value");
-        gc.Value = new SummableInt32(value: 100);
-        AssertEqual(100, gc.Value.Value, "After setter");
-        TestLogger.Info($"GenericClass.Value setter: 1 -> {gc.Value.Value}");
+        var instance = new GenericClass<SummableInt32>(value: new SummableInt32(value: 33));
+        AssertEqual(33, instance.Value.Value, "GenericClass<SummableInt32>(33).Value.Value");
+        AssertEqual(33, instance.Get().Value, "GenericClass<SummableInt32>(33).Get().Value");
+        instance.Value = new SummableInt32(value: 100);
+        AssertEqual(100, instance.Value.Value, "GenericClass<SummableInt32>.Value.Value after assignment to 100");
     }
 
     #endregion
@@ -284,17 +184,12 @@ public class BasicGenericTests : TestBase
 
     public void TestGetIdentity()
     {
-        var original = new SummableInt32(value: 42);
-        var result = TestLibFunctions.Identity(original);
-        AssertEqual(42, result.Value, "GetIdentity round-trip");
-        TestLogger.Info($"GetIdentity(SummableInt32(42)).Value = {result.Value}");
-    }
-
-    public void TestGetIdentityPreservesValue()
-    {
-        var original = new SummableInt32(value: -100);
-        var result = TestLibFunctions.Identity(original);
-        AssertEqual(-100, result.Value, "GetIdentity negative value");
+        foreach (int value in new[] { 42, -100 })
+        {
+            var original = new SummableInt32(value: value);
+            var result = TestLibFunctions.Identity(original);
+            AssertEqual(value, result.Value, $"Identity(SummableInt32({value})).Value");
+        }
     }
 
     public void TestGetPairSameType()
@@ -339,19 +234,10 @@ public class BasicGenericTests : TestBase
 
     public void TestConstrainedBoxCreation()
     {
-        var item = new SimpleItem("gen-id", "test");
-        var box = new ConstrainedBox<SimpleItem>(item);
-        AssertNotNull(box, "ConstrainedBox created");
-        TestLogger.Info("ConstrainedBox creation passed");
-    }
-
-    public void TestConstrainedBoxGetDescription()
-    {
         var item = new SimpleItem("id1", "hello");
         var box = new ConstrainedBox<SimpleItem>(item);
-        var desc = box.GetDescription();
-        AssertTrue(desc.Contains("hello"), "Description contains label");
-        TestLogger.Info($"ConstrainedBox.GetDescription = {desc}");
+        AssertNotNull(box, "ConstrainedBox<SimpleItem> created for id1");
+        AssertTrue(box.GetDescription().Contains("hello"), "ConstrainedBox<SimpleItem>(id1) description contains hello");
     }
 
     #endregion
@@ -360,19 +246,10 @@ public class BasicGenericTests : TestBase
 
     public void TestGenericNamedBoxCreation()
     {
-        var item = new SummableInt32(value: 42);
-        var box = new GenericNamedBox<SummableInt32>(value: item, name: "test-box");
-        AssertNotNull(box, "GenericNamedBox created");
-        TestLogger.Info("GenericNamedBox creation passed");
-    }
-
-    public void TestGenericNamedBoxName()
-    {
         var item = new SummableInt32(value: 10);
         var box = new GenericNamedBox<SummableInt32>(value: item, name: "hello");
-        var name = box.Name;
-        AssertEqual("hello", name, "GenericNamedBox.Name");
-        TestLogger.Info($"GenericNamedBox.Name = {name}");
+        AssertNotNull(box, "GenericNamedBox<SummableInt32>(10, hello) created");
+        AssertEqual("hello", box.Name, "GenericNamedBox<SummableInt32>(10, hello).Name");
     }
 
     #endregion
@@ -381,16 +258,9 @@ public class BasicGenericTests : TestBase
 
     public void TestBaseEntityCreation()
     {
-        var entity = new BaseEntity(entityId: 1);
-        AssertEqual(1, entity.GetEntityId(), "BaseEntity.GetEntityId()");
-        TestLogger.Info("BaseEntity creation passed");
-    }
-
-    public void TestBaseEntityProperty()
-    {
         var entity = new BaseEntity(entityId: 42);
-        AssertEqual(42, entity.EntityId, "BaseEntity.EntityId property");
-        TestLogger.Info($"BaseEntity.EntityId = {entity.EntityId}");
+        AssertEqual(42, entity.GetEntityId(), "BaseEntity(42).GetEntityId()");
+        AssertEqual(42, entity.EntityId, "BaseEntity(42).EntityId");
     }
 
     public void TestBaseEntityDispose()
@@ -429,9 +299,8 @@ public class BasicGenericTests : TestBase
     //      valid (non-uninitialized) witness-table pointer.
     //
     // Constrained generic *class* coverage is already provided by the existing
-    // ConstrainedBox<T> tests (TestConstrainedBoxCreation /
-    // TestConstrainedBoxGetDescription) — the constructor SBW wrapper for that
-    // type calls PInvoke_getMetadata with the PWT, which would fail closed if
+    // ConstrainedBox<T> test (TestConstrainedBoxCreation). Its constructor SBW
+    // wrapper calls PInvoke_getMetadata with the PWT, which would fail closed if
     // the fix were missing. The tests below add equivalent coverage for the
     // *enum* and *non-frozen struct* code paths.
 
@@ -556,45 +425,25 @@ public class BasicGenericTests : TestBase
     public void TestIndexedSeriesCount()
     {
         using var series = Functions.MakeIndexedSeriesString();
-        AssertEqual(4, series.Count, "IndexedSeries<String>.Count");
-    }
+        AssertEqual(4, series.Count, "IndexedSeries<String> factory result Count");
+        AssertEqual("alpha", series[0].ToString(), "IndexedSeries<String> factory result [0]");
+        AssertEqual("beta", series[1].ToString(), "IndexedSeries<String> factory result [1]");
+        AssertEqual("gamma", series[2].ToString(), "IndexedSeries<String> factory result [2]");
+        AssertEqual("delta", series[3].ToString(), "IndexedSeries<String> factory result [3]");
+        AssertEqual("four-strings", series.Metadata, "IndexedSeries<String> factory result Metadata");
 
-    public void TestIndexedSeriesIndexer()
-    {
-        using var series = Functions.MakeIndexedSeriesString();
-        AssertEqual("alpha", series[0].ToString(), "IndexedSeries<String>[0]");
-        AssertEqual("beta", series[1].ToString(), "IndexedSeries<String>[1]");
-        AssertEqual("gamma", series[2].ToString(), "IndexedSeries<String>[2]");
-        AssertEqual("delta", series[3].ToString(), "IndexedSeries<String>[3]");
-    }
+        global::System.Collections.Generic.IReadOnlyList<Swift.SwiftString> asList = series;
+        AssertEqual(4, asList.Count, "Factory result IReadOnlyList<SwiftString>.Count");
+        AssertEqual("alpha", asList[0].ToString(), "Factory result IReadOnlyList<SwiftString>[0]");
 
-    public void TestIndexedSeriesEnumeration()
-    {
-        using var series = Functions.MakeIndexedSeriesString();
         var seen = new List<string>();
         foreach (var element in series)
-        {
             seen.Add(element.ToString());
-        }
-        AssertEqual(4, seen.Count, "IndexedSeries iteration count");
-        AssertEqual("alpha", seen[0], "IndexedSeries iteration [0]");
-        AssertEqual("beta", seen[1], "IndexedSeries iteration [1]");
-        AssertEqual("gamma", seen[2], "IndexedSeries iteration [2]");
-        AssertEqual("delta", seen[3], "IndexedSeries iteration [3]");
-    }
-
-    public void TestIndexedSeriesMetadata()
-    {
-        using var series = Functions.MakeIndexedSeriesString();
-        AssertEqual("four-strings", series.Metadata, "IndexedSeries<String>.Metadata");
-    }
-
-    public void TestIndexedSeriesAsIReadOnlyList()
-    {
-        using var series = Functions.MakeIndexedSeriesString();
-        global::System.Collections.Generic.IReadOnlyList<Swift.SwiftString> asList = series;
-        AssertEqual(4, asList.Count, "IReadOnlyList<SwiftString>.Count");
-        AssertEqual("alpha", asList[0].ToString(), "IReadOnlyList<SwiftString>[0]");
+        AssertEqual(4, seen.Count, "IndexedSeries<String> factory result enumeration count");
+        AssertEqual("alpha", seen[0], "IndexedSeries<String> factory result enumeration [0]");
+        AssertEqual("beta", seen[1], "IndexedSeries<String> factory result enumeration [1]");
+        AssertEqual("gamma", seen[2], "IndexedSeries<String> factory result enumeration [2]");
+        AssertEqual("delta", seen[3], "IndexedSeries<String> factory result enumeration [3]");
     }
 
     public void TestIndexedSeries_DirectCtor_RoundTripsItemsAndMetadata()

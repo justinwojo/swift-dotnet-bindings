@@ -28,7 +28,7 @@ public class GeneratedLocalNameCollisionTests : TestBase
     //  Locals derived from a sibling parameter's name
     // ---------------------------------------------------------------------------------------
 
-    public void TestArrayOwnerKeepsBridgedContainerAndSibling()
+    public void TestArrayOwnerKeepsSiblingWithPresentOrNullContainer()
     {
         using var collider = new DerivedLocalNameCollider();
         var items = new[]
@@ -39,38 +39,18 @@ public class GeneratedLocalNameCollisionTests : TestBase
         };
 
         // 3 * 100 + 7 — the sibling named after the NSArray owner local must not displace the array.
-        AssertEqual(307, collider.ArrayOwner(items, 7), "bridged array and its NSArray-named sibling stay distinct");
+        AssertEqual(307, collider.ArrayOwner(items, 7), "ArrayOwner keeps the present bridged array distinct from its NSArray-named sibling");
+
+        AssertEqual(9, collider.ArrayOwner(null, 9), "ArrayOwner forwards the sibling parameter when the optional array is null");
     }
 
-    public void TestArrayOwnerAcceptsNullContainer()
+    public void TestNativeArrayMembersKeepTheirSiblingParameters()
     {
         using var collider = new DerivedLocalNameCollider();
-        AssertEqual(9, collider.ArrayOwner(null, 9), "null optional array still reaches the sibling parameter");
-    }
-
-    public void TestArrayBufferKeepsNativeArrayAndSibling()
-    {
-        using var collider = new DerivedLocalNameCollider();
-        // (1+2+3) * 100 + 4
-        AssertEqual(604, collider.ArrayBuffer(new[] { 1, 2, 3 }, 4), "native array and its Buffer-named sibling stay distinct");
-    }
-
-    public void TestArrayContainerKeepsNativeArrayAndSibling()
-    {
-        using var collider = new DerivedLocalNameCollider();
-        AssertEqual(1005, collider.ArrayContainer(new[] { 4, 6 }, 5), "native array and its Swift-named sibling stay distinct");
-    }
-
-    public void TestArrayDisposableKeepsNativeArrayAndSibling()
-    {
-        using var collider = new DerivedLocalNameCollider();
-        AssertEqual(1102, collider.ArrayDisposable(new[] { 5, 6 }, 2), "native array and its Disposable-named sibling stay distinct");
-    }
-
-    public void TestArrayConvertedKeepsElementConversionAndSibling()
-    {
-        using var collider = new DerivedLocalNameCollider();
-        AssertEqual(208, collider.ArrayConverted(new[] { "a", "b" }, 8), "converted array and its Converted-named sibling stay distinct");
+        AssertEqual(604, collider.ArrayBuffer(new[] { 1, 2, 3 }, 4), "ArrayBuffer and its Buffer-named sibling stay distinct");
+        AssertEqual(1005, collider.ArrayContainer(new[] { 4, 6 }, 5), "ArrayContainer and its Swift-named sibling stay distinct");
+        AssertEqual(1102, collider.ArrayDisposable(new[] { 5, 6 }, 2), "ArrayDisposable and its Disposable-named sibling stay distinct");
+        AssertEqual(208, collider.ArrayConverted(new[] { "a", "b" }, 8), "ArrayConverted and its Converted-named sibling stay distinct");
     }
 
     public void TestStringSwiftKeepsStringAndSibling()
@@ -80,7 +60,7 @@ public class GeneratedLocalNameCollisionTests : TestBase
         AssertEqual(403, collider.StringSwift("abcd", 3), "string and its Swift-named sibling stay distinct");
     }
 
-    public void TestDictOwnerKeepsBridgedDictionaryAndSibling()
+    public void TestDictionaryMembersKeepTheirSiblingParameters()
     {
         using var collider = new DerivedLocalNameCollider();
         var map = new Dictionary<string, Foundation.NSUrl>
@@ -88,17 +68,13 @@ public class GeneratedLocalNameCollisionTests : TestBase
             ["a"] = new Foundation.NSUrl("https://example.com/a"),
             ["b"] = new Foundation.NSUrl("https://example.com/b"),
         };
-        AssertEqual(206, collider.DictOwner(map, 6), "bridged dictionary and its NSDict-named sibling stay distinct");
-    }
+        AssertEqual(206, collider.DictOwner(map, 6), "DictOwner and its NSDict-named sibling stay distinct");
 
-    public void TestDictPairsKeepsBridgedDictionaryAndSibling()
-    {
-        using var collider = new DerivedLocalNameCollider();
         var entries = new Dictionary<string, Foundation.NSUrl>
         {
             ["x"] = new Foundation.NSUrl("https://example.com/x"),
         };
-        AssertEqual(101, collider.DictPairs(entries, 1), "bridged dictionary and its Pairs-named sibling stay distinct");
+        AssertEqual(101, collider.DictPairs(entries, 1), "DictPairs and its Pairs-named sibling stay distinct");
     }
 
     public void TestSetOwnerKeepsBridgedSetAndSibling()
@@ -130,41 +106,27 @@ public class GeneratedLocalNameCollisionTests : TestBase
         AssertEqual(21, shape.ShapeValue, "existential return carries the value of the existentialResult-named parameter");
     }
 
-    public void TestResultReturnSuccessCarriesParameterValue()
+    public void TestResultReturnRoundTripsBothArms()
     {
         using var collider = new FixedLocalNameCollider();
-        var result = collider.ResultReturn(5);
-        AssertTrue(result.IsSuccess, "non-negative input takes the success arm");
-        AssertEqual(10, result.Success, "Result return carries the doubled _swiftResult-named parameter");
+        var success = collider.ResultReturn(5);
+        AssertTrue(success.IsSuccess, "ResultReturn with non-negative input takes the success arm");
+        AssertEqual(10, success.Success, "Result return carries the doubled _swiftResult-named parameter");
+
+        var failure = collider.ResultReturn(-1);
+        AssertFalse(failure.IsSuccess, "ResultReturn with negative input takes the failure arm");
     }
 
-    public void TestResultReturnFailureArmReachable()
+    public void TestIndirectReturnsKeepTheirCollidingParameters()
     {
         using var collider = new FixedLocalNameCollider();
-        var result = collider.ResultReturn(-1);
-        AssertFalse(result.IsSuccess, "negative input takes the failure arm");
-    }
-
-    public void TestIndirectResultPtrCarriesParameterValue()
-    {
-        using var collider = new FixedLocalNameCollider();
-        using var wide = collider.IndirectResultPtr(10);
         // a..d == v, v+1, v+2, v+3 → 4v + 6
-        AssertEqual(46L, wide.Total, "indirect return carries the resultPtr-named parameter");
-    }
-
-    public void TestIndirectReturnMetadataCarriesParameterValue()
-    {
-        using var collider = new FixedLocalNameCollider();
-        using var wide = collider.IndirectReturnMetadata(20);
-        AssertEqual(86L, wide.Total, "indirect return carries the returnMetadata-named parameter");
-    }
-
-    public void TestIndirectRegisterCarriesParameterValue()
-    {
-        using var collider = new FixedLocalNameCollider();
-        using var wide = collider.IndirectRegister(30);
-        AssertEqual(126L, wide.Total, "indirect return carries the swiftIndirectResult-named parameter");
+        using (var wide = collider.IndirectResultPtr(10))
+            AssertEqual(46L, wide.Total, "IndirectResultPtr carries the resultPtr-named parameter");
+        using (var wide = collider.IndirectReturnMetadata(20))
+            AssertEqual(86L, wide.Total, "IndirectReturnMetadata carries the returnMetadata-named parameter");
+        using (var wide = collider.IndirectRegister(30))
+            AssertEqual(126L, wide.Total, "IndirectRegister carries the swiftIndirectResult-named parameter");
     }
 
     public void TestSuccessFlagRoundTripsBothArms()
@@ -175,17 +137,13 @@ public class GeneratedLocalNameCollisionTests : TestBase
         AssertEqual(0, collider.SuccessFlag(false), "false reaches the success-named parameter");
     }
 
-    public void TestSelfRegisterCarriesParameterValue()
+    public void TestScalarMembersKeepTheirCollidingParameters()
     {
         using var collider = new FixedLocalNameCollider();
         // The Swift argument LABEL is `self`; the internal name (and so the C# parameter) is `value`.
-        AssertEqual(21, collider.SelfRegister(3), "self-labelled parameter reaches the body");
-    }
+        AssertEqual(21, collider.SelfRegister(3), "SelfRegister forwards the self-labelled parameter");
 
-    public void TestResultLocalCarriesParameterValue()
-    {
-        using var collider = new FixedLocalNameCollider();
-        AssertEqual(33, collider.ResultLocal(3), "result-named parameter is not displaced by the call's own result local");
+        AssertEqual(33, collider.ResultLocal(3), "ResultLocal forwards its result-named parameter");
     }
 
     // ---------------------------------------------------------------------------------------
@@ -198,19 +156,15 @@ public class GeneratedLocalNameCollisionTests : TestBase
         AssertEqual("s12", collider.StringReturn(12), "direct-arm string return carries the swiftResult-named parameter");
     }
 
-    public void TestDirectOptionalReturnCarriesParameterValue()
+    public void TestDirectOptionalReturnRoundTripsBothArms()
     {
         using var collider = new DirectReturnLocalNameCollider<int>(1);
         var values = collider.OptionalReturn(4);
-        AssertNotNull(values, "non-negative input yields a container");
-        AssertEqual(1, values!.Count, "container holds the single element the body builds");
-        AssertEqual("o4", values[0], "direct-arm optional return carries the swiftResult-named parameter");
-    }
+        AssertNotNull(values, "OptionalReturn with non-negative input yields a container");
+        AssertEqual(1, values!.Count, "OptionalReturn container holds the single element the body builds");
+        AssertEqual("o4", values[0], "OptionalReturn carries the swiftResult-named parameter");
 
-    public void TestDirectOptionalReturnNullArmReachable()
-    {
-        using var collider = new DirectReturnLocalNameCollider<int>(1);
-        AssertNull(collider.OptionalReturn(-1), "negative input yields the nil arm");
+        AssertNull(collider.OptionalReturn(-1), "OptionalReturn with negative input yields the nil arm");
     }
 
     public void TestDirectOptionalExistentialReturnCarriesParameterValue()
@@ -237,43 +191,34 @@ public class GeneratedLocalNameCollisionTests : TestBase
     //  Failable-initializer factory locals
     // ---------------------------------------------------------------------------------------
 
-    public void TestTagLocalColliderFactoryRoundTrips()
+    public void TestTagLocalColliderFactoryRoundTripsBothArms()
     {
         var ok = TagLocalCollider.TryCreate(6, out var value);
-        AssertTrue(ok, "non-negative input constructs");
+        AssertTrue(ok, "TagLocalCollider constructs with non-negative input");
         using (value)
             AssertEqual(12, value.Value, "the tag-named parameter reaches the initializer body");
+
+        AssertFalse(TagLocalCollider.TryCreate(-1, out _), "TagLocalCollider takes the nil arm with negative input");
     }
 
-    public void TestTagLocalColliderFactoryNilArmReachable()
-    {
-        AssertFalse(TagLocalCollider.TryCreate(-1, out _), "negative input takes the nil arm");
-    }
-
-    public void TestOptionalMetadataLocalColliderFactoryRoundTrips()
+    public void TestOptionalMetadataLocalColliderFactoryRoundTripsBothArms()
     {
         var ok = OptionalMetadataLocalCollider.TryCreate(4, out var value);
-        AssertTrue(ok, "non-negative input constructs");
+        AssertTrue(ok, "OptionalMetadataLocalCollider constructs with non-negative input");
         using (value)
             AssertEqual(12, value.Value, "the optionalMetadata-named parameter reaches the initializer body");
+
+        AssertFalse(OptionalMetadataLocalCollider.TryCreate(-3, out _), "OptionalMetadataLocalCollider takes the nil arm with negative input");
     }
 
-    public void TestOptionalMetadataLocalColliderFactoryNilArmReachable()
-    {
-        AssertFalse(OptionalMetadataLocalCollider.TryCreate(-3, out _), "negative input takes the nil arm");
-    }
-
-    public void TestResultBufferLocalColliderFactoryRoundTrips()
+    public void TestResultBufferLocalColliderFactoryRoundTripsBothArms()
     {
         var ok = ResultBufferLocalCollider.TryCreate(5, out var value);
-        AssertTrue(ok, "non-negative input constructs");
+        AssertTrue(ok, "ResultBufferLocalCollider constructs with non-negative input");
         using (value)
             AssertEqual(20, value.Value, "the resultBuffer-named parameter reaches the initializer body");
-    }
 
-    public void TestResultBufferLocalColliderFactoryNilArmReachable()
-    {
-        AssertFalse(ResultBufferLocalCollider.TryCreate(-4, out _), "negative input takes the nil arm");
+        AssertFalse(ResultBufferLocalCollider.TryCreate(-4, out _), "ResultBufferLocalCollider takes the nil arm with negative input");
     }
 
     // ---------------------------------------------------------------------------------------
@@ -294,14 +239,10 @@ public class GeneratedLocalNameCollisionTests : TestBase
         // locals and nothing has to move. What this pins is that the property still holds.
         var receiver = new SwiftResultReceiver();
         AssertEqual(24, TestLibFunctions.InvokeSwiftResultReceiver(receiver, 8),
-            "the requirement's swiftResult-named parameter reaches the C# conformer unchanged");
-    }
+            "InvokeSwiftResultReceiver forwards the swiftResult-named parameter to the C# conformer");
 
-    public void TestProxyReceiverContainerReturnUsesItsOwnLocal()
-    {
-        var receiver = new SwiftResultReceiver();
         AssertEqual(3, TestLibFunctions.ReadSwiftResultReceiverLabels(receiver),
-            "the container-returning requirement marshals through its own return local");
+            "ReadSwiftResultReceiverLabels marshals the container through its own return local");
     }
 
     // ---------------------------------------------------------------------------------------
@@ -360,13 +301,9 @@ public class GeneratedLocalNameCollisionTests : TestBase
         AssertEqual(9, await collider.RunRegistrationAsync(3), "task overload forwards the registration-named parameter");
         AssertEqual(12, await collider.RunResultAsync(3), "task overload forwards the result-named parameter");
         AssertEqual(15, await collider.RunTokenAsync(3), "task overload forwards the cancellationToken-named parameter");
-    }
 
-    public async Task TestCompletionHandlerTaskOverloadRecordsLastValue()
-    {
-        using var collider = new CompletionHandlerLocalNameCollider();
         await collider.RunResultAsync(11);
-        AssertEqual(11, collider.LastValue, "the Swift body observed the parameter the overload forwarded");
+        AssertEqual(11, collider.LastValue, "RunResultAsync(11) updates the Swift body's LastValue");
     }
 
     // ---------------------------------------------------------------------------------------
@@ -378,10 +315,15 @@ public class GeneratedLocalNameCollisionTests : TestBase
     //  dispatch body's scratch locals into the same scope. Reaching Swift at all is the proof
     //  the two families stayed separate.
 
-    public void TestProxyBlittableReturnKeepsResultPointerLocalApart()
+    public void TestProxyReturnsKeepTheirCollidingParameters()
     {
         var receiver = TestLibFunctions.MakeProxyLocalNameReceiver(2);
-        AssertEqual(209, receiver.BlittableResult(9), "the resultPtr-named parameter reaches the Swift witness");
+        AssertEqual(209, receiver.BlittableResult(9), "BlittableResult's resultPtr-named parameter reaches the Swift witness");
+
+        AssertEqual(405, receiver.ContainerResult(5), "ContainerResult's containerPtr-named parameter reaches the Swift witness");
+
+        var shape = receiver.ExistentialCellResult(11);
+        AssertEqual(811, shape.ShapeValue, "ExistentialCellResult's container-named parameter reaches the Swift witness");
     }
 
     public void TestProxyStringReturnKeepsDecodedSliceLocalApart()
@@ -390,25 +332,13 @@ public class GeneratedLocalNameCollisionTests : TestBase
         AssertEqual("t3-4", receiver.TextResult(4), "the slice-named parameter reaches the Swift witness");
     }
 
-    public void TestProxyDispatchKeepsPinnedContainerLocalApart()
+    public void TestProxyThrowingDispatchRoundTripsBothArms()
     {
         var receiver = TestLibFunctions.MakeProxyLocalNameReceiver(2);
-        AssertEqual(405, receiver.ContainerResult(5), "the containerPtr-named parameter reaches the Swift witness");
-    }
+        AssertEqual(606, receiver.ThrowingResult(6), "ThrowingResult's errorOut-named parameter reaches the Swift witness");
 
-    public void TestProxyThrowingDispatchKeepsErrorOutLocalApart()
-    {
-        var receiver = TestLibFunctions.MakeProxyLocalNameReceiver(2);
-        AssertEqual(606, receiver.ThrowingResult(6), "the errorOut-named parameter reaches the Swift witness");
-    }
-
-    public void TestProxyThrowingDispatchStillPropagatesTheSwiftError()
-    {
-        var receiver = TestLibFunctions.MakeProxyLocalNameReceiver(2);
-        // The out-parameter the dispatch really uses moved aside; the throwing arm proves it is
-        // still the one being read, rather than the user's int.
         AssertThrows<Swift.Runtime.SwiftException>(() => receiver.ThrowingResult(-1),
-            "a Swift error still surfaces through the moved-aside error out-parameter");
+            "ThrowingResult(-1) still surfaces a Swift error through the moved-aside error out-parameter");
     }
 
     public void TestProxyStringParameterKeepsItsWireSliceLocalsApart()
@@ -426,13 +356,6 @@ public class GeneratedLocalNameCollisionTests : TestBase
         AssertEqual(64L, wide.Total, "the buffer/metadata/indirectResult-named parameters all reach the Swift witness");
     }
 
-    public void TestProxyExistentialCellReturnKeepsContainerLocalApart()
-    {
-        var receiver = TestLibFunctions.MakeProxyLocalNameReceiver(2);
-        var shape = receiver.ExistentialCellResult(11);
-        AssertEqual(811, shape.ShapeValue, "the container-named parameter reaches the Swift witness");
-    }
-
     public void TestProxyCollectionReturnKeepsResultPointerLocalApart()
     {
         var receiver = TestLibFunctions.MakeProxyLocalNameReceiver(1);
@@ -444,44 +367,36 @@ public class GeneratedLocalNameCollisionTests : TestBase
 
     // Enum case construction, case inspection and operators
 
-    public void TestEnumCaseFactoryKeepsItsMetadataNamedAssociatedValue()
+    public void TestEnumCaseFactoriesKeepTheirScalarAssociatedValues()
     {
-        using var value = EnumCaseLocalNameCollider.Metadata(21);
-        AssertEqual(42, value.Folded, "the metadata-named associated value reaches Swift, not the metadata local");
+        using (var value = EnumCaseLocalNameCollider.Metadata(21))
+            AssertEqual(42, value.Folded, "Metadata keeps its metadata-named associated value");
+        using (var value = EnumCaseLocalNameCollider.Buffer(3, 7))
+            AssertEqual(37, value.Folded, "Buffer keeps both allocation-named associated values");
+        using (var value = EnumCaseLocalNameCollider.Result(5))
+            AssertEqual(15, value.Folded, "Result keeps its result-named associated value");
     }
 
-    public void TestEnumCaseFactoryKeepsBufferAndIndirectResultNamedValues()
+    public void TestEnumCaseFactoriesKeepTheirStringAndScalarAssociatedValues()
     {
-        using var value = EnumCaseLocalNameCollider.Buffer(3, 7);
-        AssertEqual(37, value.Folded, "both allocation-named associated values stayed distinct from the body's locals");
-    }
+        using var labelled = EnumCaseLocalNameCollider.Labelled("abcd", 9);
+        AssertEqual(409, labelled.Folded, "Labelled keeps the string value and appended result pointer apart");
 
-    public void TestEnumCaseFactoryKeepsItsResultNamedAssociatedValue()
-    {
-        using var value = EnumCaseLocalNameCollider.Result(5);
-        AssertEqual(15, value.Folded, "the result-named associated value reaches Swift, not the factory's own result local");
-    }
-
-    public void TestEnumCaseFactoryWithAStringValueSpellingTheResultPointer()
-    {
-        using var value = EnumCaseLocalNameCollider.Labelled("abcd", 9);
-        AssertEqual(409, value.Folded, "the string value and the appended result pointer stayed apart");
-    }
-
-    public void TestEnumCaseFactoryMixingAResultPointerNameWithAStringSibling()
-    {
         // The extern's own parameter list carries the sibling's pointer/length pair AND the
         // appended trailing result pointer alongside a value already spelled that way.
-        using var value = EnumCaseLocalNameCollider.Mixed(6, "xyz");
-        AssertEqual(6003, value.Folded, "the extern bound positionally and every value arrived where Swift expects it");
+        using var mixed = EnumCaseLocalNameCollider.Mixed(6, "xyz");
+        AssertEqual(6003, mixed.Folded, "the Mixed extern bound positionally and every value arrived where Swift expects it");
     }
 
-    public void TestEnumTupleInspectionKeepsItsMetadataNamedElements()
+    public void TestEnumTuplePairInspectionAcceptsOnlyItsOwnCase()
     {
         using var value = TupleCaseLocalNameCollider.Pair(4, 9);
-        AssertTrue(value.TryGetPair(out var metadata, out var success), "the pair case is recognized");
-        AssertEqual(4, metadata, "the metadata-named element is read out of the payload");
-        AssertEqual(9, success, "the success-named element is read out of the payload");
+        AssertTrue(value.TryGetPair(out var metadata, out var success), "TryGetPair recognizes the Pair case");
+        AssertEqual(4, metadata, "TryGetPair reads the metadata-named element");
+        AssertEqual(9, success, "TryGetPair reads the success-named element");
+
+        var none = TupleCaseLocalNameCollider.None;
+        AssertFalse(none.TryGetPair(out _, out _), "TryGetPair rejects the None case");
     }
 
     public void TestEnumTupleInspectionKeepsEveryScratchNamedElement()
@@ -494,35 +409,23 @@ public class GeneratedLocalNameCollisionTests : TestBase
         AssertEqual(3, offset0, "the per-element-offset-named element survives");
     }
 
-    public void TestEnumTupleInspectionRejectsTheOtherCase()
-    {
-        var value = TupleCaseLocalNameCollider.None;
-        AssertFalse(value.TryGetPair(out _, out _), "a different case still reports no match");
-    }
-
-    public void TestEnumStringReturningMemberKeepsItsResultPointerNamedParameter()
+    public void TestEnumStringReturningMembersKeepTheirParameters()
     {
         using var value = EnumCaseLocalNameCollider.Metadata(1);
-        AssertEqual("d3-4", value.Describe(3, 4), "both wire-local-named parameters reach the Swift member");
-    }
+        AssertEqual("d3-4", value.Describe(3, 4), "both wire-local-named parameters reach the Describe member");
 
-    public void TestEnumStringReturningStaticKeepsItsResultPointerNamedParameter()
-    {
-        AssertEqual("l8-2", EnumCaseLocalNameCollider.Label(8, 2), "the static string return keeps its parameters too");
+        AssertEqual("l8-2", EnumCaseLocalNameCollider.Label(8, 2), "the static Label string return keeps its parameters too");
     }
 
     public void TestPayloadPlanFactoryKeepsItsMarshalledValueAndTheSiblingNamedAfterItsLocal()
     {
         // The array marshals through locals suffixed onto its own label; the sibling is spelled like
         // one of them. 6 * 10 + 9 — a value routed through the wrong identifier changes the answer.
-        using var value = PayloadPlanLocalNameCollider.Packed(new[] { 1, 2, 3 }, 9);
-        AssertEqual(69, value.Total, "the array and the sibling named after its marshalling local stay distinct");
-    }
+        using var packed = PayloadPlanLocalNameCollider.Packed(new[] { 1, 2, 3 }, 9);
+        AssertEqual(69, packed.Total, "the Packed array and the sibling named after its marshalling local stay distinct");
 
-    public void TestPayloadPlanFactoryEmptyArmReachable()
-    {
-        var value = PayloadPlanLocalNameCollider.Empty;
-        AssertEqual(-1, value.Total, "the payload-free case is still constructible");
+        var empty = PayloadPlanLocalNameCollider.Empty;
+        AssertEqual(-1, empty.Total, "the payload-free Empty case is still constructible");
     }
 
     public void TestOperatorWithOperandsSpellingTheReturnMetadataLocal()
@@ -546,34 +449,46 @@ public class GeneratedLocalNameCollisionTests : TestBase
     //  first half of the proof. These cases carry the second half — the argument the caller
     //  passed is what Swift actually received, and the value came back through the local the
     //  body declared for it — by folding each parameter into the answer with its own weight.
+    //
+    //  The self-labelled cases exercise a second collision in the extension parameter list.
+    //  The emitter moves the synthesized receiver name aside so the Swift argument keeps its spelling.
 
-    public void TestStructReceiverExtensionKeepsItsResultNamedParameter()
+    public void TestStructReceiverExtensionKeepsItsCollidingParameters()
     {
         // Frozen-struct receiver: the class return is read back through a local of the emitter's
         // own, declared into the body that already holds `result`.
         var point = new SwiftBindingsTestLibDependency.DependencyPoint(4.0, 1.0);
         using var token = point.TokenScaled(2.0);
-        AssertEqual(42, token.Value, "the result-named parameter reaches Swift, not the return holder");
+        AssertEqual(42, token.Value, "TokenScaled forwards the result-named parameter");
+
+        // x and y take the argument with opposite signs, so a body that passed the receiver's
+        // coordinate where the argument belonged could not produce both answers.
+        var moved = point.OffsetWithSelfLabel(2.0);
+        AssertEqual(6.0, moved.X, "OffsetWithSelfLabel's argument reached Swift on the struct-receiver path");
+        AssertEqual(-1.0, moved.Y, "OffsetWithSelfLabel uses the opposite sign for y");
     }
 
-    public void TestClassReceiverExtensionKeepsItsResultNamedParameter()
+    public void TestClassReceiverExtensionKeepsItsCollidingParameters()
     {
-        // Same shape on the class-receiver path, which is a different emitter.
         using var active = new SwiftBindingsTestLibDependency.DependencyService("s");
         using var positive = active.TokenTagged(17);
-        AssertEqual(17, positive.Value, "the result-named parameter reaches Swift on the class path");
+        AssertEqual(17, positive.Value, "TokenTagged keeps the active receiver's result-named argument");
+        AssertEqual(15, active.TagWithSelfLabel(5), "TagWithSelfLabel forwards the argument on the active receiver");
 
         using var inactive = new SwiftBindingsTestLibDependency.DependencyService("s", false);
         using var negated = inactive.TokenTagged(17);
-        AssertEqual(-17, negated.Value, "the receiver still selects the arm, so it was not displaced either");
+        AssertEqual(-17, negated.Value, "TokenTagged still selects the inactive receiver's arm");
+        AssertEqual(-5, inactive.TagWithSelfLabel(5), "TagWithSelfLabel still selects the inactive receiver's arm");
     }
 
-    public void TestForeignReceiverExtensionKeepsItsResultNamedParameter()
+    public void TestForeignReceiverExtensionKeepsItsCollidingParameters()
     {
         // Foreign (ObjC-imported) receiver — a third emitter, same class-return shape.
         using var obj = new Foundation.NSObject();
         using var receipt = obj.Receipt(14);
-        AssertEqual(42, receipt.Code, "the result-named parameter reaches Swift on the foreign path");
+        AssertEqual(42, receipt.Code, "Receipt's result-named parameter reaches Swift on the foreign path");
+
+        AssertEqual(16, obj.ScoredWithSelfLabel(3), "ScoredWithSelfLabel's argument reached Swift on the foreign path");
     }
 
     public void TestForeignReceiverExtensionKeepsAllThreeAllocationNamedParameters()
@@ -598,42 +513,5 @@ public class GeneratedLocalNameCollisionTests : TestBase
         using var stamped = obj.Stamped(21);
         AssertEqual(42, stamped.Score, "the argument reached Swift rather than the result register");
         AssertEqual("stamped", stamped.Label, "the struct came back through the register the caller supplied");
-    }
-
-    // ---------------------------------------------------------------------------------------
-    //  A parameter spelled like the extension's own receiver
-    // ---------------------------------------------------------------------------------------
-    //
-    //  `self` is a legal Swift argument label, and it projects to a C# parameter spelled `self`.
-    //  The emitted extension member also takes the receiver as its first parameter, and `self` is
-    //  the spelling that reads naturally there — so the two land in one parameter list. The
-    //  receiver is the synthesized name, so the receiver is what moves; the user's parameter keeps
-    //  the spelling Swift gave it. Each receiver kind below is written by a different emitter.
-
-    public void TestStructReceiverExtensionKeepsAParameterSpelledLikeTheReceiver()
-    {
-        // x and y take the argument with opposite signs, so a body that passed the receiver's
-        // coordinate where the argument belonged could not produce both answers.
-        var point = new SwiftBindingsTestLibDependency.DependencyPoint(4.0, 1.0);
-        var moved = point.OffsetWithSelfLabel(2.0);
-        AssertEqual(6.0, moved.X, "the self-labelled argument reached Swift on the struct-receiver path");
-        AssertEqual(-1.0, moved.Y, "and it arrived once, with its own sign");
-    }
-
-    public void TestClassReceiverExtensionKeepsAParameterSpelledLikeTheReceiver()
-    {
-        // The receiver still selects the arm, so it was not displaced by the argument either.
-        using var active = new SwiftBindingsTestLibDependency.DependencyService("s");
-        AssertEqual(15, active.TagWithSelfLabel(5), "the self-labelled argument reached Swift on the class path");
-
-        using var inactive = new SwiftBindingsTestLibDependency.DependencyService("s", false);
-        AssertEqual(-5, inactive.TagWithSelfLabel(5), "and the receiver still chose the arm");
-    }
-
-    public void TestForeignReceiverExtensionKeepsAParameterSpelledLikeTheReceiver()
-    {
-        // Foreign (ObjC-imported) receiver — a third emitter, same shape.
-        using var obj = new Foundation.NSObject();
-        AssertEqual(16, obj.ScoredWithSelfLabel(3), "the self-labelled argument reached Swift on the foreign path");
     }
 }

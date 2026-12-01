@@ -13,7 +13,7 @@ namespace RuntimeTestsApp.ObjCInterop;
 /// <summary>
 /// W-1 — end-to-end gate for the pure-ObjC clang-umbrella fixture (<c>Sources/ObjCUmbrella/</c>),
 /// the first authored <c>module.modulemap</c> library in the harness and the durable regression
-/// gate for the generator behaviors a real pure-ObjC framework (e.g. MapLibre) depends on.
+/// gate for the generator behaviors consumed by pure Objective-C frameworks.
 ///
 /// The fixture is generated through the generator's <c>--objc</c> (bgen) pipeline and consumed here
 /// via a single ProjectReference to the emitted binding project. Each test exercises one of the
@@ -177,30 +177,10 @@ public class ObjCUmbrellaFixtureTests : TestBase
             "extern NSString constant reads its native value");
         AssertEqual(7, (int)ObjCUmbrellaConstants.MaxRetryCount, "extern NSInteger constant reads its native value");
         AssertEqual(2.5, ObjCUmbrellaConstants.ScaleFactor, "extern double constant reads its native value");
-    }
 
-    /// <summary>
-    /// Shape 13b — a constant typed by a <c>typedef</c> OF <c>NSString *</c> (the
-    /// NS_TYPED_EXTENSIBLE_ENUM idiom) binds as an <c>NSString</c> field. Resolving the typedef
-    /// chain is what makes this reachable; treating <c>OUEventName</c> as an unknown type drops the
-    /// constant entirely, so the member existing to be read is half the proof and the value is the
-    /// other half.
-    /// </summary>
-    public void TestTypedefdNSStringConstantBinds()
-    {
+        // The NSString typedef must resolve, and C long needs the native-width loader.
         AssertEqual("ou.event.launch", ObjCUmbrellaConstants.EventNameLaunch?.ToString() ?? "<null>",
-            "typedef'd NSString constant reads its native value");
-    }
-
-    /// <summary>
-    /// Shape 13d — a C <c>long</c> constant. <c>Dlfcn</c> reads word-sized integers only at native
-    /// width, so the constant path promotes <c>long</c> to <c>nint</c>; without the promotion the
-    /// constant has no reader and disappears from the binding. Its fixed-width sibling
-    /// (<c>OUFixedWidthTicks</c>, an <c>int64_t</c>) is deliberately absent here — it must NOT be
-    /// promoted, and drops with a recorded skip instead.
-    /// </summary>
-    public void TestNativeWidthLongConstantBinds()
-    {
+            "extern NSString typedef constant reads its native value");
         AssertEqual(4096, (int)ObjCUmbrellaConstants.NativeWidthTicks, "extern long constant reads its native value");
     }
 
@@ -258,8 +238,8 @@ public class ObjCUmbrellaFixtureTests : TestBase
     }
 
     /// <summary>
-    /// Shape 6 — a block whose RETURN type is a protocol (<c>id&lt;OUElement&gt;</c>), the exact shape of
-    /// Google AdMob's mediation <c>...LoadCompletionHandler</c>. The generator widened the protocol-typed
+    /// Shape 6 — a block returning a value typed as an Objective-C protocol (<c>id&lt;OUElement&gt;</c>).
+    /// The generator widened the protocol-typed
     /// block return to <c>NSObject</c> in that slot — a bare <c>IOUElement</c> there fails to compile
     /// (CS1503) inside bgen's generated block trampoline. The managed factory returns a conforming
     /// <c>OUElementBox</c>; Objective-C invokes the block, then dispatches the element's protocol method
@@ -299,7 +279,7 @@ public class ObjCUmbrellaFixtureTests : TestBase
         AssertEqual((int)UIApplicationState.Background, (int)system.PreferredApplicationState(),
             "UIApplicationState enum round-trips");
 
-        // The FBSDKTypeUtility JSON surface: NSJSONReadingOptions / NSJSONWritingOptions, projected with
+        // NSJSONReadingOptions and NSJSONWritingOptions are projected with
         // the JSON→Json acronym. MutableContainers / PrettyPrinted round-trip through the registered types.
         AssertEqual((int)NSJsonReadingOptions.MutableContainers, (int)system.DefaultReadingOptions(),
             "NSJsonReadingOptions enum round-trips");
@@ -393,23 +373,8 @@ public class ObjCUmbrellaFixtureTests : TestBase
         AssertEqual(10, (int)ranges.EndOfRange(range), "the struct passes back into ObjC by value");
         AssertEqual(9, (int)ranges.CombinedLengthOfRange(new NSRange(0, 3), new NSRange(0, 6)),
             "two same-typed struct parameters both marshal");
-    }
 
-    /// <summary>
-    /// Shape 9c — the same system struct in settable-PROPERTY position, which is where the Swift lane
-    /// has its silent write-back trap: a Swift struct property hands back a wrapper CLASS over a copy,
-    /// so <c>owner.Prop.Field = x</c> compiles, runs, and is discarded. The ObjC bridge projects a C
-    /// struct onto the platform assembly's own value type instead, so the same spelling here —
-    /// <c>ranges.Span.Location = 1;</c> — is a compile error (CS1612, "cannot modify the return value
-    /// ... because it is not a variable"), never a silent no-op. The C# compiler is the guard, and
-    /// there is no analyzer work for this lane. The value-type assertion below is what pins that
-    /// difference: if the projection ever changed to a reference type, the trap would appear here too
-    /// and this test would go red.
-    /// </summary>
-    public void TestSystemStructPropertyProjectsAsAValueType()
-    {
-        using var ranges = new OURangeSugarTypes();
-
+        // The property must expose a value type. Updating a field requires writing back the whole value.
         AssertTrue(typeof(NSRange).IsValueType,
             "the bridged system struct projects as a C# value type, so a field write through the " +
             "property getter cannot compile");
@@ -463,39 +428,18 @@ public class ObjCUmbrellaFixtureTests : TestBase
     {
         var points = new CGPoint[] { new(1, 10), new(2, 20), new(4, 40) };
         using var buffer = OUPointBuffer.BufferWithPoints(points);
+        AssertEqual(3, (int)buffer.StoredCount, "BufferWithPoints: all three elements cross");
+        AssertApproxEqual(7.0, (double)buffer.SumOfX(), 0.001, "BufferWithPoints: the original X values cross intact");
 
-        AssertEqual(3, (int)buffer.StoredCount, "every element of the array crossed, not just the first");
-        AssertApproxEqual(7.0, (double)buffer.SumOfX(), 0.001, "the element VALUES crossed intact (zeroes would sum to 0)");
-    }
-
-    /// <summary>
-    /// Shape 12b — the same pair on an instance method, with a trailing value-type parameter that has
-    /// to pass through the generated array overload untouched.
-    /// </summary>
-    public void TestConstPointArrayInputForwardsTrailingParameter()
-    {
-        using var buffer = OUPointBuffer.BufferWithPoints(new CGPoint[] { new(1, 1) });
         buffer.AppendPoints(new CGPoint[] { new(2, 2), new(3, 3) }, (nfloat)10);
+        AssertEqual(5, (int)buffer.StoredCount, "AppendPoints: both elements appended");
+        AssertApproxEqual(57.0, (double)buffer.SumOfX(), 0.001, "AppendPoints: trailing scale applies to both appended X values");
 
-        AssertEqual(3, (int)buffer.StoredCount, "the appended elements crossed");
-        // 1 + (2*10) + (3*10): a dropped or zeroed scale would give 1 + 2 + 3.
-        AssertApproxEqual(51.0, (double)buffer.SumOfX(), 0.001, "the trailing scale parameter passed through unchanged");
-    }
-
-    /// <summary>
-    /// Shape 12c — a MUTABLE element pointer + <c>count:</c> is an OUTPUT buffer of <c>count</c>
-    /// elements. As an <c>out</c> the callee would be handed room for exactly one element and write
-    /// <c>count</c> of them, corrupting whatever followed; as an array it fills the caller's storage.
-    /// </summary>
-    public void TestMutablePointArrayOutputFillsCallerBuffer()
-    {
-        using var buffer = OUPointBuffer.BufferWithPoints(new CGPoint[] { new(5, 50), new(6, 60) });
-
-        var destination = new CGPoint[2];
+        var destination = new CGPoint[5];
         buffer.CopyPointsInto(destination);
-
-        AssertApproxEqual(5.0, (double)destination[0].X, 0.001, "the callee wrote the first element");
-        AssertApproxEqual(60.0, (double)destination[1].Y, 0.001, "the callee wrote past the first element too");
+        AssertApproxEqual(1.0, (double)destination[0].X, 0.001, "CopyPointsInto: writes the first original X");
+        AssertApproxEqual(20.0, (double)destination[1].Y, 0.001, "CopyPointsInto: writes past the first output element");
+        AssertApproxEqual(30.0, (double)destination[4].X, 0.001, "CopyPointsInto: writes the last scaled X");
     }
 
     /// <summary>
@@ -530,35 +474,16 @@ public class ObjCUmbrellaFixtureTests : TestBase
         AssertEqual("polyline", shape.Title, "the setter is reachable through the subclass-typed variable");
         OUShape asBase = shape;
         AssertEqual("polyline", asBase.Title, "the write landed on the inherited property, not a shadow");
-    }
 
-    /// <summary>
-    /// Shape 11 — the same guarantee for a subclass that only ADOPTS the narrowing protocol and
-    /// re-declares nothing. The conformance alone is what makes bgen inline the read-only view, so
-    /// dropping a subclass re-declaration cannot be the whole fix.
-    /// </summary>
-    public void TestInheritedSetterReachableThroughConformanceOnlySubclass()
-    {
-        using var shape = new OUQuietPolyShape();
-        shape.Title = "quiet";
+        using var quiet = new OUQuietPolyShape();
+        quiet.Title = "quiet";
+        AssertEqual("quiet", quiet.Title, "Conformance-only subclass: inherits writable title");
+        AssertEqual("quiet", ((OUShape)quiet).Title, "Conformance-only subclass: write reaches base title");
 
-        AssertEqual("quiet", shape.Title, "the setter is reachable through the conformance-only subclass");
-        AssertEqual("quiet", ((OUShape)shape).Title, "the write landed on the inherited property");
-    }
-
-    /// <summary>
-    /// Shape 11 — the widening half. <c>rank</c> is read-only on the base and read-write on the
-    /// subclass, so the subclass member genuinely adds surface and emits over the inherited one;
-    /// it must still round-trip.
-    /// </summary>
-    public void TestWidenedSubclassPropertyRoundTrips()
-    {
         using var baseShape = new OUShape();
-        AssertEqual(1, (int)baseShape.Rank, "the base member reports its own value");
-
-        using var shape = new OUPolyShape();
+        AssertEqual(1, (int)baseShape.Rank, "Base class: read-only rank");
         shape.Rank = 42;
-        AssertEqual(42, (int)shape.Rank, "the widened subclass member round-trips through its setter");
+        AssertEqual(42, (int)shape.Rank, "Redeclaring subclass: widened rank round-trips through its setter");
     }
 
     /// <summary>
@@ -574,48 +499,21 @@ public class ObjCUmbrellaFixtureTests : TestBase
     public void TestCategoryClassMethodCallableWithoutReceiver()
     {
         using var boxed = NSValue_OUBoxing.Ou_valueWithSpan(12.5);
-
-        AssertApproxEqual(12.5, boxed.GetOu_spanValue(), 0.001, "the receiver-free factory produced a value carrying the span it was given");
-    }
-
-    /// <summary>
-    /// Shape 10 — a category class method taking the element-pointer + <c>count:</c> pair. The pair
-    /// is declared <c>[Internal]</c> under an underscored name, and a category has no partial class
-    /// to hold the array-shaped overload consumers are meant to call, so the receiver-free forwarder
-    /// is the only member that can publish it. The values are the assertion: a member reachable but
-    /// handed a zeroed buffer would still compile, link and run.
-    /// </summary>
-    public void TestCategoryClassMethodTakingArrayReachesNativeIntact()
-    {
-        using var boxed = NSValue_OUBoxing.Ou_valueWithSpans(new double[] { 1.5, 2.25, 4.0 });
-
-        AssertApproxEqual(7.75, boxed.GetOu_spanValue(), 0.001,
-            "every element of the array crossed with its value intact (a zeroed buffer would sum to 0)");
-    }
-
-    /// <summary>
-    /// Shape 10 — the instance half of the same category. A static extension class cannot hold an
-    /// instance property (CS0708), so both properties are projected to accessor METHODS on the
-    /// property's own selectors. The read-write one carries the load: the projection's accessor
-    /// exports now also state the property's declared memory semantic, and a write that still lands
-    /// on <c>setOu_spanRank:</c> is what shows that declaring it left dispatch alone.
-    /// </summary>
-    public void TestCategoryInstancePropertyAccessorsRoundTrip()
-    {
-        using var boxed = NSValue_OUBoxing.Ou_valueWithSpan(3.25);
-
-        AssertEqual(0, (int)boxed.GetOu_spanRank(), "the read-write accessor reports the unset default");
+        AssertApproxEqual(12.5, boxed.GetOu_spanValue(), 0.001, "Category scalar factory: reads the original span");
+        AssertEqual(0, (int)boxed.GetOu_spanRank(), "Category rank accessor: unset default");
 
         boxed.SetOu_spanRank(7);
+        AssertEqual(7, (int)boxed.GetOu_spanRank(), "Category rank setter: forwards its own selector");
+        AssertApproxEqual(12.5, boxed.GetOu_spanValue(), 0.001, "Category rank setter: preserves read-only span");
 
-        AssertEqual(7, (int)boxed.GetOu_spanRank(), "the projected setter stored through the property's own selector");
-        AssertApproxEqual(3.25, boxed.GetOu_spanValue(), 0.001, "writing the read-write property left the readonly one alone");
+        using var fromArray = NSValue_OUBoxing.Ou_valueWithSpans(new double[] { 1.5, 2.25, 4.0 });
+        AssertApproxEqual(7.75, fromArray.GetOu_spanValue(), 0.001, "Category array factory: reads each input element");
     }
 
     /// <summary>
     /// Shape 14 — an enum whose cases share a prefix that is NOT the enum's own type name
-    /// (<c>OUMapTiler</c> on <c>OUSourceKind</c>). The strip falls back to the module's registered
-    /// tag, so the cases read <c>MapTiler</c>/<c>MapLibre</c>/<c>Mapbox</c> rather than repeating it.
+    /// (<c>OUSourceKind</c>). The strip falls back to the module's registered tag, leaving
+    /// each emitted case name without that prefix.
     /// Naming is only half the claim: the stripped members must still carry the NATIVE values, which
     /// is what round-tripping them through Objective-C proves.
     /// </summary>
@@ -676,14 +574,11 @@ public class ObjCUmbrellaFixtureTests : TestBase
         using var instance = new OUClassInitialization("instance");
         AssertEqual("instance", instance.Request, "instance initialization still constructs the native object");
         AssertEqual(15, (int)OUClassInitialization.InitWithValue(5), "category class init remains callable");
-    }
 
-    public void TestParameterlessClassInitKeepsDefaultInstanceConstructor()
-    {
         AssertEqual(123, (int)OUClassOnlyInitialization.InitClass(), "parameterless class init uses class dispatch");
         AssertEqual(123, (int)IOUClassInitializationProtocol.InitClass<OUClassOnlyInitialization>(), "protocol class init uses the conforming class");
-        using var instance = new OUClassOnlyInitialization();
-        AssertTrue(instance.Handle != IntPtr.Zero, "inherited instance init still constructs an object");
+        using var parameterless = new OUClassOnlyInitialization();
+        AssertTrue(parameterless.Handle != IntPtr.Zero, "parameterless fixture: inherited instance init still constructs an object");
     }
 
     private sealed class CapturingCombinedDelegate : OUCombinedDelegate

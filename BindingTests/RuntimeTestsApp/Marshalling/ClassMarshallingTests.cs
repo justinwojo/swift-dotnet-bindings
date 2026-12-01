@@ -19,60 +19,24 @@ public class ClassMarshallingTests : TestBase
 
     public void TestAnimalCreation()
     {
-        var animal = TestLibFunctions.CreateAnimal("Rex", "Bark");
-        AssertNotNull(animal, "Animal created");
-        TestLogger.Info("Animal creation passed");
-    }
+        using var animal = TestLibFunctions.CreateAnimal("Rex", "Bark");
+        AssertNotNull(animal, "CreateAnimal(Rex, Bark): result");
+        AssertEqual("Rex", animal.Name, "CreateAnimal(Rex, Bark): initial name");
+        AssertEqual("Bark", animal.Sound, "CreateAnimal(Rex, Bark): initial sound");
 
-    public void TestAnimalPropertyGet()
-    {
-        var animal = TestLibFunctions.CreateAnimal("Rex", "Bark");
+        var speech = animal.GetSpeak();
+        AssertNotNull(speech, "Animal.GetSpeak before mutation: result");
+        AssertTrue(speech.Contains("Bark"), "Animal.GetSpeak before mutation: contains Bark");
+        var description = animal.GetDescribe();
+        AssertNotNull(description, "Animal.GetDescribe before mutation: result");
+        AssertTrue(description.Contains("Rex"), "Animal.GetDescribe before mutation: contains Rex");
 
-        // Properties return SwiftString, need .ToString()
-        var name = animal.Name.ToString();
-        AssertEqual("Rex", name, "Animal.Name getter");
-
-        var sound = animal.Sound.ToString();
-        AssertEqual("Bark", sound, "Animal.Sound getter");
-
-        TestLogger.Info($"Animal properties: Name={name}, Sound={sound}");
-    }
-
-    public void TestAnimalPropertySet()
-    {
-        var animal = TestLibFunctions.CreateAnimal("Rex", "Bark");
-
-        // Set new values via SwiftString
-        animal.Name = new SwiftString("Buddy");
-        var newName = animal.Name.ToString();
-        AssertEqual("Buddy", newName, "Animal.Name setter");
-
-        animal.Sound = new SwiftString("Woof");
-        var newSound = animal.Sound.ToString();
-        AssertEqual("Woof", newSound, "Animal.Sound setter");
-
-        TestLogger.Info($"Animal property set: Name={newName}, Sound={newSound}");
-    }
-
-    public void TestAnimalSpeak()
-    {
-        var animal = TestLibFunctions.CreateAnimal("Rex", "Bark");
-        var result = animal.GetSpeak();
-
-        AssertNotNull(result, "Speak result not null");
-        AssertTrue(result.Contains("Bark"), "Speak contains sound");
-        TestLogger.Info($"Animal.GetSpeak() = \"{result}\"");
-    }
-
-    public void TestAnimalDescribe()
-    {
-        var animal = TestLibFunctions.CreateAnimal("Rex", "Bark");
-        var result = animal.GetDescribe();
-
-        AssertNotNull(result, "Describe result not null");
-        // describe() returns "Animal: \(name)" — name only, no sound
-        AssertTrue(result.Contains("Rex"), "Describe contains name");
-        TestLogger.Info($"Animal.GetDescribe() = \"{result}\"");
+        animal.Name = "Buddy";
+        animal.Sound = "Woof";
+        AssertEqual("Buddy", animal.Name, "Animal.Name after mutation");
+        AssertEqual("Woof", animal.Sound, "Animal.Sound after mutation");
+        AssertTrue(animal.GetDescribe().Contains("Buddy"), "Animal.GetDescribe after mutation: contains Buddy");
+        AssertTrue(animal.GetSpeak().Contains("Woof"), "Animal.GetSpeak after mutation: contains Woof");
     }
 
     public void TestAnimalUnicodeProperties()
@@ -95,12 +59,10 @@ public class ClassMarshallingTests : TestBase
 
     public void TestUniqueResourceCreation()
     {
-        var resource = TestLibFunctions.CreateUniqueResource(42);
-        AssertNotNull(resource, "UniqueResource created");
-
-        var id = resource.Id;
-        AssertEqual(42, id, "UniqueResource.Id");
-        TestLogger.Info($"UniqueResource created with Id={id}");
+        using var resource = TestLibFunctions.CreateUniqueResource(42);
+        AssertNotNull(resource, "CreateUniqueResource(42): result");
+        AssertEqual(42, resource.Id, "CreateUniqueResource(42): Id");
+        AssertEqual(42, TestLibFunctions.BorrowResource(resource), "BorrowResource: observes the factory-created Id");
     }
 
     public void TestUniqueResourceConstructor()
@@ -112,46 +74,20 @@ public class ClassMarshallingTests : TestBase
         TestLogger.Info($"UniqueResource constructor with Id={id}");
     }
 
-    public void TestBorrowResource()
-    {
-        var resource = TestLibFunctions.CreateUniqueResource(7);
-        var borrowed = TestLibFunctions.BorrowResource(resource);
-
-        // BorrowResource should return the Id
-        AssertEqual(7, borrowed, "BorrowResource returns Id");
-        TestLogger.Info($"BorrowResource returned {borrowed}");
-    }
-
     #endregion
 
     #region MutableProps Struct (property get/set)
 
     public void TestMutablePropsCreation()
     {
-        var props = new MutableProps(42, "TestName");
+        using var props = new MutableProps(42, "TestName");
+        AssertEqual(42, props.Value, "MutableProps initial value");
+        AssertEqual("TestName", props.Name, "MutableProps initial name");
 
-        var value = props.Value;
-        AssertEqual(42, value, "MutableProps.Value initial");
-
-        var name = props.Name.ToString();
-        AssertEqual("TestName", name, "MutableProps.Name initial");
-
-        TestLogger.Info($"MutableProps: Value={value}, Name={name}");
-    }
-
-    public void TestMutablePropsSetValue()
-    {
-        var props = new MutableProps(10, "Original");
-
-        // Modify the int property
         props.Value = 99;
-        AssertEqual(99, props.Value, "MutableProps.Value after set");
-
-        // Modify the string property
-        props.Name = new SwiftString("Modified");
-        AssertEqual("Modified", props.Name.ToString(), "MutableProps.Name after set");
-
-        TestLogger.Info("MutableProps property set tests passed");
+        props.Name = "Modified";
+        AssertEqual(99, props.Value, "MutableProps after mutation: value");
+        AssertEqual("Modified", props.Name, "MutableProps after mutation: name");
     }
 
     #endregion
@@ -160,25 +96,12 @@ public class ClassMarshallingTests : TestBase
 
     public void TestStaticMethodGetSet()
     {
-        // Static methods on StaticMethods type
         StaticMethods.SetStoredValue(42);
-        var result = StaticMethods.GetStoredValue();
-        AssertEqual(42, result, "Static GetStoredValue after SetStoredValue");
+        AssertEqual(42, StaticMethods.GetStoredValue(), "StaticMethods after setting 42");
 
-        TestLogger.Info($"StaticMethods get/set: {result}");
-    }
-
-    public void TestStaticMethodIncrement()
-    {
         StaticMethods.SetStoredValue(0);
-
-        var result = StaticMethods.IncrementAndGet();
-        AssertEqual(1, result, "IncrementAndGet from 0");
-
-        result = StaticMethods.IncrementAndGet();
-        AssertEqual(2, result, "IncrementAndGet from 1");
-
-        TestLogger.Info("StaticMethods increment tests passed");
+        AssertEqual(1, StaticMethods.IncrementAndGet(), "StaticMethods first increment from zero");
+        AssertEqual(2, StaticMethods.IncrementAndGet(), "StaticMethods second increment from zero");
     }
 
     #endregion
@@ -209,43 +132,14 @@ public class ClassMarshallingTests : TestBase
 
     public void TestPayloadDisposePreventsFurtherAccess()
     {
-        // Create an animal, dispose its SafeHandle, then verify access throws
         var animal = TestLibFunctions.CreateAnimal("Ephemeral", "Poof");
+        AssertEqual("Ephemeral", animal.Name, "Animal.Name before disposal");
+        AssertNotNull(animal.GetSpeak(), "Animal.GetSpeak before disposal");
 
-        // Verify it works before dispose
-        var name = animal.Name.ToString();
-        AssertEqual("Ephemeral", name, "Name accessible before dispose");
-
-        // Dispose the underlying SafeHandle
         animal.Dispose();
 
-        // Access after dispose should throw ObjectDisposedException
-        AssertThrows<ObjectDisposedException>(() =>
-        {
-            _ = animal.Name;
-        }, "Property access after dispose throws ObjectDisposedException");
-
-        TestLogger.Info("SafeHandle use-after-dispose correctly throws");
-    }
-
-    public void TestPayloadDisposePreventsMethods()
-    {
-        var animal = TestLibFunctions.CreateAnimal("Ghost", "Boo");
-
-        // Verify method works before dispose
-        var speak = animal.GetSpeak();
-        AssertNotNull(speak, "Speak works before dispose");
-
-        // Dispose the underlying SafeHandle
-        animal.Dispose();
-
-        // Method call after dispose should throw
-        AssertThrows<ObjectDisposedException>(() =>
-        {
-            _ = animal.GetSpeak();
-        }, "Method call after dispose throws ObjectDisposedException");
-
-        TestLogger.Info("SafeHandle method-after-dispose correctly throws");
+        AssertThrows<ObjectDisposedException>(() => { _ = animal.Name; }, "Animal.Name after disposal");
+        AssertThrows<ObjectDisposedException>(() => { _ = animal.GetSpeak(); }, "Animal.GetSpeak after disposal");
     }
 
     #endregion
@@ -291,67 +185,35 @@ public class ClassMarshallingTests : TestBase
 
     #endregion
 
-    #region Pass 2 — Q1: 3-Level Class Hierarchy (Puppy)
+    #region Three-Level Class Hierarchy (Puppy)
 
     public void TestPuppyCreation()
     {
-        var puppy = new Puppy("Max", "Poodle", "Bone");
-        AssertNotNull(puppy, "Puppy created");
-        TestLogger.Info("Puppy creation passed");
-    }
+        using var puppy = new Puppy("Max", "Poodle", "Bone");
+        AssertNotNull(puppy, "Puppy constructor: result");
+        AssertEqual("Max", puppy.Name.ToString(), "Puppy.Name inherited from Animal");
+        AssertEqual("Poodle", puppy.Breed.ToString(), "Puppy.Breed inherited from Dog");
+        AssertEqual("Bone", puppy.ToyName.ToString(), "Puppy.ToyName declared on Puppy");
 
-    public void TestPuppyInheritedProperties()
-    {
-        var puppy = new Puppy("Max", "Poodle", "Bone");
-        AssertEqual("Max", puppy.Name.ToString(), "Puppy.Name from Animal");
-        AssertEqual("Poodle", puppy.Breed.ToString(), "Puppy.Breed from Dog");
-        AssertEqual("Bone", puppy.ToyName.ToString(), "Puppy.ToyName");
-        TestLogger.Info("Puppy inherited properties passed");
-    }
-
-    public void TestPuppyOverriddenDescribe()
-    {
-        var puppy = new Puppy("Max", "Poodle", "Bone");
-        var desc = puppy.GetDescribe();
-        AssertTrue(desc.Contains("Puppy"), "Describe says Puppy");
-        AssertTrue(desc.Contains("Max"), "Describe contains name");
-        AssertTrue(desc.Contains("Bone"), "Describe contains toy");
-        TestLogger.Info($"Puppy.Describe = {desc}");
-    }
-
-    public void TestPuppyOwnMethod()
-    {
-        var puppy = new Puppy("Max", "Poodle", "Bone");
+        var description = puppy.GetDescribe();
+        AssertTrue(description.Contains("Puppy"), "Puppy.GetDescribe: dispatch reaches Puppy");
+        AssertTrue(description.Contains("Max"), "Puppy.GetDescribe: name");
+        AssertTrue(description.Contains("Bone"), "Puppy.GetDescribe: toy");
         var play = puppy.GetPlay();
-        AssertTrue(play.Contains("Max"), "Play contains name");
-        AssertTrue(play.Contains("Bone"), "Play contains toy");
-        TestLogger.Info($"Puppy.Play = {play}");
+        AssertTrue(play.Contains("Max"), "Puppy.GetPlay: name");
+        AssertTrue(play.Contains("Bone"), "Puppy.GetPlay: toy");
     }
 
     #endregion
 
-    #region Pass 2 — Y2: Factory-Only Class (Token)
+    #region Factory-Only Class (Token)
 
     public void TestTokenCreation()
     {
-        var token = TestLibFunctions.CreateToken("abc123");
-        AssertNotNull(token, "Token created via factory");
-        TestLogger.Info("Token creation passed");
-    }
-
-    public void TestTokenProperty()
-    {
-        var token = TestLibFunctions.CreateToken("secret");
-        AssertEqual("secret", token.Value.ToString(), "Token.Value");
-        TestLogger.Info($"Token.Value = {token.Value.ToString()}");
-    }
-
-    public void TestTokenDescribe()
-    {
-        var token = TestLibFunctions.CreateToken("xyz");
-        var desc = token.GetDescribe();
-        AssertEqual("Token(xyz)", desc, "Token.Describe");
-        TestLogger.Info($"Token.Describe = {desc}");
+        using var token = TestLibFunctions.CreateToken("secret");
+        AssertNotNull(token, "CreateToken(secret): result");
+        AssertEqual("secret", token.Value.ToString(), "CreateToken(secret): Value");
+        AssertEqual("Token(secret)", token.GetDescribe(), "CreateToken(secret): description");
     }
 
     #endregion

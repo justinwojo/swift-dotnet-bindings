@@ -6,120 +6,55 @@ using SwiftBindingsTestLib;
 
 namespace RuntimeTestsApp.Patterns;
 
-/// <summary>
-/// Tests for struct-backed enum pattern: HttpVerb struct with static instances
-/// (Get, Post, Put, Delete, Patch), string RawValue, equality operators, and
-/// custom construction.
-/// </summary>
 public class StructBackedEnumTests : TestBase
 {
     public StructBackedEnumTests(TestResults results) : base(results) { }
 
-    #region Tier 2 — Static Instances and RawValue
-
-    public void TestGetRawValue()
+    public void TestAllStaticInstancesDistinct()
     {
-        var verb = HttpVerb.Get;
-        var raw = verb.RawValue.ToString();
-        AssertEqual("GET", raw, "HttpVerb.Get.RawValue");
-        TestLogger.Info($"HttpVerb.Get.RawValue = \"{raw}\"");
+        var cases = new[]
+        {
+            (Verb: HttpVerb.Get, RawValue: "GET"),
+            (Verb: HttpVerb.Post, RawValue: "POST"),
+            (Verb: HttpVerb.Put, RawValue: "PUT"),
+            (Verb: HttpVerb.Delete, RawValue: "DELETE"),
+            (Verb: HttpVerb.Patch, RawValue: "PATCH"),
+        };
+
+        foreach (var (verb, rawValue) in cases)
+            AssertEqual(rawValue, verb.RawValue.ToString(), $"HttpVerb raw value for {rawValue}");
+
+        for (int i = 0; i < cases.Length; i++)
+        {
+            for (int j = i + 1; j < cases.Length; j++)
+            {
+                AssertTrue(cases[i].Verb != cases[j].Verb,
+                    $"Distinct static verbs {cases[i].RawValue} and {cases[j].RawValue}");
+            }
+        }
     }
-
-    public void TestPostRawValue()
-    {
-        var verb = HttpVerb.Post;
-        var raw = verb.RawValue.ToString();
-        AssertEqual("POST", raw, "HttpVerb.Post.RawValue");
-        TestLogger.Info($"HttpVerb.Post.RawValue = \"{raw}\"");
-    }
-
-    public void TestPutRawValue()
-    {
-        var verb = HttpVerb.Put;
-        var raw = verb.RawValue.ToString();
-        AssertEqual("PUT", raw, "HttpVerb.Put.RawValue");
-        TestLogger.Info($"HttpVerb.Put.RawValue = \"{raw}\"");
-    }
-
-    public void TestDeleteRawValue()
-    {
-        var verb = HttpVerb.Delete;
-        var raw = verb.RawValue.ToString();
-        AssertEqual("DELETE", raw, "HttpVerb.Delete.RawValue");
-        TestLogger.Info($"HttpVerb.Delete.RawValue = \"{raw}\"");
-    }
-
-    public void TestPatchRawValue()
-    {
-        var verb = HttpVerb.Patch;
-        var raw = verb.RawValue.ToString();
-        AssertEqual("PATCH", raw, "HttpVerb.Patch.RawValue");
-        TestLogger.Info($"HttpVerb.Patch.RawValue = \"{raw}\"");
-    }
-
-    #endregion
-
-    #region Tier 2 — Equality Operators
 
     public void TestEqualitySameInstance()
     {
-        var a = HttpVerb.Get;
-        var b = HttpVerb.Get;
-        AssertTrue(a == b, "Get == Get");
-        AssertFalse(a != b, "Get != Get should be false");
-        TestLogger.Info("HttpVerb equality (same instance) passed");
-    }
-
-    public void TestInequalityDifferentInstances()
-    {
         var get = HttpVerb.Get;
+        var otherGet = HttpVerb.Get;
+        AssertTrue(get == otherGet, "Equal static verbs GET == GET");
+        AssertFalse(get != otherGet, "Equal static verbs GET != GET");
+
         var post = HttpVerb.Post;
-        AssertTrue(get != post, "Get != Post");
-        AssertFalse(get == post, "Get == Post should be false");
-        TestLogger.Info("HttpVerb inequality (different instances) passed");
+        AssertTrue(get != post, "Different static verbs GET != POST");
+        AssertFalse(get == post, "Different static verbs GET == POST");
     }
-
-    public void TestAllStaticInstancesDistinct()
-    {
-        var verbs = new[] { HttpVerb.Get, HttpVerb.Post, HttpVerb.Put, HttpVerb.Delete, HttpVerb.Patch };
-        for (int i = 0; i < verbs.Length; i++)
-        {
-            for (int j = i + 1; j < verbs.Length; j++)
-            {
-                AssertTrue(verbs[i] != verbs[j],
-                    $"{verbs[i].RawValue} != {verbs[j].RawValue}");
-            }
-        }
-        TestLogger.Info("All HttpVerb static instances are distinct");
-    }
-
-    #endregion
-
-    #region Tier 2 — Custom Construction
 
     public void TestCustomConstruction()
     {
-        var verb = new HttpVerb("OPTIONS");
-        var raw = verb.RawValue.ToString();
-        AssertEqual("OPTIONS", raw, "Custom HttpVerb RawValue");
-        TestLogger.Info($"Custom HttpVerb: RawValue = \"{raw}\"");
-    }
+        var options = new HttpVerb("OPTIONS");
+        AssertEqual("OPTIONS", options.RawValue.ToString(), "Custom OPTIONS raw value");
 
-    public void TestCustomEqualityWithStatic()
-    {
-        var custom = new HttpVerb("GET");
         var builtin = HttpVerb.Get;
-        AssertTrue(custom == builtin, "Custom 'GET' == HttpVerb.Get");
-        TestLogger.Info("Custom construction equality with static instance passed");
+        var get = new HttpVerb("GET");
+        AssertTrue(get == builtin, "Custom GET equals static GET");
+        var head = new HttpVerb("HEAD");
+        AssertTrue(head != builtin, "Custom HEAD differs from static GET");
     }
-
-    public void TestCustomInequalityWithStatic()
-    {
-        var custom = new HttpVerb("HEAD");
-        var builtin = HttpVerb.Get;
-        AssertTrue(custom != builtin, "Custom 'HEAD' != HttpVerb.Get");
-        TestLogger.Info("Custom construction inequality with static instance passed");
-    }
-
-    #endregion
 }

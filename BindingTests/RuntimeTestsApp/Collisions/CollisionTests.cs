@@ -18,64 +18,46 @@ public class CollisionTests : TestBase
 
     #region DrawCommand (Case-Insensitive Enum Collisions)
 
-    public void TestDrawCommandCasesExist()
+    public void TestDrawCommandMoveCasesAndDescriptions()
     {
-        // The generator must disambiguate Swift cases that differ only in capitalization
+        // The generator disambiguates Swift cases that differ only in capitalization.
         var move = DrawCommand.Move;
-        AssertEqual(NameKeyedCase.Of("move"), (int)move, "move (lowercase) is keyed by its Swift name");
-
-        // The second case (Move) gets renamed to avoid collision
         var moveUpper = DrawCommand.Move2;
-        AssertEqual(NameKeyedCase.Of("Move"), (int)moveUpper, "Move (uppercase) renamed to Move2, keyed by its Swift name");
+        AssertEqual(NameKeyedCase.Of("move"), (int)move, "move (lowercase) is keyed by its Swift name");
+        AssertEqual(NameKeyedCase.Of("Move"), (int)moveUpper, "Move (uppercase) is keyed by its Swift name");
+        AssertEqual("move-lowercase", TestLibFunctions.DescribeDrawCommand(move), "Lowercase move described correctly");
+        AssertEqual("Move-uppercase", TestLibFunctions.DescribeDrawCommand(moveUpper), "Uppercase Move described correctly");
     }
 
-    public void TestDrawCommandDescribe()
-    {
-        var result = TestLibFunctions.DescribeDrawCommand(DrawCommand.Move);
-        AssertEqual("move-lowercase", result, "Lowercase move described correctly");
-    }
-
-    public void TestDrawCommandLineValues()
+    public void TestDrawCommandLineCasesAndDescriptions()
     {
         var line = DrawCommand.Line;
         AssertEqual(NameKeyedCase.Of("line"), (int)line, "line (lowercase) is keyed by its Swift name");
 
         var lineUpper = DrawCommand.Line2;
         AssertEqual(NameKeyedCase.Of("Line"), (int)lineUpper, "Line (uppercase) renamed to Line2, keyed by its Swift name");
-    }
 
-    public void TestDrawCommandCloseValue()
-    {
-        var close = DrawCommand.Close;
-        AssertEqual(NameKeyedCase.Of("close"), (int)close, "close is keyed by its Swift name");
-    }
-
-    public void TestDrawCommandDescribeLine()
-    {
-        var result = TestLibFunctions.DescribeDrawCommand(DrawCommand.Line);
+        var result = TestLibFunctions.DescribeDrawCommand(line);
         AssertEqual("line-lowercase", result, "Lowercase line described correctly");
 
-        var resultUpper = TestLibFunctions.DescribeDrawCommand(DrawCommand.Line2);
+        var resultUpper = TestLibFunctions.DescribeDrawCommand(lineUpper);
         AssertEqual("Line-uppercase", resultUpper, "Uppercase Line described correctly");
     }
 
-    public void TestDrawCommandDescribeClose()
+    public void TestDrawCommandCloseCaseAndDescription()
     {
-        var result = TestLibFunctions.DescribeDrawCommand(DrawCommand.Close);
-        AssertEqual("close", result, "Close described correctly");
-    }
+        var close = DrawCommand.Close;
+        AssertEqual(NameKeyedCase.Of("close"), (int)close, "close is keyed by its Swift name");
 
-    public void TestDrawCommandDescribeMoveUpper()
-    {
-        var result = TestLibFunctions.DescribeDrawCommand(DrawCommand.Move2);
-        AssertEqual("Move-uppercase", result, "Uppercase Move described correctly");
+        var result = TestLibFunctions.DescribeDrawCommand(close);
+        AssertEqual("close", result, "Close described correctly");
     }
 
     #endregion
 
     #region CSSProperty (String Enum Case Collisions)
 
-    public void TestCSSPropertyCasesExist()
+    public void TestCSSPropertyCasesAndDescription()
     {
         // CSSProperty is a string raw value enum → generated as a class with static properties.
         // Case-insensitive collision handling: color→Color, Color→Color2, background→Background, BACKGROUND→Background2
@@ -90,13 +72,9 @@ public class CollisionTests : TestBase
 
         using var backgroundUpper = CSSProperty.Background2;
         AssertNotNull(backgroundUpper, "CSSProperty.Background2 exists (SCREAMING_CASE collision renamed)");
-    }
 
-    public void TestDescribeCSSProperty()
-    {
         // The DescribeCSSProperty function returns the rawValue via Swift wrapper.
         // Non-frozen string enums use RawRepresentable class path which calls actual Swift .rawValue.
-        using var color = CSSProperty.Color;
         var desc = TestLibFunctions.DescribeCSSProperty(color);
         AssertEqual("color", desc, "DescribeCSSProperty returns raw value for color");
     }
@@ -105,53 +83,42 @@ public class CollisionTests : TestBase
 
     #region CollisionStruct (Property Name Collisions)
 
-    public void TestCollisionStructCreation()
+    public void TestCollisionStructCreationAndFormat()
     {
-        using var cs = new CollisionStruct(42, "mytype", "shown");
-        AssertEqual(42, cs.Value, "Value property accessible");
-    }
+        using var cs = new CollisionStruct(42, "int", "hello");
+        AssertEqual(42, cs.Value, "CollisionStruct.Value preserves the constructor's value");
 
-    public void TestCollisionStructFormat()
-    {
-        using var cs = new CollisionStruct(1, "int", "hello");
         var result = cs.Format();
-        AssertTrue(result.Contains("int"), "Format contains type field");
-        AssertTrue(result.Contains("hello"), "Format contains display field");
+        AssertTrue(result.Contains("int"), "CollisionStruct.Format contains the type field");
+        AssertTrue(result.Contains("hello"), "CollisionStruct.Format contains the display field");
     }
 
     #endregion
 
     #region AccentedConfig (Non-ASCII Identifiers)
 
-    public void TestAccentedConfigCreation()
+    public void TestAccentedConfigCreationAndDescription()
     {
-        using var ac = TestLibFunctions.MakeAccentedConfig("TestName", "TestResume");
-        AssertEqual("TestName", ac.Name.ToString(), "Name preserved");
-        AssertEqual("TestResume", ac.Resume.ToString(), "Resume preserved");
-    }
+        using var config = TestLibFunctions.MakeAccentedConfig("Hello", "World");
+        AssertEqual("Hello", config.Name.ToString(), "AccentedConfig.Name preserves the name");
+        AssertEqual("World", config.Resume.ToString(), "AccentedConfig.Resume preserves the resume");
 
-    public void TestAccentedConfigDescribe()
-    {
-        using var ac = TestLibFunctions.MakeAccentedConfig("Hello", "World");
-        var desc = ac.GetDescribe();
-        AssertTrue(desc.Contains("Hello"), "Describe contains name");
-        AssertTrue(desc.Contains("World"), "Describe contains resume");
+        var description = config.GetDescribe();
+        AssertTrue(description.Contains("Hello"), "AccentedConfig.GetDescribe contains the name");
+        AssertTrue(description.Contains("World"), "AccentedConfig.GetDescribe contains the resume");
     }
 
     #endregion
 
     #region MarkupStyle (Non-ASCII Enum)
 
-    public void TestMarkupStyleValues()
+    public void TestMarkupStyleValuesAndFormatting()
     {
         AssertEqual(NameKeyedCase.Of("plain"), (int)MarkupStyle.Plain, "Plain is keyed by its name");
         AssertEqual(NameKeyedCase.Of("bold"), (int)MarkupStyle.Bold, "Bold is keyed by its name");
         AssertEqual(NameKeyedCase.Of("italic"), (int)MarkupStyle.Italic, "Italic is keyed by its name");
         AssertEqual(NameKeyedCase.Of("strikethrough"), (int)MarkupStyle.Strikethrough, "Strikethrough is keyed by its name");
-    }
 
-    public void TestFormatText()
-    {
         var bold = TestLibFunctions.FormatText(MarkupStyle.Bold, "text");
         AssertEqual("**text**", bold, "Bold formatting applied");
 
@@ -169,16 +136,13 @@ public class CollisionTests : TestBase
         AssertEqual("test", tc.Name.ToString(), "TypeContainer name preserved");
     }
 
-    public void TestTypeContainerStateEnum()
+    public void TestTypeContainerStateEnumAndName()
     {
         AssertEqual(NameKeyedCase.Of("empty"), (int)TypeContainer.State.Empty, "Empty is keyed by its name");
         AssertEqual(NameKeyedCase.Of("loading"), (int)TypeContainer.State.Loading, "Loading is keyed by its name");
         AssertEqual(NameKeyedCase.Of("loaded"), (int)TypeContainer.State.Loaded, "Loaded is keyed by its name");
         AssertEqual(NameKeyedCase.Of("error"), (int)TypeContainer.State.Error, "Error is keyed by its name");
-    }
 
-    public void TestContainerStateName()
-    {
         var name = TestLibFunctions.ContainerStateName(TypeContainer.State.Loaded);
         AssertEqual("loaded", name, "State name resolves correctly");
     }
@@ -204,7 +168,7 @@ public class CollisionTests : TestBase
         AssertEqual(NameKeyedCase.Of("pending🔄"), (int)pending, "pending🔄 sanitized to Pending__, keyed by its Swift name");
     }
 
-    public void TestDescribeValidationStatus()
+    public void TestValidationStatusDescriptionsAndRawValue()
     {
         var result = TestLibFunctions.DescribeValidationStatus(ValidationStatus.Success);
         AssertEqual("success", result, "success described correctly");
@@ -217,32 +181,25 @@ public class CollisionTests : TestBase
 
         var pendingResult = TestLibFunctions.DescribeValidationStatus(ValidationStatus.Pending__);
         AssertEqual("pending", pendingResult, "pending🔄 round-trips correctly");
-    }
 
-    public void TestValidationStatusRawValue()
-    {
-        var result = TestLibFunctions.ValidationStatusRawValue(ValidationStatus.Error__);
-        AssertEqual(1, result, "error🚫 raw value is 1");
+        var rawValue = TestLibFunctions.ValidationStatusRawValue(ValidationStatus.Error__);
+        AssertEqual(1, rawValue, "ValidationStatus.Error__ raw value is 1");
     }
 
     #endregion
 
     #region SearchService (Default Param Collision)
 
-    public void TestSearchServiceFindWithQuery()
+    public void TestSearchServiceFindOverloads()
     {
         using var service = new SearchService();
         // The explicit 1-param find(query:) should be called (not the 2-param with default)
         var result = service.Find("test");
         AssertEqual("find(test)", result, "Explicit 1-param find(query:) called correctly");
-    }
 
-    public void TestSearchServiceFindWithQueryAndLimit()
-    {
-        using var service = new SearchService();
         // The 2-param find(query:limit:) should be callable with explicit limit
-        var result = service.Find("test", 5);
-        AssertEqual("find(test, limit=5)", result, "2-param find(query:limit:) called correctly");
+        var limitedResult = service.Find("test", 5);
+        AssertEqual("find(test, limit=5)", limitedResult, "2-param find(query:limit:) called correctly");
     }
 
     #endregion
@@ -255,14 +212,11 @@ public class CollisionTests : TestBase
         AssertEqual(42, outer.Id, "Outer id preserved");
     }
 
-    public void TestMakeOuterInner()
+    public void TestMakeOuterInnerAndDetail()
     {
         using var inner = TestLibFunctions.MakeOuterInner("test-label");
         AssertEqual("test-label", inner.Label.ToString(), "Inner label preserved");
-    }
 
-    public void TestMakeOuterInnerDetail()
-    {
         using var detail = TestLibFunctions.MakeOuterInnerDetail("detail-info");
         AssertEqual("detail-info", detail.Info.ToString(), "Detail info preserved");
     }
@@ -271,7 +225,7 @@ public class CollisionTests : TestBase
 
     #region ResultParameterCollider (P/Invoke return-local rename)
 
-    public void TestResultParamCollisionInstanceCompute()
+    public void TestResultParamCollisionInstanceMembers()
     {
         // Method has a parameter named `result` and a non-void return — would have
         // produced `var result = PInvoke(... result ...)` (CS0841/CS0136) before the
@@ -279,13 +233,9 @@ public class CollisionTests : TestBase
         using var collider = new ResultParameterCollider();
         var value = collider.Compute(21);
         AssertEqual(42, value, "Compute(result: 21) round-trips through renamed return local");
-    }
 
-    public void TestResultParamCollisionInstanceDescribe()
-    {
-        using var collider = new ResultParameterCollider();
-        var value = collider.Describe(7);
-        AssertEqual("result=7", value, "Describe(result:) returns the formatted Swift string");
+        var description = collider.Describe(7);
+        AssertEqual("result=7", description, "Describe(result:) returns the formatted Swift string");
     }
 
     public void TestResultParamCollisionStaticCompute()
@@ -317,11 +267,15 @@ public class CollisionTests : TestBase
     // SILENTLY dropped from the dylib, and the call crashed at runtime. Each test round-trips a
     // value to prove the wrapper survives compilation AND forwards through the escaped binding.
 
-    public void TestSyntheticAddSelf()
+    public void TestSyntheticScalarInstanceParameters()
     {
         // `self_` collides with the injected instance-self pointer synthetic.
-        using var c = new SyntheticParamCollider(10);
-        AssertEqual(13, c.AddSelf(3), "addSelf(self_:) forwards through the escaped self_ binding");
+        using (var collider = new SyntheticParamCollider(10))
+            AssertEqual(13, collider.AddSelf(3), "addSelf(self_:) forwards through the escaped self_ binding");
+
+        // `newValue` collides with the setter-value synthetic (here on a plain method).
+        using (var collider = new SyntheticParamCollider(5))
+            AssertEqual(8, collider.Bump(3), "bump(newValue:) forwards through the escaped newValue binding");
     }
 
     public void TestSyntheticMakeWide()
@@ -336,32 +290,13 @@ public class CollisionTests : TestBase
         AssertEqual(104, wide.E, "makeWide(resultPtr:) e");
     }
 
-    public void TestSyntheticMightFailSuccess()
+    public void TestSyntheticMightFailRoundTripsSuccessAndError()
     {
         // `errorOut` collides with the throwing error out-param synthetic.
         using var c = new SyntheticParamCollider(0);
         AssertEqual(14, c.MightFail(7), "mightFail(errorOut:) doubles a non-negative value");
-    }
-
-    public void TestSyntheticMightFailThrows()
-    {
-        using var c = new SyntheticParamCollider(0);
-        try
-        {
-            c.MightFail(-1);
-            AssertTrue(false, "mightFail(errorOut:) should throw on negative input");
-        }
-        catch (SwiftException)
-        {
-            AssertTrue(true, "mightFail(errorOut:) surfaces the Swift error across the escaped binding");
-        }
-    }
-
-    public void TestSyntheticBump()
-    {
-        // `newValue` collides with the setter-value synthetic (here on a plain method).
-        using var c = new SyntheticParamCollider(5);
-        AssertEqual(8, c.Bump(3), "bump(newValue:) forwards through the escaped newValue binding");
+        AssertThrows<SwiftException>(() => c.MightFail(-1),
+            "mightFail(errorOut:) surfaces the Swift error across the escaped binding on negative input");
     }
 
     public void TestSyntheticTagPairThunkControl()
@@ -422,15 +357,12 @@ public class CollisionTests : TestBase
         AssertEqual(10, c.Total, "init(resultPtr:self_:) sums the escaped bindings");
     }
 
-    public void TestKnobCombine()
+    public void TestKnobCombineAndFromTag()
     {
         // `tag` collides with the simple-enum discriminator synthetic on the enum @_cdecl wrapper.
         AssertEqual(5, Knob.On.Combine(4), "Knob.on.combine(tag:) = rawValue(1) + tag(4)");
         AssertEqual(4, Knob.Off.Combine(4), "Knob.off.combine(tag:) = rawValue(0) + tag(4)");
-    }
 
-    public void TestKnobFromTag()
-    {
         // Static enum factory with a `tag` param (collides with the discriminator synthetic).
         // A Swift static method on an enum surfaces as a plain static on the extensions class.
         AssertEqual(Knob.Off, KnobExtensions.FromTag(0), "fromTag(0) -> off");

@@ -16,102 +16,59 @@ public class OptionalMarshallingTests : TestBase
 
     #region Tier 1 — Smoke Tests
 
-    public void TestOptionalBlittableReturnSome()
+    public void TestFindIndexReturnsOptionalIndex()
     {
-        var index = TestLibFunctions.FindIndex(new[] { 10, 20, 30 }, 20);
-        AssertTrue(index.HasValue, "FindIndex found value");
-        AssertEqual(1, index!.Value, "FindIndex returns correct index");
-        TestLogger.Info($"FindIndex([10,20,30], 20) = {index}");
-    }
+        var middle = TestLibFunctions.FindIndex(new[] { 10, 20, 30 }, 20);
+        AssertTrue(middle.HasValue, "FindIndex matching middle element returns Some");
+        AssertEqual(1, middle!.Value, "FindIndex matching middle element returns index 1");
+        AssertFalse(TestLibFunctions.FindIndex(new[] { 10, 20, 30 }, 99).HasValue,
+            "FindIndex missing element returns None");
 
-    public void TestOptionalBlittableReturnNone()
-    {
-        var index = TestLibFunctions.FindIndex(new[] { 10, 20, 30 }, 99);
-        AssertFalse(index.HasValue, "FindIndex returns null for missing value");
-        TestLogger.Info("FindIndex returns null for missing value");
+        var first = TestLibFunctions.FindIndex(new[] { 5, 10, 15 }, 5);
+        AssertTrue(first.HasValue, "FindIndex matching first element returns Some");
+        AssertEqual(0, first!.Value, "FindIndex matching first element returns index 0");
+        AssertFalse(TestLibFunctions.FindIndex(Array.Empty<int>(), 1).HasValue,
+            "FindIndex empty array returns None");
     }
 
     #endregion
 
     #region Tier 2 — Functional Tests
 
-    public void TestOptionalClassReturnSome()
+    public void TestOptionalClassReturn()
     {
         var cat = TestLibFunctions.CreateAnimal("Cat", "Meow");
         var dog = TestLibFunctions.CreateAnimal("Dog", "Woof");
 
         var found = TestLibFunctions.FindAnimalByName(new[] { cat, dog }, "Cat");
-        AssertNotNull(found, "FindAnimalByName found Cat");
-        TestLogger.Info("FindAnimalByName returned a non-null result");
+        AssertNotNull(found, "FindAnimalByName matching Cat returns Some");
+        AssertEqual("Cat", found!.Name.ToString(), "FindAnimalByName matching Cat preserves the name");
+        AssertNull(TestLibFunctions.FindAnimalByName(new[] { cat }, "Parrot"),
+            "FindAnimalByName missing Parrot returns None");
     }
 
-    public void TestOptionalClassReturnNone()
+    public void TestOptionalParameter()
     {
-        var cat = TestLibFunctions.CreateAnimal("Cat", "Meow");
-
-        var found = TestLibFunctions.FindAnimalByName(new[] { cat }, "Parrot");
-        AssertNull(found, "FindAnimalByName returns null for missing name");
-        TestLogger.Info("FindAnimalByName returns null for missing name");
+        AssertEqual("Value: 42", TestLibFunctions.DescribeOptionalInt(42), "DescribeOptionalInt Some(42)");
+        AssertEqual("nil", TestLibFunctions.DescribeOptionalInt(null), "DescribeOptionalInt None");
     }
 
-    public void TestOptionalParameterSome()
+    public void TestOptionalConfigConstructorAndEffectiveLabel()
     {
-        var result = TestLibFunctions.DescribeOptionalInt(42);
-        AssertEqual("Value: 42", result, "DescribeOptionalInt with value");
-        TestLogger.Info($"DescribeOptionalInt(42) = \"{result}\"");
-    }
+        // Exercises NewSome(SwiftString) through the frozen struct constructor.
+        var labeled = new OptionalConfig(new SwiftString("Primary"), 10, "Fallback");
+        AssertEqual("Primary", labeled.Label, "OptionalConfig Some constructor preserves the label");
+        AssertEqual(10, labeled.Count, "OptionalConfig Some constructor preserves the count");
+        AssertEqual("Fallback", labeled.FallbackLabel, "OptionalConfig Some constructor preserves the fallback");
+        AssertEqual("Primary", labeled.GetEffectiveLabel(), "OptionalConfig Some effective label is the primary label");
 
-    public void TestOptionalParameterNone()
-    {
-        var result = TestLibFunctions.DescribeOptionalInt(null);
-        AssertEqual("nil", result, "DescribeOptionalInt with null");
-        TestLogger.Info($"DescribeOptionalInt(null) = \"{result}\"");
-    }
+        var unlabeled = new OptionalConfig(null, null, "Default");
+        AssertNull(unlabeled.Label, "OptionalConfig None constructor clears the label");
+        AssertFalse(unlabeled.Count.HasValue, "OptionalConfig None constructor clears the count");
+        AssertEqual("Default", unlabeled.FallbackLabel, "OptionalConfig None constructor preserves the fallback");
 
-    public void TestOptionalConfigConstructorWithLabel()
-    {
-        // Exercises NewSome(SwiftString) through frozen struct constructor
-        var config = new OptionalConfig(new SwiftString("Primary"), 10, "Fallback");
-        AssertEqual("Primary", config.Label, "Constructor sets String? label");
-        AssertEqual(10, config.Count, "Constructor sets Int32? count");
-        AssertEqual("Fallback", config.FallbackLabel, "Constructor sets fallbackLabel");
-        TestLogger.Info("OptionalConfig constructor with label passed");
-    }
-
-    public void TestOptionalConfigConstructorWithoutLabel()
-    {
-        var config = new OptionalConfig(null, null, "Default");
-        AssertNull(config.Label, "Constructor with null label");
-        AssertFalse(config.Count.HasValue, "Constructor with null count");
-        AssertEqual("Default", config.FallbackLabel, "Constructor sets fallbackLabel");
-        TestLogger.Info("OptionalConfig constructor without label passed");
-    }
-
-    public void TestOptionalConfigEffectiveLabel()
-    {
-        var config = new OptionalConfig(new SwiftString("Primary"), 10, "Fallback");
-        var label = config.GetEffectiveLabel();
-        AssertEqual("Primary", label, "EffectiveLabel with label");
-
-        var configNoLabel = new OptionalConfig(null, null, "Fallback");
-        var fallback = configNoLabel.GetEffectiveLabel();
-        AssertEqual("Fallback", fallback, "EffectiveLabel without label");
-        TestLogger.Info("OptionalConfig.EffectiveLabel tests passed");
-    }
-
-    public void TestFindIndexFirstElement()
-    {
-        var index = TestLibFunctions.FindIndex(new[] { 5, 10, 15 }, 5);
-        AssertTrue(index.HasValue, "FindIndex first element");
-        AssertEqual(0, index!.Value, "First element index is 0");
-        TestLogger.Info("FindIndex first element passed");
-    }
-
-    public void TestFindIndexEmptyArray()
-    {
-        var index = TestLibFunctions.FindIndex(Array.Empty<int>(), 1);
-        AssertFalse(index.HasValue, "FindIndex empty array returns null");
-        TestLogger.Info("FindIndex empty array passed");
+        var fallback = new OptionalConfig(null, null, "Fallback");
+        AssertEqual("Fallback", fallback.GetEffectiveLabel(), "OptionalConfig None effective label is the fallback");
     }
 
     public void TestOptionalStringPropertySetter()
@@ -126,98 +83,62 @@ public class OptionalMarshallingTests : TestBase
     }
 
     // Fixed: Optional pointer wrapper passes full 16-byte Optional<String> via UnsafeRawPointer
-    public void TestOptionalStringParameterSome()
+    public void TestOptionalStringParameter()
     {
-        var result = TestLibFunctions.DescribeOptionalString("hello");
-        AssertEqual("Value: hello", result, "DescribeOptionalString with value");
-        TestLogger.Info($"DescribeOptionalString(\"hello\") = \"{result}\"");
-    }
-
-    // Fixed: Optional pointer wrapper passes full 16-byte Optional<String> via UnsafeRawPointer
-    public void TestOptionalStringParameterNone()
-    {
-        var result = TestLibFunctions.DescribeOptionalString(null);
-        AssertEqual("nil", result, "DescribeOptionalString with null");
-        TestLogger.Info($"DescribeOptionalString(null) = \"{result}\"");
+        AssertEqual("Value: hello", TestLibFunctions.DescribeOptionalString("hello"),
+            "DescribeOptionalString Some(hello)");
+        AssertEqual("nil", TestLibFunctions.DescribeOptionalString(null), "DescribeOptionalString None");
     }
 
     #endregion
 
     #region Tier 3 — Optbuf ARC Regression Tests
 
-    public void TestOptionalStringReturnLongSome()
+    public void TestOptionalStringReturnLong()
     {
-        // Regression: optbuf wrapper used copyMemory (raw memcpy) instead of initializeMemory.
-        // For heap-allocated strings (>15 UTF-8 bytes), the returned string was freed when
-        // the Swift wrapper returned, leaving dangling bytes in the result buffer.
-        // This reproduces the heap-string optbuf crash (SIGSEGV in InitializeWithCopy).
+        // Regression: optbuf wrapper used copyMemory instead of initializeMemory, releasing the
+        // heap-allocated string before it was read back (SIGSEGV in InitializeWithCopy).
         var result = TestLibFunctions.GetLongOptionalString(false);
-        AssertNotNull(result, "Long optional string should be Some");
+        AssertNotNull(result, "GetLongOptionalString(false) returns Some");
         AssertEqual("This is a long string that exceeds small string optimization", result,
-            "Long optional string value matches");
-        TestLogger.Info($"GetLongOptionalString(false) = \"{result}\"");
-    }
-
-    public void TestOptionalStringReturnLongNone()
-    {
-        var result = TestLibFunctions.GetLongOptionalString(true);
-        AssertNull(result, "Long optional string should be None");
-        TestLogger.Info("GetLongOptionalString(true) = null");
+            "GetLongOptionalString(false) preserves the heap string");
+        AssertNull(TestLibFunctions.GetLongOptionalString(true), "GetLongOptionalString(true) returns None");
     }
 
     public void TestOptionalStringPropertyOnClass()
     {
-        // Exercises optbuf wrapper for class property getter returning Optional<String>
-        using var holder = new OptionalStringHolder("A long device name like iPhone 15 Pro Max Extended");
-        var name = holder.OptionalName;
-        AssertNotNull(name, "OptionalStringHolder.OptionalName should be Some");
-        AssertEqual("A long device name like iPhone 15 Pro Max Extended", name,
-            "OptionalStringHolder.OptionalName value matches");
-        TestLogger.Info($"OptionalStringHolder.OptionalName = \"{name}\"");
-    }
+        // Exercises the optbuf wrapper for a class property getter returning Optional<String>.
+        const string longName = "A long device name like iPhone 15 Pro Max Extended";
+        using (var holder = new OptionalStringHolder(longName))
+        {
+            var name = holder.OptionalName;
+            AssertNotNull(name, "OptionalStringHolder with a heap name returns Some");
+            AssertEqual(longName, name, "OptionalStringHolder Some preserves the heap name");
+        }
 
-    public void TestOptionalStringPropertyOnClassNone()
-    {
-        using var holder = new OptionalStringHolder(null);
-        var name = holder.OptionalName;
-        AssertNull(name, "OptionalStringHolder.OptionalName should be None");
-        TestLogger.Info("OptionalStringHolder.OptionalName = null");
+        using var emptyHolder = new OptionalStringHolder(null);
+        AssertNull(emptyHolder.OptionalName, "OptionalStringHolder constructed with null returns None");
     }
 
     #endregion
 
     #region Optional<typealias-to-primitive>
 
-    public void TestOptionalTimeIntervalParameterSome()
+    public void TestOptionalTimeIntervalParameter()
     {
-        // Foundation.TimeInterval is a typealias to Double. The C# binding must accept
-        // double? (and not Swift.SwiftOptional<IntPtr>) — verifying the projection fallback
-        // resolves the alias to its primitive ABI form.
-        var result = TestLibFunctions.DescribeOptionalTimeInterval(2.5);
-        AssertEqual("Interval: 2.5", result, "DescribeOptionalTimeInterval with value");
-        TestLogger.Info($"DescribeOptionalTimeInterval(2.5) = \"{result}\"");
+        // Foundation.TimeInterval is a typealias to Double. The binding must accept double?.
+        AssertEqual("Interval: 2.5", TestLibFunctions.DescribeOptionalTimeInterval(2.5),
+            "DescribeOptionalTimeInterval Some(2.5)");
+        AssertEqual("nil", TestLibFunctions.DescribeOptionalTimeInterval(null), "DescribeOptionalTimeInterval None");
     }
 
-    public void TestOptionalTimeIntervalParameterNone()
-    {
-        var result = TestLibFunctions.DescribeOptionalTimeInterval(null);
-        AssertEqual("nil", result, "DescribeOptionalTimeInterval with null");
-        TestLogger.Info($"DescribeOptionalTimeInterval(null) = \"{result}\"");
-    }
-
-    public void TestOptionalTimeIntervalReturnSome()
+    public void TestOptionalTimeIntervalReturn()
     {
         var result = TestLibFunctions.ComputeOptionalDuration(3.5);
-        AssertTrue(result.HasValue, "ComputeOptionalDuration positive returns Some");
-        AssertEqual(3.5, result!.Value, "ComputeOptionalDuration value matches");
-        TestLogger.Info($"ComputeOptionalDuration(3.5) = {result}");
-    }
-
-    public void TestOptionalTimeIntervalReturnNone()
-    {
-        var result = TestLibFunctions.ComputeOptionalDuration(-1.0);
-        AssertFalse(result.HasValue, "ComputeOptionalDuration non-positive returns None");
-        TestLogger.Info("ComputeOptionalDuration(-1.0) = null");
+        AssertTrue(result.HasValue, "ComputeOptionalDuration(3.5) returns Some");
+        AssertEqual(3.5, result!.Value, "ComputeOptionalDuration(3.5) preserves the payload");
+        AssertFalse(TestLibFunctions.ComputeOptionalDuration(-1.0).HasValue,
+            "ComputeOptionalDuration(-1.0) returns None");
     }
 
     #endregion
@@ -230,70 +151,49 @@ public class OptionalMarshallingTests : TestBase
     // must avoid the inline byte-read path (which assumes a trailing discriminant byte
     // and is wrong for class TValue where Optional<T> reuses the pointer's spare bits).
     //
-    // [SkipOnMonoJit]: the getters/peek() path goes through a raw CallConvSwift P/Invoke
-    // (no @_cdecl wrapper — Swift forbids @_cdecl on generic-param-bearing functions, and
-    // an unconstrained TValue gives no protocol witness to dispatch through). The
-    // (SwiftIndirectResult, IntPtr, SwiftSelf) signature trips Mono's JIT first-call
-    // !ji->async assertion (upstream Issue 1) on the Simulator and Catalyst (both Mono).
-    // macOS (CoreCLR) and NativeAOT (device) handle this signature shape and are the gate for
-    // these cases. Constructor uses (SwiftIndirectResult, IntPtr… IntPtr) without SwiftSelf so
-    // it does not hit the same path.
+    // A raw (SwiftIndirectResult, IntPtr, SwiftSelf) CallConvSwift P/Invoke previously
+    // tripped Mono's JIT first-call !ji->async assertion (upstream Issue 1) on Simulator and
+    // Catalyst. The large-struct GetPeek metadata route below retains its own Mono skip.
 
-    public void TestOptionalGenericHolderStoredSome()
+    public void TestOptionalGenericHolderStored()
     {
-        var animal = TestLibFunctions.CreateAnimal("Lion", "Roar");
-        using var holder = new OptionalGenericHolder<Animal>(animal);
-        var stored = holder.Stored;
-        AssertNotNull(stored, "Stored returns Some(animal)");
-        AssertEqual("Lion", stored!.Name, "Stored animal's Name preserved");
-        AssertEqual("Roar", stored.Sound, "Stored animal's Sound preserved");
-        TestLogger.Info($"OptionalGenericHolder<Animal>(Lion).Stored.Name = \"{stored.Name}\"");
+        var lion = TestLibFunctions.CreateAnimal("Lion", "Roar");
+        using (var holder = new OptionalGenericHolder<Animal>(lion))
+        {
+            var stored = holder.Stored;
+            AssertNotNull(stored, "Stored returns Some after construction with Lion");
+            AssertEqual("Lion", stored!.Name, "Stored Some from constructor preserves Lion's name");
+            AssertEqual("Roar", stored.Sound, "Stored Some from constructor preserves Lion's sound");
+        }
+
+        using var emptyHolder = new OptionalGenericHolder<Animal>(null);
+        AssertNull(emptyHolder.Stored, "Stored returns None after construction with null");
+
+        var tiger = TestLibFunctions.CreateAnimal("Tiger", "Growl");
+        emptyHolder.Stored = tiger;
+        var afterSet = emptyHolder.Stored;
+        AssertNotNull(afterSet, "Stored returns Some after assigning Tiger");
+        AssertEqual("Tiger", afterSet!.Name, "Stored Some from setter preserves Tiger's name");
+
+        emptyHolder.Stored = null;
+        AssertNull(emptyHolder.Stored, "Stored returns None after assignment to null");
     }
 
-    public void TestOptionalGenericHolderStoredNone()
+    public void TestOptionalGenericHolderPeek()
     {
-        using var holder = new OptionalGenericHolder<Animal>(null);
-        var stored = holder.Stored;
-        AssertNull(stored, "Stored returns None for null-constructed holder");
-        TestLogger.Info("OptionalGenericHolder<Animal>(null).Stored = null");
-    }
+        // peek() is the method that previously emitted a P/Invoke without SwiftIndirectResult
+        // and read uninitialized memory. Both the sret signature and SwiftMarshal readback matter.
+        var eagle = TestLibFunctions.CreateAnimal("Eagle", "Screech");
+        using (var holder = new OptionalGenericHolder<Animal>(eagle))
+        {
+            var peeked = holder.GetPeek();
+            AssertNotNull(peeked, "GetPeek returns Some after construction with Eagle");
+            AssertEqual("Eagle", peeked!.Name, "GetPeek Some preserves Eagle's name");
+            AssertEqual("Screech", peeked.Sound, "GetPeek Some preserves Eagle's sound");
+        }
 
-    public void TestOptionalGenericHolderStoredSetter()
-    {
-        using var holder = new OptionalGenericHolder<Animal>(null);
-        AssertNull(holder.Stored, "Initial Stored is None");
-
-        var animal = TestLibFunctions.CreateAnimal("Tiger", "Growl");
-        holder.Stored = animal;
-        var afterSet = holder.Stored;
-        AssertNotNull(afterSet, "Stored is Some after setter");
-        AssertEqual("Tiger", afterSet!.Name, "Setter round-trips animal's Name");
-
-        holder.Stored = null;
-        AssertNull(holder.Stored, "Stored is None after setting to null");
-        TestLogger.Info("OptionalGenericHolder<Animal>.Stored setter round-trip passed");
-    }
-
-    public void TestOptionalGenericHolderPeekSome()
-    {
-        // peek() is the function (vs property accessor) that previously emitted a broken
-        // P/Invoke (no SwiftIndirectResult arg) plus an inline byte-read of uninitialized
-        // memory. Both fixes — sret signature and SwiftMarshal-based readback — must hold.
-        var animal = TestLibFunctions.CreateAnimal("Eagle", "Screech");
-        using var holder = new OptionalGenericHolder<Animal>(animal);
-        var peeked = holder.GetPeek();
-        AssertNotNull(peeked, "GetPeek returns Some(animal)");
-        AssertEqual("Eagle", peeked!.Name, "Peeked animal's Name preserved");
-        AssertEqual("Screech", peeked.Sound, "Peeked animal's Sound preserved");
-        TestLogger.Info($"OptionalGenericHolder<Animal>(Eagle).GetPeek().Name = \"{peeked.Name}\"");
-    }
-
-    public void TestOptionalGenericHolderPeekNone()
-    {
-        using var holder = new OptionalGenericHolder<Animal>(null);
-        var peeked = holder.GetPeek();
-        AssertNull(peeked, "GetPeek returns None for null-constructed holder");
-        TestLogger.Info("OptionalGenericHolder<Animal>(null).GetPeek() = null");
+        using var emptyHolder = new OptionalGenericHolder<Animal>(null);
+        AssertNull(emptyHolder.GetPeek(), "GetPeek returns None after construction with null");
     }
 
     public void TestOptionalGenericHolderLargeStructStored()
@@ -342,27 +242,19 @@ public class OptionalMarshallingTests : TestBase
 
     public void TestFirstNamedAnimalSome()
     {
-        // Pins the Optional<(String, Class)> per-element decomposition fix.
-        // Tuple stores PInvokeType for each element so the IntPtr field for the
-        // class must be lifted via SwiftMarshal.MarshalFromSwiftObject<Animal>,
-        // and the SwiftString field via .ToString(). Before the fix the generated
-        // code attempted ((string, Animal)?)_swiftOpt.Some which is a CS0030.
+        // Regression: decompose Optional<(String, Class)> so the tuple's SwiftString lifts
+        // via ToString() and the IntPtr lifts via MarshalFromSwiftObject<Animal>.
+        // Casting the tuple directly to (string, Animal)? previously caused CS0030.
         var cat = TestLibFunctions.CreateAnimal("Cat", "Meow");
         var dog = TestLibFunctions.CreateAnimal("Dog", "Woof");
         var result = TestLibFunctions.FirstNamedAnimal(new[] { cat, dog });
-        AssertTrue(result.HasValue, "FirstNamedAnimal returns Some for non-empty array");
+        AssertTrue(result.HasValue, "FirstNamedAnimal nonempty array returns Some");
         var (label, animal) = result!.Value;
-        AssertEqual("primary:Cat", label, "Tuple Item1 (String) lifted via .ToString()");
-        AssertNotNull(animal, "Tuple Item2 (Animal) lifted via MarshalFromSwiftObject");
-        AssertEqual("Cat", animal.Name.ToString(), "Animal class instance round-tripped through tuple field");
-        TestLogger.Info($"FirstNamedAnimal Some => label=\"{label}\", animal.Name=\"{animal.Name}\"");
-    }
-
-    public void TestFirstNamedAnimalNone()
-    {
-        var result = TestLibFunctions.FirstNamedAnimal(Array.Empty<Animal>());
-        AssertFalse(result.HasValue, "FirstNamedAnimal returns None for empty array");
-        TestLogger.Info("FirstNamedAnimal([]) = null");
+        AssertEqual("primary:Cat", label, "FirstNamedAnimal Some preserves the tuple label");
+        AssertNotNull(animal, "FirstNamedAnimal Some preserves the tuple Animal");
+        AssertEqual("Cat", animal.Name.ToString(), "FirstNamedAnimal Some preserves the Animal's name");
+        AssertFalse(TestLibFunctions.FirstNamedAnimal(Array.Empty<Animal>()).HasValue,
+            "FirstNamedAnimal empty array returns None");
     }
 
     #endregion
@@ -441,25 +333,19 @@ public class OptionalMarshallingTests : TestBase
     // tombstone these too. They must keep binding AND keep returning right answers; if either
     // starts throwing, the gate has become over-broad and is destroying working surface.
 
-    public void TestDirectPathSingleWordOptionalReturnSome()
+    public void TestDirectPathSingleWordOptionalReturnRoundTrips()
     {
-        using var box = new GenericOptionalAbiBox<Animal>(7);
-        var names = box.GetNames();
-        AssertNotNull(names, "Optional<[String]> return still binds on the direct path");
-        AssertEqual(1, names!.Count, "Optional<[String]> Some carries its element");
-        AssertEqual("g-7", names[0], "Optional<[String]> element round-trips intact");
-        TestLogger.Info($"GenericOptionalAbiBox<Animal>(7).GetNames() = [\"{names[0]}\"]");
-    }
+        using (var box = new GenericOptionalAbiBox<Animal>(7))
+        {
+            var names = box.GetNames();
+            AssertNotNull(names, "Direct GetNames Some still binds");
+            AssertEqual(1, names!.Count, "Direct GetNames Some preserves the element count");
+            AssertEqual("g-7", names[0], "Direct GetNames Some preserves the element");
+        }
 
-    public void TestDirectPathSingleWordOptionalReturnNone()
-    {
-        // The nil half of the control, and the more important one: nil-ness for a single-word
-        // Optional rides on the null extra inhabitant in the one word that IS transferred, so
-        // this reads correctly on the direct path and must keep doing so.
-        using var box = new GenericOptionalAbiBox<Animal>(-1);
-        var names = box.GetNames();
-        AssertNull(names, "Optional<[String]> None reads as null on the direct path");
-        TestLogger.Info("GenericOptionalAbiBox<Animal>(-1).GetNames() = null");
+        // Nil is the null extra inhabitant in the transferred word.
+        using var none = new GenericOptionalAbiBox<Animal>(-1);
+        AssertNull(none.GetNames(), "Direct GetNames None reads as null");
     }
 
     public void TestDirectPathSingleWordOptionalParamRoundTrips()
@@ -577,26 +463,16 @@ public class OptionalMarshallingTests : TestBase
     public void TestInternalParentOptionalStringReturnRoundTrips()
     {
         AssertEqual("label-7", InternalOptionalAbiHost.Label(7),
-            "Optional<String> Some return arrives intact from an internal parent");
-        AssertNull(InternalOptionalAbiHost.Label(-1),
-            "Optional<String> None return reads as null from an internal parent");
-        TestLogger.Info("InternalOptionalAbiHost.Label round-trips Some and None");
-    }
+            "Internal parent Label(7) returns the inline Some payload");
+        AssertNull(InternalOptionalAbiHost.Label(-1), "Internal parent Label(-1) returns None");
 
-    public void TestInternalParentOptionalStringReturnCoversBothStorageForms()
-    {
-        // A Swift String stores short contents inline across both words and long contents as a
-        // pointer to a heap buffer in one of them. The two forms exercise different halves of the
-        // 16 bytes, so a carrier that transferred only one word could still look correct on one
-        // form. The empty string is the sharpest case of all: it is a Some that a truncating read
-        // reported as nil on one runtime and as "" on the other.
+        // Short contents span both words, while long contents use a heap pointer. Empty
+        // Some is the sharpest case because a truncating read reported it as nil on one runtime.
         AssertEqual("", InternalOptionalAbiHost.GetEmptyLabel(),
-            "empty-string Some is distinguishable from None");
-
+            "Internal parent GetEmptyLabel returns empty Some");
         var expectedLong = string.Concat(Enumerable.Repeat("swift-optional-abi-", 8));
         AssertEqual(expectedLong, InternalOptionalAbiHost.GetLongLabel(),
-            "heap-allocated (non-small-form) String Some arrives intact");
-        TestLogger.Info("InternalOptionalAbiHost covers both String storage forms");
+            "Internal parent GetLongLabel preserves the heap Some payload");
     }
 
     public void TestInternalParentOptionalDoubleReturnRoundTrips()

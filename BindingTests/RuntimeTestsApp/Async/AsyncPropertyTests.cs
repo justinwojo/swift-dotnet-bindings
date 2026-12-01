@@ -16,45 +16,27 @@ public class AsyncPropertyTests : TestBase
 {
     public AsyncPropertyTests(TestResults results) : base(results) { }
 
-    #region AsyncConfig (struct) — Async Property Getters
-
     public async Task TestAsyncConfigLabel()
     {
         var config = new AsyncConfig(name: "TestLabel");
         var label = await WithTimeout(config.GetAsyncLabelAsync(), DefaultAsyncTimeout);
-        AssertTrue(label.Contains("TestLabel"), $"Async label should contain 'TestLabel', got '{label}'");
-        TestLogger.Info($"AsyncConfig.GetAsyncLabelAsync() = '{label}'");
+        AssertTrue(label.Contains("TestLabel"), $"GetAsyncLabelAsync should contain 'TestLabel', got '{label}'");
+
+        var shortConfig = new AsyncConfig(name: "ABC");
+        var length = await WithTimeout(shortConfig.GetAsyncNameLengthAsync(), DefaultAsyncTimeout);
+        AssertEqual(3, length, "GetAsyncNameLengthAsync for ABC");
     }
-
-    public async Task TestAsyncConfigNameLength()
-    {
-        var config = new AsyncConfig(name: "ABC");
-        var length = await WithTimeout(config.GetAsyncNameLengthAsync(), DefaultAsyncTimeout);
-        AssertEqual(3, length, "Async name length should be 3");
-        TestLogger.Info($"AsyncConfig.GetAsyncNameLengthAsync() = {length}");
-    }
-
-    #endregion
-
-    #region AsyncDataSource (class) — Async Property Getters
 
     public async Task TestAsyncDataSourceItemCount()
     {
         var source = new AsyncDataSource(identifier: "Item123");
         var count = await WithTimeout(source.GetAsyncItemCountAsync(), DefaultAsyncTimeout);
-        AssertEqual(14, count, "Async item count should be identifier.count * 2 = 14");
-        TestLogger.Info($"AsyncDataSource.GetAsyncItemCountAsync() = {count}");
-    }
+        AssertEqual(14, count, "GetAsyncItemCountAsync for Item123 is twice its length");
 
-    public async Task TestAsyncDataSourceSummary()
-    {
-        var source = new AsyncDataSource(identifier: "MySource");
-        var summary = await WithTimeout(source.GetAsyncSummaryAsync(), DefaultAsyncTimeout);
-        AssertTrue(summary.Contains("MySource"), $"Summary should contain 'MySource', got '{summary}'");
-        TestLogger.Info($"AsyncDataSource.GetAsyncSummaryAsync() = '{summary}'");
+        var summarySource = new AsyncDataSource(identifier: "MySource");
+        var summary = await WithTimeout(summarySource.GetAsyncSummaryAsync(), DefaultAsyncTimeout);
+        AssertTrue(summary.Contains("MySource"), $"GetAsyncSummaryAsync should contain 'MySource', got '{summary}'");
     }
-
-    #endregion
 
     #region `get async throws` — top-level, nested type, and extension scope
 
@@ -76,49 +58,39 @@ public class AsyncPropertyTests : TestBase
     {
         var analyzer = new AsyncImageAnalyzer(shouldFail: false);
         var label = await WithTimeout(analyzer.GetAnalyzedLabelAsync(), DefaultAsyncTimeout);
-        AssertEqual("analyzed", label, "get async throws should return its value on the success path");
-        TestLogger.Info($"AsyncImageAnalyzer.GetAnalyzedLabelAsync() = '{label}'");
-    }
+        AssertEqual("analyzed", label, "GetAnalyzedLabelAsync with shouldFail false");
 
-    public async Task TestAsyncThrowsGetterPropagatesError()
-    {
-        var analyzer = new AsyncImageAnalyzer(shouldFail: true);
+        var failingAnalyzer = new AsyncImageAnalyzer(shouldFail: true);
         try
         {
-            await WithTimeout(analyzer.GetAnalyzedLabelAsync(), DefaultAsyncTimeout);
-            throw new AssertionException("Expected SwiftException from a failing `get async throws`");
+            await WithTimeout(failingAnalyzer.GetAnalyzedLabelAsync(), DefaultAsyncTimeout);
+            throw new AssertionException("GetAnalyzedLabelAsync with shouldFail true should throw SwiftException");
         }
         catch (SwiftException ex)
         {
             AssertTrue(ex.Message.Contains("unavailable"),
-                $"Expected the Swift error case name in the message, got: {ex.Message}");
-            TestLogger.Info($"AsyncImageAnalyzer.GetAnalyzedLabelAsync() threw: {ex.Message}");
+                $"Failing GetAnalyzedLabelAsync should report 'unavailable', got '{ex.Message}'");
         }
     }
 
     public async Task TestNestedTypeAsyncThrowsGetterReturnsValue()
     {
-        // Nested type: the async-throwing getter of a struct nested in a class, reached through
-        // a construction path that doesn't depend on nested-type initializer emission.
-        var region = new AsyncImageAnalyzer(shouldFail: false).MakeRegion(failing: false);
+        // MakeRegion supplies the nested receiver independently of nested initializer emission.
+        var analyzer = new AsyncImageAnalyzer(shouldFail: false);
+        var region = analyzer.MakeRegion(failing: false);
         var pixels = await WithTimeout(region.GetPixelsAsync(), DefaultAsyncTimeout);
-        AssertEqual(42, pixels, "Nested-type get async throws should return 42");
-        TestLogger.Info($"AsyncImageAnalyzer.Region.GetPixelsAsync() = {pixels}");
-    }
+        AssertEqual(42, pixels, "Region.GetPixelsAsync with failing false");
 
-    public async Task TestNestedTypeAsyncThrowsGetterPropagatesError()
-    {
-        var region = new AsyncImageAnalyzer(shouldFail: false).MakeRegion(failing: true);
+        var failingRegion = analyzer.MakeRegion(failing: true);
         try
         {
-            await WithTimeout(region.GetPixelsAsync(), DefaultAsyncTimeout);
-            throw new AssertionException("Expected SwiftException from a failing nested `get async throws`");
+            await WithTimeout(failingRegion.GetPixelsAsync(), DefaultAsyncTimeout);
+            throw new AssertionException("Region.GetPixelsAsync with failing true should throw SwiftException");
         }
         catch (SwiftException ex)
         {
             AssertTrue(ex.Message.Contains("unavailable"),
-                $"Expected the Swift error case name in the message, got: {ex.Message}");
-            TestLogger.Info($"AsyncImageAnalyzer.Region.GetPixelsAsync() threw: {ex.Message}");
+                $"Failing Region.GetPixelsAsync should report 'unavailable', got '{ex.Message}'");
         }
     }
 
@@ -134,21 +106,16 @@ public class AsyncPropertyTests : TestBase
 
     #endregion
 
-    #region Synchronous `get throws` — the wrapper-declined direct path
+    #region Synchronous `get throws` control
 
-    // The @_cdecl property wrapper declines a throwing getter (it emits no try/catch), so this
-    // property binds a direct CallConvSwift P/Invoke instead. That fall-through is ABI-correct
-    // for a SYNCHRONOUS throwing getter: swiftcc returns a thrown error in the dedicated error
-    // register, which the generated P/Invoke reads through its `ref SwiftError` out-parameter.
-    // Both outcomes are asserted, because "declined the wrapper" must not mean "dropped the
-    // error" — and this is also the control that keeps the rejection distinguishable from the
-    // genuinely-unsound case of mistaking an async getter for a sync one.
+    // The synchronous throwing getter must return a value on success and propagate its Swift
+    // error on failure. Together these cases distinguish the sync accessor from the Task-returning
+    // async accessors above and exercise both outcomes of the wrapper's error-out parameter.
 
     public void TestSyncThrowingGetterReturnsValue()
     {
         var box = new ThrowingGetterBox(value: 7, shouldFail: false);
         AssertEqual(7, box.CheckedValue, "A non-failing `get throws` should return its value");
-        TestLogger.Info($"ThrowingGetterBox.CheckedValue = {box.CheckedValue}");
     }
 
     public void TestSyncThrowingGetterPropagatesError()

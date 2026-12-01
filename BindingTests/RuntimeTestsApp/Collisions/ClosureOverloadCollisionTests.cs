@@ -18,25 +18,21 @@ public class ClosureOverloadCollisionTests : TestBase
 
     #region CollectionProcessor (Array/Set as natural C# overloads)
 
-    public void TestCollectionProcessorArrayOverload()
+    public void TestCollectionProcessorArrayAndSetOverloads()
     {
         // process(items: [String]) → Process(IEnumerable<string>)
         using var processor = new CollectionProcessor();
         var result = processor.Process(new[] { "a", "b", "c" });
         AssertTrue(result.Contains("array:"), "Array overload returns array-prefixed result");
         AssertTrue(result.Contains("a"), "Array result contains items");
-    }
 
-    public void TestCollectionProcessorSetOverload()
-    {
         // process(unique: Set<String>) → Process(IReadOnlySet<string>).
         // Set parameters now project as `IReadOnlySet<T>` (was
         // `IEnumerable<T>` pre-fix), so the array and set overloads no longer collide
         // on their C# signature — both are emitted as natural `Process` overloads
         // disambiguated by parameter type.
-        using var processor = new CollectionProcessor();
-        var result = processor.Process(new HashSet<string> { "x", "y", "z" });
-        AssertTrue(result.Contains("set:"), "Set overload returns set-prefixed result");
+        var setResult = processor.Process(new HashSet<string> { "x", "y", "z" });
+        AssertTrue(setResult.Contains("set:"), "Set overload returns set-prefixed result");
     }
 
     // [DynamicDependency] preserves the Set-typed overload through NativeAOT trimming.
@@ -45,9 +41,7 @@ public class ClosureOverloadCollisionTests : TestBase
         typeof(CollectionProcessor))]
     public void TestCollectionProcessorBothOverloadsExist()
     {
-        // Verify both overloads exist — compile-time proof that the pre-fix
-        // collision is gone, and they're emitted as natural C# overloads.
-        using var processor = new CollectionProcessor();
+        // Both signatures are emitted as natural C# overloads.
         var arrayOverload = typeof(CollectionProcessor).GetMethod(
             "Process", new[] { typeof(IEnumerable<string>) });
         var setOverload = typeof(CollectionProcessor).GetMethod(
@@ -60,11 +54,15 @@ public class ClosureOverloadCollisionTests : TestBase
 
     #region Free Function Collision (ModuleHandler path)
 
-    public void TestTransformCollectionArrayOverload()
+    public void TestTransformCollectionArrayAndSetOverloads()
     {
         // Free function: transformCollection(items: [String]) → TransformCollection(IEnumerable<string>)
         var result = TestLibFunctions.TransformCollection(new[] { "a", "b" });
         AssertTrue(result.Contains("array:"), "Free function array overload works");
+
+        // Free function: transformCollection(unique: Set<String>) → TransformCollection(IReadOnlySet<string>)
+        var setResult = TestLibFunctions.TransformCollection(new HashSet<string> { "x", "y" });
+        AssertTrue(setResult.Contains("set:"), "Free function set overload works");
     }
 
     [DynamicDependency(
@@ -81,13 +79,6 @@ public class ClosureOverloadCollisionTests : TestBase
             "TransformCollection", new[] { typeof(IReadOnlySet<string>) });
         AssertNotNull(arrayOverload, "TransformCollection(IEnumerable<string>) exists");
         AssertNotNull(setOverload, "TransformCollection(IReadOnlySet<string>) exists");
-    }
-
-    public void TestTransformCollectionSetOverload()
-    {
-        // Free function: transformCollection(unique: Set<String>) → TransformCollection(IReadOnlySet<string>)
-        var result = TestLibFunctions.TransformCollection(new HashSet<string> { "x", "y" });
-        AssertTrue(result.Contains("set:"), "Free function set overload works");
     }
 
     #endregion

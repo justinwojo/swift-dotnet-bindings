@@ -28,13 +28,10 @@ public class GateReducedInitTests : TestBase
     {
         // Named argument disambiguates the reduced (nint value) ctor from the
         // internal (SwiftHandle handle) ctor, which a bare integer literal also matches.
-        using var host = new GateReducedInitHost(value: 5);
-        AssertEqual(5, (int)host.Total, "Reduced init(value:) fills edges = [] so total == value (count 0)");
-    }
-
-    public void TestReducedInitDistinctValueRoundTrips()
-    {
-        using var host = new GateReducedInitHost(value: 42);
-        AssertEqual(42, (int)host.Total, "Reduced init(value:) round-trips a distinct value");
+        foreach (var value in new[] { 5, 42 })
+        {
+            using var host = new GateReducedInitHost(value: value);
+            AssertEqual(value, (int)host.Total, $"Reduced init({value}) adds zero from the default empty edges");
+        }
     }
 }

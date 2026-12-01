@@ -1,186 +1,104 @@
 // Copyright (c) 2026 Justin Wojciechowski.
 // Licensed under the MIT License.
 
+using Foundation;
 using RuntimeTestsApp.Infrastructure;
+using SwiftBindingsTestLib;
 
 namespace RuntimeTestsApp.Marshalling;
 
 /// <summary>
-/// Tests Foundation.URL ObjC bridge projection — verifies URL values cross the
-/// @_cdecl boundary as ObjC object pointers (IntPtr) instead of Swift struct bytes.
-/// Exercises scalar params/returns, optional params/returns, and property accessors.
+/// Exercises bridging Swift URL values as ObjC pointers through methods and properties.
 /// </summary>
 public class URLBridgeTests : TestBase
 {
     public URLBridgeTests(TestResults results) : base(results) { }
 
-    #region Construction
-
-    public void TestConstructWithURL()
+    public void TestScalarURLMethods()
     {
-        var url = Foundation.NSUrl.FromString("https://example.com")!;
-        using var helper = new SwiftBindingsTestLib.URLTestHelper(url);
-        AssertNotNull(helper, "URLTestHelper constructed with URL");
-    }
-
-    #endregion
-
-    #region Scalar Param + Return
-
-    public void TestGetURL()
-    {
-        var url = Foundation.NSUrl.FromString("https://example.com/path")!;
-        using var helper = new SwiftBindingsTestLib.URLTestHelper(url);
-        var result = helper.GetURL();
-        AssertNotNull(result, "GetURL returns non-null");
-        AssertEqual("https://example.com/path", result!.AbsoluteString, "GetURL preserves URL string");
-    }
-
-    public void TestSetURL()
-    {
-        var url1 = Foundation.NSUrl.FromString("https://example.com")!;
-        using var helper = new SwiftBindingsTestLib.URLTestHelper(url1);
-
-        var url2 = Foundation.NSUrl.FromString("https://changed.com")!;
-        helper.SetURL(url2);
+        const string original = "https://example.com/path";
+        const string updated = "https://changed.com";
+        using var helper = new URLTestHelper(NSUrl.FromString(original)!);
+        AssertNotNull(helper, "URLTestHelper constructed with a scalar URL");
 
         var result = helper.GetURL();
-        AssertEqual("https://changed.com", result!.AbsoluteString, "SetURL changes stored URL");
+        AssertNotNull(result, "GetURL after construction returns a URL");
+        AssertEqual(original, result!.AbsoluteString, "GetURL after construction preserves the path");
+
+        helper.SetURL(NSUrl.FromString(updated)!);
+        AssertEqual(updated, helper.GetURL()!.AbsoluteString, "GetURL after SetURL returns the updated URL");
     }
 
-    #endregion
-
-    #region Optional Param + Return
-
-    public void TestGetOptionalURL()
+    public void TestOptionalURLMethods()
     {
-        var url = Foundation.NSUrl.FromString("https://example.com/optional")!;
-        using var helper = new SwiftBindingsTestLib.URLTestHelper(url);
+        const string original = "https://example.com/optional";
+        const string updated = "https://updated.com";
+        using var helper = new URLTestHelper(NSUrl.FromString(original)!);
+
         var result = helper.GetOptionalURL();
-        AssertNotNull(result, "GetOptionalURL returns non-null for stored URL");
-        AssertEqual("https://example.com/optional", result!.AbsoluteString, "GetOptionalURL preserves URL");
+        AssertNotNull(result, "GetOptionalURL for a stored URL returns Some");
+        AssertEqual(original, result!.AbsoluteString, "GetOptionalURL Some preserves the path");
+
+        AssertFalse(helper.AcceptOptionalURL(null), "AcceptOptionalURL None returns false");
+        AssertEqual(original, helper.GetURL()!.AbsoluteString, "AcceptOptionalURL None preserves the original URL");
+
+        AssertTrue(helper.AcceptOptionalURL(NSUrl.FromString(updated)!), "AcceptOptionalURL Some returns true");
+        AssertEqual(updated, helper.GetURL()!.AbsoluteString, "AcceptOptionalURL Some updates the stored URL");
     }
 
-    public void TestAcceptOptionalURLWithValue()
+    public void TestURLPropertyRoundTrip()
     {
-        var url1 = Foundation.NSUrl.FromString("https://example.com")!;
-        using var helper = new SwiftBindingsTestLib.URLTestHelper(url1);
-
-        var url2 = Foundation.NSUrl.FromString("https://updated.com")!;
-        var accepted = helper.AcceptOptionalURL(url2);
-        AssertTrue(accepted, "AcceptOptionalURL returns true for non-null");
-        AssertEqual("https://updated.com", helper.GetURL()!.AbsoluteString, "URL updated after accept");
-    }
-
-    public void TestAcceptOptionalURLWithNull()
-    {
-        var url = Foundation.NSUrl.FromString("https://example.com")!;
-        using var helper = new SwiftBindingsTestLib.URLTestHelper(url);
-
-        var accepted = helper.AcceptOptionalURL(null);
-        AssertFalse(accepted, "AcceptOptionalURL returns false for null");
-        AssertEqual("https://example.com", helper.GetURL()!.AbsoluteString, "URL unchanged after null accept");
-    }
-
-    #endregion
-
-    #region Property Accessors
-
-    public void TestURLPropertyGetter()
-    {
-        var url = Foundation.NSUrl.FromString("https://example.com/prop")!;
-        using var helper = new SwiftBindingsTestLib.URLTestHelper(url);
-        var result = helper.Url;
-        AssertNotNull(result, "URL property getter returns non-null");
-        AssertEqual("https://example.com/prop", result!.AbsoluteString, "URL property getter preserves URL");
-    }
-
-    public void TestURLPropertySetter()
-    {
-        var url1 = Foundation.NSUrl.FromString("https://example.com")!;
-        using var helper = new SwiftBindingsTestLib.URLTestHelper(url1);
-
-        var url2 = Foundation.NSUrl.FromString("https://setter.com")!;
-        helper.Url = url2;
+        const string original = "https://example.com/prop";
+        const string updated = "https://setter.com";
+        using var helper = new URLTestHelper(NSUrl.FromString(original)!);
 
         var result = helper.Url;
-        AssertEqual("https://setter.com", result!.AbsoluteString, "URL property setter updates URL");
+        AssertNotNull(result, "Url getter before assignment returns a URL");
+        AssertEqual(original, result!.AbsoluteString, "Url getter before assignment preserves the path");
+
+        helper.Url = NSUrl.FromString(updated)!;
+        AssertEqual(updated, helper.Url!.AbsoluteString, "Url setter updates the stored URL");
     }
 
     public void TestOptionalURLPropertyGetter()
     {
-        var url = Foundation.NSUrl.FromString("https://example.com/optprop")!;
-        using var helper = new SwiftBindingsTestLib.URLTestHelper(url);
+        var url = NSUrl.FromString("https://example.com/optprop")!;
+        using var helper = new URLTestHelper(url);
         var result = helper.OptionalURL;
         AssertNotNull(result, "Optional URL property returns non-null");
         AssertEqual("https://example.com/optprop", result!.AbsoluteString, "Optional URL property preserves URL");
     }
 
-    #endregion
-
-    #region Optional ObjC-Bridged Property Setter (regression — 68926ecd)
-
-    public void TestMutableOptionalURLSetValue()
-    {
-        // Regression pin for Optional<ObjC-bridged class> setter emission.
-        // The @_cdecl setter accepts UnsafeMutableRawPointer? and reconstructs via
-        // param.map { Unmanaged<AnyObject>.fromOpaque($0).takeUnretainedValue() as! URL }.
-        var url = Foundation.NSUrl.FromString("https://example.com")!;
-        var optUrl = Foundation.NSUrl.FromString("https://optional.com")!;
-        using var helper = new SwiftBindingsTestLib.URLTestHelper(url, optUrl);
-        var result = helper.MutableOptionalURL;
-        AssertNotNull(result, "MutableOptionalURL has value");
-        AssertEqual("https://optional.com", result!.AbsoluteString, "MutableOptionalURL getter");
-        TestLogger.Info("MutableOptionalURL getter with value passed");
-    }
-
-    public void TestMutableOptionalURLSetterToValue()
-    {
-        var url = Foundation.NSUrl.FromString("https://example.com")!;
-        using var helper = new SwiftBindingsTestLib.URLTestHelper(url, null);
-        var newUrl = Foundation.NSUrl.FromString("https://set.com")!;
-        helper.MutableOptionalURL = newUrl;
-        var result = helper.MutableOptionalURL;
-        AssertNotNull(result, "MutableOptionalURL non-null after set");
-        AssertEqual("https://set.com", result!.AbsoluteString, "MutableOptionalURL setter updates URL");
-        TestLogger.Info("MutableOptionalURL setter to value passed");
-    }
-
-    public void TestMutableOptionalURLSetterToNull()
-    {
-        var url = Foundation.NSUrl.FromString("https://example.com")!;
-        var optUrl = Foundation.NSUrl.FromString("https://optional.com")!;
-        using var helper = new SwiftBindingsTestLib.URLTestHelper(url, optUrl);
-        helper.MutableOptionalURL = null;
-        var result = helper.MutableOptionalURL;
-        AssertNull(result, "MutableOptionalURL null after clear");
-        TestLogger.Info("MutableOptionalURL setter to null passed");
-    }
-
     public void TestMutableOptionalURLRoundTrip()
     {
-        var url = Foundation.NSUrl.FromString("https://example.com")!;
-        using var helper = new SwiftBindingsTestLib.URLTestHelper(url, null);
+        // Regression 68926ecd: the @_cdecl setter reconstructs the Swift URL from a
+        // nullable borrowed ObjC pointer using takeUnretainedValue().
+        var url = NSUrl.FromString("https://example.com")!;
+        const string optional = "https://optional.com";
+        using (var withValue = new URLTestHelper(url, NSUrl.FromString(optional)!))
+        {
+            var initial = withValue.MutableOptionalURL;
+            AssertNotNull(initial, "MutableOptionalURL begins at Some when constructed with a URL");
+            AssertEqual(optional, initial!.AbsoluteString, "MutableOptionalURL initially preserves the constructor URL");
 
-        // Initially null
-        AssertNull(helper.MutableOptionalURL, "Initially null");
+            withValue.MutableOptionalURL = null;
+            AssertNull(withValue.MutableOptionalURL, "MutableOptionalURL clears a URL supplied to the constructor");
+        }
 
-        // Set to a value
-        var url1 = Foundation.NSUrl.FromString("https://first.com")!;
-        helper.MutableOptionalURL = url1;
-        AssertEqual("https://first.com", helper.MutableOptionalURL!.AbsoluteString, "After first set");
+        using var withoutValue = new URLTestHelper(url, null);
+        AssertNull(withoutValue.MutableOptionalURL, "MutableOptionalURL begins at None when constructed with null");
 
-        // Change to a different value
-        var url2 = Foundation.NSUrl.FromString("https://second.com")!;
-        helper.MutableOptionalURL = url2;
-        AssertEqual("https://second.com", helper.MutableOptionalURL!.AbsoluteString, "After second set");
+        const string first = "https://first.com";
+        withoutValue.MutableOptionalURL = NSUrl.FromString(first)!;
+        var firstResult = withoutValue.MutableOptionalURL;
+        AssertNotNull(firstResult, "MutableOptionalURL becomes Some on the first assignment");
+        AssertEqual(first, firstResult!.AbsoluteString, "MutableOptionalURL preserves the first assignment");
 
-        // Clear back to null
-        helper.MutableOptionalURL = null;
-        AssertNull(helper.MutableOptionalURL, "After clear");
+        const string second = "https://second.com";
+        withoutValue.MutableOptionalURL = NSUrl.FromString(second)!;
+        AssertEqual(second, withoutValue.MutableOptionalURL!.AbsoluteString, "MutableOptionalURL preserves the replacement URL");
 
-        TestLogger.Info("MutableOptionalURL round-trip passed");
+        withoutValue.MutableOptionalURL = null;
+        AssertNull(withoutValue.MutableOptionalURL, "MutableOptionalURL clears a URL supplied to the setter");
     }
-
-    #endregion
 }

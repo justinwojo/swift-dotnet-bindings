@@ -34,62 +34,31 @@ public class BlittableOptionalCdeclWrapperTests : TestBase
 {
     public BlittableOptionalCdeclWrapperTests(TestResults results) : base(results) { }
 
-    #region Closure-bearing method (small Int32? decoded alongside @escaping closure)
-
     public void TestAddOptionalWithClosure_NonNil_DecodesValue()
     {
         var box = new BlittableOptionalBox(10);
-        int callbackCount = 0;
-        // 10 + 42 = 52; a mis-decoded Int32? (raw bytes / wrong nil branch) returns a wrong value here.
-        var result = box.AddOptionalWithClosure(42, () => callbackCount++);
-        AssertEqual(52, result, "AddOptionalWithClosure(42) decodes the Int32? and adds it");
-        AssertEqual(1, callbackCount, "closure invoked exactly once");
-        TestLogger.Info($"AddOptionalWithClosure(42) = {result}, callbacks = {callbackCount}");
+        int someCallbacks = 0;
+        int nilCallbacks = 0;
+
+        var someResult = box.AddOptionalWithClosure(42, () => someCallbacks++);
+        AssertEqual(52, someResult, "Closure route decodes Some(42) and adds it to the seed");
+        AssertEqual(1, someCallbacks, "Closure route invokes the Some callback exactly once");
+
+        var nilResult = box.AddOptionalWithClosure(null, () => nilCallbacks++);
+        AssertEqual(9, nilResult, "Closure route decodes nil and subtracts one from the seed");
+        AssertEqual(1, nilCallbacks, "Closure route invokes the nil callback exactly once");
+        AssertEqual(1, someCallbacks, "Nil call does not invoke the previous Some callback again");
     }
-
-    public void TestAddOptionalWithClosure_Nil_TakesNilBranch()
-    {
-        var box = new BlittableOptionalBox(10);
-        int callbackCount = 0;
-        // 10 + (nil ?? -1) = 9; distinguishes a decoded nil from a garbage non-nil.
-        var result = box.AddOptionalWithClosure(null, () => callbackCount++);
-        AssertEqual(9, result, "AddOptionalWithClosure(nil) takes the nil branch (seed - 1)");
-        AssertEqual(1, callbackCount, "closure invoked exactly once on the nil path");
-        TestLogger.Info($"AddOptionalWithClosure(nil) = {result}, callbacks = {callbackCount}");
-    }
-
-    #endregion
-
-    #region Large-optional-bearing method (small Int32? decoded alongside large BigPoint?)
 
     public void TestAddOptionalWithLargeOptional_NonNil_DecodesValue()
     {
         var box = new BlittableOptionalBox(10);
-        // 10 + 42 + (1+2+3) = 58; the large BigPoint? is widened to a pointer in the method
-        // wrapper, where the small Int32? must still be decoded.
-        var result = box.AddOptionalWithLargeOptional(42, new BigPoint(1, 2, 3));
-        AssertEqual(58, result, "AddOptionalWithLargeOptional(42, BigPoint) decodes both optionals");
-        TestLogger.Info($"AddOptionalWithLargeOptional(42, BigPoint(1,2,3)) = {result}");
+        // The wrapper widens BigPoint? to a pointer and still decodes the adjacent Int32?.
+        AssertEqual(58, box.AddOptionalWithLargeOptional(42, new BigPoint(1, 2, 3)),
+            "Both supplied values are decoded");
+        AssertEqual(9, box.AddOptionalWithLargeOptional(null, null),
+            "Both nil optional tags are decoded");
+        AssertEqual(69, box.AddOptionalWithLargeOptional(null, new BigPoint(10, 20, 30)),
+            "Small nil tag does not interfere with the supplied large value");
     }
-
-    public void TestAddOptionalWithLargeOptional_BothNil_TakesNilBranches()
-    {
-        var box = new BlittableOptionalBox(10);
-        // 10 + (nil ?? -1) + (nil ?? 0) = 9.
-        var result = box.AddOptionalWithLargeOptional(null, null);
-        AssertEqual(9, result, "AddOptionalWithLargeOptional(nil, nil) takes both nil branches");
-        TestLogger.Info($"AddOptionalWithLargeOptional(nil, nil) = {result}");
-    }
-
-    public void TestAddOptionalWithLargeOptional_SmallNilLargeSet_MixedBranches()
-    {
-        var box = new BlittableOptionalBox(10);
-        // 10 + (nil ?? -1) + (10+20+30) = 69; small nil + large non-nil isolates the
-        // small-optional decode from the large-optional widening.
-        var result = box.AddOptionalWithLargeOptional(null, new BigPoint(10, 20, 30));
-        AssertEqual(69, result, "AddOptionalWithLargeOptional(nil, BigPoint) decodes nil small + set large");
-        TestLogger.Info($"AddOptionalWithLargeOptional(nil, BigPoint(10,20,30)) = {result}");
-    }
-
-    #endregion
 }

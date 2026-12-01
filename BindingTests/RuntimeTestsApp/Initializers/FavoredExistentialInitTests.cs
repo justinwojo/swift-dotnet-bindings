@@ -23,27 +23,25 @@ public class FavoredExistentialInitTests : TestBase
         public string Title => "managed";
     }
 
-    public void TestSwiftConformer_RunsTheFavoredInit()
+    public void TestConcreteTipTypesUseFavoredPopoverInitializer()
     {
-        using var tip = new BasicPopoverTip("basic");
-        using var host = new TipPopoverHost(tip);
-        AssertEqual("any:basic", host.Route, "init(_: any PopoverTip, …) ran");
-        AssertFalse(host.Anchored, "anchor defaulted to nil");
-    }
-
-    public void TestTypeErasedConformer_RunsTheFavoredInit()
-    {
-        using var inner = new BasicPopoverTip("erased");
-        using var tip = new AnyPopoverTip(inner);
-        using var host = new TipPopoverHost(tip);
-        AssertEqual("any:erased", host.Route, "init(_: any PopoverTip, …) ran for the type-erased tip");
-        AssertFalse(host.Anchored, "anchor defaulted to nil");
-    }
-
-    public void TestManagedConformer_RunsTheFavoredInit()
-    {
-        using var host = new TipPopoverHost(new ManagedTip());
-        AssertEqual("any:managed", host.Route, "init(_: any PopoverTip, …) ran for a C# tip");
+        using var swift = new BasicPopoverTip("basic");
+        using var erasedSource = new BasicPopoverTip("erased");
+        using var erased = new AnyPopoverTip(erasedSource);
+        var managed = new ManagedTip();
+        // Preserve the concrete argument types so a reintroduced specialization can win overload resolution.
+        var cases = new (string Name, Func<TipPopoverHost> Create)[]
+        {
+            ("basic", () => new TipPopoverHost(swift)),
+            ("erased", () => new TipPopoverHost(erased)),
+            ("managed", () => new TipPopoverHost(managed)),
+        };
+        foreach (var (name, create) in cases)
+        {
+            using var host = create();
+            AssertEqual($"any:{name}", host.Route, $"TipPopoverHost({name}): favored existential initializer");
+            AssertFalse(host.Anchored, $"TipPopoverHost({name}): default anchor is nil");
+        }
     }
 
     public void TestFailableClass_RunsTheFavoredInit()
@@ -55,12 +53,9 @@ public class FavoredExistentialInitTests : TestBase
             AssertEqual("any:gated", host.Route, "the favored failable init ran");
             AssertFalse(host.Anchored, "anchor defaulted to nil");
         }
-    }
 
-    public void TestFailableClass_ReportsSwiftNil()
-    {
-        using var tip = new BasicPopoverTip("");
-        AssertFalse(TipGateHost.TryCreate(tip, out _), "init? returned nil for an empty title");
+        using var empty = new BasicPopoverTip("");
+        AssertFalse(TipGateHost.TryCreate(empty, out _), "TipGateHost(empty title): reports Swift nil");
     }
 
     public void TestFailableClassBesideALabelledConstructor_RunsTheFavoredInit()
@@ -86,21 +81,23 @@ public class FavoredExistentialInitTests : TestBase
         AssertTrue(host.Line > 0, "Swift filled #line");
     }
 
-    public void TestSwiftUITypedDefault_RunsTheFavoredInit()
+    public void TestConcreteTipTypesUseFavoredEdgeInitializer()
     {
-        using var tip = new BasicPopoverTip("edge");
-        using var host = new TipEdgeHost(tip);
-        AssertEqual("any:edge", host.Route, "init(_: any PopoverTip, arrowEdge:actionHandler:) ran");
-        AssertFalse(host.Edged, "arrowEdge defaulted to nil");
-    }
-
-    public void TestSwiftUITypedDefault_TypeErasedAndManagedTips()
-    {
-        using var inner = new BasicPopoverTip("erased");
-        using var erased = new AnyPopoverTip(inner);
-        using var fromErased = new TipEdgeHost(erased);
-        AssertEqual("any:erased", fromErased.Route, "the favored init ran for the type-erased tip");
-        using var fromManaged = new TipEdgeHost(new ManagedTip());
-        AssertEqual("any:managed", fromManaged.Route, "the favored init ran for a C# tip");
+        using var swift = new BasicPopoverTip("edge");
+        using var erasedSource = new BasicPopoverTip("erased");
+        using var erased = new AnyPopoverTip(erasedSource);
+        var managed = new ManagedTip();
+        var cases = new (string Name, Func<TipEdgeHost> Create)[]
+        {
+            ("edge", () => new TipEdgeHost(swift)),
+            ("erased", () => new TipEdgeHost(erased)),
+            ("managed", () => new TipEdgeHost(managed)),
+        };
+        foreach (var (name, create) in cases)
+        {
+            using var host = create();
+            AssertEqual($"any:{name}", host.Route, $"TipEdgeHost({name}): favored existential initializer");
+            AssertFalse(host.Edged, $"TipEdgeHost({name}): default arrow edge is nil");
+        }
     }
 }

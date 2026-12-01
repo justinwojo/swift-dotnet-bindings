@@ -30,7 +30,7 @@ public class SameModuleOverrideCollisionTests : TestBase
 {
     public SameModuleOverrideCollisionTests(TestResults results) : base(results) { }
 
-    #region Direct-reference dispatch (each class through its own static type)
+    #region Direct and paired base-typed dispatch
 
     public void TestBaseDirectDispatch()
     {
@@ -64,7 +64,7 @@ public class SameModuleOverrideCollisionTests : TestBase
     /// computed name and BOTH emitted <c>ProcessSecond</c> → CS0111, so the whole binding failed to
     /// compile. Distinct offsets prove each call reaches the right Swift body.
     /// </summary>
-    public void TestDerivedSecondPlusSiblingDirectDispatch()
+    public void TestDerivedSecondPlusSiblingVirtualDispatchThroughBase()
     {
         using var d = new CollisionOverrideDerivedSecondPlusSibling();
         // ProcessFirst (first) is NOT overridden -> inherited base body (+100).
@@ -75,6 +75,13 @@ public class SameModuleOverrideCollisionTests : TestBase
         // ProcessSecondWithInt32 (the escalated NEW sibling) -> processSecond(_:) (+3300).
         AssertEqual(3305, d.ProcessSecondWithInt32(5),
             "DerivedSecondPlusSibling.ProcessSecondWithInt32 -> new processSecond(_:) +3300 (escalated off the adopted slot)");
+
+        // The base reference tests whether the override adopted the correct vtable slot.
+        CollisionOverrideBase b = d;
+        AssertEqual(105, b.ProcessFirst(5),
+            "DerivedSecondPlusSibling through base.ProcessFirst must reach the INHERITED first slot (process(first:) +100)");
+        AssertEqual(3205, b.ProcessSecond(5),
+            "DerivedSecondPlusSibling through base.ProcessSecond must reach the DERIVED override of the second slot (process(second:) +3200)");
     }
 
     /// <summary>
@@ -85,7 +92,7 @@ public class SameModuleOverrideCollisionTests : TestBase
     /// surface lets Swift supply the default (<c>defaultSecondProcessValue()</c> = 9), so it returns
     /// 9 + 4200.
     /// </summary>
-    public void TestDerivedSecondDefaultedDirectDispatch()
+    public void TestDerivedSecondDefaultedVirtualDispatchThroughBase()
     {
         using var d = new CollisionOverrideDerivedSecondDefaulted();
         // ProcessFirst (first) is NOT overridden -> inherited base body (+100).
@@ -95,6 +102,13 @@ public class SameModuleOverrideCollisionTests : TestBase
         // Zero-arg convenience overload: Swift supplies defaultSecondProcessValue() = 9, then +4200.
         AssertEqual(4209, d.ProcessSecond(),
             "DerivedSecondDefaulted.ProcessSecond() -> trimmed convenience overload supplies the Swift default (9) +4200");
+
+        // Only the explicit-argument overload is available through the base reference.
+        CollisionOverrideBase b = d;
+        AssertEqual(105, b.ProcessFirst(5),
+            "DerivedSecondDefaulted through base.ProcessFirst must reach the INHERITED first slot (process(first:) +100)");
+        AssertEqual(4210, b.ProcessSecond(10),
+            "DerivedSecondDefaulted through base.ProcessSecond(10) must reach the DERIVED override of the second slot (process(second:) +4200)");
     }
 
     /// <summary>
@@ -105,7 +119,7 @@ public class SameModuleOverrideCollisionTests : TestBase
     /// only the in-loop reservation this order produced two <c>ProcessSecond</c> members → CS0111; the
     /// up-front pre-reservation fixes it.
     /// </summary>
-    public void TestDerivedSiblingFirstDirectDispatch()
+    public void TestDerivedSiblingFirstVirtualDispatchThroughBase()
     {
         using var d = new CollisionOverrideDerivedSiblingFirst();
         // ProcessFirst (first) is NOT overridden -> inherited base body (+100).
@@ -116,11 +130,18 @@ public class SameModuleOverrideCollisionTests : TestBase
         // ProcessSecondWithInt32 (the escalated NEW sibling, declared FIRST in source) -> processSecond(_:) (+4300).
         AssertEqual(4305, d.ProcessSecondWithInt32(5),
             "DerivedSiblingFirst.ProcessSecondWithInt32 -> new processSecond(_:) +4300 (escalated despite being declared first)");
+
+        // Use the base reference to verify the slot even with the sibling declared first.
+        CollisionOverrideBase b = d;
+        AssertEqual(105, b.ProcessFirst(5),
+            "DerivedSiblingFirst through base.ProcessFirst must reach the INHERITED first slot (process(first:) +100)");
+        AssertEqual(4205, b.ProcessSecond(5),
+            "DerivedSiblingFirst through base.ProcessSecond must reach the DERIVED override of the second slot (process(second:) +4200)");
     }
 
     #endregion
 
-    #region Base-typed virtual dispatch (the real override proof)
+    #region Dedicated base-typed virtual dispatch controls
 
     /// <summary>
     /// Scenario B — derived overrides BOTH overloads. Through a base reference, each call must
@@ -151,49 +172,6 @@ public class SameModuleOverrideCollisionTests : TestBase
             "base.ProcessFirst must reach the INHERITED first slot (process(first:) +100), not the derived override");
         AssertEqual(2205, b.ProcessSecond(5),
             "base.ProcessSecond must reach the DERIVED override of the second slot (process(second:) +2200)");
-    }
-
-    /// <summary>
-    /// Scenario C — through a base reference, <c>ProcessSecond</c> must reach the derived override of
-    /// <c>process(second:)</c> (+3200). The adopted name had to win the correct vtable slot for this
-    /// to dispatch; the unrelated new <c>ProcessSecondWithInt32</c> sibling (not a base member) is unreachable
-    /// through the base reference and is covered by the direct-dispatch test above.
-    /// </summary>
-    public void TestDerivedSecondPlusSiblingVirtualDispatchThroughBase()
-    {
-        using CollisionOverrideBase b = new CollisionOverrideDerivedSecondPlusSibling();
-        AssertEqual(105, b.ProcessFirst(5),
-            "base.ProcessFirst must reach the INHERITED first slot (process(first:) +100)");
-        AssertEqual(3205, b.ProcessSecond(5),
-            "base.ProcessSecond must reach the DERIVED override of the second slot (process(second:) +3200)");
-    }
-
-    /// <summary>
-    /// Scenario D — through a base reference, the explicit-arg <c>ProcessSecond(int)</c> must reach the
-    /// derived override of <c>process(second:)</c> (+4200). The base declares no zero-arg overload, so
-    /// the convenience <c>ProcessSecond()</c> is a derived-only surface (covered by direct dispatch above).
-    /// </summary>
-    public void TestDerivedSecondDefaultedVirtualDispatchThroughBase()
-    {
-        using CollisionOverrideBase b = new CollisionOverrideDerivedSecondDefaulted();
-        AssertEqual(105, b.ProcessFirst(5),
-            "base.ProcessFirst must reach the INHERITED first slot (process(first:) +100)");
-        AssertEqual(4210, b.ProcessSecond(10),
-            "base.ProcessSecond(10) must reach the DERIVED override of the second slot (process(second:) +4200)");
-    }
-
-    /// <summary>
-    /// Scenario E — through a base reference, <c>ProcessSecond</c> must reach the derived override of
-    /// <c>process(second:)</c> (+4200) even though the new <c>secondSlot(_:)</c> sibling is declared
-    /// first. Proves the adopted name won the correct vtable slot under reverse declaration order.
-    /// </summary>
-    public void TestDerivedSiblingFirstVirtualDispatchThroughBase()
-    {
-        using CollisionOverrideBase b = new CollisionOverrideDerivedSiblingFirst();
-        AssertEqual(105, b.ProcessFirst(5),
-            "base.ProcessFirst must reach the INHERITED first slot (process(first:) +100)");
-        AssertEqual(4205, b.ProcessSecond(5),
-            "base.ProcessSecond must reach the DERIVED override of the second slot (process(second:) +4200)");
     }
 
     #endregion

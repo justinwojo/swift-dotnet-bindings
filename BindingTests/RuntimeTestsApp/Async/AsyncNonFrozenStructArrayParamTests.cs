@@ -17,28 +17,33 @@ public class AsyncNonFrozenStructArrayParamTests : TestBase
 {
     public AsyncNonFrozenStructArrayParamTests(TestResults results) : base(results) { }
 
-    public async Task TestSumPointMagnitudesAsyncEmpty()
+    public async Task TestSumPointMagnitudesAsyncManyPoints()
     {
-        var result = await WithTimeout(
+        var empty = await WithTimeout(
             Functions.SumPointMagnitudesAsync(Array.Empty<NonFrozenPoint>()),
             DefaultAsyncTimeout);
-        AssertEqual(0.0, result, "Empty array async sum");
-        TestLogger.Info($"SumPointMagnitudesAsync(empty) = {result}");
-    }
+        AssertEqual(0.0, empty, "SumPointMagnitudesAsync on an empty array");
 
-    public async Task TestSumPointMagnitudesAsyncPopulated()
-    {
-        var points = new[]
+        var small = new[]
         {
-            new NonFrozenPoint(3.0, 4.0),  // magnitude 5
-            new NonFrozenPoint(0.0, 0.0),  // magnitude 0
-            new NonFrozenPoint(6.0, 8.0),  // magnitude 10
+            new NonFrozenPoint(3.0, 4.0),
+            new NonFrozenPoint(0.0, 0.0),
+            new NonFrozenPoint(6.0, 8.0),
         };
-        var result = await WithTimeout(
-            Functions.SumPointMagnitudesAsync(points),
-            DefaultAsyncTimeout);
-        AssertEqual(15.0, result, "Sum of magnitudes 5 + 0 + 10");
-        TestLogger.Info($"SumPointMagnitudesAsync(3 points) = {result}");
+        var smallSum = await WithTimeout(Functions.SumPointMagnitudesAsync(small), DefaultAsyncTimeout);
+        AssertEqual(15.0, smallSum, "SumPointMagnitudesAsync on three points with magnitudes 5, 0 and 10");
+
+        // A larger payload widens the window for detecting a buffer released before Swift resumes.
+        var points = new NonFrozenPoint[64];
+        var expected = 0.0;
+        for (int i = 0; i < points.Length; i++)
+        {
+            points[i] = new NonFrozenPoint(i, i);
+            expected += points[i].GetDistanceFromOrigin();
+        }
+        var sum = await WithTimeout(Functions.SumPointMagnitudesAsync(points), DefaultAsyncTimeout);
+        AssertTrue(Math.Abs(sum - expected) < 0.001,
+            $"SumPointMagnitudesAsync on 64 points should give {expected}, got {sum}");
     }
 
     public async Task TestScalePointsAsyncRoundTrip()
@@ -60,27 +65,5 @@ public class AsyncNonFrozenStructArrayParamTests : TestBase
         AssertEqual(12.5, scaled[2].X, "scaled[2].x");
         AssertEqual(15.0, scaled[2].Y, "scaled[2].y");
         TestLogger.Info($"ScalePointsAsync round-trip [{scaled.Count}]");
-    }
-
-    /// <summary>
-    /// Larger payload — increases the odds of catching the lifetime bug if
-    /// the buffer is disposed prematurely (more bytes touched by the Swift
-    /// continuation = larger window for use-after-free to surface as a
-    /// fault rather than a silent miscompare).
-    /// </summary>
-    public async Task TestSumPointMagnitudesAsyncManyPoints()
-    {
-        var points = new NonFrozenPoint[64];
-        var expected = 0.0;
-        for (int i = 0; i < points.Length; i++)
-        {
-            points[i] = new NonFrozenPoint(i, i);
-            expected += new NonFrozenPoint(i, i).GetDistanceFromOrigin();
-        }
-        var result = await WithTimeout(
-            Functions.SumPointMagnitudesAsync(points),
-            DefaultAsyncTimeout);
-        AssertTrue(Math.Abs(result - expected) < 0.001, $"Sum {result} ≈ {expected}");
-        TestLogger.Info($"SumPointMagnitudesAsync(64 points) = {result}");
     }
 }

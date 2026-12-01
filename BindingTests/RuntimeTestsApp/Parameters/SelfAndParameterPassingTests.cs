@@ -42,34 +42,23 @@ public class SelfAndParameterPassingTests : TestBase
     public void TestSmallSelfGetterReadsBothFields()
     {
         var pair = new PassingPair(1, 2);
-        AssertEqual(1002, pair.Weighted, "getter sees both fields of a lowered self");
-        AssertEqual(3, pair.Total, "second getter on the same self");
-    }
+        AssertEqual(1002, pair.Weighted, "Small self Weighted getter sees both fields");
+        AssertEqual(3, pair.Total, "Small self Total getter sees both fields");
+        AssertEqual((nint)1009, pair.WeightedPlus(7), "Small nonmutating self receives the argument before self");
 
-    public void TestSmallSelfMethodTakesArgumentThenSelf()
-    {
-        var pair = new PassingPair(4, 5);
-        AssertEqual((nint)4012, pair.WeightedPlus(7), "nonmutating method with an argument before self");
-    }
-
-    public void TestSmallSelfSetterWritesBackToCaller()
-    {
-        var pair = new PassingPair(1, 2);
         pair.Total = 10;
-        AssertEqual(1, pair.First, "setter keeps the field it does not assign");
-        AssertEqual(9, pair.Second, "setter's write through the inout self reaches the caller");
-        AssertEqual(10, pair.Total, "getter reads the setter's result");
-    }
+        AssertEqual(1, pair.First, "Small self Total setter preserves the first field");
+        AssertEqual(9, pair.Second, "Small self Total setter writes back the second field");
+        AssertEqual(10, pair.Total, "Small self Total getter reads the setter result");
 
-    public void TestSmallSelfMutatingMethodWritesBackToCaller()
-    {
-        var pair = new PassingPair(1, 2);
+        pair.Total = 3;
+        AssertEqual(2, pair.Second, "Small self Total setter restores the starting second field");
         pair.Shift(3);
-        AssertEqual(4, pair.First, "mutating method's first write reaches the caller");
-        AssertEqual(-1, pair.Second, "mutating method's second write reaches the caller");
+        AssertEqual(4, pair.First, "First Shift writes back the first field");
+        AssertEqual(-1, pair.Second, "First Shift writes back a negative second field");
         pair.Shift(3);
-        AssertEqual(7, pair.First, "a second mutation starts from the first one's result");
-        AssertEqual(-4, pair.Second, "a second mutation starts from the first one's result");
+        AssertEqual(7, pair.First, "Second Shift starts from the previous first field");
+        AssertEqual(-4, pair.Second, "Second Shift starts from the previous negative second field");
     }
 
     public void TestSmallSelfConsumingMethodLeavesCallerCopy()
@@ -88,20 +77,16 @@ public class SelfAndParameterPassingTests : TestBase
     public void TestWideSelfGetterReadsEveryField()
     {
         var wide = new PassingWide(1, 2, 3, 4, 5);
-        AssertEqual(54321, wide.Checksum, "getter reads all five fields of an indirect self");
-        AssertEqual((nint)54330, wide.ChecksumPlus(9), "nonmutating method with an argument and an indirect self");
-    }
+        AssertEqual(54321, wide.Checksum, "Wide self Checksum getter reads all five fields");
+        AssertEqual((nint)54330, wide.ChecksumPlus(9), "Wide self ChecksumPlus takes an argument before indirect self");
 
-    public void TestWideSelfSetterAndMutatingWriteBack()
-    {
-        var wide = new PassingWide(1, 2, 3, 4, 5);
         wide.Head = 7;
-        AssertEqual(7, wide.A, "setter writes through the indirect self");
-        AssertEqual(54327, wide.Checksum, "setter leaves the other fields");
+        AssertEqual(7, wide.A, "Wide self Head setter writes back the first field");
+        AssertEqual(54327, wide.Checksum, "Wide self Head setter preserves the other fields");
         wide.Scale(2);
-        AssertEqual(14, wide.A, "mutating method scales the first field");
-        AssertEqual(10, wide.E, "mutating method scales the last field");
-        AssertEqual(108654, wide.Checksum, "mutating method scales every field");
+        AssertEqual(14, wide.A, "Wide self Scale writes back the first field");
+        AssertEqual(10, wide.E, "Wide self Scale writes back the last field");
+        AssertEqual(108654, wide.Checksum, "Wide self Scale writes back every field");
     }
 
     public void TestWideSelfConsumingMethodLeavesCallerCopy()
@@ -124,56 +109,109 @@ public class SelfAndParameterPassingTests : TestBase
 
     #endregion
 
-    #region Non-trivial self: borrowed, inout, consumed
+    #region Non-trivial borrowed and inout paths, plus consumed self
 
     public void TestNonTrivialSelfBorrowedKeepsTheReference()
     {
-        int id = NextTokenId();
-        var carrier = CarrierOwningToken(id, 3);
-        try
+        // Each call shape uses its own carrier, destruction counters, and disposal window.
         {
-            AssertEqual(0, Deaths(id), "the carrier keeps the token alive");
-            for (int i = 0; i < 4; i++)
-                AssertEqual((nint)(id * 1000 + 3), carrier.GetDescribe(), $"borrowed self, call {i}");
-            AssertEqual(0, Deaths(id), "borrowing self never releases the caller's reference");
+            int id = NextTokenId();
+            var carrier = CarrierOwningToken(id, 3);
+            try
+            {
+                AssertEqual(0, Deaths(id), "Borrowed self: the carrier keeps the token alive");
+                for (int i = 0; i < 4; i++)
+                    AssertEqual((nint)(id * 1000 + 3), carrier.GetDescribe(), $"Borrowed self call {i} reads the carrier");
+                AssertEqual(0, Deaths(id), "Borrowed self: borrowing self never releases the caller's reference");
+            }
+            finally { carrier.Dispose(); }
+            AssertEqual(1, Deaths(id), "Borrowed self: disposing the carrier destroys the token once");
+            carrier.Dispose();
+            AssertEqual(1, Deaths(id), "Borrowed self: repeated disposal is inert");
         }
-        finally { carrier.Dispose(); }
-        AssertEqual(1, Deaths(id), "disposing the carrier destroys the token once");
-        carrier.Dispose();
-        AssertEqual(1, Deaths(id), "repeated disposal is inert");
+
+        {
+            int id = NextTokenId();
+            var carrier = CarrierOwningToken(id, 6);
+            try
+            {
+                for (int i = 0; i < 4; i++)
+                    AssertEqual((nint)(id * 1000 + 6), TestLibFunctions.PassingCarrierBorrow(carrier), $"Guaranteed argument call {i} reads the carrier");
+                AssertEqual(0, Deaths(id), "Guaranteed argument: a guaranteed argument is never released by the callee");
+            }
+            finally { carrier.Dispose(); }
+            AssertEqual(1, Deaths(id), "Guaranteed argument: disposing the carrier destroys the token once");
+        }
     }
 
     public void TestNonTrivialSelfMutatingRetagKeepsTheReference()
     {
-        int id = NextTokenId();
-        var carrier = CarrierOwningToken(id, 3);
-        try
+        // Each call shape uses its own carrier, destruction counters, and disposal window.
         {
-            carrier.Retag(8);
-            AssertEqual(8, carrier.Tag, "inout self's mutation reaches the caller");
-            AssertEqual((nint)(id * 1000 + 8), carrier.GetDescribe(), "the mutated value is what Swift reads next");
-            AssertEqual(0, Deaths(id), "an inout self that keeps its reference releases nothing");
+            int id = NextTokenId();
+            var carrier = CarrierOwningToken(id, 3);
+            try
+            {
+                carrier.Retag(8);
+                AssertEqual(8, carrier.Tag, "Retag self: inout self's mutation reaches the caller");
+                AssertEqual((nint)(id * 1000 + 8), carrier.GetDescribe(), "Retag self: the mutated value is what Swift reads next");
+                AssertEqual(0, Deaths(id), "Retag self: an inout self that keeps its reference releases nothing");
+            }
+            finally { carrier.Dispose(); }
+            AssertEqual(1, Deaths(id), "Retag self: disposing the carrier destroys the token once");
         }
-        finally { carrier.Dispose(); }
-        AssertEqual(1, Deaths(id), "disposing the carrier destroys the token once");
+
+        {
+            int id = NextTokenId();
+            var carrier = CarrierOwningToken(id, 1);
+            try
+            {
+                TestLibFunctions.PassingCarrierRetag(ref carrier, 12);
+                AssertEqual(12, carrier.Tag, "Retag inout argument: the inout argument's mutation reaches the caller");
+                AssertEqual(0, Deaths(id), "Retag inout argument: an inout argument that keeps its reference releases nothing");
+            }
+            finally { carrier.Dispose(); }
+            AssertEqual(1, Deaths(id), "Retag inout argument: disposing the carrier destroys the token once");
+        }
     }
 
     public void TestNonTrivialSelfMutatingSwapReleasesTheOldReferenceOnce()
     {
-        int oldId = NextTokenId();
-        int newId = NextTokenId();
-        var carrier = CarrierOwningToken(oldId, 5);
-        try
+        // Each call shape uses its own carrier, destruction counters, and disposal window.
         {
-            using (var replacement = new PassingToken(newId))
-                carrier.SwapToken(replacement);
-            AssertEqual(1, Deaths(oldId), "the replaced token loses its only reference and dies once");
-            AssertEqual(0, Deaths(newId), "the inout self now owns the replacement");
-            AssertEqual((nint)(newId * 1000 + 5), carrier.GetDescribe(), "Swift reads the replacement");
+            int oldId = NextTokenId();
+            int newId = NextTokenId();
+            var carrier = CarrierOwningToken(oldId, 5);
+            try
+            {
+                using (var replacement = new PassingToken(newId))
+                    carrier.SwapToken(replacement);
+                AssertEqual(1, Deaths(oldId), "Swap through self: the replaced token loses its only reference and dies once");
+                AssertEqual(0, Deaths(newId), "Swap through self: the inout self now owns the replacement");
+                AssertEqual((nint)(newId * 1000 + 5), carrier.GetDescribe(), "Swap through self: Swift reads the replacement");
+            }
+            finally { carrier.Dispose(); }
+            AssertEqual(1, Deaths(oldId), "Swap through self: the old token is not destroyed again");
+            AssertEqual(1, Deaths(newId), "Swap through self: disposing the carrier destroys the replacement once");
         }
-        finally { carrier.Dispose(); }
-        AssertEqual(1, Deaths(oldId), "the old token is not destroyed again");
-        AssertEqual(1, Deaths(newId), "disposing the carrier destroys the replacement once");
+
+        {
+            int oldId = NextTokenId();
+            int newId = NextTokenId();
+            var carrier = CarrierOwningToken(oldId, 2);
+            try
+            {
+                using (var replacement = new PassingToken(newId))
+                    TestLibFunctions.PassingCarrierSwapToken(ref carrier, replacement);
+                AssertEqual(1, Deaths(oldId), "Swap through inout argument: the replaced token loses its only reference and dies once");
+                AssertEqual(0, Deaths(newId), "Swap through inout argument: the caller's carrier now owns the replacement");
+                using var token = carrier.Token;
+                AssertEqual(newId, token.Id, "Swap through inout argument: the caller sees the replacement");
+            }
+            finally { carrier.Dispose(); }
+            AssertEqual(1, Deaths(oldId), "Swap through inout argument: the old token is not destroyed again");
+            AssertEqual(1, Deaths(newId), "Swap through inout argument: disposing the carrier destroys the replacement once");
+        }
     }
 
     public void TestNonTrivialSelfConsumedLeavesCallerReference()
@@ -193,21 +231,7 @@ public class SelfAndParameterPassingTests : TestBase
 
     #endregion
 
-    #region Non-trivial by-value arguments: guaranteed, owned, inout
-
-    public void TestGuaranteedArgumentKeepsTheReference()
-    {
-        int id = NextTokenId();
-        var carrier = CarrierOwningToken(id, 6);
-        try
-        {
-            for (int i = 0; i < 4; i++)
-                AssertEqual((nint)(id * 1000 + 6), TestLibFunctions.PassingCarrierBorrow(carrier), $"guaranteed argument, call {i}");
-            AssertEqual(0, Deaths(id), "a guaranteed argument is never released by the callee");
-        }
-        finally { carrier.Dispose(); }
-        AssertEqual(1, Deaths(id), "disposing the carrier destroys the token once");
-    }
+    #region Owned by-value argument
 
     public void TestOwnedArgumentLeavesCallerReference()
     {
@@ -222,39 +246,6 @@ public class SelfAndParameterPassingTests : TestBase
         }
         finally { carrier.Dispose(); }
         AssertEqual(1, Deaths(id), "disposing the carrier destroys the token once");
-    }
-
-    public void TestInoutArgumentMutationReachesCaller()
-    {
-        int id = NextTokenId();
-        var carrier = CarrierOwningToken(id, 1);
-        try
-        {
-            TestLibFunctions.PassingCarrierRetag(ref carrier, 12);
-            AssertEqual(12, carrier.Tag, "the inout argument's mutation reaches the caller");
-            AssertEqual(0, Deaths(id), "an inout argument that keeps its reference releases nothing");
-        }
-        finally { carrier.Dispose(); }
-        AssertEqual(1, Deaths(id), "disposing the carrier destroys the token once");
-    }
-
-    public void TestInoutArgumentSwapReleasesTheOldReferenceOnce()
-    {
-        int oldId = NextTokenId();
-        int newId = NextTokenId();
-        var carrier = CarrierOwningToken(oldId, 2);
-        try
-        {
-            using (var replacement = new PassingToken(newId))
-                TestLibFunctions.PassingCarrierSwapToken(ref carrier, replacement);
-            AssertEqual(1, Deaths(oldId), "the replaced token loses its only reference and dies once");
-            AssertEqual(0, Deaths(newId), "the caller's carrier now owns the replacement");
-            using var token = carrier.Token;
-            AssertEqual(newId, token.Id, "the caller sees the replacement");
-        }
-        finally { carrier.Dispose(); }
-        AssertEqual(1, Deaths(oldId), "the old token is not destroyed again");
-        AssertEqual(1, Deaths(newId), "disposing the carrier destroys the replacement once");
     }
 
     #endregion

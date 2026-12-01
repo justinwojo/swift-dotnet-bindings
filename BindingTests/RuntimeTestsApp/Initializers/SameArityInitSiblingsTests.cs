@@ -25,41 +25,33 @@ public class SameArityInitSiblingsTests : TestBase
 
     public void TestTrimmedUrlLabelConstructorFillsTheConfigDefault()
     {
-        using var value = new SameArityInitSiblings(ReportUrl(), "named");
-        AssertEqual("url:report.pdf", value.Source, "(url, label) reaches init(url:label:config:)");
-        AssertEqual("named", value.Label, "(url, label) passes the label");
-        AssertEqual(3, (int)value.Scale, "(url, label) leaves config to Swift's default (scale 3)");
-    }
+        using var url = ReportUrl();
+        using var named = new SameArityInitSiblings(url, "named");
+        AssertEqual("url:report.pdf", named.Source, "(url, label) reaches the URL initializer");
+        AssertEqual("named", named.Label, "(url, label) passes the label");
+        AssertEqual(3, (int)named.Scale, "(url, label) uses the default scale");
 
-    public void TestTrimmedUrlConstructorFillsBothDefaults()
-    {
-        using var value = new SameArityInitSiblings(ReportUrl());
-        AssertEqual("url:report.pdf", value.Source, "(url) reaches init(url:label:config:)");
-        AssertEqual("none", value.Label, "(url) leaves label to Swift's default (nil)");
-        AssertEqual(3, (int)value.Scale, "(url) leaves config to Swift's default (scale 3)");
-    }
+        using var defaulted = new SameArityInitSiblings(url);
+        AssertEqual("url:report.pdf", defaulted.Source, "(url) reaches the URL initializer");
+        AssertEqual("none", defaulted.Label, "(url) uses the default nil label");
+        AssertEqual(3, (int)defaulted.Scale, "(url) uses the default scale");
 
-    public void TestFullUrlConstructorPassesEveryArgument()
-    {
-        using var value = new SameArityInitSiblings(ReportUrl(), null, new SameArityInitConfig(scale: 7));
-        AssertEqual("url:report.pdf", value.Source, "full init(url:label:config:)");
-        AssertEqual("none", value.Label, "a null label reaches Swift as nil");
-        AssertEqual(7, (int)value.Scale, "the full constructor passes config");
+        using var full = new SameArityInitSiblings(url, null, new SameArityInitConfig(scale: 7));
+        AssertEqual("url:report.pdf", full.Source, "(url, nil, config) reaches the URL initializer");
+        AssertEqual("none", full.Label, "(url, nil, config) passes nil");
+        AssertEqual(7, (int)full.Scale, "(url, nil, config) passes the scale");
     }
 
     public void TestSameAritySiblingReachesTheDataInitializer()
     {
-        using var value = new SameArityInitSiblings(new byte[] { 1, 2, 3, 4, 5 }, new SameArityInitConfig(scale: 9));
-        AssertEqual("data:5", value.Source, "(data, config) reaches init(data:config:)");
-        AssertEqual("none", value.Label, "init(data:config:) sets no label");
-        AssertEqual(9, (int)value.Scale, "(data, config) passes config");
-    }
+        using var full = new SameArityInitSiblings(new byte[] { 1, 2, 3, 4, 5 }, new SameArityInitConfig(scale: 9));
+        AssertEqual("data:5", full.Source, "(data, config) reaches the Data initializer");
+        AssertEqual("none", full.Label, "(data, config) sets no label");
+        AssertEqual(9, (int)full.Scale, "(data, config) passes the scale");
 
-    public void TestTrimmedDataConstructorFillsTheConfigDefault()
-    {
-        using var value = new SameArityInitSiblings(new byte[] { 1, 2 });
-        AssertEqual("data:2", value.Source, "(data) reaches init(data:config:)");
-        AssertEqual(3, (int)value.Scale, "(data) leaves config to Swift's default (scale 3)");
+        using var trimmed = new SameArityInitSiblings(new byte[] { 1, 2 });
+        AssertEqual("data:2", trimmed.Source, "(data) reaches the Data initializer");
+        AssertEqual(3, (int)trimmed.Scale, "(data) uses the default scale");
     }
 
     public void TestFailableTrimAndAnEmptyTupleSiblingEachReachTheirInitializer()

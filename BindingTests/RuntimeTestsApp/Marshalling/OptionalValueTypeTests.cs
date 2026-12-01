@@ -17,131 +17,77 @@ public class OptionalValueTypeTests : TestBase
 
     #region Optional Frozen Struct
 
-    public void TestAcceptOptionalFrozenPointSome()
+    public void TestAcceptOptionalFrozenPoint()
     {
         var point = new FrozenPoint(3.0, 4.0);
-        var result = TestLibFunctions.AcceptOptionalFrozenPoint(point);
-        AssertEqual("(3.0, 4.0)", result, "Optional frozen point Some");
-        TestLogger.Info($"AcceptOptionalFrozenPoint(Some) = \"{result}\"");
+        AssertEqual("(3.0, 4.0)", TestLibFunctions.AcceptOptionalFrozenPoint(point),
+            "AcceptOptionalFrozenPoint Some preserves both coordinates");
+        AssertEqual("nil", TestLibFunctions.AcceptOptionalFrozenPoint(null), "AcceptOptionalFrozenPoint None");
     }
 
-    public void TestAcceptOptionalFrozenPointNone()
-    {
-        var result = TestLibFunctions.AcceptOptionalFrozenPoint(null);
-        AssertEqual("nil", result, "Optional frozen point None");
-        TestLogger.Info($"AcceptOptionalFrozenPoint(None) = \"{result}\"");
-    }
-
-    public void TestMakeOptionalFrozenPointSome()
+    public void TestMakeOptionalFrozenPoint()
     {
         var point = TestLibFunctions.MakeOptionalFrozenPoint(5.0, 6.0, false);
-        AssertTrue(point.HasValue, "MakeOptionalFrozenPoint Some should have value");
-        TestLogger.Info("MakeOptionalFrozenPoint(Some) returned value");
-    }
-
-    public void TestMakeOptionalFrozenPointNone()
-    {
-        var point = TestLibFunctions.MakeOptionalFrozenPoint(0, 0, true);
-        AssertFalse(point.HasValue, "MakeOptionalFrozenPoint None should not have value");
-        TestLogger.Info("MakeOptionalFrozenPoint(None) has no value");
+        AssertTrue(point.HasValue, "MakeOptionalFrozenPoint Some has a payload");
+        AssertEqual(5.0, point!.Value.X, "MakeOptionalFrozenPoint Some preserves X");
+        AssertEqual(6.0, point!.Value.Y, "MakeOptionalFrozenPoint Some preserves Y");
+        AssertFalse(TestLibFunctions.MakeOptionalFrozenPoint(0, 0, true).HasValue,
+            "MakeOptionalFrozenPoint None has no payload");
     }
 
     #endregion
 
     #region Optional Non-Frozen Struct
 
-    public void TestAcceptOptionalNonFrozenPointSome()
+    public void TestAcceptOptionalNonFrozenPoint()
     {
         using var point = new NonFrozenPoint(7.0, 8.0);
-        var result = TestLibFunctions.AcceptOptionalNonFrozenPoint(point);
-        AssertEqual("(7.0, 8.0)", result, "Optional non-frozen point Some");
-        TestLogger.Info($"AcceptOptionalNonFrozenPoint(Some) = \"{result}\"");
-    }
-
-    public void TestAcceptOptionalNonFrozenPointNone()
-    {
-        var result = TestLibFunctions.AcceptOptionalNonFrozenPoint(null);
-        AssertEqual("nil", result, "Optional non-frozen point None");
-        TestLogger.Info($"AcceptOptionalNonFrozenPoint(None) = \"{result}\"");
+        AssertEqual("(7.0, 8.0)", TestLibFunctions.AcceptOptionalNonFrozenPoint(point),
+            "AcceptOptionalNonFrozenPoint Some preserves both coordinates");
+        AssertEqual("nil", TestLibFunctions.AcceptOptionalNonFrozenPoint(null), "AcceptOptionalNonFrozenPoint None");
     }
 
     #endregion
 
     #region Optional Enum
 
-    public void TestAcceptOptionalColorSome()
+    public void TestAcceptOptionalColor()
     {
-        var result = TestLibFunctions.AcceptOptionalColor(Color.Red);
-        AssertEqual("red", result, "Optional Color.Red");
-        TestLogger.Info($"AcceptOptionalColor(Red) = \"{result}\"");
+        AssertEqual("red", TestLibFunctions.AcceptOptionalColor(Color.Red), "AcceptOptionalColor Some(Red)");
+        AssertEqual("green", TestLibFunctions.AcceptOptionalColor(Color.Green), "AcceptOptionalColor Some(Green)");
+        AssertEqual("nil", TestLibFunctions.AcceptOptionalColor(null), "AcceptOptionalColor None");
     }
 
-    public void TestAcceptOptionalColorGreen()
-    {
-        var result = TestLibFunctions.AcceptOptionalColor(Color.Green);
-        AssertEqual("green", result, "Optional Color.Green");
-        TestLogger.Info($"AcceptOptionalColor(Green) = \"{result}\"");
-    }
-
-    public void TestAcceptOptionalColorNone()
-    {
-        var result = TestLibFunctions.AcceptOptionalColor(null);
-        AssertEqual("nil", result, "Optional Color None");
-        TestLogger.Info($"AcceptOptionalColor(None) = \"{result}\"");
-    }
-
-    public void TestMakeOptionalColorSome()
+    public void TestMakeOptionalColor()
     {
         var color = TestLibFunctions.MakeOptionalColor(0, false);
-        AssertTrue(color.HasValue, "MakeOptionalColor Some should have value");
-        TestLogger.Info("MakeOptionalColor(Some) returned value");
-    }
-
-    public void TestMakeOptionalColorNone()
-    {
-        var color = TestLibFunctions.MakeOptionalColor(0, true);
-        AssertFalse(color.HasValue, "MakeOptionalColor None should not have value");
-        TestLogger.Info("MakeOptionalColor(None) has no value");
+        AssertTrue(color.HasValue, "MakeOptionalColor Some has a payload");
+        AssertEqual(Color.Red, color!.Value, "MakeOptionalColor Some preserves Red");
+        AssertFalse(TestLibFunctions.MakeOptionalColor(0, true).HasValue, "MakeOptionalColor None has no payload");
     }
 
     #endregion
 
     #region Optional Bool
 
-    public void TestAcceptOptionalBoolTrue()
+    public void TestAcceptOptionalBool()
     {
-        var result = TestLibFunctions.AcceptOptionalBool(true);
-        AssertEqual("true", result, "Optional Bool true");
-        TestLogger.Info($"AcceptOptionalBool(true) = \"{result}\"");
+        AssertEqual("true", TestLibFunctions.AcceptOptionalBool(true), "AcceptOptionalBool Some(true)");
+        AssertEqual("false", TestLibFunctions.AcceptOptionalBool(false), "AcceptOptionalBool Some(false)");
+        AssertEqual("nil", TestLibFunctions.AcceptOptionalBool(null), "AcceptOptionalBool None");
     }
 
-    public void TestAcceptOptionalBoolFalse()
+    public void TestMakeOptionalBool()
     {
-        var result = TestLibFunctions.AcceptOptionalBool(false);
-        AssertEqual("false", result, "Optional Bool false");
-        TestLogger.Info($"AcceptOptionalBool(false) = \"{result}\"");
-    }
+        var whenTrue = TestLibFunctions.MakeOptionalBool(true, false);
+        AssertTrue(whenTrue.HasValue, "MakeOptionalBool Some(true) has a payload");
+        AssertTrue(whenTrue!.Value, "MakeOptionalBool Some(true) preserves true");
 
-    public void TestAcceptOptionalBoolNone()
-    {
-        var result = TestLibFunctions.AcceptOptionalBool(null);
-        AssertEqual("nil", result, "Optional Bool None");
-        TestLogger.Info($"AcceptOptionalBool(None) = \"{result}\"");
-    }
+        var whenFalse = TestLibFunctions.MakeOptionalBool(false, false);
+        AssertTrue(whenFalse.HasValue, "MakeOptionalBool Some(false) has a payload");
+        AssertFalse(whenFalse!.Value, "MakeOptionalBool Some(false) preserves false");
 
-    public void TestMakeOptionalBoolSome()
-    {
-        var flag = TestLibFunctions.MakeOptionalBool(true, false);
-        AssertTrue(flag.HasValue, "MakeOptionalBool Some should have value");
-        AssertTrue(flag!.Value, "MakeOptionalBool(true) = true");
-        TestLogger.Info("MakeOptionalBool(Some true) returned true");
-    }
-
-    public void TestMakeOptionalBoolNone()
-    {
-        var flag = TestLibFunctions.MakeOptionalBool(false, true);
-        AssertFalse(flag.HasValue, "MakeOptionalBool None should not have value");
-        TestLogger.Info("MakeOptionalBool(None) has no value");
+        AssertFalse(TestLibFunctions.MakeOptionalBool(false, true).HasValue, "MakeOptionalBool None has no payload");
     }
 
     #endregion

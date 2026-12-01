@@ -56,22 +56,14 @@ public class AsyncInstanceFrozenStructTests : TestBase
     public async Task TestValidatePointInstanceMethodValid()
     {
         var processor = new PointProcessor("validator");
-        var point = new FrozenPoint(1.0, 2.0);
-        var result = await WithTimeout(
-            processor.ValidatePointAsync(point),
+        var valid = await WithTimeout(
+            processor.ValidatePointAsync(new FrozenPoint(1.0, 2.0)),
             DefaultAsyncTimeout);
-        AssertTrue(result, "Valid point passes validation");
-        TestLogger.Info($"PointProcessor.ValidatePointAsync((1.0, 2.0)) = {result}");
-    }
+        AssertTrue(valid, "PointProcessor.ValidatePointAsync accepts a point with positive X");
 
-    public async Task TestValidatePointInstanceMethodInvalid()
-    {
-        var processor = new PointProcessor("validator");
-        var point = new FrozenPoint(-1.0, 2.0);
-        var result = await WithTimeout(
-            processor.ValidatePointAsync(point),
+        var invalid = await WithTimeout(
+            processor.ValidatePointAsync(new FrozenPoint(-1.0, 2.0)),
             DefaultAsyncTimeout);
-        AssertFalse(result, "Negative X fails validation");
-        TestLogger.Info($"PointProcessor.ValidatePointAsync((-1.0, 2.0)) = {result}");
+        AssertFalse(invalid, "PointProcessor.ValidatePointAsync rejects a point with negative X");
     }
 }

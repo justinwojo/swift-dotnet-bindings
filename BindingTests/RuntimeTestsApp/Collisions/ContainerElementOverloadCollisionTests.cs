@@ -20,25 +20,21 @@ public class ContainerElementOverloadCollisionTests : TestBase
 
     #region ItemEnqueuer (two custom Swift class element types)
 
-    public void TestItemEnqueuerArrayA()
+    public void TestItemEnqueuerArrayOverloads()
     {
         using var q = new ItemEnqueuer();
         using var a1 = new FetchItemA("first");
         using var a2 = new FetchItemA("second");
         q.Enqueue(new[] { a1, a2 });
         AssertEqual("A", q.LastTag.ToString(), "Array<A> overload dispatched");
-        AssertEqual(2, q.LastCount, "Count preserved through array marshalling");
-    }
+        AssertEqual(2, q.LastCount, "Array<A> count preserved through array marshalling");
 
-    public void TestItemEnqueuerArrayB()
-    {
-        using var q = new ItemEnqueuer();
         using var b1 = new FetchItemB(10);
         using var b2 = new FetchItemB(20);
         using var b3 = new FetchItemB(30);
         q.Enqueue(new[] { b1, b2, b3 });
         AssertEqual("B", q.LastTag.ToString(), "Array<B> overload dispatched");
-        AssertEqual(3, q.LastCount, "Count preserved through array marshalling");
+        AssertEqual(3, q.LastCount, "Array<B> count preserved through array marshalling");
     }
 
     [DynamicDependency(
@@ -61,7 +57,7 @@ public class ContainerElementOverloadCollisionTests : TestBase
 
     #region UrlPrefetcher (ObjC-bridge container vs custom Swift class — mixed-element overload pair)
 
-    public void TestUrlPrefetcherUrlOverload()
+    public void TestUrlPrefetcherUrlAndItemOverloads()
     {
         using var p = new UrlPrefetcher();
         using var u1 = new NSUrl("https://example.com/a");
@@ -69,11 +65,7 @@ public class ContainerElementOverloadCollisionTests : TestBase
         p.Prefetch(new[] { u1, u2 });
         AssertEqual("url", p.LastSource.ToString(), "[URL]/NSUrl overload dispatched");
         AssertEqual(2, p.LastCount, "URL count preserved");
-    }
 
-    public void TestUrlPrefetcherItemOverload()
-    {
-        using var p = new UrlPrefetcher();
         using var a1 = new FetchItemA("alpha");
         p.Prefetch(new[] { a1 });
         AssertEqual("item", p.LastSource.ToString(), "[FetchItemA] overload dispatched");
@@ -99,19 +91,16 @@ public class ContainerElementOverloadCollisionTests : TestBase
 
     #region Free function variant (ModuleHandler primary-dedup path)
 
-    public void TestEnqueueItemsArrayA()
+    public void TestEnqueueItemsArrayOverloads()
     {
         using var a1 = new FetchItemA("x");
         using var a2 = new FetchItemA("y");
         var result = TestLibFunctions.EnqueueItems(new[] { a1, a2 });
         AssertEqual("A:2", result, "Free function A overload dispatched");
-    }
 
-    public void TestEnqueueItemsArrayB()
-    {
         using var b1 = new FetchItemB(7);
-        var result = TestLibFunctions.EnqueueItems(new[] { b1 });
-        AssertEqual("B:1", result, "Free function B overload dispatched");
+        var bResult = TestLibFunctions.EnqueueItems(new[] { b1 });
+        AssertEqual("B:1", bResult, "Free function B overload dispatched");
     }
 
     [DynamicDependency(

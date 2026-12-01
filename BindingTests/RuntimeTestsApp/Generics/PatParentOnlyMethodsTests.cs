@@ -30,12 +30,6 @@ public class PatParentOnlyMethodsTests : TestBase
 {
     public PatParentOnlyMethodsTests(TestResults results) : base(results) { }
 
-    public void TestCubbyBagStringCubby_DefaultCounterIsZero()
-    {
-        using var bag = Functions.MakeCubbyBagStringCubby();
-        AssertEqual(0, bag.Read(), "Default counter is 0");
-    }
-
     public void TestCubbyBagStringCubby_BumpThenReadRoundTrips()
     {
         // The simplest parent-only CSM path: a mutating method that takes a
@@ -44,30 +38,22 @@ public class PatParentOnlyMethodsTests : TestBase
         // CubbyBagStringCubbyCsmExtensions extension class (not the open-generic
         // BoundGenericsHandler path).
         using var bag = Functions.MakeCubbyBagStringCubby();
+        AssertEqual(0, bag.Read(), "StringCubby default counter is 0");
         bag.Bump(7);
-        AssertEqual(7, bag.Read(), "Counter after Bump(7) is 7");
+        AssertEqual(7, bag.Read(), "StringCubby counter after Bump(7) is 7");
         bag.Bump(35);
-        AssertEqual(42, bag.Read(), "Counter after Bump(35) is 42");
-    }
+        AssertEqual(42, bag.Read(), "StringCubby counter after Bump(35) is 42");
 
-    public void TestCubbyBagStringCubby_TrackReturnsIncrementAndMutatesState()
-    {
-        // Track(amount:) takes a primitive Int32 arg, returns Int32, and
-        // mutates self-state. The return value witnesses the per-call delta;
-        // Read() witnesses the cumulative state. Distinct from Bump in that
-        // Track has a non-void return — exercises the direct-primitive return
-        // path of the parent-only CSM emitter alongside the mutation. (The
-        // indirect-result allocation/marshalling path is not exercised here:
-        // Int32 returns directly in a register; indirect-result coverage will
-        // come with a fixture whose return type closes over the parent generic.)
-        using var bag = Functions.MakeCubbyBagStringCubby();
-        var first = bag.Track(5);
-        AssertEqual(5, first, "Track(5) returns 5");
-        AssertEqual(5, bag.Read(), "Counter after first Track is 5");
+        // Use a fresh counter so Track's return and accumulated state are checked independently
+        // of the preceding Bump sequence.
+        using var tracked = Functions.MakeCubbyBagStringCubby();
+        var first = tracked.Track(5);
+        AssertEqual(5, first, "StringCubby Track(5) returns 5");
+        AssertEqual(5, tracked.Read(), "StringCubby counter after first Track is 5");
 
-        var second = bag.Track(6);
-        AssertEqual(6, second, "Track(6) returns 6");
-        AssertEqual(11, bag.Read(), "Counter after second Track is 11");
+        var second = tracked.Track(6);
+        AssertEqual(6, second, "StringCubby Track(6) returns 6");
+        AssertEqual(11, tracked.Read(), "StringCubby counter after second Track is 11");
     }
 
     public void TestCubbyBagIntCubby_SecondConformerEmitsIndependently()
