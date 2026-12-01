@@ -1337,6 +1337,68 @@ public static class SwiftMarshal
         return constructPeer(handle);
     }
 
+#if IOS || TVOS || MACCATALYST || MACOS
+    /// <summary>
+    /// The C# value for an object Swift hands over as an existential of a protocol declared in
+    /// Objective-C (<c>any NSCopying</c>). The object's own managed type comes first: its existing
+    /// peer, or a new instance of the most derived bound class for its Objective-C class (an
+    /// <c>NSString</c> comes back as <c>NSString</c>, which implements <c>INSCopying</c>). Only when
+    /// that type does not implement <typeparamref name="T"/> does the platform's protocol wrapper
+    /// stand in.
+    /// <para>
+    /// The platform lookup keyed on an interface type alone skips the class lookup and builds the
+    /// protocol wrapper for any object without a peer, so a caller could never test the result
+    /// against the concrete type it knows the object to be.
+    /// </para>
+    /// </summary>
+    /// <typeparam name="T">The C# interface the platform binds the protocol to.</typeparam>
+    /// <param name="handle">The object pointer; zero gives <see langword="null"/>.</param>
+    /// <param name="owns">
+    /// True when <paramref name="handle"/> carries a +1 the result takes over (an owned return);
+    /// false for a borrowed argument.
+    /// </param>
+    /// <returns>The object's peer as <typeparamref name="T"/>, or the protocol wrapper.</returns>
+    public static T? ObjCNativeFromPayload<T>(IntPtr handle, bool owns) where T : class, ObjCRuntime.INativeObject
+    {
+        if (handle == IntPtr.Zero)
+            return null;
+        // GetNSObject adopts the +1 when it builds the peer and releases it when one already exists.
+        var peer = ObjCRuntime.Runtime.GetNSObject<Foundation.NSObject>(handle, owns);
+        if (peer is T typed)
+            return typed;
+        // The peer, if one came back, now holds the caller's reference; the wrapper takes its own.
+        // Keep the peer alive until it has: a peer finalized first would release that reference
+        // and could free the object under the wrapper.
+        var wrapper = ObjCRuntime.Runtime.GetINativeObject<T>(handle, owns && peer is null);
+        GC.KeepAlive(peer);
+        return wrapper;
+    }
+#endif
+
+    /// <summary>
+    /// Borrowed-pointer sibling of <see cref="ObjCPeerFromPayload{T}"/>: returns the managed peer
+    /// already registered for <paramref name="handle"/> when it is a <typeparamref name="T"/>, and
+    /// otherwise builds a wrapper that does not take ownership.
+    /// <para>
+    /// A binding reads an <c>@objc</c> protocol existential argument this way when Swift calls back
+    /// into C# (a delegate method's <c>sender</c>): the pointer is borrowed at <c>+0</c>, so neither
+    /// branch releases anything, and the callee sees the object it handed to Swift rather than a new
+    /// wrapper around it.
+    /// </para>
+    /// </summary>
+    /// <typeparam name="T">The C# interface the argument is exposed as.</typeparam>
+    /// <param name="handle">The Objective-C object pointer, borrowed.</param>
+    /// <param name="constructBorrowed">Builds a non-owning wrapper. Invoked only when no matching peer is registered.</param>
+    /// <returns>The registered peer, or a newly constructed non-owning wrapper.</returns>
+    public static T ObjCPeerFromBorrowedPayload<T>(IntPtr handle, Func<IntPtr, T> constructBorrowed) where T : class
+    {
+#if IOS || TVOS || MACCATALYST || MACOS
+        if (handle != IntPtr.Zero && ObjCRuntime.Runtime.TryGetNSObject(handle) is T existingPeer)
+            return existingPeer;
+#endif
+        return constructBorrowed(handle);
+    }
+
     /// <summary>
     /// The <c>NewFromPayload</c> body for a generated pure-Swift class wrapper. Resolves the wrapper a
     /// Swift instance pointer should arrive as, in order:

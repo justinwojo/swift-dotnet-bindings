@@ -219,5 +219,17 @@ public class ProxyDisposeTests : TestBase
         TestLogger.Info("Method call after dispose correctly throws ObjectDisposedException");
     }
 
+    public void TestProxyHandleAfterDisposeIsRefused()
+    {
+        // Dispose released the reference the container names; lending it on would hand Swift a
+        // freed object.
+        var proxy = new HasValueProxy(new SimpleHasValue(42));
+        AssertTrue(SwiftHandleGuard.GetLiveHandle(proxy) != IntPtr.Zero, "a live proxy lends its pointer");
+        proxy.Dispose();
+
+        AssertThrows<ObjectDisposedException>(() => SwiftHandleGuard.GetLiveHandle(proxy),
+            "a disposed proxy must not lend its released pointer");
+    }
+
     #endregion
 }

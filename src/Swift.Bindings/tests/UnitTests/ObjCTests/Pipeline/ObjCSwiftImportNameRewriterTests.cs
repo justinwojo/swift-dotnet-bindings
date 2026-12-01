@@ -269,6 +269,29 @@ public class ObjCSwiftImportNameRewriterTests
     }
 
     [Fact]
+    public void Rewrite_AClassRenameLeavesTheProtocolOfTheSameSpelling()
+    {
+        // Objective-C keeps classes and protocols apart, so one spelling can name both. Swift imports
+        // the protocol as `{Name}Protocol` whatever the class is renamed to, and the bridge record
+        // names its interface the same way; moving the protocol with the class left the Swift side
+        // pointing at an interface the companion never declared.
+        var module = ObjCModuleBuilder.Create("Kit")
+            .WithClass("KitSession", configure: c => c.Protocol("KitSession"))
+            .WithProtocol("KitSession")
+            .Build();
+
+        var (rewritten, renames) = Rewrite(module, new() { ["KitSession"] = "Session" });
+
+        var cls = Assert.Single(rewritten.Classes);
+        Assert.Equal("Session", cls.Name);
+        Assert.Equal("KitSession", Assert.Single(cls.ProtocolNames));
+        var proto = Assert.Single(rewritten.Protocols);
+        Assert.Equal("KitSession", proto.Name);
+        Assert.Null(proto.RawObjCName);
+        Assert.Equal("class", Assert.Single(renames).Kind);
+    }
+
+    [Fact]
     public void AcceptRenames_DeclinesARenameOntoAProtocolsForwardInterfaceName()
     {
         // Every protocol also emits a forward-declared `I{Name}` interface, which no declaration in

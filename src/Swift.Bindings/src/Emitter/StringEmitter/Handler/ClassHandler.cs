@@ -221,6 +221,28 @@ namespace BindingsGeneration
                     interfaces = boundaryInterfaces;
                 }
 
+                // Conformances to protocols declared in Objective-C (`NSCopying`, `UIInteraction`)
+                // carry no Swift conformance descriptor, so the interface set above never sees them.
+                // List the platform or companion interface so the object passes where that protocol
+                // is expected. A same-module subclass inherits its parent's.
+                if (isObjCRooted)
+                {
+                    var inherited = new List<string>();
+                    for (var ancestor = isSameModuleDerived ? classDecl.ResolvedSuperclass : null;
+                         ancestor != null;
+                         ancestor = ancestor.ResolvedSuperclass)
+                    {
+                        inherited.AddRange(ExistentialHandler.GetObjCProtocolConformanceInterfaces(
+                            ancestor, moduleDecl.Name, env.TypeDatabase));
+                    }
+                    foreach (var iface in ExistentialHandler.GetObjCProtocolConformanceInterfaces(
+                                 classDecl, moduleDecl.Name, env.TypeDatabase))
+                    {
+                        if (!inherited.Contains(iface) && !interfaces.Contains(iface))
+                            interfaces.Add(iface);
+                    }
+                }
+
                 if (classDecl.IsActor)
                     csWriter.WriteLine("// Swift actor type - methods are actor-isolated unless marked nonisolated");
 

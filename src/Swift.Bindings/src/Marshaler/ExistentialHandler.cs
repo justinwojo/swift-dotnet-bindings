@@ -790,13 +790,32 @@ public class ExistentialHandler
     /// <c>@objc</c> protocol exports no <c>…Mp</c> descriptor) — so the member must be dropped
     /// (fail-closed).
     /// </summary>
+    /// <remarks>
+    /// A top-level existential of a protocol declared in Objective-C is unsupported too when that
+    /// protocol has no C# interface (<see cref="TryGetObjCNativeProtocolInterface"/>): there is no
+    /// proxy to fall back on, and degrading the value to <c>object</c> would marshal a five-word
+    /// Swift container where Swift reads one object pointer.
+    /// </remarks>
     public static bool HasUnsupportedObjCProtocolExistentialPosition(TypeSpec? typeSpec, ITypeDatabase typeDatabase)
         => typeSpec != null
-           && !IsObjCProtocolExistentialSpec(typeSpec, typeDatabase)
-           && ContainsObjCProtocolExistential(typeSpec, typeDatabase);
+           && ContainsObjCProtocolExistential(typeSpec, typeDatabase)
+           && (!IsObjCProtocolExistentialSpec(typeSpec, typeDatabase)
+               || IsUnprojectableObjCDeclaredExistential(typeSpec, typeDatabase));
+
+    /// <summary>
+    /// True for a top-level existential of a protocol declared in Objective-C whose C# interface
+    /// cannot be resolved.
+    /// </summary>
+    internal static bool IsUnprojectableObjCDeclaredExistential(TypeSpec typeSpec, ITypeDatabase typeDatabase)
+        => GetObjCDeclaredProtocol(typeSpec, typeDatabase) is { } proto
+           && !TryGetObjCNativeProtocolInterface(proto, typeDatabase, out _);
 
     private static bool IsObjCProtocolNamed(NamedTypeSpec protoSpec, ITypeDatabase typeDatabase)
     {
+        // A protocol declared in Objective-C carries a Clang USR. Its existential is one object
+        // pointer whatever the type database knows about it, so the USR alone decides.
+        if (IsImportedObjCProtocolUsr(protoSpec.Usr))
+            return true;
         try
         {
             var swiftTypeName = SwiftTypeName.FromTypeSpec(protoSpec);
@@ -812,6 +831,358 @@ public class ExistentialHandler
         }
         return false;
     }
+
+    /// <summary>
+    /// True for the Clang USR of a protocol declared in Objective-C and imported into Swift
+    /// (<c>c:objc(pl)NSCopying</c>). A Swift-declared <c>@objc</c> protocol's USR is
+    /// <c>c:@M@Module@objc(pl)Name</c> and is not matched: that protocol has a Swift declaration,
+    /// a type record and a generated interface with a proxy.
+    /// </summary>
+    internal static bool IsImportedObjCProtocolUsr(string? usr)
+        => usr is not null && usr.StartsWith(ImportedObjCProtocolUsrPrefix, StringComparison.Ordinal)
+           && usr.Length > ImportedObjCProtocolUsrPrefix.Length;
+
+    private const string ImportedObjCProtocolUsrPrefix = "c:objc(pl)";
+
+    /// <summary>The Objective-C name a <see cref="IsImportedObjCProtocolUsr"/> USR spells, or null.</summary>
+    internal static string? ImportedObjCProtocolRawName(string? usr)
+        => IsImportedObjCProtocolUsr(usr) ? usr!.Substring(ImportedObjCProtocolUsrPrefix.Length) : null;
+
+    /// <summary>
+    /// Resolves the C# interface that projects a protocol declared in Objective-C: the platform
+    /// binding's <c>I{Name}</c> (<c>Foundation.INSCopying</c>, <c>UIKit.IUIInteraction</c>) for a
+    /// protocol imported from an Apple framework, or the companion binding's <c>I{Name}</c> for a
+    /// protocol declared in the Objective-C half of a mixed framework (a record carrying
+    /// <see cref="TypeRecordFlags.ObjCNativeProtocol"/>). Such an interface extends
+    /// <c>INativeObject</c>, so a value crosses as its <c>Handle</c> and returns through the
+    /// Objective-C runtime's peer lookup, with no proxy. Returns false for a Swift-declared
+    /// <c>@objc</c> protocol (it projects through its generated interface and proxy) and for an
+    /// Objective-C protocol with no C# interface, which no member may expose.
+    /// </summary>
+    /// <param name="protoSpec">The protocol, carrying its USR where the parser threaded one.</param>
+    /// <param name="typeDatabase">The type database.</param>
+    /// <param name="interfaceName">The <c>global::</c>-qualified C# interface name.</param>
+    internal static bool TryGetObjCNativeProtocolInterface(
+        NamedTypeSpec protoSpec, ITypeDatabase? typeDatabase, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? interfaceName)
+    {
+        interfaceName = null;
+        var rawName = ImportedObjCProtocolRawName(protoSpec.Usr);
+        TypeRecord? record = null;
+        try
+        {
+            if (typeDatabase != null &&
+                typeDatabase.TryGetTypeRecord(SwiftTypeName.FromTypeSpec(protoSpec), out var found) &&
+                found.Kind == TypeRecordKind.Protocol)
+            {
+                record = found;
+            }
+            // A mixed framework's companion keeps an ObjC protocol's raw spelling, which Swift sees
+            // under its NS_SWIFT_NAME. The bridge record is keyed by that raw spelling, or by
+            // `{raw}Protocol` when an ObjC class shares it (the header parse cannot read the
+            // explicit Swift name, so the record carries the name Swift would give it without one).
+            else if (typeDatabase != null && rawName != null && protoSpec.HasModule() &&
+                     rawName != protoSpec.NameWithoutModule)
+            {
+                foreach (var key in new[] { rawName, rawName + "Protocol" })
+                {
+                    if (key != protoSpec.NameWithoutModule &&
+                        typeDatabase.TryGetTypeRecord(SwiftTypeName.FromModuleQualifiedName($"{protoSpec.Module}.{key}"), out var rawFound) &&
+                        rawFound.Kind == TypeRecordKind.Protocol)
+                    {
+                        record = rawFound;
+                        break;
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Malformed name: no record.
+        }
+
+        if (record != null && (record.Flags & TypeRecordFlags.ObjCNativeProtocol) != 0)
+        {
+            var recordName = record.CSharpTypeName?.FullyQualifiedName;
+            if (string.IsNullOrEmpty(recordName))
+                return false;
+            interfaceName = GlobalQualified(recordName);
+            return true;
+        }
+
+        if (rawName == null)
+            return false;
+
+        var surface = AppleTypeSurfaceIndex.Default;
+        if (surface == null)
+            return false;
+
+        // The platform binding names a protocol after its Swift spelling in most frameworks and
+        // after its Objective-C spelling in the rest (the Swift `NSObjectProtocol` is the
+        // Objective-C `NSObject`), so try both, in the owning framework's namespace first.
+        // The binding also applies its acronym convention to NS-prefixed names
+        // (NSURLSessionDelegate → INSUrlSessionDelegate).
+        var swiftName = protoSpec.NameWithoutModule;
+        var candidates = new List<string>(5);
+        foreach (var spelling in new[]
+                 {
+                     swiftName, rawName, ObjC.ObjCTypeMapper.MapProtocolName(rawName),
+                     $"{rawName}Protocol", $"{ObjC.ObjCTypeMapper.MapProtocolName(rawName)}Protocol",
+                 })
+        {
+            if (!candidates.Contains($"I{spelling}"))
+                candidates.Add($"I{spelling}");
+        }
+
+        if (protoSpec.HasModule())
+        {
+            var ns = AppleFrameworkRegistry.MapModuleToNetNamespace(protoSpec.Module);
+            foreach (var candidate in candidates)
+            {
+                if (surface.TryResolveQualified(ns, candidate, out var entry) &&
+                    entry.Kind == AppleTypeSurfaceKind.Protocol)
+                {
+                    interfaceName = GlobalQualified($"{entry.Namespace}.{entry.Name}");
+                    return true;
+                }
+            }
+        }
+
+        foreach (var candidate in candidates)
+        {
+            if (surface.TryResolveBare(candidate, out var entry) &&
+                entry.Kind == AppleTypeSurfaceKind.Protocol)
+            {
+                interfaceName = GlobalQualified($"{entry.Namespace}.{entry.Name}");
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Resolves a class's conformance to a protocol declared in Objective-C to the .NET interface
+    /// the platform or companion binding declares for it (<c>Foundation.NSCopying</c> →
+    /// <c>global::Foundation.INSCopying</c>), or returns false when none resolves.
+    /// <para>
+    /// A conformance with a Clang USR is known to be an Objective-C protocol and resolves exactly as
+    /// an existential of it does. One read from a swiftinterface inheritance clause has no USR and
+    /// may name a Swift protocol, so it resolves only through the companion's Objective-C protocol
+    /// record, or through the platform surface in the namespace of the module it names, and a Swift
+    /// protocol record of that name rules it out.
+    /// </para>
+    /// <para>
+    /// <c>NSObjectProtocol</c> never resolves: every Objective-C-rooted class inherits it from
+    /// <c>NSObject</c>, which already implements the interface.
+    /// </para>
+    /// </summary>
+    internal static bool TryGetObjCProtocolConformanceInterface(
+        ObjCProtocolConformance conformance, string currentModule, ITypeDatabase? typeDatabase,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? interfaceName)
+    {
+        interfaceName = null;
+        var swiftName = conformance.SwiftName;
+        var qualified = swiftName.Contains('.') ? swiftName : $"{currentModule}.{swiftName}";
+        var tail = qualified[(qualified.LastIndexOf('.') + 1)..];
+        if (tail == "NSObjectProtocol" || conformance.RawObjCName == "NSObject")
+            return false;
+
+        if (conformance.RawObjCName != null)
+        {
+            var spec = new NamedTypeSpec(qualified) { Usr = $"{ImportedObjCProtocolUsrPrefix}{conformance.RawObjCName}" };
+            if (TryGetObjCNativeProtocolInterface(spec, typeDatabase, out interfaceName))
+                return true;
+            // A digester conformance prints the bare name; the module guess above is the
+            // conforming class's own, so retry without it for the platform surface.
+            if (!swiftName.Contains('.'))
+                return TryGetObjCNativeProtocolInterface(
+                    new NamedTypeSpec(swiftName) { Usr = spec.Usr }, typeDatabase, out interfaceName);
+            return false;
+        }
+
+        try
+        {
+            if (typeDatabase != null &&
+                typeDatabase.TryGetTypeRecord(SwiftTypeName.FromModuleQualifiedName(qualified), out var record) &&
+                record.Kind == TypeRecordKind.Protocol)
+            {
+                if ((record.Flags & TypeRecordFlags.ObjCNativeProtocol) == 0)
+                    return false; // A Swift protocol (its conformance is a TypeConformance).
+                var recordName = record.CSharpTypeName?.FullyQualifiedName;
+                if (string.IsNullOrEmpty(recordName))
+                    return false;
+                interfaceName = GlobalQualified(recordName);
+                return true;
+            }
+        }
+        catch
+        {
+            return false;
+        }
+
+        var surface = AppleTypeSurfaceIndex.Default;
+        if (surface == null || !swiftName.Contains('.'))
+            return false;
+        var module = qualified[..qualified.IndexOf('.')];
+        var ns = AppleFrameworkRegistry.MapModuleToNetNamespace(module);
+        foreach (var spelling in new[] { tail, ObjC.ObjCTypeMapper.MapProtocolName(tail) })
+        {
+            if (surface.TryResolveQualified(ns, $"I{spelling}", out var entry) &&
+                entry.Kind == AppleTypeSurfaceKind.Protocol)
+            {
+                interfaceName = GlobalQualified($"{entry.Namespace}.{entry.Name}");
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// The .NET interfaces of a class's Objective-C protocol conformances that resolve, in
+    /// declaration order and without duplicates.
+    /// </summary>
+    internal static List<string> GetObjCProtocolConformanceInterfaces(ClassDecl classDecl, string currentModule, ITypeDatabase? typeDatabase)
+    {
+        var result = new List<string>();
+        foreach (var conformance in classDecl.ObjCProtocolConformances)
+        {
+            if (TryGetObjCProtocolConformanceInterface(conformance, currentModule, typeDatabase, out var iface) &&
+                !result.Contains(iface))
+                result.Add(iface);
+        }
+        return result;
+    }
+
+    // `global::`-anchored so the name binds to the platform or companion namespace from inside any
+    // generated namespace (a binding namespace may itself contain a `Foundation` segment).
+    private static string GlobalQualified(string name)
+        => name.StartsWith("global::", StringComparison.Ordinal) ? name : "global::" + name;
+
+    /// <summary>
+    /// The single protocol of an Objective-C-declared existential (<c>any NSCopying</c>, an
+    /// optional of it, or a composition whose only other members are markers), or null for any
+    /// other shape — including a Swift-declared <c>@objc</c> protocol.
+    /// </summary>
+    internal static NamedTypeSpec? GetObjCDeclaredProtocol(TypeSpec typeSpec, ITypeDatabase typeDatabase)
+    {
+        if (!IsObjCProtocolExistentialSpec(typeSpec, typeDatabase))
+            return null;
+        var spec = typeSpec;
+        if (spec is NamedTypeSpec optSpec && optSpec.Name == "Swift.Optional" && optSpec.GenericParameters.Count == 1)
+            spec = optSpec.GenericParameters[0];
+        NamedTypeSpec? proto = spec switch
+        {
+            ProtocolListTypeSpec list => GetNonMarkerProtocols(list, typeDatabase).FirstOrDefault(),
+            NamedTypeSpec named => named,
+            _ => null,
+        };
+        if (proto == null)
+            return null;
+        if (IsImportedObjCProtocolUsr(proto.Usr))
+            return proto;
+        try
+        {
+            if (typeDatabase.TryGetTypeRecord(SwiftTypeName.FromTypeSpec(proto), out var record) &&
+                record.Kind == TypeRecordKind.Protocol &&
+                (record.Flags & TypeRecordFlags.ObjCNativeProtocol) != 0)
+                return proto;
+        }
+        catch
+        {
+            // Malformed name: not a record-backed Objective-C protocol.
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// The C# interface of a top-level Objective-C-declared existential (see
+    /// <see cref="GetObjCDeclaredProtocol"/>), or null when <paramref name="typeSpec"/> is not one or
+    /// its protocol has no C# interface.
+    /// </summary>
+    internal static string? GetObjCNativeInterfaceForSpec(TypeSpec typeSpec, ITypeDatabase typeDatabase)
+        => GetObjCDeclaredProtocol(typeSpec, typeDatabase) is { } proto &&
+           TryGetObjCNativeProtocolInterface(proto, typeDatabase, out var iface)
+            ? iface
+            : null;
+
+    /// <summary>
+    /// The C# value for an <c>@objc</c> protocol existential Swift hands over as one object pointer.
+    /// The object's existing managed peer comes first, so a delegate sees the very object that called
+    /// it (<c>sender is MyView</c>, reference equality); a wrapper is built only for an object C# has
+    /// not seen. A protocol declared in Objective-C goes through the Objective-C runtime's lookup,
+    /// which also builds the platform's protocol wrapper; a Swift-declared one falls back to its
+    /// generated proxy.
+    /// </summary>
+    /// <param name="publicType">The C# interface the member exposes.</param>
+    /// <param name="proxyClassName">The generated proxy, for a Swift-declared protocol.</param>
+    /// <param name="nativeInterface">The C# interface, for a protocol declared in Objective-C.</param>
+    /// <param name="pointerExpression">The object pointer, never zero here.</param>
+    /// <param name="owned">
+    /// True when the pointer carries a +1 the result takes over (an owned return): a reused peer
+    /// already holds its own reference, so that +1 is released; a new wrapper adopts it. False for a
+    /// borrowed +0 argument: a reused peer is returned as is, and a new wrapper takes its own +1,
+    /// because C# may keep a callback argument after Swift has released the object.
+    /// </param>
+    internal static string ObjCExistentialFromPointer(
+        string publicType, string? proxyClassName, string? nativeInterface, string pointerExpression, bool owned)
+    {
+        if (nativeInterface != null)
+            return $"global::Swift.Runtime.InteropServices.SwiftMarshal.ObjCNativeFromPayload<{nativeInterface}>({pointerExpression}, {(owned ? "true" : "false")})!";
+        if (owned)
+            return $"global::Swift.Runtime.InteropServices.SwiftMarshal.ObjCPeerFromPayload<{publicType}>({pointerExpression}, " +
+                   $"static __p => new {proxyClassName}(new global::Swift.Runtime.ExistentialContainer1 {{ Payload0 = __p }}, ownsContainer: true))";
+        return $"global::Swift.Runtime.InteropServices.SwiftMarshal.ObjCPeerFromBorrowedPayload<{publicType}>({pointerExpression}, " +
+               $"static __p => new {proxyClassName}(new global::Swift.Runtime.ExistentialContainer1 {{ Payload0 = global::Swift.Runtime.Arc.UnknownObjectRetain(__p) }}, ownsContainer: true))";
+    }
+
+    /// <summary>
+    /// The object pointer of a C# value passed where Swift takes an existential of a protocol declared
+    /// in Objective-C: the value's live <c>Handle</c>, borrowed for the call (the caller keeps the
+    /// value alive across it). A null or disposed value throws before Swift sees it.
+    /// </summary>
+    internal static string ObjCNativeArgumentHandle(string valueExpression, string parameterName)
+        => $"global::Swift.Runtime.SwiftHandleGuard.GetLiveObjCArgumentHandle({valueExpression}, \"{parameterName}\")";
+
+    /// <summary>
+    /// A +1 reference to the object of a C# value handed to Swift as an existential of a protocol
+    /// declared in Objective-C (a callback's result, which Swift consumes). The value is held until
+    /// the retain has been taken: a fresh wrapper nothing else references would otherwise be
+    /// unreachable once its handle is read, and a finalizer could release the object first.
+    /// </summary>
+    internal static string ObjCNativeOwnedHandOff(string valueExpression, string parameterName)
+        => "((global::System.Func<ObjCRuntime.INativeObject, global::System.IntPtr>)(static __object => { " +
+           $"var __handle = global::Swift.Runtime.Arc.UnknownObjectRetain({ObjCNativeArgumentHandle("__object", parameterName)}); " +
+           "global::System.GC.KeepAlive(__object); return __handle; }))(" + valueExpression + ")";
+
+    /// <summary>
+    /// Owned (+1) hand-off of a value of a Swift-declared <c>@objc</c> protocol, whose wire form is one
+    /// object pointer. A Swift object (one Swift vended, or one C# built from a bound Swift class) is
+    /// its own existential, so Swift gets a +1 on its pointer; boxing it as a Swift existential would
+    /// look up a witness table that an <c>@objc</c> conformance does not have. Any other value (a
+    /// managed implementation, or a proxy over a Swift-vended existential) goes through the owned
+    /// class carrier, which wraps a managed implementation in <paramref name="proxyClassName"/> when
+    /// one is emitted.
+    /// </summary>
+    internal static string ObjCSwiftOwnedHandOff(string valueExpression, string publicType, string? proxyClassName)
+    {
+        var carrier = proxyClassName == null
+            ? $"global::Swift.Runtime.ExistentialContainerFactory.CreateOwnedClassCarrier<{publicType}>(__value).ClassRef"
+            : $"global::Swift.Runtime.ExistentialContainerFactory.CreateOwnedClassCarrier<{publicType}>(__value, static __v => new {proxyClassName}(__v)).ClassRef";
+        return $"((global::System.Func<{publicType}, global::System.IntPtr>)(static __value => {{ " +
+               "if (__value is global::Swift.Runtime.ISwiftObject __swift) { " +
+               "var __handle = global::Swift.Runtime.Arc.UnknownObjectRetain(global::Swift.Runtime.SwiftHandleGuard.GetLiveHandle(__swift)); " +
+               "global::System.GC.KeepAlive(__swift); return __handle; } " +
+               $"return {carrier}; }}))({valueExpression})";
+    }
+
+    /// <summary>Optional form of <see cref="ObjCNativeArgumentHandle"/>: zero (Swift <c>nil</c>) for null.</summary>
+    internal static string ObjCNativeOptionalArgumentHandle(string valueExpression)
+        => $"global::Swift.Runtime.SwiftHandleGuard.GetLiveObjCHandleOrZero({valueExpression})";
+
+    /// <summary>
+    /// Single-protocol composition form of <see cref="GetObjCNativeInterfaceForSpec"/>.
+    /// </summary>
+    internal string? GetObjCNativeInterface(ProtocolListTypeSpec protocolList)
+        => GetObjCNativeInterfaceForSpec(protocolList, _typeDatabase);
 
     /// <summary>
     /// Gets the P/Invoke type for an existential container.
@@ -1117,6 +1488,12 @@ public class ExistentialHandler
     /// <returns>The public-facing interface type name.</returns>
     public string GetPublicExistentialType(ProtocolListTypeSpec protocolList, bool allowUnionProjection = false)
     {
+        // A protocol declared in Objective-C projects as its C# interface over INativeObject
+        // (`any NSCopying` → Foundation.INSCopying). Checked first: the Objective-C filtering and
+        // record lookups below would otherwise collapse it to `object`.
+        if (GetObjCNativeInterface(protocolList) is { } nativeInterface)
+            return nativeInterface;
+
         // Class-constrained compositions (e.g. `any ClassA & ProtoP`) have no C# API
         // representation — the ABI container is a class-bounded existential with a
         // different layout than a regular composition, and there is no I{ClassName}

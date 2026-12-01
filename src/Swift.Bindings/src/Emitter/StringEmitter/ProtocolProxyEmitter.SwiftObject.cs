@@ -288,7 +288,10 @@ public partial class ProtocolProxyEmitter
             // registered, so the runtime reflection backstop reliably finds it on Mono and NativeAOT.
             public static global::Swift.Runtime.PayloadConstructionSemantics PayloadConstructionSemantics => global::Swift.Runtime.PayloadConstructionSemantics.Inline;
 
-            IntPtr ISwiftObject.SwiftHandle => _swiftContainer.Payload0;
+            // A disposed proxy has released the reference Payload0 still names, so it reads zero, as
+            // a disposed class wrapper does; SwiftHandleGuard then refuses it instead of lending the
+            // stale pointer.
+            IntPtr ISwiftObject.SwiftHandle => _disposed ? IntPtr.Zero : _swiftContainer.Payload0;
 
             public int MarshalToSwift(ref Span<byte> swiftDestSpan)
             {

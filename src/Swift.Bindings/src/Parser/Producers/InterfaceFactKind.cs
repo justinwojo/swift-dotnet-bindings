@@ -69,6 +69,10 @@ public enum InterfaceFactKind
     // and the swift-types.json ownership manifest so mixed-framework dedup matches ObjC decls
     // by their runtime name (Finding 23).
     ObjCRuntimeNames,
+    // Qualified-type-path → inheritance-clause entries of a class or extension. The ABI descriptor
+    // omits a class's conformances to protocols declared in Objective-C (no Swift conformance
+    // descriptor exists), so the swiftinterface is the only record of them.
+    ClassInheritedTypes,
     // Qualified keys ("Outer.Inner.propertyName") of properties whose `get` accessor carries
     // the `async` effect specifier. Neither of the generator's other inputs can prove this:
     // swift-api-digester's ABI JSON marks accessor nodes with `throwing` but has no async

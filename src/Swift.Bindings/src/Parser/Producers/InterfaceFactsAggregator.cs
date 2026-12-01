@@ -112,6 +112,7 @@ public sealed class InterfaceFactsAggregator
             ConstLiteralParameters = Pick(results, InterfaceFactKind.ConstLiteralParameters, p => p.ConstLiteralParameters, empty.ConstLiteralParameters),
             ClosureParameterAttributes = Pick(results, InterfaceFactKind.ClosureParameterAttributes, p => p.ClosureParameterAttributes, empty.ClosureParameterAttributes),
             ObjCRuntimeNames = Pick(results, InterfaceFactKind.ObjCRuntimeNames, p => p.ObjCRuntimeNames, empty.ObjCRuntimeNames),
+            ClassInheritedTypes = Pick(results, InterfaceFactKind.ClassInheritedTypes, p => p.ClassInheritedTypes, empty.ClassInheritedTypes),
             SubscriptLabels = Pick(results, InterfaceFactKind.SubscriptLabels, p => p.SubscriptLabels, empty.SubscriptLabels),
             VariadicMembers = Pick(results, InterfaceFactKind.VariadicMembers, p => p.VariadicMembers, empty.VariadicMembers),
             AsyncAccessorMembers = Pick(results, InterfaceFactKind.AsyncAccessorMembers, p => p.AsyncAccessorMembers, empty.AsyncAccessorMembers),

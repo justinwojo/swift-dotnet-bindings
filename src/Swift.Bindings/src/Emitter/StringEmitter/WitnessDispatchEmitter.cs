@@ -778,11 +778,15 @@ public class WitnessDispatchEmitter
     /// through the witness table using a typed pointer allocation pattern.
     /// Reuses <see cref="ProtocolExtensionEmitter.IsSupportedExistentialReturn"/> for validation,
     /// then adds additional gates: must not be a well-known protocol type, and must have
-    /// a valid proxy class name.
+    /// a valid proxy class name. A protocol declared in Objective-C is accepted without those gates:
+    /// see <see cref="TryGetObjCNativeExistentialProtocol"/>.
     /// </summary>
     public bool IsExistentialDispatchable(TypeSpec returnType)
     {
         var existentialHandler = new ExistentialHandler(_typeDatabase);
+
+        if (TryGetObjCNativeExistentialProtocol(existentialHandler, returnType, out _))
+            return true;
 
         // Check for Optional<any Protocol> — unwrap and validate the inner existential
         // Must apply the same safety gates as IsSupportedExistentialReturn (via IsSupportedExistentialCore)
@@ -2074,9 +2078,34 @@ public class WitnessDispatchEmitter
     /// E.g., for a ProtocolListTypeSpec with "Module.Protocol", returns "Module.Protocol".
     /// Used in typed pointer declarations: <c>UnsafeMutablePointer&lt;any Module.Protocol&gt;</c>.
     /// </summary>
+    /// <summary>
+    /// The protocol of an <c>any P</c> / <c>(any P)?</c> whose <c>P</c> is declared in Objective-C
+    /// (a platform protocol with a .NET interface, or the companion's own). Its value is one object
+    /// pointer, so the heap cell holds that pointer and the C# read resolves the object's managed
+    /// peer: it needs neither the type record nor the proxy class the other existential returns do.
+    /// </summary>
+    private bool TryGetObjCNativeExistentialProtocol(
+        ExistentialHandler existentialHandler, TypeSpec type, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out NamedTypeSpec? protocol)
+    {
+        protocol = null;
+        var protocolList = existentialHandler.IsOptionalExistential(type)
+            ? existentialHandler.UnwrapOptionalExistential(type)
+            : existentialHandler.ToProtocolListTypeSpec(type);
+        if (protocolList == null
+            || !existentialHandler.IsObjCProtocolExistential(protocolList)
+            || existentialHandler.GetObjCNativeInterface(protocolList) == null)
+            return false;
+        protocol = ExistentialHandler.GetNonMarkerProtocols(protocolList, _typeDatabase)[0];
+        return true;
+    }
+
     private string? GetSwiftExistentialTypeName(TypeSpec returnType)
     {
         var existentialHandler = new ExistentialHandler(_typeDatabase);
+
+        // The Objective-C bridged-name filter below would drop a platform protocol.
+        if (TryGetObjCNativeExistentialProtocol(existentialHandler, returnType, out var objCProtocol))
+            return objCProtocol.Name;
 
         // Handle Optional<any Protocol> — unwrap to get the inner protocol list
         ProtocolListTypeSpec? protocolList;

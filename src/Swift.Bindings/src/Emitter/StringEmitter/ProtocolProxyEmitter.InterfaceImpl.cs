@@ -1601,8 +1601,7 @@ public partial class ProtocolProxyEmitter
             var protocolList = isOptionalExistential
                 ? existentialHandler.UnwrapOptionalExistential(returnType!)
                 : existentialHandler.ToProtocolListTypeSpec(returnType!);
-            if (protocolList == null ||
-                !existentialHandler.TryGetFilteredProxyClassName(protocolList, out _) ||
+            if (!CanReadExistentialReturn(existentialHandler, protocolList) ||
                 returnTypeName == "object" ||
                 returnTypeName == TypeDatabaseExtensions.AnyType.CSharpTypeName.FullyQualifiedName)
             {
@@ -1688,8 +1687,7 @@ public partial class ProtocolProxyEmitter
         {
             var existentialHandler = new ExistentialHandler(_typeDatabase) { CurrentModuleName = _moduleName };
             var protocolList = existentialHandler.ToProtocolListTypeSpec(returnType!);
-            if (protocolList == null ||
-                !existentialHandler.TryGetFilteredProxyClassName(protocolList, out _) ||
+            if (!CanReadExistentialReturn(existentialHandler, protocolList) ||
                 returnTypeName == "object" ||
                 returnTypeName == TypeDatabaseExtensions.AnyType.CSharpTypeName.FullyQualifiedName)
             {
@@ -2087,7 +2085,8 @@ public partial class ProtocolProxyEmitter
             existentialHandler.TryGetFilteredProxyClassName(protocolList!, out var proxyClassName);
             proxyClassName = existentialHandler.QualifyProxyClassName(proxyClassName, protocolList!);
             var (preamble, expression) = BuildExistentialHeapCellReadAndConstruct(
-                isClassBound, containerType, proxyClassName, bodyScope);
+                isClassBound, containerType, proxyClassName, bodyScope,
+                GetObjCExistentialReturn(existentialHandler, protocolList!));
             var freeSymbol = WitnessDispatchEmitter.GetFreeSymbol(
                 protocolDecl.Name, "method", method.Name, methodIndex);
             writer.WriteLine("try");
@@ -2298,12 +2297,15 @@ public partial class ProtocolProxyEmitter
         bool isClassBound = existentialHandler.IsClassBoundArity1Existential(protocolList!);
         existentialHandler.TryGetFilteredProxyClassName(protocolList!, out var proxyClassName);
         proxyClassName = existentialHandler.QualifyProxyClassName(proxyClassName, protocolList!);
+        var objCExistential = GetObjCExistentialReturn(existentialHandler, protocolList!);
 
         // Reverse-dispatch proxy property getter returning `any P` whose proxy class was suppressed
         // (its EveryProtocol conformance was not emitted) — mirrors EmitExistentialReturnMethodBody.
         // Emit a self-contained throwing getter to keep the interface member present (retired-CoGater
-        // public-member parity); local check-and-branch (no checkpoint here — Hazard D).
-        if (existentialHandler.IsProxyReferenceSuppressed(protocolList!, _emissionContext))
+        // public-member parity); local check-and-branch (no checkpoint here — Hazard D). A protocol
+        // declared in Objective-C never constructs a proxy.
+        if (objCExistential?.NativeInterface == null &&
+            existentialHandler.IsProxyReferenceSuppressed(protocolList!, _emissionContext))
         {
             writer.WriteLines($$"""
                 get
@@ -2342,7 +2344,8 @@ public partial class ProtocolProxyEmitter
         // parameters and a setter's only one is the compiler's `value` — so nothing here can be
         // shadowed and the scope stays empty, leaving the preferred spellings in place.
         var (preamble, expression) =
-            BuildExistentialHeapCellReadAndConstruct(isClassBound, containerType, proxyClassName, new SyntheticNameScope());
+            BuildExistentialHeapCellReadAndConstruct(isClassBound, containerType, proxyClassName, new SyntheticNameScope(),
+                objCExistential);
         writer.WriteLines(preamble);
         writer.WriteLine($"return ({publicType}){expression};");
         writer.Indent--;
@@ -2381,14 +2384,17 @@ public partial class ProtocolProxyEmitter
         bool isClassBound = existentialHandler.IsClassBoundArity1Existential(protocolList!);
         existentialHandler.TryGetFilteredProxyClassName(protocolList!, out var proxyClassName);
         proxyClassName = existentialHandler.QualifyProxyClassName(proxyClassName, protocolList!);
+        var objCExistential = GetObjCExistentialReturn(existentialHandler, protocolList!);
 
         // Reverse-dispatch proxy member returning `any P` whose proxy class was suppressed (its
         // EveryProtocol conformance was not emitted): this proxy cannot construct the existential
         // return value. The C# interface still declares the member, so emit a throwing body to keep
         // the member present — matching the retired CoGater's public-member rewrite. The caller has
         // already written the signature + opening brace + disposed check and closes the brace; this
-        // is a local check-and-branch (no member-body checkpoint exists here — Hazard D).
-        if (existentialHandler.IsProxyReferenceSuppressed(protocolList!, _emissionContext))
+        // is a local check-and-branch (no member-body checkpoint exists here — Hazard D). A protocol
+        // declared in Objective-C never constructs a proxy.
+        if (objCExistential?.NativeInterface == null &&
+            existentialHandler.IsProxyReferenceSuppressed(protocolList!, _emissionContext))
         {
             writer.WriteLine($"throw new NotSupportedException(\"{WrapperEmitter.ProxySuppressedMessage}\");");
             return;
@@ -2399,7 +2405,7 @@ public partial class ProtocolProxyEmitter
         // the 16-byte allocation, so the read width must follow class-boundedness — same shape
         // as the property getter.
         var (resultPreamble, resultExpression) =
-            BuildExistentialHeapCellReadAndConstruct(isClassBound, containerType, proxyClassName, bodyScope);
+            BuildExistentialHeapCellReadAndConstruct(isClassBound, containerType, proxyClassName, bodyScope, objCExistential);
         EmitHeapPointerMethodBody(writer, method, dispatchEmitter,
             methodName, argsString, argNames, paramSwiftTypeSpecs, bodyScope,
             accessorSymbol, freeSymbol, resultExpression, resultPreamble, isOptionalReturn: isOptionalExistential);
@@ -2415,12 +2421,29 @@ public partial class ProtocolProxyEmitter
     /// allocation. Opaque existentials read the full container and adopt the returned +1.
     /// Single source of truth for the property-getter and method-return existential paths,
     /// which differ only in their surrounding try/finally scaffolding.
+    /// <para>
+    /// An <c>@objc</c> protocol existential (<paramref name="objCExistential"/>) is one object
+    /// pointer, so its cell is one word: the read takes that word and its own +1 (the free releases
+    /// the cell's), and resolves the object's existing peer before building a wrapper.
+    /// </para>
     /// </summary>
     private static (string preamble, string expression) BuildExistentialHeapCellReadAndConstruct(
-        bool isClassBound, string containerType, string proxyClassName, SyntheticNameScope bodyScope)
+        bool isClassBound, string containerType, string proxyClassName, SyntheticNameScope bodyScope,
+        ObjCExistentialReturn? objCExistential)
     {
         var resultPtr = bodyScope.Mint("resultPtr");
         var container = bodyScope.Mint("container");
+
+        if (objCExistential is { } objc)
+        {
+            var objectPointer = bodyScope.Mint("objectPointer");
+            var objcPreamble =
+                $"var {objectPointer} = Unsafe.Read<IntPtr>((void*){resultPtr});\n"
+                + $"global::Swift.Runtime.Arc.UnknownObjectRetain({objectPointer});";
+            return (objcPreamble, ExistentialHandler.ObjCExistentialFromPointer(
+                objc.PublicType, objc.NativeInterface == null ? proxyClassName : null,
+                objc.NativeInterface, objectPointer, owned: true));
+        }
 
         if (isClassBound)
         {
@@ -2461,6 +2484,30 @@ public partial class ProtocolProxyEmitter
         return ($"var {container} = Unsafe.Read<{containerType}>((void*){resultPtr});",
                 $"new {proxyClassName}({container})");
     }
+
+    /// <summary>The C# shape of an <c>@objc</c> protocol existential a witness-dispatched member returns.</summary>
+    /// <summary>
+    /// Whether a witness-dispatched return of <paramref name="protocolList"/> can be read back: through
+    /// its proxy class, or, for a protocol declared in Objective-C, by resolving the object's peer.
+    /// </summary>
+    private static bool CanReadExistentialReturn(ExistentialHandler existentialHandler, ProtocolListTypeSpec? protocolList)
+        => protocolList != null
+            && ((existentialHandler.IsObjCProtocolExistential(protocolList)
+                    && existentialHandler.GetObjCNativeInterface(protocolList) != null)
+                || existentialHandler.TryGetFilteredProxyClassName(protocolList, out _));
+
+    private readonly record struct ObjCExistentialReturn(string PublicType, string? NativeInterface);
+
+    /// <summary>
+    /// The <see cref="ObjCExistentialReturn"/> for <paramref name="protocolList"/>, or null when it is
+    /// not an <c>@objc</c> protocol existential.
+    /// </summary>
+    private static ObjCExistentialReturn? GetObjCExistentialReturn(ExistentialHandler existentialHandler, ProtocolListTypeSpec protocolList)
+        => existentialHandler.IsObjCProtocolExistential(protocolList)
+            ? new ObjCExistentialReturn(
+                existentialHandler.GetPublicExistentialType(protocolList),
+                existentialHandler.GetObjCNativeInterface(protocolList))
+            : null;
 
     /// <summary>
     /// Emits the C# dispatch body for throwing methods that return blittable/String/void types.

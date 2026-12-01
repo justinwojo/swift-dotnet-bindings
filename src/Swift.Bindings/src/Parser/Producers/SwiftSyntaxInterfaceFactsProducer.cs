@@ -336,6 +336,9 @@ public sealed class SwiftSyntaxInterfaceFactsProducer : IInterfaceFactsProducer
             ObjCRuntimeNames = covered.Contains(InterfaceFactKind.ObjCRuntimeNames)
                 ? new Dictionary<string, string>(parsed.Facts.ObjCRuntimeNames ?? new Dictionary<string, string>())
                 : null,
+            ClassInheritedTypes = covered.Contains(InterfaceFactKind.ClassInheritedTypes)
+                ? ConvertListDict(parsed.Facts.ClassInheritedTypes)
+                : null,
 
             // Protocol-level facts.
             ConventionCProtocols = covered.Contains(InterfaceFactKind.ConventionCProtocols)
@@ -576,6 +579,8 @@ public sealed class SwiftSyntaxInterfaceFactsProducer : IInterfaceFactsProducer
             throw new InvalidOperationException("SwiftInterfaceParser declared SpiOnlyConformances coverage but emitted null facts.spiOnlyConformances.");
         if (covered.Contains(InterfaceFactKind.ObjCRuntimeNames) && payload.ObjCRuntimeNames is null)
             throw new InvalidOperationException("SwiftInterfaceParser declared ObjCRuntimeNames coverage but emitted null facts.objcRuntimeNames.");
+        if (covered.Contains(InterfaceFactKind.ClassInheritedTypes) && payload.ClassInheritedTypes is null)
+            throw new InvalidOperationException("SwiftInterfaceParser declared ClassInheritedTypes coverage but emitted null facts.classInheritedTypes.");
 
         // Protocol-level facts.
         if (covered.Contains(InterfaceFactKind.ConventionCProtocols) && payload.ConventionCProtocols is null)

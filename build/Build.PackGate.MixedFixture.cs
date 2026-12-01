@@ -683,7 +683,12 @@ partial class Build
               $"public func echoLevel(_ l: {module}Level) -> {module}Level {{ return l }}\n" +
               $"public func echoOptions(_ o: {module}Options) -> {module}Options {{ return o }}\n" +
               $"public func echoAuthType(_ a: AuthType) -> AuthType {{ return a }}\n" +
-              $"public func echoOptionalAuthType(_ a: AuthType?) -> AuthType? {{ return a }}\n"
+              $"public func echoOptionalAuthType(_ a: AuthType?) -> AuthType? {{ return a }}\n" +
+              // A protocol declared in the ObjC half crosses as ONE object pointer, so the members
+              // must project the companion's I{module}Requesting interface and pass its Handle.
+              $"public func makeRequest() -> any {module}Requesting {{ return {module}Request() }}\n" +
+              $"public func requestRecoveryDisabled(_ r: any {module}Requesting) -> Bool {{ return r.errorRecoveryDisabled }}\n" +
+              $"public func echoOptionalRequesting(_ r: (any {module}Requesting)?) -> (any {module}Requesting)? {{ return r }}\n"
             : "";
 
         // The SDK-direct overload probes: classes whose one initializer takes a single Int64, Double,
@@ -982,6 +987,13 @@ partial class Build
                 Console.WriteLine("BRIDGE_OPTAUTHTYPE:" + (optAuthOut?.ToString() ?? "<null>"));
                 global::Foundation.NSString? optAuthNil = global::{{module}}.Functions.EchoOptionalAuthType(null);
                 Console.WriteLine("BRIDGE_OPTAUTHTYPE_NIL:" + (optAuthNil is null ? "nil" : "notnil"));
+                global::{{module}}.I{{module}}Requesting request = global::{{module}}.Functions.MakeRequest();
+                Console.WriteLine("BRIDGE_PROTOCOL_RETURN:" + (request is global::{{module}}.{{module}}Request ? "concrete" : request.GetType().FullName));
+                Console.WriteLine("BRIDGE_PROTOCOL_ARG:" + global::{{module}}.Functions.RequestRecoveryDisabled(request));
+                var requestPeer = new global::{{module}}.{{module}}Request();
+                global::{{module}}.I{{module}}Requesting? requestEchoed = global::{{module}}.Functions.EchoOptionalRequesting(requestPeer);
+                Console.WriteLine("BRIDGE_PROTOCOL_IDENTITY:" + (ReferenceEquals(requestPeer, requestEchoed) ? "same" : "different"));
+                Console.WriteLine("BRIDGE_PROTOCOL_NIL:" + (global::{{module}}.Functions.EchoOptionalRequesting(null) is null ? "nil" : "notnil"));
 
                 """
             : "";
@@ -1082,7 +1094,20 @@ partial class Build
                     $"PackGate (mixed/{module}): expected 'BRIDGE_OPTAUTHTYPE_NIL:nil' in stdout — a nil " +
                     $"NS_TYPED_EXTENSIBLE_ENUM in Optional position did not round-trip as nil.\n" +
                     $"stdout:\n{stdout}\nstderr:\n{stderr}");
-            Log.Information("PackGate (mixed/static) type-bridge run OK — ObjC class + NS_ENUM + NS_OPTIONS + NS_TYPED_ENUM (value + optional) resolved from Swift ABI and round-tripped");
+            foreach (var (marker, meaning) in new[]
+                     {
+                         ("BRIDGE_PROTOCOL_RETURN:concrete", "an `any {module}Requesting` return did not materialize as the companion's concrete class"),
+                         ("BRIDGE_PROTOCOL_ARG:False", "an `any {module}Requesting` argument did not reach Swift as the object"),
+                         ("BRIDGE_PROTOCOL_IDENTITY:same", "an optional `any {module}Requesting` echo did not return the original managed peer"),
+                         ("BRIDGE_PROTOCOL_NIL:nil", "a nil optional `any {module}Requesting` did not round-trip as nil"),
+                     })
+            {
+                if (!stdout.Contains(marker, StringComparison.Ordinal))
+                    Assert.Fail(
+                        $"PackGate (mixed/{module}): expected '{marker}' in stdout — {meaning.Replace("{module}", module)}.\n" +
+                        $"stdout:\n{stdout}\nstderr:\n{stderr}");
+            }
+            Log.Information("PackGate (mixed/static) type-bridge run OK — ObjC class + NS_ENUM + NS_OPTIONS + NS_TYPED_ENUM (value + optional) + ObjC protocol existential resolved from Swift ABI and round-tripped");
         }
 
         if (assertSingleRegistration)

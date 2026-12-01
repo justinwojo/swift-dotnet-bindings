@@ -117,6 +117,14 @@ tvOS frameworks): 0 members removed, 38 added.
 `NativeRegistrationOwnership`, `SwiftProtocolRegistry`, `SwiftReverseContext` and
 `SwiftBoolMarshaller` are called by generated code; the others are consumer-facing.
 
+The Objective-C protocol existential fix adds two members to `InteropServices.SwiftMarshal`, both
+called by generated code. `ObjCPeerFromBorrowedPayload<T>` (a borrowed `@objc` argument resolves to
+its existing managed peer) ships on all five target frameworks; on `net10.0`, which has no
+Objective-C runtime, it skips the peer lookup and always builds the wrapper.
+`ObjCNativeFromPayload<T>` (an existential of a protocol declared in Objective-C resolves to the
+object's own bound class before the platform's protocol wrapper) ships on the four Apple target
+frameworks only. Nothing is removed.
+
 ## SwiftBindings.Apple
 
 `apple-v26.2.9` from NuGet against the branch's `26.2.10-dev` pack: the public surface is identical
@@ -190,6 +198,48 @@ renames it found are listed below.
 On iOS the CoreCLR interpreter x64 is a .NET 11 Debug app on an x86_64 simulator; no .NET 10
 engine refuses any of these members. No member was withdrawn, apart from the three TipKit
 specializations above.
+
+The Objective-C protocol existential fix reshapes these members. A parameter or result typed with a
+protocol declared in Objective-C (`any MTLTexture`, `any UIPopoverPresentationControllerDelegate`)
+is one object pointer, with no witness table and no Swift protocol descriptor. `sdk-v0.20.2` did not
+recognise such a protocol, typed the member `object` and marshalled it as a five-word Swift
+existential container: every argument threw `InvalidCastException` (a platform object is not a
+Swift existential conformer) and every result was read as a five-word container where Swift
+returns one object pointer. Each member now
+takes or returns the platform's interface (`Metal.IMTLTexture`) and passes the object's handle. The
+retyped member list comes from the branch generator over the iOS 26.2 SDK; the `object` shape was
+confirmed member by member in the shipped `SwiftBindings.Apple.RealityFoundation 26.2.16` and
+`SwiftBindings.Apple.RealityKit 26.2.5` assemblies. No shipped TipKit assembly was available to
+check, so its row rests on the mechanism alone.
+
+| Module | Member | Reason | Engines affected | Disposition |
+|---|---|---|---|---|
+| RealityFoundation | `LowLevelTexture.Read()`, `Replace(…)`; `LowLevelBuffer.Read(…)`, `Replace(…)`; `LowLevelInstanceData.Read(…)`, `Replace(…)`; `LowLevelMesh.Read(nint, …)`, `Read(int, …)`, `Replace(nint, …)`, `Replace(int, …)`, `ReadIndices(…)`, `ReplaceIndices(…)` (12) | `object` → `IMTLTexture` / `IMTLBuffer` result and `IMTLCommandBuffer` parameter. | all | unsafe-before (Objective-C protocol existential fix) |
+| RealityFoundation | `CustomMaterial.GeometryModifier` and `.SurfaceShader`: `.ctor(string, object)`, `Library`; `MaterialFunctionProxy.Library` (5) | `object` → `IMTLLibrary`. | all | unsafe-before (Objective-C protocol existential fix) |
+| RealityFoundation | `PostProcessEffectContext<T>.Device`, `SourceColorTexture`, `SourceDepthTexture`, `TargetColorTexture` (4) | `object` → `IMTLDevice` / `IMTLTexture`. | all | unsafe-before (Objective-C protocol existential fix) |
+| RealityFoundation | `RealityRenderer.MetalEventAction.Event`, `Wait(…)`, `Signal(…)`; `RealityRenderer.CameraOutput.Descriptor.SingleProjection(…)` (4) | `object` → `IMTLEvent` / `IMTLTexture`. | all | unsafe-before (Objective-C protocol existential fix) |
+| RealityFoundation | `TextureResource.Copy(…)`, `CopyAsync(…, Action<AnyError?>)`, `CopyAsyncAsync(…)`; `TextureResource.Drawable.Texture`; `TextureResource.Contents.MipmapLevel.Mip(…)` (4 overloads); `TextureResource.Contents.Slice.GetSlice(…)` (3 overloads) (11) | `object` → `IMTLTexture` / `IMTLBuffer`. A fifth `Mip` overload is new. | all | unsafe-before (Objective-C protocol existential fix) |
+| RealityFoundation | `TextureResource.CopyAsync(object, CancellationToken)` | The Swift `async` form of `copy(to:)`. An `@objc` protocol existential cannot cross an async member, so it is now skipped like a Swift-declared `@objc` one; the completion-handler form above remains. | all | unsafe-before (Objective-C protocol existential fix) |
+| RealityKit | `ARView.PostProcessContext.Device`, `CommandBuffer`, `SourceColorTexture`, `SourceDepthTexture`, `TargetColorTexture`, `.ctor(…)` (6) | `object` → `IMTLDevice` / `IMTLCommandBuffer` / `IMTLTexture`. | all | unsafe-before (Objective-C protocol existential fix) |
+| TipKit | `TipUIPopoverViewController.PresentationDelegate`, `SourceItem`, `.ctor(ITip, …, Action<…>)` (3) | `object` → `IUIPopoverPresentationControllerDelegate` / `IUIPopoverPresentationControllerSourceItem`. | all | unsafe-before (Objective-C protocol existential fix) |
+
+The same fix adds conformance interfaces, which removes nothing: a Swift class that declares a
+conformance to a protocol declared in Objective-C now lists the platform interface
+(`ARView : …, IARSessionProviding, IUIGestureRecognizerDelegate`). Only the conformances its
+declaration and extensions name are listed; those inherited from an Objective-C superclass are
+already on the superclass's C# type. The interface lets the object pass where the protocol is
+expected, and Swift and Objective-C callers reach the Swift implementation. The interface's
+required members are not forwarded, though: a managed call through the interface
+(`((INSCopying)value).Copy(null)`) lands on the platform's default body, which throws
+`You_Should_Not_Call_base_In_This_Method`. The class's own bound members still call Swift.
+
+Two smaller shapes change with it. A Swift protocol requirement that returns a protocol declared in
+Objective-C now reads the object back on a Swift conformer; it previously carried SB0003 and threw,
+so the member keeps its signature and loses the obsolete marker. In a mixed binding whose
+Objective-C half declares a class and a protocol of one spelling, with the class imported into
+Swift under another name, the companion now names the protocol's interface `I{Name}Protocol`, as
+Swift names the protocol `{Name}Protocol`. It previously followed the class's new name, so Swift
+members typed by the protocol referenced an interface the companion never declared (unsafe-before).
 
 ### Parameter names changed since sdk-v0.20.2
 
@@ -314,16 +364,16 @@ fixture of its shape; the downstream patches and logs are outside this repositor
 | BindingTests corpus | 3 | 0 | 2 | 0 | 1 | 0 | 0 |
 | SwiftBindings.Runtime | 0 | | | | | | |
 | SwiftBindings.Apple | 0 | | | | | | |
-| RealityFoundation | 21 | 12 | 2 | 0 | 2 | 5 | 0 |
-| RealityKit | 1 | 1 | 0 | 0 | 0 | 0 | 0 |
+| RealityFoundation | 58 | 49 | 2 | 0 | 2 | 5 | 0 |
+| RealityKit | 7 | 7 | 0 | 0 | 0 | 0 | 0 |
 | MusicKit | 6 | 0 | 0 | 0 | 1 | 5 | 0 |
 | AppIntents | 11 | 2 | 8 | 0 | 1 | 0 | 0 |
 | ProximityReader | 1 | 1 | 0 | 0 | 0 | 0 | 0 |
-| TipKit | 5 | 1 | 0 | 0 | 1 | 0 | 3 |
+| TipKit | 8 | 4 | 0 | 0 | 1 | 0 | 3 |
 | Other shipped Apple framework packages (ActivityKit, CryptoKit, FamilyControls, LiveCommunicationKit, Matter, MatterSupport, RoomPlan, StoreKit2, Translation, VisionKit, WeatherKit, WorkoutKit) | 0 | | | | | | |
-| **All** | **48** | **17** | **12** | **0** | **6** | **10** | **3** |
+| **All** | **94** | **63** | **12** | **0** | **6** | **10** | **3** |
 
-The 10 fixed rows are public again; 38 members remain removed, reshaped or guarded, three of them
+The 10 fixed rows are public again; 84 members remain removed, reshaped or guarded, three of them
 an open regression (the TipKit specializations). The three packaging causes above are closed: every
 downstream library packs and every test app builds. Parameter renames are counted in their own
 table above, not here.

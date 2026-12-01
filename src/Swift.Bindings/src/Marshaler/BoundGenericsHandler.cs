@@ -407,7 +407,13 @@ public class BoundGenericsHandler
     private bool IsValidExistentialForContainer(TypeSpec existentialTypeSpec)
     {
         var protocolList = _existentialHandler.ToProtocolListTypeSpec(existentialTypeSpec);
-        if (protocolList == null || !_existentialHandler.IsSupportedExistential(protocolList))
+        if (protocolList == null)
+            return false;
+        // An Objective-C protocol the platform or companion binding projects as an interface
+        // (`any NSCopying` → INSCopying): one object pointer per element, carried as the Handle.
+        if (_existentialHandler.GetObjCNativeInterface(protocolList) != null)
+            return true;
+        if (!_existentialHandler.IsSupportedExistential(protocolList))
             return false;
         // Zero-witness existentials are intentionally supported via ExistentialContainer0 (Box/Unbox):
         // bare `Any` (0 protocols) AND marker-only compositions (`any Sendable`), which filter to zero

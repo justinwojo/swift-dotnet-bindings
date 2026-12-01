@@ -51,7 +51,9 @@ namespace BindingsGeneration.ObjC;
 /// NS_ENUM) but additionally carry <see cref="TypeRecordFlags.OptionSet"/>: an NS_OPTIONS imports
 /// into Swift as an OptionSet struct whose <c>init(rawValue:)</c> is non-failable, so the flag steers
 /// the <c>@_cdecl</c> reconstruction away from the failable <c>guard let</c> form real enums use.
-/// ObjC protocols remain out of scope.
+/// ObjC protocols (→ <see cref="TypeRecordKind.Protocol"/>, ObjCProtocol + ObjCNativeProtocol) name
+/// the companion's consumer interface <c>I{Name}</c>, so an existential of one crosses as the
+/// object's Handle.
 /// </para>
 /// </summary>
 public static class ObjCBridgeRecordFactory
@@ -180,13 +182,40 @@ public static class ObjCBridgeRecordFactory
             typedefCount++;
         }
 
+        // ObjC protocols → ObjCNativeProtocol protocol records. A Swift member that takes or returns
+        // `any Proto` for a protocol declared in the ObjC half passes ONE object pointer (an
+        // Objective-C protocol has no witness table), and the companion already projects the protocol
+        // as the bgen consumer interface `I{Name}` over INativeObject. The record names that
+        // interface, with the class/protocol clash rename ApiDefinitionEmitter applies, so the
+        // existential path marshals the value's Handle instead of degrading it to `object` and a
+        // five-word Swift container.
+        var classNamesForClash = new HashSet<string>(module.Classes.Select(c => c.Name), StringComparer.Ordinal);
+        var rawClassNames = new HashSet<string>(module.Classes.Select(c => c.RawObjCName ?? c.Name), StringComparer.Ordinal);
+        foreach (var proto in module.Protocols)
+        {
+            var clash = classNamesForClash.Contains(proto.Name)
+                ? new HashSet<string>(StringComparer.Ordinal) { proto.Name }
+                : null;
+            var key = SwiftTypeName.FromModuleQualifiedName(
+                $"{moduleName}.{SwiftFacingProtocolName(proto, rawClassNames)}");
+            records.Add(new TypeRecord
+            {
+                CSharpTypeName = CSharpTypeName.FromNamespaceAndName(
+                    resolvedNamespace, $"I{ObjCTypeMapper.MapProtocolName(proto.Name, clash)}"),
+                SwiftTypeName = key,
+                MetadataAccessor = string.Empty,
+                Flags = TypeRecordFlags.ObjCProtocol | TypeRecordFlags.ObjCNativeProtocol | TypeRecordFlags.ClassBound,
+                Kind = TypeRecordKind.Protocol,
+            });
+        }
+
         if (records.Count > 0)
         {
             logger.LogInformation(
                 "Mixed bridge: synthesized {Count} ObjC type-resolution record(s) for module '{Module}' " +
-                "({ClassCount} class(es), {EnumCount} enum(s), {TypedEnumCount} typed enum(s)).",
+                "({ClassCount} class(es), {EnumCount} enum(s), {TypedEnumCount} typed enum(s), {ProtocolCount} protocol(s)).",
                 records.Count, moduleName,
-                module.Classes.Count, module.Enums.Count, typedefCount);
+                module.Classes.Count, module.Enums.Count, typedefCount, module.Protocols.Count);
         }
 
         return records;
@@ -198,6 +227,15 @@ public static class ObjCBridgeRecordFactory
     /// </summary>
     private static string SwiftFacingName(string? swiftName, string objcName)
         => string.IsNullOrEmpty(swiftName) ? objcName : swiftName!;
+
+    /// <summary>
+    /// The name Swift sees a protocol under, which is what a Swift member's type names and so what
+    /// the record is keyed by. A name already rewritten to its Swift-import spelling is used as is.
+    /// Otherwise the Clang importer appends <c>Protocol</c> when a class of the same Objective-C name
+    /// exists, so the class and the protocol never share a key.
+    /// </summary>
+    private static string SwiftFacingProtocolName(ObjCProtocolDecl proto, IReadOnlySet<string> rawClassNames)
+        => proto.RawObjCName == null && rawClassNames.Contains(proto.Name) ? proto.Name + "Protocol" : proto.Name;
 
     /// <summary>
     /// True when <paramref name="type"/> is <c>NSString *</c> directly or resolves to it through the

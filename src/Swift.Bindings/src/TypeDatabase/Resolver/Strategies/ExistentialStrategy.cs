@@ -82,6 +82,10 @@ internal sealed class ExistentialStrategy : IResolutionStrategy
         // path then sees an empty effective list and returns "object", not I{Name}.
         if (ExistentialHandler.IsMarkerProtocol(named, typeDatabase))
             return false;
+        // A protocol declared in Objective-C projects as its C# interface
+        // (ExistentialHandler.GetPublicExistentialType checks this before any filtering).
+        if (ExistentialHandler.TryGetObjCNativeProtocolInterface(named, typeDatabase, out _))
+            return true;
         if (TypeDatabaseExtensions.IsObjCExistentialBridgedProtocol(named))
             return false;
 

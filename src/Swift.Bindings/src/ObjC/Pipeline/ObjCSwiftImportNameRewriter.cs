@@ -60,6 +60,14 @@ public static class ObjCSwiftImportNameRewriter
 
         string Rename(string name) => renames.TryGetValue(name, out var mapped) ? mapped : name;
 
+        // Objective-C keeps classes and protocols in separate namespaces, so one raw spelling can name
+        // both. The map is keyed by that spelling and records one kind per entry: a class's rename
+        // must not move the protocol beside it, which Swift imports as `{Name}Protocol` and the
+        // bridge record names from its own spelling.
+        var protocolRenames = accepted.Where(r => r.Kind == "protocol")
+            .ToDictionary(r => r.RawObjCName, r => r.SwiftImportName, StringComparer.Ordinal);
+        string RenameProtocol(string name) => protocolRenames.TryGetValue(name, out var mapped) ? mapped : name;
+
         var rewritten = module with
         {
             Classes = module.Classes.ConvertAll(c => c with
@@ -67,48 +75,48 @@ public static class ObjCSwiftImportNameRewriter
                 Name = Rename(c.Name),
                 RawObjCName = renames.ContainsKey(c.Name) ? c.Name : c.RawObjCName,
                 SuperclassName = c.SuperclassName == null ? null : Rename(c.SuperclassName),
-                ProtocolNames = c.ProtocolNames.ConvertAll(Rename),
-                Methods = c.Methods.ConvertAll(m => RewriteMethod(m, Rename)),
-                Properties = c.Properties.ConvertAll(p => RewriteProperty(p, Rename)),
+                ProtocolNames = c.ProtocolNames.ConvertAll(RenameProtocol),
+                Methods = c.Methods.ConvertAll(m => RewriteMethod(m, Rename, RenameProtocol)),
+                Properties = c.Properties.ConvertAll(p => RewriteProperty(p, Rename, RenameProtocol)),
             }),
             Protocols = module.Protocols.ConvertAll(p => p with
             {
-                Name = Rename(p.Name),
-                RawObjCName = renames.ContainsKey(p.Name) ? p.Name : p.RawObjCName,
-                InheritedProtocolNames = p.InheritedProtocolNames.ConvertAll(Rename),
-                Methods = p.Methods.ConvertAll(m => RewriteMethod(m, Rename)),
-                Properties = p.Properties.ConvertAll(pr => RewriteProperty(pr, Rename)),
+                Name = RenameProtocol(p.Name),
+                RawObjCName = protocolRenames.ContainsKey(p.Name) ? p.Name : p.RawObjCName,
+                InheritedProtocolNames = p.InheritedProtocolNames.ConvertAll(RenameProtocol),
+                Methods = p.Methods.ConvertAll(m => RewriteMethod(m, Rename, RenameProtocol)),
+                Properties = p.Properties.ConvertAll(pr => RewriteProperty(pr, Rename, RenameProtocol)),
             }),
             Enums = module.Enums.ConvertAll(e => e with
             {
                 Name = Rename(e.Name),
                 RawObjCName = renames.ContainsKey(e.Name) ? e.Name : e.RawObjCName,
-                UnderlyingType = e.UnderlyingType == null ? null : RewriteTypeRef(e.UnderlyingType, Rename),
+                UnderlyingType = e.UnderlyingType == null ? null : RewriteTypeRef(e.UnderlyingType, Rename, RenameProtocol),
             }),
             Structs = module.Structs.ConvertAll(s => s with
             {
-                Fields = s.Fields.ConvertAll(f => f with { Type = RewriteTypeRef(f.Type, Rename) }),
+                Fields = s.Fields.ConvertAll(f => f with { Type = RewriteTypeRef(f.Type, Rename, RenameProtocol) }),
             }),
             Functions = module.Functions.ConvertAll(f => f with
             {
-                ReturnType = RewriteTypeRef(f.ReturnType, Rename),
-                Parameters = f.Parameters.ConvertAll(p => p with { Type = RewriteTypeRef(p.Type, Rename) }),
+                ReturnType = RewriteTypeRef(f.ReturnType, Rename, RenameProtocol),
+                Parameters = f.Parameters.ConvertAll(p => p with { Type = RewriteTypeRef(p.Type, Rename, RenameProtocol) }),
             }),
-            Constants = module.Constants.ConvertAll(c => c with { Type = RewriteTypeRef(c.Type, Rename) }),
+            Constants = module.Constants.ConvertAll(c => c with { Type = RewriteTypeRef(c.Type, Rename, RenameProtocol) }),
             Typedefs = module.Typedefs.ConvertAll(t => t with
             {
-                UnderlyingType = RewriteTypeRef(t.UnderlyingType, Rename),
+                UnderlyingType = RewriteTypeRef(t.UnderlyingType, Rename, RenameProtocol),
             }),
             ResolutionTypedefs = module.ResolutionTypedefs?.ConvertAll(t => t with
             {
-                UnderlyingType = RewriteTypeRef(t.UnderlyingType, Rename),
+                UnderlyingType = RewriteTypeRef(t.UnderlyingType, Rename, RenameProtocol),
             }),
             Categories = module.Categories.ConvertAll(cat => cat with
             {
                 ClassName = Rename(cat.ClassName),
-                ProtocolNames = cat.ProtocolNames.ConvertAll(Rename),
-                Methods = cat.Methods.ConvertAll(m => RewriteMethod(m, Rename)),
-                Properties = cat.Properties.ConvertAll(p => RewriteProperty(p, Rename)),
+                ProtocolNames = cat.ProtocolNames.ConvertAll(RenameProtocol),
+                Methods = cat.Methods.ConvertAll(m => RewriteMethod(m, Rename, RenameProtocol)),
+                Properties = cat.Properties.ConvertAll(p => RewriteProperty(p, Rename, RenameProtocol)),
             }),
         };
 
@@ -290,14 +298,14 @@ public static class ObjCSwiftImportNameRewriter
     static bool IsOccupied(Dictionary<string, int> occupied, string name, string kind)
         => ProjectedNames(name, kind).Any(occupied.ContainsKey);
 
-    static ObjCMethodDecl RewriteMethod(ObjCMethodDecl method, Func<string, string> rename) => method with
+    static ObjCMethodDecl RewriteMethod(ObjCMethodDecl method, Func<string, string> rename, Func<string, string> renameProtocol) => method with
     {
-        ReturnType = RewriteTypeRef(method.ReturnType, rename),
-        Parameters = method.Parameters.ConvertAll(p => p with { Type = RewriteTypeRef(p.Type, rename) }),
+        ReturnType = RewriteTypeRef(method.ReturnType, rename, renameProtocol),
+        Parameters = method.Parameters.ConvertAll(p => p with { Type = RewriteTypeRef(p.Type, rename, renameProtocol) }),
     };
 
-    static ObjCPropertyDecl RewriteProperty(ObjCPropertyDecl property, Func<string, string> rename) =>
-        property with { Type = RewriteTypeRef(property.Type, rename) };
+    static ObjCPropertyDecl RewriteProperty(ObjCPropertyDecl property, Func<string, string> rename, Func<string, string> renameProtocol) =>
+        property with { Type = RewriteTypeRef(property.Type, rename, renameProtocol) };
 
     /// <summary>
     /// Rewrites every type name reachable from <paramref name="typeRef"/> — the reference itself, its
@@ -305,13 +313,13 @@ public static class ObjCSwiftImportNameRewriter
     /// leaves a member typed by a name no longer declared (CS0246), which is why this walks the whole
     /// shape rather than only the top-level name.
     /// </summary>
-    static ObjCTypeRef RewriteTypeRef(ObjCTypeRef typeRef, Func<string, string> rename) => typeRef with
+    static ObjCTypeRef RewriteTypeRef(ObjCTypeRef typeRef, Func<string, string> rename, Func<string, string> renameProtocol) => typeRef with
     {
         Name = rename(typeRef.Name),
-        PointeeType = typeRef.PointeeType == null ? null : RewriteTypeRef(typeRef.PointeeType, rename),
-        BlockParams = typeRef.BlockParams.ConvertAll(p => RewriteTypeRef(p, rename)),
-        BlockReturnType = typeRef.BlockReturnType == null ? null : RewriteTypeRef(typeRef.BlockReturnType, rename),
-        GenericArgs = typeRef.GenericArgs.ConvertAll(g => RewriteTypeRef(g, rename)),
-        ProtocolQualifications = typeRef.ProtocolQualifications.ConvertAll(n => rename(n)),
+        PointeeType = typeRef.PointeeType == null ? null : RewriteTypeRef(typeRef.PointeeType, rename, renameProtocol),
+        BlockParams = typeRef.BlockParams.ConvertAll(p => RewriteTypeRef(p, rename, renameProtocol)),
+        BlockReturnType = typeRef.BlockReturnType == null ? null : RewriteTypeRef(typeRef.BlockReturnType, rename, renameProtocol),
+        GenericArgs = typeRef.GenericArgs.ConvertAll(g => RewriteTypeRef(g, rename, renameProtocol)),
+        ProtocolQualifications = typeRef.ProtocolQualifications.ConvertAll(n => renameProtocol(n)),
     };
 }

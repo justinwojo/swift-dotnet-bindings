@@ -570,8 +570,12 @@ public class TypeProjectionFactory
         // - bare Any: no proxy (uses Box/Unbox)
         // - ExistentialUnion: no proxy (uses try-cast)
         // - known protocols with interface: has proxy
+        // A protocol declared in Objective-C projects as the platform or companion interface, which
+        // has no generated proxy: the value crosses as its Handle.
+        string? objCNativeInterface = isObjCExistential ? handler.GetObjCNativeInterface(protocolList) : null;
         string? proxyClassName = null;
-        if (!handler.TryGetWellKnownProtocolType(protocolList, out _) &&
+        if (objCNativeInterface == null &&
+            !handler.TryGetWellKnownProtocolType(protocolList, out _) &&
             publicType != "object" &&
             publicType != "Swift.Runtime.ExistentialUnion")
         {
@@ -589,7 +593,8 @@ public class TypeProjectionFactory
 
         return new ExistentialProjection(containerType, publicType, proxyClassName, isBareAny, isClassBoundArity1, proxyIsSuppressed, isObjCExistential,
             handler.HasOpaqueContainerLayout(protocolList),
-            isAnyObject: ExistentialHandler.IsAnyObjectExistential(protocolList, context.TypeDatabase));
+            isAnyObject: ExistentialHandler.IsAnyObjectExistential(protocolList, context.TypeDatabase),
+            objCNativeInterface: objCNativeInterface);
     }
 
     /// <summary>

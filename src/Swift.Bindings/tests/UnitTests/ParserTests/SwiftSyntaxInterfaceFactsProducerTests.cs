@@ -1198,6 +1198,78 @@ public class SwiftSyntaxInterfaceFactsProducerTests(SwiftSyntaxInterfaceFactsPro
 
     #endregion
 
+    #region Class inheritance clauses
+
+    /// <summary>
+    /// The ABI descriptor omits a class's conformance to a protocol declared in Objective-C, so the
+    /// interface's inheritance clause is its only record. Module selectors render as dots, nested
+    /// classes key under their parent, and a conformance-only extension records under the extended
+    /// type with its module stripped.
+    /// </summary>
+    [SkippableFact]
+    public void ClassInheritedTypes_RecordsClassAndExtensionClauses()
+    {
+        var binaryPath = ResolveBinaryOrSkip(nameof(ClassInheritedTypes_RecordsClassAndExtensionClauses));
+        var path = WriteTempFile(
+            "import Foundation\n" +
+            "@objc public class Thing : ObjectiveC::NSObject, Foundation::NSCopying {\n" +
+            "  @objc public func copy(with zone: ObjectiveC.NSZone? = nil) -> Any\n" +
+            "  public class Inner : Foundation.NSObject {\n" +
+            "  }\n" +
+            "}\n" +
+            "extension Kit.Thing : Foundation.NSSecureCoding {}\n" +
+            "public struct Plain : Swift.Hashable {\n" +
+            "}\n");
+        try
+        {
+            var types = new SwiftSyntaxInterfaceFactsProducer(binaryPath).Produce(path, NullLogger.Instance)
+                .Facts.ClassInheritedTypes;
+            Assert.NotNull(types);
+            Assert.Equal(
+                new[] { "ObjectiveC.NSObject", "Foundation.NSCopying", "Foundation.NSSecureCoding" },
+                types!["Thing"]);
+            Assert.Equal(new[] { "Foundation.NSObject" }, types["Thing.Inner"]);
+            // Only classes (and extensions) record; a struct's clause is not this fact's business.
+            Assert.False(types.ContainsKey("Plain"));
+        }
+        finally { File.Delete(path); }
+    }
+
+    /// <summary>
+    /// An extension of another module's same-named type conforms that type, not the local one:
+    /// recording it under the stripped name would hand the local class an interface its native
+    /// class never adopted.
+    /// </summary>
+    [SkippableFact]
+    public void ClassInheritedTypes_IgnoresAnotherModulesExtension()
+    {
+        var binaryPath = ResolveBinaryOrSkip(nameof(ClassInheritedTypes_IgnoresAnotherModulesExtension));
+        var path = WriteTempFile(
+            "// swift-interface-format-version: 1.0\n" +
+            "// swift-module-flags: -target arm64-apple-ios15.0 -module-name Kit\n" +
+            "import Foundation\n" +
+            "import Dep\n" +
+            "@objc public class Widget : ObjectiveC.NSObject {\n" +
+            "}\n" +
+            "extension Dep.Widget : Foundation.NSCopying {}\n" +
+            "extension Dep.Widget {\n" +
+            "  @objc public class Inner : ObjectiveC.NSObject, Foundation.NSCoding {\n" +
+            "  }\n" +
+            "}\n" +
+            "extension Kit.Widget : Foundation.NSSecureCoding {}\n");
+        try
+        {
+            var types = new SwiftSyntaxInterfaceFactsProducer(binaryPath).Produce(path, NullLogger.Instance)
+                .Facts.ClassInheritedTypes;
+            Assert.NotNull(types);
+            Assert.Equal(new[] { "ObjectiveC.NSObject", "Foundation.NSSecureCoding" }, types!["Widget"]);
+            Assert.False(types.ContainsKey("Widget.Inner"));
+        }
+        finally { File.Delete(path); }
+    }
+
+    #endregion
+
     #region Enum raw values — integer-literal extraction
 
     /// <summary>

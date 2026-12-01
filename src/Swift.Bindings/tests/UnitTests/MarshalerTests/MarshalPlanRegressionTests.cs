@@ -577,15 +577,18 @@ public class MarshalPlanRegressionTests
     [Fact]
     public void ObjCExistential_ReturnPlan_AdoptsPayload0()
     {
-        // Forward path (D2 core): a Swift-returned @objc existential is a +1-owned object pointer
-        // adopted into the proxy via Payload0 (ownsContainer: true). Independent of the
-        // reverse-direction parameter guard.
+        // Forward path (D2 core): a Swift-returned @objc existential is a +1-owned object pointer.
+        // The object's existing managed peer is looked up first (consuming the +1), so an object C#
+        // created comes back as itself; only an unseen object is adopted into a new proxy via
+        // Payload0 (ownsContainer: true). Independent of the reverse-direction parameter guard.
         var proj = new ExistentialProjection(
             "Swift.Runtime.ExistentialContainer1", "IObjCShape", "ObjCShapeProxy", isObjCExistential: true);
         var plan = proj.GetReturnPlan("result", ReturnStrategy.Direct);
 
-        Assert.Equal(
-            "new ObjCShapeProxy(new Swift.Runtime.ExistentialContainer1 { Payload0 = result }, ownsContainer: true)",
+        Assert.StartsWith("global::Swift.Runtime.InteropServices.SwiftMarshal.ObjCPeerFromPayload<IObjCShape>(result,",
+            plan.PInvokeExpression);
+        Assert.Contains(
+            "new ObjCShapeProxy(new global::Swift.Runtime.ExistentialContainer1 { Payload0 = __p }, ownsContainer: true)",
             plan.PInvokeExpression);
     }
 
@@ -650,19 +653,25 @@ public class MarshalPlanRegressionTests
     }
 
     [Fact]
-    public void ObjCExistential_ReceiverParamElement_BorrowsNonOwning()
+    public void ObjCExistential_ReceiverParamElement_RetainsWhatItWraps()
     {
         // Reverse-dispatch RECEIVE (Swift → C#): a scalar @objc receiver parameter/setter value is a
-        // bare object pointer at +0 (Swift keeps ownership). It wraps into the proxy's class-bound
-        // container ctor with ownsContainer:false so the borrow is NOT adopted — adopting would run an
-        // unknown-object release on storage Swift still owns (over-release / UAF). This is the +0
-        // inverse of the +1-owned forward return (ObjCExistential_ReturnPlan_AdoptsPayload0).
+        // bare object pointer at +0 (Swift keeps ownership). The object's existing managed peer comes
+        // first, so a callback receives the very object C# handed to Swift. An object C# has never
+        // seen gets a proxy that takes its own +1 and owns it: C# may keep the argument after Swift
+        // has released the object, and a proxy over the bare +0 pointer would then dangle. The
+        // proxy's release balances exactly the retain it took (adopting the +0 alone over-releases).
         var proj = new ExistentialProjection(
             "Swift.Runtime.ExistentialContainer1", "IObjCShape", "ObjCShapeProxy", isObjCExistential: true);
+        var conversion = proj.GetReturnElementConversion("shape");
 
-        Assert.Equal(
-            "(IObjCShape)new ObjCShapeProxy(new Swift.Runtime.ExistentialContainer1 { Payload0 = shape }, ownsContainer: false)",
-            proj.GetReturnElementConversion("shape"));
+        Assert.StartsWith(
+            "(IObjCShape)global::Swift.Runtime.InteropServices.SwiftMarshal.ObjCPeerFromBorrowedPayload<IObjCShape>(shape,",
+            conversion);
+        Assert.Contains(
+            "new ObjCShapeProxy(new global::Swift.Runtime.ExistentialContainer1 { Payload0 = global::Swift.Runtime.Arc.UnknownObjectRetain(__p) }, ownsContainer: true)",
+            conversion);
+        Assert.DoesNotContain("ownsContainer: false", conversion);
     }
 
     [Fact]
@@ -683,16 +692,18 @@ public class MarshalPlanRegressionTests
     [Fact]
     public void ObjCExistential_OwnedGetterReturnElement_MintsOwnedClassCarrier()
     {
-        // Reverse-dispatch PRODUCE (C# → Swift): a receiver getter returns `any P` at +1-owned. The
-        // owned class carrier mints the +1 (Arc.UnknownObjectRetain) and hands Swift the bare word0
-        // (ClassRef) — an @objc existential's wire form is a single isa pointer, no witness word. The
-        // wrap fallback builds a proxy from a plain C# conformer when the value isn't Swift-vended.
+        // Reverse-dispatch PRODUCE (C# → Swift): a receiver getter returns `any P` at +1-owned, and an
+        // @objc existential's wire form is a single object pointer, no witness word. A Swift object
+        // (a bound class instance or a proxy) is its own existential: Swift gets a +1 on its live
+        // pointer. Anything else goes through the owned class carrier, which mints the +1 and hands
+        // Swift the bare word0 (ClassRef); its wrap fallback builds a proxy from a plain C# conformer.
         var proj = new ExistentialProjection(
             "Swift.Runtime.ExistentialContainer1", "IObjCShape", "ObjCShapeProxy", isObjCExistential: true);
+        var conversion = proj.GetOwnedParameterElementConversion("shape");
 
-        Assert.Equal(
-            "Swift.Runtime.ExistentialContainerFactory.CreateOwnedClassCarrier<IObjCShape>(shape, static __v => new ObjCShapeProxy(__v)).ClassRef",
-            proj.GetOwnedParameterElementConversion("shape"));
+        Assert.Equal(ExistentialHandler.ObjCSwiftOwnedHandOff("shape", "IObjCShape", "ObjCShapeProxy"), conversion);
+        Assert.Contains(
+            "CreateOwnedClassCarrier<IObjCShape>(__value, static __v => new ObjCShapeProxy(__v)).ClassRef", conversion);
     }
 
     [Fact]
@@ -705,9 +716,9 @@ public class MarshalPlanRegressionTests
             "Swift.Runtime.ExistentialContainer1", "IObjCContent", "ObjCContentProxy",
             proxyIsSuppressed: true, isObjCExistential: true);
 
-        Assert.Equal(
-            "Swift.Runtime.ExistentialContainerFactory.CreateOwnedClassCarrier<IObjCContent>(content).ClassRef",
-            proj.GetOwnedParameterElementConversion("content"));
+        var conversion = proj.GetOwnedParameterElementConversion("content");
+        Assert.Contains("CreateOwnedClassCarrier<IObjCContent>(__value).ClassRef", conversion);
+        Assert.DoesNotContain("ObjCContentProxy", conversion);
     }
 
     #endregion

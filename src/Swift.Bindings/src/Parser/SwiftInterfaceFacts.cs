@@ -134,6 +134,13 @@ namespace BindingsGeneration
         /// consumed by the <c>swift-types.json</c> ownership manifest (Finding 23).</summary>
         public required Dictionary<string, string> ObjCRuntimeNames { get; init; }
 
+        /// <summary>Inheritance-clause entries of each class declaration and extension, keyed by
+        /// qualified type path (module stripped, e.g. <c>"Outer.Inner"</c>), each entry spelled as
+        /// a dotted name (<c>"Foundation.NSCopying"</c>). The ABI descriptor a compiled framework
+        /// ships omits conformances to protocols declared in Objective-C, so this is the only
+        /// record of them; <c>SwiftABIParser.ApplyObjCProtocolConformances</c> reads it.</summary>
+        public required Dictionary<string, List<string>> ClassInheritedTypes { get; init; }
+
         /// <summary>Subscript external labels. Key: "TypeName.subscript(label1:label2:)"
         /// (e.g., "AES.subscript(bitAt:)"). Value: list of external labels (e.g.,
         /// <c>["bitAt"]</c>).</summary>
@@ -385,6 +392,7 @@ namespace BindingsGeneration
             ConstLiteralParameters = new Dictionary<string, List<bool>>(),
             ClosureParameterAttributes = new Dictionary<string, List<List<string>>>(),
             ObjCRuntimeNames = new Dictionary<string, string>(),
+            ClassInheritedTypes = new Dictionary<string, List<string>>(),
             SubscriptLabels = new Dictionary<string, List<string>>(),
             VariadicMembers = new HashSet<string>(),
             AsyncAccessorMembers = new HashSet<string>(),

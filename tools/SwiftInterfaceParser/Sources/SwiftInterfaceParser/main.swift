@@ -99,6 +99,10 @@ if let privatePath = privateInputPath,
 // Explicit `@objc(CustomName)` type renames — read from the public interface.
 let objcRuntimeNames = ObjCRuntimeNamesWalker.parse(filePath: path, source: source)
 
+// Inheritance clauses of classes and extensions — the only record of a conformance to a protocol
+// declared in Objective-C, which the ABI descriptor omits.
+let classInheritedTypes = ClassInheritanceWalker.parse(filePath: path, source: source)
+
 // Derive protocolExtensionMethods from candidates + protocolNames using the
 // first-dot-stripped lookup: strip the leading module component from the extension's
 // qualified type name, then match against the protocol-names set.
@@ -184,6 +188,8 @@ let output = ParserOutput(
         "SpiOnlyConformances",
         // Explicit @objc(CustomName) type renames.
         "ObjCRuntimeNames",
+        // Inheritance clauses of classes and extensions.
+        "ClassInheritedTypes",
         // Protocol-level facts.
         "ConventionCProtocols",
         "ConventionCProtocolPositions",
@@ -221,6 +227,7 @@ let output = ParserOutput(
         asyncAccessorMembers: asyncAccessorMembers,
         spiOnlyConformances: spiOnlyConformances,
         objcRuntimeNames: objcRuntimeNames,
+        classInheritedTypes: classInheritedTypes,
         conventionCProtocols: protocolFacts.conventionCProtocols,
         conventionCProtocolPositions: protocolFacts.conventionCProtocolPositions,
         hiddenRequirementProtocols: protocolFacts.hiddenRequirementProtocols,

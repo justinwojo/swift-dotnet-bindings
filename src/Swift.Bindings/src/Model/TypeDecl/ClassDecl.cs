@@ -15,6 +15,14 @@ namespace BindingsGeneration
         public required List<TypeConformance> Conformances { get; set; }
 
         /// <summary>
+        /// Conformances to protocols declared in Objective-C, which <see cref="Conformances"/> does
+        /// not carry (they have no Swift conformance descriptor). Entries read from a
+        /// swiftinterface inheritance clause are candidates: emission keeps only those that
+        /// resolve to an Objective-C protocol interface.
+        /// </summary>
+        public List<ObjCProtocolConformance> ObjCProtocolConformances { get; set; } = new();
+
+        /// <summary>
         /// Whether this class declaration represents a Swift actor type.
         /// Actors are detected by their conformance to the Swift Actor protocol (s:ScA).
         /// </summary>

@@ -942,7 +942,16 @@ namespace BindingsGeneration
                 // compositions (EC2+) use the direct cast.
                 bool owningCandidate = IsOwningExistentialCandidate(protocolList);
                 bool zeroWitness = ExistentialHandler.IsZeroWitnessExistential(protocolList, _env.TypeDatabase);
-                if (owningCandidate && ExistentialHandler.IsAnyObjectExistential(protocolList, _env.TypeDatabase))
+                var objcNativeInterface = owningCandidate ? _env.ExistentialHandler.GetObjCNativeInterface(protocolList) : null;
+                if (objcNativeInterface != null)
+                {
+                    // A protocol declared in Objective-C: Swift loads the existential from the
+                    // buffer's first word, which is the value's own object pointer, borrowed for the
+                    // call (owns stays false, so the buffer is only freed). The value is the keep-alive.
+                    csWriter.WriteLine($"var {csName}Container = new Swift.Runtime.ExistentialContainer1 {{ Payload0 = {ExistentialHandler.ObjCNativeArgumentHandle(csName, csName)} }};");
+                    csWriter.WriteLine($"{csName}KeepAlive = {csName};");
+                }
+                else if (owningCandidate && ExistentialHandler.IsAnyObjectExistential(protocolList, _env.TypeDatabase))
                 {
                     // AnyObject: the cell Swift reads is the class reference in the first word, which
                     // the factory resolves from the C# value and borrows (owns stays false, so the
@@ -998,7 +1007,32 @@ namespace BindingsGeneration
                     var createExpr = proxyClassName != null
                         ? $"Swift.Runtime.ExistentialContainerFactory.{factoryMethod}<{publicType}>({csName}, static __v => new {proxyClassName}(__v{proxyOwnershipArg}), out {csName}Owns, out {csName}KeepAlive)"
                         : $"Swift.Runtime.ExistentialContainerFactory.GetOrCreate<{publicType}>({csName}, out {csName}Owns, out {csName}KeepAlive)";
-                    csWriter.WriteLine($"var {csName}Container = {createExpr};");
+                    if (ExistentialHandler.IsObjCProtocolExistentialSpec(arg.SwiftTypeSpec, _env.TypeDatabase))
+                    {
+                        // A Swift-declared @objc protocol: Swift loads the existential from the
+                        // buffer's first word, one object pointer with no witness table. A Swift object
+                        // (a generated class, or a proxy over a Swift-vended conformer) lends its own
+                        // pointer, borrowed for the call, as the optional lane's
+                        // GetObjCAutoWrapBufferStatements does; boxing it would look up a Swift
+                        // conformance descriptor an @objc protocol does not export, and throw. Only a
+                        // plain managed implementation goes through the factory, which wraps it in
+                        // the protocol's proxy.
+                        var swiftObj = $"{csName}SwiftObj";
+                        csWriter.WriteLine($"Swift.Runtime.ExistentialContainer1 {csName}Container;");
+                        csWriter.WriteLine($"if ({csName} is Swift.Runtime.ISwiftObject {swiftObj})");
+                        csWriter.WriteLine("{");
+                        csWriter.WriteLine($"    {csName}Container = new Swift.Runtime.ExistentialContainer1 {{ Payload0 = global::Swift.Runtime.SwiftHandleGuard.GetLiveHandle({swiftObj}) }};");
+                        csWriter.WriteLine($"    {csName}KeepAlive = {swiftObj};");
+                        csWriter.WriteLine("}");
+                        csWriter.WriteLine("else");
+                        csWriter.WriteLine("{");
+                        csWriter.WriteLine($"    {csName}Container = {createExpr};");
+                        csWriter.WriteLine("}");
+                    }
+                    else
+                    {
+                        csWriter.WriteLine($"var {csName}Container = {createExpr};");
+                    }
                 }
                 else if (zeroWitness)
                 {

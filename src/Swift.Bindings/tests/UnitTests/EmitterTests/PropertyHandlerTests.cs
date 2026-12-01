@@ -52,7 +52,10 @@ public class PropertyHandlerTests
         Assert.Contains("var result = PInvoke_renderer_Get", csOutput);
         // The bare object pointer must be WRAPPED in the single-payload container (adopting the
         // getter's +1), not dereferenced as a container address.
-        Assert.Contains("new Swift.Runtime.ExistentialContainer1 { Payload0 = result }", csOutput);
+        // The existing peer is looked up first; the proxy fallback receives the pointer as `__p`.
+        Assert.Contains("SwiftMarshal.ObjCPeerFromPayload<", csOutput);
+        Assert.Contains("(result,", csOutput);
+        Assert.Contains("new global::Swift.Runtime.ExistentialContainer1 { Payload0 = __p }", csOutput);
         Assert.Contains("ownsContainer: true", csOutput);
         // It must NOT MarshalFromSwift-read `result` as if it addressed an ExistentialContainer1...
         Assert.DoesNotContain("MarshalFromSwift<Swift.Runtime.ExistentialContainer1>(result)", csOutput);

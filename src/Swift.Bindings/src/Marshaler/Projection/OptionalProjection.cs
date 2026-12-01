@@ -231,7 +231,10 @@ public class OptionalProjection : ITypeProjection, IResolvedReturnLocalProjectio
                 SetupStatements = new List<MarshalStatement>
                 {
                     new MarshalStatement.Line(
-                        $"IntPtr {paramName}Buffer = {paramName} is {{ }} {paramName}Val ? {objcInner.GetObjCParameterExpression($"{paramName}Val")} : IntPtr.Zero;")
+                        objcInner.IsObjCNativeProtocol
+                            // Declared in Objective-C: the value's live Handle, or zero for null.
+                            ? $"IntPtr {paramName}Buffer = {ExistentialHandler.ObjCNativeOptionalArgumentHandle(paramName)};"
+                            : $"IntPtr {paramName}Buffer = {paramName} is {{ }} {paramName}Val ? {objcInner.GetObjCParameterExpression($"{paramName}Val")} : IntPtr.Zero;")
                 },
                 PInvokeExpression = $"{paramName}Buffer"
             };

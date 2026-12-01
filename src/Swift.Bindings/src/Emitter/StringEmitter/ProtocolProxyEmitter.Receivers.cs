@@ -2249,7 +2249,8 @@ public partial class ProtocolProxyEmitter
     /// setter or a method parameter) as one optional ObjC pointer word (nil = 0x0): an Optional ObjC
     /// class (<see cref="ObjCBridgedProjection"/>), whose Optional is nil-pointer-optimized to the
     /// class's single word, and an Optional ObjC-bridgeable value (URL?, NS_TYPED_ENUM newtypes), whose
-    /// thunk borrows the bridged NSObject and passes its pointer. The receiver reads the borrowed slot
+    /// thunk borrows the bridged NSObject and passes its pointer, and an Optional <c>@objc</c> protocol
+    /// existential, whose value is the object pointer itself. The receiver reads the borrowed slot
     /// as a bare <c>IntPtr</c> and bridges the live object at +0 (<c>GetNSObject</c> consumes no retain,
     /// matching the borrow). The default Optional carrier, <c>SwiftOptional&lt;IntPtr&gt;</c>, is
     /// <c>Optional&lt;Int&gt;</c>: a word plus a tag byte, so copying it reads past a class slot and
@@ -2281,6 +2282,14 @@ public partial class ProtocolProxyEmitter
         {
             marshalExpr = $"MarshalFromSwift<IntPtr>({slotExpr})";
             convExpr = $"({varName} == global::System.IntPtr.Zero ? null : {optionalContainer})";
+            return true;
+        }
+        // An optional `@objc` protocol existential (Swift-declared or declared in Objective-C) is one
+        // nullable object pointer, borrowed for the call.
+        if (projection is OptionalProjection { InnerProjection: ExistentialProjection { IsObjCExistential: true } objcExistential })
+        {
+            marshalExpr = $"MarshalFromSwift<IntPtr>({slotExpr})";
+            convExpr = $"({varName} == global::System.IntPtr.Zero ? null : {objcExistential.GetReturnElementConversion(varName)})";
             return true;
         }
         string? bridge = projection switch

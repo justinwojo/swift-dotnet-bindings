@@ -48,6 +48,14 @@ public static class ObjCBridgeRecordRekeyer
         var result = new List<TypeRecord>(records.Count);
         foreach (var record in records)
         {
+            // The rename map is harvested from class, enum and typedef USRs only. A protocol that
+            // shares its raw spelling with a renamed class must not follow the class's rename.
+            if (record.Kind == TypeRecordKind.Protocol)
+            {
+                result.Add(record);
+                continue;
+            }
+
             var rawObjCName = record.SwiftTypeName.Name;
             var swiftName = objcImportedTypeNames.TryGetValue(rawObjCName, out var mapped)
                 ? mapped

@@ -24,6 +24,7 @@ public class ExistentialProjection : ITypeProjection
     private readonly bool _isObjCExistential;
     private readonly bool _hasOpaqueContainerLayout;
     private readonly bool _isAnyObject;
+    private readonly string? _objCNativeInterface;
 
     /// <summary>
     /// Creates an existential projection.
@@ -70,8 +71,15 @@ public class ExistentialProjection : ITypeProjection
     /// never the opaque container. Collections, optionals and closures holding <c>AnyObject</c> are
     /// skipped before projection, so their element arms do not answer for it.
     /// </param>
-    public ExistentialProjection(string containerType, string publicType, string? proxyClassName, bool isBareAny = false, bool isClassBoundArity1 = false, bool proxyIsSuppressed = false, bool isObjCExistential = false, bool hasOpaqueContainerLayout = false, bool isAnyObject = false)
+    /// <param name="objCNativeInterface">
+    /// For an <paramref name="isObjCExistential"/> existential of a protocol declared in Objective-C,
+    /// the C# interface over <c>INativeObject</c> that projects it (<c>global::Foundation.INSCopying</c>);
+    /// null otherwise. Such a value has no proxy: it crosses as its <c>Handle</c> and comes back
+    /// through the Objective-C runtime's peer lookup.
+    /// </param>
+    public ExistentialProjection(string containerType, string publicType, string? proxyClassName, bool isBareAny = false, bool isClassBoundArity1 = false, bool proxyIsSuppressed = false, bool isObjCExistential = false, bool hasOpaqueContainerLayout = false, bool isAnyObject = false, string? objCNativeInterface = null)
     {
+        _objCNativeInterface = isObjCExistential ? objCNativeInterface : null;
         _isAnyObject = isAnyObject;
         _hasOpaqueContainerLayout = hasOpaqueContainerLayout;
         _containerType = containerType;
@@ -93,6 +101,12 @@ public class ExistentialProjection : ITypeProjection
     /// <see cref="OptionalProjection"/> to route <c>(any P)?</c> through the nullable-pointer ABI.
     /// </summary>
     public bool IsObjCExistential => _isObjCExistential;
+
+    /// <summary>
+    /// True for an existential of a protocol declared in Objective-C: an <see cref="IsObjCExistential"/>
+    /// value exposed as the platform or companion interface, with no proxy.
+    /// </summary>
+    public bool IsObjCNativeProtocol => _objCNativeInterface != null;
 
     /// <summary>
     /// True for <c>AnyObject</c>: the value is one class reference, read and written through the
@@ -180,6 +194,9 @@ public class ExistentialProjection : ITypeProjection
     /// has more than one <c>@objc</c> existential parameter.
     /// </summary>
     internal string GetObjCParameterExpression(string paramName) =>
+        _objCNativeInterface != null
+            ? ExistentialHandler.ObjCNativeArgumentHandle(paramName, paramName)
+            :
         $"(({paramName} as Swift.Runtime.ISwiftObject) ?? throw new global::System.NotSupportedException(" +
         $"\"Cannot marshal a C# implementation of {_publicType} to Swift: an @objc protocol existential is a bare ObjC object pointer, so only a value vended by the Swift library round-trips. The reverse direction (a managed type conforming to an @objc protocol) is not supported.\"" +
         $")).SwiftHandle";
@@ -271,7 +288,7 @@ public class ExistentialProjection : ITypeProjection
         if (_proxyClassName != null && _proxyIsSuppressed)
             throw new SuppressedProxyReferenceException(_proxyClassName);
 
-        return $"new {_proxyClassName}(new Swift.Runtime.ExistentialContainer1 {{ Payload0 = {ptrExpr} }}, ownsContainer: true)";
+        return ExistentialHandler.ObjCExistentialFromPointer(_publicType, _proxyClassName, _objCNativeInterface, ptrExpr, owned: true);
     }
 
     // Class-bound existentials are read out of Swift arrays at a 16-byte [classRef][witnessTable]
@@ -461,16 +478,17 @@ public class ExistentialProjection : ITypeProjection
                 ? ExistentialHandler.AnyObjectOwnedHandOff(elementVar)
             // An @objc existential produced to Swift is a single +1-owned bare object pointer, NOT a
             // 40-byte EC1 — so gate this BEFORE the EC1 arm (an @objc projection still carries
-            // _containerType == ExistentialContainer1). Mint the owned class carrier and hand Swift its
-            // bare word0 (ClassRef): CreateOwnedClassCarrier's Arc.UnknownObjectRetain balances the
-            // __owned return whether word0 is an ObjC or native Swift class, and the receiver wraps this
-            // in the SwiftOptional<IntPtr>/IntPtr carrier that takes the bare pointer. This is the
-            // Swift-return (owned) inverse of GetObjCReturnExpression's Payload0 read.
+            // _containerType == ExistentialContainer1). A Swift object hands Swift a +1 on its own
+            // pointer; any other value mints the owned class carrier and hands Swift its bare word0
+            // (ClassRef). Either retain balances the __owned return whether the object is an ObjC or
+            // native Swift class. This is the Swift-return (owned) inverse of GetObjCReturnExpression's
+            // Payload0 read.
+            // Protocol declared in Objective-C: Swift consumes one +1 of the value's own object.
+            : _objCNativeInterface != null
+                ? ExistentialHandler.ObjCNativeOwnedHandOff(elementVar, elementVar)
             : _isObjCExistential && _proxyClassName != null
-                ? _proxyIsSuppressed
-                    // CONSUME: suppressed proxy → no wrap fallback (see GetParameterPlan).
-                    ? $"Swift.Runtime.ExistentialContainerFactory.CreateOwnedClassCarrier<{_publicType}>({elementVar}).ClassRef"
-                    : $"Swift.Runtime.ExistentialContainerFactory.CreateOwnedClassCarrier<{_publicType}>({elementVar}, static __v => new {_proxyClassName}(__v)).ClassRef"
+                // CONSUME: suppressed proxy → no wrap fallback (see GetParameterPlan).
+                ? ExistentialHandler.ObjCSwiftOwnedHandOff(elementVar, _publicType, _proxyIsSuppressed ? null : _proxyClassName)
                 : _proxyClassName != null && _containerType == "Swift.Runtime.ExistentialContainer1"
                     ? _proxyIsSuppressed
                         // CONSUME: suppressed proxy → no wrap fallback (see GetParameterPlan).
@@ -577,8 +595,10 @@ public class ExistentialProjection : ITypeProjection
         // A SUPPRESSED @objc proxy has no emitted class to construct, so it must NOT be gated ahead of
         // the suppressed-proxy throw below — it falls through to that fail-closed skip exactly like the
         // non-@objc suppressed path (constructing new {Proxy}(…) would dangle on a type that was elided).
-        if (_isObjCExistential && _proxyClassName != null && !_proxyIsSuppressed)
-            return $"({_publicType})new {_proxyClassName}(new Swift.Runtime.ExistentialContainer1 {{ Payload0 = {elementVar} }}, ownsContainer: false)";
+        // The object's existing managed peer comes first (ObjCExistentialFromPointer), so a callback
+        // argument is the very object C# handed to Swift.
+        if (_isObjCExistential && (_objCNativeInterface != null || (_proxyClassName != null && !_proxyIsSuppressed)))
+            return $"({_publicType}){ExistentialHandler.ObjCExistentialFromPointer(_publicType, _proxyClassName, _objCNativeInterface, elementVar, owned: false)}";
         // PRODUCE: a suppressed proxy cannot back a `new {Proxy}(…)` element construction (see GetReturnPlan).
         if (_proxyClassName != null && _proxyIsSuppressed)
             throw new SuppressedProxyReferenceException(_proxyClassName);
@@ -631,6 +651,9 @@ public class ExistentialProjection : ITypeProjection
         // destroys its buffer itself, reads with the borrowing form instead (AdoptsOwnedReturn).
         if (_isBareAny)
             return $"global::Swift.Runtime.ExistentialContainer0.UnboxOwned({elementVar})";
+        // A protocol declared in Objective-C has no proxy: the runtime's lookup adopts the +1.
+        if (_objCNativeInterface != null)
+            return $"({_publicType}){ExistentialHandler.ObjCExistentialFromPointer(_publicType, null, _objCNativeInterface, elementVar, owned: true)}";
         if (_proxyClassName != null)
             return $"({_publicType})new {_proxyClassName}({elementVar}{OwnsContainerArg})";
         // No proxy class: the carrier adopts the +1, matching AdoptsOwnedReturn (the caller then

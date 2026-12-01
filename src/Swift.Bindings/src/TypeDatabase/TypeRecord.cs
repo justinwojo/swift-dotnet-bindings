@@ -136,6 +136,13 @@ public enum TypeRecordFlags
     // so a class-bound marker existential is one reference, like AnyObject. Published so a
     // consumer of another module's binding sizes that existential without its declaration.
     MarkerProtocol = 1 << 21,
+    // This flag marks a protocol declared in Objective-C (the ObjC half of a mixed framework), set
+    // alongside ObjCProtocol. Its existential is one object pointer like any @objc protocol's, but
+    // its C# projection is the companion binding's `I{Name}` interface over INativeObject (the
+    // record's CSharpTypeName), not a generated Swift-protocol interface with a proxy: there is no
+    // Swift declaration to emit a proxy or EveryProtocol conformance from. A value crosses as the
+    // object's Handle and comes back through the ObjC runtime's peer lookup.
+    ObjCNativeProtocol = 1 << 22,
 }
 
 /// <summary>

@@ -127,13 +127,18 @@ internal partial class InterfaceFactsJsonContext : JsonSerializerContext
 ///   <c>@usableFromInline</c> members, whose ABI <c>UsableFromInline</c> attribute already marks
 ///   them internal. A v13 host keys the innermost name, where a v14 consumer no longer looks, and
 ///   every member of a nested type would be withdrawn as module-internal.</item>
+/// <item><b>v15</b> — <c>classInheritedTypes</c> added: the inheritance clause of every class and
+///   extension, the only record of a class's conformance to a protocol declared in Objective-C
+///   (the ABI descriptor omits it). Bumped despite being additive, as v4 was: a v14 host emits no
+///   such key and declares no coverage, so every such conformance would drop out of the binding
+///   silently.</item>
 /// </list>
 /// </summary>
 internal sealed class InterfaceFactsJson
 {
     /// <summary>Bump in lockstep with <c>kSchemaVersion</c> in
     /// <c>tools/SwiftInterfaceParser/Sources/SwiftInterfaceParser/Output.swift</c>.</summary>
-    public const int ExpectedSchemaVersion = 14;
+    public const int ExpectedSchemaVersion = 15;
 
     [JsonPropertyName("schemaVersion")]
     public int SchemaVersion { get; set; }
@@ -251,6 +256,12 @@ internal sealed class InterfaceFactsJsonPayload
     // move together).
     [JsonPropertyName("objcRuntimeNames")]
     public Dictionary<string, string>? ObjCRuntimeNames { get; set; }
+
+    // Qualified-type-path → inheritance-clause entries of a class or extension. Additive field,
+    // populated by the SwiftSyntax host (ClassInheritanceWalker). No schema bump (both ends move
+    // together).
+    [JsonPropertyName("classInheritedTypes")]
+    public Dictionary<string, List<string>>? ClassInheritedTypes { get; set; }
 
     [JsonPropertyName("subscriptLabels")]
     public Dictionary<string, List<string>>? SubscriptLabels { get; set; }

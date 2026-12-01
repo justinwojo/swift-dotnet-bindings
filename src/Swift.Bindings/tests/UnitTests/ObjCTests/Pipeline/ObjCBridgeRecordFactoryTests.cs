@@ -365,6 +365,121 @@ public class ObjCBridgeRecordFactoryTests
         Assert.Empty(ObjCBridgeRecordFactory.CreateRecords(module, Module, Namespace, Logger));
     }
 
+    // --- Protocol records ---
+
+    [Fact]
+    public void ProtocolRecord_NamesCompanionInterface_AndIsObjCNative()
+    {
+        // An existential of a protocol declared in the ObjC half crosses as one object pointer; the
+        // record names the companion's consumer interface so the Swift member projects it.
+        var module = ObjCModuleBuilder.Create(Module)
+            .WithProtocol("KitRequesting")
+            .Build();
+
+        var record = Assert.Single(ObjCBridgeRecordFactory.CreateRecords(module, Module, Namespace, Logger));
+
+        Assert.Equal(TypeRecordKind.Protocol, record.Kind);
+        Assert.Equal($"{Module}.KitRequesting", record.SwiftTypeName.ModuleQualifiedName);
+        Assert.Equal($"{Namespace}.IKitRequesting", record.CSharpTypeName.FullyQualifiedName);
+        Assert.True(record.Flags.HasFlag(TypeRecordFlags.ObjCProtocol));
+        Assert.True(record.Flags.HasFlag(TypeRecordFlags.ObjCNativeProtocol));
+    }
+
+    [Fact]
+    public void ProtocolRecord_FollowsClassProtocolClashRename()
+    {
+        // A protocol sharing its name with a class is emitted as I{Name}Protocol by the companion;
+        // the record must name that interface or the Swift member references a type never declared.
+        var module = ObjCModuleBuilder.Create(Module)
+            .WithClass("KitSession")
+            .WithProtocol("KitSession")
+            .Build();
+
+        var records = ObjCBridgeRecordFactory.CreateRecords(module, Module, Namespace, Logger);
+
+        var protocol = Assert.Single(records, r => r.Kind == TypeRecordKind.Protocol);
+        Assert.Equal($"{Namespace}.IKitSessionProtocol", protocol.CSharpTypeName.FullyQualifiedName);
+        // Swift imports the protocol as `KitSessionProtocol`, so that is its key. Sharing the class's
+        // key let the class record win registration and erased the protocol.
+        Assert.Equal($"{Module}.KitSessionProtocol", protocol.SwiftTypeName.ModuleQualifiedName);
+        var cls = Assert.Single(records, r => r.Kind == TypeRecordKind.Class);
+        Assert.Equal($"{Module}.KitSession", cls.SwiftTypeName.ModuleQualifiedName);
+    }
+
+    [Fact]
+    public void ProtocolRecord_AppliesAcronymConvention()
+    {
+        var module = ObjCModuleBuilder.Create(Module)
+            .WithProtocol("NSURLKitDelegate")
+            .Build();
+
+        var record = Assert.Single(ObjCBridgeRecordFactory.CreateRecords(module, Module, Namespace, Logger));
+        Assert.Equal($"{Namespace}.I{ObjCTypeMapper.MapProtocolName("NSURLKitDelegate")}", record.CSharpTypeName.FullyQualifiedName);
+    }
+
+    [Fact]
+    public void ProtocolRecord_ResolvesExistentialToCompanionInterface()
+    {
+        var module = ObjCModuleBuilder.Create(Module)
+            .WithProtocol("KitRequesting")
+            .Build();
+        var db = new StubTypeDatabase(ObjCBridgeRecordFactory.CreateRecords(module, Module, Namespace, Logger));
+        var existential = new ProtocolListTypeSpec(new[]
+        {
+            new NamedTypeSpec($"{Module}.KitRequesting") { Usr = "c:objc(pl)KitRequesting" },
+        });
+
+        Assert.Equal($"global::{Namespace}.IKitRequesting", ExistentialHandler.GetObjCNativeInterfaceForSpec(existential, db));
+        Assert.False(ExistentialHandler.HasUnsupportedObjCProtocolExistentialPosition(existential, db));
+    }
+
+    [Fact]
+    public void ProtocolRecord_ExplicitSwiftNameOfAClashingProtocol_ResolvesToCompanionInterface()
+    {
+        // The protocol shares its Objective-C name with a class and carries NS_SWIFT_NAME, so Swift
+        // names it `SessionObserver` while the record (built without the explicit name) is keyed
+        // `KitSessionProtocol`. The Clang USR still carries the raw spelling to find it by.
+        var module = ObjCModuleBuilder.Create(Module)
+            .WithClass("KitSession")
+            .WithProtocol("KitSession")
+            .Build();
+        var db = new StubTypeDatabase(ObjCBridgeRecordFactory.CreateRecords(module, Module, Namespace, Logger));
+        var existential = new ProtocolListTypeSpec(new[]
+        {
+            new NamedTypeSpec($"{Module}.SessionObserver") { Usr = "c:objc(pl)KitSession" },
+        });
+
+        Assert.Equal($"global::{Namespace}.IKitSessionProtocol", ExistentialHandler.GetObjCNativeInterfaceForSpec(existential, db));
+        Assert.False(ExistentialHandler.HasUnsupportedObjCProtocolExistentialPosition(existential, db));
+    }
+
+    [Fact]
+    public void ProtocolRecord_NotRekeyedByAClassRenameOfTheSameRawName()
+    {
+        // The rename map is harvested from class/enum/typedef USRs; a protocol sharing a renamed
+        // class's raw spelling keeps its own key (Swift's `KitSessionProtocol`, since the Clang
+        // importer compares Objective-C names) and interface.
+        var module = ObjCModuleBuilder.Create(Module)
+            .WithClass("KitSession")
+            .WithProtocol("KitSession")
+            .Build();
+        var records = ObjCBridgeRecordFactory.CreateRecords(module, Module, Namespace, Logger);
+        var map = new Dictionary<string, string> { ["KitSession"] = "Session" };
+
+        var rekeyed = ObjCBridgeRecordRekeyer.Rekey(records, Module, map);
+
+        var protocol = Assert.Single(rekeyed, r => r.Kind == TypeRecordKind.Protocol);
+        Assert.Equal($"{Module}.KitSessionProtocol", protocol.SwiftTypeName.ModuleQualifiedName);
+        Assert.Equal($"{Namespace}.IKitSessionProtocol", protocol.CSharpTypeName.FullyQualifiedName);
+        var cls = Assert.Single(rekeyed, r => r.Kind == TypeRecordKind.Class);
+        Assert.Equal($"{Module}.Session", cls.SwiftTypeName.ModuleQualifiedName);
+
+        // The companion declares the interface the record names.
+        var companion = EmitApiDefinition(ObjCSwiftImportNameRewriter.Rewrite(module, map, Logger).Module, Namespace);
+        Assert.Contains("interface IKitSessionProtocol", companion);
+        Assert.DoesNotContain("ISessionProtocol", companion);
+    }
+
     // --- Downstream parity: the synthesized record drives the existing classifier ---
 
     [Fact]

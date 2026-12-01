@@ -33,7 +33,12 @@ public static partial class ApiDefinitionEmitter
         // listing `Foo` in `Foo`'s inheritance list (CS0529 self-cycle). The class keeps the bare
         // name; the protocol's managed interface is renamed `FooProtocol` with `[Protocol(Name="Foo")]`
         // (the canonical dotnet/macios disambiguation) so both entities survive losslessly.
-        var classNamesForClash = new HashSet<string>(module.Classes.Select(c => c.Name), StringComparer.Ordinal);
+        // A class renamed to its Swift-import name still clashes under its Objective-C spelling: Swift
+        // imports a protocol sharing that spelling as `{Name}Protocol`, and the mixed bridge record
+        // names the protocol's interface the same way.
+        var classNamesForClash = new HashSet<string>(
+            module.Classes.SelectMany(c => c.RawObjCName is { } raw ? new[] { c.Name, raw } : new[] { c.Name }),
+            StringComparer.Ordinal);
         var classProtocolClashNames = new HashSet<string>(
             module.Protocols.Select(p => p.Name).Where(classNamesForClash.Contains), StringComparer.Ordinal);
 

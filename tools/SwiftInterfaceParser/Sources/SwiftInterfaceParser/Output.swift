@@ -82,7 +82,10 @@ import Foundation
 // ABI attribute already marks them internal. A v13 host keys `SealedBox.init(combined:)`, where
 // a v14 consumer no longer looks: every nested type's members would read as absent from the
 // public interface and be withdrawn as module-internal.
-let kSchemaVersion = 14
+// v15: `classInheritedTypes` carries each class's and extension's inheritance clause, the only
+// record of a conformance to a protocol declared in Objective-C. A v14 host emits no such key and
+// declares no coverage, so every such conformance would vanish from the binding silently.
+let kSchemaVersion = 15
 
 /// Top-level JSON document. Mirrors the .NET-side `InterfaceFactsJson` contract.
 ///
@@ -156,6 +159,9 @@ struct Facts: Encodable {
 
     // Qualified-type-path → explicit `@objc(CustomName)` runtime name.
     var objcRuntimeNames: [String: String]?
+
+    // Qualified-type-path → inheritance-clause entries of a class or extension.
+    var classInheritedTypes: [String: [String]]?
 
     // Protocol-level facts.
     var conventionCProtocols: [String]?

@@ -2282,13 +2282,23 @@ namespace BindingsGeneration
         /// <c>*.private.swiftinterface</c> and threaded in via
         /// <see cref="SwiftInterfaceFacts.SpiOnlyConformances"/>.
         /// </summary>
-        private List<TypeConformance> BuildFilteredConformances(Node node, SwiftTypeName swiftTypeName)
+        private List<TypeConformance> BuildFilteredConformances(
+            Node node, SwiftTypeName swiftTypeName, List<ObjCProtocolConformance>? objcProtocolConformances = null)
         {
             var conformances = new List<TypeConformance>();
             var spiSet = _facts.SpiOnlyConformances;
             var qualified = swiftTypeName.ModuleQualifiedName;
             foreach (var c in node.Conformances)
             {
+                // A protocol declared in Objective-C has a Clang USR and no Swift mangling. It is not
+                // a Swift conformance: demangling fails and the printed-name fallback would invent a
+                // `Swift.<Name>` protocol identity. Record it as an Objective-C conformance instead.
+                if (TryGetObjCProtocolConformance(c, out var objcConformance))
+                {
+                    if (objcProtocolConformances != null && !objcProtocolConformances.Contains(objcConformance))
+                        objcProtocolConformances.Add(objcConformance);
+                    continue;
+                }
                 var conformance = HandleConformance(c, swiftTypeName, node.MangledName);
                 if (spiSet.Count > 0 &&
                     spiSet.Contains($"{qualified}::{conformance.Protocol.Name}"))
@@ -2301,6 +2311,69 @@ namespace BindingsGeneration
                 conformances.Add(conformance);
             }
             return conformances;
+        }
+
+        /// <summary>
+        /// Recognises a conformance node naming a protocol declared in Objective-C: a Clang
+        /// <c>c:objc(pl)</c> USR and no Swift mangled name. swift-api-digester lists these
+        /// (<c>UIInteraction</c>, <c>c:objc(pl)UIInteraction</c>); the ABI descriptor omits them.
+        /// </summary>
+        internal static bool TryGetObjCProtocolConformance(Node node, out ObjCProtocolConformance conformance)
+        {
+            const string marker = "c:objc(pl)";
+            conformance = null!;
+            if (string.IsNullOrEmpty(node.usr) || !node.usr.StartsWith(marker, StringComparison.Ordinal) ||
+                !string.IsNullOrEmpty(node.MangledName))
+                return false;
+            var raw = node.usr.Substring(marker.Length);
+            if (raw.Length == 0)
+                return false;
+            var swiftName = !string.IsNullOrEmpty(node.PrintedName) ? node.PrintedName
+                : !string.IsNullOrEmpty(node.Name) ? node.Name
+                : raw;
+            conformance = new ObjCProtocolConformance(swiftName, raw);
+            return true;
+        }
+
+        /// <summary>
+        /// Adds the inheritance-clause entries the swiftinterface records for a class (and its
+        /// extensions) as Objective-C protocol conformance candidates. The ABI descriptor a
+        /// compiled framework ships omits these conformances, so the interface is their only record.
+        /// The superclass and every Swift conformance the ABI already carries are excluded; the
+        /// remaining entries are resolved, and kept only if they name an Objective-C protocol, at
+        /// emission.
+        /// <para>
+        /// When the interface was read, its clauses are also the authority on which conformances
+        /// the class declares. swift-api-digester lists every protocol the class conforms to,
+        /// including those it inherits from an Objective-C superclass (a <c>UIView</c> subclass
+        /// lists <c>NSCoding</c>, <c>UITraitEnvironment</c> and the rest); the superclass's C# type
+        /// already implements those, so an entry the clauses do not name is dropped.
+        /// </para>
+        /// </summary>
+        private void ApplyObjCProtocolConformances(ClassDecl decl)
+        {
+            static string Tail(string name) => name.Contains('.') ? name[(name.LastIndexOf('.') + 1)..] : name;
+            if (!_facts.ClassInheritedTypes.TryGetValue(BuildTypeQualifiedPath(decl), out var entries))
+            {
+                // No interface was read (keep the digester's list), or the class declares nothing.
+                if (_facts.ClassInheritedTypes.Count > 0)
+                    decl.ObjCProtocolConformances.Clear();
+                return;
+            }
+            var declared = new HashSet<string>(entries.Select(Tail), StringComparer.Ordinal);
+            decl.ObjCProtocolConformances.RemoveAll(o => !declared.Contains(Tail(o.SwiftName)));
+            var excluded = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var superName in decl.SuperclassNames)
+                excluded.Add(Tail(superName));
+            foreach (var c in decl.Conformances)
+                excluded.Add(c.Protocol.Name);
+            foreach (var o in decl.ObjCProtocolConformances)
+                excluded.Add(Tail(o.SwiftName));
+            foreach (var entry in entries)
+            {
+                if (excluded.Add(Tail(entry)))
+                    decl.ObjCProtocolConformances.Add(new ObjCProtocolConformance(entry, null));
+            }
         }
 
         /// <summary>
@@ -2884,6 +2957,7 @@ namespace BindingsGeneration
             // Detect actors by checking for conformance to the Swift Actor protocol.
             // Use the stable mangled name ($sScA) to avoid false positives from user-defined protocols named "Actor".
             var isActor = node.Conformances.Any(c => c.MangledName == "$sScA");
+            var objcProtocolConformances = new List<ObjCProtocolConformance>();
 
             var decl = new ClassDecl
             {
@@ -2895,7 +2969,8 @@ namespace BindingsGeneration
                 Types = new List<TypeDecl>(),
                 Operators = new List<OperatorDecl>(),
                 GenericParameters = genericParameters,
-                Conformances = BuildFilteredConformances(node, swiftTypeName),
+                Conformances = BuildFilteredConformances(node, swiftTypeName, objcProtocolConformances),
+                ObjCProtocolConformances = objcProtocolConformances,
                 ParentDecl = parentDecl,
                 ModuleDecl = moduleDecl,
                 IsActor = isActor,
@@ -2914,6 +2989,7 @@ namespace BindingsGeneration
             ApplyActorIsolation(decl);
             ApplyAvailability(decl);
             ApplyObjCRuntimeName(decl);
+            ApplyObjCProtocolConformances(decl);
             ApplyPosition(decl);
             PopulateDocumentation(decl, node);
             return decl;

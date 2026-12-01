@@ -203,8 +203,13 @@ namespace BindingsGeneration
                 // generic path below (an unresolved @objc existential is an upstream-skipped edge).
                 if (objcPublicType != "object")
                 {
-                    var objcProxy = _env.ExistentialHandler.GetRequiredProxyClassName(protocolList, _emissionContext);
-                    csWriter.WriteLine($"return new {objcProxy}(new Swift.Runtime.ExistentialContainer1 {{ Payload0 = {resultLocation} }}, ownsContainer: true);");
+                    // The object's existing managed peer first, then the proxy (Swift-declared) or the
+                    // platform/companion interface's own wrapper (declared in Objective-C).
+                    var objcNative = _env.ExistentialHandler.GetObjCNativeInterface(protocolList);
+                    var objcProxy = objcNative == null
+                        ? _env.ExistentialHandler.GetRequiredProxyClassName(protocolList, _emissionContext)
+                        : null;
+                    csWriter.WriteLine($"return {ExistentialHandler.ObjCExistentialFromPointer(objcPublicType, objcProxy, objcNative, resultLocation, owned: true)};");
                     return true;
                 }
             }
@@ -732,12 +737,16 @@ namespace BindingsGeneration
                 // Unresolved protocol (publicType == "object") → no proxy class exists, fall through.
                 if (objcPublicType != "object")
                 {
-                    var objcProxyName = _env.ExistentialHandler.GetRequiredProxyClassName(objcInnerProtocolList, _emissionContext);
+                    var objcNative = _env.ExistentialHandler.GetObjCNativeInterface(objcInnerProtocolList);
+                    var objcProxyName = objcNative == null
+                        ? _env.ExistentialHandler.GetRequiredProxyClassName(objcInnerProtocolList, _emissionContext)
+                        : null;
                     var objcRln = ReturnLocalName;
+                    var objcValue = ExistentialHandler.ObjCExistentialFromPointer(objcPublicType, objcProxyName, objcNative, objcRln, owned: true);
                     csWriter.WriteLines($$"""
                         return {{objcRln}} == IntPtr.Zero
                             ? null
-                            : new {{objcProxyName}}(new Swift.Runtime.ExistentialContainer1 { Payload0 = {{objcRln}} }, ownsContainer: true);
+                            : {{objcValue}};
                         """);
                     return;
                 }

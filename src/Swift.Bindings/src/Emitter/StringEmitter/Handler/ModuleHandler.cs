@@ -2968,7 +2968,8 @@ namespace BindingsGeneration
 
             // ISwiftObject implementation
             csWriter.WriteLines($$"""
-                IntPtr ISwiftObject.SwiftHandle => _swiftContainer.Payload0;
+                // Zero once disposed, as a disposed class wrapper reads, so SwiftHandleGuard refuses it.
+                IntPtr ISwiftObject.SwiftHandle => _disposed ? IntPtr.Zero : _swiftContainer.Payload0;
 
                 public static TypeMetadata GetTypeMetadata()
                 {
