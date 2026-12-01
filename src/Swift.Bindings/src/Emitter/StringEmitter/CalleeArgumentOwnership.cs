@@ -121,4 +121,26 @@ internal static class CalleeArgumentOwnership
     /// </summary>
     internal static bool IsHandedOverToCallee(MethodDecl methodDecl, ArgumentDecl argumentDecl)
         => IsConsumedByCallee(methodDecl, argumentDecl) && CalleeConsumesOwnedArguments(methodDecl);
+
+    /// <summary>
+    /// True when <paramref name="argumentDecl"/> is a consumed, copyable, non-generic NON-FROZEN
+    /// struct whose payload handle the P/Invoke would otherwise pass. Such a value is address-only
+    /// across the ABI, and a callee that takes it <c>@in</c> owns the memory it is handed: it may
+    /// destroy it, move out of it, or mutate it in place. Handing it the caller's own payload lets
+    /// it consume the caller's value — a weak field reads nil afterwards, an in-place mutation
+    /// shows through, and the caller's later destroy runs on storage the callee already consumed.
+    /// So the P/Invoke takes the address of an independent value-witness copy instead.
+    ///
+    /// <para>The P/Invoke signature and the body that declares the copy's lease both ask this one
+    /// question, so the argument the call passes and the lease that owns it cannot disagree.
+    /// A <c>~Copyable</c> value is excluded: copying it traps, and its ownership is carried by the
+    /// move preflight instead.</para>
+    /// </summary>
+    internal static bool HandsOverValueCopy(MethodEnvironment env, ArgumentDecl argumentDecl)
+        => IsHandedOverToCallee(env.MethodDecl, argumentDecl)
+           && argumentDecl.SwiftTypeSpec is NamedTypeSpec { GenericParameters.Count: 0 } namedSpec
+           && env.TypeDatabase.TryGetTypeRecord(SwiftTypeName.FromModuleQualifiedName(namedSpec.Name), out var record)
+           && record.Kind == TypeRecordKind.Struct
+           && !MarshallingHelpers.IsTypeFrozen(record)
+           && !WrapperValidation.IsNonCopyableType(argumentDecl.SwiftTypeSpec, env.TypeDatabase, env.MethodDecl.ModuleDecl);
 }

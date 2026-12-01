@@ -196,7 +196,7 @@ public static class ExistentialBypassEmitter
             Signature candidatePInvokeSig;
             try
             {
-                candidatePInvokeSig = reducedSigHandler.GetPInvokeSignature();
+                candidatePInvokeSig = BorrowedByBypassWrapper(reducedSigHandler.GetPInvokeSignature());
             }
             catch
             {
@@ -580,7 +580,7 @@ public static class ExistentialBypassEmitter
             Signature candidatePInvokeSig;
             try
             {
-                candidatePInvokeSig = reducedSigHandler.GetPInvokeSignature();
+                candidatePInvokeSig = BorrowedByBypassWrapper(reducedSigHandler.GetPInvokeSignature());
             }
             catch (Exception ex)
             {
@@ -1450,6 +1450,24 @@ public static class ExistentialBypassEmitter
     /// compatible for the bypass factory. Compatible means the factory can pass the wrapper
     /// value directly to the P/Invoke (possibly with string marshalling code).
     /// </summary>
+    /// <summary>
+    /// The bypass P/Invoke names the bypass's own Swift wrapper, which borrows every argument it is
+    /// passed, whereas the reduced declaration the signature is built from looks like a direct call
+    /// to Swift's symbol. A consumed non-frozen struct therefore crosses as the caller's payload
+    /// handle here, not as the address of a hand-over copy.
+    /// </summary>
+    private static Signature BorrowedByBypassWrapper(Signature signature)
+        => signature.Parameters.Any(p => p.Type is MarshalledType.NonFrozenSafeHandleType { HandsOverCopy: true })
+            ? signature with
+            {
+                Parameters = signature.Parameters
+                    .Select(p => p.Type is MarshalledType.NonFrozenSafeHandleType { HandsOverCopy: true }
+                        ? p with { Type = MarshalledType.NonFrozenSafeHandle }
+                        : p)
+                    .ToList()
+            }
+            : signature;
+
     private static bool IsParamCompatibleForBypass(Parameter wrapperParam, Parameter pInvokeParam)
     {
         // Exact string match — trivially compatible

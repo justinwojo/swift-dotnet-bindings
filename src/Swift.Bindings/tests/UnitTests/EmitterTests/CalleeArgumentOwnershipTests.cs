@@ -740,7 +740,16 @@ public class CalleeArgumentOwnershipTests
             typeDatabase);
 
         Assert.Contains("CallConvSwift", csOutput);
-        Assert.Equal(1, CountOccurrences(csOutput, "OwnedArgument.BeginValueTransfer"));
+        Assert.Equal(1, CountOccurrences(csOutput, "OwnedArgument.BeginValueHandOver"));
+        // The callee owns the @in slot it is handed — it may destroy, move out of or mutate it —
+        // so the slot is the lease's copy, never the caller's own payload.
+        var lines = csOutput.Split('\n');
+        var call = lines.Single(l => l.Contains("PInvoke_init_", StringComparison.Ordinal)
+            && !l.Contains("static", StringComparison.Ordinal));
+        Assert.Contains("boxOwnedTransfer.Pointer", call);
+        Assert.DoesNotContain("box.Payload", call);
+        Assert.Contains("IntPtr box", lines.Single(l => l.Contains("PInvoke_init_", StringComparison.Ordinal)
+            && l.Contains("static", StringComparison.Ordinal)));
         // A struct is not an ARC-managed object: retaining its wrapper handle would count the
         // wrong thing and leave the fields inside it untouched.
         Assert.DoesNotContain("UnknownObjectRetain", csOutput);
@@ -765,7 +774,7 @@ public class CalleeArgumentOwnershipTests
             typeDatabase);
 
         Assert.Contains("CallConvSwift", csOutput);
-        Assert.DoesNotContain("OwnedArgument.BeginValueTransfer", csOutput);
+        Assert.DoesNotContain("OwnedArgument.BeginValue", csOutput);
     }
 
     [Fact]
@@ -779,7 +788,7 @@ public class CalleeArgumentOwnershipTests
         var (output, _) = EmitConstructor(CreateEmissionConstructor(parent, module,
             NestedFrozenArg(module), ClassArg("box", module, "Box"),
             ClassArg("boxOwnedTransfer", module), ClassArg("event", module, "Box")), db);
-        Assert.Equal(2, CountOccurrences(output, "OwnedArgument.BeginValueTransfer"));
+        Assert.Equal(2, CountOccurrences(output, "OwnedArgument.BeginValueHandOver"));
         Assert.Equal(1, CountOccurrences(output, "OwnedArgument.ClassTransfer("));
         Assert.Contains("using var __boxOwnedTransfer =", output);
         Assert.Contains("using var eventOwnedTransfer =", output);
@@ -803,7 +812,8 @@ public class CalleeArgumentOwnershipTests
         var method = CreateEmissionMethod("consume", parent, module, NestedFrozenArg(module), value);
         method.Throws = true;
         var (output, _) = EmitMethod(method, db);
-        Assert.Contains("OwnedArgument.BeginValueTransfer<TestModule.Box>(value.Payload)", output);
+        Assert.Contains("OwnedArgument.BeginValueHandOver<TestModule.Box>(value.Payload)", output);
+        Assert.Contains("valueOwnedTransfer.Pointer", output);
         Assert.Equal(1, CountOccurrences(output, "valueOwnedTransfer.Complete();"));
         Assert.True(output.IndexOf("valueOwnedTransfer.Complete();") < output.IndexOf("if (swiftError"));
     }
@@ -825,7 +835,7 @@ public class CalleeArgumentOwnershipTests
             CreateEmissionConstructor(parentDecl, moduleDecl, NestedFrozenArg(moduleDecl), ClassArg("token", moduleDecl, "Token")),
             typeDatabase);
 
-        Assert.Equal(1, CountOccurrences(csOutput, "OwnedArgument.BeginValueTransfer"));
+        Assert.Equal(1, CountOccurrences(csOutput, "OwnedArgument.BeginValueHandOver"));
     }
 
     /// <summary>
@@ -856,7 +866,7 @@ public class CalleeArgumentOwnershipTests
             CreateEmissionConstructor(parentDecl, moduleDecl, NestedFrozenArg(moduleDecl), ClassArg("token", moduleDecl, "Token")),
             typeDatabase);
 
-        Assert.DoesNotContain("OwnedArgument.BeginValueTransfer", csOutput);
+        Assert.DoesNotContain("OwnedArgument.BeginValue", csOutput);
 
         // Positive half: no P/Invoke is declared for the member, and the drop is reported rather
         // than silent.
@@ -960,7 +970,7 @@ public class CalleeArgumentOwnershipTests
             CreateEmissionConstructor(parentDecl, moduleDecl, NestedFrozenArg(moduleDecl), ClassArg("token", moduleDecl, "Token")),
             typeDatabase);
 
-        Assert.DoesNotContain("OwnedArgument.BeginValueTransfer", csOutput);
+        Assert.DoesNotContain("OwnedArgument.BeginValue", csOutput);
     }
 
     /// <summary>

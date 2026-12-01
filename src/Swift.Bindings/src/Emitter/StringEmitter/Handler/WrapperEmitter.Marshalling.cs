@@ -405,7 +405,19 @@ namespace BindingsGeneration
                 }
                 else if (record.Kind == TypeRecordKind.Struct)
                 {
-                    EmitOwnedValueArgumentTransfer(csWriter, csName, record.CSharpTypeName.ToString(), $"{csName}.Payload");
+                    // The call passes the copy this lease holds (NonFrozenSafeHandleType.HandsOverCopy),
+                    // so the lease takes the name the call-argument renderer derives for it.
+                    var parameter = _pInvokeSignature.Parameters.First(p => p.Name == csName);
+                    if (parameter.Type is not MarshalledType.NonFrozenSafeHandleType { HandsOverCopy: true })
+                        throw new InvalidOperationException(
+                            $"Consumed non-frozen struct argument '{csName}' of {_env.MethodDecl.Name} is not marked as a " +
+                            "copy hand-over on its P/Invoke parameter; the call would pass the caller's own payload.");
+                    var leaseName = Signature.ValueHandOverLeaseName(parameter, _env.SyntheticLocals);
+                    if (_ownedArgumentTransfers.Contains(leaseName))
+                        throw new InvalidOperationException(
+                            $"Value hand-over lease '{leaseName}' of {_env.MethodDecl.Name} collides with another transfer.");
+                    _ownedArgumentTransfers.Add(leaseName);
+                    csWriter.WriteLine($"using var {leaseName} = {BeginValueHandOver(record.CSharpTypeName.ToString(), $"{csName}.Payload")};");
                 }
             }
             EmitExistentialArgumentLeases(csWriter);
@@ -442,12 +454,25 @@ namespace BindingsGeneration
             return name;
         }
 
+        /// <summary>
+        /// Declares the lease that holds the value-witness copy a consuming callee is handed. The
+        /// copy is what crosses: a value passed in registers is read out of the caller's own
+        /// payload, whose bits the copy's equal, and a value passed by address is handed the
+        /// copy's <c>Pointer</c> (<see cref="_valueHandOverLeases"/>), never the caller's storage.
+        /// </summary>
         private void EmitOwnedValueArgumentTransfer(CSharpWriter csWriter, string parameterName,
             string carrierTypeName, string payloadExpression)
         {
             var leaseName = RegisterOwnedArgumentTransfer(parameterName);
-            csWriter.WriteLine($"using var {leaseName} = global::Swift.Runtime.OwnedArgument.BeginValueTransfer<{carrierTypeName}>({payloadExpression});");
+            _valueHandOverLeases[parameterName] = leaseName;
+            csWriter.WriteLine($"using var {leaseName} = {BeginValueHandOver(carrierTypeName, payloadExpression)};");
         }
+
+        private static string BeginValueHandOver(string carrierTypeName, string payloadExpression)
+            => $"global::Swift.Runtime.OwnedArgument.BeginValueHandOver<{carrierTypeName}>({payloadExpression})";
+
+        /// <summary>The value hand-over lease declared for each consumed argument, by marshalling name.</summary>
+        private readonly Dictionary<string, string> _valueHandOverLeases = new();
 
         private void EmitConsumedArgumentTransfersCompleted(CSharpWriter csWriter)
         {
@@ -1400,9 +1425,14 @@ namespace BindingsGeneration
 
                 if (MarshallingHelpers.RequiresMemoryManagement(typeRecord))
                 {
+                    // A consumed argument passed by address owns the memory it is handed, so it
+                    // gets the copy its hand-over lease holds; the caller's buffer stays its own.
+                    if (_valueHandOverLeases.TryGetValue(csName, out var handOverLease))
+                        csWriter.WriteLine($"IntPtr {csName}Ptr = {handOverLease}.Pointer;");
                     // Frozen struct with ref fields (e.g., has String): the native buffer
                     // is already allocated by the C# class's Payload. Get its handle.
-                    csWriter.WriteLine($"IntPtr {csName}Ptr = {csName}.Payload.DangerousGetHandle();");
+                    else
+                        csWriter.WriteLine($"IntPtr {csName}Ptr = {csName}.Payload.DangerousGetHandle();");
                 }
                 else if (_env.MethodDecl.IsAsync)
                 {

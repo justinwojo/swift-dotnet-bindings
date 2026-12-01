@@ -157,9 +157,10 @@ public class ThunkByValueAggregateParameterTests
     [Fact]
     public void IndirectlyPassedManagedFrozenStruct_ConsumedByAThunkedInitializer_IsPrepaidBeforeItsAddressIsForwarded()
     {
-        // An initializer consumes its arguments. Forwarding the caller's own payload address is only
-        // sound because the value-witness copy hands the callee the +1 it will release, exactly as the
-        // address-only consumed lane does; the address and the transfer must travel together.
+        // An initializer consumes its arguments, and a value swiftcc passes by address arrives as an
+        // owned slot the callee may destroy, move out of or mutate in place. So the address forwarded
+        // is the value-witness copy the transfer lease holds, never the caller's own payload; the
+        // address and the transfer must travel together.
         var db = CreateTypeDatabase(
             ("TestModule.Big", "p8,p8,p8,p8,p8", 40, TypeRecordFlags.Frozen | TypeRecordFlags.RequiresMemoryManagement));
         db.AsyncLibraryName = "TestModuleSwiftBindings";
@@ -174,7 +175,9 @@ public class ThunkByValueAggregateParameterTests
         Assert.True(pinvoke != null, $"No thunk P/Invoke in:\n{csOutput}");
         Assert.Contains($"(aPtr)", csOutput.Split('\n').Single(l => l.Contains($"{pinvoke!.MethodName}(", StringComparison.Ordinal)
             && !l.Contains("static partial", StringComparison.Ordinal)));
-        Assert.Contains("OwnedArgument.BeginValueTransfer<TestModule.Big>(a.Payload)", csOutput);
+        Assert.Contains("OwnedArgument.BeginValueHandOver<TestModule.Big>(a.Payload)", csOutput);
+        Assert.Contains("IntPtr aPtr = aOwnedTransfer.Pointer;", csOutput);
+        Assert.DoesNotContain("a.Payload.DangerousGetHandle()", csOutput);
     }
 
     // ---- The x86_64 target's register accounting for an indirect return ----

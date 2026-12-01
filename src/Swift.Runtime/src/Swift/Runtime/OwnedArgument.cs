@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 
 namespace Swift.Runtime;
@@ -22,7 +23,10 @@ namespace Swift.Runtime;
 /// whatever the value references; discarding the copy's bytes without destroying it leaves those
 /// retains outstanding, so the value at the caller's own address is now carrying one extra count
 /// with its bit pattern untouched. The lowered buffer the P/Invoke passes therefore arrives at +1
-/// for the callee to consume, and the caller's own destroy stays armed against its own count.</para>
+/// for the callee to consume, and the caller's own destroy stays armed against its own count.
+/// That holds only while the callee is handed the value's bits. A callee that takes an
+/// address-only value <c>@in</c> consumes the storage itself, so it must be handed the copy
+/// (<see cref="BeginValueHandOver{T}"/>) and the caller's storage left alone.</para>
 ///
 /// <para>Going through the value witness rather than a bare retain is what makes this carrier-
 /// agnostic: it is correct for a frozen struct holding one class reference, for a Swift
@@ -40,12 +44,18 @@ public static class OwnedArgument
     /// The wrapper type whose Swift metadata describes the value in the payload.
     /// </typeparam>
     /// <param name="payload">The wrapper's payload handle, pointing at the Swift value.</param>
+    /// <remarks>
+    /// Sound only when the callee is handed the value's bits (a value passed in registers). A
+    /// callee that takes an address-only value <c>@in</c> consumes the storage it is handed, and a
+    /// count added in place cannot give that storage back; such an argument needs
+    /// <see cref="BeginValueHandOver{T}"/>, which hands the callee a copy.
+    /// </remarks>
     public static void Retain<T>(SafeHandle payload) where T : ISwiftObject
         => Retain(SwiftObjectHelper<T>.GetTypeMetadata(), payload);
 
     /// <summary>
     /// Metadata-driven overload for carriers whose describing type is not available as a generic
-    /// argument at the call site.
+    /// argument at the call site. The same restriction as <see cref="Retain{T}(SafeHandle)"/> applies.
     /// </summary>
     public static unsafe void Retain(TypeMetadata metadata, SafeHandle payload)
     {
@@ -81,54 +91,151 @@ public static class OwnedArgument
                 payload.DangerousRelease();
         }
     }
-    /// <summary>Provisionally copies a consumed value while keeping its caller payload pinned.</summary>
+    /// <summary>
+    /// Begins the transfer of a consumed value for a caller that hands the callee the caller's own
+    /// payload (or the value's bits read from it) rather than <see cref="ValueTransfer.Pointer"/>.
+    /// Kept for bindings generated before <see cref="BeginValueHandOver{T}"/> existed.
+    /// </summary>
+    /// <remarks>
+    /// Completing this transfer moves the provisional copy back into the caller's payload, because
+    /// a callee that takes an address-only value <c>@in</c> has consumed the caller's own storage.
+    /// For a value passed in registers the copy's bits equal the caller's, so the move is the
+    /// same as leaving the caller untouched.
+    /// </remarks>
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     public static ValueTransfer BeginValueTransfer<T>(SafeHandle payload) where T : ISwiftObject
         => new(SwiftObjectHelper<T>.GetTypeMetadata(), payload);
 
     /// <summary>
-    /// Holds the initialized copy until native entry succeeds. Generated callers complete the
-    /// transfer immediately after P/Invoke returns, including Swift error returns. Earlier setup
-    /// or entry failures destroy the provisional copy; completed transfers free its storage raw.
+    /// Begins the transfer of a consumed value as an independent copy. The callee is handed
+    /// <see cref="ValueTransfer.Pointer"/> (an address-only value) or the value's bits (a value
+    /// passed in registers), never the caller's own storage, which stays untouched.
+    /// </summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public static ValueTransfer BeginValueHandOver<T>(SafeHandle payload) where T : ISwiftObject
+        => new(SwiftObjectHelper<T>.GetTypeMetadata(), payload, handsOverCopy: true);
+
+    /// <summary>
+    /// Holds a value-witness copy of a consumed argument until native entry succeeds. Generated
+    /// callers complete the transfer immediately after the P/Invoke returns, including Swift error
+    /// returns. Earlier setup or entry failures destroy the provisional copy.
+    ///
+    /// <para>A callee that consumes an address-only value (a non-frozen struct across a
+    /// library-evolution boundary, or any struct with a <c>weak</c> field) owns the memory it is
+    /// handed: it may destroy it, move out of it, or mutate it in place. A hand-over transfer
+    /// (<see cref="BeginValueHandOver{T}"/>) gives it the copy at <see cref="Pointer"/>, and a
+    /// completed transfer frees that storage raw because the callee consumed what it held. A
+    /// transfer built by <see cref="BeginValueTransfer{T}"/> or the public constructor serves a
+    /// caller that passed its own payload instead; completing it moves the copy back into that
+    /// payload, which restores the caller's value whether the callee consumed the storage or only
+    /// the value's bits.</para>
     /// </summary>
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     public sealed unsafe class ValueTransfer : IDisposable
     {
         private SafeHandle? _payload;
         private readonly TypeMetadata _metadata;
+        private readonly void* _source;
         private readonly void* _scratch;
+        private readonly bool _handsOverCopy;
+        private readonly Dictionary<IntPtr, SourceRestore>? _legacySources;
+        private readonly SourceRestore? _restore;
         private bool _transferred;
 
+        /// <summary>
+        /// The caller payloads this thread's open legacy transfers pass to Swift. A legacy caller
+        /// that passes one wrapper to two consumed slots hands Swift the same storage twice, and
+        /// that storage may be re-initialized only once: the first completed transfer on it
+        /// restores it, and the others release their copies instead.
+        /// </summary>
+        [ThreadStatic]
+        private static Dictionary<IntPtr, SourceRestore>? t_legacySources;
+
+        private sealed class SourceRestore
+        {
+            public int Open;
+            public bool Restored;
+        }
+
+        /// <summary>
+        /// Begins a transfer for a caller that passes its own payload to the callee. See
+        /// <see cref="BeginValueTransfer{T}"/>.
+        /// </summary>
         public ValueTransfer(TypeMetadata metadata, SafeHandle payload)
+            : this(metadata, payload, handsOverCopy: false)
+        {
+        }
+
+        internal ValueTransfer(TypeMetadata metadata, SafeHandle payload, bool handsOverCopy)
         {
             ArgumentNullException.ThrowIfNull(payload);
             if (!metadata.IsValid)
                 throw new ArgumentException("Valid Swift type metadata is required.", nameof(metadata));
             bool pinned = false;
             void* scratch = null;
+            bool copied = false;
+            Dictionary<IntPtr, SourceRestore>? legacySources = null;
+            SourceRestore? restore = null;
             try
             {
                 payload.DangerousAddRef(ref pinned);
                 var source = (void*)payload.DangerousGetHandle();
                 if (source != null)
                 {
+                    if (!handsOverCopy)
+                    {
+                        legacySources = t_legacySources ??= new();
+                        lock (legacySources)
+                        {
+                            if (!legacySources.TryGetValue((IntPtr)source, out restore))
+                                legacySources[(IntPtr)source] = restore = new SourceRestore();
+                            restore.Open++;
+                        }
+                    }
                     // Witnesses may touch stride padding; zero-sized values still need an address.
                     nuint bytes = metadata.Stride;
                     scratch = NativeMemory.Alloc(bytes == 0 ? 1 : bytes);
                     metadata.ValueWitnessTable->InitializeWithCopy(scratch, source, metadata);
+                    copied = true;
                 }
                 _metadata = metadata;
+                _source = source;
                 _scratch = scratch;
+                _handsOverCopy = handsOverCopy;
+                _legacySources = legacySources;
+                _restore = restore;
                 _payload = payload;
             }
             catch
             {
+                if (copied)
+                    metadata.ValueWitnessTable->Destroy(scratch, metadata);
                 NativeMemory.Free(scratch);
+                if (restore is not null)
+                    CloseRestore(legacySources!, restore, (IntPtr)payload.DangerousGetHandle());
                 if (pinned)
                     payload.DangerousRelease();
                 throw;
             }
         }
+
+        private static void CloseRestore(Dictionary<IntPtr, SourceRestore> sources, SourceRestore restore, IntPtr source)
+        {
+            lock (sources)
+            {
+                if (--restore.Open == 0)
+                    sources.Remove(source);
+            }
+        }
+
+        /// <summary>
+        /// The address of the copy the callee consumes, or <see cref="IntPtr.Zero"/> when the
+        /// caller's payload was null. Only a hand-over transfer has one to give.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">The transfer passes the caller's own payload.</exception>
+        public IntPtr Pointer => _handsOverCopy
+            ? (IntPtr)_scratch
+            : throw new InvalidOperationException("This transfer hands the callee the caller's own payload.");
 
         /// <summary>Records native consumption before any managed result/error conversion.</summary>
         public void Complete() => _transferred = true;
@@ -140,14 +247,47 @@ public static class OwnedArgument
                 return;
             try
             {
-                if (!_transferred && _scratch != null)
-                    _metadata.ValueWitnessTable->Destroy(_scratch, _metadata);
+                if (_scratch != null)
+                {
+                    if (!_transferred)
+                        _metadata.ValueWitnessTable->Destroy(_scratch, _metadata);
+                    else if (_restore is not null)
+                        CompleteLegacy();
+                    // A completed hand-over: the callee consumed the copy, so its storage is freed raw.
+                }
             }
             finally
             {
+                if (_restore is not null)
+                    CloseRestore(_legacySources!, _restore, (IntPtr)_source);
                 NativeMemory.Free(_scratch);
                 payload.DangerousRelease();
             }
+        }
+
+        private void CompleteLegacy()
+        {
+            bool restore;
+            lock (_legacySources!)
+            {
+                restore = !_restore!.Restored;
+                _restore.Restored = true;
+            }
+            if (restore)
+            {
+                // The callee consumed the caller's storage (or bits equal to the copy's), so the
+                // copy becomes the caller's value again.
+                _metadata.ValueWitnessTable->InitializeWithTake(_source, _scratch, _metadata);
+            }
+            else if (_metadata.ValueWitnessTable->IsNonBitwiseTakable)
+            {
+                // Another slot of the same call was handed this storage and has restored it. A value
+                // that is not bitwise-takable always crosses by address, so this slot took the
+                // storage, never this copy: the copy is still its own and is destroyed.
+                _metadata.ValueWitnessTable->Destroy(_scratch, _metadata);
+            }
+            // Otherwise this slot took the same bits again and the copy's counts back them, so its
+            // storage is freed raw.
         }
     }
 

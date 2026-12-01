@@ -318,7 +318,7 @@ public class NonCopyableValueProjectionCorpusTests
 
         // The other half of the double-destroy: a value-witness copy of a ~Copyable payload is
         // `__swift_cannot_copy_noncopyable_type`, an unconditional trap both compilers accept.
-        Assert.DoesNotContain("OwnedArgument.BeginValueTransfer", text);
+        Assert.DoesNotContain("OwnedArgument.BeginValue", text);
     }
 
     private static int CountOccurrences(string haystack, string needle)

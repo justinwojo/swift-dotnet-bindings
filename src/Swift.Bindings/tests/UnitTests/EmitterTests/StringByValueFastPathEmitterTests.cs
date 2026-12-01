@@ -148,7 +148,7 @@ public class StringByValueFastPathEmitterTests
         Assert.Contains("text = textSwift.ToString();", managed);
         Assert.DoesNotContain("text_w0", managed);
         Assert.DoesNotContain("text_w1", managed);
-        Assert.DoesNotContain("BeginValueTransfer", managed);
+        Assert.DoesNotContain("BeginValue", managed);
         Assert.DoesNotContain("SwiftSelf", managed);
         Assert.DoesNotContain("ref SwiftError", managed);
         Assert.Contains("new SwiftString.EphemeralSwiftString(before)", managed);
@@ -198,7 +198,7 @@ public class StringByValueFastPathEmitterTests
         string expectedEntry = method.MangledName + (staticStruct ? "" : "Tj");
         Assert.True(managed.Contains("EntryPoint = \"" + expectedEntry + "\"", System.StringComparison.Ordinal), managed);
         Assert.DoesNotContain("throw new NotSupportedException", managed);
-        Assert.Contains("OwnedArgument.BeginValueTransfer<TestModule.Tag>(value.Payload)", managed);
+        Assert.Contains("OwnedArgument.BeginValueHandOver<TestModule.Tag>(value.Payload)", managed);
         Assert.Contains("valueOwnedTransfer.Complete();", managed);
         Assert.Contains("ref textDisposable.BufferRef", managed);
         Assert.Contains("text = textSwift.ToString();", managed);

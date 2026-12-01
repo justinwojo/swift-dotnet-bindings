@@ -49,6 +49,7 @@ namespace BindingsGeneration
                 MarshalledType.NonFrozenIntPtrType => "IntPtr",
                 MarshalledType.EnumSafeHandleType => "IntPtr",
                 MarshalledType.NativeRemappedNonFrozenType => "SafeHandle",
+                MarshalledType.NonFrozenSafeHandleType { HandsOverCopy: true } => "IntPtr",
                 MarshalledType.NonFrozenSafeHandleType => "SafeHandle",
                 MarshalledType.SwiftClosureLegacyType => "SwiftClosureData",
                 MarshalledType.BoolType => "bool",
@@ -73,6 +74,8 @@ namespace BindingsGeneration
             MarshalledType.CdeclFrozenStruct => $"IntPtr {Name}",
             // @_cdecl tuple: pass as IntPtr (pointer to buffer with elements at ABI offsets)
             MarshalledType.CdeclTuple => $"IntPtr {Name}",
+            // A consumed non-frozen struct: the address of the copy its hand-over lease holds.
+            MarshalledType.NonFrozenSafeHandleType { HandsOverCopy: true } => $"IntPtr {Name}",
             // Bool requires explicit [MarshalAs] with LibraryImport + DisableRuntimeMarshalling
             MarshalledType.BoolType => $"{MarshallingHelpers.BoolPInvokeParamAttribute} {modifier} bool {Name}",
             // All other types delegate to SignatureString
@@ -240,6 +243,10 @@ namespace BindingsGeneration
         {
             return parameter switch
             {
+                // A consumed non-frozen struct: the copy the lease declared before the call holds,
+                // never the caller's own payload (see NonFrozenSafeHandleType.HandsOverCopy).
+                { Type: MarshalledType.NonFrozenSafeHandleType { HandsOverCopy: true } } =>
+                    $"{ValueHandOverLeaseName(parameter, leaseScope)}.Pointer",
                 { Type: MarshalledType.NonFrozenSafeHandleType } => $"{parameter.Name}.Payload",
                 { Type: MarshalledType.EnumSafeHandleType } => $"{parameter.Name}.Payload.DangerousGetHandle()",
                 // Simple enums: cast to underlying integer type for P/Invoke, through the enum's guard
@@ -357,6 +364,18 @@ namespace BindingsGeneration
             var lastDot = publicType.LastIndexOf('.');
             var unqualified = lastDot < 0 ? publicType : publicType[(lastDot + 1)..];
             return unqualified.Length > 1 && unqualified[0] == 'I' && char.IsUpper(unqualified[1]);
+        }
+
+        /// <summary>
+        /// The local a consumed non-frozen struct's value hand-over lease is declared as. Both the
+        /// declaring site and the call site derive it from the parameter and the member's
+        /// <paramref name="leaseScope"/>, which reserves it against every identifier the member's
+        /// parameters occupy in its body; a member with no scope gets the plain derivation.
+        /// </summary>
+        public static string ValueHandOverLeaseName(Parameter parameter, SyntheticLocalNames? leaseScope = null)
+        {
+            var preferred = $"{NameProvider.StripVerbatimPrefix(parameter.Name)}OwnedTransfer";
+            return leaseScope?.LocalComposed(preferred) ?? preferred;
         }
 
         /// <summary>

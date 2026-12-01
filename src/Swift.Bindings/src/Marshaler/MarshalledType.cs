@@ -172,7 +172,26 @@ public abstract record MarshalledType
     public sealed record NativeRemappedNonFrozenType : MarshalledType { public static readonly NativeRemappedNonFrozenType Instance = new(); }
 
     /// <summary>Non-frozen struct/class as SafeHandle (sync path).</summary>
-    public sealed record NonFrozenSafeHandleType : MarshalledType { public static readonly NonFrozenSafeHandleType Instance = new(); }
+    public sealed record NonFrozenSafeHandleType : MarshalledType
+    {
+        public static readonly NonFrozenSafeHandleType Instance = new();
+
+        /// <summary>
+        /// True for a non-frozen STRUCT the callee consumes. Such a value is address-only across
+        /// the ABI, and a callee that takes it <c>@in</c> owns the memory it is handed: it destroys
+        /// it, moves out of it, or mutates it in place. So the argument is not the caller's own
+        /// payload but an independent copy, held by a value hand-over lease declared before the
+        /// call; the P/Invoke takes the copy's address as an <c>IntPtr</c>.
+        ///
+        /// <para>Recorded on the marshalled type because the call-argument renderer is handed only
+        /// the parameter, never the owning member (the same reason
+        /// <see cref="Existential.HandedOverToCallee"/> rides here).</para>
+        /// </summary>
+        public bool HandsOverCopy { get; init; }
+
+        /// <summary>A consumed non-frozen struct, handed over as a copy (<see cref="HandsOverCopy"/>).</summary>
+        public static readonly NonFrozenSafeHandleType ConsumedCopy = new() { HandsOverCopy = true };
+    }
 
     /// <summary>Legacy SwiftClosureData parameter.</summary>
     public sealed record SwiftClosureLegacyType : MarshalledType { public static readonly SwiftClosureLegacyType Instance = new(); }

@@ -924,6 +924,10 @@ namespace BindingsGeneration
                     // Use IntPtr and manage lifetime manually via DangerousAddRef/DangerousRelease.
                     if (_env.MethodDecl.IsAsync)
                         AddParameter(MarshalledType.NonFrozenIntPtr, csName);
+                    // A consumed non-frozen struct is address-only: the callee owns the memory it
+                    // is handed, so it gets a copy's address rather than the caller's payload.
+                    else if (CalleeArgumentOwnership.HandsOverValueCopy(_env, argument))
+                        AddParameter(MarshalledType.NonFrozenSafeHandleType.ConsumedCopy, csName);
                     else
                         AddParameter(MarshalledType.NonFrozenSafeHandle, csName);
                     continue;
