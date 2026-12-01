@@ -178,151 +178,64 @@ public class AppleTypesManifestBuilderTests
     }
 
     [Fact]
-    public void Nested_type_inherits_parent_availability_via_max_merge()
+    public void PlatformDumps_ProduceExactAvailabilityForEachType()
     {
-        var child = TypeDecl("Struct", "ECDSASignature", "$s9CryptoKit4P256O7SigningO14ECDSASignatureV");
-        var signing = TypeDecl("Enum", "Signing", "$s9CryptoKit4P256O7SigningO", childrenJson: "[" + child + "]");
-        var p256 = TypeDecl("Enum", "P256", "$s9CryptoKit4P256O", introIos: "13.0", introMacosx: "10.15", introTvos: "13.0", childrenJson: "[" + signing + "]");
+        static string JsonTypes(params string[] declarations) => "[" + string.Join(",", declarations) + "]";
 
-        var builder = NewBuilder("CryptoKit.P256.Signing.ECDSASignature");
-        foreach (var target in new[] { IosTarget, TvosTarget, MacosTarget })
-            IngestString(builder, MakeAbi("CryptoKit", "[" + p256 + "]", target));
-        var manifest = builder.Build(new ManifestOptions { SdkTrainMajor = 26 });
+        var inherited = TypeDecl("Enum", "Parent", "$s3Kit6ParentO", introIos: "13.0", introMacosx: "10.15",
+            introTvos: "13.0", childrenJson: JsonTypes(TypeDecl("Enum", "Nested", "$s3Kit6ParentO6NestedO",
+                childrenJson: JsonTypes(TypeDecl("Struct", "Leaf", "$s3Kit6ParentO6NestedO4LeafV")))));
+        var umbrella = TypeDecl("Struct", "Umbrella", "$s3Kit8UmbrellaV", introAnyAppleOS: "27.0");
+        var namedOverride = TypeDecl("Struct", "Named", "$s3Kit5NamedV", introIos: "18.0", introAnyAppleOS: "27.0");
+        var outerUmbrella = TypeDecl("Struct", "OuterFloor", "$s3Kit10OuterFloorV", introAnyAppleOS: "27.0",
+            childrenJson: JsonTypes(TypeDecl("Enum", "Token", "$s3Kit10OuterFloorV5TokenO", introIos: "18.0")));
+        var innerUmbrella = TypeDecl("Struct", "InnerFloor", "$s3Kit10InnerFloorV", introIos: "15.0", introTvos: "15.0",
+            childrenJson: JsonTypes(TypeDecl("Enum", "Token", "$s3Kit10InnerFloorV5TokenO", introAnyAppleOS: "27.2")));
+        var noTvos = TypeDecl("Struct", "Widget", "$s3Kit6WidgetV",
+            introIos: "16.0", introTvos: "16.0", introMacosx: "13.0");
+        var noCatalyst = TypeDecl("Struct", "Shield", "$s3Kit6ShieldV", introIos: "15.0");
+        var nestedNoCatalyst = TypeDecl("Enum", "Outer", "$s3Kit5OuterO",
+            childrenJson: JsonTypes(TypeDecl("Struct", "Shield", "$s3Kit5OuterO6ShieldV", introIos: "15.0")));
+        var crossInputIos = TypeDecl("Struct", "CrossInput", "$s3Kit10CrossInputV", introIos: "15.0");
+        var crossInputMac = TypeDecl("Struct", "CrossInput", "$s3Kit10CrossInputV", introMacosx: "14.0");
 
-        var entry = Assert.Single(manifest.Modules["CryptoKit"].Types);
-        Assert.Equal("CryptoKit.P256.Signing.ECDSASignature", entry.SwiftIdentity);
-        Assert.Equal(new[] { "P256", "Signing", "ECDSASignature" }, entry.ManagedProjection.DeclarationPath);
-        // iOS/macOS/tvOS inherited from P256's intro_* floor even though nested nodes are bare.
-        Assert.Equal("13.0", entry.MetadataAccessor?.Availability.Ios);
-        Assert.Equal("10.15", entry.MetadataAccessor?.Availability.Macos);
-        Assert.Equal("13.0", entry.MetadataAccessor?.Availability.Tvos);
-    }
-
-    [Fact]
-    public void Cross_input_merge_unions_availability_per_platform()
-    {
-        // Two ABI JSONs each carrying one-platform intro_* coverage for the same type.
-        var iosAbi = MakeAbi("ManagedSettings", "[" +
-            TypeDecl("Struct", "Application", "$s15ManagedSettings11ApplicationV", introIos: "15.0") +
-            "]");
-        var macAbi = MakeAbi("ManagedSettings", "[" +
-            TypeDecl("Struct", "Application", "$s15ManagedSettings11ApplicationV", introMacosx: "14.0") +
-            "]", MacosTarget);
-
-        var builder = NewBuilder("ManagedSettings.Application");
-        IngestString(builder, iosAbi);
-        IngestString(builder, macAbi);
-
-        var manifest = builder.Build(new ManifestOptions { SdkTrainMajor = 26 });
-        var entry = Assert.Single(manifest.Modules["ManagedSettings"].Types);
-        Assert.Equal("15.0", entry.MetadataAccessor?.Availability.Ios);
-        Assert.Equal("14.0", entry.MetadataAccessor?.Availability.Macos);
-        Assert.Null(entry.MetadataAccessor?.Availability.Tvos);
-    }
-
-    private static Availability BuildAcrossDumps(string include, Func<string, string?> typesForTarget)
-    {
-        var builder = NewBuilder(include);
-        var module = include.Substring(0, include.IndexOf('.'));
-        foreach (var target in new[] { IosTarget, CatalystTarget, TvosTarget, MacosTarget })
+        var expected = new (string Path, string? Ios, string? Catalyst, string? Tvos, string? Macos)[]
         {
-            var types = typesForTarget(target);
-            if (types is not null)
-                IngestString(builder, MakeAbi(module, "[" + types + "]", target));
+            ("Parent.Nested.Leaf", "13.0", null, "13.0", "10.15"),
+            ("CrossInput", "15.0", null, null, "14.0"),
+            ("Umbrella", "27.0", "27.0", null, "27.0"),
+            ("Named", "18.0", "18.0", "27.0", "27.0"),
+            ("OuterFloor.Token", "27.0", "27.0", "27.0", "27.0"),
+            ("InnerFloor.Token", "27.2", "27.2", "27.2", "27.2"),
+            ("Widget", "16.0", "16.0", null, "13.0"),
+            ("Shield", "15.0", null, null, null),
+            ("Outer.Shield", "15.0", null, null, null),
+        };
+        var builder = NewBuilder(expected.Select(row => "Kit." + row.Path).ToArray());
+        IngestString(builder, MakeAbi("Kit", JsonTypes(inherited, umbrella, namedOverride, outerUmbrella,
+            innerUmbrella, noTvos, noCatalyst, nestedNoCatalyst, crossInputIos), IosTarget));
+        IngestString(builder, MakeAbi("Kit", JsonTypes(umbrella, namedOverride, outerUmbrella, innerUmbrella,
+            noTvos, TypeDecl("Enum", "Outer", "$s3Kit5OuterO")), CatalystTarget));
+        IngestString(builder, MakeAbi("Kit", JsonTypes(inherited, namedOverride, outerUmbrella, innerUmbrella,
+            noCatalyst, nestedNoCatalyst), TvosTarget));
+        IngestString(builder, MakeAbi("Kit", JsonTypes(inherited, umbrella, namedOverride, outerUmbrella,
+            innerUmbrella, noTvos, noCatalyst, nestedNoCatalyst, crossInputMac), MacosTarget));
+
+        var entries = builder.Build(new ManifestOptions { SdkTrainMajor = 27 }).Modules["Kit"].Types
+            .ToDictionary(entry => entry.SwiftIdentity);
+        Assert.Equal(expected.Select(row => "Kit." + row.Path).Order(), entries.Keys.Order());
+        foreach (var (path, ios, catalyst, tvos, macos) in expected)
+        {
+            var entry = entries["Kit." + path];
+            Assert.True(entry.ManagedProjection.DeclarationPath.SequenceEqual(path.Split('.')),
+                $"{path}: managed declaration path was {string.Join(".", entry.ManagedProjection.DeclarationPath)}.");
+            var accessor = entry.MetadataAccessor;
+            Assert.True(accessor is not null, $"{path}: metadata accessor was absent.");
+            var availability = accessor!.Availability;
+            var actual = (availability.Ios, availability.Maccatalyst, availability.Tvos, availability.Macos);
+            Assert.True(actual == (ios, catalyst, tvos, macos),
+                $"{path}: expected iOS/Catalyst/tvOS/macOS {(ios, catalyst, tvos, macos)}, got {actual}.");
         }
-        var entry = Assert.Single(builder.Build(new ManifestOptions { SdkTrainMajor = 27 }).Modules[module].Types);
-        Assert.NotNull(entry.MetadataAccessor);
-        return entry.MetadataAccessor!.Availability;
-    }
-
-    [Fact]
-    public void AnyAppleOS_floors_each_platform_whose_dump_contains_the_type()
-    {
-        // Swift 6.4 SDK shape: `@available(anyAppleOS 27.0, *) @available(tvOS, unavailable)`.
-        // Every dump prints only `intro_anyAppleOS`; the tvOS dump leaves the type out. Each
-        // platform that has it must floor at 27.0 and weak-link the accessor, or the
-        // supplement strong-links a symbol that is missing on the 26.x OSes it supports.
-        var availability = BuildAcrossDumps("StoreKit.RedeemOption", target => target == TvosTarget
-            ? null
-            : TypeDecl("Struct", "RedeemOption", "$s8StoreKit12RedeemOptionV", introAnyAppleOS: "27.0"));
-
-        Assert.Equal("27.0", availability.Ios);
-        Assert.Equal("27.0", availability.Maccatalyst);
-        Assert.Equal("27.0", availability.Macos);
-        Assert.Null(availability.Tvos);
-    }
-
-    [Fact]
-    public void Named_platform_replaces_anyAppleOS_and_Catalyst_follows_named_iOS()
-    {
-        // `@available(iOS 18.0, *) @available(anyAppleOS 27.0, *)`: the iOS record replaces
-        // the umbrella on iOS even though it is earlier, Mac Catalyst follows the iOS record,
-        // and tvOS and macOS take the umbrella.
-        var availability = BuildAcrossDumps("StoreKit.Offer", _ =>
-            TypeDecl("Struct", "Offer", "$s8StoreKit5OfferV", introIos: "18.0", introAnyAppleOS: "27.0"));
-
-        Assert.Equal("18.0", availability.Ios);
-        Assert.Equal("18.0", availability.Maccatalyst);
-        Assert.Equal("27.0", availability.Tvos);
-        Assert.Equal("27.0", availability.Macos);
-    }
-
-    [Theory]
-    // An outer umbrella floors a nested type whose own iOS record is earlier.
-    [InlineData(null, "27.0", "18.0", null, "27.0", "27.0")]
-    // An inner umbrella floors a nested type above its parent's named records.
-    [InlineData("15.0", null, null, "27.2", "27.2", "27.2")]
-    public void Outer_floor_and_inner_anyAppleOS_both_constrain_a_nested_type(
-        string? outerIos, string? outerAnyAppleOS, string? innerIos, string? innerAnyAppleOS,
-        string expectedIos, string expectedTvos)
-    {
-        var inner = TypeDecl("Enum", "TokenType", "$s8StoreKit4LinkV9TokenTypeO",
-            introIos: innerIos, introAnyAppleOS: innerAnyAppleOS);
-        var outer = TypeDecl("Struct", "Link", "$s8StoreKit4LinkV",
-            introIos: outerIos, introTvos: outerIos, introAnyAppleOS: outerAnyAppleOS,
-            childrenJson: "[" + inner + "]");
-
-        var availability = BuildAcrossDumps("StoreKit.Link.TokenType", _ => outer);
-
-        Assert.Equal(expectedIos, availability.Ios);
-        Assert.Equal(expectedIos, availability.Maccatalyst);
-        Assert.Equal(expectedTvos, availability.Tvos);
-    }
-
-    [Fact]
-    public void A_dump_fills_only_the_column_of_its_own_platform()
-    {
-        // Each dump prints every platform's intro_* keys. A type the tvOS dump leaves out is
-        // unavailable there, even though the iOS dump shows an intro_tvOS for it.
-        var availability = BuildAcrossDumps("Kit.Widget", target => target == TvosTarget
-            ? null
-            : TypeDecl("Struct", "Widget", "$s3Kit6WidgetV", introIos: "16.0", introTvos: "16.0", introMacosx: "13.0"));
-
-        Assert.Equal("16.0", availability.Ios);
-        Assert.Equal("16.0", availability.Maccatalyst);
-        Assert.Equal("13.0", availability.Macos);
-        Assert.Null(availability.Tvos);
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Type_left_out_of_the_Catalyst_dump_is_unsupported_on_Catalyst(bool nested)
-    {
-        // `@available(iOS 15.0, *) @available(macCatalyst, unavailable)`: the digester prints
-        // no Mac Catalyst record, and its macabi dump leaves the type out, at top level or
-        // under a parent that stays in the dump. The Catalyst column must stay null, not
-        // follow the iOS record, so the emitter marks the type [UnsupportedOSPlatform].
-        var leaf = TypeDecl("Struct", "Shield", nested ? "$s3Kit5OuterO6ShieldV" : "$s3Kit6ShieldV", introIos: "15.0");
-        string Dump(bool withLeaf) => nested
-            ? TypeDecl("Enum", "Outer", "$s3Kit5OuterO", childrenJson: withLeaf ? "[" + leaf + "]" : "[]")
-            : withLeaf ? leaf : TypeDecl("Struct", "Other", "$s3Kit5OtherV");
-
-        var availability = BuildAcrossDumps(nested ? "Kit.Outer.Shield" : "Kit.Shield",
-            target => target == CatalystTarget ? Dump(withLeaf: false) : Dump(withLeaf: true));
-
-        Assert.Equal("15.0", availability.Ios);
-        Assert.Null(availability.Maccatalyst);
     }
 
     [Theory]
@@ -349,20 +262,27 @@ public class AppleTypesManifestBuilderTests
         Assert.Contains("NO_MODULE", ex.Message);
     }
 
-    [Theory]
-    [InlineData("arm64-apple-ios27.0-simulator", AbiApplePlatform.iOS)]
-    [InlineData("arm64-apple-ios27.0", AbiApplePlatform.iOS)]
-    [InlineData("arm64-apple-ios27.0-macabi", AbiApplePlatform.macCatalyst)]
-    [InlineData("x86_64-apple-macosx10.15", AbiApplePlatform.macOS)]
-    [InlineData("arm64-apple-macos27.0", AbiApplePlatform.macOS)]
-    [InlineData("arm64-apple-tvos27.0-simulator", AbiApplePlatform.tvOS)]
-    [InlineData("arm64_32-apple-watchos11.0", AbiApplePlatform.watchOS)]
-    [InlineData("arm64-apple-xros2.0-simulator", AbiApplePlatform.visionOS)]
-    [InlineData("arm64-unknown-linux-gnu", null)]
-    [InlineData("", null)]
-    public void Target_triple_names_the_dump_platform(string triple, AbiApplePlatform? expected)
+    [Fact]
+    public void Target_triple_names_the_dump_platform()
     {
-        Assert.Equal(expected, AbiIntroducedAvailability.FromTargetTriple(triple));
+        var expected = new (string Triple, AbiApplePlatform? Platform)[]
+        {
+            ("arm64-apple-ios27.0-simulator", AbiApplePlatform.iOS),
+            ("arm64-apple-ios27.0", AbiApplePlatform.iOS),
+            ("arm64-apple-ios27.0-macabi", AbiApplePlatform.macCatalyst),
+            ("x86_64-apple-macosx10.15", AbiApplePlatform.macOS),
+            ("arm64-apple-macos27.0", AbiApplePlatform.macOS),
+            ("arm64-apple-tvos27.0-simulator", AbiApplePlatform.tvOS),
+            ("arm64_32-apple-watchos11.0", AbiApplePlatform.watchOS),
+            ("arm64-apple-xros2.0-simulator", AbiApplePlatform.visionOS),
+            ("arm64-unknown-linux-gnu", null),
+            ("", null),
+        };
+        foreach (var (triple, platform) in expected)
+        {
+            var actual = AbiIntroducedAvailability.FromTargetTriple(triple);
+            Assert.True(platform == actual, $"Target '{triple}': expected {platform}, got {actual}.");
+        }
     }
 
     [Fact]

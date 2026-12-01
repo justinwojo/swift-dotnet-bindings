@@ -17,24 +17,18 @@ namespace BindingsGeneration.Tests;
 public class WrapperBlockIndexTests
 {
     [Fact]
-    public void Build_FindsEverySymbolBlock_AndResolvesAnInnerLineToIt()
+    public void TryResolve_FindsSymbolBlocksAndRejectsThePrelude()
     {
         var index = WrapperBlockIndex.Build(AttributionFixtures.Source("SingleBrokenMember"));
 
-        Assert.True(index.TryResolve(8, out var rotate));
+        Assert.True(index.TryResolve(8, out var rotate), "Line 8 should resolve to rotate.");
         Assert.Equal("SBW_Gadget_rotate", rotate.Symbol);
 
-        Assert.True(index.TryResolve(14, out var scale));
+        Assert.True(index.TryResolve(14, out var scale), "Line 14 should resolve to scale.");
         Assert.Equal("SBW_Gadget_scale", scale.Symbol);
-    }
-
-    [Fact]
-    public void TryResolve_LineOutsideAnyBlock_ReturnsFalse()
-    {
-        var index = WrapperBlockIndex.Build(AttributionFixtures.Source("SingleBrokenMember"));
 
         // Line 4 is the `import Foundation` prelude — no block encloses it.
-        Assert.False(index.TryResolve(4, out _));
+        Assert.False(index.TryResolve(4, out _), "Line 4 belongs to the prelude.");
     }
 
     /// <summary>

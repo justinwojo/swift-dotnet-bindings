@@ -44,47 +44,17 @@ public class SwiftTransitionScannerTests
     // ---- R1 -------------------------------------------------------------------------------------
 
     [Fact]
-    public void R1_SwiftPInvokeWithAggregateParameter_Fires()
-    {
-        var report = Scan($$"""
-            public static class C
-            {
-                [DllImport("lib", EntryPoint = "agg")] {{Swift}}
-                public static extern long Agg(Pair p, long n);
-            }
-            """);
-        var v = Assert.Single(report.Violations);
-        Assert.Equal(TransitionRule.R1, v.Rule);
-        Assert.Equal(TransitionSiteKind.PInvoke, v.Site);
-        Assert.Equal("C::Agg", v.Member);
-        Assert.Equal("agg", v.EntryPoint);
-        Assert.Equal("lib", v.Library);
-        Assert.Equal(new[] { "Aggregate" }, v.Classes);
-        Assert.Contains("parameter 0", v.Reason);
-        Assert.Equal(1, report.Inventory.SwiftPInvokesAggregateOnly);
-    }
-
-    [Fact]
-    public void R1_SwiftPInvokeWithAggregateResult_Fires()
-    {
-        var report = Scan($$"""
-            public static class C
-            {
-                [DllImport("lib", EntryPoint = "ret")] {{Swift}}
-                public static extern Pair Ret(long n);
-            }
-            """);
-        var v = Assert.Single(report.Violations);
-        Assert.Equal(TransitionRule.R1, v.Rule);
-        Assert.Equal(new[] { "AggregateResult" }, v.Classes);
-    }
-
-    [Fact]
-    public void R1_SwiftPInvokeWithSpecialRegisters_FiresAndCountsTheSpecials()
+    public void R1_SwiftPInvokes_ReportExactAggregateAndSpecialRegisterSites()
     {
         var report = Scan($$"""
             public static unsafe class C
             {
+                [DllImport("lib", EntryPoint = "agg")] {{Swift}}
+                public static extern long Agg(Pair p, long n);
+
+                [DllImport("lib", EntryPoint = "ret")] {{Swift}}
+                public static extern Pair Ret(long n);
+
                 [DllImport("lib", EntryPoint = "self")] {{Swift}}
                 public static extern long WithSelf(long n, SwiftSelf self, SwiftError* error);
 
@@ -92,10 +62,29 @@ public class SwiftTransitionScannerTests
                 public static extern void WithIndirect(SwiftIndirectResult result, long n);
             }
             """);
-        Assert.Equal(2, report.Violations.Length);
-        Assert.All(report.Violations, v => Assert.Equal(TransitionRule.R1, v.Rule));
-        Assert.Equal(new[] { "SwiftError", "SwiftSelf" }, report.Violations.Single(v => v.EntryPoint == "self").Classes);
-        Assert.Equal(new[] { "SwiftIndirectResult" }, report.Violations.Single(v => v.EntryPoint == "ind").Classes);
+
+        var expected = new Dictionary<string, (string Member, string[] Classes)>
+        {
+            ["agg"] = ("C::Agg", ["Aggregate"]),
+            ["ret"] = ("C::Ret", ["AggregateResult"]),
+            ["self"] = ("C::WithSelf", ["SwiftError", "SwiftSelf"]),
+            ["ind"] = ("C::WithIndirect", ["SwiftIndirectResult"]),
+        };
+        var violations = report.Violations.ToDictionary(v => v.EntryPoint ?? $"<missing entry point at {v.Member}>");
+        Assert.Equal(expected.Keys.Order(StringComparer.Ordinal), violations.Keys.Order(StringComparer.Ordinal));
+        foreach (var (entryPoint, (member, classes)) in expected)
+        {
+            var violation = violations[entryPoint];
+            Assert.True(violation.Rule == TransitionRule.R1 && violation.Site == TransitionSiteKind.PInvoke,
+                $"{entryPoint}: expected a P/Invoke R1 violation, got {violation.Site} {violation.Rule}.");
+            Assert.True(violation.Member == member && violation.Library == "lib",
+                $"{entryPoint}: expected lib / {member}, got {violation.Library} / {violation.Member}.");
+            Assert.True(classes.SequenceEqual(violation.Classes),
+                $"{entryPoint}: expected [{string.Join(", ", classes)}], got [{string.Join(", ", violation.Classes)}].");
+        }
+
+        Assert.Contains("parameter 0", violations["agg"].Reason);
+        Assert.Equal(2, report.Inventory.SwiftPInvokesAggregateOnly);
         Assert.Equal(2, report.Inventory.SwiftPInvokesSpecialBearing);
         Assert.Equal(1, report.Inventory.SwiftPInvokesWithSwiftSelf);
         Assert.Equal(1, report.Inventory.SwiftPInvokesWithSwiftError);

@@ -29,10 +29,13 @@ public class ProtocolConformanceDescriptorTests : IClassFixture<ProtocolConforma
     }
 
     [Fact]
-    public static void RetrievesExistingProtocolConformanceDescriptor()
+    public static void LoadsDirectAndConditionalHashableConformances()
     {
         var descriptor = ProtocolConformanceDescriptor.LoadFromSymbol("/usr/lib/swift/libswiftCore.dylib", "$sSiSHsMc");
-        Assert.True(descriptor.IsValid);
+        Assert.True(descriptor.IsValid, "Int's Hashable conformance descriptor did not resolve.");
+        var conditional = ProtocolConformanceDescriptor.LoadFromSymbol(
+            "/usr/lib/swift/libswiftCore.dylib", "$ss6ResultOyxq_GSHsSHRzSHR_rlMc");
+        Assert.True(conditional.IsValid, "Result's conditional Hashable conformance descriptor did not resolve.");
     }
 
     [Fact]
@@ -44,32 +47,7 @@ public class ProtocolConformanceDescriptorTests : IClassFixture<ProtocolConforma
     [Fact]
     public static void FailsToRetrieveFromNonExistentLibrary()
     {
-        Assert.Throws<SwiftRuntimeException>(() => ProtocolConformanceDescriptor.LoadFromSymbol("nonExistentLibrary", "nonExistentSymbol"));
-    }
-
-    [Fact]
-    public static void LoadFromSymbol_FallsBackToFrameworkPath()
-    {
-        // On macOS, swiftCore is available as both a bare dylib path and as a framework.
-        // This tests that LoadFromSymbol can find symbols when the bare name resolves
-        // (the @rpath fallback is only needed on iOS device where the DllImport resolver
-        // is on the binding assembly, not Swift.Runtime — but we verify the fallback
-        // doesn't break working paths and that non-existent names still fail correctly).
-        var descriptor = ProtocolConformanceDescriptor.LoadFromSymbol("/usr/lib/swift/libswiftCore.dylib", "$sSiSHsMc");
-        Assert.True(descriptor.IsValid);
-
-        // Non-existent library should still throw even with the @rpath fallback
-        Assert.Throws<SwiftRuntimeException>(() =>
-            ProtocolConformanceDescriptor.LoadFromSymbol("CompletelyFakeLibrary", "$sSiSHsMc"));
-    }
-
-    [Fact]
-    public static void RetrievesProtocolConformanceDescriptorUsingStaticAccessor()
-    {
-        var result = ProtocolConformanceDescriptor.TryGet<SwiftIntMock, ISwiftHashable>(out var descriptor);
-        Assert.True(result);
-        Assert.NotNull(descriptor);
-        Assert.True(descriptor!.Value.IsValid);
+        Assert.Throws<SwiftRuntimeException>(() => ProtocolConformanceDescriptor.LoadFromSymbol("nonExistentLibrary", "$sSiSHsMc"));
     }
 
     [Fact]
@@ -77,17 +55,6 @@ public class ProtocolConformanceDescriptorTests : IClassFixture<ProtocolConforma
     {
         var result = ProtocolConformanceDescriptor.TryGet<TypeNotImplementingAnyProtocols, ISwiftHashable>(out var _);
         Assert.False(result);
-    }
-
-    [Fact]
-    public static void TryGetDirect_RetrievesDescriptorWithoutReflection()
-    {
-        // TryGetDirect uses the ISwiftObject constraint to call the static abstract
-        // method directly, avoiding MakeGenericType (NativeAOT-safe path).
-        var result = ProtocolConformanceDescriptor.TryGetDirect<SwiftIntMock, ISwiftHashable>(out var descriptor);
-        Assert.True(result);
-        Assert.NotNull(descriptor);
-        Assert.True(descriptor!.Value.IsValid);
     }
 
     [Fact]
@@ -103,53 +70,32 @@ public class ProtocolConformanceDescriptorTests : IClassFixture<ProtocolConforma
     public static void TryGetDirect_MatchesTryGetResult()
     {
         // Both paths should return the same descriptor for the same type/protocol pair.
-        ProtocolConformanceDescriptor.TryGet<SwiftIntMock, ISwiftHashable>(out var reflectionResult);
-        ProtocolConformanceDescriptor.TryGetDirect<SwiftIntMock, ISwiftHashable>(out var directResult);
+        var reflected = ProtocolConformanceDescriptor.TryGet<SwiftIntMock, ISwiftHashable>(out var reflectionResult);
+        var direct = ProtocolConformanceDescriptor.TryGetDirect<SwiftIntMock, ISwiftHashable>(out var directResult);
 
+        Assert.True(reflected && reflectionResult is { IsValid: true }, "The ordinary descriptor lookup failed.");
+        Assert.True(direct && directResult is { IsValid: true }, "The direct descriptor lookup failed.");
         Assert.Equal(reflectionResult, directResult);
-    }
-
-    [Fact]
-    public static void SwiftResult_HashableConformance_LoadsValidDescriptor()
-    {
-        // Result<Success, Failure> : Hashable (conditional) — verify the symbol loads
-        var descriptor = ProtocolConformanceDescriptor.LoadFromSymbol(
-            "/usr/lib/swift/libswiftCore.dylib", "$ss6ResultOyxq_GSHsSHRzSHR_rlMc");
-        Assert.True(descriptor.IsValid);
     }
 
     [Fact]
     public static void HashableConformanceRegistry_ResolvesScalarTypes()
     {
         // Registry should resolve known scalar types without MakeGenericType reflection
-        var witnessTable = HashableConformanceRegistry.GetHashableWitnessTable<nint>();
+        var witnessTable = HashableConformanceRegistry.GetHashableWitnessTable<short>();
         Assert.True(witnessTable.IsValid);
     }
 
     [Theory]
-    [InlineData(typeof(bool))]
-    [InlineData(typeof(int))]
-    [InlineData(typeof(long))]
-    [InlineData(typeof(float))]
-    [InlineData(typeof(double))]
-    public static void HashableConformanceRegistry_KnownTypeSymbolsAreValid(Type type)
+    [InlineData("Bool", "$sSbSHsMc")]
+    [InlineData("Int32", "$ss5Int32VSHsMc")]
+    [InlineData("Int64", "$ss5Int64VSHsMc")]
+    [InlineData("Float", "$sSfSHsMc")]
+    [InlineData("Double", "$sSdSHsMc")]
+    public static void HashableConformanceRegistry_KnownTypeSymbolsAreValid(string type, string symbol)
     {
-        // Verify the known hashable conformance symbols resolve to valid descriptors
-        var symbols = new Dictionary<Type, string>
-        {
-            { typeof(bool), "$sSbSHsMc" },
-            { typeof(int), "$ss5Int32VSHsMc" },
-            { typeof(long), "$ss5Int64VSHsMc" },
-            { typeof(float), "$sSfSHsMc" },
-            { typeof(double), "$sSdSHsMc" },
-        };
-
-        if (symbols.TryGetValue(type, out var symbol))
-        {
-            var descriptor = ProtocolConformanceDescriptor.LoadFromSymbol(
-                "/usr/lib/swift/libswiftCore.dylib", symbol);
-            Assert.True(descriptor.IsValid);
-        }
+        var descriptor = ProtocolConformanceDescriptor.LoadFromSymbol("/usr/lib/swift/libswiftCore.dylib", symbol);
+        Assert.True(descriptor.IsValid, $"{type}: no valid descriptor at {symbol}.");
     }
 
     [Fact]

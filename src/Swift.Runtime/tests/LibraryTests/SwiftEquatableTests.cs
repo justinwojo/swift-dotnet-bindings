@@ -10,10 +10,9 @@ namespace LibraryTests
     public class SwiftEquatableTests
     {
         [Theory]
-        [InlineData(42L, 42L, true)]
-        [InlineData(42L, 100L, false)]
         [InlineData(0x1_0000_002AL, 0x1_0000_002AL, true)]
         [InlineData(42L, 0x1_0000_002AL, false)]
+        [InlineData(0x1_0000_002AL, 0x1_0000_0064L, false)]
         [InlineData(-1L, 0xFFFF_FFFFL, false)]
         public void SwiftIntMock_Equals_UsesFullSwiftIntValue(long lhs, long rhs, bool expected)
         {

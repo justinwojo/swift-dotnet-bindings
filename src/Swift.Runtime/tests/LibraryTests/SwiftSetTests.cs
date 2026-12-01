@@ -91,42 +91,22 @@ public class SwiftSetTests : IClassFixture<SwiftSetTests.TestFixture>
         Assert.False(found);
     }
 
-    [Fact]
-    public void Add_SingleElement_IncreasesCount()
-    {
-        using var set = new SwiftSet<SwiftIntMock>();
-        bool inserted = set.Add(new SwiftIntMock(42));
-        Assert.True(inserted);
-        int count = set.Count;
-        Assert.Equal(1, count);
-    }
-
-    [Fact]
-    public void Add_DuplicateElement_ReturnsFalse()
-    {
-        using var set = new SwiftSet<SwiftIntMock>();
-        bool first = set.Add(new SwiftIntMock(42));
-        Assert.True(first);
-        bool second = set.Add(new SwiftIntMock(42));
-        Assert.False(second);
-        int count = set.Count;
-        Assert.Equal(1, count);
-    }
-
-    /// <summary>
-    /// The duplicate arm of the general insert path returns the EXISTING member as
-    /// <c>memberAfterInsert</c> — a different value than the caller handed over,
-    /// copied out through the element's value-witness table and destroyed by the
-    /// runtime. This asserts the set stays usable afterwards: an over-release or a
-    /// stale buffer left behind by that arm shows up on the NEXT operation, not on
-    /// the duplicate <c>Add</c> itself, so <see cref="Add_DuplicateElement_ReturnsFalse"/>
-    /// alone would not catch it.
-    /// </summary>
+    // The duplicate arm copies out the existing member through its value-witness table.
+    // Subsequent operations detect a stale buffer or an over-release from that arm.
     [Fact]
     public void Add_AfterDuplicate_SetRemainsUsable()
     {
         using var set = new SwiftSet<SwiftIntMock>();
-        Assert.True(set.Add(new SwiftIntMock(1)));
+        Assert.True(set.Add(new SwiftIntMock(1)), "First insertion should succeed.");
+        int initialCount = set.Count;
+        Assert.Equal(1, initialCount);
+        bool hasInitial = set.Contains(new SwiftIntMock(1));
+        bool hasMissing = set.Contains(new SwiftIntMock(99));
+        Assert.True(hasInitial, "The first element should be present.");
+        Assert.False(hasMissing, "An unrelated element should be absent.");
+        Assert.False(set.Add(new SwiftIntMock(1)), "Duplicate of the only element should be refused.");
+        int countAfterDuplicate = set.Count;
+        Assert.Equal(1, countAfterDuplicate);
         Assert.True(set.Add(new SwiftIntMock(2)));
 
         // Drive the duplicate arm several times so a per-call leak or over-release
@@ -149,17 +129,6 @@ public class SwiftSetTests : IClassFixture<SwiftSetTests.TestFixture>
         Assert.True(hasLast);
         var values = new HashSet<nint>(set.Select(e => e.Value));
         Assert.Equal(new HashSet<nint> { 1, 2, 3 }, values);
-    }
-
-    [Fact]
-    public void Contains_AfterAdd_ReturnsTrue()
-    {
-        using var set = new SwiftSet<SwiftIntMock>();
-        set.Add(new SwiftIntMock(7));
-        bool found = set.Contains(new SwiftIntMock(7));
-        Assert.True(found);
-        bool notFound = set.Contains(new SwiftIntMock(99));
-        Assert.False(notFound);
     }
 
     [Fact]

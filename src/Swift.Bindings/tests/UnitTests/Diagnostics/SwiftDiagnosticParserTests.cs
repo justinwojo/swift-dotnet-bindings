@@ -15,12 +15,11 @@ namespace BindingsGeneration.Tests;
 public class SwiftDiagnosticParserTests
 {
     [Fact]
-    public void Parse_Null_ReturnsEmpty() =>
-        Assert.Empty(SwiftDiagnosticParser.Parse(null));
-
-    [Fact]
-    public void Parse_Empty_ReturnsEmpty() =>
-        Assert.Empty(SwiftDiagnosticParser.Parse(string.Empty));
+    public void Parse_WithoutCompilerOutput_ReturnsNoDiagnostics()
+    {
+        Assert.True(SwiftDiagnosticParser.Parse(null).Count == 0, "Null output produced diagnostics.");
+        Assert.True(SwiftDiagnosticParser.Parse(string.Empty).Count == 0, "Empty output produced diagnostics.");
+    }
 
     /// <summary>
     /// The two errors in this capture both point at line 8, and a "in call to function" note follows

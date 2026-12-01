@@ -51,27 +51,47 @@ public sealed class SwiftTransitionGuardsTests
 
     // ---- shapes ----
 
-    [Theory]
-    [InlineData("long a, global::System.Runtime.InteropServices.Swift.SwiftSelf self", "long", SwiftTransitionFacts.SelfRegister | SwiftTransitionFacts.LoweredSignature)]
-    [InlineData("global::System.Runtime.InteropServices.Swift.SwiftSelf self, long a", "long",
-        SwiftTransitionFacts.SelfRegister | SwiftTransitionFacts.SpecialBeforeArguments | SwiftTransitionFacts.LoweredSignature)]
-    [InlineData("global::System.Runtime.InteropServices.Swift.SwiftError* error, long a", "long", SwiftTransitionFacts.SpecialBeforeArguments | SwiftTransitionFacts.LoweredSignature)]
-    // A trailing error is not special before the arguments.
-    [InlineData("long a, global::System.Runtime.InteropServices.Swift.SwiftError* error", "long", SwiftTransitionFacts.LoweredSignature)]
-    // A LibraryImport stub pins a ref error to the same register pointer.
-    [InlineData("ref global::System.Runtime.InteropServices.Swift.SwiftError error, long a", "long", SwiftTransitionFacts.SpecialBeforeArguments | SwiftTransitionFacts.LoweredSignature)]
-    [InlineData("global::System.Runtime.InteropServices.Swift.SwiftIndirectResult result, long a", "void", SwiftTransitionFacts.LoweredSignature)]
-    [InlineData("long a, long b", "global::M.Pair", SwiftTransitionFacts.LoweredSignature)]
-    [InlineData("long a, nint b", "double", SwiftTransitionFacts.None)]
-    public void AnImportsShapes_AreReadFromItsSignature(string parameters, string result, SwiftTransitionFacts expected)
+    [Fact]
+    public void AnImportsShapes_AreReadFromItsSignature()
     {
-        var source = Module("public struct Pair { public long A, B; }", $"internal static partial {result} PInvoke_f({parameters});");
+        const string swift = "global::System.Runtime.InteropServices.Swift.";
+        const SwiftTransitionFacts lowered = SwiftTransitionFacts.LoweredSignature;
+        const SwiftTransitionFacts leading = SwiftTransitionFacts.SpecialBeforeArguments;
+        const SwiftTransitionFacts self = SwiftTransitionFacts.SelfRegister;
+        var cases = new (string Name, string Parameters, string Result, SwiftTransitionFacts Facts)[]
+        {
+            ("TrailingSelf", $"long a, {swift}SwiftSelf self", "long", self | lowered),
+            ("LeadingSelf", $"{swift}SwiftSelf self, long a", "long", self | leading | lowered),
+            ("LeadingErrorPointer", $"{swift}SwiftError* error, long a", "long", leading | lowered),
+            ("TrailingErrorPointer", $"long a, {swift}SwiftError* error", "long", lowered),
+            // A LibraryImport stub pins a ref error to the same register pointer.
+            ("LeadingErrorReference", $"ref {swift}SwiftError error, long a", "long", leading | lowered),
+            ("LeadingIndirectResult", $"{swift}SwiftIndirectResult result, long a", "void", lowered),
+            ("AggregateReturn", "long a, long b", "global::M.Pair", lowered),
+            ("PrimitiveOnly", "long a, nint b", "double", SwiftTransitionFacts.None),
+        };
+        var declarations = cases.Select(c =>
+            $"{Import.Replace("$sENTRY", c.Name)}\ninternal static partial {c.Result} {c.Name}({c.Parameters});");
+        var source = $$"""
+            namespace M
+            {
+                public struct Pair { public long A, B; }
+                internal static unsafe partial class Native
+                {
+                    {{string.Join("\n", declarations)}}
+                }
+            }
+            """;
         var root = CSharpSyntaxTree.ParseText(source).GetRoot();
-        var found = SwiftTransitionGuards.Discover(root, SwiftTransitionGuards.EnumsOf([root]));
-        if (expected == SwiftTransitionFacts.None)
-            Assert.Empty(found);
-        else
-            Assert.Equal(expected, Assert.Single(found).Hazard.Facts);
+        var hazards = SwiftTransitionGuards.Discover(root, SwiftTransitionGuards.EnumsOf([root]))
+            .ToDictionary(d => d.Hazard.EntryPoint, d => d.Hazard.Facts);
+
+        Assert.Equal(cases.Where(c => c.Facts != SwiftTransitionFacts.None).Select(c => c.Name).Order(), hazards.Keys.Order());
+        foreach (var (name, _, _, expected) in cases)
+        {
+            var actual = hazards.GetValueOrDefault(name);
+            Assert.True(actual == expected, $"{name}: expected {expected}, got {actual}.");
+        }
     }
 
     [Fact]

@@ -95,10 +95,9 @@ public unsafe class MovedSlotPodAdoptTests
         Assert.Equal(2, _bareDestroys); // borrowed source plus independent wrapper copy
     }
 
-    [Fact]
+    [MacOSFact]
     public void PodAdopt_ResultOwnsIndependentStorageSoCallerCanFreeSlot()
     {
-        if (!OperatingSystem.IsMacOS()) return;
         SwiftMarshal.RegisterSwiftObjectFactory<PodAdoptValue>();
         SwiftMarshal.RegisterPayloadSemantics(typeof(PodAdoptValue), PayloadConstructionSemantics.Adopt);
         var metadata = PodAdoptValue.GetTypeMetadata();
@@ -123,10 +122,9 @@ public unsafe class MovedSlotPodAdoptTests
         }
     }
 
-    [Fact]
+    [MacOSFact]
     public void EmptyPodAdopt_ResultOwnsNonNullIndependentStorage()
     {
-        if (!OperatingSystem.IsMacOS()) return;
         SwiftMarshal.RegisterSwiftObjectFactory<EmptyPodAdoptValue>();
         SwiftMarshal.RegisterPayloadSemantics(typeof(EmptyPodAdoptValue), PayloadConstructionSemantics.Adopt);
         var metadata = EmptyPodAdoptValue.GetTypeMetadata();

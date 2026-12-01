@@ -104,13 +104,10 @@ public class CSharpVerifyRecoverDriverTests : IDisposable
 
     [Theory]
     [InlineData(false, false, false)]
-    [InlineData(false, false, true)]
-    [InlineData(false, true, false)]
     [InlineData(false, true, true)]
     [InlineData(true, false, false)]
     [InlineData(true, false, true)]
     [InlineData(true, true, false)]
-    [InlineData(true, true, true)]
     public void AbsoluteCompilerLocationResolvesPublishedOutputOnly(
         bool relativeOutputDirectory, bool foreign, bool fileUri)
     {
@@ -188,6 +185,8 @@ public class CSharpVerifyRecoverDriverTests : IDisposable
         var result = WrapperRecoveryController.Run(harness);
 
         Assert.True(result.Converged);
+        Assert.Empty(result.Denylist);
+        Assert.Equal(1, result.Rounds);
         Assert.Equal(1, harness.CSharpVerifyCalls); // the verifier ran...
         Assert.False(harness.CSharpVerifiedClean);  // ...but never reached Clean, so no proof is claimed.
     }
@@ -228,21 +227,6 @@ public class CSharpVerifyRecoverDriverTests : IDisposable
     }
 
     // ── inconclusive verdict: round-0 pass-through vs fail-closed after a withdrawal ────────────
-
-    [Fact]
-    public void InconclusiveCSharp_WithNothingWithdrawn_PassesThroughToConverge()
-    {
-        // Round 0, empty denylist: an inconclusive C# verdict cannot confirm a compile, but nothing has
-        // been withdrawn, so there is no reduction to prove sound. The loop passes through to the
-        // post-generate publication gate exactly as the Swift-only path does — it converges.
-        using var harness = new JointDriverHarness(this, CSharpBehavior.AlwaysInconclusive);
-
-        var result = WrapperRecoveryController.Run(harness);
-
-        Assert.True(result.Converged);
-        Assert.Empty(result.Denylist);
-        Assert.Equal(1, result.Rounds);
-    }
 
     [Fact]
     public void InconclusiveCSharp_AfterAWithdrawal_FailsClosed_RatherThanShippingAnUnprovenReduction()

@@ -273,62 +273,75 @@ public class NativeDefaultOverloadDriverTests
         Assert.Contains("bisection", h.CSharp);
     }
 
-    [Theory]
-    [InlineData((int)EmitterFaultOrigin.EmitterException, true, false)]
-    [InlineData((int)EmitterFaultOrigin.AbiRecoveryWithdrawal, true, false)]
-    [InlineData((int)EmitterFaultOrigin.IngestionWithdrawal, true, false)]
-    [InlineData((int)EmitterFaultOrigin.BisectionIsolatedWithdrawal, true, true)]
-    [InlineData((int)EmitterFaultOrigin.RecoveryWithdrawal, true, true)]
-    [InlineData((int)EmitterFaultOrigin.CSharpRecoveryWithdrawal, true, true)]
-    [InlineData((int)EmitterFaultOrigin.BisectionIsolatedWithdrawal, false, false)]
-    [InlineData((int)EmitterFaultOrigin.RecoveryWithdrawal, false, false)]
-    [InlineData((int)EmitterFaultOrigin.CSharpRecoveryWithdrawal, false, false)]
-    public void ReplayOriginGate_RequiresAllowedOriginAndCompletedRecipe(int originValue, bool hasRecipe, bool mayReplay)
+    [Fact]
+    public void ReplayOriginGate_RequiresAllowedOriginAndCompletedRecipe()
     {
         using var h = new Harness(false);
         h.Render();
         var source = h.Registry.Methods.Single(m => m.Name == "enroll");
         Assert.Equal(h.Original.Decl, DeclIdFactory.ForMethod(source));
-        var context = new ModuleEmissionContext();
-        if (hasRecipe)
-            context.SeedDefaultOverloadRecipes(h.Context.CompletedDefaultOverloadRecipes);
-        var database = FixtureModuleFactory.BuildTypeDatabase(source.ModuleDecl!);
-        database.AsyncLibraryName = "ContainmentFixtureSwiftBindings";
-        var csText = new StringWriter();
-        var swiftText = new StringWriter();
-        var signatures = new HashSet<string>();
-        var shapes = new Dictionary<string, int>();
-        var origin = (EmitterFaultOrigin)originValue;
-        using var attempt = EmissionAttempt.Begin(WrapperDenylistSeed.Build(
-            new HashSet<RecoveryUnitId> { h.Original }, _ => origin));
-        // This is the production gate with actual prior producer inputs when supplied.
-        // The allowed origins remain explicit; absent recipes and other origins still refuse.
-        ReportCollector.Reset();
-        try
+        var recipes = h.Context.CompletedDefaultOverloadRecipes;
+        Assert.Contains(h.Original.Decl, recipes.Keys);
+
+        var cases = new (EmitterFaultOrigin Origin, bool HasRecipe, bool MayReplay)[]
         {
-            NativeDefaultOverloadRecovery.TryEmit(source, new CSharpWriter(csText), new SwiftWriter(swiftText),
-                database, TypeHandlerContext.Empty with { EmissionContext = context },
-                siblingPropertyNames: null, signatures, shapes, NullLogger.Instance);
-        }
-        finally { ReportCollector.Complete(); ReportCollector.Reset(); }
-        Assert.True(EmissionAttempt.TryGetFault(h.Original.Decl, out var originalFault));
-        Assert.Equal(origin, originalFault.Origin);
-        if (mayReplay)
+            (EmitterFaultOrigin.EmitterException, true, false),
+            (EmitterFaultOrigin.AbiRecoveryWithdrawal, true, false),
+            (EmitterFaultOrigin.IngestionWithdrawal, true, false),
+            (EmitterFaultOrigin.BisectionIsolatedWithdrawal, true, true),
+            (EmitterFaultOrigin.RecoveryWithdrawal, true, true),
+            (EmitterFaultOrigin.CSharpRecoveryWithdrawal, true, true),
+            (EmitterFaultOrigin.BisectionIsolatedWithdrawal, false, false),
+            (EmitterFaultOrigin.RecoveryWithdrawal, false, false),
+            (EmitterFaultOrigin.CSharpRecoveryWithdrawal, false, false),
+        };
+
+        foreach (var (origin, hasRecipe, mayReplay) in cases)
         {
-            Assert.Contains("LibraryImport", csText.ToString());
-            Assert.Contains("@_cdecl", swiftText.ToString());
-            Assert.NotEmpty(signatures);
-            Assert.Contains(context.CompletedDefaultOverloadRecipes, e => e.Key == h.Original.Decl);
-        }
-        else
-        {
-            Assert.Empty(csText.ToString());
-            Assert.Empty(swiftText.ToString());
-            Assert.Empty(signatures);
-            Assert.Empty(shapes);
-            Assert.Empty(context.CompletedDefaultOverloadRecipes);
-            Assert.Empty(context.AbiCallPlans);
-            Assert.Empty(context.ApiManifestEntries);
+            var scenario = $"{origin} (completed recipe: {hasRecipe})";
+            var context = new ModuleEmissionContext();
+            if (hasRecipe)
+                context.SeedDefaultOverloadRecipes(recipes);
+            var database = FixtureModuleFactory.BuildTypeDatabase(source.ModuleDecl!);
+            database.AsyncLibraryName = "ContainmentFixtureSwiftBindings";
+            var csText = new StringWriter();
+            var swiftText = new StringWriter();
+            var signatures = new HashSet<string>();
+            var shapes = new Dictionary<string, int>();
+            using var attempt = EmissionAttempt.Begin(WrapperDenylistSeed.Build(
+                new HashSet<RecoveryUnitId> { h.Original }, _ => origin));
+            // This is the production gate with actual prior producer inputs when supplied.
+            // The allowed origins remain explicit; absent recipes and other origins still refuse.
+            ReportCollector.Reset();
+            try
+            {
+                NativeDefaultOverloadRecovery.TryEmit(source, new CSharpWriter(csText), new SwiftWriter(swiftText),
+                    database, TypeHandlerContext.Empty with { EmissionContext = context },
+                    siblingPropertyNames: null, signatures, shapes, NullLogger.Instance);
+            }
+            finally { ReportCollector.Complete(); ReportCollector.Reset(); }
+            Assert.True(EmissionAttempt.TryGetFault(h.Original.Decl, out var originalFault),
+                $"{scenario}: the original had no fault.");
+            Assert.True(origin == originalFault.Origin,
+                $"{scenario}: expected fault origin {origin}, got {originalFault.Origin}.");
+            if (mayReplay)
+            {
+                Assert.True(csText.ToString().Contains("LibraryImport"), $"{scenario}: missing managed import.");
+                Assert.True(swiftText.ToString().Contains("@_cdecl"), $"{scenario}: missing Swift wrapper.");
+                Assert.True(signatures.Count > 0, $"{scenario}: no projected signature.");
+                Assert.True(context.CompletedDefaultOverloadRecipes.ContainsKey(h.Original.Decl),
+                    $"{scenario}: no completed replay recipe.");
+            }
+            else
+            {
+                Assert.True(csText.GetStringBuilder().Length == 0, $"{scenario}: emitted managed output.");
+                Assert.True(swiftText.GetStringBuilder().Length == 0, $"{scenario}: emitted Swift output.");
+                Assert.True(signatures.Count == 0, $"{scenario}: reserved projected signatures.");
+                Assert.True(shapes.Count == 0, $"{scenario}: reserved overload shapes.");
+                Assert.True(!context.CompletedDefaultOverloadRecipes.Any(), $"{scenario}: recorded a recipe.");
+                Assert.True(!context.AbiCallPlans.Any(), $"{scenario}: recorded ABI plans.");
+                Assert.True(!context.ApiManifestEntries.Any(), $"{scenario}: recorded API manifest entries.");
+            }
         }
     }
 

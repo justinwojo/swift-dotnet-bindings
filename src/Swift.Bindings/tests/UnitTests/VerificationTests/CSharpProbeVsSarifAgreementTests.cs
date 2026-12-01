@@ -3,10 +3,7 @@
 
 #nullable enable
 
-using System;
 using System.Collections.Generic;
-using System.IO;
-using System.Linq;
 using Xunit;
 
 namespace BindingsGeneration.Tests
@@ -25,18 +22,6 @@ namespace BindingsGeneration.Tests
     /// </summary>
     public class CSharpProbeVsSarifAgreementTests
     {
-        private static CSharpProbeReferenceSet BclReferences()
-        {
-            var tpa = (string)(AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? "");
-            var paths = tpa
-                .Split(Path.PathSeparator)
-                .Where(p => !string.IsNullOrEmpty(p) &&
-                            p.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) &&
-                            File.Exists(p))
-                .ToList();
-            return CSharpProbeReferenceSet.ForTesting(paths);
-        }
-
         [Fact]
         public void ProbeAndSarifLegs_ProduceIdenticalDiagnosticRecord_ForSameError()
         {
@@ -49,7 +34,7 @@ namespace BindingsGeneration.Tests
 
             var probe = RoslynCSharpProbe.Probe(
                 new Dictionary<string, string> { ["Widget.cs"] = render },
-                BclReferences(),
+                RoslynCSharpProbeTests.BclReferences.Value,
                 new RoslynCSharpProbeOptions { RunInteropGenerator = false });
 
             Assert.Equal(CSharpVerificationOutcome.CompileErrors, probe.Outcome);

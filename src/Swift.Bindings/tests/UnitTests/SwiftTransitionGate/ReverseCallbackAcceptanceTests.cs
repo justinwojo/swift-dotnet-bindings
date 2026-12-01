@@ -126,16 +126,6 @@ public class ReverseCallbackAcceptanceTests
         Assert.True(ResidualGuardCheck.IsAcceptedReverseCallback(violation, ResidualGuardCheck.AcceptedReverseCallbacks(report, result)));
     }
 
-    [Theory]
-    [MemberData(nameof(Unaccepted))]
-    public void AnUnconfinedOrUnguardedCallback_StaysAnR4Failure(string shape, string body)
-    {
-        var (report, result) = Engine(body);
-
-        Assert.Contains(report.Violations, v => v.Rule == TransitionRule.R4 && v.Member == CallbackMember);
-        Assert.True(ResidualGuardCheck.AcceptedReverseCallbacks(report, result).Count == 0, $"{shape}: accepted\n{ResidualGuardCheck.ToSummary(result)}");
-    }
-
     [Fact]
     public void AnExportedCallback_CarriesItsOwnClass()
     {
@@ -202,31 +192,21 @@ public class ReverseCallbackAcceptanceTests
         """);
 
     [Fact]
-    public void ACallbackTakingAnErrorAndAnIndirectResult_IsAcceptedOnlyBehindAGuardForBothShapes()
+    public void ACallbackTakingAnErrorAndAnIndirectResult_RequiresAGuardForBothShapes()
     {
-        var (report, result) = Engine(ErrorAndIndirect("0x10002"));
-
+        var image = Compile(ErrorAndIndirect("0x10002"));
+        var (report, result) = Engine(image);
         var hazard = Assert.Single(result.Hazards, h => h.Kind == TransitionSiteKind.UnmanagedCallersOnly);
         Assert.Equal(SwiftTransitionShapes.ReverseCallback | SwiftTransitionShapes.SpecialBeforeArguments, hazard.Shapes);
         Assert.True(result.Passed, ResidualGuardCheck.ToSummary(result));
         Assert.Equal([CallbackMember], ResidualGuardCheck.AcceptedReverseCallbacks(report, result));
 
-        // A guard for the reverse callback alone lets the hand-off run where only the leading specials are refused.
-        var (underReport, underResult) = Engine(ErrorAndIndirect("0x10000"));
-        Assert.Contains(underReport.Violations, v => v.Rule == TransitionRule.R4 && v.Member == CallbackMember);
-        Assert.Empty(ResidualGuardCheck.AcceptedReverseCallbacks(underReport, underResult));
-    }
-
-    [Fact]
-    public void ACallbackTakingAnErrorAndAnIndirectResult_PassesThePackagedChecksOnlyBehindAGuardForBothShapes()
-    {
-        var (pack, consumer) = Packaged(ErrorAndIndirect("0x10002"));
+        var (pack, consumer) = Packaged(image);
         Assert.True(pack.Passed, string.Join("\n", pack.Problems));
         Assert.Equal(ConsumerTransitionVerdict.Verified, consumer.Verdict);
 
-        var (underPack, underConsumer) = Packaged(ErrorAndIndirect("0x10000"));
-        Assert.Contains(underPack.Problems, p => p.Contains($"R4 {CallbackMember}", StringComparison.Ordinal));
-        Assert.Equal(ConsumerTransitionVerdict.Refused, underConsumer.Verdict);
+        // Refusing only the reverse-callback shape would let the leading special registers through.
+        AssertRejectedByEveryLayer("guard omitting leading special registers", Compile(ErrorAndIndirect("0x10000")));
     }
 
     // ---- SWIFTBIND133 (pack) and SWIFTBIND132 (consumer) ----------------------------------------
@@ -234,7 +214,7 @@ public class ReverseCallbackAcceptanceTests
     [Fact]
     public void TheGuardedCallback_PassesBothPackagedChecks()
     {
-        var (pack, consumer) = Packaged(Guarded);
+        var (pack, consumer) = Packaged(Compile(Guarded));
 
         Assert.True(pack.Passed, string.Join("\n", pack.Problems));
         Assert.Equal(ConsumerTransitionVerdict.Verified, consumer.Verdict);
@@ -242,29 +222,40 @@ public class ReverseCallbackAcceptanceTests
 
     [Theory]
     [MemberData(nameof(Unaccepted))]
-    public void AnUnacceptedCallback_FailsBothPackagedChecksOnR4(string shape, string body)
-    {
-        var (pack, consumer) = Packaged(body);
+    public void AnUnacceptedCallback_FailsEveryLayerOnR4(string shape, string body) =>
+        AssertRejectedByEveryLayer(shape, Compile(body));
 
-        Assert.True(pack.Problems.Any(p => p.Contains($"R4 {CallbackMember}", StringComparison.Ordinal)),
-            $"{shape}: the pack check names no R4 for the callback:\n{string.Join("\n", pack.Problems)}");
-        Assert.Equal(ConsumerTransitionVerdict.Refused, consumer.Verdict);
-        Assert.True(consumer.Problems.Any(p => p.Contains($"R4 {CallbackMember}", StringComparison.Ordinal)),
-            $"{shape}: the consumer check names no R4 for the callback:\n{string.Join("\n", consumer.Problems)}");
+    private static void AssertRejectedByEveryLayer(string shape, byte[] image)
+    {
+        var (report, result) = Engine(image);
+        var violation = Assert.Single(report.Violations, v => v.Rule == TransitionRule.R4 && v.Member == CallbackMember);
+        Assert.True(ResidualGuardCheck.AcceptedReverseCallbacks(report, result).Count == 0,
+            $"{shape}: accepted by the engine\n{ResidualGuardCheck.ToSummary(result)}");
+
+        var (pack, consumer) = Packaged(image);
+        var reason = $"R4 {CallbackMember}{(violation.EntryPoint is { } entryPoint ? $" ({entryPoint})" : "")}: {violation.Reason}";
+        Assert.True(!pack.Passed && pack.Problems.Any(p => p.EndsWith(reason, StringComparison.Ordinal)),
+            $"{shape}: pack did not refuse for {reason}:\n{string.Join("\n", pack.Problems)}");
+        Assert.True(consumer.Verdict == ConsumerTransitionVerdict.Refused &&
+            consumer.Problems.Any(p => p.EndsWith(reason, StringComparison.Ordinal)),
+            $"{shape}: consumer did not refuse for {reason}:\n{string.Join("\n", consumer.Problems)}");
     }
 
-    private static (AssemblyTransitionReport Report, ResidualGuardResult Result) Engine(string body)
+    private static byte[] Compile(string body) => BridgeWithdrawalCheckTests.Compile(body, EmptyPlans);
+
+    private static (AssemblyTransitionReport Report, ResidualGuardResult Result) Engine(string body) =>
+        Engine(Compile(body));
+
+    private static (AssemblyTransitionReport Report, ResidualGuardResult Result) Engine(byte[] image)
     {
-        var image = BridgeWithdrawalCheckTests.Compile(body, EmptyPlans);
         var report = SwiftTransitionScanner.Scan(image, "Fixture.dll",
             new SwiftTransitionScanOptions { ReferenceDirectories = [AppContext.BaseDirectory] });
         Assert.Empty(report.InspectionErrors);
         return (report, ResidualGuardCheck.Check(image, report));
     }
 
-    private static (PackageTransitionEvidenceResult Pack, ConsumerTransitionResult Consumer) Packaged(string body)
+    private static (PackageTransitionEvidenceResult Pack, ConsumerTransitionResult Consumer) Packaged(byte[] image)
     {
-        var image = BridgeWithdrawalCheckTests.Compile(body, EmptyPlans);
         var scratch = Directory.CreateTempSubdirectory("reverse-callback-").FullName;
         try
         {

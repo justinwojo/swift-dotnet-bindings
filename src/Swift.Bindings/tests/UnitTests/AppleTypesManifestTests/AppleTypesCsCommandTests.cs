@@ -15,94 +15,8 @@ namespace BindingsGeneration.Tests;
 public class AppleTypesCsCommandTests
 {
     [Fact]
-    public void Run_BlankMetadataAccessorSymbol_FailsWithNonZeroExit()
+    public void Run_RequiresBothMetadataAccessorFields()
     {
-        // The JSON schema rejects `minLength: 1` on metadata_accessor.symbol at the
-        // generator, but a stale or hand-edited manifest can still reach the emitter.
-        // The emitter already skips the type (defense in depth) — this test locks in
-        // the CLI behavior: the run must fail, not print a skip and exit 0.
-        var manifestJson = """
-            {
-              "schema_version": "1",
-              "sdk_train": { "major": 26 },
-              "modules": {
-                "Foundation": {
-                  "types": [
-                    {
-                      "swift_identity": "Foundation.Locale.Language",
-                      "kind": "struct",
-                      "frozen": false,
-                      "storage_strategy": "vwt_opaque",
-                      "managed_projection": {
-                        "namespace": "Swift.Foundation",
-                        "declaration_path": ["Locale", "Language"]
-                      },
-                      "abi_carrier": {
-                        "namespace": "Swift.Foundation",
-                        "declaration_path": ["Locale", "Language"]
-                      },
-                      "metadata_accessor": {
-                        "symbol": "",
-                        "library": "Foundation",
-                        "availability": {}
-                      }
-                    }
-                  ]
-                }
-              }
-            }
-            """;
-
-        var exitCode = RunWithManifest(manifestJson);
-
-        Assert.Equal(1, exitCode);
-    }
-
-    [Fact]
-    public void Run_BlankMetadataAccessorLibrary_FailsWithNonZeroExit()
-    {
-        var manifestJson = """
-            {
-              "schema_version": "1",
-              "sdk_train": { "major": 26 },
-              "modules": {
-                "Foundation": {
-                  "types": [
-                    {
-                      "swift_identity": "Foundation.Locale.Language",
-                      "kind": "struct",
-                      "frozen": false,
-                      "storage_strategy": "vwt_opaque",
-                      "managed_projection": {
-                        "namespace": "Swift.Foundation",
-                        "declaration_path": ["Locale", "Language"]
-                      },
-                      "abi_carrier": {
-                        "namespace": "Swift.Foundation",
-                        "declaration_path": ["Locale", "Language"]
-                      },
-                      "metadata_accessor": {
-                        "symbol": "$s10Foundation6LocaleV8LanguageVMa",
-                        "library": "",
-                        "availability": {}
-                      }
-                    }
-                  ]
-                }
-              }
-            }
-            """;
-
-        var exitCode = RunWithManifest(manifestJson);
-
-        Assert.Equal(1, exitCode);
-    }
-
-    [Fact]
-    public void Run_WellFormedManifest_ExitsZero()
-    {
-        // Baseline: a single valid entry emits successfully. Guards against regressions
-        // in the new structural-skip gate that would fail runs on benign input.
         var manifestJson = """
             {
               "schema_version": "1",
@@ -135,9 +49,12 @@ public class AppleTypesCsCommandTests
             }
             """;
 
-        var exitCode = RunWithManifest(manifestJson);
-
-        Assert.Equal(0, exitCode);
+        Assert.True(RunWithManifest(manifestJson) == 0, "The valid manifest was refused.");
+        Assert.True(RunWithManifest(manifestJson.Replace(
+            "\"symbol\": \"$s10Foundation6LocaleV8LanguageVMa\"", "\"symbol\": \"\"")) == 1,
+            "A blank metadata accessor symbol should fail.");
+        Assert.True(RunWithManifest(manifestJson.Replace("\"library\": \"Foundation\"", "\"library\": \"\"")) == 1,
+            "A blank metadata accessor library should fail.");
     }
 
     [Fact]

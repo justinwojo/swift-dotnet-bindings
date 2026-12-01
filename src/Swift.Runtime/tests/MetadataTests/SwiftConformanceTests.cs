@@ -42,38 +42,17 @@ public class SwiftConformanceTests : IClassFixture<SwiftConformanceTests.TestFix
     #region ProtocolDescriptor loading tests
 
     [Fact]
-    public static void LoadsHashableProtocolDescriptor()
+    public static void LoadsStandardLibraryProtocolDescriptors()
     {
-        var descriptor = ProtocolDescriptor.LoadFromSymbol(SwiftCore, HashableMp);
-        Assert.True(descriptor.IsValid);
-    }
-
-    [Fact]
-    public static void LoadsEquatableProtocolDescriptor()
-    {
-        var descriptor = ProtocolDescriptor.LoadFromSymbol(SwiftCore, EquatableMp);
-        Assert.True(descriptor.IsValid);
-    }
-
-    [Fact]
-    public static void LoadsComparableProtocolDescriptor()
-    {
-        var descriptor = ProtocolDescriptor.LoadFromSymbol(SwiftCore, ComparableMp);
-        Assert.True(descriptor.IsValid);
-    }
-
-    [Fact]
-    public static void LoadsSequenceProtocolDescriptor()
-    {
-        var descriptor = ProtocolDescriptor.LoadFromSymbol(SwiftCore, SequenceMp);
-        Assert.True(descriptor.IsValid);
-    }
-
-    [Fact]
-    public static void LoadsCollectionProtocolDescriptor()
-    {
-        var descriptor = ProtocolDescriptor.LoadFromSymbol(SwiftCore, CollectionMp);
-        Assert.True(descriptor.IsValid);
+        foreach (var (protocol, symbol) in new[]
+        {
+            ("Hashable", HashableMp), ("Equatable", EquatableMp), ("Comparable", ComparableMp),
+            ("Sequence", SequenceMp), ("Collection", CollectionMp),
+        })
+        {
+            var descriptor = ProtocolDescriptor.LoadFromSymbol(SwiftCore, symbol);
+            Assert.True(descriptor.IsValid, $"{protocol}: no valid descriptor at {symbol}.");
+        }
     }
 
     [Fact]
@@ -85,24 +64,7 @@ public class SwiftConformanceTests : IClassFixture<SwiftConformanceTests.TestFix
     [Fact]
     public static void FailsToLoadFromNonExistentLibrary()
     {
-        Assert.Throws<SwiftRuntimeException>(() => ProtocolDescriptor.LoadFromSymbol("nonExistentLibrary", "nonExistentSymbol"));
-    }
-
-    [Fact]
-    public static void LoadFromSymbol_FallsBackToFrameworkPath()
-    {
-        // The @rpath/{name}.framework/{name} fallback inside LoadFromSymbol exists for
-        // iOS device, where the DllImport resolver that maps library names to framework
-        // paths is registered on the binding assembly, not Swift.Runtime — so the bare
-        // name fails and the framework path succeeds. On the macOS test host the bare
-        // libswiftCore.dylib path resolves directly, so this test exercises (a) that
-        // adding the fallback didn't break the already-working bare-name path, and
-        // (b) that a completely fake library name still throws even after both attempts.
-        var descriptor = ProtocolDescriptor.LoadFromSymbol(SwiftCore, HashableMp);
-        Assert.True(descriptor.IsValid);
-
-        Assert.Throws<SwiftRuntimeException>(() =>
-            ProtocolDescriptor.LoadFromSymbol("CompletelyFakeLibrary", HashableMp));
+        Assert.Throws<SwiftRuntimeException>(() => ProtocolDescriptor.LoadFromSymbol("nonExistentLibrary", HashableMp));
     }
 
     [Fact]
@@ -135,43 +97,14 @@ public class SwiftConformanceTests : IClassFixture<SwiftConformanceTests.TestFix
     #region ConformsToProtocol tests
 
     [Fact]
-    public static void IntConformsToHashable()
+    public static void BoolConformsToHashableAndEquatable()
     {
-        var intMetadata = TypeMetadata.GetTypeMetadataOrThrow<nint>();
-        var hashable = ProtocolDescriptor.LoadFromSymbol(SwiftCore, HashableMp);
-        Assert.True(SwiftConformance.ConformsToProtocol(intMetadata, hashable));
-    }
-
-    [Fact]
-    public static void IntConformsToEquatable()
-    {
-        var intMetadata = TypeMetadata.GetTypeMetadataOrThrow<nint>();
-        var equatable = ProtocolDescriptor.LoadFromSymbol(SwiftCore, EquatableMp);
-        Assert.True(SwiftConformance.ConformsToProtocol(intMetadata, equatable));
-    }
-
-    [Fact]
-    public static void IntConformsToComparable()
-    {
-        var intMetadata = TypeMetadata.GetTypeMetadataOrThrow<nint>();
-        var comparable = ProtocolDescriptor.LoadFromSymbol(SwiftCore, ComparableMp);
-        Assert.True(SwiftConformance.ConformsToProtocol(intMetadata, comparable));
-    }
-
-    [Fact]
-    public static void BoolConformsToHashable()
-    {
-        var boolMetadata = TypeMetadata.GetTypeMetadataOrThrow<bool>();
-        var hashable = ProtocolDescriptor.LoadFromSymbol(SwiftCore, HashableMp);
-        Assert.True(SwiftConformance.ConformsToProtocol(boolMetadata, hashable));
-    }
-
-    [Fact]
-    public static void BoolConformsToEquatable()
-    {
-        var boolMetadata = TypeMetadata.GetTypeMetadataOrThrow<bool>();
-        var equatable = ProtocolDescriptor.LoadFromSymbol(SwiftCore, EquatableMp);
-        Assert.True(SwiftConformance.ConformsToProtocol(boolMetadata, equatable));
+        var metadata = TypeMetadata.GetTypeMetadataOrThrow<bool>();
+        foreach (var (protocol, symbol) in new[] { ("Hashable", HashableMp), ("Equatable", EquatableMp) })
+        {
+            var descriptor = ProtocolDescriptor.LoadFromSymbol(SwiftCore, symbol);
+            Assert.True(SwiftConformance.ConformsToProtocol(metadata, descriptor), $"Bool must conform to {protocol}.");
+        }
     }
 
     [Fact]
@@ -270,36 +203,22 @@ public class SwiftConformanceTests : IClassFixture<SwiftConformanceTests.TestFix
     }
 
     [Fact]
-    public static void DynamicLookupAgreesWithStaticConformanceDescriptor()
+    public static void IntConformanceAndWitnessLookupAgreeForEachProtocol()
     {
-        // Load the static conformance descriptor for Int→Hashable
+        var metadata = TypeMetadata.GetTypeMetadataOrThrow<nint>();
+        foreach (var (protocol, symbol) in new[]
+        {
+            ("Hashable", HashableMp), ("Equatable", EquatableMp), ("Comparable", ComparableMp),
+        })
+        {
+            var descriptor = ProtocolDescriptor.LoadFromSymbol(SwiftCore, symbol);
+            Assert.True(SwiftConformance.ConformsToProtocol(metadata, descriptor), $"Int must conform to {protocol}.");
+            Assert.True(SwiftConformance.TryGetWitnessTable(metadata, descriptor, out var table) && table is { IsValid: true },
+                $"Int's {protocol} witness table did not resolve.");
+        }
+
         var staticConformance = ProtocolConformanceDescriptor.LoadFromSymbol(SwiftCore, IntHashableMc);
-        Assert.True(staticConformance.IsValid);
-
-        // Dynamic conformance check should also succeed
-        var intMetadata = TypeMetadata.GetTypeMetadataOrThrow<nint>();
-        var hashable = ProtocolDescriptor.LoadFromSymbol(SwiftCore, HashableMp);
-        Assert.True(SwiftConformance.ConformsToProtocol(intMetadata, hashable));
-    }
-
-    [Fact]
-    public static void DynamicLookupMultipleProtocolsSameType()
-    {
-        var intMetadata = TypeMetadata.GetTypeMetadataOrThrow<nint>();
-        var hashable = ProtocolDescriptor.LoadFromSymbol(SwiftCore, HashableMp);
-        var equatable = ProtocolDescriptor.LoadFromSymbol(SwiftCore, EquatableMp);
-        var comparable = ProtocolDescriptor.LoadFromSymbol(SwiftCore, ComparableMp);
-
-        // Int conforms to all three
-        Assert.True(SwiftConformance.TryGetWitnessTable(intMetadata, hashable, out var wt1));
-        Assert.True(wt1!.Value.IsValid);
-
-        Assert.True(SwiftConformance.TryGetWitnessTable(intMetadata, equatable, out var wt2));
-        Assert.True(wt2!.Value.IsValid);
-
-        Assert.True(SwiftConformance.TryGetWitnessTable(intMetadata, comparable, out var wt3));
-        Assert.True(wt3!.Value.IsValid);
-
+        Assert.True(staticConformance.IsValid, "Int's static Hashable conformance descriptor did not resolve.");
     }
 
     #endregion

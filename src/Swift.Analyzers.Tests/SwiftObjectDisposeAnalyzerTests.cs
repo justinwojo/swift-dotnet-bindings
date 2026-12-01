@@ -55,35 +55,159 @@ public class RegularDisposable : IDisposable
 }
 ";
 
-    // Span coordinates: line depends on MockTypes length. Column 13 = start of
-    // variable name after "        var " (8 spaces + "var "). End column varies by type name length.
+    [Fact]
+    public Task Locals_RequireDisposalOnlyForSwiftObjects() => RunAsync("""
+        public class TestCases
+        {
+            public void UndisposedClassLocal()
+            {
+                var {|#0:x = new FooProxy()|};
+            }
+
+            public void UndisposedStructLocal()
+            {
+                var {|#1:x = new StructProxy()|};
+            }
+
+            public void DerivedClassType()
+            {
+                var {|#2:x = new DerivedProxy()|};
+            }
+
+            public void NonSwiftObject()
+            {
+                var x = new RegularDisposable();
+            }
+        }
+        """, "x", "x", "x");
 
     [Fact]
-    public async Task UndisposedClassLocal_ReportsInfo()
-    {
-        var testCode = MockTypes + @"
-public class TestClass
-{
-    public void Method()
-    {
-        var x = new FooProxy();
-    }
-}
-";
-
-        // FooProxy implements ISwiftObject (class type) — Info severity
-        var expected = new DiagnosticResult(SwiftObjectDisposeAnalyzer.DiagnosticId, DiagnosticSeverity.Info)
-            .WithSpan(43, 13, 43, 31)
-            .WithArguments("x");
-
-        var test = new AnalyzerTest
+    public Task Cleanup_MustHappenOnEveryPath() => RunAsync("""
+        public class TestCases
         {
-            TestCode = testCode,
-            ExpectedDiagnostics = { expected },
-        };
+            public void UsingDeclaration()
+            {
+                using var x = new FooProxy();
+            }
 
-        await test.RunAsync();
-    }
+            public void UsingStatement()
+            {
+                using (var x = new FooProxy())
+                {
+                }
+            }
+
+            public void ExplicitDispose()
+            {
+                var x = new FooProxy();
+                x.Dispose();
+            }
+
+            public void ConditionalDispose(bool flag)
+            {
+                var {|#0:x = new FooProxy()|};
+                if (flag) x.Dispose();
+            }
+
+            public void ConditionalDisposeInBlock(bool flag)
+            {
+                var {|#1:x = new FooProxy()|};
+                if (flag)
+                {
+                    x.Dispose();
+                }
+            }
+
+            public void TryFinallyDispose()
+            {
+                var x = new FooProxy();
+                try
+                {
+                    // use x
+                }
+                finally
+                {
+                    x.Dispose();
+                }
+            }
+        }
+        """, "x", "x");
+
+    [Fact]
+    public Task Ownership_TransfersOnReturnButNotOnAnOrdinaryCall() => RunAsync("""
+        public class TestCases
+        {
+            public FooProxy ReturnedValue()
+            {
+                var x = new FooProxy();
+                return x;
+            }
+
+            public void PassedToMethod()
+            {
+                var {|#0:x = new FooProxy()|};
+                SomeMethod(x);
+            }
+
+            private void SomeMethod(FooProxy p) { }
+        }
+        """, "x");
+
+    [Fact]
+    public Task SwiftDisposeScope_ProtectsOnlyTheLocalsItEncloses() => RunAsync("""
+        public class TestCases
+        {
+            public void InsideSwiftDisposeScopeUsingDeclaration()
+            {
+                using var scope = new Swift.Runtime.SwiftDisposeScope();
+                var x = new FooProxy();
+            }
+
+            public void InsideSwiftDisposeScopeUsingStatement()
+            {
+                using (new Swift.Runtime.SwiftDisposeScope())
+                {
+                    var x = new FooProxy();
+                }
+            }
+
+            public void InsideSwiftDisposeScopeUsingStatementWithDecl()
+            {
+                using (var scope = new Swift.Runtime.SwiftDisposeScope())
+                {
+                    var x = new FooProxy();
+                }
+            }
+
+            public void NestedInsideSwiftDisposeScope()
+            {
+                using (new Swift.Runtime.SwiftDisposeScope())
+                {
+                    var x = new FooProxy();
+                    if (true)
+                    {
+                        var y = new FooProxy();
+                    }
+                }
+            }
+
+            public void InsideSwiftDisposeScopeNestedBlock(bool cond)
+            {
+                using var scope = new Swift.Runtime.SwiftDisposeScope();
+                if (cond)
+                {
+                    var x = new FooProxy();
+                }
+            }
+
+            public void OutsideSwiftDisposeScope()
+            {
+                var {|#0:x = new FooProxy()|};
+                using var scope = new Swift.Runtime.SwiftDisposeScope();
+                var y = new FooProxy();
+            }
+        }
+        """, "x");
 
     [Fact]
     public async Task UndisposedAnyErrorLocal_ReportsInfo()
@@ -121,437 +245,15 @@ public class TestClass
         await test.RunAsync();
     }
 
-    [Fact]
-    public async Task UndisposedStructLocal_ReportsInfo()
+    private static Task RunAsync(string source, params string[] undisposedLocals)
     {
-        var testCode = MockTypes + @"
-public class TestClass
-{
-    public void Method()
-    {
-        var x = new StructProxy();
-    }
-}
-";
-
-        // StructProxy implements ISwiftStruct — Info severity (finalizer-safe VWT Destroy via Cdecl trampoline)
-        var expected = new DiagnosticResult(SwiftObjectDisposeAnalyzer.DiagnosticId, DiagnosticSeverity.Info)
-            .WithSpan(43, 13, 43, 34)
-            .WithArguments("x");
-
-        var test = new AnalyzerTest
+        var test = new AnalyzerTest { TestCode = MockTypes + "\n" + source };
+        for (var i = 0; i < undisposedLocals.Length; i++)
         {
-            TestCode = testCode,
-            ExpectedDiagnostics = { expected },
-        };
-
-        await test.RunAsync();
-    }
-
-    [Fact]
-    public async Task UsingDeclaration_NoDiagnostic()
-    {
-        var testCode = MockTypes + @"
-public class TestClass
-{
-    public void Method()
-    {
-        using var x = new FooProxy();
-    }
-}
-";
-
-        var test = new AnalyzerTest
-        {
-            TestCode = testCode,
-        };
-
-        await test.RunAsync();
-    }
-
-    [Fact]
-    public async Task UsingStatement_NoDiagnostic()
-    {
-        var testCode = MockTypes + @"
-public class TestClass
-{
-    public void Method()
-    {
-        using (var x = new FooProxy())
-        {
+            test.ExpectedDiagnostics.Add(new DiagnosticResult(SwiftObjectDisposeAnalyzer.DiagnosticId, DiagnosticSeverity.Info)
+                .WithLocation(i)
+                .WithArguments(undisposedLocals[i]));
         }
-    }
-}
-";
-
-        var test = new AnalyzerTest
-        {
-            TestCode = testCode,
-        };
-
-        await test.RunAsync();
-    }
-
-    [Fact]
-    public async Task ExplicitDispose_NoDiagnostic()
-    {
-        var testCode = MockTypes + @"
-public class TestClass
-{
-    public void Method()
-    {
-        var x = new FooProxy();
-        x.Dispose();
-    }
-}
-";
-
-        var test = new AnalyzerTest
-        {
-            TestCode = testCode,
-        };
-
-        await test.RunAsync();
-    }
-
-    [Fact]
-    public async Task ReturnedValue_NoDiagnostic()
-    {
-        var testCode = MockTypes + @"
-public class TestClass
-{
-    public FooProxy Method()
-    {
-        var x = new FooProxy();
-        return x;
-    }
-}
-";
-
-        var test = new AnalyzerTest
-        {
-            TestCode = testCode,
-        };
-
-        await test.RunAsync();
-    }
-
-    [Fact]
-    public async Task PassedToMethod_StillReportsDiagnostic()
-    {
-        var testCode = MockTypes + @"
-public class TestClass
-{
-    public void Method()
-    {
-        var x = new FooProxy();
-        SomeMethod(x);
-    }
-
-    private void SomeMethod(FooProxy p) { }
-}
-";
-
-        // FooProxy is a class type — Info severity
-        var expected = new DiagnosticResult(SwiftObjectDisposeAnalyzer.DiagnosticId, DiagnosticSeverity.Info)
-            .WithSpan(43, 13, 43, 31)
-            .WithArguments("x");
-
-        var test = new AnalyzerTest
-        {
-            TestCode = testCode,
-            ExpectedDiagnostics = { expected },
-        };
-
-        await test.RunAsync();
-    }
-
-    [Fact]
-    public async Task NonSwiftObject_NoDiagnostic()
-    {
-        var testCode = MockTypes + @"
-public class TestClass
-{
-    public void Method()
-    {
-        var x = new RegularDisposable();
-    }
-}
-";
-
-        var test = new AnalyzerTest
-        {
-            TestCode = testCode,
-        };
-
-        await test.RunAsync();
-    }
-
-    [Fact]
-    public async Task DerivedClassType_ReportsInfo()
-    {
-        var testCode = MockTypes + @"
-public class TestClass
-{
-    public void Method()
-    {
-        var x = new DerivedProxy();
-    }
-}
-";
-
-        // DerivedProxy extends FooProxy (ISwiftObject, not ISwiftStruct) — Info severity
-        var expected = new DiagnosticResult(SwiftObjectDisposeAnalyzer.DiagnosticId, DiagnosticSeverity.Info)
-            .WithSpan(43, 13, 43, 35)
-            .WithArguments("x");
-
-        var test = new AnalyzerTest
-        {
-            TestCode = testCode,
-            ExpectedDiagnostics = { expected },
-        };
-
-        await test.RunAsync();
-    }
-
-    [Fact]
-    public async Task ConditionalDispose_StillReportsDiagnostic()
-    {
-        var testCode = MockTypes + @"
-public class TestClass
-{
-    public void Method(bool flag)
-    {
-        var x = new FooProxy();
-        if (flag) x.Dispose();
-    }
-}
-";
-
-        // FooProxy is a class type — Info severity
-        var expected = new DiagnosticResult(SwiftObjectDisposeAnalyzer.DiagnosticId, DiagnosticSeverity.Info)
-            .WithSpan(43, 13, 43, 31)
-            .WithArguments("x");
-
-        var test = new AnalyzerTest
-        {
-            TestCode = testCode,
-            ExpectedDiagnostics = { expected },
-        };
-
-        await test.RunAsync();
-    }
-
-    [Fact]
-    public async Task ConditionalDisposeInBlock_StillReportsDiagnostic()
-    {
-        var testCode = MockTypes + @"
-public class TestClass
-{
-    public void Method(bool flag)
-    {
-        var x = new FooProxy();
-        if (flag)
-        {
-            x.Dispose();
-        }
-    }
-}
-";
-
-        // FooProxy is a class type — Info severity
-        var expected = new DiagnosticResult(SwiftObjectDisposeAnalyzer.DiagnosticId, DiagnosticSeverity.Info)
-            .WithSpan(43, 13, 43, 31)
-            .WithArguments("x");
-
-        var test = new AnalyzerTest
-        {
-            TestCode = testCode,
-            ExpectedDiagnostics = { expected },
-        };
-
-        await test.RunAsync();
-    }
-
-    [Fact]
-    public async Task InsideSwiftDisposeScopeUsingDeclaration_NoDiagnostic()
-    {
-        var testCode = MockTypes + @"
-public class TestClass
-{
-    public void Method()
-    {
-        using var scope = new Swift.Runtime.SwiftDisposeScope();
-        var x = new FooProxy();
-    }
-}
-";
-
-        var test = new AnalyzerTest
-        {
-            TestCode = testCode,
-        };
-
-        await test.RunAsync();
-    }
-
-    [Fact]
-    public async Task InsideSwiftDisposeScopeUsingStatement_NoDiagnostic()
-    {
-        var testCode = MockTypes + @"
-public class TestClass
-{
-    public void Method()
-    {
-        using (new Swift.Runtime.SwiftDisposeScope())
-        {
-            var x = new FooProxy();
-        }
-    }
-}
-";
-
-        var test = new AnalyzerTest
-        {
-            TestCode = testCode,
-        };
-
-        await test.RunAsync();
-    }
-
-    [Fact]
-    public async Task InsideSwiftDisposeScopeUsingStatementWithDecl_NoDiagnostic()
-    {
-        var testCode = MockTypes + @"
-public class TestClass
-{
-    public void Method()
-    {
-        using (var scope = new Swift.Runtime.SwiftDisposeScope())
-        {
-            var x = new FooProxy();
-        }
-    }
-}
-";
-
-        var test = new AnalyzerTest
-        {
-            TestCode = testCode,
-        };
-
-        await test.RunAsync();
-    }
-
-    [Fact]
-    public async Task NestedInsideSwiftDisposeScope_NoDiagnostic()
-    {
-        var testCode = MockTypes + @"
-public class TestClass
-{
-    public void Method()
-    {
-        using (new Swift.Runtime.SwiftDisposeScope())
-        {
-            var x = new FooProxy();
-            if (true)
-            {
-                var y = new FooProxy();
-            }
-        }
-    }
-}
-";
-
-        var test = new AnalyzerTest
-        {
-            TestCode = testCode,
-        };
-
-        await test.RunAsync();
-    }
-
-    [Fact]
-    public async Task InsideSwiftDisposeScopeNestedBlock_NoDiagnostic()
-    {
-        var testCode = MockTypes + @"
-public class TestClass
-{
-    public void Method(bool cond)
-    {
-        using var scope = new Swift.Runtime.SwiftDisposeScope();
-        if (cond)
-        {
-            var x = new FooProxy();
-        }
-    }
-}
-";
-
-        var test = new AnalyzerTest
-        {
-            TestCode = testCode,
-        };
-
-        await test.RunAsync();
-    }
-
-    [Fact]
-    public async Task OutsideSwiftDisposeScope_StillReportsDiagnostic()
-    {
-        var testCode = MockTypes + @"
-public class TestClass
-{
-    public void Method()
-    {
-        var x = new FooProxy();
-        using var scope = new Swift.Runtime.SwiftDisposeScope();
-        var y = new FooProxy();
-    }
-}
-";
-
-        // x is declared BEFORE the scope — should still report (Info for class type)
-        // y is declared AFTER the scope — should NOT report
-        var expected = new DiagnosticResult(SwiftObjectDisposeAnalyzer.DiagnosticId, DiagnosticSeverity.Info)
-            .WithSpan(43, 13, 43, 31)
-            .WithArguments("x");
-
-        var test = new AnalyzerTest
-        {
-            TestCode = testCode,
-            ExpectedDiagnostics = { expected },
-        };
-
-        await test.RunAsync();
-    }
-
-    [Fact]
-    public async Task TryFinallyDispose_NoDiagnostic()
-    {
-        var testCode = MockTypes + @"
-public class TestClass
-{
-    public void Method()
-    {
-        var x = new FooProxy();
-        try
-        {
-            // use x
-        }
-        finally
-        {
-            x.Dispose();
-        }
-    }
-}
-";
-
-        var test = new AnalyzerTest
-        {
-            TestCode = testCode,
-        };
-
-        await test.RunAsync();
+        return test.RunAsync();
     }
 }

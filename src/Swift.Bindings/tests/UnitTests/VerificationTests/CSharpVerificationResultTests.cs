@@ -45,7 +45,7 @@ namespace BindingsGeneration.Tests
             Assert.Equal(CSharpVerificationOutcome.Inconclusive, result.Outcome);
             Assert.Empty(result.CompilerErrors);
             Assert.NotNull(result.InconclusiveReason);
-            Assert.Contains("NU1101", result.InconclusiveReason!);
+            Assert.Contains("NU1101: NU1101 message", result.InconclusiveReason!);
         }
 
         [Fact]
@@ -111,15 +111,6 @@ namespace BindingsGeneration.Tests
                 new List<CSharpCompileDiagnostic>(), buildSucceeded: false, buildOutput: output);
 
             Assert.Contains("cannot open warning configuration", result.InconclusiveReason!);
-        }
-
-        [Fact]
-        public void FromDiagnostics_RestoreError_ReasonCarriesItsMessage()
-        {
-            var result = CSharpVerificationResult.FromDiagnostics(
-                new[] { Err("NU1102", file: null, line: 0, col: 0) }, buildSucceeded: false);
-
-            Assert.Contains("NU1102: NU1102 message", result.InconclusiveReason!);
         }
 
         [Fact]

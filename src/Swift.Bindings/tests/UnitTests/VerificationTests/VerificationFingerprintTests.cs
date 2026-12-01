@@ -4,9 +4,7 @@
 #nullable enable
 
 using System;
-using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 using System.Text;
 
 using Xunit;
@@ -33,56 +31,30 @@ namespace BindingsGeneration.Tests
             VerificationFingerprint.Compute(Abi, Toolchain, Generator, Plan, Denylist);
 
         [Fact]
-        public void Compute_IsDeterministic_ForIdenticalComponents()
+        public void Compute_ReturnsTheSameLowercaseSha256ForIdenticalComponents()
         {
-            Assert.Equal(Baseline(), Baseline());
+            var fingerprint = Baseline();
+            Assert.Equal(fingerprint, Baseline());
+            Assert.Equal(64, fingerprint.Length);
+            Assert.All(fingerprint, c => Assert.True(Uri.IsHexDigit(c) && !char.IsUpper(c)));
         }
 
         [Fact]
-        public void Compute_ReturnsLowercaseHex_Sha256Width()
+        public void Compute_ChangingAnySingleComponent_ForcesMiss()
         {
-            var fp = Baseline();
-            Assert.Equal(64, fp.Length); // SHA-256 → 32 bytes → 64 hex chars
-            Assert.All(fp, c => Assert.True(Uri.IsHexDigit(c) && !char.IsUpper(c)));
-        }
-
-        [Fact]
-        public void Compute_FlippingAbiFacts_ForcesMiss()
-        {
-            var flipped = VerificationFingerprint.Compute(
-                Encoding.UTF8.GetBytes("{\"abi\":\"DIFFERENT\"}"), Toolchain, Generator, Plan, Denylist);
-            Assert.NotEqual(Baseline(), flipped);
-        }
-
-        [Fact]
-        public void Compute_FlippingToolchain_ForcesMiss()
-        {
-            var flipped = VerificationFingerprint.Compute(Abi, "10.0.200|.NET 10.0.1", Generator, Plan, Denylist);
-            Assert.NotEqual(Baseline(), flipped);
-        }
-
-        [Fact]
-        public void Compute_FlippingGeneratorVersion_ForcesMiss()
-        {
-            var flipped = VerificationFingerprint.Compute(
-                Abi, Toolchain, "99998888-7777-6666-5555-444433332222", Plan, Denylist);
-            Assert.NotEqual(Baseline(), flipped);
-        }
-
-        [Fact]
-        public void Compute_FlippingSettledPlan_ForcesMiss()
-        {
-            var flipped = VerificationFingerprint.Compute(
-                Abi, Toolchain, Generator, Encoding.UTF8.GetBytes("public static class Bar {}"), Denylist);
-            Assert.NotEqual(Baseline(), flipped);
-        }
-
-        [Fact]
-        public void Compute_FlippingDenylist_ForcesMiss()
-        {
-            var flipped = VerificationFingerprint.Compute(
-                Abi, Toolchain, Generator, Plan, new[] { "unit.a (leaf)" });
-            Assert.NotEqual(Baseline(), flipped);
+            var baseline = Baseline();
+            var mutations = new (string Component, string Key)[]
+            {
+                ("ABI", VerificationFingerprint.Compute(
+                    Encoding.UTF8.GetBytes("{\"abi\":\"DIFFERENT\"}"), Toolchain, Generator, Plan, Denylist)),
+                ("toolchain", VerificationFingerprint.Compute(Abi, "10.0.200|.NET 10.0.1", Generator, Plan, Denylist)),
+                ("generator", VerificationFingerprint.Compute(Abi, Toolchain, "99998888-7777-6666-5555-444433332222", Plan, Denylist)),
+                ("plan", VerificationFingerprint.Compute(
+                    Abi, Toolchain, Generator, Encoding.UTF8.GetBytes("public static class Bar {}"), Denylist)),
+                ("denylist", VerificationFingerprint.Compute(Abi, Toolchain, Generator, Plan, ["unit.a (leaf)"])),
+            };
+            foreach (var (component, key) in mutations)
+                Assert.True(baseline != key, $"Changing {component} did not change the cache key.");
         }
 
         [Fact]

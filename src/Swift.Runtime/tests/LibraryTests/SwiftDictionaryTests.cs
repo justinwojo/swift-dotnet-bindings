@@ -36,73 +36,6 @@ public class SwiftDictionaryTests : IClassFixture<SwiftDictionaryTests.TestFixtu
     }
 
     [Fact]
-    public void InitOnly()
-    {
-        using var dict = new SwiftDictionary<SwiftString, nint>();
-        Assert.NotNull(dict);
-    }
-
-    [Fact]
-    public void CountOnly()
-    {
-        using var dict = new SwiftDictionary<SwiftString, nint>();
-        var c = dict.Count;
-        Assert.True(c == 0);
-    }
-
-    [Fact]
-    public void SetterOnly()
-    {
-        using var dict = new SwiftDictionary<SwiftString, nint>();
-        using var k = S("key");
-        dict[k] = 42;
-        Assert.True(dict.Count == 1);
-    }
-
-    [Fact]
-    public void GetterOnly()
-    {
-        using var dict = new SwiftDictionary<SwiftString, nint>();
-        using var k = S("key");
-        dict[k] = 42;
-        using var k2 = S("key");
-        var val = dict[k2];
-        Assert.True(val == 42);
-    }
-
-    [Fact]
-    public void EnumerateEmpty()
-    {
-        // Enumerate an empty dict — tests MakeIterator + IteratorNext(.none)
-        using var dict = new SwiftDictionary<SwiftString, nint>();
-        var entries = dict.ToList();
-        Assert.True(entries.Count == 0);
-    }
-
-    [Fact]
-    public void EnumerateNonEmpty()
-    {
-        using var dict = new SwiftDictionary<SwiftString, nint>();
-        using var k = S("key");
-        dict[k] = 42;
-        // Verify dict is valid after setting
-        Assert.True(dict.Count == 1);
-        using var k2 = S("key");
-        Assert.True(dict.TryGetValue(k2, out var val));
-        Assert.True(val == 42);
-        // Now enumerate
-        var entries = dict.ToList();
-        Assert.True(entries.Count == 1);
-    }
-
-    [Fact]
-    public void SmokeTest()
-    {
-        using var dict = new SwiftDictionary<SwiftString, nint>();
-        Assert.Empty(dict);
-    }
-
-    [Fact]
     public void SetAndGet_BasicTypes()
     {
         using var dict = new SwiftDictionary<SwiftString, nint>();
@@ -370,6 +303,7 @@ public class SwiftDictionaryTests : IClassFixture<SwiftDictionaryTests.TestFixtu
     public void EmptyDictionary_Enumeration_ReturnsEmpty()
     {
         using var dict = new SwiftDictionary<SwiftString, nint>();
+        Assert.True(dict.Count == 0, "A newly constructed dictionary should have count zero.");
         Assert.Empty(dict.ToList());
         Assert.Empty(dict.Keys.ToList());
         Assert.Empty(dict.Values.ToList());

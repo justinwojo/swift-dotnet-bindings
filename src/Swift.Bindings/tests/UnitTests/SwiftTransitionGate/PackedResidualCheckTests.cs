@@ -103,17 +103,14 @@ public class PackedResidualCheckTests : IDisposable
         return path;
     }
 
+    private static readonly Lazy<MetadataReference[]> References = new(() =>
+        SwiftTransitionManifestTests.FrameworkReferences.Value.Append(MetadataReference.CreateFromFile(RuntimeDll)).ToArray());
+
     private static byte[] Compile(string body)
     {
-        var frameworkDir = System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory();
-        var references = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? "")
-            .Split(Path.PathSeparator)
-            .Where(p => p.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) && File.Exists(p) && p.StartsWith(frameworkDir, StringComparison.Ordinal))
-            .Select(p => (MetadataReference)MetadataReference.CreateFromFile(p))
-            .Append(MetadataReference.CreateFromFile(RuntimeDll));
         var compilation = CSharpCompilation.Create("A",
             new[] { CSharpSyntaxTree.ParseText(Import + body, new CSharpParseOptions(LanguageVersion.Latest)) },
-            references,
+            References.Value,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true));
         using var stream = new MemoryStream();
         var emitted = compilation.Emit(stream);

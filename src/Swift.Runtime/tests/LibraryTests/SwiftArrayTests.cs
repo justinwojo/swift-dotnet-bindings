@@ -47,75 +47,11 @@ public class SwiftArrayTests : IClassFixture<SwiftArrayTests.TestFixture>
     }
 
     [Fact]
-    public void Append()
-    {
-        var array = new SwiftArray<int>();
-        array.Append(42);
-        array.Append(17);
-        var c = array.Count;
-        Assert.Equal(2, c);
-        Assert.Equal(17, array[1]);
-    }
-
-    [Fact]
-    public void Insert()
-    {
-        var array = new SwiftArray<int>();
-        array.Append(42);
-        array.Append(17);
-        var c = array.Count;
-        Assert.Equal(2, c);
-        array.Insert(1, 99);
-        c = array.Count;
-        Assert.Equal(3, c);
-        Assert.Equal(17, array[2]);
-    }
-
-    [Fact]
-    public void Replace()
-    {
-        var array = new SwiftArray<int>();
-        array.Append(42);
-        array.Append(17);
-        var c = array.Count;
-        Assert.Equal(2, c);
-        Assert.Equal(17, array[1]);
-        array[1] = 99;
-        Assert.Equal(99, array[1]);
-    }
-
-    [Fact]
-    public void Remove()
-    {
-        var array = new SwiftArray<int>();
-        array.Append(42);
-        array.Append(17);
-        var c = array.Count;
-        Assert.Equal(2, c);
-        array.Remove(0);
-        c = array.Count;
-        Assert.Equal(1, c);
-        Assert.Equal(17, array[0]);
-    }
-
-    [Fact]
-    public void Clear()
-    {
-        var array = new SwiftArray<int>();
-        array.Append(42);
-        array.Append(17);
-        var c = array.Count;
-        Assert.Equal(2, c);
-        array.RemoveAll();
-        c = array.Count;
-        Assert.Equal(0, c);
-    }
-
-    [Fact]
     public void LargeArray()
     {
-        var array = new SwiftArray<int>();
-        const int count = 1000000;
+        using var array = new SwiftArray<int>();
+        // Cross multiple growth boundaries through the scalar Append path.
+        const int count = 16_385;
         for (int i = 0; i < count; i++)
         {
             array.Append(i);
@@ -124,13 +60,7 @@ public class SwiftArrayTests : IClassFixture<SwiftArrayTests.TestFixture>
 
         Assert.Equal(0, array[0]);
         Assert.Equal(1, array[1]);
-        Assert.Equal(999999, array[count - 1]);
-    }
-
-    [Fact]
-    public void FromEnumerable_Null_ThrowsArgumentNullException()
-    {
-        Assert.Throws<ArgumentNullException>(() => SwiftArray<int>.FromEnumerable(null!));
+        Assert.Equal(count - 1, array[count - 1]);
     }
 
     [Fact]
@@ -201,7 +131,7 @@ public class SwiftArrayTests : IClassFixture<SwiftArrayTests.TestFixture>
         var metadata = TypeMetadata.GetTypeMetadataOrThrow<SwiftArray<T>>();
         Assert.True(metadata.Size > 0);
 
-        var array = new SwiftArray<T>();
+        using var array = new SwiftArray<T>();
         Assert.Equal(0, array.Count);
 
         array.Append(value1);
@@ -212,11 +142,17 @@ public class SwiftArrayTests : IClassFixture<SwiftArrayTests.TestFixture>
         Assert.Equal(2, array.Count);
         Assert.Equal(value2, array[1]);
 
+        array[1] = overwriteValue;
+        Assert.Equal(overwriteValue, array[1]);
+        array[1] = value2;
+
         array[0] = overwriteValue;
         Assert.Equal(overwriteValue, array[0]);
 
         array.Insert(1, value1);
         Assert.Equal(3, array.Count);
+        Assert.Equal(value1, array[1]);
+        Assert.Equal(value2, array[2]);
 
         array.Remove(1);
         Assert.Equal(2, array.Count);
@@ -224,6 +160,10 @@ public class SwiftArrayTests : IClassFixture<SwiftArrayTests.TestFixture>
         Assert.Equal(overwriteValue, array[0]);
         Assert.Equal(value2, array[1]);
 
+        array.Remove(0);
+        Assert.Equal(1, array.Count);
+        Assert.Equal(value2, array[0]);
+        array.Append(value1);
         array.RemoveAll();
         Assert.Equal(0, array.Count);
     }
@@ -241,55 +181,21 @@ public class SwiftArrayTests : IClassFixture<SwiftArrayTests.TestFixture>
     [Fact] public void ArrayTestBool() => PrimitiveArrayTest<bool>(true, false, true);
 
     [Fact]
-    public void ToArray_Empty_ReturnsEmptyArray()
+    public void Materialization_PreservesAnEmptyAndPopulatedArraysContents()
     {
-        var array = new SwiftArray<int>();
-        var result = array.ToArray();
-        Assert.Empty(result);
-    }
-
-    [Fact]
-    public void ToArray_PreservesOrderAndValues()
-    {
-        var array = new SwiftArray<int>();
-        array.Append(10);
-        array.Append(20);
-        array.Append(30);
-        Assert.Equal(new[] { 10, 20, 30 }, array.ToArray());
-    }
-
-    [Fact]
-    public void ToList_Empty_ReturnsEmptyList()
-    {
-        var array = new SwiftArray<int>();
-        var result = array.ToList();
-        Assert.Empty(result);
-    }
-
-    [Fact]
-    public void ToList_PreservesOrderAndValues()
-    {
-        var array = new SwiftArray<int>();
-        array.Append(5);
-        array.Append(15);
-        array.Append(25);
-        Assert.Equal(new List<int> { 5, 15, 25 }, array.ToList());
-    }
-
-    [Fact]
-    public void ToString_Empty_ReturnsFormattedString()
-    {
-        var array = new SwiftArray<int>();
+        using var array = new SwiftArray<int>();
+        Assert.True(array.ToArray().Length == 0, "Empty ToArray returned elements.");
+        Assert.True(array.ToList().Count == 0, "Empty ToList returned elements.");
         Assert.Equal("SwiftArray<Int32>[0]", array.ToString());
-    }
 
-    [Fact]
-    public void ToString_NonEmpty_ReturnsFormattedString()
-    {
-        var array = new SwiftArray<int>();
-        array.Append(1);
-        array.Append(2);
-        Assert.Equal("SwiftArray<Int32>[2]", array.ToString());
+        foreach (var value in new[] { 10, 20, 30 })
+            array.Append(value);
+        int[] expected = [10, 20, 30];
+        var materializedArray = array.ToArray();
+        var materializedList = array.ToList();
+        Assert.True(expected.SequenceEqual(materializedArray), $"ToArray returned [{string.Join(", ", materializedArray)}].");
+        Assert.True(expected.SequenceEqual(materializedList), $"ToList returned [{string.Join(", ", materializedList)}].");
+        Assert.Equal("SwiftArray<Int32>[3]", array.ToString());
     }
 
     [Fact]
@@ -340,18 +246,6 @@ public class SwiftArrayTests : IClassFixture<SwiftArrayTests.TestFixture>
     }
 
     [Fact]
-    public void Constructor_NullArray_Throws()
-    {
-        Assert.Throws<ArgumentNullException>(() => new SwiftArray<int>((int[])null!));
-    }
-
-    [Fact]
-    public void Constructor_NullEnumerable_Throws()
-    {
-        Assert.Throws<ArgumentNullException>(() => new SwiftArray<int>((IEnumerable<int>)null!));
-    }
-
-    [Fact]
     public void ImplicitConversion_FromArray()
     {
         SwiftArray<int> array = new[] { 1, 2, 3 };
@@ -362,64 +256,48 @@ public class SwiftArrayTests : IClassFixture<SwiftArrayTests.TestFixture>
     }
 
     [Fact]
-    public void ImplicitConversion_NullArray_Throws()
+    public void ArrayFactoriesAndConversions_RejectNull()
     {
-        Assert.Throws<ArgumentNullException>(() =>
+        foreach (var (operation, create) in new (string, Action)[]
         {
-            SwiftArray<int> array = (int[])null!;
-        });
+            ("FromEnumerable", () => SwiftArray<int>.FromEnumerable(null!)),
+            ("array constructor", () => new SwiftArray<int>((int[])null!)),
+            ("enumerable constructor", () => new SwiftArray<int>((IEnumerable<int>)null!)),
+            ("implicit conversion", () => { SwiftArray<int> array = (int[])null!; }),
+        })
+        {
+            var error = Record.Exception(create);
+            Assert.True(error?.GetType() == typeof(ArgumentNullException),
+                $"{operation}: expected ArgumentNullException, got {error}.");
+        }
     }
 
     [Fact]
-    public void Indexer_NegativeIndex_Throws()
+    public void Indexer_GetAndSetRejectBothBounds()
     {
-        var array = new SwiftArray<int>(new[] { 1, 2, 3 });
-        Assert.Throws<ArgumentOutOfRangeException>(() => _ = array[-1]);
+        using var array = new SwiftArray<int>(new[] { 1, 2, 3 });
+        foreach (var index in new[] { -1, 3 })
+        {
+            var getError = Record.Exception(() => { _ = array[index]; });
+            Assert.True(getError?.GetType() == typeof(ArgumentOutOfRangeException),
+                $"Getting index {index}: expected ArgumentOutOfRangeException, got {getError}.");
+            var setError = Record.Exception(() => { array[index] = 99; });
+            Assert.True(setError?.GetType() == typeof(ArgumentOutOfRangeException),
+                $"Setting index {index}: expected ArgumentOutOfRangeException, got {setError}.");
+        }
     }
 
     [Fact]
-    public void Indexer_IndexEqualToCount_Throws()
+    public void ListInterface_FindsAndCopiesElementsInOrder()
     {
-        var array = new SwiftArray<int>(new[] { 1, 2, 3 });
-        Assert.Throws<ArgumentOutOfRangeException>(() => _ = array[3]);
-    }
-
-    [Fact]
-    public void Indexer_SetNegativeIndex_Throws()
-    {
-        var array = new SwiftArray<int>(new[] { 1, 2, 3 });
-        Assert.Throws<ArgumentOutOfRangeException>(() => array[-1] = 99);
-    }
-
-    [Fact]
-    public void Indexer_SetIndexEqualToCount_Throws()
-    {
-        var array = new SwiftArray<int>(new[] { 1, 2, 3 });
-        Assert.Throws<ArgumentOutOfRangeException>(() => array[3] = 99);
-    }
-
-    [Fact]
-    public void IListIndexOf_FindsElement()
-    {
-        var array = new SwiftArray<int>(new[] { 10, 20, 30 });
-        Assert.Equal(1, ((IList<int>)array).IndexOf(20));
-    }
-
-    [Fact]
-    public void IListContains_FindsElement()
-    {
-        var array = new SwiftArray<int>(new[] { 10, 20, 30 });
-        Assert.True(((ICollection<int>)array).Contains(20));
-        Assert.False(((ICollection<int>)array).Contains(99));
-    }
-
-    [Fact]
-    public void IListCopyTo_CopiesElements()
-    {
-        var array = new SwiftArray<int>(new[] { 10, 20, 30 });
-        var dest = new int[5];
-        ((ICollection<int>)array).CopyTo(dest, 1);
-        Assert.Equal(new[] { 0, 10, 20, 30, 0 }, dest);
+        using var array = new SwiftArray<int>(new[] { 10, 20, 30 });
+        var list = (IList<int>)array;
+        Assert.Equal(1, list.IndexOf(20));
+        Assert.True(list.Contains(20), "Contains missed 20.");
+        Assert.False(list.Contains(99), "Contains found missing value 99.");
+        var destination = new int[5];
+        list.CopyTo(destination, 1);
+        Assert.Equal(new[] { 0, 10, 20, 30, 0 }, destination);
     }
 
     [Fact]

@@ -177,157 +177,65 @@ public class BindingInputGraphTests
     }
 
     [Fact]
-    public void MissingImport_Unclassified_IsAnUnresolvedCandidate()
+    public void MixedGraph_ReportsReachablePublicGapsAndOrdersSuppliedModules()
     {
-        var inv = new InputInventory
-        {
-            Primary = Mod("Bridge", InputSource.Primary),
-            Dependencies = Array.Empty<InputModuleArtifacts>(),
-        };
-        var graph = Build(inv, new() { ["Bridge"] = new[] { Import("Base", exported: true) } });
-
-        var candidates = graph.UnresolvedPublicCompileImports();
-        var edge = Assert.Single(candidates);
-        Assert.Equal("Bridge", edge.FromModule);
-        Assert.Equal("Base", edge.ToModule);
-    }
-
-    [Fact]
-    public void SdkClassifiedImport_IsNotACandidate()
-    {
-        var inv = new InputInventory
-        {
-            Primary = Mod("Bridge", InputSource.Primary),
-            Dependencies = Array.Empty<InputModuleArtifacts>(),
-        };
-        var graph = Build(inv,
-            new() { ["Bridge"] = new[] { Import("UIKit") } },
-            classify: m => m == "UIKit" ? InputSource.AppleSdk : (InputSource?)null);
-
-        Assert.Empty(graph.UnresolvedPublicCompileImports());
-    }
-
-    [Fact]
-    public void NonPublicUnresolvedImport_IsExcludedFromCandidates()
-    {
-        // @_implementationOnly + non-public access imports are never re-emitted into the wrapper, so a
-        // missing one can't break the compile — must NOT become an obligation (absl/grpc C++ siblings).
-        var inv = new InputInventory
-        {
-            Primary = Mod("Bridge", InputSource.Primary),
-            Dependencies = Array.Empty<InputModuleArtifacts>(),
-        };
-        var graph = Build(inv, new()
-        {
-            ["Bridge"] = new[]
-            {
-                Import("absl", implOnly: true),
-                Import("grpc", access: ImportAccess.Internal),
-                Import("leveldb", access: ImportAccess.Package),
-            },
-        });
-
-        Assert.Empty(graph.UnresolvedPublicCompileImports());
-    }
-
-    [Fact]
-    public void SelfImport_IsIgnored()
-    {
-        var inv = new InputInventory
-        {
-            Primary = Mod("Bridge", InputSource.Primary),
-            Dependencies = Array.Empty<InputModuleArtifacts>(),
-        };
-        var graph = Build(inv, new() { ["Bridge"] = new[] { Import("Bridge") } });
-
-        Assert.Empty(graph.CompileImportEdges);
-        Assert.Empty(graph.UnresolvedPublicCompileImports());
-    }
-
-    [Fact]
-    public void UnresolvedImportOfUnreachableDependency_IsNotACandidate()
-    {
-        // A package's test-support sibling supplied alongside the primary (e.g. a whole package's
-        // frameworks handed over as dependencies) may import a module the run never supplies. The
-        // primary never imports that sibling, so neither the wrapper compile nor a consumer of the
-        // primary ever loads it: its open import must not fail the primary's closure.
-        var inv = new InputInventory
-        {
-            Primary = Mod("Clock", InputSource.Primary),
-            Dependencies = new[]
-            {
-                Mod("Reporting", InputSource.ExplicitDependency),
-                Mod("ReportingTestSupport", InputSource.ExplicitDependency),
-            },
-        };
-        var graph = Build(inv, new()
-        {
-            ["Clock"] = new[] { Import("Reporting") },
-            ["ReportingTestSupport"] = new[] { Import("Reporting"), Import("Testing") },
-        });
-
-        Assert.Empty(graph.UnresolvedPublicCompileImports());
-    }
-
-    [Fact]
-    public void UnresolvedImportOfTransitivelyReachedDependency_IsACandidate()
-    {
-        // Reachability is transitive over public imports: a dependency the primary reaches through
-        // another supplied dependency is loaded by the wrapper compile, so its open import still counts.
-        var inv = new InputInventory
+        var inventory = new InputInventory
         {
             Primary = Mod("App", InputSource.Primary),
-            Dependencies = new[]
-            {
+            Dependencies =
+            [
                 Mod("Middle", InputSource.ExplicitDependency),
-                Mod("Leaf", InputSource.ExplicitDependency),
-            },
+                Mod("ZLeaf", InputSource.ExplicitDependency),
+                Mod("Unused", InputSource.ExplicitDependency, pkg: "SwiftBindings.Unused"),
+                Mod("Hidden", InputSource.ExplicitDependency),
+                Mod("HelperBeta", InputSource.ExplicitDependency),
+                Mod("HelperAlpha", InputSource.ExplicitDependency),
+            ],
         };
-        var graph = Build(inv, new()
+        var graph = Build(inventory, new()
         {
-            ["App"] = new[] { Import("Middle") },
-            ["Middle"] = new[] { Import("Leaf", exported: true) },
-            ["Leaf"] = new[] { Import("Missing") },
-        });
+            ["App"] =
+            [
+                Import("App"), Import("Middle"),
+                Import("MissingDirect"), Import("MissingDirect", exported: true), Import("MissingExported", exported: true),
+                Import("UIKit"), Import("MissingImplementation", implOnly: true),
+                Import("MissingInternal", access: ImportAccess.Internal),
+                Import("MissingPackage", access: ImportAccess.Package),
+                Import("Hidden", implOnly: true), Import("HelperBeta"), Import("HelperAlpha"),
+            ],
+            ["Middle"] = [Import("ZLeaf", exported: true)],
+            ["ZLeaf"] = [Import("MissingTransitive")],
+            ["Hidden"] = [Import("MissingBehindPrivateImport")],
+            ["Unused"] = [Import("ZLeaf"), Import("MissingFromUnused")],
+        }, classify: name => name == "UIKit" ? InputSource.AppleSdk : null);
 
-        var edge = Assert.Single(graph.UnresolvedPublicCompileImports());
-        Assert.Equal("Leaf", edge.FromModule);
-        Assert.Equal("Missing", edge.ToModule);
-    }
+        Assert.Equal(new[] { ("App", "MissingDirect"), ("App", "MissingExported"), ("ZLeaf", "MissingTransitive") },
+            graph.UnresolvedPublicCompileImports().Select(edge => (edge.FromModule, edge.ToModule)));
+        Assert.DoesNotContain(graph.CompileImportEdges, edge => edge.FromModule == edge.ToModule);
+        Assert.Contains(graph.Edges, edge => edge.Kind == BindingInputEdgeKind.ManagedBindingPackageReference
+            && edge.FromModule == "App" && edge.ToModule == "Unused");
 
-    [Fact]
-    public void DependencyReachedOnlyThroughNonPublicImport_IsNotACandidateSource()
-    {
-        // An @_implementationOnly import is never loaded by the wrapper compile, so a dependency reached
-        // only that way contributes no obligations of its own.
-        var inv = new InputInventory
+        var expectedImports = new Dictionary<string, string[]>
         {
-            Primary = Mod("App", InputSource.Primary),
-            Dependencies = new[] { Mod("Hidden", InputSource.ExplicitDependency) },
+            ["App"] = ["HelperAlpha", "HelperBeta", "Hidden", "Middle"],
+            ["HelperAlpha"] = [],
+            ["HelperBeta"] = [],
+            ["Hidden"] = [],
+            ["Middle"] = ["ZLeaf"],
+            ["Unused"] = ["ZLeaf"],
+            ["ZLeaf"] = [],
         };
-        var graph = Build(inv, new()
+        var imports = graph.SuppliedImportDependencies();
+        Assert.Equal(expectedImports.Keys.Order(StringComparer.Ordinal), imports.Keys.Order(StringComparer.Ordinal));
+        foreach (var (module, expected) in expectedImports)
         {
-            ["App"] = new[] { Import("Hidden", implOnly: true) },
-            ["Hidden"] = new[] { Import("Missing") },
-        });
+            Assert.True(expected.SequenceEqual(imports[module]),
+                $"{module}: expected dependency receipts [{string.Join(", ", expected)}], got [{string.Join(", ", imports[module])}].");
+        }
 
-        Assert.Empty(graph.UnresolvedPublicCompileImports());
-    }
-
-    [Fact]
-    public void DuplicateImporterMissingPairs_AreDeduped()
-    {
-        var inv = new InputInventory
-        {
-            Primary = Mod("Bridge", InputSource.Primary),
-            Dependencies = Array.Empty<InputModuleArtifacts>(),
-        };
-        var graph = Build(inv, new()
-        {
-            ["Bridge"] = new[] { Import("Base"), Import("Base"), Import("Base", exported: true) },
-        });
-
-        Assert.Single(graph.UnresolvedPublicCompileImports());
+        Assert.Equal(
+            new[] { "HelperAlpha", "HelperBeta", "Hidden", "ZLeaf", "Middle", "Unused", "App" },
+            graph.TopologicalOrder());
     }
 
     [Fact]
@@ -344,105 +252,6 @@ public class BindingInputGraphTests
             && e.FromModule == "Bridge" && e.ToModule == "Base");
         Assert.Contains(graph.Edges, e => e.Kind == BindingInputEdgeKind.ManagedBindingPackageReference
             && e.FromModule == "Bridge" && e.ToModule == "Base");
-    }
-
-    [Fact]
-    public void TopologicalOrder_DependencyBeforeDependent()
-    {
-        // Bridge imports Base — Base must be built (and packed) first.
-        var inv = new InputInventory
-        {
-            Primary = Mod("Bridge", InputSource.Primary),
-            Dependencies = new[] { Mod("Base", InputSource.ExplicitDependency) },
-        };
-        var graph = Build(inv, new() { ["Bridge"] = new[] { Import("Base", exported: true) } });
-
-        Assert.Equal(new[] { "Base", "Bridge" }, graph.TopologicalOrder());
-    }
-
-    [Fact]
-    public void TopologicalOrder_ExcludesUnresolvedAndSdkModules()
-    {
-        // A supplied primary that imports both a supplied dep (Base) and an SDK module (UIKit): the
-        // order is over BUILT modules only, so UIKit — never built by this run — is absent.
-        var inv = new InputInventory
-        {
-            Primary = Mod("Bridge", InputSource.Primary),
-            Dependencies = new[] { Mod("Base", InputSource.ExplicitDependency) },
-        };
-        var graph = Build(inv,
-            new() { ["Bridge"] = new[] { Import("Base"), Import("UIKit") } },
-            classify: m => m == "UIKit" ? InputSource.AppleSdk : (InputSource?)null);
-
-        var order = graph.TopologicalOrder();
-        Assert.Equal(new[] { "Base", "Bridge" }, order);
-        Assert.DoesNotContain("UIKit", order);
-    }
-
-    [Fact]
-    public void TopologicalOrder_TransitiveDepOfDep_OrdersDeepestFirst()
-    {
-        // Bridge imports Mid, Mid imports Base — a supplied dependency importing another supplied
-        // dependency. The compile-import edge carries that transitive order: Base, Mid, Bridge.
-        var inv = new InputInventory
-        {
-            Primary = Mod("Bridge", InputSource.Primary),
-            Dependencies = new[]
-            {
-                Mod("Mid", InputSource.ExplicitDependency),
-                Mod("Base", InputSource.ExplicitDependency),
-            },
-        };
-        var graph = Build(inv, new()
-        {
-            ["Bridge"] = new[] { Import("Mid") },
-            ["Mid"] = new[] { Import("Base") },
-        });
-
-        Assert.Equal(new[] { "Base", "Mid", "Bridge" }, graph.TopologicalOrder());
-    }
-
-    [Fact]
-    public void TopologicalOrder_IndependentSiblings_BreakTiesLexically()
-    {
-        // Two supplied deps the primary imports but which don't depend on each other: deterministic
-        // lexical tie-break, dependencies before the dependent.
-        var inv = new InputInventory
-        {
-            Primary = Mod("Zeta", InputSource.Primary),
-            Dependencies = new[]
-            {
-                Mod("Beta", InputSource.ExplicitDependency),
-                Mod("Alpha", InputSource.ExplicitDependency),
-            },
-        };
-        var graph = Build(inv, new() { ["Zeta"] = new[] { Import("Alpha"), Import("Beta") } });
-
-        Assert.Equal(new[] { "Alpha", "Beta", "Zeta" }, graph.TopologicalOrder());
-    }
-
-    [Fact]
-    public void SuppliedImportDependencies_AreRealImportEdgesOnly_NotUnprunedManagedRefs()
-    {
-        // Bridge is HANDED two supplied deps (Base, Unused) — both get a managed-package-reference edge
-        // — but its interface imports only Base. The import-derived dependency map must list Base only:
-        // the unpruned managed edge to Unused must NOT appear, else a corpus-wide union of these maps
-        // (each primary handed every co-located sibling) would fabricate a mutual-dependency cycle.
-        var inv = new InputInventory
-        {
-            Primary = Mod("Bridge", InputSource.Primary),
-            Dependencies = new[]
-            {
-                Mod("Base", InputSource.ExplicitDependency, pkg: "SwiftBindings.Base"),
-                Mod("Unused", InputSource.ExplicitDependency, pkg: "SwiftBindings.Unused"),
-            },
-        };
-        var graph = Build(inv, new() { ["Bridge"] = new[] { Import("Base") } });
-
-        var deps = graph.SuppliedImportDependencies();
-        Assert.Equal(new[] { "Base" }, deps["Bridge"]);
-        Assert.Empty(deps["Base"]);
-        Assert.Empty(deps["Unused"]);
     }
 
     [Fact]

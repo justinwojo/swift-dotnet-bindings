@@ -67,29 +67,30 @@ public class InEmissionDriverRestorationTests : IDisposable
         }
     }
 
-    // ── gaps #1 (engine) + #2 (typeDB) jointly: same denylist ⇒ byte-identical ────────────────
-
-    /// <summary>
-    /// The master orchestration pin: the empty denylist rendered twice on the same driver must produce
-    /// byte-identical output, so the render is a pure function of its denylist — the driver's
-    /// restore → journal-undo → rebuild → emit sequence carries nothing from render 1 into render 2 that
-    /// reaches the emitted surface. A non-trivial output guard keeps the byte-identity from passing
-    /// vacuously. This does NOT on its own prove each restoration channel is load-bearing: on this fixture
-    /// the emission facts and specialization graph do not alter re-emission output (see the class remark),
-    /// so byte-identity would still hold if one channel were removed. The per-channel leak detectors live
-    /// at the primitive layer — <see cref="EmissionFactsJournalTests"/> for the type-database undo log,
-    /// <see cref="EmissionStateSnapshotCoverageTests"/> for the snapshots.
-    /// </summary>
     [Fact]
-    public void EmptyDenylistRenderedTwice_OnSameDriver_ProducesByteIdenticalOutput()
+    public void RepeatedCleanAndWithdrawnRenders_RestoreOutputAndRebuildTheEngine()
     {
         using var harness = new DriverHarness(this);
+        var denylist = harness.WithdrawableUnits();
 
-        var first = harness.Render(EmptyDenylist);
-        var second = harness.Render(EmptyDenylist);
+        var clean = harness.Render(EmptyDenylist);
+        var firstEngine = harness.CurrentEngine;
+        var cleanAgain = harness.Render(EmptyDenylist);
+        var secondEngine = harness.CurrentEngine;
+        var withdrawn = harness.Render(denylist);
+        var withdrawnAgain = harness.Render(denylist);
+        var restored = harness.Render(EmptyDenylist);
 
-        AssertExercisedTheMachinery(first);
-        AssertByteIdentical(first, second, "empty denylist rendered twice");
+        AssertExercisedTheMachinery(clean);
+        Assert.NotNull(firstEngine);
+        Assert.NotNull(secondEngine);
+        Assert.True(!ReferenceEquals(firstEngine, secondEngine),
+            "Consecutive clean renders reused an engine with mutable specialization state.");
+        Assert.True(!string.Equals(clean, withdrawn, StringComparison.Ordinal),
+            "Applying the denylist did not change the emitted surface.");
+        AssertByteIdentical(clean, cleanAgain, "consecutive clean renders");
+        AssertByteIdentical(withdrawn, withdrawnAgain, "consecutive withdrawn renders");
+        AssertByteIdentical(clean, restored, "clean render after withdrawals");
     }
 
     [Theory]
@@ -154,97 +155,19 @@ public class InEmissionDriverRestorationTests : IDisposable
         Assert.Contains("ContainmentFixture.Box.Entry.self", swift, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// The same invariant under an active withdrawal: a non-empty denylist rendered twice must also be
-    /// byte-identical. Rendering under a seed exercises the poison-and-tombstone path in addition to the
-    /// plain emission, so this covers restoration of the state that path touches too.
-    /// </summary>
     [Fact]
-    public void NonEmptyDenylistRenderedTwice_OnSameDriver_ProducesByteIdenticalOutput()
+    public void WithdrawalOnTheFirstRender_CanBeReappliedAfterACleanRender()
     {
         using var harness = new DriverHarness(this);
         var denylist = harness.WithdrawableUnits();
 
-        var clean = harness.Render(EmptyDenylist);
-        var first = harness.Render(denylist);
-        var second = harness.Render(denylist);
-
-        // Non-vacuity: the denylist must actually withdraw surface, else "identical under a denylist"
-        // proves nothing — the poison-and-tombstone path has to have done observable work.
-        Assert.NotEqual(clean, first);
-        AssertByteIdentical(first, second, "non-empty denylist rendered twice");
-    }
-
-    // ── gap #2 (typeDB pre-image): a withdrawal between two clean renders must not contaminate ──
-
-    /// <summary>
-    /// Empty → denylist → empty. The third render must match the first byte-for-byte — an intervening
-    /// withdrawal leaves no residue in the later clean render's emitted surface — and the withdrawal
-    /// render must actually differ from the clean one, otherwise the equality proves nothing because the
-    /// denylist did no work. This is output-level order-independence, NOT a direct proof that the
-    /// type-database pre-image was the channel restored (on this fixture emission facts do not change
-    /// re-emission output); that proof is <see cref="EmissionFactsJournalTests"/>.
-    /// </summary>
-    [Fact]
-    public void WithdrawalBetweenTwoCleanRenders_DoesNotContaminateTheLaterCleanRender()
-    {
-        using var harness = new DriverHarness(this);
-        var denylist = harness.WithdrawableUnits();
-
-        var cleanBefore = harness.Render(EmptyDenylist);
         var withdrawn = harness.Render(denylist);
-        var cleanAfter = harness.Render(EmptyDenylist);
+        var clean = harness.Render(EmptyDenylist);
+        var withdrawnAgain = harness.Render(denylist);
 
-        // Non-vacuity: the withdrawal changed the surface, so restoring from it is a real test.
-        Assert.NotEqual(cleanBefore, withdrawn);
-        AssertByteIdentical(cleanBefore, cleanAfter, "clean render after an intervening withdrawal");
-    }
-
-    // ── gap #1 (engine not dirtied across rounds): order-independence ──────────────────────────
-
-    /// <summary>
-    /// Denylist → empty → denylist. The first and third renders both apply the same denylist and must be
-    /// byte-identical, proving the specialization engine (which memoizes rejected pairings in place) was
-    /// rebuilt to a pristine instance for the third render rather than carrying the second render's state.
-    /// </summary>
-    [Fact]
-    public void SameDenylistReappliedAfterAnInterveningRender_IsByteIdenticalToItsFirstApplication()
-    {
-        using var harness = new DriverHarness(this);
-        var denylist = harness.WithdrawableUnits();
-
-        var firstApplication = harness.Render(denylist);
-        harness.Render(EmptyDenylist);
-        var reapplication = harness.Render(denylist);
-
-        AssertByteIdentical(firstApplication, reapplication, "denylist reapplied after an intervening render");
-    }
-
-    // ── gap #1 (in-place engine shed by rebuild): a fresh engine per render ─────────────────────
-
-    /// <summary>
-    /// The specialization engine memoizes rejected pairings in place, so restoring its reference would
-    /// reinstate the tainted instance; the driver therefore rebuilds a fresh engine each render. This
-    /// pins that the rebuild actually fires — the engine the emission context carries after render 2 is
-    /// a different instance than after render 1 — so a regression that dropped the rebuild (or swapped it
-    /// for a reference-restore) is caught structurally.
-    /// </summary>
-    [Fact]
-    public void EachRender_InstallsAFreshSpecializationEngine_OnTheEmissionContext()
-    {
-        using var harness = new DriverHarness(this);
-
-        harness.Render(EmptyDenylist);
-        var afterFirst = harness.CurrentEngine;
-        harness.Render(EmptyDenylist);
-        var afterSecond = harness.CurrentEngine;
-
-        Assert.NotNull(afterFirst);
-        Assert.NotNull(afterSecond);
-        Assert.False(
-            ReferenceEquals(afterFirst, afterSecond),
-            "the driver reused the same specialization engine across renders; its in-place rejected-" +
-            "pairing memo would carry the previous render's state into the next.");
+        Assert.True(!string.Equals(clean, withdrawn, StringComparison.Ordinal),
+            "The withdrawn-first sequence did not change the emitted surface.");
+        AssertByteIdentical(withdrawn, withdrawnAgain, "withdrawn-first reapplication after a clean render");
     }
 
     // ── bisection soundness: a vacuous no-wrapper-surface probe must not confirm a culprit ──────

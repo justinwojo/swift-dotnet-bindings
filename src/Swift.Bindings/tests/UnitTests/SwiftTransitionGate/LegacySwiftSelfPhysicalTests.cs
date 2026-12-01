@@ -44,11 +44,13 @@ public class LegacySwiftSelfPhysicalTests
         [InlineArray(2)] public struct Two { private long _e; }
         """;
 
+    private static readonly Lazy<byte[]> LayoutImage =
+        new(() => SwiftTransitionScannerTests.Compile(Structs, "Layouts"));
+
     private static LegacySelfPhysical Classify(string typeName)
     {
-        var image = SwiftTransitionScannerTests.Compile(Structs, "Layouts");
         using var resolver = new AssemblyResolver(Array.Empty<string>());
-        var reader = resolver.AddImage(image);
+        var reader = resolver.AddImage(LayoutImage.Value);
         var handle = reader.TypeDefinitions.Single(h => reader.GetString(reader.GetTypeDefinition(h).Name) == typeName);
         var type = new SigTypeProvider(reader).GetTypeFromDefinition(reader, handle, (byte)SignatureTypeKind.ValueType);
         return LegacySwiftSelfPhysical.Classify(type, resolver);

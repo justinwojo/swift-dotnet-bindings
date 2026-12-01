@@ -20,21 +20,7 @@ public class RuntimeLimitationsTests
     /// also has IsDynamicCodeSupported=false but must NOT run NativeAOT init.
     /// </summary>
     [Fact]
-    public void DesktopCoreClr_IsNativeAotRuntime_IsFalse()
-    {
-        Assert.False(SwiftRuntimeInfo.IsNativeAotRuntime,
-            "Desktop CoreCLR should not be detected as NativeAOT");
-    }
-
-    [Fact]
-    public void DesktopCoreClr_IsDynamicCodeSupported_IsTrue()
-    {
-        Assert.True(RuntimeFeature.IsDynamicCodeSupported,
-            "Desktop CoreCLR supports dynamic code generation");
-    }
-
-    [Fact]
-    public void IsNativeAotRuntime_RequiresBothConditions()
+    public void DesktopCoreClr_ReportsJitRuntimeFlavor()
     {
         // IsNativeAotRuntime = !IsMonoRuntime && !IsDynamicCodeSupported
         // On desktop: IsMonoRuntime=false, IsDynamicCodeSupported=true → IsNativeAotRuntime=false
@@ -46,38 +32,35 @@ public class RuntimeLimitationsTests
     }
 
     [Fact]
-    public void AllLimitationsHaveDescriptions()
+    public void Registry_NamesEachUpstreamFilingAndItsWorkaround()
     {
-        var all = RuntimeLimitations.GetAllLimitations();
-        Assert.True(all.Count > 0, "Registry should contain at least one limitation");
-
-        foreach (var limitation in all)
+        var expected = new (RuntimeLimitations.Limitation Kind, string Diagnostic, string Filing, string Workaround)[]
         {
-            var description = RuntimeLimitations.Describe(limitation);
-            Assert.False(string.IsNullOrWhiteSpace(description),
-                $"Limitation {limitation} has no description");
-            Assert.DoesNotContain("Unknown runtime limitation", description,
-                StringComparison.OrdinalIgnoreCase);
+            (RuntimeLimitations.Limitation.MonoCallConvSwiftJitAssertion,
+                "jit-info.c:918", "Issue 1", "@_silgen_name wrapper"),
+            (RuntimeLimitations.Limitation.NonBlittableCallConvSwiftRejection,
+                "marshal.c:3729", "Issue 2", "@_cdecl wrapper"),
+            (RuntimeLimitations.Limitation.MonoSwiftCallDoneBlockingAbort,
+                "DONE_BLOCKING", "Issue 3", "@_cdecl Swift wrapper"),
+            (RuntimeLimitations.Limitation.MonoAsyncSafeHandleLifetime,
+                "SafeHandle", "Tracking-issue comment", "DangerousGetHandle() + Arc.Retain/Release"),
+        };
+        Assert.Equal(expected.Select(e => e.Kind).Order(), RuntimeLimitations.GetAllLimitations().Order());
+        foreach (var (kind, diagnostic, filing, workaround) in expected)
+        {
+            var description = RuntimeLimitations.Describe(kind);
+            Assert.True(!string.IsNullOrWhiteSpace(description) &&
+                !description.Contains("Unknown runtime limitation", StringComparison.OrdinalIgnoreCase),
+                $"{kind}: no diagnostic description.");
+            Assert.True(description.Contains(diagnostic, StringComparison.OrdinalIgnoreCase),
+                $"{kind}: missing diagnostic '{diagnostic}' in '{description}'.");
+            Assert.True(description.Contains(filing, StringComparison.OrdinalIgnoreCase),
+                $"{kind}: missing filing '{filing}' in '{description}'.");
+            Assert.True(description.Contains($"Workaround: {workaround}", StringComparison.OrdinalIgnoreCase),
+                $"{kind}: missing workaround '{workaround}' in '{description}'.");
+            if (kind == RuntimeLimitations.Limitation.MonoAsyncSafeHandleLifetime)
+                Assert.DoesNotContain("Issue 3", description, StringComparison.OrdinalIgnoreCase);
         }
-    }
-
-    [Fact]
-    public void RegistryContainsExactlyFourLimitations()
-    {
-        // Three numbered upstream issues (1, 2, 3) plus the SafeHandle async
-        // tracking-issue comment item.
-        var all = RuntimeLimitations.GetAllLimitations();
-        Assert.Equal(4, all.Count);
-    }
-
-    [Fact]
-    public void RegistryContainsAllExpectedLimitations()
-    {
-        var all = RuntimeLimitations.GetAllLimitations();
-        Assert.Contains(RuntimeLimitations.Limitation.MonoCallConvSwiftJitAssertion, all);
-        Assert.Contains(RuntimeLimitations.Limitation.NonBlittableCallConvSwiftRejection, all);
-        Assert.Contains(RuntimeLimitations.Limitation.MonoSwiftCallDoneBlockingAbort, all);
-        Assert.Contains(RuntimeLimitations.Limitation.MonoAsyncSafeHandleLifetime, all);
     }
 
     [Fact]
@@ -108,52 +91,6 @@ public class RuntimeLimitationsTests
         Assert.False(RuntimeLimitations.IsAffected(
             RuntimeLimitations.Limitation.MonoAsyncSafeHandleLifetime),
             "Mono async SafeHandle is iOS simulator only, not desktop CoreCLR");
-    }
-
-    // The InlineData strings below are enum value names parsed via Enum.Parse inside
-    // each test body. We pass the name (not the enum value) because xUnit 2.9.x test
-    // methods must be public, and a public method cannot expose an internal enum as
-    // a parameter type (CS0051). Limitation became internal as part of the 1.0
-    // surface lock-down.
-    [Theory]
-    [InlineData(nameof(RuntimeLimitations.Limitation.MonoCallConvSwiftJitAssertion), "jit-info.c:918")]
-    [InlineData(nameof(RuntimeLimitations.Limitation.NonBlittableCallConvSwiftRejection), "marshal.c:3729")]
-    [InlineData(nameof(RuntimeLimitations.Limitation.MonoSwiftCallDoneBlockingAbort), "DONE_BLOCKING")]
-    [InlineData(nameof(RuntimeLimitations.Limitation.MonoAsyncSafeHandleLifetime), "SafeHandle")]
-    public void DescribeContainsKeyDiagnosticInfo(
-        string limitationName, string expectedSubstring)
-    {
-        var limitation = Enum.Parse<RuntimeLimitations.Limitation>(limitationName);
-        var description = RuntimeLimitations.Describe(limitation);
-        Assert.Contains(expectedSubstring, description, StringComparison.OrdinalIgnoreCase);
-    }
-
-    // Issue 1 = Mono JIT async assert, Issue 2 = non-blittable CallConvSwift,
-    // Issue 3 = Mono CallConvSwift DONE_BLOCKING abort. The SafeHandle async lifetime is
-    // intentionally excluded — it's a tracking-issue comment item, not a numbered
-    // filing — and is covered separately by DescribeMarksTrackingCommentItem.
-    [Theory]
-    [InlineData(nameof(RuntimeLimitations.Limitation.MonoCallConvSwiftJitAssertion), "Issue 1")]
-    [InlineData(nameof(RuntimeLimitations.Limitation.NonBlittableCallConvSwiftRejection), "Issue 2")]
-    [InlineData(nameof(RuntimeLimitations.Limitation.MonoSwiftCallDoneBlockingAbort), "Issue 3")]
-    public void DescribeReferencesUpstreamIssueNumber(
-        string limitationName, string expectedIssueRef)
-    {
-        var limitation = Enum.Parse<RuntimeLimitations.Limitation>(limitationName);
-        var description = RuntimeLimitations.Describe(limitation);
-        Assert.Contains(expectedIssueRef, description, StringComparison.OrdinalIgnoreCase);
-    }
-
-    [Fact]
-    public void DescribeMarksTrackingCommentItem()
-    {
-        // SafeHandle async lifetime is not a numbered upstream filing; the registry
-        // describes it as a tracking-issue comment item. Pin that wording so future
-        // edits don't accidentally re-promote it to a numbered issue.
-        var description = RuntimeLimitations.Describe(
-            RuntimeLimitations.Limitation.MonoAsyncSafeHandleLifetime);
-        Assert.Contains("Tracking-issue comment", description, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("Issue 3", description, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -253,19 +190,6 @@ public class RuntimeLimitationsTests
         Assert.Empty(exceptions);
     }
 
-    [Theory]
-    [InlineData(nameof(RuntimeLimitations.Limitation.MonoCallConvSwiftJitAssertion), "Workaround")]
-    [InlineData(nameof(RuntimeLimitations.Limitation.NonBlittableCallConvSwiftRejection), "Workaround")]
-    [InlineData(nameof(RuntimeLimitations.Limitation.MonoSwiftCallDoneBlockingAbort), "Workaround")]
-    [InlineData(nameof(RuntimeLimitations.Limitation.MonoAsyncSafeHandleLifetime), "Workaround")]
-    public void DescribeIncludesWorkaround(
-        string limitationName, string expectedSubstring)
-    {
-        var limitation = Enum.Parse<RuntimeLimitations.Limitation>(limitationName);
-        var description = RuntimeLimitations.Describe(limitation);
-        Assert.Contains(expectedSubstring, description, StringComparison.OrdinalIgnoreCase);
-    }
-
     // The DONE_BLOCKING abort is a Mono register-allocation defect: its wrapper can park
     // the GC-safe-region cookie in x20, the register the Swift calling convention
     // reserves for an untyped SwiftSelf, and then overwrite it with the call's own self
@@ -308,8 +232,8 @@ public class RuntimeLimitationsTests
         var description = RuntimeLimitations.Describe(
             RuntimeLimitations.Limitation.MonoSwiftCallDoneBlockingAbort);
 
-        Assert.Contains("unobserved", description, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("not implicated", description, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("x21/SwiftError arm is mechanically possible but unobserved", description, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("typed SwiftSelf<T> travels in ordinary argument registers and is not implicated", description, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("any SwiftSelf/SwiftError P/Invoke", description,
             StringComparison.OrdinalIgnoreCase);
     }

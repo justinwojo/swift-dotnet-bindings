@@ -1,8 +1,8 @@
 // Copyright (c) Microsoft Corporation.
+// Copyright (c) 2026 Justin Wojciechowski.
 // Licensed under the MIT License.
 
 using System;
-using System.Reflection;
 using System.Runtime.InteropServices;
 using Swift;
 using Swift.Runtime;
@@ -22,76 +22,39 @@ public static unsafe class MemoryExtensions
     }
 }
 
-public class SwiftStringTests : IClassFixture<SwiftStringTests.TestFixture>
+public class SwiftStringTests
 {
-    private readonly TestFixture _fixture;
-
-    public SwiftStringTests(TestFixture fixture)
-    {
-        _fixture = fixture;
-    }
-
-    public class TestFixture
-    {
-        static TestFixture()
-        {
-        }
-
-        private static void InitializeResources()
-        {
-        }
-    }
-
-    [Fact]
-    public void SmokeTest()
+    [MacOSFact]
+    public void Metadata_SizeMatchesSwiftStringsTwoWordLayout()
     {
         var metadata = TypeMetadata.GetTypeMetadataOrThrow<SwiftString>();
-        // sizeof(Data)
         Assert.Equal((nuint)16, metadata.Size);
-
-        var str = new SwiftString(string.Empty);
-        Assert.Equal(0, str.Length);
-
-        string text = "Hello world!";
-        str = new SwiftString(text);
-
-        Assert.Equal(text.Length, str.Length);
-        Assert.Equal(text, str.ToString());
     }
 
-    [Fact]
-    public void ImplicitConversion_FromString_Works()
+    [MacOSFact]
+    public void ImplicitConversions_PreserveTextInBothDirections()
     {
-        SwiftString swiftString = "Hello";
-        Assert.Equal("Hello", swiftString.ToString());
-    }
+        using SwiftString fromManaged = "Hello";
+        Assert.Equal("Hello", fromManaged.ToString());
 
-    [Fact]
-    public void ImplicitConversion_ToString_Works()
-    {
-        var swiftString = new SwiftString("World");
-        string value = swiftString;
+        using var fromNative = new SwiftString("World");
+        string value = fromNative;
         Assert.Equal("World", value);
     }
 
     [Fact]
-    public void ImplicitConversion_FromNullString_Throws()
+    public void ImplicitConversions_RejectNullInBothDirections()
     {
-        string? value = null;
-        Assert.Throws<ArgumentNullException>(() =>
+        foreach (var (direction, convert) in new (string, Action)[]
         {
-            SwiftString _ = (string)value!;
-        });
-    }
-
-    [Fact]
-    public void ImplicitConversion_FromNullSwiftString_Throws()
-    {
-        SwiftString? value = null;
-        Assert.Throws<ArgumentNullException>(() =>
+            ("string to SwiftString", () => { SwiftString _ = (string)null!; }),
+            ("SwiftString to string", () => { string _ = (SwiftString)null!; }),
+        })
         {
-            string _ = value!;
-        });
+            var error = Record.Exception(convert);
+            Assert.True(error?.GetType() == typeof(ArgumentNullException),
+                $"{direction}: expected ArgumentNullException, got {error}.");
+        }
     }
 
     [Fact]

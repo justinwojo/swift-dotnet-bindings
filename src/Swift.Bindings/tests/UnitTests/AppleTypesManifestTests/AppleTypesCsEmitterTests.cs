@@ -105,7 +105,7 @@ public class AppleTypesCsEmitterTests
     }
 
     [Fact]
-    public void VwtOpaque_EmitsSealedClass_ImplementingISwiftObjectAndISwiftStruct()
+    public void VwtOpaque_EmitsMetadataAccessorAndAnOwnedPayloadCopy()
     {
         var entry = MakeEntry(
             "Foundation.Locale.Language",
@@ -118,6 +118,21 @@ public class AppleTypesCsEmitterTests
         Assert.Contains("public sealed partial class Language : global::Swift.Runtime.ISwiftObject, global::Swift.Runtime.ISwiftStruct, global::System.IDisposable", contents);
         Assert.Contains("public readonly partial struct Locale", contents);
         Assert.Contains("namespace Swift.Foundation;", contents);
+
+        Assert.Contains(PInvokeEmitHelper.SwiftCallConvAttribute, contents);
+        // Bare library name (no `.framework/` substring) so the macios linker doesn't
+        // force-add `-framework Foundation`. SwiftFrameworkResolver maps it to a system
+        // framework path at runtime via per-assembly DllImportResolver.
+        Assert.Contains(
+            "[global::System.Runtime.InteropServices.DllImport(\"Foundation\", EntryPoint = \"$s10Foundation6LocaleV8LanguageVMa\")]",
+            contents);
+        Assert.DoesNotContain("/System/Library/Frameworks/Foundation.framework/Foundation", contents);
+        Assert.Contains("private static extern global::Swift.Runtime.TypeMetadata PInvoke_GetMetadata(global::Swift.Runtime.TypeMetadataRequest request);", contents);
+
+        Assert.Contains("NativeMemory.Alloc((nuint)size)", contents);
+        Assert.Contains("metadata.ValueWitnessTable->InitializeWithCopy(heapCopy", contents);
+        Assert.Matches(@"return\s+new\s+Language\(\((?:global::System\.)?IntPtr\)heapCopy\);", contents);
+        Assert.Contains("PayloadConstructionSemantics.Copy;", contents);
     }
 
     [Fact]
@@ -163,43 +178,6 @@ public class AppleTypesCsEmitterTests
         {
             Directory.Delete(dir, recursive: true);
         }
-    }
-
-    [Fact]
-    public void VwtOpaque_EmitsMetadataAccessorPInvoke_WithCallConvSwift()
-    {
-        var entry = MakeEntry(
-            "Foundation.Locale.Language",
-            "Swift.Foundation",
-            new[] { "Locale", "Language" },
-            "Foundation",
-            "$s10Foundation6LocaleV8LanguageVMa");
-        var (_, _, contents) = Emit(entry, "Foundation");
-
-        Assert.Contains(PInvokeEmitHelper.SwiftCallConvAttribute, contents);
-        // Bare library name (no `.framework/` substring) so the macios linker doesn't
-        // force-add `-framework Foundation`. SwiftFrameworkResolver maps it to a system
-        // framework path at runtime via per-assembly DllImportResolver.
-        Assert.Contains(
-            "[global::System.Runtime.InteropServices.DllImport(\"Foundation\", EntryPoint = \"$s10Foundation6LocaleV8LanguageVMa\")]",
-            contents);
-        Assert.DoesNotContain("/System/Library/Frameworks/Foundation.framework/Foundation", contents);
-        Assert.Contains("private static extern global::Swift.Runtime.TypeMetadata PInvoke_GetMetadata(global::Swift.Runtime.TypeMetadataRequest request);", contents);
-    }
-
-    [Fact]
-    public void VwtOpaque_NewFromPayload_AllocatesHeapCopyAndUsesVwtInitializeWithCopy()
-    {
-        var entry = MakeEntry(
-            "Foundation.Locale.Language",
-            "Swift.Foundation",
-            new[] { "Locale", "Language" },
-            "Foundation",
-            "$s10Foundation6LocaleV8LanguageVMa");
-        var (_, _, contents) = Emit(entry, "Foundation");
-
-        Assert.Contains("NativeMemory.Alloc((nuint)size)", contents);
-        Assert.Contains("metadata.ValueWitnessTable->InitializeWithCopy(heapCopy", contents);
     }
 
     [Fact]
@@ -274,230 +252,49 @@ public class AppleTypesCsEmitterTests
         Assert.Equal(contents1, contents2);
     }
 
-    [Fact]
-    public void Whitelist_OptInWithoutExternalWhitelistEntry_IsRefused()
+    [Theory]
+    [InlineData("external whitelist", "sequential-layout-whitelist.json")]
+    [InlineData("size and alignment", "size/alignment are null")]
+    [InlineData("frozen layout", "frozen=false")]
+    [InlineData("layout evidence", "sequential_layout_evidence is missing")]
+    [InlineData("round trip", "roundtrip_validated=false")]
+    [InlineData("copy and destroy handling", "copy_destroy_handling")]
+    public void Whitelist_IncompleteOptIn_RefusesSequentialLayoutAndEmitsOpaqueFallback(string invalid, string reason)
     {
-        // Manifest says "sequential_layout_whitelisted": true but the external whitelist
-        // file does not list the identity — the gate refuses the sequential path and
-        // falls back to VWT-opaque emission so the type is still shippable, while
-        // recording the refusal so the CLI can fail the build.
+        const string identity = "Foundation.SomeStruct";
+        var evidence = FullEvidence();
+        if (invalid == "round trip")
+            evidence.RoundtripValidated = false;
+        if (invalid == "copy and destroy handling")
+            evidence.CopyDestroyHandling = "bogus";
+
         var entry = MakeEntry(
-            "Foundation.SomeStruct",
-            "Swift.Foundation",
-            new[] { "SomeStruct" },
-            "Foundation",
-            "$s10Foundation10SomeStructVMa",
-            storage: "sequential",
-            whitelisted: true,
-            frozen: true,
-            size: 8,
-            alignment: 8,
-            evidence: FullEvidence());
-        var manifest = MakeManifest("Foundation", entry);
-
-        var dir = Path.Combine(Path.GetTempPath(), "apple-cs-refuse-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(dir);
-        var emitter = new AppleTypesCsEmitter(SequentialLayoutWhitelist.Empty(), NullLogger.Instance);
-        emitter.Emit(manifest, dir);
-        var emittedPath = EntryFile(emitter);
-        var contents = File.ReadAllText(emittedPath);
-        Directory.Delete(dir, recursive: true);
-
-        Assert.Empty(emitter.SkippedEntries);
-        var refused = Assert.Single(emitter.RefusedWhitelistEntries);
-        Assert.Equal("Foundation.SomeStruct", refused.SwiftIdentity);
-        Assert.Contains("sequential-layout-whitelist.json", refused.Reason);
-        // VWT-opaque fallback must be the emitted shape.
-        Assert.Contains("ISwiftObject", contents);
-        // Matched without the namespace qualification the emitter actually writes: for a negative
-        // assertion the looser string is the stronger one, since it also fails a sequential layout
-        // emitted under any other spelling.
-        Assert.DoesNotContain("LayoutKind.Sequential", contents);
-    }
-
-    [Fact]
-    public void Whitelist_OptInWithNullSize_IsRefused()
-    {
-        // The sequential path REQUIRES size + alignment to have been validated against
-        // the live SDK. A whitelist opt-in with size=null must refuse and fall back.
-        var entry = MakeEntry(
-            "Foundation.SomeStruct",
-            "Swift.Foundation",
-            new[] { "SomeStruct" },
-            "Foundation",
-            "$s10Foundation10SomeStructVMa",
-            storage: "sequential",
-            whitelisted: true,
-            frozen: true,
-            size: null,
-            alignment: null,
-            evidence: FullEvidence());
-        var manifest = MakeManifest("Foundation", entry);
-
-        var whitelist = new SequentialLayoutWhitelist
-        {
-            ApprovedIdentities = new List<string> { "Foundation.SomeStruct" },
-        };
-
-        var dir = Path.Combine(Path.GetTempPath(), "apple-cs-refuse-size-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(dir);
+            identity, "Swift.Foundation", ["SomeStruct"], "Foundation", "$s10Foundation10SomeStructVMa",
+            storage: "sequential", whitelisted: true, frozen: invalid != "frozen layout",
+            size: invalid == "size and alignment" ? null : 8,
+            alignment: invalid == "size and alignment" ? null : 8,
+            evidence: invalid == "layout evidence" ? null : evidence);
+        var whitelist = invalid == "external whitelist"
+            ? SequentialLayoutWhitelist.Empty()
+            : new SequentialLayoutWhitelist { ApprovedIdentities = [identity] };
         var emitter = new AppleTypesCsEmitter(whitelist, NullLogger.Instance);
-        emitter.Emit(manifest, dir);
-        var emittedPath = EntryFile(emitter);
-        var contents = File.ReadAllText(emittedPath);
-        Directory.Delete(dir, recursive: true);
 
-        Assert.Empty(emitter.SkippedEntries);
-        var refused = Assert.Single(emitter.RefusedWhitelistEntries);
-        Assert.Contains("size/alignment are null", refused.Reason);
-        Assert.Contains("ISwiftObject", contents);
-    }
-
-    [Fact]
-    public void Whitelist_OptInNonFrozen_IsRefused()
-    {
-        var entry = MakeEntry(
-            "Foundation.SomeStruct",
-            "Swift.Foundation",
-            new[] { "SomeStruct" },
-            "Foundation",
-            "$s10Foundation10SomeStructVMa",
-            storage: "sequential",
-            whitelisted: true,
-            frozen: false,
-            size: 8,
-            alignment: 8,
-            evidence: FullEvidence());
-        var manifest = MakeManifest("Foundation", entry);
-
-        var whitelist = new SequentialLayoutWhitelist
+        var dir = Directory.CreateTempSubdirectory("apple-cs-refuse-");
+        try
         {
-            ApprovedIdentities = new List<string> { "Foundation.SomeStruct" },
-        };
-
-        var dir = Path.Combine(Path.GetTempPath(), "apple-cs-refuse-frozen-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(dir);
-        var emitter = new AppleTypesCsEmitter(whitelist, NullLogger.Instance);
-        emitter.Emit(manifest, dir);
-        var emittedPath = EntryFile(emitter);
-        var contents = File.ReadAllText(emittedPath);
-        Directory.Delete(dir, recursive: true);
-
-        Assert.Empty(emitter.SkippedEntries);
-        var refused = Assert.Single(emitter.RefusedWhitelistEntries);
-        Assert.Contains("frozen=false", refused.Reason);
-        Assert.Contains("ISwiftObject", contents);
-    }
-
-    [Fact]
-    public void Whitelist_OptInMissingEvidence_IsRefused()
-    {
-        // All structural gates pass but sequential_layout_evidence is null — the whitelist
-        // claim is unsupported and must refuse, falling back to VWT-opaque.
-        var entry = MakeEntry(
-            "Foundation.SomeStruct",
-            "Swift.Foundation",
-            new[] { "SomeStruct" },
-            "Foundation",
-            "$s10Foundation10SomeStructVMa",
-            storage: "sequential",
-            whitelisted: true,
-            frozen: true,
-            size: 16,
-            alignment: 8,
-            evidence: null);
-        var manifest = MakeManifest("Foundation", entry);
-
-        var whitelist = new SequentialLayoutWhitelist
+            emitter.Emit(MakeManifest("Foundation", entry), dir.FullName);
+            var contents = File.ReadAllText(EntryFile(emitter));
+            Assert.Empty(emitter.SkippedEntries);
+            var refused = Assert.Single(emitter.RefusedWhitelistEntries);
+            Assert.Equal(identity, refused.SwiftIdentity);
+            Assert.Contains(reason, refused.Reason);
+            Assert.Contains("ISwiftObject", contents);
+            Assert.DoesNotContain("LayoutKind.Sequential", contents);
+        }
+        finally
         {
-            ApprovedIdentities = new List<string> { "Foundation.SomeStruct" },
-        };
-
-        var dir = Path.Combine(Path.GetTempPath(), "apple-cs-refuse-evidence-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(dir);
-        var emitter = new AppleTypesCsEmitter(whitelist, NullLogger.Instance);
-        emitter.Emit(manifest, dir);
-        _ = EntryFile(emitter);
-        Directory.Delete(dir, recursive: true);
-
-        var refused = Assert.Single(emitter.RefusedWhitelistEntries);
-        Assert.Contains("sequential_layout_evidence is missing", refused.Reason);
-    }
-
-    [Fact]
-    public void Whitelist_OptInEvidenceRoundtripUnvalidated_IsRefused()
-    {
-        var entry = MakeEntry(
-            "Foundation.SomeStruct",
-            "Swift.Foundation",
-            new[] { "SomeStruct" },
-            "Foundation",
-            "$s10Foundation10SomeStructVMa",
-            storage: "sequential",
-            whitelisted: true,
-            frozen: true,
-            size: 16,
-            alignment: 8,
-            evidence: new SequentialLayoutEvidence
-            {
-                StoredFieldsKnown = true,
-                CopyDestroyHandling = "trivial",
-                RoundtripValidated = false,
-            });
-        var manifest = MakeManifest("Foundation", entry);
-
-        var whitelist = new SequentialLayoutWhitelist
-        {
-            ApprovedIdentities = new List<string> { "Foundation.SomeStruct" },
-        };
-
-        var dir = Path.Combine(Path.GetTempPath(), "apple-cs-refuse-rt-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(dir);
-        var emitter = new AppleTypesCsEmitter(whitelist, NullLogger.Instance);
-        emitter.Emit(manifest, dir);
-        _ = EntryFile(emitter);
-        Directory.Delete(dir, recursive: true);
-
-        var refused = Assert.Single(emitter.RefusedWhitelistEntries);
-        Assert.Contains("roundtrip_validated=false", refused.Reason);
-    }
-
-    [Fact]
-    public void Whitelist_OptInEvidenceBadCopyDestroyHandling_IsRefused()
-    {
-        var entry = MakeEntry(
-            "Foundation.SomeStruct",
-            "Swift.Foundation",
-            new[] { "SomeStruct" },
-            "Foundation",
-            "$s10Foundation10SomeStructVMa",
-            storage: "sequential",
-            whitelisted: true,
-            frozen: true,
-            size: 16,
-            alignment: 8,
-            evidence: new SequentialLayoutEvidence
-            {
-                StoredFieldsKnown = true,
-                CopyDestroyHandling = "bogus",
-                RoundtripValidated = true,
-            });
-        var manifest = MakeManifest("Foundation", entry);
-
-        var whitelist = new SequentialLayoutWhitelist
-        {
-            ApprovedIdentities = new List<string> { "Foundation.SomeStruct" },
-        };
-
-        var dir = Path.Combine(Path.GetTempPath(), "apple-cs-refuse-cdh-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(dir);
-        var emitter = new AppleTypesCsEmitter(whitelist, NullLogger.Instance);
-        emitter.Emit(manifest, dir);
-        _ = EntryFile(emitter);
-        Directory.Delete(dir, recursive: true);
-
-        var refused = Assert.Single(emitter.RefusedWhitelistEntries);
-        Assert.Contains("copy_destroy_handling", refused.Reason);
+            dir.Delete(recursive: true);
+        }
     }
 
     [Theory]

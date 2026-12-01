@@ -5,7 +5,6 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Swift;
 using Xunit;
-using Xunit.Abstractions;
 
 namespace BindingsGeneration.Tests;
 
@@ -14,222 +13,39 @@ namespace BindingsGeneration.Tests;
 /// through SwiftBindingsRuntime via CallingConvention.Cdecl, avoiding
 /// the Mono JIT CallConvSwift assertion crash.
 /// </summary>
-public class SwiftStringWrapperTests : IClassFixture<SwiftStringWrapperTests.WrapperAvailabilityFixture>
+public class SwiftStringWrapperTests : IClassFixture<WrapperAvailabilityFixture>
 {
-    /// <summary>
-    /// Shared fixture that probes wrapper availability once and reports
-    /// skip/available status via ITestOutputHelper, preventing silent skips
-    /// from masking missing-symbol regressions.
-    /// </summary>
-    public class WrapperAvailabilityFixture
-    {
-        public bool IsAvailable { get; }
-        public string UnavailableReason { get; }
-
-        public WrapperAvailabilityFixture()
-        {
-            try
-            {
-                if (!NativeLibrary.TryLoad("SwiftBindingsRuntime", out var handle))
-                {
-                    IsAvailable = false;
-                    UnavailableReason = "SwiftBindingsRuntime dylib not found in library search path";
-                    return;
-                }
-
-                // Check all 6 entry points
-                var required = new[]
-                {
-                    "SBW_SwiftString_ToUtf8",
-                    "SBW_SwiftString_GetCount",
-                    "SBW_SwiftString_FreeUtf8",
-                    "SBW_SwiftString_Create",
-                    "SBW_SwiftString_Destroy",
-                    "SBW_SwiftString_GetMetadata",
-                };
-
-                var missing = required.Where(
-                    name => !NativeLibrary.TryGetExport(handle, name, out _)).ToArray();
-
-                if (missing.Length > 0)
-                {
-                    IsAvailable = false;
-                    UnavailableReason = $"Missing entry points: {string.Join(", ", missing)}";
-                    return;
-                }
-
-                IsAvailable = true;
-                UnavailableReason = string.Empty;
-            }
-            catch (Exception ex)
-            {
-                IsAvailable = false;
-                UnavailableReason = $"Exception probing wrapper: {ex.Message}";
-            }
-        }
-    }
-
     private readonly WrapperAvailabilityFixture _fixture;
-    private readonly ITestOutputHelper _output;
 
-    public SwiftStringWrapperTests(WrapperAvailabilityFixture fixture, ITestOutputHelper output)
+    public SwiftStringWrapperTests(WrapperAvailabilityFixture fixture)
     {
         _fixture = fixture;
-        _output = output;
     }
 
-    private bool SkipIfUnavailable()
+    public static TheoryData<string, string, int> RoundTripCases => new()
     {
-        if (_fixture.IsAvailable)
-            return false;
-        _output.WriteLine($"SKIPPED: {_fixture.UnavailableReason}");
-        return true;
-    }
+        { "empty", "", 0 },
+        { "ASCII", "hello", 5 },
+        { "emoji grapheme", "Hello 🌍!", 8 },
+        { "three-byte UTF-8", "日本語テスト", 6 },
+        { "heap-backed string", new string('x', 1000), 1000 },
+    };
 
-    [Fact]
-    public void ToString_SimpleAscii_RoundTrips()
+    [MacOSTheory]
+    [MemberData(nameof(RoundTripCases))]
+    public void NativeString_RoundTripsAndCountsGraphemes(string name, string input, int count)
     {
-        if (SkipIfUnavailable())
-            return;
-
-        using var str = new SwiftString("hello");
-        Assert.Equal("hello", str.ToString());
+        using var str = new SwiftString(input);
+        var text = str.ToString();
+        var length = str.Length;
+        Assert.True(text == input, $"{name}: expected {input}, got {text}.");
+        Assert.True(length == count, $"{name}: expected {count} graphemes, got {length}.");
     }
 
-    [Fact]
-    public void Length_SimpleAscii_ReturnsCorrectCount()
-    {
-        if (SkipIfUnavailable())
-            return;
-
-        using var str = new SwiftString("hello");
-        Assert.Equal(5, str.Length);
-    }
-
-    [Fact]
-    public void ToString_EmptyString_ReturnsEmpty()
-    {
-        if (SkipIfUnavailable())
-            return;
-
-        using var str = new SwiftString("");
-        Assert.Equal("", str.ToString());
-    }
-
-    [Fact]
-    public void Length_EmptyString_ReturnsZero()
-    {
-        if (SkipIfUnavailable())
-            return;
-
-        using var str = new SwiftString("");
-        Assert.Equal(0, str.Length);
-    }
-
-    [Fact]
-    public void ToString_UnicodeEmoji_RoundTrips()
-    {
-        if (SkipIfUnavailable())
-            return;
-
-        using var str = new SwiftString("Hello 🌍!");
-        Assert.Equal("Hello 🌍!", str.ToString());
-    }
-
-    [Fact]
-    public void Length_UnicodeEmoji_ReturnsCharacterCount()
-    {
-        if (SkipIfUnavailable())
-            return;
-
-        // Swift String.count returns grapheme cluster count.
-        // "Hello 🌍!" has 8 grapheme clusters (H, e, l, l, o, space, 🌍, !)
-        using var str = new SwiftString("Hello 🌍!");
-        Assert.Equal(8, str.Length);
-    }
-
-    [Fact]
-    public void ToString_LongString_RoundTrips()
-    {
-        if (SkipIfUnavailable())
-            return;
-
-        // Long strings use heap-allocated storage (large string form) vs
-        // short strings which are inline in the 2-word buffer (small string form).
-        // This tests that the wrapper handles both correctly.
-        var longText = new string('x', 1000);
-        using var str = new SwiftString(longText);
-        Assert.Equal(longText, str.ToString());
-    }
-
-    [Fact]
-    public void ToString_MultiByteUtf8_RoundTrips()
-    {
-        if (SkipIfUnavailable())
-            return;
-
-        // Japanese text uses 3-byte UTF-8 sequences per character.
-        // Tests that the UTF-8 byte count differs from character count.
-        using var str = new SwiftString("日本語テスト");
-        Assert.Equal("日本語テスト", str.ToString());
-    }
-
-    [Fact]
-    public void Length_MultiByteUtf8_ReturnsCharacterCount()
-    {
-        if (SkipIfUnavailable())
-            return;
-
-        // 6 characters, but 18 UTF-8 bytes (3 bytes each).
-        // Wrapper must return String.count (6), not UTF-8 byte count (18).
-        using var str = new SwiftString("日本語テスト");
-        Assert.Equal(6, str.Length);
-    }
-
-    [Fact]
-    public void Create_SimpleAscii_CanReadBack()
-    {
-        if (SkipIfUnavailable())
-            return;
-
-        // Create a SwiftString via wrapper path, then read it back via wrapper path.
-        using var str = new SwiftString("wrapper-create-test");
-        Assert.Equal("wrapper-create-test", str.ToString());
-        Assert.Equal(19, str.Length);
-    }
-
-    [Fact]
-    public void Create_UnicodeString_CanReadBack()
-    {
-        if (SkipIfUnavailable())
-            return;
-
-        using var str = new SwiftString("こんにちは世界");
-        Assert.Equal("こんにちは世界", str.ToString());
-        Assert.Equal(7, str.Length);
-    }
-
-    [Fact]
-    public void Create_EmptyString_CanReadBack()
-    {
-        if (SkipIfUnavailable())
-            return;
-
-        using var str = new SwiftString("");
-        Assert.Equal("", str.ToString());
-        Assert.Equal(0, str.Length);
-    }
-
-    [Fact]
+    [MacOSFact]
     public void WrapperEntryPoints_ExportedFromDylib()
     {
-        if (SkipIfUnavailable())
-            return;
-
-        // If the fixture says we're available, all 5 entry points were already
-        // verified. Re-assert here for explicit per-symbol failure messages.
-        Assert.True(NativeLibrary.TryLoad("SwiftBindingsRuntime", out var handle),
-            "SwiftBindingsRuntime should be loadable");
+        var handle = _fixture.Handle;
         Assert.True(NativeLibrary.TryGetExport(handle, "SBW_SwiftString_ToUtf8", out _),
             "SBW_SwiftString_ToUtf8 should be exported");
         Assert.True(NativeLibrary.TryGetExport(handle, "SBW_SwiftString_GetCount", out _),
@@ -253,12 +69,9 @@ public class SwiftStringWrapperTests : IClassFixture<SwiftStringWrapperTests.Wra
         return (w0, w1);
     }
 
-    [Fact]
+    [MacOSFact]
     public void Ephemeral_ShortAscii_TwoWordsMatchHeapPath()
     {
-        if (SkipIfUnavailable())
-            return;
-
         // The whole point of the fast path: the stack-built buffer must produce the EXACT same two
         // ABI words the heap SwiftString + PayloadBuffer path would hand the @_cdecl wrapper. A short
         // ASCII string uses Swift's inline small-string form, so both words are deterministic from the
@@ -275,12 +88,9 @@ public class SwiftStringWrapperTests : IClassFixture<SwiftStringWrapperTests.Wra
         Assert.Equal(hw1, ew1);
     }
 
-    [Fact]
+    [MacOSFact]
     public void Ephemeral_EmptyString_TwoWordsMatchHeapPath()
     {
-        if (SkipIfUnavailable())
-            return;
-
         using var heap = new SwiftString("");
         var (hw0, hw1) = ReadWords(heap.PayloadBuffer.Buffer);
 
@@ -291,12 +101,9 @@ public class SwiftStringWrapperTests : IClassFixture<SwiftStringWrapperTests.Wra
         Assert.Equal(hw1, ew1);
     }
 
-    [Fact]
+    [MacOSFact]
     public void Ephemeral_UnicodeShort_TwoWordsMatchHeapPath()
     {
-        if (SkipIfUnavailable())
-            return;
-
         // "héllo" is 6 UTF-8 bytes — still inline small-string form, so deterministic across allocations.
         const string s = "héllo";
 
@@ -310,12 +117,9 @@ public class SwiftStringWrapperTests : IClassFixture<SwiftStringWrapperTests.Wra
         Assert.Equal(hw1, ew1);
     }
 
-    [Fact]
+    [MacOSFact]
     public void Ephemeral_DoubleDispose_DoesNotThrow()
     {
-        if (SkipIfUnavailable())
-            return;
-
         // Dispose releases the +1 (SBW_SwiftString_Destroy) exactly once; a second Dispose is a no-op
         // (the `_created` guard), mirroring the `using`-declaration disposal the emitter relies on.
         var ephemeral = new SwiftString.EphemeralSwiftString("dispose-twice");
@@ -323,12 +127,9 @@ public class SwiftStringWrapperTests : IClassFixture<SwiftStringWrapperTests.Wra
         ephemeral.Dispose();
     }
 
-    [Fact]
+    [MacOSFact]
     public void Ephemeral_LargeForm_HeapBacked_BuildsAndReleasesOnce()
     {
-        if (SkipIfUnavailable())
-            return;
-
         // R3-F1: every other Ephemeral test above uses an inline small-string (≤15 UTF-8 bytes),
         // where SBW_SwiftString_Destroy is a no-op (no ARC storage). The over-release-on-copy hazard
         // only bites the LARGE form, which heap-allocates ARC-managed storage that Destroy actually

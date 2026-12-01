@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Justin Wojciechowski.
 // Licensed under the MIT License.
 
+#nullable enable
+
 using System.Collections.Generic;
 using System.IO;
 using BindingsGeneration.Diagnostics;
@@ -32,7 +34,7 @@ public class CompileInputIdentityTests
     {
         var inputs = CompileInputIdentity.ForFiles(new[] { "Owned.cs" }, "/generated");
         Assert.True(inputs.TryResolve("./Owned.cs", out _));
-        Assert.True(inputs.TryResolve("/generated/Owned.cs", out _));
+        AssertCompilerLocations(inputs, "/generated/Owned.cs");
         Assert.False(inputs.TryResolve(Path.GetFullPath("Owned.cs"), out _));
     }
 
@@ -44,13 +46,28 @@ public class CompileInputIdentityTests
     {
         var inputs = CompileInputIdentity.ForFiles(new[] { "Owned.cs" }, directory);
         var published = Path.GetFullPath(Path.Combine(directory, "Owned.cs"));
-        Assert.True(inputs.TryResolve(published, out var file));
-        Assert.Equal("Owned.cs", file);
-        Assert.True(inputs.TryResolve(new System.Uri(published).AbsoluteUri, out _));
+        AssertCompilerLocations(inputs, published);
         Assert.True(inputs.TryResolve(Path.Combine(directory, "Owned.cs"), out _));
         Assert.True(inputs.TryResolve("./Owned.cs", out _));
         Assert.False(inputs.TryResolve(Path.GetFullPath("Owned.cs"), out _));
         Assert.False(inputs.TryResolve(Path.GetFullPath("foreign/Owned.cs"), out _));
+    }
+
+    private static void AssertCompilerLocations(CompileInputIdentity inputs, string published)
+    {
+        var foreign = Path.Combine(Path.GetDirectoryName(published)!, "foreign", Path.GetFileName(published));
+        foreach (var (path, expected) in new (string, string?)[]
+        {
+            (published, "Owned.cs"),
+            (new System.Uri(published).AbsoluteUri, "Owned.cs"),
+            (foreign, null),
+            (new System.Uri(foreign).AbsoluteUri, null),
+        })
+        {
+            var resolved = inputs.TryResolve(path, out var file);
+            Assert.True(resolved == (expected is not null) && (!resolved || file == expected),
+                $"Compiler path {path}: expected {expected ?? "no match"}, got {(resolved ? file : "no match")}.");
+        }
     }
 
     [Fact]

@@ -28,35 +28,16 @@ public class DisposeSafetyTests
     }
 
     [Fact]
-    public void SwiftString_Length_ThrowsAfterDispose()
+    public void SwiftString_RejectsAccessAfterDispose()
     {
         var str = new SwiftString("hello");
         str.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => _ = str.Length);
-    }
 
-    [Fact]
-    public void SwiftString_ToString_ThrowsAfterDispose()
-    {
-        var str = new SwiftString("hello");
-        str.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => str.ToString());
-    }
-
-    [Fact]
-    public void SwiftString_Payload_ThrowsAfterDispose()
-    {
-        var str = new SwiftString("hello");
-        str.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => _ = str.Payload);
-    }
-
-    [Fact]
-    public void SwiftString_ImplicitConversion_ThrowsAfterDispose()
-    {
-        var str = new SwiftString("hello");
-        str.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => { string _ = str; });
+        AssertDisposed(
+            ("Length", () => _ = str.Length),
+            ("ToString", () => str.ToString()),
+            ("Payload", () => _ = str.Payload),
+            ("implicit conversion", () => { string _ = str; }));
     }
 
     #endregion
@@ -72,93 +53,24 @@ public class DisposeSafetyTests
     }
 
     [Fact]
-    public void SwiftArray_Count_ThrowsAfterDispose()
-    {
-        var array = new SwiftArray<int>();
-        array.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => _ = array.Count);
-    }
-
-    [Fact]
-    public void SwiftArray_Append_ThrowsAfterDispose()
-    {
-        var array = new SwiftArray<int>();
-        array.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => array.Append(42));
-    }
-
-    [Fact]
-    public void SwiftArray_Indexer_ThrowsAfterDispose()
+    public void SwiftArray_RejectsAccessAfterDispose()
     {
         var array = new SwiftArray<int>();
         array.Append(1);
         array.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => _ = array[0]);
-    }
 
-    [Fact]
-    public void SwiftArray_Insert_ThrowsAfterDispose()
-    {
-        var array = new SwiftArray<int>();
-        array.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => array.Insert(0, 42));
-    }
-
-    [Fact]
-    public void SwiftArray_Remove_ThrowsAfterDispose()
-    {
-        var array = new SwiftArray<int>();
-        array.Append(1);
-        array.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => array.Remove(0));
-    }
-
-    [Fact]
-    public void SwiftArray_RemoveAll_ThrowsAfterDispose()
-    {
-        var array = new SwiftArray<int>();
-        array.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => array.RemoveAll());
-    }
-
-    [Fact]
-    public void SwiftArray_GetEnumerator_ThrowsAfterDispose()
-    {
-        var array = new SwiftArray<int>();
-        array.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => array.GetEnumerator());
-    }
-
-    [Fact]
-    public void SwiftArray_ToArray_ThrowsAfterDispose()
-    {
-        var array = new SwiftArray<int>();
-        array.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => array.ToArray());
-    }
-
-    [Fact]
-    public void SwiftArray_ToList_ThrowsAfterDispose()
-    {
-        var array = new SwiftArray<int>();
-        array.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => array.ToList());
-    }
-
-    [Fact]
-    public void SwiftArray_ToString_ThrowsAfterDispose()
-    {
-        var array = new SwiftArray<int>();
-        array.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => array.ToString());
-    }
-
-    [Fact]
-    public void SwiftArray_Payload_ThrowsAfterDispose()
-    {
-        var array = new SwiftArray<int>();
-        array.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => _ = array.Payload);
+        AssertDisposed(
+            ("Count", () => _ = array.Count),
+            ("Append", () => array.Append(42)),
+            ("index get", () => _ = array[0]),
+            ("Insert", () => array.Insert(0, 42)),
+            ("Remove", () => array.Remove(0)),
+            ("RemoveAll", () => array.RemoveAll()),
+            ("GetEnumerator", () => array.GetEnumerator()),
+            ("ToArray", () => array.ToArray()),
+            ("ToList", () => array.ToList()),
+            ("ToString", () => array.ToString()),
+            ("Payload", () => _ = array.Payload));
     }
 
     #endregion
@@ -174,75 +86,22 @@ public class DisposeSafetyTests
     }
 
     [Fact]
-    public void SwiftDictionary_Count_ThrowsAfterDispose()
+    public void SwiftDictionary_RejectsAccessAfterDispose()
     {
         var dict = new SwiftDictionary<SwiftString, nint>();
+        using var key = new SwiftString("k");
         dict.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => _ = dict.Count);
-    }
 
-    [Fact]
-    public void SwiftDictionary_Indexer_Get_ThrowsAfterDispose()
-    {
-        var dict = new SwiftDictionary<SwiftString, nint>();
-        dict.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => _ = dict[new SwiftString("k")]);
-    }
-
-    [Fact]
-    public void SwiftDictionary_Indexer_Set_ThrowsAfterDispose()
-    {
-        var dict = new SwiftDictionary<SwiftString, nint>();
-        dict.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => dict[new SwiftString("k")] = (nint)1);
-    }
-
-    [Fact]
-    public void SwiftDictionary_TryGetValue_ThrowsAfterDispose()
-    {
-        var dict = new SwiftDictionary<SwiftString, nint>();
-        dict.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => dict.TryGetValue(new SwiftString("k"), out _));
-    }
-
-    [Fact]
-    public void SwiftDictionary_ContainsKey_ThrowsAfterDispose()
-    {
-        var dict = new SwiftDictionary<SwiftString, nint>();
-        dict.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => dict.ContainsKey(new SwiftString("k")));
-    }
-
-    [Fact]
-    public void SwiftDictionary_RemoveAll_ThrowsAfterDispose()
-    {
-        var dict = new SwiftDictionary<SwiftString, nint>();
-        dict.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => dict.RemoveAll());
-    }
-
-    [Fact]
-    public void SwiftDictionary_RemoveValue_ThrowsAfterDispose()
-    {
-        var dict = new SwiftDictionary<SwiftString, nint>();
-        dict.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => dict.RemoveValue(new SwiftString("k")));
-    }
-
-    [Fact]
-    public void SwiftDictionary_GetEnumerator_ThrowsAfterDispose()
-    {
-        var dict = new SwiftDictionary<SwiftString, nint>();
-        dict.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => dict.GetEnumerator());
-    }
-
-    [Fact]
-    public void SwiftDictionary_Payload_ThrowsAfterDispose()
-    {
-        var dict = new SwiftDictionary<SwiftString, nint>();
-        dict.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => _ = dict.Payload);
+        AssertDisposed(
+            ("Count", () => _ = dict.Count),
+            ("index get", () => _ = dict[key]),
+            ("index set", () => dict[key] = (nint)1),
+            ("TryGetValue", () => dict.TryGetValue(key, out _)),
+            ("ContainsKey", () => dict.ContainsKey(key)),
+            ("RemoveAll", () => dict.RemoveAll()),
+            ("RemoveValue", () => dict.RemoveValue(key)),
+            ("GetEnumerator", () => dict.GetEnumerator()),
+            ("Payload", () => _ = dict.Payload));
     }
 
     #endregion
@@ -258,97 +117,30 @@ public class DisposeSafetyTests
     }
 
     [Fact]
-    public void SwiftSet_Count_ThrowsAfterDispose()
+    public void SwiftSet_RejectsAccessAfterDispose()
     {
         var set = new SwiftSet<SwiftIntMock>();
+        var item = new SwiftIntMock(1);
+        var other = new List<SwiftIntMock> { item };
         set.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => _ = set.Count);
-    }
 
-    [Fact]
-    public void SwiftSet_Add_ThrowsAfterDispose()
-    {
-        var set = new SwiftSet<SwiftIntMock>();
-        set.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => set.Add(new SwiftIntMock(1)));
-    }
-
-    [Fact]
-    public void SwiftSet_Contains_ThrowsAfterDispose()
-    {
-        var set = new SwiftSet<SwiftIntMock>();
-        set.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => set.Contains(new SwiftIntMock(1)));
-    }
-
-    [Fact]
-    public void SwiftSet_Remove_ThrowsAfterDispose()
-    {
-        var set = new SwiftSet<SwiftIntMock>();
-        set.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => set.Remove(new SwiftIntMock(1)));
-    }
-
-    [Fact]
-    public void SwiftSet_RemoveAll_ThrowsAfterDispose()
-    {
-        var set = new SwiftSet<SwiftIntMock>();
-        set.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => set.RemoveAll());
-    }
-
-    [Fact]
-    public void SwiftSet_GetEnumerator_ThrowsAfterDispose()
-    {
-        var set = new SwiftSet<SwiftIntMock>();
-        set.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => set.GetEnumerator());
-    }
-
-    [Fact]
-    public void SwiftSet_ToArray_ThrowsAfterDispose()
-    {
-        var set = new SwiftSet<SwiftIntMock>();
-        set.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => set.ToArray());
-    }
-
-    [Fact]
-    public void SwiftSet_ToList_ThrowsAfterDispose()
-    {
-        var set = new SwiftSet<SwiftIntMock>();
-        set.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => set.ToList());
-    }
-
-    [Fact]
-    public void SwiftSet_ToString_ThrowsAfterDispose()
-    {
-        var set = new SwiftSet<SwiftIntMock>();
-        set.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => set.ToString());
-    }
-
-    [Fact]
-    public void SwiftSet_Payload_ThrowsAfterDispose()
-    {
-        var set = new SwiftSet<SwiftIntMock>();
-        set.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => _ = set.Payload);
-    }
-
-    [Fact]
-    public void SwiftSet_SetOperations_ThrowAfterDispose()
-    {
-        var set = new SwiftSet<SwiftIntMock>();
-        set.Dispose();
-        var other = new List<SwiftIntMock> { new SwiftIntMock(1) };
-        Assert.Throws<ObjectDisposedException>(() => set.IsSubsetOf(other));
-        Assert.Throws<ObjectDisposedException>(() => set.IsSupersetOf(other));
-        Assert.Throws<ObjectDisposedException>(() => set.IsProperSubsetOf(other));
-        Assert.Throws<ObjectDisposedException>(() => set.IsProperSupersetOf(other));
-        Assert.Throws<ObjectDisposedException>(() => set.Overlaps(other));
-        Assert.Throws<ObjectDisposedException>(() => set.SetEquals(other));
+        AssertDisposed(
+            ("Count", () => _ = set.Count),
+            ("Add", () => set.Add(item)),
+            ("Contains", () => set.Contains(item)),
+            ("Remove", () => set.Remove(item)),
+            ("RemoveAll", () => set.RemoveAll()),
+            ("GetEnumerator", () => set.GetEnumerator()),
+            ("ToArray", () => set.ToArray()),
+            ("ToList", () => set.ToList()),
+            ("ToString", () => set.ToString()),
+            ("Payload", () => _ = set.Payload),
+            ("IsSubsetOf", () => set.IsSubsetOf(other)),
+            ("IsSupersetOf", () => set.IsSupersetOf(other)),
+            ("IsProperSubsetOf", () => set.IsProperSubsetOf(other)),
+            ("IsProperSupersetOf", () => set.IsProperSupersetOf(other)),
+            ("Overlaps", () => set.Overlaps(other)),
+            ("SetEquals", () => set.SetEquals(other)));
     }
 
     #endregion
@@ -364,51 +156,18 @@ public class DisposeSafetyTests
     }
 
     [Fact]
-    public void SwiftOptional_Case_ThrowsAfterDispose()
+    public void SwiftOptional_RejectsAccessAfterDispose()
     {
         var opt = SwiftOptional<int>.NewSome(42);
         opt.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => _ = opt.Case);
-    }
 
-    [Fact]
-    public void SwiftOptional_Some_ThrowsAfterDispose()
-    {
-        var opt = SwiftOptional<int>.NewSome(42);
-        opt.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => _ = opt.Some);
-    }
-
-    [Fact]
-    public void SwiftOptional_Value_ThrowsAfterDispose()
-    {
-        var opt = SwiftOptional<int>.NewSome(42);
-        opt.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => _ = opt.Value);
-    }
-
-    [Fact]
-    public void SwiftOptional_HasValue_ThrowsAfterDispose()
-    {
-        var opt = SwiftOptional<int>.NewSome(42);
-        opt.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => _ = opt.HasValue);
-    }
-
-    [Fact]
-    public void SwiftOptional_ToNullable_ThrowsAfterDispose()
-    {
-        var opt = SwiftOptional<int>.NewSome(42);
-        opt.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => opt.ToNullable());
-    }
-
-    [Fact]
-    public void SwiftOptional_Payload_ThrowsAfterDispose()
-    {
-        var opt = SwiftOptional<int>.NewSome(42);
-        opt.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => _ = opt.Payload);
+        AssertDisposed(
+            ("Case", () => _ = opt.Case),
+            ("Some", () => _ = opt.Some),
+            ("Value", () => _ = opt.Value),
+            ("HasValue", () => _ = opt.HasValue),
+            ("ToNullable", () => opt.ToNullable()),
+            ("Payload", () => _ = opt.Payload));
     }
 
     [Fact]
@@ -420,6 +179,16 @@ public class DisposeSafetyTests
     }
 
     #endregion
+
+    private static void AssertDisposed(params (string Operation, Action Access)[] operations)
+    {
+        foreach (var (operation, access) in operations)
+        {
+            var error = Record.Exception(access);
+            Assert.True(error?.GetType() == typeof(ObjectDisposedException),
+                $"{operation}: expected ObjectDisposedException, got {error}.");
+        }
+    }
 
     #region SwiftAsyncStream
 

@@ -9,33 +9,19 @@ namespace BindingsGeneration.Tests;
 public class SwiftColorTests
 {
     [Fact]
-    public void Constructor_DefaultAlpha_IsOne()
+    public void Constructor_PreservesComponentsAndDefaultsAlphaToOne()
     {
-        var color = new SwiftColor(0.5, 0.6, 0.7);
-        Assert.Equal(0.5, color.R);
-        Assert.Equal(0.6, color.G);
-        Assert.Equal(0.7, color.B);
-        Assert.Equal(1.0, color.A);
+        AssertComponents("default alpha", new SwiftColor(0.5, 0.6, 0.7), (0.5, 0.6, 0.7, 1));
+        AssertComponents("explicit alpha", new SwiftColor(0.1, 0.2, 0.3, 0.4), (0.1, 0.2, 0.3, 0.4));
+        AssertComponents("out of range", new SwiftColor(1.5, -0.5, 2, 3), (1.5, -0.5, 2, 3));
     }
 
     [Fact]
-    public void Constructor_ExplicitAlpha()
+    public void FromHex_ParsesRgbAndDefaultsAlphaToOne()
     {
-        var color = new SwiftColor(0.1, 0.2, 0.3, 0.4);
-        Assert.Equal(0.1, color.R);
-        Assert.Equal(0.2, color.G);
-        Assert.Equal(0.3, color.B);
-        Assert.Equal(0.4, color.A);
-    }
-
-    [Fact]
-    public void FromHex_ParsesRGB()
-    {
-        var color = SwiftColor.FromHex(0xFF8000);
-        Assert.Equal(1.0, color.R);
-        Assert.Equal(128.0 / 255.0, color.G, precision: 10);
-        Assert.Equal(0.0, color.B);
-        Assert.Equal(1.0, color.A);
+        AssertComponents("black", SwiftColor.FromHex(0x000000), (0, 0, 0, 1));
+        AssertComponents("white", SwiftColor.FromHex(0xFFFFFF), (1, 1, 1, 1));
+        AssertComponents("orange", SwiftColor.FromHex(0xFF8000), (1, 128.0 / 255.0, 0, 1));
     }
 
     [Fact]
@@ -49,81 +35,14 @@ public class SwiftColorTests
     }
 
     [Fact]
-    public void FromHex_Black()
+    public void NamedColors_MatchTheRgbaPalette()
     {
-        var color = SwiftColor.FromHex(0x000000);
-        Assert.Equal(0.0, color.R);
-        Assert.Equal(0.0, color.G);
-        Assert.Equal(0.0, color.B);
-        Assert.Equal(1.0, color.A);
-    }
-
-    [Fact]
-    public void FromHex_White()
-    {
-        var color = SwiftColor.FromHex(0xFFFFFF);
-        Assert.Equal(1.0, color.R);
-        Assert.Equal(1.0, color.G);
-        Assert.Equal(1.0, color.B);
-    }
-
-    [Fact]
-    public void NamedColor_White()
-    {
-        var c = SwiftColor.White;
-        Assert.Equal(new SwiftColor(1, 1, 1), c);
-    }
-
-    [Fact]
-    public void NamedColor_Black()
-    {
-        var c = SwiftColor.Black;
-        Assert.Equal(new SwiftColor(0, 0, 0), c);
-    }
-
-    [Fact]
-    public void NamedColor_Clear()
-    {
-        var c = SwiftColor.Clear;
-        Assert.Equal(new SwiftColor(0, 0, 0, 0), c);
-    }
-
-    [Fact]
-    public void NamedColor_Red()
-    {
-        var c = SwiftColor.Red;
-        Assert.Equal(1.0, c.R);
-        Assert.Equal(0.0, c.G);
-        Assert.Equal(0.0, c.B);
-    }
-
-    [Fact]
-    public void NamedColor_Green()
-    {
-        var c = SwiftColor.Green;
-        Assert.Equal(0.0, c.R);
-        Assert.Equal(1.0, c.G);
-        Assert.Equal(0.0, c.B);
-    }
-
-    [Fact]
-    public void NamedColor_Blue()
-    {
-        var c = SwiftColor.Blue;
-        Assert.Equal(0.0, c.R);
-        Assert.Equal(0.0, c.G);
-        Assert.Equal(1.0, c.B);
-    }
-
-    [Fact]
-    public void OutOfRange_PassesThrough()
-    {
-        // SwiftUI.Color accepts out-of-range values; bridge should not clamp
-        var color = new SwiftColor(1.5, -0.5, 2.0, 3.0);
-        Assert.Equal(1.5, color.R);
-        Assert.Equal(-0.5, color.G);
-        Assert.Equal(2.0, color.B);
-        Assert.Equal(3.0, color.A);
+        AssertComponents("White", SwiftColor.White, (1, 1, 1, 1));
+        AssertComponents("Black", SwiftColor.Black, (0, 0, 0, 1));
+        AssertComponents("Clear", SwiftColor.Clear, (0, 0, 0, 0));
+        AssertComponents("Red", SwiftColor.Red, (1, 0, 0, 1));
+        AssertComponents("Green", SwiftColor.Green, (0, 1, 0, 1));
+        AssertComponents("Blue", SwiftColor.Blue, (0, 0, 1, 1));
     }
 
     [Fact]
@@ -134,5 +53,11 @@ public class SwiftColorTests
         var c = new SwiftColor(0.1, 0.2, 0.3, 0.5);
         Assert.Equal(a, b);
         Assert.NotEqual(a, c);
+    }
+
+    private static void AssertComponents(string name, SwiftColor color, (double, double, double, double) expected)
+    {
+        var actual = (color.R, color.G, color.B, color.A);
+        Assert.True(actual == expected, $"{name}: expected RGBA {expected}, got {actual}.");
     }
 }

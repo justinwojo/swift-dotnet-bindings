@@ -257,16 +257,10 @@ public class SwiftBridgeExecutionTests
 
     private static bool HasRosetta() => File.Exists("/usr/bin/arch") && Run("/usr/bin/arch", "-x86_64", "/usr/bin/true").Code == 0;
 
-    /// <summary>
-    /// With <paramref name="clobber"/>, the register-only bridge is edited to write a callee-saved
-    /// register it never saves (x23, or r15): the shim must see it, or a green run proves nothing.
-    /// </summary>
     [SkippableTheory]
-    [InlineData(SwiftArchitecture.Arm64, false)]
-    [InlineData(SwiftArchitecture.X86_64, false)]
-    [InlineData(SwiftArchitecture.Arm64, true)]
-    [InlineData(SwiftArchitecture.X86_64, true)]
-    public void EmittedBridges_CallSwiftcCompiledCallees_AndPreserveEveryCalleeSavedRegister(SwiftArchitecture architecture, bool clobber)
+    [InlineData(SwiftArchitecture.Arm64)]
+    [InlineData(SwiftArchitecture.X86_64)]
+    public void EmittedBridges_CallSwiftcCompiledCallees_AndPreserveEveryCalleeSavedRegister(SwiftArchitecture architecture)
     {
         Skip.IfNot(OperatingSystem.IsMacOS() && RuntimeInformation.OSArchitecture == Architecture.Arm64 && File.Exists("/usr/bin/xcrun"),
             "an arm64 Mac with Xcode is required");
@@ -281,14 +275,6 @@ public class SwiftBridgeExecutionTests
             var assembly = SwiftBridgeEmitter.Emit([b.RegisterOnly, b.StackPrefix, b.Indirect, b.Throwing], architecture);
             Assert.Empty(assembly.Refused);
             File.WriteAllText(Path.Combine(scratch, "Callee.swift"), CalleeSource);
-            var source = assembly.Source;
-            if (clobber)
-            {
-                var call = architecture == SwiftArchitecture.Arm64 ? $"  bl _{b.RegisterOnly.Body.Target}\n" : $"  callq _{b.RegisterOnly.Body.Target}\n";
-                Assert.Contains(call, source);
-                source = source.Replace(call, call + (architecture == SwiftArchitecture.Arm64 ? "  mov x23, #1\n" : "  movq $1, %r15\n"));
-            }
-            File.WriteAllText(Path.Combine(scratch, "bridges.s"), source);
             File.WriteAllText(Path.Combine(scratch, "shim.s"), architecture == SwiftArchitecture.Arm64 ? Arm64Shim : X86Shim);
             File.WriteAllText(Path.Combine(scratch, "driver.c"), Driver(b));
 
@@ -300,26 +286,42 @@ public class SwiftBridgeExecutionTests
             foreach (var target in new[] { b.RegisterOnly, b.StackPrefix, b.Indirect, b.Throwing }.Select(p => p.Body.Target!))
                 Assert.Contains(" T _" + target, symbols);
 
-            var driver = Path.Combine(scratch, "driver");
-            var link = Run("/usr/bin/xcrun", "clang", "-target", triple, "-o", driver,
-                Path.Combine(scratch, "driver.c"), Path.Combine(scratch, "shim.s"), Path.Combine(scratch, "bridges.s"),
-                "-L", scratch, "-lCallee", "-Wl,-rpath," + scratch);
-            Assert.True(link.Code == 0, link.Output);
-
-            var run = architecture == SwiftArchitecture.Arm64 ? Run(driver) : Run("/usr/bin/arch", "-x86_64", driver);
-            Assert.True(run.Code == 0, run.Output);
-            var lines = run.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-            Assert.Equal(new[]
+            var call = architecture == SwiftArchitecture.Arm64
+                ? $"  bl _{b.RegisterOnly.Body.Target}\n"
+                : $"  callq _{b.RegisterOnly.Body.Target}\n";
+            var clobber = architecture == SwiftArchitecture.Arm64 ? "  mov x23, #1\n" : "  movq $1, %r15\n";
+            Assert.Contains(call, assembly.Source);
+            foreach (var (name, source, registerBits) in new[]
             {
-                // 7 + 2 * 1000 - 3 * 1000000; every register preserved (0), or x23/r15 (bit 4) clobbered.
-                clobber ? "register-only -2997993 16" : "register-only -2997993 0",
-                // The sum of (i + 1) * (i + 1) for i in 0..<11.
-                "stack-prefix 506 0",
-                "indirect 6 12 18 24 30 0",
-                // The bridge stores the zeroed error register into the slot: null on return.
-                "returned 42 1 0",
-                "thrown 1 0",
-            }, lines);
+                ("clean", assembly.Source, 0),
+                ("clobbered", assembly.Source.Replace(call, call + clobber), 16),
+            })
+            {
+                var bridge = Path.Combine(scratch, name + ".s");
+                var driver = Path.Combine(scratch, name);
+                File.WriteAllText(bridge, source);
+                var link = Run("/usr/bin/xcrun", "clang", "-target", triple, "-o", driver,
+                    Path.Combine(scratch, "driver.c"), Path.Combine(scratch, "shim.s"), bridge,
+                    "-L", scratch, "-lCallee", "-Wl,-rpath," + scratch);
+                Assert.True(link.Code == 0, $"{architecture}/{name} link: {link.Output}");
+
+                var run = architecture == SwiftArchitecture.Arm64 ? Run(driver) : Run("/usr/bin/arch", "-x86_64", driver);
+                Assert.True(run.Code == 0, $"{architecture}/{name} execution: {run.Output}");
+                string[] expected =
+                [
+                    // 7 + 2 * 1000 - 3 * 1000000. The seeded x23/r15 clobber sets bit 4 only.
+                    $"register-only -2997993 {registerBits}",
+                    // The sum of (i + 1) * (i + 1) for i in 0..<11.
+                    "stack-prefix 506 0",
+                    "indirect 6 12 18 24 30 0",
+                    // The bridge stores the zeroed error register in the slot on a normal return.
+                    "returned 42 1 0",
+                    "thrown 1 0",
+                ];
+                var lines = run.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+                Assert.True(expected.SequenceEqual(lines),
+                    $"{architecture}/{name}: expected {string.Join(" | ", expected)}, got {string.Join(" | ", lines)}.");
+            }
         }
         finally
         {

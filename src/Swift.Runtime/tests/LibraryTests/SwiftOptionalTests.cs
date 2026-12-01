@@ -38,18 +38,24 @@ public class SwiftOptionalTests : IClassFixture<SwiftOptionalTests.TestFixture>
     }
 
     [Fact]
-    public static void TestIntOptionalSome()
+    public static void IntOptional_SomeExposesItsValue()
     {
-        var optional = SwiftOptional<int>.NewSome(42);
+        using var optional = SwiftOptional<int>.NewSome(42);
         Assert.Equal(SwiftOptionalCases.Some, optional.Case);
         Assert.Equal(42, optional.Some);
+        Assert.True(optional.HasValue);
+        Assert.Equal(42, optional.Value);
+        Assert.Equal(42, optional.ToNullable());
     }
 
     [Fact]
-    public static void TestIntOptionalNone()
+    public static void IntOptional_NoneExposesTheDefault()
     {
-        var optional = SwiftOptional<int>.NewNone();
+        using var optional = SwiftOptional<int>.NewNone();
         Assert.Equal(SwiftOptionalCases.None, optional.Case);
+        Assert.False(optional.HasValue);
+        Assert.Equal(0, optional.Value);
+        Assert.Equal(0, optional.ToNullable());
     }
 
     [Fact]
@@ -63,24 +69,6 @@ public class SwiftOptionalTests : IClassFixture<SwiftOptionalTests.TestFixture>
         Assert.NotNull(opt2);
         Assert.Equal(SwiftOptionalCases.Some, opt2?.Case);
         Assert.Equal(42, opt2?.Some);
-    }
-
-    [Fact]
-    public static void TestHasValueAndValue_OnSome()
-    {
-        var optional = SwiftOptional<int>.NewSome(123);
-        Assert.True(optional.HasValue);
-        Assert.Equal(123, optional.Value);
-        Assert.Equal(123, optional.ToNullable());
-    }
-
-    [Fact]
-    public static void TestHasValueAndValue_OnNone()
-    {
-        var optional = SwiftOptional<int>.NewNone();
-        Assert.False(optional.HasValue);
-        Assert.Equal(0, optional.Value);
-        Assert.Equal(0, optional.ToNullable());
     }
 
     [Fact]
@@ -119,50 +107,24 @@ public class SwiftOptionalTests : IClassFixture<SwiftOptionalTests.TestFixture>
         Assert.Equal(0, value);
     }
 
-    // Bool extra-inhabitant encoding tests
-
     [Fact]
-    public static void TestBoolOptionalSomeTrue()
+    public static void BoolOptional_DistinguishesFalseTrueAndNone()
     {
-        var optional = SwiftOptional<bool>.NewSome(true);
-        Assert.Equal(SwiftOptionalCases.Some, optional.Case);
-        Assert.True(optional.HasValue);
-        Assert.True(optional.Some);
-    }
+        // In the one-byte carrier, 0 and 1 are values and 2 encodes None.
+        foreach (var expected in new[] { false, true })
+        {
+            using var some = SwiftOptional<bool>.NewSome(expected);
+            Assert.True(some.Case == SwiftOptionalCases.Some && some.HasValue,
+                $"Some({expected}) was read as {some.Case}.");
+            Assert.True(some.Some == expected, $"Some({expected}) read back as {some.Some}.");
 
-    [Fact]
-    public static void TestBoolOptionalSomeFalse()
-    {
-        var optional = SwiftOptional<bool>.NewSome(false);
-        Assert.Equal(SwiftOptionalCases.Some, optional.Case);
-        Assert.True(optional.HasValue);
-        Assert.False(optional.Some);
-    }
+            using var fromNullable = SwiftOptional<bool>.FromNullable(expected);
+            Assert.True(fromNullable.ToNullable() == expected,
+                $"FromNullable({expected}) read back as {fromNullable.ToNullable()}.");
+        }
 
-    [Fact]
-    public static void TestBoolOptionalNone()
-    {
-        // Optional<Bool> uses extra-inhabitant encoding (1 byte total):
-        // 0 = Some(false), 1 = Some(true), 2+ = None.
-        // This test verifies the None case is correctly detected.
-        var optional = SwiftOptional<bool>.NewNone();
-        Assert.Equal(SwiftOptionalCases.None, optional.Case);
-        Assert.False(optional.HasValue);
-    }
-
-    [Fact]
-    public static void TestBoolOptionalFromNullable_RoundTrip()
-    {
-        // Round-trip: Some(true) → ToNullable → true
-        var someTrue = SwiftOptional<bool>.FromNullable(true);
-        Assert.True(someTrue.ToNullable());
-
-        // Round-trip: Some(false) → ToNullable → false
-        var someFalse = SwiftOptional<bool>.FromNullable(false);
-        Assert.False(someFalse.ToNullable());
-
-        // Round-trip: None → ToNullable → default(bool) = false
-        var none = SwiftOptional<bool>.NewNone();
+        using var none = SwiftOptional<bool>.NewNone();
+        Assert.Equal(SwiftOptionalCases.None, none.Case);
         Assert.False(none.HasValue);
     }
 
@@ -262,29 +224,5 @@ public class SwiftOptionalTests : IClassFixture<SwiftOptionalTests.TestFixture>
         {
             NativeMemory.Free((void*)ptr);
         }
-    }
-
-    /// <summary>
-    /// Verifies the type guard conditions for the class fast path in SwiftOptional.
-    /// A reference type implementing ISwiftObject with Class metadata should
-    /// match the fast path conditions.
-    /// </summary>
-    [Fact]
-    public void ClassFastPathGuard_ReferenceTypeWithISwiftObject_MatchesConditions()
-    {
-        // The fast path checks: !IsValueType && ISwiftObject.IsAssignableFrom
-        // SwiftOptional<T> itself is a class implementing ISwiftObject — verify the conditions
-        var t = typeof(SwiftOptional<int>);
-        Assert.False(t.IsValueType);
-        Assert.True(typeof(ISwiftObject).IsAssignableFrom(t));
-    }
-
-    [Fact]
-    public void ClassFastPathGuard_ValueType_DoesNotMatch()
-    {
-        // Value types should NOT match the class fast path
-        Assert.True(typeof(int).IsValueType);
-        Assert.True(typeof(bool).IsValueType);
-        Assert.True(typeof(TestColor).IsValueType);
     }
 }

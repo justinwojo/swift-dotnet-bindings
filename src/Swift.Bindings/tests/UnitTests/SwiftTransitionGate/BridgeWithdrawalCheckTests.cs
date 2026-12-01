@@ -101,22 +101,21 @@ public class BridgeWithdrawalCheckTests
 
     // ---- the coherent withdrawal ----------------------------------------------------------------
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void ACoherentWithdrawal_IsVerified_WithItsMembersAndEngines(bool requireImages)
+    [Fact]
+    public void ACoherentWithdrawal_IsVerified_WithItsMembersAndEngines()
     {
-        var result = Check(Native() + Guarded, Plans(), [CleanWrapper], requireImages);
-
-        Assert.True(result.Verdict == ConsumerTransitionVerdict.Verified, string.Join("\n", result.Problems));
-        Assert.Equal(ConsumerTransitionRemedy.None, result.Remedy);
-        var withdrawal = Assert.Single(result.Withdrawals);
-        Assert.Equal("RelinkFailed", withdrawal.Cause);
-        Assert.Equal(Library, withdrawal.Library);
-        var transition = Assert.Single(withdrawal.Transitions);
-        Assert.Equal(Member, transition.Member);
-        Assert.Equal(["Mono", "the CoreCLR interpreter (arm64)", "the CoreCLR interpreter (x86_64)"], transition.RefusesOn.ToArray());
-        Assert.Contains("Native::Settled (refuses on Mono, ", withdrawal.Describe());
+        CheckBothImagePolicies(Native() + Guarded, Plans(), [CleanWrapper], (result, _) =>
+        {
+            Assert.True(result.Verdict == ConsumerTransitionVerdict.Verified, string.Join("\n", result.Problems));
+            Assert.Equal(ConsumerTransitionRemedy.None, result.Remedy);
+            var withdrawal = Assert.Single(result.Withdrawals);
+            Assert.Equal("RelinkFailed", withdrawal.Cause);
+            Assert.Equal(Library, withdrawal.Library);
+            var transition = Assert.Single(withdrawal.Transitions);
+            Assert.Equal(Member, transition.Member);
+            Assert.Equal(["Mono", "the CoreCLR interpreter (arm64)", "the CoreCLR interpreter (x86_64)"], transition.RefusesOn.ToArray());
+            Assert.Contains("Native::Settled (refuses on Mono, ", withdrawal.Describe());
+        });
     }
 
     [Fact]
@@ -146,70 +145,65 @@ public class BridgeWithdrawalCheckTests
     [Fact]
     public void AWithdrawalWithoutTheWrappersImage_IsUnverified_AndRefusedOnlyWhereImagesAreRequired()
     {
-        var app = Check(Native() + Guarded, Plans(), [], requireNativeImages: false);
+        var image = Compile(Native() + Guarded, Plans());
+        var app = Check(image, [], requireNativeImages: false);
         Assert.Equal(ConsumerTransitionVerdict.Verified, app.Verdict);
         Assert.Equal(Library, Assert.Single(app.UnverifiedLibraries));
 
-        var pack = Check(Native() + Guarded, Plans(), [], requireNativeImages: true);
+        var pack = Check(image, [], requireNativeImages: true);
         Assert.Equal(ConsumerTransitionVerdict.Refused, pack.Verdict);
         Assert.Contains(pack.Problems, p => p.Contains("were withdrawn, but no image", StringComparison.Ordinal));
     }
 
     // ---- negative controls: each refused by the pack (images required) and an app ---------------
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void AnUnrecordedGap_IsRefused(bool requireImages)
+    [Fact]
+    public void AnUnrecordedGap_IsRefused()
     {
-        var result = Check(Native() + Guarded, Plans(withdrawal: false), [CleanWrapper], requireImages);
-        AssertRefused(result, "kept its direct import", requireImages ? null : ConsumerTransitionRemedy.Regenerate);
-        Assert.Empty(result.Withdrawals);
+        CheckBothImagePolicies(Native() + Guarded, Plans(withdrawal: false), [CleanWrapper], (result, requireImages) =>
+        {
+            AssertRefused(result, "kept its direct import", requireImages ? null : ConsumerTransitionRemedy.Regenerate);
+            Assert.Empty(result.Withdrawals);
+        });
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void AGapWithAnotherReasonThanTheRecord_IsRefused(bool requireImages)
+    [Fact]
+    public void AGapWithAnotherReasonThanTheRecord_IsRefused()
     {
-        var result = Check(Native() + Guarded, Plans(refusal: Reason + "!"), [CleanWrapper], requireImages);
-        AssertRefused(result, "kept its direct import", ConsumerTransitionRemedy.WithdrawalIncoherent);
-        Assert.Contains(result.Problems, p => p.Contains("does not show that transition executable and restored", StringComparison.Ordinal));
+        CheckBothImagePolicies(Native() + Guarded, Plans(refusal: Reason + "!"), [CleanWrapper], (result, _) =>
+        {
+            AssertRefused(result, "kept its direct import", ConsumerTransitionRemedy.WithdrawalIncoherent);
+            Assert.Contains(result.Problems, p => p.Contains("does not show that transition executable and restored", StringComparison.Ordinal));
+        });
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void ARecordWhoseEnginesDisagreeWithItsShapes_IsRefused(bool requireImages)
-    {
-        var result = Check(Native() + Guarded, Plans(refusesOn: ["Mono"]), [CleanWrapper], requireImages);
-        AssertRefused(result, "but its shapes (SelfRegister, LoweredSignature) are refused on", ConsumerTransitionRemedy.WithdrawalIncoherent);
-    }
+    [Fact]
+    public void ARecordWhoseEnginesDisagreeWithItsShapes_IsRefused() =>
+        CheckBothImagePolicies(Native() + Guarded, Plans(refusesOn: ["Mono"]), [CleanWrapper], (result, _) =>
+            AssertRefused(result, "but its shapes (SelfRegister, LoweredSignature) are refused on", ConsumerTransitionRemedy.WithdrawalIncoherent));
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void ARecordWhoseShapesAreNotTheCompiledImports_IsRefused(bool requireImages)
+    [Fact]
+    public void ARecordWhoseShapesAreNotTheCompiledImports_IsRefused()
     {
         var shapes = SwiftTransitionEngines.SelfRegister;
-        var result = Check(Native() + Guarded, Plans(shapes: shapes), [CleanWrapper], requireImages);
-        AssertRefused(result, "but the compiled import has [SelfRegister, LoweredSignature]", ConsumerTransitionRemedy.WithdrawalIncoherent);
+        CheckBothImagePolicies(Native() + Guarded, Plans(shapes: shapes), [CleanWrapper], (result, _) =>
+        {
+            AssertRefused(result, "but the compiled import has [SelfRegister, LoweredSignature]", ConsumerTransitionRemedy.WithdrawalIncoherent);
+        });
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void ARestoredImportWithoutAGuard_IsRefused(bool requireImages)
+    [Fact]
+    public void ARestoredImportWithoutAGuard_IsRefused()
     {
         const string unguarded = "public sealed class Account { public long Settled() => Native.Settled(1, default); }";
-        var result = Check(Native() + unguarded, Plans(), [CleanWrapper], requireImages);
-        AssertRefused(result, "residual guard", ConsumerTransitionRemedy.WithdrawalIncoherent);
+        CheckBothImagePolicies(Native() + unguarded, Plans(), [CleanWrapper], (result, _) =>
+        {
+            AssertRefused(result, "residual guard", ConsumerTransitionRemedy.WithdrawalIncoherent);
+        });
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void ARestoredImportWithALateGuard_IsRefused(bool requireImages)
+    [Fact]
+    public void ARestoredImportWithALateGuard_IsRefused()
     {
         const string late = """
             public sealed class Account
@@ -217,82 +211,78 @@ public class BridgeWithdrawalCheckTests
                 public long Settled() { var n = Native.Settled(1, default); SwiftTransitionGuard.ThrowIfUnsupported((SwiftTransitionFacts)5, "Account.Settled"); return n; }
             }
             """;
-        var result = Check(Native() + late, Plans(), [CleanWrapper], requireImages);
-        AssertRefused(result, "residual guard", ConsumerTransitionRemedy.WithdrawalIncoherent);
+        CheckBothImagePolicies(Native() + late, Plans(), [CleanWrapper], (result, _) =>
+        {
+            AssertRefused(result, "residual guard", ConsumerTransitionRemedy.WithdrawalIncoherent);
+        });
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void ADanglingBridgeImport_IsRefused(bool requireImages)
+    [Fact]
+    public void ADanglingBridgeImport_IsRefused()
     {
         var twin = $"[DllImport(\"{Library}\", EntryPoint = \"{Bridge}\")] internal static extern long SettledTwin(long a, nint self);";
-        var result = Check(Native(twin) + Guarded, Plans(), [CleanWrapper], requireImages);
-        AssertRefused(result, $"imports the bridge {Bridge}, which no manifest routes", ConsumerTransitionRemedy.WithdrawalIncoherent);
-        Assert.Equal(TransitionEvidenceState.TamperedOrMismatched, result.State);
+        CheckBothImagePolicies(Native(twin) + Guarded, Plans(), [CleanWrapper], (result, _) =>
+        {
+            AssertRefused(result, $"imports the bridge {Bridge}, which no manifest routes", ConsumerTransitionRemedy.WithdrawalIncoherent);
+            Assert.Equal(TransitionEvidenceState.TamperedOrMismatched, result.State);
+        });
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void AWrapperThatKeepsAnEarlierRoutingsBridgesAndHash_IsRefused_AsAStaleBuild(bool requireImages)
+    [Fact]
+    public void AWrapperThatKeepsAnEarlierRoutingsBridgesAndHash_IsRefused_AsAStaleBuild()
     {
-        var result = Check(Native() + Guarded, Plans(), [StaleWrapper], requireImages);
-        AssertRefused(result, "which no manifest of Fixture names", ConsumerTransitionRemedy.CleanRebuild);
-        Assert.Contains(result.Problems, p => p.Contains("exports SBSR_", StringComparison.Ordinal));
+        CheckBothImagePolicies(Native() + Guarded, Plans(), [StaleWrapper], (result, _) =>
+        {
+            AssertRefused(result, "which no manifest of Fixture names", ConsumerTransitionRemedy.CleanRebuild);
+            Assert.Contains(result.Problems, p => p.Contains("exports SBSR_", StringComparison.Ordinal));
+        });
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void APartialRestoration_IsRefused(bool requireImages)
+    [Fact]
+    public void APartialRestoration_IsRefused()
     {
         // Another member still on its bridge while the record says the module's bridges were withdrawn:
         // the manifest routes it, and the assembly imports its twin.
         var twin = $"[DllImport(\"{Library}\", EntryPoint = \"{Bridge}\")] internal static extern long Other__{Bridge}(long a);";
-        var result = Check(Native(twin) + Guarded, Plans(stillBridged: true), [CleanWrapper], requireImages, nativeLibrary: Library);
-        AssertRefused(result, "a partial restoration", ConsumerTransitionRemedy.WithdrawalIncoherent);
+        CheckBothImagePolicies(Native(twin) + Guarded, Plans(stillBridged: true), [CleanWrapper], (result, _) =>
+        {
+            AssertRefused(result, "a partial restoration", ConsumerTransitionRemedy.WithdrawalIncoherent);
+        }, nativeLibrary: Library);
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void ARecordOfATransitionTheAssemblyDoesNotImport_IsRefused(bool requireImages)
-    {
-        var result = Check(Native() + Guarded, Plans(extraListed: true), [CleanWrapper], requireImages);
-        AssertRefused(result, "the assembly declares no such import", ConsumerTransitionRemedy.WithdrawalIncoherent);
-    }
+    [Fact]
+    public void ARecordOfATransitionTheAssemblyDoesNotImport_IsRefused() =>
+        CheckBothImagePolicies(Native() + Guarded, Plans(extraListed: true), [CleanWrapper], (result, _) =>
+            AssertRefused(result, "the assembly declares no such import", ConsumerTransitionRemedy.WithdrawalIncoherent));
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void ARestoredImportFromTheModulesOwnLibrary_IsAccepted(bool requireImages)
+    [Fact]
+    public void ARestoredImportFromTheModulesOwnLibrary_IsAccepted()
     {
         // A dynamic framework's restored imports call the module's own library, not the wrapper
         // that hosted the bridges; both images are clean.
         var module = CleanWrapper with { Library = "Fixture" };
-        var result = Check(Native(importLibrary: "Fixture") + Guarded, Plans(), [CleanWrapper, module], requireImages);
-        Assert.True(result.Verdict == ConsumerTransitionVerdict.Verified, string.Join("\n", result.Problems));
+        CheckBothImagePolicies(Native(importLibrary: "Fixture") + Guarded, Plans(), [CleanWrapper, module], (result, _) =>
+        {
+            Assert.True(result.Verdict == ConsumerTransitionVerdict.Verified, string.Join("\n", result.Problems));
+        });
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void ARecordThatNamesACleanDecoy_DoesNotHideAStaleWrapperOfTheModule(bool requireImages)
+    [Fact]
+    public void ARecordThatNamesACleanDecoy_DoesNotHideAStaleWrapperOfTheModule()
     {
         // The stale image holds Fixture's manifest hash symbol, which only a wrapper that bridged
         // Fixture exports, whatever library the record names.
         const string decoy = "DecoySwiftBindings";
         var clean = CleanWrapper with { Library = decoy };
-        var result = Check(Native() + Guarded, Plans(library: decoy), [clean, StaleWrapperOfFixture], requireImages);
-        AssertRefused(result, $"exports {SwiftTransitionManifestFormat.NativeSymbol("Fixture")}, the manifest hash of Fixture's withdrawn routing, "
-            + $"but the withdrawal records its bridges as withdrawn from {decoy}", ConsumerTransitionRemedy.CleanRebuild);
+        CheckBothImagePolicies(Native() + Guarded, Plans(library: decoy), [clean, StaleWrapperOfFixture], (result, _) =>
+        {
+            AssertRefused(result, $"exports {SwiftTransitionManifestFormat.NativeSymbol("Fixture")}, the manifest hash of Fixture's withdrawn routing, "
+                + $"but the withdrawal records its bridges as withdrawn from {decoy}", ConsumerTransitionRemedy.CleanRebuild);
+        });
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void AnotherLibrarysRoutedImage_IsNotTakenForALeftover(bool requireImages)
+    [Fact]
+    public void AnotherLibrarysRoutedImage_IsNotTakenForALeftover()
     {
         // The runtime's own routed image, offered as an app offers it, beside an import from it and
         // a withdrawn transition whose bridge has the same name as one of the runtime's.
@@ -302,49 +292,39 @@ public class BridgeWithdrawalCheckTests
             [DllImport("SwiftBindingsRuntime", EntryPoint = "SwiftBindings_InitializeConcurrency")]
             internal static extern void InitializeConcurrency();
             """;
-        var result = Check(Native(import) + Guarded, Plans(bridge: bridge), [CleanWrapper, runtime], requireImages);
-        Assert.True(result.Verdict == ConsumerTransitionVerdict.Verified, string.Join("\n", result.Problems));
+        CheckBothImagePolicies(Native(import) + Guarded, Plans(bridge: bridge), [CleanWrapper, runtime], (result, _) =>
+        {
+            Assert.True(result.Verdict == ConsumerTransitionVerdict.Verified, string.Join("\n", result.Problems));
+        });
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void ARecordThatListsATransitionTwice_IsRefused(bool requireImages)
-    {
-        var result = Check(Native() + Guarded, Plans(listedTwice: true), [CleanWrapper], requireImages);
-        AssertRefused(result, "2 times", ConsumerTransitionRemedy.WithdrawalIncoherent);
-    }
+    [Fact]
+    public void ARecordThatListsATransitionTwice_IsRefused() =>
+        CheckBothImagePolicies(Native() + Guarded, Plans(listedTwice: true), [CleanWrapper], (result, _) =>
+            AssertRefused(result, "2 times", ConsumerTransitionRemedy.WithdrawalIncoherent));
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void AWithdrawalOfAReceiptContradiction_IsRefused_AsUnprovable(bool requireImages)
-    {
-        var result = Check(Native() + Guarded, Plans(cause: "ReceiptMismatch"), [CleanWrapper], requireImages);
-        AssertRefused(result, "cannot be shown safe", ConsumerTransitionRemedy.ReceiptMismatch);
-    }
+    [Fact]
+    public void AWithdrawalOfAReceiptContradiction_IsRefused_AsUnprovable() =>
+        CheckBothImagePolicies(Native() + Guarded, Plans(cause: "ReceiptMismatch"), [CleanWrapper], (result, _) =>
+            AssertRefused(result, "cannot be shown safe", ConsumerTransitionRemedy.ReceiptMismatch));
 
     [Fact]
     public void ARecordThatDoesNotRead_IsRefused()
     {
         var plans = JsonNode.Parse(Plans())!;
         plans["bridgeWithdrawal"]!.AsObject().Remove("library");
-        var result = Check(Native() + Guarded, plans.ToJsonString(), [CleanWrapper], requireNativeImages: true);
+        var result = Check(Compile(Native() + Guarded, plans.ToJsonString()), [CleanWrapper], requireNativeImages: true);
         AssertRefused(result, "does not record its cause, reason, library and transitions", null);
     }
 
     // ---- the byte-level controls --bridge-consumer's rollback mode runs over a packed binding ------
 
     [Theory]
-    [InlineData(BridgeWithdrawalControl.UnrecordedGap, "kept its direct import", ConsumerTransitionRemedy.Regenerate, true)]
-    [InlineData(BridgeWithdrawalControl.UnrecordedGap, "kept its direct import", ConsumerTransitionRemedy.Regenerate, false)]
-    [InlineData(BridgeWithdrawalControl.InconsistentRecord, "does not show that transition executable and restored", ConsumerTransitionRemedy.WithdrawalIncoherent, true)]
-    [InlineData(BridgeWithdrawalControl.InconsistentRecord, "does not show that transition executable and restored", ConsumerTransitionRemedy.WithdrawalIncoherent, false)]
-    [InlineData(BridgeWithdrawalControl.DanglingBridgeImport, "which no manifest routes", ConsumerTransitionRemedy.WithdrawalIncoherent, true)]
-    [InlineData(BridgeWithdrawalControl.DanglingBridgeImport, "which no manifest routes", ConsumerTransitionRemedy.WithdrawalIncoherent, false)]
-    [InlineData(BridgeWithdrawalControl.MissingGuard, "residual guard", ConsumerTransitionRemedy.WithdrawalIncoherent, true)]
-    [InlineData(BridgeWithdrawalControl.MissingGuard, "residual guard", ConsumerTransitionRemedy.WithdrawalIncoherent, false)]
-    public void ADoctoredWithdrawal_IsRefused_ForItsOwnReason(BridgeWithdrawalControl control, string expected, ConsumerTransitionRemedy remedy, bool requireImages)
+    [InlineData(BridgeWithdrawalControl.UnrecordedGap, "kept its direct import", ConsumerTransitionRemedy.Regenerate)]
+    [InlineData(BridgeWithdrawalControl.InconsistentRecord, "does not show that transition executable and restored", ConsumerTransitionRemedy.WithdrawalIncoherent)]
+    [InlineData(BridgeWithdrawalControl.DanglingBridgeImport, "which no manifest routes", ConsumerTransitionRemedy.WithdrawalIncoherent)]
+    [InlineData(BridgeWithdrawalControl.MissingGuard, "residual guard", ConsumerTransitionRemedy.WithdrawalIncoherent)]
+    public void ADoctoredWithdrawal_IsRefused_ForItsOwnReason(BridgeWithdrawalControl control, string expected, ConsumerTransitionRemedy remedy)
     {
         var image = Compile(Native() + Guarded, Plans());
         var doctored = BridgeWithdrawalControls.Doctor(image, "Fixture.dll", [AppContext.BaseDirectory], control);
@@ -354,19 +334,13 @@ public class BridgeWithdrawalCheckTests
             Assert.Equal(TransitionEvidenceState.PresentValid,
                 SwiftTransitionManifestReader.Read(doctored, "Fixture.dll", new SwiftTransitionScanOptions { ReferenceDirectories = [AppContext.BaseDirectory] }).State);
 
-        var scratch = Directory.CreateTempSubdirectory("withdrawal-control-").FullName;
-        try
+        var native = CleanWrapper;
+        ForBothImagePolicies(requireImages =>
         {
-            var result = ConsumerTransitionCheck.Check(new PackagedAssembly("Fixture.dll", doctored, [AppContext.BaseDirectory]), [CleanWrapper], requireImages, scratch);
-            AssertRefused(result, expected, remedy);
-            // The undoctored binding is accepted the same way, so the refusal is the control's.
-            Assert.Equal(ConsumerTransitionVerdict.Verified,
-                ConsumerTransitionCheck.Check(new PackagedAssembly("Fixture.dll", image, [AppContext.BaseDirectory]), [CleanWrapper], requireImages, Path.Combine(scratch, "positive")).Verdict);
-        }
-        finally
-        {
-            Directory.Delete(scratch, recursive: true);
-        }
+            AssertRefused(Check(doctored, [native], requireImages), expected, remedy);
+            // The undoctored binding proves the control caused the refusal.
+            Assert.Equal(ConsumerTransitionVerdict.Verified, Check(image, [native], requireImages).Verdict);
+        });
     }
 
     [Fact]
@@ -487,13 +461,34 @@ public class BridgeWithdrawalCheckTests
         return plans.ToJsonString();
     }
 
-    private static ConsumerTransitionResult Check(string body, string plans, IReadOnlyList<PackagedNative> natives, bool requireNativeImages,
-        string? nativeLibrary = null)
+    private static void CheckBothImagePolicies(string body, string plans, IReadOnlyList<PackagedNative> natives,
+        Action<ConsumerTransitionResult, bool> assertResult, string? nativeLibrary = null)
+    {
+        var image = Compile(body, plans, nativeLibrary);
+        ForBothImagePolicies(requireImages => assertResult(Check(image, natives, requireImages), requireImages));
+    }
+
+    private static void ForBothImagePolicies(Action<bool> check)
+    {
+        foreach (var requireImages in new[] { true, false })
+        {
+            try
+            {
+                check(requireImages);
+            }
+            catch (Xunit.Sdk.XunitException error)
+            {
+                throw new Xunit.Sdk.XunitException($"Native images {(requireImages ? "required" : "optional")}: {error.Message}", error);
+            }
+        }
+    }
+
+    private static ConsumerTransitionResult Check(byte[] image, IReadOnlyList<PackagedNative> natives, bool requireNativeImages)
     {
         var scratch = Directory.CreateTempSubdirectory("withdrawal-check-").FullName;
         try
         {
-            return ConsumerTransitionCheck.Check(new PackagedAssembly("Fixture.dll", Compile(body, plans, nativeLibrary), [AppContext.BaseDirectory]),
+            return ConsumerTransitionCheck.Check(new PackagedAssembly("Fixture.dll", image, [AppContext.BaseDirectory]),
                 natives, requireNativeImages, scratch);
         }
         finally

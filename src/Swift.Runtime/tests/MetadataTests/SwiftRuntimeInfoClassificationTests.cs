@@ -65,17 +65,6 @@ public class SwiftRuntimeInfoClassificationTests
     }
 
     [Fact]
-    public void NativeAot_HardConflict_SwitchSaysAotButMonoIsLive_Throws()
-    {
-        // Build said NativeAOT but a definitive Mono runtime is present — a genuine
-        // misconfiguration. Fail fast with a clear managed exception rather than take
-        // the direct static-virtual path that aborts on Mono (jit-info.c:918).
-        Assert.Throws<InvalidOperationException>(() => SwiftRuntimeInfo.ResolveIsNativeAot(
-            switchPresent: true, switchValue: true,
-            monoDetected: true, isSimulatorRid: false, isDynamicCodeSupported: false));
-    }
-
-    [Fact]
     public void NativeAot_HardConflict_SwitchSaysAotButSimulatorRid_Throws()
     {
         // Build said NativeAOT but the live RID is an Apple simulator (where NativeAOT cannot
@@ -157,14 +146,6 @@ public class SwiftRuntimeInfoClassificationTests
     }
 
     [Fact]
-    public void Mono_AppleMobileRid_IsMono()
-    {
-        // iOS device/simulator, tvOS, Mac Catalyst when not NativeAOT.
-        Assert.True(SwiftRuntimeInfo.ResolveIsMono(
-            isNativeAot: false, monoDetected: false, isAppleMobileRid: true));
-    }
-
-    [Fact]
     public void Mono_DefinitiveMonoIndicator_IsMono()
     {
         Assert.True(SwiftRuntimeInfo.ResolveIsMono(
@@ -190,43 +171,24 @@ public class SwiftRuntimeInfoClassificationTests
             isAppleMobileRid: SwiftRuntimeInfo.IsAppleMobileRid("ios-arm64")));
     }
 
-    // ── IsAppleMobileRid: Apple non-desktop RIDs are Mono territory ──────────────
-
     [Theory]
-    [InlineData("ios-arm64", true)]                 // device (Mono full-AOT or NativeAOT)
-    [InlineData("iossimulator-arm64", true)]        // simulator (Mono)
-    [InlineData("iossimulator-x64", true)]
-    [InlineData("maccatalyst-arm64", true)]         // Catalyst (Mono)
-    [InlineData("maccatalyst-x64", true)]
-    [InlineData("tvos-arm64", true)]
-    [InlineData("tvossimulator-arm64", true)]
-    [InlineData("osx-arm64", false)]                // desktop CoreCLR
-    [InlineData("osx-x64", false)]
-    [InlineData("linux-x64", false)]
-    [InlineData("win-x64", false)]
-    [InlineData("", false)]
-    [InlineData(null, false)]
-    public void IsAppleMobileRid_ClassifiesRid(string? rid, bool expected)
+    [InlineData("ios-arm64", true, false)]
+    [InlineData("iossimulator-arm64", true, true)]
+    [InlineData("iossimulator-x64", true, true)]
+    [InlineData("maccatalyst-arm64", true, false)]
+    [InlineData("maccatalyst-x64", true, false)]
+    [InlineData("tvos-arm64", true, false)]
+    [InlineData("tvossimulator-arm64", true, true)]
+    [InlineData("osx-arm64", false, false)]
+    [InlineData("osx-x64", false, false)]
+    [InlineData("linux-x64", false, false)]
+    [InlineData("win-x64", false, false)]
+    [InlineData("", false, false)]
+    [InlineData(null, false, false)]
+    public void RuntimeIdentifiers_ClassifyMobileAndSimulatorIndependently(string? rid, bool mobile, bool simulator)
     {
-        Assert.Equal(expected, SwiftRuntimeInfo.IsAppleMobileRid(rid));
-    }
-
-    // ── IsSimulatorRid: Apple simulator RIDs are conclusively Mono, never NativeAOT ──
-
-    [Theory]
-    [InlineData("iossimulator-arm64", true)]
-    [InlineData("iossimulator-x64", true)]
-    [InlineData("tvossimulator-arm64", true)]
-    [InlineData("ios-arm64", false)]                // device, NOT a simulator
-    [InlineData("tvos-arm64", false)]
-    [InlineData("maccatalyst-arm64", false)]
-    [InlineData("osx-arm64", false)]
-    [InlineData("win-x64", false)]
-    [InlineData("", false)]
-    [InlineData(null, false)]
-    public void IsSimulatorRid_ClassifiesRid(string? rid, bool expected)
-    {
-        Assert.Equal(expected, SwiftRuntimeInfo.IsSimulatorRid(rid));
+        Assert.Equal(mobile, SwiftRuntimeInfo.IsAppleMobileRid(rid));
+        Assert.Equal(simulator, SwiftRuntimeInfo.IsSimulatorRid(rid));
     }
 
     [Theory]

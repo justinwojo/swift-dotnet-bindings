@@ -32,13 +32,27 @@ public class SwiftLoweringOracleTests
 
     [SkippableTheory]
     [MemberData(nameof(Triples))]
-    public void Probe_EveryPredictionMatchesSwiftc(string triple)
+    public void Probe_SignaturesLayoutsCarriersAndRefusals_MatchSwiftc(string triple)
     {
         var report = Report(triple).Probe;
         _output.WriteLine(report.Describe(includeMatches: true));
         Assert.Empty(report.With(SwiftOracleOutcome.Mismatch));
         Assert.Empty(report.With(SwiftOracleOutcome.NotDefined));
         Assert.True(report.Count(SwiftOracleOutcome.Match) >= ProbeMatchFloor, report.Summary);
+
+        // A struct storing an @_alignment type has no layout, which the descriptor cannot give.
+        var refused = report.LayoutMismatches.Where(l => l.TypeName == "LoweringProbe.CarrierWithAlignedObjCEnum").ToList();
+        Assert.Single(refused);
+        Assert.Contains("declares an alignment the ABI descriptor does not record", refused[0].Mismatch, StringComparison.Ordinal);
+        Assert.Empty(report.LayoutMismatches.Except(refused));
+        Assert.True(report.Layouts.Length >= ProbeLayoutFloor, report.Summary);
+
+        Assert.Empty(report.CarrierMismatches);
+        var checkedCarriers = report.Carriers.Select(c => FunctionName(c.Symbol)).ToHashSet(StringComparer.Ordinal);
+        foreach (var name in new[] { "carrierCharacter", "carrierSubstring", "carrierContiguousArray", "carrierUnicodeScalar", "carrierUnmanaged", "carrierCGVector", "carrierRange" })
+            Assert.Contains(name, checkedCarriers);
+
+        AssertExpectedRefusals(report);
     }
 
     [Fact]
@@ -51,45 +65,14 @@ public class SwiftLoweringOracleTests
         Assert.Throws<FormatException>(() => ir.LayoutOf("%T1M1UV"));
     }
 
-    [SkippableTheory]
-    [MemberData(nameof(Triples))]
-    public void Probe_EveryFrozenStructLayoutMatchesSwiftc(string triple)
-    {
-        var report = Report(triple).Probe;
-        // A struct storing an @_alignment type has no layout, which the descriptor cannot give.
-        var refused = report.LayoutMismatches.Where(l => l.TypeName == "LoweringProbe.CarrierWithAlignedObjCEnum").ToList();
-        Assert.Single(refused);
-        Assert.Contains("declares an alignment the ABI descriptor does not record", refused[0].Mismatch, StringComparison.Ordinal);
-        Assert.Empty(report.LayoutMismatches.Except(refused));
-        Assert.True(report.Layouts.Length >= ProbeLayoutFloor, report.Summary);
-    }
-
-    /// <summary>
-    /// The carriers the type databases do not list (so the facts builder refuses their callees)
-    /// still lower, through the resolver, to the pieces swiftc passes them in.
-    /// </summary>
-    [SkippableTheory]
-    [MemberData(nameof(Triples))]
-    public void Probe_CarriersWithoutTypeDatabaseEntriesLowerAsSwiftcPassesThem(string triple)
-    {
-        var report = Report(triple).Probe;
-        Assert.Empty(report.CarrierMismatches);
-        var checkedCarriers = report.Carriers.Select(c => FunctionName(c.Symbol)).ToHashSet(StringComparer.Ordinal);
-        foreach (var name in new[] { "carrierCharacter", "carrierSubstring", "carrierContiguousArray", "carrierUnicodeScalar", "carrierUnmanaged", "carrierCGVector", "carrierRange" })
-            Assert.Contains(name, checkedCarriers);
-    }
-
     /// <summary>
     /// Every refusal is one the predictor owes: a callee that is not a synchronous swiftcc call, a
     /// fact the inputs do not record, or a shape it does not model. A new refusal fails here until it
     /// is either fixed or added with its reason.
     /// </summary>
-    [SkippableTheory]
-    [MemberData(nameof(Triples))]
-    public void Probe_EveryRefusalIsExpectedWithItsReason(string triple)
+    private static void AssertExpectedRefusals(SwiftOracleReport report)
     {
         const string AlignmentNotRecorded = "declares an alignment the ABI descriptor does not record";
-        var report = Report(triple).Probe;
         var expected = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["refusalAsync"] = "async:",

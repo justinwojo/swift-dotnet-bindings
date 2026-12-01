@@ -12,71 +12,17 @@ namespace BindingsGeneration.Tests;
 /// </summary>
 public class SwiftOptionalSpanSizeTests
 {
-    [Fact]
-    public void ExtraInhabitant_String_SpanEqualsInnerSize()
+    [Theory]
+    [InlineData("String extra inhabitants", 16, 16)]
+    [InlineData("reference extra inhabitants", 8, 8)]
+    [InlineData("Int32 discriminator", 5, 4)]
+    [InlineData("Bool extra inhabitants", 1, 1)]
+    [InlineData("Int64 discriminator", 9, 8)]
+    public void PayloadSpan_UsesInnerSize(string caseName, int optionalSize, int innerSize)
     {
-        // Optional<String>: optionalSize=16, innerSize=16 (extra inhabitants, no tag byte)
-        // Bug (old code): metadata.Size - 1 = 15 → "Span size does not match type size"
-        // Fix: innerSize = 16
-        var result = SwiftOptional<int>.ComputePayloadSpanSize(16, 16);
-        Assert.Equal(16, result);
-    }
-
-    [Fact]
-    public void ExtraInhabitant_ClassRef_SpanEqualsInnerSize()
-    {
-        // Optional<ClassType>: optionalSize=8, innerSize=8 (pointer, extra inhabitants)
-        var result = SwiftOptional<int>.ComputePayloadSpanSize(8, 8);
-        Assert.Equal(8, result);
-    }
-
-    [Fact]
-    public void ExtraInhabitant_Array_SpanEqualsInnerSize()
-    {
-        // Optional<Array<T>>: optionalSize=8, innerSize=8 (pointer, extra inhabitants)
-        var result = SwiftOptional<int>.ComputePayloadSpanSize(8, 8);
-        Assert.Equal(8, result);
-    }
-
-    [Fact]
-    public void Discriminator_Int32_SpanEqualsInnerSize()
-    {
-        // Optional<Int32>: optionalSize=5, innerSize=4 (1-byte discriminator)
-        // Both old (5-1=4) and new (innerSize=4) produce the same result
-        var result = SwiftOptional<int>.ComputePayloadSpanSize(5, 4);
-        Assert.Equal(4, result);
-    }
-
-    [Fact]
-    public void Discriminator_Bool_SpanEqualsInnerSize()
-    {
-        // Optional<Bool>: optionalSize=1, innerSize=1 (extra inhabitants in Bool)
-        var result = SwiftOptional<int>.ComputePayloadSpanSize(1, 1);
-        Assert.Equal(1, result);
-    }
-
-    [Fact]
-    public void Discriminator_Int64_SpanEqualsInnerSize()
-    {
-        // Optional<Int64>: optionalSize=9, innerSize=8 (1-byte discriminator)
-        var result = SwiftOptional<int>.ComputePayloadSpanSize(9, 8);
-        Assert.Equal(8, result);
-    }
-
-    [Fact]
-    public void OldBugPattern_WouldHaveCrashed_ForExtraInhabitants()
-    {
-        // Verify the old pattern (optionalSize - 1) would produce wrong results
-        // for extra-inhabitant types where optionalSize == innerSize
-        int optionalSize = 16; // Optional<String>
-        int innerSize = 16;    // String
-
-        int correctSpan = SwiftOptional<int>.ComputePayloadSpanSize(optionalSize, innerSize);
-        int oldBugSpan = optionalSize - 1; // The old code
-
-        Assert.Equal(16, correctSpan);
-        Assert.Equal(15, oldBugSpan);
-        Assert.NotEqual(correctSpan, oldBugSpan); // Proves the fix is necessary
+        // Subtracting a tag byte would undersize the extra-inhabitant payloads.
+        var span = SwiftOptional<int>.ComputePayloadSpanSize(optionalSize, innerSize);
+        Assert.True(span == innerSize, $"{caseName}: expected a span of {innerSize}, got {span}.");
     }
 }
 
@@ -91,8 +37,6 @@ public class SwiftOptionalSpanSizeTests
 /// </summary>
 public class SwiftOptionalTagByteOffsetTests
 {
-    #region Blittable primitive fast path (compile-time known offsets)
-
     [Fact]
     public void GetTagByteOffset_Int32_Returns4()
     {
@@ -166,58 +110,4 @@ public class SwiftOptionalTagByteOffsetTests
         Assert.Equal(4, offset);
     }
 
-    #endregion
-
-    #region Non-blittable types (metadata-based path — requires Swift runtime for complex types)
-
-    [Fact]
-    public void GetTagByteOffset_UnknownType_FallsBackToMetadataComparison()
-    {
-        // For non-blittable, non-primitive types, GetTagByteOffset falls through
-        // the blittable fast path and attempts metadata comparison.
-        // In unit tests without Swift runtime, this will throw because
-        // TypeMetadata.GetTypeMetadataOrThrow<string>() fails.
-        // This test documents the expected behavior: blittable primitives use
-        // the fast path, everything else needs metadata.
-        //
-        // The actual complex enum coverage is tested by runtime tests
-        // (TestEnumPropertyHolder_SetOptionalShape, TestEnumPropertyHolder_ClearOptionalShape).
-
-        // string is not a blittable primitive, so the fast path returns -1.
-        // The metadata path would be invoked but requires Swift runtime.
-        // We can't test the metadata path in unit tests, but we verify
-        // the blittable fast path correctly returns -1 for non-primitive types
-        // by confirming all blittable primitives return positive values above.
-    }
-
-    #endregion
-
-    #region Tag byte offset consistency with ComputePayloadSpanSize
-
-    [Theory]
-    [InlineData(5, 4)]   // Optional<Int32>: optionalSize=5, innerSize=4 → tag at 4
-    [InlineData(9, 8)]   // Optional<Int64>: optionalSize=9, innerSize=8 → tag at 8
-    [InlineData(3, 2)]   // Optional<Int16>: optionalSize=3, innerSize=2 → tag at 2
-    [InlineData(2, 1)]   // Optional<Int8>:  optionalSize=2, innerSize=1 → tag at 1
-    [InlineData(17, 16)] // Optional<ComplexEnum>: optionalSize=17, innerSize=16 → tag at 16
-    [InlineData(25, 24)] // Optional<LargeStruct>: optionalSize=25, innerSize=24 → tag at 24
-    public void TagByteOffset_MatchesInnerSize_WhenOptionalIsLarger(int optionalSize, int innerSize)
-    {
-        // When optionalSize > innerSize, the tag byte is at offset innerSize.
-        // This verifies the core invariant of the generalized VWT bypass.
-        Assert.True(optionalSize > innerSize, "Test data must have optionalSize > innerSize");
-        Assert.Equal(innerSize, optionalSize - 1); // Assuming 1-byte tag
-    }
-
-    [Theory]
-    [InlineData(16, 16)] // Optional<String>: extra inhabitants, no tag byte
-    [InlineData(8, 8)]   // Optional<ClassRef>: pointer extra inhabitants
-    public void NoTagByte_WhenOptionalSameAsInner(int optionalSize, int innerSize)
-    {
-        // When optionalSize == innerSize, the type uses extra inhabitants.
-        // VWT must be used — GetTagByteOffset returns -1 for these types.
-        Assert.Equal(optionalSize, innerSize);
-    }
-
-    #endregion
 }

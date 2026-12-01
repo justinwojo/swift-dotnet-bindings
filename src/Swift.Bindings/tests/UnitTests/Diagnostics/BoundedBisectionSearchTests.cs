@@ -80,25 +80,13 @@ public class BoundedBisectionSearchTests
 
         Assert.True(outcome.DidIsolate);
         Assert.Equal(new[] { b }, outcome.Isolated);
+        Assert.True(probe.Calls.Any(subset => subset.SetEquals([b])),
+            "Sufficiency: withdrawing only bravo must have been probed.");
+        Assert.True(probe.Calls.Any(subset => subset.SetEquals([a, c])),
+            "Necessity: withdrawing both other candidates while retaining bravo must have been probed.");
         // Single-digit budget: containment + a couple narrowing steps + two confirmation probes.
         Assert.True(outcome.ProbesUsed <= BoundedBisectionSearch.DefaultProbeBudget);
         Assert.True(outcome.ProbesUsed < 10, "the search must stay within a single-digit probe budget");
-    }
-
-    [Fact]
-    public void SingleCulprit_ConfirmationProbesSufficiencyAndNecessity()
-    {
-        var a = Leaf("alpha");
-        var b = Leaf("bravo");
-        var probe = Probe.NeedingAll(b);
-
-        var outcome = BoundedBisectionSearch.Run(Singletons(a, b), probe.Clean);
-
-        Assert.Equal(new[] { b }, outcome.Isolated);
-        // Sufficiency: the culprit alone was probed and cleared the compile.
-        Assert.Contains(probe.Calls, s => s.Count == 1 && s.Contains(b));
-        // Necessity: withdrawing every OTHER candidate while retaining the culprit was probed and still failed.
-        Assert.Contains(probe.Calls, s => s.Contains(a) && !s.Contains(b));
     }
 
     [Fact]

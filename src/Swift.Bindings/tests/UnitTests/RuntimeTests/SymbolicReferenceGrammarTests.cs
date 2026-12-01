@@ -58,39 +58,23 @@ public class SymbolicReferenceGrammarTests
             bool expectAbsolute = v >= 0x18 && v <= 0x1F;
             bool expectSymbolic = expectRelative || expectAbsolute;
 
-            Assert.Equal(expectRelative, SymbolicReferenceGrammar.IsRelative(b));
-            Assert.Equal(expectAbsolute, SymbolicReferenceGrammar.IsAbsolute(b));
-            Assert.Equal(expectSymbolic, SymbolicReferenceGrammar.IsSymbolicReference(b));
+            Assert.True(SymbolicReferenceGrammar.IsRelative(b) == expectRelative, $"0x{b:X2}: IsRelative should be {expectRelative}.");
+            Assert.True(SymbolicReferenceGrammar.IsAbsolute(b) == expectAbsolute, $"0x{b:X2}: IsAbsolute should be {expectAbsolute}.");
+            Assert.True(SymbolicReferenceGrammar.IsSymbolicReference(b) == expectSymbolic, $"0x{b:X2}: IsSymbolicReference should be {expectSymbolic}.");
 
             SymbolicReferenceGrammar.Component expectedComponent =
                 b == 0 ? SymbolicReferenceGrammar.Component.Null
                 : expectSymbolic ? SymbolicReferenceGrammar.Component.SymbolicReference
                 : SymbolicReferenceGrammar.Component.Normal;
-            Assert.Equal(expectedComponent, SymbolicReferenceGrammar.ComponentOf(b));
+            Assert.True(SymbolicReferenceGrammar.ComponentOf(b) == expectedComponent, $"0x{b:X2}: ComponentOf should be {expectedComponent}.");
 
             int expectedLength =
                 b == 0 ? 0
                 : expectRelative ? 1 + sizeof(int)
                 : expectAbsolute ? 1 + IntPtr.Size
                 : 1;
-            Assert.Equal(expectedLength, SymbolicReferenceGrammar.ByteLength(b));
+            Assert.True(SymbolicReferenceGrammar.ByteLength(b) == expectedLength, $"0x{b:X2}: ByteLength should be {expectedLength}.");
         }
-    }
-
-    [Theory]
-    [InlineData(0x00, 0)]   // terminator
-    [InlineData(0x01, 5)]   // relative low bound: control + int32
-    [InlineData(0x17, 5)]   // relative high bound
-    [InlineData(0x18, 9)]   // absolute low bound: control + pointer (8 on 64-bit)
-    [InlineData(0x1F, 9)]   // absolute high bound
-    [InlineData(0x20, 1)]   // ' ' — first ordinary character past the ranges
-    [InlineData('A', 1)]    // ordinary character
-    public void ByteLength_AtBoundaries(int controlByte, int expectedLength)
-    {
-        // The absolute-reference width is pointer-sized; this test is host-only (64-bit), where
-        // IntPtr.Size is 8, matching the ABI for the arm64/x86_64 targets we ship.
-        int expected = expectedLength == 9 ? 1 + IntPtr.Size : expectedLength;
-        Assert.Equal(expected, SymbolicReferenceGrammar.ByteLength((byte)controlByte));
     }
 
     [Fact]

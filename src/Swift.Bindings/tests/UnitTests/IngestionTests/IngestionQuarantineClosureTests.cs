@@ -80,30 +80,17 @@ public class IngestionQuarantineClosureTests
         Assert.DoesNotContain(
             RecoveryUnitId.Create(DeclIdFactory.ForMethod(makeHealthy), RecoveryScope.LeafApi),
             result.Withdrawals);
-    }
 
-    [Fact]
-    public void FreeFunctionWithdrawal_LedgersDegradePlaneQuarantineDisposition()
-    {
-        var module = MakeModule();
-        var quarantined = MakeStruct("QuarantinedPayload", quarantined: true);
-        var makeQ = MakeFreeFunc("makeQuarantinedPayload", returns: "QuarantinedPayload");
-        AttachTypes(module, quarantined);
-        AttachMethods(module, makeQ);
-
-        InputResolutionReport.Reset();
-        _ = IngestionQuarantineClosure.Compute(module, Module, NullLogger.Instance);
-
-        // The quarantined type itself is ledgered by the parser, not here; the walk ledgers the
-        // withdrawn DEPENDENT, on the Degrade plane, as a proven quarantine naming the malformed root.
-        var entry = Assert.Single(InputResolutionReport.Ledger);
-        Assert.Equal(IngestionPlane.Degrade, entry.Plane);
-        Assert.Equal(IngestionCause.MalformedTypeRecord, entry.Cause);
-        Assert.Equal(IngestionDisposition.QuarantineType, entry.Disposition);
-        Assert.Equal(IngestionStatus.Quarantined, entry.Status);
-        // The dependent's identity carries its own mangled symbol; the ledger names the malformed root.
-        Assert.Contains("makeQuarantinedPayload", entry.Input.Symbol);
-        Assert.Contains("QuarantinedPayload", entry.Referenced ?? string.Empty);
+        // Only the two dependent functions are ledgered by this walk.
+        var entries = InputResolutionReport.Ledger.ToDictionary(entry => entry.Input.Symbol);
+        Assert.Equal(new[] { inspectQ.MangledName, makeQ.MangledName }.Order(), entries.Keys.Order());
+        foreach (var (symbol, entry) in entries)
+        {
+            Assert.True((entry.Plane, entry.Cause, entry.Disposition, entry.Status, entry.Referenced) ==
+                (IngestionPlane.Degrade, IngestionCause.MalformedTypeRecord, IngestionDisposition.QuarantineType,
+                    IngestionStatus.Quarantined, "QuarantinedPayload"),
+                $"{symbol}: unexpected withdrawal ledger entry {entry}.");
+        }
     }
 
     [Fact]
@@ -121,29 +108,11 @@ public class IngestionQuarantineClosureTests
         Assert.Contains(
             RecoveryUnitId.Create(DeclIdFactory.ForType(wrapper), RecoveryScope.TypeSurface),
             result.Withdrawals);
-    }
 
-    [Fact]
-    public void StoredFieldWithdrawal_LedgersReferencedNamesWithdrawnFieldType()
-    {
-        // A type withdrawn ONLY because a stored field embeds the withdrawn type must record which type
-        // it reaches on the ledger's Referenced field — the layout edge that made it indeterminate. The
-        // evidence walk previously covered superclass/conformance/enum-payload but not stored fields, so
-        // this row read an anonymous '?'; a consumer of the degraded binding could not tell which field
-        // poisoned the type.
-        var module = MakeModule();
-        var quarantined = MakeStruct("QuarantinedPayload", quarantined: true);
-        var wrapper = MakeStruct("Wrapper", storedFields: new[] { ("field", "QuarantinedPayload") });
-        AttachTypes(module, quarantined, wrapper);
-
-        InputResolutionReport.Reset();
-        var result = IngestionQuarantineClosure.Compute(module, Module, NullLogger.Instance);
-
-        Assert.True(result.ProvenComplete);
+        // The consumer can identify the layout edge that caused the withdrawal.
         var entry = Assert.Single(InputResolutionReport.Ledger);
-        Assert.Contains("Wrapper", entry.Input.Symbol);
+        Assert.Equal(wrapper.MangledName, entry.Input.Symbol);
         Assert.Equal("QuarantinedPayload", entry.Referenced);
-        Assert.NotEqual("?", entry.Referenced);
     }
 
     [Fact]

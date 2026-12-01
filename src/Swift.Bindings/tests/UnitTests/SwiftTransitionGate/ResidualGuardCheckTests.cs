@@ -511,19 +511,28 @@ public class ResidualGuardCheckTests
         Assert.Equal(known, Enum.GetValues<SwiftTransitionFacts>().Aggregate(0UL, (all, f) => all | (ulong)f));
     }
 
-    /// <summary>The generator reads an import's shapes from its C# syntax; the gate reads them from the compiled IL. They must agree.</summary>
-    [Theory]
-    [InlineData("long a, SwiftSelf self", "long")]
-    [InlineData("SwiftSelf self, long a", "long")]
-    [InlineData("SwiftError* error, long a", "long")]
-    [InlineData("ref SwiftError error, long a", "long")]
-    [InlineData("long a, SwiftError* error", "long")]
-    [InlineData("SwiftIndirectResult result, long a", "void")]
-    [InlineData("long a, long b", "Pair")]
-    [InlineData("Pair p", "void")]
-    [InlineData("long a, nint b, void* c", "double")]
-    public void TheGeneratorAndTheGate_ReadTheSameShapes(string parameters, string result)
+    [Fact]
+    public void TheGeneratorAndTheGate_ReadTheSameShapes()
     {
+        const ulong lowered = SwiftTransitionShapes.LoweredSignature;
+        const ulong beforeArguments = SwiftTransitionShapes.SpecialBeforeArguments;
+        var imports = new (string Name, string Parameters, string Result, ulong Facts)[]
+        {
+            ("TrailingSelf", "long a, SwiftSelf self", "long", Shapes),
+            ("LeadingSelf", "SwiftSelf self, long a", "long", Shapes | beforeArguments),
+            ("LeadingErrorPointer", "SwiftError* error, long a", "long", lowered | beforeArguments),
+            ("LeadingErrorReference", "ref SwiftError error, long a", "long", lowered | beforeArguments),
+            ("TrailingError", "long a, SwiftError* error", "long", lowered),
+            ("LeadingIndirectResult", "SwiftIndirectResult result, long a", "void", lowered),
+            ("AggregateReturn", "long a, long b", "Pair", lowered),
+            ("AggregateParameter", "Pair p", "void", lowered),
+            ("PrimitiveOnly", "long a, nint b, void* c", "double", 0),
+        };
+        var declarations = imports.Select(i => $$"""
+            [UnmanagedCallConv(CallConvs = new System.Type[] { typeof(CallConvSwift) })]
+            [DllImport("lib", EntryPoint = "{{i.Name}}")]
+            internal static extern {{i.Result}} {{i.Name}}({{i.Parameters}});
+            """);
         var source = $$"""
             using System.Runtime.CompilerServices;
             using System.Runtime.InteropServices;
@@ -534,20 +543,29 @@ public class ResidualGuardCheckTests
                 public struct Pair { public long A, B; }
                 internal static unsafe class Native
                 {
-                    [UnmanagedCallConv(CallConvs = new System.Type[] { typeof(CallConvSwift) })]
-                    [DllImport("lib", EntryPoint = "f")]
-                    internal static extern {{result}} F({{parameters}});
+                    {{string.Join("\n", declarations)}}
                 }
             }
             """;
         var root = CSharpSyntaxTree.ParseText(source).GetRoot();
-        var syntax = SwiftTransitionGuards.Discover(root, SwiftTransitionGuards.EnumsOf([root])).Select(d => (ulong)d.Hazard.Facts).SingleOrDefault();
+        var syntax = SwiftTransitionGuards.Discover(root, SwiftTransitionGuards.EnumsOf([root]))
+            .ToDictionary(d => d.Hazard.EntryPoint, d => (ulong)d.Hazard.Facts);
 
         var image = Compile(source, OptimizationLevel.Release);
         var report = SwiftTransitionScanner.Scan(image, "Fixture.dll", Options());
-        var il = report.Sites.Where(s => s.Convention == TransitionConvention.Swift).Select(s => s.Shapes).SingleOrDefault();
+        Assert.Empty(report.InspectionErrors);
+        var il = report.Sites.Where(s => s.Convention == TransitionConvention.Swift)
+            .ToDictionary(s => s.EntryPoint ?? $"<missing entry point at {s.Member}>", s => s.Shapes);
 
-        Assert.Equal(syntax, il);
+        Assert.Equal(imports.Select(i => i.Name).Order(StringComparer.Ordinal), il.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal(imports.Where(i => i.Facts != 0).Select(i => i.Name).Order(StringComparer.Ordinal),
+            syntax.Keys.Order(StringComparer.Ordinal));
+        foreach (var (name, _, _, facts) in imports)
+        {
+            Assert.True(syntax.GetValueOrDefault(name) == facts,
+                $"{name}: expected syntax facts {facts}, got {syntax.GetValueOrDefault(name)}.");
+            Assert.True(il[name] == facts, $"{name}: expected IL facts {facts}, got {il[name]}.");
+        }
     }
 
     // ---- helpers --------------------------------------------------------------------------------

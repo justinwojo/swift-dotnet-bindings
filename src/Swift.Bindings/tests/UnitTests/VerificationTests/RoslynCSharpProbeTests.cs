@@ -20,7 +20,9 @@ namespace BindingsGeneration.Tests
     /// </summary>
     public class RoslynCSharpProbeTests
     {
-        private static CSharpProbeReferenceSet BclReferences()
+        internal static readonly Lazy<CSharpProbeReferenceSet> BclReferences = new(CreateBclReferences);
+
+        private static CSharpProbeReferenceSet CreateBclReferences()
         {
             var tpa = (string)(AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? "");
             var paths = tpa
@@ -56,36 +58,6 @@ namespace BindingsGeneration.Tests
             "}\n";
 
         [Fact]
-        public void Probe_CleanRender_IsClean()
-        {
-            var result = RoslynCSharpProbe.Probe(
-                new Dictionary<string, string> { ["Widget.cs"] = CleanRender },
-                BclReferences(),
-                NoInterop);
-
-            Assert.Equal(CSharpVerificationOutcome.Clean, result.Outcome);
-            Assert.Empty(result.CompilerErrors);
-        }
-
-        [Fact]
-        public void Probe_PlantedError_ReportsExactIdFileAndSpan()
-        {
-            var result = RoslynCSharpProbe.Probe(
-                new Dictionary<string, string> { ["Widget.cs"] = PlantedErrorRender },
-                BclReferences(),
-                NoInterop);
-
-            Assert.Equal(CSharpVerificationOutcome.CompileErrors, result.Outcome);
-            var cs0246 = Assert.Single(result.CompilerErrors, d => d.Id == "CS0246");
-            Assert.Equal("Widget.cs", cs0246.FilePath);
-            Assert.Equal(4, cs0246.Line);
-            Assert.Equal(12, cs0246.Column);
-            Assert.Equal(4, cs0246.EndLine);
-            Assert.Equal(28, cs0246.EndColumn); // "DoesNotExistType" is 16 chars: 12 + 16 = 28
-            Assert.Equal(CSharpDiagnosticSeverity.Error, cs0246.Severity);
-        }
-
-        [Fact]
         public void Probe_Suppression_HonorsNoWarnIds_AndIsLoadBearing()
         {
             // A private, never-used field emits CS0169. The generated csproj's NoWarn suppresses it,
@@ -99,7 +71,7 @@ namespace BindingsGeneration.Tests
                 "    public int Value => 42;\n" +
                 "}\n";
             var files = new Dictionary<string, string> { ["Widget.cs"] = unusedFieldRender };
-            var refs = BclReferences();
+            var refs = BclReferences.Value;
 
             var suppressed = RoslynCSharpProbe.Probe(files, refs); // defaults suppress CS0169
             Assert.DoesNotContain(suppressed.Diagnostics, d => d.Id == "CS0169");
@@ -114,17 +86,22 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
-        public void Probe_IsDeterministic_TwoRunsIdentical()
+        public void Probe_PlantedError_ReportsExactIdFileAndSpanDeterministically()
         {
             var files = new Dictionary<string, string>
             {
                 ["B.cs"] = PlantedErrorRender,
                 ["A.cs"] = CleanRender,
             };
-            var refs = BclReferences();
+            var refs = BclReferences.Value;
 
             var first = RoslynCSharpProbe.Probe(files, refs, NoInterop);
             var second = RoslynCSharpProbe.Probe(files, refs, NoInterop);
+
+            Assert.Equal(CSharpVerificationOutcome.CompileErrors, first.Outcome);
+            var error = Assert.Single(first.CompilerErrors, d => d.Id == "CS0246");
+            Assert.Equal(("B.cs", 4, 12, 4, 28, CSharpDiagnosticSeverity.Error),
+                (error.FilePath, error.Line, error.Column, error.EndLine, error.EndColumn, error.Severity));
 
             Assert.Equal(first.Outcome, second.Outcome);
             // Record equality over the full ordered diagnostic list — same ids, spans, order.
@@ -132,7 +109,7 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
-        public void Probe_OnlyCompilesCsFiles_IgnoresNonSource()
+        public void Probe_CleanRenderWithStrayTargets_IsClean()
         {
             // A non-.cs entry (e.g. a stray .targets fragment) must not be parsed as C#.
             var result = RoslynCSharpProbe.Probe(
@@ -141,10 +118,11 @@ namespace BindingsGeneration.Tests
                     ["Widget.cs"] = CleanRender,
                     ["Widget.targets"] = "<Project><NotCSharp/></Project>",
                 },
-                BclReferences(),
+                BclReferences.Value,
                 NoInterop);
 
             Assert.Equal(CSharpVerificationOutcome.Clean, result.Outcome);
+            Assert.Empty(result.CompilerErrors);
         }
     }
 }

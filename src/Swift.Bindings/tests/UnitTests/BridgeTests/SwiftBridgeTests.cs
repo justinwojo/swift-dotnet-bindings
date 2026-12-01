@@ -63,24 +63,9 @@ public sealed class SwiftBridgeTests : IDisposable
             Signature(SwiftManagedMarshalling.None, "long", "long", "SwiftSelf", "SwiftError*"), null)));
     }
 
-    public static IEnumerable<object[]> ShapeNames() => Shapes().Select(s => new object[] { s.Name });
-
     private static SwiftCallPlan Shape(string name) => Shapes().Single(s => s.Name == name).Plan;
 
     // ---- the emitter ----
-
-    [Theory]
-    [MemberData(nameof(ShapeNames))]
-    public void EveryShape_HasATemplate_OnBothArchitectures(string name)
-    {
-        var plan = Shape(name);
-        foreach (var architecture in Architectures)
-        {
-            var assembly = SwiftBridgeEmitter.Emit([plan], architecture);
-            Assert.Empty(assembly.Refused);
-            Assert.Equal(plan.Symbol, Assert.Single(assembly.Bridges));
-        }
-    }
 
     [Fact]
     public void Emit_IsDeterministic_SortedAndDeduplicated()
@@ -92,7 +77,7 @@ public sealed class SwiftBridgeTests : IDisposable
             var backward = SwiftBridgeEmitter.Emit(Enumerable.Reverse(plans).Concat(plans), architecture);
             Assert.Equal(forward.Source, backward.Source);
             Assert.Equal(forward.Bridges.Order(StringComparer.Ordinal), forward.Bridges);
-            Assert.Equal(plans.Select(p => p.Symbol).Distinct().Count(), forward.Bridges.Length);
+            AssertEmittedAllShapes(architecture, plans.Select(p => p.Symbol).Order(StringComparer.Ordinal).ToArray(), forward);
         }
     }
 
@@ -140,21 +125,6 @@ public sealed class SwiftBridgeTests : IDisposable
     }
 
     // ---- the validator on emitted bridges ----
-
-    [SkippableTheory]
-    [MemberData(nameof(ShapeNames))]
-    public void EveryShape_Assembles_AndItsFrameMatchesItsPlanAndItsUnwindInformation(string name)
-    {
-        var toolchain = Toolchain.Value;
-        Skip.If(toolchain is null, "xcrun with the iOS SDKs is required");
-        var plan = Shape(name);
-        foreach (var architecture in Architectures)
-        {
-            var assembly = SwiftBridgeEmitter.Emit([plan], architecture);
-            var validation = SwiftBridgeValidator.Validate(assembly, [plan], toolchain!, Scratch(name));
-            Assert.True(validation.IsGreen, validation.ToString() + "\n" + assembly.Source);
-        }
-    }
 
     /// <summary>
     /// Every routed platform assembles the same bridges against its own triple and SDK: on Mac
@@ -225,13 +195,25 @@ public sealed class SwiftBridgeTests : IDisposable
         var toolchain = Toolchain.Value;
         Skip.If(toolchain is null, "xcrun with the iOS SDKs is required");
         var plans = Shapes().Select(s => s.Plan).ToList();
+        var expected = plans.Select(p => p.Symbol).Order(StringComparer.Ordinal).ToArray();
+        var expectedFunctions = expected.Select(symbol => "_" + symbol).ToArray();
         foreach (var architecture in Architectures)
         {
             var assembly = SwiftBridgeEmitter.Emit(plans, architecture);
+            AssertEmittedAllShapes(architecture, expected, assembly);
             var validation = SwiftBridgeValidator.Validate(assembly, plans, toolchain!, Scratch("all"));
-            Assert.True(validation.IsGreen, validation.ToString());
-            Assert.Equal(plans.Count, validation.Functions.Length);
+            Assert.True(validation.IsGreen, validation + "\n" + assembly.Source);
+            Assert.True(expectedFunctions.SequenceEqual(validation.Functions),
+                $"{architecture}: expected [{string.Join(", ", expectedFunctions)}], checked [{string.Join(", ", validation.Functions)}].");
         }
+    }
+
+    private static void AssertEmittedAllShapes(SwiftArchitecture architecture, string[] expected, SwiftBridgeAssembly assembly)
+    {
+        Assert.True(assembly.Refused.IsEmpty,
+            $"{architecture}: refused bridges [{string.Join(", ", assembly.Refused)}].");
+        Assert.True(expected.SequenceEqual(assembly.Bridges),
+            $"{architecture}: expected [{string.Join(", ", expected)}], emitted [{string.Join(", ", assembly.Bridges)}].");
     }
 
     [SkippableFact]

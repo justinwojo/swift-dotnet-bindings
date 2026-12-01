@@ -28,34 +28,21 @@ namespace BindingsGeneration.Tests
             return CSharpProbeReferenceSet.VersionFromRefPath(path);
         }
 
-        [Fact]
-        public void Stable_OutranksPrerelease_OfSameCore()
+        [Theory]
+        // Stable packs outrank any prerelease of the same core.
+        [InlineData("10.0.0", "10.0.0-rc.1", "10.0.0", "10.0.0-preview.3.24")]
+        [InlineData("10.0.7", "10.0.0", "10.0.0", "9.0.5")]
+        // The numeric core dominates the prerelease rank.
+        [InlineData("10.1.0-rc.1", "10.0.9")]
+        [InlineData("10.0.0-rc.1", "not-a-version")]
+        public void ReferencePackVersions_SortInSelectionOrder(params string[] comparisons)
         {
-            // The regression this guards: stripping the prerelease suffix collapsed both to the same
-            // core, so a first-wins tie could bind the rc pack over the released one.
-            Assert.True(Parse("10.0.0") > Parse("10.0.0-rc.1"));
-            Assert.True(Parse("10.0.0") > Parse("10.0.0-preview.3.24"));
-        }
-
-        [Fact]
-        public void HigherPatch_OutranksLowerPatch()
-        {
-            Assert.True(Parse("10.0.7") > Parse("10.0.0"));
-            Assert.True(Parse("10.0.0") > Parse("9.0.5"));
-        }
-
-        [Fact]
-        public void HigherCore_OutranksLowerCore_EvenWhenPrerelease()
-        {
-            // The prerelease rank lives in the revision slot, below Major/Minor/Build, so the numeric
-            // core always dominates: a prerelease of a newer core still beats a stable older core.
-            Assert.True(Parse("10.1.0-rc.1") > Parse("10.0.9"));
-        }
-
-        [Fact]
-        public void Unparseable_SegmentSortsLowest()
-        {
-            Assert.True(Parse("10.0.0-rc.1") > Parse("not-a-version"));
+            for (var i = 0; i < comparisons.Length; i += 2)
+            {
+                var newer = comparisons[i];
+                var older = comparisons[i + 1];
+                Assert.True(Parse(newer) > Parse(older), $"Expected {newer} to outrank {older}.");
+            }
         }
     }
 }

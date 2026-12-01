@@ -41,64 +41,33 @@ public class SwiftFontTests
     }
 
     [Fact]
-    public void Preset_Body()
+    public void Presets_HaveTheirExpectedSystemSizesAndWeights()
     {
-        var font = SwiftFont.Body;
-        Assert.True(font.IsSystem);
-        Assert.Equal(17.0, font.Size);
-        Assert.Equal(SwiftFontWeight.Regular, font.Weight);
+        var presets = new (string Name, SwiftFont Font, double Size, SwiftFontWeight Weight)[]
+        {
+            ("Body", SwiftFont.Body, 17, SwiftFontWeight.Regular),
+            ("Headline", SwiftFont.Headline, 17, SwiftFontWeight.Semibold),
+            ("LargeTitle", SwiftFont.LargeTitle, 34, SwiftFontWeight.Regular),
+            ("Title", SwiftFont.Title, 28, SwiftFontWeight.Regular),
+            ("Caption", SwiftFont.Caption, 12, SwiftFontWeight.Regular),
+            ("Caption2", SwiftFont.Caption2, 11, SwiftFontWeight.Regular),
+        };
+        foreach (var (name, font, size, weight) in presets)
+        {
+            Assert.True(font.IsSystem && font.Size == size && font.Weight == weight,
+                $"{name}: expected a {size}-point {weight} system font, got {font}.");
+        }
     }
 
     [Fact]
-    public void Preset_Headline()
-    {
-        var font = SwiftFont.Headline;
-        Assert.True(font.IsSystem);
-        Assert.Equal(17.0, font.Size);
-        Assert.Equal(SwiftFontWeight.Semibold, font.Weight);
-    }
-
-    [Fact]
-    public void Preset_LargeTitle()
-    {
-        var font = SwiftFont.LargeTitle;
-        Assert.Equal(34.0, font.Size);
-    }
-
-    [Fact]
-    public void Preset_Title()
-    {
-        var font = SwiftFont.Title;
-        Assert.Equal(28.0, font.Size);
-    }
-
-    [Fact]
-    public void Preset_Caption()
-    {
-        var font = SwiftFont.Caption;
-        Assert.Equal(12.0, font.Size);
-    }
-
-    [Fact]
-    public void Preset_Caption2()
-    {
-        var font = SwiftFont.Caption2;
-        Assert.Equal(11.0, font.Size);
-    }
-
-    [Fact]
-    public void FontWeight_EnumValues()
+    public void FontWeightAndDesign_RetainTheirRawCodes()
     {
         Assert.Equal(0, (int)SwiftFontWeight.UltraLight);
         Assert.Equal(3, (int)SwiftFontWeight.Regular);
         Assert.Equal(5, (int)SwiftFontWeight.Semibold);
         Assert.Equal(6, (int)SwiftFontWeight.Bold);
         Assert.Equal(8, (int)SwiftFontWeight.Black);
-    }
 
-    [Fact]
-    public void FontDesign_EnumValues()
-    {
         Assert.Equal(0, (int)SwiftFontDesign.Default);
         Assert.Equal(1, (int)SwiftFontDesign.Rounded);
         Assert.Equal(2, (int)SwiftFontDesign.Monospaced);

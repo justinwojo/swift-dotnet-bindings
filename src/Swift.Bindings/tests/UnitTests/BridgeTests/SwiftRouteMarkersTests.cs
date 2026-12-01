@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Xunit;
 
 namespace BindingsGeneration.Tests;
@@ -86,80 +87,52 @@ public sealed class SwiftRouteMarkersTests
     // ---- which members settle ----
 
     [Fact]
-    public void AMemberReachingOnlyABridge_LosesItsMarkerAndItsHide()
+    public void RouteMarkers_SettleExactlyTheMembersThatReachOnlyBridges()
     {
-        var (guards, rewritten) = Settle($$"""
-                    /// <summary>Doc.</summary>
-                    {{Marker(Sentence + ".")}}
-                    {{Hide}}
-                    public long Get(long a) => Native.Routed(a);
-            """);
+        var cases = new (string Name, string Body, bool Settles)[]
+        {
+            ("BridgeOnly", "Native.Routed(a)", true),
+            ("ThroughHelper", "Helper(a) + 1", true),
+            ("DirectUnsafe", "Native.Routed(a) + Native.Direct(a, default)", false),
+            ("DirectPrimitive", "Native.Routed(a) + Native.Plain(a, 0)", false),
+            ("WithMetadata", "Native.Routed(a + Native.Metadata(0, 0))", true),
+            ("NoBridge", "a + 1", false),
+        };
+        var marker = Marker(Sentence + ".");
+        var members = cases.Select(test => $$"""
+            /// <summary>{{test.Name}} documentation.</summary>
+            {{marker}}
+            {{Hide}}
+            public long {{test.Name}}(long a) => {{test.Body}};
+            """).Append("private static long Helper(long a) => Native.Routed(a);");
 
-        var settled = Assert.Single(guards.SettledMarkers);
-        Assert.Equal("Box.Get(long)", settled.Display);
-        Assert.Equal(["SBSR_0123456789abcdef"], settled.Bridges.ToArray());
-        Assert.DoesNotContain("SB0001", rewritten);
-        Assert.DoesNotContain("EditorBrowsable", rewritten);
-        Assert.Contains($"{SwiftRouteMarkers.NotePrefix} SBSR_0123456789abcdef: Box.Get(long) makes no direct Swift-convention call besides metadata accessors.", rewritten);
-        // The doc comment still documents the member: the note sits between them, and no attribute follows the member.
-        Assert.Contains("/// <summary>Doc.</summary>", rewritten);
-        Assert.Empty(CSharpSyntaxTree.ParseText(rewritten).GetDiagnostics());
-    }
+        var (guards, rewritten) = Settle(string.Join("\n", members));
+        var tree = CSharpSyntaxTree.ParseText(rewritten);
+        Assert.Empty(tree.GetDiagnostics());
+        var methods = tree.GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>()
+            .Single(c => c.Identifier.ValueText == "Box").Members.OfType<MethodDeclarationSyntax>()
+            .ToDictionary(m => m.Identifier.ValueText);
+        var settled = guards.SettledMarkers.ToDictionary(m => m.Display);
+        Assert.Equal(cases.Where(c => c.Settles).Select(c => $"Box.{c.Name}(long)").Order(), settled.Keys.Order());
 
-    [Fact]
-    public void AMemberReachingABridgeThroughAHelper_Settles()
-    {
-        var (guards, _) = Settle($$"""
-                    {{Marker(Sentence + ".")}}
-                    {{Hide}}
-                    public long Get(long a) => Helper(a) + 1;
-                    private static long Helper(long a) => Native.Routed(a);
-            """);
-        Assert.Equal("Box.Get(long)", Assert.Single(guards.SettledMarkers).Display);
-    }
-
-    [Theory]
-    // A direct import with a shape the guards refuse on.
-    [InlineData("Native.Routed(a) + Native.Direct(a, default)")]
-    // A direct import with no such shape still calls Swift directly.
-    [InlineData("Native.Routed(a) + Native.Plain(a, 0)")]
-    public void AMemberStillMakingADirectCall_KeepsItsMarker(string body)
-    {
-        var (guards, rewritten) = Settle($$"""
-                    {{Marker(Sentence + ".")}}
-                    {{Hide}}
-                    public long Get(long a) => {{body}};
-            """);
-        Assert.Empty(guards.SettledMarkers);
-        Assert.Contains("DiagnosticId = \"SB0001\"", rewritten);
-        Assert.Contains("EditorBrowsable", rewritten);
-    }
-
-    [Fact]
-    public void AMemberAlsoReachingItsTypesMetadataAccessor_Settles()
-    {
-        // A member of a generic type builds its type's metadata through the accessor before it calls
-        // the bridge, as every member of that type does, marked or not.
-        var (guards, rewritten) = Settle($$"""
-                    {{Marker(Sentence + ".")}}
-                    {{Hide}}
-                    public long Get(long a) => Native.Routed(a + Native.Metadata(0, 0));
-            """);
-        Assert.Equal("Box.Get(long)", Assert.Single(guards.SettledMarkers).Display);
-        Assert.DoesNotContain("SB0001", rewritten);
-    }
-
-    [Fact]
-    public void AMemberReachingNoBridge_KeepsItsMarker()
-    {
-        var (guards, rewritten) = Settle($$"""
-                    {{Marker(Sentence + ".")}}
-                    {{Hide}}
-                    public long Get(long a) => a + 1;
-                    public long Other(long a) => Native.Routed(a);
-            """);
-        Assert.Empty(guards.SettledMarkers);
-        Assert.Contains("DiagnosticId = \"SB0001\"", rewritten);
+        foreach (var (name, _, settles) in cases)
+        {
+            var method = methods[name];
+            var attrs = method.AttributeLists.Select(a => a.ToString()).ToArray();
+            string[] expected = settles ? [] : [marker, Hide];
+            Assert.True(expected.SequenceEqual(attrs), $"{name}: retained [{string.Join(", ", attrs)}].");
+            Assert.True(method.ToFullString().Contains($"/// <summary>{name} documentation.</summary>"),
+                $"{name}: lost the doc comment.");
+            if (settles)
+            {
+                var display = $"Box.{name}(long)";
+                var entry = settled[display];
+                Assert.True(entry.Bridges.SequenceEqual(["SBSR_0123456789abcdef"]),
+                    $"{display}: unexpected bridges [{string.Join(", ", entry.Bridges)}].");
+                Assert.Contains($"{SwiftRouteMarkers.NotePrefix} SBSR_0123456789abcdef: {display} makes no direct Swift-convention call besides metadata accessors.",
+                    method.ToFullString());
+            }
+        }
     }
 
     [Fact]

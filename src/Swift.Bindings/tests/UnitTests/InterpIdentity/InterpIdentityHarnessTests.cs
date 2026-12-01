@@ -527,19 +527,26 @@ public class InterpIdentityHarnessTests
             Assert.All(interp, c => Assert.Equal(FixtureExpectation.Pass, InterpIdentityMatrix.ExpectationFor(c, f.Name)));
     }
 
-    [Theory]
-    [InlineData(FixtureExpectation.Pass, FixtureOutcome.Pass, true)]
-    [InlineData(FixtureExpectation.Pass, FixtureOutcome.Fail, false)]
-    [InlineData(FixtureExpectation.Pass, FixtureOutcome.Crash, false)]
-    [InlineData(FixtureExpectation.Reproduce, FixtureOutcome.Fail, true)]
-    [InlineData(FixtureExpectation.Reproduce, FixtureOutcome.Crash, true)]
-    [InlineData(FixtureExpectation.Reproduce, FixtureOutcome.Pass, false)]
-    [InlineData(FixtureExpectation.Reproduce, FixtureOutcome.Missing, false)]
-    [InlineData(FixtureExpectation.Pass, FixtureOutcome.Indeterminate, false)]
-    [InlineData(FixtureExpectation.Reproduce, FixtureOutcome.Indeterminate, false)]
-    public void Satisfies_MatchesTheExpectationTable(FixtureExpectation expectation, FixtureOutcome outcome, bool satisfied)
+    [Fact]
+    public void Satisfies_MatchesTheExpectationTable()
     {
-        Assert.Equal(satisfied, InterpIdentityMatrix.Satisfies(expectation, outcome));
+        var cases = new (FixtureExpectation Expectation, FixtureOutcome Outcome, bool Satisfied)[]
+        {
+            (FixtureExpectation.Pass, FixtureOutcome.Pass, true),
+            (FixtureExpectation.Pass, FixtureOutcome.Fail, false),
+            (FixtureExpectation.Pass, FixtureOutcome.Crash, false),
+            (FixtureExpectation.Reproduce, FixtureOutcome.Fail, true),
+            (FixtureExpectation.Reproduce, FixtureOutcome.Crash, true),
+            (FixtureExpectation.Reproduce, FixtureOutcome.Pass, false),
+            (FixtureExpectation.Reproduce, FixtureOutcome.Missing, false),
+            (FixtureExpectation.Pass, FixtureOutcome.Indeterminate, false),
+            (FixtureExpectation.Reproduce, FixtureOutcome.Indeterminate, false),
+        };
+        foreach (var (expectation, outcome, satisfied) in cases)
+        {
+            Assert.True(InterpIdentityMatrix.Satisfies(expectation, outcome) == satisfied,
+                $"{expectation}/{outcome}: expected satisfied={satisfied}.");
+        }
     }
 
     [Theory]

@@ -167,14 +167,18 @@ public class SwiftTransitionManifestTests
         """;
 
     [Fact]
-    public void Reader_PresentManifest_IsValid()
+    public void PrimitiveManifest_ReadsAndPassesThePackageCheck()
     {
-        var evidence = Read(PrimitiveOnly, Plans("Fixture", ("C::Prim", "prim")));
+        var image = Compile(PrimitiveOnly + Locator(Plans("Fixture", ("C::Prim", "prim")), out var resource), resource);
+        var evidence = SwiftTransitionManifestReader.Read(image, "Fixture.dll");
         Assert.Equal(TransitionEvidenceState.PresentValid, evidence.State);
         Assert.Empty(evidence.Problems);
         var manifest = Assert.Single(evidence.Manifests);
         Assert.Equal("Fixture.swift-transition-manifest.json", manifest.Resource);
         Assert.Equal(SwiftTransitionManifestFormat.Hash(manifest.Bytes), manifest.Hash);
+
+        var package = CheckPackage(image, requireRoutedBridges: false);
+        Assert.True(package.Passed, string.Join("\n", package.Problems));
     }
 
     [Fact]
@@ -281,14 +285,6 @@ public class SwiftTransitionManifestTests
     // ---- the package check ----------------------------------------------------------------------
 
     [Fact]
-    public void Package_ValidPrimitiveOnlyAssembly_Passes()
-    {
-        var image = Compile(PrimitiveOnly + Locator(Plans("Fixture", ("C::Prim", "prim")), out var resource), resource);
-        var result = CheckPackage(image, requireRoutedBridges: false);
-        Assert.True(result.Passed, string.Join("\n", result.Problems));
-    }
-
-    [Fact]
     public void Package_SeededRuleViolation_IsRed()
     {
         // A valid manifest does not excuse a transition the rules refuse: SwiftSelf in a C-convention import (R2).
@@ -345,7 +341,7 @@ public class SwiftTransitionManifestTests
     // ---- the runtime as built and committed -----------------------------------------------------
 
     [Fact]
-    public void Runtime_EmbedsAValidManifestThatRoutesItsBridges()
+    public void Runtime_ManifestMatchesTheArchitectureSlicesAndTheirExports()
     {
         var evidence = SwiftTransitionManifestReader.Read(RuntimeDll, new SwiftTransitionScanOptions { ReferenceDirectories = [AppContext.BaseDirectory] });
         Assert.True(evidence.State == TransitionEvidenceState.PresentValid, string.Join("\n", evidence.Problems));
@@ -355,12 +351,7 @@ public class SwiftTransitionManifestTests
         Assert.Equal("SwiftBindingsRuntime", manifest.NativeLibrary);
         Assert.Equal(4, manifest.Bridges.Length);
         Assert.Equal(4, evidence.Census.Inventory.BridgeTwins);
-    }
 
-    [Fact]
-    public void Runtime_EveryCommittedSliceHoldsTheManifestHash()
-    {
-        var evidence = SwiftTransitionManifestReader.Read(RuntimeDll, new SwiftTransitionScanOptions { ReferenceDirectories = [AppContext.BaseDirectory] });
         var hash = Assert.Single(evidence.Manifests).Hash;
         var slices = RuntimeSlices.ToList();
         Assert.Equal(6, slices.Count);
@@ -549,11 +540,6 @@ public class SwiftTransitionManifestTests
 
     internal static byte[] Compile(string assemblyName, string body, params (string Name, byte[] Bytes)[] resources)
     {
-        var frameworkDir = System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory();
-        var references = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? "")
-            .Split(Path.PathSeparator)
-            .Where(p => p.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) && File.Exists(p) && p.StartsWith(frameworkDir, StringComparison.Ordinal))
-            .Select(p => (MetadataReference)MetadataReference.CreateFromFile(p));
         // A locator is an assembly attribute, which C# wants ahead of the declarations: its own file.
         var lines = body.Split('\n');
         var locators = string.Join("\n", lines.Where(l => l.Contains("AssemblyMetadataAttribute", StringComparison.Ordinal)));
@@ -561,7 +547,7 @@ public class SwiftTransitionManifestTests
         var options = new CSharpParseOptions(LanguageVersion.Latest);
         var compilation = CSharpCompilation.Create(assemblyName,
             [CSharpSyntaxTree.ParseText(Preamble + declarations, options), CSharpSyntaxTree.ParseText(locators, options)],
-            references,
+            FrameworkReferences.Value,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true));
         using var stream = new MemoryStream();
         var result = compilation.Emit(stream,
@@ -569,6 +555,15 @@ public class SwiftTransitionManifestTests
         Assert.True(result.Success, string.Join("\n", result.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error)));
         return stream.ToArray();
     }
+
+    internal static readonly Lazy<MetadataReference[]> FrameworkReferences = new(() =>
+    {
+        var frameworkDir = System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory();
+        return ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? "")
+            .Split(Path.PathSeparator)
+            .Where(p => p.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) && File.Exists(p) && p.StartsWith(frameworkDir, StringComparison.Ordinal))
+            .Select(p => (MetadataReference)MetadataReference.CreateFromFile(p)).ToArray();
+    });
 
     /// <summary><paramref name="image"/> with <paramref name="from"/> replaced by the same-length <paramref name="to"/> (every occurrence, or the first).</summary>
     internal static byte[] Replace(byte[] image, byte[] from, byte[] to, bool all = true)
