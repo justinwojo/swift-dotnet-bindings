@@ -7,6 +7,8 @@ using SwiftBindingsTestLib;
 
 namespace RuntimeTestsApp.Protocols;
 
+#pragma warning disable SB0003 // concrete conformers: each interface call reaches the type's own implementation; SB0003 concerns Swift-vended values
+
 /// <summary>
 /// A conforming type whose Swift witness the binding names differently from the protocol's
 /// interface member keeps its conformance: the interface carries the protocol's name, the type
