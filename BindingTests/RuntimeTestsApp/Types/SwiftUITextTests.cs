@@ -19,23 +19,20 @@ public class SwiftUITextTests : TestBase
 {
     public SwiftUITextTests(TestResults results) : base(results) { }
 
-    public void TestTextCreate_ReturnsNonNull()
+    public void TestTextCreate_InitializesPayloadForDifferentContent()
     {
-        using var text = Text.Create("Hello, SwiftUI!");
-        AssertNotNull(text, "Text.Create should return a non-null instance");
-        AssertNotNull(text.Payload, "Text.Payload should be initialized");
-    }
-
-    public void TestTextCreate_EmptyString()
-    {
-        using var text = Text.Create("");
-        AssertNotNull(text, "Text.Create with empty string should succeed");
-    }
-
-    public void TestTextCreate_UnicodeContent()
-    {
-        using var text = Text.Create("Hello \ud83c\udf0d 世界");
-        AssertNotNull(text, "Text.Create with Unicode content should succeed");
+        var cases = new[]
+        {
+            (Name: "plain text", Content: "Hello, SwiftUI!"),
+            (Name: "empty string", Content: ""),
+            (Name: "Unicode text", Content: "Hello 🌍 世界"),
+        };
+        foreach (var (name, content) in cases)
+        {
+            using var text = Text.Create(content);
+            AssertNotNull(text, $"Text.Create with {name} returns an instance");
+            AssertNotNull(text.Payload, $"Text.Create with {name} initializes the payload");
+        }
     }
 
     public void TestTextCreate_Dispose()

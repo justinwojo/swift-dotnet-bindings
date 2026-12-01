@@ -25,7 +25,7 @@ public class RegisteredAppleTypedEnumMemberTests : TestBase
 {
     public RegisteredAppleTypedEnumMemberTests(TestResults results) : base(results) { }
 
-    public void TestAppleTypedEnum_PropertiesRoundTripConstructorArguments()
+    public void TestAppleTypedEnum_PropertyLifecycle()
     {
         using var selection = new BarcodeSymbologySelectionLike(
             Vision.VNBarcodeSymbology.QR,
@@ -39,13 +39,6 @@ public class RegisteredAppleTypedEnumMemberTests : TestBase
             Vision.VNBarcodeSymbology.Aztec,
             selection.Fallback,
             "a second constructor argument of the same type is not confused with the first");
-    }
-
-    public void TestAppleTypedEnum_SettablePropertyRoundTrips()
-    {
-        using var selection = new BarcodeSymbologySelectionLike(
-            Vision.VNBarcodeSymbology.QR,
-            Vision.VNBarcodeSymbology.Aztec);
 
         selection.Fallback = Vision.VNBarcodeSymbology.Pdf417;
 
@@ -59,7 +52,7 @@ public class RegisteredAppleTypedEnumMemberTests : TestBase
             "writing one property of this type leaves its sibling untouched");
     }
 
-    public void TestAppleTypedEnum_MethodRoundTripsBothDirections()
+    public void TestAppleTypedEnum_MethodAndRawValue()
     {
         using var selection = new BarcodeSymbologySelectionLike(
             Vision.VNBarcodeSymbology.QR,
@@ -69,13 +62,6 @@ public class RegisteredAppleTypedEnumMemberTests : TestBase
             Vision.VNBarcodeSymbology.Ean13,
             selection.Alternate(Vision.VNBarcodeSymbology.Ean13),
             "string-backed Apple enum passes in and comes back out of a method unchanged");
-    }
-
-    public void TestAppleTypedEnum_SwiftSeesThePlatformConstant()
-    {
-        using var selection = new BarcodeSymbologySelectionLike(
-            Vision.VNBarcodeSymbology.QR,
-            Vision.VNBarcodeSymbology.Aztec);
 
         // Ground truth comes from the same platform binding the marshalling uses, so the assertion
         // pins the identity of the constant that crossed rather than a literal that could drift with
@@ -91,63 +77,43 @@ public class RegisteredAppleTypedEnumMemberTests : TestBase
         AssertEqual(expectedAztec, selection.RawValueOf(Vision.VNBarcodeSymbology.Aztec), "Swift received the Aztec constant itself");
     }
 
-    public void TestAppleTypedEnum_ArrayParameterAndReturnFilter()
+    public void TestAppleTypedEnum_ArrayFilterAndSwiftCount()
     {
         using var selection = new BarcodeSymbologySelectionLike(
             Vision.VNBarcodeSymbology.QR,
             Vision.VNBarcodeSymbology.Aztec);
 
-        var input = new[]
+        // The filter compares an array element with a scalar constant inside Swift.
+        var kept = selection.FilterSymbologies(new[]
         {
             Vision.VNBarcodeSymbology.QR,
             Vision.VNBarcodeSymbology.Aztec,
             Vision.VNBarcodeSymbology.QR,
             Vision.VNBarcodeSymbology.Pdf417,
-        };
+        }, Vision.VNBarcodeSymbology.QR);
+        AssertEqual(2, kept.Count, "FilterSymbologies: Swift matched both QR elements");
+        AssertEqual(Vision.VNBarcodeSymbology.QR, kept[0], "FilterSymbologies: first returned element");
+        AssertEqual(Vision.VNBarcodeSymbology.QR, kept[1], "FilterSymbologies: second returned element");
 
-        // Swift compares each element against a symbology that crossed as a scalar, so agreement
-        // here means the per-element conversion inside the array and the scalar conversion produced
-        // the same values — the failure mode a pointer that merely round-trips cannot reproduce.
-        var kept = selection.FilterSymbologies(input, Vision.VNBarcodeSymbology.QR);
+        var empty = selection.FilterSymbologies(
+            new[] { Vision.VNBarcodeSymbology.Aztec }, Vision.VNBarcodeSymbology.QR);
+        AssertNotNull(empty, "FilterSymbologies: an empty Swift array still projects to a list");
+        AssertEqual(0, empty.Count, "FilterSymbologies: no element matched");
 
-        AssertEqual(2, kept.Count, "Swift matched exactly the two QR elements in the array parameter");
-        AssertEqual(Vision.VNBarcodeSymbology.QR, kept[0], "the first element of the returned array projects back to the enum");
-        AssertEqual(Vision.VNBarcodeSymbology.QR, kept[1], "the second element of the returned array projects back to the enum");
-    }
-
-    public void TestAppleTypedEnum_ArrayParameterObservedIndependentlyOfArrayReturn()
-    {
-        using var selection = new BarcodeSymbologySelectionLike(
-            Vision.VNBarcodeSymbology.QR,
-            Vision.VNBarcodeSymbology.Aztec);
-
-        var input = new[]
+        // A scalar return checks the managed-built array without relying on return conversion.
+        var counted = new[]
         {
             Vision.VNBarcodeSymbology.Aztec,
             Vision.VNBarcodeSymbology.Ean13,
             Vision.VNBarcodeSymbology.Aztec,
         };
-
-        AssertEqual(2, selection.CountSymbologies(input, Vision.VNBarcodeSymbology.Aztec), "the inbound array is counted through a scalar return");
-        AssertEqual(0, selection.CountSymbologies(input, Vision.VNBarcodeSymbology.QR), "a symbology absent from the array matches nothing");
-        AssertEqual(0, selection.CountSymbologies(System.Array.Empty<Vision.VNBarcodeSymbology>(), Vision.VNBarcodeSymbology.QR), "an empty array crosses as an empty array");
+        AssertEqual(2, selection.CountSymbologies(counted, Vision.VNBarcodeSymbology.Aztec), "CountSymbologies: present constant");
+        AssertEqual(0, selection.CountSymbologies(counted, Vision.VNBarcodeSymbology.QR), "CountSymbologies: absent constant");
+        AssertEqual(0, selection.CountSymbologies(System.Array.Empty<Vision.VNBarcodeSymbology>(), Vision.VNBarcodeSymbology.QR),
+            "CountSymbologies: empty managed array");
     }
 
-    public void TestAppleTypedEnum_EmptyFilterResultIsAnEmptyArray()
-    {
-        using var selection = new BarcodeSymbologySelectionLike(
-            Vision.VNBarcodeSymbology.QR,
-            Vision.VNBarcodeSymbology.Aztec);
-
-        var kept = selection.FilterSymbologies(
-            new[] { Vision.VNBarcodeSymbology.Aztec },
-            Vision.VNBarcodeSymbology.QR);
-
-        AssertNotNull(kept, "an empty Swift array still projects to a list rather than null");
-        AssertEqual(0, kept.Count, "no element matched, so the returned array is empty");
-    }
-
-    public void TestAppleTypedEnum_OptionalReturnCarriesBothCases()
+    public void TestAppleTypedEnum_OptionalParameterAndReturn()
     {
         using var selection = new BarcodeSymbologySelectionLike(
             Vision.VNBarcodeSymbology.QR,
@@ -163,13 +129,6 @@ public class RegisteredAppleTypedEnumMemberTests : TestBase
         AssertTrue(
             selection.FirstSymbology(System.Array.Empty<Vision.VNBarcodeSymbology>()) is null,
             "an absent optional return arrives as null rather than a default enum value");
-    }
-
-    public void TestAppleTypedEnum_OptionalParameterCarriesBothCases()
-    {
-        using var selection = new BarcodeSymbologySelectionLike(
-            Vision.VNBarcodeSymbology.QR,
-            Vision.VNBarcodeSymbology.Aztec);
 
         // Read through Swift's own .rawValue again, so a constant that arrived as the wrong
         // symbology reads as a wrong string instead of merely being non-empty.
@@ -225,7 +184,7 @@ public class RegisteredAppleTypedEnumMemberTests : TestBase
         AssertEqual(Vision.VNBarcodeSymbology.QR, selection.Accepted[0], "the getter round-trips the first element");
     }
 
-    public void TestAppleTypedEnum_SetPropertySetterConvertsElements()
+    public void TestAppleTypedEnum_SetMethodsAndProperty()
     {
         using var selection = new BarcodeSymbologySelectionLike(
             Vision.VNBarcodeSymbology.QR,
@@ -243,13 +202,6 @@ public class RegisteredAppleTypedEnumMemberTests : TestBase
         AssertEqual(1, selection.AcceptedUniqueCount(Vision.VNBarcodeSymbology.Ean13), "Swift matched the EAN-13 element it received");
         AssertEqual(0, selection.AcceptedUniqueCount(Vision.VNBarcodeSymbology.QR), "a symbology never stored matches nothing");
         AssertEqual(2, selection.AcceptedUnique.Count, "the getter projects the stored set back to enum values");
-    }
-
-    public void TestAppleTypedEnum_SetElementsConvertBothWays()
-    {
-        using var selection = new BarcodeSymbologySelectionLike(
-            Vision.VNBarcodeSymbology.QR,
-            Vision.VNBarcodeSymbology.Aztec);
 
         // Set membership is decided by the CONSTANT's own hash on the Swift side, so a carrier that
         // arrived as something other than a real symbology collapses or duplicates entries here.
@@ -263,4 +215,5 @@ public class RegisteredAppleTypedEnumMemberTests : TestBase
         AssertTrue(echoed.Contains(Vision.VNBarcodeSymbology.QR), "the QR element reads back as QR");
         AssertTrue(echoed.Contains(Vision.VNBarcodeSymbology.Ean13), "the EAN-13 element reads back as EAN-13");
     }
+
 }

@@ -1,8 +1,8 @@
 {
-  "git_sha": "dcddd0fa8",
+  "git_sha": "53d56b420",
   "platforms": {
     "simulator": {
-      "pass_count": 5224,
+      "pass_count": 4087,
       "skips": [
         {
           "class": "AsyncClosureTests",
@@ -123,7 +123,7 @@
       "known_fails": []
     },
     "device": {
-      "pass_count": 4628,
+      "pass_count": 4090,
       "skips": [
         {
           "class": "AsyncClosureTests",
@@ -191,11 +191,6 @@
           "reason": "Cross-host nested-of-parent destroy-witness fault (doc 14 hypothesis 3); foreign outer\u0027s VWT does not thread through \u0060any _SBW_GSF_X.Type\u0060 existential dispatch."
         },
         {
-          "class": "NonStandardEnumTests",
-          "method": "TestPermissionCaseValues",
-          "reason": "Non-@objc enums export no raw values: the Swift compiler strips explicit raw values (execute=4) from the .swiftinterface for plain \u0060enum: UInt32\u0060, and the ABI JSON lacks them too, so there is no source of truth \u2014 execute necessarily falls back to the declaration-order ordinal 3. @objc enums DO preserve raw values; that path is gated by the AuthErrorCodeLike tests below."
-        },
-        {
           "class": "OwnershipGCStressTests",
           "method": "TestBundle01_LifetimeStress_EqualsAndGenericEnumExtractor",
           "reason": "SafeHandle/refcount lifetime stress requires --lifetime"
@@ -234,7 +229,7 @@
       "known_fails": []
     },
     "device_monoaot": {
-      "pass_count": 4625,
+      "pass_count": 4087,
       "skips": [
         {
           "class": "AsyncClosureTests",
@@ -297,11 +292,6 @@
           "reason": "Cross-host nested-of-parent destroy-witness fault (doc 14 hypothesis 3); foreign outer\u0027s VWT does not thread through \u0060any _SBW_GSF_X.Type\u0060 existential dispatch."
         },
         {
-          "class": "NonStandardEnumTests",
-          "method": "TestPermissionCaseValues",
-          "reason": "Non-@objc enums export no raw values: the Swift compiler strips explicit raw values (execute=4) from the .swiftinterface for plain \u0060enum: UInt32\u0060, and the ABI JSON lacks them too, so there is no source of truth \u2014 execute necessarily falls back to the declaration-order ordinal 3. @objc enums DO preserve raw values; that path is gated by the AuthErrorCodeLike tests below."
-        },
-        {
           "class": "OptionalMarshallingTests",
           "method": "TestOptionalGenericHolderLargeStructPeek",
           "reason": "MonoJit: Mono JIT crashes resolving Optional\u003CLargeStruct\u003E generic metadata in GetPeek readback (upstream Issue 1 \u2014 !ji-\u003Easync at jit-info.c:918). The OptionalGenericHolder\u003CT\u003E type-metadata accessor is CallConvSwift (PInvoke_getMetadata: $s20SwiftBindingsTestLib21OptionalGenericHolderVMa), resolved during generic construction. The known repro is Mono JIT (Simulator \u002B Catalyst); this runtime-detected guard also conservatively skips device Mono full-AOT. Runs on macOS (CoreCLR) and under NativeAOT on device. CallConvSwift entry: $s20SwiftBindingsTestLib21OptionalGenericHolderVMa"
@@ -360,7 +350,7 @@
       "known_fails": []
     },
     "macos": {
-      "pass_count": 4045,
+      "pass_count": 3291,
       "skips": [
         {
           "class": "AsyncClosureTests",
@@ -441,7 +431,7 @@
       "known_fails": []
     },
     "maccatalyst": {
-      "pass_count": 4064,
+      "pass_count": 3310,
       "skips": [
         {
           "class": "AsyncClosureTests",
@@ -542,7 +532,7 @@
       "known_fails": []
     },
     "tvos_simulator": {
-      "pass_count": 3765,
+      "pass_count": 3354,
       "skips": [
         {
           "class": "AsyncClosureTests",
@@ -583,11 +573,6 @@
           "class": "NestedOfParentTests",
           "method": "TestCrossHostStruct_AcceptsForeignOuterNested",
           "reason": "Cross-host nested-of-parent destroy-witness fault (doc 14 hypothesis 3); foreign outer\u0027s VWT does not thread through \u0060any _SBW_GSF_X.Type\u0060 existential dispatch."
-        },
-        {
-          "class": "NonStandardEnumTests",
-          "method": "TestPermissionCaseValues",
-          "reason": "Non-@objc enums export no raw values: the Swift compiler strips explicit raw values (execute=4) from the .swiftinterface for plain \u0060enum: UInt32\u0060, and the ABI JSON lacks them too, so there is no source of truth \u2014 execute necessarily falls back to the declaration-order ordinal 3. @objc enums DO preserve raw values; that path is gated by the AuthErrorCodeLike tests below."
         },
         {
           "class": "OptionalMarshallingTests",

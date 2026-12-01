@@ -54,7 +54,8 @@ public class SwiftEquatableTests : TestBase
             AssertTrue(TypeMetadata.GetTypeMetadataOrThrow<TrackedValue>().Size > 3 * (nuint)IntPtr.Size,
                 "Nontrivial operand exceeds the existential inline buffer");
             TestLogger.Info("Comparing large String/ARC-backed operands through SwiftEquatable");
-            for (int i = 0; i < 200; i++)
+            int pairs = TestRunFlags.Lifetime ? 200 : 8;
+            for (int i = 0; i < pairs; i++)
             {
                 AssertTrue(SwiftEquatable.Equals(new TrackedValue(left), new TrackedValue(equal)),
                     "Equal nontrivial values");

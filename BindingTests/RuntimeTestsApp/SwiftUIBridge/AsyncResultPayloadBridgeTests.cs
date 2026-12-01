@@ -29,52 +29,51 @@ public class AsyncResultPayloadBridgeTests : TestBase
 
     public async Task TestClassPayload_DefaultBoolObservedAsFalse()
     {
-        LifetimeTracker.Reset();
-
-        var received = new PayloadCapture();
-        // preferFastPath is omitted: the pattern declares its default, and the Swift side
-        // echoes whichever value it actually received into the payload's code.
-        using (var session = await WithTimeout(
-            global::SwiftBindingsTestLib.AsyncClassPayloadResultViewSession.CreateAsync(
-                "class-default",
-                onResult: c => received.RecordScalar(c),
-                onResultPayload: (c, p) => CaptureClassPayload(received, c, p)),
-            DefaultAsyncTimeout))
         {
-            AssertTrue(session.GetViewController() != IntPtr.Zero, "class-payload session GetVC != 0");
-            await WithTimeout(received.Completion, DefaultAsyncTimeout);
+            LifetimeTracker.Reset();
+
+            var received = new PayloadCapture();
+            // preferFastPath is omitted: the pattern declares its default, and the Swift side
+            // echoes whichever value it actually received into the payload's code.
+            using (var session = await WithTimeout(
+                global::SwiftBindingsTestLib.AsyncClassPayloadResultViewSession.CreateAsync(
+                    "class-default",
+                    onResult: c => received.RecordScalar(c),
+                    onResultPayload: (c, p) => CaptureClassPayload(received, c, p)),
+                DefaultAsyncTimeout))
+            {
+                AssertTrue(session.GetViewController() != IntPtr.Zero, "Class payload omitted flag – class-payload session GetVC != 0");
+                await WithTimeout(received.Completion, DefaultAsyncTimeout);
+            }
+
+            AssertEqual(0, received.PayloadCode, "Class payload omitted flag – omitted preferFastPath reached Swift as false");
+            AssertEqual("class-default", received.Text, "Class payload omitted flag – class payload label round-tripped");
+            AssertEqual(0, received.ResultCode, "Class payload omitted flag – completed case delivered result code 0");
+            AssertEqual(1, received.ScalarCalls, "Class payload omitted flag – scalar onResult channel still fired exactly once");
+            AssertEqual(0, received.ScalarCode, "Class payload omitted flag – scalar onResult carried the same code");
+
+            LifetimeTracker.AssertNoLeaks("class payload (omitted flag): one retain in, one release out");
         }
 
-        AssertEqual(0, received.PayloadCode, "omitted preferFastPath reached Swift as false");
-        AssertEqual("class-default", received.Text, "class payload label round-tripped");
-        AssertEqual(0, received.ResultCode, "completed case delivered result code 0");
-        AssertEqual(1, received.ScalarCalls, "scalar onResult channel still fired exactly once");
-        AssertEqual(0, received.ScalarCode, "scalar onResult carried the same code");
-
-        LifetimeTracker.AssertNoLeaks("class payload: one retain in, one release out");
-        TestLogger.Info("AsyncClassPayloadResultView: default Bool + class payload round-tripped");
-    }
-
-    public async Task TestClassPayload_ExplicitBoolObservedAsTrue()
-    {
-        LifetimeTracker.Reset();
-
-        var received = new PayloadCapture();
-        using (var session = await WithTimeout(
-            global::SwiftBindingsTestLib.AsyncClassPayloadResultViewSession.CreateAsync(
-                "class-explicit",
-                preferFastPath: true,
-                onResultPayload: (c, p) => CaptureClassPayload(received, c, p)),
-            DefaultAsyncTimeout))
         {
-            await WithTimeout(received.Completion, DefaultAsyncTimeout);
+            LifetimeTracker.Reset();
+
+            var received = new PayloadCapture();
+            using (var session = await WithTimeout(
+                global::SwiftBindingsTestLib.AsyncClassPayloadResultViewSession.CreateAsync(
+                    "class-explicit",
+                    preferFastPath: true,
+                    onResultPayload: (c, p) => CaptureClassPayload(received, c, p)),
+                DefaultAsyncTimeout))
+            {
+                await WithTimeout(received.Completion, DefaultAsyncTimeout);
+            }
+
+            AssertEqual(1, received.PayloadCode, "Class payload explicit flag – explicit preferFastPath: true reached Swift as true");
+            AssertEqual("class-explicit", received.Text, "Class payload explicit flag – class payload label round-tripped");
+
+            LifetimeTracker.AssertNoLeaks("class payload (explicit flag): no retain stranded");
         }
-
-        AssertEqual(1, received.PayloadCode, "explicit preferFastPath: true reached Swift as true");
-        AssertEqual("class-explicit", received.Text, "class payload label round-tripped");
-
-        LifetimeTracker.AssertNoLeaks("class payload (explicit flag): no retain stranded");
-        TestLogger.Info("AsyncClassPayloadResultView: explicit Bool overrode the default");
     }
 
     public async Task TestClassPayload_DisposedSessionRejectsUse()
@@ -103,51 +102,50 @@ public class AsyncResultPayloadBridgeTests : TestBase
 
     public async Task TestStructPayload_DefaultBoolObservedAsFalse()
     {
-        LifetimeTracker.Reset();
-
-        var received = new PayloadCapture();
-        using (var session = await WithTimeout(
-            global::SwiftBindingsTestLib.AsyncStructPayloadResultViewSession.CreateAsync(
-                "struct-default",
-                onResult: c => received.RecordScalar(c),
-                onResultPayload: (c, p) => CaptureStructPayload(received, c, p)),
-            DefaultAsyncTimeout))
         {
-            AssertTrue(session.GetViewController() != IntPtr.Zero, "struct-payload session GetVC != 0");
-            await WithTimeout(received.Completion, DefaultAsyncTimeout);
+            LifetimeTracker.Reset();
+
+            var received = new PayloadCapture();
+            using (var session = await WithTimeout(
+                global::SwiftBindingsTestLib.AsyncStructPayloadResultViewSession.CreateAsync(
+                    "struct-default",
+                    onResult: c => received.RecordScalar(c),
+                    onResultPayload: (c, p) => CaptureStructPayload(received, c, p)),
+                DefaultAsyncTimeout))
+            {
+                AssertTrue(session.GetViewController() != IntPtr.Zero, "Struct payload omitted flag – struct-payload session GetVC != 0");
+                await WithTimeout(received.Completion, DefaultAsyncTimeout);
+            }
+
+            AssertEqual(0, received.PayloadCode, "Struct payload omitted flag – omitted preferFastPath reached Swift as false");
+            AssertEqual("struct-default", received.Text, "Struct payload omitted flag – struct payload name round-tripped");
+            AssertEqual(0, received.ResultCode, "Struct payload omitted flag – completed case delivered result code 0");
+            AssertEqual(1, received.ScalarCalls, "Struct payload omitted flag – scalar onResult channel still fired exactly once");
+
+            // The struct carries a counted reference, so a copy that was never destroyed — on either
+            // side — keeps the live count above zero here.
+            LifetimeTracker.AssertNoLeaks("struct payload (omitted flag): every copy of the carrier destroyed once");
         }
 
-        AssertEqual(0, received.PayloadCode, "omitted preferFastPath reached Swift as false");
-        AssertEqual("struct-default", received.Text, "struct payload name round-tripped");
-        AssertEqual(0, received.ResultCode, "completed case delivered result code 0");
-        AssertEqual(1, received.ScalarCalls, "scalar onResult channel still fired exactly once");
-
-        // The struct carries a counted reference, so a copy that was never destroyed — on either
-        // side — keeps the live count above zero here.
-        LifetimeTracker.AssertNoLeaks("struct payload: every copy of the carrier destroyed once");
-        TestLogger.Info("AsyncStructPayloadResultView: default Bool + struct payload round-tripped");
-    }
-
-    public async Task TestStructPayload_ExplicitBoolObservedAsTrue()
-    {
-        LifetimeTracker.Reset();
-
-        var received = new PayloadCapture();
-        using (var session = await WithTimeout(
-            global::SwiftBindingsTestLib.AsyncStructPayloadResultViewSession.CreateAsync(
-                "struct-explicit",
-                preferFastPath: true,
-                onResultPayload: (c, p) => CaptureStructPayload(received, c, p)),
-            DefaultAsyncTimeout))
         {
-            await WithTimeout(received.Completion, DefaultAsyncTimeout);
+            LifetimeTracker.Reset();
+
+            var received = new PayloadCapture();
+            using (var session = await WithTimeout(
+                global::SwiftBindingsTestLib.AsyncStructPayloadResultViewSession.CreateAsync(
+                    "struct-explicit",
+                    preferFastPath: true,
+                    onResultPayload: (c, p) => CaptureStructPayload(received, c, p)),
+                DefaultAsyncTimeout))
+            {
+                await WithTimeout(received.Completion, DefaultAsyncTimeout);
+            }
+
+            AssertEqual(1, received.PayloadCode, "Struct payload explicit flag – explicit preferFastPath: true reached Swift as true");
+            AssertEqual("struct-explicit", received.Text, "Struct payload explicit flag – struct payload name round-tripped");
+
+            LifetimeTracker.AssertNoLeaks("struct payload (explicit flag): no copy stranded");
         }
-
-        AssertEqual(1, received.PayloadCode, "explicit preferFastPath: true reached Swift as true");
-        AssertEqual("struct-explicit", received.Text, "struct payload name round-tripped");
-
-        LifetimeTracker.AssertNoLeaks("struct payload (explicit flag): no copy stranded");
-        TestLogger.Info("AsyncStructPayloadResultView: explicit Bool overrode the default");
     }
 
     public async Task TestStructPayload_RepeatedSessionsDoNotAccumulate()

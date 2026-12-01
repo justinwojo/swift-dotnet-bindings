@@ -39,25 +39,19 @@ public class SimdProjectionTests : TestBase
 
     #region simd_float2 → Vector2
 
-    public void TestMakeFloat2ReturnsVector2()
+    public void TestFloat2FactoryEchoAndSum()
     {
-        Vector2 v = TestLibFunctions.MakeFloat2(3.0f, 4.0f);
-        AssertFloatEqual(3.0f, v.X, "MakeFloat2.X");
-        AssertFloatEqual(4.0f, v.Y, "MakeFloat2.Y");
-    }
+        Vector2 made = TestLibFunctions.MakeFloat2(3.0f, 4.0f);
+        AssertFloatEqual(3.0f, made.X, "MakeFloat2.X");
+        AssertFloatEqual(4.0f, made.Y, "MakeFloat2.Y");
 
-    public void TestEchoFloat2RoundTrips()
-    {
         var input = new Vector2(1.5f, 2.5f);
         Vector2 output = TestLibFunctions.EchoFloat2(input);
         AssertFloatEqual(1.5f, output.X, "EchoFloat2.X survives round-trip");
         AssertFloatEqual(2.5f, output.Y, "EchoFloat2.Y survives round-trip");
-    }
 
-    public void TestSumFloat2PreservesFieldValues()
-    {
-        var input = new Vector2(10.0f, 20.0f);
-        float sum = TestLibFunctions.SumFloat2(input);
+        var sumInput = new Vector2(10.0f, 20.0f);
+        float sum = TestLibFunctions.SumFloat2(sumInput);
         AssertFloatEqual(30.0f, sum, "SumFloat2 reads both lanes");
     }
 
@@ -65,27 +59,21 @@ public class SimdProjectionTests : TestBase
 
     #region simd_float3 → Vector3
 
-    public void TestMakeFloat3ReturnsVector3()
+    public void TestFloat3FactoryEchoAndSum()
     {
-        Vector3 v = TestLibFunctions.MakeFloat3(1.0f, 2.0f, 3.0f);
-        AssertFloatEqual(1.0f, v.X, "MakeFloat3.X");
-        AssertFloatEqual(2.0f, v.Y, "MakeFloat3.Y");
-        AssertFloatEqual(3.0f, v.Z, "MakeFloat3.Z");
-    }
+        Vector3 made = TestLibFunctions.MakeFloat3(1.0f, 2.0f, 3.0f);
+        AssertFloatEqual(1.0f, made.X, "MakeFloat3.X");
+        AssertFloatEqual(2.0f, made.Y, "MakeFloat3.Y");
+        AssertFloatEqual(3.0f, made.Z, "MakeFloat3.Z");
 
-    public void TestEchoFloat3RoundTrips()
-    {
         var input = new Vector3(7.0f, 8.0f, 9.0f);
         Vector3 output = TestLibFunctions.EchoFloat3(input);
         AssertFloatEqual(7.0f, output.X, "EchoFloat3.X survives round-trip");
         AssertFloatEqual(8.0f, output.Y, "EchoFloat3.Y survives round-trip");
         AssertFloatEqual(9.0f, output.Z, "EchoFloat3.Z survives round-trip");
-    }
 
-    public void TestSumFloat3PreservesFieldValues()
-    {
-        var input = new Vector3(1.0f, 2.0f, 3.0f);
-        float sum = TestLibFunctions.SumFloat3(input);
+        var sumInput = new Vector3(1.0f, 2.0f, 3.0f);
+        float sum = TestLibFunctions.SumFloat3(sumInput);
         AssertFloatEqual(6.0f, sum, "SumFloat3 reads 3 active lanes");
     }
 
@@ -93,29 +81,23 @@ public class SimdProjectionTests : TestBase
 
     #region simd_float4 → Vector4
 
-    public void TestMakeFloat4ReturnsVector4()
+    public void TestFloat4FactoryEchoAndSum()
     {
-        Vector4 v = TestLibFunctions.MakeFloat4(1.0f, 2.0f, 3.0f, 4.0f);
-        AssertFloatEqual(1.0f, v.X, "MakeFloat4.X");
-        AssertFloatEqual(2.0f, v.Y, "MakeFloat4.Y");
-        AssertFloatEqual(3.0f, v.Z, "MakeFloat4.Z");
-        AssertFloatEqual(4.0f, v.W, "MakeFloat4.W");
-    }
+        Vector4 made = TestLibFunctions.MakeFloat4(1.0f, 2.0f, 3.0f, 4.0f);
+        AssertFloatEqual(1.0f, made.X, "MakeFloat4.X");
+        AssertFloatEqual(2.0f, made.Y, "MakeFloat4.Y");
+        AssertFloatEqual(3.0f, made.Z, "MakeFloat4.Z");
+        AssertFloatEqual(4.0f, made.W, "MakeFloat4.W");
 
-    public void TestEchoFloat4RoundTrips()
-    {
         var input = new Vector4(10.0f, 20.0f, 30.0f, 40.0f);
         Vector4 output = TestLibFunctions.EchoFloat4(input);
         AssertFloatEqual(10.0f, output.X, "EchoFloat4.X survives round-trip");
         AssertFloatEqual(20.0f, output.Y, "EchoFloat4.Y survives round-trip");
         AssertFloatEqual(30.0f, output.Z, "EchoFloat4.Z survives round-trip");
         AssertFloatEqual(40.0f, output.W, "EchoFloat4.W survives round-trip");
-    }
 
-    public void TestSumFloat4PreservesFieldValues()
-    {
-        var input = new Vector4(1.0f, 2.0f, 3.0f, 4.0f);
-        float sum = TestLibFunctions.SumFloat4(input);
+        var sumInput = new Vector4(1.0f, 2.0f, 3.0f, 4.0f);
+        float sum = TestLibFunctions.SumFloat4(sumInput);
         AssertFloatEqual(10.0f, sum, "SumFloat4 reads all 4 lanes");
     }
 
@@ -123,21 +105,18 @@ public class SimdProjectionTests : TestBase
 
     #region simd_float4x4 → Matrix4x4
 
-    public void TestIdentityFloat4x4IsMatrix4x4Identity()
+    public void TestFloat4x4FactoryEchoAndDiagonal()
     {
-        Matrix4x4 m = TestLibFunctions.GetIdentityFloat4x4();
+        Matrix4x4 identity = TestLibFunctions.GetIdentityFloat4x4();
         // Swift simd matrices are column-major. System.Numerics Matrix4x4 is row-major.
         // The identity matrix is the same in both conventions; assert its diagonal.
-        AssertFloatEqual(1.0f, m.M11, "Identity M11");
-        AssertFloatEqual(1.0f, m.M22, "Identity M22");
-        AssertFloatEqual(1.0f, m.M33, "Identity M33");
-        AssertFloatEqual(1.0f, m.M44, "Identity M44");
-        AssertFloatEqual(0.0f, m.M12, "Identity M12");
-        AssertFloatEqual(0.0f, m.M21, "Identity M21");
-    }
+        AssertFloatEqual(1.0f, identity.M11, "Identity M11");
+        AssertFloatEqual(1.0f, identity.M22, "Identity M22");
+        AssertFloatEqual(1.0f, identity.M33, "Identity M33");
+        AssertFloatEqual(1.0f, identity.M44, "Identity M44");
+        AssertFloatEqual(0.0f, identity.M12, "Identity M12");
+        AssertFloatEqual(0.0f, identity.M21, "Identity M21");
 
-    public void TestEchoFloat4x4RoundTrips()
-    {
         // Construct a distinctive diagonal matrix (diagonal is invariant under transpose).
         var input = Matrix4x4.Identity;
         input.M11 = 2.0f;
@@ -149,17 +128,14 @@ public class SimdProjectionTests : TestBase
         AssertFloatEqual(3.0f, output.M22, "EchoFloat4x4.M22 survives");
         AssertFloatEqual(5.0f, output.M33, "EchoFloat4x4.M33 survives");
         AssertFloatEqual(7.0f, output.M44, "EchoFloat4x4.M44 survives");
-    }
 
-    public void TestDiagonalFloat4x4ReadsColumnMajorDiagonal()
-    {
         // Build a 4x4 with a recognizable diagonal from 4 column vectors.
         // Swift stores simd_float4x4 column-major: col0 = (a, _, _, _).x  corresponds to M11.
         var col0 = new Vector4(1.0f, 0.0f, 0.0f, 0.0f); // col0.x = 1  → diagonal[0]
         var col1 = new Vector4(0.0f, 2.0f, 0.0f, 0.0f); // col1.y = 2  → diagonal[1]
         var col2 = new Vector4(0.0f, 0.0f, 3.0f, 0.0f); // col2.z = 3  → diagonal[2]
         var col3 = new Vector4(0.0f, 0.0f, 0.0f, 4.0f); // col3.w = 4  → diagonal[3]
-        var m = TestLibFunctions.MakeFloat4x4(col0, col1, col2, col3);
+        Matrix4x4 m = TestLibFunctions.MakeFloat4x4(col0, col1, col2, col3);
 
         Vector4 diag = TestLibFunctions.DiagonalFloat4x4(m);
         AssertFloatEqual(1.0f, diag.X, "Diagonal[0]");
@@ -172,37 +148,22 @@ public class SimdProjectionTests : TestBase
 
     #region Stored properties exposed as System.Numerics types
 
-    public void TestTransformHolderConstructsWithSimdProperties()
+    public void TestTransformHolderPropertiesRoundTrip()
     {
         var position = new Vector3(1.0f, 2.0f, 3.0f);
-        var color = new Vector4(0.25f, 0.5f, 0.75f, 1.0f);
-        using var holder = new TransformHolder(position, color);
-        AssertNotNull(holder, "TransformHolder constructs with SIMD properties");
-    }
-
-    public void TestTransformHolderPositionPropertyRoundTrips()
-    {
-        var position = new Vector3(1.0f, 2.0f, 3.0f);
-        var color = new Vector4(0.0f, 0.0f, 0.0f, 1.0f);
-        using var holder = new TransformHolder(position, color);
-
-        Vector3 readBack = holder.Position;
-        AssertFloatEqual(1.0f, readBack.X, "Position.X round-trips through property getter");
-        AssertFloatEqual(2.0f, readBack.Y, "Position.Y round-trips through property getter");
-        AssertFloatEqual(3.0f, readBack.Z, "Position.Z round-trips through property getter");
-    }
-
-    public void TestTransformHolderColorPropertyRoundTrips()
-    {
-        var position = new Vector3(0.0f, 0.0f, 0.0f);
         var color = new Vector4(0.1f, 0.2f, 0.3f, 0.4f);
         using var holder = new TransformHolder(position, color);
 
-        Vector4 readBack = holder.Color;
-        AssertFloatEqual(0.1f, readBack.X, "Color.X round-trips");
-        AssertFloatEqual(0.2f, readBack.Y, "Color.Y round-trips");
-        AssertFloatEqual(0.3f, readBack.Z, "Color.Z round-trips");
-        AssertFloatEqual(0.4f, readBack.W, "Color.W round-trips");
+        Vector3 positionReadBack = holder.Position;
+        AssertFloatEqual(1.0f, positionReadBack.X, "Position.X round-trips through property getter");
+        AssertFloatEqual(2.0f, positionReadBack.Y, "Position.Y round-trips through property getter");
+        AssertFloatEqual(3.0f, positionReadBack.Z, "Position.Z round-trips through property getter");
+
+        Vector4 colorReadBack = holder.Color;
+        AssertFloatEqual(0.1f, colorReadBack.X, "Color.X round-trips through property getter");
+        AssertFloatEqual(0.2f, colorReadBack.Y, "Color.Y round-trips through property getter");
+        AssertFloatEqual(0.3f, colorReadBack.Z, "Color.Z round-trips through property getter");
+        AssertFloatEqual(0.4f, colorReadBack.W, "Color.W round-trips through property getter");
     }
 
     #endregion
@@ -218,17 +179,14 @@ public class SimdProjectionTests : TestBase
     // Generator drops Swift's "async" prefix and adds the C# "Async" suffix;
     // `asyncSumFloat3` thus emits as `SumFloat3Async` on the `Functions` class.
 
-    public async Task TestAsyncSumFloat3PreservesFieldValues()
+    public async Task TestAsyncFloat3SumAndEcho()
     {
-        var input = new Vector3(1.0f, 2.0f, 3.5f);
+        var sumInput = new Vector3(1.0f, 2.0f, 3.5f);
         float sum = await WithTimeout(
-            Functions.SumFloat3Async(input),
+            Functions.SumFloat3Async(sumInput),
             DefaultAsyncTimeout);
         AssertFloatEqual(6.5f, sum, "AsyncSumFloat3 sums all three lanes");
-    }
 
-    public async Task TestAsyncEchoFloat3RoundTrips()
-    {
         var input = new Vector3(0.25f, 0.5f, 0.75f);
         Vector3 output = await WithTimeout(
             Functions.EchoFloat3Async(input),
@@ -336,7 +294,7 @@ public class SimdProjectionTests : TestBase
         AssertTrue(TestLibFunctions.UntexturedFlag(untextured), "Swift reads the managed-built untextured case as untextured");
     }
 
-    public void TestSimdMatrixPayloadTransform4x4FactoryRoundTrips()
+    public void TestSimdMatrixPayloadFactoryRoundTrips()
     {
         var m = Matrix4x4.Identity;
         m.M11 = 2.0f;
@@ -353,19 +311,13 @@ public class SimdProjectionTests : TestBase
         AssertFloatEqual(3.0f, diag.Y, "Transform4x4 diagonal[1] survives round-trip");
         AssertFloatEqual(5.0f, diag.Z, "Transform4x4 diagonal[2] survives round-trip");
         AssertFloatEqual(7.0f, diag.W, "Transform4x4 diagonal[3] survives round-trip");
-    }
 
-    public void TestSimdMatrixPayloadTransform4x4TryGetReturnsMatrix()
-    {
-        var m = Matrix4x4.Identity;
-        m.M11 = 9.0f;
-        m.M44 = 11.0f;
-
-        using var payload = SimdMatrixPayload.Transform4x4(m);
-        bool ok = payload.TryGetTransform4x4(out Matrix4x4 readBack);
-        AssertTrue(ok, "TryGetTransform4x4 succeeds for the transform4x4 case");
-        AssertFloatEqual(9.0f, readBack.M11, "TryGetTransform4x4 M11 survives");
-        AssertFloatEqual(11.0f, readBack.M44, "TryGetTransform4x4 M44 survives");
+        AssertTrue(payload.TryGetTransform4x4(out Matrix4x4 readBack),
+            "TryGetTransform4x4 succeeds for the managed factory case");
+        AssertFloatEqual(2.0f, readBack.M11, "TryGetTransform4x4.M11 from managed factory");
+        AssertFloatEqual(3.0f, readBack.M22, "TryGetTransform4x4.M22 from managed factory");
+        AssertFloatEqual(5.0f, readBack.M33, "TryGetTransform4x4.M33 from managed factory");
+        AssertFloatEqual(7.0f, readBack.M44, "TryGetTransform4x4.M44 from managed factory");
     }
 
     public void TestSimdMatrixPayloadMakeViaFreeFunction()
@@ -384,23 +336,16 @@ public class SimdProjectionTests : TestBase
         AssertFloatEqual(6.0f, diag.Z, "diagonal[2] from free-function-built payload");
     }
 
-    public void TestSimdMatrixPayloadUntexturedTrueRoundTrips()
+    public void TestSimdMatrixPayloadUntexturedRoundTrips()
     {
-        using var payload = SimdMatrixPayload.Untextured(true);
-        AssertEqual(SimdMatrixPayload.CaseTag.Untextured, payload.Tag, "Untextured factory sets the Untextured tag");
-
-        bool ok = payload.TryGetUntextured(out bool flag);
-        AssertTrue(ok, "TryGetUntextured succeeds for the untextured case");
-        AssertTrue(flag, "Untextured(true) payload survives via TryGet");
-
-        AssertTrue(TestLibFunctions.UntexturedFlag(payload), "Untextured(true) survives via free function");
-    }
-
-    public void TestSimdMatrixPayloadUntexturedFalseRoundTrips()
-    {
-        using var payload = SimdMatrixPayload.Untextured(false);
-        AssertEqual(SimdMatrixPayload.CaseTag.Untextured, payload.Tag, "Untextured(false) tag");
-        AssertFalse(TestLibFunctions.UntexturedFlag(payload), "Untextured(false) survives via free function");
+        foreach (var expected in new[] { true, false })
+        {
+            using var payload = SimdMatrixPayload.Untextured(expected);
+            AssertEqual(SimdMatrixPayload.CaseTag.Untextured, payload.Tag, $"Untextured({expected}) tag");
+            AssertTrue(payload.TryGetUntextured(out bool flag), $"Untextured({expected}) has a Bool payload");
+            AssertEqual(expected, flag, $"Untextured({expected}) payload via TryGet");
+            AssertEqual(expected, TestLibFunctions.UntexturedFlag(payload), $"Untextured({expected}) payload via Swift");
+        }
     }
 
     #endregion

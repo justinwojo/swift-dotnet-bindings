@@ -16,37 +16,37 @@ public class ResultReturnTests : TestBase
 {
     public ResultReturnTests(TestResults results) : base(results) { }
 
-    public void TestResultSuccessInt()
+    public void TestResultIntSuccessAndFailure()
     {
         using var test = new ResultReturnTest();
-        using var result = test.GetSuccessInt();
-        AssertTrue(result.IsSuccess, "getSuccessInt() should be success");
-        AssertEqual(SwiftResultCase.Success, result.Case, "Case should be Success");
-        AssertEqual(42, result.Success, "Success value should be 42");
+
+        using (var result = test.GetSuccessInt())
+        {
+            AssertTrue(result.IsSuccess, "GetSuccessInt: success arm");
+            AssertEqual(SwiftResultCase.Success, result.Case, "GetSuccessInt: Success case");
+            AssertEqual(42, result.Success, "GetSuccessInt: payload");
+        }
+
+        using (var result = test.GetFailureInt())
+        {
+            AssertTrue(result.IsFailure, "GetFailureInt: failure arm");
+            AssertEqual(SwiftResultCase.Failure, result.Case, "GetFailureInt: Failure case");
+        }
     }
 
-    public void TestResultFailureInt()
+    public void TestResultPayloadSuccessAndFailure()
     {
         using var test = new ResultReturnTest();
-        using var result = test.GetFailureInt();
-        AssertTrue(result.IsFailure, "getFailureInt() should be failure");
-        AssertEqual(SwiftResultCase.Failure, result.Case, "Case should be Failure");
-    }
 
-    public void TestResultSuccessPayload()
-    {
-        using var test = new ResultReturnTest();
-        using var result = test.GetSuccessPayload();
-        AssertTrue(result.IsSuccess, "getSuccessPayload() should be success");
-        var payload = result.Success;
-        AssertEqual("hello", payload.Value.ToString(), "Payload value should be 'hello'");
-    }
+        using (var result = test.GetSuccessPayload())
+        {
+            AssertTrue(result.IsSuccess, "GetSuccessPayload: success arm");
+            using var payload = result.Success;
+            AssertEqual("hello", payload.Value.ToString(), "GetSuccessPayload: Swift object content");
+        }
 
-    public void TestResultFailurePayload()
-    {
-        using var test = new ResultReturnTest();
-        using var result = test.GetFailurePayload();
-        AssertTrue(result.IsFailure, "getFailurePayload() should be failure");
+        using (var result = test.GetFailurePayload())
+            AssertTrue(result.IsFailure, "GetFailurePayload: failure arm");
     }
 
     public void TestResultStaticMethod()

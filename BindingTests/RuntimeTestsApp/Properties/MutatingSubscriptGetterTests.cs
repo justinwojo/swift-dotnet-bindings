@@ -19,52 +19,58 @@ public class MutatingSubscriptGetterTests : TestBase
 {
     public MutatingSubscriptGetterTests(TestResults results) : base(results) { }
 
-    public void TestResilient_MutatingGetSubscript_WritesBackToReceiver()
+    public void TestResilientMutatingAccessorsWriteBack()
     {
-        using var counter = new MutatingSubscriptCounter(0);
+        // Resilient_MutatingGetSubscript_WritesBackToReceiver
+        {
+            using var counter = new MutatingSubscriptCounter(0);
 
-        AssertEqual(2, counter[2], "First read returns the advanced total");
-        AssertEqual(5, counter[3], "Second read advances the SAME receiver, not a fresh copy");
-        AssertEqual(5, counter.Reads, "The receiver observes both getter writes");
+            AssertEqual(2, counter[2], "Resilient indexer: first read returns the advanced total");
+            AssertEqual(5, counter[3], "Resilient indexer: second read advances the SAME receiver, not a fresh copy");
+            AssertEqual(5, counter.Reads, "Resilient indexer: the receiver observes both getter writes");
+        }
+
+        // Resilient_MutatingGetSubscriptWithSetter_RoundTrips
+        {
+            using var counter = new MutatingSubscriptCounter(0);
+
+            counter[slot: 7] = 40;
+            AssertEqual(40, counter.Reads, "Resilient indexer with setter: the setter replaces the counter");
+            AssertEqual((nint)4107, counter[slot: 7], "Resilient indexer with setter: the getter counts its read on top of the set value");
+            AssertEqual(41, counter.Reads, "Resilient indexer with setter: the getter's write reached the receiver");
+        }
+
+        // Resilient_MutatingGetProperty_WritesBackToReceiver
+        {
+            using var counter = new MutatingSubscriptCounter(10);
+
+            AssertEqual(11, counter.Tick, "Resilient Tick: first tick");
+            AssertEqual(12, counter.Tick, "Resilient Tick: second tick advances the same receiver");
+            AssertEqual(12, counter.Reads, "Resilient Tick: the receiver observes both ticks");
+        }
     }
 
-    public void TestResilient_MutatingGetSubscriptWithSetter_RoundTrips()
+    public void TestFrozenMutatingAccessorsWriteBack()
     {
-        using var counter = new MutatingSubscriptCounter(0);
+        // Frozen_MutatingGetSubscript_WritesBackToReceiver
+        {
+            var counter = new FrozenMutatingSubscriptCounter(0, 9);
 
-        counter[slot: 7] = 40;
-        AssertEqual(40, counter.Reads, "The setter replaces the counter");
-        AssertEqual((nint)4107, counter[slot: 7], "The getter counts its read on top of the set value");
-        AssertEqual(41, counter.Reads, "The getter's write reached the receiver");
-    }
+            AssertEqual(4, counter[4], "Frozen indexer: first read returns the advanced total");
+            AssertEqual(8, counter[4], "Frozen indexer: second read advances the same receiver");
+            AssertEqual(9, counter[4], "Frozen indexer: third read is capped by the limit field, read through the same storage");
+            AssertEqual(9, counter.Reads, "Frozen indexer: the C# struct observes every getter write");
+            AssertEqual(9, counter.Limit, "Frozen indexer: the neighbouring field is untouched");
+        }
 
-    public void TestResilient_MutatingGetProperty_WritesBackToReceiver()
-    {
-        using var counter = new MutatingSubscriptCounter(10);
+        // Frozen_MutatingGetProperty_WritesBackToReceiver
+        {
+            var counter = new FrozenMutatingSubscriptCounter(3, 100);
 
-        AssertEqual(11, counter.Tick, "First tick");
-        AssertEqual(12, counter.Tick, "Second tick advances the same receiver");
-        AssertEqual(12, counter.Reads, "The receiver observes both ticks");
-    }
-
-    public void TestFrozen_MutatingGetSubscript_WritesBackToReceiver()
-    {
-        var counter = new FrozenMutatingSubscriptCounter(0, 9);
-
-        AssertEqual(4, counter[4], "First read returns the advanced total");
-        AssertEqual(8, counter[4], "Second read advances the same receiver");
-        AssertEqual(9, counter[4], "Third read is capped by the limit field, read through the same storage");
-        AssertEqual(9, counter.Reads, "The C# struct observes every getter write");
-        AssertEqual(9, counter.Limit, "The neighbouring field is untouched");
-    }
-
-    public void TestFrozen_MutatingGetProperty_WritesBackToReceiver()
-    {
-        var counter = new FrozenMutatingSubscriptCounter(3, 100);
-
-        AssertEqual(4, counter.Tick, "First tick");
-        AssertEqual(5, counter.Tick, "Second tick advances the same receiver");
-        AssertEqual(5, counter.Reads, "The C# struct observes both ticks");
+            AssertEqual(4, counter.Tick, "Frozen Tick: first tick");
+            AssertEqual(5, counter.Tick, "Frozen Tick: second tick advances the same receiver");
+            AssertEqual(5, counter.Reads, "Frozen Tick: the C# struct observes both ticks");
+        }
     }
 
     public void TestFrozenWithReference_MutatingGetSubscripts_WriteBackToReceiver()

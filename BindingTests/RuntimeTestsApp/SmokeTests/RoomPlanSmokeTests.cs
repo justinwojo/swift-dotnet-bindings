@@ -5,7 +5,6 @@
 using System;
 using System.Runtime.Versioning;
 using RuntimeTestsApp.Infrastructure;
-using RoomPlan;
 
 namespace RuntimeTestsApp.SmokeTests;
 
@@ -25,43 +24,15 @@ public class RoomPlanSmokeTests : TestBase
 {
     public RoomPlanSmokeTests(TestResults results) : base(results) { }
 
-    /// <summary>
-    /// Verifies that the <c>CapturedRoom</c> type loads successfully from the
-    /// generated RoomPlan binding — proves the end-to-end pipeline is alive for
-    /// RoomPlan.
-    /// </summary>
     [SupportedOSPlatform("ios17.0")]
-    public void TestCapturedRoomTypeLoads()
+    public void TestRepresentativeTypesLoad()
     {
         try
         {
-            var type = typeof(RoomPlan.CapturedRoom);
-            TestLogger.Info($"typeof(RoomPlan.CapturedRoom) = {type.FullName}");
-            AssertTrue(type is not null,
-                "RoomPlan.CapturedRoom type must be loadable from the generated binding.");
-            AssertTrue(type.FullName!.Contains("CapturedRoom"),
-                "RoomPlan.CapturedRoom full name must contain 'CapturedRoom'.");
-        }
-        catch (Exception ex)
-        {
-            LogExceptionChain(ex);
-            throw;
-        }
-    }
-
-    /// <summary>
-    /// Verifies that the <c>CapturedRoomData</c> type loads successfully, exercising
-    /// a second core RoomPlan type.
-    /// </summary>
-    [SupportedOSPlatform("ios17.0")]
-    public void TestCapturedRoomDataTypeLoads()
-    {
-        try
-        {
-            var type = typeof(RoomPlan.CapturedRoomData);
-            TestLogger.Info($"typeof(RoomPlan.CapturedRoomData) = {type.FullName}");
-            AssertTrue(type is not null,
-                "RoomPlan.CapturedRoomData type must be loadable from the generated binding.");
+            AssertEqual("RoomPlan.CapturedRoom", typeof(RoomPlan.CapturedRoom).FullName,
+                "RoomPlan.CapturedRoom resolves from the generated binding");
+            AssertEqual("RoomPlan.CapturedRoomData", typeof(RoomPlan.CapturedRoomData).FullName,
+                "RoomPlan.CapturedRoomData resolves from the generated binding");
         }
         catch (Exception ex)
         {

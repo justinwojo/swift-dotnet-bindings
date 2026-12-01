@@ -204,19 +204,15 @@ public class AnyObjectExistentialTests : TestBase
 
     public void TestAPlainManagedObjectIsRejected()
     {
-        // A managed object that is not a Swift or Objective-C object has no reference Swift can hold.
         AssertThrows<ArgumentException>(() => TestLibFunctions.AnyObjectLaneIdentifier(new object()),
-            "a plain C# object is rejected before the call");
+            "AnyObject argument rejects a plain managed object");
         AssertThrows<ArgumentException>(() => TestLibFunctions.AnyObjectLaneIdentifier("text"),
-            "a C# string is rejected before the call");
-    }
+            "AnyObject argument rejects a managed string");
 
-    public void TestANativeHandleThatIsNotAnObjectIsRejected()
-    {
-        // A selector is a native handle but not an object: Swift would read its first word as an isa.
+        // A selector is a native handle without the Objective-C object header Swift expects.
         ObjCRuntime.INativeObject selector = new ObjCRuntime.Selector("description");
         AssertThrows<ArgumentException>(() => TestLibFunctions.AnyObjectLaneTypeName(selector),
-            "a native handle that is not an Objective-C object is rejected before the call");
+            "AnyObject argument rejects a selector's native handle");
     }
 
     public void TestASubclassOfAGeneratedClassCrossesAsItsObject()

@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Justin Wojciechowski.
 // Licensed under the MIT License.
 
+using System.Diagnostics;
+using System.Runtime.InteropServices;
 using RuntimeTestsApp.Infrastructure;
 using SwiftBindingsTestLib;
 
@@ -38,15 +40,26 @@ public class PatParentAsyncSelfLifetimeTests : TestBase
     {
         LifetimeTracker.Reset();
 
-        var bag = Functions.MakeAsyncRefBagMockStringItem(21);
+        const int tag = 21;
+        using var bag = Functions.MakeAsyncRefBagMockStringItem(tag);
         LifetimeTracker.AssertLiveCount(1, "the receiver's payload is live once its wrapper exists");
-        AssertEqual(21, bag.PayloadTag(), "the receiver must read back the tag it was built with");
+        AssertEqual(tag, bag.PayloadTag(), "the receiver must read back the tag it was built with");
 
-        var pending = bag.RespondAfterSuspensionAsync();
-        bag.Dispose();
+        Task<StringResponse> pending;
+        ArmSuspension(tag);
+        try
+        {
+            pending = bag.RespondAfterSuspensionAsync();
+            await WaitForSuspension(tag, pending);
+            bag.Dispose();
 
-        LifetimeTracker.AssertLiveCount(1,
-            "the task's by-value copy of the receiver must keep the payload alive after the caller's storage is destroyed");
+            LifetimeTracker.AssertLiveCount(1,
+                "the suspended task's receiver copy keeps the payload alive after the original is disposed");
+        }
+        finally
+        {
+            ReleaseSuspension(tag);
+        }
 
         var response = await WithTimeout(pending, DefaultAsyncTimeout);
         AssertEqual("ok", response.S.ToString(), "the awaited body must still produce its conformer-substituted payload");
@@ -119,21 +132,57 @@ public class PatParentAsyncSelfLifetimeTests : TestBase
     /// </summary>
     public async Task TestAsyncCsmReceiverDisposedDuringSuspensionStillCompletes()
     {
+        LifetimeTracker.Reset();
         for (int i = 0; i < 8; i++)
         {
-            var bag = Functions.MakeAsyncRefBagMockIntItem(i);
-            var pending = bag.RespondAfterSuspensionAsync();
-
-            var disposer = Task.Run(() => bag.Dispose());
-            await disposer;
+            using var bag = Functions.MakeAsyncRefBagMockIntItem(i);
+            Task<IntResponse> pending;
+            ArmSuspension(i);
+            try
+            {
+                pending = bag.RespondAfterSuspensionAsync();
+                await WaitForSuspension(i, pending);
+                await Task.Run(bag.Dispose);
+                LifetimeTracker.AssertLiveCount(1, $"Int conformer {i}: the suspended copy still owns its payload");
+            }
+            finally
+            {
+                ReleaseSuspension(i);
+            }
 
             var response = await WithTimeout(pending, DefaultAsyncTimeout);
             AssertEqual((nint)42, response.N,
-                "the awaited body must produce its own conformer's payload after the receiver was disposed");
+                $"Int conformer {i}: the awaited body produces the substituted payload");
+            LifetimeTracker.AssertLiveCount(0, $"Int conformer {i}: the completed task released its receiver copy");
         }
 
         TestLogger.Info("async CSM: disposal during the suspension window left eight awaited bodies intact");
     }
+
+    private static async Task WaitForSuspension(int tag, Task pending)
+    {
+        var elapsed = Stopwatch.StartNew();
+        while (SuspensionEntered(tag) == 0)
+        {
+            if (pending.IsCompleted)
+            {
+                await pending;
+                throw new AssertionException($"Receiver {tag} completed before reaching the suspension gate");
+            }
+            if (elapsed.Elapsed >= DefaultAsyncTimeout)
+                throw new TimeoutException($"Receiver {tag} did not reach the suspension gate");
+            await Task.Delay(1);
+        }
+    }
+
+    [DllImport("SwiftBindingsTestLib", EntryPoint = "SwiftBindingsTestLib_AsyncSelfSuspensionArm")]
+    private static extern void ArmSuspension(int tag);
+
+    [DllImport("SwiftBindingsTestLib", EntryPoint = "SwiftBindingsTestLib_AsyncSelfSuspensionEntered")]
+    private static extern byte SuspensionEntered(int tag);
+
+    [DllImport("SwiftBindingsTestLib", EntryPoint = "SwiftBindingsTestLib_AsyncSelfSuspensionRelease")]
+    private static extern void ReleaseSuspension(int tag);
 
     /// <summary>
     /// Churn with the receiver kept alive across the await, as the ordinary consumer writes it. The

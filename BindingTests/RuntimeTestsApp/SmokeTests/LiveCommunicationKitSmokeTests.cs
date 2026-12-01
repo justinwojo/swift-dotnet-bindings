@@ -5,7 +5,6 @@
 using System;
 using System.Runtime.Versioning;
 using RuntimeTestsApp.Infrastructure;
-using LiveCommunicationKit;
 
 namespace RuntimeTestsApp.SmokeTests;
 
@@ -30,44 +29,15 @@ public class LiveCommunicationKitSmokeTests : TestBase
 {
     public LiveCommunicationKitSmokeTests(TestResults results) : base(results) { }
 
-    /// <summary>
-    /// Verifies that the <c>Conversation</c> type loads successfully from the
-    /// generated LiveCommunicationKit binding — proves the end-to-end pipeline is
-    /// alive for LiveCommunicationKit.
-    /// </summary>
     [SupportedOSPlatform("ios26.0")]
-    public void TestConversationTypeLoads()
+    public void TestRepresentativeTypesLoad()
     {
         try
         {
-            var type = typeof(LiveCommunicationKit.Conversation);
-            TestLogger.Info($"typeof(LiveCommunicationKit.Conversation) = {type.FullName}");
-            AssertTrue(type is not null,
-                "LiveCommunicationKit.Conversation type must be loadable from the generated binding.");
-            AssertTrue(type.FullName!.Contains("Conversation"),
-                "LiveCommunicationKit.Conversation full name must contain 'Conversation'.");
-        }
-        catch (Exception ex)
-        {
-            LogExceptionChain(ex);
-            throw;
-        }
-    }
-
-    /// <summary>
-    /// Verifies that the <c>StartConversationAction</c> type loads successfully,
-    /// exercising a second core LiveCommunicationKit type from the conversation
-    /// action surface.
-    /// </summary>
-    [SupportedOSPlatform("ios26.0")]
-    public void TestStartConversationActionTypeLoads()
-    {
-        try
-        {
-            var type = typeof(LiveCommunicationKit.StartConversationAction);
-            TestLogger.Info($"typeof(LiveCommunicationKit.StartConversationAction) = {type.FullName}");
-            AssertTrue(type is not null,
-                "LiveCommunicationKit.StartConversationAction type must be loadable from the generated binding.");
+            AssertEqual("LiveCommunicationKit.Conversation", typeof(LiveCommunicationKit.Conversation).FullName,
+                "LiveCommunicationKit.Conversation resolves from the generated binding");
+            AssertEqual("LiveCommunicationKit.StartConversationAction", typeof(LiveCommunicationKit.StartConversationAction).FullName,
+                "LiveCommunicationKit.StartConversationAction resolves from the generated binding");
         }
         catch (Exception ex)
         {

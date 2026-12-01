@@ -18,29 +18,32 @@ public class ZeroWitnessExistentialPropertyTests : TestBase
 {
     public ZeroWitnessExistentialPropertyTests(TestResults results) : base(results) { }
 
-    public void TestAnyPropertyReadsSwiftInitialValue()
+    public void TestAnyPropertyInitialValueAndStringRoundTrips()
     {
-        using var holder = new ZeroWitnessPropertyHolder();
-        AssertEqual(0L, holder.AnyValue, "Swift `0` literal reads back as a C# long");
-    }
+        // AnyPropertyReadsSwiftInitialValue
+        {
+            using var holder = new ZeroWitnessPropertyHolder();
+            AssertEqual(0L, holder.AnyValue, "Swift `0` literal reads back as a C# long");
+        }
 
-    public void TestAnyPropertyRoundTripsString()
-    {
-        using var holder = new ZeroWitnessPropertyHolder();
-        holder.AnyValue = "hello";
-        AssertEqual("String:hello", holder.GetDescribeAnyValue(), "setter stored a Swift String");
-        AssertEqual("hello", holder.AnyValue, "getter reads the string back");
-    }
+        // AnyPropertyRoundTripsString
+        {
+            using var holder = new ZeroWitnessPropertyHolder();
+            holder.AnyValue = "hello";
+            AssertEqual("String:hello", holder.GetDescribeAnyValue(), "setter stored a Swift String");
+            AssertEqual("hello", holder.AnyValue, "getter reads the string back");
+        }
 
-    public void TestAnyPropertyRoundTripsHeapString()
-    {
-        // Longer than the 15-byte small-string form, so the stored value owns a retained buffer.
-        var text = new string('q', 96);
-        using var holder = new ZeroWitnessPropertyHolder();
-        holder.AnyValue = text;
-        for (int i = 0; i < 32; i++)
-            AssertEqual(text, holder.AnyValue, $"iter {i}: heap string reads back");
-        AssertEqual($"String:{text}", holder.GetDescribeAnyValue(), "Swift still holds the string after the reads");
+        // AnyPropertyRoundTripsHeapString
+        {
+            // Longer than the 15-byte small-string form, so the stored value owns a retained buffer.
+            var text = new string('q', 96);
+            using var holder = new ZeroWitnessPropertyHolder();
+            holder.AnyValue = text;
+            for (int i = 0; i < 32; i++)
+                AssertEqual(text, holder.AnyValue, $"iter {i}: heap string reads back");
+            AssertEqual($"String:{text}", holder.GetDescribeAnyValue(), "Swift still holds the string after the reads");
+        }
     }
 
     public void TestAnyPropertyRoundTripsPrimitives()

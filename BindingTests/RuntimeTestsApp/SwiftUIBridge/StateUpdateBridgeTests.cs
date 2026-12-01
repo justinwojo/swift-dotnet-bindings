@@ -20,190 +20,84 @@ public class BridgeStateUpdateTests : TestBase
 
     // --- UpdatableCounterView: primitive + string updates ---
 
-    public unsafe void TestUpdatableCounterView_CreateAndRead()
+    public unsafe void TestUpdatableCounterView_CreateAndUpdate()
     {
         var labelBytes = Encoding.UTF8.GetBytes("Score");
+        var updatedBytes = Encoding.UTF8.GetBytes("new label");
         fixed (byte* labelPtr = labelBytes)
+        fixed (byte* updatedPtr = updatedBytes)
         {
             var handle = BridgeNativeMethods.UpdatableCounterView_Create(10, (IntPtr)labelPtr, labelBytes.Length);
-            AssertTrue(handle != IntPtr.Zero, "UpdatableCounterView handle != 0");
-
-            var count = BridgeTestHelpers.UpdatableCounterView_GetCount(handle);
-            AssertEqual(10, count, "UpdatableCounterView initial count");
-
-            var labelLen = BridgeTestHelpers.UpdatableCounterView_GetLabelLength(handle);
-            AssertEqual(5, labelLen, "UpdatableCounterView initial label length");
-
-            var vcPtr = BridgeNativeMethods.UpdatableCounterView_GetViewController(handle);
-            AssertTrue(vcPtr != IntPtr.Zero, "UpdatableCounterView GetVC != 0");
-
-            BridgeNativeMethods.UpdatableCounterView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        }
-        TestLogger.Info("UpdatableCounterView create/read: passed");
-    }
-
-    public unsafe void TestUpdatableCounterView_UpdateCount()
-    {
-        var labelBytes = Encoding.UTF8.GetBytes("Score");
-        fixed (byte* labelPtr = labelBytes)
-        {
-            var handle = BridgeNativeMethods.UpdatableCounterView_Create(0, (IntPtr)labelPtr, labelBytes.Length);
-
-            // Update count from 0 → 42
-            BridgeNativeMethods.UpdatableCounterView_UpdateCount(handle, 42);
-            // Pump run loop for main-thread dispatch
-            Foundation.NSRunLoop.Current.RunUntil((Foundation.NSDate)Foundation.NSDate.Now.AddSeconds(0.1));
-
-            var count = BridgeTestHelpers.UpdatableCounterView_GetCount(handle);
-            AssertEqual(42, count, "UpdatableCounterView count after update");
-
-            BridgeNativeMethods.UpdatableCounterView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        }
-        TestLogger.Info("UpdatableCounterView UpdateCount: passed");
-    }
-
-    public unsafe void TestUpdatableCounterView_UpdateLabel()
-    {
-        var labelBytes = Encoding.UTF8.GetBytes("old");
-        fixed (byte* labelPtr = labelBytes)
-        {
-            var handle = BridgeNativeMethods.UpdatableCounterView_Create(1, (IntPtr)labelPtr, labelBytes.Length);
-
-            var initialLen = BridgeTestHelpers.UpdatableCounterView_GetLabelLength(handle);
-            AssertEqual(3, initialLen, "UpdatableCounterView initial label 'old' len");
-
-            // Update label to "new label"
-            var newLabelBytes = Encoding.UTF8.GetBytes("new label");
-            fixed (byte* newLabelPtr = newLabelBytes)
+            AssertTrue(handle != IntPtr.Zero, "UpdatableCounterView: created session");
+            try
             {
-                BridgeNativeMethods.UpdatableCounterView_UpdateLabel(handle, (IntPtr)newLabelPtr, newLabelBytes.Length);
+                AssertEqual(10, BridgeTestHelpers.UpdatableCounterView_GetCount(handle), "UpdatableCounterView initial count");
+                AssertEqual(5, BridgeTestHelpers.UpdatableCounterView_GetLabelLength(handle), "UpdatableCounterView initial label length");
+                AssertTrue(BridgeNativeMethods.UpdatableCounterView_GetViewController(handle) != IntPtr.Zero,
+                    "UpdatableCounterView initial controller");
+
+                BridgeNativeMethods.UpdatableCounterView_UpdateCount(handle, 42);
+                DrainBridgeUpdates();
+                AssertEqual(42, BridgeTestHelpers.UpdatableCounterView_GetCount(handle), "UpdatableCounterView updated count");
+                AssertEqual(5, BridgeTestHelpers.UpdatableCounterView_GetLabelLength(handle), "UpdatableCounterView count update preserves label");
+
+                BridgeNativeMethods.UpdatableCounterView_UpdateLabel(handle, (IntPtr)updatedPtr, updatedBytes.Length);
+                DrainBridgeUpdates();
+                AssertEqual(9, BridgeTestHelpers.UpdatableCounterView_GetLabelLength(handle), "UpdatableCounterView updated label length");
+                AssertEqual(42, BridgeTestHelpers.UpdatableCounterView_GetCount(handle), "UpdatableCounterView label update preserves count");
             }
-            Foundation.NSRunLoop.Current.RunUntil((Foundation.NSDate)Foundation.NSDate.Now.AddSeconds(0.1));
-
-            var updatedLen = BridgeTestHelpers.UpdatableCounterView_GetLabelLength(handle);
-            AssertEqual(9, updatedLen, "UpdatableCounterView label after update");
-
-            BridgeNativeMethods.UpdatableCounterView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
+            finally
+            {
+                BridgeNativeMethods.UpdatableCounterView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
+            }
         }
-        TestLogger.Info("UpdatableCounterView UpdateLabel: passed");
     }
+
+    private static void DrainBridgeUpdates(double seconds = 0.1) =>
+        Foundation.NSRunLoop.Current.RunUntil(Foundation.NSDate.FromTimeIntervalSinceNow(seconds));
 
     // --- UpdatableMixedView: string + bool updates + closure ---
 
-    public unsafe void TestUpdatableMixedView_CreateAndRead()
-    {
-        MixedActionState.Reset();
-        delegate* unmanaged[Cdecl]<IntPtr, void> callbackPtr = &MixedActionState.OnActionCallback;
-
-        var titleBytes = Encoding.UTF8.GetBytes("Hello");
-        fixed (byte* titlePtr = titleBytes)
-        {
-            var handle = BridgeNativeMethods.UpdatableMixedView_Create(
-                (IntPtr)titlePtr, titleBytes.Length,
-                1, // isEnabled = true
-                (IntPtr)callbackPtr, IntPtr.Zero);
-            AssertTrue(handle != IntPtr.Zero, "UpdatableMixedView handle != 0");
-
-            var titleLen = BridgeTestHelpers.UpdatableMixedView_GetTitleLength(handle);
-            AssertEqual(5, titleLen, "UpdatableMixedView initial title length");
-
-            var isEnabled = BridgeTestHelpers.UpdatableMixedView_GetIsEnabled(handle);
-            AssertEqual(1, isEnabled, "UpdatableMixedView initial isEnabled");
-
-            BridgeNativeMethods.UpdatableMixedView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        }
-        TestLogger.Info("UpdatableMixedView create/read: passed");
-    }
-
-    public unsafe void TestUpdatableMixedView_UpdateTitle()
-    {
-        MixedActionState.Reset();
-        delegate* unmanaged[Cdecl]<IntPtr, void> callbackPtr = &MixedActionState.OnActionCallback;
-
-        var titleBytes = Encoding.UTF8.GetBytes("old");
-        fixed (byte* titlePtr = titleBytes)
-        {
-            var handle = BridgeNativeMethods.UpdatableMixedView_Create(
-                (IntPtr)titlePtr, titleBytes.Length,
-                1, (IntPtr)callbackPtr, IntPtr.Zero);
-
-            // Update title to "updated title"
-            var newTitleBytes = Encoding.UTF8.GetBytes("updated title");
-            fixed (byte* newPtr = newTitleBytes)
-            {
-                BridgeNativeMethods.UpdatableMixedView_UpdateTitle(handle, (IntPtr)newPtr, newTitleBytes.Length);
-            }
-            Foundation.NSRunLoop.Current.RunUntil((Foundation.NSDate)Foundation.NSDate.Now.AddSeconds(0.1));
-
-            var titleLen = BridgeTestHelpers.UpdatableMixedView_GetTitleLength(handle);
-            AssertEqual(13, titleLen, "UpdatableMixedView title after update");
-
-            BridgeNativeMethods.UpdatableMixedView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        }
-        TestLogger.Info("UpdatableMixedView UpdateTitle: passed");
-    }
-
-    public unsafe void TestUpdatableMixedView_UpdateIsEnabled()
-    {
-        MixedActionState.Reset();
-        delegate* unmanaged[Cdecl]<IntPtr, void> callbackPtr = &MixedActionState.OnActionCallback;
-
-        var titleBytes = Encoding.UTF8.GetBytes("test");
-        fixed (byte* titlePtr = titleBytes)
-        {
-            var handle = BridgeNativeMethods.UpdatableMixedView_Create(
-                (IntPtr)titlePtr, titleBytes.Length,
-                1, // isEnabled = true
-                (IntPtr)callbackPtr, IntPtr.Zero);
-
-            // Update isEnabled from true → false
-            BridgeNativeMethods.UpdatableMixedView_UpdateIsEnabled(handle, 0);
-            Foundation.NSRunLoop.Current.RunUntil((Foundation.NSDate)Foundation.NSDate.Now.AddSeconds(0.1));
-
-            var isEnabled = BridgeTestHelpers.UpdatableMixedView_GetIsEnabled(handle);
-            AssertEqual(0, isEnabled, "UpdatableMixedView isEnabled after update to false");
-
-            // Update isEnabled from false → true
-            BridgeNativeMethods.UpdatableMixedView_UpdateIsEnabled(handle, 1);
-            Foundation.NSRunLoop.Current.RunUntil((Foundation.NSDate)Foundation.NSDate.Now.AddSeconds(0.1));
-
-            isEnabled = BridgeTestHelpers.UpdatableMixedView_GetIsEnabled(handle);
-            AssertEqual(1, isEnabled, "UpdatableMixedView isEnabled after update to true");
-
-            BridgeNativeMethods.UpdatableMixedView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        }
-        TestLogger.Info("UpdatableMixedView UpdateIsEnabled: passed");
-    }
-
     public unsafe void TestUpdatableMixedView_ClosureStillWorks()
     {
+        DrainBridgeUpdates();
         MixedActionState.Reset();
-        delegate* unmanaged[Cdecl]<IntPtr, void> callbackPtr = &MixedActionState.OnActionCallback;
-
-        var titleBytes = Encoding.UTF8.GetBytes("test");
+        delegate* unmanaged[Cdecl]<IntPtr, void> callback = &MixedActionState.OnActionCallback;
+        var titleBytes = Encoding.UTF8.GetBytes("Hello");
+        var updatedBytes = Encoding.UTF8.GetBytes("updated title");
         fixed (byte* titlePtr = titleBytes)
+        fixed (byte* updatedPtr = updatedBytes)
         {
             var handle = BridgeNativeMethods.UpdatableMixedView_Create(
-                (IntPtr)titlePtr, titleBytes.Length,
-                1, (IntPtr)callbackPtr, IntPtr.Zero);
-
-            // Update state BEFORE firing closure — verifies closure survives state mutations
-            var newTitleBytes = Encoding.UTF8.GetBytes("mutated");
-            fixed (byte* newPtr = newTitleBytes)
+                (IntPtr)titlePtr, titleBytes.Length, 1, (IntPtr)callback, IntPtr.Zero);
+            AssertTrue(handle != IntPtr.Zero, "UpdatableMixedView: created session");
+            try
             {
-                BridgeNativeMethods.UpdatableMixedView_UpdateTitle(handle, (IntPtr)newPtr, newTitleBytes.Length);
+                AssertEqual(5, BridgeTestHelpers.UpdatableMixedView_GetTitleLength(handle), "UpdatableMixedView initial title length");
+                AssertEqual(1, BridgeTestHelpers.UpdatableMixedView_GetIsEnabled(handle), "UpdatableMixedView initially enabled");
+
+                BridgeNativeMethods.UpdatableMixedView_UpdateTitle(handle, (IntPtr)updatedPtr, updatedBytes.Length);
+                DrainBridgeUpdates();
+                AssertEqual(13, BridgeTestHelpers.UpdatableMixedView_GetTitleLength(handle), "UpdatableMixedView updated title length");
+
+                BridgeNativeMethods.UpdatableMixedView_UpdateIsEnabled(handle, 0);
+                DrainBridgeUpdates();
+                AssertEqual(0, BridgeTestHelpers.UpdatableMixedView_GetIsEnabled(handle), "UpdatableMixedView turns disabled");
+                AssertEqual(0, MixedActionState.CallCount, "UpdatableMixedView state updates alone do not fire onTap");
+                AssertEqual(1, BridgeTestHelpers.UpdatableMixedView_FireOnTap(handle), "UpdatableMixedView invokes onTap after mutation");
+                DrainBridgeUpdates(0.5);
+                AssertEqual(1, MixedActionState.CallCount, "UpdatableMixedView onTap callback fires once after mutation");
+
+                BridgeNativeMethods.UpdatableMixedView_UpdateIsEnabled(handle, 1);
+                DrainBridgeUpdates();
+                AssertEqual(1, BridgeTestHelpers.UpdatableMixedView_GetIsEnabled(handle), "UpdatableMixedView turns enabled again");
             }
-            BridgeNativeMethods.UpdatableMixedView_UpdateIsEnabled(handle, 0);
-            Foundation.NSRunLoop.Current.RunUntil((Foundation.NSDate)Foundation.NSDate.Now.AddSeconds(0.1));
-
-            // Fire the onTap closure via test helper — should still work after state updates
-            BridgeTestHelpers.UpdatableMixedView_FireOnTap(handle);
-            Foundation.NSRunLoop.Current.RunUntil((Foundation.NSDate)Foundation.NSDate.Now.AddSeconds(0.5));
-            AssertTrue(MixedActionState.CallCount >= 1, "UpdatableMixedView onTap callback fired after state update");
-
-            BridgeNativeMethods.UpdatableMixedView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
+            finally
+            {
+                BridgeNativeMethods.UpdatableMixedView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
+                DrainBridgeUpdates();
+            }
         }
-        TestLogger.Info("UpdatableMixedView closure after state update: passed");
     }
 
     // --- Existing view Update functions (two-way state binding retrofit) ---

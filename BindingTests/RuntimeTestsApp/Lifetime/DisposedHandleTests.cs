@@ -22,30 +22,24 @@ public class DisposedHandleTests : TestBase
     {
         using var live = new DisposalProbe(1);
         var disposed = new DisposalProbe(1);
-        AssertTrue(live.Equals(disposed), "Control: equal live values compare equal through Swift");
+        AssertTrue(live.Equals(disposed), "Live Swift class: equal values compare equal through Swift");
         disposed.Dispose();
 
-        AssertFalse(live.Equals(disposed), "A disposed operand is not equal to a live value");
-        AssertFalse(disposed.Equals(live), "Equality with a disposed receiver is not equal either");
-        AssertFalse(((object)live).Equals(disposed), "Equals(object) agrees");
-        AssertTrue(disposed.Equals(disposed), "A disposed wrapper still equals itself");
-        AssertFalse(live == disposed, "== falls back to identity");
-        AssertTrue(live != disposed, "!= falls back to identity");
+        AssertFalse(live.Equals(disposed), "Disposed Swift class argument: unequal to a live value");
+        AssertFalse(disposed.Equals(live), "Disposed Swift class receiver: unequal to a live value");
+        AssertFalse(((object)live).Equals(disposed), "Disposed Swift class argument: Equals(object) agrees");
+        AssertTrue(disposed.Equals(disposed), "Disposed Swift class: a wrapper still equals itself");
+        AssertFalse(live == disposed, "Disposed Swift class: == falls back to identity");
+        AssertTrue(live != disposed, "Disposed Swift class: != falls back to identity");
         var sameWrapper = disposed;
-        AssertTrue(disposed == sameWrapper, "== on one disposed wrapper is identity");
-        AssertFalse(disposed != sameWrapper, "!= on one disposed wrapper is identity");
-    }
+        AssertTrue(disposed == sameWrapper, "Disposed Swift class: == recognizes the same wrapper");
+        AssertFalse(disposed != sameWrapper, "Disposed Swift class: != recognizes the same wrapper");
 
-    public void TestSwiftClassHashOfDisposedWrapperIsStable()
-    {
-        var disposed = new DisposalProbe(2);
-        disposed.Dispose();
-        int first = disposed.GetHashCode();
-        AssertEqual(first, disposed.GetHashCode(), "A disposed wrapper hashes the same each time");
-        using var live = new DisposalProbe(2);
+        int hash = disposed.GetHashCode();
+        AssertEqual(hash, disposed.GetHashCode(), "Disposed Swift class: stable hash");
         var set = new HashSet<DisposalProbe> { live, disposed };
-        AssertEqual(2, set.Count, "A disposed wrapper is its own HashSet entry");
-        AssertTrue(set.Contains(disposed), "A disposed wrapper is found again by identity");
+        AssertEqual(2, set.Count, "Disposed Swift class: independent HashSet entry");
+        AssertTrue(set.Contains(disposed), "Disposed Swift class: HashSet finds the wrapper by identity");
     }
 
     public void TestSwiftClassDisposedArgumentsAreRefused()

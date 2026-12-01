@@ -41,7 +41,7 @@ public class AppDelegateOptionKeysTests : TestBase
         AssertEqual(7, relay.ForwardedCount, "the Int32 sibling round-trips through the constructor");
     }
 
-    public void TestLaunchOptionsKeyedDictionaryReachesSwift()
+    public void TestManagedLaunchOptionsCanBeCountedAndLookedUpInSwift()
     {
         using var relay = new AppDelegateOptionRelay(0);
 
@@ -56,21 +56,8 @@ public class AppDelegateOptionKeysTests : TestBase
             0,
             relay.CountLaunchOptions(new Dictionary<Foundation.NSString, object>()),
             "an empty launch-options dictionary crosses as empty rather than as garbage");
-    }
 
-    /// <summary>
-    /// A count cannot tell whether Swift can use the dictionary: Swift hashes each key by its
-    /// string, so only a Swift lookup with a key of Swift's own making shows that the dictionary
-    /// C# built stored every key where Swift looks for it.
-    /// </summary>
-    public void TestSwiftLooksUpKeysOfADictionaryBuiltInCSharp()
-    {
-        var options = new Dictionary<Foundation.NSString, object>
-        {
-            { new Foundation.NSString(SourceApplicationKey), "com.example.caller" },
-            { new Foundation.NSString(UrlKey), "https://example.com" },
-        };
-
+        // Swift uses keys of its own making, so count alone cannot prove lookup succeeds.
         AssertEqual("com.example.caller", TestLibFunctions.LookUpLaunchOption(options, SourceApplicationKey),
             "Swift finds the source-application key C# stored");
         AssertEqual("https://example.com", TestLibFunctions.LookUpLaunchOption(options, UrlKey),
@@ -79,7 +66,7 @@ public class AppDelegateOptionKeysTests : TestBase
             "Swift misses a key C# never stored");
     }
 
-    public void TestOpenUrlOptionsKeyedDictionaryReachesSwift()
+    public void TestManagedOpenUrlOptionsReachSwift()
     {
         using var relay = new AppDelegateOptionRelay(0);
 
@@ -91,10 +78,7 @@ public class AppDelegateOptionKeysTests : TestBase
         };
 
         AssertEqual(3, relay.CountOpenURLOptions(options), "the second key type carries a mixed-value dictionary");
-    }
 
-    public void TestFreeFunctionKeyedByOptionKeyBinds()
-    {
         // Same shape outside a nominal type — a free function has no `self` word, so it is a
         // separate P/Invoke shape rather than a second instance of the method one.
         AssertEqual(
@@ -111,7 +95,7 @@ public class AppDelegateOptionKeysTests : TestBase
             "free function sees both entries");
     }
 
-    public void TestOptionKeyedDictionaryComesBackFromSwift()
+    public void TestReturnedLaunchOptionsAreReadableAndAcceptedBackBySwift()
     {
         using var relay = new AppDelegateOptionRelay(0);
 
@@ -130,15 +114,10 @@ public class AppDelegateOptionKeysTests : TestBase
 
         AssertEqual(SourceApplicationKey, key, "the returned key is the bridged NSString constant, readable as text");
         AssertEqual("com.example.origin", value as string, "the boxed Any value round-trips as the string Swift stored");
-    }
-
-    public void TestReturnedOptionsFeedBackIntoSwift()
-    {
-        using var relay = new AppDelegateOptionRelay(0);
 
         // A returned dictionary is IReadOnlyDictionary while the parameter slot is IDictionary,
         // so a consumer copies it — the same asymmetry pinned for [String: Any].
-        var round = new Dictionary<Foundation.NSString, object>(relay.MakeLaunchOptions("com.example.origin"));
+        var round = new Dictionary<Foundation.NSString, object>(produced);
 
         AssertEqual(1, relay.CountLaunchOptions(round), "a dictionary produced by Swift is accepted back by Swift");
     }

@@ -31,21 +31,17 @@ public class CoreMediaTimeTests : TestBase
 
     #region By-value parameters and returns
 
-    public void TestMakeCMTimeReturnsEveryField()
+    public void TestCMTimeByValueRoundTrips()
     {
         var time = TestLibFunctions.MakeCMTime(1234567890123L, 600, 1 | 2, 77);
         AssertTime(1234567890123L, 600, CMTime.Flags.Valid | CMTime.Flags.HasBeenRounded, 77, time, "MakeCMTime");
-    }
 
-    public void TestDescribeCMTimeSeesEveryField()
-    {
         AssertEqual("42/30000/1/9", TestLibFunctions.DescribeCMTime(Time(42, 30000, 9)), "DescribeCMTime");
-    }
 
-    public void TestEchoCMTimeRoundTrips()
-    {
         var echoed = TestLibFunctions.EchoCMTime(Time(-5, 44100, 3, CMTime.Flags.Valid | CMTime.Flags.Indefinite));
         AssertTime(-5, 44100, CMTime.Flags.Valid | CMTime.Flags.Indefinite, 3, echoed, "EchoCMTime");
+
+        AssertTime(150, 90000, CMTime.Flags.Valid, 4, TestLibFunctions.ShiftCMTime(Time(100, 90000, 4), 50), "ShiftCMTime");
     }
 
     public void TestCMTimeBetweenScalarsKeepsArgumentSlots()
@@ -55,20 +51,12 @@ public class CoreMediaTimeTests : TestBase
             "DescribeCMTimeBetween");
     }
 
-    public void TestShiftCMTimeKeepsTimescaleFlagsAndEpoch()
+    public void TestCMTimeRangeByValueRoundTrips()
     {
-        AssertTime(150, 90000, CMTime.Flags.Valid, 4, TestLibFunctions.ShiftCMTime(Time(100, 90000, 4), 50), "ShiftCMTime");
-    }
+        var made = TestLibFunctions.MakeCMTimeRange(Time(10, 600, 1), Time(20, 1200, 2));
+        AssertTime(10, 600, CMTime.Flags.Valid, 1, made.Start, "MakeCMTimeRange.Start");
+        AssertTime(20, 1200, CMTime.Flags.Valid, 2, made.Duration, "MakeCMTimeRange.Duration");
 
-    public void TestMakeCMTimeRangeReturnsBothTimes()
-    {
-        var range = TestLibFunctions.MakeCMTimeRange(Time(10, 600, 1), Time(20, 1200, 2));
-        AssertTime(10, 600, CMTime.Flags.Valid, 1, range.Start, "Range.Start");
-        AssertTime(20, 1200, CMTime.Flags.Valid, 2, range.Duration, "Range.Duration");
-    }
-
-    public void TestDescribeAndEchoCMTimeRange()
-    {
         var range = new CMTimeRange { Start = Time(3, 24, 5), Duration = Time(48, 24, 6) };
         AssertEqual("[3/24/1/5 + 48/24/1/6]", TestLibFunctions.DescribeCMTimeRange(range), "DescribeCMTimeRange");
         var echoed = TestLibFunctions.EchoCMTimeRange(range);
@@ -96,11 +84,19 @@ public class CoreMediaTimeTests : TestBase
 
     #region Stored properties
 
-    public void TestStructStoredCMTime()
+    public void TestTimedSampleFactoryAndConstructorRoundTrip()
     {
-        using var sample = TestLibFunctions.MakeTimedSample(987654321L, 48000, 12, 0.25);
-        AssertTime(987654321L, 48000, CMTime.Flags.Valid, 12, sample.Time, "TimedSample.Time");
-        AssertEqual(0.25, sample.Value, "TimedSample.Value");
+        {
+            using var sample = TestLibFunctions.MakeTimedSample(987654321L, 48000, 12, 0.25);
+            AssertTime(987654321L, 48000, CMTime.Flags.Valid, 12, sample.Time, "TimedSample.Time");
+            AssertEqual(0.25, sample.Value, "TimedSample.Value");
+        }
+
+        {
+            using var sample = new TimedSample(Time(7, 25, 8), 1.5);
+            AssertTime(7, 25, CMTime.Flags.Valid, 8, sample.Time, "TimedSample(init).Time");
+            AssertEqual(1.5, sample.Value, "TimedSample(init).Value");
+        }
     }
 
     public void TestStructStoredCMTimeRangeBesideString()
@@ -109,13 +105,6 @@ public class CoreMediaTimeTests : TestBase
         AssertTime(100, 600, CMTime.Flags.Valid, 1, span.Range.Start, "TimedSpan.Range.Start");
         AssertTime(250, 600, CMTime.Flags.Valid, 2, span.Range.Duration, "TimedSpan.Range.Duration");
         AssertEqual("chorus", span.Label, "TimedSpan.Label");
-    }
-
-    public void TestStructInitTakesCMTime()
-    {
-        using var sample = new TimedSample(Time(7, 25, 8), 1.5);
-        AssertTime(7, 25, CMTime.Flags.Valid, 8, sample.Time, "TimedSample(init).Time");
-        AssertEqual(1.5, sample.Value, "TimedSample(init).Value");
     }
 
     public void TestClassCMTimePropertiesGetAndSet()
@@ -145,45 +134,43 @@ public class CoreMediaTimeTests : TestBase
 
     #region Arrays and optionals
 
-    public void TestCMTimeArrayReturn()
+    public void TestCMTimeArrayParameterAndReturn()
     {
-        var times = TestLibFunctions.MakeCMTimes(4);
-        AssertEqual(4, times.Count, "MakeCMTimes count");
-        for (int i = 0; i < times.Count; i++)
-            AssertTime(i * 10 + 1, 600, CMTime.Flags.Valid, i, times[i], $"MakeCMTimes[{i}]");
-    }
+        var returned = TestLibFunctions.MakeCMTimes(4);
+        AssertEqual(4, returned.Count, "MakeCMTimes count");
+        for (int i = 0; i < returned.Count; i++)
+            AssertTime(i * 10 + 1, 600, CMTime.Flags.Valid, i, returned[i], $"MakeCMTimes[{i}]");
 
-    public void TestCMTimeArrayParameter()
-    {
         var times = new[] { Time(1, 600, 0), Time(2, 1200, 5), Time(3, 90000, 9) };
         AssertEqual("1/600/1/0,2/1200/1/5,3/90000/1/9", TestLibFunctions.DescribeCMTimes(times), "DescribeCMTimes");
     }
 
-    public void TestStoredCMTimeAndCMTimeRangeArrays()
+    public void TestTimeTrackFactoryAndConstructorRoundTrip()
     {
-        using var track = TestLibFunctions.MakeTimeTrack(3, 2);
-        AssertEqual(3, track.Beats.Count, "TimeTrack.Beats count");
-        for (int i = 0; i < track.Beats.Count; i++)
-            AssertTime(i * 100 + 7, 44100, CMTime.Flags.Valid, 0, track.Beats[i], $"TimeTrack.Beats[{i}]");
-        AssertEqual(2, track.Sections.Count, "TimeTrack.Sections count");
-        for (int i = 0; i < track.Sections.Count; i++)
         {
-            AssertTime(i * 1000, 48000, CMTime.Flags.Valid, 0, track.Sections[i].Start, $"TimeTrack.Sections[{i}].Start");
-            AssertTime(500 + i, 48000, CMTime.Flags.Valid, 0, track.Sections[i].Duration, $"TimeTrack.Sections[{i}].Duration");
+            using var track = TestLibFunctions.MakeTimeTrack(3, 2);
+            AssertEqual(3, track.Beats.Count, "TimeTrack.Beats count");
+            for (int i = 0; i < track.Beats.Count; i++)
+                AssertTime(i * 100 + 7, 44100, CMTime.Flags.Valid, 0, track.Beats[i], $"TimeTrack.Beats[{i}]");
+            AssertEqual(2, track.Sections.Count, "TimeTrack.Sections count");
+            for (int i = 0; i < track.Sections.Count; i++)
+            {
+                AssertTime(i * 1000, 48000, CMTime.Flags.Valid, 0, track.Sections[i].Start, $"TimeTrack.Sections[{i}].Start");
+                AssertTime(500 + i, 48000, CMTime.Flags.Valid, 0, track.Sections[i].Duration, $"TimeTrack.Sections[{i}].Duration");
+            }
         }
-    }
 
-    public void TestStructInitTakesCMTimeArrays()
-    {
-        using var track = new TimeTrack(
-            new[] { Time(5, 10, 1), Time(6, 10, 2) },
-            new[] { new CMTimeRange { Start = Time(7, 10, 3), Duration = Time(8, 10, 4) } });
-        AssertEqual(2, track.Beats.Count, "TimeTrack(init).Beats count");
-        AssertTime(5, 10, CMTime.Flags.Valid, 1, track.Beats[0], "TimeTrack(init).Beats[0]");
-        AssertTime(6, 10, CMTime.Flags.Valid, 2, track.Beats[1], "TimeTrack(init).Beats[1]");
-        AssertEqual(1, track.Sections.Count, "TimeTrack(init).Sections count");
-        AssertTime(7, 10, CMTime.Flags.Valid, 3, track.Sections[0].Start, "TimeTrack(init).Sections[0].Start");
-        AssertTime(8, 10, CMTime.Flags.Valid, 4, track.Sections[0].Duration, "TimeTrack(init).Sections[0].Duration");
+        {
+            using var track = new TimeTrack(
+                new[] { Time(5, 10, 1), Time(6, 10, 2) },
+                new[] { new CMTimeRange { Start = Time(7, 10, 3), Duration = Time(8, 10, 4) } });
+            AssertEqual(2, track.Beats.Count, "TimeTrack(init).Beats count");
+            AssertTime(5, 10, CMTime.Flags.Valid, 1, track.Beats[0], "TimeTrack(init).Beats[0]");
+            AssertTime(6, 10, CMTime.Flags.Valid, 2, track.Beats[1], "TimeTrack(init).Beats[1]");
+            AssertEqual(1, track.Sections.Count, "TimeTrack(init).Sections count");
+            AssertTime(7, 10, CMTime.Flags.Valid, 3, track.Sections[0].Start, "TimeTrack(init).Sections[0].Start");
+            AssertTime(8, 10, CMTime.Flags.Valid, 4, track.Sections[0].Duration, "TimeTrack(init).Sections[0].Duration");
+        }
     }
 
     public void TestFrozenStructWithCMTimeArrays()
@@ -203,16 +190,13 @@ public class CoreMediaTimeTests : TestBase
             "DescribeTaggedTimes(managed array)");
     }
 
-    public void TestOptionalCMTimeReturn()
+    public void TestOptionalCMTimeParameterAndReturn()
     {
         var present = TestLibFunctions.MaybeCMTime(true, 360);
         AssertTrue(present.HasValue, "MaybeCMTime(true) has a value");
         AssertTime(360, 90000, CMTime.Flags.Valid, 3, present!.Value, "MaybeCMTime(true)");
         AssertTrue(!TestLibFunctions.MaybeCMTime(false, 360).HasValue, "MaybeCMTime(false) is null");
-    }
 
-    public void TestOptionalCMTimeParameter()
-    {
         AssertEqual("8/16/1/32", TestLibFunctions.DescribeOptionalCMTime(Time(8, 16, 32)), "DescribeOptionalCMTime(value)");
         AssertEqual("nil", TestLibFunctions.DescribeOptionalCMTime(null), "DescribeOptionalCMTime(null)");
     }

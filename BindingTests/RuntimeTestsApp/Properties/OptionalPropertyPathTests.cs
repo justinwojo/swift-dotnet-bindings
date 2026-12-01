@@ -24,204 +24,108 @@ public class OptionalPropertyPathTests : TestBase
 
     #region CacheConfig — Non-decomposed Optional<Double> (GetCdeclParamMapping path)
 
-    public void TestCacheConfigConstruction()
+    public void TestCacheConfigOptionalTtlLifecycle()
     {
-        var config = new CacheConfig(ttl: 60.0, maxSize: 100);
-        AssertNotNull(config, "CacheConfig constructed");
-        AssertEqual(100, config.MaxSize, "maxSize");
-        TestLogger.Info("CacheConfig construction passed");
-    }
+        var present = new CacheConfig(ttl: 60.0, maxSize: 100);
+        AssertEqual(100, present.MaxSize, "CacheConfig some constructor: MaxSize");
+        AssertEqual((double?)60.0, present.Ttl, "CacheConfig some constructor: Ttl");
+        present.Ttl = null;
+        AssertFalse(present.Ttl.HasValue, "CacheConfig clear from some: Ttl");
 
-    public void TestCacheConfigTtlGetterWithValue()
-    {
-        var config = new CacheConfig(ttl: 60.0, maxSize: 100);
-        var ttl = config.Ttl;
-        AssertTrue(ttl.HasValue, "Ttl has value");
-        AssertApproxEqual(60.0, ttl!.Value, message: "Ttl value");
-        TestLogger.Info($"CacheConfig.Ttl = {ttl}");
-    }
-
-    public void TestCacheConfigTtlGetterNil()
-    {
-        var config = new CacheConfig(ttl: null, maxSize: 100);
-        var ttl = config.Ttl;
-        AssertFalse(ttl.HasValue, "Ttl should be null");
-        TestLogger.Info("CacheConfig.Ttl = null passed");
-    }
-
-    public void TestCacheConfigTtlSetter()
-    {
-        var config = new CacheConfig(ttl: null, maxSize: 100);
-        config.Ttl = 120.0;
-        var ttl = config.Ttl;
-        AssertTrue(ttl.HasValue, "Ttl has value after set");
-        AssertApproxEqual(120.0, ttl!.Value, message: "Ttl value after set");
-        TestLogger.Info("CacheConfig.Ttl setter passed");
-    }
-
-    public void TestCacheConfigTtlSetterToNil()
-    {
-        var config = new CacheConfig(ttl: 60.0, maxSize: 100);
-        config.Ttl = null;
-        var ttl = config.Ttl;
-        AssertFalse(ttl.HasValue, "Ttl should be null after clear");
-        TestLogger.Info("CacheConfig.Ttl set-to-nil passed");
-    }
-
-    public void TestCacheConfigEffectiveTtl()
-    {
-        var config = new CacheConfig(ttl: null, maxSize: 100);
-        var effective = config.GetEffectiveTtl();
-        AssertApproxEqual(300.0, effective, message: "Default effective TTL");
-        TestLogger.Info($"CacheConfig.GetEffectiveTtl() = {effective}");
+        var absent = new CacheConfig(ttl: null, maxSize: 100);
+        AssertFalse(absent.Ttl.HasValue, "CacheConfig nil constructor: Ttl");
+        AssertApproxEqual(300.0, absent.GetEffectiveTtl(), message: "CacheConfig nil constructor: Swift default");
+        absent.Ttl = 120.0;
+        AssertEqual((double?)120.0, absent.Ttl, "CacheConfig some setter: Ttl");
+        AssertApproxEqual(120.0, absent.GetEffectiveTtl(), message: "CacheConfig some setter: Swift reads assigned TTL");
     }
 
     #endregion
 
     #region ShapeHolder — Decomposed Optional<ComplexEnum> (IsDecomposedOptionalType path)
 
-    public void TestShapeHolderGetterWithValue()
+    public void TestShapeHolderOptionalEnumLifecycle()
     {
-        var circle = Shape.Circle(radius: 5.0);
-        var holder = new ShapeHolder(shape: circle);
-        var shape = holder.CurrentShape;
-        AssertNotNull(shape, "CurrentShape not null");
-        TestLogger.Info("ShapeHolder getter with value passed");
-    }
+        using var circle = Shape.Circle(radius: 5.0);
+        var present = new ShapeHolder(shape: circle);
+        using var initialShape = present.CurrentShape;
+        AssertNotNull(initialShape, "ShapeHolder some constructor: CurrentShape");
+        AssertTrue(present.GetDescribeShape().Contains("Circle"), "ShapeHolder some constructor: Swift sees Circle");
 
-    public void TestShapeHolderGetterNil()
-    {
-        var holder = new ShapeHolder(shape: null);
-        var shape = holder.CurrentShape;
-        AssertNull(shape, "CurrentShape should be null");
-        TestLogger.Info("ShapeHolder getter nil passed");
-    }
-
-    public void TestShapeHolderSetter()
-    {
-        var holder = new ShapeHolder(shape: null);
-        var rect = Shape.Rectangle(width: 3.0, height: 4.0);
-        holder.CurrentShape = rect;
-        var shape = holder.CurrentShape;
-        AssertNotNull(shape, "CurrentShape not null after set");
-        TestLogger.Info("ShapeHolder setter passed");
-    }
-
-    public void TestShapeHolderDescribeShape()
-    {
-        var circle = Shape.Circle(radius: 5.0);
-        var holder = new ShapeHolder(shape: circle);
-        var desc = holder.GetDescribeShape();
-        AssertTrue(desc.Contains("Circle"), "Description mentions Circle");
-        TestLogger.Info($"ShapeHolder.GetDescribeShape() = {desc}");
+        var absent = new ShapeHolder(shape: null);
+        AssertNull(absent.CurrentShape, "ShapeHolder nil constructor: CurrentShape");
+        using var rect = Shape.Rectangle(width: 3.0, height: 4.0);
+        absent.CurrentShape = rect;
+        using var assignedShape = absent.CurrentShape;
+        AssertNotNull(assignedShape, "ShapeHolder some setter: CurrentShape");
+        AssertTrue(absent.GetDescribeShape().Contains("Rectangle"), "ShapeHolder some setter: Swift sees Rectangle");
     }
 
     #endregion
 
     #region NodeWithParent — Optional<Class> Property
 
-    public void TestNodeWithParentConstruction()
+    public void TestNodeOptionalClassParentLifecycle()
     {
-        var node = new NodeWithParent(label: "child", parent: null);
-        AssertNotNull(node, "NodeWithParent constructed");
-        TestLogger.Info("NodeWithParent construction passed");
-    }
+        using var animal = new Animal(name: "Rex", sound: "Woof");
+        var withParent = new NodeWithParent(label: "child", parent: animal);
+        AssertEqual("Rex", withParent.GetParentName(), "Node some constructor: Swift parent name");
+        using (var parent = withParent.Parent)
+            AssertNotNull(parent, "Node some constructor: Parent");
+        withParent.Parent = null;
+        AssertNull(withParent.Parent, "Node nil setter: Parent");
 
-    public void TestNodeWithParentGetterNil()
-    {
-        var node = new NodeWithParent(label: "orphan", parent: null);
-        var name = node.GetParentName();
-        AssertEqual("none", name, "ParentName when no parent");
-        TestLogger.Info("NodeWithParent null parent passed");
-    }
-
-    public void TestNodeWithParentGetterWithValue()
-    {
-        var animal = new Animal(name: "Rex", sound: "Woof");
-        var node = new NodeWithParent(label: "child", parent: animal);
-        var name = node.GetParentName();
-        AssertEqual("Rex", name, "ParentName with parent");
-        TestLogger.Info("NodeWithParent with parent passed");
-    }
-
-    public void TestNodeWithParentSetThenGet()
-    {
-        // Roundtrip: construct with null, set parent, get parent back and verify
-        // inner object properties aren't corrupted. Exercises the Optional<Class>
-        // property getter return path (NewSome/NewNone vs VWT InitializeWithCopy).
-        var node = new NodeWithParent(label: "child", parent: null);
-        var parent = node.Parent;
-        AssertTrue(parent == null, "Parent initially null");
-
-        var animal = new Animal(name: "Rex", sound: "Woof");
-        node.Parent = animal;
-
-        var readBack = node.Parent;
-        AssertNotNull(readBack, "Parent not null after set");
-        AssertEqual("Rex", readBack!.Name, "Parent.Name preserved after roundtrip");
-        AssertEqual("Woof", readBack!.Sound, "Parent.Sound preserved after roundtrip");
-        TestLogger.Info($"NodeWithParent roundtrip: Name={readBack.Name}, Sound={readBack.Sound}");
-    }
-
-    public void TestNodeWithParentSetToNull()
-    {
-        // Set parent, then set back to null, verify getter returns null.
-        var animal = new Animal(name: "Rex", sound: "Woof");
-        var node = new NodeWithParent(label: "child", parent: animal);
-        AssertNotNull(node.Parent, "Parent set via constructor");
-
-        node.Parent = null;
-        var readBack = node.Parent;
-        AssertTrue(readBack == null, "Parent null after setting to null");
-        TestLogger.Info("NodeWithParent set-to-null passed");
+        var withoutParent = new NodeWithParent(label: "orphan", parent: null);
+        AssertEqual("none", withoutParent.GetParentName(), "Node nil constructor: Swift parent name");
+        AssertNull(withoutParent.Parent, "Node nil constructor: Parent");
+        withoutParent.Parent = animal;
+        using var readBack = withoutParent.Parent;
+        AssertNotNull(readBack, "Node some setter: Parent");
+        AssertEqual("Rex", readBack!.Name, "Node some setter: Name survives round trip");
+        AssertEqual("Woof", readBack.Sound, "Node some setter: Sound survives round trip");
     }
 
     #endregion
 
     #region TaggedCounter — Optional<Int32> on Frozen Struct (tag-byte fixup)
 
-    public void TestTaggedCounterGetterWithValue()
+    public void TestTaggedCounterSomeAndNil()
     {
-        var counter = new TaggedCounter(count: 42, name: "hits");
-        var count = counter.Count;
-        AssertTrue(count.HasValue, "Count has value");
-        AssertEqual(42, count!.Value, "Count value");
-        TestLogger.Info($"TaggedCounter.Count = {count}");
-    }
+        // TaggedCounterGetterWithValue
+        {
+            var counter = new TaggedCounter(count: 42, name: "hits");
+            var count = counter.Count;
+            AssertTrue(count.HasValue, "TaggedCounter some: Count has a value");
+            AssertEqual(42, count!.Value, "TaggedCounter some: Count value");
+        }
 
-    public void TestTaggedCounterGetterNil()
-    {
-        var counter = new TaggedCounter(count: null, name: "empty");
-        var count = counter.Count;
-        AssertFalse(count.HasValue, "Count should be null");
-        TestLogger.Info("TaggedCounter.Count = null passed");
+        // TaggedCounterGetterNil
+        {
+            var counter = new TaggedCounter(count: null, name: "empty");
+            var count = counter.Count;
+            AssertFalse(count.HasValue, "TaggedCounter nil: Count is null");
+        }
     }
 
     #endregion
 
     #region GlobalSettings — Static Optional Property
 
-    public void TestGlobalSettingsStaticOptionalProperty()
+    public void TestStaticOptionalTimeoutLifecycle()
     {
-        // Set static property
-        GlobalSettings.DefaultTimeout = 60.0;
-        var timeout = GlobalSettings.DefaultTimeout;
-        AssertTrue(timeout.HasValue, "DefaultTimeout has value");
-        AssertApproxEqual(60.0, timeout!.Value, message: "DefaultTimeout value");
-
-        // Clear it
-        GlobalSettings.DefaultTimeout = null;
-        timeout = GlobalSettings.DefaultTimeout;
-        AssertFalse(timeout.HasValue, "DefaultTimeout cleared");
-
-        TestLogger.Info("GlobalSettings static Optional property passed");
-    }
-
-    public void TestGlobalSettingsEffectiveTimeout()
-    {
-        var effective = GlobalSettings.GetEffectiveTimeout();
-        AssertApproxEqual(30.0, effective, message: "Default effective timeout");
-        TestLogger.Info($"GlobalSettings.GetEffectiveTimeout() = {effective}");
+        var original = GlobalSettings.DefaultTimeout;
+        try
+        {
+            GlobalSettings.DefaultTimeout = 60.0;
+            AssertEqual((double?)60.0, GlobalSettings.DefaultTimeout, "GlobalSettings some setter: DefaultTimeout");
+            GlobalSettings.DefaultTimeout = null;
+            AssertFalse(GlobalSettings.DefaultTimeout.HasValue, "GlobalSettings clear: DefaultTimeout");
+            AssertApproxEqual(30.0, GlobalSettings.GetEffectiveTimeout(), message: "GlobalSettings clear: Swift default");
+        }
+        finally
+        {
+            GlobalSettings.DefaultTimeout = original;
+        }
     }
 
     #endregion

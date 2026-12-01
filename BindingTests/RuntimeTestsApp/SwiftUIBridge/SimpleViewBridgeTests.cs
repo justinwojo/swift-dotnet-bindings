@@ -182,60 +182,55 @@ public class BridgeSimpleViewTests : TestBase
         TestLogger.Info("MixedParamView: create/read/callback/free cycle passed");
     }
 
-    public void TestOptionalEnumWithValue()
+    public void TestOptionalEnumWithValueAndNil()
     {
-        var handle = BridgeNativeMethods.OptionalEnumView_Create(1, 2); // hasValue=1, value=2 (error)
-        AssertTrue(handle != IntPtr.Zero, "OptionalEnumView handle != 0");
-
-        var hasValue = BridgeTestHelpers.OptionalEnumView_HasValue(handle);
-        AssertEqual(1, hasValue, "OptionalEnumView has value");
-
-        var style = BridgeTestHelpers.OptionalEnumView_GetStyle(handle);
-        AssertEqual(2, style, "OptionalEnumView style round-trip");
-
-        BridgeNativeMethods.OptionalEnumView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        TestLogger.Info("OptionalEnumView (with value): passed");
+        foreach (var (label, hasValue, style) in new[] { ("some", 1, 2), ("nil", 0, 0) })
+        {
+            var handle = BridgeNativeMethods.OptionalEnumView_Create(hasValue, style);
+            AssertTrue(handle != IntPtr.Zero, $"OptionalEnumView {label}: created session");
+            try
+            {
+                AssertEqual(hasValue, BridgeTestHelpers.OptionalEnumView_HasValue(handle), $"OptionalEnumView {label}: presence");
+                if (hasValue != 0)
+                    AssertEqual(style, BridgeTestHelpers.OptionalEnumView_GetStyle(handle), $"OptionalEnumView {label}: style round-trip");
+            }
+            finally
+            {
+                BridgeNativeMethods.OptionalEnumView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
+            }
+        }
     }
 
-    public void TestOptionalEnumNil()
+    public void TestOptionalClassWithValueAndNil()
     {
-        var handle = BridgeNativeMethods.OptionalEnumView_Create(0, 0); // hasValue=0
-        AssertTrue(handle != IntPtr.Zero, "OptionalEnumView nil handle != 0");
+        var model = BridgeTestHelpers.CreateSimpleModel(77);
+        AssertTrue(model != IntPtr.Zero, "OptionalClassView some: created native model");
+        try
+        {
+            CheckSession(model, "some", 1);
+        }
+        finally
+        {
+            BridgeTestHelpers.FreeSimpleModel(model);
+        }
+        CheckSession(IntPtr.Zero, "nil", 0);
 
-        var hasValue = BridgeTestHelpers.OptionalEnumView_HasValue(handle);
-        AssertEqual(0, hasValue, "OptionalEnumView nil has no value");
-
-        BridgeNativeMethods.OptionalEnumView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        TestLogger.Info("OptionalEnumView (nil): passed");
-    }
-
-    public void TestOptionalClassWithValue()
-    {
-        var modelPtr = BridgeTestHelpers.CreateSimpleModel(77);
-        var handle = BridgeNativeMethods.OptionalClassView_Create(modelPtr);
-        AssertTrue(handle != IntPtr.Zero, "OptionalClassView handle != 0");
-
-        var hasValue = BridgeTestHelpers.OptionalClassView_HasValue(handle);
-        AssertEqual(1, hasValue, "OptionalClassView has value");
-
-        var modelValue = BridgeTestHelpers.OptionalClassView_GetModelValue(handle);
-        AssertEqual(77, modelValue, "OptionalClassView model value round-trip");
-
-        BridgeNativeMethods.OptionalClassView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        BridgeTestHelpers.FreeSimpleModel(modelPtr);
-        TestLogger.Info("OptionalClassView (with value): passed");
-    }
-
-    public void TestOptionalClassNil()
-    {
-        var handle = BridgeNativeMethods.OptionalClassView_Create(IntPtr.Zero);
-        AssertTrue(handle != IntPtr.Zero, "OptionalClassView nil handle != 0");
-
-        var hasValue = BridgeTestHelpers.OptionalClassView_HasValue(handle);
-        AssertEqual(0, hasValue, "OptionalClassView nil has no value");
-
-        BridgeNativeMethods.OptionalClassView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        TestLogger.Info("OptionalClassView (nil): passed");
+        void CheckSession(IntPtr modelPtr, string label, int expectedPresence)
+        {
+            var handle = BridgeNativeMethods.OptionalClassView_Create(modelPtr);
+            AssertTrue(handle != IntPtr.Zero, $"OptionalClassView {label}: created session");
+            try
+            {
+                AssertEqual(expectedPresence, BridgeTestHelpers.OptionalClassView_HasValue(handle),
+                    $"OptionalClassView {label}: presence");
+                if (expectedPresence != 0)
+                    AssertEqual(77, BridgeTestHelpers.OptionalClassView_GetModelValue(handle), $"OptionalClassView {label}: model value");
+            }
+            finally
+            {
+                BridgeNativeMethods.OptionalClassView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
+            }
+        }
     }
 
     public void TestClassParamLifetime()
@@ -544,112 +539,91 @@ public class BridgeSimpleViewTests : TestBase
     public unsafe void TestClassClosureView()
     {
         ClassClosureState.Reset();
+        BridgeTestHelpers.ResetSimpleModelDeinitCount();
 
         delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void> callbackPtr = &ClassClosureState.OnModelCallback;
         var handle = BridgeNativeMethods.ClassClosureView_Create((IntPtr)callbackPtr, IntPtr.Zero);
         AssertTrue(handle != IntPtr.Zero, "ClassClosureView handle != 0");
 
-        // Create a model and invoke the closure
-        var modelPtr = BridgeTestHelpers.CreateSimpleModel(55);
-        var result = BridgeTestHelpers.ClassClosureView_InvokeClosure(handle, modelPtr);
-        AssertEqual(1, result, "ClassClosureView invoke success");
-        AssertEqual(1, ClassClosureState.CallCount, "ClassClosureView callback fired");
-        AssertTrue(ClassClosureState.LastModelPtr != IntPtr.Zero, "ClassClosureView received model pointer");
-
-        BridgeNativeMethods.ClassClosureView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        BridgeTestHelpers.FreeSimpleModel(modelPtr);
-        TestLogger.Info("ClassClosureView: create/invoke/free cycle passed");
-    }
-
-    public unsafe void TestOptionalStringWithValue()
-    {
-        var titleBytes = Encoding.UTF8.GetBytes("test title");
-        fixed (byte* titlePtr = titleBytes)
+        IntPtr modelPtr = IntPtr.Zero;
+        int deinitsBeforeCallbackRelease = 0;
+        try
         {
-            var handle = BridgeNativeMethods.OptionalStringView_Create((IntPtr)titlePtr, titleBytes.Length);
-            AssertTrue(handle != IntPtr.Zero, "OptionalStringView handle != 0");
-
-            var hasValue = BridgeTestHelpers.OptionalStringView_HasValue(handle);
-            AssertEqual(1, hasValue, "OptionalStringView has value");
-
-            var titleLen = BridgeTestHelpers.OptionalStringView_GetTitleLength(handle);
-            AssertEqual(10, titleLen, "OptionalStringView title length");
-
-            BridgeNativeMethods.OptionalStringView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
+            modelPtr = BridgeTestHelpers.CreateSimpleModel(55);
+            var result = BridgeTestHelpers.ClassClosureView_InvokeClosure(handle, modelPtr);
+            AssertEqual(1, result, "ClassClosureView: Swift invocation completed");
+            AssertEqual(1, ClassClosureState.CallCount, "ClassClosureView: callback fired once");
+            AssertEqual(modelPtr, ClassClosureState.LastModelPtr, "ClassClosureView: callback received the original model");
         }
-        TestLogger.Info("OptionalStringView (with value): passed");
-    }
-
-    public void TestOptionalStringNil()
-    {
-        var handle = BridgeNativeMethods.OptionalStringView_Create(IntPtr.Zero, 0);
-        AssertTrue(handle != IntPtr.Zero, "OptionalStringView nil handle != 0");
-
-        var hasValue = BridgeTestHelpers.OptionalStringView_HasValue(handle);
-        AssertEqual(0, hasValue, "OptionalStringView nil has no value");
-
-        BridgeNativeMethods.OptionalStringView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        TestLogger.Info("OptionalStringView (nil): passed");
-    }
-
-    public void TestOptionalStringEmpty()
-    {
-        // Pass non-null pointer with length 0 → empty string (not nil)
-        var emptyBytes = new byte[1]; // dummy byte to get non-null pointer
-        unsafe
+        finally
         {
-            fixed (byte* emptyPtr = emptyBytes)
+            if (modelPtr != IntPtr.Zero)
+                BridgeTestHelpers.FreeSimpleModel(modelPtr);
+            deinitsBeforeCallbackRelease = BridgeTestHelpers.GetSimpleModelDeinitCount();
+            if (ClassClosureState.LastModelPtr != IntPtr.Zero && deinitsBeforeCallbackRelease == 0)
+                BridgeTestHelpers.FreeSimpleModel(ClassClosureState.LastModelPtr);
+            BridgeNativeMethods.ClassClosureView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
+        }
+        AssertEqual(0, deinitsBeforeCallbackRelease, "ClassClosureView: callback owns the model after the original owner releases it");
+        AssertEqual(1, BridgeTestHelpers.GetSimpleModelDeinitCount(),
+            "ClassClosureView: releasing the callback retain deinitializes the model once");
+    }
+
+    public unsafe void TestOptionalStringWithValueNilAndEmpty()
+    {
+        foreach (var (label, bytes, length, expectedPresence) in new[]
+        {
+            ("filled", Encoding.UTF8.GetBytes("test title"), 10, 1),
+            ("nil", Array.Empty<byte>(), 0, 0),
+            ("empty", new byte[1], 0, 1), // Non-null pointer with zero length encodes an empty string.
+        })
+        {
+            fixed (byte* ptr = bytes)
             {
-                var handle = BridgeNativeMethods.OptionalStringView_Create((IntPtr)emptyPtr, 0);
-                AssertTrue(handle != IntPtr.Zero, "OptionalStringView empty handle != 0");
-
-                var hasValue = BridgeTestHelpers.OptionalStringView_HasValue(handle);
-                AssertEqual(1, hasValue, "OptionalStringView empty has value");
-
-                var titleLen = BridgeTestHelpers.OptionalStringView_GetTitleLength(handle);
-                AssertEqual(0, titleLen, "OptionalStringView empty title length");
-
-                BridgeNativeMethods.OptionalStringView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
+                var handle = BridgeNativeMethods.OptionalStringView_Create((IntPtr)ptr, length);
+                AssertTrue(handle != IntPtr.Zero, $"OptionalStringView {label}: created session");
+                try
+                {
+                    AssertEqual(expectedPresence, BridgeTestHelpers.OptionalStringView_HasValue(handle),
+                        $"OptionalStringView {label}: presence");
+                    if (expectedPresence != 0)
+                        AssertEqual(length, BridgeTestHelpers.OptionalStringView_GetTitleLength(handle),
+                            $"OptionalStringView {label}: title length");
+                }
+                finally
+                {
+                    BridgeNativeMethods.OptionalStringView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
+                }
             }
         }
-        TestLogger.Info("OptionalStringView (empty): passed");
     }
 
-    public unsafe void TestOptionalClosureWithCallback()
+    public unsafe void TestOptionalClosureWithCallbackAndNil()
     {
-        OptionalClosureState.Reset();
-
-        delegate* unmanaged[Cdecl]<int, IntPtr, void> callbackPtr = &OptionalClosureState.OnCallback;
-        var handle = BridgeNativeMethods.OptionalClosureView_Create((IntPtr)callbackPtr, IntPtr.Zero);
-        AssertTrue(handle != IntPtr.Zero, "OptionalClosureView handle != 0");
-
-        var result = BridgeTestHelpers.OptionalClosureView_InvokeClosure(handle, 99);
-        AssertEqual(1, result, "OptionalClosureView callback exists");
-        AssertEqual(1, OptionalClosureState.CallCount, "OptionalClosureView callback fired");
-        AssertEqual(99, OptionalClosureState.LastValue, "OptionalClosureView arg round-trip");
-
-        BridgeNativeMethods.OptionalClosureView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        TestLogger.Info("OptionalClosureView (with callback): passed");
-    }
-
-    public void TestOptionalClosureNil()
-    {
-        // When callback function pointer is nil, the bridge still creates a non-nil wrapper closure
-        // (optional chaining makes cb_callback?(...) a no-op). The View's callback is non-nil
-        // but calling it does nothing. This is by design — closures are already nullable in the ABI.
-        OptionalClosureState.Reset();
-
-        var handle = BridgeNativeMethods.OptionalClosureView_Create(IntPtr.Zero, IntPtr.Zero);
-        AssertTrue(handle != IntPtr.Zero, "OptionalClosureView nil handle != 0");
-
-        // The closure exists but invoking it is a no-op (cb_callback is nil)
-        var result = BridgeTestHelpers.OptionalClosureView_InvokeClosure(handle, 42);
-        AssertEqual(1, result, "OptionalClosureView wrapper closure exists");
-        // The inner C callback was never called (it was nil)
-        AssertEqual(0, OptionalClosureState.CallCount, "OptionalClosureView nil cb not invoked");
-
-        BridgeNativeMethods.OptionalClosureView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        TestLogger.Info("OptionalClosureView (nil): passed");
+        delegate* unmanaged[Cdecl]<int, IntPtr, void> callback = &OptionalClosureState.OnCallback;
+        foreach (var (label, callbackPtr, argument, expectedCalls) in new[]
+        {
+            ("callback", (IntPtr)callback, 99, 1),
+            ("nil", IntPtr.Zero, 42, 0),
+        })
+        {
+            OptionalClosureState.Reset();
+            var handle = BridgeNativeMethods.OptionalClosureView_Create(callbackPtr, IntPtr.Zero);
+            AssertTrue(handle != IntPtr.Zero, $"OptionalClosureView {label}: created session");
+            try
+            {
+                // The Swift wrapper closure is present in both cases. A nil C callback makes it a no-op.
+                AssertEqual(1, BridgeTestHelpers.OptionalClosureView_InvokeClosure(handle, argument),
+                    $"OptionalClosureView {label}: wrapper closure exists");
+                AssertEqual(expectedCalls, OptionalClosureState.CallCount, $"OptionalClosureView {label}: C callback count");
+                if (expectedCalls != 0)
+                    AssertEqual(argument, OptionalClosureState.LastValue, $"OptionalClosureView {label}: callback argument");
+            }
+            finally
+            {
+                BridgeNativeMethods.OptionalClosureView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
+            }
+        }
     }
 
     public unsafe void TestMixedStringView()

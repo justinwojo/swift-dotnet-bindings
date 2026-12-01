@@ -22,31 +22,22 @@ public class OptionalClosedRangeProviderTests : TestBase
 
     public void TestProviderRangeSpanSome()
     {
-        // C# proxy vends Some(2.0...7.5); Swift reads upper-lower = 5.5. Exercises the receiver
-        // getter packing the wrapper value into SwiftOptional<SwiftClosedRange<float>> and Swift
-        // unpacking both endpoints.
-        using var range = new SwiftClosedRange<float>(2.0f, 7.5f);
-        var provider = new TestRangeProvider(range);
-        var span = TestLibFunctions.ReadProviderRangeSpan(provider);
-        AssertEqual(5.5f, span, "Swift reads upper-lower of C# proxy's Some(ClosedRange<float>) getter");
+        using (var range = new SwiftClosedRange<float>(2.0f, 7.5f))
+        {
+            var provider = new TestRangeProvider(range);
+            AssertEqual(5.5f, TestLibFunctions.ReadProviderRangeSpan(provider),
+                "Some(2...7.5): Swift subtracts the two ClosedRange endpoints");
+        }
+
+        var none = new TestRangeProvider(null);
+        AssertEqual(-1f, TestLibFunctions.ReadProviderRangeSpan(none), "None: Swift returns the nil range sentinel");
+        AssertTrue(TestLibFunctions.ProviderRangeIsNil(none), "None: the proxy packs a nil optional");
+
+        using var zero = new SwiftClosedRange<float>(0.0f, 0.0f);
+        var someZero = new TestRangeProvider(zero);
+        AssertFalse(TestLibFunctions.ProviderRangeIsNil(someZero), "Some(0...0): a zero payload still has the Some tag");
     }
 
-    public void TestProviderRangeNone()
-    {
-        var provider = new TestRangeProvider(null);
-        var span = TestLibFunctions.ReadProviderRangeSpan(provider);
-        AssertEqual(-1f, span, "Swift gets nil sentinel from C# proxy's null getter");
-        AssertTrue(TestLibFunctions.ProviderRangeIsNil(provider), "C# proxy null getter packs as None");
-    }
-
-    public void TestProviderRangeSomeZeroIsNotNil()
-    {
-        // Some(0...0): payload bytes all zero, but the getter must still pack a Some tag — the None
-        // tag is never inferred from a zeroed payload.
-        using var range = new SwiftClosedRange<float>(0.0f, 0.0f);
-        var provider = new TestRangeProvider(range);
-        AssertTrue(!TestLibFunctions.ProviderRangeIsNil(provider), "C# proxy Some(0...0) getter is non-nil despite zero payload");
-    }
 }
 
 /// <summary>

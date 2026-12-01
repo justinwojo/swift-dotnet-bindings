@@ -5,7 +5,6 @@
 using System;
 using System.Runtime.Versioning;
 using RuntimeTestsApp.Infrastructure;
-using ProximityReader;
 
 namespace RuntimeTestsApp.SmokeTests;
 
@@ -28,43 +27,15 @@ public class ProximityReaderSmokeTests : TestBase
 {
     public ProximityReaderSmokeTests(TestResults results) : base(results) { }
 
-    /// <summary>
-    /// Verifies that the <c>PaymentCardReadResult</c> type loads successfully from
-    /// the generated ProximityReader binding — proves the end-to-end pipeline is
-    /// alive for ProximityReader.
-    /// </summary>
     [SupportedOSPlatform("ios17.4")]
-    public void TestPaymentCardReadResultTypeLoads()
+    public void TestRepresentativeTypesLoad()
     {
         try
         {
-            var type = typeof(ProximityReader.PaymentCardReadResult);
-            TestLogger.Info($"typeof(ProximityReader.PaymentCardReadResult) = {type.FullName}");
-            AssertTrue(type is not null,
-                "ProximityReader.PaymentCardReadResult type must be loadable from the generated binding.");
-            AssertTrue(type.FullName!.Contains("PaymentCardReadResult"),
-                "ProximityReader.PaymentCardReadResult full name must contain 'PaymentCardReadResult'.");
-        }
-        catch (Exception ex)
-        {
-            LogExceptionChain(ex);
-            throw;
-        }
-    }
-
-    /// <summary>
-    /// Verifies that the <c>PaymentCardTransactionRequest</c> type loads successfully,
-    /// exercising a second core ProximityReader type.
-    /// </summary>
-    [SupportedOSPlatform("ios17.4")]
-    public void TestPaymentCardTransactionRequestTypeLoads()
-    {
-        try
-        {
-            var type = typeof(ProximityReader.PaymentCardTransactionRequest);
-            TestLogger.Info($"typeof(ProximityReader.PaymentCardTransactionRequest) = {type.FullName}");
-            AssertTrue(type is not null,
-                "ProximityReader.PaymentCardTransactionRequest type must be loadable from the generated binding.");
+            AssertEqual("ProximityReader.PaymentCardReadResult", typeof(ProximityReader.PaymentCardReadResult).FullName,
+                "ProximityReader.PaymentCardReadResult resolves from the generated binding");
+            AssertEqual("ProximityReader.PaymentCardTransactionRequest", typeof(ProximityReader.PaymentCardTransactionRequest).FullName,
+                "ProximityReader.PaymentCardTransactionRequest resolves from the generated binding");
         }
         catch (Exception ex)
         {

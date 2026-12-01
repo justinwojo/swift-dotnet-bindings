@@ -32,51 +32,52 @@ public class DisposeScopeTests : TestBase
 
     #region Basic Scope Disposal
 
-    public void TestScopeDisposesAnimalOnExit()
+    public void TestScopesDisposeSingleAndMultipleObjects()
     {
-        Animal animal;
-
-        using (new SwiftDisposeScope())
+        // ScopeDisposesAnimalOnExit
         {
-            animal = TestLibFunctions.CreateAnimal("Scoped", "Meow");
-            var name = animal.Name.ToString();
-            AssertEqual("Scoped", name, "Animal accessible inside scope");
+            Animal animal;
+
+            using (new SwiftDisposeScope())
+            {
+                animal = TestLibFunctions.CreateAnimal("Scoped", "Meow");
+                var name = animal.Name.ToString();
+                AssertEqual("Scoped", name, "Single-object scope: animal accessible inside scope");
+            }
+
+            // After scope exit, the animal should be disposed
+            AssertThrows<ObjectDisposedException>(() =>
+            {
+                _ = animal.Name;
+            }, "Single-object scope: animal disposed after exit");
+
         }
 
-        // After scope exit, the animal should be disposed
-        AssertThrows<ObjectDisposedException>(() =>
+        // ScopeDisposesMultipleObjects
         {
-            _ = animal.Name;
-        }, "Animal should be disposed after scope exit");
+            Animal animal;
+            UniqueResource resource;
 
-        TestLogger.Info("Scope correctly disposed Animal on exit");
-    }
+            using (new SwiftDisposeScope())
+            {
+                animal = TestLibFunctions.CreateAnimal("Multi1", "Woof");
+                resource = TestLibFunctions.CreateUniqueResource(42);
 
-    public void TestScopeDisposesMultipleObjects()
-    {
-        Animal animal;
-        UniqueResource resource;
+                AssertEqual("Multi1", animal.Name.ToString(), "Multi-object scope: animal accessible inside scope");
+                AssertEqual(42, resource.Id, "Multi-object scope: resource accessible inside scope");
+            }
 
-        using (new SwiftDisposeScope())
-        {
-            animal = TestLibFunctions.CreateAnimal("Multi1", "Woof");
-            resource = TestLibFunctions.CreateUniqueResource(42);
+            AssertThrows<ObjectDisposedException>(() =>
+            {
+                _ = animal.Name;
+            }, "Multi-object scope: animal disposed after exit");
 
-            AssertEqual("Multi1", animal.Name.ToString(), "Animal accessible");
-            AssertEqual(42, resource.Id, "Resource accessible");
+            AssertThrows<ObjectDisposedException>(() =>
+            {
+                _ = resource.Id;
+            }, "Multi-object scope: resource disposed after exit");
+
         }
-
-        AssertThrows<ObjectDisposedException>(() =>
-        {
-            _ = animal.Name;
-        }, "Animal disposed after scope exit");
-
-        AssertThrows<ObjectDisposedException>(() =>
-        {
-            _ = resource.Id;
-        }, "Resource disposed after scope exit");
-
-        TestLogger.Info("Scope correctly disposed multiple objects");
     }
 
     #endregion
@@ -121,49 +122,50 @@ public class DisposeScopeTests : TestBase
 
     #region Detach and MoveToParent
 
-    public void TestDetachFromScopeSurvivesExit()
+    public void TestTransferChangesWhichScopeOwnsTheObject()
     {
-        Animal animal;
-
-        using (new SwiftDisposeScope())
+        // DetachFromScopeSurvivesExit
         {
-            animal = TestLibFunctions.CreateAnimal("Detached", "Chirp");
-            animal.DetachFromScope();
-        }
+            Animal animal;
 
-        // Animal was detached — should NOT be disposed
-        var name = animal.Name.ToString();
-        AssertEqual("Detached", name, "Detached animal survives scope exit");
-
-        // Clean up manually
-        animal.Dispose();
-
-        TestLogger.Info("Detach correctly prevents disposal on scope exit");
-    }
-
-    public void TestMoveToParentScope()
-    {
-        Animal animal;
-
-        using (new SwiftDisposeScope())
-        {
             using (new SwiftDisposeScope())
             {
-                animal = TestLibFunctions.CreateAnimal("Moved", "Quack");
-                animal.MoveToParentScope();
+                animal = TestLibFunctions.CreateAnimal("Detached", "Chirp");
+                animal.DetachFromScope();
             }
 
-            // Inner scope exited — animal was moved to outer, so still accessible
-            AssertEqual("Moved", animal.Name.ToString(), "Moved animal survives inner scope");
+            // Animal was detached — should NOT be disposed
+            var name = animal.Name.ToString();
+            AssertEqual("Detached", name, "Detached animal survives scope exit");
+
+            // Clean up manually
+            animal.Dispose();
+
         }
 
-        // Outer scope exited — animal should now be disposed
-        AssertThrows<ObjectDisposedException>(() =>
+        // MoveToParentScope
         {
-            _ = animal.Name;
-        }, "Moved animal disposed when outer scope exits");
+            Animal animal;
 
-        TestLogger.Info("MoveToParent correctly transfers to parent scope");
+            using (new SwiftDisposeScope())
+            {
+                using (new SwiftDisposeScope())
+                {
+                    animal = TestLibFunctions.CreateAnimal("Moved", "Quack");
+                    animal.MoveToParentScope();
+                }
+
+                // Inner scope exited — animal was moved to outer, so still accessible
+                AssertEqual("Moved", animal.Name.ToString(), "Moved animal survives inner scope");
+            }
+
+            // Outer scope exited — animal should now be disposed
+            AssertThrows<ObjectDisposedException>(() =>
+            {
+                _ = animal.Name;
+            }, "Moved animal disposed when outer scope exits");
+
+        }
     }
 
     #endregion

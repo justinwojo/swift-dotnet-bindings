@@ -1031,6 +1031,9 @@ partial class Build
     // no platform flag is provided (default).
     // ============================================================
 
+    // Set only by a successful fresh simulator fixture build in a combined iOS invocation.
+    private bool _combinedIosFixturesBuilt;
+
     void RunSimulatorPlatform()
     {
             Log.Information("=========================================");
@@ -1049,7 +1052,9 @@ partial class Build
             // Step 1: Conditionally run binding pipeline
             if (!EffectiveSkipRegen)
             {
-                RunBuildXcframework();
+                var combinedIosRun = Device && ResolvedPlatform == ApplePlatform.IOS;
+                RunBuildXcframework(includeDeviceOverride: combinedIosRun ? true : null);
+                _combinedIosFixturesBuilt = combinedIosRun;
                 RunRegenerateBindings(strict: Strict);
                 RunCompileCheck();
                 AssertAsyncWrapperBuilt(RunBuildAsyncWrapper(), "iOS Simulator / device");
@@ -1256,8 +1261,11 @@ partial class Build
 
             if (!EffectiveSkipRegen)
             {
-                // Device path: build xcframework with device slice
-                RunBuildXcframework(includeDeviceOverride: true);
+                if (_combinedIosFixturesBuilt)
+                    Log.Information("Reusing the two-slice iOS fixtures built earlier in this invocation.");
+                else
+                    RunBuildXcframework(includeDeviceOverride: true);
+
                 RunRegenerateBindings(strict: Strict);
                 // Build device-specific wrappers
                 RunBuildDeviceWrappers();

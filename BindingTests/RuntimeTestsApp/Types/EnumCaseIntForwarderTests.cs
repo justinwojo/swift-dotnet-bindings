@@ -18,23 +18,13 @@ public class EnumCaseIntForwarderTests : TestBase
 {
     public EnumCaseIntForwarderTests(TestResults results) : base(results) { }
 
-    /// <summary>
-    /// A plain <c>int</c> literal binds to the additive int forwarder (not the nint primary),
-    /// which casts <c>(nint)42</c> and delegates. <c>RawCount</c> reads the payload back out.
-    /// </summary>
     public void TestIntForwarder_RoundTripsPayload()
     {
-        using var budget = RetryBudget.Limited(42);
-        AssertEqual(42, budget.RawCount, "int-forwarder payload round-trips through (nint) delegation");
+        foreach (int count in new[] { 42, -7 })
+        {
+            using var budget = RetryBudget.Limited(count);
+            AssertEqual(count, budget.RawCount, $"Limited(int {count}): payload survives the signed nint cast");
+        }
     }
 
-    /// <summary>
-    /// A negative value survives the signed <c>int → nint</c> widening cast in the forwarder —
-    /// guards against an accidental unsigned narrowing.
-    /// </summary>
-    public void TestIntForwarder_NegativeValue()
-    {
-        using var budget = RetryBudget.Limited(-7);
-        AssertEqual(-7, budget.RawCount, "negative int-forwarder payload preserves sign");
-    }
 }

@@ -115,29 +115,15 @@ public class BorrowedCallbackArgLeakProbeTests : TestBase
     }
 
     /// <summary>
-    /// The MOVE-wrapper direction of the same borrow: a heap-form Swift <c>String</c> passed BY
-    /// VALUE into the callback. The SwiftString from-handle ctor bitwise-copies the borrowed
-    /// two-word value into a 16-byte container the wrapper allocates itself — so per invocation
-    /// the marshal seam must (a) never value-witness-destroy the borrowed String that Swift's
-    /// loop still owns, and (b) still free the wrapper's OWN container (the old blanket
-    /// finalizer suppression leaked it per call). (a) is observed as content fidelity across
-    /// many invocations WITH finalizer drains interleaved — an over-release corrupts or crashes
-    /// once the drains run the payload cleanup while Swift keeps reusing the same String — and
-    /// (b) as a native-footprint bound: the measured batches after a warmup must not grow the
-    /// process footprint by anything near the container-leak magnitude.
+    /// A heap-form Swift String is borrowed into every callback. Its managed wrapper
+    /// owns an independent copy. Every call must read the original content, and
+    /// the wrapper's finalizer must release its copy and container while Swift
+    /// continues to own the original String.
     ///
-    /// <para>
-    /// The footprint bound is asserted on the MINIMUM growth across several identical batches,
-    /// never on a single one. <c>phys_footprint</c> counts the managed heap too, so one batch's
-    /// delta carries whatever the GC did to its heap segments during those invocations — a
-    /// multi-MB swing in either direction that has nothing to do with the wrapper's container.
-    /// A real per-invocation leak, by contrast, is unconditional and linear: nothing ever frees
-    /// the containers, so EVERY batch grows by the full leak magnitude and the minimum is red
-    /// too. Allocator/GC noise does not repeat across batches, so the minimum discards it. This
-    /// leaves the red-world detection threshold exactly where a single batch had it while
-    /// removing the false-positive arm — the bound is a leak-magnitude discriminator, not a
-    /// tolerance band to be widened when noise crosses it.
-    /// </para>
+    /// The native footprint uses the smallest valid growth measurement to tolerate
+    /// one batch's allocator or managed-heap growth. A first batch below the bound
+    /// already satisfies that check. Run all three measurements if the first is
+    /// noisy, counters are unavailable, or extended lifetime stress is enabled.
     /// </summary>
     [Slow]
     public void TestBorrowedStringCallbackArgFreesContainerWithoutDestroyingString()
@@ -156,17 +142,17 @@ public class BorrowedCallbackArgLeakProbeTests : TestBase
         DrainFinalizers();
         AssertEqual(0L, warmupMismatches, "warmup: borrowed String content must round-trip on every invocation");
 
-        long measuredMismatches = 0;
         long minGrowth = long.MaxValue;
-        var growths = new long[MeasuredBatches];
+        var growths = new List<long>(MeasuredBatches);
         bool footprintAvailable = true;
 
         for (int batch = 0; batch < MeasuredBatches; batch++)
         {
             long baseline = NativeFootprint.TryGetPhysFootprintBytes();
-            measuredMismatches += InvokeBorrowedStrings(MeasuredCount, expected);
+            long mismatches = InvokeBorrowedStrings(MeasuredCount, expected);
             DrainFinalizers();
             long after = NativeFootprint.TryGetPhysFootprintBytes();
+            AssertEqual(0L, mismatches, $"measurement batch {batch + 1}: borrowed String content survives finalizer drains");
 
             if (baseline <= 0 || after <= 0)
             {
@@ -174,12 +160,12 @@ public class BorrowedCallbackArgLeakProbeTests : TestBase
                 continue;
             }
 
-            growths[batch] = after - baseline;
-            minGrowth = Math.Min(minGrowth, growths[batch]);
+            long growth = after - baseline;
+            growths.Add(growth);
+            minGrowth = Math.Min(minGrowth, growth);
+            if (batch == 0 && growth < GrowthBoundBytes && !TestRunFlags.Lifetime)
+                break;
         }
-
-        // Content fidelity across drains = the borrowed String was never over-released.
-        AssertEqual(0L, measuredMismatches, "borrowed String content must survive payload-finalizer drains (no over-release of Swift-owned storage)");
 
         if (footprintAvailable)
         {
@@ -188,7 +174,7 @@ public class BorrowedCallbackArgLeakProbeTests : TestBase
                 $"borrowed String callback arg: footprint growth per {MeasuredCount}-invocation batch [{perBatch}], min {minGrowth / 1024} KiB");
             AssertTrue(minGrowth < GrowthBoundBytes,
                 $"per-invocation container must be freed: footprint grew {minGrowth / 1024} KiB in every one of " +
-                $"{MeasuredBatches} batches of {MeasuredCount} borrowed-String callbacks (bound {GrowthBoundBytes / 1024} KiB)");
+                $"{growths.Count} batches of {MeasuredCount} borrowed-String callbacks (bound {GrowthBoundBytes / 1024} KiB)");
         }
         else
         {
@@ -200,8 +186,8 @@ public class BorrowedCallbackArgLeakProbeTests : TestBase
     private static long InvokeBorrowedStrings(int count, string expected)
     {
         long mismatches = 0;
-        // Read-and-discard without disposing — the wrapper's payload cleanup (finalizer) must
-        // free its own 16-byte container while never destroying the borrowed String.
+        // Read-and-discard. The callback wrapper's finalizer owns cleanup of the standalone
+        // String copy and its container. Swift keeps reusing the original String.
         TestLibFunctions.InvokeWithBorrowedString(count, s =>
         {
             if (s != expected)

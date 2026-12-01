@@ -38,22 +38,15 @@ public class ConformanceEmissionAgreementTests : TestBase
 
     #region Emittable conformer — conformance KEPT, both witnesses round-trip
 
-    public void TestConcreteConformerImplementsInterface()
-    {
-        var concrete = new ConcreteTagBox("hello", 7);
-        AssertNotNull(concrete, "ConcreteTagBox constructed");
-
-        var implementsInterface = concrete.GetType().GetInterfaces()
-            .Any(i => i == typeof(IAsyncTagProvider));
-        AssertTrue(implementsInterface,
-            "ConcreteTagBox keeps the IAsyncTagProvider conformance — both witnesses are emittable on a non-generic parent");
-    }
-
     public void TestConcreteConformerSyncWitness()
     {
-        var concrete = new ConcreteTagBox("alpha", 3);
-        AssertEqual("alpha", concrete.GetLabel(),
-            "Sync label() witness round-trips on the emittable conformer");
+        using var concrete = new ConcreteTagBox("alpha", 3);
+        AssertTrue(concrete.GetType().GetInterfaces().Any(i => i == typeof(IAsyncTagProvider)),
+            "ConcreteTagBox keeps the IAsyncTagProvider projection");
+        AssertEqual("alpha", concrete.GetLabel(), "ConcreteTagBox sync witness via the concrete wrapper");
+
+        IAsyncTagProvider asInterface = concrete;
+        AssertEqual("alpha", asInterface.GetLabel(), "ConcreteTagBox sync witness via IAsyncTagProvider");
     }
 
     public async Task TestConcreteConformerAsyncWitness()
@@ -65,36 +58,16 @@ public class ConformanceEmissionAgreementTests : TestBase
         TestLogger.Info($"ConcreteTagBox.CurrentTagAsync() = {tag}");
     }
 
-    public void TestInterfaceTypeStillEmitted()
-    {
-        // The fix must drop only the conformance the emitter can't satisfy, never the
-        // interface itself — IAsyncTagProvider stays so the emittable conformer projects it.
-        IAsyncTagProvider asInterface = new ConcreteTagBox("iface", 9);
-        AssertEqual("iface", asInterface.GetLabel(),
-            "IAsyncTagProvider interface is still emitted and dispatches to the conformer through the interface");
-    }
-
     #endregion
 
     #region Generic conformer — conformance DROPPED, type degrades gracefully
 
     public void TestGenericConformerDropsConformance()
     {
-        var genericBox = Functions.MakeGenericTagBox(99);
-        AssertNotNull(genericBox, "GenericTagBox<Int> constructed via factory");
-
-        var implementsInterface = genericBox.GetType().GetInterfaces()
-            .Any(i => i == typeof(IAsyncTagProvider));
-        AssertFalse(implementsInterface,
-            "GenericTagBox<T> must NOT declare IAsyncTagProvider — its async-on-generic-parent witness is unemittable, so the conformance is dropped (graceful degradation) instead of producing CS0535");
-    }
-
-    public void TestGenericConformerKeepsEmittableSurface()
-    {
-        // Dropping the conformance must not strip the type's still-emittable members.
-        var genericBox = Functions.MakeGenericTagBox(99);
-        AssertEqual("generic", genericBox.GetLabel(),
-            "GenericTagBox keeps its emittable sync Label() even after the async-driven conformance drop");
+        using var genericBox = Functions.MakeGenericTagBox(99);
+        AssertFalse(genericBox.GetType().GetInterfaces().Any(i => i == typeof(IAsyncTagProvider)),
+            "GenericTagBox drops the unemittable async conformance");
+        AssertEqual("generic", genericBox.GetLabel(), "GenericTagBox keeps its concrete sync witness");
     }
 
     #endregion

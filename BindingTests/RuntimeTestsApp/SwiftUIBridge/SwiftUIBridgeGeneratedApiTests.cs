@@ -36,27 +36,26 @@ public class SwiftUIBridgeGeneratedApiTests : TestBase
 
     public void TestArrayEnumView_ValidEnumsRoundTrip()
     {
-        using var session = global::SwiftBindingsTestLib.ArrayEnumViewSession.Create(new[]
         {
-            global::SwiftBindingsTestLib.AlertStyle.Info,
-            global::SwiftBindingsTestLib.AlertStyle.Warning,
-            global::SwiftBindingsTestLib.AlertStyle.Error,
-        });
+            using var session = global::SwiftBindingsTestLib.ArrayEnumViewSession.Create(new[]
+            {
+                global::SwiftBindingsTestLib.AlertStyle.Info,
+                global::SwiftBindingsTestLib.AlertStyle.Warning,
+                global::SwiftBindingsTestLib.AlertStyle.Error,
+            });
 
-        AssertEqual(3, BridgeTestHelpers.ArrayEnumView_GetCount(session.Handle), "ArrayEnumView decoded 3 styles");
-        AssertEqual(0, BridgeTestHelpers.ArrayEnumView_GetElement(session.Handle, 0), "styles[0] == Info");
-        AssertEqual(1, BridgeTestHelpers.ArrayEnumView_GetElement(session.Handle, 1), "styles[1] == Warning");
-        AssertEqual(2, BridgeTestHelpers.ArrayEnumView_GetElement(session.Handle, 2), "styles[2] == Error");
-        TestLogger.Info("ArrayEnumView: valid enum array round-tripped");
-    }
+            AssertEqual(3, BridgeTestHelpers.ArrayEnumView_GetCount(session.Handle), "ArrayEnumView filled – ArrayEnumView decoded 3 styles");
+            AssertEqual(0, BridgeTestHelpers.ArrayEnumView_GetElement(session.Handle, 0), "ArrayEnumView filled – styles[0] == Info");
+            AssertEqual(1, BridgeTestHelpers.ArrayEnumView_GetElement(session.Handle, 1), "ArrayEnumView filled – styles[1] == Warning");
+            AssertEqual(2, BridgeTestHelpers.ArrayEnumView_GetElement(session.Handle, 2), "ArrayEnumView filled – styles[2] == Error");
+        }
 
-    public void TestArrayEnumView_EmptyArrayDecodesToZero()
-    {
-        using var session = global::SwiftBindingsTestLib.ArrayEnumViewSession.Create(
-            global::System.Array.Empty<global::SwiftBindingsTestLib.AlertStyle>());
+        {
+            using var session = global::SwiftBindingsTestLib.ArrayEnumViewSession.Create(
+                global::System.Array.Empty<global::SwiftBindingsTestLib.AlertStyle>());
 
-        AssertEqual(0, BridgeTestHelpers.ArrayEnumView_GetCount(session.Handle), "empty styles → count 0");
-        TestLogger.Info("ArrayEnumView: empty array decoded to 0");
+            AssertEqual(0, BridgeTestHelpers.ArrayEnumView_GetCount(session.Handle), "ArrayEnumView empty – empty styles → count 0");
+        }
     }
 
     public void TestArrayEnumView_InvalidRawValueThrowsNotCrash()
@@ -109,23 +108,23 @@ public class SwiftUIBridgeGeneratedApiTests : TestBase
 
     public void TestOptionalUrlParamView_SomeRoundTrips()
     {
-        const string url = "https://audit.example/p0-04/optional";
-        using var session = global::SwiftBindingsTestLib.OptionalUrlParamViewSession.Create(new Foundation.NSUrl(url));
+        {
+            const string url = "https://audit.example/p0-04/optional";
+            using var target = new Foundation.NSUrl(url);
+            using var session = global::SwiftBindingsTestLib.OptionalUrlParamViewSession.Create(target);
 
-        int expectedLen = Encoding.UTF8.GetByteCount(url);
-        AssertEqual(expectedLen, BridgeTestHelpers.OptionalUrlParamView_GetTargetLength(session.Handle),
-            "OptionalUrlParamView Some(URL) length matches input");
-        TestLogger.Info("OptionalUrlParamView: Some(URL) round-tripped");
-    }
+            int expectedLen = Encoding.UTF8.GetByteCount(url);
+            AssertEqual(expectedLen, BridgeTestHelpers.OptionalUrlParamView_GetTargetLength(session.Handle),
+                "OptionalUrlParamView Some(URL) length matches input");
+        }
 
-    public void TestOptionalUrlParamView_NilEncodesAsNil()
-    {
-        using var session = global::SwiftBindingsTestLib.OptionalUrlParamViewSession.Create(target: null);
+        {
+            using var session = global::SwiftBindingsTestLib.OptionalUrlParamViewSession.Create(target: null);
 
-        // Helper returns -2 when the stored target is nil.
-        AssertEqual(-2, BridgeTestHelpers.OptionalUrlParamView_GetTargetLength(session.Handle),
-            "OptionalUrlParamView nil target stays nil across the ABI");
-        TestLogger.Info("OptionalUrlParamView: nil round-tripped as nil");
+            // Helper returns -2 when the stored target is nil.
+            AssertEqual(-2, BridgeTestHelpers.OptionalUrlParamView_GetTargetLength(session.Handle),
+                "OptionalUrlParamView nil target stays nil across the ABI");
+        }
     }
 
     // ────────────────────────────────────────────────────────────────
@@ -134,37 +133,36 @@ public class SwiftUIBridgeGeneratedApiTests : TestBase
 
     public void TestUrlResultView_SuccessUrlSurvivesCallback()
     {
-        Foundation.NSUrl? captured = null;
-        int successCount = 0;
+        {
+            Foundation.NSUrl? captured = null;
+            int successCount = 0;
 
-        using var session = global::SwiftBindingsTestLib.UrlResultViewSession.Create(
-            onResultSuccess: u => { captured = u; successCount++; });
+            using var session = global::SwiftBindingsTestLib.UrlResultViewSession.Create(
+                onResultSuccess: u => { captured = u; successCount++; });
 
-        int rc = BridgeTestHelpers.UrlResultView_InvokeSuccess(session.Handle, 7);
-        AssertEqual(1, rc, "UrlResultView invoke-success returned 1");
-        AssertEqual(1, successCount, "success callback fired exactly once");
-        AssertNotNull(captured, "bridged NSURL delivered to callback (not freed)");
-        // If the bridged temporary were released before the callback read it (UAF),
-        // AbsoluteString would be garbage or this would crash.
-        AssertEqual("https://audit.example/url-result/7", captured!.AbsoluteString,
-            "NSURL absoluteString intact across the synchronous callback");
-        TestLogger.Info("UrlResultView: success URL survived the callback");
-    }
+            int rc = BridgeTestHelpers.UrlResultView_InvokeSuccess(session.Handle, 7);
+            AssertEqual(1, rc, "UrlResultView success – UrlResultView invoke-success returned 1");
+            AssertEqual(1, successCount, "UrlResultView success – success callback fired exactly once");
+            AssertNotNull(captured, "UrlResultView success – bridged NSURL delivered to callback (not freed)");
+            // If the bridged temporary were released before the callback read it (UAF),
+            // AbsoluteString would be garbage or this would crash.
+            AssertEqual("https://audit.example/url-result/7", captured!.AbsoluteString,
+                "UrlResultView success: NSURL absoluteString remains intact after callback");
+        }
 
-    public void TestUrlResultView_ErrorRoundTrips()
-    {
-        global::SwiftBindingsTestLib.ScanError? captured = null;
-        int errorCount = 0;
+        {
+            global::SwiftBindingsTestLib.ScanError? captured = null;
+            int errorCount = 0;
 
-        using var session = global::SwiftBindingsTestLib.UrlResultViewSession.Create(
-            onResultError: e => { captured = e; errorCount++; });
+            using var session = global::SwiftBindingsTestLib.UrlResultViewSession.Create(
+                onResultError: e => { captured = e; errorCount++; });
 
-        int rc = BridgeTestHelpers.UrlResultView_InvokeError(session.Handle, -99);
-        AssertEqual(1, rc, "UrlResultView invoke-error returned 1");
-        AssertEqual(1, errorCount, "error callback fired exactly once");
-        AssertNotNull(captured, "ScanError delivered to callback");
-        AssertEqual(-99, captured!.Code, "ScanError.code round-tripped");
-        TestLogger.Info("UrlResultView: error branch round-tripped");
+            int rc = BridgeTestHelpers.UrlResultView_InvokeError(session.Handle, -99);
+            AssertEqual(1, rc, "UrlResultView error – UrlResultView invoke-error returned 1");
+            AssertEqual(1, errorCount, "UrlResultView error – error callback fired exactly once");
+            AssertNotNull(captured, "UrlResultView error – ScanError delivered to callback");
+            AssertEqual(-99, captured!.Code, "UrlResultView error – ScanError.code round-tripped");
+        }
     }
 
     // ────────────────────────────────────────────────────────────────

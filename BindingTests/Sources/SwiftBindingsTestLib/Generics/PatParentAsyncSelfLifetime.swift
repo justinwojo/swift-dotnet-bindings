@@ -15,6 +15,71 @@
 //   2. Does the receiver's native storage survive the synchronous entry when the
 //      consumer disposes it from another thread at the same moment?
 
+import Foundation
+
+private final class AsyncSelfSuspensionGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var tag: Int32?
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    func arm(_ tag: Int32) {
+        lock.withLock {
+            precondition(self.tag == nil)
+            self.tag = tag
+        }
+    }
+
+    func entered(_ tag: Int32) -> UInt8 {
+        lock.withLock { self.tag == tag && continuation != nil ? 1 : 0 }
+    }
+
+    func suspend(_ tag: Int32) async {
+        await withCheckedContinuation { waiting in
+            let armed = lock.withLock {
+                guard self.tag == tag else { return false }
+                precondition(continuation == nil)
+                continuation = waiting
+                return true
+            }
+            // A timeout or early failure may release the gate before Swift reaches it.
+            if !armed { waiting.resume() }
+        }
+    }
+
+    func release(_ tag: Int32) {
+        let waiting = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            guard self.tag == tag else { return nil }
+            defer {
+                self.tag = nil
+                continuation = nil
+            }
+            return continuation
+        }
+        waiting?.resume()
+    }
+}
+
+private let asyncSelfSuspension = AsyncSelfSuspensionGate()
+
+// The test harness calls these C symbols directly. SPI keeps them out of the public binding.
+@_spi(RuntimeTests)
+@_cdecl("SwiftBindingsTestLib_AsyncSelfSuspensionArm")
+public func asyncSelfSuspensionArm(_ tag: Int32) {
+    asyncSelfSuspension.arm(tag)
+}
+
+@_spi(RuntimeTests)
+@_cdecl("SwiftBindingsTestLib_AsyncSelfSuspensionEntered")
+public func asyncSelfSuspensionEntered(_ tag: Int32) -> UInt8 {
+    asyncSelfSuspension.entered(tag)
+}
+
+@_spi(RuntimeTests)
+@_cdecl("SwiftBindingsTestLib_AsyncSelfSuspensionRelease")
+public func asyncSelfSuspensionRelease(_ tag: Int32) {
+    asyncSelfSuspension.release(tag)
+}
+
 /// Reference payload whose lifetime is visible through the shared allocation
 /// counters `LifetimeTracker` reads. Immutable and final, so the value-type
 /// parents below can stay `Sendable` across the async boundary.
@@ -48,13 +113,10 @@ public struct AsyncRefBag<Item: AsyncBagItem>: Sendable where Item.Response: Sen
     /// receiver is intact before and after the async call.
     public func payloadTag() -> Int32 { payload.tag }
 
-    /// Suspends before touching the captured receiver copy. The suspension gives
-    /// the managed caller a wide, reliable window in which to dispose its
-    /// receiver wrapper while the awaited body has not yet read the reference
-    /// field — the exact interval a task-long lease would be needed for and a
-    /// synchronous-entry lease would not.
+    /// Waits for the harness to dispose the original receiver before reading
+    /// the captured copy's reference field.
     public func respondAfterSuspension() async -> Item.Response {
-        try? await Task.sleep(nanoseconds: 250_000_000)
+        await asyncSelfSuspension.suspend(payload.tag)
         // Touching the captured copy's reference field is what makes an
         // unretained capture observable rather than merely theoretical.
         precondition(payload.tag >= 0)

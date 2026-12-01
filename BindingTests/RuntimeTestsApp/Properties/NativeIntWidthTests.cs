@@ -22,28 +22,31 @@ public class NativeIntWidthTests : TestBase
 {
     public NativeIntWidthTests(TestResults results) : base(results) { }
 
-    public void TestResourceBudget_SmallValues_RoundTrip()
+    public void TestResourceBudgetConstructorAndFunctionRoundTrips()
     {
-        // Idiomatic 32-bit arguments through the constructor, read back through the narrowed
-        // properties. (C# widens int to nint on its own, so the call binding is not what is being
-        // observed here — the value surviving the round trip is.)
-        using var budget = new ResourceBudget(5u, 7);
+        // ResourceBudget_SmallValues_RoundTrip
+        {
+            // Idiomatic 32-bit arguments through the constructor, read back through the narrowed
+            // properties. (C# widens int to nint on its own, so the call binding is not what is being
+            // observed here — the value surviving the round trip is.)
+            using var budget = new ResourceBudget(5u, 7);
 
-        AssertEqual(5u, budget.SizeLimit, "SizeLimit round-trips");
-        AssertEqual(7, budget.Offset, "Offset round-trips");
-        AssertEqual(14, budget.DoubledOffset, "DoubledOffset round-trips");
-    }
+            AssertEqual(5u, budget.SizeLimit, "SizeLimit round-trips");
+            AssertEqual(7, budget.Offset, "Offset round-trips");
+            AssertEqual(14, budget.DoubledOffset, "DoubledOffset round-trips");
+        }
 
-    public void TestResourceBudget_FunctionAndConstructorAcceptSameRange()
-    {
-        // A value above int's range but inside uint's, entering through the free function and
-        // through the constructor. Both halves of the API have to carry it the same distance.
-        using var viaFunction = Functions.MakeResourceBudget(2147483648u, 100);
-        using var viaConstructor = new ResourceBudget(2147483648u, 100);
+        // ResourceBudget_FunctionAndConstructorAcceptSameRange
+        {
+            // A value above int's range but inside uint's, entering through the free function and
+            // through the constructor. Both halves of the API have to carry it the same distance.
+            using var viaFunction = Functions.MakeResourceBudget(2147483648u, 100);
+            using var viaConstructor = new ResourceBudget(2147483648u, 100);
 
-        AssertEqual(2147483648u, viaFunction.SizeLimit, "function-built SizeLimit at 2^31");
-        AssertEqual(2147483648u, viaConstructor.SizeLimit, "constructor-built SizeLimit at 2^31");
-        AssertEqual(viaFunction.Offset, viaConstructor.Offset, "both offsets agree");
+            AssertEqual(2147483648u, viaFunction.SizeLimit, "function-built SizeLimit at 2^31");
+            AssertEqual(2147483648u, viaConstructor.SizeLimit, "constructor-built SizeLimit at 2^31");
+            AssertEqual(viaFunction.Offset, viaConstructor.Offset, "both offsets agree");
+        }
     }
 
     public void TestResourceBudget_SignedOnlyConstructorOverload()
@@ -68,57 +71,27 @@ public class NativeIntWidthTests : TestBase
             "signed native sibling agrees at the boundary");
     }
 
-    public void TestResourceBudget_LimitAboveNarrowedRange_Throws()
-    {
-        // 2^32 crosses the boundary intact — the Swift side still reads it back in full — but it
-        // does not fit the narrowed 32-bit property, which says so instead of wrapping to 0.
-        using var budget = Functions.MakeOversizedResourceBudget();
-
-        AssertEqual("4294967296", Functions.ReadSizeLimitAsString(budget),
-            "Swift still holds the full-width value");
-        AssertThrows<OverflowException>(() => { _ = budget.SizeLimit; },
-            "SizeLimit above uint range reports instead of wrapping");
-    }
-
-    public void TestResourceBudget_OffsetAboveNarrowedRange_Throws()
-    {
-        using var budget = Functions.MakeOverSignedResourceBudget();
-
-        AssertEqual("2147483648", Functions.ReadOffsetAsString(budget),
-            "Swift still holds the full-width offset");
-        AssertThrows<OverflowException>(() => { _ = budget.Offset; },
-            "Offset above int range reports instead of wrapping");
-    }
-
-    public void TestResourceBudget_NativeSiblings_CarryTheFullWidthValue()
+    public void TestResourceBudgetAboveNarrowedRange()
     {
         using var oversized = Functions.MakeOversizedResourceBudget();
-        using var overSigned = Functions.MakeOverSignedResourceBudget();
-
-        AssertEqual(4294967296L, (long)oversized.SizeLimitNative,
-            "SizeLimitNative carries 2^32 whole");
-        AssertEqual(2147483648L, (long)overSigned.OffsetNative,
-            "OffsetNative carries 2^31 whole");
-    }
-
-    public void TestResourceBudget_OverflowMessage_NamesTheNativeSibling()
-    {
-        // The message is the only place a caller learns there is a lossless way to read the same
-        // value, so it has to name it.
-        using var budget = Functions.MakeOversizedResourceBudget();
-
+        AssertEqual("4294967296", Functions.ReadSizeLimitAsString(oversized), "Unsigned limit above range: Swift value");
+        AssertEqual(4294967296L, (long)oversized.SizeLimitNative, "Unsigned limit above range: native sibling");
         string message = "";
         try
         {
-            _ = budget.SizeLimit;
+            _ = oversized.SizeLimit;
         }
         catch (OverflowException ex)
         {
             message = ex.Message;
         }
-
         AssertTrue(message.Contains("SizeLimitNative"),
-            $"overflow message points at the native sibling (was: \"{message}\")");
+            $"Unsigned limit above range: overflow names the native sibling (message: {message})");
+
+        using var overSigned = Functions.MakeOverSignedResourceBudget();
+        AssertEqual("2147483648", Functions.ReadOffsetAsString(overSigned), "Signed offset above range: Swift value");
+        AssertEqual(2147483648L, (long)overSigned.OffsetNative, "Signed offset above range: native sibling");
+        AssertThrows<OverflowException>(() => { _ = overSigned.Offset; }, "Signed offset above range: narrowed getter throws");
     }
 
     public void TestResourceBudget_CursorSetter_RoundTripsThroughBothAccessors()

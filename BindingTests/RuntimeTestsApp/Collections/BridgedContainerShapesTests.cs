@@ -78,55 +78,32 @@ public class BridgedContainerShapesTests : TestBase
         public IReadOnlyList<NSUrl>? MakeOptionalArray(bool present) => present ? new[] { Kept ?? NSUrlOf("a"), NSUrlOf("c") } : null;
     }
 
-    public void TestAConformerStoresTheNestedGroupsSwiftSetsAndHandsThemBack()
-        => AssertEqual("ab:a,b;c:c", TestLibFunctions.UrlSinkStoreAndReadGroups(new UrlSink()), "the groups Swift set, read back");
+    public void TestConformerStoresURLContainersForSwift()
+    {
+        var sink = new UrlSink();
+        AssertEqual("ab:a,b;c:c", TestLibFunctions.UrlSinkStoreAndReadGroups(sink), "nested dictionary property: Swift reads the groups it set");
+        AssertEqual($"{Url("c")},{Url("a")}", TestLibFunctions.UrlSinkStoreAndRead(sink), "array property: Swift reads the URLs it set");
+        AssertEqual("c,a", Names(sink.StoredURLs), "array property: the conformer holds the URLs");
+        AssertEqual($"x:{Url("a")};yz:{Url("b")},{Url("c")}", TestLibFunctions.UrlSinkReadGroups(sink), "nested dictionary return: each group produced by the conformer");
+        AssertEqual($"{Url("a")},{Url("c")}", TestLibFunctions.UrlSinkReadOptionalArray(sink, true), "optional array return: present");
+        AssertEqual("nil", TestLibFunctions.UrlSinkReadOptionalArray(sink, false), "optional array return: nil");
+    }
 
     public void TestAConformerReadsEachArgumentBesideSiblingsNamedLikeTheBridgedLocals()
         => AssertEqual("a,b|tag|c|7|9", TestLibFunctions.UrlSinkDescribeTagged(new UrlSink()), "every argument as Swift passed it");
 
-    public void TestAConformerReadsEveryURLOfAnArraySwiftHandsIt()
-        => AssertEqual("a,b", TestLibFunctions.UrlSinkDescribeArray(new UrlSink()), "both URLs, in order");
-
-    public void TestAConformerReadsASetOfURLsSwiftHandsIt()
-        => AssertEqual("a,b+a-c", TestLibFunctions.UrlSinkDescribeSet(new UrlSink()), "both URLs, and a fresh, equal URL is found");
-
-    public void TestAConformerReadsADictionaryValuedByURLs()
-        => AssertEqual("a=a;b=b|b=b", TestLibFunctions.UrlSinkDescribeIndex(new UrlSink()), "every entry, and a key looked up");
-
-    public void TestAConformerReadsADictionaryKeyedByURLs()
-        => AssertEqual("a;b|b", TestLibFunctions.UrlSinkDescribeNames(new UrlSink()), "every entry, and a fresh, equal URL key is found");
-
-    public void TestAConformerReadsAnOptionalArrayOfURLs()
+    public void TestConformerReadsURLContainers()
     {
         var sink = new UrlSink();
-        AssertEqual("c", TestLibFunctions.UrlSinkDescribeOptionalArray(sink, true), "a present array");
-        AssertEqual("nil", TestLibFunctions.UrlSinkDescribeOptionalArray(sink, false), "and nil");
-    }
-
-    public void TestAConformerReadsArraysOfURLsNestedInADictionary()
-        => AssertEqual("ab:a,b;c:c", TestLibFunctions.UrlSinkDescribeGroups(new UrlSink()), "every group, every URL");
-
-    public void TestAConformerReadsArraysOfURLsNestedInAnArray()
-        => AssertEqual("a|b,c", TestLibFunctions.UrlSinkDescribeRows(new UrlSink()), "every row, every URL");
-
-    public void TestAConformerStoresAnArrayOfURLsSwiftSets()
-    {
-        var sink = new UrlSink();
-        AssertEqual($"{Url("c")},{Url("a")}", TestLibFunctions.UrlSinkStoreAndRead(sink), "Swift reads back what it set");
-        AssertEqual("c,a", Names(sink.StoredURLs), "and the conformer holds it");
-    }
-
-    public void TestAConformerReadsAnArrayOfURLsSwiftIndexesItBy()
-        => AssertEqual((nint)3, TestLibFunctions.UrlSinkCount(new UrlSink()), "every URL of the index");
-
-    public void TestSwiftReadsArraysOfURLsAConformerNests()
-        => AssertEqual($"x:{Url("a")};yz:{Url("b")},{Url("c")}", TestLibFunctions.UrlSinkReadGroups(new UrlSink()), "every group Swift gets back");
-
-    public void TestSwiftReadsAnOptionalArrayOfURLsAConformerMakes()
-    {
-        var sink = new UrlSink();
-        AssertEqual($"{Url("a")},{Url("c")}", TestLibFunctions.UrlSinkReadOptionalArray(sink, true), "a present array");
-        AssertEqual("nil", TestLibFunctions.UrlSinkReadOptionalArray(sink, false), "and nil");
+        AssertEqual("a,b", TestLibFunctions.UrlSinkDescribeArray(sink), "array argument: both URLs in order");
+        AssertEqual("a,b+a-c", TestLibFunctions.UrlSinkDescribeSet(sink), "set argument: both URLs and lookup by a fresh URL");
+        AssertEqual("a=a;b=b|b=b", TestLibFunctions.UrlSinkDescribeIndex(sink), "URL-valued dictionary: entries and key lookup");
+        AssertEqual("a;b|b", TestLibFunctions.UrlSinkDescribeNames(sink), "URL-keyed dictionary: entries and lookup by a fresh key");
+        AssertEqual("c", TestLibFunctions.UrlSinkDescribeOptionalArray(sink, true), "optional array argument: present");
+        AssertEqual("nil", TestLibFunctions.UrlSinkDescribeOptionalArray(sink, false), "optional array argument: nil");
+        AssertEqual("ab:a,b;c:c", TestLibFunctions.UrlSinkDescribeGroups(sink), "dictionary of arrays: every group and URL");
+        AssertEqual("a|b,c", TestLibFunctions.UrlSinkDescribeRows(sink), "array of arrays: every row and URL");
+        AssertEqual((nint)3, TestLibFunctions.UrlSinkCount(sink), "array subscript: every URL in the index");
     }
 
     /// <summary>
@@ -192,20 +169,18 @@ public class BridgedContainerShapesTests : TestBase
     static string Rows(IEnumerable<IEnumerable<NSUrl>> rows)
         => string.Join("|", rows.Select(Names).OrderBy(n => n, StringComparer.Ordinal));
 
-    public void TestCSharpReadsArraysOfIntsInADictionaryKeyedByURLs()
+    public void TestURLKeyedCountGroupsRoundTrip()
     {
         var groups = TestLibFunctions.GetUrlCountGroups();
-        AssertEqual(2, groups.Count, "both entries come back");
-        AssertTrue(groups.TryGetValue(NSUrlOf("a"), out var a) && a.SequenceEqual(new nint[] { 1, 2 }), "a fresh, equal URL finds its counts, in order");
-        AssertEqual("3", string.Join(",", groups[NSUrlOf("b")]), "and the other entry's");
-    }
+        AssertEqual(2, groups.Count, "Swift-created count groups: both entries return");
+        AssertTrue(groups.TryGetValue(NSUrlOf("a"), out var a) && a.SequenceEqual(new nint[] { 1, 2 }),
+            "Swift-created count groups: a fresh URL finds the counts in order");
+        AssertEqual("3", string.Join(",", groups[NSUrlOf("b")]), "Swift-created count groups: the second URL's counts");
+        AssertEqual("a:1,2;b:3", TestLibFunctions.UrlCountGroupsDescribe(groups.ToDictionary(e => e.Key, e => (IEnumerable<nint>)e.Value)),
+            "Swift-created count groups: pass the same returned groups back to Swift");
 
-    public void TestSwiftReadsArraysOfIntsInADictionaryKeyedByURLsCSharpBuilt()
-    {
-        var groups = new Dictionary<NSUrl, IEnumerable<nint>> { [NSUrlOf("a")] = new nint[] { 1, 2 }, [NSUrlOf("b")] = new nint[] { 3 } };
-        AssertEqual("a:1,2;b:3", TestLibFunctions.UrlCountGroupsDescribe(groups), "every count as C# built it");
-        var read = TestLibFunctions.GetUrlCountGroups().ToDictionary(e => e.Key, e => (IEnumerable<nint>)e.Value);
-        AssertEqual("a:1,2;b:3", TestLibFunctions.UrlCountGroupsDescribe(read), "and what Swift returned, handed back");
+        var built = new Dictionary<NSUrl, IEnumerable<nint>> { [NSUrlOf("a")] = new nint[] { 1, 2 }, [NSUrlOf("b")] = new nint[] { 3 } };
+        AssertEqual("a:1,2;b:3", TestLibFunctions.UrlCountGroupsDescribe(built), "managed-created count groups: Swift reads every count");
     }
 
     public void TestCSharpReadsArraysOfOptionalIntsInADictionaryKeyedByURLs()
@@ -216,31 +191,30 @@ public class BridgedContainerShapesTests : TestBase
         AssertEqual("a:1,nil", TestLibFunctions.UrlOptionalCountGroupsDescribe(built), "and a null C# count reaches Swift as nil");
     }
 
-    public void TestCSharpReadsDictionariesOfIntsInADictionaryKeyedByURLs()
+    public void TestURLKeyedTalliesRoundTrip()
     {
         var tallies = TestLibFunctions.GetUrlTallies();
-        AssertTrue(tallies.TryGetValue(NSUrlOf("a"), out var a), "a fresh, equal URL finds its tallies");
-        AssertEqual(2, a!.Count, "both tallies come back");
-        AssertTrue(a.TryGetValue("x", out var x) && x == 1 && a["y"] == 2, "each under its key");
+        AssertTrue(tallies.TryGetValue(NSUrlOf("a"), out var a), "Swift-created tallies: lookup by a fresh URL");
+        AssertEqual(2, a!.Count, "Swift-created tallies: both entries return");
+        AssertTrue(a.TryGetValue("x", out var x) && x == 1 && a["y"] == 2, "Swift-created tallies: each value is under its own key");
+
+        var built = new Dictionary<NSUrl, IDictionary<string, nint>> { [NSUrlOf("a")] = new Dictionary<string, nint> { ["x"] = 1, ["y"] = 2 } };
+        AssertEqual("a:x=1,y=2", TestLibFunctions.UrlTalliesDescribe(built), "managed-created tallies: Swift reads every entry");
     }
 
-    public void TestSwiftReadsDictionariesOfIntsInADictionaryKeyedByURLsCSharpBuilt()
-    {
-        var tallies = new Dictionary<NSUrl, IDictionary<string, nint>> { [NSUrlOf("a")] = new Dictionary<string, nint> { ["x"] = 1, ["y"] = 2 } };
-        AssertEqual("a:x=1,y=2", TestLibFunctions.UrlTalliesDescribe(tallies), "every tally as C# built it");
-    }
-
-    public void TestCSharpReadsASetOfArraysOfURLs()
+    public void TestURLRowSetRoundTripsAndUsesOrderedEquality()
     {
         var rows = TestLibFunctions.GetUrlRowSet();
-        AssertEqual(2, rows.Count, "both rows come back");
-        AssertEqual("a,b|c", Rows(rows), "every row, every URL, in order");
-    }
+        AssertEqual(2, rows.Count, "Swift-created URL row set: both rows return");
+        AssertEqual("a,b|c", Rows(rows), "Swift-created URL row set: every URL in order");
+        AssertTrue(rows.Contains(new[] { NSUrlOf("a"), NSUrlOf("b") }), "URL row set equality: a fresh equal row is present");
+        AssertFalse(rows.Contains(new[] { NSUrlOf("b"), NSUrlOf("a") }), "URL row set equality: a reordered row is different");
+        AssertFalse(rows.Contains(new[] { NSUrlOf("a") }), "URL row set equality: a shorter row is different");
+        AssertTrue(TestLibFunctions.UrlRowSetContains(rows.Select(r => (IEnumerable<NSUrl>)r).ToHashSet(), new[] { NSUrlOf("c") }),
+            "Swift-created URL row set: Swift agrees on membership after the round trip");
 
-    public void TestSwiftReadsASetOfArraysOfURLsCSharpBuilt()
-    {
-        var rows = new HashSet<IEnumerable<NSUrl>> { new[] { NSUrlOf("a"), NSUrlOf("b") }, new[] { NSUrlOf("c") } };
-        AssertEqual("a,b|c", TestLibFunctions.UrlRowSetDescribe(rows), "every row as C# built it");
+        var built = new HashSet<IEnumerable<NSUrl>> { new[] { NSUrlOf("a"), NSUrlOf("b") }, new[] { NSUrlOf("c") } };
+        AssertEqual("a,b|c", TestLibFunctions.UrlRowSetDescribe(built), "managed-created URL row set: Swift reads every row in order");
     }
 
     // ── Swift objects inside a bridged container ──────────────────────────────────────────
@@ -251,37 +225,31 @@ public class BridgedContainerShapesTests : TestBase
     static string BoxRows(IEnumerable<KeyValuePair<NSUrl, IReadOnlyList<URLValueBox>>> rows)
         => string.Join(";", rows.Select(e => $"{e.Key.LastPathComponent}:{string.Join(",", e.Value.Select(b => b.Name))}").OrderBy(n => n, StringComparer.Ordinal));
 
-    public void TestCSharpReadsSwiftObjectsValuedByURLs()
+    public void TestURLKeyedSwiftObjectsRoundTrip()
     {
         var index = TestLibFunctions.GetUrlBoxIndex();
-        AssertEqual("a=x;b=y", Boxes(index), "every Swift object comes back under its URL");
-        AssertTrue(index.TryGetValue(NSUrlOf("a"), out var a) && a.Name == "x", "a fresh, equal URL finds its object");
-    }
+        AssertEqual("a=x;b=y", Boxes(index), "Swift-created object dictionary: every object returns under its URL");
+        AssertTrue(index.TryGetValue(NSUrlOf("a"), out var a) && a.Name == "x", "Swift-created object dictionary: a fresh URL finds its object");
+        AssertEqual("a=x;b=y", TestLibFunctions.UrlBoxIndexDescribe(index.ToDictionary(e => e.Key, e => e.Value)),
+            "Swift-created object dictionary: Swift reads the same returned objects after pass-back");
 
-    public void TestSwiftReadsSwiftObjectsValuedByURLsCSharpBuilt()
-    {
         using var x = new URLValueBox("x");
         using var y = new URLValueBox("y");
-        var index = new Dictionary<NSUrl, URLValueBox> { [NSUrlOf("a")] = x, [NSUrlOf("b")] = y };
-        AssertEqual("a=x;b=y", TestLibFunctions.UrlBoxIndexDescribe(index), "every object as C# built it");
-        var read = TestLibFunctions.GetUrlBoxIndex().ToDictionary(e => e.Key, e => e.Value);
-        AssertEqual("a=x;b=y", TestLibFunctions.UrlBoxIndexDescribe(read), "and what Swift returned, handed back");
+        var built = new Dictionary<NSUrl, URLValueBox> { [NSUrlOf("a")] = x, [NSUrlOf("b")] = y };
+        AssertEqual("a=x;b=y", TestLibFunctions.UrlBoxIndexDescribe(built), "managed-created object dictionary: Swift reads every entry");
     }
 
-    public void TestCSharpReadsArraysOfSwiftObjectsValuedByURLs()
+    public void TestURLKeyedSwiftObjectRowsRoundTrip()
     {
         var rows = TestLibFunctions.GetUrlBoxRows();
-        AssertEqual("a:x,y;b:", BoxRows(rows), "every row of Swift objects, in order, and the empty one");
-    }
+        AssertEqual("a:x,y;b:", BoxRows(rows), "Swift-created object rows: ordered objects and empty row return");
+        AssertEqual("a:x,y;b:", TestLibFunctions.UrlBoxRowsDescribe(rows.ToDictionary(e => e.Key, e => (IEnumerable<URLValueBox>)e.Value)),
+            "Swift-created object rows: Swift reads the same returned rows after pass-back");
 
-    public void TestSwiftReadsArraysOfSwiftObjectsValuedByURLsCSharpBuilt()
-    {
         using var x = new URLValueBox("x");
         using var y = new URLValueBox("y");
-        var rows = new Dictionary<NSUrl, IEnumerable<URLValueBox>> { [NSUrlOf("a")] = new[] { x, y }, [NSUrlOf("b")] = Array.Empty<URLValueBox>() };
-        AssertEqual("a:x,y;b:", TestLibFunctions.UrlBoxRowsDescribe(rows), "every row as C# built it");
-        var read = TestLibFunctions.GetUrlBoxRows().ToDictionary(e => e.Key, e => (IEnumerable<URLValueBox>)e.Value);
-        AssertEqual("a:x,y;b:", TestLibFunctions.UrlBoxRowsDescribe(read), "and what Swift returned, handed back");
+        var built = new Dictionary<NSUrl, IEnumerable<URLValueBox>> { [NSUrlOf("a")] = new[] { x, y }, [NSUrlOf("b")] = Array.Empty<URLValueBox>() };
+        AssertEqual("a:x,y;b:", TestLibFunctions.UrlBoxRowsDescribe(built), "managed-created object rows: Swift reads both rows");
     }
 
     static readonly DateTimeOffset ReferenceDate = new(2001, 1, 1, 0, 0, 0, TimeSpan.Zero);
@@ -289,24 +257,21 @@ public class BridgedContainerShapesTests : TestBase
     static string Dates(IReadOnlyDictionary<NSUrl, DateTimeOffset> dates)
         => string.Join(";", dates.Select(e => $"{e.Key.LastPathComponent}={(e.Value - ReferenceDate).TotalSeconds:0.0###}").OrderBy(s => s, StringComparer.Ordinal));
 
-    /// <summary>A Date Swift puts in a dictionary keyed by URLs reaches C# as the same instant.</summary>
-    public void TestCSharpReadsDatesValuedByURLs()
+    public void TestURLKeyedDatesRoundTrip()
     {
         var dates = TestLibFunctions.GetUrlDateIndex();
-        AssertEqual("a=1000.0;b=-2.5", Dates(dates), "every date comes back under its URL");
-        AssertTrue(dates.TryGetValue(NSUrlOf("b"), out var b) && b == ReferenceDate.AddSeconds(-2.5), "a fresh, equal URL finds its instant");
-    }
+        AssertEqual("a=1000.0;b=-2.5", Dates(dates), "Swift-created date dictionary: each instant returns under its URL");
+        AssertTrue(dates.TryGetValue(NSUrlOf("b"), out var b) && b == ReferenceDate.AddSeconds(-2.5),
+            "Swift-created date dictionary: a fresh URL finds the same instant");
+        AssertEqual("a=1000.0;b=-2.5", TestLibFunctions.UrlDateIndexDescribe(new Dictionary<NSUrl, DateTimeOffset>(dates)),
+            "Swift-created date dictionary: Swift reads the same returned instants after pass-back");
 
-    /// <summary>A DateTimeOffset C# puts in a dictionary keyed by URLs reaches Swift as the same instant.</summary>
-    public void TestSwiftReadsDatesValuedByURLsCSharpBuilt()
-    {
-        var dates = new Dictionary<NSUrl, DateTimeOffset> { [NSUrlOf("a")] = ReferenceDate.AddSeconds(1000), [NSUrlOf("b")] = ReferenceDate.AddSeconds(-2.5) };
-        AssertEqual("a=1000.0;b=-2.5", TestLibFunctions.UrlDateIndexDescribe(dates), "every date as C# built it");
-        AssertEqual("a=1000.0;b=-2.5", TestLibFunctions.UrlDateIndexDescribe(new Dictionary<NSUrl, DateTimeOffset>(TestLibFunctions.GetUrlDateIndex())), "and what Swift returned, handed back");
+        var built = new Dictionary<NSUrl, DateTimeOffset> { [NSUrlOf("a")] = ReferenceDate.AddSeconds(1000), [NSUrlOf("b")] = ReferenceDate.AddSeconds(-2.5) };
+        AssertEqual("a=1000.0;b=-2.5", TestLibFunctions.UrlDateIndexDescribe(built), "managed-created date dictionary: Swift reads each instant");
         using var holder = new URLDateHolder();
-        holder.Dates = dates;
-        AssertEqual("a=1000.0;b=-2.5", holder.GetDescribe(), "a property's new value");
-        AssertEqual("a=1000.0;b=-2.5", Dates(holder.Dates), "and the property read back");
+        holder.Dates = built;
+        AssertEqual("a=1000.0;b=-2.5", holder.GetDescribe(), "date dictionary property: Swift sees the assigned instants");
+        AssertEqual("a=1000.0;b=-2.5", Dates(holder.Dates), "date dictionary property: the getter returns the assigned instants");
     }
 
     /// <summary>
@@ -315,56 +280,27 @@ public class BridgedContainerShapesTests : TestBase
     /// </summary>
     public void TestSwiftObjectsInABridgedDictionarySurviveACollectorRunningBeside()
     {
-        using var stop = new CancellationTokenSource();
-        var collector = Task.Run(() =>
+        RunBridgedContainerBatchWithGCPressure(() =>
         {
-            while (!stop.IsCancellationRequested)
+            // The shorter batch can finish before two collections complete.
+            for (int i = 0; i < 200; i++)
             {
-                GC.Collect();
-                GC.WaitForPendingFinalizers();
-                // Paused between collections, so an interpreted worker is not held at its safe point throughout.
-                Thread.Sleep(2);
+                using var pool = new NSAutoreleasePool();
+                var index = new Dictionary<NSUrl, URLValueBox> { [NSUrlOf("a")] = new URLValueBox($"x{i}") };
+                AssertEqual($"a=x{i}", TestLibFunctions.UrlBoxIndexDescribe(index),
+                    $"Bridged object dictionary, iteration {i}: Swift reads the stored object");
+
+                var rows = new Dictionary<NSUrl, IEnumerable<URLValueBox>>
+                {
+                    [NSUrlOf("a")] = new[] { new URLValueBox($"x{i}"), new URLValueBox($"y{i}") },
+                };
+                AssertEqual($"a:x{i},y{i}", TestLibFunctions.UrlBoxRowsDescribe(rows),
+                    $"Bridged object rows, iteration {i}: Swift reads both stored objects");
             }
         });
-        try
-        {
-            var worker = Task.Run(() =>
-            {
-                for (int i = 0; i < 25; i++)
-                {
-                    using (new NSAutoreleasePool())
-                    {
-                        var index = new Dictionary<NSUrl, URLValueBox> { [NSUrlOf("a")] = new URLValueBox($"x{i}") };
-                        var described = TestLibFunctions.UrlBoxIndexDescribe(index);
-                        if (described != $"a=x{i}")
-                            return $"iteration {i}: {described}";
-                        var rows = new Dictionary<NSUrl, IEnumerable<URLValueBox>> { [NSUrlOf("a")] = new[] { new URLValueBox($"x{i}"), new URLValueBox($"y{i}") } };
-                        described = TestLibFunctions.UrlBoxRowsDescribe(rows);
-                        if (described != $"a:x{i},y{i}")
-                            return $"iteration {i}: {described}";
-                    }
-                }
-                return "ok";
-            });
-            AssertEqual("ok", worker.GetAwaiter().GetResult(), "every object Swift read is the one C# put in");
-        }
-        finally
-        {
-            stop.Cancel();
-            collector.GetAwaiter().GetResult();
-        }
     }
 
     // ── Sets of collections ───────────────────────────────────────────────────────────────
-
-    public void TestASetOfArraysOfURLsFindsAFreshEqualRow()
-    {
-        var rows = TestLibFunctions.GetUrlRowSet();
-        AssertTrue(rows.Contains(new[] { NSUrlOf("a"), NSUrlOf("b") }), "a fresh row with the same URLs in the same order is in the set, as Swift's == says");
-        AssertFalse(rows.Contains(new[] { NSUrlOf("b"), NSUrlOf("a") }), "the same URLs in another order are another row");
-        AssertFalse(rows.Contains(new[] { NSUrlOf("a") }), "a shorter row is another row");
-        AssertTrue(TestLibFunctions.UrlRowSetContains(rows.Select(r => (IEnumerable<NSUrl>)r).ToHashSet(), new[] { NSUrlOf("c") }), "Swift agrees on the set C# read");
-    }
 
     public void TestASetOfSetsOfURLsFindsAFreshEqualGroup()
     {
@@ -449,17 +385,14 @@ public class BridgedContainerShapesTests : TestBase
         public string DescribeSelfNamed(IEnumerable<NSUrl> urls, nint selfProto) => $"{Names(urls)}|{selfProto}";
     }
 
-    public void TestAConformerReadsArraysOfIntsInADictionaryKeyedByURLs()
-        => AssertEqual("a:1,2;b:3", TestLibFunctions.NestedSinkDescribeCounts(new NestedSink()), "every count Swift handed over");
-
-    public void TestAConformerReadsASetOfArraysOfURLs()
-        => AssertEqual("a,b|c", TestLibFunctions.NestedSinkDescribeRowSet(new NestedSink()), "every row Swift handed over");
-
-    public void TestSwiftReadsArraysOfIntsInADictionaryAConformerMakes()
-        => AssertEqual("x:4,5;y:", TestLibFunctions.NestedSinkReadCounts(new NestedSink()), "every count the conformer made");
-
-    public void TestSwiftReadsASetOfArraysOfURLsAConformerMakes()
-        => AssertEqual("p,q|r", TestLibFunctions.NestedSinkReadRowSet(new NestedSink()), "every row the conformer made");
+    public void TestConformerReadsAndReturnsNestedNativeContainers()
+    {
+        var sink = new NestedSink();
+        AssertEqual("a:1,2;b:3", TestLibFunctions.NestedSinkDescribeCounts(sink), "nested count dictionary argument: every count");
+        AssertEqual("a,b|c", TestLibFunctions.NestedSinkDescribeRowSet(sink), "nested row set argument: every row");
+        AssertEqual("x:4,5;y:", TestLibFunctions.NestedSinkReadCounts(sink), "nested count dictionary return: counts and empty entry");
+        AssertEqual("p,q|r", TestLibFunctions.NestedSinkReadRowSet(sink), "nested row set return: every row");
+    }
 
     public void TestAConformerReadsAnArgumentNamedLikeTheThunksOwnLocal()
         => AssertEqual("a|41", TestLibFunctions.NestedSinkDescribeSelfNamed(new NestedSink()), "the argument Swift passed, not the conformer");
@@ -539,43 +472,29 @@ public class BridgedContainerShapesTests : TestBase
     /// </summary>
     public void TestOptionalBridgedContainersSurviveACollectorRunningBeside()
     {
-        using var stop = new CancellationTokenSource();
-        var collector = Task.Run(() =>
+        RunBridgedContainerBatchWithGCPressure(() =>
         {
-            while (!stop.IsCancellationRequested)
+            using var holder = new OptionalBridgedContainerHolder();
+            for (int i = 0; i < 200; i++)
             {
-                GC.Collect();
-                GC.WaitForPendingFinalizers();
+                using (new NSAutoreleasePool())
+                {
+                    var name = $"u{i}";
+                    holder.Urls = new[] { NSUrlOf(name) };
+                    holder.UrlSet = new HashSet<NSUrl> { NSUrlOf(name) };
+                    holder.Index = new Dictionary<string, NSUrl> { ["k"] = NSUrlOf(name) };
+                    holder.NodeIndex = new Dictionary<SwiftKeyNode, NSUrl> { [new SwiftKeyNode("n")] = NSUrlOf(name) };
+                    AssertEqual($"{name}|{name}|k={name}|n={name}", holder.GetDescribe(),
+                        $"optional bridged container iteration {i}");
+                }
             }
         });
-        try
-        {
-            var worker = Task.Run(() =>
-            {
-                using var holder = new OptionalBridgedContainerHolder();
-                for (int i = 0; i < 200; i++)
-                {
-                    using (new NSAutoreleasePool())
-                    {
-                        var name = $"u{i}";
-                        holder.Urls = new[] { NSUrlOf(name) };
-                        holder.UrlSet = new HashSet<NSUrl> { NSUrlOf(name) };
-                        holder.Index = new Dictionary<string, NSUrl> { ["k"] = NSUrlOf(name) };
-                        holder.NodeIndex = new Dictionary<SwiftKeyNode, NSUrl> { [new SwiftKeyNode("n")] = NSUrlOf(name) };
-                        var described = holder.GetDescribe();
-                        if (described != $"{name}|{name}|k={name}|n={name}")
-                            return $"iteration {i}: {described}";
-                    }
-                }
-                return "ok";
-            });
-            AssertEqual("ok", worker.GetAwaiter().GetResult(), "every container Swift stored is the one C# set");
-        }
-        finally
-        {
-            stop.Cancel();
-            collector.GetAwaiter().GetResult();
-        }
+    }
+
+    private void RunBridgedContainerBatchWithGCPressure(Action workload)
+    {
+        Task.Run(() => RunWithConcurrentGCPressure(workload,
+            collectionIntervalMs: 1, minimumOverlappingCollections: 2)).GetAwaiter().GetResult();
     }
 
     // ── A Swift class key beside a bridged value ──────────────────────────────────────────
@@ -588,52 +507,52 @@ public class BridgedContainerShapesTests : TestBase
         return result;
     }
 
-    public void TestCSharpReadsADictionaryKeyedBySwiftClassValuedByURLs()
+    public void TestSwiftClassKeyedURLDictionaryCrossesBothWays()
     {
-        var index = TestLibFunctions.SwiftKeyNodeURLIndex(new[] { "a", "b" });
-        AssertEqual(2, index.Count, "every entry comes back");
-        AssertEqual("a,b", string.Join(",", index.Keys.Select(k => k.Name).OrderBy(n => n, StringComparer.Ordinal)), "keyed by the nodes Swift made");
-        AssertTrue(index.TryGetValue(new SwiftKeyNode("b"), out var b) && b.AbsoluteString == Url(1), "a fresh, equal node finds its URL");
-        AssertFalse(index.ContainsKey(new SwiftKeyNode("c")), "an absent node is not found");
+        {
+            var index = TestLibFunctions.SwiftKeyNodeURLIndex(new[] { "a", "b" });
+            AssertEqual(2, index.Count, "Swift-created Swift-key dictionary: every entry comes back");
+            AssertEqual("a,b", string.Join(",", index.Keys.Select(k => k.Name).OrderBy(n => n, StringComparer.Ordinal)), "Swift-created Swift-key dictionary: keyed by the nodes Swift made");
+            AssertTrue(index.TryGetValue(new SwiftKeyNode("b"), out var b) && b.AbsoluteString == Url(1), "Swift-created Swift-key dictionary: a fresh, equal node finds its URL");
+            AssertFalse(index.ContainsKey(new SwiftKeyNode("c")), "Swift-created Swift-key dictionary: an absent node is not found");
+        }
+
+        {
+            var index = NodeIndex("a", "b");
+            AssertEqual(Url(0), TestLibFunctions.SwiftKeyNodeURLLookUp(index, "a"), "managed-created Swift-key dictionary: Swift finds a node it made itself");
+            AssertEqual(Url(1), TestLibFunctions.SwiftKeyNodeURLLookUp(index, "b"), "managed-created Swift-key dictionary: and the other one");
+            AssertEqual(null, TestLibFunctions.SwiftKeyNodeURLLookUp(index, "c"), "managed-created Swift-key dictionary: and misses an absent one");
+        }
+
+        {
+            var holder = new SwiftKeyNodeURLHolder();
+            holder.Index = NodeIndex("a", "b");
+            AssertEqual(Url(1), holder.Url("b"), "Swift-key dictionary property: Swift finds a node C# set with one it made itself");
+            AssertEqual(null, holder.Url("c"), "Swift-key dictionary property: and misses an absent one");
+            AssertTrue(holder.Index.TryGetValue(new SwiftKeyNode("a"), out var a) && a.AbsoluteString == Url(0), "Swift-key dictionary property: the property reads back");
+        }
     }
 
-    public void TestSwiftLooksUpADictionaryKeyedBySwiftClassCSharpBuilt()
+    public void TestNestedSwiftClassKeyedURLDictionaries()
     {
-        var index = NodeIndex("a", "b");
-        AssertEqual(Url(0), TestLibFunctions.SwiftKeyNodeURLLookUp(index, "a"), "Swift finds a node it made itself");
-        AssertEqual(Url(1), TestLibFunctions.SwiftKeyNodeURLLookUp(index, "b"), "and the other one");
-        AssertEqual(null, TestLibFunctions.SwiftKeyNodeURLLookUp(index, "c"), "and misses an absent one");
-    }
+        {
+            var nested = TestLibFunctions.SwiftKeyNodeNestedURLIndex("g", new[] { "a", "b" });
+            AssertTrue(nested.TryGetValue(new SwiftKeyNode("g"), out var inner), "Swift-created nested Swift-key dictionary: a fresh, equal node finds the inner dictionary");
+            AssertTrue(inner!.TryGetValue(new SwiftKeyNode("b"), out var b) && b.AbsoluteString == Url(1), "Swift-created nested Swift-key dictionary: and its URL");
+        }
 
-    public void TestCSharpSetsAPropertyKeyedBySwiftClassValuedByURLs()
-    {
-        var holder = new SwiftKeyNodeURLHolder();
-        holder.Index = NodeIndex("a", "b");
-        AssertEqual(Url(1), holder.Url("b"), "Swift finds a node C# set with one it made itself");
-        AssertEqual(null, holder.Url("c"), "and misses an absent one");
-        AssertTrue(holder.Index.TryGetValue(new SwiftKeyNode("a"), out var a) && a.AbsoluteString == Url(0), "the property reads back");
-    }
+        {
+            var index = new Dictionary<SwiftKeyNode, IDictionary<SwiftKeyNode, NSUrl>> { [new SwiftKeyNode("g")] = NodeIndex("a", "b") };
+            AssertEqual(Url(1), TestLibFunctions.SwiftKeyNodeNestedURLLookUp(index, "g", "b"), "managed-created nested Swift-key dictionary: Swift finds both nodes");
+            AssertEqual(null, TestLibFunctions.SwiftKeyNodeNestedURLLookUp(index, "h", "b"), "managed-created nested Swift-key dictionary: and misses an absent outer node");
+        }
 
-    public void TestCSharpReadsADictionaryKeyedBySwiftClassNestedInAnother()
-    {
-        var nested = TestLibFunctions.SwiftKeyNodeNestedURLIndex("g", new[] { "a", "b" });
-        AssertTrue(nested.TryGetValue(new SwiftKeyNode("g"), out var inner), "a fresh, equal node finds the inner dictionary");
-        AssertTrue(inner!.TryGetValue(new SwiftKeyNode("b"), out var b) && b.AbsoluteString == Url(1), "and its URL");
-    }
-
-    public void TestSwiftLooksUpADictionaryKeyedBySwiftClassNestedInAnotherCSharpBuilt()
-    {
-        var index = new Dictionary<SwiftKeyNode, IDictionary<SwiftKeyNode, NSUrl>> { [new SwiftKeyNode("g")] = NodeIndex("a", "b") };
-        AssertEqual(Url(1), TestLibFunctions.SwiftKeyNodeNestedURLLookUp(index, "g", "b"), "Swift finds both nodes");
-        AssertEqual(null, TestLibFunctions.SwiftKeyNodeNestedURLLookUp(index, "h", "b"), "and misses an absent outer node");
-    }
-
-    public void TestCSharpReadsDictionariesKeyedBySwiftClassNestedInAnArray()
-    {
-        var list = TestLibFunctions.SwiftKeyNodeURLIndexList(new[] { "a", "b" });
-        AssertEqual(2, list.Count, "one dictionary per name");
-        AssertTrue(list[1].TryGetValue(new SwiftKeyNode("b"), out var b) && b.AbsoluteString == Url(1), "a fresh, equal node finds its URL");
-        AssertFalse(list[1].ContainsKey(new SwiftKeyNode("a")), "a node of another dictionary is not found");
+        {
+            var list = TestLibFunctions.SwiftKeyNodeURLIndexList(new[] { "a", "b" });
+            AssertEqual(2, list.Count, "Swift-key dictionary array: one dictionary per name");
+            AssertTrue(list[1].TryGetValue(new SwiftKeyNode("b"), out var b) && b.AbsoluteString == Url(1), "Swift-key dictionary array: a fresh, equal node finds its URL");
+            AssertFalse(list[1].ContainsKey(new SwiftKeyNode("a")), "Swift-key dictionary array: a node of another dictionary is not found");
+        }
     }
 
     public void TestCSharpReadsAnOptionalDictionaryKeyedBySwiftClass()
@@ -684,32 +603,32 @@ public class BridgedContainerShapesTests : TestBase
 
     // ── An NSObject-rooted Swift class key beside a bridged value ──────────────────────────
 
-    public void TestCSharpReadsADictionaryKeyedByARootedSwiftClass()
+    public void TestRootedSwiftClassKeyedURLDictionaries()
     {
-        var index = TestLibFunctions.SwiftKeyRootedNodeURLIndex(new[] { "a", "b" });
-        AssertEqual(2, index.Count, "every entry comes back");
-        AssertTrue(index.TryGetValue(new SwiftKeyRootedNode("b"), out var b) && b.AbsoluteString == Url(1), "a fresh, equal node finds its URL");
-        AssertFalse(index.ContainsKey(new SwiftKeyRootedNode("c")), "an absent node is not found");
-    }
-
-    public void TestSwiftLooksUpADictionaryKeyedByARootedSwiftClassCSharpBuilt()
-    {
-        var index = new Dictionary<SwiftKeyRootedNode, NSUrl>
         {
-            [new SwiftKeyRootedNode("a")] = new NSUrl(Url(0)),
-            [new SwiftKeyRootedNode("b")] = new NSUrl(Url(1)),
-        };
-        AssertEqual(Url(0), TestLibFunctions.SwiftKeyRootedNodeURLLookUp(index, "a"), "Swift finds a node it made itself");
-        AssertEqual(Url(1), TestLibFunctions.SwiftKeyRootedNodeURLLookUp(index, "b"), "and the other one");
-        AssertEqual(null, TestLibFunctions.SwiftKeyRootedNodeURLLookUp(index, "c"), "and misses an absent one");
-    }
+            var index = TestLibFunctions.SwiftKeyRootedNodeURLIndex(new[] { "a", "b" });
+            AssertEqual(2, index.Count, "Swift-created ObjC-rooted key dictionary: every entry comes back");
+            AssertTrue(index.TryGetValue(new SwiftKeyRootedNode("b"), out var b) && b.AbsoluteString == Url(1), "Swift-created ObjC-rooted key dictionary: a fresh, equal node finds its URL");
+            AssertFalse(index.ContainsKey(new SwiftKeyRootedNode("c")), "Swift-created ObjC-rooted key dictionary: an absent node is not found");
+        }
 
-    public void TestCSharpReadsDictionariesKeyedByARootedSwiftClassNestedInAnArray()
-    {
-        var list = TestLibFunctions.SwiftKeyRootedNodeURLIndexList(new[] { "a", "b" });
-        AssertEqual(2, list.Count, "one dictionary per name");
-        AssertTrue(list[0].TryGetValue(new SwiftKeyRootedNode("a"), out var a) && a.AbsoluteString == Url(0), "a fresh, equal node finds its URL");
-        AssertFalse(list[0].ContainsKey(new SwiftKeyRootedNode("b")), "a node of another dictionary is not found");
+        {
+            var index = new Dictionary<SwiftKeyRootedNode, NSUrl>
+            {
+                [new SwiftKeyRootedNode("a")] = new NSUrl(Url(0)),
+                [new SwiftKeyRootedNode("b")] = new NSUrl(Url(1)),
+            };
+            AssertEqual(Url(0), TestLibFunctions.SwiftKeyRootedNodeURLLookUp(index, "a"), "managed-created ObjC-rooted key dictionary: Swift finds a node it made itself");
+            AssertEqual(Url(1), TestLibFunctions.SwiftKeyRootedNodeURLLookUp(index, "b"), "managed-created ObjC-rooted key dictionary: and the other one");
+            AssertEqual(null, TestLibFunctions.SwiftKeyRootedNodeURLLookUp(index, "c"), "managed-created ObjC-rooted key dictionary: and misses an absent one");
+        }
+
+        {
+            var list = TestLibFunctions.SwiftKeyRootedNodeURLIndexList(new[] { "a", "b" });
+            AssertEqual(2, list.Count, "ObjC-rooted key dictionary array: one dictionary per name");
+            AssertTrue(list[0].TryGetValue(new SwiftKeyRootedNode("a"), out var a) && a.AbsoluteString == Url(0), "ObjC-rooted key dictionary array: a fresh, equal node finds its URL");
+            AssertFalse(list[0].ContainsKey(new SwiftKeyRootedNode("b")), "ObjC-rooted key dictionary array: a node of another dictionary is not found");
+        }
     }
 
     /// <summary>
@@ -741,52 +660,55 @@ public class BridgedContainerShapesTests : TestBase
     const string Decomposed = "été";     // "été", each é an e and a combining acute
     const string Kelvin = "K";                  // KELVIN SIGN, canonically "K"
 
-    public void TestANestedStringKeyedCopyFindsACanonicallyEqualKey()
+    public void TestCanonicalStringKeysInNestedValueDictionaries()
     {
-        var list = TestLibFunctions.CanonicalStringIndexList(new[] { Precomposed, Kelvin, "plain" });
-        AssertTrue(list[0].TryGetValue(Decomposed, out var first) && first == 0, "the decomposed spelling finds the precomposed key");
-        AssertTrue(list[1].ContainsKey("K"), "an ASCII K finds the Kelvin sign");
-        AssertTrue(list[2].ContainsKey("plain"), "an ASCII key finds itself");
-        AssertFalse(list[0].ContainsKey("ete"), "a key without accents is another key");
-        AssertFalse(list[2].ContainsKey("Plain"), "and so is another case");
+        {
+            var list = TestLibFunctions.CanonicalStringIndexList(new[] { Precomposed, Kelvin, "plain" });
+            AssertTrue(list[0].TryGetValue(Decomposed, out var first) && first == 0, "nested String-key dictionary: the decomposed spelling finds the precomposed key");
+            AssertTrue(list[1].ContainsKey("K"), "nested String-key dictionary: an ASCII K finds the Kelvin sign");
+            AssertTrue(list[2].ContainsKey("plain"), "nested String-key dictionary: an ASCII key finds itself");
+            AssertFalse(list[0].ContainsKey("ete"), "nested String-key dictionary: a key without accents is another key");
+            AssertFalse(list[2].ContainsKey("Plain"), "nested String-key dictionary: and so is another case");
+        }
+
+        {
+            var list = TestLibFunctions.CanonicalOptionalStringIndexList(new[] { Precomposed, null });
+            AssertTrue(list[0].TryGetValue(Decomposed, out var first) && first == 0, "nested optional String-key dictionary: the decomposed spelling finds the precomposed key");
+            AssertTrue(list[1].TryGetValue(null, out var nil) && nil == 1, "nested optional String-key dictionary: the nil key is still found");
+            AssertFalse(list[1].ContainsKey(Decomposed), "nested optional String-key dictionary: and holds no other key");
+        }
     }
 
-    public void TestANestedOptionalStringKeyedCopyFindsACanonicallyEqualKey()
+    public void TestCanonicalStringElementsInSets()
     {
-        var list = TestLibFunctions.CanonicalOptionalStringIndexList(new[] { Precomposed, null });
-        AssertTrue(list[0].TryGetValue(Decomposed, out var first) && first == 0, "the decomposed spelling finds the precomposed key");
-        AssertTrue(list[1].TryGetValue(null, out var nil) && nil == 1, "the nil key is still found");
-        AssertFalse(list[1].ContainsKey(Decomposed), "and holds no other key");
+        {
+            var list = TestLibFunctions.CanonicalStringSetList(new[] { Precomposed, Kelvin });
+            AssertEqual(2, list[0].Count, "nested String set: both elements come back");
+            AssertTrue(list[0].Contains(Decomposed), "nested String set: the decomposed spelling is in the set");
+            AssertTrue(list[0].Contains("K"), "nested String set: and so is an ASCII K");
+            AssertFalse(list[0].Contains("k"), "nested String set: but not a lowercase k");
+        }
+
+        {
+            var set = TestLibFunctions.CanonicalStringSet(new[] { Precomposed });
+            AssertTrue(set.Contains(Decomposed), "standalone String set: the decomposed spelling is in the set");
+        }
     }
 
-    public void TestANestedStringSetCopyFindsACanonicallyEqualElement()
+    public void TestCanonicalStringKeysInBridgedURLDictionaries()
     {
-        var list = TestLibFunctions.CanonicalStringSetList(new[] { Precomposed, Kelvin });
-        AssertEqual(2, list[0].Count, "both elements come back");
-        AssertTrue(list[0].Contains(Decomposed), "the decomposed spelling is in the set");
-        AssertTrue(list[0].Contains("K"), "and so is an ASCII K");
-        AssertFalse(list[0].Contains("k"), "but not a lowercase k");
-    }
+        {
+            var index = TestLibFunctions.CanonicalStringURLIndex(new[] { Precomposed, "plain" });
+            AssertTrue(index.TryGetValue(Decomposed, out var url) && url.AbsoluteString == Url(0), "bridged String-key URL dictionary: the decomposed spelling finds its URL");
+            AssertTrue(index.ContainsKey("plain"), "bridged String-key URL dictionary: an ASCII key finds itself");
+        }
 
-    public void TestAStringSetCopyFindsACanonicallyEqualElement()
-    {
-        var set = TestLibFunctions.CanonicalStringSet(new[] { Precomposed });
-        AssertTrue(set.Contains(Decomposed), "the decomposed spelling is in the set");
-    }
-
-    public void TestABridgedStringKeyedCopyFindsACanonicallyEqualKey()
-    {
-        var index = TestLibFunctions.CanonicalStringURLIndex(new[] { Precomposed, "plain" });
-        AssertTrue(index.TryGetValue(Decomposed, out var url) && url.AbsoluteString == Url(0), "the decomposed spelling finds its URL");
-        AssertTrue(index.ContainsKey("plain"), "an ASCII key finds itself");
-    }
-
-    public void TestANestedBridgedStringKeyedCopyFindsACanonicallyEqualKey()
-    {
-        var groups = TestLibFunctions.CanonicalStringNestedURLIndex(new[] { "x", Precomposed }, new[] { Precomposed, "plain" });
-        AssertTrue(groups.TryGetValue(Decomposed, out var group), "the decomposed spelling finds the outer key");
-        AssertTrue(group!.TryGetValue(Decomposed, out var url) && url.AbsoluteString == Url(0), "and the inner one");
-        AssertTrue(groups["x"].ContainsKey("plain"), "an ASCII key finds itself");
+        {
+            var groups = TestLibFunctions.CanonicalStringNestedURLIndex(new[] { "x", Precomposed }, new[] { Precomposed, "plain" });
+            AssertTrue(groups.TryGetValue(Decomposed, out var group), "nested bridged String-key URL dictionary: the decomposed spelling finds the outer key");
+            AssertTrue(group!.TryGetValue(Decomposed, out var url) && url.AbsoluteString == Url(0), "nested bridged String-key URL dictionary: and the inner one");
+            AssertTrue(groups["x"].ContainsKey("plain"), "nested bridged String-key URL dictionary: an ASCII key finds itself");
+        }
     }
 
     sealed class StringSink : ICanonicalStringSink

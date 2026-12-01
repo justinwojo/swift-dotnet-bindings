@@ -27,26 +27,25 @@ public class AsyncClosurePropertySetterTests : TestBase
 {
     public AsyncClosurePropertySetterTests(TestResults results) : base(results) { }
 
-    public void TestHolderConstructsAndBindsObserver()
+    public void TestHolderObserverCanBeInstalledInvokedAndCleared()
     {
-        // The surrounding class must still bind even though three of its
-        // properties were skipped. If the type itself were skipped (or its
-        // bin emission corrupted), the `new` would fail to compile.
-        var holder = new AsyncClosurePropertySetterHolder();
+        // The holder and the synchronous sibling must still bind when the async properties are skipped.
+        using var holder = new AsyncClosurePropertySetterHolder();
         var captured = -1;
-        holder.Observer = v => { captured = v; };
-        holder.TriggerObserver(7);
-        AssertEqual(7, captured, "Non-async observer property still binds + round-trips");
-        TestLogger.Info("AsyncClosurePropertySetterHolder.observer round-trip passed");
-    }
+        var calls = 0;
+        holder.Observer = value =>
+        {
+            captured = value;
+            calls++;
+        };
 
-    public void TestHolderObserverSetToNull()
-    {
-        var holder = new AsyncClosurePropertySetterHolder();
-        holder.Observer = v => { };
+        holder.TriggerObserver(7);
+        AssertEqual(1, calls, "Installed observer: Swift invokes the callback once");
+        AssertEqual(7, captured, "Installed observer: Swift forwards the argument");
+
         holder.Observer = null;
-        holder.TriggerObserver(99); // no callback, must not crash
-        TestLogger.Info("AsyncClosurePropertySetterHolder.observer set-to-null passed (no crash)");
+        holder.TriggerObserver(99);
+        AssertEqual(1, calls, "Cleared observer: Swift cannot invoke the previous callback");
     }
 
     /// <summary>

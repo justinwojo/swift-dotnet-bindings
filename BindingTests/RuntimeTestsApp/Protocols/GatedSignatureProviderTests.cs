@@ -49,11 +49,8 @@ public class GatedSignatureProviderTests : TestBase
     }
 
     /// <summary>
-    /// The method path, both halves of the signature at once: Swift calls
-    /// <c>makeGatedPayload(seed:)</c> for a gated RETURN type and feeds the result straight
-    /// back through <c>consumeGatedPayload(_:)</c> for a gated PARAMETER type. Both calls sit
-    /// inside the Swift harness's <c>if #available</c> widening, so they resolve through the
-    /// witness table and land in the C# conformer.
+    /// The newer signature types cross each distinct method, property, and subscript witness.
+    /// Per-member counts verify each forwarder reaches the intended C# implementation.
     /// </summary>
     [SupportedOSPlatform("ios17.0")]
     public void TestGatedMethodsRoundTripThroughWitnessTable()
@@ -62,50 +59,16 @@ public class GatedSignatureProviderTests : TestBase
         using var harness = new GatedSignatureHarness();
         harness.Provider = impl;
 
-        // The conformer doubles the seed, and consume returns the doubled value it is handed.
-        AssertEqual(42 * 2, harness.RoundTripGatedFromSwift(42),
-            "the gated payload must survive the trip out of and back into the C# conformer.");
-        AssertEqual(1, impl.MakeCount, "the gated-return requirement must have been reached.");
-        AssertEqual(1, impl.ConsumeCount, "the gated-parameter requirement must have been reached.");
-
-        GC.KeepAlive(impl);
-    }
-
-    /// <summary>
-    /// The property path, which emits separately from methods — a fix wired only into the
-    /// method loop leaves this one red at the compile gate and unreached at runtime.
-    /// </summary>
-    [SupportedOSPlatform("ios17.0")]
-    public void TestGatedPropertyDispatchesThroughWitnessTable()
-    {
-        var impl = new GatedSignatureProviderImpl();
-        using var harness = new GatedSignatureHarness();
-        harness.Provider = impl;
-
+        AssertEqual(84, harness.RoundTripGatedFromSwift(42), "Gated methods: payload round-trips through make and consume");
         AssertEqual(GatedSignatureProviderImpl.PropertySeed * 2, harness.ReadGatedPayloadFromSwift(),
-            "the gated property must dispatch into the C# implementation.");
-        AssertEqual(1, impl.PropertyReadCount, "the C# getter must have been reached exactly once.");
+            "Gated property: Swift reads the C# getter's payload");
+        AssertEqual(18, harness.ReadGatedSubscriptFromSwift(9), "Gated subscript: Swift reads the payload at index 9");
 
-        GC.KeepAlive(impl);
-    }
-
-    /// <summary>
-    /// The subscript path — the third emission loop, separate from both methods and
-    /// properties. An instance subscript over a plain index returning a struct takes a real
-    /// vtable slot rather than degrading to a stub, so this observes a genuine witness.
-    /// </summary>
-    [SupportedOSPlatform("ios17.0")]
-    public void TestGatedSubscriptDispatchesThroughWitnessTable()
-    {
-        var impl = new GatedSignatureProviderImpl();
-        using var harness = new GatedSignatureHarness();
-        harness.Provider = impl;
-
-        AssertEqual(9 * 2, harness.ReadGatedSubscriptFromSwift(9),
-            "the gated subscript must dispatch into the C# implementation.");
-        AssertEqual(1, impl.SubscriptCount, "the C# subscript must have been reached exactly once.");
-        AssertEqual(9, impl.LastSubscriptIndex, "the index must round-trip.");
-
+        AssertEqual(1, impl.MakeCount, "Gated return method: exactly one callback");
+        AssertEqual(1, impl.ConsumeCount, "Gated parameter method: exactly one callback");
+        AssertEqual(1, impl.PropertyReadCount, "Gated property getter: exactly one callback");
+        AssertEqual(1, impl.SubscriptCount, "Gated subscript: exactly one callback");
+        AssertEqual(9, impl.LastSubscriptIndex, "Gated subscript: C# receives index 9");
         GC.KeepAlive(impl);
     }
 

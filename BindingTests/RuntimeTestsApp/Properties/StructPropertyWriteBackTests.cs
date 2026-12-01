@@ -32,36 +32,38 @@ public class StructPropertyWriteBackTests : TestBase
 
     #region The direct write is lost
 
-    public void TestDirectMemberWriteThroughStructPropertyIsLost()
+    public void TestDirectMemberWritesChangeOnlyTheCopy()
     {
-        var owner = new DataContainer(1, "original");
+        // DirectMemberWriteThroughStructPropertyIsLost
+        {
+            var owner = new DataContainer(1, "original");
 
-        // The idiomatic C# spelling a consumer reaches for first. It mutates the copy the getter
-        // just produced, then discards it. SB1003 flags exactly this statement.
-#pragma warning disable SB1003
-        owner.MutableData.Value = 99;
-#pragma warning restore SB1003
+            // The idiomatic C# spelling a consumer reaches for first. It mutates the copy the getter
+            // just produced, then discards it. SB1003 flags exactly this statement.
+    #pragma warning disable SB1003
+            owner.MutableData.Value = 99;
+    #pragma warning restore SB1003
 
-        using var reread = owner.MutableData;
-        AssertEqual(1, reread.Value, "owner.MutableData.Value after a direct member write");
-        TestLogger.Info($"Direct write through MutableData discarded: owner still reads {reread.Value}");
-    }
+            using var reread = owner.MutableData;
+            AssertEqual(1, reread.Value, "owner.MutableData.Value after a direct member write");
+        }
 
-    public void TestDirectWriteLandsOnTheCopyNotTheOwner()
-    {
-        // Decomposes the no-op: the same write, with the intermediate held, shows the setter works
-        // and the copy really does take the value. Only the link back to the owner is missing.
-        var owner = new DataContainer(1, "original");
+        // DirectWriteLandsOnTheCopyNotTheOwner
+        {
+            // Decomposes the no-op: the same write, with the intermediate held, shows the setter works
+            // and the copy really does take the value. Only the link back to the owner is missing.
+            var owner = new DataContainer(1, "original");
 
-        using var copy = owner.MutableData;
-        copy.Value = 99;
-        copy.Name = "mutated";
-        AssertEqual(99, copy.Value, "the intermediate copy took the write");
-        AssertEqual("mutated", copy.Name, "the intermediate copy took the string write");
+            using var copy = owner.MutableData;
+            copy.Value = 99;
+            copy.Name = "mutated";
+            AssertEqual(99, copy.Value, "the intermediate copy took the write");
+            AssertEqual("mutated", copy.Name, "the intermediate copy took the string write");
 
-        using var reread = owner.MutableData;
-        AssertEqual(1, reread.Value, "the owner never saw the copy's write");
-        AssertEqual("original", reread.Name, "the owner never saw the copy's string write");
+            using var reread = owner.MutableData;
+            AssertEqual(1, reread.Value, "the owner never saw the copy's write");
+            AssertEqual("original", reread.Name, "the owner never saw the copy's string write");
+        }
     }
 
     #endregion

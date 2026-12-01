@@ -25,31 +25,15 @@ public class CrossProtocolExtensionDefaultTests : TestBase
     public CrossProtocolExtensionDefaultTests(TestResults results) : base(results) { }
 
     /// <summary>
-    /// Both protocols come from the dependency module, so the requirement is emitted while
-    /// generating that module — where nothing conforms to it — and only the downstream conformer
-    /// can reveal the missing member.
+    /// The dependency emits the requirement before the downstream conformer reveals its default.
     /// </summary>
     public void TestDependencyModuleConstrainedDefaultSatisfiesRequirement()
     {
         using var row = new DefaultedRow();
-
-        var tag = SwiftBindingsTestLibDependency.Functions.ReadSectionTag(row);
-
-        AssertEqual(7, tag,
-            "Swift dispatched the constrained-extension default for a conformer that declares no member of its own");
-    }
-
-    /// <summary>
-    /// The conformer is reached through its interface rather than its concrete type: a dropped
-    /// conformance would not compile here, which is exactly how this half failed.
-    /// </summary>
-    public void TestDefaultedConformerStillDeclaresTheCapabilityInterface()
-    {
-        using var row = new DefaultedRow();
-
         ISectionTagging tagging = row;
-
-        AssertNotNull(tagging, "Conformer relying on a cross-protocol extension default still implements the interface");
+        AssertNotNull(tagging, "DefaultedRow keeps the dependency's ISectionTagging conformance");
+        AssertEqual(7, SwiftBindingsTestLibDependency.Functions.ReadSectionTag(tagging),
+            "DefaultedRow satisfies the Swift witness through the constrained extension");
     }
 
     /// <summary>

@@ -26,20 +26,13 @@ public class UnlabeledParamExtensionDefaultTests : TestBase
     public void TestDefaultRelyingConformerFlowsThroughInterface()
     {
         using var stage = SwiftBindingsTestLib.Functions.MakeDoublingStage();
-
         IFrameStage asInterface = stage;
         AssertEqual("doubling", asInterface.StageIdentifier, "DoublingStage.StageIdentifier via IFrameStage");
         AssertEqual(42, asInterface.Apply(21), "DoublingStage.Apply(int) via IFrameStage");
-    }
-
-    public void TestDefaultRelyingConformerDispatchesThroughSwiftExistential()
-    {
-        using var stage = SwiftBindingsTestLib.Functions.MakeDoublingStage();
-
-        // Swift receives `any FrameStage` and calls back into the witness — a real round trip,
-        // not just a compile-time cast.
-        AssertEqual("doubling", SwiftBindingsTestLib.Functions.DescribeStage(stage), "DescribeStage(DoublingStage)");
-        AssertEqual(14, SwiftBindingsTestLib.Functions.ApplyStage(stage, 7), "ApplyStage(DoublingStage, 7)");
+        AssertEqual("doubling", SwiftBindingsTestLib.Functions.DescribeStage(asInterface),
+            "DoublingStage identifier via Swift existential");
+        AssertEqual(14, SwiftBindingsTestLib.Functions.ApplyStage(asInterface, 7),
+            "DoublingStage apply via Swift existential");
     }
 
     public void TestSecondDefaultRelyingConformerDispatches()
@@ -61,19 +54,13 @@ public class UnlabeledParamExtensionDefaultTests : TestBase
         using var context = new StageContext(3);
 
         IFrameStage asInterface = stage;
-        // The interface member resolves to ExplicitStage's OWN implementation (10 + 3), not to the
-        // interface default body — so the recovered requirement is genuinely overridable.
         using var applied = asInterface.Apply(outcome, context);
-        AssertEqual(13, applied.Width, "ExplicitStage.Apply(StageOutcome, StageContext) via IFrameStage");
-        AssertEqual(7, asInterface.Measure(outcome, context), "ExplicitStage.Measure via IFrameStage");
-    }
-
-    public void TestExplicitConformerDispatchesThroughSwiftExistential()
-    {
-        using var stage = SwiftBindingsTestLib.Functions.MakeExplicitStage();
-
-        AssertEqual("explicit", SwiftBindingsTestLib.Functions.DescribeStage(stage), "DescribeStage(ExplicitStage)");
-        AssertEqual(8, SwiftBindingsTestLib.Functions.ApplyStage(stage, 7), "ApplyStage(ExplicitStage, 7)");
+        AssertEqual(13, applied.Width, "ExplicitStage.Apply(StageOutcome, StageContext) override via IFrameStage");
+        AssertEqual(7, asInterface.Measure(outcome, context), "ExplicitStage.Measure override via IFrameStage");
+        AssertEqual("explicit", SwiftBindingsTestLib.Functions.DescribeStage(asInterface),
+            "ExplicitStage identifier via Swift existential");
+        AssertEqual(8, SwiftBindingsTestLib.Functions.ApplyStage(asInterface, 7),
+            "ExplicitStage apply via Swift existential");
     }
 
     // ─── The recovered requirement's interface body is honest about what it can't do. ───

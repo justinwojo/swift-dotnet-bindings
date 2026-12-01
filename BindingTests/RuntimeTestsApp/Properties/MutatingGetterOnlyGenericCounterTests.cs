@@ -24,21 +24,12 @@ public class MutatingGetterOnlyGenericCounterTests : TestBase
 
     public void TestSnapshot_MutatingGetIncrementsAcrossReads()
     {
-        using var counter = TestLibFunctions.MakeMutatingGetterOnlyGenericCounter(0);
-
-        var first = counter.Snapshot;
-        AssertEqual(1, first, "First snapshot read must observe the mutating get's first increment");
-
-        var second = counter.Snapshot;
-        AssertEqual(2, second, "Second snapshot read must observe the SAME instance's mutation, not a reset copy");
-
-        var third = counter.Snapshot;
-        AssertEqual(3, third, "Third snapshot read confirms the mutating get keeps incrementing in place");
-    }
-
-    public void TestElement_ReturnsConstructorValue()
-    {
         using var counter = TestLibFunctions.MakeMutatingGetterOnlyGenericCounter(99);
-        AssertEqual(99, counter.Element, "Element must round-trip the seed passed to the factory");
+
+        AssertEqual(99, counter.Element, "Generic counter: seed round-trips through Element");
+        AssertEqual(1, counter.Snapshot, "Generic counter: first snapshot observes the first increment");
+        AssertEqual(2, counter.Snapshot, "Generic counter: second snapshot observes the previous mutation");
+        AssertEqual(3, counter.Snapshot, "Generic counter: third snapshot confirms in-place increments");
     }
+
 }

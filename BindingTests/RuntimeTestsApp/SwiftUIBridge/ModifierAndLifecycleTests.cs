@@ -21,238 +21,126 @@ public class BridgeModifierAndLifecycleTests : TestBase
 
     // --- Universal Modifiers (using EnumParamView as test vehicle) ---
 
-    public void TestSetFrame_WithBothDimensions()
+    public void TestUniversalModifierTransitions()
     {
         var handle = BridgeNativeMethods.EnumParamView_Create(0);
-        AssertTrue(handle != IntPtr.Zero, "SetFrame: handle != 0");
+        AssertTrue(handle != IntPtr.Zero, "Universal modifier transitions: created info session");
+        try
+        {
+            var controller = BridgeNativeMethods.EnumParamView_GetViewController(handle);
+            AssertTrue(controller != IntPtr.Zero, "Universal modifier transitions: initial controller");
 
-        // Set frame with both width and height
-        BridgeNativeMethods.EnumParamView_SetFrame(handle, 1, 200.0, 1, 100.0);
-        Foundation.NSRunLoop.Current.RunUntil((Foundation.NSDate)Foundation.NSDate.Now.AddSeconds(0.1));
+            // These setters have no readback API. Check session and controller usability after each transition.
+            void CheckSession(string modifier)
+            {
+                DrainBridgeUpdates();
+                AssertEqual(controller, BridgeNativeMethods.EnumParamView_GetViewController(handle),
+                    $"{modifier}: controller remains stable");
+                AssertEqual(0, BridgeTestHelpers.EnumParamView_GetStyle(handle), $"{modifier}: info style is preserved");
+            }
 
-        BridgeNativeMethods.EnumParamView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        TestLogger.Info("SetFrame (both dimensions): passed");
+            BridgeNativeMethods.EnumParamView_SetFrame(handle, 1, 200.0, 1, 100.0);
+            CheckSession("Frame with width and height");
+            BridgeNativeMethods.EnumParamView_SetFrame(handle, 0, 0.0, 0, 0.0);
+            CheckSession("Frame with two dimensions reset to nil");
+            BridgeNativeMethods.EnumParamView_SetFrame(handle, 1, 150.0, 0, 0.0);
+            CheckSession("Frame with width only");
+
+            BridgeNativeMethods.EnumParamView_SetPadding(handle, 1, 16.0);
+            CheckSession("Padding set to 16");
+            BridgeNativeMethods.EnumParamView_SetPadding(handle, 0, 0.0);
+            CheckSession("Padding reset to nil");
+
+            BridgeNativeMethods.EnumParamView_SetBackground(handle, 1, 1.0, 0.0, 0.0, 1.0);
+            CheckSession("Background set to red");
+            BridgeNativeMethods.EnumParamView_SetBackground(handle, 0, 0.0, 0.0, 0.0, 0.0);
+            CheckSession("Background reset to nil");
+
+            BridgeNativeMethods.EnumParamView_SetForegroundColor(handle, 1, 0.0, 0.0, 1.0, 1.0);
+            CheckSession("Foreground set to blue");
+            BridgeNativeMethods.EnumParamView_SetCornerRadius(handle, 1, 8.0);
+            CheckSession("Corner radius set to 8");
+            BridgeNativeMethods.EnumParamView_SetOpacity(handle, 1, 0.5);
+            CheckSession("Opacity set to 0.5");
+            BridgeNativeMethods.EnumParamView_SetFont(handle, 1, 24.0);
+            CheckSession("Font set to 24");
+        }
+        finally
+        {
+            BridgeNativeMethods.EnumParamView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
+        }
     }
 
-    public void TestSetFrame_WidthOnly()
-    {
-        var handle = BridgeNativeMethods.EnumParamView_Create(0);
-
-        // Set only width (hasHeight=0)
-        BridgeNativeMethods.EnumParamView_SetFrame(handle, 1, 150.0, 0, 0.0);
-        Foundation.NSRunLoop.Current.RunUntil((Foundation.NSDate)Foundation.NSDate.Now.AddSeconds(0.1));
-
-        BridgeNativeMethods.EnumParamView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        TestLogger.Info("SetFrame (width only): passed");
-    }
-
-    public void TestSetFrame_NilReset()
-    {
-        var handle = BridgeNativeMethods.EnumParamView_Create(0);
-
-        // Set frame, then reset to nil
-        BridgeNativeMethods.EnumParamView_SetFrame(handle, 1, 200.0, 1, 100.0);
-        Foundation.NSRunLoop.Current.RunUntil((Foundation.NSDate)Foundation.NSDate.Now.AddSeconds(0.1));
-        BridgeNativeMethods.EnumParamView_SetFrame(handle, 0, 0.0, 0, 0.0);
-        Foundation.NSRunLoop.Current.RunUntil((Foundation.NSDate)Foundation.NSDate.Now.AddSeconds(0.1));
-
-        BridgeNativeMethods.EnumParamView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        TestLogger.Info("SetFrame (nil reset): passed");
-    }
-
-    public void TestSetPadding()
-    {
-        var handle = BridgeNativeMethods.EnumParamView_Create(0);
-
-        BridgeNativeMethods.EnumParamView_SetPadding(handle, 1, 16.0);
-        Foundation.NSRunLoop.Current.RunUntil((Foundation.NSDate)Foundation.NSDate.Now.AddSeconds(0.1));
-
-        BridgeNativeMethods.EnumParamView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        TestLogger.Info("SetPadding: passed");
-    }
-
-    public void TestSetPadding_NilReset()
-    {
-        var handle = BridgeNativeMethods.EnumParamView_Create(0);
-
-        BridgeNativeMethods.EnumParamView_SetPadding(handle, 1, 16.0);
-        Foundation.NSRunLoop.Current.RunUntil((Foundation.NSDate)Foundation.NSDate.Now.AddSeconds(0.1));
-        BridgeNativeMethods.EnumParamView_SetPadding(handle, 0, 0.0);
-        Foundation.NSRunLoop.Current.RunUntil((Foundation.NSDate)Foundation.NSDate.Now.AddSeconds(0.1));
-
-        BridgeNativeMethods.EnumParamView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        TestLogger.Info("SetPadding (nil reset): passed");
-    }
-
-    public void TestSetBackground()
-    {
-        var handle = BridgeNativeMethods.EnumParamView_Create(0);
-
-        // Set background to red (r=1, g=0, b=0, a=1)
-        BridgeNativeMethods.EnumParamView_SetBackground(handle, 1, 1.0, 0.0, 0.0, 1.0);
-        Foundation.NSRunLoop.Current.RunUntil((Foundation.NSDate)Foundation.NSDate.Now.AddSeconds(0.1));
-
-        BridgeNativeMethods.EnumParamView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        TestLogger.Info("SetBackground: passed");
-    }
-
-    public void TestSetBackground_NilReset()
-    {
-        var handle = BridgeNativeMethods.EnumParamView_Create(0);
-
-        BridgeNativeMethods.EnumParamView_SetBackground(handle, 1, 1.0, 0.0, 0.0, 1.0);
-        Foundation.NSRunLoop.Current.RunUntil((Foundation.NSDate)Foundation.NSDate.Now.AddSeconds(0.1));
-        // Clear background (hasValue=0)
-        BridgeNativeMethods.EnumParamView_SetBackground(handle, 0, 0.0, 0.0, 0.0, 0.0);
-        Foundation.NSRunLoop.Current.RunUntil((Foundation.NSDate)Foundation.NSDate.Now.AddSeconds(0.1));
-
-        BridgeNativeMethods.EnumParamView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        TestLogger.Info("SetBackground (nil reset): passed");
-    }
-
-    public void TestSetForegroundColor()
-    {
-        var handle = BridgeNativeMethods.EnumParamView_Create(0);
-
-        // Set foreground to blue (r=0, g=0, b=1, a=1)
-        BridgeNativeMethods.EnumParamView_SetForegroundColor(handle, 1, 0.0, 0.0, 1.0, 1.0);
-        Foundation.NSRunLoop.Current.RunUntil((Foundation.NSDate)Foundation.NSDate.Now.AddSeconds(0.1));
-
-        BridgeNativeMethods.EnumParamView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        TestLogger.Info("SetForegroundColor: passed");
-    }
-
-    public void TestSetCornerRadius()
-    {
-        var handle = BridgeNativeMethods.EnumParamView_Create(0);
-
-        BridgeNativeMethods.EnumParamView_SetCornerRadius(handle, 1, 8.0);
-        Foundation.NSRunLoop.Current.RunUntil((Foundation.NSDate)Foundation.NSDate.Now.AddSeconds(0.1));
-
-        BridgeNativeMethods.EnumParamView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        TestLogger.Info("SetCornerRadius: passed");
-    }
-
-    public void TestSetOpacity()
-    {
-        var handle = BridgeNativeMethods.EnumParamView_Create(0);
-
-        BridgeNativeMethods.EnumParamView_SetOpacity(handle, 1, 0.5);
-        Foundation.NSRunLoop.Current.RunUntil((Foundation.NSDate)Foundation.NSDate.Now.AddSeconds(0.1));
-
-        BridgeNativeMethods.EnumParamView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        TestLogger.Info("SetOpacity: passed");
-    }
-
-    public void TestSetFontSize()
-    {
-        var handle = BridgeNativeMethods.EnumParamView_Create(0);
-
-        BridgeNativeMethods.EnumParamView_SetFont(handle, 1, 24.0);
-        Foundation.NSRunLoop.Current.RunUntil((Foundation.NSDate)Foundation.NSDate.Now.AddSeconds(0.1));
-
-        BridgeNativeMethods.EnumParamView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        TestLogger.Info("SetFontSize: passed");
-    }
+    private static void DrainBridgeUpdates() =>
+        Foundation.NSRunLoop.Current.RunUntil(Foundation.NSDate.FromTimeIntervalSinceNow(0.1));
 
     public void TestAllModifiers_Combined()
     {
         var handle = BridgeNativeMethods.EnumParamView_Create(1);
-        AssertTrue(handle != IntPtr.Zero, "Combined modifiers: handle != 0");
+        AssertTrue(handle != IntPtr.Zero, "Combined universal modifiers: created warning session");
+        try
+        {
+            var controller = BridgeNativeMethods.EnumParamView_GetViewController(handle);
+            AssertTrue(controller != IntPtr.Zero, "Combined universal modifiers: initial controller");
 
-        // Apply all modifiers on a single view to verify no interaction crashes
-        BridgeNativeMethods.EnumParamView_SetFrame(handle, 1, 300.0, 1, 200.0);
-        BridgeNativeMethods.EnumParamView_SetPadding(handle, 1, 16.0);
-        BridgeNativeMethods.EnumParamView_SetBackground(handle, 1, 0.2, 0.4, 0.6, 1.0);
-        BridgeNativeMethods.EnumParamView_SetForegroundColor(handle, 1, 1.0, 1.0, 1.0, 1.0);
-        BridgeNativeMethods.EnumParamView_SetCornerRadius(handle, 1, 12.0);
-        BridgeNativeMethods.EnumParamView_SetOpacity(handle, 1, 0.8);
-        BridgeNativeMethods.EnumParamView_SetFont(handle, 1, 18.0);
-        Foundation.NSRunLoop.Current.RunUntil((Foundation.NSDate)Foundation.NSDate.Now.AddSeconds(0.1));
-
-        // Verify view is still usable
-        var vcPtr = BridgeNativeMethods.EnumParamView_GetViewController(handle);
-        AssertTrue(vcPtr != IntPtr.Zero, "Combined modifiers: GetVC != 0");
-
-        BridgeNativeMethods.EnumParamView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        TestLogger.Info("All modifiers combined: passed");
+            BridgeNativeMethods.EnumParamView_SetFrame(handle, 1, 300.0, 1, 200.0);
+            BridgeNativeMethods.EnumParamView_SetPadding(handle, 1, 16.0);
+            BridgeNativeMethods.EnumParamView_SetBackground(handle, 1, 0.2, 0.4, 0.6, 1.0);
+            BridgeNativeMethods.EnumParamView_SetForegroundColor(handle, 1, 1.0, 1.0, 1.0, 1.0);
+            BridgeNativeMethods.EnumParamView_SetCornerRadius(handle, 1, 12.0);
+            BridgeNativeMethods.EnumParamView_SetOpacity(handle, 1, 0.8);
+            BridgeNativeMethods.EnumParamView_SetFont(handle, 1, 18.0);
+            DrainBridgeUpdates();
+            AssertEqual(controller, BridgeNativeMethods.EnumParamView_GetViewController(handle),
+                "Combined universal modifiers: controller remains stable");
+            AssertEqual(1, BridgeTestHelpers.EnumParamView_GetStyle(handle),
+                "Combined universal modifiers: warning style is preserved");
+        }
+        finally
+        {
+            BridgeNativeMethods.EnumParamView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
+        }
     }
 
     // --- Lifecycle Callbacks ---
 
     public unsafe void TestLifecycle_SetCallbacks()
     {
+        DrainBridgeUpdates();
         LifecycleCallbackState.Reset();
 
         var titleBytes = Encoding.UTF8.GetBytes("lifecycle");
         fixed (byte* titlePtr = titleBytes)
         {
             var handle = BridgeNativeMethods.LifecycleTestView_Create((IntPtr)titlePtr, titleBytes.Length);
-            AssertTrue(handle != IntPtr.Zero, "LifecycleTestView handle != 0");
+            AssertTrue(handle != IntPtr.Zero, "LifecycleTestView: created session");
+            try
+            {
+                AssertEqual(0, BridgeTestHelpers.LifecycleTestView_FireOnAppear(handle),
+                    "LifecycleTestView before registration: no onAppear callback");
+                AssertEqual(0, LifecycleCallbackState.AppearCount, "LifecycleTestView before registration: zero onAppear calls");
 
-            // Set lifecycle callbacks
-            delegate* unmanaged[Cdecl]<IntPtr, void> onAppearPtr = &LifecycleCallbackState.OnAppearCallback;
-            delegate* unmanaged[Cdecl]<IntPtr, void> onDisappearPtr = &LifecycleCallbackState.OnDisappearCallback;
-            BridgeNativeMethods.LifecycleTestView_SetLifecycle(
-                handle,
-                (IntPtr)onAppearPtr, IntPtr.Zero,
-                (IntPtr)onDisappearPtr, IntPtr.Zero);
+                delegate* unmanaged[Cdecl]<IntPtr, void> onAppear = &LifecycleCallbackState.OnAppearCallback;
+                delegate* unmanaged[Cdecl]<IntPtr, void> onDisappear = &LifecycleCallbackState.OnDisappearCallback;
+                BridgeNativeMethods.LifecycleTestView_SetLifecycle(
+                    handle, (IntPtr)onAppear, IntPtr.Zero, (IntPtr)onDisappear, IntPtr.Zero);
 
-            // Fire callbacks via Swift test helper
-            var appearResult = BridgeTestHelpers.LifecycleTestView_FireOnAppear(handle);
-            AssertEqual(1, appearResult, "LifecycleTestView onAppear fired");
-            AssertEqual(1, LifecycleCallbackState.AppearCount, "LifecycleTestView appear callback count");
-
-            var disappearResult = BridgeTestHelpers.LifecycleTestView_FireOnDisappear(handle);
-            AssertEqual(1, disappearResult, "LifecycleTestView onDisappear fired");
-            AssertEqual(1, LifecycleCallbackState.DisappearCount, "LifecycleTestView disappear callback count");
-
-            BridgeNativeMethods.LifecycleTestView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
+                for (var fire = 1; fire <= 3; fire++)
+                {
+                    AssertEqual(1, BridgeTestHelpers.LifecycleTestView_FireOnAppear(handle),
+                        $"LifecycleTestView onAppear #{fire}: Swift invoked callback");
+                    AssertEqual(fire, LifecycleCallbackState.AppearCount, $"LifecycleTestView onAppear #{fire}: cumulative calls");
+                }
+                AssertEqual(1, BridgeTestHelpers.LifecycleTestView_FireOnDisappear(handle),
+                    "LifecycleTestView onDisappear: Swift invoked callback");
+                AssertEqual(1, LifecycleCallbackState.DisappearCount, "LifecycleTestView onDisappear: one call");
+            }
+            finally
+            {
+                BridgeNativeMethods.LifecycleTestView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
+                DrainBridgeUpdates();
+            }
         }
-        TestLogger.Info("LifecycleTestView set/fire callbacks: passed");
-    }
-
-    public unsafe void TestLifecycle_MultipleFiresAccumulate()
-    {
-        LifecycleCallbackState.Reset();
-
-        var titleBytes = Encoding.UTF8.GetBytes("multi");
-        fixed (byte* titlePtr = titleBytes)
-        {
-            var handle = BridgeNativeMethods.LifecycleTestView_Create((IntPtr)titlePtr, titleBytes.Length);
-
-            delegate* unmanaged[Cdecl]<IntPtr, void> onAppearPtr = &LifecycleCallbackState.OnAppearCallback;
-            delegate* unmanaged[Cdecl]<IntPtr, void> onDisappearPtr = &LifecycleCallbackState.OnDisappearCallback;
-            BridgeNativeMethods.LifecycleTestView_SetLifecycle(
-                handle,
-                (IntPtr)onAppearPtr, IntPtr.Zero,
-                (IntPtr)onDisappearPtr, IntPtr.Zero);
-
-            // Fire multiple times
-            BridgeTestHelpers.LifecycleTestView_FireOnAppear(handle);
-            BridgeTestHelpers.LifecycleTestView_FireOnAppear(handle);
-            BridgeTestHelpers.LifecycleTestView_FireOnAppear(handle);
-            AssertEqual(3, LifecycleCallbackState.AppearCount, "LifecycleTestView 3x appear");
-
-            BridgeNativeMethods.LifecycleTestView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        }
-        TestLogger.Info("LifecycleTestView multiple fires: passed");
-    }
-
-    public unsafe void TestLifecycle_NoCallbacksBeforeSet()
-    {
-        var titleBytes = Encoding.UTF8.GetBytes("noset");
-        fixed (byte* titlePtr = titleBytes)
-        {
-            var handle = BridgeNativeMethods.LifecycleTestView_Create((IntPtr)titlePtr, titleBytes.Length);
-
-            // Fire without setting callbacks — should return 0 (no callback registered)
-            var result = BridgeTestHelpers.LifecycleTestView_FireOnAppear(handle);
-            AssertEqual(0, result, "LifecycleTestView no callback → returns 0");
-
-            BridgeNativeMethods.LifecycleTestView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        }
-        TestLogger.Info("LifecycleTestView no callbacks before set: passed");
     }
 
     public unsafe void TestLifecycle_OnExistingView()
@@ -283,111 +171,47 @@ public class BridgeModifierAndLifecycleTests : TestBase
 
     // --- View Modifier Chains (ModifiableView) ---
 
-    public unsafe void TestModifiableView_SetHighlighted()
-    {
-        var titleBytes = Encoding.UTF8.GetBytes("highlight");
-        fixed (byte* titlePtr = titleBytes)
-        {
-            var handle = BridgeNativeMethods.ModifiableView_Create((IntPtr)titlePtr, titleBytes.Length);
-            AssertTrue(handle != IntPtr.Zero, "ModifiableView handle != 0");
-
-            // Initially not highlighted
-            var highlighted = BridgeTestHelpers.ModifiableView_GetHighlighted(handle);
-            AssertEqual(0, highlighted, "ModifiableView initially not highlighted");
-
-            // Set highlighted
-            BridgeNativeMethods.ModifiableView_SetHighlighted(handle, 1);
-            Foundation.NSRunLoop.Current.RunUntil((Foundation.NSDate)Foundation.NSDate.Now.AddSeconds(0.1));
-            highlighted = BridgeTestHelpers.ModifiableView_GetHighlighted(handle);
-            AssertEqual(1, highlighted, "ModifiableView highlighted after set");
-
-            // Unset highlighted
-            BridgeNativeMethods.ModifiableView_SetHighlighted(handle, 0);
-            Foundation.NSRunLoop.Current.RunUntil((Foundation.NSDate)Foundation.NSDate.Now.AddSeconds(0.1));
-            highlighted = BridgeTestHelpers.ModifiableView_GetHighlighted(handle);
-            AssertEqual(0, highlighted, "ModifiableView unhighlighted after clear");
-
-            BridgeNativeMethods.ModifiableView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        }
-        TestLogger.Info("ModifiableView SetHighlighted: passed");
-    }
-
-    public unsafe void TestModifiableView_SetOpacity()
-    {
-        var titleBytes = Encoding.UTF8.GetBytes("opacity");
-        fixed (byte* titlePtr = titleBytes)
-        {
-            var handle = BridgeNativeMethods.ModifiableView_Create((IntPtr)titlePtr, titleBytes.Length);
-
-            // Set opacity (custom modifier, stored as mod_opacity on state)
-            BridgeNativeMethods.ModifiableView_SetOpacity(handle, 1, 0.5);
-            Foundation.NSRunLoop.Current.RunUntil((Foundation.NSDate)Foundation.NSDate.Now.AddSeconds(0.1));
-
-            // Verify view still usable
-            var vcPtr = BridgeNativeMethods.ModifiableView_GetViewController(handle);
-            AssertTrue(vcPtr != IntPtr.Zero, "ModifiableView opacity: GetVC != 0");
-
-            BridgeNativeMethods.ModifiableView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        }
-        TestLogger.Info("ModifiableView SetOpacity: passed");
-    }
-
-    public unsafe void TestModifiableView_SetEnabled()
-    {
-        var titleBytes = Encoding.UTF8.GetBytes("enabled");
-        fixed (byte* titlePtr = titleBytes)
-        {
-            var handle = BridgeNativeMethods.ModifiableView_Create((IntPtr)titlePtr, titleBytes.Length);
-
-            // Initially nil
-            var enabled = BridgeTestHelpers.ModifiableView_GetModEnabled(handle);
-            AssertEqual(-1, enabled, "ModifiableView initially mod_enabled=nil");
-
-            // Set enabled to true
-            BridgeNativeMethods.ModifiableView_SetEnabled(handle, 1, 1);
-            Foundation.NSRunLoop.Current.RunUntil((Foundation.NSDate)Foundation.NSDate.Now.AddSeconds(0.1));
-            enabled = BridgeTestHelpers.ModifiableView_GetModEnabled(handle);
-            AssertEqual(1, enabled, "ModifiableView mod_enabled=true");
-
-            // Set enabled to false
-            BridgeNativeMethods.ModifiableView_SetEnabled(handle, 1, 0);
-            Foundation.NSRunLoop.Current.RunUntil((Foundation.NSDate)Foundation.NSDate.Now.AddSeconds(0.1));
-            enabled = BridgeTestHelpers.ModifiableView_GetModEnabled(handle);
-            AssertEqual(0, enabled, "ModifiableView mod_enabled=false");
-
-            // Clear to nil
-            BridgeNativeMethods.ModifiableView_SetEnabled(handle, 0, 0);
-            Foundation.NSRunLoop.Current.RunUntil((Foundation.NSDate)Foundation.NSDate.Now.AddSeconds(0.1));
-            enabled = BridgeTestHelpers.ModifiableView_GetModEnabled(handle);
-            AssertEqual(-1, enabled, "ModifiableView mod_enabled back to nil");
-
-            BridgeNativeMethods.ModifiableView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        }
-        TestLogger.Info("ModifiableView SetEnabled: passed");
-    }
-
     public unsafe void TestModifiableView_AllModifiersCombined()
     {
         var titleBytes = Encoding.UTF8.GetBytes("combined");
         fixed (byte* titlePtr = titleBytes)
         {
             var handle = BridgeNativeMethods.ModifiableView_Create((IntPtr)titlePtr, titleBytes.Length);
+            AssertTrue(handle != IntPtr.Zero, "ModifiableView: created session");
+            try
+            {
+                AssertEqual(0, BridgeTestHelpers.ModifiableView_GetHighlighted(handle), "ModifiableView initial highlight is false");
+                AssertEqual(-1, BridgeTestHelpers.ModifiableView_GetModEnabled(handle), "ModifiableView initial enabled is nil");
 
-            // Apply all three custom modifiers
-            BridgeNativeMethods.ModifiableView_SetHighlighted(handle, 1);
-            BridgeNativeMethods.ModifiableView_SetOpacity(handle, 1, 0.5);
-            BridgeNativeMethods.ModifiableView_SetEnabled(handle, 1, 1);
-            Foundation.NSRunLoop.Current.RunUntil((Foundation.NSDate)Foundation.NSDate.Now.AddSeconds(0.1));
+                BridgeNativeMethods.ModifiableView_SetHighlighted(handle, 1);
+                DrainBridgeUpdates();
+                AssertEqual(1, BridgeTestHelpers.ModifiableView_GetHighlighted(handle), "ModifiableView highlight turns true");
 
-            // Verify state persists across calls
-            var highlighted = BridgeTestHelpers.ModifiableView_GetHighlighted(handle);
-            AssertEqual(1, highlighted, "ModifiableView combined: highlighted");
-            var enabled = BridgeTestHelpers.ModifiableView_GetModEnabled(handle);
-            AssertEqual(1, enabled, "ModifiableView combined: enabled");
+                BridgeNativeMethods.ModifiableView_SetOpacity(handle, 1, 0.5);
+                DrainBridgeUpdates();
+                AssertTrue(BridgeNativeMethods.ModifiableView_GetViewController(handle) != IntPtr.Zero,
+                    "ModifiableView opacity 0.5: controller remains usable");
 
-            BridgeNativeMethods.ModifiableView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
+                BridgeNativeMethods.ModifiableView_SetEnabled(handle, 1, 1);
+                DrainBridgeUpdates();
+                AssertEqual(1, BridgeTestHelpers.ModifiableView_GetModEnabled(handle), "ModifiableView enabled turns true");
+                AssertEqual(1, BridgeTestHelpers.ModifiableView_GetHighlighted(handle), "ModifiableView combined: highlight stays true");
+
+                BridgeNativeMethods.ModifiableView_SetEnabled(handle, 1, 0);
+                DrainBridgeUpdates();
+                AssertEqual(0, BridgeTestHelpers.ModifiableView_GetModEnabled(handle), "ModifiableView enabled turns false");
+
+                BridgeNativeMethods.ModifiableView_SetEnabled(handle, 0, 0);
+                BridgeNativeMethods.ModifiableView_SetHighlighted(handle, 0);
+                DrainBridgeUpdates();
+                AssertEqual(-1, BridgeTestHelpers.ModifiableView_GetModEnabled(handle), "ModifiableView enabled resets to nil");
+                AssertEqual(0, BridgeTestHelpers.ModifiableView_GetHighlighted(handle), "ModifiableView highlight resets to false");
+            }
+            finally
+            {
+                BridgeNativeMethods.ModifiableView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
+            }
         }
-        TestLogger.Info("ModifiableView all modifiers combined: passed");
     }
 
     // --- Generic Views ---

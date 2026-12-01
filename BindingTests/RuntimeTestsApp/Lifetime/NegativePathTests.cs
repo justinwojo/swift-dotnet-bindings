@@ -30,181 +30,77 @@ public class NegativePathTests : TestBase
 
     #region Invalid Enum FromRawValue
 
-    public void TestDirectionInvalidFromRawValue()
+    public void TestSimpleEnumCasesHaveDistinctTags()
     {
-        // Direction is a simple C# enum — verify cases have expected int values
-        AssertEqual(Direction.North, (Direction)0, "Direction.North is 0");
-        AssertEqual(Direction.South, (Direction)1, "Direction.South is 1");
-
-        // All four cases should have distinct values
-        var values = new[] { (int)Direction.North, (int)Direction.South, (int)Direction.East, (int)Direction.West };
-        for (int i = 0; i < values.Length; i++)
-            for (int j = i + 1; j < values.Length; j++)
-                AssertTrue(values[i] != values[j], $"Direction values {i} and {j} are distinct");
-
-        TestLogger.Info("Direction valid case construction verified");
+        AssertEqual(Direction.North, (Direction)0, "Direction: North has tag 0");
+        AssertEqual(Direction.South, (Direction)1, "Direction: South has tag 1");
+        var directions = new[] { Direction.North, Direction.South, Direction.East, Direction.West };
+        AssertEqual(4, directions.Distinct().Count(), "Direction: every direction has a distinct tag");
+        AssertTrue(Color.Red != Color.Green, "Color: Red and Green have distinct tags");
     }
 
-    public void TestColorInvalidRawValue()
+    public void TestStringEnumsRejectUnknownRawValues()
     {
-        // Color is a simple C# enum — verify cases have distinct int values
-        var red = Color.Red;
-        var green = Color.Green;
-        AssertTrue(red != green, "Red and Green are different");
-
-        TestLogger.Info("Color enum case tags are distinct");
-    }
-
-    public void TestStatusCodeInvalidRawValue()
-    {
-        // StatusCode string enum with invalid value
-        var invalid = StatusCode.FromRawValue("NONEXISTENT");
-        AssertNull(invalid, "StatusCode.FromRawValue(NONEXISTENT) returns null");
-
-        var empty = StatusCode.FromRawValue("");
-        AssertNull(empty, "StatusCode.FromRawValue('') returns null");
-
-        TestLogger.Info("StatusCode invalid raw values return null");
-    }
-
-    public void TestLogLevelInvalidRawValue()
-    {
-        // LogLevel with invalid raw value
-        var invalid = LogLevel.FromRawValue("NOT_A_LEVEL");
-        AssertNull(invalid, "LogLevel.FromRawValue(NOT_A_LEVEL) returns null");
-
-        // Case-sensitive check
-        var wrongCase = LogLevel.FromRawValue("[info]");
-        AssertNull(wrongCase, "LogLevel.FromRawValue('[info]') returns null (case-sensitive)");
-
-        TestLogger.Info("LogLevel invalid raw values return null");
-    }
-
-    public void TestGreetingInvalidRawValue()
-    {
-        var invalid = Greeting.FromRawValue("not_a_greeting");
-        AssertNull(invalid, "Greeting.FromRawValue with invalid value returns null");
-
-        TestLogger.Info("Greeting invalid raw value returns null");
-    }
-
-    public void TestHttpMethodInvalidRawValue()
-    {
-        var invalid = NetworkConfig.HttpMethod.FromRawValue("INVALID_METHOD");
-        AssertNull(invalid, "HttpMethod.FromRawValue(INVALID_METHOD) returns null");
-
-        TestLogger.Info("HttpMethod invalid raw value returns null");
-    }
-
-    public void TestContentTypeInvalidRawValue()
-    {
-        var invalid = NetworkConfig.ContentTypeKind.FromRawValue("invalid/type");
-        AssertNull(invalid, "ContentType.FromRawValue(invalid/type) returns null");
-
-        TestLogger.Info("ContentType invalid raw value returns null");
+        AssertNull(StatusCode.FromRawValue("NONEXISTENT"), "StatusCode: unknown input");
+        AssertNull(StatusCode.FromRawValue(""), "StatusCode: empty input");
+        AssertNull(LogLevel.FromRawValue("NOT_A_LEVEL"), "LogLevel: unknown input");
+        AssertNull(LogLevel.FromRawValue("[info]"), "LogLevel: wrong case");
+        AssertNull(Greeting.FromRawValue("not_a_greeting"), "Greeting: unknown input");
+        AssertNull(NetworkConfig.HttpMethod.FromRawValue("INVALID_METHOD"), "HttpMethod: unknown input");
+        AssertNull(NetworkConfig.ContentTypeKind.FromRawValue("invalid/type"), "ContentTypeKind: unknown input");
     }
 
     #endregion
 
     #region Reference Equality for Non-Equatable Types
 
-    public void TestAnimalReferenceEquality()
+    public void TestNonEquatableClassesUseIdentity()
     {
-        var animal1 = TestLibFunctions.CreateAnimal("Rex", "Bark");
-        var animal2 = TestLibFunctions.CreateAnimal("Rex", "Bark");
+        {
+            using var animal = TestLibFunctions.CreateAnimal("Rex", "Bark");
+            using var otherAnimal = TestLibFunctions.CreateAnimal("Rex", "Bark");
+            AssertTrue(animal.Equals(animal), "Animal: wrapper equals itself");
+            AssertFalse(animal.Equals(otherAnimal), "Animal: equal fields leave distinct instances unequal");
+            _ = animal.GetHashCode();
+        }
 
-        // F34: a non-Equatable Swift class projects OBJECT IDENTITY (handle identity), not value
-        // equality. Two separate createAnimal calls are two distinct Swift instances with distinct
-        // handles, so they are not equal even with identical fields; a wrapper equals itself.
-        // (Two C# wrappers over the SAME Swift instance comparing equal is covered by
-        // ObjectIdentityTests, which needs an identity round-trip to obtain them.)
-        AssertTrue(animal1.Equals(animal1), "Animal same-reference Equals returns true");
-        AssertFalse(animal1.Equals(animal2), "Animal distinct-instance Equals returns false");
+        {
+            using var resource = new UniqueResource(1);
+            using var otherResource = new UniqueResource(1);
+            AssertTrue(resource.Equals(resource), "UniqueResource: wrapper equals itself");
+            AssertFalse(resource.Equals(otherResource), "UniqueResource: equal fields leave distinct instances unequal");
+        }
 
-        // GetHashCode does not throw
-        var hash = animal1.GetHashCode();
-        AssertTrue(hash != 0 || hash == 0, "Animal.GetHashCode returns without throwing");
-
-        TestLogger.Info("Non-Equatable Animal uses object (handle) identity");
-    }
-
-    public void TestUniqueResourceReferenceEquality()
-    {
-        var r1 = new UniqueResource(1);
-        var r2 = new UniqueResource(1);
-
-        AssertTrue(r1.Equals(r1), "UniqueResource same-reference Equals returns true");
-        AssertFalse(r1.Equals(r2), "UniqueResource different-reference Equals returns false");
-
-        TestLogger.Info("Non-Equatable UniqueResource uses reference equality");
-    }
-
-    public void TestMutablePropsReferenceEquality()
-    {
-        var p1 = new MutableProps(1, "A");
-        var p2 = new MutableProps(1, "A");
-
-        AssertTrue(p1.Equals(p1), "MutableProps same-reference Equals returns true");
-        AssertFalse(p1.Equals(p2), "MutableProps different-reference Equals returns false");
-
-        TestLogger.Info("Non-Equatable MutableProps uses reference equality");
+        {
+            using var props = new MutableProps(1, "A");
+            using var otherProps = new MutableProps(1, "A");
+            AssertTrue(props.Equals(props), "MutableProps: wrapper equals itself");
+            AssertFalse(props.Equals(otherProps), "MutableProps: equal fields leave distinct instances unequal");
+        }
     }
 
     #endregion
 
     #region Disposed Object Edge Cases
 
-    public void TestDisposedAnimalSoundPropertyAfterDispose()
-    {
-        // Test the second property (Sound) specifically
-        var animal = TestLibFunctions.CreateAnimal("Test", "Moo");
-        animal.Dispose();
-
-        AssertThrows<ObjectDisposedException>(() =>
-        {
-            _ = animal.Sound;
-        }, "Sound property after dispose throws");
-
-        TestLogger.Info("Sound property after dispose correctly throws");
-    }
-
-    public void TestDisposedAnimalSoundSetAfterDispose()
+    public void TestDisposedAnimalRejectsSoundAccess()
     {
         var animal = TestLibFunctions.CreateAnimal("Test", "Moo");
         animal.Dispose();
 
-        AssertThrows<ObjectDisposedException>(() =>
-        {
-            animal.Sound = new SwiftString("NewSound");
-        }, "Sound set after dispose throws");
-
-        TestLogger.Info("Sound set after dispose correctly throws");
+        using var replacementSound = new SwiftString("NewSound");
+        AssertThrows<ObjectDisposedException>(() => { _ = animal.Sound; }, "Disposed Animal: Sound getter");
+        AssertThrows<ObjectDisposedException>(() => animal.Sound = replacementSound, "Disposed Animal: Sound setter");
     }
 
-    public void TestDisposedMutablePropsNameAfterDispose()
+    public void TestDisposedMutablePropsRejectsNameAccess()
     {
         var props = new MutableProps(1, "Test");
         props.Dispose();
 
-        AssertThrows<ObjectDisposedException>(() =>
-        {
-            _ = props.Name;
-        }, "MutableProps.Name after dispose throws");
-
-        TestLogger.Info("MutableProps.Name after dispose correctly throws");
-    }
-
-    public void TestDisposedMutablePropsNameSetAfterDispose()
-    {
-        var props = new MutableProps(1, "Test");
-        props.Dispose();
-
-        AssertThrows<ObjectDisposedException>(() =>
-        {
-            props.Name = new SwiftString("New");
-        }, "MutableProps.Name set after dispose throws");
-
-        TestLogger.Info("MutableProps.Name set after dispose correctly throws");
+        using var replacementName = new SwiftString("New");
+        AssertThrows<ObjectDisposedException>(() => { _ = props.Name; }, "Disposed MutableProps: Name getter");
+        AssertThrows<ObjectDisposedException>(() => props.Name = replacementName, "Disposed MutableProps: Name setter");
     }
 
     public void TestDisposedResourceConsumeAfterDispose()
@@ -268,26 +164,27 @@ public class NegativePathTests : TestBase
 
     #region Validate Round-Trip Free Function
 
-    public void TestValidateLogLevelInvalidValues()
+    public void TestLogLevelRoundTripRecognizesValidValues()
     {
-        // ValidateLogLevelRoundTrip should return false for invalid values
-        AssertFalse(TestLibFunctions.ValidateLogLevelRoundTrip(""), "Empty string is invalid");
-        AssertFalse(TestLibFunctions.ValidateLogLevelRoundTrip("INVALID"), "Random string is invalid");
-        AssertFalse(TestLibFunctions.ValidateLogLevelRoundTrip("[info]"), "Lowercase is invalid");
-
-        TestLogger.Info("ValidateLogLevelRoundTrip rejects invalid values");
-    }
-
-    public void TestValidateLogLevelAllValid()
-    {
-        // All valid raw values should round-trip
-        var validValues = new[] { "[DEBUG]", "[INFO]", "[WARN]", "[ERROR]", "[CRITICAL]" };
-        foreach (var value in validValues)
+        // ValidateLogLevelInvalidValues
         {
-            AssertTrue(TestLibFunctions.ValidateLogLevelRoundTrip(value), $"{value} round-trips");
+            // ValidateLogLevelRoundTrip should return false for invalid values
+            AssertFalse(TestLibFunctions.ValidateLogLevelRoundTrip(""), "LogLevel invalid input: rejects the empty string");
+            AssertFalse(TestLibFunctions.ValidateLogLevelRoundTrip("INVALID"), "LogLevel invalid input: rejects INVALID");
+            AssertFalse(TestLibFunctions.ValidateLogLevelRoundTrip("[info]"), "LogLevel invalid input: rejects lowercase [info]");
+
         }
 
-        TestLogger.Info("All valid LogLevel raw values round-trip correctly");
+        // ValidateLogLevelAllValid
+        {
+            // All valid raw values should round-trip
+            var validValues = new[] { "[DEBUG]", "[INFO]", "[WARN]", "[ERROR]", "[CRITICAL]" };
+            foreach (var value in validValues)
+            {
+                AssertTrue(TestLibFunctions.ValidateLogLevelRoundTrip(value), $"LogLevel valid input {value}: round-trips");
+            }
+
+        }
     }
 
     #endregion

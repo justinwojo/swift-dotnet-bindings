@@ -20,31 +20,20 @@ public class AppleRawValuePayloadEnumTests : TestBase
     {
         using var constructed = LocationPermissionEvent.Changed(CoreLocation.CLAuthorizationStatus.Denied);
         AssertEqual((int)CoreLocation.CLAuthorizationStatus.Denied, constructed.RawStatus,
-            "Swift reads the raw value C# placed in the payload");
+            "Changed(Denied): Swift reads the raw value C# placed in the payload");
 
-        using var made = LocationPermissionEvent.Make((int)CoreLocation.CLAuthorizationStatus.AuthorizedAlways);
-        AssertEqual(LocationPermissionEvent.CaseTag.Changed, made.Tag, "a valid raw status builds the payload case");
-        AssertTrue(made.TryGetChanged(out var status), "the payload can be read back");
-        AssertEqual(CoreLocation.CLAuthorizationStatus.AuthorizedAlways, status,
-            "C# reads the payload Swift stored");
-    }
+        foreach (var rawStatus in new[] { (int)CoreLocation.CLAuthorizationStatus.AuthorizedAlways, 99 })
+        {
+            using var made = LocationPermissionEvent.Make(rawStatus);
+            AssertEqual(LocationPermissionEvent.CaseTag.Changed, made.Tag, $"Make({rawStatus}): selects Changed");
+            AssertEqual(rawStatus, made.RawStatus, $"Make({rawStatus}): Swift reads the full Int32 raw value");
+            AssertTrue(made.TryGetChanged(out var status), $"Make({rawStatus}): reads the Changed payload");
+            AssertEqual(rawStatus, (int)status, $"Make({rawStatus}): C# reads the raw value Swift stored");
+        }
 
-    public void TestInt32BackedPayloadEnumKeepsItsPayloadlessCase()
-    {
-        using var made = LocationPermissionEvent.Make(-1);
-
-        AssertEqual(LocationPermissionEvent.CaseTag.Unknown, made.Tag, "a negative raw status selects the payloadless case");
-        AssertEqual(-1, made.RawStatus, "the payloadless case reports no raw value");
-    }
-
-    public void TestInt32BackedPayloadCarriesARawValueNoCaseNames()
-    {
-        using var made = LocationPermissionEvent.Make(99);
-
-        AssertEqual(LocationPermissionEvent.CaseTag.Changed, made.Tag, "an imported C enum accepts any raw value");
-        AssertEqual(99, made.RawStatus, "Swift reads back the full 32-bit raw value");
-        AssertTrue(made.TryGetChanged(out var status), "the payload can be read back");
-        AssertEqual(99, (int)status, "C# reads the raw value Swift stored");
+        using var unknown = LocationPermissionEvent.Make(-1);
+        AssertEqual(LocationPermissionEvent.CaseTag.Unknown, unknown.Tag, "Make(-1): selects the payloadless case");
+        AssertEqual(-1, unknown.RawStatus, "Make(-1): the payloadless case reports no raw value");
     }
 
     public void TestIntBackedPayloadRoundTripsThroughSwift()

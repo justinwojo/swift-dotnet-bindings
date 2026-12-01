@@ -31,9 +31,9 @@ public class RawValueEnumSetMemberTests : TestBase
 {
     public RawValueEnumSetMemberTests(TestResults results) : base(results) { }
 
-    #region Set<Kind> — parameter direction
+    #region Set<Kind>
 
-    public void TestNestedRawValueEnumSetMarshalsIn()
+    public void TestNestedRawValueEnumSetMarshalsBothWays()
     {
         var managed = new HashSet<EnumSetHost.Kind>
         {
@@ -50,27 +50,33 @@ public class RawValueEnumSetMemberTests : TestBase
         // The payloads crossed intact, not merely the cardinality.
         AssertEqual("0,1,2", TestLibFunctions.NestedKindSetSortedRawValues(managed),
             "Swift-side sorted raw values of a populated Set<EnumSetHost.Kind>");
-    }
 
-    public void TestNestedRawValueEnumSetDeduplicates()
-    {
         // A managed HashSet collapses duplicates before the marshal, so drive Swift's own
         // membership instead: two of the three cases present, the third absent.
-        var managed = new HashSet<EnumSetHost.Kind>
+        var subset = new HashSet<EnumSetHost.Kind>
         {
             EnumSetHost.Kind.Generic,
             EnumSetHost.Kind.EmailAddress,
         };
 
-        AssertEqual(2, TestLibFunctions.NestedKindSetCount(managed),
+        AssertEqual(2, TestLibFunctions.NestedKindSetCount(subset),
             "Swift-side count of a two-member Set<EnumSetHost.Kind>");
-        AssertTrue(TestLibFunctions.NestedKindSetContains(managed, EnumSetHost.Kind.Generic),
+        AssertTrue(TestLibFunctions.NestedKindSetContains(subset, EnumSetHost.Kind.Generic),
             "Swift-side membership of a marshalled element");
-        AssertFalse(TestLibFunctions.NestedKindSetContains(managed, EnumSetHost.Kind.PhoneNumber),
+        AssertFalse(TestLibFunctions.NestedKindSetContains(subset, EnumSetHost.Kind.PhoneNumber),
             "Swift-side non-membership of an absent case");
+
+        var produced = TestLibFunctions.MakeNestedKindSet();
+
+        AssertEqual(3, produced.Count, "Swift-produced Set<EnumSetHost.Kind> reports three members");
+
+        var enumerated = new HashSet<EnumSetHost.Kind>(produced);
+        AssertEqual(3, enumerated.Count, "Enumerated member count matches the produced set's Count");
+        AssertTrue(enumerated.Contains(EnumSetHost.Kind.PhoneNumber),
+            "Swift-produced set contains the middle case");
     }
 
-    public void TestTopLevelRawValueEnumSetMarshalsIn()
+    public void TestTopLevelRawValueEnumSetMarshalsBothWays()
     {
         // The unqualified control: a top-level enum registers a typeof() with no enclosing
         // type, which is a different emitted spelling than the nested case above.
@@ -83,26 +89,7 @@ public class RawValueEnumSetMemberTests : TestBase
 
         AssertEqual(3, TestLibFunctions.TopLevelKindSetCount(managed),
             "Swift-side count of a populated Set<TopLevelEnumSetKind>");
-    }
 
-    #endregion
-
-    #region Set<Kind> — return direction
-
-    public void TestNestedRawValueEnumSetMarshalsOut()
-    {
-        var produced = TestLibFunctions.MakeNestedKindSet();
-
-        AssertEqual(3, produced.Count, "Swift-produced Set<EnumSetHost.Kind> reports three members");
-
-        var enumerated = new HashSet<EnumSetHost.Kind>(produced);
-        AssertEqual(3, enumerated.Count, "Enumerated member count matches the produced set's Count");
-        AssertTrue(enumerated.Contains(EnumSetHost.Kind.PhoneNumber),
-            "Swift-produced set contains the middle case");
-    }
-
-    public void TestTopLevelRawValueEnumSetMarshalsOut()
-    {
         var produced = TestLibFunctions.MakeTopLevelKindSet();
 
         AssertEqual(3, produced.Count, "Swift-produced Set<TopLevelEnumSetKind> reports three members");
@@ -116,7 +103,7 @@ public class RawValueEnumSetMemberTests : TestBase
 
     #region Dictionary keyed by the enum
 
-    public void TestNestedRawValueEnumDictionaryMarshalsIn()
+    public void TestNestedRawValueEnumDictionaryMarshalsBothWays()
     {
         var entries = new Dictionary<EnumSetHost.Kind, int>
         {
@@ -133,10 +120,7 @@ public class RawValueEnumSetMemberTests : TestBase
             "Swift-side lookup of a present key");
         AssertEqual(-1, TestLibFunctions.NestedKindDictionaryLookup(entries, EnumSetHost.Kind.EmailAddress),
             "Swift-side lookup of an absent key returns the sentinel");
-    }
 
-    public void TestNestedRawValueEnumDictionaryMarshalsOut()
-    {
         var produced = TestLibFunctions.MakeNestedKindDictionary();
 
         AssertEqual(3, produced.Count, "Swift-produced [EnumSetHost.Kind: Int32] reports three entries");

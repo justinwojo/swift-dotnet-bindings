@@ -46,7 +46,7 @@ public class ExistentialParamLeakProbeTests : TestBase
 {
     public ExistentialParamLeakProbeTests(TestResults results) : base(results) { }
 
-    private const int Iterations = 50;
+    private static int Iterations => TestRunFlags.Lifetime ? 50 : 8;
 
     private static void DrainFinalizers()
     {
@@ -86,6 +86,7 @@ public class ExistentialParamLeakProbeTests : TestBase
             // Each call boxes a fresh +1 copy of the conformer; the finally must destroy it.
             _ = TestLibFunctions.ConsumeRenderable(owner);
         }
+        LifetimeTracker.AssertLiveCount(2, "sync existential conformer still owns its two refs before disposal");
         (owner as IDisposable)?.Dispose();              // release the owner's own held value
     }
 
@@ -121,6 +122,7 @@ public class ExistentialParamLeakProbeTests : TestBase
         {
             _ = await TestLibFunctions.ConsumeRenderableAsync(owner);
         }
+        LifetimeTracker.AssertLiveCount(2, "async existential conformer still owns its two refs before disposal");
         (owner as IDisposable)?.Dispose();
     }
 
@@ -153,6 +155,7 @@ public class ExistentialParamLeakProbeTests : TestBase
             var box = TrackedRenderableBox.Shown(owner);   // factory boxes a temporary +1
             (box as IDisposable)?.Dispose();                 // release the enum's own stored +1
         }
+        LifetimeTracker.AssertLiveCount(2, "enum factory conformer still owns its two refs before disposal");
         (owner as IDisposable)?.Dispose();                  // release the owner's own held value
     }
 
@@ -185,6 +188,7 @@ public class ExistentialParamLeakProbeTests : TestBase
         {
             holder.Primary = owner;                         // setter boxes a temporary +1
         }
+        LifetimeTracker.AssertLiveCount(2, "optional setter conformer still owns its two refs before disposal");
         (holder as IDisposable)?.Dispose();                 // release the property's final +1
         (owner as IDisposable)?.Dispose();                  // release the owner's own held value
     }

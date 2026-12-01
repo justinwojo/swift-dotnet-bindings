@@ -26,6 +26,9 @@ public class KeywordNamedTypeTests : TestBase
         AssertTrue(value.Checked, "keyword-named property `checked` reads true for a positive count");
         value.Count = 0;
         AssertFalse(value.Checked, "`checked` follows the mutated count");
+
+        using var made = TestLibFunctions.KeywordTypeMake(8);
+        AssertEqual(8, (int)made.Count, "free function returns an event");
     }
 
     public void TestClassNamedClass()
@@ -64,12 +67,6 @@ public class KeywordNamedTypeTests : TestBase
         AssertEqual(36, (int)host.Area(shape), "nested `struct` passed back to Swift");
         using var direct = new KeywordTypeHost.Struct(2);
         AssertEqual(4, (int)host.Area(direct), "nested `struct` constructed from C#");
-    }
-
-    public void TestFreeFunctionReturnsEvent()
-    {
-        using var value = TestLibFunctions.KeywordTypeMake(8);
-        AssertEqual(8, (int)value.Count, "free function returns an event");
     }
 
     public void TestProtocolNamedReadonly()

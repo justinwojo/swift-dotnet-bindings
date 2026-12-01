@@ -7,6 +7,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using RuntimeTestsApp.Infrastructure;
+using Swift.Runtime;
 
 namespace RuntimeTestsApp.SwiftUIBridge;
 
@@ -27,28 +28,21 @@ public class ValidationPatternBridgeTests : TestBase
     // NoParamBlurView — zero-param init pattern
     // ────────────────────────────────────────────────────────────────
 
-    public void TestNoParamBlurView_CreateAndGetVC()
-    {
-        var handle = BridgeNativeMethods.NoParamBlurView_Create();
-        AssertTrue(handle != IntPtr.Zero, "NoParamBlurView handle != 0");
-
-        var vcPtr = BridgeNativeMethods.NoParamBlurView_GetViewController(handle);
-        AssertTrue(vcPtr != IntPtr.Zero, "NoParamBlurView GetVC != 0");
-
-        BridgeNativeMethods.NoParamBlurView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        TestLogger.Info("NoParamBlurView: create/getVC/free cycle passed");
-    }
-
     public void TestNoParamBlurView_FreeInvalidatesHandle()
     {
         var handle = BridgeNativeMethods.NoParamBlurView_Create();
-        AssertTrue(handle != IntPtr.Zero, "handle valid before free");
-
-        BridgeNativeMethods.NoParamBlurView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-
-        // After free, GetVC should return null (handle removed from liveHandles)
-        var vcPtr = BridgeNativeMethods.NoParamBlurView_GetViewController(handle);
-        AssertTrue(vcPtr == IntPtr.Zero, "GetVC returns 0 after free");
+        AssertTrue(handle != IntPtr.Zero, "NoParamBlurView before free: created session");
+        try
+        {
+            AssertTrue(BridgeNativeMethods.NoParamBlurView_GetViewController(handle) != IntPtr.Zero,
+                "NoParamBlurView before free: controller is available");
+        }
+        finally
+        {
+            BridgeNativeMethods.NoParamBlurView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
+        }
+        AssertEqual(IntPtr.Zero, BridgeNativeMethods.NoParamBlurView_GetViewController(handle),
+            "NoParamBlurView after free: controller lookup rejects released session");
     }
 
     // ────────────────────────────────────────────────────────────────
@@ -82,43 +76,40 @@ public class ValidationPatternBridgeTests : TestBase
     // FormatActionView — BoundStruct param pattern
     // ────────────────────────────────────────────────────────────────
 
-    public void TestFormatActionView_CompletedOutcome()
+    public void TestFormatActionView_OutcomesRoundTrip()
     {
-        var outcomePtr = BridgeTestHelpers.CreateTransformOutcome_Completed(42);
-        AssertTrue(outcomePtr != IntPtr.Zero, "CreateTransformOutcome_Completed != 0");
-
-        var handle = BridgeNativeMethods.FormatActionView_Create(outcomePtr);
-        AssertTrue(handle != IntPtr.Zero, "FormatActionView handle != 0");
-
-        var vcPtr = BridgeNativeMethods.FormatActionView_GetViewController(handle);
-        AssertTrue(vcPtr != IntPtr.Zero, "FormatActionView GetVC != 0");
-
-        var value = BridgeTestHelpers.FormatActionView_GetOutcomeValue(handle);
-        AssertEqual(42, value, "FormatActionView outcome value round-trip");
-
-        var isCompleted = BridgeTestHelpers.FormatActionView_IsCompleted(handle);
-        AssertEqual(1, isCompleted, "FormatActionView is .completed");
-
-        BridgeNativeMethods.FormatActionView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        BridgeTestHelpers.FreeTransformOutcome(outcomePtr);
-        TestLogger.Info("FormatActionView: BoundStruct completed round-trip passed");
-    }
-
-    public void TestFormatActionView_FailedOutcome()
-    {
-        var outcomePtr = BridgeTestHelpers.CreateTransformOutcome_Failed(-1);
-        var handle = BridgeNativeMethods.FormatActionView_Create(outcomePtr);
-        AssertTrue(handle != IntPtr.Zero, "FormatActionView handle != 0");
-
-        var value = BridgeTestHelpers.FormatActionView_GetOutcomeValue(handle);
-        AssertEqual(-1, value, "FormatActionView error code round-trip");
-
-        var isCompleted = BridgeTestHelpers.FormatActionView_IsCompleted(handle);
-        AssertEqual(0, isCompleted, "FormatActionView is .failed");
-
-        BridgeNativeMethods.FormatActionView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        BridgeTestHelpers.FreeTransformOutcome(outcomePtr);
-        TestLogger.Info("FormatActionView: BoundStruct failed round-trip passed");
+        var cases = new (string Label, int Value, int Completed, Func<int, IntPtr> CreateOutcome)[]
+        {
+            ("completed", 42, 1, static value => BridgeTestHelpers.CreateTransformOutcome_Completed(value)),
+            ("failed", -1, 0, static value => BridgeTestHelpers.CreateTransformOutcome_Failed(value)),
+        };
+        foreach (var (label, value, completed, createOutcome) in cases)
+        {
+            var outcome = createOutcome(value);
+            AssertTrue(outcome != IntPtr.Zero, $"FormatActionView {label}: created native outcome");
+            try
+            {
+                var handle = BridgeNativeMethods.FormatActionView_Create(outcome);
+                AssertTrue(handle != IntPtr.Zero, $"FormatActionView {label}: created session");
+                try
+                {
+                    AssertTrue(BridgeNativeMethods.FormatActionView_GetViewController(handle) != IntPtr.Zero,
+                        $"FormatActionView {label}: controller is available");
+                    AssertEqual(value, BridgeTestHelpers.FormatActionView_GetOutcomeValue(handle),
+                        $"FormatActionView {label}: outcome value");
+                    AssertEqual(completed, BridgeTestHelpers.FormatActionView_IsCompleted(handle),
+                        $"FormatActionView {label}: outcome case");
+                }
+                finally
+                {
+                    BridgeNativeMethods.FormatActionView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
+                }
+            }
+            finally
+            {
+                BridgeTestHelpers.FreeTransformOutcome(outcome);
+            }
+        }
     }
 
     // ────────────────────────────────────────────────────────────────
@@ -155,49 +146,35 @@ public class ValidationPatternBridgeTests : TestBase
 
     public unsafe void TestRichToolbarView_DualStringParams()
     {
-        var titleBytes = Encoding.UTF8.GetBytes("Bold");
-        var subtitleBytes = Encoding.UTF8.GetBytes("Toggle bold formatting");
-
-        fixed (byte* titlePtr = titleBytes)
-        fixed (byte* subtitlePtr = subtitleBytes)
+        foreach (var (label, title, subtitle) in new[]
         {
-            var handle = BridgeNativeMethods.RichToolbarView_Create(
-                (IntPtr)titlePtr, titleBytes.Length,
-                (IntPtr)subtitlePtr, subtitleBytes.Length);
-            AssertTrue(handle != IntPtr.Zero, "RichToolbarView handle != 0");
-
-            var vcPtr = BridgeNativeMethods.RichToolbarView_GetViewController(handle);
-            AssertTrue(vcPtr != IntPtr.Zero, "RichToolbarView GetVC != 0");
-
-            var titleLen = BridgeTestHelpers.RichToolbarView_GetTitleLength(handle);
-            AssertEqual(titleBytes.Length, titleLen, "RichToolbarView title length round-trip");
-
-            var subtitleLen = BridgeTestHelpers.RichToolbarView_GetSubtitleLength(handle);
-            AssertEqual(subtitleBytes.Length, subtitleLen, "RichToolbarView subtitle length round-trip");
-
-            BridgeNativeMethods.RichToolbarView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        }
-        TestLogger.Info("RichToolbarView: dual string create/read/free passed");
-    }
-
-    public unsafe void TestRichToolbarView_EmptyStrings()
-    {
-        var emptyBytes = Array.Empty<byte>();
-        fixed (byte* emptyPtr = emptyBytes)
+            ("filled", "Bold", "Toggle bold formatting"),
+            ("empty", "", ""),
+        })
         {
-            var handle = BridgeNativeMethods.RichToolbarView_Create(
-                (IntPtr)emptyPtr, 0, (IntPtr)emptyPtr, 0);
-            AssertTrue(handle != IntPtr.Zero, "RichToolbarView handle != 0 with empty strings");
-
-            var titleLen = BridgeTestHelpers.RichToolbarView_GetTitleLength(handle);
-            AssertEqual(0, titleLen, "RichToolbarView empty title length");
-
-            var subtitleLen = BridgeTestHelpers.RichToolbarView_GetSubtitleLength(handle);
-            AssertEqual(0, subtitleLen, "RichToolbarView empty subtitle length");
-
-            BridgeNativeMethods.RichToolbarView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
+            var titleBytes = Encoding.UTF8.GetBytes(title);
+            var subtitleBytes = Encoding.UTF8.GetBytes(subtitle);
+            fixed (byte* titlePtr = titleBytes)
+            fixed (byte* subtitlePtr = subtitleBytes)
+            {
+                var handle = BridgeNativeMethods.RichToolbarView_Create(
+                    (IntPtr)titlePtr, titleBytes.Length, (IntPtr)subtitlePtr, subtitleBytes.Length);
+                AssertTrue(handle != IntPtr.Zero, $"RichToolbarView {label}: created session");
+                try
+                {
+                    AssertTrue(BridgeNativeMethods.RichToolbarView_GetViewController(handle) != IntPtr.Zero,
+                        $"RichToolbarView {label}: controller is available");
+                    AssertEqual(titleBytes.Length, BridgeTestHelpers.RichToolbarView_GetTitleLength(handle),
+                        $"RichToolbarView {label}: title length");
+                    AssertEqual(subtitleBytes.Length, BridgeTestHelpers.RichToolbarView_GetSubtitleLength(handle),
+                        $"RichToolbarView {label}: subtitle length");
+                }
+                finally
+                {
+                    BridgeNativeMethods.RichToolbarView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
+                }
+            }
         }
-        TestLogger.Info("RichToolbarView: empty strings passed");
     }
 
     // ────────────────────────────────────────────────────────────────
@@ -205,56 +182,37 @@ public class ValidationPatternBridgeTests : TestBase
     // Tests $state.isOn Binding projection at runtime.
     // ────────────────────────────────────────────────────────────────
 
-    public void TestBindingToggleView_CreateWithInitialValue()
-    {
-        // Create with isOn = true (Int32 1)
-        var handle = BridgeNativeMethods.BindingToggleView_Create(1);
-        AssertTrue(handle != IntPtr.Zero, "BindingToggleView handle != 0");
-
-        var vcPtr = BridgeNativeMethods.BindingToggleView_GetViewController(handle);
-        AssertTrue(vcPtr != IntPtr.Zero, "BindingToggleView GetVC != 0");
-
-        var isOn = BridgeTestHelpers.BindingToggleView_GetIsOn(handle);
-        AssertEqual(1, isOn, "BindingToggleView initial isOn == true");
-
-        BridgeNativeMethods.BindingToggleView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        TestLogger.Info("BindingToggleView: create with initial value passed");
-    }
-
-    public void TestBindingToggleView_CreateWithFalse()
-    {
-        // Create with isOn = false (Int32 0)
-        var handle = BridgeNativeMethods.BindingToggleView_Create(0);
-        AssertTrue(handle != IntPtr.Zero, "BindingToggleView handle != 0 (false)");
-
-        var isOn = BridgeTestHelpers.BindingToggleView_GetIsOn(handle);
-        AssertEqual(0, isOn, "BindingToggleView initial isOn == false");
-
-        BridgeNativeMethods.BindingToggleView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        TestLogger.Info("BindingToggleView: create with false passed");
-    }
-
     public void TestBindingToggleView_UpdateToggle()
     {
-        // Create with isOn = false
-        var handle = BridgeNativeMethods.BindingToggleView_Create(0);
-        AssertTrue(handle != IntPtr.Zero, "BindingToggleView handle != 0");
+        var initiallyOn = BridgeNativeMethods.BindingToggleView_Create(1);
+        AssertTrue(initiallyOn != IntPtr.Zero, "BindingToggleView initially on: created session");
+        try
+        {
+            AssertTrue(BridgeNativeMethods.BindingToggleView_GetViewController(initiallyOn) != IntPtr.Zero,
+                "BindingToggleView initially on: controller is available");
+            AssertEqual(1, BridgeTestHelpers.BindingToggleView_GetIsOn(initiallyOn), "BindingToggleView initially on: isOn is true");
+        }
+        finally
+        {
+            BridgeNativeMethods.BindingToggleView_Free(initiallyOn, IntPtr.Zero, 0, IntPtr.Zero);
+        }
 
-        var isOnBefore = BridgeTestHelpers.BindingToggleView_GetIsOn(handle);
-        AssertEqual(0, isOnBefore, "BindingToggleView starts false");
+        var initiallyOff = BridgeNativeMethods.BindingToggleView_Create(0);
+        AssertTrue(initiallyOff != IntPtr.Zero, "BindingToggleView initially off: created session");
+        try
+        {
+            AssertEqual(0, BridgeTestHelpers.BindingToggleView_GetIsOn(initiallyOff), "BindingToggleView initially off: isOn is false");
 
-        // Toggle to true via Update
-        BridgeNativeMethods.BindingToggleView_UpdateIsOn(handle, 1);
-        var isOnAfter = BridgeTestHelpers.BindingToggleView_GetIsOn(handle);
-        AssertEqual(1, isOnAfter, "BindingToggleView toggled to true");
+            BridgeNativeMethods.BindingToggleView_UpdateIsOn(initiallyOff, 1);
+            AssertEqual(1, BridgeTestHelpers.BindingToggleView_GetIsOn(initiallyOff), "BindingToggleView toggled on: isOn is true");
 
-        // Toggle back to false
-        BridgeNativeMethods.BindingToggleView_UpdateIsOn(handle, 0);
-        var isOnFinal = BridgeTestHelpers.BindingToggleView_GetIsOn(handle);
-        AssertEqual(0, isOnFinal, "BindingToggleView toggled back to false");
-
-        BridgeNativeMethods.BindingToggleView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        TestLogger.Info("BindingToggleView: update toggle round-trip passed");
+            BridgeNativeMethods.BindingToggleView_UpdateIsOn(initiallyOff, 0);
+            AssertEqual(0, BridgeTestHelpers.BindingToggleView_GetIsOn(initiallyOff), "BindingToggleView toggled off: isOn is false");
+        }
+        finally
+        {
+            BridgeNativeMethods.BindingToggleView_Free(initiallyOff, IntPtr.Zero, 0, IntPtr.Zero);
+        }
     }
 
     // ────────────────────────────────────────────────────────────────
@@ -264,43 +222,34 @@ public class ValidationPatternBridgeTests : TestBase
 
     public unsafe void TestNumberListView_CreateWithArray()
     {
-        var numbers = new int[] { 10, 20, 30, 40, 50 };
-        fixed (int* ptr = numbers)
+        foreach (var (label, numbers) in new[]
         {
-            var handle = BridgeNativeMethods.NumberListView_Create((IntPtr)ptr, numbers.Length);
-            AssertTrue(handle != IntPtr.Zero, "NumberListView handle != 0");
-
-            var vcPtr = BridgeNativeMethods.NumberListView_GetViewController(handle);
-            AssertTrue(vcPtr != IntPtr.Zero, "NumberListView GetVC != 0");
-
-            var count = BridgeTestHelpers.NumberListView_GetCount(handle);
-            AssertEqual(5, count, "NumberListView count == 5");
-
-            var elem0 = BridgeTestHelpers.NumberListView_GetElement(handle, 0);
-            AssertEqual(10, elem0, "NumberListView element[0] == 10");
-
-            var elem2 = BridgeTestHelpers.NumberListView_GetElement(handle, 2);
-            AssertEqual(30, elem2, "NumberListView element[2] == 30");
-
-            var elem4 = BridgeTestHelpers.NumberListView_GetElement(handle, 4);
-            AssertEqual(50, elem4, "NumberListView element[4] == 50");
-
-            BridgeNativeMethods.NumberListView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
+            ("filled", new[] { 10, 20, 30, 40, 50 }),
+            ("empty", Array.Empty<int>()),
+        })
+        {
+            fixed (int* ptr = numbers)
+            {
+                var handle = BridgeNativeMethods.NumberListView_Create((IntPtr)ptr, numbers.Length);
+                AssertTrue(handle != IntPtr.Zero, $"NumberListView {label}: created session");
+                try
+                {
+                    AssertTrue(BridgeNativeMethods.NumberListView_GetViewController(handle) != IntPtr.Zero,
+                        $"NumberListView {label}: controller is available");
+                    AssertEqual(numbers.Length, BridgeTestHelpers.NumberListView_GetCount(handle),
+                        $"NumberListView {label}: element count");
+                    for (var index = 0; index < numbers.Length; index++)
+                    {
+                        AssertEqual(numbers[index], BridgeTestHelpers.NumberListView_GetElement(handle, index),
+                            $"NumberListView {label}: element at {index}");
+                    }
+                }
+                finally
+                {
+                    BridgeNativeMethods.NumberListView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
+                }
+            }
         }
-        TestLogger.Info("NumberListView: array create/read/free passed");
-    }
-
-    public unsafe void TestNumberListView_EmptyArray()
-    {
-        // Pass null pointer with count 0 for empty array
-        var handle = BridgeNativeMethods.NumberListView_Create(IntPtr.Zero, 0);
-        AssertTrue(handle != IntPtr.Zero, "NumberListView handle != 0 (empty)");
-
-        var count = BridgeTestHelpers.NumberListView_GetCount(handle);
-        AssertEqual(0, count, "NumberListView empty count == 0");
-
-        BridgeNativeMethods.NumberListView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        TestLogger.Info("NumberListView: empty array passed");
     }
 
     // ────────────────────────────────────────────────────────────────
@@ -310,94 +259,76 @@ public class ValidationPatternBridgeTests : TestBase
 
     public unsafe void TestSymbolIconView_CreateWithSFSymbol()
     {
-        var symbolBytes = Encoding.UTF8.GetBytes("star.fill");
-        fixed (byte* symbolPtr = symbolBytes)
+        foreach (var symbol in new[] { "star.fill", "heart.circle.fill" })
         {
-            var handle = BridgeNativeMethods.SymbolIconView_Create((IntPtr)symbolPtr, symbolBytes.Length);
-            AssertTrue(handle != IntPtr.Zero, "SymbolIconView handle != 0");
-
-            var vcPtr = BridgeNativeMethods.SymbolIconView_GetViewController(handle);
-            AssertTrue(vcPtr != IntPtr.Zero, "SymbolIconView GetVC != 0");
-
-            var iconLen = BridgeTestHelpers.SymbolIconView_GetIconLength(handle);
-            AssertEqual(symbolBytes.Length, iconLen, "SymbolIconView icon length round-trip");
-
-            BridgeNativeMethods.SymbolIconView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
+            var bytes = Encoding.UTF8.GetBytes(symbol);
+            fixed (byte* ptr = bytes)
+            {
+                var handle = BridgeNativeMethods.SymbolIconView_Create((IntPtr)ptr, bytes.Length);
+                AssertTrue(handle != IntPtr.Zero, $"SymbolIconView {symbol}: created session");
+                try
+                {
+                    AssertTrue(BridgeNativeMethods.SymbolIconView_GetViewController(handle) != IntPtr.Zero,
+                        $"SymbolIconView {symbol}: controller is available");
+                    AssertEqual(bytes.Length, BridgeTestHelpers.SymbolIconView_GetIconLength(handle),
+                        $"SymbolIconView {symbol}: image name length");
+                }
+                finally
+                {
+                    BridgeNativeMethods.SymbolIconView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
+                }
+            }
         }
-        TestLogger.Info("SymbolIconView: SF Symbol create/read/free passed");
     }
-
-    public unsafe void TestSymbolIconView_DifferentSymbol()
-    {
-        var symbolBytes = Encoding.UTF8.GetBytes("heart.circle.fill");
-        fixed (byte* symbolPtr = symbolBytes)
-        {
-            var handle = BridgeNativeMethods.SymbolIconView_Create((IntPtr)symbolPtr, symbolBytes.Length);
-            AssertTrue(handle != IntPtr.Zero, "SymbolIconView handle != 0 (heart)");
-
-            var iconLen = BridgeTestHelpers.SymbolIconView_GetIconLength(handle);
-            AssertEqual(symbolBytes.Length, iconLen, "SymbolIconView heart symbol length");
-
-            BridgeNativeMethods.SymbolIconView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        }
-        TestLogger.Info("SymbolIconView: different symbol passed");
-    }
-    // ────────────────────────────────────────────────────────────────
-    // ResultCompletionView — barcode-scanner pattern (Result<T,E> closure)
-    // Tests the Result closure decomposition: .success → onSuccess,
-    // .failure → onError callback dispatch.
-    // ────────────────────────────────────────────────────────────────
 
     // ────────────────────────────────────────────────────────────────
     // ResultWithStructView — Result<BoundType, BoundStruct> closure
     // Tests the BoundStruct error branch: heap-allocate + nil guard.
     // ────────────────────────────────────────────────────────────────
 
-    public unsafe void TestResultWithStructView_SuccessCallbackFires()
+    public unsafe void TestResultWithStructView_CallbacksFire()
     {
-        ResultSuccessCallbackState.Reset();
-        ResultStructErrorCallbackState.Reset();
-
-        delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void> successCb = &ResultSuccessCallbackState.OnSuccess;
-        delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void> errorCb = &ResultStructErrorCallbackState.OnStructError;
-        var handle = BridgeNativeMethods.ResultWithStructView_Create(
-            (IntPtr)successCb, IntPtr.Zero, (IntPtr)errorCb, IntPtr.Zero);
-        AssertTrue(handle != IntPtr.Zero, "ResultWithStructView handle != 0");
-
-        var invokeResult = BridgeTestHelpers.ResultWithStructView_InvokeSuccess(handle, 77);
-        AssertEqual(1, invokeResult, "ResultWithStructView invoke success succeeded");
-        AssertEqual(1, ResultSuccessCallbackState.CallCount, "success callback fired once");
-        AssertTrue(ResultSuccessCallbackState.LastModelPtr != IntPtr.Zero, "success model ptr != 0");
-        AssertEqual(0, ResultStructErrorCallbackState.CallCount, "error callback not fired");
-
-        BridgeNativeMethods.ResultWithStructView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        TestLogger.Info("ResultWithStructView: success (BoundType) callback passed");
-    }
-
-    public unsafe void TestResultWithStructView_ErrorCallbackFiresWithBoundStruct()
-    {
-        ResultSuccessCallbackState.Reset();
-        ResultStructErrorCallbackState.Reset();
-
-        delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void> successCb = &ResultSuccessCallbackState.OnSuccess;
-        delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void> errorCb = &ResultStructErrorCallbackState.OnStructError;
-        var handle = BridgeNativeMethods.ResultWithStructView_Create(
-            (IntPtr)successCb, IntPtr.Zero, (IntPtr)errorCb, IntPtr.Zero);
-        AssertTrue(handle != IntPtr.Zero, "ResultWithStructView handle != 0");
-
-        // Invoke .failure(TransformOutcome.completed(result: 55))
-        var invokeResult = BridgeTestHelpers.ResultWithStructView_InvokeError(handle, 55);
-        AssertEqual(1, invokeResult, "ResultWithStructView invoke error succeeded");
-        AssertEqual(0, ResultSuccessCallbackState.CallCount, "success callback not fired");
-        AssertEqual(1, ResultStructErrorCallbackState.CallCount, "error callback fired once");
-        AssertTrue(ResultStructErrorCallbackState.LastOutcomePtr != IntPtr.Zero, "outcome ptr != 0");
-
-        // The heap-allocated BoundStruct is owned by C# — just deallocate the raw memory.
-        // In production, SwiftSafeHandle<T> handles this via VWT Destroy + NativeMemory.Free.
-        System.Runtime.InteropServices.NativeMemory.Free((void*)ResultStructErrorCallbackState.LastOutcomePtr);
-
-        BridgeNativeMethods.ResultWithStructView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        TestLogger.Info("ResultWithStructView: error (BoundStruct) callback passed");
+        delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void> successCallback = &ResultSuccessCallbackState.OnSuccess;
+        delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void> errorCallback = &ResultStructErrorCallbackState.OnStructError;
+        foreach (var success in new[] { true, false })
+        {
+            var arm = success ? "success" : "struct error";
+            ResultSuccessCallbackState.Reset();
+            ResultStructErrorCallbackState.Reset();
+            BridgeTestHelpers.ResetSimpleModelDeinitCount();
+            var handle = BridgeNativeMethods.ResultWithStructView_Create(
+                (IntPtr)successCallback, IntPtr.Zero, (IntPtr)errorCallback, IntPtr.Zero);
+            AssertTrue(handle != IntPtr.Zero, $"ResultWithStructView {arm}: created session");
+            try
+            {
+                var result = success
+                    ? BridgeTestHelpers.ResultWithStructView_InvokeSuccess(handle, 77)
+                    : BridgeTestHelpers.ResultWithStructView_InvokeError(handle, 55);
+                AssertEqual(1, result, $"ResultWithStructView {arm}: Swift invocation completed");
+                AssertEqual(success ? 1 : 0, ResultSuccessCallbackState.CallCount,
+                    $"ResultWithStructView {arm}: success callback count");
+                AssertEqual(success ? 0 : 1, ResultStructErrorCallbackState.CallCount,
+                    $"ResultWithStructView {arm}: error callback count");
+                var payload = success ? ResultSuccessCallbackState.LastModelPtr : ResultStructErrorCallbackState.LastOutcomePtr;
+                AssertTrue(payload != IntPtr.Zero, $"ResultWithStructView {arm}: delivered payload pointer");
+                if (success)
+                    AssertEqual(0, BridgeTestHelpers.GetSimpleModelDeinitCount(),
+                        "ResultWithStructView success: callback still owns the model");
+            }
+            finally
+            {
+                if (ResultSuccessCallbackState.LastModelPtr != IntPtr.Zero &&
+                    BridgeTestHelpers.GetSimpleModelDeinitCount() == 0)
+                    BridgeTestHelpers.FreeSimpleModel(ResultSuccessCallbackState.LastModelPtr);
+                // The raw struct carried by the error callback is owned by this test.
+                if (ResultStructErrorCallbackState.LastOutcomePtr != IntPtr.Zero)
+                    NativeMemory.Free((void*)ResultStructErrorCallbackState.LastOutcomePtr);
+                BridgeNativeMethods.ResultWithStructView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
+            }
+            if (success)
+                AssertEqual(1, BridgeTestHelpers.GetSimpleModelDeinitCount(),
+                    "ResultWithStructView success: releasing the callback retain deinitializes the model once");
+        }
     }
 
     // ────────────────────────────────────────────────────────────────
@@ -406,66 +337,50 @@ public class ValidationPatternBridgeTests : TestBase
     // .failure → onError callback dispatch.
     // ────────────────────────────────────────────────────────────────
 
-    public unsafe void TestResultCompletionView_CreateAndGetVC()
+    public unsafe void TestResultCompletionView_CallbacksFire()
     {
-        ResultSuccessCallbackState.Reset();
-        ResultErrorCallbackState.Reset();
-
-        delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void> successCb = &ResultSuccessCallbackState.OnSuccess;
-        delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void> errorCb = &ResultErrorCallbackState.OnError;
-        var handle = BridgeNativeMethods.ResultCompletionView_Create(
-            (IntPtr)successCb, IntPtr.Zero, (IntPtr)errorCb, IntPtr.Zero);
-        AssertTrue(handle != IntPtr.Zero, "ResultCompletionView handle != 0");
-
-        var vcPtr = BridgeNativeMethods.ResultCompletionView_GetViewController(handle);
-        AssertTrue(vcPtr != IntPtr.Zero, "ResultCompletionView GetVC != 0");
-
-        BridgeNativeMethods.ResultCompletionView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        TestLogger.Info("ResultCompletionView: create/getVC/free cycle passed");
-    }
-
-    public unsafe void TestResultCompletionView_SuccessCallbackFires()
-    {
-        ResultSuccessCallbackState.Reset();
-        ResultErrorCallbackState.Reset();
-
-        delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void> successCb = &ResultSuccessCallbackState.OnSuccess;
-        delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void> errorCb = &ResultErrorCallbackState.OnError;
-        var handle = BridgeNativeMethods.ResultCompletionView_Create(
-            (IntPtr)successCb, IntPtr.Zero, (IntPtr)errorCb, IntPtr.Zero);
-        AssertTrue(handle != IntPtr.Zero, "ResultCompletionView handle != 0");
-
-        // Invoke .success(SimpleModel(value: 42)) from Swift
-        var invokeResult = BridgeTestHelpers.ResultCompletionView_InvokeSuccess(handle, 42);
-        AssertEqual(1, invokeResult, "ResultCompletionView invoke success succeeded");
-        AssertEqual(1, ResultSuccessCallbackState.CallCount, "success callback fired once");
-        AssertTrue(ResultSuccessCallbackState.LastModelPtr != IntPtr.Zero, "success model ptr != 0");
-        AssertEqual(0, ResultErrorCallbackState.CallCount, "error callback not fired");
-
-        BridgeNativeMethods.ResultCompletionView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        TestLogger.Info("ResultCompletionView: success callback fire passed");
-    }
-
-    public unsafe void TestResultCompletionView_ErrorCallbackFires()
-    {
-        ResultSuccessCallbackState.Reset();
-        ResultErrorCallbackState.Reset();
-
-        delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void> successCb = &ResultSuccessCallbackState.OnSuccess;
-        delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void> errorCb = &ResultErrorCallbackState.OnError;
-        var handle = BridgeNativeMethods.ResultCompletionView_Create(
-            (IntPtr)successCb, IntPtr.Zero, (IntPtr)errorCb, IntPtr.Zero);
-        AssertTrue(handle != IntPtr.Zero, "ResultCompletionView handle != 0");
-
-        // Invoke .failure(ScanError(code: -99)) from Swift
-        var invokeResult = BridgeTestHelpers.ResultCompletionView_InvokeError(handle, -99);
-        AssertEqual(1, invokeResult, "ResultCompletionView invoke error succeeded");
-        AssertEqual(0, ResultSuccessCallbackState.CallCount, "success callback not fired");
-        AssertEqual(1, ResultErrorCallbackState.CallCount, "error callback fired once");
-        AssertTrue(ResultErrorCallbackState.LastErrorPtr != IntPtr.Zero, "error ptr != 0");
-
-        BridgeNativeMethods.ResultCompletionView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
-        TestLogger.Info("ResultCompletionView: error callback fire passed");
+        delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void> successCallback = &ResultSuccessCallbackState.OnSuccess;
+        delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void> errorCallback = &ResultErrorCallbackState.OnError;
+        foreach (var success in new[] { true, false })
+        {
+            var arm = success ? "success" : "error";
+            ResultSuccessCallbackState.Reset();
+            ResultErrorCallbackState.Reset();
+            BridgeTestHelpers.ResetSimpleModelDeinitCount();
+            BridgeTestHelpers.ResetScanErrorDeinitCount();
+            var handle = BridgeNativeMethods.ResultCompletionView_Create(
+                (IntPtr)successCallback, IntPtr.Zero, (IntPtr)errorCallback, IntPtr.Zero);
+            AssertTrue(handle != IntPtr.Zero, $"ResultCompletionView {arm}: created session");
+            try
+            {
+                AssertTrue(BridgeNativeMethods.ResultCompletionView_GetViewController(handle) != IntPtr.Zero,
+                    $"ResultCompletionView {arm}: controller is available");
+                var result = success
+                    ? BridgeTestHelpers.ResultCompletionView_InvokeSuccess(handle, 42)
+                    : BridgeTestHelpers.ResultCompletionView_InvokeError(handle, -99);
+                AssertEqual(1, result, $"ResultCompletionView {arm}: Swift invocation completed");
+                AssertEqual(success ? 1 : 0, ResultSuccessCallbackState.CallCount,
+                    $"ResultCompletionView {arm}: success callback count");
+                AssertEqual(success ? 0 : 1, ResultErrorCallbackState.CallCount,
+                    $"ResultCompletionView {arm}: error callback count");
+                var payload = success ? ResultSuccessCallbackState.LastModelPtr : ResultErrorCallbackState.LastErrorPtr;
+                AssertTrue(payload != IntPtr.Zero, $"ResultCompletionView {arm}: delivered payload pointer");
+                AssertEqual(0, success ? BridgeTestHelpers.GetSimpleModelDeinitCount() : BridgeTestHelpers.GetScanErrorDeinitCount(),
+                    $"ResultCompletionView {arm}: callback still owns the payload");
+            }
+            finally
+            {
+                if (ResultSuccessCallbackState.LastModelPtr != IntPtr.Zero &&
+                    BridgeTestHelpers.GetSimpleModelDeinitCount() == 0)
+                    BridgeTestHelpers.FreeSimpleModel(ResultSuccessCallbackState.LastModelPtr);
+                if (ResultErrorCallbackState.LastErrorPtr != IntPtr.Zero &&
+                    BridgeTestHelpers.GetScanErrorDeinitCount() == 0)
+                    Arc.Release(ResultErrorCallbackState.LastErrorPtr);
+                BridgeNativeMethods.ResultCompletionView_Free(handle, IntPtr.Zero, 0, IntPtr.Zero);
+            }
+            AssertEqual(1, success ? BridgeTestHelpers.GetSimpleModelDeinitCount() : BridgeTestHelpers.GetScanErrorDeinitCount(),
+                $"ResultCompletionView {arm}: releasing the callback retain deinitializes the payload once");
+        }
     }
 
     // ────────────────────────────────────────────────────────────────
@@ -475,34 +390,25 @@ public class ValidationPatternBridgeTests : TestBase
     // C# decodes via DecodeFromJson. Covers Create, Update, and Read.
     // ────────────────────────────────────────────────────────────────
 
-    public void TestCodableProfileEditorView_CreateRoundTrip()
+    public void TestCodableProfileEditorView_CreateAndUpdateRoundTrip()
     {
         var initial = new global::SwiftBindingsTestLib.CodableProfile("alpha", 7);
         using var session = global::SwiftBindingsTestLib.CodableProfileEditorViewSession.Create(initial);
-        AssertTrue(session.Handle != IntPtr.Zero, "CodableProfileEditorView handle != 0");
-
-        var vcPtr = session.GetViewController();
-        AssertTrue(vcPtr != IntPtr.Zero, "CodableProfileEditorView GetVC != 0");
+        AssertTrue(session.Handle != IntPtr.Zero, "CodableProfileEditorView create: session handle");
+        AssertTrue(session.GetViewController() != IntPtr.Zero, "CodableProfileEditorView create: controller is available");
 
         var readBack = session.ReadProfile();
-        AssertEqual("alpha", readBack.Name, "ReadProfile().Name preserves initial");
-        AssertEqual(7, readBack.Count, "ReadProfile().Count preserves initial");
-        TestLogger.Info("CodableProfileEditorView: create + read round-trip passed");
-    }
-
-    public void TestCodableProfileEditorView_UpdateRoundTrip()
-    {
-        var initial = new global::SwiftBindingsTestLib.CodableProfile("initial", 1);
-        using var session = global::SwiftBindingsTestLib.CodableProfileEditorViewSession.Create(initial);
+        AssertEqual("alpha", readBack.Name, "CodableProfileEditorView create: initial name");
+        AssertEqual(7, readBack.Count, "CodableProfileEditorView create: initial count");
 
         var updated = new global::SwiftBindingsTestLib.CodableProfile("updated", 42);
         session.UpdateProfile(updated);
 
-        var readBack = session.ReadProfile();
-        AssertEqual("updated", readBack.Name, "ReadProfile().Name reflects Update");
-        AssertEqual(42, readBack.Count, "ReadProfile().Count reflects Update");
-        TestLogger.Info("CodableProfileEditorView: update + read round-trip passed");
+        readBack = session.ReadProfile();
+        AssertEqual("updated", readBack.Name, "CodableProfileEditorView update: replacement name");
+        AssertEqual(42, readBack.Count, "CodableProfileEditorView update: replacement count");
     }
+
 }
 
 #endif

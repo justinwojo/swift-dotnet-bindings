@@ -24,21 +24,13 @@ public class StructPropertyLeakTests : TestBase
 
     #region Construction + Single Access (Tier 1)
 
-    public void TestDataContainerConstruction()
-    {
-        var container = new DataContainer(42, "test");
-        AssertNotNull(container, "DataContainer constructed");
-        TestLogger.Info("DataContainer(42, \"test\") construction passed");
-    }
-
     public void TestDataPropertySingleAccess()
     {
         var container = new DataContainer(42, "test");
-        var data = container.Data;
-        AssertNotNull(data, "Data property returned non-null");
-        AssertEqual(42, data.Value, "Data.Value");
-        AssertEqual("test", data.Name, "Data.Name");
-        TestLogger.Info($"DataContainer.Data = ({data.Value}, \"{data.Name}\")");
+        using var data = container.Data;
+        AssertNotNull(data, "Data property: getter returns a value");
+        AssertEqual(42, data.Value, "Data property: Value after construction");
+        AssertEqual("test", data.Name, "Data property: Name after construction");
     }
 
     #endregion
@@ -57,26 +49,17 @@ public class StructPropertyLeakTests : TestBase
         TestLogger.Info("100 repeated Data property accesses completed without crash");
     }
 
-    public void TestCachedDataFirstAccess()
+    public void TestCachedDataFirstAccessAndCacheHit()
     {
         var container = new DataContainer(10, "cached");
-        var data = container.CachedData;
-        AssertNotNull(data, "CachedData returned non-null");
-        AssertEqual(10, data.Value, "CachedData.Value");
-        AssertEqual("cached", data.Name, "CachedData.Name");
-        TestLogger.Info($"DataContainer.CachedData first access = ({data.Value}, \"{data.Name}\")");
-    }
-
-    public void TestCachedDataSecondAccess()
-    {
-        var container = new DataContainer(10, "cached");
-        // First access populates cache
         var first = container.CachedData;
-        // Second access should use cached value — exercises the lazy-cache-hit path
+        AssertNotNull(first, "CachedData first access: getter returns a value");
+        AssertEqual(10, first.Value, "CachedData first access: Value");
+        AssertEqual("cached", first.Name, "CachedData first access: Name");
+
         var second = container.CachedData;
-        AssertEqual(first.Value, second.Value, "CachedData consistent Value");
-        AssertEqual(first.Name, second.Name, "CachedData consistent Name");
-        TestLogger.Info("CachedData second access (cache hit) completed without crash");
+        AssertEqual(first.Value, second.Value, "CachedData cache hit: Value");
+        AssertEqual(first.Name, second.Name, "CachedData cache hit: Name");
     }
 
     #endregion

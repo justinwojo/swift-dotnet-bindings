@@ -4,8 +4,6 @@
 #if SWIFTUI_BRIDGE
 
 using System.ComponentModel;
-using System.Runtime.CompilerServices;
-using System.Text;
 using RuntimeTestsApp.Infrastructure;
 
 namespace RuntimeTestsApp.SwiftUIBridge;
@@ -18,46 +16,21 @@ public class ObservableBindingTests : TestBase
 {
     public ObservableBindingTests(TestResults results) : base(results) { }
 
-    public unsafe void TestBindTo_PropertyChange_DispatchesToSwift()
+    public void TestBindTo_PropertyChange_DispatchesToSwift()
     {
-        var labelBytes = Encoding.UTF8.GetBytes("Start");
-        fixed (byte* labelPtr = labelBytes)
-        {
-            var session = SwiftBindingsTestLib.UpdatableCounterViewSession.Create(
-                count: 0, label: "Start");
-
-            var vm = new CounterViewModel { Count = 0, Label = "Start" };
-            session.BindTo(vm);
-
-            // Change count — should auto-dispatch to UpdateCount
-            vm.Count = 42;
-            Foundation.NSRunLoop.Current.RunUntil((Foundation.NSDate)Foundation.NSDate.Now.AddSeconds(0.2));
-
-            var count = BridgeTestHelpers.UpdatableCounterView_GetCount(session.Handle);
-            AssertEqual(42, count, "BindTo count dispatched to Swift");
-
-            session.Dispose();
-        }
-        TestLogger.Info("BindTo property dispatch: passed");
-    }
-
-    public unsafe void TestBindTo_StringProperty_DispatchesToSwift()
-    {
-        var session = SwiftBindingsTestLib.UpdatableCounterViewSession.Create(
-            count: 0, label: "old");
-
-        var vm = new CounterViewModel { Count = 0, Label = "old" };
+        using var session = SwiftBindingsTestLib.UpdatableCounterViewSession.Create(count: 0, label: "Start");
+        var vm = new CounterViewModel { Count = 0, Label = "Start" };
         session.BindTo(vm);
 
-        // Change label — should auto-dispatch to UpdateLabel
+        vm.Count = 42;
+        Foundation.NSRunLoop.Current.RunUntil(Foundation.NSDate.FromTimeIntervalSinceNow(0.2));
+        AssertEqual(42, BridgeTestHelpers.UpdatableCounterView_GetCount(session.Handle), "BindTo count change: count reaches Swift");
+        AssertEqual(5, BridgeTestHelpers.UpdatableCounterView_GetLabelLength(session.Handle), "BindTo count change: label stays intact");
+
         vm.Label = "new label";
-        Foundation.NSRunLoop.Current.RunUntil((Foundation.NSDate)Foundation.NSDate.Now.AddSeconds(0.2));
-
-        var labelLen = BridgeTestHelpers.UpdatableCounterView_GetLabelLength(session.Handle);
-        AssertEqual(9, labelLen, "BindTo label dispatched to Swift");
-
-        session.Dispose();
-        TestLogger.Info("BindTo string dispatch: passed");
+        Foundation.NSRunLoop.Current.RunUntil(Foundation.NSDate.FromTimeIntervalSinceNow(0.2));
+        AssertEqual(9, BridgeTestHelpers.UpdatableCounterView_GetLabelLength(session.Handle), "BindTo label change: label reaches Swift");
+        AssertEqual(42, BridgeTestHelpers.UpdatableCounterView_GetCount(session.Handle), "BindTo label change: count stays intact");
     }
 
     public void TestUnbind_StopsDispatching()

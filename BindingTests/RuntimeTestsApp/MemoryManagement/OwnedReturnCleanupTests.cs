@@ -37,10 +37,9 @@ public class OwnedReturnCleanupTests : TestBase
 {
     public OwnedReturnCleanupTests(TestResults results) : base(results) { }
 
-    /// <summary>Iterations for the Data probes — sustained enough that a per-call orphan
-    /// of the 64 KB payload would be hundreds of megabytes, and the interim bound below
-    /// trips long before that.</summary>
-    private const int DataIterations = 10_000;
+    /// <summary>Run to the first live-storage checkpoint by default and keep the
+    /// full sustained workload under --lifetime. The final assertion requires exact zero.</summary>
+    private static int DataIterations => TestRunFlags.Lifetime ? 10_000 : DataCheckInterval;
 
     /// <summary>How often the Data loops re-read the live count. A balanced seam releases
     /// synchronously inside the call, so the count is back at zero every iteration; the
@@ -378,13 +377,14 @@ public class OwnedReturnCleanupTests : TestBase
         const int iterations = 64;
         DriveAccessorSeamDataReturns(iterations, expectedBytes);
 
-        var (_, _, live) = LifetimeTracker.GetStats();
-        AssertEqual(iterations, live,
-            "the accessor seam must leave the escaping Data's payload alive — destroying it would hand the public property a freed allocation");
+        AssertEqual((iterations, 0, iterations), LifetimeTracker.GetStats(),
+            "accessor Data: every escaping payload must still be live after all 64 reads");
 
-        // The orphaned storages are this seam's known gap, not this test's residue: clear the
-        // counters so the following probes start from a clean sheet.
+        // These exact residual allocations are the accessor seam's known orphans. Clear the
+        // native counters before the normal reset to skip waiting for a release that cannot occur.
+        TestLibFunctions.ResetAllocationCounters();
         LifetimeTracker.Reset();
+        AssertEqual((0, 0, 0), LifetimeTracker.GetStats(), "accessor Data: the next tracker window starts clean");
         TestLogger.Info($"accessor seam: {iterations} x {expectedBytes} B payloads escaped intact and unreleased");
     }
 

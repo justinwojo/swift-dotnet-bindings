@@ -23,40 +23,15 @@ public class SpiRequirementProtocolSkipTests : TestBase
 {
     public SpiRequirementProtocolSkipTests(TestResults results) : base(results) { }
 
-    #region @_spi requirement — Wrapper compile + round-trip
-
-    public void TestConsumerConstruction()
-    {
-        var consumer = new Bug16SpiRequirementConsumer();
-        AssertNotNull(consumer, "Bug16SpiRequirementConsumer constructed (wrapper compiled past the SPI-required protocol conformance site)");
-        TestLogger.Info("Bug16SpiRequirementConsumer construction passed");
-    }
-
-    public void TestConformerConstruction()
-    {
-        var conformer = new Bug16SpiRequirementConformer();
-        AssertNotNull(conformer, "Bug16SpiRequirementConformer constructed");
-        TestLogger.Info("Bug16SpiRequirementConformer construction passed");
-    }
-
-    public void TestPublicLabelThroughInstanceWrapper()
-    {
-        var consumer = new Bug16SpiRequirementConsumer();
-        var label = consumer.GetLabel();
-        AssertEqual("spi-required", label, "GetLabel() returns the public requirement value");
-        TestLogger.Info($"Bug16SpiRequirementConsumer.GetLabel() = \"{label}\"");
-    }
-
     public void TestPublicLabelThroughInterface()
     {
-        IBug16SpiRequirementProtocol proto = new Bug16SpiRequirementConformer();
-        AssertEqual("spi-required", proto.PublicLabel, "PublicLabel reachable through IBug16SpiRequirementProtocol");
-        TestLogger.Info($"IBug16SpiRequirementProtocol.PublicLabel = \"{proto.PublicLabel}\"");
+        using var consumer = new Bug16SpiRequirementConsumer();
+        AssertEqual("spi-required", consumer.GetLabel(), "SPI requirement consumer resolves the public label");
+
+        using var conformer = new Bug16SpiRequirementConformer();
+        IBug16SpiRequirementProtocol proto = conformer;
+        AssertEqual("spi-required", proto.PublicLabel, "SPI requirement conformer dispatches through the public interface");
     }
-
-    #endregion
-
-    #region @_spi requirement — Proxy emission invariant
 
     public void TestProtocolProxyIsEmitted()
     {
@@ -75,6 +50,4 @@ public class SpiRequirementProtocolSkipTests : TestBase
             "Bug16SpiRequirementProtocolProxy MUST be emitted — the @_spi requirement is invisible to the parser, so the gate cannot fire and the proxy is witnessed normally");
         TestLogger.Info("Bug16SpiRequirementProtocolProxy correctly present in generated bindings");
     }
-
-    #endregion
 }

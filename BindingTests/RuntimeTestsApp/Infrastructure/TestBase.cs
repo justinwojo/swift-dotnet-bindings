@@ -431,6 +431,67 @@ public abstract class TestBase
     }
 
     /// <summary>
+    /// Runs a synchronous batch on the caller's thread while a dedicated collector applies
+    /// pressure. The requested number of full collections and finalizer drains must finish
+    /// within the active batch.
+    /// </summary>
+    protected void RunWithConcurrentGCPressure(
+        Action workload, int collectionIntervalMs = 10, int minimumOverlappingCollections = 1)
+    {
+        var ready = new TaskCompletionSource();
+        var started = new TaskCompletionSource();
+        var stopped = new TaskCompletionSource();
+        int overlappingCollections = 0;
+        var collector = Task.Factory.StartNew(() =>
+        {
+            ready.SetResult();
+            started.Task.GetAwaiter().GetResult();
+            int generation = GC.MaxGeneration;
+            while (!stopped.Task.IsCompleted)
+            {
+                int before = GC.CollectionCount(generation);
+                GC.Collect(generation, GCCollectionMode.Forced, blocking: true);
+                GC.WaitForPendingFinalizers();
+                if (!stopped.Task.IsCompleted && GC.CollectionCount(generation) != before)
+                    overlappingCollections++;
+                if (stopped.Task.Wait(collectionIntervalMs))
+                    break;
+            }
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+        Exception? workloadFailure = null;
+        try
+        {
+            ready.Task.WaitAsync(DefaultAsyncTimeout).GetAwaiter().GetResult();
+            started.SetResult();
+            workload();
+        }
+        catch (Exception ex)
+        {
+            workloadFailure = ex;
+            throw;
+        }
+        finally
+        {
+            stopped.SetResult();
+            // Release the collector if startup timed out before the workload began.
+            started.TrySetResult();
+            try
+            {
+                collector.WaitAsync(DefaultAsyncTimeout).GetAwaiter().GetResult();
+            }
+            catch (Exception collectorFailure) when (workloadFailure is not null)
+            {
+                workloadFailure.Data["Concurrent GC collector failure"] = collectorFailure;
+                TestLogger.Warning($"Concurrent GC collector also failed: {collectorFailure.Message}");
+            }
+        }
+
+        AssertTrue(overlappingCollections >= minimumOverlappingCollections,
+            $"Concurrent GC pressure: required {minimumOverlappingCollections} full collections and finalizer drains during the workload, observed {overlappingCollections}");
+    }
+
+    /// <summary>
     /// Creates GC pressure by allocating temporary objects.
     /// Useful for testing that handles survive GC correctly.
     /// </summary>

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Justin Wojciechowski.
 // Licensed under the MIT License.
 
+using System.Runtime.InteropServices;
 using RuntimeTestsApp.Infrastructure;
 using SwiftBindingsTestLib;
 
@@ -84,54 +85,85 @@ public class HeapOwnershipTransferTests : TestBase
     }
 
     /// <summary>
-    /// Bulk regression for frozen-struct-with-ref-fields closure arg: hammer
-    /// the closure N times. Pre-fix this leaked one buffer + one DeinitTracker
-    /// per call, growing the working set linearly. Post-fix Swift's
-    /// defer-deallocate keeps the per-call allocation balanced.
+    /// An initialized frozen-struct callback buffer must deinitialize its reference
+    /// field and release the sole native tracker before the call returns.
     /// </summary>
     public void TestFrozenWithRefClosure_BulkDoesNotCrash()
     {
-        for (int i = 0; i < S4Iterations; i++)
+        int iterations = TestRunFlags.Lifetime ? S4Iterations : 512;
+        for (int i = 0; i < iterations; i++)
         {
+            int callbacks = 0;
+            int value = 0;
+            IntPtr deinitFlag = IntPtr.Zero;
             TestLibFunctions.RunFrozenWithRefClosure(callback: fs =>
             {
                 using (fs)
                 {
-                    var _ = fs.GetValue();
+                    callbacks++;
+                    value = fs.GetValue();
+                    deinitFlag = WatchDeinitialization(fs);
                 }
             });
+
+            AssertEqual(1, callbacks, $"single frozen-ref closure round {i}: callback count");
+            AssertEqual(17, value, $"single frozen-ref closure round {i}: payload");
+            AssertDeinitialized(deinitFlag, $"single frozen-ref closure round {i}");
 
             if ((i & 0xFF) == 0xFF)
                 ForceGc();
         }
 
         ForceGc();
-        AssertTrue(true, $"{S4Iterations} FrozenStructWithRef closure invocations completed without crash");
     }
 
     /// <summary>
-    /// Multi-arg variant: covers the "each __heap_N gets its own defer" path.
-    /// One missed defer would leak per-call; loop is wide enough to make that
-    /// visible.
+    /// Each of the two callback buffers owns a separate reference field.
     /// </summary>
     public void TestTwoFrozenWithRefClosure_BulkDoesNotCrash()
     {
-        for (int i = 0; i < S4Iterations; i++)
+        int iterations = TestRunFlags.Lifetime ? S4Iterations : 512;
+        for (int i = 0; i < iterations; i++)
         {
+            int callbacks = 0;
+            (int first, int second) values = default;
+            (IntPtr first, IntPtr second) deinitFlags = default;
             TestLibFunctions.RunTwoFrozenWithRefClosure(callback: (a, b) =>
             {
                 using (a) using (b)
                 {
-                    var _ = a.GetValue() + b.GetValue();
+                    callbacks++;
+                    values = (a.GetValue(), b.GetValue());
+                    deinitFlags = (WatchDeinitialization(a), WatchDeinitialization(b));
                 }
             });
+
+            AssertEqual(1, callbacks, $"two frozen-ref closure round {i}: callback count");
+            AssertEqual((1, 2), values, $"two frozen-ref closure round {i}: payloads");
+            AssertDeinitialized(deinitFlags.first, $"two frozen-ref closure round {i}, first argument");
+            AssertDeinitialized(deinitFlags.second, $"two frozen-ref closure round {i}, second argument");
 
             if ((i & 0xFF) == 0xFF)
                 ForceGc();
         }
 
         ForceGc();
-        AssertTrue(true, $"{S4Iterations} two-arg FrozenStructWithRef closure invocations completed without crash");
+    }
+
+    private static IntPtr WatchDeinitialization(FrozenStructWithRef value)
+    {
+        // The fixture's flag outlives the tracker. Drop the getter's retained wrapper
+        // before returning so it cannot keep the tracker alive during the assertion.
+        using var tracker = value.A;
+        IntPtr flag = tracker.Test;
+        Marshal.WriteInt64(flag, 0);
+        return flag;
+    }
+
+    private void AssertDeinitialized(IntPtr flag, string context)
+    {
+        AssertTrue(flag != IntPtr.Zero, $"{context}: deinitialization marker captured");
+        AssertEqual(1L, Marshal.ReadInt64(flag), $"{context}: native reference released");
     }
 
     // --------------------------------------------------------------------
@@ -139,41 +171,23 @@ public class HeapOwnershipTransferTests : TestBase
     // --------------------------------------------------------------------
 
     /// <summary>
-    /// Sanity check: the async existential call round-trips. If the holder
-    /// slot reservation went wrong (e.g. wrong index, overlapping the TCS),
-    /// the callback would crash before resolving.
+    /// Repeatedly passes a Swift conformer to an async existential parameter
+    /// and verifies its result under collection pressure.
     /// </summary>
-    public async Task TestAsyncExistential_DispatchesCorrectly()
-    {
-        using var owner = new AsyncSkipPolicyExistential();
-        using var validator = new DefaultSkipPolicyValidator();
-        bool result = await owner.ValidateAsync(validator);
-        AssertTrue(result, "AsyncSkipPolicyExistential.ValidateAsync returns true for value=42");
-    }
-
-    /// <summary>
-    /// Bulk regression for the async existential parameter path: serially
-    /// hammer the async existential call. Pre-fix each call leaked one
-    /// <c>NativeMemory.Alloc</c> buffer holding the <c>ExistentialContainer1</c>;
-    /// under load this is visible as monotonic working-set growth and an eventual
-    /// OOM on memory-tight devices. Post-fix the callback's holder-cleanup loop
-    /// frees the buffer after Swift's continuation has finished reading it.
-    /// </summary>
-    public async Task TestAsyncExistential_BulkDoesNotCrashOrLeak()
+    public async Task TestAsyncExistential_RepeatedCallsReturnExpectedValue()
     {
         using var owner = new AsyncSkipPolicyExistential();
         for (int i = 0; i < S5Iterations; i++)
         {
             using var validator = new DefaultSkipPolicyValidator();
             bool ok = await owner.ValidateAsync(validator);
-            AssertTrue(ok, $"Async existential round {i} returned true");
+            AssertTrue(ok, $"Async existential round {i}: ValidateAsync returns true for value=42");
 
             if ((i & 0x1F) == 0x1F)
                 ForceGc();
         }
 
         ForceGc();
-        AssertTrue(true, $"{S5Iterations} async existential round-trips completed without crash");
     }
 
     // --------------------------------------------------------------------

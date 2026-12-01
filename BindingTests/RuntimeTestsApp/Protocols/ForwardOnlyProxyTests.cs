@@ -29,79 +29,58 @@ public class ForwardOnlyProxyTests : TestBase
 {
     public ForwardOnlyProxyTests(TestResults results) : base(results) { }
 
-    #region Scalar `any P` getter (the suppressed-getter crash site)
-
     public void TestScalarExistentialGetterRoundTrips()
     {
-        var vendor = new ForwardReadableVendor();
-        // Before the fix: `get => throw new NotSupportedException(...)`.
-        var primary = vendor.Primary;
-        AssertNotNull(primary, "vendor.Primary returned a forward-only proxy (was NotSupportedException)");
-        AssertEqual("solo", primary.DisplayName, "Primary.DisplayName forward-dispatched");
-        AssertEqual("summary(solo)", primary.GetSummary(), "Primary.GetSummary() forward-dispatched");
-        (primary as IDisposable)?.Dispose();
-        TestLogger.Info("Scalar forward-only existential getter round-tripped");
+        using var vendor = new ForwardReadableVendor();
+        {
+            var primary = vendor.Primary;
+            using var primaryOwner = primary as IDisposable;
+            AssertNotNull(primary, "Primary projects the forward-only existential");
+            AssertEqual("solo", primary.DisplayName, "Primary.DisplayName through its witness");
+            AssertEqual("summary(solo)", primary.GetSummary(), "Primary.GetSummary() through its witness");
+        }
+
+        {
+            var made = vendor.MakePrimary();
+            using var madeOwner = made as IDisposable;
+            AssertNotNull(made, "MakePrimary projects the forward-only existential");
+            AssertEqual("solo", made.DisplayName, "MakePrimary().DisplayName through its witness");
+        }
+
+        {
+            var maybe = vendor.Maybe;
+            using var maybeOwner = maybe as IDisposable;
+            AssertNotNull(maybe, "Maybe projects the optional forward-only existential");
+            AssertEqual("solo", maybe!.DisplayName, "Maybe.DisplayName through its witness");
+        }
     }
-
-    public void TestMethodReturnExistentialRoundTrips()
-    {
-        var vendor = new ForwardReadableVendor();
-        var made = vendor.MakePrimary();
-        AssertNotNull(made, "vendor.MakePrimary() returned a forward-only proxy (was NotSupportedException)");
-        AssertEqual("solo", made.DisplayName, "MakePrimary().DisplayName forward-dispatched");
-        (made as IDisposable)?.Dispose();
-        TestLogger.Info("Method-return forward-only existential round-tripped");
-    }
-
-    #endregion
-
-    #region `[any P]` array getter — the literal `ModelComponent.materials` shape
 
     public void TestExistentialArrayGetterRoundTrips()
     {
-        var vendor = new ForwardReadableVendor();
-        // Before the fix: `get => throw new NotSupportedException(...)`.
+        using var vendor = new ForwardReadableVendor();
         var all = vendor.All;
-        AssertNotNull(all, "vendor.All returned a list (was NotSupportedException)");
-        AssertEqual(2, all.Count, "vendor.All.Count");
-        AssertEqual("alpha", all[0].DisplayName, "All[0].DisplayName");
-        AssertEqual("beta", all[1].DisplayName, "All[1].DisplayName");
-        AssertEqual("summary(alpha)", all[0].GetSummary(), "All[0].GetSummary()");
-        foreach (var e in all)
-            (e as IDisposable)?.Dispose();
-        TestLogger.Info($"Forward-only existential array round-tripped: {all.Count} elements");
+        AssertNotNull(all, "All projects the forward-only existential array");
+        try
+        {
+            AssertEqual(2, all.Count, "All contains two forward-only proxies");
+            AssertEqual("alpha", all[0].DisplayName, "All[0].DisplayName through its witness");
+            AssertEqual("beta", all[1].DisplayName, "All[1].DisplayName through its witness");
+            AssertEqual("summary(alpha)", all[0].GetSummary(), "All[0].GetSummary() through its witness");
+        }
+        finally
+        {
+            foreach (var item in all)
+                (item as IDisposable)?.Dispose();
+        }
     }
-
-    #endregion
-
-    #region `(any P)?` optional getter
-
-    public void TestOptionalExistentialGetterRoundTrips()
-    {
-        var vendor = new ForwardReadableVendor();
-        var maybe = vendor.Maybe;
-        AssertNotNull(maybe, "vendor.Maybe returned a forward-only proxy (was NotSupportedException)");
-        AssertEqual("solo", maybe!.DisplayName, "Maybe.DisplayName forward-dispatched");
-        (maybe as IDisposable)?.Dispose();
-        TestLogger.Info("Optional forward-only existential getter round-tripped");
-    }
-
-    #endregion
-
-    #region Equatable-constrained protocol — the literal `PhysicsJoint: Equatable` shape
 
     public void TestEquatableConstrainedExistentialGetterRoundTrips()
     {
-        var vendor = new ForwardReadableJointVendor();
-        // `ForwardReadableJoint: Equatable` mirrors RealityFoundation `PhysicsJoint`'s
-        // `<Self: Swift.Equatable>` — reverse-impossible (EveryProtocol can't synthesize `==`),
-        // forward-readable for the non-`Self` members. Before the fix: NotSupportedException.
+        using var vendor = new ForwardReadableJointVendor();
+        // The Equatable-constrained protocol's non-Self requirement remains forward-readable.
         var joint = vendor.PrimaryJoint;
-        AssertNotNull(joint, "vendor.PrimaryJoint returned a forward-only proxy (was NotSupportedException)");
-        AssertEqual("hinge", joint.JointLabel, "PrimaryJoint.JointLabel forward-dispatched");
-        (joint as IDisposable)?.Dispose();
-        TestLogger.Info("Equatable-constrained forward-only existential getter round-tripped");
+        using var jointOwner = joint as IDisposable;
+        AssertNotNull(joint, "PrimaryJoint projects the Equatable-constrained existential");
+        AssertEqual("hinge", joint.JointLabel, "PrimaryJoint.JointLabel through its witness");
     }
-
-    #endregion
 }

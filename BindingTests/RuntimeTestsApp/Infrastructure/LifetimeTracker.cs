@@ -135,7 +135,15 @@ public static class LifetimeTracker
     /// on failure the message also says which abandoned objects are still strongly reachable and
     /// which thread's stack or registers hold a word pointing into them.
     /// </summary>
-    internal static unsafe void AssertNoLeaks(string context, LeakObservations? observations)
+    internal static void AssertNoLeaks(string context, LeakObservations? observations)
+        => AssertNoLeaks(context, observations, heldRootControl: false);
+
+    // The controls have already proved exactly one object remains and hold its root
+    // until this assertion returns. Complete the diagnostic drain before reporting it.
+    internal static void AssertNoLeaksForHeldRootControl(string context)
+        => AssertNoLeaks(context, observations: null, heldRootControl: true);
+
+    private static unsafe void AssertNoLeaks(string context, LeakObservations? observations, bool heldRootControl)
     {
         int stackAnchor = 0;
         nint scanFrom = (nint)(&stackAnchor);
@@ -157,7 +165,9 @@ public static class LifetimeTracker
         // monotonically non-increasing here: a genuine leak — a still-reachable reference or
         // an orphaned native retain — never balances, stays non-zero for the whole timeout,
         // and the exact-zero gate below still fails deterministically with the same message.
-        var (alloc, dealloc, live) = DrainWhileAbove(0, AssertQuiescenceTimeoutMs);
+        var (alloc, dealloc, live) = DrainWhileAbove(0,
+            heldRootControl ? QuiescencePollMs : AssertQuiescenceTimeoutMs,
+            requireFirstFollowUp: heldRootControl);
 
         if (live != 0)
         {
@@ -210,12 +220,14 @@ public static class LifetimeTracker
     // it can never mask a genuine leak, which keeps the count above target for the whole
     // timeout. The clean case (already at/below target after the first drain) returns
     // immediately with no sleeps.
-    private static (int alloc, int dealloc, int live) DrainWhileAbove(int target, int timeoutMs)
+    private static (int alloc, int dealloc, int live) DrainWhileAbove(
+        int target, int timeoutMs, bool requireFirstFollowUp = false)
     {
         var deadline = Environment.TickCount64 + timeoutMs;
         var snap = DrainAndSnapshot();
         bool poolRefreshed = false;
-        while (snap.live > target && Environment.TickCount64 < deadline)
+        while (snap.live > target &&
+               (Environment.TickCount64 < deadline || (requireFirstFollowUp && !poolRefreshed)))
         {
             // Clear a conservative-root phantom, then re-drain: cheap, and resolves at once
             // if a dead-but-pinned stack straggler was the only thing above target. The pool

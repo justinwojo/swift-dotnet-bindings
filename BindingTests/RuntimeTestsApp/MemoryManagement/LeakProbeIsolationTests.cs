@@ -73,6 +73,8 @@ public class LeakProbeIsolationTests : TestBase
         {
             LifetimeTracker.AssertLiveCount(1, "handle-held object survives the isolated churn");
             string readout = ExpectLeakFailure("handle-held object");
+            AssertTrue(readout.Contains("1 object(s) not deallocated"),
+                $"the failure counts exactly the handle-held object: {readout}");
             AssertTrue(readout.Contains("rootedHandles=1 "),
                 $"the shared handle ledger names the held object's handle as rooted: {readout}");
         }
@@ -205,7 +207,7 @@ public class LeakProbeIsolationTests : TestBase
     {
         try
         {
-            LifetimeTracker.AssertNoLeaks(what);
+            LifetimeTracker.AssertNoLeaksForHeldRootControl(what);
         }
         catch (AssertionException ex)
         {

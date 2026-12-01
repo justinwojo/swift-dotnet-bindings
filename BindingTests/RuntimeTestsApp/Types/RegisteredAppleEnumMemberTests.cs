@@ -25,29 +25,25 @@ public class RegisteredAppleEnumMemberTests : TestBase
 {
     public RegisteredAppleEnumMemberTests(TestResults results) : base(results) { }
 
-    public void TestRegisteredAppleEnum_PropertyRoundTripsConstructorArgument()
+    public void TestRegisteredAppleEnum_NamedValuesRoundTrip()
     {
-        using var config = new PaymentButtonConfigurationLike(PassKit.PKPaymentButtonType.InStore, 12);
+        using var inStore = new PaymentButtonConfigurationLike(PassKit.PKPaymentButtonType.InStore, 12);
 
         AssertEqual(
             PassKit.PKPaymentButtonType.InStore,
-            config.ButtonType,
-            "registry-described Apple enum survives the constructor and its property getter");
-        AssertEqual(12, config.CornerRadius, "the Int sibling on the same type still round-trips");
-    }
+            inStore.ButtonType,
+            "InStore constructor: registry-described Apple enum round-trips through the property getter");
+        AssertEqual(12, inStore.CornerRadius, "InStore constructor: Int sibling round-trips");
 
-    public void TestRegisteredAppleEnum_MethodRoundTripsBothDirections()
-    {
-        using var config = new PaymentButtonConfigurationLike(PassKit.PKPaymentButtonType.SetUp, 0);
-
+        using var setup = new PaymentButtonConfigurationLike(PassKit.PKPaymentButtonType.SetUp, 0);
         AssertEqual(
             PassKit.PKPaymentButtonType.Donate,
-            config.Alternate(PassKit.PKPaymentButtonType.Donate),
-            "registry-described Apple enum passes in and comes back out of a method unchanged");
+            setup.Alternate(PassKit.PKPaymentButtonType.Donate),
+            "SetUp receiver: Donate round-trips through the method");
         AssertEqual(
             PassKit.PKPaymentButtonType.SetUp,
-            config.ButtonType,
-            "the stored value is untouched by the call that returns its argument");
+            setup.ButtonType,
+            "SetUp receiver: stored value survives the Alternate call");
     }
 
     public void TestRegisteredAppleEnum_CarrierPreservesBitsAboveThirtyTwo()
@@ -74,7 +70,7 @@ public class RegisteredAppleEnumMemberTests : TestBase
     // is unsigned in Swift while the boundary carries a signed word, so a raw value reconstructed by
     // a checked conversion rather than by bit pattern would not survive.
 
-    public void TestRegisteredAppleEnum_NonBridgingModuleEnumRoundTripsThroughProperty()
+    public void TestRegisteredAppleEnum_NonBridgingModuleRoundTrips()
     {
         using var selection = new ImageOrientationSelectionLike(ImageIO.CGImagePropertyOrientation.Right);
 
@@ -82,29 +78,20 @@ public class RegisteredAppleEnumMemberTests : TestBase
             ImageIO.CGImagePropertyOrientation.Right,
             selection.Orientation,
             "an enum from a module with no ObjC-bridging flags survives the constructor and its getter");
-    }
-
-    public void TestRegisteredAppleEnum_NonBridgingModuleEnumRoundTripsThroughMethod()
-    {
-        using var selection = new ImageOrientationSelectionLike(ImageIO.CGImagePropertyOrientation.Up);
 
         AssertEqual(
             ImageIO.CGImagePropertyOrientation.LeftMirrored,
             selection.Alternate(ImageIO.CGImagePropertyOrientation.LeftMirrored),
             "the same enum passes in and comes back out of a method unchanged");
         AssertEqual(
-            ImageIO.CGImagePropertyOrientation.Up,
+            ImageIO.CGImagePropertyOrientation.Right,
             selection.Orientation,
             "the stored value is untouched by the call that returns its argument");
-    }
-
-    public void TestRegisteredAppleEnum_NonBridgingModuleEnumRawValueSurvives()
-    {
-        using var selection = new ImageOrientationSelectionLike(ImageIO.CGImagePropertyOrientation.Up);
 
         // Read through Swift's own .rawValue: the case that arrived is the case whose number comes
         // back, so a value shifted by a mis-sized carrier reads as a different orientation.
         AssertEqual(8u, selection.RawValue(ImageIO.CGImagePropertyOrientation.Left), "Swift received the Left case, whose CGImagePropertyOrientation raw value is 8");
         AssertEqual(1u, selection.RawValue(ImageIO.CGImagePropertyOrientation.Up), "Swift received the Up case, whose CGImagePropertyOrientation raw value is 1");
     }
+
 }

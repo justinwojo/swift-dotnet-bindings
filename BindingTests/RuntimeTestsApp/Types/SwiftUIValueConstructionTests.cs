@@ -36,18 +36,9 @@ public class SwiftUIValueConstructionTests : TestBase
         using var color = global::SwiftUI.Color.Create(0.25, 0.5, 0.75, 1.0);
         AssertNotNull(color, "Color.Create should return a non-null instance");
         AssertFalse(color.Payload.IsInvalid, "Color payload should be a live buffer");
-    }
 
-    public void TestColorCreate_DefaultOpacity()
-    {
-        if (IsCatalyst)
-        {
-            TestLogger.Info("Skipped body on Mac Catalyst; the throw contract is asserted separately");
-            return;
-        }
-
-        using var color = global::SwiftUI.Color.Create(1.0, 0.0, 0.0);
-        AssertFalse(color.Payload.IsInvalid, "Three-argument Color.Create should still produce a live buffer");
+        using var defaultOpacity = global::SwiftUI.Color.Create(1.0, 0.0, 0.0);
+        AssertFalse(defaultOpacity.Payload.IsInvalid, "Three-argument Color.Create should still produce a live buffer");
     }
 
     public void TestColorCreate_NonFiniteComponentThrows()
@@ -94,7 +85,7 @@ public class SwiftUIValueConstructionTests : TestBase
         }
     }
 
-    public void TestFontSystem_InvalidSizeThrows()
+    public void TestFontSystem_RejectsInvalidArguments()
     {
         if (IsCatalyst)
         {
@@ -105,15 +96,6 @@ public class SwiftUIValueConstructionTests : TestBase
         AssertThrows<ArgumentOutOfRangeException>(
             () => global::SwiftUI.Font.System(0.0),
             "Zero point size should be rejected");
-    }
-
-    public void TestFontSystem_UndeclaredWeightThrows()
-    {
-        if (IsCatalyst)
-        {
-            TestLogger.Info("Skipped body on Mac Catalyst; the throw contract is asserted separately");
-            return;
-        }
 
         AssertThrows<ArgumentOutOfRangeException>(
             () => global::SwiftUI.Font.System(15.0, (global::SwiftUI.Font.Weight)99),

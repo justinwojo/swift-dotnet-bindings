@@ -30,37 +30,25 @@ public class CdeclWrapperCohesionTests : TestBase
 {
     public CdeclWrapperCohesionTests(TestResults results) : base(results) { }
 
-    public void TestSubclassAttachNonNilCarriesSibling()
+    public void TestSubclassOptionalChildLifecycle()
     {
         using var left = new WrapperCohesionLeft(nodeId: 11);
         using var right = new WrapperCohesionRight(nodeId: 22);
-        var attached = left.Attach(right);
-        AssertTrue(attached, "Attach returns true when given a non-nil sibling");
-        AssertEqual(22, left.LastSeenChildId, "Subclass observed sibling's nodeId");
+
+        AssertTrue(left.Attach(right), "Left.Attach(Right): returns true");
+        AssertEqual(22, left.LastSeenChildId, "Left.Attach(Right): records the sibling's nodeId");
+        AssertFalse(right.Attach(null), "Right.Attach(nil): returns false");
+        AssertEqual(-1, right.LastSeenChildId, "Right.Attach(nil): leaves the sentinel");
+
+        AssertNull(left.Detach(), "Left.Detach before Stash: returns nil");
+        left.Stash(right);
+        using var recovered = left.Detach();
+        AssertNotNull(recovered, "Left.Detach after Stash: returns the sibling");
+        AssertEqual(22, recovered!.NodeId, "Left.Detach after Stash: preserves the sibling's nodeId");
+        AssertNull(left.Detach(), "Left.Detach after recovery: has cleared the slot");
     }
 
-    public void TestSubclassAttachNilReturnsFalse()
-    {
-        using var right = new WrapperCohesionRight(nodeId: 7);
-        var attached = right.Attach(null);
-        AssertTrue(!attached, "Attach returns false when given a nil sibling");
-        AssertEqual(-1, right.LastSeenChildId, "lastSeenChildId stays at sentinel on nil attach");
-    }
-
-    public void TestSubclassDetachReturnsNilThenStashed()
-    {
-        using var left = new WrapperCohesionLeft(nodeId: 1);
-        AssertNull(left.Detach(), "Detach returns nil when nothing stashed");
-
-        using var sibling = new WrapperCohesionRight(nodeId: 99);
-        left.Stash(sibling);
-        var recovered = left.Detach();
-        AssertNotNull(recovered, "Detach returns the stashed sibling");
-        AssertEqual(99, recovered!.NodeId, "Recovered sibling carries the original nodeId");
-        AssertNull(left.Detach(), "Detach clears the slot after returning the stashed value");
-    }
-
-    public void TestProtocolExtensionStepDispatches()
+    public void TestProtocolExtensionStepOverloadsDispatch()
     {
         using var builder = new WrapperCohesionBuilder();
         AssertEqual(0, builder.StepCounter, "stepCounter starts at zero");
@@ -70,66 +58,41 @@ public class CdeclWrapperCohesionTests : TestBase
 
         AssertTrue(!builder.Step(false), "Step echoes its argument (false)");
         AssertEqual(1, builder.StepCounter, "Step leaves stepCounter unchanged when disabled");
-    }
 
-    public void TestProtocolExtensionStepInt32OverloadDispatches()
-    {
         // Same external label, distinct parameter type — proves both @_cdecl
         // wrappers survived dedup. A labels-only source key would have collapsed
         // step(Bool) and step(Int32) to the same identity and silently dropped
         // one of the two wrappers; we'd land here with a missing symbol at
         // P/Invoke time.
-        using var builder = new WrapperCohesionBuilder();
         var first = builder.Step(3);
         AssertEqual(3, first, "Step(Int32) returns the running total");
-        AssertEqual(3, builder.StrideCounter, "strideCounter mirrors the running total");
+        AssertEqual(3, builder.StrideCounter, "Step(Int32) strideCounter mirrors the running total");
 
         var second = builder.Step(4);
         AssertEqual(7, second, "Step(Int32) accumulates");
-        AssertEqual(7, builder.StrideCounter, "strideCounter accumulates");
+        AssertEqual(7, builder.StrideCounter, "Step(Int32) strideCounter accumulates");
     }
 
-    public void TestProtocolExtensionRemainingDoubleNilAndSome()
+    public void TestProtocolExtensionRemainingOptionalLayouts()
     {
         using var holder = new WrapperCohesionRemainingHolder();
 
-        var nilResult = holder.RemainingTime(stateDuration: null);
-        AssertEqual(-1.0, nilResult, "Nil Optional<Double> yields the sentinel return");
-        AssertEqual(-1.0, holder.ObservedDouble, "Nil case stamps the sentinel into observedDouble");
+        AssertEqual(-1.0, holder.RemainingTime(stateDuration: null), "RemainingTime(nil): sentinel return");
+        AssertEqual(-1.0, holder.ObservedDouble, "RemainingTime(nil): sentinel stored");
+        AssertEqual(25.0, holder.RemainingTime(stateDuration: 12.5), "RemainingTime(12.5): decoded return");
+        AssertEqual(12.5, holder.ObservedDouble, "RemainingTime(12.5): Double payload stored");
 
-        var someResult = holder.RemainingTime(stateDuration: 12.5);
-        AssertEqual(25.0, someResult, "Some(12.5) round-trips through the @_cdecl wrapper");
-        AssertEqual(12.5, holder.ObservedDouble, "Some case records the decoded Double payload");
-    }
+        AssertEqual(-1, holder.RemainingCount(null), "RemainingCount(nil): sentinel return");
+        AssertEqual(-1, holder.ObservedInt32, "RemainingCount(nil): sentinel stored");
+        AssertEqual(21, holder.RemainingCount(7), "RemainingCount(7): decoded return");
+        AssertEqual(7, holder.ObservedInt32, "RemainingCount(7): Int32 payload stored");
 
-    public void TestProtocolExtensionRemainingInt32NilAndSome()
-    {
-        using var holder = new WrapperCohesionRemainingHolder();
-
-        var nilResult = holder.RemainingCount(null);
-        AssertEqual(-1, nilResult, "Nil Optional<Int32> yields the sentinel return");
-        AssertEqual(-1, holder.ObservedInt32, "Nil case stamps the sentinel into observedInt32");
-
-        var someResult = holder.RemainingCount(7);
-        AssertEqual(21, someResult, "Some(7) round-trips through the @_cdecl wrapper");
-        AssertEqual(7, holder.ObservedInt32, "Some case records the decoded Int32 payload");
-    }
-
-    public void TestProtocolExtensionRemainingBoolNilAndSome()
-    {
-        using var holder = new WrapperCohesionRemainingHolder();
-
-        var nilResult = holder.RemainingFlag(null);
-        AssertEqual(-1, nilResult, "Nil Optional<Bool> yields the sentinel return");
-        AssertEqual(-1, holder.ObservedBoolByte, "Nil case stamps the sentinel into observedBoolByte");
-
-        var trueResult = holder.RemainingFlag(true);
-        AssertEqual(1, trueResult, "Some(true) round-trips through the pointer-typed fallback");
-        AssertEqual(1, holder.ObservedBoolByte, "Some(true) records 1 into observedBoolByte");
-
-        var falseResult = holder.RemainingFlag(false);
-        AssertEqual(0, falseResult, "Some(false) round-trips through the pointer-typed fallback");
-        AssertEqual(0, holder.ObservedBoolByte, "Some(false) records 0 into observedBoolByte");
+        AssertEqual(-1, holder.RemainingFlag(null), "RemainingFlag(nil): sentinel return");
+        AssertEqual(-1, holder.ObservedBoolByte, "RemainingFlag(nil): sentinel stored");
+        AssertEqual(1, holder.RemainingFlag(true), "RemainingFlag(true): decoded return");
+        AssertEqual(1, holder.ObservedBoolByte, "RemainingFlag(true): stored as one");
+        AssertEqual(0, holder.RemainingFlag(false), "RemainingFlag(false): decoded return");
+        AssertEqual(0, holder.ObservedBoolByte, "RemainingFlag(false): stored as zero");
     }
 
     public void TestExistentialBypassPairBothMethodsReachable()

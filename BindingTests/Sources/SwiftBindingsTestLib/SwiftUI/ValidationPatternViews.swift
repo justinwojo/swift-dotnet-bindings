@@ -12,6 +12,7 @@
 // SwiftUI types (View, Text, etc.) are not accessible in the Mac Catalyst
 // compiler environment despite the module importing successfully.
 #if !targetEnvironment(macCatalyst)
+import Foundation
 import SwiftUI
 
 // MARK: - Zero-Parameter Init
@@ -152,6 +153,31 @@ public struct SymbolIconView: View {
 public class ScanError: Error {
     public let code: Int32
     public init(code: Int32) { self.code = code }
+
+    deinit {
+        scanErrorDeinitLock.lock()
+        scanErrorDeinitCount += 1
+        scanErrorDeinitLock.unlock()
+    }
+}
+
+private let scanErrorDeinitLock = NSLock()
+nonisolated(unsafe) private var scanErrorDeinitCount: Int32 = 0
+
+@_spi(RuntimeTests)
+@_cdecl("SBW_TEST_ResetScanErrorDeinitCount")
+public func resetScanErrorDeinitCount() {
+    scanErrorDeinitLock.lock()
+    scanErrorDeinitCount = 0
+    scanErrorDeinitLock.unlock()
+}
+
+@_spi(RuntimeTests)
+@_cdecl("SBW_TEST_GetScanErrorDeinitCount")
+public func getScanErrorDeinitCount() -> Int32 {
+    scanErrorDeinitLock.lock()
+    defer { scanErrorDeinitLock.unlock() }
+    return scanErrorDeinitCount
 }
 
 /// View with a `(Result<T, E>) -> Void` completion closure.

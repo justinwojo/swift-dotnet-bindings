@@ -21,87 +21,89 @@ public class ProtocolResultClosureRequirementTests : TestBase
 
     public void TestClassPayloadSuccessThroughInterface()
     {
-        IResultCallbackSource source = new ResultCallbackFileSource(shouldFail: false);
-        int calls = 0;
-        string? label = null;
-        int magnitude = -1;
-
-        source.Load(result =>
         {
-            calls++;
-            using (result)
+            using var owner = new ResultCallbackFileSource(shouldFail: false);
+            IResultCallbackSource source = owner;
+            int calls = 0;
+            string? label = null;
+            int magnitude = -1;
+
+            source.Load(result =>
             {
-                if (result.IsSuccess)
+                calls++;
+                using (result)
                 {
-                    var payload = result.Success;
-                    label = payload.Label;
-                    magnitude = payload.Magnitude;
+                    if (result.IsSuccess)
+                    {
+                        using var payload = result.Success;
+                        label = payload.Label;
+                        magnitude = payload.Magnitude;
+                    }
                 }
-            }
-        });
+            });
 
-        AssertEqual(1, calls, $"Expected exactly one callback, got {calls}");
-        AssertEqual("loaded", label, "Success payload label");
-        AssertEqual(42, magnitude, "Success payload magnitude");
-    }
+            AssertEqual(1, calls, "Class result success: exactly one callback");
+            AssertEqual("loaded", label, "Class result success: label");
+            AssertEqual(42, magnitude, "Class result success: magnitude");
+        }
 
-    public void TestClassPayloadFailureThroughInterface()
-    {
-        IResultCallbackSource source = new ResultCallbackFileSource(shouldFail: true);
-        int calls = 0;
-        bool sawFailure = false;
-
-        source.Load(result =>
         {
-            calls++;
-            using (result)
-            {
-                sawFailure = result.IsFailure;
-            }
-        });
+            using var owner = new ResultCallbackFileSource(shouldFail: true);
+            IResultCallbackSource source = owner;
+            int calls = 0;
+            bool sawFailure = false;
 
-        AssertEqual(1, calls, $"Expected exactly one callback, got {calls}");
-        AssertTrue(sawFailure, "Expected the failure arm");
+            source.Load(result =>
+            {
+                calls++;
+                using (result)
+                    sawFailure = result.IsFailure;
+            });
+
+            AssertEqual(1, calls, "Class result failure: exactly one callback");
+            AssertTrue(sawFailure, "Class result failure: error arm reaches the closure");
+        }
     }
 
     public void TestDataSuccessThroughInterface()
     {
-        IResultCallbackSource source = new ResultCallbackFileSource(shouldFail: false);
-        int calls = 0;
-        byte[]? bytes = null;
-
-        source.LoadData(result =>
         {
-            calls++;
-            using (result)
+            using var owner = new ResultCallbackFileSource(shouldFail: false);
+            IResultCallbackSource source = owner;
+            int calls = 0;
+            byte[]? bytes = null;
+
+            source.LoadData(result =>
             {
-                if (result.IsSuccess)
-                    bytes = result.Success.ToByteArray();
-            }
-        });
+                calls++;
+                using (result)
+                {
+                    if (result.IsSuccess)
+                        bytes = result.Success.ToByteArray();
+                }
+            });
 
-        AssertEqual(1, calls, $"Expected exactly one callback, got {calls}");
-        AssertTrue(bytes != null && bytes.Length == 4, "Expected the four-byte payload");
-        AssertEqual((byte)1, bytes![0]);
-        AssertEqual((byte)4, bytes[3]);
-    }
+            AssertEqual(1, calls, "Data result success: exactly one callback");
+            AssertTrue(bytes != null && bytes.Length == 4, "Data result success: four-byte payload");
+            AssertEqual((byte)1, bytes![0], "Data result success: first byte");
+            AssertEqual((byte)4, bytes[3], "Data result success: last byte");
+        }
 
-    public void TestDataFailureThroughInterface()
-    {
-        IResultCallbackSource source = new ResultCallbackFileSource(shouldFail: true);
-        int calls = 0;
-        bool sawFailure = false;
-
-        source.LoadData(result =>
         {
-            calls++;
-            using (result)
-            {
-                sawFailure = result.IsFailure;
-            }
-        });
+            using var owner = new ResultCallbackFileSource(shouldFail: true);
+            IResultCallbackSource source = owner;
+            int calls = 0;
+            bool sawFailure = false;
 
-        AssertEqual(1, calls, $"Expected exactly one callback, got {calls}");
-        AssertTrue(sawFailure, "Expected the failure arm");
+            source.LoadData(result =>
+            {
+                calls++;
+                using (result)
+                    sawFailure = result.IsFailure;
+            });
+
+            AssertEqual(1, calls, "Data result failure: exactly one callback");
+            AssertTrue(sawFailure, "Data result failure: error arm reaches the closure");
+        }
     }
 }

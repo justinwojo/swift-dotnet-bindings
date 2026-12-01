@@ -567,6 +567,12 @@ internal static class BridgeTestHelpers
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     internal static extern void ResetSimpleModelDeinitCount();
 
+    [DllImport("SwiftBindingsTestLib", EntryPoint = "SBW_TEST_ResetScanErrorDeinitCount")]
+    internal static extern void ResetScanErrorDeinitCount();
+
+    [DllImport("SwiftBindingsTestLib", EntryPoint = "SBW_TEST_GetScanErrorDeinitCount")]
+    internal static extern int GetScanErrorDeinitCount();
+
     // EnumParamView
     [DllImport(BridgeLib, EntryPoint = "SBW_TEST_EnumParamView_GetStyle")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]

@@ -27,49 +27,21 @@ public class ObjectIdentityTests : TestBase
 {
     public ObjectIdentityTests(TestResults results) : base(results) { }
 
-    public void TestSameInstanceWrappersAreEqual()
+    public void TestLiveWrappersUseSwiftObjectIdentity()
     {
-        var obj = TestLibFunctions.CreateTrackedObject(1);
-        // identity() returns the SAME Swift instance as a fresh, distinct C# wrapper.
-        var same = TestLibFunctions.Identity(obj);
+        using var original = TestLibFunctions.CreateTrackedObject(1);
+        using var same = TestLibFunctions.Identity(original);
+        using var distinct = TestLibFunctions.Clone(original);
 
-        AssertFalse(ReferenceEquals(obj, same), "identity() yields a distinct C# wrapper object");
-        AssertTrue(obj.Equals(same), "two wrappers over the same Swift instance are equal (handle identity)");
-        AssertTrue(same.Equals(obj), "handle identity is symmetric");
-        AssertEqual(obj.GetHashCode(), same.GetHashCode(), "same Swift instance hashes alike");
+        AssertFalse(ReferenceEquals(original, same), "Identity: creates a distinct managed wrapper");
+        AssertTrue(original.Equals(same), "Identity: two wrappers over the same Swift instance are equal");
+        AssertTrue(same.Equals(original), "Identity: equality is symmetric");
+        AssertEqual(original.GetHashCode(), same.GetHashCode(), "Identity: equal wrappers share a hash");
+        AssertFalse(original.Equals(distinct), "Clone: a distinct Swift instance compares unequal");
 
-        same.Dispose();
-        obj.Dispose();
-        TestLogger.Info("Same-instance non-Equatable wrappers compare equal and hash alike");
-    }
-
-    public void TestDistinctInstancesAreNotEqual()
-    {
-        var obj = TestLibFunctions.CreateTrackedObject(7);
-        // clone() returns a NEW Swift instance copying the source's fields.
-        var other = TestLibFunctions.Clone(obj);
-
-        AssertFalse(obj.Equals(other), "distinct Swift instances are not equal under handle identity");
-
-        other.Dispose();
-        obj.Dispose();
-        TestLogger.Info("Distinct non-Equatable instances are not equal");
-    }
-
-    public void TestHashSetMembershipBySwiftIdentity()
-    {
-        var obj = TestLibFunctions.CreateTrackedObject(3);
-        var same = TestLibFunctions.Identity(obj);
-        var distinct = TestLibFunctions.Clone(obj);
-
-        var set = new HashSet<TrackedObject> { obj };
-        AssertTrue(set.Contains(same), "HashSet finds a different wrapper over the same Swift instance");
-        AssertFalse(set.Contains(distinct), "HashSet does not match a distinct Swift instance");
-
-        same.Dispose();
-        distinct.Dispose();
-        obj.Dispose();
-        TestLogger.Info("HashSet membership honors Swift object identity");
+        var set = new HashSet<TrackedObject> { original };
+        AssertTrue(set.Contains(same), "Identity: HashSet finds the second wrapper");
+        AssertFalse(set.Contains(distinct), "Clone: HashSet rejects the distinct Swift instance");
     }
 
     public void TestDisposedWrapperFallsBackToReferenceEquals()

@@ -25,40 +25,28 @@ public class SwiftUIValueRoundTripTests : TestBase
 {
     public SwiftUIValueRoundTripTests(TestResults results) : base(results) { }
 
-    public void TestColorComponentsSurviveTheAbi()
+    public void TestColorRoundTripsThroughSwift()
     {
         using var probe = new SwiftUIValueProbe();
         using var color = global::SwiftUI.Color.Create(0.25, 0.5, 0.75, 0.5);
 
-        AssertApproxEqual(0.25, probe.ColorComponent(color, 0), 0.01, "red component should round-trip");
-        AssertApproxEqual(0.5, probe.ColorComponent(color, 1), 0.01, "green component should round-trip");
-        AssertApproxEqual(0.75, probe.ColorComponent(color, 2), 0.01, "blue component should round-trip");
-        AssertApproxEqual(0.5, probe.ColorComponent(color, 3), 0.01, "alpha component should round-trip");
-    }
+        AssertApproxEqual(0.25, probe.ColorComponent(color, 0), 0.01, "Explicit Color: red");
+        AssertApproxEqual(0.5, probe.ColorComponent(color, 1), 0.01, "Explicit Color: green");
+        AssertApproxEqual(0.75, probe.ColorComponent(color, 2), 0.01, "Explicit Color: blue");
+        AssertApproxEqual(0.5, probe.ColorComponent(color, 3), 0.01, "Explicit Color: alpha");
+        AssertTrue(probe.ColorEquals(color, 0.25, 0.5, 0.75, 0.5),
+            "ColorEquals: the same components compare equal");
+        AssertFalse(probe.ColorEquals(color, 0.9, 0.5, 0.75, 0.5),
+            "ColorEquals: changing red changes equality");
 
-    public void TestColorDefaultOpacityIsOpaque()
-    {
-        using var probe = new SwiftUIValueProbe();
-        using var color = global::SwiftUI.Color.Create(1.0, 0.0, 0.0);
-
-        AssertApproxEqual(1.0, probe.ColorComponent(color, 0), 0.01, "red component should be fully saturated");
-        AssertApproxEqual(1.0, probe.ColorComponent(color, 3), 0.01, "omitted opacity should default to opaque");
-    }
-
-    public void TestColorEqualsRebuiltValue()
-    {
-        using var probe = new SwiftUIValueProbe();
-        using var color = global::SwiftUI.Color.Create(0.1, 0.2, 0.3, 0.4);
-
-        AssertTrue(probe.ColorEquals(color, 0.1, 0.2, 0.3, 0.4),
-            "constructed Color should equal a Swift-side Color built from the same components");
-        AssertFalse(probe.ColorEquals(color, 0.9, 0.2, 0.3, 0.4),
-            "a different red component must not compare equal");
+        using var defaultOpacity = global::SwiftUI.Color.Create(1.0, 0.0, 0.0);
+        AssertApproxEqual(1.0, probe.ColorComponent(defaultOpacity, 0), 0.01, "Color with omitted opacity: red");
+        AssertApproxEqual(1.0, probe.ColorComponent(defaultOpacity, 3), 0.01, "Color with omitted opacity: opaque");
     }
 
     public void TestColorArrayConstructorSurvivesTheAbi()
     {
-        // Exact swiftui-charts failure shape: a constructor whose second argument is
+        // Reporter failure shape: a constructor whose second argument is
         // IEnumerable<SwiftUI.Color>. Before the projection fix its body attempted
         // SwiftArray<SwiftUI.Color.Buffer>.FromEnumerable(colors), which was CS1503.
         using var first = global::SwiftUI.Color.Create(0.1, 0.2, 0.3, 0.4);
@@ -121,7 +109,7 @@ public class SwiftUIValueRoundTripTests : TestBase
         }
     }
 
-    public void TestMultiWordValueSurvivesTheAbi()
+    public void TestMultiWordTextValueRoundTripsThroughSwift()
     {
         // Color and Font are single words, so they cross correctly even if only the
         // frozen/non-frozen decision is right. Text is four words: passing it by pointer, or
@@ -131,17 +119,9 @@ public class SwiftUIValueRoundTripTests : TestBase
 
         AssertTrue(probe.TextEquals(text, "value round-trip"),
             "constructed Text should equal a Swift-side Text built from the same string");
-    }
-
-    public void TestMultiWordValueContentIsNotIgnored()
-    {
-        // Guards the oracle: if the probe compared anything other than the value that arrived,
-        // a mismatched string would still report equal.
-        using var probe = new SwiftUIValueProbe();
-        using var text = global::SwiftUI.Text.Create("value round-trip");
 
         AssertFalse(probe.TextEquals(text, "a different string"),
-            "a Text carrying different content must not compare equal");
+            "TextEquals: different content must compare unequal");
     }
 
     public void TestFontCarriesSizeWeightAndDesign()
@@ -154,29 +134,21 @@ public class SwiftUIValueRoundTripTests : TestBase
             probe.FontIsSystem(font, 23.0,
                 (int)global::SwiftUI.Font.Weight.Semibold, (int)global::SwiftUI.Font.Design.Rounded),
             "constructed Font should equal a Swift-side system font with the same size/weight/design");
-    }
 
-    public void TestFontWeightCodeIsNotIgnored()
-    {
         // Guards the mapping itself: if the shim ignored the weight code and always built a
         // regular font, this would compare equal and the test would go red.
-        using var probe = new SwiftUIValueProbe();
-        using var font = global::SwiftUI.Font.System(23.0, global::SwiftUI.Font.Weight.Black);
+        using var heavy = global::SwiftUI.Font.System(23.0, global::SwiftUI.Font.Weight.Black);
 
         AssertFalse(
-            probe.FontIsSystem(font, 23.0,
+            probe.FontIsSystem(heavy, 23.0,
                 (int)global::SwiftUI.Font.Weight.UltraLight, (int)global::SwiftUI.Font.Design.Default),
             "a black-weight font must not equal an ultraLight-weight font of the same size");
-    }
 
-    public void TestFontDesignCodeIsNotIgnored()
-    {
-        using var probe = new SwiftUIValueProbe();
-        using var font = global::SwiftUI.Font.System(
+        using var monospaced = global::SwiftUI.Font.System(
             23.0, global::SwiftUI.Font.Weight.Regular, global::SwiftUI.Font.Design.Monospaced);
 
         AssertFalse(
-            probe.FontIsSystem(font, 23.0,
+            probe.FontIsSystem(monospaced, 23.0,
                 (int)global::SwiftUI.Font.Weight.Regular, (int)global::SwiftUI.Font.Design.Serif),
             "a monospaced font must not equal a serif font of the same size and weight");
     }

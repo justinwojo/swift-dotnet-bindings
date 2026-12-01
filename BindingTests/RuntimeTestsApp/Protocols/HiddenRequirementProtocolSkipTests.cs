@@ -22,44 +22,15 @@ public class HiddenRequirementProtocolSkipTests : TestBase
 {
     public HiddenRequirementProtocolSkipTests(TestResults results) : base(results) { }
 
-    #region __-prefixed requirement — Wrapper compile + round-trip
-
-    public void TestConsumerConstruction()
-    {
-        var consumer = new Bug17HiddenRequirementConsumer();
-        AssertNotNull(consumer, "Bug17HiddenRequirementConsumer constructed (wrapper compiled past the __-prefixed requirement)");
-        TestLogger.Info("Bug17HiddenRequirementConsumer construction passed");
-    }
-
-    public void TestConformerConstruction()
-    {
-        var conformer = new Bug17HiddenRequirementConformer();
-        AssertNotNull(conformer, "Bug17HiddenRequirementConformer constructed");
-        TestLogger.Info("Bug17HiddenRequirementConformer construction passed");
-    }
-
-    public void TestPublicLabelThroughInstanceWrapper()
-    {
-        var consumer = new Bug17HiddenRequirementConsumer();
-        var label = consumer.GetLabel();
-        AssertEqual("hidden-required", label, "GetLabel() returns the public requirement value");
-        TestLogger.Info($"Bug17HiddenRequirementConsumer.GetLabel() = \"{label}\"");
-    }
-
     public void TestUnderscoredRequirementReachableThroughInterface()
     {
-        // The whole point of the gate-scope fix: when the ABI carries the
-        // __-prefixed requirement, the C# interface AND the conformer must
-        // expose a working witness. Reading it through the interface proves
-        // the proxy/witness path is wired up end-to-end.
-        IBug17HiddenRequirementProtocol proto = new Bug17HiddenRequirementConformer();
-        AssertEqual(true, proto.__linkSPI, "__linkSPI getter returns the conformer's value through IBug17HiddenRequirementProtocol");
-        TestLogger.Info($"IBug17HiddenRequirementProtocol.__linkSPI = {proto.__linkSPI}");
+        using var consumer = new Bug17HiddenRequirementConsumer();
+        AssertEqual("hidden-required", consumer.GetLabel(), "Hidden requirement consumer resolves the public label");
+
+        using var conformer = new Bug17HiddenRequirementConformer();
+        IBug17HiddenRequirementProtocol proto = conformer;
+        AssertTrue(proto.__linkSPI, "ABI-retained __linkSPI getter dispatches through the interface");
     }
-
-    #endregion
-
-    #region __-prefixed requirement — Proxy emission invariant
 
     public void TestProtocolProxyIsEmitted()
     {
@@ -76,6 +47,4 @@ public class HiddenRequirementProtocolSkipTests : TestBase
             "Bug17HiddenRequirementProtocolProxy MUST be emitted — when the __-prefixed requirement is present in the ABI, the gate must not suppress the proxy");
         TestLogger.Info("Bug17HiddenRequirementProtocolProxy correctly present in generated bindings");
     }
-
-    #endregion
 }

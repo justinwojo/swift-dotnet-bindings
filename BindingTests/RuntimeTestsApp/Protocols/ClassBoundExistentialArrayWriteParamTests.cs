@@ -47,61 +47,39 @@ public class ClassBoundExistentialArrayWriteParamTests : TestBase
     #region PARAM direction (C# IEnumerable<IMarker> → Swift func)
 
     /// <summary>
-    /// PARAM, proxy-layout elements: Swift-vended conformers (<c>MarkerVendor.Make</c>) are proxies
-    /// whose existential carries the witness in Payload1. Summing across all three proves the
-    /// 16-byte stride — a 40-byte fill would have Swift read element[1]/[2] at the wrong offset.
-    /// </summary>
-    public void TestSumMarkerIdsParamProxyElements()
-    {
-        using var vendor = new MarkerVendor();
-        var markers = new List<IMarker> { vendor.Make(1), vendor.Make(2), vendor.Make(3) };
-
-        var sum = (int)TestLibFunctions.SumMarkerIds(markers);
-
-        AssertEqual(6, sum, "SumMarkerIds over proxy-layout class-bound elements (1+2+3)");
-        TestLogger.Info($"PARAM proxy elements: SumMarkerIds = {sum}");
-    }
-
-    /// <summary>
-    /// PARAM, boxable-layout elements: <c>new MarkerImpl(...)</c> is a concrete Swift class passed by
-    /// value, so <c>GetOrCreate</c> takes the <c>IExistentialBoxable</c> branch and the existential
-    /// carries the witness in the dedicated witness word with Payload1 zero. The layout-agnostic
-    /// narrowing must read the witness from that word; the naive "Payload1" narrowing would hand Swift
-    /// a null witness and crash on the first dispatch.
-    /// </summary>
-    public void TestSumMarkerIdsParamBoxableElements()
-    {
-        var markers = new List<IMarker>
-        {
-            new MarkerImpl((nint)10),
-            new MarkerImpl((nint)20),
-            new MarkerImpl((nint)30),
-        };
-
-        var sum = (int)TestLibFunctions.SumMarkerIds(markers);
-
-        AssertEqual(60, sum, "SumMarkerIds over boxable-layout class-bound elements (10+20+30)");
-        TestLogger.Info($"PARAM boxable elements: SumMarkerIds = {sum}");
-    }
-
-    /// <summary>
-    /// PARAM, mixed layouts in one array: a proxy element and boxable elements interleaved. Proves the
-    /// narrowing keys off each element's own witness slot, not a per-array assumption.
+    /// Homogeneous arrays pin both witness-word placements. An interleaved array verifies that
+    /// Swift can dispatch each element at the class-bound stride, regardless of its neighbors.
     /// </summary>
     public void TestSumMarkerIdsParamMixedLayouts()
     {
         using var vendor = new MarkerVendor();
-        var markers = new List<IMarker>
         {
-            new MarkerImpl((nint)100),   // boxable layout
-            vendor.Make(7),        // proxy layout
-            new MarkerImpl((nint)200),   // boxable layout
-        };
+            var first = vendor.Make(1);
+            using var firstOwner = first as IDisposable;
+            var second = vendor.Make(2);
+            using var secondOwner = second as IDisposable;
+            var third = vendor.Make(3);
+            using var thirdOwner = third as IDisposable;
+            var markers = new List<IMarker> { first, second, third };
+            AssertEqual(6, (int)TestLibFunctions.SumMarkerIds(markers), "Marker array argument: three proxy elements");
+        }
 
-        var sum = (int)TestLibFunctions.SumMarkerIds(markers);
+        {
+            using var first = new MarkerImpl((nint)10);
+            using var second = new MarkerImpl((nint)20);
+            using var third = new MarkerImpl((nint)30);
+            var markers = new List<IMarker> { first, second, third };
+            AssertEqual(60, (int)TestLibFunctions.SumMarkerIds(markers), "Marker array argument: three boxable elements");
+        }
 
-        AssertEqual(307, sum, "SumMarkerIds over mixed proxy/boxable elements (100+7+200)");
-        TestLogger.Info($"PARAM mixed layouts: SumMarkerIds = {sum}");
+        {
+            using var first = new MarkerImpl((nint)100);
+            var second = vendor.Make(7);
+            using var secondOwner = second as IDisposable;
+            using var third = new MarkerImpl((nint)200);
+            var markers = new List<IMarker> { first, second, third };
+            AssertEqual(307, (int)TestLibFunctions.SumMarkerIds(markers), "Marker array argument: interleaved boxable/proxy layouts");
+        }
     }
 
     /// <summary>

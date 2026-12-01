@@ -32,234 +32,132 @@ public class OwnershipTests : TestBase
 
     #region Double-Dispose Safety
 
-    public void TestAnimalDoubleDispose()
+    public void TestDoubleDisposeIsSafe()
     {
-        // Dispose SafeHandle twice — should not crash or double-free
         var animal = TestLibFunctions.CreateAnimal("DoubleFree", "Test");
-        var name = animal.Name.ToString();
-        AssertEqual("DoubleFree", name, "Accessible before dispose");
-
-        // First dispose
+        AssertEqual("DoubleFree", animal.Name, "Animal: readable before double disposal");
+        animal.Dispose();
         animal.Dispose();
 
-        // Second dispose should be safe (SafeHandle tracks disposed state)
-        animal.Dispose();
-
-        TestLogger.Info("Double-dispose did not crash");
-    }
-
-    public void TestUniqueResourceDoubleDispose()
-    {
         var resource = TestLibFunctions.CreateUniqueResource(7);
-        AssertEqual(7, resource.Id, "Accessible before dispose");
-
+        AssertEqual(7, resource.Id, "UniqueResource: readable before double disposal");
         resource.Dispose();
         resource.Dispose();
-
-        TestLogger.Info("UniqueResource double-dispose safe");
     }
 
     #endregion
 
     #region Access-After-Dispose
 
-    public void TestAnimalPropertyGetAfterDispose()
+    public void TestAnimalRejectsAccessAfterDispose()
     {
         var animal = TestLibFunctions.CreateAnimal("Ghost", "Boo");
         animal.Dispose();
 
-        AssertThrows<ObjectDisposedException>(() =>
-        {
-            _ = animal.Name;
-        }, "Property get after dispose throws ObjectDisposedException");
-
-        TestLogger.Info("Property get after dispose correctly throws");
+        using var replacementName = new SwiftString("NewName");
+        AssertThrows<ObjectDisposedException>(() => { _ = animal.Name; }, "Disposed Animal: Name getter");
+        AssertThrows<ObjectDisposedException>(() => animal.Name = replacementName, "Disposed Animal: Name setter");
+        AssertThrows<ObjectDisposedException>(() => animal.GetSpeak(), "Disposed Animal: Speak");
+        AssertThrows<ObjectDisposedException>(() => animal.GetDescribe(), "Disposed Animal: Describe");
     }
 
-    public void TestAnimalPropertySetAfterDispose()
-    {
-        var animal = TestLibFunctions.CreateAnimal("Ghost", "Boo");
-        animal.Dispose();
-
-        AssertThrows<ObjectDisposedException>(() =>
-        {
-            animal.Name = new SwiftString("NewName");
-        }, "Property set after dispose throws ObjectDisposedException");
-
-        TestLogger.Info("Property set after dispose correctly throws");
-    }
-
-    public void TestAnimalMethodCallAfterDispose()
-    {
-        var animal = TestLibFunctions.CreateAnimal("Ghost", "Boo");
-        animal.Dispose();
-
-        AssertThrows<ObjectDisposedException>(() =>
-        {
-            _ = animal.GetSpeak();
-        }, "Method call after dispose throws ObjectDisposedException");
-
-        TestLogger.Info("Method call after dispose correctly throws");
-    }
-
-    public void TestAnimalDescribeAfterDispose()
-    {
-        var animal = TestLibFunctions.CreateAnimal("Ghost", "Boo");
-        animal.Dispose();
-
-        AssertThrows<ObjectDisposedException>(() =>
-        {
-            _ = animal.GetDescribe();
-        }, "Describe after dispose throws ObjectDisposedException");
-
-        TestLogger.Info("Describe after dispose correctly throws");
-    }
-
-    public void TestUniqueResourceAccessAfterDispose()
+    public void TestDisposedResourceRejectsAccess()
     {
         var resource = TestLibFunctions.CreateUniqueResource(42);
         resource.Dispose();
 
-        AssertThrows<ObjectDisposedException>(() =>
-        {
-            _ = resource.Id;
-        }, "UniqueResource.Id after dispose throws");
-
-        TestLogger.Info("UniqueResource access after dispose correctly throws");
-    }
-
-    public void TestUniqueResourceMethodAfterDispose()
-    {
-        var resource = TestLibFunctions.CreateUniqueResource(42);
-        resource.Dispose();
-
-        AssertThrows<ObjectDisposedException>(() =>
-        {
-            _ = resource.GetInspect();
-        }, "UniqueResource.Inspect after dispose throws");
-
-        TestLogger.Info("UniqueResource method after dispose correctly throws");
+        AssertThrows<ObjectDisposedException>(() => { _ = resource.Id; }, "Disposed UniqueResource: Id");
+        AssertThrows<ObjectDisposedException>(() => resource.GetInspect(), "Disposed UniqueResource: Inspect");
     }
 
     #endregion
 
     #region Multiple References
 
-    public void TestMultipleReferencesIndependent()
+    public void TestIndependentlyCreatedObjectsHaveIndependentLifetimes()
     {
-        // Two independently created objects are independent
-        var animal1 = TestLibFunctions.CreateAnimal("First", "Meow");
-        var animal2 = TestLibFunctions.CreateAnimal("Second", "Woof");
+        // MultipleReferencesIndependent
+        {
+            // Two independently created objects are independent
+            var animal1 = TestLibFunctions.CreateAnimal("First", "Meow");
+            using var animal2 = TestLibFunctions.CreateAnimal("Second", "Woof");
 
-        animal1.Dispose();
+            animal1.Dispose();
 
-        // animal2 should still be functional
-        var name2 = animal2.Name.ToString();
-        AssertEqual("Second", name2, "Second animal unaffected by first dispose");
+            // animal2 should still be functional
+            var name2 = animal2.Name.ToString();
+            AssertEqual("Second", name2, "Independent animals: second name survives first disposal");
 
-        var speak2 = animal2.GetSpeak();
-        AssertNotNull(speak2, "Second animal methods work after first disposed");
+            var speak2 = animal2.GetSpeak();
+            AssertNotNull(speak2, "Independent animals: second Speak works after first disposal");
 
-        TestLogger.Info("Independent objects have independent lifetimes");
+        }
+
+        // MultipleResourcesIndependent
+        {
+            var r1 = TestLibFunctions.CreateUniqueResource(1);
+            using var r2 = TestLibFunctions.CreateUniqueResource(2);
+
+            r1.Dispose();
+
+            // r2 should still work
+            AssertEqual(2, r2.Id, "Independent resources: second ID survives first disposal");
+            AssertEqual(2, r2.GetInspect(), "Independent resources: second inspection works after first disposal");
+
+        }
     }
 
-    public void TestMultipleResourcesIndependent()
+    public void TestDisposingEitherAliasInvalidatesTheSharedWrapper()
     {
-        var r1 = TestLibFunctions.CreateUniqueResource(1);
-        var r2 = TestLibFunctions.CreateUniqueResource(2);
-
-        r1.Dispose();
-
-        // r2 should still work
-        AssertEqual(2, r2.Id, "Second resource unaffected by first dispose");
-        AssertEqual(2, r2.GetInspect(), "Second resource methods work");
-
-        TestLogger.Info("Independent UniqueResources have independent lifetimes");
-    }
-
-    public void TestSharedReferenceDispose()
-    {
-        // Two C# variables pointing to the SAME Swift object.
-        // Disposing via one reference invalidates both, because they share
-        // the same SwiftSafeHandle — C# reference semantics means both
-        // variables point to the same managed wrapper object.
         var animal = TestLibFunctions.CreateAnimal("Shared", "Moo");
         var alias = animal;
-
-        // Both references see the same data
-        AssertEqual("Shared", alias.Name.ToString(), "Alias sees same name");
-
-        // Dispose via the alias
+        AssertEqual("Shared", alias.Name, "Dispose via alias: alias sees the live name");
         alias.Dispose();
+        AssertThrows<ObjectDisposedException>(() => { _ = animal.Name; }, "Dispose via alias: original Name getter is refused");
+        AssertThrows<ObjectDisposedException>(() => { _ = alias.Name; }, "Dispose via alias: alias Name getter is refused");
 
-        // The original reference is also invalidated (same SafeHandle)
-        AssertThrows<ObjectDisposedException>(() =>
-        {
-            _ = animal.Name;
-        }, "Original reference invalidated after alias dispose");
-
-        AssertThrows<ObjectDisposedException>(() =>
-        {
-            _ = alias.Name;
-        }, "Alias also invalidated after dispose");
-
-        TestLogger.Info("Shared references: dispose via alias invalidates both");
-    }
-
-    public void TestSharedReferenceMethodCallAfterDispose()
-    {
-        var animal = TestLibFunctions.CreateAnimal("SharedMethod", "Woof");
-        var alias = animal;
-
-        // Verify both work before dispose
-        AssertNotNull(animal.GetSpeak(), "Original speaks before dispose");
-        AssertNotNull(alias.GetDescribe(), "Alias describes before dispose");
-
-        // Dispose via original
-        animal.Dispose();
-
-        // Method call via alias should also throw
-        AssertThrows<ObjectDisposedException>(() =>
-        {
-            _ = alias.GetSpeak();
-        }, "Alias method call throws after original disposed");
-
-        TestLogger.Info("Shared references: method call via alias throws after dispose");
+        var other = TestLibFunctions.CreateAnimal("SharedMethod", "Woof");
+        var otherAlias = other;
+        AssertNotNull(other.GetSpeak(), "Dispose via original: live original can Speak");
+        AssertNotNull(otherAlias.GetDescribe(), "Dispose via original: live alias can Describe");
+        other.Dispose();
+        AssertThrows<ObjectDisposedException>(() => otherAlias.GetSpeak(), "Dispose via original: alias Speak is refused");
     }
 
     #endregion
 
     #region Ownership Transfer Patterns
 
-    public void TestBorrowResourcePreservesOwnership()
+    public void TestResourceBorrowAndInspectionPreserveAccess()
     {
-        // BorrowResource should not consume the resource
-        var resource = TestLibFunctions.CreateUniqueResource(42);
+        // BorrowResourcePreservesOwnership
+        {
+            // BorrowResource should not consume the resource
+            using var resource = TestLibFunctions.CreateUniqueResource(42);
 
-        var borrowed = TestLibFunctions.BorrowResource(resource);
-        AssertEqual(42, borrowed, "BorrowResource returns correct id");
+            var borrowed = TestLibFunctions.BorrowResource(resource);
+            AssertEqual(42, borrowed, "BorrowResource: returns the borrowed ID");
 
-        // Resource should still be accessible after borrow
-        var id = resource.Id;
-        AssertEqual(42, id, "Resource still accessible after borrow");
+            // Resource should still be accessible after borrow
+            var id = resource.Id;
+            AssertEqual(42, id, "BorrowResource: resource still accessible after return");
 
-        TestLogger.Info("BorrowResource preserves ownership");
-    }
+        }
 
-    public void TestInspectPreservesAccess()
-    {
-        // Inspect should not consume the resource
-        var resource = new UniqueResource(55);
+        // InspectPreservesAccess
+        {
+            // Inspect should not consume the resource
+            using var resource = new UniqueResource(55);
 
-        var inspected1 = resource.GetInspect();
-        var inspected2 = resource.GetInspect();
-        AssertEqual(55, inspected1, "First inspect returns correct id");
-        AssertEqual(55, inspected2, "Second inspect returns correct id");
+            var inspected1 = resource.GetInspect();
+            var inspected2 = resource.GetInspect();
+            AssertEqual(55, inspected1, "Repeated inspection: first call returns the ID");
+            AssertEqual(55, inspected2, "Repeated inspection: second call returns the ID");
 
-        // Still accessible after multiple inspects
-        AssertEqual(55, resource.Id, "Id still accessible after inspects");
+            // Still accessible after multiple inspects
+            AssertEqual(55, resource.Id, "Repeated inspection: resource ID still accessible after both calls");
 
-        TestLogger.Info("Inspect preserves access across multiple calls");
+        }
     }
 
     #endregion

@@ -71,7 +71,7 @@ public class CsmArgumentLeaseTests : TestBase
     /// not the discriminating check for the struct arm: the wrapper copies the value out of the
     /// buffer (<c>assumingMemoryBound(...).pointee</c>) before the body parks, so freeing the
     /// buffer mid-call no longer reaches the copy Swift is reading.
-    /// <see cref="TestDisposedStructArgumentRejectedBeforeNativeCall"/> is the check that goes red
+    /// <see cref="TestDisposedArgumentsAreRejectedBeforeNativeCall"/> is the check that goes red
     /// on an unleased struct argument.
     /// </summary>
     public void TestStructArgumentSurvivesDisposeDuringLiveCall()
@@ -113,88 +113,80 @@ public class CsmArgumentLeaseTests : TestBase
     /// and the Swift body must never run. Passing the raw pointer out of a closed handle would
     /// instead dereference freed storage.
     /// </summary>
-    public void TestDisposedClassArgumentRejectedBeforeNativeCall()
+    public void TestDisposedArgumentsAreRejectedBeforeNativeCall()
     {
-        LeaseGateReset();
-        using var probe = new LeaseProbe(realm: "dead");
-        var material = new LeasedRefMaterial(token: "gone");
-        using var context = new LeaseContext(label: "ctx");
-        material.Dispose();
+        // DisposedClassArgumentRejectedBeforeNativeCall
+        {
+            LeaseGateReset();
+            using var probe = new LeaseProbe(realm: "dead");
+            var material = new LeasedRefMaterial(token: "gone");
+            using var context = new LeaseContext(label: "ctx");
+            material.Dispose();
 
-        AssertThrows<ObjectDisposedException>(
-            () => probe.ConsumeGated(material, context),
-            "disposed class argument is rejected before the specialized call");
-        AssertEqual(0, LeaseGateEntryCount(), "no specialized Swift body ran for the disposed class argument");
-    }
+            AssertThrows<ObjectDisposedException>(
+                () => probe.ConsumeGated(material, context),
+                "disposed class argument is rejected before the specialized call");
+            AssertEqual(0, LeaseGateEntryCount(), "no specialized Swift body ran for the disposed class argument");
+        }
 
-    /// <summary>Same rejection for a disposed non-frozen-struct conformer argument.</summary>
-    public void TestDisposedStructArgumentRejectedBeforeNativeCall()
-    {
-        LeaseGateReset();
-        using var probe = new LeaseProbe(realm: "dead");
-        var material = new LeasedValueMaterial(token: "gone");
-        using var context = new LeaseContext(label: "ctx");
-        material.Dispose();
+        // DisposedStructArgumentRejectedBeforeNativeCall
+        {
+            LeaseGateReset();
+            using var probe = new LeaseProbe(realm: "dead");
+            var material = new LeasedValueMaterial(token: "gone");
+            using var context = new LeaseContext(label: "ctx");
+            material.Dispose();
 
-        AssertThrows<ObjectDisposedException>(
-            () => probe.ConsumeGated(material, context),
-            "disposed struct argument is rejected before the specialized call");
-        AssertEqual(0, LeaseGateEntryCount(), "no specialized Swift body ran for the disposed struct argument");
-    }
+            AssertThrows<ObjectDisposedException>(
+                () => probe.ConsumeGated(material, context),
+                "disposed struct argument is rejected before the specialized call");
+            AssertEqual(0, LeaseGateEntryCount(), "no specialized Swift body ran for the disposed struct argument");
+        }
 
-    /// <summary>
-    /// Same rejection for a disposed CONCRETE class parameter — it rides the plain payload-handle
-    /// parameter arm rather than the conformer arm, so it is leased by a different branch of the
-    /// emitter and needs its own assertion.
-    /// </summary>
-    public void TestDisposedConcreteParameterRejectedBeforeNativeCall()
-    {
-        LeaseGateReset();
-        using var probe = new LeaseProbe(realm: "dead");
-        using var material = new LeasedRefMaterial(token: "live");
-        var context = new LeaseContext(label: "gone");
-        context.Dispose();
+        // DisposedConcreteParameterRejectedBeforeNativeCall
+        {
+            LeaseGateReset();
+            using var probe = new LeaseProbe(realm: "dead");
+            using var material = new LeasedRefMaterial(token: "live");
+            var context = new LeaseContext(label: "gone");
+            context.Dispose();
 
-        AssertThrows<ObjectDisposedException>(
-            () => probe.ConsumeGated(material, context),
-            "disposed concrete class parameter is rejected before the specialized call");
-        AssertEqual(0, LeaseGateEntryCount(), "no specialized Swift body ran for the disposed concrete parameter");
+            AssertThrows<ObjectDisposedException>(
+                () => probe.ConsumeGated(material, context),
+                "disposed concrete class parameter is rejected before the specialized call");
+            AssertEqual(0, LeaseGateEntryCount(), "no specialized Swift body ran for the disposed concrete parameter");
+        }
     }
 
     /// <summary>Same rejection when the RECEIVER itself is already disposed.</summary>
-    public void TestDisposedReceiverRejectedBeforeNativeCall()
+    public void TestDisposedReceiversAreRejectedBeforeNativeCall()
     {
-        LeaseGateReset();
-        var probe = new LeaseProbeRef(realm: "dead");
-        using var material = new LeasedRefMaterial(token: "live");
-        probe.Dispose();
+        // DisposedReceiverRejectedBeforeNativeCall
+        {
+            LeaseGateReset();
+            var probe = new LeaseProbeRef(realm: "dead");
+            using var material = new LeasedRefMaterial(token: "live");
+            probe.Dispose();
 
-        AssertThrows<ObjectDisposedException>(
-            () => probe.ConsumeGated(material),
-            "disposed receiver is rejected before the specialized call");
-        AssertEqual(0, LeaseGateEntryCount(), "no specialized Swift body ran for the disposed receiver");
-    }
+            AssertThrows<ObjectDisposedException>(
+                () => probe.ConsumeGated(material),
+                "disposed receiver is rejected before the specialized call");
+            AssertEqual(0, LeaseGateEntryCount(), "no specialized Swift body ran for the disposed receiver");
+        }
 
-    /// <summary>
-    /// Same rejection when the receiver is a STRUCT host rather than a class. The two receiver
-    /// shapes reach the wrapper through different emitted expressions (a class forwards its public
-    /// <c>Payload</c> property, a struct/enum host forwards its <c>_payload</c> field), so a
-    /// regression that left only the struct shape passing a raw pointer would not be visible in the
-    /// class test above. This is the discriminating check for that arm — the concurrent-dispose
-    /// shape is not, because the wrapper copies the value out of the buffer before the body parks.
-    /// </summary>
-    public void TestDisposedStructReceiverRejectedBeforeNativeCall()
-    {
-        LeaseGateReset();
-        var probe = new LeaseProbe(realm: "dead");
-        using var material = new LeasedRefMaterial(token: "live");
-        using var context = new LeaseContext(label: "ctx");
-        probe.Dispose();
+        // DisposedStructReceiverRejectedBeforeNativeCall
+        {
+            LeaseGateReset();
+            var probe = new LeaseProbe(realm: "dead");
+            using var material = new LeasedRefMaterial(token: "live");
+            using var context = new LeaseContext(label: "ctx");
+            probe.Dispose();
 
-        AssertThrows<ObjectDisposedException>(
-            () => probe.ConsumeGated(material, context),
-            "disposed struct receiver is rejected before the specialized call");
-        AssertEqual(0, LeaseGateEntryCount(), "no specialized Swift body ran for the disposed struct receiver");
+            AssertThrows<ObjectDisposedException>(
+                () => probe.ConsumeGated(material, context),
+                "disposed struct receiver is rejected before the specialized call");
+            AssertEqual(0, LeaseGateEntryCount(), "no specialized Swift body ran for the disposed struct receiver");
+        }
     }
 
     #endregion
@@ -215,29 +207,31 @@ public class CsmArgumentLeaseTests : TestBase
     /// the caller's responsibility in the first place. The emitter unit tests carry the matching
     /// assertion that the emitted factory frees on exactly that path.
     /// </summary>
-    public void TestDisposedArgumentRejectedBeforeOwnershipTransferReturn()
+    public void TestDisposedArgumentsAreRejectedBeforeOwnershipTransferReturn()
     {
-        LeaseGateReset();
-        var material = new LeasedRefMaterial(token: "gone");
-        material.Dispose();
+        // DisposedArgumentRejectedBeforeOwnershipTransferReturn
+        {
+            LeaseGateReset();
+            var material = new LeasedRefMaterial(token: "gone");
+            material.Dispose();
 
-        AssertThrows<ObjectDisposedException>(
-            () => LeasedResultBox.FromSwiftBindingsTestLibLeasedRefMaterial(material),
-            "disposed conformer argument is rejected before the ownership-transfer factory calls Swift");
-        AssertEqual(0, LeaseGateEntryCount(), "no specialized Swift body ran for the rejected ownership-transfer factory");
-    }
+            AssertThrows<ObjectDisposedException>(
+                () => LeasedResultBox.FromSwiftBindingsTestLibLeasedRefMaterial(material),
+                "disposed conformer argument is rejected before the ownership-transfer factory calls Swift");
+            AssertEqual(0, LeaseGateEntryCount(), "no specialized Swift body ran for the rejected ownership-transfer factory");
+        }
 
-    /// <summary>Same rejection through the non-frozen-struct conformer arm of the same factory.</summary>
-    public void TestDisposedStructArgumentRejectedBeforeOwnershipTransferReturn()
-    {
-        LeaseGateReset();
-        var material = new LeasedValueMaterial(token: "gone");
-        material.Dispose();
+        // DisposedStructArgumentRejectedBeforeOwnershipTransferReturn
+        {
+            LeaseGateReset();
+            var material = new LeasedValueMaterial(token: "gone");
+            material.Dispose();
 
-        AssertThrows<ObjectDisposedException>(
-            () => LeasedResultBox.FromSwiftBindingsTestLibLeasedValueMaterial(material),
-            "disposed struct conformer argument is rejected before the ownership-transfer factory calls Swift");
-        AssertEqual(0, LeaseGateEntryCount(), "no specialized Swift body ran for the rejected struct ownership-transfer factory");
+            AssertThrows<ObjectDisposedException>(
+                () => LeasedResultBox.FromSwiftBindingsTestLibLeasedValueMaterial(material),
+                "disposed struct conformer argument is rejected before the ownership-transfer factory calls Swift");
+            AssertEqual(0, LeaseGateEntryCount(), "no specialized Swift body ran for the rejected struct ownership-transfer factory");
+        }
     }
 
     /// <summary>

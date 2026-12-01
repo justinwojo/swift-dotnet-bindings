@@ -5,7 +5,6 @@
 using System;
 using System.Runtime.Versioning;
 using RuntimeTestsApp.Infrastructure;
-using WorkoutKit;
 
 namespace RuntimeTestsApp.SmokeTests;
 
@@ -25,44 +24,15 @@ public class WorkoutKitSmokeTests : TestBase
 {
     public WorkoutKitSmokeTests(TestResults results) : base(results) { }
 
-    /// <summary>
-    /// Verifies that the <c>CustomWorkout</c> type loads successfully from the
-    /// generated WorkoutKit binding — proves the end-to-end pipeline (generator →
-    /// emitter → wrapper → dylib) is alive for WorkoutKit.
-    /// </summary>
     [SupportedOSPlatform("ios17.0")]
-    public void TestCustomWorkoutTypeLoads()
+    public void TestRepresentativeTypesLoad()
     {
         try
         {
-            var type = typeof(WorkoutKit.CustomWorkout);
-            TestLogger.Info($"typeof(WorkoutKit.CustomWorkout) = {type.FullName}");
-            AssertTrue(type is not null,
-                "WorkoutKit.CustomWorkout type must be loadable from the generated binding.");
-            AssertTrue(type.FullName!.Contains("CustomWorkout"),
-                "WorkoutKit.CustomWorkout full name must contain 'CustomWorkout'.");
-        }
-        catch (Exception ex)
-        {
-            LogExceptionChain(ex);
-            throw;
-        }
-    }
-
-    /// <summary>
-    /// Verifies that the <c>WorkoutPlan</c> type loads successfully, exercising a
-    /// second top-level WorkoutKit type to confirm the binding covers the core
-    /// workout planning surface.
-    /// </summary>
-    [SupportedOSPlatform("ios17.0")]
-    public void TestWorkoutPlanTypeLoads()
-    {
-        try
-        {
-            var type = typeof(WorkoutKit.WorkoutPlan);
-            TestLogger.Info($"typeof(WorkoutKit.WorkoutPlan) = {type.FullName}");
-            AssertTrue(type is not null,
-                "WorkoutKit.WorkoutPlan type must be loadable from the generated binding.");
+            AssertEqual("WorkoutKit.CustomWorkout", typeof(WorkoutKit.CustomWorkout).FullName,
+                "WorkoutKit.CustomWorkout resolves from the generated binding");
+            AssertEqual("WorkoutKit.WorkoutPlan", typeof(WorkoutKit.WorkoutPlan).FullName,
+                "WorkoutKit.WorkoutPlan resolves from the generated binding");
         }
         catch (Exception ex)
         {

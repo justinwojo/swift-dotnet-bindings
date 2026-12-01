@@ -130,7 +130,8 @@ public class ExistentialArgumentLifetimeTests : TestBase
             using var reader = new CallLifetimeProbeReader(100);
             Run("ProbeTagAcrossCall", () =>
             {
-                for (int i = 0; i < 20; i++)
+                int iterations = TestRunFlags.Lifetime ? 20 : 4;
+                for (int i = 0; i < iterations; i++)
                 {
                     AssertEqual(7, TestLibFunctions.ProbeTagAcrossCall(box, null, null), $"function pass {i}");
                     AssertEqual(107, reader.Read(box, null, null), $"method pass {i}");

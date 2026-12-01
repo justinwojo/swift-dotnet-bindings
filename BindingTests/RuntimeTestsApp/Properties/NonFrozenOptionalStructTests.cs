@@ -21,35 +21,41 @@ public class NonFrozenOptionalStructTests : TestBase
 {
     public NonFrozenOptionalStructTests(TestResults results) : base(results) { }
 
-    public void TestConstructorRoundTripBothFlags()
+    public void TestNonFrozenOptionalConstructorStates()
     {
-        using var opts = new ToggleOptions(primaryEnabled: true, secondaryEnabled: false);
-        AssertNotNull(opts, "ToggleOptions constructed");
-        AssertTrue(opts.PrimaryEnabled.HasValue, "primary has value");
-        AssertTrue(opts.PrimaryEnabled!.Value, "primary == true");
-        AssertTrue(opts.SecondaryEnabled.HasValue, "secondary has value");
-        AssertFalse(opts.SecondaryEnabled!.Value, "secondary == false");
+        // ConstructorRoundTripBothFlags
+        {
+            using var opts = new ToggleOptions(primaryEnabled: true, secondaryEnabled: false);
+            AssertNotNull(opts, "ToggleOptions constructed");
+            AssertTrue(opts.PrimaryEnabled.HasValue, "primary has value");
+            AssertTrue(opts.PrimaryEnabled!.Value, "primary == true");
+            AssertTrue(opts.SecondaryEnabled.HasValue, "secondary has value");
+            AssertFalse(opts.SecondaryEnabled!.Value, "secondary == false");
+        }
+
+        // ConstructorRoundTripNilPrimary
+        {
+            using var opts = new ToggleOptions(primaryEnabled: null, secondaryEnabled: true);
+            AssertFalse(opts.PrimaryEnabled.HasValue, "primary is nil");
+            AssertTrue(opts.SecondaryEnabled == true, "secondary == true");
+        }
     }
 
-    public void TestConstructorRoundTripNilPrimary()
+    public void TestNonFrozenOptionalFactoryStates()
     {
-        using var opts = new ToggleOptions(primaryEnabled: null, secondaryEnabled: true);
-        AssertFalse(opts.PrimaryEnabled.HasValue, "primary is nil");
-        AssertTrue(opts.SecondaryEnabled == true, "secondary == true");
-    }
+        // StaticFactoryAllOn
+        {
+            using var opts = ToggleOptions.GetAllOn();
+            AssertTrue(opts.PrimaryEnabled == true, "allOn primary == true");
+            AssertTrue(opts.SecondaryEnabled == true, "allOn secondary == true");
+        }
 
-    public void TestStaticFactoryAllOn()
-    {
-        using var opts = ToggleOptions.GetAllOn();
-        AssertTrue(opts.PrimaryEnabled == true, "allOn primary == true");
-        AssertTrue(opts.SecondaryEnabled == true, "allOn secondary == true");
-    }
-
-    public void TestStaticFactoryDefaults()
-    {
-        using var opts = ToggleOptions.GetDefaults();
-        AssertFalse(opts.PrimaryEnabled.HasValue, "defaults primary is nil");
-        AssertTrue(opts.SecondaryEnabled == false, "defaults secondary == false");
+        // StaticFactoryDefaults
+        {
+            using var opts = ToggleOptions.GetDefaults();
+            AssertFalse(opts.PrimaryEnabled.HasValue, "defaults primary is nil");
+            AssertTrue(opts.SecondaryEnabled == false, "defaults secondary == false");
+        }
     }
 
     public void TestOptionalSetterRoundTrip()

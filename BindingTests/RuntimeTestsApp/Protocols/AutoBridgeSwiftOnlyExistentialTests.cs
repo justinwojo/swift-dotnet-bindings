@@ -30,35 +30,15 @@ public class AutoBridgeSwiftOnlyExistentialTests : TestBase
 {
     public AutoBridgeSwiftOnlyExistentialTests(TestResults results) : base(results) { }
 
-    public void TestOwnerConstructorSucceeds()
-    {
-        var owner = new AutoBridgeSwiftOnlyExistentialOwner("hello");
-        AssertNotNull(owner, "AutoBridgeSwiftOnlyExistentialOwner constructed");
-        TestLogger.Info("AutoBridgeSwiftOnlyExistentialOwner(description:) construction passed");
-    }
-
     public void TestGetOwnerMethodIsReachable()
     {
-        // The trip-wire: pre-fix the generator suppressed `owner()` entirely
-        // because effective.Count==0 → GetPublicExistentialType returned "object"
-        // → B6 UnsupportedExistential validator rejected the member. Reaching
-        // this call site at all proves the method survives emission.
-        var owner = new AutoBridgeSwiftOnlyExistentialOwner("hello");
-        var existential = owner.GetOwner();
-        AssertNotNull(existential, "owner() returned non-null existential");
-        TestLogger.Info("AutoBridgeSwiftOnlyExistentialOwner.GetOwner() returned a non-null existential (B6 suppression no longer fires)");
-    }
-
-    public void TestGetOwnerSurvivesMultipleCalls()
-    {
-        // Sanity: the existential container marshalling round-trips on
-        // repeated invocations without leaking or crashing.
-        var owner = new AutoBridgeSwiftOnlyExistentialOwner("repeat");
+        using var owner = new AutoBridgeSwiftOnlyExistentialOwner("repeat");
+        // The earlier emission filter suppressed this member; repeated calls also exercise return marshalling.
         for (int i = 0; i < 3; i++)
         {
             var existential = owner.GetOwner();
-            AssertNotNull(existential, $"owner() call #{i + 1} returned non-null existential");
+            using var existentialOwner = existential as IDisposable;
+            AssertNotNull(existential, $"GetOwner call {i + 1} returns a Swift-only existential");
         }
-        TestLogger.Info("AutoBridgeSwiftOnlyExistentialOwner.GetOwner() survived 3 sequential calls");
     }
 }

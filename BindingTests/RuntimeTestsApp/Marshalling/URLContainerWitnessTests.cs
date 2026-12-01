@@ -134,25 +134,18 @@ public class URLContainerWitnessTests : TestBase
     /// <summary>
     /// The +0 handoff's failure mode is a use-after-free: the C# getter returns a freshly allocated
     /// wrapper with no other root, and a GC in the C# → Swift handoff window could free it before Swift
-    /// reads it. Driving the reverse scalar dispatch repeatedly with interleaved GC pressure (each call
-    /// allocates four fresh wrappers, each iteration drains finalizers) makes that window recur many
-    /// times; a stable, correct summary on every iteration proves the +1 transfer holds each fresh
-    /// object alive across the boundary.
+    /// reads it. Every call creates fresh wrappers and reads them back through Swift.
+    /// Collect and drain after each call to preserve the regression's original pressure budget.
     /// </summary>
     public void TestReverseScalarDispatchSurvivesGCPressure()
     {
-        const int iterations = 250;
-        for (int i = 0; i < iterations; i++)
+        for (int i = 0; i < 250; i++)
         {
             var summary = TestLibFunctions.SummarizeURLScalarProvider(new CSharpURLScalarProvider());
-            if (summary != ExpectedScalarSummary)
-                throw new System.Exception(
-                    $"reverse scalar dispatch corrupted at iteration {i}: expected '{ExpectedScalarSummary}', got '{summary}'");
+            AssertEqual(ExpectedScalarSummary, summary, $"reverse scalar dispatch iteration {i}");
             GC.Collect();
             GC.WaitForPendingFinalizers();
         }
-        AssertTrue(true,
-            $"reverse scalar ObjC dispatch round-tripped correctly across {iterations} GC-pressured iterations (no use-after-free)");
     }
 
     private const string ExpectedScalarSummary =
@@ -208,24 +201,30 @@ public class URLContainerWitnessTests : TestBase
     /// <summary>
     /// The layout-mismatch failure mode is a corrupt read: reinterpreting the multi-word Optional&lt;URL&gt;
     /// as a one-word optional pointer reads unrelated storage bytes as an ObjC pointer. Driving the
-    /// reverse read-in dispatch repeatedly with interleaved GC pressure (each iteration allocates fresh
-    /// URLs and drains finalizers) makes any dangling/garbage-pointer window recur many times; a stable,
-    /// correct summary on every iteration proves the one-word optional-pointer borrow round-trips.
+    /// reverse read-in dispatch for 250 rounds with fresh URLs under witnessed collector
+    /// pressure. Each summary requires the setter and method to observe a valid URL and nil.
+    /// Lifetime mode retains the original collection and finalizer drain after every call.
     /// </summary>
     public void TestReverseOptionalSinkDispatchSurvivesGCPressure()
     {
-        const int iterations = 250;
-        for (int i = 0; i < iterations; i++)
+        if (TestRunFlags.Lifetime)
+            RunBatch();
+        else
+            RunWithConcurrentGCPressure(RunBatch);
+
+        void RunBatch()
         {
-            var summary = TestLibFunctions.ExerciseURLOptionalSink(new CSharpURLOptionalSink());
-            if (summary != ExpectedSinkSummary)
-                throw new System.Exception(
-                    $"reverse read-in Optional dispatch corrupted at iteration {i}: expected '{ExpectedSinkSummary}', got '{summary}'");
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
+            for (int i = 0; i < 250; i++)
+            {
+                var summary = TestLibFunctions.ExerciseURLOptionalSink(new CSharpURLOptionalSink());
+                AssertEqual(ExpectedSinkSummary, summary, $"reverse optional sink dispatch iteration {i}");
+                if (TestRunFlags.Lifetime)
+                {
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
+                }
+            }
         }
-        AssertTrue(true,
-            $"reverse read-in Optional ObjC dispatch round-tripped correctly across {iterations} GC-pressured iterations (no layout-mismatch corruption)");
     }
 
     private const string ExpectedSinkSummary =

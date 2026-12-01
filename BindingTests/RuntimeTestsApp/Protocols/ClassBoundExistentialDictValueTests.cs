@@ -40,65 +40,39 @@ public class ClassBoundExistentialDictValueTests : TestBase
     #region PARAM direction (C# IDictionary<string, IMarker> → Swift func)
 
     /// <summary>
-    /// PARAM, proxy-layout values: Swift-vended conformers (<c>MarkerVendor.Make</c>) are proxies whose
-    /// existential carries the witness in Payload1. Summing across all three proves the 16-byte value
-    /// stride — a 40-byte fill would have Swift read the 2nd/3rd value at the wrong offset.
-    /// </summary>
-    public void TestSumMarkerIdsByKeyParamProxyValues()
-    {
-        using var vendor = new MarkerVendor();
-        var markers = new Dictionary<string, IMarker>
-        {
-            ["a"] = vendor.Make(1),
-            ["b"] = vendor.Make(2),
-            ["c"] = vendor.Make(3),
-        };
-
-        var sum = (int)TestLibFunctions.SumMarkerIdsByKey(markers);
-
-        AssertEqual(6, sum, "SumMarkerIdsByKey over proxy-layout class-bound values (1+2+3)");
-        TestLogger.Info($"PARAM proxy values: SumMarkerIdsByKey = {sum}");
-    }
-
-    /// <summary>
-    /// PARAM, boxable-layout values: <c>new MarkerImpl(...)</c> is a concrete Swift class passed by
-    /// value, so the existential carries the witness in the dedicated witness word with Payload1 zero.
-    /// The layout-agnostic narrowing must read the witness from that word; the naive "Payload1"
-    /// narrowing would hand Swift a null witness and crash on the first dispatch.
-    /// </summary>
-    public void TestSumMarkerIdsByKeyParamBoxableValues()
-    {
-        var markers = new Dictionary<string, IMarker>
-        {
-            ["a"] = new MarkerImpl((nint)10),
-            ["b"] = new MarkerImpl((nint)20),
-            ["c"] = new MarkerImpl((nint)30),
-        };
-
-        var sum = (int)TestLibFunctions.SumMarkerIdsByKey(markers);
-
-        AssertEqual(60, sum, "SumMarkerIdsByKey over boxable-layout class-bound values (10+20+30)");
-        TestLogger.Info($"PARAM boxable values: SumMarkerIdsByKey = {sum}");
-    }
-
-    /// <summary>
-    /// PARAM, mixed layouts in one dictionary: proxy and boxable values interleaved. Proves the
-    /// narrowing keys off each value's own witness slot, not a per-dictionary assumption.
+    /// Homogeneous maps pin both witness-word placements. The mixed dictionary verifies that
+    /// narrowing reads each value's own witness slot while preserving the class-bound stride.
     /// </summary>
     public void TestSumMarkerIdsByKeyParamMixedLayouts()
     {
         using var vendor = new MarkerVendor();
-        var markers = new Dictionary<string, IMarker>
         {
-            ["a"] = new MarkerImpl((nint)100),   // boxable layout
-            ["b"] = vendor.Make(7),              // proxy layout
-            ["c"] = new MarkerImpl((nint)200),   // boxable layout
-        };
+            var first = vendor.Make(1);
+            using var firstOwner = first as IDisposable;
+            var second = vendor.Make(2);
+            using var secondOwner = second as IDisposable;
+            var third = vendor.Make(3);
+            using var thirdOwner = third as IDisposable;
+            var markers = new Dictionary<string, IMarker> { ["a"] = first, ["b"] = second, ["c"] = third };
+            AssertEqual(6, (int)TestLibFunctions.SumMarkerIdsByKey(markers), "Marker dictionary argument: three proxy values");
+        }
 
-        var sum = (int)TestLibFunctions.SumMarkerIdsByKey(markers);
+        {
+            using var first = new MarkerImpl((nint)10);
+            using var second = new MarkerImpl((nint)20);
+            using var third = new MarkerImpl((nint)30);
+            var markers = new Dictionary<string, IMarker> { ["a"] = first, ["b"] = second, ["c"] = third };
+            AssertEqual(60, (int)TestLibFunctions.SumMarkerIdsByKey(markers), "Marker dictionary argument: three boxable values");
+        }
 
-        AssertEqual(307, sum, "SumMarkerIdsByKey over mixed proxy/boxable values (100+7+200)");
-        TestLogger.Info($"PARAM mixed layouts: SumMarkerIdsByKey = {sum}");
+        {
+            using var first = new MarkerImpl((nint)100);
+            var second = vendor.Make(7);
+            using var secondOwner = second as IDisposable;
+            using var third = new MarkerImpl((nint)200);
+            var markers = new Dictionary<string, IMarker> { ["a"] = first, ["b"] = second, ["c"] = third };
+            AssertEqual(307, (int)TestLibFunctions.SumMarkerIdsByKey(markers), "Marker dictionary argument: interleaved boxable/proxy layouts");
+        }
     }
 
     /// <summary>

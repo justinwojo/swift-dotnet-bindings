@@ -26,7 +26,7 @@ public class NamespaceFacadeTests : TestBase
 {
     public NamespaceFacadeTests(TestResults results) : base(results) { }
 
-    public void TestStructFacade_NestedStructResolvesViaUsingDirective()
+    public void TestStructFacadeNestedStructResolvesAndRoundTrips()
     {
         // FacadeMessage is reached without any qualifier here, through the
         // `using static SwiftBindingsTestLib.LocalFacade;` at the top of the
@@ -40,17 +40,14 @@ public class NamespaceFacadeTests : TestBase
             "FacadeMessage is nested in the LocalFacade static class");
         AssertTrue(typeof(LocalFacade).IsAbstract && typeof(LocalFacade).IsSealed,
             "LocalFacade is a static class");
-    }
 
-    public void TestStructFacade_FreeFunctionReturnTypeRoundTrips()
-    {
         // The free function `makeFacadeMessage` returns
         // `LocalFacade.FacadeMessage`. Verifies the type reference at the
         // P/Invoke return position resolves to the same C# type through
         // the facade class. Round-trip the value to confirm the
         // marshalling shape.
-        using var msg = Functions.MakeFacadeMessage(messageValue: 7);
-        AssertEqual(7, msg.MessageValue,
+        using var returned = Functions.MakeFacadeMessage(messageValue: 7);
+        AssertEqual(7, returned.MessageValue,
             "MakeFacadeMessage should return a FacadeMessage with the supplied value");
     }
 
@@ -69,7 +66,7 @@ public class NamespaceFacadeTests : TestBase
             "FacadeStatus.Running's Swift raw value is 1");
     }
 
-    public void TestEnumFacade_NestedStructResolvesViaUsingDirective()
+    public void TestEnumFacadeNestedStructResolvesAndRoundTrips()
     {
         // LocalFacadeEnum is a caseless public enum used as a namespace: a
         // static class, reached here through the `using static` directive.
@@ -80,12 +77,10 @@ public class NamespaceFacadeTests : TestBase
             "InnerHolder is nested in the LocalFacadeEnum static class");
         AssertTrue(typeof(LocalFacadeEnum).IsAbstract && typeof(LocalFacadeEnum).IsSealed,
             "LocalFacadeEnum is a static class");
-    }
 
-    public void TestEnumFacade_FreeFunctionReturnTypeRoundTrips()
-    {
-        using var holder = Functions.MakeFacadeEnumHolder(labelValue: 13);
-        AssertEqual(13, holder.LabelValue,
+        using var returned = Functions.MakeFacadeEnumHolder(labelValue: 13);
+        AssertEqual(13, returned.LabelValue,
             "MakeFacadeEnumHolder should return an InnerHolder with the supplied value");
     }
+
 }

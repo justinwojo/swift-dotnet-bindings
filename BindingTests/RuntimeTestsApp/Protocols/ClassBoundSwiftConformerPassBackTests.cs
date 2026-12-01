@@ -19,15 +19,10 @@ public class ClassBoundSwiftConformerPassBackTests : TestBase
     public void TestSwiftConformerPassedAsExistential()
     {
         using var counter = new SwiftPassBackCounter(5);
-        AssertEqual(5, Functions.PassBackRead(counter), "Swift reads the requirement through the existential");
-        AssertTrue(Functions.PassBackIsSame(counter, counter), "the existential refers to the same Swift object");
-    }
-
-    public void TestSwiftConformerPassedAsOptionalExistential()
-    {
-        using var counter = new SwiftPassBackCounter(8);
-        AssertEqual(8, Functions.PassBackReadOptional(counter), "optional existential carrying a Swift conformer");
-        AssertEqual(-1, Functions.PassBackReadOptional(null), "optional existential without a value");
+        AssertEqual(5, Functions.PassBackRead(counter), "Swift conformer round-trips as a plain existential");
+        AssertTrue(Functions.PassBackIsSame(counter, counter), "The plain existential preserves Swift object identity");
+        AssertEqual(5, Functions.PassBackReadOptional(counter), "Optional existential carrying a Swift conformer");
+        AssertEqual(-1, Functions.PassBackReadOptional(null), "Optional existential without a value");
     }
 
     public void TestCSharpConformerPassedAsOptionalExistential()
@@ -37,24 +32,21 @@ public class ClassBoundSwiftConformerPassBackTests : TestBase
         AssertEqual(9, Functions.PassBackRead(counter), "the same C# conformer as a plain existential");
     }
 
-    public void TestSwiftConformerMutatedThroughMethodParameter()
-    {
-        using var counter = new SwiftPassBackCounter(1);
-        using var holder = new PassBackHolder();
-        AssertEqual(4, holder.Bump(counter, 3), "the requirement mutates the Swift object");
-        AssertEqual(4, counter.Total, "the mutation is visible on the C# reference");
-    }
-
     public void TestSwiftConformerStoredInExistentialProperty()
     {
         using var counter = new SwiftPassBackCounter(6);
         using var holder = new PassBackHolder();
         holder.Held = counter;
         AssertEqual(6, holder.ReadHeld(), "Swift reads the stored existential");
+
+        AssertEqual(9, holder.Bump(counter, 3), "The method parameter updates the Swift conformer");
+        AssertEqual(9, counter.Total, "The method parameter update reaches the concrete C# wrapper");
+        AssertEqual(9, holder.ReadHeld(), "The property and method parameter refer to the same conformer");
+
         counter.PassBackBump(1);
-        AssertEqual(7, holder.ReadHeld(), "the stored existential refers to the same object");
+        AssertEqual(10, holder.ReadHeld(), "Direct mutation is visible through the stored existential");
         holder.Held = null;
-        AssertEqual(-1, holder.ReadHeld(), "clearing the stored existential");
+        AssertEqual(-1, holder.ReadHeld(), "Clearing the stored existential");
     }
 
     public void TestSwiftReturnedConformerPassedBack()
