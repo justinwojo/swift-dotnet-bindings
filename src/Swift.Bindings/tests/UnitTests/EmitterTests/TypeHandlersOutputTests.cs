@@ -224,7 +224,8 @@ public class TypeHandlersOutputTests
         var (csOutput, _) = EmitType(classDecl, typeDatabase, new ClassHandler(new NullLogger<ClassHandler>()));
 
         Assert.Contains("public partial class Keyframe<T> : ISwiftObject, IDisposable, IEquatable<Keyframe<T>>", csOutput);
-        Assert.Contains("var obj = new Keyframe<T>(new SwiftHandle(handle));", csOutput);
+        Assert.Contains("SwiftMarshal.SwiftClassFromPayload<Keyframe<T>>(handle, static h =>", csOutput);
+        Assert.Contains("var obj = new Keyframe<T>(new SwiftHandle(h));", csOutput);
         Assert.Contains("Swift.Runtime.SwiftDisposeScope.TryRegister(obj);", csOutput);
         Assert.Contains("return obj;", csOutput);
         Assert.Contains("{typeof(IEquatable<Keyframe<T>>)", csOutput);

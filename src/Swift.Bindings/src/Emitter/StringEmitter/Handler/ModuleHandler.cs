@@ -890,6 +890,15 @@ namespace BindingsGeneration
                     EmitGuardedRegistration(typeName,
                         $"try {{ global::Swift.Runtime.InteropServices.SwiftMarshal.RegisterSwiftObjectFactory<{typeName}>(); }} catch {{ }}");
                 }
+                else if (emissionCtx?.IsEmittedSwiftClassType(typeName) == true)
+                {
+                    // A class also maps its Swift class to this wrapper, from the metadata just
+                    // cached, so a class-typed return or callback argument holding an instance of it
+                    // arrives as this wrapper rather than as the declared base. Same try block: a
+                    // class whose factory or metadata failed is left unmapped (declared-type fallback).
+                    EmitGuardedRegistration(typeName,
+                        $"try {{ global::Swift.Runtime.InteropServices.SwiftMarshal.RegisterSwiftObjectFactory<{typeName}>(); global::Swift.Runtime.SwiftObjectHelper<{typeName}>.GetTypeMetadata(); global::Swift.Runtime.InteropServices.SwiftMarshal.RegisterSwiftClass(typeof({typeName})); }} catch {{ }}");
+                }
                 else
                 {
                     EmitGuardedRegistration(typeName,

@@ -1514,6 +1514,7 @@ public static class NestedClosureBridge
                 // handle adopts. Marshalling it instead would build a SECOND wrapper object around the
                 // instance this constructor is supposed to BE.
                 csWriter.WriteLine($"_handle = new SwiftClassHandle<{ctorTypeName}>(__result);");
+                csWriter.WriteLine(ClassHandler.ManagedSubclassPeerStatement(ctorTypeName));
             }
             else if (returnsClass)
             {
@@ -1612,11 +1613,13 @@ public static class NestedClosureBridge
     {
         if (argType is NamedTypeSpec named)
         {
-            // Optional<ref> → nil check: IntPtr.Zero → null, else SwiftMarshal
+            // Optional<ref> → nil check: IntPtr.Zero → null, else the borrowed reference (see below).
             if (IsOptionalReferenceType(named, env.ClosureHandler))
             {
                 var innerCsType = GetCSharpTypeForOuterArg(named.GenericParameters[0], env);
-                csWriter.WriteLine($"var {marshaledName} = {rawName} == IntPtr.Zero ? null : Swift.Runtime.InteropServices.SwiftMarshal.MarshalFromSwift<{innerCsType}>(new IntPtr((void*){rawName}));");
+                var innerBorrow = env.ClosureHandler.BorrowedCallbackArgMarshal(
+                    named.GenericParameters[0], innerCsType, $"new IntPtr((void*){rawName})");
+                csWriter.WriteLine($"var {marshaledName} = {rawName} == IntPtr.Zero ? null : {innerBorrow};");
                 return;
             }
 
@@ -1641,19 +1644,17 @@ public static class NestedClosureBridge
                 return;
             }
 
-            // ObjC class: marshal from IntPtr
-            if (env.ClosureHandler.IsObjCBridgedClass(argType))
+            // Class or ObjC class: the adapter passes the instance pointer unretained
+            // (GetSwiftOuterArgConversion), so it is a borrowed +0 reference. The shared classifier
+            // takes the wrapper's own +1 for a Swift class (balanced by its Dispose or finalizer, and
+            // by the release a returned managed peer performs) and bridges an Objective-C peer by its
+            // instance pointer.
+            if (env.ClosureHandler.IsObjCBridgedClass(argType) || env.ClosureHandler.IsClassType(argType))
             {
                 var csType = GetCSharpTypeForOuterArg(argType, env);
-                csWriter.WriteLine($"var {marshaledName} = Swift.Runtime.InteropServices.SwiftMarshal.MarshalFromSwift<{csType}>(new IntPtr((void*){rawName}));");
-                return;
-            }
-
-            // Class: marshal from IntPtr
-            if (env.ClosureHandler.IsClassType(argType))
-            {
-                var csType = GetCSharpTypeForOuterArg(argType, env);
-                csWriter.WriteLine($"var {marshaledName} = Swift.Runtime.InteropServices.SwiftMarshal.MarshalFromSwift<{csType}>(new IntPtr((void*){rawName}));");
+                var borrow = env.ClosureHandler.BorrowedCallbackArgMarshal(
+                    argType, csType, $"new IntPtr((void*){rawName})", nonNullObjCBridge: true);
+                csWriter.WriteLine($"var {marshaledName} = {borrow};");
                 return;
             }
         }

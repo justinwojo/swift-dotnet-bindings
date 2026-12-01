@@ -152,6 +152,14 @@ public class ConstructorHandlerOutputTests
         var (csOutput, _) = EmitConstructor(constructor, typeDatabase);
 
         Assert.Contains("_handle = new SwiftClassHandle<Animal>", csOutput);
+        // A C# subclass built through this constructor is recorded as the instance's managed peer,
+        // so Swift handing the instance back returns the caller's own object. The declaring type is
+        // passed so the runtime can tell a subclass instance from an instance of Animal itself.
+        Assert.Contains("SwiftMarshal.TrackManagedSubclassPeer(this, typeof(Animal), _handle);", csOutput);
+        Assert.True(
+            csOutput.IndexOf("_handle = new SwiftClassHandle<Animal>", StringComparison.Ordinal)
+                < csOutput.IndexOf("TrackManagedSubclassPeer(", StringComparison.Ordinal),
+            "the peer must be recorded after the handle adopts the instance");
         Assert.DoesNotContain("SwiftIndirectResult", csOutput);
         Assert.Contains("var result =", csOutput);
 

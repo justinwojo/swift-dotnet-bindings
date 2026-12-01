@@ -751,10 +751,11 @@ public class ClassObjCRootedTests
     }
 
     [Fact]
-    public void NonObjCRooted_NewFromPayload_ConstructsDirectly()
+    public void NonObjCRooted_NewFromPayload_UsesTheSwiftClassPathNotTheNSObjectPeerMap()
     {
-        // Gating proof: a pure-Swift class has no NSObject peer map, so it keeps constructing
-        // unconditionally and keeps its dispose-scope registration.
+        // Gating proof: a pure-Swift class has no NSObject peer map. Its NewFromPayload goes through
+        // the pure-Swift resolver (managed-subclass peer, then most-derived wrapper) and its
+        // declared-type fallback keeps the dispose-scope registration.
         var cls = CreateClassDecl("PurePayload", "TestModule");
         cls.IsObjCRooted = false;
 
@@ -762,7 +763,8 @@ public class ClassObjCRootedTests
 
         var body = GetClassBody(output, "PurePayload");
         Assert.DoesNotContain("ObjCPeerFromPayload", body);
-        Assert.Contains("new SwiftHandle(handle)", body);
+        Assert.Contains("SwiftClassFromPayload<PurePayload>(handle,", body);
+        Assert.Contains("new SwiftHandle(h)", body);
         Assert.Contains("SwiftDisposeScope.TryRegister", body);
     }
 

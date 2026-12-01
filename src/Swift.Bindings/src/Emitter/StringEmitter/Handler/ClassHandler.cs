@@ -559,6 +559,17 @@ namespace BindingsGeneration
         // ComputePropertyRenames is now centralized in NameProvider.
 
         /// <summary>
+        /// The statement a pure-Swift class wrapper's public constructor runs right after its handle
+        /// adopts the Swift initializer's result: it records the object under construction as the
+        /// managed peer of that Swift instance when the object is a C# subclass of
+        /// <paramref name="declaringTypeName"/>, so Swift handing the instance back returns the
+        /// caller's own object. A no-op at runtime for an instance of the generated type itself.
+        /// </summary>
+        /// <param name="declaringTypeName">The wrapper whose constructor this is, with its generic parameters.</param>
+        internal static string ManagedSubclassPeerStatement(string declaringTypeName) =>
+            $"global::Swift.Runtime.InteropServices.SwiftMarshal.TrackManagedSubclassPeer(this, typeof({declaringTypeName}), _handle);";
+
+        /// <summary>
         /// Returns true if the class has a superclass whose binding will actually be reachable
         /// from the emitted C# — either a same-module ClassDecl that survives generic-constraint
         /// validation, or a cross-module Swift parent registered in the global type database.
@@ -963,13 +974,23 @@ namespace BindingsGeneration
                 // conversion causes CS0121 ambiguity when the class also has a public single-arg
                 // constructor whose parameter type accepts an implicit IntPtr conversion
                 // (e.g. SwiftOptional<IntPtr> for non-bridged optional parameters).
+                //
+                // The runtime picks the wrapper the instance arrives as: the caller's own object when
+                // it was built from a C# subclass of this wrapper, else the instance's most-derived
+                // bound class when that is a subclass of this one (a Base-typed return holding a
+                // Derived), else this type. Only the declared-type branch below joins a dispose scope;
+                // the derived branch runs that type's own NewFromPayload, and a caller's object is
+                // never the scope's to dispose.
                 var text = $$"""
                 [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
                 static ISwiftObject ISwiftObject.NewFromPayload(IntPtr handle)
                 {
-                    var obj = new {{_typeNameWithGenerics}}(new SwiftHandle(handle));
-                    Swift.Runtime.SwiftDisposeScope.TryRegister(obj);
-                    return obj;
+                    return global::Swift.Runtime.InteropServices.SwiftMarshal.SwiftClassFromPayload<{{_typeNameWithGenerics}}>(handle, static h =>
+                    {
+                        var obj = new {{_typeNameWithGenerics}}(new SwiftHandle(h));
+                        Swift.Runtime.SwiftDisposeScope.TryRegister(obj);
+                        return obj;
+                    });
                 }
                 """;
                 _writer.WriteLines(text);
@@ -1075,6 +1096,7 @@ namespace BindingsGeneration
 
             var typeAvailability = AvailabilityHelpers.MergeAvailabilityFromAncestors(null, _classDecl);
             _emissionCtx.RecordSwiftObjectType(_typeNameWithGenerics, typeAvailability);
+            _emissionCtx.RecordSwiftClassType(_typeNameWithGenerics);
             _emissionCtx.RecordPayloadSemantics(_typeNameWithGenerics, semantics);
             foreach (var (protocolName, conformanceFloor) in ProtocolConformanceHelper.GetConformanceRegistrations(
                 _classDecl.Conformances, _moduleDecl.Name, _typeNameWithGenerics, _typeDatabase, _moduleDecl.InferredConformanceFloors))

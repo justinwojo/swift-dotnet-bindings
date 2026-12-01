@@ -481,6 +481,7 @@ public static class ConstrainedExistentialBridge
         // No buffer allocation needed — SwiftClassHandle IS the Swift object pointer.
         var handleType = ClassISwiftObjectMethodWriter.GetRootBaseTypeNameWithGenerics(classDecl, env.TypeDatabase);
         csWriter.WriteLine($"_handle = new SwiftClassHandle<{handleType}>({resultPtrName});");
+        csWriter.WriteLine(ClassHandler.ManagedSubclassPeerStatement(typeNameWithGenerics));
         csWriter.WriteLine("Swift.Runtime.SwiftDisposeScope.TryRegister(this);");
 
         csWriter.Indent--;

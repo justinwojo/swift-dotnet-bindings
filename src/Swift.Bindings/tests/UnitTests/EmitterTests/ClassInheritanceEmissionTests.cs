@@ -183,7 +183,7 @@ public class ClassInheritanceEmissionTests
         Assert.Contains("static TypeMetadata ISwiftObject.GetTypeMetadata()", derivedBody);
         Assert.Contains($"EntryPoint = \"{derived.MangledName}Ma\"", derivedBody);
         Assert.Contains("ISwiftObject.NewFromPayload", derivedBody);
-        Assert.Contains("var obj = new Dog(new SwiftHandle(handle))", derivedBody);
+        Assert.Contains("var obj = new Dog(new SwiftHandle(h))", derivedBody);
         Assert.Contains("Swift.Runtime.SwiftDisposeScope.TryRegister(obj)", derivedBody);
         Assert.Contains("return obj", derivedBody);
     }
@@ -215,6 +215,25 @@ public class ClassInheritanceEmissionTests
     #endregion
 
     #region ISwiftObject Tests
+
+    [Fact]
+    public void NewFromPayload_LetsTheRuntimePickTheMostDerivedWrapperOrManagedPeer()
+    {
+        // A Base-typed return whose instance is a Derived must arrive as the Derived wrapper, and a
+        // C# subclass instance must come back as itself. Both decisions belong to the runtime, which
+        // knows the instance's class and the live managed peers; NewFromPayload hands it the pointer
+        // and a declared-type constructor for the fallback, at every level of the hierarchy.
+        var output = EmitClassHierarchy(CreateClassDecl("Animal"), CreateClassDecl("Dog"));
+
+        foreach (var name in new[] { "Animal", "Dog" })
+        {
+            var body = GetClassBody(output, name);
+            Assert.Contains($"SwiftMarshal.SwiftClassFromPayload<{name}>(handle, static h =>", body);
+            Assert.Contains($"var obj = new {name}(new SwiftHandle(h))", body);
+            // The bare declared-type construction is gone: it would bypass both lookups.
+            Assert.DoesNotContain($"new {name}(new SwiftHandle(handle))", body);
+        }
+    }
 
     [Fact]
     public void Class_DeclaresAdoptPayloadConstructionSemantics()

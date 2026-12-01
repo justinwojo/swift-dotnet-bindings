@@ -42,6 +42,9 @@ internal static class NewFromPayloadDispatcher
             return factory(handle);
         return null;
     }
+
+    /// <summary>Whether a factory is registered for <paramref name="type"/>.</summary>
+    internal static bool Contains(Type type) => _factories.ContainsKey(type);
 }
 
 /// <summary>
@@ -1326,7 +1329,90 @@ public static class SwiftMarshal
             return existingPeer;
         }
 #endif
+        // No peer yet: build the instance's most-derived bound wrapper when its class is a
+        // registered subclass of T (an NSObject-rooted Base-typed return holding a Derived).
+        if (SwiftClassRegistry.TryCreateMoreDerived<T>(handle, out var derived))
+            return derived!;
         return constructPeer(handle);
+    }
+
+    /// <summary>
+    /// The <c>NewFromPayload</c> body for a generated pure-Swift class wrapper. Resolves the wrapper a
+    /// Swift instance pointer should arrive as, in order:
+    /// <list type="number">
+    /// <item>the caller's own managed object, when the instance was created from a C# subclass of a
+    /// generated wrapper that is still alive and undisposed (see <see cref="TrackManagedSubclassPeer"/>);</item>
+    /// <item>the most-derived registered wrapper of the instance's class that is a strict subtype of
+    /// <typeparamref name="T"/> (see <see cref="RegisterSwiftClass"/>), so a <c>Base</c>-typed
+    /// return holding a <c>Derived</c> arrives as the <c>Derived</c> wrapper;</item>
+    /// <item><paramref name="constructDeclared"/>, the declared type, otherwise.</item>
+    /// </list>
+    /// <para>
+    /// <b>Ownership.</b> As with <see cref="ObjCPeerFromPayload{T}"/>, <paramref name="handle"/> carries
+    /// a <c>+1</c>. A constructed wrapper (declared or derived) adopts it; the existing-peer branch
+    /// has no new owner for it, so it is released here.
+    /// </para>
+    /// </summary>
+    /// <typeparam name="T">The generated wrapper type whose <c>NewFromPayload</c> is running.</typeparam>
+    /// <param name="handle">The Swift instance pointer, carrying the <c>+1</c> described above.</param>
+    /// <param name="constructDeclared">Builds a <typeparamref name="T"/> wrapper that adopts the <c>+1</c>.</param>
+    /// <returns>The managed peer, a more-derived wrapper, or a new <typeparamref name="T"/>.</returns>
+    public static T SwiftClassFromPayload<T>(IntPtr handle, Func<IntPtr, T> constructDeclared) where T : class
+    {
+        if (handle != IntPtr.Zero)
+        {
+            if (SwiftManagedPeerTable.TryGet(handle, out var peer) && peer is T existingPeer)
+            {
+                Arc.UnknownObjectRelease(handle);
+                return existingPeer;
+            }
+            if (SwiftClassRegistry.TryCreateMoreDerived<T>(handle, out var derived))
+                return derived!;
+        }
+        return constructDeclared(handle);
+    }
+
+    /// <summary>
+    /// Registers a generated non-generic class wrapper as the binding of its Swift class, so a
+    /// class-typed return or callback argument whose instance is of that class (or of an unbound
+    /// subclass of it) arrives as this wrapper rather than as the declared base. Called by generated
+    /// <c>[ModuleInitializer]</c> code after <see cref="RegisterSwiftObjectFactory{T}"/> and the type's
+    /// metadata warm-up for the same type; resolves the class from the metadata those cached, so it
+    /// calls no metadata accessor and does no static-virtual dispatch. A type with no cached metadata
+    /// or no registered factory is left unregistered and keeps the declared-type behaviour.
+    /// </summary>
+    /// <param name="type">The generated class wrapper type.</param>
+    /// <returns>True when the class was registered.</returns>
+    public static bool RegisterSwiftClass(Type type)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        if (!NewFromPayloadDispatcher.Contains(type))
+            return false;
+
+        if (!TypeMetadata.Cache.TryGet(type, out var cached))
+            return false;
+        return SwiftClassRegistry.Register(type, cached.Value);
+    }
+
+    /// <summary>
+    /// Records <paramref name="peer"/> as the managed object of the Swift instance
+    /// <paramref name="handle"/> owns when the object is a C# subclass of the generated wrapper
+    /// <paramref name="declaringType"/> (its runtime type differs from it). Swift handing that
+    /// instance back then yields this same object rather than a fresh wrapper, for as long as the
+    /// object is alive and <paramref name="handle"/> is open. Called by generated public constructors
+    /// right after the wrapper adopts the Swift initializer's result; a no-op for an instance of the
+    /// generated type itself. The record is weak and never extends the object's life.
+    /// </summary>
+    /// <param name="peer">The object under construction.</param>
+    /// <param name="declaringType">The generated wrapper whose constructor is running.</param>
+    /// <param name="handle">The handle that now owns the Swift instance.</param>
+    public static void TrackManagedSubclassPeer(object peer, Type declaringType, SafeHandle handle)
+    {
+        ArgumentNullException.ThrowIfNull(peer);
+        ArgumentNullException.ThrowIfNull(handle);
+        if (peer.GetType() == declaringType)
+            return;
+        SwiftManagedPeerTable.Track(peer, handle);
     }
 
     /// <summary>

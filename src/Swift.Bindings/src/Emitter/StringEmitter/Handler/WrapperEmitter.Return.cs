@@ -146,6 +146,7 @@ namespace BindingsGeneration
                 var handleTypeName = GetResolvedTypeName();
                 if (classDecl.IsGeneric)
                     handleTypeName += GenericTypeEmitter.GetGenericParameterList(classDecl);
+                var declaringTypeName = handleTypeName;
 
                 // For effectively derived classes, _handle is declared as SwiftClassHandle<RootBase>.
                 // Use the same predicate as ClassHandler to avoid referencing a skipped base type.
@@ -154,6 +155,7 @@ namespace BindingsGeneration
                     handleTypeName = ClassISwiftObjectMethodWriter.GetRootBaseTypeNameWithGenerics(classDecl, _env.TypeDatabase);
                 }
                 csWriter.WriteLine($"_handle = new SwiftClassHandle<{handleTypeName}>({ReturnLocalName});");
+                csWriter.WriteLine(ClassHandler.ManagedSubclassPeerStatement(declaringTypeName));
                 return;
             }
 

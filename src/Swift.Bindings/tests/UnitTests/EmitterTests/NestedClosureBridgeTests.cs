@@ -329,6 +329,7 @@ public class NestedClosureBridgeTests
         // C#: a real constructor, not a named method returning a marshalled wrapper object.
         Assert.Contains("public unsafe DataRequest(", cs);
         Assert.Contains("_handle = new SwiftClassHandle<DataRequest>(__result);", cs);
+        Assert.Contains("SwiftMarshal.TrackManagedSubclassPeer(this, typeof(DataRequest), _handle);", cs);
         Assert.Contains("Swift.Runtime.SwiftDisposeScope.TryRegister(this);", cs);
         // Marshalling the returned pointer would build a SECOND wrapper object around the
         // instance this constructor is supposed to BE. (MarshalFromSwift still appears for the
@@ -1230,6 +1231,46 @@ public class NestedClosureBridgeTests
         Assert.Contains("Unmanaged.passUnretained", swift);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TryEmit_SwiftClassOuterArg_TakesItsOwnReferenceToTheBorrowedInstance(bool optional)
+    {
+        // The adapter hands the instance over unretained (+0). The wrapper the callback receives
+        // releases a reference when disposed or finalized, and a returned managed peer releases the
+        // reference it was handed, so the reader must take one first.
+        TypeSpec outerArg = new NamedTypeSpec("TestModule.DataRequest");
+        if (optional)
+            outerArg = new NamedTypeSpec("Swift.Optional", outerArg);
+        var (method, typeDatabase) = CreateMethodWithNestedClosureAndOuterArg(outerArg);
+        var env = new MethodEnvironment(method, typeDatabase);
+        var csOutput = new StringWriter();
+        var swiftOutput = new StringWriter();
+
+        Assert.True(NestedClosureBridge.TryEmit(new CSharpWriter(csOutput), new SwiftWriter(swiftOutput), env, env.ParentDecl as TypeDecl));
+
+        var cs = csOutput.ToString();
+        Assert.Contains("Unmanaged.passUnretained", swiftOutput.ToString());
+        Assert.Contains("SwiftMarshal.MarshalBorrowedClassFromSwift<TestModule.DataRequest>(", cs);
+        Assert.DoesNotContain("SwiftMarshal.MarshalFromSwift<TestModule.DataRequest>(", cs);
+    }
+
+    [Fact]
+    public void TryEmit_ObjCOuterArg_BridgesTheInstancePointerAsAnObjCPeer()
+    {
+        // An Objective-C peer has no Swift metadata; reading it through MarshalFromSwift would treat
+        // the instance pointer as the address of a slot holding it.
+        var (method, typeDatabase) = CreateMethodWithNestedClosureAndObjCOuterArg();
+        var env = new MethodEnvironment(method, typeDatabase);
+        var csOutput = new StringWriter();
+
+        NestedClosureBridge.TryEmit(new CSharpWriter(csOutput), new SwiftWriter(new StringWriter()), env, env.ParentDecl as TypeDecl);
+
+        var cs = csOutput.ToString();
+        Assert.Contains("ObjCRuntime.Runtime.GetNSObject<Foundation.NSObject>(", cs);
+        Assert.DoesNotContain("MarshalFromSwift<Foundation.NSObject>", cs);
+    }
+
     // ─── Throw-window + _SBClosureCtx Owner Token ───
 
     [Fact]
@@ -1448,6 +1489,9 @@ public class NestedClosureBridgeTests
     /// Creates a method with nested closure where the outer closure has an ObjC-bridged arg.
     /// </summary>
     private static (MethodDecl method, TypeDatabase typeDatabase) CreateMethodWithNestedClosureAndObjCOuterArg()
+        => CreateMethodWithNestedClosureAndOuterArg(new NamedTypeSpec("Foundation.NSObject"));
+
+    private static (MethodDecl method, TypeDatabase typeDatabase) CreateMethodWithNestedClosureAndOuterArg(TypeSpec outerArg)
     {
         var typeDatabase = CreateTypeDatabaseWithEnumTypes();
         var moduleDecl = CreateModuleDecl("TestModule");
@@ -1458,10 +1502,10 @@ public class NestedClosureBridgeTests
             new TupleTypeSpec(new[] { new NamedTypeSpec("Swift.Int") }),
             TupleTypeSpec.Empty);
 
-        // Outer closure: (NSObject, innerClosure) -> Void
+        // Outer closure: (outerArg, innerClosure) -> Void
         var outerClosureType = new ClosureTypeSpec(
             new TupleTypeSpec(new TypeSpec[] {
-                new NamedTypeSpec("Foundation.NSObject"),
+                outerArg,
                 innerClosure
             }),
             TupleTypeSpec.Empty);

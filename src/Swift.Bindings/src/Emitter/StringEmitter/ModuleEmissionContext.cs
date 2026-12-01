@@ -1325,6 +1325,28 @@ public sealed class ModuleEmissionContext
         RecordTypeAvailability(qualifiedName, effectiveAvailability);
     }
 
+    private readonly HashSet<string> _emittedSwiftClassTypes = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Whether <paramref name="qualifiedTypeName"/> (as it appears in <see cref="EmittedSwiftObjectTypes"/>)
+    /// is a non-generic class wrapper. The module initializer registers each such type with the
+    /// runtime's class-to-wrapper map (<c>SwiftMarshal.RegisterSwiftClass</c>), so a class-typed
+    /// return or callback argument arrives as the instance's most-derived bound wrapper.
+    /// </summary>
+    public bool IsEmittedSwiftClassType(string qualifiedTypeName) => _emittedSwiftClassTypes.Contains(qualifiedTypeName);
+
+    /// <summary>
+    /// Records a non-generic class wrapper for module-initializer class registration. Called beside
+    /// <see cref="RecordSwiftObjectType"/> for the same type and skipped under an open generic outer
+    /// for the same reason.
+    /// </summary>
+    public void RecordSwiftClassType(string csharpTypeName)
+    {
+        if (HasOpenGenericAncestor())
+            return;
+        _emittedSwiftClassTypes.Add(GetQualifiedTypeName(csharpTypeName));
+    }
+
     /// <summary>
     /// Records a non-generic ISwiftObject type's declared payload-construction semantics so the module
     /// initializer can call <c>SwiftMarshal.RegisterPayloadSemantics(typeof(T), ...)</c>.

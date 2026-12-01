@@ -1841,6 +1841,40 @@ public class ModuleHandlerTests
         // No availability floor → no guard wrapping the registration.
         Assert.DoesNotContain("IsOSPlatformVersionAtLeast", line);
         Assert.DoesNotContain("if (", line);
+        // Not a class: nothing maps a Swift class to it.
+        Assert.DoesNotContain("RegisterSwiftClass", csOutput);
+    }
+
+    [Fact]
+    public void Emit_ClassType_MapsItsSwiftClassAfterFactoryAndMetadataInTheSameGuardedTry()
+    {
+        // A class wrapper also registers as the binding of its Swift class, so a Base-typed return
+        // holding an instance of it arrives as this wrapper. The mapping reads the metadata the same
+        // line just cached and needs the factory just registered, so it must come after both, inside
+        // the same try (a failed warmup leaves the class unmapped) and the same availability guard.
+        var (csOutput, _) = EmitModuleWithDependencies(
+            "TestModule",
+            new List<string>(),
+            preEmitHook: ctx =>
+            {
+                ctx.RecordSwiftObjectType(
+                    "TestModule.FutureWidget",
+                    new List<AvailabilityAnnotation>
+                    {
+                        new("iOS", "99.0", null, null, false, false, null, null)
+                    });
+                ctx.RecordSwiftClassType("TestModule.FutureWidget");
+            });
+
+        var line = LineContaining(csOutput, "RegisterSwiftClass(typeof(TestModule.FutureWidget))");
+        Assert.NotNull(line);
+        Assert.Contains("!global::System.OperatingSystem.IsOSPlatformVersionAtLeast(\"ios\", 99, 0)", line);
+        var factory = line.IndexOf("RegisterSwiftObjectFactory<TestModule.FutureWidget>()", StringComparison.Ordinal);
+        var metadata = line.IndexOf("SwiftObjectHelper<TestModule.FutureWidget>.GetTypeMetadata()", StringComparison.Ordinal);
+        var mapping = line.IndexOf("RegisterSwiftClass(typeof(TestModule.FutureWidget))", StringComparison.Ordinal);
+        Assert.True(factory >= 0 && metadata > factory && mapping > metadata,
+            "the class mapping must follow the factory and metadata registrations it reads");
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(line, @"try \{").Cast<object>());
     }
 
     [Fact]
