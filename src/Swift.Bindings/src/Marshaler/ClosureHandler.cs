@@ -1343,8 +1343,11 @@ public partial class ClosureHandler
     ///     0–<see cref="MaxAsyncThrowingClosureArity"/> arity supported since it
     ///     unblocks <c>PaymentSdkConfirmationToken</c>-shaped handlers).
     ///   - arity is 0–<see cref="MaxAsyncThrowingClosureArity"/>,
-    ///   - each argument is a baseline-bridgeable type (primitive, Swift.String,
-    ///     or a Swift class).
+    ///   - each argument is a baseline-bridgeable type (primitive, Swift.Bool,
+    ///     Swift.String, a Swift class, or an Objective-C class).
+    /// A struct or Optional return is outside the baseline: the runtime completes the
+    /// Swift continuation through the C# type's Swift metadata, which a projected
+    /// frozen struct does not provide, and has no Optional carrier.
     /// Any wider shape falls through to the existing "unsupported async closure"
     /// skip path.
     /// </summary>
@@ -1445,24 +1448,37 @@ public partial class ClosureHandler
         Primitive,
         SwiftString,
         SwiftClass,
+        /// <summary><c>Swift.Bool</c>: one byte on the C ABI, <c>bool</c> on the public delegate.</summary>
+        Bool,
+        /// <summary>An Objective-C class, imported or Swift-declared on <c>NSObject</c>: an object pointer
+        /// read back through the callback-argument reader the synchronous closures use.</summary>
+        ObjCClass,
     }
 
     /// <summary>
     /// Returns the <see cref="AsyncThrowingArgCategory"/> for a closure argument. Any
-    /// shape outside the three supported categories reports <see cref="AsyncThrowingArgCategory.Unsupported"/>,
+    /// shape outside the supported categories reports <see cref="AsyncThrowingArgCategory.Unsupported"/>,
     /// which forces the closure back onto the generic "unsupported async closure" path.
     /// </summary>
     public AsyncThrowingArgCategory GetAsyncThrowingArgCategory(TypeSpec argSpec)
     {
         if (argSpec is not NamedTypeSpec named || named.ContainsGenericParameters)
             return AsyncThrowingArgCategory.Unsupported;
-        // Use the blittable-primitive subset (Bool excluded) — the C# Start thunk is
-        // [UnmanagedCallersOnly], which forbids non-blittable C# types on the ABI.
-        // Bool support is a follow-up; the existing closure skip path handles it.
+        // The blittable-primitive subset (Bool excluded) passes through as itself. Bool has its own
+        // category: the C# Start thunk is [UnmanagedCallersOnly], which forbids the non-blittable C#
+        // `bool` on its signature, so it travels as one byte and is widened to `bool` in the thunk.
         if (CdeclParamMapper.IsBlittablePrimitiveSwiftType(named.Name))
             return AsyncThrowingArgCategory.Primitive;
+        if (named.Name == "Swift.Bool")
+            return AsyncThrowingArgCategory.Bool;
         if (named.Name == "Swift.String")
             return AsyncThrowingArgCategory.SwiftString;
+        // Objective-C classes (an imported class, or a Swift class rooted in NSObject — both
+        // IsObjCBridgedClass) are object pointers like a Swift class, but their managed wrapper is
+        // built by the Objective-C reader, not SwiftMarshal.MarshalFromSwift, so they are a
+        // category of their own.
+        if (IsObjCBridgedClass(named))
+            return AsyncThrowingArgCategory.ObjCClass;
         // IsClassType already excludes ObjCBridged/ObjCRooted — the Start thunk
         // reads SwiftClass args with Arc.Retain + SwiftMarshal.MarshalFromSwift<T>,
         // which is wrong for ObjC projections (Handle/GetNSObject / ObjCRootedClassProjection).
@@ -1508,10 +1524,33 @@ public partial class ClosureHandler
         return category switch
         {
             AsyncThrowingArgCategory.Primitive => GetPrimitiveCSharpAbiType((NamedTypeSpec)argSpec),
+            AsyncThrowingArgCategory.Bool => "byte",
             AsyncThrowingArgCategory.SwiftString => "IntPtr",
             AsyncThrowingArgCategory.SwiftClass => "IntPtr",
+            AsyncThrowingArgCategory.ObjCClass => "IntPtr",
             _ => throw new InvalidOperationException(
                 $"Cannot emit async-throwing closure Start thunk: arg '{argSpec}' is not a supported category.")
+        };
+    }
+
+    /// <summary>
+    /// The Swift type of an async-closure argument in the <c>@convention(c)</c> startFunc signature —
+    /// the Swift half of <see cref="GetAsyncThrowingArgCSharpAbiType"/>. Every emitter that spells the
+    /// startFunc (the async method wrapper, the constructor wrapper, the adapter) reads it here, so a
+    /// category cannot be spelled one way in a parameter list and another in the adapter's cast.
+    /// </summary>
+    public string GetAsyncThrowingArgSwiftAbiType(TypeSpec argSpec)
+    {
+        var category = GetAsyncThrowingArgCategory(argSpec);
+        return category switch
+        {
+            AsyncThrowingArgCategory.Primitive => SwiftTypeNameHelper.GetSwiftTypeName(argSpec),
+            AsyncThrowingArgCategory.Bool => "Swift.Bool",
+            AsyncThrowingArgCategory.SwiftString => "Swift.UnsafeMutableRawPointer",
+            AsyncThrowingArgCategory.SwiftClass => "Swift.UnsafeMutableRawPointer",
+            AsyncThrowingArgCategory.ObjCClass => "Swift.UnsafeMutableRawPointer",
+            _ => throw new InvalidOperationException(
+                $"Unsupported async closure arg category {category} for '{argSpec}'")
         };
     }
 
@@ -1527,8 +1566,10 @@ public partial class ClosureHandler
         return category switch
         {
             AsyncThrowingArgCategory.Primitive => GetPrimitiveCSharpAbiType((NamedTypeSpec)argSpec),
+            AsyncThrowingArgCategory.Bool => "bool",
             AsyncThrowingArgCategory.SwiftString => "string",
             AsyncThrowingArgCategory.SwiftClass => TranslateTypeSpecToCSharp(argSpec),
+            AsyncThrowingArgCategory.ObjCClass => TranslateTypeSpecToCSharp(argSpec),
             _ => throw new InvalidOperationException(
                 $"Cannot project async-throwing closure arg '{argSpec}' to a public C# type.")
         };
@@ -1549,6 +1590,13 @@ public partial class ClosureHandler
         {
             AsyncThrowingArgCategory.Primitive =>
                 $"var {managedVar} = {rawVar};",
+            AsyncThrowingArgCategory.Bool =>
+                $"var {managedVar} = {rawVar} != 0;",
+            // Swift keeps the argument alive until the adapter's continuation resumes, which is
+            // the closure's whole run; the reader takes the reference the synchronous closure
+            // callbacks take for the same Objective-C argument.
+            AsyncThrowingArgCategory.ObjCClass =>
+                $"var {managedVar} = {BorrowedCallbackArgMarshal(argSpec, TranslateTypeSpecToCSharp(argSpec), rawVar, nonNullObjCBridge: true)};",
             AsyncThrowingArgCategory.SwiftString =>
                 $"var {managedVar} = SwiftMarshal.MarshalCallbackArg<Swift.SwiftString>({rawVar}).ToString();",
             AsyncThrowingArgCategory.SwiftClass =>

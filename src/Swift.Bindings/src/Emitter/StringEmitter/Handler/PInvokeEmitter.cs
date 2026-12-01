@@ -541,18 +541,16 @@ namespace BindingsGeneration
                     {
                         // Baseline async closures (throwing and non-throwing) use the
                         // start-thunk bridge: the P/Invoke passes (context, startFunc)
-                        // and the Swift wrapper renders a matching adapter inside Task {}.
-                        // The non-throwing path keeps the uniform startFunc ABI (trailing
-                        // errorFP slot stays — the non-throwing adapter passes a sentinel
-                        // pointer for it). The outer method still must be async +
-                        // @_cdecl-wrapped; Throws is only required for the throwing baseline.
+                        // and the Swift wrapper renders a matching adapter — inside Task {}
+                        // for an async method wrapper, before the init call for a constructor
+                        // wrapper. The non-throwing path keeps the uniform startFunc ABI
+                        // (trailing errorFP slot stays — the non-throwing adapter passes a
+                        // sentinel pointer for it). Whether this member's route carries the
+                        // pair is WrapperValidation.IsAsyncClosureBridged, the same predicate
+                        // the Swift side and the handler-layer skip read.
                         if (_env.ClosureHandler.IsAsyncThrowingClosure(closureTypeSpec))
                         {
-                            bool asyncBridgeEligible =
-                                _env.MethodDecl.UsesCdeclMethodWrapper &&
-                                _env.MethodDecl.IsAsync &&
-                                _env.MethodDecl.Throws &&
-                                _env.ClosureHandler.IsBaselineAsyncThrowingClosure(closureTypeSpec);
+                            bool asyncBridgeEligible = WrapperValidation.IsAsyncClosureBridged(_env, argument);
                             if (asyncBridgeEligible)
                             {
                                 var callbackName = ClosureHandler.GetCallbackFunctionName(
@@ -576,9 +574,7 @@ namespace BindingsGeneration
                         else if (_env.ClosureHandler.IsAsyncClosure(closureTypeSpec)
                                  && _env.ClosureHandler.IsBaselineAsyncNonThrowingClosure(closureTypeSpec))
                         {
-                            bool asyncBridgeEligible =
-                                _env.MethodDecl.UsesCdeclMethodWrapper &&
-                                _env.MethodDecl.IsAsync;
+                            bool asyncBridgeEligible = WrapperValidation.IsAsyncClosureBridged(_env, argument);
                             if (asyncBridgeEligible)
                             {
                                 var callbackName = ClosureHandler.GetCallbackFunctionName(

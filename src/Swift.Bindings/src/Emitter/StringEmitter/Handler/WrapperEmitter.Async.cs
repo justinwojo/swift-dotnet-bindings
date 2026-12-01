@@ -1021,26 +1021,8 @@ namespace BindingsGeneration
                         cdeclReconstructionLines.Add(ClosureEmitter.BuildAsyncClosureHandoffInit(p.Name));
                         // Per-arity @convention(c) startFunc: args widen the middle of the signature
                         // (ctx, box, A0_abi, A1_abi, …, successFP, errorFP).
-                        var bpClosureSpec = (ClosureTypeSpec)p.SwiftTypeSpec;
-                        var sigParts = new List<string> { "Swift.UnsafeMutableRawPointer", "Swift.UnsafeMutableRawPointer" };
-                        foreach (var arg in bpClosureSpec.EachArgument())
-                        {
-                            var cat = _env.ClosureHandler.GetAsyncThrowingArgCategory(arg);
-                            sigParts.Add(cat switch
-                            {
-                                ClosureHandler.AsyncThrowingArgCategory.Primitive => SwiftTypeNameHelper.GetSwiftTypeName(arg),
-                                ClosureHandler.AsyncThrowingArgCategory.SwiftString => "Swift.UnsafeMutableRawPointer",
-                                ClosureHandler.AsyncThrowingArgCategory.SwiftClass => "Swift.UnsafeMutableRawPointer",
-                                _ => throw new InvalidOperationException(
-                                    $"Unsupported async-throwing closure arg category {cat} for '{arg}'")
-                            });
-                        }
-                        sigParts.Add("Swift.UnsafeMutableRawPointer");
-                        sigParts.Add("Swift.UnsafeMutableRawPointer");
-                        var sig = string.Join(", ", sigParts);
-                        return $"_ {p.Name}ContextPtr: Swift.UnsafeMutableRawPointer, "
-                             + $"_ {p.Name}StartFunc: @convention(c) "
-                             + $"({sig}) -> Swift.Void";
+                        return ClosureEmitter.BuildAsyncClosureBridgeParameters(
+                            p.Name, (ClosureTypeSpec)p.SwiftTypeSpec, _env.ClosureHandler);
                     }
                     // Non-async closure param on a @_cdecl async wrapper — bare @escaping or
                     // Optional<Closure>. Widen to the same (funcPtr, context) pointer pair the
@@ -1386,31 +1368,9 @@ namespace BindingsGeneration
                     ClosureEmitter.EmitAsyncClosureBoxIfNeeded(
                         swiftWriter, moduleName, swiftReturnType, _emissionContext,
                         isThrowing: isClosureThrowing);
-                    // Per-arity arg info: ParamName (a0, a1, …), Swift-side signature type
-                    // (Int32 / String / MyClass), @convention(c) ABI type
-                    // (UnsafeMutableRawPointer for reference + string, else primitive), and
-                    // the category that drives the adapter's marshal expression.
-                    var closureArgs = closureSpec.EachArgument().ToList();
-                    var adapterArgs = new List<ClosureEmitter.AsyncClosureArgInfo>(closureArgs.Count);
-                    for (int i = 0; i < closureArgs.Count; i++)
-                    {
-                        var arg = closureArgs[i];
-                        var category = _env.ClosureHandler.GetAsyncThrowingArgCategory(arg);
-                        var swiftSignatureType = SwiftTypeNameHelper.GetSwiftTypeName(arg);
-                        var abiType = category switch
-                        {
-                            ClosureHandler.AsyncThrowingArgCategory.Primitive => swiftSignatureType,
-                            ClosureHandler.AsyncThrowingArgCategory.SwiftString => "Swift.UnsafeMutableRawPointer",
-                            ClosureHandler.AsyncThrowingArgCategory.SwiftClass => "Swift.UnsafeMutableRawPointer",
-                            _ => throw new InvalidOperationException(
-                                $"Unsupported async-throwing closure arg category {category} for '{arg}'")
-                        };
-                        adapterArgs.Add(new ClosureEmitter.AsyncClosureArgInfo(
-                            paramName: $"a{i}",
-                            swiftSignatureType: swiftSignatureType,
-                            abiType: abiType,
-                            category: category));
-                    }
+                    // Per-arity arg info: ParamName (a0, a1, …), Swift-side signature type,
+                    // @convention(c) ABI type and the category that drives the adapter's marshal expression.
+                    var adapterArgs = ClosureEmitter.BuildAsyncClosureArgInfos(closureSpec, _env.ClosureHandler);
                     adapterParts.Add(ClosureEmitter.BuildAsyncClosureAdapter(
                         bp.Name, moduleName, swiftReturnType, adapterArgs, adapterIndent,
                         isThrowing: isClosureThrowing));

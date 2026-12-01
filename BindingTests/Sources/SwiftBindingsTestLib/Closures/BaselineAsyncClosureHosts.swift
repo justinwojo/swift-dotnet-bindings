@@ -1,51 +1,64 @@
 // Copyright (c) 2026 Justin Wojciechowski.
 // Licensed under the MIT License.
 //
-// Coverage matrix for a *baseline-supported* async closure carried by a member
-// that can never reach the async bridge.
+// Coverage matrix for a *baseline-supported* async closure carried by members
+// that do and do not reach the async bridge.
 //
-// The async closure bridge is only wired when the CONTAINING member is promoted
-// to an async `@_cdecl` wrapper: the P/Invoke passes `(context, startFunc)` and
-// the Swift wrapper renders the matching adapter inside a `Task { }`. A baseline
-// closure shape (`() async throws -> String`, `() async -> Int32`) passes the
-// closure-support gate on its own merits, so member validation admits it and the
-// unsupported-closure tombstone — which absorbs only UNsupported shapes — never
-// sees it. If the containing member is synchronous, or otherwise never promoted
-// to the async `@_cdecl` wrapper, the bridge's eligibility conjuncts fail and the
-// parameter degrades to the `Swift.AnyType` placeholder inside a `[LibraryImport]`
-// → SYSLIB1051, while the member body still emits half of the bridge state
-// machine.
+// The bridge is wired when the CONTAINING member's wrapper carries it: an async
+// `@_cdecl` method wrapper builds the adapter inside its `Task { }`, and a
+// `@_cdecl` constructor wrapper builds it before calling the initializer. A
+// baseline closure shape (`() async throws -> String`, `() async -> Int32`)
+// passes the closure-support gate on its own merits, so member validation admits
+// it and the unsupported-closure tombstone — which absorbs only UNsupported
+// shapes — never sees it. On a member no wrapper carries it through (a
+// synchronous method, or an async one never promoted to the async `@_cdecl`
+// wrapper) the parameter would degrade to the `Swift.AnyType` placeholder inside
+// a `[LibraryImport]` → SYSLIB1051, while the member body still emits half of
+// the bridge state machine.
 //
-// The eligibility guard for exactly those conjuncts already exists at the handler
-// layer; these hosts pin that EVERY handler path consults it, so the member is
-// skipped whole (body, P/Invoke, and validator in lockstep) instead of emitting a
-// half-bridged member. Rows: closure {throwing, non-throwing} × containing member
-// {struct init, class init, sync method, async-but-never-cdecl method}, plus
-// positive controls that must keep binding through the real bridge.
+// The eligibility guard for exactly that lives at the handler layer
+// (`WrapperValidation.IsAsyncClosureBridged`); these hosts pin that EVERY handler
+// path consults it, so such a member is skipped whole (body, P/Invoke, and
+// validator in lockstep) instead of half-bridged. Rows: closure {throwing,
+// non-throwing} × containing member {struct init, class init, sync method,
+// async-but-never-cdecl method}. The initializer rows bind through the
+// constructor wrapper and run their stored closure; the rest are skipped, and
+// the positive controls at the end keep binding through the method bridge.
 
 import Foundation
 
 // MARK: - Struct initializers (definite-assignment-bearing parent)
 
-/// Frozen-shaped struct whose init takes the throwing baseline closure. A struct
-/// init is never promoted to the async `@_cdecl` method wrapper, so the bridge
-/// can never materialise here.
+/// Struct init taking the throwing baseline closure. The constructor wrapper
+/// carries it, so the init binds and the stored closure runs later.
 public struct BaselineAsyncThrowingClosureStructInit {
     public let tag: Int32
+    private let provider: () async throws -> String
 
     public init(tag: Int32, provider: @escaping () async throws -> String) {
         self.tag = tag
-        _ = provider
+        self.provider = provider
+    }
+
+    /// Runs the closure the initializer stored, after its wrapper has returned.
+    public func run() async throws -> String {
+        return try await provider()
     }
 }
 
 /// Same parent kind, non-throwing baseline closure — the twin bridge arm.
 public struct BaselineAsyncNonThrowingClosureStructInit {
     public let tag: Int32
+    private let provider: () async -> Int32
 
     public init(tag: Int32, provider: @escaping () async -> Int32) {
         self.tag = tag
-        _ = provider
+        self.provider = provider
+    }
+
+    /// Runs the closure the initializer stored, after its wrapper has returned.
+    public func run() async -> Int32 {
+        return await provider()
     }
 }
 
@@ -53,23 +66,35 @@ public struct BaselineAsyncNonThrowingClosureStructInit {
 
 /// Class init taking the throwing baseline closure. Classes have no
 /// definite-assignment constraint, so this row separates the parent-kind axis
-/// from the bridge-eligibility axis.
+/// from the bridge axis.
 public final class BaselineAsyncThrowingClosureClassInit {
     public let tag: Int32
+    private let provider: () async throws -> String
 
     public init(tag: Int32, provider: @escaping () async throws -> String) {
         self.tag = tag
-        _ = provider
+        self.provider = provider
+    }
+
+    /// Runs the closure the initializer stored, after its wrapper has returned.
+    public func run() async throws -> String {
+        return try await provider()
     }
 }
 
 /// Class init taking the non-throwing baseline closure.
 public final class BaselineAsyncNonThrowingClosureClassInit {
     public let tag: Int32
+    private let provider: () async -> Int32
 
     public init(tag: Int32, provider: @escaping () async -> Int32) {
         self.tag = tag
-        _ = provider
+        self.provider = provider
+    }
+
+    /// Runs the closure the initializer stored, after its wrapper has returned.
+    public func run() async -> Int32 {
+        return await provider()
     }
 }
 

@@ -1224,6 +1224,41 @@
     },
     {
       "module": "SwiftBindingsTestLib",
+      "signature": "AsyncClosureAsyncInitHost.CreateAsync(global::System.Func\u003Cglobal::System.Threading.Tasks.Task\u003Cint\u003E\u003E,global::System.Threading.CancellationToken)",
+      "symbol": "SBW_SwiftBindingsTestLib_AsyncClosureAsyncInitHost_init_F2439DE7"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "AsyncClosureAsyncInitHost.Value",
+      "symbol": "thunk_SwiftBindingsTestLib_8eddcfc3"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "AsyncClosureConstructorHost.AsyncClosureConstructorHost(IEnumerable\u003Cint\u003E,global::System.Func\u003Cint, bool, global::System.Threading.Tasks.Task\u003Cint\u003E\u003E)",
+      "symbol": "SBW_SwiftBindingsTestLib_AsyncClosureConstructorHost_init_E73778A3"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "AsyncClosureConstructorHost.RunAsync(bool,global::System.Threading.CancellationToken)",
+      "symbol": "SBW_SwiftBindingsTestLib_AsyncClosureConstructorHost_run_E6421F30"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "AsyncClosureConstructorValue.AsyncClosureConstructorValue(int,global::System.Func\u003Cint, global::System.Threading.Tasks.Task\u003Cint\u003E\u003E)",
+      "symbol": "SBW_SwiftBindingsTestLib_AsyncClosureConstructorValue_init_55CA2466"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "AsyncClosureConstructorValue.RunNextAsync(global::System.Threading.CancellationToken)",
+      "symbol": "SBW_SwiftBindingsTestLib_AsyncClosureConstructorValue_runNext_0037457E"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "AsyncClosureConstructorValue.Seed",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_AsyncClosureConstructorValue_seed"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
       "signature": "AsyncClosureNestedArg.AsyncClosureNestedArg(string)",
       "symbol": "SBW_SwiftBindingsTestLib_AsyncClosureNestedArg_init_D0AFC875"
     },
@@ -1231,6 +1266,26 @@
       "module": "SwiftBindingsTestLib",
       "signature": "AsyncClosureNestedArg.Label",
       "symbol": "SBW_Get_SwiftBindingsTestLib_AsyncClosureNestedArg_label"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "AsyncClosureObjCArgumentHost.AsyncClosureObjCArgumentHost()",
+      "symbol": "thunk_SwiftBindingsTestLib_65fb85dc"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "AsyncClosureObjCArgumentHost.RenderAsync(string,global::System.Func\u003CSwiftBindingsTestLib.AsyncClosureObjCProbe, global::System.Threading.Tasks.Task\u003Cint\u003E\u003E,global::System.Threading.CancellationToken)",
+      "symbol": "SBW_SwiftBindingsTestLib_AsyncClosureObjCArgumentHost_render_940064F4"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "AsyncClosureObjCProbe.AsyncClosureObjCProbe(string)",
+      "symbol": "SBW_SwiftBindingsTestLib_AsyncClosureObjCProbe_init_20A17A35"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "AsyncClosureObjCProbe.Label",
+      "symbol": "SBW_Get_SwiftBindingsTestLib_AsyncClosureObjCProbe_label"
     },
     {
       "module": "SwiftBindingsTestLib",
@@ -2714,8 +2769,28 @@
     },
     {
       "module": "SwiftBindingsTestLib",
+      "signature": "BaselineAsyncNonThrowingClosureClassInit.BaselineAsyncNonThrowingClosureClassInit(int,global::System.Func\u003Cglobal::System.Threading.Tasks.Task\u003Cint\u003E\u003E)",
+      "symbol": "SBW_SwiftBindingsTestLib_BaselineAsyncNonThrowingClosureClassInit_init_EE20478B"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "BaselineAsyncNonThrowingClosureClassInit.RunAsync(global::System.Threading.CancellationToken)",
+      "symbol": "SBW_SwiftBindingsTestLib_BaselineAsyncNonThrowingClosureClassInit_run_CF9F1365"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
       "signature": "BaselineAsyncNonThrowingClosureClassInit.Tag",
       "symbol": "thunk_SwiftBindingsTestLib_5b3e8a8e"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "BaselineAsyncNonThrowingClosureStructInit.BaselineAsyncNonThrowingClosureStructInit(int,global::System.Func\u003Cglobal::System.Threading.Tasks.Task\u003Cint\u003E\u003E)",
+      "symbol": "SBW_SwiftBindingsTestLib_BaselineAsyncNonThrowingClosureStructInit_init_09068326"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "BaselineAsyncNonThrowingClosureStructInit.RunAsync(global::System.Threading.CancellationToken)",
+      "symbol": "SBW_SwiftBindingsTestLib_BaselineAsyncNonThrowingClosureStructInit_run_9EC190C4"
     },
     {
       "module": "SwiftBindingsTestLib",
@@ -2724,8 +2799,28 @@
     },
     {
       "module": "SwiftBindingsTestLib",
+      "signature": "BaselineAsyncThrowingClosureClassInit.BaselineAsyncThrowingClosureClassInit(int,global::System.Func\u003Cglobal::System.Threading.Tasks.Task\u003Cstring\u003E\u003E)",
+      "symbol": "SBW_SwiftBindingsTestLib_BaselineAsyncThrowingClosureClassInit_init_4E1064C1"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "BaselineAsyncThrowingClosureClassInit.RunAsync(global::System.Threading.CancellationToken)",
+      "symbol": "SBW_SwiftBindingsTestLib_BaselineAsyncThrowingClosureClassInit_run_79784B4F"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
       "signature": "BaselineAsyncThrowingClosureClassInit.Tag",
       "symbol": "thunk_SwiftBindingsTestLib_7284d6a3"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "BaselineAsyncThrowingClosureStructInit.BaselineAsyncThrowingClosureStructInit(int,global::System.Func\u003Cglobal::System.Threading.Tasks.Task\u003Cstring\u003E\u003E)",
+      "symbol": "SBW_SwiftBindingsTestLib_BaselineAsyncThrowingClosureStructInit_init_9AD4EEE8"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "BaselineAsyncThrowingClosureStructInit.RunAsync(global::System.Threading.CancellationToken)",
+      "symbol": "SBW_SwiftBindingsTestLib_BaselineAsyncThrowingClosureStructInit_run_C8B791BA"
     },
     {
       "module": "SwiftBindingsTestLib",

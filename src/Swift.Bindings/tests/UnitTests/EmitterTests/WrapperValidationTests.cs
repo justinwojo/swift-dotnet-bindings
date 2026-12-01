@@ -379,9 +379,8 @@ public class ParentModuleInternalGateTests
     [Fact]
     public void HasUnbridgeableAsyncThrowingClosure_SyncConstructor_ThrowingBaseline_True()
     {
-        // The constructor factory only ever selects SYNC constructors, and the
-        // constructor wrapper is a different emitter from the async method wrapper,
-        // so a constructor can never satisfy the bridge's conjuncts.
+        // A sync constructor carries the closure only through the @_cdecl constructor wrapper;
+        // without it nothing builds the Swift adapter.
         var (module, typeDb) = XcframeworkEnv();
         var parent = PublicClass("Host", module);
         var ctor = MethodWithClosure("init", parent, module, BaselineThrowingClosure());
@@ -389,6 +388,30 @@ public class ParentModuleInternalGateTests
         ctor.MethodType = MethodType.Static;
 
         Assert.True(WrapperValidation.HasUnbridgeableAsyncThrowingClosure(Env(ctor, typeDb)));
+
+        ctor.UsesCdeclConstructorWrapper = true;
+        Assert.False(WrapperValidation.HasUnbridgeableAsyncThrowingClosure(Env(ctor, typeDb)));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AsyncInitializerOnTheAsyncMethodWrapper_BridgesItsAsyncClosure(bool throwing)
+    {
+        // An async initializer is promoted to the async method wrapper, not the constructor
+        // wrapper, and that wrapper builds the adapter inside its task like for any async method.
+        var (module, typeDb) = XcframeworkEnv();
+        var parent = PublicClass("Host", module);
+        var ctor = MethodWithClosure("init", parent, module,
+            throwing ? BaselineThrowingClosure() : BaselineNonThrowingClosure());
+        ctor.IsConstructor = true;
+        ctor.MethodType = MethodType.Static;
+        ctor.IsAsync = true;
+        ctor.Throws = throwing;
+        ctor.UsesCdeclMethodWrapper = true;
+
+        Assert.False(WrapperValidation.HasUnbridgeableAsyncThrowingClosure(Env(ctor, typeDb)));
+        Assert.True(WrapperValidation.IsAsyncClosureBridged(Env(ctor, typeDb), ctor.CSSignature[1]));
     }
 
     [Fact]

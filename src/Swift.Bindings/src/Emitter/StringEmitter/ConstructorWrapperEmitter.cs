@@ -68,14 +68,20 @@ public static class ConstructorWrapperEmitter
                 return WrapperEligibility.Reject("generic_parent_type");
         }
 
-        // Closure parameters: allowed only when NeedsClosureCdeclWrapper validates them
-        // AND no plain async closures (GetSwiftClosureAdapterCode only emits sync adapters).
+        // Closure parameters. Synchronous closures are allowed when NeedsClosureCdeclWrapper
+        // validates them. Async closures take the start-thunk bridge instead — the wrapper declares
+        // the (context, startFunc) pair and builds the adapter before calling the initializer —
+        // when GetAsyncClosureRefusal finds every one of them carriable.
         if (env.MethodDecl.CSSignature.Skip(1).Any(env.ClosureHandler.IsClosure))
         {
-            if (!ClosureEmitter.NeedsClosureCdeclWrapper(env.MethodDecl, env.ClosureHandler))
-                return WrapperEligibility.Reject("closure_params");
             if (HasAnyAsyncClosure(env))
-                return WrapperEligibility.Reject("async_closure");
+            {
+                var asyncRefusal = GetAsyncClosureRefusal(env);
+                if (asyncRefusal != null)
+                    return WrapperEligibility.Reject(asyncRefusal);
+            }
+            else if (!ClosureEmitter.NeedsClosureCdeclWrapper(env.MethodDecl, env.ClosureHandler))
+                return WrapperEligibility.Reject("closure_params");
         }
 
         // Skip constructors with metatype parameters (including Optional<Metatype>).
@@ -190,9 +196,35 @@ public static class ConstructorWrapperEmitter
     }
 
     /// <summary>
-    /// Checks whether any closure parameter is an async closure. The
-    /// async-closure bridge routes only through the method-wrapper path; all
-    /// async closures on constructors are still rejected here.
+    /// Why the constructor wrapper cannot carry this constructor's async closures, or <c>null</c>
+    /// when it can. Carriable means: every closure parameter is a bare (non-Optional) baseline async
+    /// closure (<see cref="ClosureHandler.IsBaselineAsyncClosure"/>) — the wrapper has no arm that
+    /// mixes the async pair with the synchronous (funcPtr, context) pair, since the synchronous
+    /// carrier's eligibility (<see cref="ClosureEmitter.NeedsClosureCdeclWrapper"/>) declines any
+    /// member with an async closure — and the parent is not generic, because the C# start thunk is
+    /// an <c>[UnmanagedCallersOnly]</c> method, which C# does not allow in a generic class, and the
+    /// generic static-factory wrapper has no async arm.
+    /// </summary>
+    internal static string? GetAsyncClosureRefusal(MethodEnvironment env)
+    {
+        // A member routed to its native bridge keeps its Swift-convention import; the same
+        // decline NeedsClosureCdeclWrapper applies to every closure-carrying wrapper.
+        if (SwiftBridgeRouteRequests.IsRequested(env.MethodDecl.MangledName))
+            return "async_closure_bridge_route";
+        foreach (var arg in env.MethodDecl.CSSignature.Skip(1).Where(env.ClosureHandler.IsClosure))
+        {
+            if (arg.SwiftTypeSpec is not ClosureTypeSpec spec || !env.ClosureHandler.IsAsyncClosure(spec))
+                return "async_closure_with_other_closure";
+            if (!env.ClosureHandler.IsBaselineAsyncClosure(spec))
+                return "async_closure";
+        }
+        if (WrapperValidation.IsGenericParent(env.ParentDecl))
+            return "async_closure_generic_parent";
+        return null;
+    }
+
+    /// <summary>
+    /// Checks whether any closure parameter (bare or Optional) is an async closure.
     /// </summary>
     private static bool HasAnyAsyncClosure(MethodEnvironment env)
         => env.MethodDecl.CSSignature.Skip(1)
@@ -456,6 +488,23 @@ public static class ConstructorWrapperEmitter
                                 methodDecl.ModuleDecl?.Name);
                             swiftParams.Add(passParam);
                             callArgs.Add(passArg);
+                            continue;
+                        }
+
+                        // Async closure: the (context, startFunc) pair the C# P/Invoke passes, a
+                        // handoff that owns the context, and an adapter that calls back into the C#
+                        // start thunk. The same pieces the async method wrapper uses, built here
+                        // before the initializer call instead of inside a task.
+                        if (WrapperValidation.IsAsyncClosureBridged(env, arg))
+                        {
+                            var asyncSpec = (ClosureTypeSpec)arg.SwiftTypeSpec;
+                            var asyncName = NameProvider.StripVerbatimPrefix(
+                                NameProvider.GetCSharpParameterName(arg));
+                            swiftParams.Add(ClosureEmitter.BuildAsyncClosureBridgeParameters(
+                                asyncName, asyncSpec, env.ClosureHandler));
+                            EmitAsyncClosureAdapter(swiftWriter, ctx, env, asyncName, asyncSpec, closureAdapterLines);
+                            var asyncLabel = omitLabels ? "" : ClosureEmitter.GetSwiftArgLabelForCdecl(arg);
+                            callArgs.Add($"{asyncLabel}{SwiftClosureArgument.Render(ClosureEmitter.GetAdaptedClosureVarName(asyncName), asyncSpec, calleeTakesAFunction: silgenTarget != null)}");
                             continue;
                         }
 
@@ -724,6 +773,31 @@ public static class ConstructorWrapperEmitter
 
         swiftWriter.Indent--;
         swiftWriter.WriteLine("}");
+    }
+
+    /// <summary>
+    /// Emits the module-level pieces an async closure adapter needs (the bridge preamble, the
+    /// closure-context box helper, the per-result continuation box) and appends the handoff and the
+    /// adapter to <paramref name="adapterLines"/>, which the wrapper writes before the initializer call.
+    /// The handoff's owner box keeps the C# context alive for as long as the adapter is — so a closure
+    /// the initializer stores keeps working after the wrapper returns, and one it drops frees its
+    /// context when it is released.
+    /// </summary>
+    private static void EmitAsyncClosureAdapter(
+        SwiftWriter swiftWriter, ModuleEmissionContext ctx, MethodEnvironment env,
+        string paramName, ClosureTypeSpec closureSpec, List<string> adapterLines)
+    {
+        var moduleName = env.MethodDecl.ModuleDecl?.Name ?? (env.ParentDecl as TypeDecl)!.SwiftTypeName.Module;
+        var swiftReturnType = SwiftTypeNameHelper.GetSwiftTypeName(closureSpec.ReturnType);
+        ClosureEmitter.EmitAsyncClosureBridgePreambleIfNeeded(swiftWriter, ctx);
+        ClosureContextHelperEmitter.EmitIfNeeded(swiftWriter, ctx);
+        ClosureEmitter.EmitAsyncClosureBoxIfNeeded(swiftWriter, moduleName, swiftReturnType, ctx, isThrowing: closureSpec.Throws);
+        adapterLines.Add(ClosureEmitter.BuildAsyncClosureHandoffInit(paramName));
+        var adapter = ClosureEmitter.BuildAsyncClosureAdapter(
+            paramName, moduleName, swiftReturnType,
+            ClosureEmitter.BuildAsyncClosureArgInfos(closureSpec, env.ClosureHandler),
+            indent: "", isThrowing: closureSpec.Throws);
+        adapterLines.AddRange(adapter.Replace("\r\n", "\n").TrimEnd('\n').Split('\n'));
     }
 
     /// <summary>

@@ -531,6 +531,13 @@ namespace BindingsGeneration
                     // constructor is emitted (a later gate can still skip it whole).
                     strippedClosureDegradation = DescribeStrippedOptionalClosures(closureParams);
                 }
+                else if (WrapperValidation.HasUnbridgeableAsyncThrowingClosure(methodEnv))
+                {
+                    // The wrapper was blocked by an async closure it cannot carry, not by the
+                    // containers: report that, as the async-closure gate below would.
+                    RecordUnbridgeableAsyncClosureSkip(csWriter, methodEnv);
+                    return;
+                }
                 else
                 {
                     _logger.LogWarning($"Skipping constructor {methodEnv.MethodDecl.Name}: generic container parameters (Array/Dictionary/Set) require @_cdecl wrapper but wrapper generation was blocked.");
@@ -550,20 +557,18 @@ namespace BindingsGeneration
 
             // Async closure bridge eligibility — same contract as the ordinary method path.
             // The P/Invoke layer emits the (context, startFunc) pair for a baseline async
-            // closure, but the matching Swift @_cdecl adapter is only produced when the
-            // CONTAINING member was promoted to an async @_cdecl *method* wrapper. A
-            // constructor never is (the factory selects only sync constructors, and the
-            // constructor wrapper is a different emitter), so a baseline-shaped async
-            // closure parameter here would degrade to the Swift.AnyType placeholder inside
-            // a [LibraryImport] — the member must be skipped whole instead. The closure
-            // itself is a SUPPORTED shape, so neither the pre-dispatch validator nor the
-            // unsupported-closure tombstone absorbs it; the check has to live here.
-            // MUST run BEFORE SignatureHandler creation: once the signature is built the
-            // member is committed and the placeholder can no longer be withdrawn cleanly.
+            // closure only when the constructor's route carries it: the @_cdecl constructor
+            // wrapper builds the adapter, and admits only constructors whose every closure it
+            // can carry (WrapperValidation.IsAsyncClosureBridged). Without that wrapper the
+            // parameter would degrade to the Swift.AnyType placeholder inside a [LibraryImport],
+            // so the member is skipped whole instead. The closure itself is a SUPPORTED shape,
+            // so neither the pre-dispatch validator nor the unsupported-closure tombstone
+            // absorbs it; the check has to live here. MUST run BEFORE SignatureHandler creation:
+            // once the signature is built the member is committed and the placeholder can no
+            // longer be withdrawn cleanly.
             if (WrapperValidation.HasUnbridgeableAsyncThrowingClosure(methodEnv))
             {
-                ReportCollector.RecordMemberSkipped(methodEnv.MethodDecl, SkipReason.UnsupportedSignature, "Async closure parameter cannot be bridged (non-baseline shape, or the containing member is not a @_cdecl async wrapper).");
-                UnsupportedCommentEmitter.EmitMemberSkipped(csWriter, methodEnv.MethodDecl.Name, BindingItemKind.Method, SkipReason.UnsupportedSignature, "unbridgeable async closure parameter", containingDecl: methodEnv.MethodDecl.ParentDecl);
+                RecordUnbridgeableAsyncClosureSkip(csWriter, methodEnv);
                 return;
             }
 
@@ -982,6 +987,24 @@ namespace BindingsGeneration
         {
             var names = string.Join(", ", closureParams.Select(arg => $"'{(string.IsNullOrEmpty(arg.Name) || arg.Name == "_" ? arg.PrivateName : arg.Name)}'"));
             return $"Constructor wrapper: the optional closure parameter(s) {names} are withheld and always passed nil, because the constructor wrapper cannot carry their shape.";
+        }
+
+        /// <summary>
+        /// Skips a constructor whose async closure its route cannot carry, naming why: the
+        /// constructor wrapper's refusal when it has one, and the general reason otherwise.
+        /// </summary>
+        private static void RecordUnbridgeableAsyncClosureSkip(CSharpWriter csWriter, MethodEnvironment methodEnv)
+        {
+            var refusal = ConstructorWrapperEmitter.GetAsyncClosureRefusal(methodEnv);
+            var details = refusal switch
+            {
+                "async_closure_with_other_closure" => "Async closure parameter cannot be bridged: the constructor wrapper cannot carry it beside another closure parameter.",
+                "async_closure_generic_parent" => "Async closure parameter cannot be bridged: its callback cannot be declared in the generic C# type the constructor belongs to.",
+                "async_closure" => "Async closure parameter cannot be bridged: an Optional async closure, or a shape outside the baseline bridge.",
+                _ => "Async closure parameter cannot be bridged (non-baseline shape, or the containing member is not a @_cdecl async wrapper).",
+            };
+            ReportCollector.RecordMemberSkipped(methodEnv.MethodDecl, SkipReason.UnsupportedSignature, details);
+            UnsupportedCommentEmitter.EmitMemberSkipped(csWriter, methodEnv.MethodDecl.Name, BindingItemKind.Method, SkipReason.UnsupportedSignature, "unbridgeable async closure parameter", containingDecl: methodEnv.MethodDecl.ParentDecl);
         }
 
         /// <summary>

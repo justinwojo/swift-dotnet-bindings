@@ -363,40 +363,80 @@ public class ClosureHandlerTests
     }
 
     [Fact]
-    public void IsBaselineAsyncThrowingClosure_BoolArg_ReturnsFalse()
+    public void IsBaselineAsyncThrowingClosure_BoolArg_TravelsAsOneByte()
     {
         var typeDatabase = new MockTypeDatabase();
         var handler = new ClosureHandler(typeDatabase);
 
-        // Arg categories are Primitive / SwiftString / SwiftClass. Bool is
-        // excluded from the blittable-primitive set because C# [UnmanagedCallersOnly]
-        // cannot accept a non-blittable Bool on the ABI.
-        var closureTypeSpec = new ClosureTypeSpec(
-            new NamedTypeSpec("Swift.Bool"),
-            new NamedTypeSpec("Swift.Int"));
+        // The C# start thunk is [UnmanagedCallersOnly], which forbids a `bool` parameter, so a Bool
+        // argument crosses as one byte (Swift.Bool in the @convention(c) signature) and is widened
+        // back to `bool` before the user's delegate sees it.
+        var boolSpec = new NamedTypeSpec("Swift.Bool");
+        var closureTypeSpec = new ClosureTypeSpec(boolSpec, new NamedTypeSpec("Swift.Int"));
         closureTypeSpec.IsAsync = true;
         closureTypeSpec.Throws = true;
 
-        Assert.False(handler.IsBaselineAsyncThrowingClosure(closureTypeSpec));
+        Assert.True(handler.IsBaselineAsyncThrowingClosure(closureTypeSpec));
+        Assert.Equal(ClosureHandler.AsyncThrowingArgCategory.Bool, handler.GetAsyncThrowingArgCategory(boolSpec));
+        Assert.Equal("byte", handler.GetAsyncThrowingArgCSharpAbiType(boolSpec));
+        Assert.Equal("Swift.Bool", handler.GetAsyncThrowingArgSwiftAbiType(boolSpec));
+        Assert.Equal("bool", handler.GetAsyncThrowingArgPublicCSharpType(boolSpec));
+        Assert.Equal("var a0Val = a0 != 0;", handler.GetAsyncThrowingArgSyncMarshalStatements(boolSpec, "a0", "a0Val"));
+        Assert.Contains("delegate* unmanaged[Cdecl]<IntPtr, IntPtr, byte, IntPtr, IntPtr, void>",
+            handler.GetAsyncThrowingStartFunctionPointerType(closureTypeSpec));
     }
 
     [Fact]
-    public void IsBaselineAsyncThrowingClosure_ObjCBridgedArg_ReturnsFalse()
+    public void IsBaselineAsyncThrowingClosure_ObjCBridgedArg_ReadThroughTheObjCReader()
     {
         var typeDatabase = new MockTypeDatabase();
         var handler = new ClosureHandler(typeDatabase);
 
-        // ObjC-bridged / ObjC-rooted class args must NOT be promoted into the
-        // SwiftClass path — the Start thunk uses Arc.Retain + SwiftMarshal.MarshalFromSwift<T>,
-        // which is wrong for ObjC projections (they require Handle/GetNSObject semantics).
-        // The closure must fall through to the generic "unsupported async closure" skip path.
-        var closureTypeSpec = new ClosureTypeSpec(
-            new NamedTypeSpec("Foundation.NSError"),
-            new NamedTypeSpec("Swift.Int"));
+        // An Objective-C class crosses as an object pointer like a Swift class, but its managed
+        // wrapper comes from the Objective-C reader — never Arc.Retain + MarshalFromSwift, which is
+        // the Swift-class path and wrong for an Objective-C projection.
+        var errorSpec = new NamedTypeSpec("Foundation.NSError");
+        var closureTypeSpec = new ClosureTypeSpec(errorSpec, new NamedTypeSpec("Swift.Int"));
         closureTypeSpec.IsAsync = true;
         closureTypeSpec.Throws = true;
 
-        Assert.False(handler.IsBaselineAsyncThrowingClosure(closureTypeSpec));
+        Assert.True(handler.IsBaselineAsyncThrowingClosure(closureTypeSpec));
+        Assert.Equal(ClosureHandler.AsyncThrowingArgCategory.ObjCClass, handler.GetAsyncThrowingArgCategory(errorSpec));
+        Assert.Equal("IntPtr", handler.GetAsyncThrowingArgCSharpAbiType(errorSpec));
+        Assert.Equal("Swift.UnsafeMutableRawPointer", handler.GetAsyncThrowingArgSwiftAbiType(errorSpec));
+        var marshal = handler.GetAsyncThrowingArgSyncMarshalStatements(errorSpec, "a0", "a0Val");
+        Assert.Equal(
+            $"var a0Val = {handler.BorrowedCallbackArgMarshal(errorSpec, handler.GetAsyncThrowingArgPublicCSharpType(errorSpec), "a0", nonNullObjCBridge: true)};",
+            marshal);
+        Assert.DoesNotContain("MarshalFromSwift", marshal);
+        Assert.DoesNotContain("Arc.Retain", marshal);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void IsBaselineAsyncClosure_StructOrOptionalReturn_IsNotBridged(bool throwing)
+    {
+        // Accepted limitation: the C# success path writes the result through Swift type metadata
+        // (AsyncClosureHelper.CompleteWithResult), which a plain frozen struct's C# projection does
+        // not carry, and the runtime has no Optional carrier for it. Such closures stay outside the
+        // bridge, so their members are refused as unsupported closures, never half-bridged.
+        var handler = new ClosureHandler(new MockTypeDatabase());
+        foreach (var returnType in new TypeSpec[]
+        {
+            new NamedTypeSpec("CoreGraphics.CGSize"),
+            new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("Swift.Int32")),
+        })
+        {
+            var closureTypeSpec = new ClosureTypeSpec(TupleTypeSpec.Empty, returnType)
+            {
+                IsAsync = true,
+                Throws = throwing,
+            };
+            closureTypeSpec.Attributes.Add(new TypeSpecAttribute("escaping"));
+            Assert.False(handler.IsBaselineAsyncClosure(closureTypeSpec));
+            Assert.False(handler.IsSupportedClosure(closureTypeSpec));
+        }
     }
 
     [Fact]

@@ -261,6 +261,45 @@ public static partial class ClosureEmitter
     }
 
     /// <summary>
+    /// The two <c>@_cdecl</c> parameters that carry an async closure parameter named
+    /// <paramref name="paramName"/>: the C# state's context pointer and the per-arity
+    /// <c>@convention(c)</c> start function <c>(ctx, box, A0_abi, …, successFP, errorFP)</c>. Shared by
+    /// the async method wrapper and the constructor wrapper, so both declare exactly the pair the
+    /// C# P/Invoke passes (<c>MarshalledType.AsyncThrowingContext</c> + <c>AsyncThrowingStartFunc</c>).
+    /// </summary>
+    public static string BuildAsyncClosureBridgeParameters(string paramName, ClosureTypeSpec closureSpec, ClosureHandler closureHandler)
+    {
+        var sigParts = new List<string> { "Swift.UnsafeMutableRawPointer", "Swift.UnsafeMutableRawPointer" };
+        foreach (var arg in closureSpec.EachArgument())
+            sigParts.Add(closureHandler.GetAsyncThrowingArgSwiftAbiType(arg));
+        sigParts.Add("Swift.UnsafeMutableRawPointer");
+        sigParts.Add("Swift.UnsafeMutableRawPointer");
+        return $"_ {paramName}ContextPtr: Swift.UnsafeMutableRawPointer, "
+             + $"_ {paramName}StartFunc: @convention(c) ({string.Join(", ", sigParts)}) -> Swift.Void";
+    }
+
+    /// <summary>
+    /// The adapter's per-argument info for <paramref name="closureSpec"/>: <c>a0</c>, <c>a1</c>, … with
+    /// the Swift signature type, the startFunc ABI type and the category that picks the marshal
+    /// expression. Shared by every emitter that builds an adapter with <see cref="BuildAsyncClosureAdapter"/>.
+    /// </summary>
+    public static List<AsyncClosureArgInfo> BuildAsyncClosureArgInfos(ClosureTypeSpec closureSpec, ClosureHandler closureHandler)
+    {
+        var closureArgs = closureSpec.EachArgument().ToList();
+        var infos = new List<AsyncClosureArgInfo>(closureArgs.Count);
+        for (int i = 0; i < closureArgs.Count; i++)
+        {
+            var arg = closureArgs[i];
+            infos.Add(new AsyncClosureArgInfo(
+                paramName: $"a{i}",
+                swiftSignatureType: SwiftTypeNameHelper.GetSwiftTypeName(arg),
+                abiType: closureHandler.GetAsyncThrowingArgSwiftAbiType(arg),
+                category: closureHandler.GetAsyncThrowingArgCategory(arg)));
+        }
+        return infos;
+    }
+
+    /// <summary>
     /// Info for a single async-throwing closure arg used when building the Swift
     /// adapter body. Populated from <see cref="ClosureHandler.GetAsyncThrowingArgCategory"/>.
     /// <list type="bullet">
@@ -346,6 +385,7 @@ public static partial class ClosureEmitter
             switch (a.Category)
             {
                 case ClosureHandler.AsyncThrowingArgCategory.Primitive:
+                case ClosureHandler.AsyncThrowingArgCategory.Bool:
                     argCallExprs.Add(a.ParamName);
                     break;
                 case ClosureHandler.AsyncThrowingArgCategory.SwiftString:
@@ -353,6 +393,7 @@ public static partial class ClosureEmitter
                     argCallExprs.Add($"Swift.UnsafeMutableRawPointer(mutating: {a.ParamName}Ptr)");
                     break;
                 case ClosureHandler.AsyncThrowingArgCategory.SwiftClass:
+                case ClosureHandler.AsyncThrowingArgCategory.ObjCClass:
                     argCallExprs.Add($"Swift.Unmanaged.passUnretained({a.ParamName}).toOpaque()");
                     break;
                 default:

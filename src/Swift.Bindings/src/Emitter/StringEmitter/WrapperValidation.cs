@@ -1338,26 +1338,48 @@ public static class WrapperValidation
         {
             var spec = env.ClosureHandler.GetClosureTypeSpec(arg);
             if (spec == null) return false;
-            if (env.ClosureHandler.IsAsyncThrowingClosure(spec))
-            {
-                // Throwing baseline requires outer async throws + Cdecl wrapper +
-                // baseline shape; otherwise the P/Invoke emits (ctx, startFunc)
-                // but no Swift adapter will materialise.
-                return !(usesCdeclMethodWrapper &&
-                         env.MethodDecl.IsAsync &&
-                         env.MethodDecl.Throws &&
-                         env.ClosureHandler.IsBaselineAsyncThrowingClosure(spec));
-            }
-            if (env.ClosureHandler.IsAsyncClosure(spec)
-                && env.ClosureHandler.IsBaselineAsyncNonThrowingClosure(spec))
-            {
-                // Non-throwing baseline: outer method still has to be async +
-                // Cdecl-wrapped, but Throws is NOT required.
-                return !(usesCdeclMethodWrapper &&
-                         env.MethodDecl.IsAsync);
-            }
+            // Only the shapes the P/Invoke arm gives a (context, startFunc) pair are judged here;
+            // any other async closure is refused upstream by IsSupportedClosure.
+            if (env.ClosureHandler.IsAsyncThrowingClosure(spec)
+                || (env.ClosureHandler.IsAsyncClosure(spec)
+                    && env.ClosureHandler.IsBaselineAsyncNonThrowingClosure(spec)))
+                return !IsAsyncClosureBridged(env, arg, usesCdeclMethodWrapper);
             return false;
         });
+    }
+
+    /// <summary>
+    /// Whether an async closure parameter reaches the (context, startFunc) bridge on this member's
+    /// route: the C# P/Invoke passes the pair only when this holds, the Swift wrapper builds the
+    /// adapter only when it holds, and a member with a closure for which it fails is skipped
+    /// (<see cref="HasUnbridgeableAsyncThrowingClosure(MethodEnvironment)"/>). One predicate for all
+    /// three, so the pair and the adapter cannot disagree.
+    /// <para>
+    /// The closure must be a bare (non-Optional) baseline shape — an Optional async closure has no
+    /// carrier on either side. Two routes carry it: an async <c>@_cdecl</c> method wrapper, which
+    /// builds the adapter inside its task (the outer method must be async, and also throwing when
+    /// the closure throws, since the adapter is awaited with <c>try</c>), and a <c>@_cdecl</c>
+    /// constructor wrapper, which builds the adapter before calling the initializer
+    /// (<see cref="ConstructorWrapperEmitter.EvaluateWrapperEligibility"/> admits only constructors
+    /// whose every closure it can carry this way).
+    /// </para>
+    /// </summary>
+    public static bool IsAsyncClosureBridged(MethodEnvironment env, ArgumentDecl arg)
+        => IsAsyncClosureBridged(env, arg, env.MethodDecl.UsesCdeclMethodWrapper);
+
+    private static bool IsAsyncClosureBridged(MethodEnvironment env, ArgumentDecl arg, bool usesCdeclMethodWrapper)
+    {
+        if (arg.SwiftTypeSpec is not ClosureTypeSpec spec || !env.ClosureHandler.IsAsyncClosure(spec))
+            return false;
+        if (!env.ClosureHandler.IsBaselineAsyncClosure(spec))
+            return false;
+        // An async initializer is not a constructor-wrapper member: it is promoted to the async
+        // method wrapper like any async method, and takes that route's rule below.
+        if (env.MethodDecl.IsConstructor && env.MethodDecl.UsesCdeclConstructorWrapper)
+            return true;
+        return usesCdeclMethodWrapper
+            && env.MethodDecl.IsAsync
+            && (!spec.Throws || env.MethodDecl.Throws);
     }
 
     /// <summary>

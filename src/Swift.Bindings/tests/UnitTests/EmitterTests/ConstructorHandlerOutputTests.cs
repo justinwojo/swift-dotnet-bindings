@@ -1195,18 +1195,96 @@ public class ConstructorHandlerOutputTests
         Assert.Contains("static Widget CreateWithLabeled(", csOutput);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Emit_ConstructorWithBaselineAsyncClosure_WrapperMode_BridgesTheClosure(bool throwing)
+    {
+        // With a wrapper library the constructor wrapper carries the closure: the P/Invoke passes
+        // the (context, startFunc) pair, the C# side builds the state and the start thunk, and the
+        // Swift wrapper declares the same pair and hands the initializer an adapter that calls back
+        // into C#. Before the constructor wrapper had an async arm this member was skipped.
+        var typeDatabase = CreateTypeDatabase();
+        typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var parentDecl = CreateFrozenStructDecl("Point", moduleDecl);
+        var closure = new ClosureTypeSpec(TupleTypeSpec.Empty, new NamedTypeSpec("Swift.Int"))
+        {
+            IsAsync = true,
+            Throws = throwing,
+        };
+        closure.Attributes.Add(new TypeSpecAttribute("escaping"));
+        var constructor = CreateConstructorDecl(
+            "init", parentDecl, moduleDecl,
+            parameters: new List<ArgumentDecl> { CreateArgument("handler", closure, moduleDecl) });
+
+        var (csOutput, swiftOutput) = EmitConstructor(constructor, typeDatabase);
+
+        Assert.DoesNotContain("unbridgeable async closure parameter", csOutput);
+        Assert.Contains("public Point(", csOutput);
+        Assert.Contains("IntPtr handlerContext", csOutput);
+        Assert.Contains("handlerContextPtr", csOutput);
+        Assert.Contains("UnmanagedCallersOnly", csOutput);
+        Assert.DoesNotContain("Swift.AnyType", csOutput);
+
+        Assert.Contains("_ handlerContextPtr: Swift.UnsafeMutableRawPointer, _ handlerStartFunc: @convention(c) (", swiftOutput);
+        Assert.Contains("_SBWHandoff_handler", swiftOutput);
+        Assert.Contains("let _SBWAdapted_handler", swiftOutput);
+        Assert.Contains("handler: _SBWAdapted_handler", swiftOutput);
+        // The handoff and the adapter come before the initializer call they feed.
+        Assert.True(swiftOutput.IndexOf("let _SBWAdapted_handler", StringComparison.Ordinal)
+            < swiftOutput.IndexOf("handler: _SBWAdapted_handler", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Emit_ConstructorWithAsyncAndSyncClosure_WrapperMode_SkippedWithItsOwnReason()
+    {
+        // The wrapper has no arm that carries an async closure beside a synchronous one, so the
+        // constructor is skipped — and reported for the async closure, not for anything else.
+        var typeDatabase = CreateTypeDatabase();
+        typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var parentDecl = CreateFrozenStructDecl("Point", moduleDecl);
+        var asyncClosure = new ClosureTypeSpec(TupleTypeSpec.Empty, new NamedTypeSpec("Swift.Int"))
+        {
+            IsAsync = true,
+            Throws = true,
+        };
+        asyncClosure.Attributes.Add(new TypeSpecAttribute("escaping"));
+        var syncClosure = new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty);
+        syncClosure.Attributes.Add(new TypeSpecAttribute("escaping"));
+        var constructor = CreateConstructorDecl(
+            "init", parentDecl, moduleDecl,
+            parameters: new List<ArgumentDecl>
+            {
+                CreateArgument("handler", asyncClosure, moduleDecl),
+                CreateArgument("done", syncClosure, moduleDecl),
+            });
+
+        ReportCollector.Start(moduleDecl);
+        var (csOutput, _) = EmitConstructor(constructor, typeDatabase);
+        var report = ReportCollector.Complete();
+        ReportCollector.Reset();
+
+        Assert.DoesNotContain("public Point(", csOutput);
+        Assert.Contains("unbridgeable async closure parameter", csOutput);
+        Assert.NotNull(report);
+        Assert.Contains(report!.SkippedItems, item => item.Details != null
+            && item.Details.Contains("beside another closure parameter", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void Emit_ConstructorWithBaselineAsyncClosure_SkippedWholeNoPlaceholderPInvoke()
     {
         // A baseline-shaped async closure is a SUPPORTED closure shape, so member
         // validation admits it and the unsupported-closure tombstone never sees it.
-        // What it needs is the (context, startFunc) bridge, whose Swift adapter is
-        // only rendered for a member promoted to an async @_cdecl method wrapper —
-        // which a constructor never is. Without the handler-layer guard the wrapper
-        // signature still projects a real delegate type (so the placeholder check
-        // cannot see it) while the P/Invoke degrades the parameter to the
-        // unsupported-type placeholder inside a [LibraryImport]. The member must be
-        // dropped whole, with an honest skip, rather than half-emitted.
+        // What it needs is the (context, startFunc) bridge, whose Swift adapter only the
+        // @_cdecl constructor wrapper renders — and without a wrapper library there is
+        // none. Without the handler-layer guard the wrapper signature still projects a
+        // real delegate type (so the placeholder check cannot see it) while the P/Invoke
+        // degrades the parameter to the unsupported-type placeholder inside a
+        // [LibraryImport]. The member must be dropped whole, with an honest skip, rather
+        // than half-emitted.
         var typeDatabase = CreateTypeDatabase();
         var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var parentDecl = CreateFrozenStructDecl("Point", moduleDecl);
