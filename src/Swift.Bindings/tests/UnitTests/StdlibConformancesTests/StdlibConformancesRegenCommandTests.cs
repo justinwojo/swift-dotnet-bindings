@@ -90,20 +90,6 @@ public class StdlibConformancesRegenCommandTests
     }
 
     [Fact]
-    public void ReconcileAgainstDump_TypeAbsentFromDump_LeftUntouchedAndReported()
-    {
-        // A wrong/empty dump must NOT nuke the table: an unrecognised type keeps its entries.
-        var table = Table(("Swift.Mystery", new[] { "Swift.Equatable" }));
-        var dump = Dump(("Int", "Swift", new[] { "Equatable" }));
-
-        var result = StdlibConformancesRegenCommand.ReconcileAgainstDump(table, dump);
-
-        Assert.Equal(new[] { "Swift.Equatable" }, table.Conformances["Swift.Mystery"]);
-        Assert.Empty(result.DroppedPairs);
-        Assert.Contains("Swift.Mystery", result.TypesNotInDump);
-    }
-
-    [Fact]
     public void ReconcileAgainstDump_UnionsConformancesAcrossSameNameNodes()
     {
         // Conformances split across extensions surface as multiple same-name TypeDecl nodes;
@@ -175,7 +161,9 @@ public class StdlibConformancesRegenCommandTests
     public void ReconcileAgainstDump_PrunesAndCompletesInOnePass_ThenIsStable()
     {
         var axis = new[] { "Swift.Comparable", "Swift.Hashable" };
-        var table = Matrix(axis, ("Swift.Bool", new[] { "Swift.Comparable" }));
+        var table = Matrix(axis, ("Swift.Bool", new[] { "Swift.Comparable" }),
+            ("Swift.MissingWithEntry", new[] { "Swift.Hashable" }),
+            ("Swift.MissingWithoutEntries", Array.Empty<string>()));
         var dump = Dump(("Bool", "Swift", new[] { "Hashable", "Equatable" }));
 
         var first = StdlibConformancesRegenCommand.ReconcileAgainstDump(table, dump);
@@ -183,23 +171,14 @@ public class StdlibConformancesRegenCommandTests
         Assert.Equal(new[] { "Swift.Bool : Swift.Hashable" }, first.AddedPairs);
         Assert.Equal(new[] { "Swift.Hashable" }, table.Conformances["Swift.Bool"]);
 
+        Assert.Equal(new[] { "Swift.MissingWithEntry", "Swift.MissingWithoutEntries" },
+            first.TypesNotInDump.Order(StringComparer.Ordinal));
+        Assert.Equal(new[] { "Swift.Hashable" }, table.Conformances["Swift.MissingWithEntry"]);
+        Assert.Empty(table.Conformances["Swift.MissingWithoutEntries"]);
+
         var second = StdlibConformancesRegenCommand.ReconcileAgainstDump(table, dump);
         Assert.Empty(second.DroppedPairs);
         Assert.Empty(second.AddedPairs);
-    }
-
-    [Fact]
-    public void ReconcileAgainstDump_TypeAbsentFromDump_IsNotCompleted()
-    {
-        // A wrong dump must not fill a type it does not describe either.
-        var table = Matrix(new[] { "Swift.Equatable" }, ("Swift.Mystery", new string[0]));
-        var dump = Dump(("Int", "Swift", new[] { "Equatable" }));
-
-        var result = StdlibConformancesRegenCommand.ReconcileAgainstDump(table, dump);
-
-        Assert.Empty(table.Conformances["Swift.Mystery"]);
-        Assert.Empty(result.AddedPairs);
-        Assert.Contains("Swift.Mystery", result.TypesNotInDump);
     }
 
     [Fact]

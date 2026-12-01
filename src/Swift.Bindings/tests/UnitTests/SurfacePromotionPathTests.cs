@@ -233,11 +233,14 @@ public class SurfacePromotionPathTests
     // --- Pure-ObjC roster targets ---
 
     [Fact]
-    public void PureObjC_TargetIsComparedThroughItsApiDefinition()
+    public void PureObjC_ApiDefinitionChangesAreAccounted()
     {
         using var fixture = new PromotionPathFixture(pureObjC: true);
         fixture.WriteCapture(fixture.OldBase, OldCommit);
-        var tip = fixture.WriteCapture(fixture.TipBase, TipCommit);
+        var changed = ObjCApiDefinition
+            .Replace("[Export(\"spin:\")]", "[Export(\"spinTimes:\")]", StringComparison.Ordinal)
+            .Replace("[Export(\"name\")] string Name { get; set; }", "", StringComparison.Ordinal);
+        var tip = fixture.WriteCapture(fixture.TipBase, TipCommit, objCApiDefinition: changed);
 
         var request = SurfaceRequestBuilder.Build(fixture.ManifestPath, fixture.OldBase, fixture.TipBase, tip);
         Assert.Equal(SurfaceLanes.ObjCApiDefinition,
@@ -248,7 +251,6 @@ public class SurfacePromotionPathTests
 
         var result = SurfaceAccountingEngine.Analyze(request);
 
-        Assert.True(result.Comparison.Summary.Complete);
         Assert.Equal(3, result.Comparison.Summary.ComparableTargets);
         var coverage = result.Tip.Coverage.Single(c => c.TargetKey.TargetName == PromotionPathFixture.ObjCTarget);
         Assert.Empty(coverage.Errors);
@@ -258,21 +260,8 @@ public class SurfacePromotionPathTests
         Assert.Contains(members, d => d.Contains("WidgetKind", StringComparison.Ordinal) && d.Contains("Fancy", StringComparison.Ordinal));
         Assert.DoesNotContain(members, d => d.Contains("Secret", StringComparison.Ordinal) || d.Contains("Hidden", StringComparison.Ordinal));
         Assert.DoesNotContain(members, d => d.Contains("Generated", StringComparison.Ordinal));
-    }
 
-    [Fact]
-    public void PureObjC_ApiDefinitionChangesAreAccounted()
-    {
-        using var fixture = new PromotionPathFixture(pureObjC: true);
-        fixture.WriteCapture(fixture.OldBase, OldCommit);
-        var changed = ObjCApiDefinition
-            .Replace("[Export(\"spin:\")]", "[Export(\"spinTimes:\")]", StringComparison.Ordinal)
-            .Replace("[Export(\"name\")] string Name { get; set; }", "", StringComparison.Ordinal);
-        var tip = fixture.WriteCapture(fixture.TipBase, TipCommit, objCApiDefinition: changed);
-
-        var result = SurfaceAccountingEngine.Analyze(
-            SurfaceRequestBuilder.Build(fixture.ManifestPath, fixture.OldBase, fixture.TipBase, tip));
-
+        Assert.DoesNotContain(members, display => display.Contains("Widget.Name", StringComparison.Ordinal));
         var summary = result.Comparison.Summary;
         Assert.True(summary.Complete);
         Assert.Equal(1, summary.PublicRemovals);
@@ -612,18 +601,6 @@ public class SurfacePromotionPathTests
     // --- Promote() provenance writes ---
 
     [Fact]
-    public void Promote_WritesTheCleanSourceAsAShortGitSha()
-    {
-        using var baseline = new PromotionBaseline();
-        var candidate = baseline.Candidate();
-        candidate.RecordSource(TipCommit, clean: true);
-
-        Assert.True(candidate.Promote());
-
-        Assert.Equal(TipCommit[..9], baseline.Read()["git_sha"]!.GetValue<string>());
-    }
-
-    [Fact]
     public void Promote_DirtySourceLeavesGitShaAlone()
     {
         using var baseline = new PromotionBaseline();
@@ -633,21 +610,6 @@ public class SurfacePromotionPathTests
         Assert.True(candidate.Promote());
 
         Assert.Equal("328d740f9", baseline.Read()["git_sha"]!.GetValue<string>());
-    }
-
-    [Fact]
-    public void Promote_WritesTheSurfaceBootstrap()
-    {
-        using var baseline = new PromotionBaseline();
-        var candidate = baseline.Candidate();
-        candidate.RecordSource(TipCommit, clean: true);
-        candidate.RecordSurfaceBootstrap(OldCommit, "first formal promotion");
-
-        Assert.True(candidate.Promote());
-
-        var bootstrap = baseline.Read()["surface_bootstrap"]!.AsObject();
-        Assert.Equal(OldCommit, bootstrap["old_source"]!.GetValue<string>());
-        Assert.Equal("first formal promotion", bootstrap["justification"]!.GetValue<string>());
     }
 
     [Fact]
@@ -663,7 +625,7 @@ public class SurfacePromotionPathTests
     }
 
     [Fact]
-    public void Promote_NeverWritesSkipMetrics()
+    public void Promote_WritesSourceAndBootstrapAndPreservesGateMetrics()
     {
         using var baseline = new PromotionBaseline();
         var candidate = baseline.Candidate();
@@ -673,6 +635,10 @@ public class SurfacePromotionPathTests
         Assert.True(candidate.Promote());
 
         var root = baseline.Read();
+        Assert.Equal(TipCommit[..9], root["git_sha"]!.GetValue<string>());
+        var bootstrap = root["surface_bootstrap"]!.AsObject();
+        Assert.Equal(OldCommit, bootstrap["old_source"]!.GetValue<string>());
+        Assert.Equal("reason", bootstrap["justification"]!.GetValue<string>());
         Assert.Equal(PromotionBaseline.SkipMetrics, root["skip_metrics"]!.ToJsonString());
         Assert.Equal(7, root["compile_gate"]!["libraries"]!["Fixture"]!["lines"]!.GetValue<int>());
     }

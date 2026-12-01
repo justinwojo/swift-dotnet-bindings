@@ -52,23 +52,12 @@ exports:
             }
 
             [Fact]
-            public static void AssureTbdExists()
+            public static void SelectedFoundationTbd_HasTheExpectedTargetsAndExports()
             {
-                Assert.False(String.IsNullOrEmpty(_tbdFilePath));
-                Assert.True(File.Exists(_tbdFilePath));
-            }
-
-            [Fact]
-            public static void ParseFile()
-            {
-                TbdFile tbdFile = _tbdParser.ParseFile(_tbdFilePath);
+                Assert.False(string.IsNullOrEmpty(_tbdFilePath));
+                Assert.True(File.Exists(_tbdFilePath), $"Missing selected SDK stub at {_tbdFilePath}");
+                var tbdFile = _tbdParser.ParseFile(_tbdFilePath);
                 Assert.NotNull(tbdFile);
-            }
-
-            [Fact]
-            public static void ValidateFoundationTbdContents()
-            {
-                TbdFile tbdFile = _tbdParser.ParseFile(_tbdFilePath);
 
                 // Basic properties
                 Assert.Equal(4, tbdFile.Version); // Foundation.tbd uses version 4
@@ -267,7 +256,11 @@ exports:
 
                 try
                 {
-                    TbdFile tbdFile = _tbdParser.ParseFile(mockPath);
+                    using var logs = new CapturingLoggerFactory();
+                    var tbdFile = new TbdParser(logs).ParseFile(mockPath);
+                    Assert.DoesNotContain(logs.Warnings, message => message.Contains("Unknown top-level key"));
+                    Assert.DoesNotContain(logs.Warnings, message => message.Contains("Invalid key-value pair"));
+                    Assert.DoesNotContain(logs.Warnings, message => message.Contains("closing bracket"));
 
                     // Both documents were recognized, and their install names recorded in order.
                     Assert.Equal(2, tbdFile.DocumentCount);
@@ -298,30 +291,6 @@ exports:
                     var objcClasses = tbdFile.Exports.SelectMany(e => e.ObjcClasses).ToList();
                     Assert.Contains("_TtC8MultiDoc11Interaction", objcClasses);
                     Assert.Contains("_TtC9DocHelper6Button", objcClasses);
-                }
-                finally
-                {
-                    File.Delete(mockPath);
-                }
-            }
-
-            [Fact]
-            public static void TestMultiDocumentTbd_ParsesWithoutFormatWarnings()
-            {
-                // The document marker carries no colon and `reexported-libraries` opens an indented
-                // block: both used to fall through as malformed/unknown top-level input and log a
-                // warning per line. A clean parse of a normal SDK `.tbd` must be silent.
-                string mockPath = Path.GetTempFileName();
-                File.WriteAllText(mockPath, MultiDocumentTbd);
-
-                var loggerFactory = new CapturingLoggerFactory();
-                try
-                {
-                    new TbdParser(loggerFactory).ParseFile(mockPath);
-
-                    Assert.DoesNotContain(loggerFactory.Warnings, m => m.Contains("Unknown top-level key"));
-                    Assert.DoesNotContain(loggerFactory.Warnings, m => m.Contains("Invalid key-value pair"));
-                    Assert.DoesNotContain(loggerFactory.Warnings, m => m.Contains("closing bracket"));
                 }
                 finally
                 {
@@ -439,21 +408,14 @@ reexports:
             /// framework itself plus the private DocumentCamera framework it re-exports. The
             /// version-less `.sdk` symlink keeps this stable across Xcode point releases.
             /// </summary>
-            private const string RealMultiDocumentTbdPath =
-                "/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator.sdk/System/Library/Frameworks/VisionKit.framework/VisionKit.tbd";
-
-            [Fact]
+            [SkippableFact]
             public static void TestRealMultiDocumentSdkTbd_KeepsBothLibrariesSymbols()
             {
-                // xUnit 2.6 has no built-in skip semantics; early return is the pragmatic
-                // alternative when the SDK isn't installed on the agent.
-                if (!File.Exists(RealMultiDocumentTbdPath))
-                {
-                    Assert.True(true, "SKIPPED: iPhoneSimulator SDK VisionKit.tbd not found");
-                    return;
-                }
+                var path = SelectedAppleSdk.IosSimulatorVisionKitTbd;
+                Skip.If(path is null, "Requires a selected Xcode iOS Simulator SDK.");
+                Skip.If(!File.Exists(path), $"Selected SDK has no VisionKit stub at {path}.");
 
-                TbdFile tbdFile = _tbdParser.ParseFile(RealMultiDocumentTbdPath);
+                var tbdFile = _tbdParser.ParseFile(path!);
 
                 Assert.Equal(2, tbdFile.DocumentCount);
                 Assert.Equal("/System/Library/Frameworks/VisionKit.framework/VisionKit", tbdFile.InstallName);

@@ -425,136 +425,54 @@ public class ObjCPipelinePostProcessTests
     // ──────────────────────────────────────────────
 
     [Fact]
-    public void FilterPlatformTypeStubs_RemovesAppleSdkClasses()
+    public void FilterPlatformTypeStubs_RemovesSdkIdentitiesAndRetainsCustomTypes()
     {
         var module = new ObjCModule
         {
             ModuleName = "Test",
             AppleSdkTypeNamespaces = new Dictionary<string, string>
             {
-                ["UNNotificationContent"] = "",
-                ["UNMutableNotificationContent"] = "",
-                ["UIView"] = ""
+                ["UNNotificationContent"] = "", ["UNMutableNotificationContent"] = "",
+                ["UIView"] = "", ["UIViewController"] = "", ["NSObject"] = "",
+                ["NSCoding"] = "", ["UNUserNotificationCenterDelegate"] = "",
             },
             Classes =
             [
                 new ObjCClassDecl { Name = "UNNotificationContent" },
                 new ObjCClassDecl { Name = "UNMutableNotificationContent" },
-                new ObjCClassDecl { Name = "MyCustomClass" }
-            ]
-        };
-
-        var result = ObjCPipeline.FilterPlatformTypeStubs(module, Logger);
-
-        Assert.Single(result.Classes);
-        Assert.Equal("MyCustomClass", result.Classes[0].Name);
-    }
-
-    [Fact]
-    public void FilterPlatformTypeStubs_RemovesAppleSdkProtocols()
-    {
-        var module = new ObjCModule
-        {
-            ModuleName = "Test",
-            AppleSdkTypeNamespaces = new Dictionary<string, string>
-            {
-                ["UNUserNotificationCenterDelegate"] = ""
-            },
-            Protocols =
-            [
-                new ObjCProtocolDecl { Name = "UNUserNotificationCenterDelegate" },
-                new ObjCProtocolDecl { Name = "MyAppDelegate" }
-            ]
-        };
-
-        var result = ObjCPipeline.FilterPlatformTypeStubs(module, Logger);
-
-        Assert.Single(result.Protocols);
-        Assert.Equal("MyAppDelegate", result.Protocols[0].Name);
-    }
-
-    [Fact]
-    public void FilterPlatformTypeStubs_NoAppleSdkTypes_NoChange()
-    {
-        var module = new ObjCModule
-        {
-            ModuleName = "Test",
-            AppleSdkTypeNamespaces = null,
-            Classes = [new ObjCClassDecl { Name = "MyClass" }],
-            Protocols = [new ObjCProtocolDecl { Name = "MyProto" }]
-        };
-
-        var result = ObjCPipeline.FilterPlatformTypeStubs(module, Logger);
-
-        // Should be same reference
-        Assert.Same(module, result);
-    }
-
-    [Fact]
-    public void FilterPlatformTypeStubs_EmptyAppleSdkTypes_NoChange()
-    {
-        var module = new ObjCModule
-        {
-            ModuleName = "Test",
-            AppleSdkTypeNamespaces = new Dictionary<string, string>(),
-            Classes = [new ObjCClassDecl { Name = "MyClass" }]
-        };
-
-        var result = ObjCPipeline.FilterPlatformTypeStubs(module, Logger);
-
-        Assert.Same(module, result);
-    }
-
-    [Fact]
-    public void FilterPlatformTypeStubs_KeepsNonSdkTypes()
-    {
-        var module = new ObjCModule
-        {
-            ModuleName = "Test",
-            AppleSdkTypeNamespaces = new Dictionary<string, string> { ["UIView"] = "", ["NSObject"] = "" },
-            Classes =
-            [
+                new ObjCClassDecl { Name = "UIView" },
+                new ObjCClassDecl { Name = "UIViewController" },
                 new ObjCClassDecl { Name = "MyWidget" },
-                new ObjCClassDecl { Name = "MyController" }
+                new ObjCClassDecl { Name = "MyController" },
             ],
             Protocols =
             [
-                new ObjCProtocolDecl { Name = "MyCustomDelegate" }
-            ]
+                new ObjCProtocolDecl { Name = "NSCoding" },
+                new ObjCProtocolDecl { Name = "UNUserNotificationCenterDelegate" },
+                new ObjCProtocolDecl { Name = "MyDelegate" },
+            ],
         };
 
         var result = ObjCPipeline.FilterPlatformTypeStubs(module, Logger);
 
-        Assert.Equal(2, result.Classes.Count);
-        Assert.Single(result.Protocols);
+        Assert.Equal(new[] { "MyWidget", "MyController" }, result.Classes.Select(cls => cls.Name));
+        Assert.Equal("MyDelegate", Assert.Single(result.Protocols).Name);
     }
 
-    [Fact]
-    public void FilterPlatformTypeStubs_MixedSdkAndCustom_FiltersCorrectly()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FilterPlatformTypeStubs_WithoutProvenanceReturnsTheOriginalModule(bool emptyInventory)
     {
         var module = new ObjCModule
         {
             ModuleName = "Test",
-            AppleSdkTypeNamespaces = new Dictionary<string, string> { ["UIView"] = "", ["UIViewController"] = "", ["NSCoding"] = "" },
-            Classes =
-            [
-                new ObjCClassDecl { Name = "UIView" },        // SDK stub — filter
-                new ObjCClassDecl { Name = "UIViewController" }, // SDK stub — filter
-                new ObjCClassDecl { Name = "MyCustomView" }    // Custom — keep
-            ],
-            Protocols =
-            [
-                new ObjCProtocolDecl { Name = "NSCoding" },    // SDK stub — filter
-                new ObjCProtocolDecl { Name = "MyDelegate" }   // Custom — keep
-            ]
+            AppleSdkTypeNamespaces = emptyInventory ? new Dictionary<string, string>() : null,
+            Classes = [new ObjCClassDecl { Name = "MyClass" }],
+            Protocols = [new ObjCProtocolDecl { Name = "MyProto" }],
         };
 
-        var result = ObjCPipeline.FilterPlatformTypeStubs(module, Logger);
-
-        Assert.Single(result.Classes);
-        Assert.Equal("MyCustomView", result.Classes[0].Name);
-        Assert.Single(result.Protocols);
-        Assert.Equal("MyDelegate", result.Protocols[0].Name);
+        Assert.Same(module, ObjCPipeline.FilterPlatformTypeStubs(module, Logger));
     }
 
     // ──────────────────────────────────────────────

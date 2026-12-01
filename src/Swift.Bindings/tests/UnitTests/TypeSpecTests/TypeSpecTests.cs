@@ -1,4 +1,5 @@
 // Copyright (c) Microsoft Corporation.
+// Copyright (c) 2026 Justin Wojciechowski.
 // Licensed under the MIT License.
 
 using Xunit;
@@ -25,21 +26,15 @@ public class TypeSpecTests : IClassFixture<TypeSpecTests.TestFixture>
         }
     }
 
-    [Fact]
-    public static void TestNamedBasicName()
+    [Theory]
+    [InlineData("Name")]
+    [InlineData("`Name`")]
+    public static void NamedType_NormalizesInputToTheBareName(string input)
     {
-        var named = new NamedTypeSpec("Name");
-        Assert.Equal("Name", named.Name);
-    }
-
-    [Fact]
-    public static void TestNamedTickedName()
-    {
-        var named = new NamedTypeSpec("`Name`");
+        var named = new NamedTypeSpec(input);
         Assert.Equal("Name", named.Name);
         Assert.Equal("Name", named.ToString());
     }
-
 
     [Fact]
     public static void TestNamedAny()
@@ -104,12 +99,6 @@ public class TypeSpecTests : IClassFixture<TypeSpecTests.TestFixture>
         var named = tuple.Elements[0] as NamedTypeSpec;
         Assert.NotNull(named);
         Assert.Equal("a", named.Name);
-    }
-
-    [Fact]
-    public static void TestTupleToString()
-    {
-        var tuple = new TupleTypeSpec(GetSomeTypes());
         Assert.Equal("(a, b, c)", tuple.ToString());
     }
 

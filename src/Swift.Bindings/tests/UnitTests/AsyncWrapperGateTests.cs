@@ -21,18 +21,20 @@ namespace BindingsGeneration.Tests;
 /// </summary>
 public class AsyncWrapperGateTests
 {
-    [Fact]
-    public void WrapperFailure_IsFatalByDefault()
+    [Theory]
+    [InlineData("iOS Simulator / device", false)]
+    [InlineData("Mac Catalyst", false)]
+    [InlineData("tvOS Simulator", false)]
+    [InlineData("macOS", true)]
+    public void WrapperFailure_FailsClosedUnlessPermissiveAndExplainsTheOutcome(string leg, bool permissive)
     {
-        Assert.True(AsyncWrapperGate.ShouldFail(wrapperOk: false, permissive: false));
-        Assert.False(AsyncWrapperGate.ShouldWarn(wrapperOk: false, permissive: false));
-    }
+        Assert.Equal(!permissive, AsyncWrapperGate.ShouldFail(wrapperOk: false, permissive));
+        Assert.Equal(permissive, AsyncWrapperGate.ShouldWarn(wrapperOk: false, permissive));
 
-    [Fact]
-    public void WrapperFailure_IsDemotedToAWarningOnlyUnderPermissive()
-    {
-        Assert.False(AsyncWrapperGate.ShouldFail(wrapperOk: false, permissive: true));
-        Assert.True(AsyncWrapperGate.ShouldWarn(wrapperOk: false, permissive: true));
+        var message = permissive ? AsyncWrapperGate.WarningMessage(leg) : AsyncWrapperGate.FailureMessage(leg);
+        Assert.Contains(leg, message);
+        Assert.Contains("--permissive", message);
+        Assert.Contains(permissive ? "NOT trustworthy" : "not a test result", message);
     }
 
     [Theory]
@@ -44,30 +46,4 @@ public class AsyncWrapperGateTests
         Assert.False(AsyncWrapperGate.ShouldWarn(wrapperOk: true, permissive));
     }
 
-    [Theory]
-    [InlineData("iOS Simulator / device")]
-    [InlineData("Mac Catalyst")]
-    [InlineData("tvOS Simulator")]
-    public void FailureMessage_NamesTheLegAndTheOptOut(string leg)
-    {
-        // The whole point is that the reader is told what actually broke instead of being handed a
-        // wall of test failures, so the diagnosis must identify the leg and the escape hatch.
-        var message = AsyncWrapperGate.FailureMessage(leg);
-
-        Assert.Contains(leg, message);
-        Assert.Contains("--permissive", message);
-        Assert.Contains("not a test result", message);
-    }
-
-    [Fact]
-    public void WarningMessage_SaysTheResultsAreNotTrustworthy()
-    {
-        // Proceeding under --permissive still has to warn that the run's verdict means nothing —
-        // otherwise the downgrade quietly reintroduces the bug it is an opt-out from.
-        var message = AsyncWrapperGate.WarningMessage("macOS");
-
-        Assert.Contains("macOS", message);
-        Assert.Contains("--permissive", message);
-        Assert.Contains("NOT trustworthy", message);
-    }
 }

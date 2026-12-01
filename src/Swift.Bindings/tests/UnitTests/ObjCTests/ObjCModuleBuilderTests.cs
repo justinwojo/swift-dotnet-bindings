@@ -12,85 +12,39 @@ namespace BindingsGeneration.Tests.ObjCTests;
 public class ObjCModuleBuilderTests
 {
     [Fact]
-    public void Build_SimpleClass_EmitsCorrectly()
+    public void Build_MixedDeclarationsReachTheirBindingArtifacts()
     {
         var module = ObjCModuleBuilder.Create()
             .WithClass("MyWidget", configure: c => c
                 .Method("doWork", "void")
                 .Property("name", "NSString", isPointer: true, isReadonly: true))
-            .Build();
-
-        var result = EmitApiDefinition(module);
-        Assert.Contains("partial interface MyWidget", result);
-        Assert.Contains("[Export(\"doWork\")]", result);
-        Assert.Contains("string Name", result);
-    }
-
-    [Fact]
-    public void Build_EnumWithCases_EmitsCorrectly()
-    {
-        var module = ObjCModuleBuilder.Create()
+            .WithProtocol("MyDelegate", p => p.Method("didFinish", "void", instance: true))
+            .WithConstant("kMaxRetries", "int")
             .WithEnum("TLStatus", e => e
                 .UnderlyingType("NSInteger")
                 .Case("TLStatusIdle", 0)
                 .Case("TLStatusActive", 1))
-            .Build();
-
-        var result = EmitStructsAndEnums(module);
-        Assert.Contains("[Native]", result);
-        Assert.Contains("public enum TLStatus : long", result);
-        Assert.Contains("Idle = 0", result);
-        Assert.Contains("Active = 1", result);
-    }
-
-    [Fact]
-    public void Build_StructWithFields_EmitsCorrectly()
-    {
-        var module = ObjCModuleBuilder.Create()
             .WithStruct("TLPoint", ("x", "CGFloat"), ("y", "CGFloat"))
-            .Build();
-
-        var result = EmitStructsAndEnums(module);
-        Assert.Contains("public struct TLPoint", result);
-        Assert.Contains("public nfloat X;", result);
-        Assert.Contains("public nfloat Y;", result);
-    }
-
-    [Fact]
-    public void Build_Protocol_EmitsCorrectly()
-    {
-        var module = ObjCModuleBuilder.Create()
-            .WithProtocol("MyDelegate", p => p
-                .Method("didFinish", "void", instance: true))
-            .Build();
-
-        var result = EmitApiDefinition(module);
-        Assert.Contains("partial interface MyDelegate", result);
-        Assert.Contains("[Export(\"didFinish\")]", result);
-    }
-
-    [Fact]
-    public void Build_Constant_EmitsCorrectly()
-    {
-        var module = ObjCModuleBuilder.Create()
-            .WithConstant("kMaxRetries", "int")
-            .Build();
-
-        // Extern constants land in ApiDefinition.cs — it is the only input bgen generates the
-        // Dlfcn reader backing a [Field] from.
-        var result = EmitApiDefinition(module);
-        Assert.Contains("int KMaxRetries", result);
-    }
-
-    [Fact]
-    public void Build_Function_EmitsCorrectly()
-    {
-        var module = ObjCModuleBuilder.Create()
             .WithFunction("TLCompute", "double", ("x", "double"), ("y", "double"))
             .Build();
 
-        var result = EmitStructsAndEnums(module);
-        Assert.Contains("static extern double TLCompute", result);
+        var api = EmitApiDefinition(module);
+        Assert.Contains("partial interface MyWidget", api);
+        Assert.Contains("[Export(\"doWork\")]", api);
+        Assert.Contains("string Name", api);
+        Assert.Contains("partial interface MyDelegate", api);
+        Assert.Contains("[Export(\"didFinish\")]", api);
+        Assert.Contains("int KMaxRetries", api);
+
+        var native = EmitStructsAndEnums(module);
+        Assert.Contains("[Native]", native);
+        Assert.Contains("public enum TLStatus : long", native);
+        Assert.Contains("Idle = 0", native);
+        Assert.Contains("Active = 1", native);
+        Assert.Contains("public struct TLPoint", native);
+        Assert.Contains("public nfloat X;", native);
+        Assert.Contains("public nfloat Y;", native);
+        Assert.Contains("static extern double TLCompute(double x, double y)", native);
     }
 
     [Fact]

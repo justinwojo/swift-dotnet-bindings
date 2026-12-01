@@ -2,6 +2,8 @@
 // Licensed under the MIT License.
 
 using BindingsGeneration.ObjC;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Xunit;
 using static BindingsGeneration.Tests.ObjCTests.ObjCTestHelpers;
 
@@ -12,334 +14,182 @@ public class ApiDefinitionEmitterTests
     static string EmitAndRead(ObjCModule module, string ns = "TestNamespace") =>
         EmitApiDefinition(module, ns);
 
-    // --- Simple class emission ---
+    private static Dictionary<string, InterfaceDeclarationSyntax> EmitInterfaces(ObjCModule module) =>
+        CSharpSyntaxTree.ParseText(EmitAndRead(module)).GetRoot().DescendantNodes()
+            .OfType<InterfaceDeclarationSyntax>()
+            .Where(declaration => declaration.Modifiers.Any(modifier => modifier.ValueText == "partial"))
+            .ToDictionary(declaration => declaration.Identifier.ValueText);
 
     [Fact]
-    public void Emit_SimpleClass_HasBaseType()
+    public void Emit_ClassBindings_PreserveBaseTypesProtocolsAndConstructorRules()
     {
         var module = new ObjCModule
         {
             ModuleName = "Test",
-            Classes = [new ObjCClassDecl { Name = "MyClass" }]
-        };
-
-        var result = EmitAndRead(module);
-        Assert.Contains("[BaseType(typeof(NSObject))]", result);
-        Assert.Contains("partial interface MyClass", result);
-    }
-
-    [Fact]
-    public void Emit_ClassWithSuperclass_UsesSuperclassInBaseType()
-    {
-        var module = new ObjCModule
-        {
-            ModuleName = "Test",
-            Classes = [new ObjCClassDecl { Name = "MyView", SuperclassName = "UIView" }]
-        };
-
-        var result = EmitAndRead(module);
-        Assert.Contains("[BaseType(typeof(UIView))]", result);
-        Assert.Contains("partial interface MyView", result);
-    }
-
-    [Fact]
-    public void Emit_ClassWithProtocolAdoption_EmitsInterfaceList()
-    {
-        var module = new ObjCModule
-        {
-            ModuleName = "Test",
-            Classes = [new ObjCClassDecl
-            {
-                Name = "MyClass",
-                ProtocolNames = ["UITableViewDelegate", "UIScrollViewDelegate"]
-            }]
-        };
-
-        var result = EmitAndRead(module);
-        Assert.Contains("partial interface MyClass : IUITableViewDelegate, IUIScrollViewDelegate", result);
-    }
-
-    // --- Constructor ---
-
-    [Fact]
-    public void Emit_InitSelector_SuppressedByDisableDefaultCtor()
-    {
-        // Fix #6: When DisableDefaultCtor is emitted (because init is declared),
-        // the explicit [Export("init")] Constructor() is suppressed to avoid contradiction.
-        var module = new ObjCModule
-        {
-            ModuleName = "Test",
-            Classes = [new ObjCClassDecl
-            {
-                Name = "MyClass",
-                Methods = [new ObjCMethodDecl
+            Classes =
+            [
+                new ObjCClassDecl
                 {
-                    Selector = "init",
-                    ReturnType = new ObjCTypeRef { Name = "instancetype" },
-                    IsInstanceMethod = true
-                }]
-            }]
-        };
-
-        var result = EmitAndRead(module);
-        Assert.Contains("[DisableDefaultCtor]", result);
-        Assert.DoesNotContain("[Export(\"init\")]", result);
-        Assert.DoesNotContain("Constructor()", result);
-    }
-
-    [Fact]
-    public void Emit_InitWithSelector_EmitsConstructorWithParams()
-    {
-        var module = new ObjCModule
-        {
-            ModuleName = "Test",
-            Classes = [new ObjCClassDecl
-            {
-                Name = "MyClass",
-                Methods = [new ObjCMethodDecl
-                {
-                    Selector = "initWithFoo:bar:",
-                    ReturnType = new ObjCTypeRef { Name = "instancetype" },
-                    IsInstanceMethod = true,
-                    Parameters =
+                    Name = "MyClass",
+                    ProtocolNames = ["UITableViewDelegate", "UIScrollViewDelegate"],
+                    Methods =
                     [
-                        new ObjCParameterDecl { Name = "foo", Type = new ObjCTypeRef { Name = "NSString", IsPointer = true } },
-                        new ObjCParameterDecl { Name = "bar", Type = new ObjCTypeRef { Name = "NSInteger" } }
-                    ]
-                }]
-            }]
-        };
-
-        var result = EmitAndRead(module);
-        Assert.Contains("[Export(\"initWithFoo:bar:\")]", result);
-        Assert.Contains("NativeHandle Constructor(string foo, nint bar);", result);
-    }
-
-    // --- Instance method ---
-
-    [Fact]
-    public void Emit_InstanceMethod_HasExportAttribute()
-    {
-        var module = new ObjCModule
-        {
-            ModuleName = "Test",
-            Classes = [new ObjCClassDecl
-            {
-                Name = "MyClass",
-                Methods = [new ObjCMethodDecl
+                        new ObjCMethodDecl
+                        {
+                            Selector = "doSomething",
+                            ReturnType = new ObjCTypeRef { Name = "void" },
+                            IsInstanceMethod = true,
+                        },
+                        new ObjCMethodDecl
+                        {
+                            Selector = "sharedInstance",
+                            ReturnType = new ObjCTypeRef { Name = "instancetype" },
+                            IsInstanceMethod = false,
+                        },
+                    ],
+                },
+                new ObjCClassDecl
                 {
-                    Selector = "doSomething",
-                    ReturnType = new ObjCTypeRef { Name = "void" },
-                    IsInstanceMethod = true
-                }]
-            }]
-        };
-
-        var result = EmitAndRead(module);
-        Assert.Contains("[Export(\"doSomething\")]", result);
-        Assert.Contains("void DoSomething();", result);
-    }
-
-    // --- Static method ---
-
-    [Fact]
-    public void Emit_ClassMethod_HasStaticAttribute()
-    {
-        var module = new ObjCModule
-        {
-            ModuleName = "Test",
-            Classes = [new ObjCClassDecl
-            {
-                Name = "MyClass",
-                Methods = [new ObjCMethodDecl
+                    Name = "MyView",
+                    SuperclassName = "UIView",
+                    Methods =
+                    [
+                        new ObjCMethodDecl
+                        {
+                            Selector = "init",
+                            ReturnType = new ObjCTypeRef { Name = "instancetype" },
+                            IsInstanceMethod = true,
+                        },
+                    ],
+                },
+                new ObjCClassDecl
                 {
-                    Selector = "sharedInstance",
-                    ReturnType = new ObjCTypeRef { Name = "instancetype" },
-                    IsInstanceMethod = false
-                }]
-            }]
+                    Name = "ConfiguredView",
+                    Methods =
+                    [
+                        new ObjCMethodDecl
+                        {
+                            Selector = "initWithFoo:bar:",
+                            ReturnType = new ObjCTypeRef { Name = "instancetype" },
+                            IsInstanceMethod = true,
+                            Parameters =
+                            [
+                                new ObjCParameterDecl { Name = "foo", Type = new ObjCTypeRef { Name = "NSString", IsPointer = true } },
+                                new ObjCParameterDecl { Name = "bar", Type = new ObjCTypeRef { Name = "NSInteger" } },
+                            ],
+                        },
+                    ],
+                },
+            ],
         };
 
-        var result = EmitAndRead(module);
-        Assert.Contains("[Static]", result);
-        Assert.Contains("[Export(\"sharedInstance\")]", result);
-        Assert.Contains("MyClass SharedInstance();", result);
-    }
+        var declarations = EmitInterfaces(module);
+        var plain = declarations["MyClass"];
+        Assert.Contains("[BaseType(typeof(NSObject))]", plain.ToString());
+        Assert.Equal(new[] { "IUITableViewDelegate", "IUIScrollViewDelegate" },
+            plain.BaseList.Types.Select(type => type.Type.ToString()));
+        Assert.DoesNotContain("[DisableDefaultCtor]", plain.ToString());
+        var methods = plain.Members.OfType<MethodDeclarationSyntax>().ToDictionary(method => method.Identifier.ValueText);
+        Assert.Contains("[Export(\"doSomething\")]", methods["DoSomething"].ToString());
+        Assert.Contains("void DoSomething();", methods["DoSomething"].ToString());
+        Assert.Contains("[Static]", methods["SharedInstance"].ToString());
+        Assert.Contains("[Export(\"sharedInstance\")]", methods["SharedInstance"].ToString());
+        Assert.Contains("MyClass SharedInstance();", methods["SharedInstance"].ToString());
 
-    // --- Properties ---
+        var view = declarations["MyView"];
+        Assert.Contains("[BaseType(typeof(UIView))]", view.ToString());
+        Assert.Contains("[DisableDefaultCtor]", view.ToString());
+        Assert.DoesNotContain("[Export(\"init\")]", view.ToString());
+        Assert.Empty(view.Members.OfType<MethodDeclarationSyntax>());
 
-    [Fact]
-    public void Emit_ReadonlyProperty_HasGetterOnly()
-    {
-        var module = new ObjCModule
-        {
-            ModuleName = "Test",
-            Classes = [new ObjCClassDecl
-            {
-                Name = "MyClass",
-                Properties = [new ObjCPropertyDecl
-                {
-                    Name = "count",
-                    Type = new ObjCTypeRef { Name = "NSInteger" },
-                    IsReadonly = true,
-                    GetterSelector = "count"
-                }]
-            }]
-        };
-
-        var result = EmitAndRead(module);
-        Assert.Contains("[Export(\"count\")]", result);
-        Assert.Contains("nint Count { get; }", result);
+        var constructor = Assert.Single(declarations["ConfiguredView"].Members.OfType<MethodDeclarationSyntax>());
+        Assert.Contains("[Export(\"initWithFoo:bar:\")]", constructor.ToString());
+        Assert.Contains("NativeHandle Constructor(string foo, nint bar);", constructor.ToString());
     }
 
     [Fact]
-    public void Emit_ReadwriteProperty_HasGetterAndSetter()
+    public void Emit_PropertyBindings_PreserveAccessorsSelectorsAndNullability()
     {
+        var text = new ObjCTypeRef { Name = "NSString", IsPointer = true };
+        var nullableText = text with { Nullability = ObjCNullability.Nullable };
         var module = new ObjCModule
         {
             ModuleName = "Test",
-            Classes = [new ObjCClassDecl
-            {
-                Name = "MyClass",
-                Properties = [new ObjCPropertyDecl
+            Classes =
+            [
+                new ObjCClassDecl
                 {
-                    Name = "name",
-                    Type = new ObjCTypeRef { Name = "NSString", IsPointer = true },
-                    IsReadonly = false,
-                    GetterSelector = "name"
-                }]
-            }]
+                    Name = "MyClass",
+                    Properties =
+                    [
+                        new ObjCPropertyDecl { Name = "count", Type = new ObjCTypeRef { Name = "NSInteger" }, IsReadonly = true, GetterSelector = "count" },
+                        new ObjCPropertyDecl { Name = "name", Type = text, GetterSelector = "name" },
+                        new ObjCPropertyDecl { Name = "hidden", Type = new ObjCTypeRef { Name = "BOOL" }, GetterSelector = "isHidden", SetterSelector = "setHidden:" },
+                        new ObjCPropertyDecl { Name = "version", Type = text, IsReadonly = true, IsClass = true, GetterSelector = "version" },
+                        new ObjCPropertyDecl { Name = "title", Type = nullableText, GetterSelector = "title" },
+                        new ObjCPropertyDecl
+                        {
+                            Name = "autoInitEnabled", Type = new ObjCTypeRef { Name = "BOOL" },
+                            IsReadonly = true, GetterSelector = "isAutoInitEnabled",
+                        },
+                        new ObjCPropertyDecl { Name = "descriptionText", Type = text, IsReadonly = true },
+                    ],
+                },
+            ],
         };
 
-        var result = EmitAndRead(module);
-        Assert.Contains("get;", result);
-        Assert.Contains("[Export(\"setName:\")] set;", result);
+        var properties = EmitInterfaces(module)["MyClass"].Members.OfType<PropertyDeclarationSyntax>()
+            .ToDictionary(property => property.Identifier.ValueText, property => property.ToString());
+
+        Assert.Contains("[Export(\"count\")]", properties["Count"]);
+        Assert.Contains("nint Count { get; }", properties["Count"]);
+        Assert.DoesNotContain("[Bind(", properties["Count"]);
+        Assert.Contains("get;", properties["Name"]);
+        Assert.Contains("[Export(\"setName:\")] set;", properties["Name"]);
+        Assert.Contains("[Export(\"isHidden\")]", properties["Hidden"]);
+        Assert.Contains("[Bind(\"isHidden\")] get;", properties["Hidden"]);
+        Assert.Contains("[Export(\"setHidden:\")] set;", properties["Hidden"]);
+        Assert.Contains("[Static]", properties["Version"]);
+        Assert.Contains("string Version { get; }", properties["Version"]);
+        Assert.Contains("[NullAllowed]", properties["Title"]);
+        Assert.Contains("get;", properties["Title"]);
+        Assert.Contains("[Export(\"setTitle:\")] set;", properties["Title"]);
+        Assert.Contains("[Export(\"isAutoInitEnabled\")]", properties["AutoInitEnabled"]);
+        Assert.Contains("[Bind(\"isAutoInitEnabled\")] get;", properties["AutoInitEnabled"]);
+        Assert.DoesNotContain("[Bind(", properties["DescriptionText"]);
     }
 
     [Fact]
-    public void Emit_ReadwritePropertyWithCustomSetter_EmitsSetterSelector()
+    public void Emit_NullableMethodParameterAndReturn_UseTheirOwnAttributeTargets()
     {
+        var text = new ObjCTypeRef { Name = "NSString", IsPointer = true, Nullability = ObjCNullability.Nullable };
         var module = new ObjCModule
         {
             ModuleName = "Test",
-            Classes = [new ObjCClassDecl
-            {
-                Name = "MyClass",
-                Properties = [new ObjCPropertyDecl
+            Classes =
+            [
+                new ObjCClassDecl
                 {
-                    Name = "hidden",
-                    Type = new ObjCTypeRef { Name = "BOOL" },
-                    IsReadonly = false,
-                    GetterSelector = "isHidden",
-                    SetterSelector = "setHidden:"
-                }]
-            }]
+                    Name = "MyClass",
+                    Methods =
+                    [
+                        new ObjCMethodDecl
+                        {
+                            Selector = "setName:",
+                            ReturnType = new ObjCTypeRef { Name = "void" },
+                            IsInstanceMethod = true,
+                            Parameters = [new ObjCParameterDecl { Name = "name", Type = text }],
+                        },
+                        new ObjCMethodDecl { Selector = "getName", ReturnType = text, IsInstanceMethod = true },
+                    ],
+                },
+            ],
         };
 
-        var result = EmitAndRead(module);
-        Assert.Contains("[Export(\"isHidden\")]", result);
-        Assert.Contains("[Export(\"setHidden:\")] set;", result);
-    }
-
-    [Fact]
-    public void Emit_ClassProperty_HasStaticAttribute()
-    {
-        var module = new ObjCModule
-        {
-            ModuleName = "Test",
-            Classes = [new ObjCClassDecl
-            {
-                Name = "MyClass",
-                Properties = [new ObjCPropertyDecl
-                {
-                    Name = "version",
-                    Type = new ObjCTypeRef { Name = "NSString", IsPointer = true },
-                    IsReadonly = true,
-                    IsClass = true,
-                    GetterSelector = "version"
-                }]
-            }]
-        };
-
-        var result = EmitAndRead(module);
-        Assert.Contains("[Static]", result);
-        Assert.Contains("string Version { get; }", result);
-    }
-
-    // --- NullAllowed ---
-
-    [Fact]
-    public void Emit_NullableParam_HasNullAllowed()
-    {
-        var module = new ObjCModule
-        {
-            ModuleName = "Test",
-            Classes = [new ObjCClassDecl
-            {
-                Name = "MyClass",
-                Methods = [new ObjCMethodDecl
-                {
-                    Selector = "setName:",
-                    ReturnType = new ObjCTypeRef { Name = "void" },
-                    IsInstanceMethod = true,
-                    Parameters = [new ObjCParameterDecl
-                    {
-                        Name = "name",
-                        Type = new ObjCTypeRef { Name = "NSString", IsPointer = true, Nullability = ObjCNullability.Nullable }
-                    }]
-                }]
-            }]
-        };
-
-        var result = EmitAndRead(module);
-        Assert.Contains("[NullAllowed] string name", result);
-    }
-
-    [Fact]
-    public void Emit_NullableReturn_HasReturnNullAllowed()
-    {
-        var module = new ObjCModule
-        {
-            ModuleName = "Test",
-            Classes = [new ObjCClassDecl
-            {
-                Name = "MyClass",
-                Methods = [new ObjCMethodDecl
-                {
-                    Selector = "getName",
-                    ReturnType = new ObjCTypeRef { Name = "NSString", IsPointer = true, Nullability = ObjCNullability.Nullable },
-                    IsInstanceMethod = true
-                }]
-            }]
-        };
-
-        var result = EmitAndRead(module);
-        Assert.Contains("[return: NullAllowed]", result);
-    }
-
-    [Fact]
-    public void Emit_NullableProperty_HasNullAllowed()
-    {
-        var module = new ObjCModule
-        {
-            ModuleName = "Test",
-            Classes = [new ObjCClassDecl
-            {
-                Name = "MyClass",
-                Properties = [new ObjCPropertyDecl
-                {
-                    Name = "title",
-                    Type = new ObjCTypeRef { Name = "NSString", IsPointer = true, Nullability = ObjCNullability.Nullable },
-                    IsReadonly = false,
-                    GetterSelector = "title"
-                }]
-            }]
-        };
-
-        var result = EmitAndRead(module);
-        Assert.Contains("[NullAllowed]", result);
-        Assert.Contains("get;", result);
-        Assert.Contains("[Export(\"setTitle:\")] set;", result);
+        var methods = EmitInterfaces(module)["MyClass"].Members.OfType<MethodDeclarationSyntax>()
+            .ToDictionary(method => method.Identifier.ValueText);
+        Assert.Contains("[NullAllowed] string name", methods["SetName"].ToString());
+        Assert.Contains("[return: NullAllowed]", methods["GetName"].ToString());
     }
 
     // --- NSError out parameter ---
@@ -544,83 +394,52 @@ public class ApiDefinitionEmitterTests
     // --- Protocol ---
 
     [Fact]
-    public void Emit_Protocol_HasProtocolAttribute()
+    public void Emit_ProtocolBindings_PreserveInheritanceAndOptionalMembers()
     {
         var module = new ObjCModule
         {
             ModuleName = "Test",
-            Protocols = [new ObjCProtocolDecl { Name = "MyDelegate" }]
-        };
-
-        var result = EmitAndRead(module);
-        Assert.Contains("[Protocol]", result);
-        Assert.Contains("[BaseType(typeof(NSObject))]", result);
-        Assert.Contains("partial interface MyDelegate", result);
-    }
-
-    [Fact]
-    public void Emit_ProtocolRequiredMethod_HasAbstractAttribute()
-    {
-        var module = new ObjCModule
-        {
-            ModuleName = "Test",
-            Protocols = [new ObjCProtocolDecl
-            {
-                Name = "MyDelegate",
-                Methods = [new ObjCMethodDecl
+            Protocols =
+            [
+                new ObjCProtocolDecl
                 {
-                    Selector = "didFinish",
-                    ReturnType = new ObjCTypeRef { Name = "void" },
-                    IsInstanceMethod = true,
-                    IsOptional = false
-                }]
-            }]
+                    Name = "MyDelegate",
+                    InheritedProtocolNames = ["NSCoding", "NSCopying"],
+                    Methods =
+                    [
+                        new ObjCMethodDecl { Selector = "didFinish", ReturnType = new ObjCTypeRef { Name = "void" }, IsInstanceMethod = true },
+                        new ObjCMethodDecl
+                        {
+                            Selector = "willStart", ReturnType = new ObjCTypeRef { Name = "void" },
+                            IsInstanceMethod = true, IsOptional = true,
+                        },
+                    ],
+                    Properties =
+                    [
+                        new ObjCPropertyDecl
+                        {
+                            Name = "title", Type = new ObjCTypeRef { Name = "NSString", IsPointer = true },
+                            IsReadonly = true, GetterSelector = "title",
+                        },
+                    ],
+                },
+            ],
         };
 
-        var result = EmitAndRead(module);
-        Assert.Contains("[Abstract]", result);
-        Assert.Contains("[Export(\"didFinish\")]", result);
-    }
+        var declaration = EmitInterfaces(module)["MyDelegate"];
+        var members = declaration.Members.OfType<MethodDeclarationSyntax>().ToDictionary(method => method.Identifier.ValueText);
 
-    [Fact]
-    public void Emit_ProtocolOptionalMethod_NoAbstractAttribute()
-    {
-        var module = new ObjCModule
-        {
-            ModuleName = "Test",
-            Protocols = [new ObjCProtocolDecl
-            {
-                Name = "MyDelegate",
-                Methods = [new ObjCMethodDecl
-                {
-                    Selector = "willStart",
-                    ReturnType = new ObjCTypeRef { Name = "void" },
-                    IsInstanceMethod = true,
-                    IsOptional = true
-                }]
-            }]
-        };
-
-        var result = EmitAndRead(module);
-        Assert.DoesNotContain("[Abstract]", result);
-        Assert.Contains("[Export(\"willStart\")]", result);
-    }
-
-    [Fact]
-    public void Emit_ProtocolWithInheritedProtocols_EmitsInheritanceList()
-    {
-        var module = new ObjCModule
-        {
-            ModuleName = "Test",
-            Protocols = [new ObjCProtocolDecl
-            {
-                Name = "MyDelegate",
-                InheritedProtocolNames = ["NSCoding", "NSCopying"]
-            }]
-        };
-
-        var result = EmitAndRead(module);
-        Assert.Contains("partial interface MyDelegate : INSCoding, INSCopying", result);
+        Assert.Contains("[Protocol]", declaration.ToString());
+        Assert.Contains("[BaseType(typeof(NSObject))]", declaration.ToString());
+        Assert.Equal(new[] { "INSCoding", "INSCopying" },
+            declaration.BaseList.Types.Select(type => type.Type.ToString()));
+        Assert.Contains("[Abstract]", members["DidFinish"].ToString());
+        Assert.Contains("[Export(\"didFinish\")]", members["DidFinish"].ToString());
+        Assert.DoesNotContain("[Abstract]", members["WillStart"].ToString());
+        Assert.Contains("[Export(\"willStart\")]", members["WillStart"].ToString());
+        var title = Assert.Single(declaration.Members.OfType<PropertyDeclarationSyntax>());
+        Assert.Contains("[Abstract]", title.ToString());
+        Assert.Contains("string Title { get; }", title.ToString());
     }
 
     [Fact]
@@ -883,31 +702,6 @@ public class ApiDefinitionEmitterTests
         var result = EmitAndRead(module);
         Assert.Contains("partial interface MyDelegate\n", result);
         Assert.DoesNotContain("INSObject", result);
-    }
-
-    [Fact]
-    public void Emit_ProtocolRequiredProperty_HasAbstract()
-    {
-        var module = new ObjCModule
-        {
-            ModuleName = "Test",
-            Protocols = [new ObjCProtocolDecl
-            {
-                Name = "MyDelegate",
-                Properties = [new ObjCPropertyDecl
-                {
-                    Name = "title",
-                    Type = new ObjCTypeRef { Name = "NSString", IsPointer = true },
-                    IsReadonly = true,
-                    IsOptional = false,
-                    GetterSelector = "title"
-                }]
-            }]
-        };
-
-        var result = EmitAndRead(module);
-        Assert.Contains("[Abstract]", result);
-        Assert.Contains("string Title { get; }", result);
     }
 
     // --- Availability (Finding 22, recovery option a2) ---
@@ -1283,52 +1077,6 @@ public class ApiDefinitionEmitterTests
         // Both should be constructors since they have different param types
         Assert.Contains("NativeHandle Constructor(string name);", result);
         Assert.Contains("NativeHandle Constructor(nint count);", result);
-    }
-
-    // --- DisableDefaultCtor ---
-
-    [Fact]
-    public void Emit_ClassWithParameterlessInit_HasDisableDefaultCtor()
-    {
-        var module = new ObjCModule
-        {
-            ModuleName = "Test",
-            Classes = [new ObjCClassDecl
-            {
-                Name = "MyClass",
-                Methods = [new ObjCMethodDecl
-                {
-                    Selector = "init",
-                    ReturnType = new ObjCTypeRef { Name = "instancetype" },
-                    IsInstanceMethod = true
-                }]
-            }]
-        };
-
-        var result = EmitAndRead(module);
-        Assert.Contains("[DisableDefaultCtor]", result);
-    }
-
-    [Fact]
-    public void Emit_ClassWithNoInit_NoDisableDefaultCtor()
-    {
-        var module = new ObjCModule
-        {
-            ModuleName = "Test",
-            Classes = [new ObjCClassDecl
-            {
-                Name = "MyClass",
-                Methods = [new ObjCMethodDecl
-                {
-                    Selector = "doSomething",
-                    ReturnType = new ObjCTypeRef { Name = "void" },
-                    IsInstanceMethod = true
-                }]
-            }]
-        };
-
-        var result = EmitAndRead(module);
-        Assert.DoesNotContain("[DisableDefaultCtor]", result);
     }
 
     // --- Protocol init NOT treated as constructor ---
@@ -3071,11 +2819,10 @@ public class ApiDefinitionEmitterTests
         Assert.Contains("UIColor", result);
     }
 
-    // --- Doc comment emission ---
-
     [Fact]
-    public void Emit_ClassWithDocComment_EmitsXmlSummary()
+    public void Emit_DocumentationAndCollectionSignaturesAreScopedToTheirDeclarations()
     {
+        var text = new ObjCTypeRef { Name = "NSString", IsPointer = true };
         var module = new ObjCModule
         {
             ModuleName = "Test",
@@ -3083,29 +2830,8 @@ public class ApiDefinitionEmitterTests
             [
                 new ObjCClassDecl
                 {
-                    Name = "DocumentedClass",
-                    DocComment = "A class that does things."
-                }
-            ]
-        };
-
-        var result = EmitAndRead(module);
-        Assert.Contains("/// <summary>", result);
-        Assert.Contains("/// A class that does things.", result);
-        Assert.Contains("/// </summary>", result);
-    }
-
-    [Fact]
-    public void Emit_MethodWithDocCommentAndParams_EmitsXmlDocWithParams()
-    {
-        var module = new ObjCModule
-        {
-            ModuleName = "Test",
-            Classes =
-            [
-                new ObjCClassDecl
-                {
-                    Name = "MyClass",
+                    Name = "DataManager",
+                    DocComment = "A class that does things. Returns true if a < b && c > d.",
                     Methods =
                     [
                         new ObjCMethodDecl
@@ -3113,88 +2839,16 @@ public class ApiDefinitionEmitterTests
                             Selector = "doThingWithName:",
                             ReturnType = new ObjCTypeRef { Name = "void" },
                             IsInstanceMethod = true,
-                            Parameters = [new ObjCParameterDecl { Name = "name", Type = new ObjCTypeRef { Name = "NSString", IsPointer = true } }],
+                            Parameters = [new ObjCParameterDecl { Name = "name", Type = text }],
                             DocComment = "Does a thing.",
-                            DocParams = [new ObjCDocParam { Name = "name", Description = "The name to use." }]
-                        }
-                    ]
-                }
-            ]
-        };
-
-        var result = EmitAndRead(module);
-        Assert.Contains("/// <summary>", result);
-        Assert.Contains("/// Does a thing.", result);
-        Assert.Contains("/// <param name=\"name\">The name to use.</param>", result);
-    }
-
-    [Fact]
-    public void Emit_DocCommentWithXmlCharacters_EscapesProperly()
-    {
-        var module = new ObjCModule
-        {
-            ModuleName = "Test",
-            Classes =
-            [
-                new ObjCClassDecl
-                {
-                    Name = "MyClass",
-                    DocComment = "Returns true if a < b && c > d."
-                }
-            ]
-        };
-
-        var result = EmitAndRead(module);
-        Assert.Contains("a &lt; b &amp;&amp; c &gt; d", result);
-    }
-
-    [Fact]
-    public void Emit_MethodWithGenericCollectionReturn_EmitsTypeHint()
-    {
-        var module = new ObjCModule
-        {
-            ModuleName = "Test",
-            Classes =
-            [
-                new ObjCClassDecl
-                {
-                    Name = "DataManager",
-                    Methods =
-                    [
+                            DocParams = [new ObjCDocParam { Name = "name", Description = "The name to use." }],
+                        },
                         new ObjCMethodDecl
                         {
                             Selector = "allItems",
                             IsInstanceMethod = true,
-                            ReturnType = new ObjCTypeRef
-                            {
-                                Name = "NSArray",
-                                IsPointer = true,
-                                GenericArgs = [new ObjCTypeRef { Name = "NSString", IsPointer = true }]
-                            }
-                        }
-                    ]
-                }
-            ]
-        };
-
-        var result = EmitAndRead(module);
-        // With typed array mapping, NSArray<NSString *> → string[] (no type hint comment needed)
-        Assert.Contains("string[] AllItems", result);
-    }
-
-    [Fact]
-    public void Emit_MethodWithGenericCollectionParam_EmitsParamHint()
-    {
-        var module = new ObjCModule
-        {
-            ModuleName = "Test",
-            Classes =
-            [
-                new ObjCClassDecl
-                {
-                    Name = "DataManager",
-                    Methods =
-                    [
+                            ReturnType = new ObjCTypeRef { Name = "NSArray", IsPointer = true, GenericArgs = [text] },
+                        },
                         new ObjCMethodDecl
                         {
                             Selector = "processItems:",
@@ -3209,35 +2863,12 @@ public class ApiDefinitionEmitterTests
                                     {
                                         Name = "NSDictionary",
                                         IsPointer = true,
-                                        GenericArgs =
-                                        [
-                                            new ObjCTypeRef { Name = "NSString", IsPointer = true },
-                                            new ObjCTypeRef { Name = "NSNumber", IsPointer = true }
-                                        ]
-                                    }
-                                }
-                            ]
-                        }
-                    ]
-                }
-            ]
-        };
-
-        var result = EmitAndRead(module);
-        Assert.Contains("// Parameter 'items': Key type: string, Value type: NSNumber", result);
-    }
-
-    [Fact]
-    public void Emit_PropertyWithGenericCollection_EmitsTypeHint()
-    {
-        var module = new ObjCModule
-        {
-            ModuleName = "Test",
-            Classes =
-            [
-                new ObjCClassDecl
-                {
-                    Name = "DataManager",
+                                        GenericArgs = [text, new ObjCTypeRef { Name = "NSNumber", IsPointer = true }],
+                                    },
+                                },
+                            ],
+                        },
+                    ],
                     Properties =
                     [
                         new ObjCPropertyDecl
@@ -3248,17 +2879,33 @@ public class ApiDefinitionEmitterTests
                             {
                                 Name = "NSArray",
                                 IsPointer = true,
-                                GenericArgs = [new ObjCTypeRef { Name = "NSData", IsPointer = true }]
-                            }
-                        }
-                    ]
-                }
-            ]
+                                GenericArgs = [new ObjCTypeRef { Name = "NSData", IsPointer = true }],
+                            },
+                        },
+                    ],
+                },
+            ],
         };
 
-        var result = EmitAndRead(module);
-        // With typed array mapping, NSArray<NSData *> → NSData[] (no type hint comment needed)
-        Assert.Contains("NSData[] Items { get; }", result);
+        var declaration = EmitInterfaces(module)["DataManager"];
+        var classDocs = declaration.GetLeadingTrivia().ToFullString();
+        Assert.Contains("/// <summary>", classDocs);
+        Assert.Contains("/// A class that does things.", classDocs);
+        Assert.Contains("a &lt; b &amp;&amp; c &gt; d", classDocs);
+        Assert.Contains("/// </summary>", classDocs);
+
+        var methods = declaration.Members.OfType<MethodDeclarationSyntax>().ToDictionary(method => method.Identifier.ValueText);
+        var documentedMethod = methods.Values.Single(method => method.ToString().Contains("doThingWithName:"));
+        var methodDocs = documentedMethod.GetLeadingTrivia().ToFullString();
+        Assert.Contains("/// <summary>", methodDocs);
+        Assert.Contains("/// Does a thing.", methodDocs);
+        Assert.Contains("/// <param name=\"name\">The name to use.</param>", methodDocs);
+
+        Assert.Equal("string[]", methods["AllItems"].ReturnType.ToString());
+        Assert.Contains("// Parameter 'items': Key type: string, Value type: NSNumber",
+            methods["ProcessItems"].ToFullString());
+        var items = Assert.Single(declaration.Members.OfType<PropertyDeclarationSyntax>());
+        Assert.Contains("NSData[] Items { get; }", items.ToString());
     }
 
     // --- Fix #9a: ArgumentSemantic on property [Export] attribute ---
@@ -3362,105 +3009,6 @@ public class ApiDefinitionEmitterTests
         var result = EmitAndRead(module);
         Assert.Contains("[Export(\"delegate\", ArgumentSemantic.Weak)]", result);
         Assert.Contains("[NullAllowed]", result);
-    }
-
-    // --- Fix #9b: [Bind] for custom getter selectors ---
-
-    [Fact]
-    public void Emit_Property_CustomGetter_EmitsBindAttribute()
-    {
-        var module = new ObjCModule
-        {
-            ModuleName = "Test",
-            Classes = [new ObjCClassDecl
-            {
-                Name = "MyClass",
-                Properties = [new ObjCPropertyDecl
-                {
-                    Name = "autoInitEnabled",
-                    Type = new ObjCTypeRef { Name = "BOOL" },
-                    IsReadonly = true,
-                    GetterSelector = "isAutoInitEnabled",
-                }]
-            }]
-        };
-
-        var result = EmitAndRead(module);
-        Assert.Contains("[Export(\"isAutoInitEnabled\")]", result);
-        Assert.Contains("[Bind(\"isAutoInitEnabled\")] get;", result);
-    }
-
-    [Fact]
-    public void Emit_Property_CustomGetter_ReadWrite_EmitsBindOnGet()
-    {
-        var module = new ObjCModule
-        {
-            ModuleName = "Test",
-            Classes = [new ObjCClassDecl
-            {
-                Name = "MyClass",
-                Properties = [new ObjCPropertyDecl
-                {
-                    Name = "hidden",
-                    Type = new ObjCTypeRef { Name = "BOOL" },
-                    IsReadonly = false,
-                    GetterSelector = "isHidden",
-                    SetterSelector = "setHidden:",
-                }]
-            }]
-        };
-
-        var result = EmitAndRead(module);
-        Assert.Contains("[Bind(\"isHidden\")] get;", result);
-        Assert.Contains("[Export(\"setHidden:\")] set;", result);
-    }
-
-    [Fact]
-    public void Emit_Property_MatchingGetter_NoBindAttribute()
-    {
-        // When getter selector matches property name, no [Bind] needed
-        var module = new ObjCModule
-        {
-            ModuleName = "Test",
-            Classes = [new ObjCClassDecl
-            {
-                Name = "MyClass",
-                Properties = [new ObjCPropertyDecl
-                {
-                    Name = "count",
-                    Type = new ObjCTypeRef { Name = "NSInteger" },
-                    IsReadonly = true,
-                    GetterSelector = "count",
-                }]
-            }]
-        };
-
-        var result = EmitAndRead(module);
-        Assert.DoesNotContain("[Bind(", result);
-        Assert.Contains("nint Count { get; }", result);
-    }
-
-    [Fact]
-    public void Emit_Property_NullGetter_NoBindAttribute()
-    {
-        // When no getter selector is set (null), no [Bind] needed
-        var module = new ObjCModule
-        {
-            ModuleName = "Test",
-            Classes = [new ObjCClassDecl
-            {
-                Name = "MyClass",
-                Properties = [new ObjCPropertyDecl
-                {
-                    Name = "title",
-                    Type = new ObjCTypeRef { Name = "NSString", IsPointer = true },
-                    IsReadonly = true,
-                }]
-            }]
-        };
-
-        var result = EmitAndRead(module);
-        Assert.DoesNotContain("[Bind(", result);
     }
 
     // --- Fix #10: Typed arrays/generics ---

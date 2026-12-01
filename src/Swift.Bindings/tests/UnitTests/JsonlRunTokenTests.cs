@@ -50,12 +50,6 @@ public class JsonlRunTokenTests
     // ===================================================================
 
     [Fact]
-    public void ExtractRunToken_ReadsTokenLine()
-    {
-        Assert.Equal(Token, JsonlTestResults.ExtractRunToken(GreenJsonl(Token)));
-    }
-
-    [Fact]
     public void ExtractRunToken_ReturnsNull_WhenNoTokenLine()
     {
         Assert.Null(JsonlTestResults.ExtractRunToken(GreenJsonl(null)));
@@ -79,31 +73,9 @@ public class JsonlRunTokenTests
         Assert.Equal(Token, JsonlTestResults.ExtractRunToken(content));
     }
 
-    [Fact]
-    public void ExtractRunToken_SurvivesCrashTruncatedTail()
-    {
-        // Partial JSONL from a genuinely-crashed run must stay attributable, otherwise crash
-        // recovery would throw away the results it exists to salvage.
-        var content =
-            $"{{\"run_token\":\"{Token}\"}}\n" +
-            "{\"class\":\"AlphaTests\",\"test\":\"One\",\"status\":\"pass\",\"ms\":3}\n" +
-            "{\"class\":\"AlphaTests\",\"test\":\"Tw";
-        Assert.Equal(Token, JsonlTestResults.ExtractRunToken(content));
-
-        var parsed = JsonlTestResults.Parse(content);
-        Assert.True(parsed.MatchesRunToken(Token));
-        Assert.Single(parsed.Tests);
-    }
-
     // ===================================================================
     //  Verification — fail-closed
     // ===================================================================
-
-    [Fact]
-    public void HasMatchingRunToken_AcceptsFileFromThisLaunch()
-    {
-        Assert.True(JsonlTestResults.HasMatchingRunToken(GreenJsonl(Token), Token));
-    }
 
     [Fact]
     public void HasMatchingRunToken_RejectsStaleGreenFileFromAnEarlierLaunch()
@@ -146,23 +118,6 @@ public class JsonlRunTokenTests
     // ===================================================================
 
     [Fact]
-    public void Parse_PopulatesRunTokenWithoutDisturbingCounts()
-    {
-        var results = JsonlTestResults.Parse(GreenJsonl(Token));
-
-        Assert.Equal(Token, results.RunToken);
-        Assert.True(results.MatchesRunToken(Token));
-        Assert.False(results.MatchesRunToken(OtherToken));
-
-        // The token line must not be mistaken for a test record or a done summary.
-        Assert.Single(results.Tests);
-        Assert.Equal(1, results.PassCount);
-        Assert.Equal(0, results.FailCount);
-        Assert.Contains("AlphaTests", results.CompletedClasses);
-        Assert.True(results.Done);
-    }
-
-    [Fact]
     public void Parse_LeavesRunTokenNull_WhenAbsent()
     {
         var results = JsonlTestResults.Parse(GreenJsonl(null));
@@ -170,26 +125,12 @@ public class JsonlRunTokenTests
         Assert.False(results.MatchesRunToken(Token));
     }
 
-    [Fact]
-    public void Merge_DoesNotPropagateRunToken()
-    {
-        // An aggregate spans several launches with different tokens; each file is validated against
-        // its own launch token before it reaches Merge, so the aggregate must not appear to carry
-        // one (which would be a token that certifies nothing).
-        var aggregate = new JsonlTestResults();
-        aggregate.Merge(JsonlTestResults.Parse(GreenJsonl(Token)));
-
-        Assert.Null(aggregate.RunToken);
-        Assert.False(aggregate.MatchesRunToken(Token));
-        Assert.Single(aggregate.Tests);
-    }
-
     // ===================================================================
     //  Round trip: the app's writer against the harness's reader
     // ===================================================================
 
     [Fact]
-    public void AppWriter_StampsTokenThatHarnessReaderAccepts()
+    public void AppWriter_TokenSurvivesCrashTailButDoesNotIdentifyAnAggregate()
     {
         var path = Path.Combine(Path.GetTempPath(), $"run-token-roundtrip-{Guid.NewGuid():N}.jsonl");
         try
@@ -198,6 +139,16 @@ public class JsonlRunTokenTests
             results.InitializeJsonl(path, Token);
             results.BeginClass("AlphaTests");
             results.Pass("AlphaTests.One", TimeSpan.FromMilliseconds(3));
+            // The token and first test must already be readable before completion.
+            var early = File.ReadAllLines(path);
+            Assert.Equal(Token, JsonlTestResults.ExtractRunToken(early[0]));
+            var interrupted = string.Join("\n", early) + "\n{\"class\":\"AlphaTests\",\"test\":\"Tw";
+            Assert.Equal(Token, JsonlTestResults.ExtractRunToken(interrupted));
+            var partial = JsonlTestResults.Parse(interrupted);
+            Assert.True(partial.MatchesRunToken(Token));
+            Assert.Single(partial.Tests);
+            Assert.False(partial.Done);
+
             results.FinalizeJsonl();
 
             var content = File.ReadAllText(path);
@@ -208,33 +159,19 @@ public class JsonlRunTokenTests
 
             var parsed = JsonlTestResults.Parse(content);
             Assert.Equal(Token, parsed.RunToken);
+            Assert.True(parsed.MatchesRunToken(Token));
+            Assert.False(parsed.MatchesRunToken(OtherToken));
+            Assert.Single(parsed.Tests);
             Assert.Equal(1, parsed.PassCount);
+            Assert.Equal(0, parsed.FailCount);
+            Assert.Contains("AlphaTests", parsed.CompletedClasses);
             Assert.True(parsed.Done);
-        }
-        finally
-        {
-            try { File.Delete(path); } catch { /* best-effort cleanup */ }
-        }
-    }
 
-    [Fact]
-    public void AppWriter_TokenIsFirstLine_SoItSurvivesAnEarlyCrash()
-    {
-        // Written and flushed before any test record: a run that dies after one test must still be
-        // attributable to its launch, or crash recovery would discard salvageable results.
-        var path = Path.Combine(Path.GetTempPath(), $"run-token-first-{Guid.NewGuid():N}.jsonl");
-        try
-        {
-            var results = new RuntimeTestsApp.Infrastructure.TestResults();
-            results.InitializeJsonl(path, Token);
-
-            // No EndClass/FinalizeJsonl — simulate the process dying mid-run.
-            results.BeginClass("AlphaTests");
-            results.Pass("AlphaTests.One", TimeSpan.FromMilliseconds(3));
-
-            var firstLine = File.ReadAllLines(path)[0];
-            Assert.Contains("run_token", firstLine);
-            Assert.Equal(Token, JsonlTestResults.ExtractRunToken(firstLine));
+            var aggregate = new JsonlTestResults();
+            aggregate.Merge(parsed);
+            Assert.Null(aggregate.RunToken);
+            Assert.False(aggregate.MatchesRunToken(Token));
+            Assert.Single(aggregate.Tests);
         }
         finally
         {

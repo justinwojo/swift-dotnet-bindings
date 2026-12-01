@@ -2,7 +2,10 @@
 // Licensed under the MIT License.
 
 using BindingsGeneration.ObjC;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Xunit;
+using static BindingsGeneration.Tests.ObjCTests.ObjCTestHelpers;
 
 namespace BindingsGeneration.Tests.ObjCTests;
 
@@ -14,84 +17,178 @@ public class ObjCTypeMapperTests
     /// </summary>
     static readonly IReadOnlySet<string> NoSynthesized = new HashSet<string>(StringComparer.Ordinal);
 
-    // Primitive type mappings
-
-    [Theory]
-    [InlineData("BOOL", "bool")]
-    [InlineData("NSInteger", "nint")]
-    [InlineData("NSUInteger", "nuint")]
-    [InlineData("CGFloat", "nfloat")]
-    [InlineData("NSTimeInterval", "double")]
-    [InlineData("void", "void")]
-    [InlineData("int", "int")]
-    [InlineData("float", "float")]
-    [InlineData("double", "double")]
-    [InlineData("long", "long")]
-    [InlineData("unsigned long", "ulong")]
-    [InlineData("short", "short")]
-    [InlineData("char", "byte")]
-    [InlineData("long long", "long")]
-    [InlineData("unsigned long long", "ulong")]
-    [InlineData("uint8_t", "byte")]
-    [InlineData("UInt8", "byte")]
-    [InlineData("va_list", "IntPtr")]
-    [InlineData("int32_t", "int")]
-    [InlineData("int64_t", "long")]
-    [InlineData("uint32_t", "uint")]
-    [InlineData("uint64_t", "ulong")]
-    public void MapType_PrimitiveTypes_MapsCorrectly(string objcType, string expected)
+    [Fact]
+    public void CFunctionSignature_PreservesEveryScalarWidthAndSignedness()
     {
-        var typeRef = new ObjCTypeRef { Name = objcType };
-        Assert.Equal(expected, ObjCTypeMapper.MapType(typeRef));
-    }
-
-    // Pointer type mappings
-
-    [Theory]
-    [InlineData("NSString", "string")]
-    [InlineData("NSArray", "NSArray")]
-    [InlineData("NSDictionary", "NSDictionary")]
-    [InlineData("NSData", "NSData")]
-    [InlineData("NSURL", "NSUrl")]
-    [InlineData("NSNumber", "NSNumber")]
-    [InlineData("NSError", "NSError")]
-    [InlineData("NSSet", "NSSet")]
-    [InlineData("NSDate", "NSDate")]
-    [InlineData("NSObject", "NSObject")]
-    public void MapType_KnownPointerTypes_MapsCorrectly(string objcType, string expected)
-    {
-        var typeRef = new ObjCTypeRef { Name = objcType, IsPointer = true };
-        Assert.Equal(expected, ObjCTypeMapper.MapType(typeRef));
+        (string Native, string Managed, bool Pointer)[] cases =
+        [
+            ("BOOL", "bool", false),
+            ("NSInteger", "nint", false),
+            ("NSUInteger", "nuint", false),
+            ("CGFloat", "nfloat", false),
+            ("NSTimeInterval", "double", false),
+            ("int", "int", false),
+            ("float", "float", false),
+            ("double", "double", false),
+            ("long", "long", false),
+            ("unsigned long", "ulong", false),
+            ("short", "short", false),
+            ("char", "byte", false),
+            ("long long", "long", false),
+            ("unsigned long long", "ulong", false),
+            ("uint8_t", "byte", false),
+            ("UInt8", "byte", false),
+            ("va_list", "IntPtr", false),
+            ("int32_t", "int", false),
+            ("int64_t", "long", false),
+            ("uint32_t", "uint", false),
+            ("uint64_t", "ulong", false),
+            ("unsigned int", "uint", false),
+            ("unsigned short", "ushort", false),
+            ("unsigned char", "byte", false),
+            ("signed char", "sbyte", false),
+            ("int8_t", "sbyte", false),
+        ];
+        CheckCSignature("ObserveScalars", cases);
     }
 
     [Fact]
-    public void MapType_UnknownPointerType_ReturnsNameStripped()
+    public void CFunctionSignature_MapsSystemValuesAndOpaqueReferences()
     {
-        var typeRef = new ObjCTypeRef { Name = "UIViewController", IsPointer = true };
-        Assert.Equal("UIViewController", ObjCTypeMapper.MapType(typeRef));
+        (string Native, string Managed, bool Pointer)[] cases =
+        [
+            ("uint16_t", "ushort", false),
+            ("int16_t", "short", false),
+            ("CFAbsoluteTime", "double", false),
+            ("Float64", "double", false),
+            ("CLLocationDegrees", "double", false),
+            ("size_t", "nuint", false),
+            ("CGRect", "CGRect", false),
+            ("CGPoint", "CGPoint", false),
+            ("CGSize", "CGSize", false),
+            ("CGImageRef", "CGImage", false),
+            ("CGColorRef", "CGColor", false),
+            ("CGPathRef", "CGPath", false),
+            ("CGContextRef", "CGContext", false),
+            ("dispatch_queue_t", "DispatchQueue", false),
+            ("dispatch_data_t", "DispatchData", false),
+            ("CMSampleBufferRef", "CMSampleBuffer", false),
+            ("CFTypeRef", "IntPtr", false),
+            ("CFArrayRef", "IntPtr", false),
+            ("CFStringRef", "IntPtr", false),
+            ("CGColorSpaceRef", "CGColorSpace", false),
+            ("CVPixelBufferRef", "IntPtr", false),
+            ("dispatch_block_t", "Action", false),
+            ("dispatch_queue_attr_t", "IntPtr", false),
+            ("os_log_t", "IntPtr", false),
+            ("os_log_type_t", "byte", false),
+            ("dispatch_semaphore_t", "IntPtr", false),
+            ("SecKeyRef", "IntPtr", false),
+            ("SecTrustRef", "IntPtr", false),
+        ];
+        CheckCSignature("ObserveSystemValues", cases);
     }
 
-    // Special types
-
     [Fact]
-    public void MapType_Id_ReturnsNSObject()
+    public void ObjCMethodSignature_MapsObjectsPointersAndAppleAcronyms()
     {
-        var typeRef = new ObjCTypeRef { Name = "id" };
-        Assert.Equal("NSObject", ObjCTypeMapper.MapType(typeRef));
+        (string Native, string Managed, bool Pointer)[] cases =
+        [
+            ("NSString", "string", true),
+            ("NSArray", "NSArray", true),
+            ("NSDictionary", "NSDictionary", true),
+            ("NSData", "NSData", true),
+            ("NSURL", "NSUrl", true),
+            ("NSNumber", "NSNumber", true),
+            ("NSError", "NSError", true),
+            ("NSSet", "NSSet", true),
+            ("NSDate", "NSDate", true),
+            ("NSObject", "NSObject", true),
+            ("NSUUID", "NSUuid", true),
+            ("NSURLRequest", "NSUrlRequest", true),
+            ("NSURLSessionTask", "NSUrlSessionTask", true),
+            ("NSURLSessionConfiguration", "NSUrlSessionConfiguration", true),
+            ("NSURLSessionTaskMetrics", "NSUrlSessionTaskMetrics", true),
+            ("NSURLCredential", "NSUrlCredential", true),
+            ("NSURLSessionDataTask", "NSUrlSessionDataTask", true),
+            ("NSURLCache", "NSUrlCache", true),
+            ("NSHTTPURLResponse", "NSHttpUrlResponse", true),
+            ("NSHTTPCookie", "NSHttpCookie", true),
+            ("UIViewController", "UIViewController", true),
+            ("NSURLSession", "NSUrlSession", true),
+            ("void", "IntPtr", true),
+            ("id", "NSObject", false),
+            ("SEL", "Selector", false),
+            ("Class", "Class", false),
+        ];
+        var selector = "observe:" + string.Concat(cases.Skip(1).Select((_, index) => $"arg{index + 1}:"));
+        var module = new ObjCModule
+        {
+            ModuleName = "MappedTypes",
+            Classes =
+            [
+                new ObjCClassDecl
+                {
+                    Name = "Observer",
+                    Methods =
+                    [
+                        new ObjCMethodDecl
+                        {
+                            Selector = selector,
+                            IsInstanceMethod = true,
+                            ReturnType = SimpleType("void"),
+                            Parameters = MappingParameters(cases),
+                        },
+                    ],
+                },
+            ],
+        };
+
+        CheckSignature(EmitApiDefinitionWithDiagnostics(module), "Observe", selector, cases);
     }
 
-    [Fact]
-    public void MapType_SEL_ReturnsSelector()
+    private static void CheckCSignature(string name, (string Native, string Managed, bool Pointer)[] cases)
     {
-        var typeRef = new ObjCTypeRef { Name = "SEL" };
-        Assert.Equal("Selector", ObjCTypeMapper.MapType(typeRef));
+        var module = new ObjCModule
+        {
+            ModuleName = "MappedTypes",
+            Functions =
+            [
+                new ObjCFunctionDecl
+                {
+                    Name = name, ReturnType = SimpleType("void"), Parameters = MappingParameters(cases),
+                },
+            ],
+        };
+        CheckSignature(EmitStructsAndEnumsWithDiagnostics(module), name, name, cases);
     }
 
-    [Fact]
-    public void MapType_Class_ReturnsClass()
+    private static List<ObjCParameterDecl> MappingParameters((string Native, string Managed, bool Pointer)[] cases) =>
+        cases.Select((item, index) => new ObjCParameterDecl
+        {
+            Name = $"arg{index}", Type = SimpleType(item.Native, item.Pointer),
+        }).ToList();
+
+    private static void CheckSignature(
+        (string Source, ObjCBindingDiagnostics Diagnostics) emission, string name, string nativeName,
+        (string Native, string Managed, bool Pointer)[] cases)
     {
-        var typeRef = new ObjCTypeRef { Name = "Class" };
-        Assert.Equal("Class", ObjCTypeMapper.MapType(typeRef));
+        Assert.All(emission.Diagnostics.SkippedSymbols.Where(skip => skip.SymbolName == nativeName),
+            skip => Assert.Fail($"{name}: {skip.Reason}: {skip.Detail}"));
+
+        var methods = CSharpSyntaxTree.ParseText(emission.Source).GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>();
+        var method = Assert.Single(methods, candidate => candidate.Identifier.ValueText == name);
+        Assert.Equal("void", method.ReturnType.ToString());
+        var parameters = method.ParameterList.Parameters;
+        Assert.Equal(cases.Length, parameters.Count);
+        Assert.All(cases, (item, index) =>
+        {
+            var (native, expected, pointer) = item;
+            var parameter = parameters[index];
+            Assert.True(parameter.Identifier.ValueText == $"arg{index}" && parameter.Type.ToString() == expected &&
+                        parameter.Modifiers.Count == 0,
+                $"{name}.arg{index} ({native}{(pointer ? "*" : "")}): expected {expected}, got {parameter}");
+        });
     }
 
     // instancetype
@@ -391,18 +488,6 @@ public class ObjCTypeMapperTests
         Assert.Equal("NSObject", ObjCTypeMapper.MapType(typeRef));
     }
 
-    // Passthrough types
-
-    [Theory]
-    [InlineData("CGRect")]
-    [InlineData("CGPoint")]
-    [InlineData("CGSize")]
-    public void MapType_PassthroughTypes_ReturnedAsIs(string typeName)
-    {
-        var typeRef = new ObjCTypeRef { Name = typeName };
-        Assert.Equal(typeName, ObjCTypeMapper.MapType(typeRef));
-    }
-
     // IsNullableAttribute
 
     [Fact]
@@ -497,43 +582,6 @@ public class ObjCTypeMapperTests
         Assert.Equal(typeName, ObjCTypeMapper.MapType(typeRef));
     }
 
-    [Fact]
-    public void MapType_UnsignedInt_MapsToUint()
-    {
-        var typeRef = new ObjCTypeRef { Name = "unsigned int" };
-        Assert.Equal("uint", ObjCTypeMapper.MapType(typeRef));
-    }
-
-    [Fact]
-    public void MapType_UnsignedShort_MapsToUshort()
-    {
-        var typeRef = new ObjCTypeRef { Name = "unsigned short" };
-        Assert.Equal("ushort", ObjCTypeMapper.MapType(typeRef));
-    }
-
-    [Fact]
-    public void MapType_UnsignedChar_MapsToByte()
-    {
-        var typeRef = new ObjCTypeRef { Name = "unsigned char" };
-        Assert.Equal("byte", ObjCTypeMapper.MapType(typeRef));
-    }
-
-    // CoreFoundation Ref types (non-pointer typedefs)
-
-    [Theory]
-    [InlineData("CGImageRef", "CGImage")]
-    [InlineData("CGColorRef", "CGColor")]
-    [InlineData("CGPathRef", "CGPath")]
-    [InlineData("CGContextRef", "CGContext")]
-    [InlineData("dispatch_queue_t", "DispatchQueue")]
-    [InlineData("dispatch_data_t", "DispatchData")]
-    [InlineData("CMSampleBufferRef", "CMSampleBuffer")]
-    public void MapType_CoreFoundationRef_MapsCorrectly(string objcType, string expected)
-    {
-        var typeRef = new ObjCTypeRef { Name = objcType };
-        Assert.Equal(expected, ObjCTypeMapper.MapType(typeRef));
-    }
-
     // NSFastEnumeration protocol-qualified id
 
     [Fact]
@@ -544,13 +592,6 @@ public class ObjCTypeMapperTests
     }
 
     // NSURLSession pointer mapping
-
-    [Fact]
-    public void MapType_NSURLSession_Pointer_ReturnsNSUrlSession()
-    {
-        var typeRef = new ObjCTypeRef { Name = "NSURLSession", IsPointer = true };
-        Assert.Equal("NSUrlSession", ObjCTypeMapper.MapType(typeRef));
-    }
 
     // Nested block mapping
 
@@ -796,67 +837,6 @@ public class ObjCTypeMapperTests
         Assert.False(map.ContainsKey("MyAlias"));
     }
 
-    [Theory]
-    [InlineData("uint16_t", false, "ushort")]
-    [InlineData("int16_t", false, "short")]
-    [InlineData("CFAbsoluteTime", false, "double")]
-    [InlineData("Float64", false, "double")]
-    [InlineData("CLLocationDegrees", false, "double")]
-    [InlineData("size_t", false, "nuint")]
-    [InlineData("NSUUID", true, "NSUuid")]
-    [InlineData("NSURLRequest", true, "NSUrlRequest")]
-    public void MapType_NewSystemTypes(string name, bool isPointer, string expected)
-    {
-        var typeRef = new ObjCTypeRef { Name = name, IsPointer = isPointer };
-        Assert.Equal(expected, ObjCTypeMapper.MapType(typeRef));
-    }
-
-    [Theory]
-    [InlineData("CFTypeRef", "IntPtr")]
-    [InlineData("CFArrayRef", "IntPtr")]
-    [InlineData("CFStringRef", "IntPtr")]
-    [InlineData("CGColorSpaceRef", "CGColorSpace")]
-    [InlineData("CVPixelBufferRef", "IntPtr")]
-    [InlineData("dispatch_block_t", "Action")]
-    public void MapType_CoreFoundationRefTypes(string name, string expected)
-    {
-        var typeRef = new ObjCTypeRef { Name = name };
-        Assert.Equal(expected, ObjCTypeMapper.MapType(typeRef));
-    }
-
-    // --- Fix: void* → IntPtr (not "void") ---
-
-    [Fact]
-    public void MapType_VoidPointer_ReturnsIntPtr()
-    {
-        var typeRef = new ObjCTypeRef { Name = "void", IsPointer = true };
-        Assert.Equal("IntPtr", ObjCTypeMapper.MapType(typeRef));
-    }
-
-    [Fact]
-    public void MapType_VoidNonPointer_ReturnsVoid()
-    {
-        var typeRef = new ObjCTypeRef { Name = "void" };
-        Assert.Equal("void", ObjCTypeMapper.MapType(typeRef));
-    }
-
-    // --- Fix: NSURL* → NSUrl* naming convention ---
-
-    [Theory]
-    [InlineData("NSURLSessionTask", "NSUrlSessionTask")]
-    [InlineData("NSURLSessionConfiguration", "NSUrlSessionConfiguration")]
-    [InlineData("NSURLSessionTaskMetrics", "NSUrlSessionTaskMetrics")]
-    [InlineData("NSURLCredential", "NSUrlCredential")]
-    [InlineData("NSURLSessionDataTask", "NSUrlSessionDataTask")]
-    [InlineData("NSURLCache", "NSUrlCache")]
-    [InlineData("NSHTTPURLResponse", "NSHttpUrlResponse")]
-    [InlineData("NSHTTPCookie", "NSHttpCookie")]
-    public void MapType_NSURLPointerTypes_MapsToNetConvention(string objcType, string expected)
-    {
-        var typeRef = new ObjCTypeRef { Name = objcType, IsPointer = true };
-        Assert.Equal(expected, ObjCTypeMapper.MapType(typeRef));
-    }
-
     // --- Fix: NSURL prefix fallback for unmapped variants ---
 
     [Theory]
@@ -873,21 +853,6 @@ public class ObjCTypeMapperTests
     {
         // These types aren't in PointerTypeMappings but hit the prefix-based fallback
         var typeRef = new ObjCTypeRef { Name = objcType };
-        Assert.Equal(expected, ObjCTypeMapper.MapType(typeRef));
-    }
-
-    // --- Fix: Unmapped C/OS types ---
-
-    [Theory]
-    [InlineData("dispatch_queue_attr_t", "IntPtr")]
-    [InlineData("os_log_t", "IntPtr")]
-    [InlineData("os_log_type_t", "byte")]
-    [InlineData("dispatch_semaphore_t", "IntPtr")]
-    [InlineData("SecKeyRef", "IntPtr")]
-    [InlineData("SecTrustRef", "IntPtr")]
-    public void MapType_SystemCTypes_MapsCorrectly(string name, string expected)
-    {
-        var typeRef = new ObjCTypeRef { Name = name };
         Assert.Equal(expected, ObjCTypeMapper.MapType(typeRef));
     }
 
@@ -950,20 +915,6 @@ public class ObjCTypeMapperTests
         var paramType = new ObjCTypeRef { Name = "AliasBlock" };
         var result = ObjCTypeMapper.MapType(paramType, typedefMap: typedefMap, blockTypedefMap: blockTypedefMap);
         Assert.Equal("Action<string>", result);
-    }
-
-    // ──────────────────────────────────────────────
-    // Signed char / int8_t primitive mapping
-    // ──────────────────────────────────────────────
-
-    [Theory]
-    [InlineData("signed char", "sbyte")]
-    [InlineData("int8_t", "sbyte")]
-    public void MapType_SignedCharAndInt8t_MapToSbyte(string cType, string expected)
-    {
-        var typeRef = new ObjCTypeRef { Name = cType };
-        var result = ObjCTypeMapper.MapType(typeRef);
-        Assert.Equal(expected, result);
     }
 
     // ──────────────────────────────────────────────

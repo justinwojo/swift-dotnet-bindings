@@ -106,8 +106,7 @@ public class ObjCUsingsEmitterTests
     public void ApiDefinition_ReferencedAppleSdkType_EmitsProvenanceUsing()
     {
         // StoreKit is NOT in the curated baseline; a member referencing SKPaymentTransaction must
-        // still get `using StoreKit;` from the type's .framework provenance (the Facebook CS0246 root
-        // cause). Self-healing: the list is never hand-edited for a newly-referenced framework.
+        // still get `using StoreKit;` from the type's .framework provenance (the cause of the missing-type compile error). Self-healing: the list is never hand-edited for a newly-referenced framework.
         var output = EmitApiDefinition(ModuleWithAppleSdkProvenance("SKPaymentTransaction", "StoreKit", reference: true));
         Assert.Contains("using StoreKit;", output);
     }
@@ -140,115 +139,34 @@ public class ObjCUsingsEmitterTests
         Assert.Equal(1, count);
     }
 
-    [Fact]
-    public void ApiDefinition_macOS_OmitsUIKit()
+    [Theory]
+    [InlineData("iOS", true, true, true)]
+    [InlineData("macOS", false, true, false)]
+    // tvOS does not ship WebKit.framework.
+    [InlineData("tvOS", true, false, true)]
+    // OpenGLES is absent on macOS and Mac Catalyst. EAGLContext resolves on Microsoft.iOS
+    // and is unavailable on Microsoft.MacCatalyst, so the unconditional import causes CS0246.
+    [InlineData("MacCatalyst", true, true, false)]
+    [InlineData(null, true, true, true)]
+    public void ApiDefinition_EmitsTheFrameworkImportsForItsTarget(
+        string platform, bool hasUIKit, bool hasWebKit, bool hasOpenGles)
     {
-        var output = EmitApiDefinition(TrivialClassModule(), platformInfo: macOS);
-        Assert.DoesNotContain("using UIKit;", output);
-    }
+        var info = platform switch
+        {
+            "iOS" => iOS,
+            "macOS" => macOS,
+            "tvOS" => tvOS,
+            "MacCatalyst" => MacCatalyst,
+            null => null,
+            _ => throw new ArgumentException(platform),
+        };
+        var output = EmitApiDefinition(TrivialClassModule(), platformInfo: info);
 
-    [Fact]
-    public void ApiDefinition_macOS_KeepsFoundation()
-    {
-        var output = EmitApiDefinition(TrivialClassModule(), platformInfo: macOS);
         Assert.Contains("using Foundation;", output);
         Assert.Contains("using ObjCRuntime;", output);
-    }
-
-    [Theory]
-    [InlineData("iOS")]
-    [InlineData("tvOS")]
-    [InlineData("MacCatalyst")]
-    public void ApiDefinition_NonMacOSPlatforms_IncludeUIKit(string platformName)
-    {
-        var pi = platformName switch
-        {
-            "iOS" => iOS,
-            "tvOS" => tvOS,
-            "MacCatalyst" => MacCatalyst,
-            _ => throw new System.ArgumentException(platformName),
-        };
-        var output = EmitApiDefinition(TrivialClassModule(), platformInfo: pi);
-        Assert.Contains("using UIKit;", output);
-    }
-
-    [Fact]
-    public void ApiDefinition_NullPlatformInfo_IncludesAllUsings()
-    {
-        // Null PlatformInfo (legacy CLI invocation) must not regress to dropping
-        // any using — without a target platform we can't prove anything is unavailable.
-        var output = EmitApiDefinition(TrivialClassModule());
-        Assert.Contains("using UIKit;", output);
-        Assert.Contains("using Foundation;", output);
-    }
-
-    [Fact]
-    public void ApiDefinition_tvOS_OmitsWebKit()
-    {
-        // WebKit.framework does not ship on tvOS, so the kitchen-sink `using WebKit;`
-        // caused CS0246 on every generated mixed-binding ObjC companion targeting
-        // tvOS (surfaced by the four-platform mixed/multi-tfm PackGate leg).
-        var output = EmitApiDefinition(TrivialClassModule(), platformInfo: tvOS);
-        Assert.DoesNotContain("using WebKit;", output);
-    }
-
-    [Theory]
-    [InlineData("iOS")]
-    [InlineData("macOS")]
-    [InlineData("MacCatalyst")]
-    public void ApiDefinition_WebKitPlatforms_IncludeWebKit(string platformName)
-    {
-        // WebKit IS available on iOS, macOS, and Mac Catalyst — only tvOS lacks it,
-        // so the gate must keep `using WebKit;` everywhere except tvOS.
-        var pi = platformName switch
-        {
-            "iOS" => iOS,
-            "macOS" => macOS,
-            "MacCatalyst" => MacCatalyst,
-            _ => throw new System.ArgumentException(platformName),
-        };
-        var output = EmitApiDefinition(TrivialClassModule(), platformInfo: pi);
-        Assert.Contains("using WebKit;", output);
-    }
-
-    [Theory]
-    [InlineData("macOS")]
-    [InlineData("MacCatalyst")]
-    public void ApiDefinition_MacDerivedPlatforms_OmitOpenGLES(string platformName)
-    {
-        // OpenGLES.framework ships on neither macOS nor Mac Catalyst: macOS uses the deprecated
-        // desktop OpenGL, and Catalyst runs on the Mac, so the OpenGLES namespace is absent from
-        // both Microsoft.macOS and Microsoft.MacCatalyst (verified: EAGLContext resolves on
-        // Microsoft.iOS but not Microsoft.MacCatalyst). The kitchen-sink `using OpenGLES;` must be
-        // dropped on both or it CS0246s on every generated ObjC binding there — the same shape as
-        // the UIKit/WebKit cross-TFM bug, and the exact failure the four-platform multi-TFM PackGate
-        // leg surfaced on its Catalyst slice.
-        var pi = platformName switch
-        {
-            "macOS" => macOS,
-            "MacCatalyst" => MacCatalyst,
-            _ => throw new System.ArgumentException(platformName),
-        };
-        var output = EmitApiDefinition(TrivialClassModule(), platformInfo: pi);
-        Assert.DoesNotContain("using OpenGLES;", output);
-    }
-
-    [Theory]
-    [InlineData("iOS")]
-    [InlineData("tvOS")]
-    public void ApiDefinition_OpenGLESPlatforms_IncludeOpenGLES(string platformName)
-    {
-        // OpenGLES IS available on iOS and tvOS (but NOT the Mac-derived platforms above) — needed
-        // so EAGLContext and the other GLKit/OpenGLES types referenced by bindings like MapLibre
-        // resolve (CS0246 absent this using).
-        var pi = platformName switch
-        {
-            "iOS" => iOS,
-            "tvOS" => tvOS,
-            _ => throw new System.ArgumentException(platformName),
-        };
-        var output = EmitApiDefinition(TrivialClassModule(), platformInfo: pi);
-        Assert.Contains("using OpenGLES;", output);
+        Assert.Equal(hasUIKit, output.Contains("using UIKit;", StringComparison.Ordinal));
+        Assert.Equal(hasWebKit, output.Contains("using WebKit;", StringComparison.Ordinal));
+        Assert.Equal(hasOpenGles, output.Contains("using OpenGLES;", StringComparison.Ordinal));
     }
 
     [Theory]
@@ -296,43 +214,33 @@ public class ObjCUsingsEmitterTests
         AppleSdkTypeNamespaces = new Dictionary<string, string> { [referencedTypeName] = referencedTypeNamespace },
     };
 
-    [Fact]
-    public void StructsAndEnums_macOS_OmitsUIKit()
-    {
-        var output = EmitStructsAndEnums(TrivialEnumModule(), platformInfo: macOS);
-        Assert.DoesNotContain("using UIKit;", output);
-    }
-
-    [Fact]
-    public void StructsAndEnums_macOS_KeepsCoreAnimation()
-    {
-        var output = EmitStructsAndEnums(TrivialEnumModule(), platformInfo: macOS);
-        Assert.Contains("using CoreAnimation;", output);
-        Assert.Contains("using Foundation;", output);
-    }
-
     [Theory]
-    [InlineData("iOS")]
-    [InlineData("tvOS")]
-    [InlineData("MacCatalyst")]
-    public void StructsAndEnums_NonMacOSPlatforms_IncludeUIKit(string platformName)
+    [InlineData("iOS", true)]
+    [InlineData("macOS", false)]
+    [InlineData("tvOS", true)]
+    [InlineData("MacCatalyst", true)]
+    public void StructsAndEnums_ImportsFrameworksAvailableOnTheTarget(string platform, bool hasUIKit)
     {
-        var pi = platformName switch
+        var info = platform switch
         {
             "iOS" => iOS,
+            "macOS" => macOS,
             "tvOS" => tvOS,
             "MacCatalyst" => MacCatalyst,
-            _ => throw new System.ArgumentException(platformName),
+            _ => throw new ArgumentException(platform),
         };
-        var output = EmitStructsAndEnums(TrivialEnumModule(), platformInfo: pi);
-        Assert.Contains("using UIKit;", output);
+        var output = EmitStructsAndEnums(TrivialEnumModule(), platformInfo: info);
+
+        Assert.Contains("using Foundation;", output);
+        Assert.Contains("using CoreAnimation;", output);
+        Assert.Equal(hasUIKit, output.Contains("using UIKit;", StringComparison.Ordinal));
     }
 
     [Fact]
     public void StructsAndEnums_StructField_ReferencedAppleSdkType_EmitsProvenanceUsing()
     {
         // Metal is NOT in the StructsAndEnums curated baseline. A struct field typed MTLPixelFormat
-        // (rive-ios SWIFTBIND113 / CS0246 root cause) must still get `using Metal;` from header
+        // (a reported SWIFTBIND113 / CS0246) must still get `using Metal;` from header
         // provenance — same self-healing mechanism as ApiDefinition, not a hardcoded baseline entry.
         var output = EmitStructsAndEnums(
             ModuleWithStructFieldAppleSdkProvenance("MTLPixelFormat", "Metal", reference: true),
@@ -400,21 +308,15 @@ public class ObjCUsingsEmitterTests
 
     // --- BgenDelegates.cs ---
 
-    [Fact]
-    public void BgenDelegates_macOS_OmitsUIKit()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BgenDelegates_ImportsUIKitOniOSOnly(bool isIos)
     {
-        var (_, bgen) = EmitStructsAndEnumsBoth(ModuleEmittingBgenDelegates(), platformInfo: macOS);
+        var (_, bgen) = EmitStructsAndEnumsBoth(ModuleEmittingBgenDelegates(), platformInfo: isIos ? iOS : macOS);
         Assert.NotNull(bgen);
-        Assert.DoesNotContain("using UIKit;", bgen!);
+        Assert.Equal(isIos, bgen!.Contains("using UIKit;", StringComparison.Ordinal));
         Assert.Contains("using Foundation;", bgen);
-    }
-
-    [Fact]
-    public void BgenDelegates_iOS_IncludesUIKit()
-    {
-        var (_, bgen) = EmitStructsAndEnumsBoth(ModuleEmittingBgenDelegates(), platformInfo: iOS);
-        Assert.NotNull(bgen);
-        Assert.Contains("using UIKit;", bgen!);
     }
 
     // --- Registry invariant ---

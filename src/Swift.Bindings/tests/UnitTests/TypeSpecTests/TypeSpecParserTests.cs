@@ -431,64 +431,20 @@ public class TypeSpecParserTests : IClassFixture<TypeSpecParserTests.TestFixture
         Assert.True(inType.Throws);
     }
 
-    [Fact]
-    public static void TestThrowBadArrow()
+    [Theory]
+    [InlineData("(Swift.Int)-=>(Swift.Int)")]
+    [InlineData("Swift#Int")]
+    [InlineData(")")]
+    [InlineData("() throws ? -> )")]
+    [InlineData("().Foo")]
+    [InlineData("Foo & ()")]
+    [InlineData("@&Foo")]
+    [InlineData("Swift.Foo<A, &>")]
+    [InlineData("[&]")]
+    [InlineData("[Swift.Int : ?]")]
+    public static void MalformedGrammar_ThrowsTypeSpecParseException(string input)
     {
-        Assert.Throws<TypeSpecParseException>(() => { TypeSpecParser.Parse("(Swift.Int)-=>(Swift.Int)"); });
-    }
-
-    [Fact]
-    public static void TestIllegalNameChar()
-    {
-        Assert.Throws<TypeSpecParseException>(() => { TypeSpecParser.Parse("Swift#Int"); });
-    }
-
-    [Fact]
-    public static void TestBadStartToken()
-    {
-        Assert.Throws<TypeSpecParseException>(() => { TypeSpecParser.Parse(")"); });
-    }
-
-    [Fact]
-    public static void TestBadClosureToken()
-    {
-        Assert.Throws<TypeSpecParseException>(() => { TypeSpecParser.Parse("() throws ? -> )"); });
-    }
-
-    [Fact]
-    public static void TestInnerClass1()
-    {
-        Assert.Throws<TypeSpecParseException>(() => { TypeSpecParser.Parse("().Foo"); });
-    }
-
-    [Fact]
-    public static void TestProtoListFail()
-    {
-        Assert.Throws<TypeSpecParseException>(() => { TypeSpecParser.Parse("Foo & ()"); });
-    }
-
-    [Fact]
-    public static void TestAttributeFail()
-    {
-        Assert.Throws<TypeSpecParseException>(() => { TypeSpecParser.Parse("@&Foo"); });
-    }
-
-    [Fact]
-    public static void TestListFail()
-    {
-        Assert.Throws<TypeSpecParseException>(() => { TypeSpecParser.Parse("Swift.Foo<A, &>"); });
-    }
-
-    [Fact]
-    public static void TestArrayFail1()
-    {
-        Assert.Throws<TypeSpecParseException>(() => { TypeSpecParser.Parse("[&]"); });
-    }
-
-    [Fact]
-    public static void TestArrayFail2()
-    {
-        Assert.Throws<TypeSpecParseException>(() => { TypeSpecParser.Parse("[Swift.Int : ?]"); });
+        Assert.Throws<TypeSpecParseException>(() => TypeSpecParser.Parse(input));
     }
 
     [Fact]

@@ -112,74 +112,6 @@ public class ParameterizedExistentialFloorTests
     // --- How the floor lands ---
 
     [Fact]
-    public void Method_ReturningParameterizedExistential_IsRaisedOnEveryPlatform()
-    {
-        var method = TestDecls.Method("fetch", returnType: Spec("any TestModule.Requestable<Swift.Int, Swift.String>"));
-        var untouched = TestDecls.Method("count", returnType: Spec("Swift.Int"));
-
-        var raised = ParameterizedExistentialFloor.Apply(ModuleWith(method, untouched), Db());
-
-        Assert.Equal(1, raised);
-        Assert.Equal("16.0", Introduced(method, "iOS"));
-        Assert.Equal("13.0", Introduced(method, "macOS"));
-        Assert.Equal("16.0", Introduced(method, "tvOS"));
-        Assert.Equal("9.0", Introduced(method, "watchOS"));
-        Assert.All(method.AvailabilityAnnotations!, a => Assert.True(a.IsRuntimeSupportFloor));
-        Assert.Null(untouched.AvailabilityAnnotations);
-    }
-
-    [Fact]
-    public void Method_TakingParameterizedExistential_IsRaised()
-    {
-        var method = TestDecls.Method("run",
-            parameters: [TestDecls.Param("request", Spec("any TestModule.Requestable<Swift.Int, Swift.String>"))]);
-
-        ParameterizedExistentialFloor.Apply(ModuleWith(method), Db());
-
-        Assert.Equal("16.0", Introduced(method, "iOS"));
-    }
-
-    [Fact]
-    public void DeclaredFloorAtOrAboveRuntimeSupport_IsKept()
-    {
-        var method = TestDecls.Method("fetch", returnType: Spec("any TestModule.Requestable<Swift.Int, Swift.String>"));
-        method.AvailabilityAnnotations = [Ann("iOS", "17.0")];
-
-        ParameterizedExistentialFloor.Apply(ModuleWith(method), Db());
-
-        var ios = Assert.Single(method.AvailabilityAnnotations!, a => a.Platform == "iOS");
-        Assert.Equal("17.0", ios.IntroducedVersion);
-        Assert.False(ios.IsRuntimeSupportFloor);
-        Assert.Equal("13.0", Introduced(method, "macOS"));
-    }
-
-    [Fact]
-    public void DeclaredFloorBelowRuntimeSupport_GainsTheRuntimeFloor()
-    {
-        var method = TestDecls.Method("fetch", returnType: Spec("any TestModule.Requestable<Swift.Int, Swift.String>"));
-        method.AvailabilityAnnotations = [Ann("iOS", "15.0")];
-
-        ParameterizedExistentialFloor.Apply(ModuleWith(method), Db());
-
-        var effective = AvailabilityHelpers.MergeAvailabilityFromAncestors(method.AvailabilityAnnotations, null);
-        var ios = effective!.Where(a => a.Platform == "iOS" && a.IntroducedVersion is not null)
-            .Max(a => new Version(a.IntroducedVersion!));
-        Assert.Equal(new Version(16, 0), ios);
-    }
-
-    [Fact]
-    public void PlatformTheMemberIsUnavailableOn_IsLeftAlone()
-    {
-        var method = TestDecls.Method("fetch", returnType: Spec("any TestModule.Requestable<Swift.Int, Swift.String>"));
-        method.AvailabilityAnnotations = [Ann("watchOS", null, unavailable: true)];
-
-        ParameterizedExistentialFloor.Apply(ModuleWith(method), Db());
-
-        Assert.Null(Introduced(method, "watchOS"));
-        Assert.Equal("16.0", Introduced(method, "iOS"));
-    }
-
-    [Fact]
     public void EnclosingTypeFloorAboveRuntimeSupport_AddsNothing()
     {
         var method = TestDecls.Method("fetch", returnType: Spec("any TestModule.Requestable<Swift.Int, Swift.String>"));
@@ -195,36 +127,23 @@ public class ParameterizedExistentialFloorTests
     }
 
     [Fact]
-    public void Property_RaisesItselfAndItsAccessors()
+    public void Apply_FloorsEverySignaturePositionAndPreservesExistingAvailability()
     {
-        var property = TestDecls.Property("pending",
-            Spec("any TestModule.Requestable<Swift.Int, Swift.String>"), hasSetter: true);
-        var protocol = TestDecls.Protocol("Client", property);
-        property.ParentDecl = protocol;
+        var existential = Spec("any TestModule.Requestable<Swift.Int, Swift.String>");
+        var result = TestDecls.Method("fetch", returnType: existential);
+        var parameter = TestDecls.Method("run", parameters: [TestDecls.Param("request", existential)]);
+        var higher = TestDecls.Method("fetchLater", returnType: existential);
+        higher.AvailabilityAnnotations = [Ann("iOS", "17.0")];
+        var lower = TestDecls.Method("fetchEarlier", returnType: existential);
+        lower.AvailabilityAnnotations = [Ann("iOS", "15.0")];
+        var unavailable = TestDecls.Method("fetchExceptWatch", returnType: existential);
+        unavailable.AvailabilityAnnotations = [Ann("watchOS", null, unavailable: true)];
+        var untouched = TestDecls.Method("count", returnType: Spec("Swift.Int"));
 
-        var raised = ParameterizedExistentialFloor.Apply(ModuleWith(protocol), Db());
+        var property = TestDecls.Property("pending", existential, hasSetter: true);
+        var separateSetter = TestDecls.Property("staged", existential, hasSetter: true);
+        separateSetter.SetterAvailabilityAnnotations = [Ann("iOS", "15.4")];
 
-        Assert.Equal(1, raised);
-        Assert.Equal("16.0", Introduced(property, "iOS"));
-        Assert.All(property.Accessors, accessor => Assert.Equal("16.0", Introduced(accessor.Method, "iOS")));
-    }
-
-    [Fact]
-    public void SetterWithItsOwnAvailability_AlsoGainsTheFloor()
-    {
-        var property = TestDecls.Property("pending",
-            Spec("any TestModule.Requestable<Swift.Int, Swift.String>"), hasSetter: true);
-        property.SetterAvailabilityAnnotations = [Ann("iOS", "15.4")];
-
-        ParameterizedExistentialFloor.Apply(ModuleWith(property), Db());
-
-        Assert.Contains(property.SetterAvailabilityAnnotations!,
-            a => a.Platform == "iOS" && a.IntroducedVersion == "16.0" && a.IsRuntimeSupportFloor);
-    }
-
-    [Fact]
-    public void SubscriptIndexedByParameterizedExistential_IsRaised()
-    {
         var getter = TestDecls.Method("subscript_get", returnType: Spec("Swift.Int"));
         var subscript = new SubscriptDecl
         {
@@ -233,15 +152,40 @@ public class ParameterizedExistentialFloorTests
             ParentDecl = null,
             ModuleDecl = null,
             ReturnTypeSpec = Spec("Swift.Int"),
-            IndexParameters = [TestDecls.Param("request", Spec("any TestModule.Requestable<Swift.Int, Swift.String>"))],
+            IndexParameters = [TestDecls.Param("request", existential)],
             Accessors = [new GetAccessorDecl { Method = getter }],
             IsStatic = false,
         };
-        var protocol = TestDecls.Protocol("Client", subscript);
-        subscript.ParentDecl = protocol;
+        var client = TestDecls.Protocol("Client", property, subscript);
+        property.ParentDecl = client;
+        subscript.ParentDecl = client;
 
-        ParameterizedExistentialFloor.Apply(ModuleWith(protocol), Db());
+        var module = ModuleWith(result, parameter, higher, lower, unavailable, untouched, separateSetter, client);
+        Assert.Equal(8, ParameterizedExistentialFloor.Apply(module, Db()));
 
+        Assert.Equal(new (string? Platform, string? Version, bool RuntimeFloor)[]
+        {
+            ("iOS", "16.0", true), ("macOS", "13.0", true), ("tvOS", "16.0", true), ("watchOS", "9.0", true),
+        }, result.AvailabilityAnnotations!.OrderBy(item => item.Platform, StringComparer.Ordinal)
+            .Select(item => (item.Platform, item.IntroducedVersion, item.IsRuntimeSupportFloor)));
+        Assert.Equal("16.0", Introduced(parameter, "iOS"));
+        Assert.Null(untouched.AvailabilityAnnotations);
+
+        var ios = Assert.Single(higher.AvailabilityAnnotations!, item => item.Platform == "iOS");
+        Assert.Equal("17.0", ios.IntroducedVersion);
+        Assert.False(ios.IsRuntimeSupportFloor);
+        Assert.Equal("13.0", Introduced(higher, "macOS"));
+        var effective = AvailabilityHelpers.MergeAvailabilityFromAncestors(lower.AvailabilityAnnotations, null);
+        Assert.Equal(new Version(16, 0), effective!.Where(a => a.Platform == "iOS" && a.IntroducedVersion is not null)
+            .Max(a => new Version(a.IntroducedVersion!)));
+        Assert.Null(Introduced(unavailable, "watchOS"));
+        Assert.Equal("16.0", Introduced(unavailable, "iOS"));
+
+        Assert.Equal("16.0", Introduced(property, "iOS"));
+        foreach (var accessor in property.Accessors)
+            Assert.True(Introduced(accessor.Method, "iOS") == "16.0", $"pending: {accessor.Method.Name} must have the iOS floor");
+        Assert.Contains(separateSetter.SetterAvailabilityAnnotations!,
+            item => item.Platform == "iOS" && item.IntroducedVersion == "16.0" && item.IsRuntimeSupportFloor);
         Assert.Equal("16.0", Introduced(subscript, "iOS"));
         Assert.Equal("16.0", Introduced(getter, "iOS"));
     }

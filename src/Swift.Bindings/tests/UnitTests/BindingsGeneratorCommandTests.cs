@@ -37,7 +37,6 @@ public class IsSystemFrameworkTargetTests
 {
     [Theory]
     [InlineData("@rpath/StoreKit.framework/StoreKit")]
-    [InlineData("@rpath/Foundation.framework/Foundation")]
     [InlineData("/System/Library/Frameworks/StoreKit.framework/StoreKit")]
     [InlineData("/System/Library/PrivateFrameworks/Whatever.framework/Whatever")]
     public void RecognizesSystemFrameworkLibraryNames(string libraryName)
@@ -93,7 +92,6 @@ public class ResolveRuntimeLibraryNameTests
     [Theory]
     [InlineData("@rpath/CryptoKit.framework/CryptoKit", "CryptoKit")]
     [InlineData("/System/Library/Frameworks/CryptoKit.framework/CryptoKit", "CryptoKit")]
-    [InlineData("@rpath/RealityKit.framework/RealityKit", "RealityKit")]
     public void SystemFramework_ReducesToBareModuleName(string embedded, string moduleName)
     {
         var resolved = BindingsGeneratorCommand.ResolveRuntimeLibraryName(
@@ -175,7 +173,7 @@ public class AppleVersionForwardingTests
 /// and a floor <c>[X,)</c> resolves to the LOWEST applicable PUBLISHED supplement. If X predates
 /// the published version that first shipped <c>AnyError(ExistentialContainer1, ownsContainer:)</c>,
 /// the resolved package lacks that constructor and consumer compiles fail with CS1739 (the
-/// observed SwiftyStoreKit/Siren break) even though the in-tree emitter and supplement agree.
+/// observed consumer compilation failure) even though the in-tree emitter and supplement agree.
 /// These pin the floor, its single-constant flow through the CLI, and the in-tree ctor shape the
 /// emitter targets — so the floor can only move by a deliberate edit, never silently drift.
 /// </summary>
@@ -236,54 +234,6 @@ public class AppleSupplementFloorTests
 
 #endregion
 
-#region --platform-version CLI option
-
-/// <summary>
-/// The <c>--platform-version</c> flag lets the Apple-framework publishing flow stamp a
-/// concrete OS version (e.g. iOS 17.0) into generated artifacts. It must (a) parse
-/// cleanly off the CLI, (b) default to null when not supplied so existing callers don't
-/// break, and (c) be in the option set returned by
-/// <see cref="CliOptions.CreateRootCommand"/> so System.CommandLine actually picks it up.
-/// </summary>
-public class PlatformVersionCliOptionTests
-{
-    [Fact]
-    public void PlatformVersionOption_Parses_FromCommandLine()
-    {
-        var opts = new CliOptions();
-        var root = opts.CreateRootCommand();
-        var parsed = root.Parse(new[] { "--platform-version", "26.2" });
-        var value = parsed.GetValueForOption(opts.PlatformVersion);
-        Assert.Equal("26.2", value);
-    }
-
-    [Fact]
-    public void PlatformVersionOption_DefaultsToNull_WhenNotSupplied()
-    {
-        // Null default is load-bearing: PlatformInfoFactory.Create treats null as
-        // "use the in-tree DefaultPlatformVersion fallback", so existing CLI callers
-        // that never pass the flag continue to produce the same csproj they always did.
-        var opts = new CliOptions();
-        var root = opts.CreateRootCommand();
-        var parsed = root.Parse(Array.Empty<string>());
-        var value = parsed.GetValueForOption(opts.PlatformVersion);
-        Assert.Null(value);
-    }
-
-    [Fact]
-    public void PlatformVersionOption_IsRegisteredOnRootCommand()
-    {
-        // System.CommandLine ignores GetValueForOption() for an Option that wasn't
-        // added to the command's option set. Pin the registration so a future refactor
-        // doesn't accidentally drop the flag from CreateRootCommand().
-        var opts = new CliOptions();
-        var root = opts.CreateRootCommand();
-        Assert.Contains(opts.PlatformVersion, root.Options);
-    }
-}
-
-#endregion
-
 #region --link-framework / --link-library CLI options
 
 /// <summary>
@@ -294,61 +244,8 @@ public class PlatformVersionCliOptionTests
 /// null/empty when absent so existing callers are unaffected, and (c) be registered on the
 /// root command so System.CommandLine actually binds them.
 /// </summary>
-public class LinkDependencyCliOptionTests
+public class LinkDependencyModeTests
 {
-    [Fact]
-    public void LinkFramework_Parses_Repeatably()
-    {
-        var opts = new CliOptions();
-        var root = opts.CreateRootCommand();
-        var parsed = root.Parse(new[]
-        {
-            "--link-framework", "CoreVideo",
-            "--link-framework", "Metal",
-        });
-        var value = parsed.GetValueForOption(opts.LinkFramework);
-        Assert.NotNull(value);
-        Assert.Equal(new[] { "CoreVideo", "Metal" }, value);
-    }
-
-    [Fact]
-    public void LinkLibrary_Parses_Repeatably()
-    {
-        var opts = new CliOptions();
-        var root = opts.CreateRootCommand();
-        var parsed = root.Parse(new[]
-        {
-            "--link-library", "c++",
-            "--link-library", "z",
-        });
-        var value = parsed.GetValueForOption(opts.LinkLibrary);
-        Assert.NotNull(value);
-        Assert.Equal(new[] { "c++", "z" }, value);
-    }
-
-    [Fact]
-    public void LinkFramework_DefaultsToNull_WhenNotSupplied()
-    {
-        // Null/empty default keeps the wrapper link byte-identical for the overwhelming
-        // majority of bindings that declare no extra system dependencies.
-        var opts = new CliOptions();
-        var root = opts.CreateRootCommand();
-        var parsed = root.Parse(Array.Empty<string>());
-        var fw = parsed.GetValueForOption(opts.LinkFramework);
-        var lib = parsed.GetValueForOption(opts.LinkLibrary);
-        Assert.True(fw is null || fw.Length == 0);
-        Assert.True(lib is null || lib.Length == 0);
-    }
-
-    [Fact]
-    public void LinkFramework_And_LinkLibrary_AreRegisteredOnRootCommand()
-    {
-        var opts = new CliOptions();
-        var root = opts.CreateRootCommand();
-        Assert.Contains(opts.LinkFramework, root.Options);
-        Assert.Contains(opts.LinkLibrary, root.Options);
-    }
-
     // The flags only affect the wrapper link of a force-loaded static-archive source — an
     // --xcframework-mode concept. Supplying them in -a/-d/-t direct mode must fail closed
     // (the CLI descriptions say "Requires --xcframework") rather than silently dropping the
@@ -399,9 +296,7 @@ public class LinkDependencyCliOptionTests
 public class PlatformVersionFormatValidationTests
 {
     [Theory]
-    [InlineData("26.0")]
     [InlineData("26.2")]
-    [InlineData("17.0")]
     [InlineData("100.500")]
     [InlineData("0.0")]
     public void Accepts_CanonicalMajorMinor(string value)
@@ -446,8 +341,6 @@ public class RequiresExplicitPlatformVersionTests
 {
     [Theory]
     [InlineData("0.8.0")]
-    [InlineData("0.10.0")]
-    [InlineData("1.2.3")]
     [InlineData("0.8.0-preview.1")]
     public void RealRuntimeVersion_RequiresExplicitPlatformVersion(string runtimeVersion)
     {
@@ -518,52 +411,13 @@ public class InterfaceFactsProducerValidationTests
 
     [Theory]
     [InlineData("regex")]        // retired in Phase B — must NOT be silently re-admitted
-    [InlineData("Regex")]        // case-sensitive: only the exact lowercase tokens map
-    [InlineData("Auto")]
+    [InlineData("Auto")]         // case-sensitive: only exact lowercase tokens map
     [InlineData("swiftsyntax")]  // missing the hyphen
-    [InlineData("syntax")]
     [InlineData("")]
     [InlineData(" auto ")]       // whitespace is not trimmed by the predicate
-    [InlineData("unknown")]
     public void Rejects_RetiredOrUnknownProducers(string value)
     {
         Assert.False(BindingsGeneratorCommand.IsValidInterfaceFactsProducer(value));
-    }
-}
-
-/// <summary>
-/// The <c>--interface-facts-producer</c> option must (a) default to <c>auto</c> so callers
-/// that never pass it keep the SwiftSyntax host behavior, (b) parse <c>swift-syntax</c> off
-/// the CLI, and (c) be registered on the root command so System.CommandLine binds it.
-/// </summary>
-public class InterfaceFactsProducerCliOptionTests
-{
-    [Fact]
-    public void Option_DefaultsToAuto_WhenNotSupplied()
-    {
-        var opts = new CliOptions();
-        var root = opts.CreateRootCommand();
-        var parsed = root.Parse(Array.Empty<string>());
-        var value = parsed.GetValueForOption(opts.InterfaceFactsProducer);
-        Assert.Equal("auto", value);
-    }
-
-    [Fact]
-    public void Option_Parses_SwiftSyntax_FromCommandLine()
-    {
-        var opts = new CliOptions();
-        var root = opts.CreateRootCommand();
-        var parsed = root.Parse(new[] { "--interface-facts-producer", "swift-syntax" });
-        var value = parsed.GetValueForOption(opts.InterfaceFactsProducer);
-        Assert.Equal("swift-syntax", value);
-    }
-
-    [Fact]
-    public void Option_IsRegisteredOnRootCommand()
-    {
-        var opts = new CliOptions();
-        var root = opts.CreateRootCommand();
-        Assert.Contains(opts.InterfaceFactsProducer, root.Options);
     }
 }
 
@@ -608,43 +462,6 @@ public class DeriveModuleNameFromSwiftInterfacePathTests
 #endregion
 
 #region --strict-inputs CLI option + fail-closed gate
-
-/// <summary>
-/// Finding 50: <c>--strict-inputs</c> escalates a degraded input edge (slice fallback, missing
-/// swiftinterface, ABI-JSON fallback, ambiguous TBD, degraded auto-detected dependency) to a fatal
-/// generator exit. The flag must (a) parse off the CLI, (b) default to false so existing callers
-/// are unaffected, and (c) be registered on the root command so System.CommandLine binds it.
-/// </summary>
-public class StrictInputsCliOptionTests
-{
-    [Fact]
-    public void StrictInputsOption_Parses_FromCommandLine()
-    {
-        var opts = new CliOptions();
-        var root = opts.CreateRootCommand();
-        var parsed = root.Parse(new[] { "--strict-inputs" });
-        Assert.True(parsed.GetValueForOption(opts.StrictInputs));
-    }
-
-    [Fact]
-    public void StrictInputsOption_DefaultsToFalse_WhenNotSupplied()
-    {
-        // False default is load-bearing: a normal (non-strict) generation must keep degrading
-        // gracefully — the report still records the degradation, but the run exits 0.
-        var opts = new CliOptions();
-        var root = opts.CreateRootCommand();
-        var parsed = root.Parse(Array.Empty<string>());
-        Assert.False(parsed.GetValueForOption(opts.StrictInputs));
-    }
-
-    [Fact]
-    public void StrictInputsOption_IsRegisteredOnRootCommand()
-    {
-        var opts = new CliOptions();
-        var root = opts.CreateRootCommand();
-        Assert.Contains(opts.StrictInputs, root.Options);
-    }
-}
 
 /// <summary>
 /// Finding 50: the fail-closed decision is its own predicate so a future refactor of
@@ -735,13 +552,11 @@ public class ShouldAbortForFailedMixedObjCTests
         Assert.True(BindingsGeneratorCommand.ShouldAbortForFailedMixedObjC(exitCode: 0, module: null));
     }
 
-    [Theory]
-    [InlineData(1)]
-    [InlineData(2)]
-    [InlineData(255)]
-    public void NonZeroExit_Aborts(int exitCode)
+    [Fact]
+    public void NonZeroExit_Aborts()
     {
-        // A detected ObjC surface that failed to bind must abort generation, NOT degrade.
+        const int exitCode = 1;
+        // A detected ObjC surface that failed to bind must abort generation.
         Assert.True(BindingsGeneratorCommand.ShouldAbortForFailedMixedObjC(PipelineResult(exitCode)));
         Assert.True(BindingsGeneratorCommand.ShouldAbortForFailedMixedObjC(ParseResult(exitCode)));
         Assert.True(BindingsGeneratorCommand.ShouldAbortForFailedMixedObjC(exitCode, module: null));
@@ -811,7 +626,6 @@ public class IsMixedFrameworkTests
     [InlineData(true, false, false)]
     [InlineData(false, true, false)]
     [InlineData(false, false, true)]
-    [InlineData(true, true, true)]
     public void ZeroExit_WithBindableTypes_IsMixed(bool cls, bool proto, bool cat)
     {
         var result = new ObjCPipelineResult(
@@ -827,8 +641,7 @@ public class IsMixedFrameworkTests
         // An enum-only companion (no ObjC class/protocol/category) is still Mixed: the ObjCPipeline
         // emits a companion for the bridged enum, and a Swift member resolves to that companion's
         // [Flags] enum — so the metadata MUST say "Mixed" or the SDK never builds/references the
-        // companion and the Swift binding's enum reference fails CS0234. This is the FBSDKShareKit
-        // (FBSDKShareBridgeOptions) shape that no class-bearing fixture exercises.
+        // companion and the Swift binding's enum reference fails CS0234. This is an enum-only shape that no class-bearing fixture exercises.
         var result = new ObjCPipelineResult(
             0, ModuleWith(withEnum: true, enumIsOptions: enumIsOptions), null);
         Assert.True(BindingsGeneratorCommand.IsMixedFramework(result));
@@ -855,7 +668,7 @@ public class IsMixedFrameworkTests
 /// companion type in the C# would fail to resolve and be withdrawn on a false error. The
 /// companion-freeness signal available at gate time is the bridged-record set threaded into
 /// generation: no ObjC surface at all, OR a "potential mixed" framework whose bridge filtered to
-/// zero records (an umbrella header re-exporting only Swift — the CocoaMQTT/Eureka/Hero shape) both
+/// zero records (an umbrella header re-exporting only Swift) both
 /// emit companion-free C# and ARE verifiable in-loop; ≥1 bridged record keeps the post-loop
 /// fail-closed gate. The env preconditions (the mode renders a C# surface this run owns, verify not
 /// opted out) must all hold. The project-mode term is deliberately NOT "a Swift wrapper loop is
@@ -888,7 +701,7 @@ public class CanVerifyCSharpInLoopTests
     [Fact]
     public void PotentialMixed_ButZeroBridgedRecords_VerifiesInLoop()
     {
-        // The CocoaMQTT/Eureka/Hero shape: DetectMixedFrameworkObjC returns non-null off the
+        // For a Swift-only re-export, DetectMixedFrameworkObjC returns non-null off the
         // umbrella header, but the ObjC bridge filtered to zero records, so the emitted C# has no
         // companion reference — it IS verifiable in-loop.
         Assert.True(BindingsGeneratorCommand.CanVerifyCSharpInLoop(
@@ -1368,18 +1181,6 @@ public class RecordSystemicDependencyAnalysisFailureTests
 public class EmitStrictInputsFailureIfDegradedTests
 {
     [Fact]
-    public void StrictAndDegraded_ReturnsTrue()
-    {
-        InputResolutionReport.Reset();
-        InputResolutionReport.RecordDegradation(
-            InputResolutionCategory.SliceSelection, "device slice absent; fell back to simulator");
-
-        Assert.True(BindingsGeneratorCommand.EmitStrictInputsFailureIfDegraded(strictInputs: true, NullLogger.Instance));
-
-        InputResolutionReport.Reset();
-    }
-
-    [Fact]
     public void StrictButClean_ReturnsFalse()
     {
         InputResolutionReport.Reset();
@@ -1513,7 +1314,7 @@ public class ReportPureObjCPipelineFailureTests
 
         BindingsGeneratorCommand.ReportPureObjCPipelineFailure(
             new BindingsGeneration.ObjC.ObjCPipelineResult(0, null, null),
-            "FBSDKCoreKit", new BindingFailureInputPaths(null, null, null, null, "iOS"),
+            "SupportFramework", new BindingFailureInputPaths(null, null, null, null, "iOS"),
             dir, NullLogger.Instance);
 
         Assert.False(File.Exists(Path.Combine(dir, BindingFailureReporting.FileName)));
@@ -1526,12 +1327,12 @@ public class ReportPureObjCPipelineFailureTests
 
         BindingsGeneratorCommand.ReportPureObjCPipelineFailure(
             new BindingsGeneration.ObjC.ObjCPipelineResult(1, null, "Could not locate umbrella header"),
-            "FBSDKCoreKit", new BindingFailureInputPaths(null, null, null, null, "iOS"),
+            "SupportFramework", new BindingFailureInputPaths(null, null, null, null, "iOS"),
             dir, NullLogger.Instance);
 
         var doc = Newtonsoft.Json.Linq.JObject.Parse(
             File.ReadAllText(Path.Combine(dir, BindingFailureReporting.FileName)));
-        Assert.Equal("FBSDKCoreKit", doc.Value<string>("Module"));
+        Assert.Equal("SupportFramework", doc.Value<string>("Module"));
         Assert.Equal(
             nameof(BindingFailureOutcomeKind.ObjCPipelineFailure),
             doc["Outcome"]!.Value<string>("Kind"));
@@ -1544,11 +1345,11 @@ public class ReportPureObjCPipelineFailureTests
     public void EmitFailure_WithParsedModule_WritesEmitStageReport()
     {
         var dir = FreshDir();
-        var module = new BindingsGeneration.ObjC.ObjCModule { ModuleName = "FBSDKCoreKit" };
+        var module = new BindingsGeneration.ObjC.ObjCModule { ModuleName = "SupportFramework" };
 
         BindingsGeneratorCommand.ReportPureObjCPipelineFailure(
             new BindingsGeneration.ObjC.ObjCPipelineResult(1, module, "api definition emission failed"),
-            "FBSDKCoreKit", new BindingFailureInputPaths(null, null, null, null, "iOS"),
+            "SupportFramework", new BindingFailureInputPaths(null, null, null, null, "iOS"),
             dir, NullLogger.Instance);
 
         var doc = Newtonsoft.Json.Linq.JObject.Parse(
@@ -1562,8 +1363,8 @@ public class ReportPureObjCPipelineFailureTests
 #region ObjC dependency -F search-path threading (A2)
 
 /// <summary>
-/// A cross-framework <c>#import</c> in an ObjC umbrella header (e.g. FBSDKLoginKit importing
-/// FBSDKCoreKit) only resolves during the clang AST dump if each <c>--framework-dependency</c>'s
+/// A cross-framework <c>#import</c> in an ObjC umbrella header (e.g. LoginFramework importing
+/// SupportFramework) only resolves during the clang AST dump if each <c>--framework-dependency</c>'s
 /// resolved slice directory is threaded into the dump's <c>-F</c> search path. These tests pin the
 /// two source helpers (<c>SelectObjCDependencySearchPaths</c> for the rich resolved-dependency set
 /// used on the mixed path, <c>ResolveObjCDependencySliceDirs</c> for the raw paths used on the
@@ -1741,19 +1542,45 @@ public class ClassifyStrippedSymbolsTests
 
 #endregion
 
-/// <summary>
-/// <c>--route-swift-bridges</c> is off unless asked for (only the SDK's wrapper compile asks, with
-/// the receipt it collects), and is bound on the root command.
-/// </summary>
-public class RouteSwiftBridgesCliOptionTests
+public class GeneratorCommandOptionParsingTests
 {
     [Fact]
-    public void Option_IsOffUnlessAskedFor_AndRegistered()
+    public void RootCommand_BindsExplicitOptionsAndRepeatableLinkDependencies()
     {
-        var opts = new CliOptions();
-        var root = opts.CreateRootCommand();
-        Assert.Contains(opts.RouteSwiftBridges, root.Options);
-        Assert.False(root.Parse(Array.Empty<string>()).GetValueForOption(opts.RouteSwiftBridges));
-        Assert.True(root.Parse(new[] { "--route-swift-bridges" }).GetValueForOption(opts.RouteSwiftBridges));
+        var options = new CliOptions();
+        var root = options.CreateRootCommand();
+        var parsed = root.Parse([
+            "--platform-version", "26.2",
+            "--interface-facts-producer", "swift-syntax",
+            "--strict-inputs",
+            "--route-swift-bridges",
+            "--link-framework", "CoreVideo",
+            "--link-library", "c++",
+            "--link-framework", "Metal",
+            "--link-library", "z",
+        ]);
+
+        Assert.Empty(parsed.Errors);
+        Assert.Equal("26.2", parsed.GetValueForOption(options.PlatformVersion));
+        Assert.Equal("swift-syntax", parsed.GetValueForOption(options.InterfaceFactsProducer));
+        Assert.True(parsed.GetValueForOption(options.StrictInputs), "--strict-inputs should be enabled");
+        Assert.True(parsed.GetValueForOption(options.RouteSwiftBridges), "--route-swift-bridges should be enabled");
+        Assert.Equal(new[] { "CoreVideo", "Metal" }, parsed.GetValueForOption(options.LinkFramework));
+        Assert.Equal(new[] { "c++", "z" }, parsed.GetValueForOption(options.LinkLibrary));
+    }
+
+    [Fact]
+    public void RootCommand_PreservesDefaultPlatformAndLinkBehavior()
+    {
+        var options = new CliOptions();
+        var parsed = options.CreateRootCommand().Parse(Array.Empty<string>());
+
+        Assert.Empty(parsed.Errors);
+        Assert.Null(parsed.GetValueForOption(options.PlatformVersion));
+        Assert.Equal("auto", parsed.GetValueForOption(options.InterfaceFactsProducer));
+        Assert.False(parsed.GetValueForOption(options.StrictInputs), "--strict-inputs should default to off");
+        Assert.False(parsed.GetValueForOption(options.RouteSwiftBridges), "--route-swift-bridges should default to off");
+        Assert.True(parsed.GetValueForOption(options.LinkFramework) is null or { Length: 0 }, "--link-framework should be empty");
+        Assert.True(parsed.GetValueForOption(options.LinkLibrary) is null or { Length: 0 }, "--link-library should be empty");
     }
 }

@@ -30,70 +30,26 @@ public class SharedUdidRoutingTests
     const string PhoneUdid = "559479FD-3C60-51E4-8B2C-872D8CBA8B54";
     const string SimUdid = "A1B2C3D4-0000-1111-2222-333344445555";
 
-    // ===================================================================
-    //  The device leg owns the UDID when it is running
-    // ===================================================================
-
-    [Fact]
-    public void WithBothLegsRunning_TheUdidIsTheDeviceLegs()
-    {
-        Assert.True(SharedUdidRouting.BelongsToDeviceLeg(PhoneUdid, deviceLegRequested: true));
-        Assert.Null(SharedUdidRouting.SimulatorUdid(PhoneUdid, deviceLegRequested: true));
-    }
-
-    // ===================================================================
-    //  Inertness: nothing changes unless the device leg is also running
-    // ===================================================================
-
-    [Fact]
-    public void WithoutTheDeviceLeg_TheSimulatorPinsTheSuppliedUdid()
-    {
-        Assert.False(SharedUdidRouting.BelongsToDeviceLeg(SimUdid, deviceLegRequested: false));
-        Assert.Equal(SimUdid, SharedUdidRouting.SimulatorUdid(SimUdid, deviceLegRequested: false));
-    }
-
     [Theory]
-    [InlineData(null)]
-    [InlineData("")]
-    public void WithNoUdidSupplied_TheSimulatorResolvesItsOwn_WhicheverLegsRun(string? supplied)
+    [InlineData(null, false, null, false)]
+    [InlineData(null, true, null, false)]
+    [InlineData("", false, null, false)]
+    [InlineData("", true, null, false)]
+    [InlineData(SimUdid, false, SimUdid, false)]
+    [InlineData(PhoneUdid, false, PhoneUdid, false)]
+    [InlineData(PhoneUdid, true, null, true)]
+    public void UdidRouting_TheDeviceLegOwnsAnySuppliedUdidWhenRequested(
+        string? supplied, bool deviceRequested, string? expectedSimulatorUdid, bool expectDevice)
     {
-        // Both legs' behaviour is unchanged when the parameter was never passed: there is nothing to
-        // route, and the simulator legs fall through to their own resolution exactly as before.
-        Assert.False(SharedUdidRouting.BelongsToDeviceLeg(supplied, deviceLegRequested: false));
-        Assert.False(SharedUdidRouting.BelongsToDeviceLeg(supplied, deviceLegRequested: true));
-        Assert.Null(SharedUdidRouting.SimulatorUdid(supplied, deviceLegRequested: false));
-        Assert.Null(SharedUdidRouting.SimulatorUdid(supplied, deviceLegRequested: true));
+        Assert.Equal(expectDevice, SharedUdidRouting.BelongsToDeviceLeg(supplied, deviceRequested));
+        Assert.Equal(expectedSimulatorUdid, SharedUdidRouting.SimulatorUdid(supplied, deviceRequested));
     }
-
-    /// <summary>
-    /// The routing decision turns on the device flag alone, so the ONLY invocation whose behaviour
-    /// moves is one that supplies a UDID and requests the device leg. Stated as a table so a future
-    /// widening of the discard has to turn this red.
-    /// </summary>
-    [Theory]
-    [InlineData(null, false, false)]
-    [InlineData(null, true, false)]
-    [InlineData(PhoneUdid, false, false)]
-    [InlineData(PhoneUdid, true, true)]
-    public void OnlyTheSuppliedUdidPlusDeviceLegCombinationDiverts(
-        string? supplied, bool deviceLegRequested, bool expectDiverted)
-    {
-        Assert.Equal(expectDiverted, SharedUdidRouting.BelongsToDeviceLeg(supplied, deviceLegRequested));
-
-        // And the diverted case is exactly the case where the simulator stops seeing the value.
-        Assert.Equal(expectDiverted, SharedUdidRouting.SimulatorUdid(supplied, deviceLegRequested) == null
-                                     && !string.IsNullOrEmpty(supplied));
-    }
-
-    // ===================================================================
-    //  The discard is announced, not silent
-    // ===================================================================
 
     [Theory]
     [InlineData("iOS Simulator")]
     [InlineData("--mixed-pack (sim)")]
     [InlineData("tvOS Simulator")]
-    public void TheDiscardNoticeNamesTheLegTheUdidAndTheReason(string leg)
+    public void DiscardNotice_ExplainsRoutingToTheDevice(string leg)
     {
         var notice = SharedUdidRouting.DiscardNotice(leg, PhoneUdid);
 
@@ -101,4 +57,5 @@ public class SharedUdidRoutingTests
         Assert.Contains(PhoneUdid, notice);
         Assert.Contains("--device", notice);
     }
+
 }

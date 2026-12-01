@@ -1,54 +1,75 @@
 // Copyright (c) Microsoft Corporation.
+// Copyright (c) 2026 Justin Wojciechowski.
 // Licensed under the MIT License.
 
-using System.Reflection;
 using BindingsGeneration.Demangling;
 using Xunit;
 
 namespace BindingsGeneration.Tests;
 
-public class BasicDemanglingTests : IClassFixture<BasicDemanglingTests.TestFixture>
+public class BasicDemanglingTests
 {
-    private readonly TestFixture _fixture;
-
-    public BasicDemanglingTests(TestFixture fixture)
-    {
-        _fixture = fixture;
-    }
-
-    public class TestFixture
-    {
-        static TestFixture()
-        {
-        }
-
-        private static void InitializeResources()
-        {
-        }
-    }
-
     [Fact]
-    public void TestProtocolWitnessTable()
+    public void FromTbd_DistinguishesWitnessTablesMetadataAccessorsAndDispatchThunks()
     {
-        var symbol = "_$s20GenericTestFramework6ThingyCAA7StanleyAAWP";
-        var demangler = new Swift5Demangler();
-        var result = demangler.Run(symbol);
-        var protoWitnessReduction = result as ProtocolWitnessTableReduction;
-        Assert.NotNull(protoWitnessReduction);
-        Assert.Equal("GenericTestFramework.Thingy", protoWitnessReduction.ImplementingType.Name);
-        Assert.Equal("GenericTestFramework.Stanley", protoWitnessReduction.ProtocolType.Name);
-    }
+        const string witness = "$s20GenericTestFramework6ThingyCAA7StanleyAAWP";
+        const string otherWitness = "$s20GenericTestFramework6ThingyCAA8IsItRealAAWP";
+        const string nestedWitness = "$s20GenericTestFramework3FooC6ThingyCAA8IsItRealAAWP";
+        const string metadata = "$s22GeneralHackingNonsense12ThisIsAClassCMa";
+        const string genericMetadata = "$s22GeneralHackingNonsense6DupletVMa";
+        const string method = "$s22GeneralHackingNonsense12ThisIsAClassC12identityFunc1aS2i_tFTj";
+        const string allocator = "$s22GeneralHackingNonsense12ThisIsAClassCACycfCTj";
 
-    [Fact]
-    public void TestOtherProtocolWitnessTable()
-    {
-        var symbol = "_$s20GenericTestFramework6ThingyCAA8IsItRealAAWP";
-        var demangler = new Swift5Demangler();
-        var result = demangler.Run(symbol);
-        var protoWitnessReduction = result as ProtocolWitnessTableReduction;
-        Assert.NotNull(protoWitnessReduction);
-        Assert.Equal("GenericTestFramework.Thingy", protoWitnessReduction.ImplementingType.Name);
-        Assert.Equal("GenericTestFramework.IsItReal", protoWitnessReduction.ProtocolType.Name);
+        var symbols = new[] { witness, otherWitness, nestedWitness, metadata, genericMetadata, method, allocator };
+        var path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, $"""
+                --- !tapi-tbd
+                tbd-version: 4
+                targets: [ arm64-ios-simulator ]
+                install-name: '@rpath/GenericTestFramework.framework/GenericTestFramework'
+                exports:
+                  - targets: [ arm64-ios-simulator ]
+                    symbols: [ {string.Join(", ", symbols.Select(symbol => $"'_{symbol}'"))} ]
+                """);
+            using var logs = new CapturingLoggerFactory();
+            var result = DemanglingResults.FromTbd(path, logs);
+            Assert.Empty(result.Errors);
+            Assert.Equal(symbols.Order(StringComparer.Ordinal), result.AllSymbols.Order(StringComparer.Ordinal));
+            Assert.Equal(
+                new[]
+                {
+                    (witness, "GenericTestFramework.Thingy", "GenericTestFramework.Stanley"),
+                    (otherWitness, "GenericTestFramework.Thingy", "GenericTestFramework.IsItReal"),
+                    (nestedWitness, "GenericTestFramework.Foo.Thingy", "GenericTestFramework.IsItReal"),
+                }.OrderBy(item => item.Item1, StringComparer.Ordinal),
+                result.ProtocolWitnessTables.Select(table => (table.Symbol, table.ImplementingType.Name, table.ProtocolType.Name))
+                    .OrderBy(item => item.Symbol, StringComparer.Ordinal));
+            Assert.Equal(
+                new[] { (metadata, "GeneralHackingNonsense.ThisIsAClass"), (genericMetadata, "GeneralHackingNonsense.Duplet") }
+                    .OrderBy(item => item.Item1, StringComparer.Ordinal),
+                result.MetadataAccessors.Select(entry => (entry.Symbol, entry.TypeSpec.Name))
+                    .OrderBy(item => item.Symbol, StringComparer.Ordinal));
+
+            var functions = result.DispatchThunks.ToDictionary(thunk => thunk.Symbol, thunk => thunk.Function);
+            Assert.Equal(new[] { method, allocator }.Order(StringComparer.Ordinal), functions.Keys.Order(StringComparer.Ordinal));
+            foreach (var (symbol, function) in functions)
+            {
+                Assert.True(function.Provenance.IsInstance, $"{symbol}: expected an instance thunk");
+                Assert.Equal("GeneralHackingNonsense.ThisIsAClass", function.Provenance.InstanceType!.Name);
+            }
+            Assert.Equal("identityFunc", functions[method].Name);
+            Assert.Equal("a: Swift.Int", Assert.Single(functions[method].ParameterList.Elements).ToString());
+            Assert.Equal("Swift.Int", functions[method].Return.ToString());
+            Assert.Equal("__allocating_init", functions[allocator].Name);
+            Assert.Empty(functions[allocator].ParameterList.Elements);
+            Assert.Equal("GeneralHackingNonsense.ThisIsAClass", Assert.IsType<NamedTypeSpec>(functions[allocator].Return).Name);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     [Fact]
@@ -60,18 +81,6 @@ public class BasicDemanglingTests : IClassFixture<BasicDemanglingTests.TestFixtu
         var err = result as ReductionError;
         Assert.NotNull(err);
         Assert.Equal("No rule for node FirstElementMarker", err.Message);
-    }
-
-    [Fact]
-    public void TestNestedProtocolWitnessTable()
-    {
-        var symbol = "_$s20GenericTestFramework3FooC6ThingyCAA8IsItRealAAWP";
-        var demangler = new Swift5Demangler();
-        var result = demangler.Run(symbol);
-        var protoWitnessReduction = result as ProtocolWitnessTableReduction;
-        Assert.NotNull(protoWitnessReduction);
-        Assert.Equal("GenericTestFramework.Foo.Thingy", protoWitnessReduction.ImplementingType.Name);
-        Assert.Equal("GenericTestFramework.IsItReal", protoWitnessReduction.ProtocolType.Name);
     }
 
     [Fact]
@@ -110,42 +119,6 @@ public class BasicDemanglingTests : IClassFixture<BasicDemanglingTests.TestFixtu
         Assert.NotNull(secondarg);
         Assert.Equal("c", secondarg.TypeLabel);
         Assert.Equal("Swift.Int", secondarg.Name);
-    }
-
-    [Fact]
-    public void TestDispatchThunkFunc()
-    {
-        var symbol = "_$s22GeneralHackingNonsense12ThisIsAClassC12identityFunc1aS2i_tFTj";
-        var demangler = new Swift5Demangler();
-        var result = demangler.Run(symbol);
-        var thunk = result as DispatchThunkFunctionReduction;
-        Assert.NotNull(thunk);
-        var provenance = thunk.Function.Provenance;
-        Assert.True(provenance.IsInstance);
-        Assert.Equal("GeneralHackingNonsense.ThisIsAClass", provenance.InstanceType!.Name);
-        Assert.Equal("identityFunc", thunk.Function.Name);
-        Assert.Single(thunk.Function.ParameterList.Elements);
-        var parameter = thunk.Function.ParameterList.Elements[0];
-        Assert.Equal("a: Swift.Int", parameter.ToString());
-        Assert.Equal("Swift.Int", thunk.Function.Return.ToString());
-    }
-
-    [Fact]
-    public void TestDispatchThunkFuncAllocator()
-    {
-        var symbol = "_$s22GeneralHackingNonsense12ThisIsAClassCACycfCTj";
-        var demangler = new Swift5Demangler();
-        var result = demangler.Run(symbol);
-        var thunk = result as DispatchThunkFunctionReduction;
-        Assert.NotNull(thunk);
-        var provenance = thunk.Function.Provenance;
-        Assert.True(provenance.IsInstance);
-        Assert.Equal("GeneralHackingNonsense.ThisIsAClass", provenance.InstanceType!.Name);
-        Assert.Equal("__allocating_init", thunk.Function.Name);
-        Assert.Empty(thunk.Function.ParameterList.Elements);
-        var returnType = thunk.Function.Return as NamedTypeSpec;
-        Assert.NotNull(returnType);
-        Assert.Equal("GeneralHackingNonsense.ThisIsAClass", returnType.Name);
     }
 
     [Fact]
@@ -203,28 +176,6 @@ public class BasicDemanglingTests : IClassFixture<BasicDemanglingTests.TestFixtu
     }
 
 
-    [Fact]
-    public void TestMetadataAccessor()
-    {
-        var symbol = "_$s22GeneralHackingNonsense12ThisIsAClassCMa";
-        var demangler = new Swift5Demangler();
-        var result = demangler.Run(symbol);
-        var metadataAccessor = result as MetadataAccessorReduction;
-        Assert.NotNull(metadataAccessor);
-        Assert.Equal("GeneralHackingNonsense.ThisIsAClass", metadataAccessor.TypeSpec.Name);
-    }
-
-
-    [Fact]
-    public void TestGenericMetadataAccessor()
-    {
-        var symbol = "_$s22GeneralHackingNonsense6DupletVMa";
-        var demangler = new Swift5Demangler();
-        var result = demangler.Run(symbol);
-        var metadataAccessor = result as MetadataAccessorReduction;
-        Assert.NotNull(metadataAccessor);
-        Assert.Equal("GeneralHackingNonsense.Duplet", metadataAccessor.TypeSpec.Name);
-    }
 
     [Fact]
     public void TestUnknownEntry()

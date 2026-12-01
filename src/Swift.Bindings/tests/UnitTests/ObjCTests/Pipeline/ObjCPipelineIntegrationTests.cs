@@ -44,47 +44,7 @@ public class ObjCPipelineIntegrationTests
         var tempDir = Path.Combine(Path.GetTempPath(), $"objc_pipeline_test_{Guid.NewGuid():N}");
         try
         {
-            // Build fixture xcframework structure
-            var xcfwPath = Path.Combine(tempDir, "TestObjCLib.xcframework");
-            var sliceId = "ios-arm64_x86_64-simulator";
-            var fwName = "TestObjCLib";
-            var sliceDir = Path.Combine(xcfwPath, sliceId);
-            var fwDir = Path.Combine(sliceDir, $"{fwName}.framework");
-            var headersDir = Path.Combine(fwDir, "Headers");
-            var modulesDir = Path.Combine(fwDir, "Modules");
-
-            Directory.CreateDirectory(headersDir);
-            Directory.CreateDirectory(modulesDir);
-
-            // Info.plist
-            File.WriteAllText(Path.Combine(xcfwPath, "Info.plist"), $"""
-                <?xml version="1.0" encoding="UTF-8"?>
-                <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-                <plist version="1.0">
-                <dict>
-                    <key>AvailableLibraries</key>
-                    <array>
-                        <dict>
-                            <key>BinaryPath</key><string>{fwName}.framework/{fwName}</string>
-                            <key>LibraryIdentifier</key><string>{sliceId}</string>
-                            <key>LibraryPath</key><string>{fwName}.framework</string>
-                            <key>SupportedArchitectures</key><array><string>arm64</string><string>x86_64</string></array>
-                            <key>SupportedPlatform</key><string>ios</string>
-                            <key>SupportedPlatformVariant</key><string>simulator</string>
-                        </dict>
-                    </array>
-                    <key>CFBundlePackageType</key><string>XFWK</string>
-                    <key>XCFrameworkFormatVersion</key><string>1.0</string>
-                </dict>
-                </plist>
-                """);
-
-            // module.modulemap
-            File.WriteAllText(Path.Combine(modulesDir, "module.modulemap"),
-                $"framework module {fwName} {{\n  umbrella header \"{fwName}.h\"\n  export *\n  module * {{ export * }}\n}}\n");
-
-            // ObjC header
-            File.WriteAllText(Path.Combine(headersDir, $"{fwName}.h"), """
+            var (xcfwPath, fwName) = WriteFixtureXCFramework(tempDir, umbrellaBody: """
                 #import <Foundation/Foundation.h>
 
                 NS_ASSUME_NONNULL_BEGIN
@@ -111,9 +71,6 @@ public class ObjCPipelineIntegrationTests
                 NS_ASSUME_NONNULL_END
                 """);
 
-            // Stub binary (just needs to exist for plist validation; clang doesn't use it)
-            File.WriteAllText(Path.Combine(sliceDir, $"{fwName}.framework/{fwName}"), "");
-
             var outputDir = Path.Combine(tempDir, "output");
             Directory.CreateDirectory(outputDir);
 
@@ -123,10 +80,12 @@ public class ObjCPipelineIntegrationTests
             Assert.NotNull(resolution);
             Assert.Equal(fwName, resolution!.ModuleName);
 
-            // Run pipeline
+            using var logs = new CapturingLoggerFactory();
             var result = ObjCPipeline.Run(
-                resolution, xcfwPath, outputDir, XCFrameworkPlatformTarget.Simulator, Logger);
+                resolution, xcfwPath, outputDir, XCFrameworkPlatformTarget.Simulator,
+                logs.CreateLogger(nameof(Pipeline_XCFrameworkFixture_FullRouting)));
 
+            Assert.Contains(logs.Entries, entry => entry.Message.StartsWith("Invoking clang AST dump: xcrun clang"));
             Assert.Equal(0, result.ExitCode);
             Assert.NotNull(result.Module);
             Assert.Null(result.ErrorMessage);
@@ -134,15 +93,28 @@ public class ObjCPipelineIntegrationTests
             var module = result.Module!;
             Assert.Equal(fwName, module.ModuleName);
 
-            // Verify parsed declarations
-            Assert.True(module.Classes.Count >= 1, $"Expected at least 1 class, got {module.Classes.Count}");
-            var manager = module.Classes.FirstOrDefault(c => c.Name == "TLManager");
-            Assert.NotNull(manager);
-            Assert.True(manager!.Methods.Count >= 1, $"Expected methods on TLManager, got {manager.Methods.Count}");
-            Assert.True(manager.Properties.Count >= 1, $"Expected properties on TLManager, got {manager.Properties.Count}");
+            var manager = Assert.Single(module.Classes, item => item.Name == "TLManager");
+            Assert.Contains(manager.Methods, method => method.Selector == "startWithCompletion:");
+            Assert.Contains(manager.Properties, property => property.Name == "isReady");
+            Assert.Contains(module.Protocols, protocol => protocol.Name == "TLDelegate");
+            Assert.Contains(module.Enums, item => item.Name == "TLStatus");
 
-            Assert.True(module.Protocols.Count >= 1, $"Expected at least 1 protocol, got {module.Protocols.Count}");
-            Assert.True(module.Enums.Count >= 1, $"Expected at least 1 enum, got {module.Enums.Count}");
+            Assert.Equal(Path.Combine(outputDir, "ApiDefinition.cs"), result.ApiDefinitionPath);
+            var api = File.ReadAllText(result.ApiDefinitionPath);
+            Assert.Contains("namespace TestObjCLib", api);
+            Assert.Contains("partial interface TLManager", api);
+            Assert.Contains("[Export(\"startWithCompletion:\"", api);
+
+            Assert.Equal(Path.Combine(outputDir, "StructsAndEnums.cs"), result.StructsAndEnumsPath);
+            var declarations = File.ReadAllText(result.StructsAndEnumsPath);
+            Assert.Contains("enum TLStatus", declarations);
+
+            Assert.NotNull(result.ProjectPath);
+            Assert.Equal(outputDir, Path.GetDirectoryName(result.ProjectPath));
+            var project = System.Xml.Linq.XDocument.Load(result.ProjectPath);
+            Assert.Contains(project.Descendants("IsBindingProject"), item => item.Value == "true");
+            Assert.Contains(project.Descendants("ObjcBindingApiDefinition"),
+                item => (string)item.Attribute("Include") == "ApiDefinition.cs");
         }
         finally
         {
@@ -154,7 +126,7 @@ public class ObjCPipelineIntegrationTests
     }
 
     /// <summary>
-    /// End-to-end precise-109 fixture (CombineCocoa shape): the umbrella header declares a
+    /// End-to-end missing-header fixture: the umbrella header declares a
     /// framework-qualified #import of a public header the xcframework does NOT ship. The pipeline
     /// must fail EARLY with a structured SWIFTBIND109 MissingHeader diagnosis that names the header
     /// and points at the upstream packaging fix — not an opaque clang dump. Synthetic headers only.
@@ -170,8 +142,7 @@ public class ObjCPipelineIntegrationTests
         {
             var (xcfwPath, fwName) = WriteFixtureXCFramework(tempDir, umbrellaBody: """
                 #import <Foundation/Foundation.h>
-                // Framework-qualified import of a header this distribution never ships (the
-                // CombineCocoa `#import <CombineCocoa/ObjcDelegateProxy.h>` shape).
+                // The distribution's umbrella imports a framework-qualified header absent from this slice.
                 #import <TestObjCLib/TLMissing.h>
                 """);
 
@@ -946,9 +917,9 @@ public class ObjCPipelineIntegrationTests
         string tempDir,
         string umbrellaBody,
         IReadOnlyDictionary<string, string> siblingHeaders = null,
-        string modulemapBody = null)
+        string modulemapBody = null,
+        string fwName = "TestObjCLib")
     {
-        var fwName = "TestObjCLib";
         var xcfwPath = Path.Combine(tempDir, $"{fwName}.xcframework");
         var sliceId = "ios-arm64_x86_64-simulator";
         var sliceDir = Path.Combine(xcfwPath, sliceId);
@@ -1001,118 +972,6 @@ public class ObjCPipelineIntegrationTests
     }
 
     /// <summary>
-    /// Full pipeline test: verifies that emitters produce ApiDefinition.cs, StructsAndEnums.cs, and .csproj.
-    /// </summary>
-    [Fact]
-    public void Pipeline_XCFrameworkFixture_EmitsBindingFiles()
-    {
-        if (!HasXcode())
-            return;
-
-        var tempDir = Path.Combine(Path.GetTempPath(), $"objc_emit_test_{Guid.NewGuid():N}");
-        try
-        {
-            var xcfwPath = Path.Combine(tempDir, "TestObjCLib.xcframework");
-            var sliceId = "ios-arm64_x86_64-simulator";
-            var fwName = "TestObjCLib";
-            var sliceDir = Path.Combine(xcfwPath, sliceId);
-            var fwDir = Path.Combine(sliceDir, $"{fwName}.framework");
-            var headersDir = Path.Combine(fwDir, "Headers");
-            var modulesDir = Path.Combine(fwDir, "Modules");
-
-            Directory.CreateDirectory(headersDir);
-            Directory.CreateDirectory(modulesDir);
-
-            File.WriteAllText(Path.Combine(xcfwPath, "Info.plist"), $"""
-                <?xml version="1.0" encoding="UTF-8"?>
-                <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-                <plist version="1.0">
-                <dict>
-                    <key>AvailableLibraries</key>
-                    <array>
-                        <dict>
-                            <key>BinaryPath</key><string>{fwName}.framework/{fwName}</string>
-                            <key>LibraryIdentifier</key><string>{sliceId}</string>
-                            <key>LibraryPath</key><string>{fwName}.framework</string>
-                            <key>SupportedArchitectures</key><array><string>arm64</string><string>x86_64</string></array>
-                            <key>SupportedPlatform</key><string>ios</string>
-                            <key>SupportedPlatformVariant</key><string>simulator</string>
-                        </dict>
-                    </array>
-                    <key>CFBundlePackageType</key><string>XFWK</string>
-                    <key>XCFrameworkFormatVersion</key><string>1.0</string>
-                </dict>
-                </plist>
-                """);
-
-            File.WriteAllText(Path.Combine(modulesDir, "module.modulemap"),
-                $"framework module {fwName} {{\n  umbrella header \"{fwName}.h\"\n  export *\n  module * {{ export * }}\n}}\n");
-
-            File.WriteAllText(Path.Combine(headersDir, $"{fwName}.h"), """
-                #import <Foundation/Foundation.h>
-
-                NS_ASSUME_NONNULL_BEGIN
-
-                typedef NS_ENUM(NSInteger, TLStatus) {
-                    TLStatusIdle = 0,
-                    TLStatusActive = 1,
-                };
-
-                @interface TLManager : NSObject
-                @property (nonatomic, readonly) BOOL isReady;
-                - (void)startWithCompletion:(void (^)(BOOL success))completion;
-                @end
-
-                NS_ASSUME_NONNULL_END
-                """);
-
-            File.WriteAllText(Path.Combine(sliceDir, $"{fwName}.framework/{fwName}"), "");
-
-            var outputDir = Path.Combine(tempDir, "output");
-            Directory.CreateDirectory(outputDir);
-
-            var resolution = XCFrameworkResolver.ResolveObjCFramework(
-                xcfwPath, XCFrameworkPlatformTarget.Simulator, Logger);
-            Assert.NotNull(resolution);
-
-            var result = ObjCPipeline.Run(
-                resolution!, xcfwPath, outputDir, XCFrameworkPlatformTarget.Simulator, Logger);
-
-            Assert.Equal(0, result.ExitCode);
-
-            // Verify emitted file paths are populated
-            Assert.NotNull(result.ApiDefinitionPath);
-            Assert.NotNull(result.ProjectPath);
-
-            // Verify files exist on disk
-            Assert.True(File.Exists(result.ApiDefinitionPath), "ApiDefinition.cs should exist");
-            Assert.True(File.Exists(result.ProjectPath), ".csproj should exist");
-
-            // Verify ApiDefinition.cs content
-            var apiDef = File.ReadAllText(result.ApiDefinitionPath!);
-            Assert.Contains("partial interface TLManager", apiDef);
-            Assert.Contains("[Export(", apiDef);
-            Assert.Contains("namespace TestObjCLib", apiDef);
-
-            // Verify .csproj content
-            var csproj = File.ReadAllText(result.ProjectPath!);
-            Assert.Contains("IsBindingProject", csproj);
-            Assert.Contains("ObjcBindingApiDefinition", csproj);
-
-            // StructsAndEnums may or may not be emitted depending on parsed declarations
-            if (result.StructsAndEnumsPath != null)
-                Assert.True(File.Exists(result.StructsAndEnumsPath), "StructsAndEnums.cs should exist when path is set");
-        }
-        finally
-        {
-            if (Directory.Exists(tempDir))
-            {
-                try { Directory.Delete(tempDir, true); } catch { }
-            }
-        }
-    }
-
-    /// <summary>
     /// B2 end-to-end: a framework whose own protocols cross-reference each other (a protocol
     /// inheriting another own protocol, a class conforming to an own protocol, and a member
     /// typed <c>id&lt;OwnProtocol&gt;</c>) must spell those references by position in
@@ -1125,8 +984,7 @@ public class ObjCPipelineIntegrationTests
     /// forward declaration is emitted per own protocol so the <c>IFoo</c> member references resolve
     /// in the plain-csc api-definition contract compile (which has no bgen-generated <c>IFoo</c> in
     /// scope). SDK protocols (NSCopying/NSCoding) keep their <c>I</c> prefix everywhere. This is the
-    /// cross-referenced-protocol shape that real frameworks (e.g. MapLibre's
-    /// <c>MLNFeature : MLNAnnotation</c>) exercise but synthetic single-protocol fixtures missed.
+    /// cross-referenced-protocol shape with an inherited protocol also used in a member signature.
     /// </summary>
     [Fact]
     public void Pipeline_XCFrameworkFixture_CrossReferencedOwnProtocols_PositionalProtocolSpelling()
@@ -1137,65 +995,27 @@ public class ObjCPipelineIntegrationTests
         var tempDir = Path.Combine(Path.GetTempPath(), $"objc_b2_test_{Guid.NewGuid():N}");
         try
         {
-            var xcfwPath = Path.Combine(tempDir, "TestObjCLib.xcframework");
-            var sliceId = "ios-arm64_x86_64-simulator";
-            var fwName = "TestObjCLib";
-            var sliceDir = Path.Combine(xcfwPath, sliceId);
-            var fwDir = Path.Combine(sliceDir, $"{fwName}.framework");
-            var headersDir = Path.Combine(fwDir, "Headers");
-            var modulesDir = Path.Combine(fwDir, "Modules");
-
-            Directory.CreateDirectory(headersDir);
-            Directory.CreateDirectory(modulesDir);
-
-            File.WriteAllText(Path.Combine(xcfwPath, "Info.plist"), $"""
-                <?xml version="1.0" encoding="UTF-8"?>
-                <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-                <plist version="1.0">
-                <dict>
-                    <key>AvailableLibraries</key>
-                    <array>
-                        <dict>
-                            <key>BinaryPath</key><string>{fwName}.framework/{fwName}</string>
-                            <key>LibraryIdentifier</key><string>{sliceId}</string>
-                            <key>LibraryPath</key><string>{fwName}.framework</string>
-                            <key>SupportedArchitectures</key><array><string>arm64</string><string>x86_64</string></array>
-                            <key>SupportedPlatform</key><string>ios</string>
-                            <key>SupportedPlatformVariant</key><string>simulator</string>
-                        </dict>
-                    </array>
-                    <key>CFBundlePackageType</key><string>XFWK</string>
-                    <key>XCFrameworkFormatVersion</key><string>1.0</string>
-                </dict>
-                </plist>
-                """);
-
-            File.WriteAllText(Path.Combine(modulesDir, "module.modulemap"),
-                $"framework module {fwName} {{\n  umbrella header \"{fwName}.h\"\n  export *\n  module * {{ export * }}\n}}\n");
-
             // An own protocol inheriting another own protocol AND an SDK protocol; a class
             // conforming to an own protocol AND an SDK protocol; and a member typed id<OwnProtocol>.
-            File.WriteAllText(Path.Combine(headersDir, $"{fwName}.h"), """
+            var (xcfwPath, _) = WriteFixtureXCFramework(tempDir, umbrellaBody: """
                 #import <Foundation/Foundation.h>
 
                 NS_ASSUME_NONNULL_BEGIN
 
-                @protocol MLNAnnotation <NSObject>
+                @protocol FeatureAnnotation <NSObject>
                 @property (nonatomic, readonly, copy) NSString *title;
                 @end
 
-                @protocol MLNFeature <MLNAnnotation, NSCopying>
+                @protocol DisplayFeature <FeatureAnnotation, NSCopying>
                 @property (nonatomic, readonly) NSUInteger featureIdentifier;
                 @end
 
-                @interface MLNShape : NSObject <MLNFeature, NSCoding>
-                @property (nonatomic, readonly, nullable) id<MLNAnnotation> primaryFeature;
+                @interface DisplayShape : NSObject <DisplayFeature, NSCoding>
+                @property (nonatomic, readonly, nullable) id<FeatureAnnotation> primaryFeature;
                 @end
 
                 NS_ASSUME_NONNULL_END
                 """);
-
-            File.WriteAllText(Path.Combine(sliceDir, $"{fwName}.framework/{fwName}"), "");
 
             var outputDir = Path.Combine(tempDir, "output");
             Directory.CreateDirectory(outputDir);
@@ -1212,19 +1032,20 @@ public class ObjCPipelineIntegrationTests
             var apiDef = File.ReadAllText(result.ApiDefinitionPath!);
 
             // Empty forward declarations for each own protocol's interface.
-            Assert.Contains("interface IMLNAnnotation { }", apiDef);
-            Assert.Contains("interface IMLNFeature { }", apiDef);
+            Assert.Contains("interface IFeatureAnnotation { }", apiDef);
+            Assert.Contains("interface IDisplayFeature { }", apiDef);
             // Own protocol inheriting another own protocol → bare (robust to whether the SDK
             // NSCopying survives the resolvability filter, which would append ", INSCopying").
-            Assert.Contains("partial interface MLNFeature : MLNAnnotation", apiDef);
+            Assert.Contains("partial interface DisplayFeature : FeatureAnnotation", apiDef);
             // Class conforming to an own protocol → bare (SDK NSCoding, if kept, appends ", INSCoding").
-            Assert.Contains("partial interface MLNShape : MLNFeature", apiDef);
-            // Member typed id<MLNAnnotation> → the own-protocol INTERFACE.
-            Assert.Contains("IMLNAnnotation PrimaryFeature", apiDef);
+            Assert.Contains("partial interface DisplayShape : DisplayFeature", apiDef);
+            // Member typed id<FeatureAnnotation> → the own-protocol INTERFACE.
+            Assert.Contains("IFeatureAnnotation PrimaryFeature", apiDef);
             // Declarations stay bare — never pre-prefixed to the double-I shape.
-            Assert.DoesNotContain("partial interface IMLN", apiDef);
-            Assert.DoesNotContain("IIMLNFeature", apiDef);
-            Assert.DoesNotContain("IIMLNAnnotation", apiDef);
+            Assert.DoesNotContain("partial interface IDisplay", apiDef);
+            Assert.DoesNotContain("partial interface IFeatureAnnotation", apiDef);
+            Assert.DoesNotContain("IIDisplayFeature", apiDef);
+            Assert.DoesNotContain("IIFeatureAnnotation", apiDef);
         }
         finally
         {
@@ -1307,45 +1128,9 @@ public class ObjCPipelineIntegrationTests
         var tempDir = Path.Combine(Path.GetTempPath(), $"objc_avail_e2e_{Guid.NewGuid():N}");
         try
         {
-            var xcfwPath = Path.Combine(tempDir, "TestObjCLib.xcframework");
-            var sliceId = "ios-arm64_x86_64-simulator";
-            var fwName = "TestObjCLib";
-            var sliceDir = Path.Combine(xcfwPath, sliceId);
-            var fwDir = Path.Combine(sliceDir, $"{fwName}.framework");
-            var headersDir = Path.Combine(fwDir, "Headers");
-            var modulesDir = Path.Combine(fwDir, "Modules");
-
-            Directory.CreateDirectory(headersDir);
-            Directory.CreateDirectory(modulesDir);
-
-            File.WriteAllText(Path.Combine(xcfwPath, "Info.plist"), $"""
-                <?xml version="1.0" encoding="UTF-8"?>
-                <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-                <plist version="1.0">
-                <dict>
-                    <key>AvailableLibraries</key>
-                    <array>
-                        <dict>
-                            <key>BinaryPath</key><string>{fwName}.framework/{fwName}</string>
-                            <key>LibraryIdentifier</key><string>{sliceId}</string>
-                            <key>LibraryPath</key><string>{fwName}.framework</string>
-                            <key>SupportedArchitectures</key><array><string>arm64</string><string>x86_64</string></array>
-                            <key>SupportedPlatform</key><string>ios</string>
-                            <key>SupportedPlatformVariant</key><string>simulator</string>
-                        </dict>
-                    </array>
-                    <key>CFBundlePackageType</key><string>XFWK</string>
-                    <key>XCFrameworkFormatVersion</key><string>1.0</string>
-                </dict>
-                </plist>
-                """);
-
-            File.WriteAllText(Path.Combine(modulesDir, "module.modulemap"),
-                $"framework module {fwName} {{\n  umbrella header \"{fwName}.h\"\n  export *\n  module * {{ export * }}\n}}\n");
-
             // API_AVAILABLE (macro form, recovered via expansionLoc) on the class; bare
             // __attribute__((availability(...))) (recovered via direct offset) on a method.
-            File.WriteAllText(Path.Combine(headersDir, $"{fwName}.h"), """
+            var (xcfwPath, _) = WriteFixtureXCFramework(tempDir, umbrellaBody: """
                 #import <Foundation/Foundation.h>
 
                 NS_ASSUME_NONNULL_BEGIN
@@ -1358,8 +1143,6 @@ public class ObjCPipelineIntegrationTests
 
                 NS_ASSUME_NONNULL_END
                 """);
-
-            File.WriteAllText(Path.Combine(sliceDir, $"{fwName}.framework/{fwName}"), "");
 
             var outputDir = Path.Combine(tempDir, "output");
             Directory.CreateDirectory(outputDir);
@@ -1412,6 +1195,7 @@ public class ObjCPipelineIntegrationTests
 
             Assert.Equal(0, result.ExitCode);
             Assert.Null(result.ProjectPath); // SDK mode ObjC-only skips .csproj
+            Assert.Null(result.StructsAndEnumsPath);
             Assert.NotNull(result.ApiDefinitionPath);
             // Should still emit metadata props
             Assert.True(File.Exists(Path.Combine(outputDir, "binding-metadata.props")));
@@ -1471,40 +1255,7 @@ public class ObjCPipelineIntegrationTests
 
     private static (string XcfwPath, string OutputDir) BuildTestFixture(string tempDir, string fwName)
     {
-        var xcfwPath = Path.Combine(tempDir, $"{fwName}.xcframework");
-        var sliceId = "ios-arm64_x86_64-simulator";
-        var sliceDir = Path.Combine(xcfwPath, sliceId);
-        var fwDir = Path.Combine(sliceDir, $"{fwName}.framework");
-        var headersDir = Path.Combine(fwDir, "Headers");
-        var modulesDir = Path.Combine(fwDir, "Modules");
-
-        Directory.CreateDirectory(headersDir);
-        Directory.CreateDirectory(modulesDir);
-
-        File.WriteAllText(Path.Combine(xcfwPath, "Info.plist"), $"""
-            <?xml version="1.0" encoding="UTF-8"?>
-            <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-            <plist version="1.0">
-            <dict>
-                <key>AvailableLibraries</key>
-                <array>
-                    <dict>
-                        <key>BinaryPath</key><string>{fwName}.framework/{fwName}</string>
-                        <key>LibraryIdentifier</key><string>{sliceId}</string>
-                        <key>LibraryPath</key><string>{fwName}.framework</string>
-                        <key>SupportedArchitectures</key><array><string>arm64</string><string>x86_64</string></array>
-                        <key>SupportedPlatform</key><string>ios</string>
-                        <key>SupportedPlatformVariant</key><string>simulator</string>
-                    </dict>
-                </array>
-            </dict>
-            </plist>
-            """);
-
-        File.WriteAllText(Path.Combine(modulesDir, "module.modulemap"),
-            $"framework module {fwName} {{\n  umbrella header \"{fwName}.h\"\n  export *\n  module * {{ export * }}\n}}\n");
-
-        File.WriteAllText(Path.Combine(headersDir, $"{fwName}.h"), """
+        var (xcfwPath, _) = WriteFixtureXCFramework(tempDir, umbrellaBody: """
             #import <Foundation/Foundation.h>
             NS_ASSUME_NONNULL_BEGIN
             @interface TLManager : NSObject
@@ -1512,9 +1263,7 @@ public class ObjCPipelineIntegrationTests
             - (instancetype)initWithName:(NSString *)name;
             @end
             NS_ASSUME_NONNULL_END
-            """);
-
-        File.WriteAllText(Path.Combine(sliceDir, $"{fwName}.framework/{fwName}"), "");
+            """, fwName: fwName);
 
         var outputDir = Path.Combine(tempDir, "output");
         Directory.CreateDirectory(outputDir);

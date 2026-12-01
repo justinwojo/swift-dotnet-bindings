@@ -51,22 +51,23 @@ public class RuntimeTestLaneTests
         Assert.Contains("net11.0", coreClr.BaselineKey("device", "ios-arm64", true));
     }
 
-    [Theory]
-    [InlineData("net10.0", "ios")]
-    [InlineData("net10.0", "macos")]
-    [InlineData("net10.0", "maccatalyst")]
-    [InlineData("net10.0", "tvos")]
-    [InlineData("net11.0", "ios")]
-    [InlineData("net11.0", "macos")]
-    [InlineData("net11.0", "maccatalyst")]
-    [InlineData("net11.0", "tvos")]
-    public void HarnessGeneratorTargetIsAcceptedByActualGenerator(string framework, string platform)
+    [Fact]
+    public void HarnessAndGeneratorAgreeOnTargetsForEveryManagedLane()
     {
-        var harnessPlatform = global::ApplePlatform.FromName(platform);
-        var target = harnessPlatform.GetTfm(framework);
-        var generated = PlatformInfoFactory.Create(PlatformInfoFactory.ParsePlatform(platform)!.Value, null, target);
-        Assert.Equal(target, generated.Tfm);
-        Assert.StartsWith(framework + "-", generated.Tfm);
+        string[] frameworks = ["net10.0", "net11.0"];
+        string[] platforms = ["ios", "macos", "maccatalyst", "tvos"];
+        var cases = from framework in frameworks
+                    from platform in platforms
+                    select (framework, platform);
+        Assert.All(cases, item =>
+        {
+            var (framework, platform) = item;
+            var harnessPlatform = global::ApplePlatform.FromName(platform);
+            var target = harnessPlatform.GetTfm(framework);
+            var generated = PlatformInfoFactory.Create(PlatformInfoFactory.ParsePlatform(platform)!.Value, null, target);
+            Assert.True(target == generated.Tfm && target.StartsWith(framework + "-", StringComparison.Ordinal),
+                $"{framework}/{platform}: expected {target}, got {generated.Tfm}");
+        });
     }
 
     [Fact]

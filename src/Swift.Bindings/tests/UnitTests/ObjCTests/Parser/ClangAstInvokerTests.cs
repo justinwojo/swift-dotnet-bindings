@@ -11,20 +11,6 @@ public class ClangAstInvokerTests
 {
 
     [Fact]
-    public void InvokeClangAstDump_Success_ReturnsJson()
-    {
-        var runner = new MockCommandRunner();
-        runner.SetResponse("--show-sdk-path", 0, "/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator.sdk");
-        runner.SetResponse("-ast-dump=json", 0, "{\"kind\":\"TranslationUnitDecl\",\"inner\":[]}");
-
-        var invoker = new ClangAstInvoker(runner, Logger);
-        var result = invoker.InvokeClangAstDump("/tmp/test.h", "/tmp/frameworks", isSimulator: true);
-
-        Assert.Contains("TranslationUnitDecl", result);
-        Assert.True(runner.Invocations.Count >= 2);
-    }
-
-    [Fact]
     public void InvokeClangAstDump_SdkLookupFails_Throws()
     {
         var runner = new MockCommandRunner();
@@ -76,7 +62,7 @@ public class ClangAstInvokerTests
     {
         // XCTest and friends live under <platform>/Developer/Library/Frameworks, not in the SDK.
         // When that directory exists, the clang invocation must include it as a -F search path so
-        // a header doing `@import XCTest;` (e.g. Quick) resolves.
+        // a header doing `@import XCTest;` (from a dependency header) resolves.
         var tempDir = Path.Combine(Path.GetTempPath(), $"objc_platform_{Guid.NewGuid():N}");
         try
         {
@@ -103,59 +89,27 @@ public class ClangAstInvokerTests
     }
 
     [Fact]
-    public void InvokeClangAstDump_PassesObjcArc()
+    public void InvokeClangAstDump_ForwardsDependencySearchPathsAndArcAndReturnsAst()
     {
-        // The AST dump must compile under ARC (-fobjc-arc): an umbrella header that does a
-        // cross-framework `#import` of an ARC framework otherwise mismatches the ownership model
-        // and clang refuses, so the whole ObjC surface fails to bind.
-        var runner = new MockCommandRunner();
-        runner.SetResponse("--show-sdk-path", 0, "/path/to/sdk");
-        runner.SetResponse("-ast-dump=json", 0, "{\"kind\":\"TranslationUnitDecl\",\"inner\":[]}");
-
-        var invoker = new ClangAstInvoker(runner, Logger);
-        invoker.InvokeClangAstDump("/tmp/test.h", "/tmp/fw", isSimulator: true);
-
-        var clangInvocation = Assert.Single(runner.Invocations, i => i.Arguments.Contains("-ast-dump=json"));
-        Assert.Contains("-fobjc-arc", clangInvocation.Arguments);
-    }
-
-    [Fact]
-    public void InvokeClangAstDump_AdditionalFrameworkSearchPaths_AddedAsDashF()
-    {
-        // Dependency xcframework slice dirs (e.g. FBSDKCoreKit for FBSDKLoginKit) must reach the
-        // clang -F search path so the umbrella's `#import <Dep/Dep.h>` resolves.
-        var runner = new MockCommandRunner();
-        runner.SetResponse("--show-sdk-path", 0, "/path/to/sdk");
-        runner.SetResponse("-ast-dump=json", 0, "{\"kind\":\"TranslationUnitDecl\",\"inner\":[]}");
-
-        var depA = "/deps/FBSDKCoreKit.xcframework/ios-arm64_x86_64-simulator";
-        var depB = "/deps/GoogleUtilities.xcframework/ios-arm64_x86_64-simulator";
-
-        var invoker = new ClangAstInvoker(runner, Logger);
-        invoker.InvokeClangAstDump(
-            "/tmp/test.h", "/tmp/fw", isSimulator: true,
-            additionalFrameworkSearchPaths: new[] { depA, depB });
-
-        var clangInvocation = Assert.Single(runner.Invocations, i => i.Arguments.Contains("-ast-dump=json"));
-        Assert.Contains($"-F \"{depA}\"", clangInvocation.Arguments);
-        Assert.Contains($"-F \"{depB}\"", clangInvocation.Arguments);
-    }
-
-    [Fact]
-    public void InvokeClangAstDump_OmitsPlatformFrameworks_WhenLookupEmpty()
-    {
-        // Best-effort: if the platform-path lookup yields nothing, the generation must still
-        // proceed (libraries that don't import test frameworks are unaffected) — just without
-        // the extra -F. The MockCommandRunner returns ("",0) for the unset platform-path key.
+        const string ast = """{"kind":"TranslationUnitDecl","inner":[]}""";
         var runner = new MockCommandRunner();
         runner.SetResponse("--show-sdk-path", 0, "/path/to/iPhoneSimulator.sdk");
-        runner.SetResponse("-ast-dump=json", 0, "{\"kind\":\"TranslationUnitDecl\",\"inner\":[]}");
+        runner.SetResponse("-ast-dump=json", 0, ast);
+        const string depA = "/deps/SupportFramework.xcframework/ios-arm64_x86_64-simulator";
+        const string depB = "/deps/UtilityFramework.xcframework/ios-arm64_x86_64-simulator";
 
         var invoker = new ClangAstInvoker(runner, Logger);
-        invoker.InvokeClangAstDump("/tmp/test.h", "/tmp/frameworks", isSimulator: true);
+        var output = invoker.InvokeClangAstDump("/tmp/test.h", "/tmp/fw", isSimulator: true,
+            additionalFrameworkSearchPaths: [depA, depB]);
 
-        var clangInvocation = Assert.Single(runner.Invocations, i => i.Arguments.Contains("-ast-dump=json"));
-        Assert.DoesNotContain("Developer/Library/Frameworks", clangInvocation.Arguments);
+        Assert.Equal(ast, output);
+        Assert.True(runner.Invocations.Count >= 2);
+        var clang = Assert.Single(runner.Invocations, invocation => invocation.Arguments.Contains("-ast-dump=json"));
+        Assert.Contains("-fobjc-arc", clang.Arguments);
+        Assert.Contains($"-F \"{depA}\"", clang.Arguments);
+        Assert.Contains($"-F \"{depB}\"", clang.Arguments);
+        // An unset platform-path response is empty. Generation still succeeds without the extra -F.
+        Assert.DoesNotContain("Developer/Library/Frameworks", clang.Arguments);
     }
 
     [Fact]

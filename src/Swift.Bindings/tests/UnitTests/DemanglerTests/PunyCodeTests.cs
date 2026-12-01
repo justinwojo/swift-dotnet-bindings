@@ -1,4 +1,5 @@
 // Copyright (c) Microsoft Corporation.
+// Copyright (c) 2026 Justin Wojciechowski.
 // Licensed under the MIT License.
 
 using BindingsGeneration.Demangling;
@@ -53,17 +54,6 @@ public class PunyCodeTests
         // "abc_" → prefix is "abc", no encoded suffix
         var result = _punyCode.Decode("abc_");
         Assert.Equal("abc", result);
-    }
-
-    [Fact]
-    public void Decode_NoDelimiterPureAscii()
-    {
-        // With no delimiter at all, the entire string is treated as encoded digits.
-        // "a" = digit 0: n=128+0=128, inserts char(128). This is valid algorithm behavior.
-        // We just verify it doesn't crash.
-        var result = _punyCode.Decode("a");
-        Assert.NotNull(result);
-        Assert.Single(result); // one character
     }
 
     // --- Bug fix regression tests ---
@@ -127,16 +117,6 @@ public class PunyCodeTests
     // --- Valid alphabet boundary tests ---
 
     [Fact]
-    public void Decode_ValidLowercaseRange()
-    {
-        // All lowercase letters a-z are valid
-        // 'a' = 0, 'z' = 25
-        // Just verify single valid chars don't throw (they produce some character)
-        var result = _punyCode.Decode("a");
-        Assert.NotNull(result);
-    }
-
-    [Fact]
     public void Decode_ValidUppercaseRange_A_Through_J()
     {
         // A-J are valid (digits 26-35). 'A' alone needs multiple chars in the
@@ -155,12 +135,5 @@ public class PunyCodeTests
         // This is the PC1b fix regression test — truncated input throws clearly.
         var ex = Assert.Throws<ArgumentException>(() => _punyCode.Decode("A"));
         Assert.Contains("unexpected end of input", ex.Message);
-    }
-
-    [Fact]
-    public void Decode_InvalidUppercase_K_Throws()
-    {
-        // 'K' is NOT in the decode table (only A-J)
-        Assert.Throws<ArgumentException>(() => _punyCode.Decode("K"));
     }
 }

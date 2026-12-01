@@ -207,74 +207,6 @@ public class DemangleSymbolTests
     }
 
     // ================================================================
-    // Symbol category tests — property getter/setter
-    // ================================================================
-
-    [Fact]
-    public void Demangle_PropertyGetter_ProducesReductionError()
-    {
-        // AsyncTests.AsyncStruct.storedValue.getter : Swift.Int32
-        // The reducer has no rule for Getter nodes — produces ReductionError(Low).
-        var result = new Swift5Demangler().Run("$s10AsyncTests0A6StructV11storedValues5Int32Vvg");
-        var error = Assert.IsType<ReductionError>(result);
-        Assert.Equal(ReductionErrorSeverity.Low, error.Severity);
-        Assert.Contains("Getter", error.Message);
-    }
-
-    [Fact]
-    public void Demangle_PropertySetter_ProducesReductionError()
-    {
-        // MemoryTests.FrozenStructRequiresMemoryManagement.b.setter : Swift.Int32
-        // The reducer has no rule for Setter nodes — produces ReductionError(Low).
-        var result = new Swift5Demangler().Run("$s11MemoryTests020FrozenStructRequiresA10ManagementV1bs5Int32Vvs");
-        var error = Assert.IsType<ReductionError>(result);
-        Assert.Equal(ReductionErrorSeverity.Low, error.Severity);
-        Assert.Contains("Setter", error.Message);
-    }
-
-    [Fact]
-    public void Demangle_PropertyGetterWithReferenceType_ProducesReductionError()
-    {
-        // MemoryTests.FrozenStructRequiresMemoryManagement.a.getter : MemoryTests.RefType
-        // Same Getter gap — reference type return doesn't change reducer behavior.
-        var result = new Swift5Demangler().Run("$s11MemoryTests020FrozenStructRequiresA10ManagementV1aAA7RefTypeCvg");
-        var error = Assert.IsType<ReductionError>(result);
-        Assert.Equal(ReductionErrorSeverity.Low, error.Severity);
-        Assert.Contains("Getter", error.Message);
-    }
-
-    // ================================================================
-    // Symbol category tests — subscript
-    // ================================================================
-
-    [Fact]
-    public void Demangle_SubscriptGetter_ProducesReductionError()
-    {
-        // Subscript getter: Module.Cache[key] -> Optional return type.
-        // Subscript getters hit the Getter node gap in the reducer.
-        var result = new Swift5Demangler().Run("$s13ImagePipeline10ImageCacheCyAA0B9ContainerVSgAA0bC3KeyVcig");
-        var error = Assert.IsType<ReductionError>(result);
-        Assert.Equal(ReductionErrorSeverity.Low, error.Severity);
-        Assert.Contains("Getter", error.Message);
-    }
-
-    // ================================================================
-    // Symbol category tests — operator
-    // ================================================================
-
-    [Fact]
-    public void Demangle_EqualityOperator_ProducesReductionError()
-    {
-        // static StructsTests.CustomEquatableStruct.== infix(...) -> Swift.Bool
-        // Operators wrap as Function nodes but the reducer fails because the
-        // Static > Function path encounters InfixOperator which has no rule.
-        var result = new Swift5Demangler().Run("$s12StructsTests21CustomEquatableStructV2eeoiySbAC_ACtFZ");
-        var error = Assert.IsType<ReductionError>(result);
-        Assert.Equal(ReductionErrorSeverity.Low, error.Severity);
-        Assert.Contains("Function", error.Message);
-    }
-
-    // ================================================================
     // Symbol category tests — async functions
     // ================================================================
 
@@ -330,22 +262,6 @@ public class DemangleSymbolTests
     }
 
     // ================================================================
-    // Symbol category tests — inout parameters
-    // ================================================================
-
-    [Fact]
-    public void Demangle_InoutParameter_ProducesReductionError()
-    {
-        // Nested type method with an inout Hasher parameter: Module.Type.NestedKey.hash(into: inout Swift.Hasher) -> ()
-        // The reducer hits InOut node kind which has no rule — High severity
-        // because it's nested inside a Function the reducer otherwise handles.
-        var result = new Swift5Demangler().Run("$s13ImagePipeline12ImageRequestV11UserInfoKeyV4hash4intoys6HasherVz_tF");
-        var error = Assert.IsType<ReductionError>(result);
-        Assert.Equal(ReductionErrorSeverity.High, error.Severity);
-        Assert.Contains("InOut", error.Message);
-    }
-
-    // ================================================================
     // Symbol category tests — metadata accessor
     // ================================================================
 
@@ -373,76 +289,6 @@ public class DemangleSymbolTests
         Assert.NotNull(proto);
         Assert.Equal("Swift.Array<T_0_0>", proto.ImplementingType.ToString());
         Assert.Equal("Swift.Collection", proto.ProtocolType.ToString());
-    }
-
-    // ================================================================
-    // Symbol category tests — default argument initializer
-    // ================================================================
-
-    [Fact]
-    public void Demangle_DefaultArgumentInitializer()
-    {
-        // default argument 0 of Swift.print(_:separator:terminator:) -> ()
-        var result = new Swift5Demangler().Run("$ss5print_9separator10terminatoryypd_S2StFfA0_");
-        // Default argument initializers don't reduce to a known reduction type — they produce ReductionError with low severity
-        var error = result as ReductionError;
-        Assert.NotNull(error);
-        Assert.Equal(ReductionErrorSeverity.Low, error.Severity);
-    }
-
-    // ================================================================
-    // Symbol category tests — extension methods
-    // ================================================================
-
-    [Fact]
-    public void Demangle_ExtensionMethod_ProducesReductionError()
-    {
-        // Extension method on Foundation.URLRequest declared in a third-party module:
-        // Foundation.URLRequest.asURLRequest() throws -> Foundation.URLRequest
-        // Extension methods wrap Function in an Extension node — the reducer
-        // reaches the Function node but the Extension context causes failure.
-        var result = new Swift5Demangler().Run("$s10Foundation10URLRequestV9NetClientE02asB0ACyKF");
-        var error = Assert.IsType<ReductionError>(result);
-        Assert.Equal(ReductionErrorSeverity.Low, error.Severity);
-        Assert.Contains("Function", error.Message);
-    }
-
-    // ================================================================
-    // Symbol category tests — metatype / metaclass
-    // ================================================================
-
-    [Fact]
-    public void Demangle_Metaclass_ProducesReductionError()
-    {
-        // metaclass for MemoryTests.RefType
-        var result = new Swift5Demangler().Run("$s11MemoryTests7RefTypeCMm");
-        var error = Assert.IsType<ReductionError>(result);
-        Assert.Equal(ReductionErrorSeverity.Low, error.Severity);
-        Assert.Contains("Metaclass", error.Message);
-    }
-
-    [Fact]
-    public void Demangle_TypeMetadata_ProducesReductionError()
-    {
-        // type metadata for MemoryTests.RefType
-        var result = new Swift5Demangler().Run("$s11MemoryTests7RefTypeCN");
-        var error = Assert.IsType<ReductionError>(result);
-        Assert.Equal(ReductionErrorSeverity.Low, error.Severity);
-        Assert.Contains("TypeMetadata", error.Message);
-    }
-
-    // ================================================================
-    // Symbol category tests — dispatch thunk (allocator)
-    // ================================================================
-
-    [Fact]
-    public void Demangle_MethodDescriptor_ProducesReductionError()
-    {
-        // method descriptor for GeneralHackingNonsense.ThisIsAClass.identityFunc(a:) -> Swift.Int
-        var result = new Swift5Demangler().Run("$s22GeneralHackingNonsense12ThisIsAClassC12identityFunc1aS2i_tFTq");
-        var error = Assert.IsType<ReductionError>(result);
-        Assert.Equal(ReductionErrorSeverity.Low, error.Severity);
-        Assert.Contains("MethodDescriptor", error.Message);
     }
 
     // ================================================================
@@ -656,21 +502,6 @@ public class DemangleSymbolTests
     }
 
     // ================================================================
-    // Symbol category tests — property modify accessor
-    // ================================================================
-
-    [Fact]
-    public void Demangle_PropertyModifyAccessor_ProducesReductionError()
-    {
-        // MemoryTests.FrozenStructRequiresMemoryManagement.a.modify : MemoryTests.RefType
-        // The reducer has no rule for ModifyAccessor nodes.
-        var result = new Swift5Demangler().Run("$s11MemoryTests020FrozenStructRequiresA10ManagementV1aAA7RefTypeCvM");
-        var error = Assert.IsType<ReductionError>(result);
-        Assert.Equal(ReductionErrorSeverity.Low, error.Severity);
-        Assert.Contains("ModifyAccessor", error.Message);
-    }
-
-    // ================================================================
     // Symbol category — functions with closure parameters
     // ================================================================
 
@@ -705,50 +536,64 @@ public class DemangleSymbolTests
     }
 
     // ================================================================
-    // Symbol category — nominal type descriptor
-    // ================================================================
-
-    [Fact]
-    public void Demangle_NominalTypeDescriptor_ProducesReductionError()
-    {
-        // nominal type descriptor for StructsTests.FrozenStruct
-        var result = new Swift5Demangler().Run("$s12StructsTests12FrozenStructVMn");
-        var error = Assert.IsType<ReductionError>(result);
-        Assert.Equal(ReductionErrorSeverity.Low, error.Severity);
-        Assert.Contains("NominalTypeDescriptor", error.Message);
-    }
-
-    // ================================================================
-    // Symbol category tests — reabstraction thunk (real symbol)
-    // ================================================================
-
-    [Fact]
-    public void Demangle_ReabstractionThunk_ProducesReductionError()
-    {
-        // reabstraction thunk helper from @escaping @callee_guaranteed () -> () to @escaping @callee_unowned @convention(block) () -> ()
-        var result = new Swift5Demangler().Run("$sIeg_IeyB_TR");
-        var error = Assert.IsType<ReductionError>(result);
-        Assert.Equal(ReductionErrorSeverity.Low, error.Severity);
-        Assert.Contains("ReabstractionThunkHelper", error.Message);
-    }
-
-    // ================================================================
-    // Symbol category tests — value witness table (real symbol)
-    // ================================================================
-
-    [Fact]
-    public void Demangle_ValueWitnessTable_ProducesReductionError()
-    {
-        // value witness table for ClosuresTests.SBW_Utf8Slice
-        var result = new Swift5Demangler().Run("$s13ClosuresTests13SBW_Utf8SliceVWV");
-        var error = Assert.IsType<ReductionError>(result);
-        Assert.Equal(ReductionErrorSeverity.Low, error.Severity);
-        Assert.Contains("ValueWitnessTable", error.Message);
-    }
-
-    // ================================================================
     // DR3: FromTbd() batch demangling tests (self-contained with mock TBD files)
     // ================================================================
+
+    [Fact]
+    public void FromTbd_ReportsEachUnsupportedExportAndKeepsSupportedSiblings()
+    {
+        var expected = new (string Symbol, string Kind, ReductionErrorSeverity Severity)[]
+        {
+            ("$s10AsyncTests0A6StructV11storedValues5Int32Vvg", "Getter", ReductionErrorSeverity.Low),
+            ("$s11MemoryTests020FrozenStructRequiresA10ManagementV1bs5Int32Vvs", "Setter", ReductionErrorSeverity.Low),
+            ("$s11MemoryTests020FrozenStructRequiresA10ManagementV1aAA7RefTypeCvg", "Getter", ReductionErrorSeverity.Low),
+            ("$s13Image\u0050ipeline10ImageCacheCyAA0B9ContainerVSgAA0bC3KeyVcig", "Getter", ReductionErrorSeverity.Low),
+            ("$s12StructsTests21CustomEquatableStructV2eeoiySbAC_ACtFZ", "Function", ReductionErrorSeverity.Low),
+            ("$s13Image\u0050ipeline12ImageRequestV11UserInfoKeyV4hash4intoys6HasherVz_tF", "InOut", ReductionErrorSeverity.High),
+            ("$s10Foundation10URLRequestV9NetClientE02asB0ACyKF", "Function", ReductionErrorSeverity.Low),
+            ("$s11MemoryTests7RefTypeCMm", "Metaclass", ReductionErrorSeverity.Low),
+            ("$s11MemoryTests7RefTypeCN", "TypeMetadata", ReductionErrorSeverity.Low),
+            ("$s22GeneralHackingNonsense12ThisIsAClassC12identityFunc1aS2i_tFTq", "MethodDescriptor", ReductionErrorSeverity.Low),
+            ("$s11MemoryTests020FrozenStructRequiresA10ManagementV1aAA7RefTypeCvM", "ModifyAccessor", ReductionErrorSeverity.Low),
+            ("$s12StructsTests12FrozenStructVMn", "NominalTypeDescriptor", ReductionErrorSeverity.Low),
+            ("$sIeg_IeyB_TR", "ReabstractionThunkHelper", ReductionErrorSeverity.Low),
+            ("$s13ClosuresTests13SBW_Utf8SliceVWV", "ValueWitnessTable", ReductionErrorSeverity.Low),
+        };
+        const string metadata = "$s12StructsTests12FrozenStructVMa";
+        const string witness = "$s7MockLib5ClassCAA8ProtocolAAWP";
+        var exports = expected.Select(item => item.Symbol).Append(metadata).Append(witness);
+        var path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, $"""
+                --- !tapi-tbd
+                tbd-version: 4
+                targets: [ arm64-ios-simulator ]
+                install-name: '@rpath/StructsTests.framework/StructsTests'
+                exports:
+                  - targets: [ arm64-ios-simulator ]
+                    symbols: [ {string.Join(", ", exports.Select(symbol => $"'_{symbol}'"))} ]
+                """);
+            using var logs = new CapturingLoggerFactory();
+            var results = DemanglingResults.FromTbd(path, logs);
+
+            Assert.DoesNotContain(logs.Warnings, warning => warning.Contains("Failed to demangle", StringComparison.Ordinal));
+            Assert.Equal("StructsTests.FrozenStruct", Assert.Single(results.MetadataAccessors).TypeSpec.Name);
+            Assert.Equal("MockLib.Class", Assert.Single(results.ProtocolWitnessTables).ImplementingType.Name);
+            var errors = results.Errors.ToDictionary(error => error.Symbol);
+            Assert.Equal(expected.Select(item => item.Symbol).Order(StringComparer.Ordinal), errors.Keys.Order(StringComparer.Ordinal));
+            foreach (var (symbol, kind, severity) in expected)
+            {
+                var error = errors[symbol];
+                Assert.True(error.Severity == severity && error.Message.Contains(kind, StringComparison.Ordinal),
+                    $"{symbol}: expected {severity} {kind}, got {error.Severity} {error.Message}");
+            }
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
 
     [Fact]
     public void FromTbd_MockTbd_ProducesExpectedReductionTypes()

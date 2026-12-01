@@ -1,55 +1,215 @@
 // Copyright (c) 2026 Justin Wojciechowski.
 // Licensed under the MIT License.
 
+using System.Text.Json;
 using BindingsGeneration.ObjC;
 using Xunit;
+using static BindingsGeneration.Tests.ObjCTests.ObjCTestHelpers;
 
 namespace BindingsGeneration.Tests.ObjCTests;
 
 public class ObjCTypeRefParserTests
 {
-    [Fact]
-    public void Parse_NSStringPointer_ReturnsPointerType()
+    private static Dictionary<string, ObjCTypeRef> ParseFields(IEnumerable<(string Name, string Spelling)> inputs)
     {
-        var result = ObjCTypeRefParser.Parse("NSString *");
-        Assert.Equal("NSString", result.Name);
-        Assert.True(result.IsPointer);
-        Assert.Equal(ObjCNullability.Unspecified, result.Nullability);
+        var fields = string.Join(",\n", inputs.Select(field => $$"""
+            { "kind": "FieldDecl", "name": "{{JsonEncodedText.Encode(field.Name)}}", "type": { "qualType": "{{JsonEncodedText.Encode(field.Spelling)}}" } }
+            """));
+        var json = WrapInTranslationUnit($$"""
+            {
+                "kind": "RecordDecl",
+                "name": "Declarators",
+                {{MakeLoc()}},
+                "inner": [{{fields}}]
+            }
+            """);
+
+        var record = Assert.Single(ClangAstParser.Parse(json, "TestLib", DefaultHeadersPath).Structs);
+        return record.Fields.ToDictionary(field => field.Name, field => field.Type);
     }
 
     [Fact]
-    public void Parse_NSStringPointerNullable_ReturnsNullable()
+    public void ParseFields_PreservesScalarAndReferenceTypesAfterAnnotationCleaning()
     {
-        var result = ObjCTypeRefParser.Parse("NSString * _Nullable");
-        Assert.Equal("NSString", result.Name);
-        Assert.True(result.IsPointer);
-        Assert.Equal(ObjCNullability.Nullable, result.Nullability);
+        const ObjCNullability unspecified = ObjCNullability.Unspecified;
+        const ObjCNullability nullable = ObjCNullability.Nullable;
+        const ObjCNullability nonnull = ObjCNullability.Nonnull;
+        var inputs = new (string Field, string Spelling, string Type, bool Pointer, ObjCNullability Nullability)[]
+        {
+            ("Text", "NSString *", "NSString", true, unspecified),
+            ("NullableText", "NSString * _Nullable", "NSString", true, nullable),
+            ("NonnullText", "NSString * _Nonnull", "NSString", true, nonnull),
+            ("UnspecifiedText", "NSString * _Null_unspecified", "NSString", true, unspecified),
+            ("LegacyNullableText", "NSString * __nullable", "NSString", true, nullable),
+            ("LegacyNonnullText", "NSString * __nonnull", "NSString", true, nonnull),
+            ("NullableResult", "MKLookAroundScene * _Nullable_result", "MKLookAroundScene", true, nullable),
+            ("Boolean", "BOOL", "BOOL", false, unspecified),
+            ("Int", "int", "int", false, unspecified),
+            ("Void", "void", "void", false, unspecified),
+            ("Enum", "enum PrinterModel", "PrinterModel", false, unspecified),
+            ("Rectangle", "struct CGRect", "CGRect", false, unspecified),
+            ("Refined", "NS_REFINED_FOR_SWIFT ManagedSchema *", "ManagedSchema", true, unspecified),
+            ("SwiftName", "NS_SWIFT_NAME(identifier) NSString *", "NSString", true, unspecified),
+            ("SwiftAttribute", """MigrationBlock __attribute__((swift_attr("@nonSendable")))""", "MigrationBlock", false, unspecified),
+            ("AvailableText", "NS_AVAILABLE NSString *", "NSString", true, unspecified),
+            ("DeprecatedNumber", "NS_DEPRECATED NSNumber *", "NSNumber", true, unspecified),
+            ("AvailableNumber", "API_AVAILABLE NSNumber *", "NSNumber", true, unspecified),
+            ("ReplacementArray", "API_DEPRECATED_WITH_REPLACEMENT NSArray *", "NSArray", true, unspecified),
+            ("AvailableUuid", "NS_AVAILABLE NSUUID *", "NSUUID", true, unspecified),
+            ("VersionedText", "API_AVAILABLE(ios(14.0)) NSString *", "NSString", true, unspecified),
+            ("VersionedDeprecatedText", "NS_DEPRECATED_IOS(8_0, 13_0) NSString *", "NSString", true, unspecified),
+            ("AvailableConstText", "NS_AVAILABLE NSString *const", "NSString", true, unspecified),
+            ("KindofCondition", "__kindof CLCondition *", "CLCondition", true, unspecified),
+            ("Appearance", "UI_APPEARANCE_SELECTOR UIColor *", "UIColor", true, unspecified),
+            ("NoTv", "__TVOS_PROHIBITED NSString *", "NSString", true, unspecified),
+            ("RetainedOs", "OS_OBJECT_RETURNS_RETAINED os_log_t", "os_log_t", false, unspecified),
+            ("NoThrowOs", "OS_NOTHROW os_log_t", "os_log_t", false, unspecified),
+            ("RetainedCf", "CF_RETURNS_RETAINED CGImageRef", "CGImageRef", false, unspecified),
+            ("BorrowedCf", "CF_RETURNS_NOT_RETAINED NSString *", "NSString", true, unspecified),
+        };
+        var fields = ParseFields(inputs.Select(input => (input.Field, input.Spelling)));
+        Assert.Equal(inputs.Length, fields.Count);
+        Assert.All(inputs, input =>
+        {
+            var (field, spelling, type, pointer, nullability) = input;
+            var actual = fields[field];
+            Assert.Equal((field, spelling, type, pointer, nullability, false),
+                (field, actual.RawQualType, actual.Name, actual.IsPointer, actual.Nullability, actual.IsBlock));
+        });
     }
 
     [Fact]
-    public void Parse_NSStringPointerNonnull_ReturnsNonnull()
+    public void ParseFields_ConstAppliesToThePointeeAndRespectsTokenBoundaries()
     {
-        var result = ObjCTypeRefParser.Parse("NSString * _Nonnull");
-        Assert.Equal("NSString", result.Name);
-        Assert.True(result.IsPointer);
-        Assert.Equal(ObjCNullability.Nonnull, result.Nullability);
+        var inputs = new (string Field, string Spelling, string Name, bool Pointer, bool Const)[]
+        {
+            ("MapPoint", "const MKMapPoint *", "MKMapPoint", true, true),
+            ("Coordinate", "const CLLocationCoordinate2D *", "CLLocationCoordinate2D", true, true),
+            ("PointPrefix", "const CGPoint *", "CGPoint", true, true),
+            ("PointSuffix", "CGPoint const *", "CGPoint", true, true),
+            ("NonnullPoint", "const CGPoint * _Nonnull", "CGPoint", true, true),
+            ("ConstPointerJoined", "CGPoint *const", "CGPoint", true, false),
+            ("ConstPointerSpaced", "CGPoint * const", "CGPoint", true, false),
+            ("TextPointerJoined", "NSString *const", "NSString", true, false),
+            ("TextPointerSpaced", "NSString * const", "NSString", true, false),
+            ("MutablePoint", "CGPoint *", "CGPoint", true, false),
+            ("MutableWord", "NSInteger *", "NSInteger", true, false),
+            ("MutableText", "NSString *", "NSString", true, false),
+            ("LowercaseInfix", "pb_const_t *", "pb_const_t", true, false),
+            ("UppercaseInfix", "MyConstants *", "MyConstants", true, false),
+            ("PrefixInName", "constant_t *", "constant_t", true, false),
+            ("ScalarInt", "const int", "int", false, true),
+            ("ScalarWord", "const NSInteger", "NSInteger", false, true),
+        };
+        var fields = ParseFields(inputs.Select(input => (input.Field, input.Spelling)));
+        Assert.All(inputs, input =>
+        {
+            var (field, spelling, name, pointer, isConst) = input;
+            var actual = fields[field];
+            Assert.Equal((field, spelling, name, pointer, isConst),
+                (field, actual.RawQualType, actual.Name, actual.IsPointer, actual.IsConst));
+        });
+        Assert.Equal(ObjCNullability.Nonnull, fields["NonnullPoint"].Nullability);
     }
 
     [Fact]
-    public void Parse_BOOL_ReturnsPrimitive()
+    public void ParseFields_SeparatesDoublePointerLevelsAndRetainsRecordTags()
     {
-        var result = ObjCTypeRefParser.Parse("BOOL");
-        Assert.Equal("BOOL", result.Name);
-        Assert.False(result.IsPointer);
-        Assert.False(result.IsBlock);
+        var inputs = new (string Field, string Spelling, string Type, bool Record, bool DoublePointer)[]
+        {
+            ("Error", "NSError **", "NSError", false, true),
+            ("ErrorSpaced", "NSError * *", "NSError", false, true),
+            ("InnerNullable", "NSError * _Nullable *", "NSError", false, true),
+            ("DifferentNullability", "NSError * _Nonnull * _Nullable", "NSError", false, true),
+            ("NamedStruct", "struct OUTally *", "OUTally", true, false),
+            ("ConstStruct", "const struct OUNodeList *", "OUNodeList", true, false),
+            ("NamedUnion", "union OUValue *", "OUValue", true, false),
+            ("DoubleRecord", "struct OUNode **", "OUNode", true, true),
+        };
+        var fields = ParseFields(inputs.Select(input => (input.Field, input.Spelling)));
+        Assert.All(inputs, input =>
+        {
+            var (field, spelling, type, record, doublePointer) = input;
+            var actual = fields[field];
+            Assert.Equal((field, spelling, type, true, record, doublePointer),
+                (field, actual.RawQualType, actual.Name, actual.IsPointer, actual.IsRecord, actual.PointeeType is not null));
+            if (doublePointer)
+                Assert.Equal((field, type, true, record),
+                    (field, actual.PointeeType!.Name, actual.PointeeType.IsPointer, actual.PointeeType.IsRecord));
+        });
+        Assert.Equal(ObjCNullability.Nullable, fields["DifferentNullability"].Nullability);
     }
 
     [Fact]
-    public void Parse_Void_ReturnsVoidType()
+    public void ParseFields_FlattensOnlyLiteralArrayDimensions()
     {
-        var result = ObjCTypeRefParser.Parse("void");
-        Assert.Equal("void", result.Name);
-        Assert.False(result.IsPointer);
+        var inputs = new (string Field, string Spelling, string Type, int? Count, bool Pointer, bool Record)[]
+        {
+            ("Bytes", "uint8_t [4]", "uint8_t", 4, false, false),
+            ("UnsignedBytes", "unsigned char [3]", "unsigned char", 3, false, false),
+            ("References", "NSString *[4]", "NSString", 4, true, false),
+            ("Matrix", "uint32_t [3][2]", "uint32_t", 6, false, false),
+            ("LargerMatrix", "uint32_t [16][2]", "uint32_t", 32, false, false),
+            ("Volume", "uint8_t [2][3][4]", "uint8_t", 24, false, false),
+            ("Unsized", "uint8_t []", null, null, false, false),
+            ("Symbolic", "uint8_t [N]", null, null, false, false),
+            ("PartlyUnsized", "uint8_t [4][]", null, null, false, false),
+            ("Records", "struct OUNode [4]", "OUNode", 4, false, true),
+        };
+        var fields = ParseFields(inputs.Select(input => (input.Field, input.Spelling)));
+        Assert.All(inputs, input =>
+        {
+            var (field, spelling, type, count, pointer, record) = input;
+            var actual = fields[field];
+            Assert.Equal((field, spelling, count), (field, actual.RawQualType, actual.FixedArraySize));
+            if (type is not null)
+                Assert.Equal((field, type, pointer, record), (field, actual.Name, actual.IsPointer, actual.IsRecord));
+        });
+    }
+
+    [Fact]
+    public void ParseFields_PreservesBlockReturnParameterAndNestedNullability()
+    {
+        var cases = new[]
+        {
+            ("TextParameter", "void (^)(NSString *)",
+                "block Unspecified (NSString* Unspecified) -> void Unspecified"),
+            ("NoParameters", "void (^)(void)",
+                "block Unspecified () -> void Unspecified"),
+            ("NestedNoParameters", "void (^)(UIViewController *, void(^)(void))",
+                "block Unspecified (UIViewController* Unspecified, block Unspecified () -> void Unspecified) -> void Unspecified"),
+            ("NestedWithParameters", "BOOL (^)(NSString *, void(^)(NSData *, NSError *))",
+                "block Unspecified (NSString* Unspecified, block Unspecified (NSData* Unspecified, NSError* Unspecified) -> void Unspecified) -> BOOL Unspecified"),
+            ("NonnullBlock", "void (^ _Nonnull)(NSString * _Nullable)",
+                "block Nonnull (NSString* Nullable) -> void Unspecified"),
+            ("NullableBlock", "void (^ _Nullable)(NSString * _Nonnull)",
+                "block Nullable (NSString* Nonnull) -> void Unspecified"),
+            ("NullableBlockAndParameter", "void (^ _Nullable)(NSString * _Nullable)",
+                "block Nullable (NSString* Nullable) -> void Unspecified"),
+            ("NullableReturn", "NSString * _Nullable (^ _Nonnull)(void)",
+                "block Nonnull () -> NSString* Nullable"),
+            ("MixedParameters", "void (^ _Nonnull)(NSString * _Nullable, NSNumber * _Nonnull)",
+                "block Nonnull (NSString* Nullable, NSNumber* Nonnull) -> void Unspecified"),
+            ("NestedNullableParameter", "void (^ _Nullable)(void (^ _Nonnull)(NSString * _Nullable))",
+                "block Nullable (block Nonnull (NSString* Nullable) -> void Unspecified) -> void Unspecified"),
+        };
+        var fields = ParseFields(cases.Select(item => (item.Item1, item.Item2)));
+        Assert.All(cases, item =>
+        {
+            var (field, spelling, expected) = item;
+            var actual = fields[field];
+            Assert.Equal((field, spelling, expected), (field, actual.RawQualType, DescribeBlockType(actual)));
+        });
+    }
+
+    private static string DescribeBlockType(ObjCTypeRef type)
+    {
+        if (!type.IsBlock)
+            return $"{type.Name}{(type.IsPointer ? "*" : "")} {type.Nullability}";
+
+        var parameters = string.Join(", ", type.BlockParams.Select(DescribeBlockType));
+        var result = type.BlockReturnType is { } returnType ? DescribeBlockType(returnType) : "<missing return>";
+        return $"block {type.Nullability} ({parameters}) -> {result}";
     }
 
     [Fact]
@@ -132,89 +292,12 @@ public class ObjCTypeRefParserTests
     }
 
     [Fact]
-    public void Parse_NSArrayGeneric_ReturnsGenericArgs_NotProtocols()
-    {
-        var result = ObjCTypeRefParser.Parse("NSArray<NSString *> *");
-        Assert.Equal("NSArray", result.Name);
-        Assert.True(result.IsPointer);
-        Assert.Single(result.GenericArgs);
-        Assert.Equal("NSString", result.GenericArgs[0].Name);
-        Assert.Empty(result.ProtocolQualifications);
-    }
-
-    [Fact]
     public void Parse_NSDictionaryGeneric_ReturnsGenericArgs()
     {
         var result = ObjCTypeRefParser.Parse("NSDictionary<NSString *, NSNumber *> *");
         Assert.Equal("NSDictionary", result.Name);
         Assert.Equal(2, result.GenericArgs.Count);
         Assert.Empty(result.ProtocolQualifications);
-    }
-
-    [Fact]
-    public void Parse_BlockType_ReturnsBlockWithParams()
-    {
-        var result = ObjCTypeRefParser.Parse("void (^)(NSString *)");
-        Assert.True(result.IsBlock);
-        Assert.NotNull(result.BlockReturnType);
-        Assert.Equal("void", result.BlockReturnType!.Name);
-        Assert.Single(result.BlockParams);
-        Assert.Equal("NSString", result.BlockParams[0].Name);
-        Assert.True(result.BlockParams[0].IsPointer);
-    }
-
-    [Fact]
-    public void Parse_BlockTypeNoParams_ReturnsBlockWithEmptyParams()
-    {
-        var result = ObjCTypeRefParser.Parse("void (^)(void)");
-        Assert.True(result.IsBlock);
-        Assert.NotNull(result.BlockReturnType);
-        Assert.Equal("void", result.BlockReturnType!.Name);
-        Assert.Empty(result.BlockParams);
-    }
-
-    [Fact]
-    public void Parse_DoublePointer_ReturnsPointeeType()
-    {
-        var result = ObjCTypeRefParser.Parse("NSError **");
-        Assert.Equal("NSError", result.Name);
-        Assert.True(result.IsPointer);
-        Assert.NotNull(result.PointeeType);
-        Assert.Equal("NSError", result.PointeeType!.Name);
-        Assert.True(result.PointeeType.IsPointer);
-    }
-
-    [Fact]
-    public void Parse_DoublePointerWithSpace_ReturnsPointeeType()
-    {
-        // After nullability stripping, NSError * _Nullable * becomes NSError * *
-        var result = ObjCTypeRefParser.Parse("NSError * *");
-        Assert.Equal("NSError", result.Name);
-        Assert.True(result.IsPointer);
-        Assert.NotNull(result.PointeeType);
-        Assert.Equal("NSError", result.PointeeType!.Name);
-        Assert.True(result.PointeeType.IsPointer);
-    }
-
-    [Fact]
-    public void Parse_NullableDoublePointer_ReturnsPointeeType()
-    {
-        // NSError * _Nullable * — nullability stripped → NSError * *
-        var result = ObjCTypeRefParser.Parse("NSError * _Nullable *");
-        Assert.Equal("NSError", result.Name);
-        Assert.True(result.IsPointer);
-        Assert.NotNull(result.PointeeType);
-    }
-
-    [Fact]
-    public void Parse_MixedDoublePointer_OuterNullabilityWins()
-    {
-        // NSError * _Nonnull * _Nullable — rightmost depth-0 annotation (_Nullable) is outer pointer
-        var result = ObjCTypeRefParser.Parse("NSError * _Nonnull * _Nullable");
-        Assert.Equal("NSError", result.Name);
-        Assert.True(result.IsPointer);
-        Assert.NotNull(result.PointeeType);
-        Assert.Equal(ObjCNullability.Nullable, result.Nullability);
     }
 
     [Fact]
@@ -226,154 +309,7 @@ public class ObjCTypeRefParserTests
         Assert.Single(result.GenericArgs);
         Assert.Equal("NSString", result.GenericArgs[0].Name);
         Assert.True(result.GenericArgs[0].IsPointer);
-    }
-
-    [Fact]
-    public void Parse_TypeWithNSRefinedForSwift_StripsMacro()
-    {
-        var result = ObjCTypeRefParser.Parse("NS_REFINED_FOR_SWIFT MOSSchema *");
-        Assert.Equal("MOSSchema", result.Name);
-        Assert.True(result.IsPointer);
-    }
-
-    [Fact]
-    public void Parse_NullUnspecified_Stripped()
-    {
-        var result = ObjCTypeRefParser.Parse("NSString * _Null_unspecified");
-        Assert.Equal("NSString", result.Name);
-        Assert.True(result.IsPointer);
-        Assert.Equal(ObjCNullability.Unspecified, result.Nullability);
-    }
-
-    [Fact]
-    public void Parse_TypeWithNSSwiftName_StripsMacro()
-    {
-        var result = ObjCTypeRefParser.Parse("NS_SWIFT_NAME(identifier) NSString *");
-        Assert.Equal("NSString", result.Name);
-        Assert.True(result.IsPointer);
-    }
-
-    [Fact]
-    public void Parse_TypeWithAttribute_StripsAttribute()
-    {
-        var result = ObjCTypeRefParser.Parse("MOSObjectMigrationBlock __attribute__((swift_attr(\"@nonSendable\")))");
-        Assert.Equal("MOSObjectMigrationBlock", result.Name);
-        Assert.False(result.IsPointer);
-    }
-
-    [Fact]
-    public void Parse_IntType_ReturnsPrimitive()
-    {
-        var result = ObjCTypeRefParser.Parse("int");
-        Assert.Equal("int", result.Name);
-        Assert.False(result.IsPointer);
-    }
-
-    [Fact]
-    public void Parse_UnderscoreNullableAnnotation_Recognized()
-    {
-        var result = ObjCTypeRefParser.Parse("NSString * __nullable");
-        Assert.Equal("NSString", result.Name);
-        Assert.True(result.IsPointer);
-        Assert.Equal(ObjCNullability.Nullable, result.Nullability);
-    }
-
-    [Fact]
-    public void Parse_UnderscoreNonnullAnnotation_Recognized()
-    {
-        var result = ObjCTypeRefParser.Parse("NSString * __nonnull");
-        Assert.Equal("NSString", result.Name);
-        Assert.True(result.IsPointer);
-        Assert.Equal(ObjCNullability.Nonnull, result.Nullability);
-    }
-
-    [Fact]
-    public void Parse_EnumQualType_StripsEnumKeyword()
-    {
-        var result = ObjCTypeRefParser.Parse("enum LabelPrinterModel");
-        Assert.Equal("LabelPrinterModel", result.Name);
-        Assert.False(result.IsPointer);
-    }
-
-    [Fact]
-    public void Parse_StructQualType_StripsStructKeyword()
-    {
-        var result = ObjCTypeRefParser.Parse("struct CGRect");
-        Assert.Equal("CGRect", result.Name);
-        Assert.False(result.IsPointer);
-    }
-
-    [Fact]
-    public void Parse_ConstantArrayType_ReturnsFixedArraySize()
-    {
-        // Clang qualType for constant array: "uint8_t [4]"
-        var result = ObjCTypeRefParser.Parse("uint8_t [4]");
-        Assert.Equal("uint8_t", result.Name);
-        Assert.Equal(4, result.FixedArraySize);
-        Assert.False(result.IsPointer);
-    }
-
-    [Fact]
-    public void Parse_ConstantArrayType_UnsignedChar()
-    {
-        // Clang qualType: "unsigned char [3]"
-        var result = ObjCTypeRefParser.Parse("unsigned char [3]");
-        Assert.Equal("unsigned char", result.Name);
-        Assert.Equal(3, result.FixedArraySize);
-    }
-
-    [Fact]
-    public void Parse_ConstantArrayType_PointerElement()
-    {
-        // Clang qualType for pointer array: "NSString *[4]"
-        var result = ObjCTypeRefParser.Parse("NSString *[4]");
-        Assert.Equal("NSString", result.Name);
-        Assert.True(result.IsPointer);
-        Assert.Equal(4, result.FixedArraySize);
-    }
-
-    [Fact]
-    public void Parse_NestedBlock_OuterWithInnerVoidBlock()
-    {
-        // void (^)(UIViewController *, void(^)(void))
-        var result = ObjCTypeRefParser.Parse("void (^)(UIViewController *, void(^)(void))");
-        Assert.True(result.IsBlock);
-        Assert.NotNull(result.BlockReturnType);
-        Assert.Equal("void", result.BlockReturnType!.Name);
-        Assert.Equal(2, result.BlockParams.Count);
-        Assert.Equal("UIViewController", result.BlockParams[0].Name);
-        Assert.True(result.BlockParams[0].IsPointer);
-        Assert.True(result.BlockParams[1].IsBlock);
-    }
-
-    [Fact]
-    public void Parse_NestedBlock_InnerBlockWithParams()
-    {
-        // BOOL (^)(NSString *, void(^)(NSData *, NSError *))
-        var result = ObjCTypeRefParser.Parse("BOOL (^)(NSString *, void(^)(NSData *, NSError *))");
-        Assert.True(result.IsBlock);
-        Assert.Equal("BOOL", result.BlockReturnType!.Name);
-        Assert.Equal(2, result.BlockParams.Count);
-        Assert.Equal("NSString", result.BlockParams[0].Name);
-        Assert.True(result.BlockParams[1].IsBlock);
-        Assert.Equal(2, result.BlockParams[1].BlockParams.Count);
-        Assert.Equal("NSData", result.BlockParams[1].BlockParams[0].Name);
-        Assert.Equal("NSError", result.BlockParams[1].BlockParams[1].Name);
-    }
-
-    [Theory]
-    [InlineData("NS_AVAILABLE NSString *", "NSString", true)]
-    [InlineData("NS_DEPRECATED NSNumber *", "NSNumber", true)]
-    [InlineData("API_AVAILABLE NSNumber *", "NSNumber", true)]
-    [InlineData("API_DEPRECATED_WITH_REPLACEMENT NSArray *", "NSArray", true)]
-    [InlineData("NS_AVAILABLE NSUUID *", "NSUUID", true)]
-    [InlineData("API_AVAILABLE(ios(14.0)) NSString *", "NSString", true)]
-    [InlineData("NS_DEPRECATED_IOS(8_0, 13_0) NSString *", "NSString", true)]
-    public void Parse_AvailabilityMacro_StrippedFromType(string qualType, string expectedName, bool expectedPointer)
-    {
-        var result = ObjCTypeRefParser.Parse(qualType);
-        Assert.Equal(expectedName, result.Name);
-        Assert.Equal(expectedPointer, result.IsPointer);
+        Assert.Empty(result.ProtocolQualifications);
     }
 
     [Theory]
@@ -393,78 +329,6 @@ public class ObjCTypeRefParserTests
         var result = ObjCTypeRefParser.Parse(qualType);
         Assert.Equal(expectedName, result.Name);
         Assert.True(result.IsPointer);
-    }
-
-    [Theory]
-    [InlineData("const MKMapPoint *", "MKMapPoint", true)]
-    [InlineData("const CLLocationCoordinate2D *", "CLLocationCoordinate2D", true)]
-    [InlineData("NSString *const", "NSString", true)]
-    [InlineData("NSString * const", "NSString", true)]
-    [InlineData("const int", "int", false)]
-    public void Parse_ConstQualifier_Stripped(string qualType, string expectedName, bool expectedPointer)
-    {
-        var result = ObjCTypeRefParser.Parse(qualType);
-        Assert.Equal(expectedName, result.Name);
-        Assert.Equal(expectedPointer, result.IsPointer);
-    }
-
-    [Fact]
-    public void Parse_AvailabilityMacroOnConstant_StrippedCorrectly()
-    {
-        // Pattern from system frameworks: "NS_AVAILABLE NSString *const"
-        var result = ObjCTypeRefParser.Parse("NS_AVAILABLE NSString *const");
-        Assert.Equal("NSString", result.Name);
-        Assert.True(result.IsPointer);
-    }
-
-    [Fact]
-    public void Parse_KindofQualifier_Stripped()
-    {
-        // __kindof means "this type or any subclass" — strip for binding purposes
-        var result = ObjCTypeRefParser.Parse("__kindof CLCondition *");
-        Assert.Equal("CLCondition", result.Name);
-        Assert.True(result.IsPointer);
-    }
-
-    [Fact]
-    public void Parse_NullableResult_TreatedAsNullable()
-    {
-        // _Nullable_result is a newer nullability annotation (Xcode 14+)
-        var result = ObjCTypeRefParser.Parse("MKLookAroundScene * _Nullable_result");
-        Assert.Equal("MKLookAroundScene", result.Name);
-        Assert.True(result.IsPointer);
-        Assert.Equal(ObjCNullability.Nullable, result.Nullability);
-    }
-
-    [Fact]
-    public void Parse_UIAppearanceSelector_Stripped()
-    {
-        // UI_APPEARANCE_SELECTOR is a UIKit macro in qualType
-        var result = ObjCTypeRefParser.Parse("UI_APPEARANCE_SELECTOR UIColor *");
-        Assert.Equal("UIColor", result.Name);
-        Assert.True(result.IsPointer);
-    }
-
-    [Fact]
-    public void Parse_TvosProhibited_Stripped()
-    {
-        var result = ObjCTypeRefParser.Parse("__TVOS_PROHIBITED NSString *");
-        Assert.Equal("NSString", result.Name);
-        Assert.True(result.IsPointer);
-    }
-
-    // --- Fix: OS_ macro prefix stripping ---
-
-    [Theory]
-    [InlineData("OS_OBJECT_RETURNS_RETAINED os_log_t", "os_log_t", false)]
-    [InlineData("OS_NOTHROW os_log_t", "os_log_t", false)]
-    [InlineData("CF_RETURNS_RETAINED CGImageRef", "CGImageRef", false)]
-    [InlineData("CF_RETURNS_NOT_RETAINED NSString *", "NSString", true)]
-    public void Parse_OSAndCFMacroPrefixes_Stripped(string qualType, string expectedName, bool expectedPointer)
-    {
-        var result = ObjCTypeRefParser.Parse(qualType);
-        Assert.Equal(expectedName, result.Name);
-        Assert.Equal(expectedPointer, result.IsPointer);
     }
 
     [Theory]
@@ -503,85 +367,6 @@ public class ObjCTypeRefParserTests
     public void Parse_NonFunctionTypes_NotFunctionPointerShape(string qualType)
     {
         Assert.False(ObjCTypeRefParser.Parse(qualType).IsFunctionPointer);
-    }
-
-    // --- 7a: Block nested nullability ---
-
-    [Fact]
-    public void Parse_Block_NonnullBlock_NullableParam()
-    {
-        var result = ObjCTypeRefParser.Parse("void (^ _Nonnull)(NSString * _Nullable)");
-        Assert.True(result.IsBlock);
-        Assert.Equal(ObjCNullability.Nonnull, result.Nullability);
-        Assert.Equal(ObjCNullability.Unspecified, result.BlockReturnType!.Nullability);
-        Assert.Single(result.BlockParams);
-        Assert.Equal(ObjCNullability.Nullable, result.BlockParams[0].Nullability);
-    }
-
-    [Fact]
-    public void Parse_Block_NullableBlock_NonnullParam()
-    {
-        var result = ObjCTypeRefParser.Parse("void (^ _Nullable)(NSString * _Nonnull)");
-        Assert.True(result.IsBlock);
-        Assert.Equal(ObjCNullability.Nullable, result.Nullability);
-        Assert.Single(result.BlockParams);
-        Assert.Equal(ObjCNullability.Nonnull, result.BlockParams[0].Nullability);
-    }
-
-    [Fact]
-    public void Parse_Block_SameAnnotation_BothNullable()
-    {
-        var result = ObjCTypeRefParser.Parse("void (^ _Nullable)(NSString * _Nullable)");
-        Assert.True(result.IsBlock);
-        Assert.Equal(ObjCNullability.Nullable, result.Nullability);
-        Assert.Single(result.BlockParams);
-        Assert.Equal(ObjCNullability.Nullable, result.BlockParams[0].Nullability);
-    }
-
-    [Fact]
-    public void Parse_Block_NullableReturnType()
-    {
-        var result = ObjCTypeRefParser.Parse("NSString * _Nullable (^ _Nonnull)(void)");
-        Assert.True(result.IsBlock);
-        Assert.Equal(ObjCNullability.Nonnull, result.Nullability);
-        Assert.Equal(ObjCNullability.Nullable, result.BlockReturnType!.Nullability);
-        Assert.Empty(result.BlockParams);
-    }
-
-    [Fact]
-    public void Parse_Block_MultiParam_MixedNullability()
-    {
-        var result = ObjCTypeRefParser.Parse("void (^ _Nonnull)(NSString * _Nullable, NSNumber * _Nonnull)");
-        Assert.True(result.IsBlock);
-        Assert.Equal(ObjCNullability.Nonnull, result.Nullability);
-        Assert.Equal(2, result.BlockParams.Count);
-        Assert.Equal(ObjCNullability.Nullable, result.BlockParams[0].Nullability);
-        Assert.Equal(ObjCNullability.Nonnull, result.BlockParams[1].Nullability);
-    }
-
-    [Fact]
-    public void Parse_NestedBlock_WithNullability()
-    {
-        var result = ObjCTypeRefParser.Parse("void (^ _Nullable)(void (^ _Nonnull)(NSString * _Nullable))");
-        Assert.True(result.IsBlock);
-        Assert.Equal(ObjCNullability.Nullable, result.Nullability);
-        Assert.Single(result.BlockParams);
-        var inner = result.BlockParams[0];
-        Assert.True(inner.IsBlock);
-        Assert.Equal(ObjCNullability.Nonnull, inner.Nullability);
-        Assert.Single(inner.BlockParams);
-        Assert.Equal(ObjCNullability.Nullable, inner.BlockParams[0].Nullability);
-    }
-
-    [Fact]
-    public void Parse_Block_NoAnnotations_AllUnspecified()
-    {
-        var result = ObjCTypeRefParser.Parse("void (^)(NSString *)");
-        Assert.True(result.IsBlock);
-        Assert.Equal(ObjCNullability.Unspecified, result.Nullability);
-        Assert.Equal(ObjCNullability.Unspecified, result.BlockReturnType!.Nullability);
-        Assert.Single(result.BlockParams);
-        Assert.Equal(ObjCNullability.Unspecified, result.BlockParams[0].Nullability);
     }
 
     // --- ARC ownership qualifiers ---
@@ -680,105 +465,6 @@ public class ObjCTypeRefParserTests
         Assert.Equal(ObjCNullability.Nullable, result.GenericArgs[1].Nullability);
     }
 
-    // --- const recovery ---
-    //
-    // The qualifier has no C# spelling so it is still stripped out of the type text, but the FACT
-    // has to survive on the parsed ref: a const pointee is read-only, which is what separates an
-    // input buffer from a caller-allocated output slot downstream.
-
-    [Theory]
-    [InlineData("const CGPoint *")]
-    [InlineData("CGPoint const *")]
-    [InlineData("const CGPoint * _Nonnull")]
-    [InlineData("const CLLocationCoordinate2D *")]
-    public void Parse_ConstPointee_FlagsIsConst(string qualType)
-    {
-        var result = ObjCTypeRefParser.Parse(qualType);
-        Assert.True(result.IsConst);
-        Assert.True(result.IsPointer);
-    }
-
-    [Fact]
-    public void Parse_ConstPointee_KeepsNameNullabilityAndRawText()
-    {
-        var result = ObjCTypeRefParser.Parse("const CGPoint * _Nonnull");
-        Assert.Equal("CGPoint", result.Name);
-        Assert.Equal(ObjCNullability.Nonnull, result.Nullability);
-        Assert.Equal("const CGPoint * _Nonnull", result.RawQualType);
-    }
-
-    /// <summary>
-    /// <c>T *const</c> constrains the pointer VARIABLE and says nothing about whether the callee may
-    /// write through it, so it must not be confused with a read-only pointee: a mutable pointee is
-    /// still a legitimate caller-allocated output slot.
-    /// </summary>
-    [Theory]
-    [InlineData("CGPoint *const")]
-    [InlineData("CGPoint * const")]
-    public void Parse_PointerConst_DoesNotFlagIsConst(string qualType)
-    {
-        var result = ObjCTypeRefParser.Parse(qualType);
-        Assert.False(result.IsConst);
-        Assert.True(result.IsPointer);
-        Assert.Equal("CGPoint", result.Name);
-    }
-
-    [Theory]
-    [InlineData("CGPoint *")]
-    [InlineData("NSInteger *")]
-    [InlineData("NSString *")]
-    public void Parse_UnqualifiedType_DoesNotFlagIsConst(string qualType)
-    {
-        Assert.False(ObjCTypeRefParser.Parse(qualType).IsConst);
-    }
-
-    /// <summary>
-    /// The qualifier is matched on word boundaries, so a type whose NAME merely contains the letters
-    /// "const" keeps its spelling and is not mistaken for read-only storage.
-    /// </summary>
-    [Theory]
-    [InlineData("pb_const_t *", "pb_const_t")]
-    [InlineData("MyConstants *", "MyConstants")]
-    [InlineData("constant_t *", "constant_t")]
-    public void Parse_NameContainingConst_NotTreatedAsQualifier(string qualType, string expectedName)
-    {
-        var result = ObjCTypeRefParser.Parse(qualType);
-        Assert.False(result.IsConst);
-        Assert.Equal(expectedName, result.Name);
-    }
-
-    [Fact]
-    public void Parse_ConstQualifiedNonPointer_FlagsIsConstWithoutPointer()
-    {
-        var result = ObjCTypeRefParser.Parse("const NSInteger");
-        Assert.True(result.IsConst);
-        Assert.False(result.IsPointer);
-        Assert.Equal("NSInteger", result.Name);
-    }
-
-    // A record spelled with its tag is a record whatever it holds; the tag keyword never reaches the name.
-    [Theory]
-    [InlineData("struct OUTally *", "OUTally")]
-    [InlineData("const struct OUNodeList *", "OUNodeList")]
-    [InlineData("union OUValue *", "OUValue")]
-    public void Parse_TaggedRecordPointer_FlagsIsRecord(string qualType, string expectedName)
-    {
-        var result = ObjCTypeRefParser.Parse(qualType);
-        Assert.True(result.IsRecord);
-        Assert.True(result.IsPointer);
-        Assert.Equal(expectedName, result.Name);
-    }
-
-    [Fact]
-    public void Parse_TaggedRecordDoublePointer_FlagsIsRecordOnBothLevels()
-    {
-        var result = ObjCTypeRefParser.Parse("struct OUNode **");
-        Assert.Equal("OUNode", result.Name);
-        Assert.True(result.IsRecord);
-        Assert.NotNull(result.PointeeType);
-        Assert.True(result.PointeeType!.IsRecord);
-    }
-
     // Clang spells a record reached through its typedef as the bare name, so record-ness comes from
     // the names the translation unit declares — and only while that set is installed.
     [Fact]
@@ -799,35 +485,4 @@ public class ObjCTypeRefParserTests
         Assert.False(ObjCTypeRefParser.Parse("FILE *").IsRecord);
     }
 
-    // C lays an array of arrays out row after row with no header, so the element count is the product.
-    [Theory]
-    [InlineData("uint32_t [3][2]", "uint32_t", 6)]
-    [InlineData("uint32_t [16][2]", "uint32_t", 32)]
-    [InlineData("uint8_t [2][3][4]", "uint8_t", 24)]
-    [InlineData("uint8_t [4]", "uint8_t", 4)]
-    public void Parse_ConstantArray_FlattensDimensions(string qualType, string expectedName, int expectedSize)
-    {
-        var result = ObjCTypeRefParser.Parse(qualType);
-        Assert.Equal(expectedName, result.Name);
-        Assert.Equal(expectedSize, result.FixedArraySize);
-    }
-
-    [Theory]
-    [InlineData("uint8_t []")]
-    [InlineData("uint8_t [N]")]
-    [InlineData("uint8_t [4][]")]
-    public void Parse_ArrayWithoutLiteralSize_IsNotFixedArray(string qualType)
-    {
-        Assert.Null(ObjCTypeRefParser.Parse(qualType).FixedArraySize);
-    }
-
-    [Fact]
-    public void Parse_ArrayOfTaggedRecords_CarriesIsRecord()
-    {
-        var result = ObjCTypeRefParser.Parse("struct OUNode [4]");
-        Assert.Equal("OUNode", result.Name);
-        Assert.Equal(4, result.FixedArraySize);
-        Assert.True(result.IsRecord);
-        Assert.False(result.IsPointer);
-    }
 }

@@ -34,7 +34,9 @@ public class ApiManifestBaselineTests
         var baseline = Seeded(E("Foo.Bar(int)", "SBW_A"));
         var current = new[] { E("Foo.Bar(int)", "SBW_B") };
 
-        var (retargets, added, removed) = baseline.Compare(current);
+        var comparison = baseline.Compare(current);
+        var (retargets, added, removed) = comparison;
+        Assert.True(comparison.HasBlockingFindings);
 
         Assert.Single(retargets);
         Assert.Contains("Foo.Bar(int)", retargets[0]);
@@ -50,7 +52,9 @@ public class ApiManifestBaselineTests
         var entries = new[] { E("Foo.Bar(int)", "SBW_A"), E("Foo.Baz()", "SBW_C") };
         var baseline = Seeded(entries);
 
-        var (retargets, added, removed) = baseline.Compare(entries.ToList());
+        var comparison = baseline.Compare(entries.ToList());
+        var (retargets, added, removed) = comparison;
+        Assert.False(comparison.HasBlockingFindings);
 
         Assert.Empty(retargets);
         Assert.Empty(added);
@@ -63,7 +67,9 @@ public class ApiManifestBaselineTests
         var baseline = Seeded(E("Foo.Bar(int)", "SBW_A"));
         var current = new[] { E("Foo.Bar(int)", "SBW_A"), E("Foo.New(long)", "SBW_N") };
 
-        var (retargets, added, removed) = baseline.Compare(current);
+        var comparison = baseline.Compare(current);
+        var (retargets, added, removed) = comparison;
+        Assert.False(comparison.HasBlockingFindings);
 
         Assert.Empty(retargets);
         Assert.Single(added);
@@ -77,7 +83,9 @@ public class ApiManifestBaselineTests
         var baseline = Seeded(E("Foo.Bar(int)", "SBW_A"), E("Foo.Gone()", "SBW_G"));
         var current = new[] { E("Foo.Bar(int)", "SBW_A") };
 
-        var (retargets, added, removed) = baseline.Compare(current);
+        var comparison = baseline.Compare(current);
+        var (retargets, added, removed) = comparison;
+        Assert.True(comparison.HasBlockingFindings);
 
         Assert.Empty(retargets);
         Assert.Empty(added);
@@ -115,50 +123,6 @@ public class ApiManifestBaselineTests
         Assert.Contains("ModY", retargets[0]);
         Assert.Empty(added);
         Assert.Empty(removed);
-    }
-
-    [Fact]
-    public void Compare_RetargetBlocksTheGate()
-    {
-        var baseline = Seeded(E("Foo.Bar(int)", "SBW_A"));
-
-        Assert.True(baseline.Compare(new[] { E("Foo.Bar(int)", "SBW_B") }).HasBlockingFindings);
-    }
-
-    [Fact]
-    public void Compare_RemovalBlocksTheGate()
-    {
-        // Surface shrink is the failure mode with no natural detector: a compile gate is perfectly
-        // happy with a binding that emits LESS, so a member silently dropping out of the public
-        // surface would otherwise ship unnoticed. It must block exactly like a retarget does.
-        var baseline = Seeded(E("Foo.Bar(int)", "SBW_A"), E("Foo.Gone()", "SBW_G"));
-
-        var comparison = baseline.Compare(new[] { E("Foo.Bar(int)", "SBW_A") });
-
-        Assert.Empty(comparison.Retargets);
-        Assert.Single(comparison.Removed);
-        Assert.True(comparison.HasBlockingFindings);
-    }
-
-    [Fact]
-    public void Compare_AdditionAloneDoesNotBlockTheGate()
-    {
-        // Growth is the direction of travel — requiring a reseed for every newly bound member
-        // would make the baseline pure friction and train people to reseed reflexively.
-        var baseline = Seeded(E("Foo.Bar(int)", "SBW_A"));
-
-        var comparison = baseline.Compare(new[] { E("Foo.Bar(int)", "SBW_A"), E("Foo.New(long)", "SBW_N") });
-
-        Assert.Single(comparison.Added);
-        Assert.False(comparison.HasBlockingFindings);
-    }
-
-    [Fact]
-    public void Compare_UnchangedManifest_DoesNotBlockTheGate()
-    {
-        var entries = new[] { E("Foo.Bar(int)", "SBW_A"), E("Foo.Baz()", "SBW_C") };
-
-        Assert.False(Seeded(entries).Compare(entries.ToList()).HasBlockingFindings);
     }
 
     [Fact]

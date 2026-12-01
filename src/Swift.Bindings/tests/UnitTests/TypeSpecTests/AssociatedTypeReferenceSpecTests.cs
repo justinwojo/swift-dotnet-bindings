@@ -10,63 +10,25 @@ namespace BindingsGeneration.Tests;
 /// </summary>
 public class AssociatedTypeReferenceSpecTests
 {
-    [Fact]
-    public void Constructor_ParsesSelfDotElement()
+    [Theory]
+    [InlineData("Self.Element", "Self", "Element", true)]
+    [InlineData("τ_0_0.Iterator", "τ_0_0", "Iterator", false)]
+    [InlineData("Self", "Self", "", true)]
+    public void PathPreservesNameAndDynamicSelf(string path, string type, string member, bool dynamicSelf)
     {
-        var spec = new AssociatedTypeReferenceSpec("Self.Element");
+        var spec = new AssociatedTypeReferenceSpec(path);
 
-        Assert.Equal("Self", spec.BaseType);
-        Assert.Equal("Element", spec.AssociatedTypeName);
+        Assert.Equal(type, spec.BaseType);
+        Assert.Equal(member, spec.AssociatedTypeName);
+        Assert.Equal(path, spec.ToString());
+        Assert.Equal(dynamicSelf, spec.HasDynamicSelf);
+        Assert.Equal(TypeSpecKind.Named, spec.Kind);
     }
 
     [Fact]
-    public void Constructor_ParsesGenericParamDotAssociatedType()
+    public void ExplicitlyEmptyAssociatedTypeFormatsAsTheBaseName()
     {
-        var spec = new AssociatedTypeReferenceSpec("τ_0_0.Iterator");
-
-        Assert.Equal("τ_0_0", spec.BaseType);
-        Assert.Equal("Iterator", spec.AssociatedTypeName);
-    }
-
-    [Fact]
-    public void Constructor_HandlesBaseTypeOnly()
-    {
-        var spec = new AssociatedTypeReferenceSpec("Self");
-
-        Assert.Equal("Self", spec.BaseType);
-        Assert.Equal(string.Empty, spec.AssociatedTypeName);
-    }
-
-    [Fact]
-    public void ToString_IncludesFullPath()
-    {
-        var spec = new AssociatedTypeReferenceSpec("Self.Element");
-
-        Assert.Equal("Self.Element", spec.ToString());
-    }
-
-    [Fact]
-    public void ToString_ReturnsBaseTypeOnly_WhenNoAssociatedType()
-    {
-        var spec = new AssociatedTypeReferenceSpec("Self", string.Empty);
-
-        Assert.Equal("Self", spec.ToString());
-    }
-
-    [Fact]
-    public void HasDynamicSelf_IsTrueForSelf()
-    {
-        var spec = new AssociatedTypeReferenceSpec("Self.Element");
-
-        Assert.True(spec.HasDynamicSelf);
-    }
-
-    [Fact]
-    public void HasDynamicSelf_IsFalseForNonSelfBase()
-    {
-        var spec = new AssociatedTypeReferenceSpec("τ_0_0.Element");
-
-        Assert.False(spec.HasDynamicSelf);
+        Assert.Equal("Self", new AssociatedTypeReferenceSpec("Self", string.Empty).ToString());
     }
 
     [Fact]
@@ -85,13 +47,5 @@ public class AssociatedTypeReferenceSpecTests
         var spec2 = new AssociatedTypeReferenceSpec("Self.Index");
 
         Assert.NotEqual(spec1, spec2);
-    }
-
-    [Fact]
-    public void Kind_IsNamed()
-    {
-        var spec = new AssociatedTypeReferenceSpec("Self.Element");
-
-        Assert.Equal(TypeSpecKind.Named, spec.Kind);
     }
 }

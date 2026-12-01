@@ -12,7 +12,7 @@ public class ClangAstParserTests
     private const string HeadersPath = DefaultHeadersPath;
 
     [Fact]
-    public void Parse_ObjCInterfaceDecl_CreatesClass()
+    public void Parse_ClassAndProtocolMembersPreserveIdentityMetadataAndOrder()
     {
         var json = WrapInTranslationUnit($$"""
         {
@@ -30,25 +30,7 @@ public class ClangAstParserTests
                     "inner": []
                 }
             ]
-        }
-        """);
-
-        var module = ClangAstParser.Parse(json, "TestLib", HeadersPath);
-
-        Assert.Single(module.Classes);
-        var cls = module.Classes[0];
-        Assert.Equal("MyClass", cls.Name);
-        Assert.Equal("NSObject", cls.SuperclassName);
-        Assert.Single(cls.ProtocolNames);
-        Assert.Equal("NSCoding", cls.ProtocolNames[0]);
-    }
-
-    [Fact]
-    public void Parse_ObjCInterfaceDecl_WithObjCRuntimeNameAttr_SetsHasCustomRuntimeName()
-    {
-        // Clang emits an ObjCRuntimeNameAttr child for __attribute__((objc_runtime_name("...")))
-        // but omits the string argument in JSON; we record only its presence.
-        var json = WrapInTranslationUnit($$"""
+        },
         {
             "kind": "ObjCInterfaceDecl",
             "name": "PublicName",
@@ -57,41 +39,17 @@ public class ClangAstParserTests
             "inner": [
                 { "kind": "ObjCRuntimeNameAttr" }
             ]
-        }
-        """);
-
-        var module = ClangAstParser.Parse(json, "TestLib", HeadersPath);
-
-        Assert.Single(module.Classes);
-        Assert.True(module.Classes[0].HasCustomRuntimeName);
-    }
-
-    [Fact]
-    public void Parse_ObjCInterfaceDecl_WithoutRuntimeNameAttr_HasCustomRuntimeNameFalse()
-    {
-        var json = WrapInTranslationUnit($$"""
+        },
         {
             "kind": "ObjCInterfaceDecl",
             "name": "PlainClass",
             {{MakeLoc()}},
             "super": { "name": "NSObject" },
             "inner": []
-        }
-        """);
-
-        var module = ClangAstParser.Parse(json, "TestLib", HeadersPath);
-
-        Assert.Single(module.Classes);
-        Assert.False(module.Classes[0].HasCustomRuntimeName);
-    }
-
-    [Fact]
-    public void Parse_ObjCInterfaceDecl_WithNestedMethods()
-    {
-        var json = WrapInTranslationUnit($$"""
+        },
         {
             "kind": "ObjCInterfaceDecl",
-            "name": "Widget",
+            "name": "WidgetMethods",
             {{MakeLoc()}},
             "super": { "name": "NSObject" },
             "inner": [
@@ -110,31 +68,10 @@ public class ClangAstParserTests
                     "inner": []
                 }
             ]
-        }
-        """);
-
-        var module = ClangAstParser.Parse(json, "TestLib", HeadersPath);
-        Assert.Single(module.Classes);
-        Assert.Equal(2, module.Classes[0].Methods.Count);
-
-        var instanceMethod = module.Classes[0].Methods[0];
-        Assert.Equal("doSomething", instanceMethod.Selector);
-        Assert.True(instanceMethod.IsInstanceMethod);
-
-        var classMethod = module.Classes[0].Methods[1];
-        Assert.Equal("count", classMethod.Selector);
-        Assert.False(classMethod.IsInstanceMethod);
-    }
-
-    [Fact]
-    public void Parse_ObjCInterfaceDecl_WithNestedProperties()
-    {
-        // Real clang AST includes implicit getter/setter ObjCMethodDecl nodes
-        // alongside properties. The parser must filter these out.
-        var json = WrapInTranslationUnit($$"""
+        },
         {
             "kind": "ObjCInterfaceDecl",
-            "name": "Widget",
+            "name": "WidgetProperties",
             {{MakeLoc()}},
             "super": { "name": "NSObject" },
             "inner": [
@@ -182,25 +119,7 @@ public class ClangAstParserTests
                     "inner": []
                 }
             ]
-        }
-        """);
-
-        var module = ClangAstParser.Parse(json, "TestLib", HeadersPath);
-        Assert.Single(module.Classes);
-        Assert.Equal(2, module.Classes[0].Properties.Count);
-        Assert.Equal("title", module.Classes[0].Properties[0].Name);
-        Assert.False(module.Classes[0].Properties[0].IsReadonly);
-        Assert.Equal("isEnabled", module.Classes[0].Properties[1].Name);
-        Assert.True(module.Classes[0].Properties[1].IsReadonly);
-        // Only the explicit method should be present — implicit accessors filtered out
-        Assert.Single(module.Classes[0].Methods);
-        Assert.Equal("explicitMethod", module.Classes[0].Methods[0].Selector);
-    }
-
-    [Fact]
-    public void Parse_ObjCMethodDecl_WithNestedParmVarDecls()
-    {
-        var json = WrapInTranslationUnit($$"""
+        },
         {
             "kind": "ObjCInterfaceDecl",
             "name": "Manager",
@@ -226,24 +145,7 @@ public class ClangAstParserTests
                     ]
                 }
             ]
-        }
-        """);
-
-        var module = ClangAstParser.Parse(json, "TestLib", HeadersPath);
-        Assert.Single(module.Classes);
-        var method = module.Classes[0].Methods[0];
-        Assert.Equal("initWithDelegate:queue:", method.Selector);
-        Assert.Equal(2, method.Parameters.Count);
-        Assert.Equal("delegate", method.Parameters[0].Name);
-        Assert.Equal("queue", method.Parameters[1].Name);
-    }
-
-    [Fact]
-    public void Parse_ObjCProtocolDecl_WithOptionalProperty()
-    {
-        // In real clang AST, properties carry control:"optional" but methods do NOT.
-        // This test verifies the property's control field is handled correctly.
-        var json = WrapInTranslationUnit($$"""
+        },
         {
             "kind": "ObjCProtocolDecl",
             "name": "MyDelegate",
@@ -269,16 +171,35 @@ public class ClangAstParserTests
         """);
 
         var module = ClangAstParser.Parse(json, "TestLib", HeadersPath);
-        Assert.Single(module.Protocols);
-        var proto = module.Protocols[0];
-        Assert.Equal("MyDelegate", proto.Name);
-        Assert.Single(proto.InheritedProtocolNames);
-        Assert.Single(proto.Methods);
-        // Method has no control field -> required (source file not available for unit test)
-        Assert.False(proto.Methods[0].IsOptional);
-        // Property has control:"optional" -> optional
-        Assert.Single(proto.Properties);
-        Assert.True(proto.Properties[0].IsOptional);
+        Assert.Equal(new[] { "Manager", "MyClass", "PlainClass", "PublicName", "WidgetMethods", "WidgetProperties" },
+            module.Classes.Select(cls => cls.Name).Order(StringComparer.Ordinal));
+        var classes = module.Classes.ToDictionary(cls => cls.Name);
+        Assert.Equal("NSObject", classes["MyClass"].SuperclassName);
+        Assert.Equal(new[] { "NSCoding" }, classes["MyClass"].ProtocolNames);
+        // Clang JSON includes ObjCRuntimeNameAttr but omits its string argument.
+        Assert.True(classes["PublicName"].HasCustomRuntimeName, "PublicName declares objc_runtime_name");
+        Assert.False(classes["PlainClass"].HasCustomRuntimeName, "PlainClass has no objc_runtime_name");
+
+        Assert.Equal(new[] { ("doSomething", true), ("count", false) },
+            classes["WidgetMethods"].Methods.Select(method => (method.Selector, method.IsInstanceMethod)));
+        var properties = classes["WidgetProperties"];
+        Assert.Equal(new[] { ("title", false), ("isEnabled", true) },
+            properties.Properties.Select(property => (property.Name, property.IsReadonly)));
+        // Clang emits implicit getter and setter methods alongside properties. Only the explicit method survives.
+        Assert.Equal("explicitMethod", Assert.Single(properties.Methods).Selector);
+
+        var managerInit = Assert.Single(classes["Manager"].Methods);
+        Assert.Equal("initWithDelegate:queue:", managerInit.Selector);
+        Assert.Equal(new[] { "delegate", "queue" }, managerInit.Parameters.Select(parameter => parameter.Name));
+
+        var protocol = Assert.Single(module.Protocols);
+        Assert.Equal("MyDelegate", protocol.Name);
+        Assert.Equal("NSObject", Assert.Single(protocol.InheritedProtocolNames));
+        // Clang JSON marks optional properties with control:"optional". Methods need source offsets to recover optionality.
+        var method = Assert.Single(protocol.Methods);
+        Assert.Equal(("willStart", false), (method.Selector, method.IsOptional));
+        var optional = Assert.Single(protocol.Properties);
+        Assert.Equal(("status", true), (optional.Name, optional.IsOptional));
     }
 
     [Fact]
@@ -467,10 +388,8 @@ public class ClangAstParserTests
     }
 
     [Fact]
-    public void Parse_ObjCCategoryDecl_MergesOntoClass()
+    public void Parse_CategoryMergesMembersAndPreservesTheirOrigin()
     {
-        // In real clang AST, the category's owning class is in "interface.name",
-        // and "name" is the category name (e.g., "Extras" in Widget(Extras)).
         var json = WrapInTranslationUnit($$"""
         {
             "kind": "ObjCInterfaceDecl",
@@ -478,6 +397,7 @@ public class ClangAstParserTests
             {{MakeLoc()}},
             "super": { "name": "NSObject" },
             "inner": [
+                { "kind": "ObjCPropertyDecl", "name": "title", "type": { "qualType": "NSString *" } },
                 {
                     "kind": "ObjCMethodDecl",
                     "name": "init",
@@ -493,6 +413,7 @@ public class ClangAstParserTests
             {{MakeLoc()}},
             "interface": { "id": "0x1", "kind": "ObjCInterfaceDecl", "name": "Widget" },
             "inner": [
+                { "kind": "ObjCPropertyDecl", "name": "subtitle", "type": { "qualType": "NSString *" } },
                 {
                     "kind": "ObjCMethodDecl",
                     "name": "categoryMethod",
@@ -505,137 +426,16 @@ public class ClangAstParserTests
         """);
 
         var module = ClangAstParser.Parse(json, "TestLib", HeadersPath);
-        Assert.Single(module.Classes);
-        Assert.Equal(2, module.Classes[0].Methods.Count);
-        Assert.Contains(module.Classes[0].Methods, m => m.Selector == "categoryMethod");
+        var cls = Assert.Single(module.Classes);
+        Assert.Equal("Widget", cls.Name);
+        Assert.Equal(new[] { ("categoryMethod", true), ("init", false) },
+            cls.Methods.OrderBy(method => method.Selector).Select(method => (method.Selector, method.IsFromCategory)));
+        Assert.Equal(new[] { ("subtitle", true), ("title", false) },
+            cls.Properties.OrderBy(property => property.Name).Select(property => (property.Name, property.IsFromCategory)));
     }
 
     [Fact]
-    public void CategoryMerge_MethodsTaggedAsFromCategory()
-    {
-        var json = WrapInTranslationUnit($$"""
-        {
-            "kind": "ObjCInterfaceDecl",
-            "name": "Widget",
-            {{MakeLoc()}},
-            "super": { "name": "NSObject" },
-            "inner": [
-                {
-                    "kind": "ObjCMethodDecl",
-                    "name": "init",
-                    "instance": true,
-                    "returnType": { "qualType": "instancetype" },
-                    "inner": []
-                }
-            ]
-        },
-        {
-            "kind": "ObjCCategoryDecl",
-            "name": "Extras",
-            {{MakeLoc()}},
-            "interface": { "id": "0x1", "kind": "ObjCInterfaceDecl", "name": "Widget" },
-            "inner": [
-                {
-                    "kind": "ObjCMethodDecl",
-                    "name": "extraMethod",
-                    "instance": true,
-                    "returnType": { "qualType": "void" },
-                    "inner": []
-                }
-            ]
-        }
-        """);
-
-        var module = ClangAstParser.Parse(json, "TestLib", HeadersPath);
-        var cls = module.Classes[0];
-        var catMethod = cls.Methods.First(m => m.Selector == "extraMethod");
-        Assert.True(catMethod.IsFromCategory);
-    }
-
-    [Fact]
-    public void CategoryMerge_OriginalMethodsNotTagged()
-    {
-        var json = WrapInTranslationUnit($$"""
-        {
-            "kind": "ObjCInterfaceDecl",
-            "name": "Widget",
-            {{MakeLoc()}},
-            "super": { "name": "NSObject" },
-            "inner": [
-                {
-                    "kind": "ObjCMethodDecl",
-                    "name": "init",
-                    "instance": true,
-                    "returnType": { "qualType": "instancetype" },
-                    "inner": []
-                }
-            ]
-        },
-        {
-            "kind": "ObjCCategoryDecl",
-            "name": "Extras",
-            {{MakeLoc()}},
-            "interface": { "id": "0x1", "kind": "ObjCInterfaceDecl", "name": "Widget" },
-            "inner": [
-                {
-                    "kind": "ObjCMethodDecl",
-                    "name": "extraMethod",
-                    "instance": true,
-                    "returnType": { "qualType": "void" },
-                    "inner": []
-                }
-            ]
-        }
-        """);
-
-        var module = ClangAstParser.Parse(json, "TestLib", HeadersPath);
-        var cls = module.Classes[0];
-        var originalMethod = cls.Methods.First(m => m.Selector == "init");
-        Assert.False(originalMethod.IsFromCategory);
-    }
-
-    [Fact]
-    public void CategoryMerge_PropertiesTaggedAsFromCategory()
-    {
-        var json = WrapInTranslationUnit($$"""
-        {
-            "kind": "ObjCInterfaceDecl",
-            "name": "Widget",
-            {{MakeLoc()}},
-            "super": { "name": "NSObject" },
-            "inner": [
-                {
-                    "kind": "ObjCPropertyDecl",
-                    "name": "title",
-                    "type": { "qualType": "NSString *" }
-                }
-            ]
-        },
-        {
-            "kind": "ObjCCategoryDecl",
-            "name": "Extras",
-            {{MakeLoc()}},
-            "interface": { "id": "0x1", "kind": "ObjCInterfaceDecl", "name": "Widget" },
-            "inner": [
-                {
-                    "kind": "ObjCPropertyDecl",
-                    "name": "subtitle",
-                    "type": { "qualType": "NSString *" }
-                }
-            ]
-        }
-        """);
-
-        var module = ClangAstParser.Parse(json, "TestLib", HeadersPath);
-        var cls = module.Classes[0];
-        var catProp = cls.Properties.First(p => p.Name == "subtitle");
-        Assert.True(catProp.IsFromCategory);
-        var origProp = cls.Properties.First(p => p.Name == "title");
-        Assert.False(origProp.IsFromCategory);
-    }
-
-    [Fact]
-    public void Parse_EnumDecl_NSEnum_WithNestedConstants()
+    public void Parse_EnumOptionsFunctionConstantsAndTypedefShareATranslationUnit()
     {
         var json = WrapInTranslationUnit($$"""
         {
@@ -665,27 +465,7 @@ public class ClangAstParserTests
                     ]
                 }
             ]
-        }
-        """);
-
-        var module = ClangAstParser.Parse(json, "TestLib", HeadersPath);
-        Assert.Single(module.Enums);
-        var e = module.Enums[0];
-        Assert.Equal("MyEnum", e.Name);
-        Assert.False(e.IsOptions);
-        Assert.NotNull(e.UnderlyingType);
-        Assert.Equal("NSInteger", e.UnderlyingType!.Name);
-        Assert.Equal(2, e.Cases.Count);
-        Assert.Equal("MyEnumFirst", e.Cases[0].Name);
-        Assert.Equal(0L, e.Cases[0].Value);
-        Assert.Equal("MyEnumSecond", e.Cases[1].Name);
-        Assert.Equal(1L, e.Cases[1].Value);
-    }
-
-    [Fact]
-    public void Parse_EnumDecl_NSOptions_HasFlagEnumAttr()
-    {
-        var json = WrapInTranslationUnit($$"""
+        },
         {
             "kind": "EnumDecl",
             "name": "MyOptions",
@@ -704,17 +484,72 @@ public class ClangAstParserTests
                     "inner": [{ "kind": "ConstantExpr", "value": "1" }]
                 }
             ]
+        },
+        {
+            "kind": "FunctionDecl",
+            "name": "MyFunction",
+            {{MakeLoc()}},
+            "type": { "qualType": "int (float, float)" },
+            "inner": [
+                {
+                    "kind": "ParmVarDecl",
+                    "name": "x",
+                    "type": { "qualType": "float" }
+                },
+                {
+                    "kind": "ParmVarDecl",
+                    "name": "y",
+                    "type": { "qualType": "float" }
+                }
+            ]
+        },
+        {
+            "kind": "VarDecl",
+            "name": "MyConstant",
+            {{MakeLoc()}},
+            "type": { "qualType": "NSString *" },
+            "storageClass": "extern"
+        },
+        {
+            "kind": "TypedefDecl",
+            "name": "MyCallback",
+            {{MakeLoc()}},
+            "type": { "qualType": "void (^)(NSString *)" },
+            "inner": [
+                {
+                    "kind": "BlockPointerType",
+                    "qualType": "void (^)(NSString *)"
+                }
+            ]
         }
         """);
 
         var module = ClangAstParser.Parse(json, "TestLib", HeadersPath);
-        Assert.Single(module.Enums);
-        Assert.True(module.Enums[0].IsOptions);
-        Assert.Equal(2, module.Enums[0].Cases.Count);
+        Assert.Equal(new[] { "MyEnum", "MyOptions" }, module.Enums.Select(declaration => declaration.Name).Order(StringComparer.Ordinal));
+        var enums = module.Enums.ToDictionary(declaration => declaration.Name);
+
+        var ordinary = enums["MyEnum"];
+        Assert.False(ordinary.IsOptions);
+        Assert.Equal("NSInteger", ordinary.UnderlyingType!.Name);
+        Assert.Equal(new[] { ("MyEnumFirst", (long?)0), ("MyEnumSecond", (long?)1) },
+            ordinary.Cases.Select(value => (value.Name, value.Value)));
+
+        var options = enums["MyOptions"];
+        Assert.True(options.IsOptions);
+        Assert.Equal(new[] { ("MyOptionsNone", (long?)0), ("MyOptionsBold", (long?)1) },
+            options.Cases.Select(value => (value.Name, value.Value)));
+
+        var function = Assert.Single(module.Functions);
+        Assert.Equal(("MyFunction", "int"), (function.Name, function.ReturnType.Name));
+        Assert.Equal(new[] { "x", "y" }, function.Parameters.Select(parameter => parameter.Name));
+
+        var constant = Assert.Single(module.Constants);
+        Assert.Equal(("MyConstant", true, "NSString"), (constant.Name, constant.IsExtern, constant.Type.Name));
+        Assert.Equal("MyCallback", Assert.Single(module.Typedefs).Name);
     }
 
     [Fact]
-    public void Parse_RecordDecl_WithNestedFieldDecls()
+    public void Parse_RecordsPreserveFieldOrderAndReportUnsafeLayouts()
     {
         var json = WrapInTranslationUnit($$"""
         {
@@ -733,21 +568,7 @@ public class ClangAstParserTests
                     "type": { "qualType": "float" }
                 }
             ]
-        }
-        """);
-
-        var module = ClangAstParser.Parse(json, "TestLib", HeadersPath);
-        Assert.Single(module.Structs);
-        Assert.Equal("MyPoint", module.Structs[0].Name);
-        Assert.Equal(2, module.Structs[0].Fields.Count);
-        Assert.Equal("x", module.Structs[0].Fields[0].Name);
-        Assert.Equal("y", module.Structs[0].Fields[1].Name);
-    }
-
-    [Fact]
-    public void Parse_RecordDecl_WithBitfield_FlagsUnsafeLayout()
-    {
-        var json = WrapInTranslationUnit($$"""
+        },
         {
             "kind": "RecordDecl",
             "name": "BitfieldStruct",
@@ -765,23 +586,7 @@ public class ClangAstParserTests
                     "type": { "qualType": "int" }
                 }
             ]
-        }
-        """);
-
-        var module = ClangAstParser.Parse(json, "TestLib", HeadersPath);
-        Assert.Single(module.Structs);
-        var s = module.Structs[0];
-        Assert.True(s.HasUnsafeLayout);
-        Assert.Contains("bitfield", s.UnsafeLayoutReason!);
-        // Only non-bitfield fields are captured
-        Assert.Single(s.Fields);
-        Assert.Equal("value", s.Fields[0].Name);
-    }
-
-    [Fact]
-    public void Parse_RecordDecl_WithAnonymousUnion_FlagsUnsafeLayout()
-    {
-        var json = WrapInTranslationUnit($$"""
+        },
         {
             "kind": "RecordDecl",
             "name": "UnionStruct",
@@ -803,21 +608,7 @@ public class ClangAstParserTests
                     ]
                 }
             ]
-        }
-        """);
-
-        var module = ClangAstParser.Parse(json, "TestLib", HeadersPath);
-        Assert.Single(module.Structs);
-        var s = module.Structs[0];
-        Assert.True(s.HasUnsafeLayout);
-        Assert.Contains("anonymous", s.UnsafeLayoutReason!);
-    }
-
-    [Fact]
-    public void Parse_TypedefPromotedAnonymousStruct_WithBitfield_FlagsUnsafeLayout()
-    {
-        // Clang emits anonymous struct as sibling, then typedef referencing it
-        var json = WrapInTranslationUnit($$"""
+        },
         {
             "kind": "RecordDecl",
             {{MakeLoc()}},
@@ -835,20 +626,7 @@ public class ClangAstParserTests
             "name": "BitfieldAlias",
             {{MakeLoc()}},
             "type": { "qualType": "struct (unnamed)" }
-        }
-        """);
-
-        var module = ClangAstParser.Parse(json, "TestLib", HeadersPath);
-        var promoted = module.Structs.FirstOrDefault(s => s.Name == "BitfieldAlias");
-        Assert.NotNull(promoted);
-        Assert.True(promoted!.HasUnsafeLayout);
-        Assert.Contains("bitfield", promoted.UnsafeLayoutReason!);
-    }
-
-    [Fact]
-    public void Parse_RecordDecl_WithoutUnsafeLayout_NoFlag()
-    {
-        var json = WrapInTranslationUnit($$"""
+        },
         {
             "kind": "RecordDecl",
             "name": "SafeStruct",
@@ -869,83 +647,22 @@ public class ClangAstParserTests
         """);
 
         var module = ClangAstParser.Parse(json, "TestLib", HeadersPath);
-        Assert.Single(module.Structs);
-        Assert.False(module.Structs[0].HasUnsafeLayout);
-        Assert.Null(module.Structs[0].UnsafeLayoutReason);
-    }
-
-    [Fact]
-    public void Parse_FunctionDecl_WithNestedParmVarDecls()
-    {
-        var json = WrapInTranslationUnit($$"""
+        Assert.Equal(new[] { "BitfieldAlias", "BitfieldStruct", "MyPoint", "SafeStruct", "UnionStruct" },
+            module.Structs.Select(record => record.Name).Order(StringComparer.Ordinal));
+        var records = module.Structs.ToDictionary(record => record.Name);
+        Assert.Equal(new[] { "x", "y" }, records["MyPoint"].Fields.Select(field => field.Name));
+        Assert.Equal("value", Assert.Single(records["BitfieldStruct"].Fields).Name);
+        foreach (var (record, reason) in new[]
         {
-            "kind": "FunctionDecl",
-            "name": "MyFunction",
-            {{MakeLoc()}},
-            "type": { "qualType": "int (float, float)" },
-            "inner": [
-                {
-                    "kind": "ParmVarDecl",
-                    "name": "x",
-                    "type": { "qualType": "float" }
-                },
-                {
-                    "kind": "ParmVarDecl",
-                    "name": "y",
-                    "type": { "qualType": "float" }
-                }
-            ]
-        }
-        """);
-
-        var module = ClangAstParser.Parse(json, "TestLib", HeadersPath);
-        Assert.Single(module.Functions);
-        Assert.Equal("MyFunction", module.Functions[0].Name);
-        Assert.Equal("int", module.Functions[0].ReturnType.Name);
-        Assert.Equal(2, module.Functions[0].Parameters.Count);
-    }
-
-    [Fact]
-    public void Parse_VarDecl_ExternConst_CreatesConstant()
-    {
-        var json = WrapInTranslationUnit($$"""
+            ("BitfieldStruct", "bitfield"), ("UnionStruct", "anonymous"), ("BitfieldAlias", "bitfield"),
+        })
         {
-            "kind": "VarDecl",
-            "name": "MyConstant",
-            {{MakeLoc()}},
-            "type": { "qualType": "NSString *" },
-            "storageClass": "extern"
+            var actual = records[record];
+            Assert.True(actual.HasUnsafeLayout && actual.UnsafeLayoutReason?.Contains(reason) == true,
+                $"{record}: expected unsafe layout due to {reason}. Got {actual.UnsafeLayoutReason}");
         }
-        """);
-
-        var module = ClangAstParser.Parse(json, "TestLib", HeadersPath);
-        Assert.Single(module.Constants);
-        Assert.Equal("MyConstant", module.Constants[0].Name);
-        Assert.True(module.Constants[0].IsExtern);
-        Assert.Equal("NSString", module.Constants[0].Type.Name);
-    }
-
-    [Fact]
-    public void Parse_TypedefDecl_CreatesTypedef()
-    {
-        var json = WrapInTranslationUnit($$"""
-        {
-            "kind": "TypedefDecl",
-            "name": "MyCallback",
-            {{MakeLoc()}},
-            "type": { "qualType": "void (^)(NSString *)" },
-            "inner": [
-                {
-                    "kind": "BlockPointerType",
-                    "qualType": "void (^)(NSString *)"
-                }
-            ]
-        }
-        """);
-
-        var module = ClangAstParser.Parse(json, "TestLib", HeadersPath);
-        Assert.Single(module.Typedefs);
-        Assert.Equal("MyCallback", module.Typedefs[0].Name);
+        Assert.False(records["SafeStruct"].HasUnsafeLayout);
+        Assert.Null(records["SafeStruct"].UnsafeLayoutReason);
     }
 
     [Fact]
@@ -1170,9 +887,8 @@ public class ClangAstParserTests
     // ──────────────────────────────────────────────
 
     [Fact]
-    public void Parse_DuplicateEnums_KeepsRichest()
+    public void Parse_DuplicatesMergeWithinEachDeclarationKind()
     {
-        // First has 0 cases (forward-like), second has 3 cases → keep second
         var json = WrapInTranslationUnit($$"""
         {
             "kind": "EnumDecl",
@@ -1189,41 +905,19 @@ public class ClangAstParserTests
                 { "kind": "EnumConstantDecl", "name": "MyEnumB", "inner": [{ "kind": "ConstantExpr", "value": "1" }] },
                 { "kind": "EnumConstantDecl", "name": "MyEnumC", "inner": [{ "kind": "ConstantExpr", "value": "2" }] }
             ]
-        }
-        """);
-
-        var module = ClangAstParser.Parse(json, "TestLib", HeadersPath);
-        Assert.Single(module.Enums);
-        Assert.Equal("MyEnum", module.Enums[0].Name);
-        Assert.Equal(3, module.Enums[0].Cases.Count);
-    }
-
-    [Fact]
-    public void Parse_DuplicateEnums_BothEmpty_KeepsFirst()
-    {
-        var json = WrapInTranslationUnit($$"""
-        {
-            "kind": "EnumDecl",
-            "name": "EmptyEnum",
-            {{MakeLoc()}}
         },
         {
             "kind": "EnumDecl",
             "name": "EmptyEnum",
-            {{MakeLoc()}}
-        }
-        """);
-
-        var module = ClangAstParser.Parse(json, "TestLib", HeadersPath);
-        Assert.Single(module.Enums);
-        Assert.Equal("EmptyEnum", module.Enums[0].Name);
-    }
-
-    [Fact]
-    public void Parse_DuplicateStructs_KeepsRichest()
-    {
-        // First empty, second has 2 fields → keep second
-        var json = WrapInTranslationUnit($$"""
+            {{MakeLoc()}},
+            "fixedUnderlyingType": { "qualType": "NSInteger" }
+        },
+        {
+            "kind": "EnumDecl",
+            "name": "EmptyEnum",
+            {{MakeLoc()}},
+            "fixedUnderlyingType": { "qualType": "NSUInteger" }
+        },
         {
             "kind": "RecordDecl",
             "name": "MyPoint",
@@ -1237,19 +931,7 @@ public class ClangAstParserTests
                 { "kind": "FieldDecl", "name": "x", "type": { "qualType": "float" } },
                 { "kind": "FieldDecl", "name": "y", "type": { "qualType": "float" } }
             ]
-        }
-        """);
-
-        var module = ClangAstParser.Parse(json, "TestLib", HeadersPath);
-        Assert.Single(module.Structs);
-        Assert.Equal("MyPoint", module.Structs[0].Name);
-        Assert.Equal(2, module.Structs[0].Fields.Count);
-    }
-
-    [Fact]
-    public void Parse_DuplicateConstants_KeepsFirst()
-    {
-        var json = WrapInTranslationUnit($$"""
+        },
         {
             "kind": "VarDecl",
             "name": "MyConst",
@@ -1261,20 +943,9 @@ public class ClangAstParserTests
             "kind": "VarDecl",
             "name": "MyConst",
             {{MakeLoc()}},
-            "type": { "qualType": "NSString *" },
+            "type": { "qualType": "NSNumber *" },
             "storageClass": "extern"
-        }
-        """);
-
-        var module = ClangAstParser.Parse(json, "TestLib", HeadersPath);
-        Assert.Single(module.Constants);
-        Assert.Equal("MyConst", module.Constants[0].Name);
-    }
-
-    [Fact]
-    public void Parse_DuplicateFunctions_KeepsFirst()
-    {
-        var json = WrapInTranslationUnit($$"""
+        },
         {
             "kind": "FunctionDecl",
             "name": "MyFunc",
@@ -1286,20 +957,9 @@ public class ClangAstParserTests
             "kind": "FunctionDecl",
             "name": "MyFunc",
             {{MakeLoc()}},
-            "type": { "qualType": "void ()" },
+            "type": { "qualType": "int ()" },
             "inner": []
-        }
-        """);
-
-        var module = ClangAstParser.Parse(json, "TestLib", HeadersPath);
-        Assert.Single(module.Functions);
-        Assert.Equal("MyFunc", module.Functions[0].Name);
-    }
-
-    [Fact]
-    public void Parse_DuplicateTypedefs_KeepsFirst()
-    {
-        var json = WrapInTranslationUnit($$"""
+        },
         {
             "kind": "TypedefDecl",
             "name": "MyType",
@@ -1311,14 +971,27 @@ public class ClangAstParserTests
             "kind": "TypedefDecl",
             "name": "MyType",
             {{MakeLoc()}},
-            "type": { "qualType": "int" },
-            "inner": [{ "kind": "BuiltinType", "qualType": "int" }]
+            "type": { "qualType": "long" },
+            "inner": [{ "kind": "BuiltinType", "qualType": "long" }]
         }
         """);
 
         var module = ClangAstParser.Parse(json, "TestLib", HeadersPath);
-        Assert.Single(module.Typedefs);
-        Assert.Equal("MyType", module.Typedefs[0].Name);
+        Assert.Equal(new[] { "EmptyEnum", "MyEnum" }, module.Enums.Select(declaration => declaration.Name).Order(StringComparer.Ordinal));
+        var enums = module.Enums.ToDictionary(declaration => declaration.Name);
+        Assert.Empty(enums["EmptyEnum"].Cases);
+        Assert.Equal("NSInteger", enums["EmptyEnum"].UnderlyingType!.Name);
+        Assert.Equal(new[] { "MyEnumA", "MyEnumB", "MyEnumC" },
+            enums["MyEnum"].Cases.Select(value => value.Name));
+        var point = Assert.Single(module.Structs);
+        Assert.Equal("MyPoint", point.Name);
+        Assert.Equal(new[] { "x", "y" }, point.Fields.Select(field => field.Name));
+        var constant = Assert.Single(module.Constants);
+        Assert.Equal(("MyConst", "NSString"), (constant.Name, constant.Type.Name));
+        var function = Assert.Single(module.Functions);
+        Assert.Equal(("MyFunc", "void"), (function.Name, function.ReturnType.Name));
+        var alias = Assert.Single(module.Typedefs);
+        Assert.Equal(("MyType", "int"), (alias.Name, alias.UnderlyingType.Name));
     }
 
     [Fact]

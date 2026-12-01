@@ -199,6 +199,25 @@ namespace BindingsGeneration.Tests
             Assert.False(CrossModuleBindingReferences.Any);
         }
 
+        [Fact]
+        public void CrossModuleBindingReferences_OnFreshThread_ResetIsSafeAndCollectorStartsEmpty()
+        {
+            Exception? failure = null;
+            var thread = new Thread(() =>
+            {
+                failure = Xunit.Record.Exception(() =>
+                {
+                    CrossModuleBindingReferences.Reset();
+                    Assert.Empty(CrossModuleBindingReferences.Current);
+                    Assert.False(CrossModuleBindingReferences.Any);
+                });
+            });
+
+            thread.Start();
+            thread.Join();
+            Assert.Null(failure);
+        }
+
         private static TypeRecord Record(string swiftIdentity, string managedNamespace, string managedName) =>
             new()
             {

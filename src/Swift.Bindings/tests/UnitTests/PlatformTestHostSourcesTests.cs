@@ -3,6 +3,7 @@
 
 #nullable enable
 
+using System.Collections.Immutable;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -60,15 +61,15 @@ public class PlatformTestHostSourcesTests
     {
         var compiledText = compiled
             .Where(path => !path.StartsWith(InfrastructureDirectory + Path.DirectorySeparatorChar, StringComparison.Ordinal))
-            .Select(path => (Path: path, Names: IdentifierNames(path)))
+            .Select(path => (Path: path, Names: SourceIndex.Value[path]))
             .ToList();
 
         var missing = new List<MissingHelper>();
-        foreach (var helper in Directory.GetFiles(InfrastructureDirectory, "*.cs").OrderBy(p => p, StringComparer.Ordinal))
+        foreach (var helper in HelperIndex.Value.Keys.Order(StringComparer.Ordinal))
         {
             if (compiled.Contains(helper))
                 continue;
-            foreach (var type in TopLevelTypeNames(helper))
+            foreach (var type in HelperIndex.Value[helper])
             {
                 var user = compiledText.FirstOrDefault(file => file.Names.Contains(type));
                 if (user.Path != null)
@@ -111,25 +112,36 @@ public class PlatformTestHostSourcesTests
         return files;
     }
 
-    private static HashSet<string> TopLevelTypeNames(string file) =>
+    private static string RepoRoot { get; } = LocateRepoRoot();
+
+    private static readonly Lazy<ImmutableDictionary<string, ImmutableHashSet<string>>> SourceIndex =
+        new(() => PlatformHosts
+            .SelectMany(project => CompiledSources(Path.Combine(RepoRoot, project)))
+            .Distinct(StringComparer.Ordinal)
+            .Where(path => !path.StartsWith(InfrastructureDirectory + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            .ToImmutableDictionary(path => path, IdentifierNames, StringComparer.Ordinal));
+
+    private static readonly Lazy<ImmutableDictionary<string, ImmutableHashSet<string>>> HelperIndex =
+        new(() => Directory.GetFiles(InfrastructureDirectory, "*.cs")
+            .ToImmutableDictionary(path => path, TopLevelTypeNames, StringComparer.Ordinal));
+
+    private static ImmutableHashSet<string> TopLevelTypeNames(string file) =>
         Parse(file).GetCompilationUnitRoot().DescendantNodes()
             .OfType<BaseTypeDeclarationSyntax>()
             .Where(type => type.Parent is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax)
             .Select(type => type.Identifier.ValueText)
-            .ToHashSet(StringComparer.Ordinal);
+            .ToImmutableHashSet(StringComparer.Ordinal);
 
-    private static HashSet<string> IdentifierNames(string file) =>
+    private static ImmutableHashSet<string> IdentifierNames(string file) =>
         Parse(file).GetRoot().DescendantTokens()
             .Where(token => token.IsKind(SyntaxKind.IdentifierToken))
             .Select(token => token.ValueText)
-            .ToHashSet(StringComparer.Ordinal);
+            .ToImmutableHashSet(StringComparer.Ordinal);
 
     private static SyntaxTree Parse(string file) => CSharpSyntaxTree.ParseText(File.ReadAllText(file), path: file);
 
     private static string InfrastructureDirectory =>
         Path.GetFullPath(Path.Combine(RepoRoot, "BindingTests", "RuntimeTestsApp", "Infrastructure"));
-
-    private static string RepoRoot { get; } = LocateRepoRoot();
 
     private static string LocateRepoRoot()
     {

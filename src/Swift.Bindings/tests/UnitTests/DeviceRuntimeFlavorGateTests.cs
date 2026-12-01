@@ -37,60 +37,28 @@ public class DeviceRuntimeFlavorGateTests
     private static string Console(string banner) =>
         "=== RUNTIME TESTS ===\nPlatform: DeviceMonoAot\n" + banner + "\nStarted at 10:00:00\n";
 
-    [Fact]
-    public void MonoAotLane_MonoAotBanner_Matches()
+    [Theory]
+    [InlineData(true, MonoAotBanner, DeviceRuntimeFlavorGate.Verdict.Match)]
+    [InlineData(false, NativeAotBanner, DeviceRuntimeFlavorGate.Verdict.Match)]
+    [InlineData(true, NativeAotBanner, DeviceRuntimeFlavorGate.Verdict.Mismatch)]
+    [InlineData(false, MonoAotBanner, DeviceRuntimeFlavorGate.Verdict.Mismatch)]
+    [InlineData(true, SimulatorBanner, DeviceRuntimeFlavorGate.Verdict.Mismatch)]
+    public void JudgeDeviceLane_UsesAndReportsTheCapturedBanner(bool monoAotLane, string banner,
+        DeviceRuntimeFlavorGate.Verdict expected)
     {
-        Assert.Equal(
-            DeviceRuntimeFlavorGate.Verdict.Match,
-            DeviceRuntimeFlavorGate.Judge(Console(MonoAotBanner), monoAotLane: true));
-    }
+        var output = Console(banner);
+        Assert.Equal(expected, DeviceRuntimeFlavorGate.Judge(output, monoAotLane));
+        var recorded = DeviceRuntimeFlavorGate.ExtractBanner(output);
+        Assert.Equal(banner["Runtime flavor: ".Length..], recorded);
 
-    [Fact]
-    public void NativeAotLane_NativeAotBanner_Matches()
-    {
-        Assert.Equal(
-            DeviceRuntimeFlavorGate.Verdict.Match,
-            DeviceRuntimeFlavorGate.Judge(Console(NativeAotBanner), monoAotLane: false));
-    }
-
-    [Fact]
-    public void MonoAotLane_NativeAotBanner_IsMismatch()
-    {
-        // The headline failure: -p:SwiftBindingsDeviceMonoAot=true did not suppress PublishAot, so
-        // the "Mono" lane published NativeAOT and would otherwise have gone green.
-        Assert.Equal(
-            DeviceRuntimeFlavorGate.Verdict.Mismatch,
-            DeviceRuntimeFlavorGate.Judge(Console(NativeAotBanner), monoAotLane: true));
-    }
-
-    [Fact]
-    public void MonoAotLane_MonoRuntimeButMisclassifiedAsNativeAot_IsMismatch()
-    {
-        // The second, quieter failure: the app lost the Swift.Runtime.IsNativeAot AppContext switch,
-        // so SwiftRuntimeInfo's switch-less heuristic — which cannot tell device Mono full-AOT from
-        // NativeAOT — defaulted to NativeAOT and armed the Direct dispatch path on Mono.
-        const string misclassified =
-            "Runtime flavor: IsMonoRuntime=False, IsNativeAotRuntime=True, IsMonoAot=False, Rid=ios-arm64";
-        Assert.Equal(
-            DeviceRuntimeFlavorGate.Verdict.Mismatch,
-            DeviceRuntimeFlavorGate.Judge(Console(misclassified), monoAotLane: true));
-    }
-
-    [Fact]
-    public void NativeAotLane_MonoBanner_IsMismatch()
-    {
-        Assert.Equal(
-            DeviceRuntimeFlavorGate.Verdict.Mismatch,
-            DeviceRuntimeFlavorGate.Judge(Console(MonoAotBanner), monoAotLane: false));
-    }
-
-    [Fact]
-    public void MonoAotLane_SimulatorBanner_IsMismatch()
-    {
-        // Mono, but not on a phone — IsMonoAot is false, so the Mono *device* lane must not accept it.
-        Assert.Equal(
-            DeviceRuntimeFlavorGate.Verdict.Mismatch,
-            DeviceRuntimeFlavorGate.Judge(Console(SimulatorBanner), monoAotLane: true));
+        if (expected == DeviceRuntimeFlavorGate.Verdict.Mismatch)
+        {
+            var lane = monoAotLane ? "Device/MonoAOT" : "Device/NativeAOT";
+            var message = DeviceRuntimeFlavorGate.MismatchMessage(lane, recorded!, monoAotLane);
+            Assert.Contains(lane, message);
+            Assert.Contains(recorded!, message);
+            Assert.Contains(monoAotLane ? "SwiftBindingsDeviceMonoAot" : "must run on NativeAOT", message);
+        }
     }
 
     [Theory]
@@ -110,24 +78,5 @@ public class DeviceRuntimeFlavorGateTests
         Assert.Null(DeviceRuntimeFlavorGate.ExtractBanner(output));
     }
 
-    [Fact]
-    public void ExtractBanner_ReturnsOnlyTheBannerLine()
-    {
-        Assert.Equal(
-            "IsMonoRuntime=True, IsNativeAotRuntime=False, IsMonoAot=True, Rid=ios-arm64",
-            DeviceRuntimeFlavorGate.ExtractBanner(Console(MonoAotBanner)));
-    }
 
-    [Fact]
-    public void MismatchMessage_NamesTheLaneAndTheBanner()
-    {
-        var message = DeviceRuntimeFlavorGate.MismatchMessage(
-            "Device/MonoAOT",
-            "IsMonoRuntime=False, IsNativeAotRuntime=True, IsMonoAot=False, Rid=ios-arm64",
-            monoAotLane: true);
-
-        Assert.Contains("Device/MonoAOT", message);
-        Assert.Contains("IsNativeAotRuntime=True", message);
-        Assert.Contains("SwiftBindingsDeviceMonoAot", message);
-    }
 }

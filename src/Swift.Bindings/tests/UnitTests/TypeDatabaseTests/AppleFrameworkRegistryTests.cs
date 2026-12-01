@@ -75,6 +75,7 @@ public class AppleFrameworkRegistryTests
         (string module, bool expected)[] cases =
         [
             ("SwiftUI", false),        // Unsupported
+            ("Swift", false),
             ("MyCustomLib", false),
             ("", false),
         ];
@@ -1050,6 +1051,8 @@ public class AppleFrameworkRegistryTests
             ("Foundation.Bundle", false),
             ("Foundation.Timer", false),
             ("Foundation.Data", false),
+            ("StoreKit.Product", false),
+            ("CoreLocation.Coordinate", false),
             ("MyModule.MyClass", false),
             ("NoModule", false),
             ("", false),

@@ -59,29 +59,23 @@ public class SandboxResultProbeTests
     [Fact]
     public void StaleFirstCandidateDoesNotHideAMatchingSecondCandidate()
     {
-        var outcome = SandboxResultProbe.Probe(Candidates, Token, Sandbox(new()
+        const string later = "/another-container/Documents/test-results.jsonl";
+        var visited = new List<string>();
+        var files = Sandbox(new()
         {
             [IosPath] = Jsonl(StaleToken, "StaleFromAnEarlierRun"),
             [TvOsPath] = Jsonl(Token, "LiveThisRun"),
-        }));
+            [later] = Jsonl(Token, "ShouldNeverBeRead"),
+        });
+        var outcome = SandboxResultProbe.Probe([IosPath, TvOsPath, later], Token, path =>
+        {
+            visited.Add(path);
+            return files(path);
+        });
 
+        Assert.Equal([IosPath, TvOsPath], visited);
         Assert.Equal(TvOsPath, outcome.AcceptedPath);
         Assert.Contains("LiveThisRun", outcome.Content);
-    }
-
-    /// <summary>
-    /// A stale candidate is still reported even when a later one is accepted — the operator has a
-    /// leftover container and the log has to say so, or the next false-green investigation starts blind.
-    /// </summary>
-    [Fact]
-    public void ARejectedCandidateIsStillReportedWhenALaterOneIsAccepted()
-    {
-        var outcome = SandboxResultProbe.Probe(Candidates, Token, Sandbox(new()
-        {
-            [IosPath] = Jsonl(StaleToken, "StaleFromAnEarlierRun"),
-            [TvOsPath] = Jsonl(Token, "LiveThisRun"),
-        }));
-
         var stale = Assert.Single(outcome.Rejected);
         Assert.Equal(IosPath, stale.Path);
         Assert.Equal(StaleToken, stale.ActualToken);
@@ -132,33 +126,19 @@ public class SandboxResultProbeTests
     // ===================================================================
 
     [Fact]
-    public void TheFirstMatchingCandidateWins()
+    public void TheFirstMatchingCandidateWinsAndStopsProbing()
     {
-        var outcome = SandboxResultProbe.Probe(Candidates, Token, Sandbox(new()
-        {
-            [IosPath] = Jsonl(Token, "FirstShape"),
-            [TvOsPath] = Jsonl(Token, "SecondShape"),
-        }));
-
-        Assert.Equal(IosPath, outcome.AcceptedPath);
-        Assert.Contains("FirstShape", outcome.Content);
-        Assert.Empty(outcome.Rejected);
-    }
-
-    [Fact]
-    public void ProbingStopsAtTheAcceptedCandidate()
-    {
-        // Reading a candidate costs a container access (a device leg pays a devicectl copy for it),
-        // so a hit must not go on to touch the remaining paths.
         var read = new List<string>();
-
-        SandboxResultProbe.Probe(Candidates, Token, path =>
+        var outcome = SandboxResultProbe.Probe(Candidates, Token, path =>
         {
             read.Add(path);
             return path == IosPath ? Jsonl(Token, "FirstShape") : Jsonl(Token, "SecondShape");
         });
 
         Assert.Equal([IosPath], read);
+        Assert.Equal(IosPath, outcome.AcceptedPath);
+        Assert.Contains("FirstShape", outcome.Content);
+        Assert.Empty(outcome.Rejected);
     }
 
     // ===================================================================

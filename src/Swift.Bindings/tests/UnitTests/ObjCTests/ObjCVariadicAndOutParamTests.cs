@@ -180,117 +180,32 @@ public class ObjCVariadicAndOutParamTests
     // Fix #3: Value type pointer → out param (ObjCTypeMapper)
     // ─────────────────────────────────────────────
 
-    [Fact]
-    public void IsValueTypePointerParameter_BoolPointer_ReturnsTrue()
+    [Theory]
+    [InlineData("BOOL", 1, true, null)]
+    [InlineData("CGPoint", 1, true, null)]
+    [InlineData("CGRect", 1, true, null)]
+    [InlineData("int", 1, true, null)]
+    [InlineData("NSInteger", 1, true, null)]
+    [InlineData("CGFloat", 1, true, null)]
+    [InlineData("CLLocationCoordinate2D", 1, true, null)]
+    [InlineData("NSRange", 1, true, null)]
+    [InlineData("NSObject", 1, false, null)]
+    [InlineData("NSString", 1, false, null)]
+    [InlineData("void", 1, false, null)]
+    [InlineData("NSError", 2, false, null)]
+    [InlineData("BOOL", 0, false, null)]
+    [InlineData("id", 1, false, "NSCoding")]
+    public void IsValueTypePointerParameter_RespectsTypeAndIndirection(
+        string name, int depth, bool expected, string? protocol)
     {
-        var typeRef = new ObjCTypeRef { Name = "BOOL", IsPointer = true };
-        Assert.True(ObjCTypeMapper.IsValueTypePointerParameter(typeRef));
-    }
-
-    [Fact]
-    public void IsValueTypePointerParameter_CGPointPointer_ReturnsTrue()
-    {
-        var typeRef = new ObjCTypeRef { Name = "CGPoint", IsPointer = true };
-        Assert.True(ObjCTypeMapper.IsValueTypePointerParameter(typeRef));
-    }
-
-    [Fact]
-    public void IsValueTypePointerParameter_CGRectPointer_ReturnsTrue()
-    {
-        var typeRef = new ObjCTypeRef { Name = "CGRect", IsPointer = true };
-        Assert.True(ObjCTypeMapper.IsValueTypePointerParameter(typeRef));
-    }
-
-    [Fact]
-    public void IsValueTypePointerParameter_IntPointer_ReturnsTrue()
-    {
-        var typeRef = new ObjCTypeRef { Name = "int", IsPointer = true };
-        Assert.True(ObjCTypeMapper.IsValueTypePointerParameter(typeRef));
-    }
-
-    [Fact]
-    public void IsValueTypePointerParameter_NSIntegerPointer_ReturnsTrue()
-    {
-        var typeRef = new ObjCTypeRef { Name = "NSInteger", IsPointer = true };
-        Assert.True(ObjCTypeMapper.IsValueTypePointerParameter(typeRef));
-    }
-
-    [Fact]
-    public void IsValueTypePointerParameter_CGFloatPointer_ReturnsTrue()
-    {
-        var typeRef = new ObjCTypeRef { Name = "CGFloat", IsPointer = true };
-        Assert.True(ObjCTypeMapper.IsValueTypePointerParameter(typeRef));
-    }
-
-    [Fact]
-    public void IsValueTypePointerParameter_NSObjectPointer_ReturnsFalse()
-    {
-        // NSObject * is an ObjC object reference, not a value type pointer
-        var typeRef = new ObjCTypeRef { Name = "NSObject", IsPointer = true };
-        Assert.False(ObjCTypeMapper.IsValueTypePointerParameter(typeRef));
-    }
-
-    [Fact]
-    public void IsValueTypePointerParameter_NSStringPointer_ReturnsFalse()
-    {
-        var typeRef = new ObjCTypeRef { Name = "NSString", IsPointer = true };
-        Assert.False(ObjCTypeMapper.IsValueTypePointerParameter(typeRef));
-    }
-
-    [Fact]
-    public void IsValueTypePointerParameter_VoidPointer_ReturnsFalse()
-    {
-        // void * → IntPtr, not an out param
-        var typeRef = new ObjCTypeRef { Name = "void", IsPointer = true };
-        Assert.False(ObjCTypeMapper.IsValueTypePointerParameter(typeRef));
-    }
-
-    [Fact]
-    public void IsValueTypePointerParameter_DoublePointer_ReturnsFalse()
-    {
-        // NSError ** has PointeeType set, should not be treated as value-type out
         var typeRef = new ObjCTypeRef
         {
-            Name = "NSError",
-            IsPointer = true,
-            PointeeType = new ObjCTypeRef { Name = "NSError", IsPointer = true }
+            Name = name,
+            IsPointer = depth > 0,
+            PointeeType = depth == 2 ? new ObjCTypeRef { Name = name, IsPointer = true } : null,
+            ProtocolQualifications = protocol is null ? [] : [protocol],
         };
-        Assert.False(ObjCTypeMapper.IsValueTypePointerParameter(typeRef));
-    }
-
-    [Fact]
-    public void IsValueTypePointerParameter_NonPointer_ReturnsFalse()
-    {
-        // Non-pointer BOOL is not an out param
-        var typeRef = new ObjCTypeRef { Name = "BOOL" };
-        Assert.False(ObjCTypeMapper.IsValueTypePointerParameter(typeRef));
-    }
-
-    [Fact]
-    public void IsValueTypePointerParameter_IdProtocol_ReturnsFalse()
-    {
-        // id<Proto> * is a protocol-qualified object ref, not a value-type out param
-        var typeRef = new ObjCTypeRef
-        {
-            Name = "id",
-            IsPointer = true,
-            ProtocolQualifications = ["NSCoding"]
-        };
-        Assert.False(ObjCTypeMapper.IsValueTypePointerParameter(typeRef));
-    }
-
-    [Fact]
-    public void IsValueTypePointerParameter_CLLocationCoordinate2DPointer_ReturnsTrue()
-    {
-        var typeRef = new ObjCTypeRef { Name = "CLLocationCoordinate2D", IsPointer = true };
-        Assert.True(ObjCTypeMapper.IsValueTypePointerParameter(typeRef));
-    }
-
-    [Fact]
-    public void IsValueTypePointerParameter_NSRangePointer_ReturnsTrue()
-    {
-        var typeRef = new ObjCTypeRef { Name = "NSRange", IsPointer = true };
-        Assert.True(ObjCTypeMapper.IsValueTypePointerParameter(typeRef));
+        Assert.Equal(expected, ObjCTypeMapper.IsValueTypePointerParameter(typeRef));
     }
 
     // ─────────────────────────────────────────────
@@ -501,25 +416,14 @@ public class ObjCVariadicAndOutParamTests
     // Edge cases
     // ─────────────────────────────────────────────
 
-    [Fact]
-    public void MapValueTypePointerParameterType_Bool_ReturnsBool()
+    [Theory]
+    [InlineData("BOOL", "bool")]
+    [InlineData("CGFloat", "nfloat")]
+    [InlineData("CGPoint", "CGPoint")]
+    public void MapValueTypePointerParameterType_PreservesThePointeeType(string name, string expected)
     {
-        var typeRef = new ObjCTypeRef { Name = "BOOL", IsPointer = true };
-        Assert.Equal("bool", ObjCTypeMapper.MapValueTypePointerParameterType(typeRef));
-    }
-
-    [Fact]
-    public void MapValueTypePointerParameterType_CGFloat_ReturnsNfloat()
-    {
-        var typeRef = new ObjCTypeRef { Name = "CGFloat", IsPointer = true };
-        Assert.Equal("nfloat", ObjCTypeMapper.MapValueTypePointerParameterType(typeRef));
-    }
-
-    [Fact]
-    public void MapValueTypePointerParameterType_CGPoint_ReturnsCGPoint()
-    {
-        var typeRef = new ObjCTypeRef { Name = "CGPoint", IsPointer = true };
-        Assert.Equal("CGPoint", ObjCTypeMapper.MapValueTypePointerParameterType(typeRef));
+        var typeRef = new ObjCTypeRef { Name = name, IsPointer = true };
+        Assert.Equal(expected, ObjCTypeMapper.MapValueTypePointerParameterType(typeRef));
     }
 
     [Fact]

@@ -1,9 +1,7 @@
 // Copyright (c) 2026 Justin Wojciechowski.
 // Licensed under the MIT License.
 
-using System;
 using System.Collections.Immutable;
-using System.IO;
 using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -41,170 +39,95 @@ namespace RuntimeTestsApp.Infrastructure { public abstract class TestBase { prot
     {
         var tree = CSharpSyntaxTree.ParseText(Preamble + fixture);
 
-        // Reference the running runtime's managed assemblies by path (no Assembly.Location ->
-        // no IL3000 under this project's IsAotCompatible analyzer). A fully-resolved compilation
-        // lets the generator's SemanticModel.GetDeclaredSymbol/BaseType walk behave exactly as it
-        // does in the real build.
-        var tpa = (string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? "";
-        var references = tpa
-            .Split(Path.PathSeparator)
-            .Where(p => !string.IsNullOrEmpty(p) && p.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) && File.Exists(p))
-            .Select(p => (MetadataReference)MetadataReference.CreateFromFile(p))
-            .ToList();
-
         var compilation = CSharpCompilation.Create(
             "TestDiscoveryFixture",
             new[] { tree },
-            references,
+            TestPlatformReferences.Host,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 
         var driver = CSharpGeneratorDriver.Create(new TestDiscoveryGenerator().AsSourceGenerator());
         return driver.RunGenerators(compilation).GetRunResult().Diagnostics;
     }
 
-    private static int CountById(ImmutableArray<Diagnostic> diags, string id)
-        => diags.Count(d => d.Id == id);
-
-    private static Diagnostic SingleById(ImmutableArray<Diagnostic> diags, string id)
-        => Assert.Single(diags.Where(d => d.Id == id));
-
-    // ===================================================================
-    //  SBTD001 — async void
-    // ===================================================================
-
     [Fact]
-    public void AsyncVoidTestMethod_ReportsSBTD001()
+    public void UndiscoverableTests_ReportExactDiagnostics()
     {
-        var diags = RunGenerator(@"
-public class FeatureTests : TestBase {
-    public FeatureTests(object r) : base(r) {}
-    public async void TestThing() { await Task.Yield(); }
-}");
-        var d = SingleById(diags, "SBTD001");
-        Assert.Equal(DiagnosticSeverity.Error, d.Severity);
-        Assert.Contains("FeatureTests.TestThing", d.GetMessage());
-        // async void is SBTD001's job ONLY — it passes the discovery filter, so it is not SBTD002.
-        Assert.Equal(0, CountById(diags, "SBTD002"));
-    }
+        var diagnostics = RunGenerator("""
+            public class FeatureTests : TestBase
+            {
+                public FeatureTests(object results) : base(results) {}
+                public async void TestDetached() { await Task.Yield(); }
+                void TestHidden() {}
+                public static void TestStatic() {}
+                public void TestWithArgument(int value) {}
+            }
 
-    // ===================================================================
-    //  SBTD002 — near-miss method on a TestBase class
-    // ===================================================================
+            public class OrphanTests
+            {
+                public void TestRuns() {}
+            }
+            """);
 
-    [Fact]
-    public void NonPublicTestMethodOnTestBase_ReportsSBTD002_NonPublic()
-    {
-        var diags = RunGenerator(@"
-public class FeatureTests : TestBase {
-    public FeatureTests(object r) : base(r) {}
-    void TestHidden() {}
-}");
-        var d = SingleById(diags, "SBTD002");
-        Assert.Equal(DiagnosticSeverity.Error, d.Severity);
-        Assert.Contains("FeatureTests.TestHidden", d.GetMessage());
-        Assert.Contains("non-public", d.GetMessage());
+        AssertDiagnostics(diagnostics,
+            ("SBTD001", "FeatureTests.TestDetached", "async void"),
+            ("SBTD002", "FeatureTests.TestHidden", "non-public"),
+            ("SBTD002", "FeatureTests.TestStatic", "static"),
+            ("SBTD002", "FeatureTests.TestWithArgument", "parameterized"),
+            ("SBTD003", "OrphanTests", "does not derive"));
     }
 
     [Fact]
-    public void StaticTestMethodOnTestBase_ReportsSBTD002_Static()
+    public void DiscoverableTestsAndExcludedHelpers_ReportNoDiagnostics()
     {
-        var diags = RunGenerator(@"
-public class FeatureTests : TestBase {
-    public FeatureTests(object r) : base(r) {}
-    public static void TestStaticOne() {}
-}");
-        var d = SingleById(diags, "SBTD002");
-        Assert.Contains("FeatureTests.TestStaticOne", d.GetMessage());
-        Assert.Contains("static", d.GetMessage());
+        Assert.Empty(RunGenerator("""
+            public class FeatureTests : TestBase
+            {
+                public FeatureTests(object results) : base(results) {}
+                public void TestRuns() {}
+            }
+
+            public class OrphanTests
+            {
+                void TestHidden() {}
+            }
+
+            public class PlainHelper
+            {
+                public void TestRuns() {}
+            }
+            """));
     }
-
-    [Fact]
-    public void ParameterizedTestMethodOnTestBase_ReportsSBTD002_Parameterized()
-    {
-        var diags = RunGenerator(@"
-public class FeatureTests : TestBase {
-    public FeatureTests(object r) : base(r) {}
-    public void TestWithArg(int x) {}
-}");
-        var d = SingleById(diags, "SBTD002");
-        Assert.Contains("FeatureTests.TestWithArg", d.GetMessage());
-        Assert.Contains("parameterized", d.GetMessage());
-    }
-
-    [Fact]
-    public void FullyDiscoverableTestMethod_ReportsNoNearMiss()
-    {
-        var diags = RunGenerator(@"
-public class FeatureTests : TestBase {
-    public FeatureTests(object r) : base(r) {}
-    public void TestRuns() {}
-}");
-        Assert.Equal(0, CountById(diags, "SBTD002"));
-        Assert.Equal(0, CountById(diags, "SBTD003"));
-        Assert.Equal(0, CountById(diags, "SBTD001"));
-    }
-
-    // ===================================================================
-    //  SBTD003 — *Tests class missing : TestBase
-    // ===================================================================
-
-    [Fact]
-    public void TestsNamedClassWithoutTestBase_ReportsSBTD003()
-    {
-        var diags = RunGenerator(@"
-public class OrphanTests {
-    public void TestRuns() {}
-}");
-        var d = SingleById(diags, "SBTD003");
-        Assert.Equal(DiagnosticSeverity.Error, d.Severity);
-        Assert.Contains("OrphanTests", d.GetMessage());
-        // It never reaches the TestBase-only SBTD002 path.
-        Assert.Equal(0, CountById(diags, "SBTD002"));
-    }
-
-    [Fact]
-    public void TestsNamedClassWithoutTestBase_ButNoDiscoverableMethod_ReportsNothing()
-    {
-        // Only a non-discoverable Test* shape — the class deriving TestBase would not have run this
-        // method anyway, so flagging the missing base would be a false positive.
-        var diags = RunGenerator(@"
-public class OrphanTests {
-    void TestHidden() {}
-}");
-        Assert.Equal(0, CountById(diags, "SBTD003"));
-    }
-
-    [Fact]
-    public void NonTestsNamedClassWithoutTestBase_IsNotACandidate()
-    {
-        // A plain helper class with a Test*-shaped method but neither a base list nor a *Tests name
-        // is outside discovery entirely — no diagnostic.
-        var diags = RunGenerator(@"
-public class PlainHelper {
-    public void TestRuns() {}
-}");
-        Assert.Equal(0, CountById(diags, "SBTD002"));
-        Assert.Equal(0, CountById(diags, "SBTD003"));
-    }
-
-    // ===================================================================
-    //  Dedup — a partial class must report each near-miss once
-    // ===================================================================
 
     [Fact]
     public void PartialClassNearMiss_ReportedExactlyOnce()
     {
-        // Both partial declarations are diagnostic candidates (one has the base list, the other is
-        // *Tests-named), and both resolve to the same symbol, so GetNearMissDiagnostics yields the
-        // SBTD002 twice. The RegisterSourceOutput dedup must collapse it to a single report.
-        var diags = RunGenerator(@"
-public partial class SplitTests : TestBase {
-    public SplitTests(object r) : base(r) {}
-    void TestHidden() {}
-}
-public partial class SplitTests {
-}");
-        Assert.Equal(1, CountById(diags, "SBTD002"));
-        Assert.Contains("SplitTests.TestHidden", SingleById(diags, "SBTD002").GetMessage());
+        var diagnostics = RunGenerator("""
+            public partial class SplitTests : TestBase
+            {
+                public SplitTests(object results) : base(results) {}
+                void TestHidden() {}
+            }
+
+            public partial class SplitTests {}
+            """);
+
+        AssertDiagnostics(diagnostics, ("SBTD002", "SplitTests.TestHidden", "non-public"));
+    }
+
+    private static void AssertDiagnostics(ImmutableArray<Diagnostic> diagnostics,
+        params (string Id, string Subject, string Reason)[] expected)
+    {
+        foreach (var (id, subject, reason) in expected)
+        {
+            var matches = diagnostics.Where(d => d.GetMessage().Contains($"'{subject}'")).ToArray();
+            Assert.True(matches.Length == 1,
+                $"{subject}: expected one diagnostic, got {matches.Length}. All diagnostics: {string.Join("\n", diagnostics)}");
+            var diagnostic = matches[0];
+            Assert.True(diagnostic.Id == id && diagnostic.Severity == DiagnosticSeverity.Error &&
+                        diagnostic.Location == Location.None && diagnostic.GetMessage().Contains(reason),
+                $"{subject}: expected locationless error {id} ({reason}), got {diagnostic}");
+        }
+
+        Assert.Equal(expected.Select(item => item.Id).Order(), diagnostics.Select(d => d.Id).Order());
     }
 }

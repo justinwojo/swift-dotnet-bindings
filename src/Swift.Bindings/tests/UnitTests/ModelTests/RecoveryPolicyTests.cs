@@ -63,31 +63,21 @@ public class RecoveryPolicyTests
     }
 
     [Fact]
-    public void SafeToDrop_RefusesAContributorWhileItsParentIsRetained()
+    public void SafeToDrop_AContributorRequiresItsParentsLayoutToBeWithdrawn()
     {
         var (graph, module, type, a, b) = Fixture(leafAContributesLayout: true);
 
-        var verdict = RecoveryPolicy.SafeToDrop(graph, a, Retained(module, type, b));
-        Assert.False(verdict.IsSafe);
-        Assert.Equal(RecoveryObstruction.ParentLayoutRetained, verdict.Obstruction);
-        Assert.Equal(type, verdict.Blocker);
-    }
+        var blocked = RecoveryPolicy.SafeToDrop(graph, a, Retained(module, type, b));
+        Assert.False(blocked.IsSafe);
+        Assert.Equal(RecoveryObstruction.ParentLayoutRetained, blocked.Obstruction);
+        Assert.Equal(type, blocked.Blocker);
 
-    /// <summary>
-    /// The same contributor is safe once its parent is going too: the layout it contributed to is no
-    /// longer exposed, so nothing is left describing a shape that moved.
-    /// </summary>
-    [Fact]
-    public void SafeToDrop_AllowsAContributorWhenItsParentIsAlsoWithdrawn()
-    {
-        var (graph, module, _, a, _) = Fixture(leafAContributesLayout: true);
-
-        var verdict = RecoveryPolicy.SafeToDrop(graph, a, Retained(module));
-        Assert.True(verdict.IsSafe);
+        var allowed = RecoveryPolicy.SafeToDrop(graph, a, Retained(module));
+        Assert.True(allowed.IsSafe);
     }
 
     [Fact]
-    public void SafeToDrop_RefusesAUnitARetainedUnitRequires()
+    public void SharedHelper_IsBlockedByRetainedDependentsAndEscalatesThroughThatEdge()
     {
         var builder = new RecoveryGraphBuilder();
         var module = builder.DeclareModule(Module());
@@ -97,24 +87,15 @@ public class RecoveryPolicyTests
         builder.AddRequires(leaf, helper);
         var graph = builder.Build();
 
-        var verdict = RecoveryPolicy.SafeToDrop(graph, helper, Retained(module, type, leaf));
-        Assert.False(verdict.IsSafe);
-        Assert.Equal(RecoveryObstruction.RetainedDependent, verdict.Obstruction);
-        Assert.Equal(leaf, verdict.Blocker);
-    }
-
-    [Fact]
-    public void SafeToDrop_AllowsAUnitWhoseOnlyDependentIsAlsoWithdrawn()
-    {
-        var builder = new RecoveryGraphBuilder();
-        var module = builder.DeclareModule(Module());
-        var type = builder.DeclareUnit(Type("T"), RecoveryScope.TypeSurface, module);
-        var helper = builder.DeclareSharedHelper(Module(), "utf8", module);
-        var leaf = builder.DeclareUnit(Method("a"), RecoveryScope.LeafApi, type);
-        builder.AddRequires(leaf, helper);
-        var graph = builder.Build();
-
+        var blocked = RecoveryPolicy.SafeToDrop(graph, helper, Retained(module, type, leaf));
+        Assert.False(blocked.IsSafe);
+        Assert.Equal(RecoveryObstruction.RetainedDependent, blocked.Obstruction);
+        Assert.Equal(leaf, blocked.Blocker);
         Assert.True(RecoveryPolicy.SafeToDrop(graph, helper, Retained(module, type)).IsSafe);
+
+        var escalation = RecoveryPolicy.Escalate(graph, [helper]);
+        Assert.Equal(EscalationOutcome.Closed, escalation.Outcome);
+        Assert.True(escalation.Withdrawn.SetEquals([helper, leaf]));
     }
 
     // ── Escalate ──────────────────────────────────────────────────────────────────────────────
@@ -155,28 +136,6 @@ public class RecoveryPolicyTests
         Assert.Contains(type, result.Withdrawn);
         Assert.DoesNotContain(module, result.Withdrawn);
         Assert.True(result.Rounds >= 1);
-    }
-
-    /// <summary>
-    /// The obligation half is discharged structurally: the closure is dependent-closed, so a dependent
-    /// of a withdrawn unit is pulled in rather than left promising a capability that has gone.
-    /// </summary>
-    [Fact]
-    public void Escalate_PullsInDependentsOfTheSeed()
-    {
-        var builder = new RecoveryGraphBuilder();
-        var module = builder.DeclareModule(Module());
-        var type = builder.DeclareUnit(Type("T"), RecoveryScope.TypeSurface, module);
-        var helper = builder.DeclareSharedHelper(Module(), "utf8", module);
-        var leaf = builder.DeclareUnit(Method("a"), RecoveryScope.LeafApi, type);
-        builder.AddRequires(leaf, helper);
-        var graph = builder.Build();
-
-        var result = RecoveryPolicy.Escalate(graph, new[] { helper });
-
-        Assert.Equal(EscalationOutcome.Closed, result.Outcome);
-        Assert.Contains(leaf, result.Withdrawn);
-        Assert.DoesNotContain(type, result.Withdrawn);
     }
 
     /// <summary>

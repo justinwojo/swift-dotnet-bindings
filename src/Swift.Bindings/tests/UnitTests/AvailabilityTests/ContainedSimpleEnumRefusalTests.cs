@@ -138,42 +138,52 @@ public class ContainedSimpleEnumRefusalTests
     /// the sequence yields an available case first and a floored one on every later read, so a
     /// second read by the container would hand Swift the floored case unrefused.
     /// </summary>
-    [Theory]
-    [InlineData("Values", "IDictionary<string, IEnumerable<Mode>>", "new Dictionary<string, IEnumerable<Mode>> { [\"a\"] = Shifting() }",
-        "Enumerable.SelectMany(groups.Values, g => g)")]
-    [InlineData("Keys", "IDictionary<IEnumerable<Mode>, int>", "new Dictionary<IEnumerable<Mode>, int> { [Shifting()] = 1 }",
-        "Enumerable.SelectMany(groups.Keys, g => g)")]
-    [InlineData("Set", "IReadOnlySet<IEnumerable<Mode>>", "new HashSet<IEnumerable<Mode>> { Shifting() }",
-        "Enumerable.SelectMany(groups, g => g)")]
-    [InlineData("Nested", "IEnumerable<IDictionary<string, IEnumerable<Mode>>>", "new[] { (IDictionary<string, IEnumerable<Mode>>)new Dictionary<string, IEnumerable<Mode>> { [\"a\"] = Shifting() } }",
-        "Enumerable.SelectMany(groups, d => Enumerable.SelectMany(d.Values, g => g))")]
-    [InlineData("InOut", "IEnumerable<Mode>", "Shifting()", "groups")]
-    public void LazySequenceInsideAContainer_IsReadOnce_SoTheWalkSeesWhatTheContainerReads(
-        string shape, string csharpType, string argument, string containerRead)
+    [Fact]
+    public void LazySequenceInsideAContainer_IsReadOnce_SoTheWalkSeesWhatTheContainerReads()
     {
-        var spec = shape switch
+        var array = Generic("Swift.Array", Mode);
+        var dictionary = Generic("Swift.Dictionary", SwiftString, array);
+        var shapes = new (string Name, TypeSpec Spec, string Surface, string Argument, string Read, bool InOut)[]
         {
-            "Values" => Generic("Swift.Dictionary", SwiftString, Generic("Swift.Array", Mode)),
-            "Keys" => Generic("Swift.Dictionary", Generic("Swift.Array", Mode), Int32),
-            "Set" => Generic("Swift.Set", Generic("Swift.Array", Mode)),
-            "Nested" => Generic("Swift.Array", Generic("Swift.Dictionary", SwiftString, Generic("Swift.Array", Mode))),
-            _ => (TypeSpec)Generic("Swift.Array", Mode),
+            ("Values", dictionary, "IDictionary<string, IEnumerable<Mode>>",
+                """new Dictionary<string, IEnumerable<Mode>> { ["a"] = Shifting() }""",
+                "Enumerable.SelectMany(groups.Values, g => g)", false),
+            ("Keys", Generic("Swift.Dictionary", array, Int32), "IDictionary<IEnumerable<Mode>, int>",
+                "new Dictionary<IEnumerable<Mode>, int> { [Shifting()] = 1 }",
+                "Enumerable.SelectMany(groups.Keys, g => g)", false),
+            ("Set", Generic("Swift.Set", array), "IReadOnlySet<IEnumerable<Mode>>",
+                "new HashSet<IEnumerable<Mode>> { Shifting() }",
+                "Enumerable.SelectMany(groups, g => g)", false),
+            ("Nested", Generic("Swift.Array", dictionary), "IEnumerable<IDictionary<string, IEnumerable<Mode>>>",
+                """new[] { (IDictionary<string, IEnumerable<Mode>>)new Dictionary<string, IEnumerable<Mode>> { ["a"] = Shifting() } }""",
+                "Enumerable.SelectMany(groups, d => Enumerable.SelectMany(d.Values, g => g))", false),
+            ("InOut", array, "IEnumerable<Mode>", "Shifting()", "groups", true),
         };
-        var isInOut = shape == "InOut";
-        Assert.True(Emit(spec, "groups", out var walk));
-        var byRef = isInOut ? "ref " : "";
-        var probe = Compile($$"""
-            public static int Enumerations;
-            // Standard on the first enumeration, Future on every later one.
-            private static IEnumerable<Mode> Shifting() { yield return Enumerations++ == 0 ? Mode.Standard : Mode.Future; }
-            private static int Read({{byRef}}{{csharpType}} groups) {
-                {{walk}}
-                return Enumerable.Count({{containerRead}}, m => m == Mode.Future) * 10 + Enumerations;
-            }
-            public static int Run() { {{csharpType}} groups = {{argument}}; return Read({{byRef}}groups); }
-            """);
+        var probes = new StringBuilder();
+        foreach (var shape in shapes)
+        {
+            Assert.True(Emit(shape.Spec, "groups", out var walk), shape.Name);
+            var byRef = shape.InOut ? "ref " : "";
+            probes.AppendLine($$"""
+                public static class {{shape.Name}} {
+                    private static int Enumerations;
+                    private static IEnumerable<Mode> Shifting() { yield return Enumerations++ == 0 ? Mode.Standard : Mode.Future; }
+                    private static int Read({{byRef}}{{shape.Surface}} groups) {
+                        {{walk}}
+                        return Enumerable.Count({{shape.Read}}, m => m == Mode.Future) * 10 + Enumerations;
+                    }
+                    public static int Run() { {{shape.Surface}} groups = {{shape.Argument}}; return Read({{byRef}}groups); }
+                }
+                """);
+        }
 
-        Assert.Equal(1, probe.GetMethod("Run")!.Invoke(null, null));
+        var assemblyProbe = Compile(probes.ToString());
+        foreach (var shape in shapes)
+        {
+            var probe = assemblyProbe.GetNestedType(shape.Name)!;
+            var result = probe.GetMethod("Run")!.Invoke(null, null);
+            Assert.True(result is 1, $"{shape.Name}: expected one enumeration and no floored values, got {result}");
+        }
     }
 
     /// <summary>
@@ -316,30 +326,46 @@ public class ContainedSimpleEnumRefusalTests
     /// index parameter named like one of the walk's locals (<c>valueFloorRoot</c>) moves the walk's
     /// locals aside instead of redeclaring the parameter (CS0136).
     /// </summary>
-    [Theory]
-    [InlineData("valueFloorRoot")]
-    [InlineData("@valueFloorRoot")]
-    [InlineData("key")]
-    public void SubscriptSetterWalkLocals_DoNotCollideWithAnIndexParameter(string indexName)
+    [Fact]
+    public void SubscriptSetterWalkLocals_DoNotCollideWithAnIndexParameter()
     {
-        var baseName = SubscriptHandler.SetterValueLocalBaseName(new[] { indexName });
-        var refusal = SimpleEnumCaseFloors.ContainedValueRefusalLine(Generic("Swift.Array", Mode), "value", baseName, Database());
-        Assert.NotNull(refusal);
-        var probe = Compile($$"""
-            public sealed class Host {
-                public int Stored;
-                public IEnumerable<Mode> this[int {{indexName}}] {
-                    get => Array.Empty<Mode>();
-                    set { {{refusal}} Stored = {{indexName}} + Enumerable.Count(value); }
+        (string Probe, string Index)[] cases =
+        [
+            ("ConflictingIndex", "valueFloorRoot"),
+            ("EscapedConflictingIndex", "@valueFloorRoot"),
+            ("OrdinaryIndex", "key"),
+        ];
+        var probes = new StringBuilder();
+        foreach (var (name, indexName) in cases)
+        {
+            var baseName = SubscriptHandler.SetterValueLocalBaseName(new[] { indexName });
+            var refusal = SimpleEnumCaseFloors.ContainedValueRefusalLine(Generic("Swift.Array", Mode), "value", baseName, Database());
+            Assert.True(refusal is not null, $"{name}: the setter must guard its value");
+            probes.AppendLine($$"""
+                public static class {{name}} {
+                    private sealed class Host {
+                        public int Stored;
+                        public IEnumerable<Mode> this[int {{indexName}}] {
+                            get => Array.Empty<Mode>();
+                            set { {{refusal}} Stored = {{indexName}} + Enumerable.Count(value); }
+                        }
+                    }
+                    public static int Call() { var host = new Host(); host[40] = new[] { Mode.Standard, Mode.Standard }; return host.Stored; }
+                    public static void Refused() { var host = new Host(); host[1] = new[] { Mode.Future }; }
                 }
-            }
-            public static int Call() { var host = new Host(); host[40] = new[] { Mode.Standard, Mode.Standard }; return host.Stored; }
-            public static void Refused() { var host = new Host(); host[1] = new[] { Mode.Future }; }
-            """);
+                """);
+        }
 
-        Assert.Equal(42, probe.GetMethod("Call")!.Invoke(null, null));
-        var refused = Assert.Throws<TargetInvocationException>(() => probe.GetMethod("Refused")!.Invoke(null, null));
-        Assert.IsType<PlatformNotSupportedException>(refused.InnerException);
+        var assemblyProbe = Compile(probes.ToString());
+        foreach (var (name, _) in cases)
+        {
+            var probe = assemblyProbe.GetNestedType(name)!;
+            var result = probe.GetMethod("Call")!.Invoke(null, null);
+            Assert.True(result is 42, $"{name}: expected index plus element count 42, got {result}");
+            var error = Record.Exception(() => probe.GetMethod("Refused")!.Invoke(null, null));
+            Assert.True(error is TargetInvocationException { InnerException: PlatformNotSupportedException },
+                $"{name}: expected the setter to refuse the unavailable case, got {error}");
+        }
     }
 
     // --- helpers ---
@@ -396,11 +422,8 @@ public class ContainedSimpleEnumRefusalTests
             {{members}}
             }
             """;
-        var tpa = (string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!;
-        var references = tpa.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
-            .Select(p => MetadataReference.CreateFromFile(p));
         var compilation = CSharpCompilation.Create("ContainedRefusal" + Guid.NewGuid().ToString("N"),
-            new[] { CSharpSyntaxTree.ParseText(source) }, references,
+            new[] { CSharpSyntaxTree.ParseText(source) }, TestPlatformReferences.Host,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
         using var stream = new MemoryStream();
         var emitted = compilation.Emit(stream);

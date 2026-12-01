@@ -280,12 +280,14 @@ public class SwiftCallFactsTests
         Assert.True(facts.Parameters[1].Type.ObjCClasses.IsDefaultOrEmpty);
     }
 
-    // ---- self ----    // ---- self ----
+    // ---- Self conventions ----
 
     [Fact]
-    public void ValueSelf_TakesItsMutationFromTheDeclaration()
+    public void SelfConventions_DistinguishValueReferenceMetatypeAndFreeTargets()
     {
-        var (_, table, _) = Parse(PointDecl());
+        const string pingSymbol = "$s10TestModule4pingyyF";
+        var (module, table, _) = Parse(PointDecl(), BoxDecl(),
+            Func("ping", "ping()", pingSymbol, new[] { Void }));
 
         Assert.Equal(SwiftSelfMutation.Mutating, Facts(table, Point + "5scale2byys5Int32V_tF").Self.Mutation);
         Assert.Equal(SwiftSelfMutation.Nonmutating, Facts(table, Point + "6lengths5Int32VyF").Self.Mutation);
@@ -297,12 +299,6 @@ public class SwiftCallFactsTests
         Assert.Equal(SwiftTypeCategory.Struct, length.Self.Type!.Category);
         Assert.True(length.Self.Type.IsFrozen);
         Assert.Equal(SwiftSelfAbstraction.Concrete, length.Self.Abstraction);
-    }
-
-    [Fact]
-    public void Setter_MutatesValueSelf_UnlessDeclaredNonmutating()
-    {
-        var (_, table, _) = Parse(PointDecl());
 
         var setter = Facts(table, Point + "1xs5Int32Vvs");
         Assert.Equal(SwiftCallTargetKind.Accessor, setter.Target.Kind);
@@ -316,23 +312,12 @@ public class SwiftCallFactsTests
         Assert.Equal(SwiftAccessorKind.Get, getter.Target.Accessor);
         Assert.Equal(SwiftSelfMutation.Nonmutating, getter.Self.Mutation);
         Assert.Equal("x", getter.Target.MemberName);
-    }
 
-    [Fact]
-    public void NonmutatingSetter_IsParsedFromTheAccessorAttribute()
-    {
-        var (module, _, _) = Parse(PointDecl());
-        var point = Assert.Single(module.Types);
+        var point = Assert.Single(module.Types, type => type.Name == "Point");
         var setters = point.Properties.ToDictionary(p => p.Name, p => p.Accessors.OfType<SetAccessorDecl>().Single().Method);
 
         Assert.True(setters["mirror"].IsNonmutating);
         Assert.False(setters["x"].IsNonmutating);
-    }
-
-    [Fact]
-    public void StaticsAndInitializers_TakeTheRightMetatype()
-    {
-        var (_, table, _) = Parse(PointDecl(), BoxDecl());
 
         // A struct's static member and initializer take a thin metatype, which occupies no register.
         Assert.Equal(SwiftCallSelfKind.ThinMetatype, Facts(table, Point + "6originACyFZ").Self.Kind);
@@ -350,14 +335,8 @@ public class SwiftCallFactsTests
         Assert.Equal(SwiftCallSelfKind.Reference, open.Self.Kind);
         Assert.Equal(SwiftCallTargetKind.Method, open.Target.Kind);
         Assert.Equal("TestModule.Box", open.Target.DeclaringType);
-    }
 
-    [Fact]
-    public void FreeFunction_HasNoSelf()
-    {
-        var (_, table, _) = Parse(Func("ping", "ping()", "$s10TestModule4pingyyF", new[] { Void }));
-
-        var ping = Facts(table, "$s10TestModule4pingyyF");
+        var ping = Facts(table, pingSymbol);
         Assert.Equal(SwiftCallTargetKind.FreeFunction, ping.Target.Kind);
         Assert.Equal(SwiftCallSelfKind.None, ping.Self.Kind);
         Assert.True(ping.Result.IsVoid);
@@ -1293,88 +1272,62 @@ public class SwiftCallFactsTests
         Assert.Contains(Facts(table, host + "4kindAC4TypeOyF").Unknowns, u => u.Contains("names both a metatype and a nested type", StringComparison.Ordinal));
     }
 
-    [Fact]
-    public void ClassMemberReturningSelf_ReturnsOneReference()
-    {
-        // A class's dynamic Self is the class or a subclass: one reference, not an address.
-        const string copy = Box + "4copyACXDyF";
-        var box = TypeDecl("Class", "Box", Box, new[]
-        {
-            Func("copy", "copy()", copy, new[] { """{ "kind": "TypeNominal", "name": "DynamicSelf", "printedName": "Self" }""" }),
-        });
-
-        var (module, table, db) = Parse(box);
-
-        var facts = Facts(table, copy);
-        Assert.True(facts.Result.Type.IsClassBound);
-        var prediction = SwiftPhysicalSignaturePredictor.Predict(facts, new SwiftLayoutValueLowering(new[] { module }, db));
-        Assert.Equal("ptr (ptr swiftself)", prediction.Signature!.Normalized);
-    }
-
     private const string DynamicSelf = """{ "kind": "TypeNominal", "name": "DynamicSelf", "printedName": "Self" }""";
 
     private static string OptionalOf(string wrapper, string payload) =>
         $$"""{ "kind": "TypeNominal", "name": "{{wrapper}}", "printedName": "Self?", "children": [{{payload}}], "usr": "s:Sq" }""";
 
-    [Theory]
-    [InlineData("Optional", false, false)]
-    [InlineData("ImplicitlyUnwrappedOptional", false, false)]
-    [InlineData("Optional", true, false)]
-    [InlineData("Optional", false, true)]
-    public void ClassMemberReturningOptionalSelf_ReturnsOneReferenceThatFoldsNil(string wrapper, bool isStatic, bool throwing)
-    {
-        // A class's Self? is its dynamic Self with nil folded into the null reference, as
-        // swiftc lowers it: `i64 (ptr swiftself)` for an instance or a class method alike.
-        const string copy = Box + "8copyIfAnyACXDSgyF";
-        var box = TypeDecl("Class", "Box", Box, new[]
-        {
-            Func("copyIfAny", "copyIfAny()", copy, new[] { OptionalOf(wrapper, DynamicSelf) }, isStatic: isStatic, throwing: throwing),
-        });
-
-        var (module, table, db) = Parse(box);
-
-        var facts = Facts(table, copy);
-        Assert.True(facts.IsComplete, string.Join("; ", facts.Unknowns));
-        Assert.True(facts.Result.Type.HasClassDynamicSelf);
-        Assert.False(facts.Result.Type.IsClassBound);
-        var prediction = SwiftPhysicalSignaturePredictor.Predict(facts, new SwiftLayoutValueLowering(new[] { module }, db));
-        Assert.True(prediction.IsPredicted, prediction.Refusal);
-        Assert.Equal(throwing ? "i64 (ptr swiftself, ptr noalias swifterror)" : "i64 (ptr swiftself)", prediction.Signature!.Normalized);
-    }
-
     [Fact]
-    public void ClassPropertyOfOptionalSelf_ItsGetterReturnsOneReference()
+    public void ClassSelfResults_PreservePhysicalSignaturesAndSidecarEvidencePerSymbol()
     {
-        const string mangled = Box + "7maybeMeACXDSg";
-        var box = TypeDecl("Class", "Box", Box, new[] { Var("maybeMe", mangled, OptionalOf("Optional", DynamicSelf), settable: false) });
-
-        var (module, table, db) = Parse(box);
-
-        var getter = Facts(table, mangled + "vg");
-        Assert.True(getter.Result.Type.HasClassDynamicSelf);
-        Assert.Equal("i64 (ptr swiftself)",
-            SwiftPhysicalSignaturePredictor.Predict(getter, new SwiftLayoutValueLowering(new[] { module }, db)).Signature!.Normalized);
-    }
-
-    [Fact]
-    public void ResultWithoutADynamicSelf_LeavesTheFactOutOfTheSidecar()
-    {
-        const string copy = Box + "8copyIfAnyACXDSgyF";
-        var box = TypeDecl("Class", "Box", Box, new[]
+        const string copy = Box + "4copyACXDyF";
+        const string property = Box + "7maybeMeACXDSg";
+        const string ordinary = Box + "4openyyF";
+        const string oneReference = "i64 (ptr swiftself)";
+        var methods = new[]
         {
-            Func("copyIfAny", "copyIfAny()", copy, new[] { OptionalOf("Optional", DynamicSelf) }),
-            Func("open", "open()", Box + "4openyyF", new[] { Void }),
-        });
-        var (_, table, _) = Parse(box);
+            ("copyIfAny", "Optional", false, false, oneReference),
+            ("copyImplicitly", "ImplicitlyUnwrappedOptional", false, false, oneReference),
+            ("staticCopy", "Optional", true, false, oneReference),
+            ("throwingCopy", "Optional", false, true, "i64 (ptr swiftself, ptr noalias swifterror)"),
+        };
+        string Symbol(string name, bool isStatic, bool throwing) =>
+            $"{Box}{name.Length}{name}ACXDSgy{(throwing ? "K" : "")}F{(isStatic ? "Z" : "")}";
+        var members = methods.Select(item => Func(item.Item1, item.Item1 + "()",
+            Symbol(item.Item1, item.Item3, item.Item4), new[] { OptionalOf(item.Item2, DynamicSelf) },
+            isStatic: item.Item3, throwing: item.Item4)).ToList();
+        members.Add(Func("copy", "copy()", copy, new[] { DynamicSelf }));
+        members.Add(Func("open", "open()", ordinary, new[] { Void }));
+        members.Add(Var("maybeMe", property, OptionalOf("Optional", DynamicSelf), settable: false));
+        var (module, table, db) = Parse(TypeDecl("Class", "Box", Box, members.ToArray()));
+        var lowering = new SwiftLayoutValueLowering(new[] { module }, db);
 
-        var coverage = SwiftCallFactsCoverage.Compute(M, new[] { Plan(copy, "TestModule.framework/TestModule"), Plan(Box + "4openyyF", "TestModule.framework/TestModule") },
-            table, "TestModuleSwiftBindings");
+        var bare = Facts(table, copy);
+        Assert.True(bare.Result.Type.IsClassBound, copy);
+        Assert.Equal("ptr (ptr swiftself)", SwiftPhysicalSignaturePredictor.Predict(bare, lowering).Signature!.Normalized);
+
+        var expected = methods.Select(item => (Symbol(item.Item1, item.Item3, item.Item4), item.Item5))
+            .Append((property + "vg", oneReference)).ToArray();
+        foreach (var (symbol, signature) in expected)
+        {
+            var facts = Facts(table, symbol);
+            Assert.True(facts.IsComplete && facts.Result.Type.HasClassDynamicSelf && !facts.Result.Type.IsClassBound,
+                $"{symbol}: expected complete optional class Self facts. Unknowns: {string.Join(", ", facts.Unknowns)}");
+            var prediction = SwiftPhysicalSignaturePredictor.Predict(facts, lowering);
+            Assert.True(prediction.IsPredicted && prediction.Signature!.Normalized == signature,
+                $"{symbol}: expected {signature}, got {prediction.Signature?.Normalized ?? prediction.Refusal}");
+        }
+
+        var symbols = expected.Select(item => item.Item1).Append(ordinary).ToArray();
+        var coverage = SwiftCallFactsCoverage.Compute(M,
+            symbols.Select(symbol => Plan(symbol, "TestModule.framework/TestModule")).ToArray(), table, "TestModuleSwiftBindings");
         using var doc = JsonDocument.Parse(coverage.ToJson());
-        var results = doc.RootElement.GetProperty("facts").EnumerateArray()
-            .ToDictionary(f => f.GetProperty("id").GetString()!, f => f.GetProperty("result").GetProperty("type"));
+        var resultTypes = doc.RootElement.GetProperty("facts").EnumerateArray()
+            .ToDictionary(fact => fact.GetProperty("id").GetString()!, fact => fact.GetProperty("result").GetProperty("type"));
 
-        Assert.True(results[copy].GetProperty("hasClassDynamicSelf").GetBoolean());
-        Assert.False(results[Box + "4openyyF"].TryGetProperty("hasClassDynamicSelf", out _));
+        foreach (var (symbol, _) in expected)
+            Assert.True(resultTypes[symbol].GetProperty("hasClassDynamicSelf").GetBoolean(), symbol);
+        Assert.False(resultTypes[ordinary].TryGetProperty("hasClassDynamicSelf", out _), ordinary);
     }
 
     [Fact]

@@ -18,33 +18,55 @@ public class DeclIdTests
     // ──────────────────────────── Stability ────────────────────────────
 
     [Fact]
-    public void SameDeclaration_ComputedTwice_ProducesIdenticalId()
+    public void MethodIdentity_IsStableAcrossReadsReparseAndCanonicalRoundTrip()
     {
         var module = TestModelFactory.CreateModuleDecl();
-        var method = TestModelFactory.CreateMethod(
-            "fetch", module, new[] { ("from", "Swift.String") });
+        var parameters = new[] { ("from", "Swift.String"), ("limit", "Swift.Int") };
+        var original = TestModelFactory.CreateMethod("fetch", module, parameters);
+        var secondParse = TestModelFactory.CreateMethod("fetch", module, parameters);
+        var expected = DeclIdFactory.ForMethod(original);
+        var cases = new[]
+        {
+            ("second read", DeclIdFactory.ForMethod(original)),
+            ("second parse", DeclIdFactory.ForMethod(secondParse)),
+            ("canonical round trip", DeclId.Parse(expected.Canonical)),
+        };
 
-        var first = DeclIdFactory.ForMethod(method);
-        var second = DeclIdFactory.ForMethod(method);
-
-        Assert.Equal(first, second);
-        Assert.Equal(first.Canonical, second.Canonical);
-        Assert.Equal(first.ShortHash, second.ShortHash);
+        Assert.Matches("^[0-9A-F]{8}$", expected.ShortHash);
+        foreach (var (name, identity) in cases)
+        {
+            Assert.True(expected == identity, $"{name}: {identity.Canonical}");
+            Assert.Equal((name, expected.Canonical, expected.ShortHash, expected.GetHashCode()),
+                (name, identity.Canonical, identity.ShortHash, identity.GetHashCode()));
+        }
     }
 
     [Fact]
-    public void StructurallyIdenticalDeclarations_ProduceEqualIds()
+    public void MethodIdentity_DistinguishesParameterLabelsAndTypes()
     {
-        // Two separately-constructed decls describing the same Swift declaration — the shape a
-        // second parse of the same ABI produces. Ids must agree across those object identities.
         var module = TestModelFactory.CreateModuleDecl();
-        var left = TestModelFactory.CreateMethod("fetch", module, new[] { ("from", "Swift.String") });
-        var right = TestModelFactory.CreateMethod("fetch", module, new[] { ("from", "Swift.String") });
+        var original = DeclIdFactory.ForMethod(TestModelFactory.CreateMethod("fetch", module, [("from", "Swift.String")]));
+        var label = DeclIdFactory.ForMethod(TestModelFactory.CreateMethod("fetch", module, [("named", "Swift.String")]));
+        var type = DeclIdFactory.ForMethod(TestModelFactory.CreateMethod("fetch", module, [("from", "Swift.Int")]));
 
-        Assert.Equal(DeclIdFactory.ForMethod(left), DeclIdFactory.ForMethod(right));
-        Assert.Equal(
-            DeclIdFactory.ForMethod(left).GetHashCode(),
-            DeclIdFactory.ForMethod(right).GetHashCode());
+        Assert.NotEqual(original, label);
+        Assert.NotEqual(original, type);
+    }
+
+    [Fact]
+    public void MethodIdentity_DistinguishesGenericsAndNormalizesTheirWhitespace()
+    {
+        var module = TestModelFactory.CreateModuleDecl();
+        const string symbol = "$s4Test3mapyyF";
+        var concrete = TestModelFactory.CreateMethod("map", module, mangledName: symbol);
+        var tight = TestModelFactory.CreateMethod("map", module, mangledName: symbol);
+        var loose = TestModelFactory.CreateMethod("map", module, mangledName: symbol);
+        tight.RawGenericSig = "<τ_0_0 where τ_0_0 : Swift.Equatable>";
+        loose.RawGenericSig = "  <τ_0_0   where τ_0_0 :  Swift.Equatable>  ";
+
+        var identity = DeclIdFactory.ForMethod(tight);
+        Assert.NotEqual(DeclIdFactory.ForMethod(concrete), identity);
+        Assert.Equal(identity, DeclIdFactory.ForMethod(loose));
     }
 
     [Fact]
@@ -61,37 +83,7 @@ public class DeclIdTests
         Assert.Equal(first, second);
     }
 
-    [Fact]
-    public void ShortHash_IsEightUppercaseHexCharacters()
-    {
-        var module = TestModelFactory.CreateModuleDecl();
-        var hash = DeclIdFactory.ForMethod(TestModelFactory.CreateMethod("fetch", module)).ShortHash;
-
-        Assert.Equal(8, hash.Length);
-        Assert.All(hash, c => Assert.True(char.IsAsciiDigit(c) || (c >= 'A' && c <= 'F'), $"'{c}' is not uppercase hex."));
-    }
-
     // ──────────────────────────── Discrimination ────────────────────────────
-
-    [Fact]
-    public void Overloads_DifferingOnlyByParameterLabel_GetDistinctIds()
-    {
-        var module = TestModelFactory.CreateModuleDecl();
-        var byName = TestModelFactory.CreateMethod("fetch", module, new[] { ("name", "Swift.String") });
-        var byPath = TestModelFactory.CreateMethod("fetch", module, new[] { ("path", "Swift.String") });
-
-        Assert.NotEqual(DeclIdFactory.ForMethod(byName), DeclIdFactory.ForMethod(byPath));
-    }
-
-    [Fact]
-    public void Overloads_DifferingOnlyByParameterType_GetDistinctIds()
-    {
-        var module = TestModelFactory.CreateModuleDecl();
-        var takesString = TestModelFactory.CreateMethod("fetch", module, new[] { ("from", "Swift.String") });
-        var takesInt = TestModelFactory.CreateMethod("fetch", module, new[] { ("from", "Swift.Int") });
-
-        Assert.NotEqual(DeclIdFactory.ForMethod(takesString), DeclIdFactory.ForMethod(takesInt));
-    }
 
     [Fact]
     public void PropertyGetter_AndSetter_GetDistinctIds()
@@ -148,30 +140,6 @@ public class DeclIdTests
     }
 
     [Fact]
-    public void GenericAndNonGenericMethod_OfTheSameShape_GetDistinctIds()
-    {
-        var module = TestModelFactory.CreateModuleDecl();
-        var concrete = TestModelFactory.CreateMethod("map", module, mangledName: "$s4Test3mapyyF");
-        var generic = TestModelFactory.CreateMethod("map", module, mangledName: "$s4Test3mapyyF");
-        generic.RawGenericSig = "<τ_0_0 where τ_0_0 : Swift.Equatable>";
-
-        Assert.NotEqual(DeclIdFactory.ForMethod(concrete), DeclIdFactory.ForMethod(generic));
-    }
-
-    [Fact]
-    public void GenericSignature_DifferingOnlyInWhitespace_ProducesTheSameId()
-    {
-        // Whitespace is not an ABI fact; two spellings of one signature must not fork the id.
-        var module = TestModelFactory.CreateModuleDecl();
-        var tight = TestModelFactory.CreateMethod("map", module);
-        var loose = TestModelFactory.CreateMethod("map", module);
-        tight.RawGenericSig = "<τ_0_0 where τ_0_0 : Swift.Equatable>";
-        loose.RawGenericSig = "  <τ_0_0   where τ_0_0 :  Swift.Equatable>  ";
-
-        Assert.Equal(DeclIdFactory.ForMethod(tight), DeclIdFactory.ForMethod(loose));
-    }
-
-    [Fact]
     public void MethodAndProperty_SharingAName_GetDistinctIds()
     {
         var module = TestModelFactory.CreateModuleDecl();
@@ -193,20 +161,6 @@ public class DeclIdTests
     }
 
     // ──────────────────────────── Serialization ────────────────────────────
-
-    [Fact]
-    public void Canonical_RoundTripsThroughParse()
-    {
-        var module = TestModelFactory.CreateModuleDecl();
-        var method = TestModelFactory.CreateMethod(
-            "fetch", module, new[] { ("from", "Swift.String"), ("limit", "Swift.Int") });
-        var id = DeclIdFactory.ForMethod(method);
-
-        var parsed = DeclId.Parse(id.Canonical);
-
-        Assert.Equal(id, parsed);
-        Assert.Equal(id.Canonical, parsed.Canonical);
-    }
 
     [Theory]
     // Every structural character of the canonical form, embedded in real component positions.

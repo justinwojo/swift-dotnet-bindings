@@ -22,6 +22,9 @@ internal static class SelectedAppleSdk
     public static string? MacOSFoundationTbd { get; } = Resolve(
         "macosx", "System/Library/Frameworks/Foundation.framework/Foundation.tbd");
 
+    public static string? IosSimulatorVisionKitTbd => Resolve(
+        "iphonesimulator", "System/Library/Frameworks/VisionKit.framework/VisionKit.tbd");
+
     private static string? Resolve(string sdk, string relativePath)
     {
         int exitCode;

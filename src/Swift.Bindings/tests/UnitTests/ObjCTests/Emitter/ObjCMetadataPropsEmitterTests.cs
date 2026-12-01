@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Justin Wojciechowski.
 // Licensed under the MIT License.
 
+using System.Xml.Linq;
 using BindingsGeneration.ObjC;
 using Xunit;
 using static BindingsGeneration.Tests.ObjCTests.ObjCTestHelpers;
@@ -10,63 +11,22 @@ namespace BindingsGeneration.Tests.ObjCTests;
 public class ObjCMetadataPropsEmitterTests
 {
 
-    [Fact]
-    public void EmitsFrameworkTypeProperty()
+    [Theory]
+    [InlineData("ObjC", "MyModule")]
+    [InlineData("Mixed", "MixedModule")]
+    public void EmitsModuleAndFrameworkTypeWithoutWrapper(string frameworkType, string module)
     {
         var dir = Path.Combine(Path.GetTempPath(), $"props_test_{Guid.NewGuid():N}");
         try
         {
-            var xcfwPath = CreateMinimalXcframework(dir, "TestLib");
-            ObjCMetadataPropsEmitter.Emit(dir, "TestLib", xcfwPath, "ObjC", Logger);
+            var xcfwPath = CreateMinimalXcframework(dir, module);
+            ObjCMetadataPropsEmitter.Emit(dir, module, xcfwPath, frameworkType, Logger);
 
-            var content = File.ReadAllText(Path.Combine(dir, "binding-metadata.props"));
-            Assert.Contains("<_SwiftBindingFrameworkType>ObjC</_SwiftBindingFrameworkType>", content);
-        }
-        finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
-    }
-
-    [Fact]
-    public void EmitsModuleNameProperty()
-    {
-        var dir = Path.Combine(Path.GetTempPath(), $"props_test_{Guid.NewGuid():N}");
-        try
-        {
-            var xcfwPath = CreateMinimalXcframework(dir, "MyModule");
-            ObjCMetadataPropsEmitter.Emit(dir, "MyModule", xcfwPath, "ObjC", Logger);
-
-            var content = File.ReadAllText(Path.Combine(dir, "binding-metadata.props"));
-            Assert.Contains("<_SwiftBindingModuleName>MyModule</_SwiftBindingModuleName>", content);
-        }
-        finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
-    }
-
-    [Fact]
-    public void EmitsNoWrapperProperties()
-    {
-        var dir = Path.Combine(Path.GetTempPath(), $"props_test_{Guid.NewGuid():N}");
-        try
-        {
-            var xcfwPath = CreateMinimalXcframework(dir, "TestLib");
-            ObjCMetadataPropsEmitter.Emit(dir, "TestLib", xcfwPath, "ObjC", Logger);
-
-            var content = File.ReadAllText(Path.Combine(dir, "binding-metadata.props"));
-            Assert.Contains("<_SwiftBindingHasWrapperXCFramework>False</_SwiftBindingHasWrapperXCFramework>", content);
-            Assert.Contains("<_SwiftBindingWrapperSliceCount>0</_SwiftBindingWrapperSliceCount>", content);
-        }
-        finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
-    }
-
-    [Fact]
-    public void EmitsMixedFrameworkType()
-    {
-        var dir = Path.Combine(Path.GetTempPath(), $"props_test_{Guid.NewGuid():N}");
-        try
-        {
-            var xcfwPath = CreateMinimalXcframework(dir, "MixedLib");
-            ObjCMetadataPropsEmitter.Emit(dir, "MixedLib", xcfwPath, "Mixed", Logger);
-
-            var content = File.ReadAllText(Path.Combine(dir, "binding-metadata.props"));
-            Assert.Contains("<_SwiftBindingFrameworkType>Mixed</_SwiftBindingFrameworkType>", content);
+            var properties = XDocument.Load(Path.Combine(dir, "binding-metadata.props"));
+            Assert.Equal(frameworkType, Assert.Single(properties.Descendants("_SwiftBindingFrameworkType")).Value);
+            Assert.Equal(module, Assert.Single(properties.Descendants("_SwiftBindingModuleName")).Value);
+            Assert.Equal("False", Assert.Single(properties.Descendants("_SwiftBindingHasWrapperXCFramework")).Value);
+            Assert.Equal("0", Assert.Single(properties.Descendants("_SwiftBindingWrapperSliceCount")).Value);
         }
         finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
     }

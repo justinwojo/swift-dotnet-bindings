@@ -90,13 +90,6 @@ public class RuntimeLaneIdentityTests
     // ---- Expected / Classify ----
 
     [Theory]
-    [InlineData("coreclr", "Debug", RuntimeExecutionLane.Interpreter)]
-    [InlineData("coreclr", "Release", RuntimeExecutionLane.ReadyToRun)]
-    [InlineData("nativeaot", "Release", RuntimeExecutionLane.NativeAot)]
-    public void Expected_MapsEngineAndConfiguration(string engine, string configuration, RuntimeExecutionLane expected)
-        => Assert.Equal(expected, RuntimeLaneIdentity.Expected(engine, configuration));
-
-    [Theory]
     [InlineData("mono", "Debug")]
     [InlineData("coreclr", "Profile")]
     public void Expected_RejectsUnknownEngineOrConfiguration(string engine, string configuration)
@@ -131,32 +124,29 @@ public class RuntimeLaneIdentityTests
     // ---- Verify: acceptance ----
 
     [Fact]
-    public void Interpreter_AcceptsEveryClassOnTheStubAndACoreLibOnlyComposite()
+    public void LaneGrade_RequiresEveryCallerToAgreeWithItsClaimAndNoOtherLane()
     {
-        var evidence = Evidence(CoreLibOnly, ["A", "B"], Interp("A"), Interp("B"));
-        var verdict = RuntimeLaneIdentity.Verify(RuntimeExecutionLane.Interpreter, evidence);
-        Assert.True(verdict.Accepted, string.Join("; ", verdict.Problems));
-        Assert.All(verdict.ByClass.Values, l => Assert.Equal(RuntimeExecutionLane.Interpreter, l));
-        Assert.DoesNotContain(RuntimeLaneIdentity.Mislabels(RuntimeExecutionLane.Interpreter, evidence), v => v.Accepted);
-    }
+        var cases = new[]
+        {
+            ("coreclr", "Debug", RuntimeExecutionLane.Interpreter, Evidence(CoreLibOnly, ["A", "B"], Interp("A"), Interp("B"))),
+            ("coreclr", "Release", RuntimeExecutionLane.ReadyToRun, Evidence(WithApp, ["A"], R2R("A"))),
+            ("nativeaot", "Release", RuntimeExecutionLane.NativeAot, Evidence(null, ["A"], Aot("A"))),
+        };
 
-    [Fact]
-    public void ReadyToRun_AcceptsMappedPrecompiledCallers()
-    {
-        var evidence = Evidence(WithApp, ["A"], R2R("A"));
-        Assert.True(RuntimeLaneIdentity.Verify(RuntimeExecutionLane.ReadyToRun, evidence).Accepted);
-        Assert.DoesNotContain(RuntimeLaneIdentity.Mislabels(RuntimeExecutionLane.ReadyToRun, evidence), v => v.Accepted);
+        Assert.All(cases, item =>
+        {
+            var (engine, configuration, expected, evidence) = item;
+            var claim = RuntimeLaneIdentity.Expected(engine, configuration);
+            Assert.True(claim == expected, $"{engine}/{configuration}: expected {expected}, got {claim}");
+            var verdict = RuntimeLaneIdentity.Verify(claim, evidence);
+            Assert.True(verdict.Accepted, $"{claim}: {string.Join(", ", verdict.Problems)}");
+            Assert.All(verdict.ByClass, entry =>
+                Assert.True(entry.Value == claim, $"{claim}: {entry.Key} ran under {entry.Value}"));
+            var acceptedMislabels = RuntimeLaneIdentity.Mislabels(claim, evidence).Where(mislabel => mislabel.Accepted)
+                .Select(mislabel => $"{claim}: also accepted {mislabel.Claimed}");
+            Assert.Empty(acceptedMislabels);
+        });
     }
-
-    [Fact]
-    public void NativeAot_AcceptsExecutableCallersWithNoComposite()
-    {
-        var evidence = Evidence(null, ["A"], Aot("A"));
-        Assert.True(RuntimeLaneIdentity.Verify(RuntimeExecutionLane.NativeAot, evidence).Accepted);
-        Assert.DoesNotContain(RuntimeLaneIdentity.Mislabels(RuntimeExecutionLane.NativeAot, evidence), v => v.Accepted);
-    }
-
-    // ---- Verify: a lane that silently ran another mode fails ----
 
     [Fact]
     public void ReleaseClaim_ThatRanInterpreted_Fails()

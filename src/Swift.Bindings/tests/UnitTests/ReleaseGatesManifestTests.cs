@@ -38,7 +38,7 @@ public class ReleaseGatesManifestTests
     // ---- Catalog shape ----
 
     [Fact]
-    public void Seed_produces_exactly_the_canonical_catalog()
+    public void Seed_produces_the_canonical_catalog_and_fails_until_legs_run()
     {
         var m = ReleaseGatesManifest.Seed();
 
@@ -49,12 +49,6 @@ public class ReleaseGatesManifestTests
         Assert.Equal(m.Legs.Count, m.Legs.Select(l => l.Id).Distinct().Count());
         // A freshly seeded catalog is structurally sound.
         Assert.Empty(m.Validate());
-    }
-
-    [Fact]
-    public void Seed_marks_executed_legs_not_reached_and_others_skipped()
-    {
-        var m = ReleaseGatesManifest.Seed();
 
         foreach (var id in ReleaseGatesManifest.ExecutedLegIds)
         {
@@ -71,14 +65,6 @@ public class ReleaseGatesManifestTests
             Assert.Equal(GateLegReasonCode.NotRunInThisInvocation, leg.ReasonCode);
             Assert.False(string.IsNullOrWhiteSpace(leg.Reason));
         }
-    }
-
-    [Fact]
-    public void An_unreached_seed_is_loud_any_fail_and_non_zero_exit()
-    {
-        // The crash-before-any-leg case: nothing overridden ⇒ the four executed legs are still
-        // fail(not-reached), so an aborted run never looks green.
-        var m = ReleaseGatesManifest.Seed();
 
         Assert.True(m.AnyFailed);
         Assert.Equal(ReleaseGatesManifest.OutcomeFailed, m.ExecutionOutcome);
@@ -107,14 +93,7 @@ public class ReleaseGatesManifestTests
                 ReleaseGatesManifest.LegIds.MixedPack,
             }.OrderBy(x => x),
             m.UndispositionedSkipIds.OrderBy(x => x));
-    }
 
-    [Fact]
-    public void All_executed_passed_default_exits_zero_but_require_complete_exits_non_zero()
-    {
-        var m = AllExecutedPassed();
-
-        // Default: intentional skips do not fail the target.
         Assert.Equal(0, m.RecommendedExitCode(requireComplete: false));
         // RC-strict: undispositioned skips block.
         Assert.Equal(1, m.RecommendedExitCode(requireComplete: true));
@@ -232,16 +211,6 @@ public class ReleaseGatesManifestTests
     // ---- fail-closed catalog integrity ----
 
     [Fact]
-    public void Validate_catches_a_missing_leg()
-    {
-        var dropped = ReleaseGatesManifest.Seed().Legs
-            .Where(l => l.Id != ReleaseGatesManifest.LegIds.PackGate).ToList();
-        var m = new ReleaseGatesManifest { Legs = dropped };
-
-        Assert.Contains(m.Validate(), e => e.Contains("missing") && e.Contains(ReleaseGatesManifest.LegIds.PackGate));
-    }
-
-    [Fact]
     public void Validate_catches_a_duplicate_leg()
     {
         var legs = ReleaseGatesManifest.Seed().Legs.ToList();
@@ -317,6 +286,8 @@ public class ReleaseGatesManifestTests
         Assert.False(m.ShipReady);                                                        // integrity break can't read green
         Assert.Equal(1, m.RecommendedExitCode(requireComplete: false));
         Assert.Equal(1, m.RecommendedExitCode(requireComplete: true));
+
+        Assert.Contains(m.Validate(), e => e.Contains("missing") && e.Contains(ReleaseGatesManifest.LegIds.PackGate));
     }
 
     // ---- fail-closed disposition socket: only a real accept/waive resolves a skip ----

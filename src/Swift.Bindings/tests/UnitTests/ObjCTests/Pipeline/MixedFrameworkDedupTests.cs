@@ -35,73 +35,29 @@ public class MixedFrameworkDedupTests
     }
 
     [Fact]
-    public void FilterForMixedFramework_ObjCOnlyTypes_KeptFully()
+    public void FilterForMixedFramework_RemovesOnlySharedClassAndProtocolDeclarations()
     {
         var module = CreateTestModule(
-            classes: [new() { Name = "ObjCOnlyManager" }],
-            protocols: [new() { Name = "ObjCOnlyDelegate" }]);
-
-        var swiftNames = new HashSet<string> { "SwiftViewModel", "SwiftService" };
-        var filtered = ObjCPipeline.FilterForMixedFramework(module, swiftNames, Logger);
-
-        Assert.Single(filtered.Classes);
-        Assert.Equal("ObjCOnlyManager", filtered.Classes[0].Name);
-        Assert.Single(filtered.Protocols);
-        Assert.Equal("ObjCOnlyDelegate", filtered.Protocols[0].Name);
-    }
-
-    [Fact]
-    public void FilterForMixedFramework_SharedClass_Dropped()
-    {
-        var module = CreateTestModule(
-            classes: [new() { Name = "SharedClass" }, new() { Name = "ObjCOnly" }]);
-
-        var swiftNames = new HashSet<string> { "SharedClass" };
-        var filtered = ObjCPipeline.FilterForMixedFramework(module, swiftNames, Logger);
-
-        Assert.Single(filtered.Classes);
-        Assert.Equal("ObjCOnly", filtered.Classes[0].Name);
-    }
-
-    [Fact]
-    public void FilterForMixedFramework_SharedProtocol_Dropped()
-    {
-        var module = CreateTestModule(
-            protocols: [new() { Name = "SharedProto" }, new() { Name = "ObjCProto" }]);
-
-        var swiftNames = new HashSet<string> { "SharedProto" };
-        var filtered = ObjCPipeline.FilterForMixedFramework(module, swiftNames, Logger);
-
-        Assert.Single(filtered.Protocols);
-        Assert.Equal("ObjCProto", filtered.Protocols[0].Name);
-    }
-
-    [Fact]
-    public void FilterForMixedFramework_EnumsStructsFunctions_NeverFiltered()
-    {
-        var module = CreateTestModule(
+            classes: [new() { Name = "SharedClass" }, new() { Name = "ObjCOnlyManager" }],
+            protocols: [new() { Name = "SharedProto" }, new() { Name = "ObjCOnlyDelegate" }],
             enums: [new() { Name = "SharedEnum" }],
             structs: [new() { Name = "SharedStruct" }],
-            functions: [new()
-            {
-                Name = "SharedFunc",
-                ReturnType = new ObjCTypeRef { Name = "void" }
-            }],
-            constants: [new()
-            {
-                Name = "SharedConst",
-                Type = new ObjCTypeRef { Name = "NSString" }
-            }]);
+            functions: [new() { Name = "SharedFunc", ReturnType = new ObjCTypeRef { Name = "void" } }],
+            constants: [new() { Name = "SharedConst", Type = new ObjCTypeRef { Name = "NSString" } }]);
 
-        // Even if names match Swift types, enums/structs/functions/constants are never filtered
         var swiftNames = new HashSet<string>
-            { "SharedEnum", "SharedStruct", "SharedFunc", "SharedConst" };
+        {
+            "SharedClass", "SharedProto", "SharedEnum", "SharedStruct", "SharedFunc", "SharedConst",
+        };
         var filtered = ObjCPipeline.FilterForMixedFramework(module, swiftNames, Logger);
 
-        Assert.Single(filtered.Enums);
-        Assert.Single(filtered.Structs);
-        Assert.Single(filtered.Functions);
-        Assert.Single(filtered.Constants);
+        Assert.Equal("ObjCOnlyManager", Assert.Single(filtered.Classes).Name);
+        Assert.Equal("ObjCOnlyDelegate", Assert.Single(filtered.Protocols).Name);
+        Assert.Equal("SharedEnum", Assert.Single(filtered.Enums).Name);
+        Assert.Equal("SharedStruct", Assert.Single(filtered.Structs).Name);
+        Assert.Equal("SharedFunc", Assert.Single(filtered.Functions).Name);
+        Assert.Equal("SharedConst", Assert.Single(filtered.Constants).Name);
+        Assert.Empty(filtered.Categories);
     }
 
     [Fact]
@@ -275,20 +231,6 @@ public class MixedFrameworkDedupTests
         // Only the category method is in the extracted category
         Assert.Single(filtered.Categories[0].Methods);
         Assert.Equal("catMethod", filtered.Categories[0].Methods[0].Selector);
-    }
-
-    [Fact]
-    public void FilterForMixedFramework_SharedProtocol_StillDroppedEntirely()
-    {
-        var module = CreateTestModule(
-            protocols: [new() { Name = "SharedProto" }, new() { Name = "ObjCProto" }]);
-
-        var swiftNames = new HashSet<string> { "SharedProto" };
-        var filtered = ObjCPipeline.FilterForMixedFramework(module, swiftNames, Logger);
-
-        Assert.Single(filtered.Protocols);
-        Assert.Equal("ObjCProto", filtered.Protocols[0].Name);
-        Assert.Empty(filtered.Categories);
     }
 
     [Fact]

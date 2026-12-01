@@ -12,41 +12,53 @@ namespace BindingsGeneration.Tests;
 
 public class JsonlSkipReasonTests
 {
-    [Theory]
-    [InlineData("TestBundle01_LifetimeStress_EqualsAndGenericEnumExtractor", "SafeHandle/refcount lifetime stress requires --lifetime")]
-    [InlineData("TestBundleB_ClosureLifetime_EphemeralRepeatCall", "Closure lifetime ephemeral stress requires --lifetime")]
-    [InlineData("TestBundleB_ClosureLifetime_HeapAllocShapeMatrix", "Heap-alloc shape matrix requires --lifetime")]
-    [InlineData("TestBundleB_ClosureLifetime_PropertySetterReplace", "Property-setter replace requires --lifetime")]
-    [InlineData("TestBundleB_ClosureLifetime_GCPressureDuringCall", "GC-pressure-during-call requires --lifetime")]
-    public void ActualAppWriter_SkipReasonSurvivesParsingAndIdentityProjection(string method, string reason)
+    [Fact]
+    public void ActualAppWriter_SkipReasonsSurviveParsingAndIdentityProjection()
     {
+        const string className = "OwnershipGCStressTests";
+        const string token = "skip-reason-roundtrip";
+        var expected = new Dictionary<string, string>
+        {
+            ["TestBundle01_LifetimeStress_EqualsAndGenericEnumExtractor"] = "SafeHandle/refcount lifetime stress requires --lifetime",
+            ["TestBundleB_ClosureLifetime_EphemeralRepeatCall"] = "Closure lifetime ephemeral stress requires --lifetime",
+            ["TestBundleB_ClosureLifetime_HeapAllocShapeMatrix"] = "Heap-alloc shape matrix requires --lifetime",
+            ["TestBundleB_ClosureLifetime_PropertySetterReplace"] = "Property-setter replace requires --lifetime",
+            ["TestBundleB_ClosureLifetime_GCPressureDuringCall"] = "GC-pressure-during-call requires --lifetime",
+        };
         var path = Path.Combine(Path.GetTempPath(), $"skip-reason-{Guid.NewGuid():N}.jsonl");
         var writer = new RuntimeTestsApp.Infrastructure.TestResults();
         try
         {
-            writer.InitializeJsonl(path, "skip-reason-roundtrip");
-            writer.BeginClass("OwnershipGCStressTests");
-            writer.Skip($"OwnershipGCStressTests.{method}", reason);
+            writer.InitializeJsonl(path, token);
+            writer.BeginClass(className);
+            foreach (var (method, reason) in expected)
+                writer.Skip($"{className}.{method}", reason);
             writer.FinalizeJsonl();
 
             var parsed = JsonlTestResults.Parse(File.ReadAllText(path));
-            var test = Assert.Single(parsed.Tests);
-            Assert.Equal("skip", test.Status);
-            Assert.Equal(reason, test.Error);
-            Assert.Equal(1, parsed.SkipCount);
+            Assert.Equal(expected.Count, parsed.SkipCount);
             Assert.True(parsed.Done);
-            Assert.True(parsed.MatchesRunToken("skip-reason-roundtrip"));
+            Assert.True(parsed.MatchesRunToken(token));
+            var tests = parsed.Tests.ToDictionary(test => test.TestName);
+            Assert.Equal(expected.Keys.Order(StringComparer.Ordinal), tests.Keys.Order(StringComparer.Ordinal));
+            foreach (var (method, reason) in expected)
+            {
+                var test = tests[method];
+                Assert.Equal((method, className, "skip", (string?)reason),
+                    (test.TestName, test.ClassName, test.Status, test.Error));
+            }
 
-            var current = parsed.Tests.Select(t => new RuntimeIdentityBaseline.TestRecord(
-                t.ClassName, t.TestName, t.Status, t.Error ?? "")).ToArray();
-            Assert.Equal(reason, Assert.Single(RuntimeIdentityBaseline.FromResults(current).Skips).Reason);
+            var current = parsed.Tests.Select(test => new RuntimeIdentityBaseline.TestRecord(
+                test.ClassName, test.TestName, test.Status, test.Error ?? "")).ToArray();
+            var projection = RuntimeIdentityBaseline.FromResults(current);
+            Assert.Equal(expected.OrderBy(item => item.Key, StringComparer.Ordinal).Select(item => (item.Key, item.Value)),
+                projection.Skips.OrderBy(test => test.Method, StringComparer.Ordinal).Select(test => (test.Method, test.Reason)));
+
             var baseline = new RuntimeIdentityBaseline().WithPlatform("device",
-                RuntimeIdentityBaseline.FromResults(new[]
-                {
-                    new RuntimeIdentityBaseline.TestRecord("OwnershipGCStressTests", method, "skip", "")
-                }));
+                RuntimeIdentityBaseline.FromResults(expected.Keys.Select(method =>
+                    new RuntimeIdentityBaseline.TestRecord(className, method, "skip", "")).ToArray()));
             var (regressions, improvements) = baseline.Compare("device", current);
-            Assert.Empty(regressions); // Reason text is not part of the status identity.
+            Assert.Empty(regressions);
             Assert.Empty(improvements);
         }
         finally

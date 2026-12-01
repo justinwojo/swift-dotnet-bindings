@@ -21,14 +21,15 @@ public class ArtifactIdTests
     }
 
     [Fact]
-    public void ArtifactsOfOneDeclaration_AreDistinctPerRole()
+    public void RepeatingRoles_DistinguishSiblingsAndSerializeEvenTheZeroOrdinal()
     {
-        var decl = SampleDecl();
-        var roles = Enum.GetValues<ArtifactRole>();
+        var declaration = SampleDecl();
+        var zero = declaration.Artifact(ArtifactRole.Callback, 0);
+        var one = declaration.Artifact(ArtifactRole.Callback, 1);
 
-        var canonicals = roles.Select(r => decl.Artifact(r).Canonical).ToList();
-
-        Assert.Equal(roles.Length, canonicals.Distinct(StringComparer.Ordinal).Count());
+        Assert.NotEqual(zero, one);
+        Assert.NotEqual(zero.Canonical, one.Canonical);
+        Assert.EndsWith("/callback#0", zero.Canonical, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -41,28 +42,6 @@ public class ArtifactIdTests
         Assert.NotEqual(
             first.Artifact(ArtifactRole.SwiftWrapper),
             second.Artifact(ArtifactRole.SwiftWrapper));
-    }
-
-    [Fact]
-    public void RepeatedRole_DistinguishesSiblingsByOrdinal()
-    {
-        var decl = SampleDecl();
-
-        var zero = decl.Artifact(ArtifactRole.Callback, 0);
-        var one = decl.Artifact(ArtifactRole.Callback, 1);
-
-        Assert.NotEqual(zero, one);
-        Assert.NotEqual(zero.Canonical, one.Canonical);
-    }
-
-    [Fact]
-    public void RepeatingRole_AlwaysSerializesItsOrdinal()
-    {
-        // Callbacks are numbered from zero, so an "omit when zero" rule would make the bare role
-        // token and callback #0 the same string — two artifacts, one id.
-        var canonical = SampleDecl().Artifact(ArtifactRole.Callback, 0).Canonical;
-
-        Assert.EndsWith("/callback#0", canonical, StringComparison.Ordinal);
     }
 
     [Fact]

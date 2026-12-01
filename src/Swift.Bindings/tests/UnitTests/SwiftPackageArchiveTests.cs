@@ -21,86 +21,41 @@ public class SwiftPackageArchiveTests : IDisposable
     public SwiftPackageArchiveTests() => Directory.CreateDirectory(_dir);
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
-    // Manifest shapes a text edit of the `.library(...)` call gets wrong: a computed type argument,
-    // a commented-out example holding a comma inside its type argument, an explicit `nil`, a
-    // qualified constant and a product name held in a constant. Each must come out dynamic for the
-    // product the scheme names and leave every other product as it was.
-    public static TheoryData<string, string> ManifestShapes => new()
+    [Fact]
+    public void AppendDynamicProductDeclaration_SwiftPmReadsOnlyTheSelectedProductAsDynamic()
     {
-        { "computed type", """
-            func linkage() -> Product.Library.LibraryType? { .static }
-            let package = Package(
-                name: "Player",
-                products: [
-                    .library(name: "Player", type: linkage(), targets: ["Player"]),
-                    .library(name: "PlayerExtras", targets: ["PlayerExtras"]),
-                ],
-                targets: [.target(name: "Player"), .target(name: "PlayerExtras")]
-            )
-            """ },
-        { "commented example", """
+        const string original = """
+            // swift-tools-version:5.7
+            import PackageDescription
+
             /* .library(name: "Player", type: /* static, for now */ .static, targets: ["Player"]), */
-            let package = Package(
-                name: "Player",
-                products: [
-                    .library(
-                        name: "Player",
-                        targets: ["Player"]
-                    ),
-                    .library(name: "PlayerExtras", targets: ["PlayerExtras"]),
-                ],
-                targets: [.target(name: "Player"), .target(name: "PlayerExtras")]
-            )
-            """ },
-        { "nil and qualified", """
-            let package = Package(
-                name: "Player",
-                products: [
-                    .library(name: "Player", type: nil, targets: ["Player"]),
-                    .library(name: "PlayerExtras", type: Product.Library.LibraryType.static, targets: ["PlayerExtras"]),
-                ],
-                targets: [.target(name: "Player"), .target(name: "PlayerExtras")]
-            )
-            """ },
-        { "name in a constant", """
+            func linkage() -> Product.Library.LibraryType? { .static }
             let productName = "Player"
-            let package = Package(
-                name: "Player",
-                products: [
-                    .library(name: productName, type: .static, targets: [productName]),
-                    .library(name: "PlayerExtras", targets: ["PlayerExtras"]),
-                ],
-                targets: [.target(name: "Player"), .target(name: "PlayerExtras")]
-            )
-            """ },
-        { "bound to another name", """
             let manifest = Package(
                 name: "Player",
                 products: [
-                    .library(name: "Player", targets: ["Player"]),
-                    .library(name: "PlayerExtras", targets: ["PlayerExtras"]),
+                    .library(name: productName, type: linkage(), targets: [productName]),
+                    .library(name: "PlayerExtras", type: nil, targets: ["PlayerExtras"]),
+                    .library(name: "StaticExtras", type: Product.Library.LibraryType.static, targets: ["PlayerExtras"]),
                 ],
                 targets: [.target(name: "Player"), .target(name: "PlayerExtras")]
             )
-            """ },
-    };
-
-    [Theory]
-    [MemberData(nameof(ManifestShapes))]
-    public void AppendDynamicProductDeclaration_SwiftPmReadsTheProductDynamic(string shape, string body)
-    {
-        var expectedExtras = shape == "nil and qualified" ? "static" : "automatic";
-        WritePackage("// swift-tools-version:5.7\nimport PackageDescription\n" + body + "\n");
-        var manifest = Path.Combine(_dir, "Package.swift");
-        var original = File.ReadAllText(manifest);
+            """;
         var patched = SwiftPackageArchive.AppendDynamicProductDeclaration(original, "Player");
-        File.WriteAllText(manifest, patched);
+        Assert.StartsWith(original, patched);
+        WritePackage(patched);
 
         var dump = DumpPackage();
-        Assert.Equal("dynamic", SwiftPackageArchive.LibraryTypeOf(dump, "Player"));
-        Assert.Equal(expectedExtras, SwiftPackageArchive.LibraryTypeOf(dump, "PlayerExtras"));
-        // The manifest above the appended block is untouched, so a comment is never edited.
-        Assert.StartsWith(original, patched);
+        var products = new[]
+        {
+            ("Player", "dynamic"), ("PlayerExtras", "automatic"), ("StaticExtras", "static"),
+        };
+        Assert.All(products, item =>
+        {
+            var (product, expected) = item;
+            var actual = SwiftPackageArchive.LibraryTypeOf(dump, product);
+            Assert.True(actual == expected, $"{product}: expected {expected}, got {actual}");
+        });
     }
 
     [Fact]

@@ -1,4 +1,5 @@
 // Copyright (c) Microsoft Corporation.
+// Copyright (c) 2026 Justin Wojciechowski.
 // Licensed under the MIT License.
 
 using BindingsGeneration.Demangling;
@@ -8,17 +9,41 @@ namespace BindingsGeneration.Tests;
 
 public class StringSliceTests
 {
-    // --- Construction ---
-
     [Fact]
-    public void Construction_SetsPositionToZero()
+    public void CursorProgression_PreservesOriginalAndExposesTheRemainingSlice()
     {
-        var slice = new StringSlice("hello");
+        var slice = new StringSlice("abcdef");
+        Assert.Equal("abcdef", slice.Original);
+        Assert.Equal(6, slice.Length);
         Assert.Equal(0, slice.Position);
-        Assert.Equal(5, slice.Length);
-        Assert.Equal("hello", slice.Original);
         Assert.False(slice.IsAtEnd);
+        Assert.Equal("abcdef", slice.ToString());
+        Assert.Equal('a', slice.Current);
+        Assert.Equal('a', slice[0]);
+        Assert.Equal('c', slice[2]);
+
+        Assert.Equal('a', slice.Advance());
+        Assert.Equal(1, slice.Position);
+        Assert.Equal('b', slice[0]);
+        Assert.Equal('d', slice[2]);
+        Assert.Equal('b', slice.Advance());
+        Assert.Equal(2, slice.Position);
+        slice.Rewind();
+        Assert.Equal(1, slice.Position);
+        Assert.Equal('b', slice.Current);
+        Assert.Equal("bcdef", slice.ToString());
+        Assert.Equal('b', slice.Advance());
+        Assert.Equal('c', slice.Advance());
+        Assert.Equal('d', slice.Advance());
+        Assert.False(slice.IsAtEnd);
+        Assert.Equal('e', slice.Advance());
+        Assert.Equal('f', slice.Advance());
+        Assert.Equal(6, slice.Position);
+        Assert.True(slice.IsAtEnd);
+        Assert.Equal("", slice.ToString());
     }
+
+    // --- Construction ---
 
     [Fact]
     public void Construction_EmptyString()
@@ -41,13 +66,6 @@ public class StringSliceTests
     // --- Current ---
 
     [Fact]
-    public void Current_ReturnsFirstChar()
-    {
-        var slice = new StringSlice("abc");
-        Assert.Equal('a', slice.Current);
-    }
-
-    [Fact]
     public void Current_ThrowsAtEnd()
     {
         var slice = new StringSlice("");
@@ -57,17 +75,6 @@ public class StringSliceTests
     // --- Indexer ---
 
     [Fact]
-    public void Indexer_ReturnsCharRelativeToPosition()
-    {
-        var slice = new StringSlice("abcdef");
-        Assert.Equal('a', slice[0]);
-        Assert.Equal('c', slice[2]);
-        slice.Advance();
-        Assert.Equal('b', slice[0]);
-        Assert.Equal('d', slice[2]);
-    }
-
-    [Fact]
     public void Indexer_ThrowsOutOfRange()
     {
         var slice = new StringSlice("ab");
@@ -75,18 +82,6 @@ public class StringSliceTests
     }
 
     // --- Advance() single char ---
-
-    [Fact]
-    public void Advance_ReturnsCurrent_AdvancesPosition()
-    {
-        var slice = new StringSlice("abc");
-        Assert.Equal('a', slice.Advance());
-        Assert.Equal(1, slice.Position);
-        Assert.Equal('b', slice.Advance());
-        Assert.Equal(2, slice.Position);
-        Assert.Equal('c', slice.Advance());
-        Assert.True(slice.IsAtEnd);
-    }
 
     [Fact]
     public void Advance_ThrowsAtEnd()
@@ -138,18 +133,6 @@ public class StringSliceTests
     }
 
     // --- Rewind ---
-
-    [Fact]
-    public void Rewind_GoesBackOneChar()
-    {
-        var slice = new StringSlice("abc");
-        slice.Advance();
-        slice.Advance();
-        Assert.Equal(2, slice.Position);
-        slice.Rewind();
-        Assert.Equal(1, slice.Position);
-        Assert.Equal('b', slice.Current);
-    }
 
     [Fact]
     public void Rewind_AtStartThrows()
@@ -261,29 +244,6 @@ public class StringSliceTests
     // --- ToString ---
 
     [Fact]
-    public void ToString_ReturnsFullStringAtStart()
-    {
-        var slice = new StringSlice("hello");
-        Assert.Equal("hello", slice.ToString());
-    }
-
-    [Fact]
-    public void ToString_ReturnsRemainingAfterAdvance()
-    {
-        var slice = new StringSlice("hello");
-        slice.Advance(2);
-        Assert.Equal("llo", slice.ToString());
-    }
-
-    [Fact]
-    public void ToString_ReturnsEmptyAtEnd()
-    {
-        var slice = new StringSlice("hi");
-        slice.Advance(2);
-        Assert.Equal("", slice.ToString());
-    }
-
-    [Fact]
     public void ToString_SS1BugRegression_DoesNotUseCharCodePoint()
     {
         // Before fix: ToString() used Current (a char) as Substring argument.
@@ -297,19 +257,12 @@ public class StringSliceTests
     // --- ConsumeRemaining ---
 
     [Fact]
-    public void ConsumeRemaining_ReturnsRestAndAdvancesToEnd()
+    public void ConsumeRemaining_ReturnsUnreadTextAndThenEmptyAtEnd()
     {
         var slice = new StringSlice("abcdef");
-        slice.Advance(3);
+        Assert.Equal("abc", slice.Advance(3));
         Assert.Equal("def", slice.ConsumeRemaining());
         Assert.True(slice.IsAtEnd);
-    }
-
-    [Fact]
-    public void ConsumeRemaining_EmptyAtEnd()
-    {
-        var slice = new StringSlice("ab");
-        slice.Advance(2);
         Assert.Equal("", slice.ConsumeRemaining());
     }
 

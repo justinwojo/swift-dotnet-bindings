@@ -28,21 +28,19 @@ public class RecoveryModelTests
     // ── Scope ordering ────────────────────────────────────────────────────────────────────────
 
     [Fact]
-    public void Rank_IsDefinedForEveryScope()
-    {
-        foreach (RecoveryScope scope in Enum.GetValues<RecoveryScope>())
-            RecoveryScopeLattice.Rank(scope);
-    }
-
-    [Fact]
-    public void Module_IsTheUniqueCoarsestScope()
+    public void Lattice_ModuleTerminatesEscalationAndOnlyTypeSurfacesMayNest()
     {
         var moduleRank = RecoveryScopeLattice.Rank(RecoveryScope.Module);
-        foreach (RecoveryScope scope in Enum.GetValues<RecoveryScope>())
+        foreach (var scope in Enum.GetValues<RecoveryScope>())
         {
-            if (scope == RecoveryScope.Module)
-                continue;
-            Assert.True(RecoveryScopeLattice.Rank(scope) < moduleRank);
+            if (scope != RecoveryScope.Module)
+                Assert.True(RecoveryScopeLattice.Rank(scope) < moduleRank, $"Rank of {scope} must be below module");
+
+            var canNest = scope == RecoveryScope.TypeSurface;
+            Assert.True(RecoveryScopeLattice.CanEscalateTo(scope, scope) == canNest,
+                $"{scope}: expected same-scope escalation = {canNest}");
+            Assert.True(RecoveryScopeLattice.PermitsSameScopeNesting(scope) == canNest,
+                $"{scope}: expected same-scope nesting = {canNest}");
         }
 
         Assert.Equal(RecoveryScope.Module, RecoveryScopeLattice.Terminus);
@@ -58,29 +56,6 @@ public class RecoveryModelTests
     public void CanEscalateTo_RequiresACoarserParent(RecoveryScope child, RecoveryScope parent, bool expected)
     {
         Assert.Equal(expected, RecoveryScopeLattice.CanEscalateTo(child, parent));
-    }
-
-    /// <summary>
-    /// A nested type's coarsest meaningful blame is its containing type, not the module. Rank-strict
-    /// escalation would outlaw that edge and force every nested-type failure to implicate the whole
-    /// binding.
-    /// </summary>
-    [Fact]
-    public void CanEscalateTo_PermitsTypeSurfaceIntoTypeSurface()
-    {
-        Assert.True(RecoveryScopeLattice.CanEscalateTo(RecoveryScope.TypeSurface, RecoveryScope.TypeSurface));
-        Assert.True(RecoveryScopeLattice.PermitsSameScopeNesting(RecoveryScope.TypeSurface));
-    }
-
-    [Fact]
-    public void CanEscalateTo_RejectsSameScopeForEveryOtherScope()
-    {
-        foreach (RecoveryScope scope in Enum.GetValues<RecoveryScope>())
-        {
-            if (scope == RecoveryScope.TypeSurface)
-                continue;
-            Assert.False(RecoveryScopeLattice.CanEscalateTo(scope, scope));
-        }
     }
 
     [Fact]

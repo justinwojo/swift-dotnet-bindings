@@ -39,21 +39,13 @@ public class TypeRecordTests
     }
 
     [Fact]
-    public void EffectiveManagedProjection_DefaultsToCSharpTypeName()
+    public void EffectiveProjectionAndCarrier_DefaultToCSharpTypeName()
     {
         var csharp = CSharpTypeName.FromNamespaceAndName("Swift.Foundation", "Locale");
         var record = NewRecord(csharp);
 
         Assert.Null(record.ManagedProjectionTypeName);
         Assert.Same(csharp, record.EffectiveManagedProjection);
-    }
-
-    [Fact]
-    public void EffectiveAbiCarrier_DefaultsToCSharpTypeName()
-    {
-        var csharp = CSharpTypeName.FromNamespaceAndName("Swift.Foundation", "Locale");
-        var record = NewRecord(csharp);
-
         Assert.Null(record.AbiCarrierTypeName);
         Assert.Same(csharp, record.EffectiveAbiCarrier);
     }

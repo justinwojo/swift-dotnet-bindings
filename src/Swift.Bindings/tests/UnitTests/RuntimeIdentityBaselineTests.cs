@@ -72,64 +72,28 @@ public class RuntimeIdentityBaselineTests
     // ===================================================================
 
     [Fact]
-    public void Compare_NewSkipOnNewTest_IsRegression()
+    public void Compare_TracksNewRemovedRepairedAndUnchangedSkipsByIdentity()
     {
-        // SkipSurface semantics: a brand-new skip must be added to the baseline in the same commit.
-        var baseline = Seeded(Pass("A", "t1"));
-        var current = new[] { Pass("A", "t1"), Skip("B", "tNew", "documented upstream limitation") };
-
-        var (regressions, _) = baseline.Compare(Plat, current);
-
-        Assert.Contains(regressions, r => r.Contains("B.tNew"));
-    }
-
-    [Fact]
-    public void Compare_BaselineSkipStillSkipping_NoRegression()
-    {
-        var baseline = Seeded(Pass("A", "t1"), Skip("A", "t2"));
-        var current = new[] { Pass("A", "t1"), Skip("A", "t2") };
+        var baseline = Seeded(Pass("A", "Passing"), Skip("A", "StillSkipped", "old wording"),
+            Skip("A", "Repaired"), Skip("B", "Removed"));
+        var current = new[]
+        {
+            Pass("A", "Passing"),
+            Skip("A", "StillSkipped", "new wording"),
+            Pass("A", "Repaired"),
+            Skip("C", "New", "documented upstream limitation"),
+        };
 
         var (regressions, improvements) = baseline.Compare(Plat, current);
 
-        Assert.Empty(regressions);
-        Assert.Empty(improvements);
-    }
-
-    [Fact]
-    public void Compare_BaselineSkipNowPasses_IsImprovementNotRegression()
-    {
-        var baseline = Seeded(Pass("A", "t1"), Skip("A", "t2"));
-        var current = new[] { Pass("A", "t1"), Pass("A", "t2") };
-
-        var (regressions, improvements) = baseline.Compare(Plat, current);
-
-        Assert.Empty(regressions);
-        Assert.Contains(improvements, i => i.Contains("A.t2"));
-    }
-
-    [Fact]
-    public void Compare_BaselineSkipRemoved_IsImprovement()
-    {
-        var baseline = Seeded(Pass("A", "t1"), Skip("A", "t2"));
-        var current = new[] { Pass("A", "t1") }; // A.t2 deleted
-
-        var (regressions, improvements) = baseline.Compare(Plat, current);
-
-        Assert.Empty(regressions);
-        Assert.Contains(improvements, i => i.Contains("A.t2"));
-    }
-
-    [Fact]
-    public void Compare_SkipReasonReworded_IsNotARegression()
-    {
-        // Identity is keyed on (Class, Method) only; the reason is audit metadata, not part of the key.
-        var baseline = Seeded(Pass("A", "t1"), Skip("A", "t2", "old wording"));
-        var current = new[] { Pass("A", "t1"), Skip("A", "t2", "completely new wording") };
-
-        var (regressions, improvements) = baseline.Compare(Plat, current);
-
-        Assert.Empty(regressions);
-        Assert.Empty(improvements);
+        var added = Assert.Single(regressions);
+        Assert.StartsWith($"NEW skip C.New on {Plat}", added);
+        Assert.Contains("documented upstream limitation", added);
+        Assert.Equal(new[]
+        {
+            $"GONE skip B.Removed on {Plat} (test removed)",
+            $"RESOLVED skip A.Repaired on {Plat} (now passing)",
+        }, improvements.Order(StringComparer.Ordinal));
     }
 
     // ===================================================================

@@ -15,31 +15,21 @@ namespace BindingsGeneration.Tests;
 public class MarkEmittedTests
 {
     [Fact]
-    public void MethodDecl_WasEmitted_DefaultsFalse()
-    {
-        var method = TestModelFactory.CreateMethod("doWork");
-        Assert.False(method.WasEmitted);
-    }
-
-    [Fact]
     public void MethodDecl_MarkEmitted_SetsWasEmittedTrue()
     {
         var method = TestModelFactory.CreateMethod("doWork");
+        Assert.False(method.WasEmitted);
+
         method.MarkEmitted();
         Assert.True(method.WasEmitted);
-    }
-
-    [Fact]
-    public void PropertyDecl_WasEmitted_DefaultsFalse()
-    {
-        var property = TestModelFactory.CreateProperty("State", parent: null);
-        Assert.False(property.WasEmitted);
     }
 
     [Fact]
     public void PropertyDecl_MarkEmitted_SetsWasEmittedTrue()
     {
         var property = TestModelFactory.CreateProperty("State", parent: null);
+        Assert.False(property.WasEmitted);
+
         property.MarkEmitted();
         Assert.True(property.WasEmitted);
     }

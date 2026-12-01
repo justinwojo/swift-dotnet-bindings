@@ -3,6 +3,7 @@
 
 #nullable enable
 
+using System.Xml.Linq;
 using BindingsGeneration.ObjC;
 using Xunit;
 using static BindingsGeneration.Tests.ObjCTests.ObjCTestHelpers;
@@ -22,16 +23,52 @@ public class ObjCBindingProjectEmitterTests
         };
 
     [Fact]
-    public void DefaultPackageId_IsModuleObjCiOS()
+    public void DefaultCompanionProject_DeclaresItsBindingInputsAndManagedOnlyPackaging()
     {
         var tmpDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
         try
         {
-            // The packageId determines the companion csproj/assembly NAME (it is embedded into
-            // the Swift binding's package, not packed under its own id), so it is asserted on the
-            // emitted file name rather than a <PackageId> property.
-            var path = ObjCBindingProjectEmitter.Emit(CreateOptions(tmpDir), Logger);
-            Assert.EndsWith("TestModule.ObjC.iOS.csproj", path);
+            var options = CreateOptions(tmpDir);
+            var path = ObjCBindingProjectEmitter.Emit(options, Logger);
+            Assert.Equal("TestModule.ObjC.iOS.csproj", Path.GetFileName(path));
+            var text = File.ReadAllText(path);
+            var project = XDocument.Parse(text);
+
+            foreach (var (name, expected) in new[]
+            {
+                ("TargetFramework", PlatformInfoFactory.Create(ApplePlatform.iOS).PackTfm),
+                ("IsBindingProject", "true"), ("EnableDefaultCompileItems", "false"),
+                ("AllowUnsafeBlocks", "true"), ("IsPackable", "false"),
+            })
+            {
+                var property = Assert.Single(project.Descendants(name));
+                Assert.True(property.Value == expected, $"{name}: expected {expected}, got {property.Value}");
+            }
+
+            var api = Assert.Single(project.Descendants("ObjcBindingApiDefinition"));
+            Assert.Equal("ApiDefinition.cs", (string?)api.Attribute("Include"));
+
+            foreach (var (file, itemKind) in new[]
+            {
+                ("StructsAndEnums.cs", "ObjcBindingCoreSource"),
+                (ObjCArrayOverloadsEmitter.FileName, "Compile"),
+                (ObjCCategoryStaticsEmitter.FileName, "Compile"),
+            })
+            {
+                var item = Assert.Single(project.Descendants(), element => (string?)element.Attribute("Include") == file);
+                Assert.True(item.Name.LocalName == itemKind, $"{file}: expected {itemKind}, got {item.Name}");
+                Assert.True((string?)item.Attribute("Condition") == $"Exists('{file}')", $"{file}: expected a conditional item");
+            }
+
+            var native = Assert.Single(project.Descendants("NativeReference"));
+            Assert.Equal(Path.GetFullPath(options.SourceXCFrameworkPath), (string?)native.Attribute("Include"));
+            Assert.Equal("Framework", (string?)native.Element("Kind"));
+            Assert.Equal("false", (string?)native.Element("Pack"));
+            Assert.DoesNotContain("SwiftBindings.Runtime", text);
+            Assert.DoesNotContain("DisableRuntimeMarshalling", text);
+            Assert.DoesNotContain("PackagePath", text);
+            Assert.Empty(project.Descendants("PackageVersion"));
+            Assert.Empty(project.Descendants("PackageId"));
         }
         finally
         {
@@ -47,238 +84,6 @@ public class ObjCBindingProjectEmitterTests
         {
             var path = ObjCBindingProjectEmitter.Emit(CreateOptions(tmpDir, "MyCustom.Package"), Logger);
             Assert.EndsWith("MyCustom.Package.csproj", path);
-        }
-        finally
-        {
-            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
-        }
-    }
-
-    [Fact]
-    public void Contains_IsBindingProjectTrue()
-    {
-        var tmpDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
-        try
-        {
-            ObjCBindingProjectEmitter.Emit(CreateOptions(tmpDir), Logger);
-            var content = File.ReadAllText(Path.Combine(tmpDir, "TestModule.ObjC.iOS.csproj"));
-            Assert.Contains("<IsBindingProject>true</IsBindingProject>", content);
-        }
-        finally
-        {
-            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
-        }
-    }
-
-    [Fact]
-    public void Contains_ObjcBindingApiDefinition()
-    {
-        var tmpDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
-        try
-        {
-            ObjCBindingProjectEmitter.Emit(CreateOptions(tmpDir), Logger);
-            var content = File.ReadAllText(Path.Combine(tmpDir, "TestModule.ObjC.iOS.csproj"));
-            Assert.Contains("<ObjcBindingApiDefinition Include=\"ApiDefinition.cs\" />", content);
-        }
-        finally
-        {
-            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
-        }
-    }
-
-    [Fact]
-    public void Contains_ObjcBindingCoreSourceWithCondition()
-    {
-        var tmpDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
-        try
-        {
-            ObjCBindingProjectEmitter.Emit(CreateOptions(tmpDir), Logger);
-            var content = File.ReadAllText(Path.Combine(tmpDir, "TestModule.ObjC.iOS.csproj"));
-            Assert.Contains("<ObjcBindingCoreSource Include=\"StructsAndEnums.cs\"", content);
-            Assert.Contains("Condition=\"Exists('StructsAndEnums.cs')\"", content);
-        }
-        finally
-        {
-            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
-        }
-    }
-
-    [Fact]
-    public void Contains_NativeReferenceWithRelativePath()
-    {
-        var tmpDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
-        try
-        {
-            ObjCBindingProjectEmitter.Emit(CreateOptions(tmpDir), Logger);
-            var content = File.ReadAllText(Path.Combine(tmpDir, "TestModule.ObjC.iOS.csproj"));
-            Assert.Contains("<NativeReference Include=\"", content);
-            Assert.Contains("TestModule.xcframework", content);
-            Assert.Contains("<Kind>Framework</Kind>", content);
-        }
-        finally
-        {
-            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
-        }
-    }
-
-    [Fact]
-    public void Contains_EnableDefaultCompileItemsFalse()
-    {
-        var tmpDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
-        try
-        {
-            ObjCBindingProjectEmitter.Emit(CreateOptions(tmpDir), Logger);
-            var content = File.ReadAllText(Path.Combine(tmpDir, "TestModule.ObjC.iOS.csproj"));
-            Assert.Contains("<EnableDefaultCompileItems>false</EnableDefaultCompileItems>", content);
-        }
-        finally
-        {
-            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
-        }
-    }
-
-    [Fact]
-    public void NativeReference_UsesAbsolutePath()
-    {
-        var tmpDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
-        try
-        {
-            ObjCBindingProjectEmitter.Emit(CreateOptions(tmpDir), Logger);
-            var content = File.ReadAllText(Path.Combine(tmpDir, "TestModule.ObjC.iOS.csproj"));
-            // NativeReference should use absolute path (starts with /)
-            var nativeRefLine = content.Split('\n').First(l => l.Contains("<NativeReference"));
-            Assert.Contains("Include=\"/", nativeRefLine);
-        }
-        finally
-        {
-            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
-        }
-    }
-
-    [Fact]
-    public void DoesNotContain_SwiftRuntime()
-    {
-        var tmpDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
-        try
-        {
-            ObjCBindingProjectEmitter.Emit(CreateOptions(tmpDir), Logger);
-            var content = File.ReadAllText(Path.Combine(tmpDir, "TestModule.ObjC.iOS.csproj"));
-            Assert.DoesNotContain("SwiftBindings.Runtime", content);
-        }
-        finally
-        {
-            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
-        }
-    }
-
-    /// <summary>
-    /// The array-overload file the emitter can now produce pins its managed array with <c>fixed</c>,
-    /// which is only legal in an unsafe context. The binding-project SDK enables unsafe code too, but
-    /// that is a property-evaluation-order dependency on a file we now REQUIRE to compile, so the
-    /// project states it outright.
-    /// </summary>
-    [Fact]
-    public void Contains_AllowUnsafeBlocks()
-    {
-        var tmpDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
-        try
-        {
-            ObjCBindingProjectEmitter.Emit(CreateOptions(tmpDir), Logger);
-            var content = File.ReadAllText(Path.Combine(tmpDir, "TestModule.ObjC.iOS.csproj"));
-            Assert.Contains("<AllowUnsafeBlocks>true</AllowUnsafeBlocks>", content);
-        }
-        finally
-        {
-            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
-        }
-    }
-
-    /// <summary>
-    /// The array-overload file is a plain <c>Compile</c> item guarded by <c>Exists()</c>: it must NOT
-    /// be an <c>ObjcBindingCoreSource</c>, which is also fed to bgen's api-definition contract compile
-    /// — that compile runs before bgen generates the <c>[Internal]</c> members the overloads forward
-    /// to, so the file would fail it with unresolved members.
-    /// </summary>
-    [Fact]
-    public void ArrayOverloadsFile_IsAPlainConditionalCompileItem()
-    {
-        var tmpDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
-        try
-        {
-            ObjCBindingProjectEmitter.Emit(CreateOptions(tmpDir), Logger);
-            var content = File.ReadAllText(Path.Combine(tmpDir, "TestModule.ObjC.iOS.csproj"));
-
-            var itemLine = content.Split('\n').Single(l => l.Contains($"Include=\"{ObjCArrayOverloadsEmitter.FileName}\""));
-            Assert.Contains("<Compile", itemLine);
-            Assert.DoesNotContain("ObjcBindingCoreSource", itemLine);
-            Assert.Contains($"Exists('{ObjCArrayOverloadsEmitter.FileName}')", content);
-        }
-        finally
-        {
-            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
-        }
-    }
-
-    /// <summary>
-    /// The category-statics file is a plain <c>Compile</c> item for the same reason: it adds parts to
-    /// the static classes bgen generates FROM the ApiDefinition, so it cannot be present during the
-    /// contract compile bgen runs over its own inputs.
-    /// </summary>
-    [Fact]
-    public void CategoryStaticsFile_IsAPlainConditionalCompileItem()
-    {
-        var tmpDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
-        try
-        {
-            ObjCBindingProjectEmitter.Emit(CreateOptions(tmpDir), Logger);
-            var content = File.ReadAllText(Path.Combine(tmpDir, "TestModule.ObjC.iOS.csproj"));
-
-            var itemLine = content.Split('\n').Single(l => l.Contains($"Include=\"{ObjCCategoryStaticsEmitter.FileName}\""));
-            Assert.Contains("<Compile", itemLine);
-            Assert.DoesNotContain("ObjcBindingCoreSource", itemLine);
-            Assert.DoesNotContain("ObjcBindingApiDefinition", itemLine);
-            Assert.Contains($"Exists('{ObjCCategoryStaticsEmitter.FileName}')", content);
-        }
-        finally
-        {
-            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
-        }
-    }
-
-    [Fact]
-    public void DoesNotContain_DisableRuntimeMarshalling()
-    {
-        var tmpDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
-        try
-        {
-            ObjCBindingProjectEmitter.Emit(CreateOptions(tmpDir), Logger);
-            var content = File.ReadAllText(Path.Combine(tmpDir, "TestModule.ObjC.iOS.csproj"));
-            Assert.DoesNotContain("DisableRuntimeMarshalling", content);
-        }
-        finally
-        {
-            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
-        }
-    }
-
-    [Fact]
-    public void Contains_ExplicitVersionQualifiedTargetFramework()
-    {
-        // Mixed-framework Swift binding csprojs ProjectReference this ObjC csproj.
-        // The Swift side now sources <TargetFramework> from PlatformInfo.PackTfm
-        // (version-qualified, e.g. net10.0-ios26.0) so the ObjC side MUST match —
-        // otherwise the ProjectReference resolution fails restore with NETSDK1005
-        // ("Assets file ... doesn't have a target for 'net10.0-ios'"). Pin the
-        // explicit form so a future revert is caught here, not by the validation
-        // gate's mixed-ObjC+Swift framework infra failures.
-        var tmpDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
-        try
-        {
-            ObjCBindingProjectEmitter.Emit(CreateOptions(tmpDir), Logger);
-            var content = File.ReadAllText(Path.Combine(tmpDir, "TestModule.ObjC.iOS.csproj"));
-            var defaultPi = PlatformInfoFactory.Create(ApplePlatform.iOS);
-            Assert.Contains($"<TargetFramework>{defaultPi.PackTfm}</TargetFramework>", content);
-            Assert.DoesNotContain("<TargetFramework>net10.0-ios</TargetFramework>", content);
         }
         finally
         {
@@ -308,49 +113,6 @@ public class ObjCBindingProjectEmitterTests
             var content = File.ReadAllText(Path.Combine(tmpDir, "TestModule.ObjC.iOS.csproj"));
             Assert.Contains("<TargetFramework>net10.0-ios26.2</TargetFramework>", content);
             Assert.DoesNotContain("net10.0-ios26.0", content);
-        }
-        finally
-        {
-            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
-        }
-    }
-
-    [Fact]
-    public void Companion_IsNotPackable_EmbeddedNotSeparatePackage()
-    {
-        // A mixed framework is ONE xcframework → ONE package: the companion's assembly is
-        // embedded into the Swift binding's package, never packed as a separate package or
-        // promoted to a nuspec <dependency>. So the companion must declare IsPackable=false and
-        // carry no separate-package markers (no <PackageVersion>, no <PackageId>).
-        var tmpDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
-        try
-        {
-            ObjCBindingProjectEmitter.Emit(CreateOptions(tmpDir), Logger);
-            var content = File.ReadAllText(Path.Combine(tmpDir, "TestModule.ObjC.iOS.csproj"));
-            Assert.Contains("<IsPackable>false</IsPackable>", content);
-            Assert.DoesNotContain("<PackageVersion>", content);
-            Assert.DoesNotContain("<PackageId>", content);
-        }
-        finally
-        {
-            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
-        }
-    }
-
-    [Fact]
-    public void NativeReference_IsNotPacked_ManagedOnly()
-    {
-        // The companion is managed-only: its ObjC class symbols resolve at consume time from
-        // the Swift package's native (loaded once). The local-build NativeReference must carry
-        // Pack=false so the same Mach-O is never shipped twice (single-registration).
-        var tmpDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
-        try
-        {
-            ObjCBindingProjectEmitter.Emit(CreateOptions(tmpDir), Logger);
-            var content = File.ReadAllText(Path.Combine(tmpDir, "TestModule.ObjC.iOS.csproj"));
-            Assert.Contains("<Pack>false</Pack>", content);
-            // And no native pack item ships the xcframework from the companion.
-            Assert.DoesNotContain("PackagePath", content);
         }
         finally
         {

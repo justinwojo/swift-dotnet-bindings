@@ -80,35 +80,26 @@ public class ObjCConstPointerArrayTests
     // ─────────────────────────────────────────────
 
     [Fact]
-    public void Method_ConstValueTypePointerWithoutCount_DropsWithRecordedSkip()
+    public void SingleValuePointerWithoutCount_BindsMutableSlotAndDiagnosesReadOnlyInput()
     {
-        var module = BuildClass(Method("distanceFromOrigin:", "CGFloat", ("point", "const CGPoint *")));
+        var module = ObjCModuleBuilder.Create()
+            .WithClass("ReadOnlyInput", "NSObject", configure: cls =>
+                cls.Method(Method("distanceFromOrigin:", "CGFloat", ("point", "const CGPoint *"))))
+            .WithClass("MutableSlot", "NSObject", configure: cls =>
+                cls.Method(Method("tryFirstPoint:", "BOOL", ("outPoint", "CGPoint *"))))
+            .Build();
 
-        var (apiDefinition, arrayOverloads, diagnostics) = EmitApiDefinitionWithArrayOverloads(module);
+        var (api, arrayOverloads, diagnostics) = EmitApiDefinitionWithArrayOverloads(module);
 
-        Assert.DoesNotContain("DistanceFromOrigin", apiDefinition);
-        Assert.DoesNotContain("distanceFromOrigin:", apiDefinition);
         Assert.Null(arrayOverloads);
-
-        var skip = Assert.Single(diagnostics.SkippedSymbols, s => s.SymbolName == "distanceFromOrigin:");
-        Assert.Equal("Method", skip.SymbolKind);
-        Assert.Equal(ObjCSkipReason.UnsupportedConstruct, skip.Reason);
-        // The detail has to name the offending parameter and the reason a reader can act on.
+        Assert.DoesNotContain("distanceFromOrigin:", api);
+        Assert.DoesNotContain("DistanceFromOrigin", api);
+        Assert.Contains("TryFirstPoint(out CGPoint", api);
+        var skip = Assert.Single(diagnostics.SkippedSymbols);
+        Assert.Equal(("distanceFromOrigin:", "Method", ObjCSkipReason.UnsupportedConstruct),
+            (skip.SymbolName, skip.SymbolKind, skip.Reason));
         Assert.Contains("point", skip.Detail);
         Assert.Contains("const CGPoint *", skip.Detail);
-    }
-
-    /// <summary>The positive control for the drop above: a mutable single slot still binds.</summary>
-    [Fact]
-    public void Method_MutableValueTypePointerWithoutCount_StillEmitsOutParameter()
-    {
-        var module = BuildClass(Method("tryFirstPoint:", "BOOL", ("outPoint", "CGPoint *")));
-
-        var (apiDefinition, arrayOverloads, diagnostics) = EmitApiDefinitionWithArrayOverloads(module);
-
-        Assert.Contains("out CGPoint", apiDefinition);
-        Assert.Null(arrayOverloads);
-        Assert.DoesNotContain(diagnostics.SkippedSymbols, s => s.SymbolName == "tryFirstPoint:");
     }
 
     /// <summary>

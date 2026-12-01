@@ -3,6 +3,8 @@
 
 using BindingsGeneration;
 using BindingsGeneration.ObjC;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Xunit;
 using static BindingsGeneration.Tests.ObjCTests.ObjCTestHelpers;
 
@@ -793,243 +795,99 @@ public class StructsAndEnumsEmitterTests
 
     // --- Enum backing type tests ---
 
-    [Theory]
-    [InlineData("NSInteger", "long")]
-    [InlineData("NSUInteger", "ulong")]
-    [InlineData("CFIndex", "long")]
-    [InlineData("unsigned long", "ulong")]
-    [InlineData("long", "long")]
-    public void EmitEnum_NativeWidthTypes_EmitNativeAttribute(string underlyingType, string expectedBase)
+    [Fact]
+    public void EmitEnum_NativeWidths_PreserveBaseTypeAndNativeAttribute()
     {
-        var module = new ObjCModule
-        {
-            ModuleName = "TestLib",
-            Enums =
-            [
-                new ObjCEnumDecl
-                {
-                    Name = "TLNative",
-                    UnderlyingType = new ObjCTypeRef { Name = underlyingType },
-                    Cases = [new ObjCEnumCaseDecl { Name = "TLNativeA", Value = 0 }]
-                }
-            ]
-        };
-
-        var output = EmitAndRead(module);
-        Assert.Contains($": {expectedBase}", output);
-        Assert.Contains("[Native]", output);
-    }
-
-    [Theory]
-    [InlineData("uint8_t", "byte")]
-    [InlineData("unsigned char", "byte")]
-    [InlineData("int8_t", "sbyte")]
-    [InlineData("signed char", "sbyte")]
-    [InlineData("int16_t", "short")]
-    [InlineData("short", "short")]
-    [InlineData("uint16_t", "ushort")]
-    [InlineData("unsigned short", "ushort")]
-    [InlineData("int32_t", "int")]
-    [InlineData("int", "int")]
-    [InlineData("uint32_t", "uint")]
-    [InlineData("unsigned int", "uint")]
-    [InlineData("int64_t", "long")]
-    [InlineData("long long", "long")]
-    [InlineData("uint64_t", "ulong")]
-    [InlineData("unsigned long long", "ulong")]
-    public void EmitEnum_FixedWidthTypes_NoNativeAttribute(string underlyingType, string expectedBase)
-    {
-        var module = new ObjCModule
-        {
-            ModuleName = "TestLib",
-            Enums =
-            [
-                new ObjCEnumDecl
-                {
-                    Name = "TLFixed",
-                    UnderlyingType = new ObjCTypeRef { Name = underlyingType },
-                    Cases = [new ObjCEnumCaseDecl { Name = "TLFixedA", Value = 0 }]
-                }
-            ]
-        };
-
-        var output = EmitAndRead(module);
-        Assert.Contains($": {expectedBase}", output);
-        Assert.DoesNotContain("[Native]", output);
+        (string ObjC, string Managed)[] widths =
+        [
+            ("NSInteger", "long"),
+            ("NSUInteger", "ulong"),
+            ("CFIndex", "long"),
+            ("unsigned long", "ulong"),
+            ("long", "long"),
+        ];
+        AssertEnumBackings(widths.Select((width, index) =>
+            ($"PlatformEnum{index}", width.ObjC, width.Managed, true, false)));
     }
 
     [Fact]
-    public void EmitEnum_FlagsWithFixedWidth_OrthogonalConcerns()
+    public void EmitEnum_FixedWidths_PreserveExactBaseTypesWithoutNativeAttribute()
     {
-        var module = new ObjCModule
-        {
-            ModuleName = "TestLib",
-            Enums =
-            [
-                new ObjCEnumDecl
-                {
-                    Name = "TLMask",
-                    IsOptions = true,
-                    UnderlyingType = new ObjCTypeRef { Name = "uint32_t" },
-                    Cases =
-                    [
-                        new ObjCEnumCaseDecl { Name = "TLMaskNone", Value = 0 },
-                        new ObjCEnumCaseDecl { Name = "TLMaskBold", Value = 1 },
-                    ]
-                }
-            ]
-        };
-
-        var output = EmitAndRead(module);
-        Assert.Contains("[Flags]", output);
-        Assert.Contains(": uint", output);
-        Assert.DoesNotContain("[Native]", output);
+        (string ObjC, string Managed)[] widths =
+        [
+            ("uint8_t", "byte"),
+            ("unsigned char", "byte"),
+            ("int8_t", "sbyte"),
+            ("signed char", "sbyte"),
+            ("int16_t", "short"),
+            ("short", "short"),
+            ("uint16_t", "ushort"),
+            ("unsigned short", "ushort"),
+            ("int32_t", "int"),
+            ("int", "int"),
+            ("uint32_t", "uint"),
+            ("unsigned int", "uint"),
+            ("int64_t", "long"),
+            ("long long", "long"),
+            ("uint64_t", "ulong"),
+            ("unsigned long long", "ulong"),
+        ];
+        AssertEnumBackings(widths.Select((width, index) =>
+            ($"FixedEnum{index}", width.ObjC, width.Managed, false, false)));
     }
 
     [Fact]
-    public void EmitEnum_NoUnderlyingType_DefaultsToLongWithNative()
+    public void EmitEnum_FallbackAndAliasWidths_AreIndependentOfFlags()
     {
+        AssertEnumBackings(
+        [
+            ("FixedMask", "uint32_t", "uint", false, true),
+            ("DefaultEnum", null, "long", true, false),
+            ("UnknownEnum", "custom_type_t", "long", true, false),
+            ("UnknownMask", "custom_type_t", "ulong", true, true),
+            ("DefaultMask", null, "ulong", true, true),
+            ("FixedAliasEnum", "FixedAlias", "uint", false, false),
+            ("NativeAliasEnum", "NativeAlias", "long", true, false),
+        ],
+        [
+            new ObjCTypedefDecl { Name = "FixedAlias", UnderlyingType = SimpleType("uint32_t") },
+            new ObjCTypedefDecl { Name = "NativeAlias", UnderlyingType = SimpleType("NSInteger") },
+        ]);
+    }
+
+    private static void AssertEnumBackings(
+        IEnumerable<(string Name, string ObjC, string Managed, bool Native, bool Flags)> inputs,
+        List<ObjCTypedefDecl> aliases = null)
+    {
+        var cases = inputs.ToArray();
         var module = new ObjCModule
         {
             ModuleName = "TestLib",
-            Enums =
-            [
-                new ObjCEnumDecl
-                {
-                    Name = "TLDefault",
-                    Cases = [new ObjCEnumCaseDecl { Name = "TLDefaultA" }]
-                }
-            ]
+            Typedefs = aliases ?? [],
+            Enums = cases.Select(item => new ObjCEnumDecl
+            {
+                Name = item.Name,
+                UnderlyingType = item.ObjC is null ? null : SimpleType(item.ObjC),
+                IsOptions = item.Flags,
+                Cases = [new ObjCEnumCaseDecl { Name = item.Name + "First", Value = 0 }],
+            }).ToList(),
         };
 
-        var output = EmitAndRead(module);
-        Assert.Contains(": long", output);
-        Assert.Contains("[Native]", output);
-    }
-
-    [Fact]
-    public void EmitEnum_UnknownUnderlyingType_FallsBackToLongWithNative()
-    {
-        var module = new ObjCModule
+        var declarations = CSharpSyntaxTree.ParseText(EmitAndRead(module)).GetRoot().DescendantNodes()
+            .OfType<EnumDeclarationSyntax>().ToArray();
+        Assert.Equal(cases.Select(item => item.Name).Order(StringComparer.Ordinal),
+            declarations.Select(declaration => declaration.Identifier.ValueText).Order(StringComparer.Ordinal));
+        var enums = declarations.ToDictionary(declaration => declaration.Identifier.ValueText);
+        foreach (var (name, objc, managed, native, flags) in cases)
         {
-            ModuleName = "TestLib",
-            Enums =
-            [
-                new ObjCEnumDecl
-                {
-                    Name = "TLUnknown",
-                    UnderlyingType = new ObjCTypeRef { Name = "some_custom_type_t" },
-                    Cases = [new ObjCEnumCaseDecl { Name = "TLUnknownA" }]
-                }
-            ]
-        };
-
-        var output = EmitAndRead(module);
-        Assert.Contains(": long", output);
-        Assert.Contains("[Native]", output);
+            var declaration = enums[name];
+            var attributes = declaration.AttributeLists.SelectMany(list => list.Attributes)
+                .Select(attribute => attribute.Name.ToString()).ToArray();
+            var backing = declaration.BaseList!.Types.Single().Type.ToString();
+            Assert.True(backing == managed && attributes.Contains("Native") == native && attributes.Contains("Flags") == flags,
+                $"{name} ({objc ?? "unspecified"}): expected {managed}, Native={native}, Flags={flags}. Got {declaration}");
+        }
     }
-
-    [Fact]
-    public void EmitEnum_UnknownUnderlyingType_Flags_FallsBackToUlongWithNative()
-    {
-        var module = new ObjCModule
-        {
-            ModuleName = "TestLib",
-            Enums =
-            [
-                new ObjCEnumDecl
-                {
-                    Name = "TLUnknownOpts",
-                    IsOptions = true,
-                    UnderlyingType = new ObjCTypeRef { Name = "some_custom_type_t" },
-                    Cases = [new ObjCEnumCaseDecl { Name = "TLUnknownOptsNone", Value = 0 }]
-                }
-            ]
-        };
-
-        var output = EmitAndRead(module);
-        Assert.Contains(": ulong", output);
-        Assert.Contains("[Native]", output);
-        Assert.Contains("[Flags]", output);
-    }
-
-    [Fact]
-    public void EmitEnum_FlagsNoUnderlyingType_DefaultsToUlongWithNative()
-    {
-        var module = new ObjCModule
-        {
-            ModuleName = "TestLib",
-            Enums =
-            [
-                new ObjCEnumDecl
-                {
-                    Name = "TLOpts",
-                    IsOptions = true,
-                    Cases = [new ObjCEnumCaseDecl { Name = "TLOptsNone", Value = 0 }]
-                }
-            ]
-        };
-
-        var output = EmitAndRead(module);
-        Assert.Contains(": ulong", output);
-        Assert.Contains("[Flags]", output);
-        Assert.Contains("[Native]", output);
-    }
-
-    [Fact]
-    public void EmitEnum_TypedefAliasedBackingType_ResolvesCorrectly()
-    {
-        // When clang reports a typedef alias (e.g., MyEnumBase) as the underlying type,
-        // the emitter should resolve through the typedef map to find the real C type.
-        var module = new ObjCModule
-        {
-            ModuleName = "TestLib",
-            Typedefs =
-            [
-                new ObjCTypedefDecl { Name = "MyEnumBase", UnderlyingType = new ObjCTypeRef { Name = "uint32_t" } }
-            ],
-            Enums =
-            [
-                new ObjCEnumDecl
-                {
-                    Name = "TLResult",
-                    UnderlyingType = new ObjCTypeRef { Name = "MyEnumBase" },
-                    Cases = [new ObjCEnumCaseDecl { Name = "TLResultOk", Value = 0 }]
-                }
-            ]
-        };
-
-        var output = EmitAndRead(module);
-        Assert.Contains(": uint", output);
-        Assert.DoesNotContain("[Native]", output);
-    }
-
-    [Fact]
-    public void EmitEnum_TypedefAliasedNativeWidth_ResolvesWithNative()
-    {
-        var module = new ObjCModule
-        {
-            ModuleName = "TestLib",
-            Typedefs =
-            [
-                new ObjCTypedefDecl { Name = "PBType", UnderlyingType = new ObjCTypeRef { Name = "NSInteger" } }
-            ],
-            Enums =
-            [
-                new ObjCEnumDecl
-                {
-                    Name = "TLMode",
-                    UnderlyingType = new ObjCTypeRef { Name = "PBType" },
-                    Cases = [new ObjCEnumCaseDecl { Name = "TLModeDefault", Value = 0 }]
-                }
-            ]
-        };
-
-        var output = EmitAndRead(module);
-        Assert.Contains(": long", output);
-        Assert.Contains("[Native]", output);
-    }
-
 
     [Fact]
     public void Emit_EnumCaseDigitPrefix_PrependedWithUnderscore()

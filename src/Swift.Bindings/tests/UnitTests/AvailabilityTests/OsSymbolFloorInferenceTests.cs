@@ -353,57 +353,38 @@ public class OsSymbolFloorInferenceTests
         annotations?.SingleOrDefault(a => a.IsInferredOsFloor);
 
     [Fact]
-    public void AnAbsentMethod_IsFlooredAtTheGeneratingSdk_AsAnInferredRuntimeFloor()
+    public void ExportInventory_FloorsMissingSymbolsAndPreservesDeclaredOrShippedMembers()
     {
-        var method = Method("count", "$s3Kit5countSivg");
-        var floors = OsSymbolFloorInference.Apply(ModuleWith(new[] { method.MangledName }, method), Context(Array.Empty<string>()));
-
-        var floor = InferredFloor(method.AvailabilityAnnotations);
-        Assert.NotNull(floor);
-        Assert.Equal("iOS", floor!.Platform);
-        Assert.Equal("27.2", floor.IntroducedVersion);
-        Assert.True(floor.IsRuntimeSupportFloor);
-        var record = Assert.Single(floors);
-        Assert.Equal(("method", "count", "$s3Kit5countSivg", "27.2", "26.2", true),
-            (record.Kind, record.Declaration, record.Symbol, record.Floor, record.InventoryOsVersion, record.Raised));
-        Assert.Equal(new[] { "$s3Kit5countSivg" }, record.Symbols);
-    }
-
-    [Fact]
-    public void AShippedMethod_AndOneTheSdkDoesNotExport_AreLeftAlone()
-    {
+        var absent = Method("count", "$s3Kit5countSivg");
         var shipped = Method("shipped", "$s3Kit7shippedyyF");
         var inlined = Method("inlined", "$s3Kit7inlinedyyF");
-        var floors = OsSymbolFloorInference.Apply(
-            ModuleWith(new[] { shipped.MangledName }, shipped, inlined), Context(new[] { shipped.MangledName }));
+        var later = Method("later", "$s3Kit5lateryyF");
+        later.AvailabilityAnnotations = [Ann("iOS", "27.0")];
+        var earlier = Method("older", "$s3Kit5olderyyF");
+        earlier.AvailabilityAnnotations = [Ann("iOS", "16.0"), Ann("macOS", "13.0")];
 
-        Assert.Empty(floors);
+        var module = ModuleWith([absent.MangledName, shipped.MangledName, later.MangledName, earlier.MangledName],
+            absent, shipped, inlined, later, earlier);
+        var floors = OsSymbolFloorInference.Apply(module, Context([shipped.MangledName]));
+
+        Assert.Equal(new[]
+        {
+            ("method", "count", absent.MangledName, "27.2", "26.2", true),
+            ("method", "later", later.MangledName, "27.0", "26.2", false),
+            ("method", "older", earlier.MangledName, "27.2", "26.2", true),
+        }, floors.OrderBy(row => row.Declaration, StringComparer.Ordinal)
+            .Select(row => (row.Kind, row.Declaration, row.Symbol, row.Floor, row.InventoryOsVersion, row.Raised)));
+        foreach (var row in floors)
+            Assert.Equal((row.Declaration, row.Symbol), (row.Declaration, Assert.Single(row.Symbols)));
+
+        var floor = InferredFloor(absent.AvailabilityAnnotations);
+        Assert.NotNull(floor);
+        Assert.Equal(("iOS", "27.2", true), (floor!.Platform, floor.IntroducedVersion, floor.IsRuntimeSupportFloor));
         Assert.Null(shipped.AvailabilityAnnotations);
         Assert.Null(inlined.AvailabilityAnnotations);
-    }
-
-    [Fact]
-    public void AMethodDeclaredAboveTheInventoryOs_KeepsItsFloor_AndIsRecordedAsGuarded()
-    {
-        var method = Method("later", "$s3Kit5lateryyF");
-        method.AvailabilityAnnotations = new List<AvailabilityAnnotation> { Ann("iOS", "27.0") };
-        var floors = OsSymbolFloorInference.Apply(ModuleWith(new[] { method.MangledName }, method), Context(Array.Empty<string>()));
-
-        Assert.Null(InferredFloor(method.AvailabilityAnnotations));
-        var record = Assert.Single(floors);
-        Assert.False(record.Raised);
-        Assert.Equal("27.0", record.Floor);
-    }
-
-    [Fact]
-    public void AMethodDeclaredAtOrBelowTheInventoryOs_IsRaisedAboveIt()
-    {
-        var method = Method("older", "$s3Kit5olderyyF");
-        method.AvailabilityAnnotations = new List<AvailabilityAnnotation> { Ann("iOS", "16.0"), Ann("macOS", "13.0") };
-        OsSymbolFloorInference.Apply(ModuleWith(new[] { method.MangledName }, method), Context(Array.Empty<string>()));
-
-        Assert.Equal(3, method.AvailabilityAnnotations!.Count);
-        Assert.Equal("27.2", InferredFloor(method.AvailabilityAnnotations)!.IntroducedVersion);
+        Assert.Null(InferredFloor(later.AvailabilityAnnotations));
+        Assert.Equal(3, earlier.AvailabilityAnnotations!.Count);
+        Assert.Equal("27.2", InferredFloor(earlier.AvailabilityAnnotations)!.IntroducedVersion);
     }
 
     [Fact]
@@ -434,38 +415,43 @@ public class OsSymbolFloorInferenceTests
     }
 
     [Fact]
-    public void AnAbsentGetter_FloorsThePropertyAndEveryAccessor()
+    public void ExportInventory_DistinguishesMissingGetterAndSetterFloors()
     {
         var type = Struct("Nonce");
         var property = TestDecls.Property("count", hasSetter: true, module: Module);
         property.ParentDecl = type;
         type.Properties.Add(property);
-        var getter = property.Accessors.OfType<GetAccessorDecl>().Single().Method.MangledName;
-        var setter = property.Accessors.OfType<SetAccessorDecl>().Single().Method.MangledName;
-        var floors = OsSymbolFloorInference.Apply(
-            ModuleWith(new[] { type.MangledName + "Mn", getter, setter }, type), Context(new[] { type.MangledName + "Mn" }));
+        var propertyGetter = property.Accessors.OfType<GetAccessorDecl>().Single().Method;
+        var propertySetter = property.Accessors.OfType<SetAccessorDecl>().Single().Method;
 
-        Assert.NotNull(InferredFloor(property.AvailabilityAnnotations));
-        Assert.All(property.Accessors, a => Assert.NotNull(InferredFloor(a.Method.AvailabilityAnnotations)));
-        var record = Assert.Single(floors);
-        Assert.Equal(("property", "Kit.Nonce.count", true), (record.Kind, record.Declaration, record.Raised));
-        Assert.Equal(new[] { getter, setter }, record.Symbols);
-    }
+        var shippedProperty = TestDecls.Property("value", hasSetter: true, module: Module);
+        var shippedGetter = shippedProperty.Accessors.OfType<GetAccessorDecl>().Single().Method;
+        var missingSetter = shippedProperty.Accessors.OfType<SetAccessorDecl>().Single().Method;
 
-    [Fact]
-    public void AnAbsentSetterOnAShippedProperty_FloorsTheSetterAlone()
-    {
-        var property = TestDecls.Property("value", hasSetter: true, module: Module);
-        var getter = property.Accessors.OfType<GetAccessorDecl>().Single().Method;
-        var setter = property.Accessors.OfType<SetAccessorDecl>().Single().Method;
-        var floors = OsSymbolFloorInference.Apply(
-            ModuleWith(new[] { getter.MangledName, setter.MangledName }, property), Context(new[] { getter.MangledName }));
+        var typeDescriptor = type.MangledName + "Mn";
+        var module = ModuleWith(
+            [typeDescriptor, propertyGetter.MangledName, propertySetter.MangledName,
+                shippedGetter.MangledName, missingSetter.MangledName], type, shippedProperty);
+        var floors = OsSymbolFloorInference.Apply(module, Context([typeDescriptor, shippedGetter.MangledName]));
 
-        Assert.Null(property.AvailabilityAnnotations);
-        Assert.Null(getter.AvailabilityAnnotations);
-        Assert.Equal("27.2", InferredFloor(property.SetterAvailabilityAnnotations)!.IntroducedVersion);
-        Assert.NotNull(InferredFloor(setter.AvailabilityAnnotations));
-        Assert.Equal(("property setter", setter.MangledName), (Assert.Single(floors).Kind, floors[0].Symbol));
+        foreach (var (name, annotations) in new[]
+        {
+            ("Nonce.count", property.AvailabilityAnnotations),
+            ("Nonce.count getter", propertyGetter.AvailabilityAnnotations),
+            ("Nonce.count setter", propertySetter.AvailabilityAnnotations),
+            ("value setter", missingSetter.AvailabilityAnnotations),
+            ("value setter availability", shippedProperty.SetterAvailabilityAnnotations),
+        })
+            Assert.True(InferredFloor(annotations)?.IntroducedVersion == "27.2", $"{name}: expected the SDK floor");
+
+        Assert.Null(shippedProperty.AvailabilityAnnotations);
+        Assert.Null(shippedGetter.AvailabilityAnnotations);
+        Assert.Equal(new[] { "property", "property setter" }, floors.Select(record => record.Kind).Order(StringComparer.Ordinal));
+        var records = floors.ToDictionary(record => record.Kind);
+        var propertyRecord = records["property"];
+        Assert.Equal(("Kit.Nonce.count", "27.2", true), (propertyRecord.Declaration, propertyRecord.Floor, propertyRecord.Raised));
+        Assert.Equal(new[] { propertyGetter.MangledName, propertySetter.MangledName }, propertyRecord.Symbols);
+        Assert.Equal(missingSetter.MangledName, records["property setter"].Symbol);
     }
 
     [Fact]

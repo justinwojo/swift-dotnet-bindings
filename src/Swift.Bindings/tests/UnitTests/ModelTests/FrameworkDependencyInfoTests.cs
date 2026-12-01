@@ -14,10 +14,10 @@ namespace BindingsGeneration.Tests
         {
             var dep = new FrameworkDependencyInfo
             {
-                XCFrameworkPath = "/path/to/SmartCardLib.xcframework",
-                ModuleName = "SmartCardLib"
+                XCFrameworkPath = "/path/to/CardReader.xcframework",
+                ModuleName = "CardReader"
             };
-            Assert.Equal("SmartCardLib.Swift.iOS", dep.EffectivePackageId);
+            Assert.Equal("CardReader.Swift.iOS", dep.EffectivePackageId);
         }
 
         [Fact]
@@ -25,11 +25,11 @@ namespace BindingsGeneration.Tests
         {
             var dep = new FrameworkDependencyInfo
             {
-                XCFrameworkPath = "/path/to/SmartCardLib.xcframework",
-                ModuleName = "SmartCardLib",
-                PackageId = "Custom.SmartCardLib"
+                XCFrameworkPath = "/path/to/CardReader.xcframework",
+                ModuleName = "CardReader",
+                PackageId = "Custom.CardReader"
             };
-            Assert.Equal("Custom.SmartCardLib", dep.EffectivePackageId);
+            Assert.Equal("Custom.CardReader", dep.EffectivePackageId);
         }
 
         [Fact]
@@ -37,54 +37,29 @@ namespace BindingsGeneration.Tests
         {
             var dep = new FrameworkDependencyInfo
             {
-                XCFrameworkPath = "/path/to/SmartCardLib.xcframework",
-                ModuleName = "SmartCardLib",
+                XCFrameworkPath = "/path/to/CardReader.xcframework",
+                ModuleName = "CardReader",
                 PackageVersion = "2.3.1"
             };
             Assert.Equal("2.3.1", dep.EffectiveVersion);
         }
 
         [Fact]
-        public void EffectiveVersion_WithoutVersion_UsesPlaceholder()
+        public void EffectiveVersion_ImplicitAndExplicitNullUseThePlaceholder()
         {
             var dep = new FrameworkDependencyInfo
             {
-                XCFrameworkPath = "/path/to/SmartCardLib.xcframework",
-                ModuleName = "SmartCardLib"
+                XCFrameworkPath = "/path/to/CardReader.xcframework",
+                ModuleName = "CardReader"
             };
             Assert.Equal("0.0.0", dep.EffectiveVersion);
-        }
-
-        [Fact]
-        public void EffectiveVersion_NullVersion_UsesPlaceholder()
-        {
-            var dep = new FrameworkDependencyInfo
+            var explicitNull = new FrameworkDependencyInfo
             {
-                XCFrameworkPath = "/path/to/SmartCardLib.xcframework",
-                ModuleName = "SmartCardLib",
-                PackageVersion = null
+                XCFrameworkPath = dep.XCFrameworkPath,
+                ModuleName = dep.ModuleName,
+                PackageVersion = null,
             };
-            Assert.Equal("0.0.0", dep.EffectiveVersion);
-        }
-
-        [Fact]
-        public void AllProperties_CanBeSet()
-        {
-            var dep = new FrameworkDependencyInfo
-            {
-                XCFrameworkPath = "/path/to/Lib.xcframework",
-                ModuleName = "Lib",
-                PackageVersion = "1.0.0",
-                PackageId = "Lib.Custom",
-                SimulatorFrameworkSearchPath = "/sim/path",
-                DeviceFrameworkSearchPath = "/device/path"
-            };
-            Assert.Equal("/path/to/Lib.xcframework", dep.XCFrameworkPath);
-            Assert.Equal("Lib", dep.ModuleName);
-            Assert.Equal("1.0.0", dep.PackageVersion);
-            Assert.Equal("Lib.Custom", dep.PackageId);
-            Assert.Equal("/sim/path", dep.SimulatorFrameworkSearchPath);
-            Assert.Equal("/device/path", dep.DeviceFrameworkSearchPath);
+            Assert.Equal("0.0.0", explicitNull.EffectiveVersion);
         }
 
         [Fact]
@@ -103,8 +78,8 @@ namespace BindingsGeneration.Tests
         {
             var dep = new FrameworkDependencyInfo
             {
-                XCFrameworkPath = "/path/to/PaymentSdk3DS2.xcframework",
-                ModuleName = "PaymentSdk3DS2",
+                XCFrameworkPath = "/path/to/CardAuthorization.xcframework",
+                ModuleName = "CardAuthorization",
                 IsObjCOnly = true
             };
             Assert.True(dep.IsObjCOnly);

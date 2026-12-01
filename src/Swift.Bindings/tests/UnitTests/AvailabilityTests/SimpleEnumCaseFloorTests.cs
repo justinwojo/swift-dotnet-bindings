@@ -72,12 +72,7 @@ public class SimpleEnumCaseFloorTests
             writer.Flush();
             return CSharpSyntaxTree.ParseText(text.ToString(), path: $"{name}.cs");
         }).ToList();
-        var references = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? string.Empty)
-            .Split(Path.PathSeparator)
-            .Where(p => p.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) && File.Exists(p))
-            .Select(p => (Microsoft.CodeAnalysis.MetadataReference)Microsoft.CodeAnalysis.MetadataReference.CreateFromFile(p));
-
-        var errors = CSharpCompilation.Create("CaseFloorGuards", trees, references,
+        var errors = CSharpCompilation.Create("CaseFloorGuards", trees, TestPlatformReferences.Host,
                 new CSharpCompilationOptions(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary))
             .GetDiagnostics()
             .Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error)

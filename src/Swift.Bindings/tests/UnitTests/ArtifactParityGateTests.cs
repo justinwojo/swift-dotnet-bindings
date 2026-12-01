@@ -125,59 +125,40 @@ public class ArtifactParityGateTests
     // ===================================================================
 
     [Fact]
-    public void Forward_CalledExternMissingFromDylib_IsViolation()
+    public void Forward_ReportsOnlyCalledMissingSymbolsAndCountsUnknownLibraries()
     {
-        // Defect A: a called P/Invoke binds a mangled symbol the compiler never exported.
         const string cs = """
             [LibraryImport("MainLib", EntryPoint = "$sDanglingmlF")]
             private static partial global::System.IntPtr PInvoke_Dangling(global::System.IntPtr p);
-            public IntPtr Make() => PInvoke_Dangling(default);
-            """;
-        var findings = Compute(cs, symbolsByLibrary: Libs(("MainLib", new[] { "some_other_sym" })));
 
-        Assert.True(findings.ForwardMissingByLibrary.TryGetValue("MainLib", out var miss));
-        Assert.Equal(new[] { "$sDanglingmlF" }, miss);
-
-        var v = Assert.Single(ArtifactParityGate.DiffAgainstBaseline(findings, EmptyBaseline),
-            x => x.Gate == "symbol-forward");
-        Assert.Contains("$sDanglingmlF", v.Detail);
-    }
-
-    [Fact]
-    public void Forward_PresentSymbol_NoViolation()
-    {
-        const string cs = """
             [LibraryImport("MainLib", EntryPoint = "real_sym")]
             private static partial int PInvoke_Real(int x);
-            public int Use() => PInvoke_Real(1);
-            """;
-        var findings = Compute(cs, symbolsByLibrary: Libs(("MainLib", new[] { "real_sym" })));
-        Assert.Empty(findings.ForwardMissingByLibrary);
-    }
 
-    [Fact]
-    public void Forward_UncalledMissingExtern_IsNotAViolation()
-    {
-        // Dead declaration: never invoked, so it cannot fault at runtime → excluded.
-        const string cs = """
             [LibraryImport("MainLib", EntryPoint = "dead_missing")]
             private static partial int PInvoke_Dead(int x);
-            """;
-        var findings = Compute(cs, symbolsByLibrary: Libs(("MainLib", NoSyms)));
-        Assert.Empty(findings.ForwardMissingByLibrary);
-    }
 
-    [Fact]
-    public void Forward_UnknownLibrary_IsReportedAsSkipped_NotGated()
-    {
-        const string cs = """
             [LibraryImport("/usr/lib/swift/libswiftCore.dylib", EntryPoint = "swift_retain")]
             private static partial void PInvoke_Retain(global::System.IntPtr p);
-            public void Use() => PInvoke_Retain(default);
+
+            public void Use()
+            {
+                PInvoke_Dangling(default);
+                PInvoke_Real(1);
+                PInvoke_Retain(default);
+            }
             """;
-        var findings = Compute(cs, symbolsByLibrary: Libs(("MainLib", new[] { "x" })));
-        Assert.Empty(findings.ForwardMissingByLibrary);
-        Assert.Equal(1, findings.SkippedLibraries["/usr/lib/swift/libswiftCore.dylib"]);
+        var findings = Compute(cs, symbolsByLibrary: Libs(("MainLib", new[] { "real_sym" })));
+
+        var missing = Assert.Single(findings.ForwardMissingByLibrary);
+        Assert.Equal("MainLib", missing.Key);
+        Assert.Equal(new[] { "$sDanglingmlF" }, missing.Value);
+        var skipped = Assert.Single(findings.SkippedLibraries);
+        Assert.Equal("/usr/lib/swift/libswiftCore.dylib", skipped.Key);
+        Assert.Equal(1, skipped.Value);
+
+        var violation = Assert.Single(ArtifactParityGate.DiffAgainstBaseline(findings, EmptyBaseline),
+            finding => finding.Gate == "symbol-forward");
+        Assert.Contains("$sDanglingmlF", violation.Detail);
     }
 
     [Fact]
@@ -381,23 +362,76 @@ public class ArtifactParityGateTests
     }
 
     [Fact]
-    public void StructArity_CleanMirror_NoViolation()
+    public void StructArity_CompatibleLayoutsAndOpaqueHostsProduceNoFindings()
     {
         const string cs = """
             public partial class P : ISwiftStruct {
                 public struct Buffer { private int a_; private int b_; }
             }
+
+            public partial class Outer : ISwiftObject, ISwiftStruct, IDisposable
+            {
+                public partial class Inner : ISwiftObject, ISwiftStruct, IDisposable
+                {
+                    public struct Buffer {
+                        private IntPtr descriptor_0_;
+                        private IntPtr descriptor_1_;
+                    }
+                }
+            }
+
+            public partial class BlittableElementBuffer<T> : ISwiftObject, ISwiftStruct, IDisposable
+            {
+                public unsafe PayloadBuffer<BlittableElementBuffer<T>> PayloadBuffer => default;
+                private T Value_Get() => default;
+            }
+
+            public unsafe partial struct DependencyPoint : ISwiftObject, IDisposable
+            {
+                private double x_;  // Note: Do not access this field directly - use the property accessors
+                private double y_;  // Note: Do not access this field directly - use the property accessors
+            }
             """;
         const string abi = """
+            [
             { "ABIRoot": { "children": [
               { "declKind": "Struct", "name": "P", "children": [
                 { "kind": "Var", "name": "a", "hasStorage": true },
                 { "kind": "Var", "name": "b", "hasStorage": true }
               ]}
+            ]}},
+            { "ABIRoot": { "children": [
+              { "declKind": "Struct", "name": "Outer", "children": [
+                { "kind": "Var", "name": "inner", "hasStorage": true }
+              ]},
+              { "declKind": "Struct", "name": "Inner", "children": [
+                { "kind": "Var", "name": "descriptor", "hasStorage": true }
+              ]}
+            ]}},
+            { "ABIRoot": { "children": [
+              { "declKind": "Struct", "name": "BlittableElementBuffer", "children": [
+                { "kind": "Var", "name": "element", "hasStorage": true }
+              ]}
+            ]}},
+            { "ABIRoot": { "children": [
+              { "declKind": "Struct", "name": "DependencyPoint", "children": [
+                { "kind": "Var", "name": "manhattanDistance", "hasStorage": false } ]}
+            ]}},
+            { "ABIRoot": { "children": [
+              { "declKind": "Struct", "name": "DependencyPoint", "children": [
+                { "kind": "Var", "name": "x", "hasStorage": true },
+                { "kind": "Var", "name": "y", "hasStorage": true } ]}
             ]}}
+            ]
             """;
         var findings = ArtifactParityGate.ComputeFindings(cs, "", abi, Libs(), Set());
+
         Assert.Empty(findings.StructArity);
+        var layouts = ArtifactParityGate.ParseCsLayoutStems(cs);
+        Assert.Equal(new[] { "DependencyPoint", "Inner", "P" }, layouts.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal(new[] { "x", "y" }, layouts["DependencyPoint"].Order(StringComparer.Ordinal));
+        Assert.Equal(new[] { "descriptor" }, layouts["Inner"].Order(StringComparer.Ordinal));
+        Assert.Equal(new[] { "a", "b" }, layouts["P"].Order(StringComparer.Ordinal));
     }
 
     [Fact]
@@ -467,38 +501,6 @@ public class ArtifactParityGateTests
     }
 
     [Fact]
-    public void StructArity_OpaqueHostNestingABufferType_NoFalseViolation()
-    {
-        // The outer struct's sole stored property is the nested type; the outer projection is
-        // opaque so it mirrors no layout at all. Crediting it with the nested Buffer reports the
-        // nested type's field as an outer non-instance prop AND the outer's real field as missing.
-        const string cs = """
-            public partial class Outer : ISwiftObject, ISwiftStruct, IDisposable
-            {
-                public partial class Inner : ISwiftObject, ISwiftStruct, IDisposable
-                {
-                    public struct Buffer {
-                        private IntPtr descriptor_0_;
-                        private IntPtr descriptor_1_;
-                    }
-                }
-            }
-            """;
-        const string abi = """
-            { "ABIRoot": { "children": [
-              { "declKind": "Struct", "name": "Outer", "children": [
-                { "kind": "Var", "name": "inner", "hasStorage": true }
-              ]},
-              { "declKind": "Struct", "name": "Inner", "children": [
-                { "kind": "Var", "name": "descriptor", "hasStorage": true }
-              ]}
-            ]}}
-            """;
-        var findings = ArtifactParityGate.ComputeFindings(cs, "", abi, Libs(), Set());
-        Assert.Empty(findings.StructArity);
-    }
-
-    [Fact]
     public void ParseCsDirectStructStems_ReadsInlineLayoutFields_ByNoteMarker()
     {
         // A direct value-type struct keeps its backing fields inline (no nested Buffer),
@@ -545,30 +547,6 @@ public class ArtifactParityGateTests
         Assert.Equal("FrozenPoint", f.Struct);
         Assert.Equal(new[] { "cachedHash" }, f.BufferExtra);
         Assert.Single(ArtifactParityGate.DiffAgainstBaseline(findings, EmptyBaseline), x => x.Gate == "struct-arity");
-    }
-
-    [Fact]
-    public void StructArity_GenericHost_NotFlagged_NoFixedLayout()
-    {
-        // A generic frozen struct has no fixed Buffer — it routes through PayloadBuffer<T>.
-        // The gate must not invent an arity finding for it even when the ABI lists props.
-        const string cs = """
-            public partial class BlittableElementBuffer<T> : ISwiftObject, ISwiftStruct, IDisposable
-            {
-                public unsafe PayloadBuffer<BlittableElementBuffer<T>> PayloadBuffer => default;
-                private T Value_Get() => default;
-            }
-            """;
-        const string abi = """
-            { "ABIRoot": { "children": [
-              { "declKind": "Struct", "name": "BlittableElementBuffer", "children": [
-                { "kind": "Var", "name": "element", "hasStorage": true }
-              ]}
-            ]}}
-            """;
-        var findings = ArtifactParityGate.ComputeFindings(cs, "", abi, Libs(), Set());
-        Assert.Empty(findings.StructArity);
-        Assert.DoesNotContain("BlittableElementBuffer", ArtifactParityGate.ParseCsLayoutStems(cs).Keys);
     }
 
     [Fact]
@@ -673,36 +651,6 @@ public class ArtifactParityGateTests
         var f = Assert.Single(findings.StructArity);
         Assert.Equal("Tag", f.Struct);
         Assert.Equal(new[] { "b1" }, f.BufferExtra);
-    }
-
-    [Fact]
-    public void StructArity_CrossModuleSplitStruct_NoFalseViolation()
-    {
-        // End-to-end of the first-non-empty-wins fix: the C# direct struct's backing fields
-        // [x, y] match the home-module storage even though the importer's re-emission (merged
-        // first) lists only a computed member. The gate must NOT flag DependencyPoint.
-        const string cs = """
-            public unsafe partial struct DependencyPoint : ISwiftObject, IDisposable
-            {
-                private double x_;  // Note: Do not access this field directly - use the property accessors
-                private double y_;  // Note: Do not access this field directly - use the property accessors
-            }
-            """;
-        const string importer = """
-            { "ABIRoot": { "children": [
-              { "declKind": "Struct", "name": "DependencyPoint", "children": [
-                { "kind": "Var", "name": "manhattanDistance", "hasStorage": false } ]}
-            ]}}
-            """;
-        const string home = """
-            { "ABIRoot": { "children": [
-              { "declKind": "Struct", "name": "DependencyPoint", "children": [
-                { "kind": "Var", "name": "x", "hasStorage": true },
-                { "kind": "Var", "name": "y", "hasStorage": true } ]}
-            ]}}
-            """;
-        var findings = ArtifactParityGate.ComputeFindings(cs, "", "[" + importer + "," + home + "]", Libs(), Set());
-        Assert.Empty(findings.StructArity);
     }
 
     // ===================================================================

@@ -9,24 +9,6 @@ namespace BindingsGeneration.Tests
     public class SwiftTypeNameTests
     {
         [Fact]
-        public void FromModuleQualifiedName_ValidName_SetsPropertiesCorrectly()
-        {
-            var typeName = SwiftTypeName.FromModuleQualifiedName("Swift.String");
-            Assert.Equal("Swift", typeName.Module);
-            Assert.Equal("String", typeName.Name);
-            Assert.Equal("Swift.String", typeName.ModuleQualifiedName);
-        }
-
-        [Fact]
-        public void FromModuleQualifiedName_NestedTypeName_SetsPropertiesCorrectly()
-        {
-            var typeName = SwiftTypeName.FromModuleQualifiedName("Foundation.NSString.SubType");
-            Assert.Equal("Foundation", typeName.Module);
-            Assert.Equal("SubType", typeName.Name);
-            Assert.Equal("Foundation.NSString.SubType", typeName.ModuleQualifiedName);
-        }
-
-        [Fact]
         public void FromModuleQualifiedName_GenericTypeName_ThrowsArgumentException()
         {
             Assert.Throws<ArgumentException>(() => SwiftTypeName.FromModuleQualifiedName("Swift.Array<Swift.String>"));
@@ -69,23 +51,6 @@ namespace BindingsGeneration.Tests
             Assert.Equal("Any", SwiftTypeName.AnyType.ModuleQualifiedName);
         }
 
-        [Fact]
-        public void TryFromModuleQualifiedName_ValidName_ReturnsTrueAndSetsProperties()
-        {
-            Assert.True(SwiftTypeName.TryFromModuleQualifiedName("Swift.String", out var typeName));
-            Assert.Equal("Swift", typeName.Module);
-            Assert.Equal("String", typeName.Name);
-            Assert.Equal("Swift.String", typeName.ModuleQualifiedName);
-        }
-
-        [Fact]
-        public void TryFromModuleQualifiedName_NestedTypeName_ReturnsTrueAndSetsProperties()
-        {
-            Assert.True(SwiftTypeName.TryFromModuleQualifiedName("Foundation.NSString.SubType", out var typeName));
-            Assert.Equal("Foundation", typeName.Module);
-            Assert.Equal("SubType", typeName.Name);
-        }
-
         // A bare unsubstituted generic parameter is the shape that reaches the SwiftUI bridge from a
         // printed ABI type name. It must report "not a type name" rather than throw: a throw there
         // aborts the whole module's generation over one unbindable init parameter.
@@ -114,15 +79,21 @@ namespace BindingsGeneration.Tests
         // A one-letter name in TYPE position is a real type, not a placeholder. Only the root
         // segment sits in module position, so only it can disqualify the name.
         [Theory]
+        [InlineData("Swift.String", "Swift", "String")]
+        [InlineData("Foundation.NSString.SubType", "Foundation", "SubType")]
         [InlineData("MyModule.T", "MyModule", "T")]
         [InlineData("MyModule.Outer.T", "MyModule", "T")]
         [InlineData("MyModule.E", "MyModule", "E")]
-        public void TryFromModuleQualifiedName_ShortLeafName_IsAcceptedAsRealType(
+        public void BothFactories_PreserveQualifiedTypesIncludingShortLeaves(
             string name, string expectedModule, string expectedName)
         {
             Assert.True(SwiftTypeName.TryFromModuleQualifiedName(name, out var typeName));
             Assert.Equal(expectedModule, typeName.Module);
             Assert.Equal(expectedName, typeName.Name);
+            Assert.Equal(name, typeName.ModuleQualifiedName);
+
+            var strict = SwiftTypeName.FromModuleQualifiedName(name);
+            Assert.Equal((expectedModule, expectedName, name), (strict.Module, strict.Name, strict.ModuleQualifiedName));
         }
 
         [Theory]
