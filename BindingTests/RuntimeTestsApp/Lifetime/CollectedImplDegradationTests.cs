@@ -53,6 +53,20 @@ public class CollectedImplDegradationTests : TestBase
         worker.Join();
     }
 
+    /// <summary>
+    /// Collects until <paramref name="target"/> is gone, up to a bounded number of rounds. One
+    /// round is not always enough on Mono: a conservative scan can read a stale stack or register
+    /// slot as a root for one collection and not the next. The caller still asserts the outcome,
+    /// so an implementation that is really rooted fails exactly as before.
+    /// </summary>
+    private static void ForceGcUntilCollected(WeakReference target)
+    {
+        for (int round = 0; round < CollectRounds && target.IsAlive; round++)
+            ForceGc();
+    }
+
+    private const int CollectRounds = 5;
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ForceGcWorker()
     {
@@ -96,7 +110,7 @@ public class CollectedImplDegradationTests : TestBase
         var host = new CollectedDelegateHost();
         var implRef = AssignAndRetainInternally(host);
 
-        ForceGc();
+        ForceGcUntilCollected(implRef);
 
         AssertFalse(implRef.IsAlive,
             "the consumer's implementation is collectable once they drop it, even though Swift kept a private strong reference to the carrier");
@@ -186,7 +200,7 @@ public class CollectedImplDegradationTests : TestBase
         var host = new CollectedThrowingDelegateHost();
         var implRef = AssignThrowingAndRetainInternally(host);
 
-        ForceGc();
+        ForceGcUntilCollected(implRef);
 
         AssertFalse(implRef.IsAlive, "the consumer's implementation is collectable once they drop it");
         AssertTrue(host.RetainsDelegateInternally, "Swift still holds its private strong reference");
@@ -254,7 +268,7 @@ public class CollectedImplDegradationTests : TestBase
         var host = new CollectedSyncThrowingDelegateHost();
         var implRef = AssignSyncThrowingAndRetainInternally(host);
 
-        ForceGc();
+        ForceGcUntilCollected(implRef);
 
         AssertFalse(implRef.IsAlive, "the consumer's implementation is collectable once they drop it");
         AssertTrue(host.RetainsDelegateInternally, "Swift still holds its private strong reference");
@@ -316,7 +330,7 @@ public class CollectedImplDegradationTests : TestBase
         var host = new CollectedClosureDelegateHost();
         var implRef = AssignClosureAndRetainInternally(host);
 
-        ForceGc();
+        ForceGcUntilCollected(implRef);
 
         AssertFalse(implRef.IsAlive, "the consumer's implementation is collectable once they drop it");
         AssertTrue(host.RetainsDelegateInternally, "Swift still holds its private strong reference");
@@ -394,7 +408,7 @@ public class CollectedImplDegradationTests : TestBase
         host.WaitUntilCallbackStarted();
 
         // The callback is parked inside itself; drop and collect underneath it.
-        ForceGc();
+        ForceGcUntilCollected(implRef);
 
         AssertFalse(implRef.IsAlive,
             "the parked callback holds the conformer box, not the implementation, so the consumer's drop still collects it");
