@@ -1,0 +1,9 @@
+<Project>
+  <!-- Test sources that extend a generated type with a `partial` declaration. A partial type cannot
+       span assemblies, so these compile into RuntimeTestsBindings beside the generated half, and
+       every runtime test app removes them from its own compile. A new one that is missing here
+       fails the app build (CS0436 or a missing member), never silently. -->
+  <ItemGroup>
+    <RuntimeTestsBindingsExtension Include="$(MSBuildThisFileDirectory)../RuntimeTestsApp/Generics/NonConformingRowLayout.cs" />
+  </ItemGroup>
+</Project>

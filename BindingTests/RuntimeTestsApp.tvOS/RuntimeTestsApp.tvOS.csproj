@@ -30,8 +30,8 @@
   <!-- ProjectReference does not import buildTransitive assets. Use the production
        final-app engine hook; Nuke owns native injection for these test apps. -->
   <!-- The runtime targets' consumer transition check runs the task Swift.Runtime's ProjectReference
-       builds (src/Swift.Runtime/tasks); a package consumer gets it from the package. This app's own
-       generated C# is not a reference, so the check reads only what it references. -->
+       builds (src/Swift.Runtime/tasks); a package consumer gets it from the package. The generated
+       BindingTests bindings are a reference (RuntimeTestsBindings), so the check reads them too. -->
   <PropertyGroup>
     <_SwiftBindingsTasksAssembly>$(MSBuildThisFileDirectory)../../src/Swift.Runtime/tasks/bin/$(Configuration)/net10.0/SwiftBindings.Tasks.dll</_SwiftBindingsTasksAssembly>
   </PropertyGroup>
@@ -114,25 +114,25 @@
     <Compile Include="../RuntimeTestsApp/CrossModule/SdkParentInheritedRequirementTests.cs" />
   </ItemGroup>
 
+  <!-- Generated bindings, compiled in their own project so a test-only edit does not recompile them. -->
   <ItemGroup>
-    <Compile Include="../output/SwiftBindingsTestLib.cs" />
-    <Compile Include="../output/SwiftBindingsTestLib.Types.*.cs" />
-    <Compile Include="../output/SwiftBindingsTestLibDependency.cs"
-             Condition="Exists('../output/SwiftBindingsTestLibDependency.cs')" />
-    <Compile Include="../output/SwiftBindingsTestLibDependency.Types.*.cs" />
+    <ProjectReference Include="../RuntimeTestsBindings/RuntimeTestsBindings.csproj"
+                      AdditionalProperties="IncludeSwiftBindingsRuntimeNative=false" />
+  </ItemGroup>
+  <!-- Partial declarations of generated types compile there, beside the generated half. -->
+  <Import Project="../RuntimeTestsBindings/GeneratedTypeExtensions.props" />
+  <ItemGroup>
+    <Compile Remove="@(RuntimeTestsBindingsExtension)" />
   </ItemGroup>
 
   <ItemGroup Condition="Exists('../output/SwiftBindingsTestLibDependency.cs')">
     <Using Include="SwiftBindingsTestLibDependency.IDependencyProtocol" Alias="IDependencyProtocol" />
   </ItemGroup>
 
-  <!-- SwiftUI bridge (conditional on generated output) -->
+  <!-- SwiftUI bridge (conditional on generated output; RuntimeTestsBindings compiles it) -->
   <PropertyGroup Condition="Exists('../output/SwiftBindingsTestLib.SwiftUIBridge.cs')">
     <DefineConstants>$(DefineConstants);SWIFTUI_BRIDGE</DefineConstants>
   </PropertyGroup>
-  <ItemGroup Condition="Exists('../output/SwiftBindingsTestLib.SwiftUIBridge.cs')">
-    <Compile Include="../output/SwiftBindingsTestLib.SwiftUIBridge.cs" />
-  </ItemGroup>
   <ItemGroup Condition="Exists('../SwiftBridge/SwiftBindingsTestLibBridge.framework')
                          AND '$(RuntimeIdentifier)' == 'tvossimulator-arm64'">
     <NativeReference Include="../SwiftBridge/SwiftBindingsTestLibBridge.framework">

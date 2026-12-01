@@ -80,14 +80,15 @@ public sealed record TransitionRuleOutcome(ImmutableArray<string> Problems, Asse
 /// <remarks>
 /// Policy, not baseline: there is nothing to reseed. The rules, per assembly:
 /// <list type="bullet">
-/// <item>the evidence is <see cref="TransitionEvidenceState.PresentValid"/>;</item>
+/// <item>the evidence is <see cref="TransitionEvidenceState.PresentValid"/>, which includes that the
+/// bridge twins the assembly imports are exactly the bridges its manifests route (a twin may be
+/// imported more than once: a subclass that redeclares an inherited member imports it again);</item>
 /// <item>no R2, R3, R4 or R5 violation, with R3 read against the manifests' plans, except an R4
 /// Swift-convention callback every member handing it to Swift guards
 /// (<see cref="ResidualGuardCheck.AcceptedReverseCallbacks"/>);</item>
 /// <item>every R1 hazard is guarded (<see cref="ResidualGuardCheck"/>), and the hazards are exactly
 /// those the manifests' guard records list when any manifest carries one;</item>
-/// <item>the plans have no routing or evidence gap, and the assembly imports as many bridge twins
-/// as its manifests route;</item>
+/// <item>the plans have no routing or evidence gap;</item>
 /// <item>with <c>requireRoutedBridges</c>, at least one manifest routes a bridge, so a package whose
 /// routing silently fell away cannot pass as one that routes nothing.</item>
 /// </list>
@@ -233,9 +234,6 @@ public static class PackageTransitionEvidence
                 withdrawals = plans.Withdrawals;
         }
         problems.AddRange(plans.EvidenceGaps.Select(g => $"{where}: evidence {g}"));
-        var routed = read.Manifests.SelectMany(m => m.Manifest.Bridges).Distinct(StringComparer.Ordinal).Count();
-        if (report.Inventory.BridgeTwins != routed)
-            problems.Add($"{where}: imports {report.Inventory.BridgeTwins} bridge twin(s), but its manifests route {routed} transition(s) through a bridge");
         return new TransitionRuleOutcome(problems.ToImmutableArray(), report, withdrawals);
     }
 

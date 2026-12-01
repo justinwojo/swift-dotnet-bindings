@@ -7,6 +7,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.Json.Nodes;
 using SwiftBindings.TransitionGate;
 using Xunit;
 using static BindingsGeneration.Tests.SwiftTransitionManifestTests;
@@ -119,6 +120,41 @@ public class ConsumerTransitionCheckTests
         Assert.Equal(TransitionEvidenceState.PresentValid, result.State);
         Assert.Contains(result.Problems, p => p.Contains("R2 D::CSelf", StringComparison.Ordinal));
         Assert.DoesNotContain(result.Problems, p => p.StartsWith("Fixture.dll: ", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ValidManifest_WithATwinImportedTwice_IsVerified()
+    {
+        // A subclass that redeclares an inherited bridged member imports the base's twin again:
+        // two imports of one routed bridge.
+        var plans = JsonNode.Parse(Plans("Fixture", ("Base::Twin", "$s3Lib4BaseC4twinyS2iF")))!.AsObject();
+        var coverage = plans["coverage"]![0]!;
+        coverage["bridged"] = true;
+        coverage["executable"] = true;
+        coverage["symbol"] = "SBSR_1";
+        plans["plans"] = JsonNode.Parse(SwiftTransitionScannerTests.Sidecar(SwiftTransitionScannerTests.SelfErrorPlan("SBSR_1")))!["plans"]!.DeepClone();
+        var text = SwiftTransitionManifestFormat.Compose("Fixture", SwiftTransitionManifestFormat.Generated, "test", Contract, "lib", plans.ToJsonString(), null);
+        const string Cdecl = "[UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]";
+        var body = $$"""
+            public static class Base
+            {
+                [DllImport("lib", EntryPoint = "SBSR_1")] {{Cdecl}}
+                public static extern long Twin(long a, nint __self, nint __error);
+            }
+            public static class Derived
+            {
+                [DllImport("lib", EntryPoint = "SBSR_1")] {{Cdecl}}
+                public static extern long Twin(long a, nint __self, nint __error);
+            }
+            """;
+        const string resource = "Fixture.swift-transition-manifest.json";
+        var image = Compile(body + Locator(resource, SwiftTransitionManifestFormat.Hash(text)), (resource, Encoding.UTF8.GetBytes(text)));
+
+        var result = Check(image);
+
+        Assert.True(result.Problems.IsEmpty, string.Join("\n", result.Problems));
+        Assert.Equal(TransitionEvidenceState.PresentValid, result.State);
+        Assert.Equal(ConsumerTransitionVerdict.Verified, result.Verdict);
     }
 
     [Fact]

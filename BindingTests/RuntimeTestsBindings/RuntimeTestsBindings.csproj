@@ -1,0 +1,87 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The generated BindingTests bindings (../output, ~18 MB of C#) compiled once into their own
+       assembly, which every runtime test app references. Compiled into the apps themselves, a
+       one-line test edit recompiled all of it; as a separate project a test-only edit rebuilds
+       only the test assembly, and the bindings rebuild only when a regeneration changes them.
+
+       Same sources, warning set and per-platform deployment floor each app compiled them with.
+       Multi-targets the four Apple platforms so the iOS, Mac Catalyst, tvOS and macOS apps each
+       resolve their own build; $(BtTargetFramework) arrives from the app (net10.0 or net11.0).
+       The output directory is shared between platform regenerations, so each app's lane still
+       regenerates before its first build, exactly as before. -->
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <BtTargetFramework Condition="'$(BtTargetFramework)' == ''">net10.0</BtTargetFramework>
+    <TargetFrameworks>$(BtTargetFramework)-ios;$(BtTargetFramework)-maccatalyst;$(BtTargetFramework)-tvos;$(BtTargetFramework)-macos</TargetFrameworks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <IsPackable>false</IsPackable>
+    <SupportedOSPlatformVersion Condition="$(TargetFramework.EndsWith('-ios'))">15.0</SupportedOSPlatformVersion>
+    <SupportedOSPlatformVersion Condition="$(TargetFramework.EndsWith('-tvos'))">15.0</SupportedOSPlatformVersion>
+    <SupportedOSPlatformVersion Condition="$(TargetFramework.EndsWith('-maccatalyst'))">17.0</SupportedOSPlatformVersion>
+    <SupportedOSPlatformVersion Condition="$(TargetFramework.EndsWith('-macos'))">14.0</SupportedOSPlatformVersion>
+    <!-- The warning set the apps compiled the generated sources under. -->
+    <NoWarn>CS0169;CS0649;SB0001;SB0002;SB0008;CA1420;CA1422;IL2065;IL2075;IL2087;IL2091;IL2026;IL2104</NoWarn>
+    <IncludeSwiftBindingsRuntimeNative>false</IncludeSwiftBindingsRuntimeNative>
+  </PropertyGroup>
+
+  <!-- LibraryImport requires DisableRuntimeMarshalling for Swift interop types (SwiftSelf, SwiftError, etc.) -->
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.DisableRuntimeMarshallingAttribute" />
+  </ItemGroup>
+
+  <!-- The test apps reached generated internals when the sources compiled into them. -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="RuntimeTestsApp" />
+    <InternalsVisibleTo Include="RuntimeTestsApp.Mac" />
+    <InternalsVisibleTo Include="RuntimeTestsApp.MacCatalyst" />
+    <InternalsVisibleTo Include="RuntimeTestsApp.tvOS" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Swift.Runtime/src/Swift.Runtime.csproj"
+                      AdditionalProperties="IncludeSwiftBindingsRuntimeNative=false" />
+    <ProjectReference Include="../../src/Swift.Bindings.Apple/Swift.Bindings.Apple.csproj"
+                      AdditionalProperties="IncludeSwiftBindingsRuntimeNative=false" />
+  </ItemGroup>
+
+  <!-- Cross-module: SwiftBindingsTestLib.cs references IDependencyProtocol from the dependency namespace.
+       Using a targeted alias avoids ambiguity with identically-named types (e.g., Functions) in both namespaces. -->
+  <ItemGroup Condition="Exists('../output/SwiftBindingsTestLibDependency.cs')">
+    <Using Include="SwiftBindingsTestLibDependency.IDependencyProtocol" Alias="IDependencyProtocol" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../output/SwiftBindingsTestLib.cs" Condition="Exists('../output/SwiftBindingsTestLib.cs')" />
+    <!-- One file per top-level type (generator file-per-type split); prelude is the .cs above. -->
+    <Compile Include="../output/SwiftBindingsTestLib.Types.*.cs" />
+    <Compile Include="../output/SwiftBindingsTestLibDependency.cs"
+             Condition="Exists('../output/SwiftBindingsTestLibDependency.cs')" />
+    <Compile Include="../output/SwiftBindingsTestLibDependency.Types.*.cs" />
+  </ItemGroup>
+
+  <!-- Test sources that complete a generated type with a partial declaration. -->
+  <Import Project="GeneratedTypeExtensions.props" />
+  <ItemGroup>
+    <Compile Include="@(RuntimeTestsBindingsExtension)" />
+  </ItemGroup>
+
+  <!-- Each module's Swift transition manifest, embedded under its file name, and its locator
+       attribute, as a generated binding project embeds them. The apps' consumer transition check
+       reads every referenced binding assembly, so this one must describe its own transitions. -->
+  <ItemGroup>
+    <Compile Include="../output/*.SwiftTransitionManifest.g.cs" />
+    <EmbeddedResource Include="../output/*.swift-transition-manifest.json">
+      <LogicalName>%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+
+  <!-- The SwiftUI bridge binding: the iOS and tvOS apps compiled it when generated; macOS and
+       Mac Catalyst never did. -->
+  <ItemGroup Condition="Exists('../output/SwiftBindingsTestLib.SwiftUIBridge.cs')
+                         AND ($(TargetFramework.EndsWith('-ios')) OR $(TargetFramework.EndsWith('-tvos')))">
+    <Compile Include="../output/SwiftBindingsTestLib.SwiftUIBridge.cs" />
+  </ItemGroup>
+</Project>

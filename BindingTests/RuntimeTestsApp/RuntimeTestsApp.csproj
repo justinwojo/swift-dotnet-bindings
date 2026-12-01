@@ -89,8 +89,8 @@
   <!-- ProjectReference does not import buildTransitive assets. Use the production
        final-app engine hook; Nuke owns native injection for these test apps. -->
   <!-- The runtime targets' consumer transition check runs the task Swift.Runtime's ProjectReference
-       builds (src/Swift.Runtime/tasks); a package consumer gets it from the package. This app's own
-       generated C# is not a reference, so the check reads only what it references. -->
+       builds (src/Swift.Runtime/tasks); a package consumer gets it from the package. The generated
+       BindingTests bindings are a reference (RuntimeTestsBindings), so the check reads them too. -->
   <PropertyGroup>
     <_SwiftBindingsTasksAssembly>$(MSBuildThisFileDirectory)../../src/Swift.Runtime/tasks/bin/$(Configuration)/net10.0/SwiftBindings.Tasks.dll</_SwiftBindingsTasksAssembly>
   </PropertyGroup>
@@ -168,20 +168,22 @@
     </NativeReference>
   </ItemGroup>
 
-  <!-- Cross-module: SwiftBindingsTestLib.cs references IDependencyProtocol from the dependency namespace.
+  <!-- Cross-module: the tests name IDependencyProtocol from the dependency namespace.
        Using a targeted alias avoids ambiguity with identically-named types (e.g., Functions) in both namespaces. -->
   <ItemGroup Condition="Exists('../output/SwiftBindingsTestLibDependency.cs')">
     <Using Include="SwiftBindingsTestLibDependency.IDependencyProtocol" Alias="IDependencyProtocol" />
   </ItemGroup>
 
-  <!-- Include BindingTests bindings -->
+  <!-- BindingTests bindings: the generated sources compile in their own project, so a test-only
+       edit does not recompile them. -->
   <ItemGroup>
-    <Compile Include="../output/SwiftBindingsTestLib.cs" />
-    <!-- One file per top-level type (generator file-per-type split); prelude is the .cs above. -->
-    <Compile Include="../output/SwiftBindingsTestLib.Types.*.cs" />
-    <Compile Include="../output/SwiftBindingsTestLibDependency.cs"
-             Condition="Exists('../output/SwiftBindingsTestLibDependency.cs')" />
-    <Compile Include="../output/SwiftBindingsTestLibDependency.Types.*.cs" />
+    <ProjectReference Include="../RuntimeTestsBindings/RuntimeTestsBindings.csproj"
+                      AdditionalProperties="IncludeSwiftBindingsRuntimeNative=false" />
+  </ItemGroup>
+  <!-- Partial declarations of generated types compile there, beside the generated half. -->
+  <Import Project="../RuntimeTestsBindings/GeneratedTypeExtensions.props" />
+  <ItemGroup>
+    <Compile Remove="@(RuntimeTestsBindingsExtension)" />
   </ItemGroup>
 
   <!-- Include SwiftBindingsTestLib xcframework -->
@@ -249,13 +251,10 @@
     <Exec Command="grep '^//! ' '$(IntermediateOutputPath)generated/SwiftBindings.TestDiscovery/SwiftBindings.TestDiscovery.TestDiscoveryGenerator/TestManifest.g.cs' | sed 's|^//! ||' > '$(MSBuildProjectDirectory)/TestClasses.g.txt'" />
   </Target>
 
-  <!-- SwiftUI bridge (conditional on generated output) -->
+  <!-- SwiftUI bridge (conditional on generated output; RuntimeTestsBindings compiles it) -->
   <PropertyGroup Condition="Exists('../output/SwiftBindingsTestLib.SwiftUIBridge.cs')">
     <DefineConstants>$(DefineConstants);SWIFTUI_BRIDGE</DefineConstants>
   </PropertyGroup>
-  <ItemGroup Condition="Exists('../output/SwiftBindingsTestLib.SwiftUIBridge.cs')">
-    <Compile Include="../output/SwiftBindingsTestLib.SwiftUIBridge.cs" />
-  </ItemGroup>
   <!-- SwiftUI value-type parameter probe (the Swift source is behind
        `#if !targetEnvironment(macCatalyst)`, so the binding only exists off Catalyst). -->
   <PropertyGroup Condition="Exists('../output/SwiftBindingsTestLib.Types.SwiftUIValueProbe.cs')">

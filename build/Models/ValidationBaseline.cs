@@ -12,6 +12,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Nuke.Common.IO;
 
@@ -170,8 +171,70 @@ public record ValidationBaseline
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
-    public void Save(AbsolutePath path)
-        => File.WriteAllText(path, JsonSerializer.Serialize(this, WriteOptions) + Environment.NewLine);
+    /// <summary>
+    /// Writes this baseline to <paramref name="path"/>, changing only the values that differ. The
+    /// file has two writers that order keys differently (a promotion edits the JSON tree in place
+    /// and appends new keys; this model serializes in declaration order), so reserializing the whole
+    /// record for one moved count reordered every library entry. A file that already holds these
+    /// values is not written, whatever its layout. Otherwise the existing file keeps its key order, a
+    /// new key follows the existing ones, and a key the model no longer writes is dropped. Returns
+    /// whether the file changed.
+    /// </summary>
+    public bool Save(AbsolutePath path)
+    {
+        JsonNode updated = JsonSerializer.SerializeToNode(this, WriteOptions)!;
+        if (File.Exists(path))
+        {
+            var existing = JsonNode.Parse(File.ReadAllText(path))
+                ?? throw new InvalidDataException($"Null validation baseline: {path}");
+            if (JsonNode.DeepEquals(existing, updated))
+                return false;
+            updated = MergePreservingLayout(existing, updated);
+        }
+        File.WriteAllText(path, updated.ToJsonString(WriteOptions) + Environment.NewLine);
+        return true;
+    }
+
+    /// <summary>
+    /// <paramref name="updated"/>'s content laid out like <paramref name="existing"/>: object keys
+    /// in the existing order with new keys after them, array elements merged by position, and any
+    /// subtree equal to the existing one taken from it verbatim.
+    /// </summary>
+    static JsonNode MergePreservingLayout(JsonNode existing, JsonNode updated)
+    {
+        if (JsonNode.DeepEquals(existing, updated))
+            return existing.DeepClone();
+        switch (existing, updated)
+        {
+            case (JsonObject before, JsonObject after):
+            {
+                var merged = new JsonObject();
+                foreach (var (key, value) in before)
+                {
+                    if (!after.TryGetPropertyValue(key, out var next))
+                        continue;
+                    merged[key] = value is not null && next is not null ? MergePreservingLayout(value, next) : next?.DeepClone();
+                }
+                foreach (var (key, value) in after)
+                {
+                    if (!before.ContainsKey(key))
+                        merged[key] = value?.DeepClone();
+                }
+                return merged;
+            }
+            case (JsonArray before, JsonArray after):
+            {
+                var merged = new JsonArray();
+                for (var i = 0; i < after.Count; i++)
+                    merged.Add(i < before.Count && before[i] is { } value && after[i] is { } next
+                        ? MergePreservingLayout(value, next)
+                        : after[i]?.DeepClone());
+                return merged;
+            }
+            default:
+                return updated.DeepClone();
+        }
+    }
 
     /// <summary>
     /// Compares current results against baseline, returns regressions and improvements.
