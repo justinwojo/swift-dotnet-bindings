@@ -178,6 +178,14 @@ rows:
 | TipKit | `TipGroup.CurrentTipUpdates` | `some AsyncSequence<any Tip, Never>` was projected as `object`: an existential container copied as raw bytes and never destroyed, so each read leaked one owned value and the result could not be iterated. Now skipped as an async stream with an unsupported element. | all | unsafe-before (4dd967ff) |
 | TipKit | `TipUIView.FromTipKitAnyTip(AnyTip)` | The specialization of the `@_disfavoredOverload` generic `init(_ tip: some Tip, …)`; its wrapper's call resolved to the favored `init(_ tip: any Tip, …)`, so it never ran the declaration it named. Refused by call pinning and recorded in the emission report's `suppressedAmbiguousOverloads`. The same initializer is `new TipUIView(ITip)`, which `AnyTip` implements, with the same availability. | all | intended (fec82d1b) |
 | TipKit | `Tips.OptionsBuilder.BuildFinalResult(IgnoresDisplayFrequency)`, `(MaxDisplayCount)`, `(MaxDisplayDuration)` | Specializations of `buildFinalResult(_: some TipOption)`, whose generic wrapper the verify-recover loop withdraws at both points. Each specialization is now emitted inside its generic method's recovery unit, so withdrawing the method takes them with it; at `sdk-v0.20.2` they were sound (sole overload, no defaults, correct marshalling) and stayed. The skip report names only the generic method. Result-builder plumbing Apple hides from its documentation. | all | regression, open (262ad429): a withdrawn generic method withdraws its sound specializations, without a report row for them |
+| FamilyControls | `FamilyActivitySelection.ApplicationTokens`, `CategoryTokens`, `WebDomainTokens` | The element types are typealiases (`ApplicationToken` = `Token<Application>`, …) inside `Set<…>`, which the `-dump-sdk` dump prints by their alias names. The alias stayed unresolved, and the elements were carried as `SwiftObjectKey<…>`, the carrier for a one-object-reference type such as an Objective-C class, which the resilient struct `Token<Kind>` is not. The elements are now `Swift.ManagedSettings.Token<Application \| ActivityCategory \| WebDomain>`, the type the Apple supplement binds for these aliases. | all | intended |
+| RealityFoundation | `LowLevelInstanceData.WithTransforms(object?)`, `WithMutableTransforms(object?)`, `ReplaceMutableTransforms(object?)` | `[Obsolete]` stubs that always threw: the callback's `simd.float4x4` stayed an unresolved typealias. The alias now resolves to `simd_float4x4`, and each member takes an `Action<UnsafeBufferPointer<Matrix4x4>>` or `Action<UnsafeMutableBufferPointer<Matrix4x4>>`. | none (they never ran) | intended |
+
+Resolving typealiases in every position of a `-dump-sdk` type (generic arguments, function types,
+tuples, optionals, nominals reached through an aliased qualifier) also binds members that were
+skipped: AppIntents 22, RealityFoundation 13, TipKit 12, RoomPlan 8, MusicKit 3, StoreKit 3 and
+ActivityKit 1. The same Xcode 27.2 census found no other member removed or reshaped; the parameter
+renames it found are listed below.
 
 On iOS the CoreCLR interpreter x64 is a .NET 11 Debug app on an x86_64 simulator; no .NET 10
 engine refuses any of these members. No member was withdrawn, apart from the three TipKit
@@ -198,6 +206,28 @@ against the candidate:
 | VisionKit | 3 | `ImageAnalyzer.AnalyzeAsync(CGImage \| CIImage \| UIImage, …)` pixelBuffer → cgImage / ciImage / image |
 | TipKit | 2 | `Tips.Rule(CompoundOperation, IEnumerable<Rule>)` parameter, parameterBuilder → operation, rules; `Tips.ActionBuilder.BuildExpression(Action)` component → element |
 | RoomPlan | 1 | `CapturedRoom.ModelProvider.ModelFileURL(Object)` category → object |
+| MusicKit | 4 | `MusicPlayer.Queue.InsertAsync(IEnumerable<Album \| Playlist \| Song \| Track>, …)` entry → items |
+| CryptoKit | 91 | `Signature(…)` and `IsValidSignature(…, …)` on the P256, P384 and P521 signing keys, `Curve25519.Signing.PrivateKey`, the MLDSA65 and MLDSA87 private keys and their Secure Enclave forms (every specialization and the generic form): the message parameter data → `@for` |
+| RealityFoundation | 3 | `EntityCollection.ReplaceAll(Entity.ChildCollection \| RealityRenderer.EntityCollection)`, `ReplaceAll<S>(S)` entities → value |
+
+The last three rows come from keying overload facts by the type a typealias names. The interface
+producer now records each overload's facts under the parameter types as written and as desugared,
+and an overload with no entry of its own no longer reads the family's label-only entry (the last
+declaration's) unless every overload of the family agrees with it; it takes only the names every
+overload gives a position, and keeps its argument label (or a name derived from its type) where
+they differ. The four sequence specializations of `insert(_ playableItems: S, …)` share their
+written signature with `insert(_ entries: S, …)`, so neither entry can be told apart and they fall
+back to a name derived from the parameter type instead of the `entry` of the single-entry overload.
+CryptoKit's `signature(for digest: D) where D: Digest` and `signature(for data: D) where D:
+DataProtocol` differ only in a where clause, so the message parameter takes its label, `for`;
+`data` was the last declaration's name, which the `Digest` overloads used to borrow, while the
+`signature` they all share is kept. The producer keys parameter names by the type's last name, so
+the `EntityCollection` protocol's `replaceAll(_ entities:)` shares its family with
+`RealityRenderer.EntityCollection.replaceAll(_ children:)`; the two disagree, and the protocol's
+members no longer take `entities` from whichever came last. Xcode 27.2, iOS
+simulator SDK, the branch base against the branch, across AppIntents, ActivityKit, CryptoKit,
+FamilyControls, LiveCommunicationKit, MusicKit, ProximityReader, RealityFoundation, RoomPlan,
+StoreKit, TipKit, Translation, VisionKit, WeatherKit and WorkoutKit.
 
 No other shipped Apple framework package renames a parameter.
 

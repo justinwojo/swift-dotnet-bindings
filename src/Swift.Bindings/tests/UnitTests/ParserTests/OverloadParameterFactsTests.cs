@@ -41,10 +41,158 @@ public class OverloadParameterFactsTests
 
         Assert.Equal("number", Overload(result, "Swift.Int32").CSSignature[1].PrivateName);
         Assert.Equal("text", Overload(result, "Swift.String").CSSignature[1].PrivateName);
-        // An overload the producer recorded no refinement for keeps the label-only entry.
-        Assert.Equal("last", Overload(result, "Swift.Bool").CSSignature[1].PrivateName);
         Assert.Equal("7", Overload(result, "Swift.Int32").CSSignature[1].SwiftDefaultExpression);
         Assert.Equal("\"text\"", Overload(result, "Swift.String").CSSignature[1].SwiftDefaultExpression);
+    }
+
+    [Fact]
+    public void AnOverloadWithNoEntryOfItsOwnNeverTakesASiblingsFacts()
+    {
+        // The producer refined `work(_:)`, but recorded nothing under the Bool overload's signature:
+        // its parameter was spelled differently in the interface (through a typealias, say), or two
+        // declarations sharing its signature disagreed. The label-only entry holds the last
+        // declaration's values, which belong to a sibling, so the overload takes no name and no
+        // default from it: the parameter keeps its argument label.
+        var result = Parse(SwiftInterfaceFacts.Empty with
+        {
+            ParameterNames = new Dictionary<string, List<string>>
+            {
+                ["Worker.work(_:)"] = new() { "text" },
+                [Refined("Worker.work(_:)", "Swift.Int32")] = new() { "number" },
+                [Refined("Worker.work(_:)", "Swift.String")] = new() { "text" },
+            },
+            DefaultParameterValues = new Dictionary<string, List<string>>
+            {
+                ["Worker.work(_:)"] = new() { "\"text\"" },
+                [Refined("Worker.work(_:)", "Swift.Int32")] = new() { "7" },
+                [Refined("Worker.work(_:)", "Swift.String")] = new() { "\"text\"" },
+            },
+        }, hasDefaultArg: true);
+
+        var unrefined = Overload(result, "Swift.Bool").CSSignature[1];
+        Assert.Equal(string.Empty, unrefined.PrivateName);
+        Assert.Null(unrefined.SwiftDefaultExpression);
+        Assert.Equal("text", Overload(result, "Swift.String").CSSignature[1].PrivateName);
+    }
+
+    [Fact]
+    public void AnOverloadWithNoEntryOfItsOwnReadsTheLabelOnlyEntryWhenTheFamilyAgrees()
+    {
+        // Every overload the producer refined uses the same names and default, so the label-only
+        // entry (the last declaration's) is the family's: an overload whose signature the ABI spells
+        // differently (a rescued reduced form, a specialization) still takes it.
+        var result = Parse(SwiftInterfaceFacts.Empty with
+        {
+            ParameterNames = new Dictionary<string, List<string>>
+            {
+                ["Worker.work(_:)"] = new() { "tip" },
+                [Refined("Worker.work(_:)", "Swift.Int32")] = new() { "tip" },
+                [Refined("Worker.work(_:)", "Swift.String")] = new() { "tip" },
+            },
+            DefaultParameterValues = new Dictionary<string, List<string>>
+            {
+                ["Worker.work(_:)"] = new() { "nil" },
+                [Refined("Worker.work(_:)", "Swift.Int32")] = new() { "nil" },
+                [Refined("Worker.work(_:)", "Swift.String")] = new() { "nil" },
+            },
+        }, hasDefaultArg: true);
+
+        Assert.Equal("tip", Overload(result, "Swift.Bool").CSSignature[1].PrivateName);
+        Assert.Equal("nil", Overload(result, "Swift.Bool").CSSignature[1].SwiftDefaultExpression);
+    }
+
+    [Fact]
+    public void AnOverloadOfAFamilyTheProducerMarkedAmbiguousTakesNoLabelOnlyFacts()
+    {
+        // Two declarations shared the Bool overload's signature with different facts (overloads that
+        // differ only in a where clause, or an alias of one type spelled like another type), so the
+        // producer recorded neither and marked the family. The entries it did record agree with the
+        // label-only one, which still holds only the last declaration's values.
+        var result = Parse(SwiftInterfaceFacts.Empty with
+        {
+            ParameterNames = new Dictionary<string, List<string>>
+            {
+                ["Worker.work(_:)"] = new() { "text" },
+                [Refined("Worker.work(_:)", "Swift.String")] = new() { "text" },
+                [MemberSignatureNormalizer.ComposeKey("Worker.work(_:)", MemberSignatureNormalizer.AmbiguousFamilySignature)] = new() { "flag" },
+            },
+            DefaultParameterValues = new Dictionary<string, List<string>>
+            {
+                ["Worker.work(_:)"] = new() { "\"text\"" },
+                [Refined("Worker.work(_:)", "Swift.String")] = new() { "\"text\"" },
+                [MemberSignatureNormalizer.ComposeKey("Worker.work(_:)", MemberSignatureNormalizer.AmbiguousFamilySignature)] = new() { "true" },
+            },
+        }, hasDefaultArg: true);
+
+        var unplaced = Overload(result, "Swift.Bool").CSSignature[1];
+        Assert.Equal(string.Empty, unplaced.PrivateName);
+        Assert.Null(unplaced.SwiftDefaultExpression);
+        Assert.Equal("text", Overload(result, "Swift.String").CSSignature[1].PrivateName);
+    }
+
+    [Fact]
+    public void AnOverloadOfAnAmbiguousFamilyTakesTheNamesEveryOverloadAgreesOn()
+    {
+        // Two declarations shared the Bool overload's signature with different defaults (overloads
+        // that differ only in a where clause), so the producer marked the family. Every overload
+        // names its parameter `value`, which the marker carries, so the Bool overload takes that
+        // name; the defaults disagree, so it takes no default. Per position, a name differing
+        // anywhere in the family is empty in the marker and the parameter keeps its label (the
+        // overload above whose marker names `flag` against the others' `text` keeps it too).
+        var marker = MemberSignatureNormalizer.ComposeKey("Worker.work(_:)", MemberSignatureNormalizer.AmbiguousFamilySignature);
+        var result = Parse(SwiftInterfaceFacts.Empty with
+        {
+            ParameterNames = new Dictionary<string, List<string>>
+            {
+                ["Worker.work(_:)"] = new() { "value" },
+                [Refined("Worker.work(_:)", "Swift.String")] = new() { "value" },
+                [marker] = new() { "value" },
+            },
+            DefaultParameterValues = new Dictionary<string, List<string>>
+            {
+                ["Worker.work(_:)"] = new() { "\"text\"" },
+                [Refined("Worker.work(_:)", "Swift.String")] = new() { "\"text\"" },
+                [marker] = new() { "true" },
+            },
+        }, hasDefaultArg: true);
+
+        var unplaced = Overload(result, "Swift.Bool").CSSignature[1];
+        Assert.Equal("value", unplaced.PrivateName);
+        Assert.Null(unplaced.SwiftDefaultExpression);
+    }
+
+    [Fact]
+    public void AnOverloadWhoseSignatureIsEmptyTakesNoFactsFromAFamilyThatDisagrees()
+    {
+        // A parameter type the signature cannot spell leaves the overload an empty signature, which
+        // composes to the label-only key itself; that entry belongs to the last declaration only.
+        var defaults = new Dictionary<string, List<string>>
+        {
+            ["Worker.work(_:)"] = new() { "true" },
+            [Refined("Worker.work(_:)", "Swift.String")] = new() { "\"text\"" },
+            [Refined("Worker.work(_:)", "Swift.Bool")] = new() { "true" },
+        };
+        var agreeing = new Dictionary<string, List<string>> { ["Worker.work(_:)"] = new() { "1" } };
+
+        Assert.False(SwiftABIParser.TryGetOverloadFact(defaults, "Worker.work(_:)", "", out _));
+        Assert.True(SwiftABIParser.TryGetOverloadFact(agreeing, "Worker.work(_:)", "", out var value));
+        Assert.Equal("1", Assert.Single(value));
+    }
+
+    [Fact]
+    public void AMemberWithoutOverloadsStillReadsItsLabelOnlyEntry()
+    {
+        var result = Parse(SwiftInterfaceFacts.Empty with
+        {
+            ParameterNames = new Dictionary<string, List<string>> { ["Worker.work(_:)"] = new() { "value" } },
+            DefaultParameterValues = new Dictionary<string, List<string>> { ["Worker.work(_:)"] = new() { "1" } },
+        }, hasDefaultArg: true);
+
+        Assert.All(result.ModuleDecl.Types.Single().Methods.Where(m => m.Name == "work"), method =>
+        {
+            Assert.Equal("value", method.CSSignature[1].PrivateName);
+            Assert.Equal("1", method.CSSignature[1].SwiftDefaultExpression);
+        });
     }
 
     [Fact]
@@ -87,6 +235,225 @@ public class OverloadParameterFactsTests
 
         Assert.Equal("number", FreeFunction(result, "Swift.Int32").CSSignature[1].PrivateName);
         Assert.Equal("text", FreeFunction(result, "Swift.String").CSSignature[1].PrivateName);
+    }
+
+    [SkippableFact]
+    public void Producer_KeysAnAliasSpelledOverloadUnderTheTypeTheAliasNames()
+    {
+        // The ABI descriptor of a module compiled from source prints `Kit.Payload` for a parameter
+        // the interface spells `Kit.Outer.Item`; a dump prints it as written. The overload's facts
+        // are recorded under both signatures, so either dialect finds the overload's own.
+        var binaryPath = SwiftSyntaxInterfaceFactsProducer.TryLocateBinary();
+        Skip.IfNot(binaryPath is not null && File.Exists(binaryPath),
+            "SwiftInterfaceParser binary not found. Run `nuke compile` (or set SWIFT_INTERFACE_PARSER_PATH) and re-run tests.");
+        var source = """
+            // swift-module-flags: -target arm64-apple-ios15.0 -module-name Kit
+            public struct Payload {
+            }
+            public struct Outer {
+              public typealias Item = Kit.Payload
+              public typealias Items = [Kit.Outer.Item]
+            }
+            public typealias Count = Swift.Int
+            public class Box {
+              public func set(_ image: Kit.Outer.Item, animated: Swift.Bool = true)
+              public func set(_ index: Kit.Count, animated: Swift.Bool = false)
+              public func set(_ all: Kit.Outer.Items, animated: Swift.Bool)
+              public func set(_ text: Swift.String, animated: Swift.Bool)
+            }
+            """;
+        var path = Path.Combine(Path.GetTempPath(), $"OverloadAliasFacts-{Guid.NewGuid()}.swiftinterface");
+        File.WriteAllText(path, source);
+        try
+        {
+            var facts = new SwiftSyntaxInterfaceFactsProducer(binaryPath!).Produce(path, NullLogger.Instance).Facts;
+
+            string Names(string signature) => string.Join(",", facts.ParameterNames![$"Box.set(_:animated:)|{signature}"]);
+            Assert.Equal("image,animated", Names(MemberSignatureNormalizer.BuildSignature(new[] { "Kit.Payload", "Swift.Bool" })));
+            Assert.Equal("image,animated", Names(MemberSignatureNormalizer.BuildSignature(new[] { "Kit.Outer.Item", "Swift.Bool" })));
+            Assert.Equal("index,animated", Names(MemberSignatureNormalizer.BuildSignature(new[] { "Swift.Int", "Swift.Bool" })));
+            Assert.Equal("all,animated", Names(MemberSignatureNormalizer.BuildSignature(new[] { "[Kit.Payload]", "Swift.Bool" })));
+            Assert.Equal("text,animated", Names(MemberSignatureNormalizer.BuildSignature(new[] { "Swift.String", "Swift.Bool" })));
+            Assert.Equal("true", facts.DefaultParameterValues![
+                $"Box.set(_:animated:)|{MemberSignatureNormalizer.BuildSignature(new[] { "Kit.Payload", "Swift.Bool" })}"][1]);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [SkippableFact]
+    public void Producer_KeysOverloadsSpelledThroughAGenericOrExtensionAliasUnderTheTypesTheyName()
+    {
+        // A generic alias is keyed with its arguments in place of its parameters, and an alias
+        // declared in an extension under the extended type the extension spells.
+        var source = """
+            // swift-module-flags: -target arm64-apple-ios15.0 -module-name Kit
+            public struct Payload {
+            }
+            public struct Host {
+            }
+            extension Kit.Host {
+              public typealias Alias = Kit.Payload
+            }
+            public typealias Items<T> = [T]
+            public class Box {
+              public func h(_ values: Kit.Items<Swift.Int32>, n: Swift.Int32 = 3)
+              public func h(_ count: Swift.Int32, n: Swift.Int32 = 4)
+              public func k(_ aliased: Kit.Host.Alias, n: Swift.Int32 = 5)
+              public func k(_ count: Swift.Int32, n: Swift.Int32 = 6)
+            }
+            """;
+        var facts = ProduceFacts(source);
+
+        string Names(string key, params string[] types)
+            => string.Join(",", facts.ParameterNames![MemberSignatureNormalizer.ComposeKey(key, MemberSignatureNormalizer.BuildSignature(types))]);
+        Assert.Equal("values,n", Names("Box.h(_:n:)", "[Swift.Int32]", "Swift.Int32"));
+        Assert.Equal("count,n", Names("Box.h(_:n:)", "Swift.Int32", "Swift.Int32"));
+        Assert.Equal("aliased,n", Names("Box.k(_:n:)", "Kit.Payload", "Swift.Int32"));
+        Assert.Equal("count,n", Names("Box.k(_:n:)", "Swift.Int32", "Swift.Int32"));
+    }
+
+    [SkippableFact]
+    public void Producer_KeysAFunctionTypeAliasUnderAnOptionalInItsParentheses()
+    {
+        // An alias of a function type under `?` keeps its parentheses, whether the function type
+        // is the alias's target or a generic alias's argument: `(() -> Int32)?`, not `() -> Int32?`.
+        var source = """
+            // swift-module-flags: -target arm64-apple-ios15.0 -module-name Kit
+            public typealias Callback = () -> Swift.Int32
+            public typealias Maybe<T> = T?
+            public class Box {
+              public func p(_ callback: Kit.Callback?, n: Swift.Int32 = 1)
+              public func p(_ count: Swift.Int32, n: Swift.Int32 = 2)
+              public func q(_ callback: Kit.Maybe<() -> Swift.Int32>, n: Swift.Int32 = 3)
+              public func q(_ count: Swift.Int32, n: Swift.Int32 = 4)
+            }
+            """;
+        var facts = ProduceFacts(source);
+
+        Assert.Equal("callback,n", Names(facts, "Box.p(_:n:)", "(() -> Swift.Int32)?", "Swift.Int32"));
+        Assert.Equal("callback,n", Names(facts, "Box.q(_:n:)", "(() -> Swift.Int32)?", "Swift.Int32"));
+    }
+
+    [SkippableFact]
+    public void Producer_KeysAnAliasUnderAGenericOwnerWithTheOwnersArgumentsInPlace()
+    {
+        // A generic owner's arguments bind the owner's parameters in the alias's target.
+        var source = """
+            // swift-module-flags: -target arm64-apple-ios15.0 -module-name Kit
+            public struct Host<T> {
+              public typealias Values<U> = [U]
+              public typealias Pairs<U> = [(T, U)]
+            }
+            public class Box {
+              public func r(_ values: Kit.Host<Swift.Int32>.Values<Swift.Int32>, n: Swift.Int32 = 5)
+              public func r(_ pairs: Kit.Host<Swift.Int32>.Pairs<Swift.Bool>, n: Swift.Int32 = 6)
+            }
+            """;
+        var facts = ProduceFacts(source);
+
+        Assert.Equal("values,n", Names(facts, "Box.r(_:n:)", "[Swift.Int32]", "Swift.Int32"));
+        Assert.Equal("pairs,n", Names(facts, "Box.r(_:n:)", "[(Swift.Int32, Swift.Bool)]", "Swift.Int32"));
+    }
+
+    [SkippableFact]
+    public void Producer_KeysOverloadsThatShareTheirWrittenSignatureByTheirDesugaredOnes()
+    {
+        // `s`: the two written spellings normalize alike, but one alias names an array and the
+        // other a scalar. `t`: an alias declared in an extension of a generic type substitutes its
+        // own argument, which is all its target uses.
+        var source = """
+            // swift-module-flags: -target arm64-apple-ios15.0 -module-name Kit
+            public struct Host<T> {
+              public typealias A<U> = [U]
+              public typealias B<U> = U
+            }
+            public struct ExtHost<T> {}
+            extension Kit.ExtHost {
+              public typealias Values<U> = [U]
+            }
+            public class Box {
+              public func s(_ list: Kit.Host<Swift.Int32>.A<Swift.Int32>, n: Swift.Int32 = 7)
+              public func s(_ scalar: Kit.Host<Swift.Int32>.B<Swift.Int32>, n: Swift.Int32 = 8)
+              public func t(_ values: Kit.ExtHost<Swift.Int32>.Values<Swift.Int32>, n: Swift.Int32 = 9)
+              public func t(_ text: Swift.String, n: Swift.Int32 = 10)
+            }
+            """;
+        var facts = ProduceFacts(source);
+
+        Assert.Equal("list,n", Names(facts, "Box.s(_:n:)", "[Swift.Int32]", "Swift.Int32"));
+        Assert.Equal("scalar,n", Names(facts, "Box.s(_:n:)", "Swift.Int32", "Swift.Int32"));
+        Assert.Equal("values,n", Names(facts, "Box.t(_:n:)", "[Swift.Int32]", "Swift.Int32"));
+    }
+
+    private static string Names(PartialSwiftInterfaceFacts facts, string key, params string[] types)
+        => string.Join(",", facts.ParameterNames![MemberSignatureNormalizer.ComposeKey(key, MemberSignatureNormalizer.BuildSignature(types))]);
+
+    [SkippableFact]
+    public void Producer_MarksAFamilyWhoseOverloadsShareASignatureAmbiguous()
+    {
+        // `f`: each alias names a type whose last name is the other alias's, so the written key of
+        // one overload is the desugared key of the other. `g`: two overloads differ only in a where
+        // clause. Neither family can place every overload, so the producer marks it; `h` can.
+        var source = """
+            // swift-module-flags: -target arm64-apple-ios15.0 -module-name Kit
+            public enum Left { public struct B {} }
+            public enum Right { public struct A {} }
+            public typealias A = Kit.Left.B
+            public typealias B = Kit.Right.A
+            public class Box {
+              public func f(_ left: Kit.A, n: Swift.Int32 = 1)
+              public func f(_ right: Kit.B, n: Swift.Int32 = 2)
+              public func g<T>(_ first: T, n: Swift.Int32 = 1) where T : Swift.Equatable
+              public func g<T>(_ second: T, n: Swift.Int32 = 2) where T : Swift.Hashable
+              public func h(_ text: Swift.String, n: Swift.Int32 = 1)
+              public func h(_ count: Swift.Int32, n: Swift.Int32 = 2)
+            }
+            """;
+        var facts = ProduceFacts(source);
+
+        string Marker(string key) => MemberSignatureNormalizer.ComposeKey(key, MemberSignatureNormalizer.AmbiguousFamilySignature);
+        Assert.True(facts.ParameterNames!.ContainsKey(Marker("Box.f(_:n:)")));
+        Assert.True(facts.DefaultParameterValues!.ContainsKey(Marker("Box.f(_:n:)")));
+        Assert.True(facts.ParameterNames!.ContainsKey(Marker("Box.g(_:n:)")));
+        Assert.False(facts.ParameterNames!.ContainsKey(Marker("Box.h(_:n:)")));
+    }
+
+    [SkippableFact]
+    public void Producer_MarksAnAmbiguousFamilyWithTheNamesEveryOverloadAgreesOn()
+    {
+        // Overloads that differ only in a where clause share the written signature `T,Swift.Int32`
+        // and cannot be told apart. They agree on `n` and differ on the first name.
+        var source = """
+            // swift-module-flags: -target arm64-apple-ios15.0 -module-name Kit
+            public class Box {
+              public func g<T>(_ first: T, n: Swift.Int32) where T : Swift.Equatable
+              public func g<T>(_ second: T, n: Swift.Int32) where T : Swift.Hashable
+            }
+            """;
+        var facts = ProduceFacts(source);
+
+        var marker = MemberSignatureNormalizer.ComposeKey("Box.g(_:n:)", MemberSignatureNormalizer.AmbiguousFamilySignature);
+        Assert.Equal(new[] { "", "n" }, facts.ParameterNames![marker]);
+    }
+
+    private static PartialSwiftInterfaceFacts ProduceFacts(string source)
+    {
+        var binaryPath = SwiftSyntaxInterfaceFactsProducer.TryLocateBinary();
+        Skip.IfNot(binaryPath is not null && File.Exists(binaryPath),
+            "SwiftInterfaceParser binary not found. Run `nuke compile` (or set SWIFT_INTERFACE_PARSER_PATH) and re-run tests.");
+        var path = Path.Combine(Path.GetTempPath(), $"OverloadFacts-{Guid.NewGuid()}.swiftinterface");
+        File.WriteAllText(path, source);
+        try
+        {
+            return new SwiftSyntaxInterfaceFactsProducer(binaryPath!).Produce(path, NullLogger.Instance).Facts;
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     [SkippableFact]

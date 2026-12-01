@@ -318,6 +318,13 @@ internal static class MemberSignatureNormalizer
     }
 
     /// <summary>
+    /// The signature under which the producer marks an overload family of per-parameter facts whose
+    /// overloads it could not all tell apart (two declarations sharing a normalized signature with
+    /// different facts). No parameter type normalizes to it.
+    /// </summary>
+    public const string AmbiguousFamilySignature = "*";
+
+    /// <summary>
     /// Looks up a member's availability: under <c>{bareKey}|{signature}</c> first, then under the
     /// bare key, which holds a member whose name has one overload. Unlike <see cref="ComposeKey"/>
     /// an empty signature (no parameters) is tried as <c>{bareKey}|</c>, where the interface

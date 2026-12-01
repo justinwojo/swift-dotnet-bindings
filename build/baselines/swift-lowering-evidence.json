@@ -805,7 +805,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:6664fd322ce1f22df00e85eda8f5d908e0cf92e24caf0cb18126a44a6b4f6c77",
+              "digest": "sha256:767471a7e923de038ac28838dba8b83c4365a39707be54ec41006b5e3ebab097",
               "flags": [
                 "-swift-version",
                 "5",
@@ -849,7 +849,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:0e97c9dde85584bb4580af5525503b3be87e1a63d953a76951886b66223f28f3",
+              "digest": "sha256:dd22b62f7a6aa9201b83150aebb37a37ec5b1e314ae88c9d9c09b917c678304e",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -1053,6 +1053,10 @@
             "$s20SwiftBindingsTestLib7JournalV5limitACyxGSgs5Int32V_tcfC": "swiftcc void (ptr noalias sret, i32, ptr)",
             "$s20SwiftBindingsTestLib8PinRangeV3rawACyxq_GSi_tcfC": "swiftcc void (ptr noalias sret, i64, ptr, ptr, ptr, ptr)",
             "$s20SwiftBindingsTestLib8WireNoteV13decodeMessage7decoderyxz_tAA0E7DecoderRzlF": "swiftcc void (ptr, ptr, ptr, ptr swiftself)",
+            "$s20SwiftBindingsTestLib9GceHolderV12firstElementAA0eH0VyxGSgvg": "swiftcc void (ptr noalias sret, ptr, ptr noalias swiftself)",
+            "$s20SwiftBindingsTestLib9GceHolderV13maybeElementsSayAA0E7ElementVyxGGSgvg": "swiftcc i64 (ptr, ptr noalias swiftself)",
+            "$s20SwiftBindingsTestLib9GceHolderV14elementsByRankSDySSAA0E7ElementVyxGGvg": "swiftcc ptr (ptr, ptr noalias swiftself)",
+            "$s20SwiftBindingsTestLib9GceHolderV8elementsSayAA0E7ElementVyxGGvg": "swiftcc ptr (ptr, ptr noalias swiftself)",
             "$s20SwiftBindingsTestLib9InoutCellV8exchangeyyxzF": "swiftcc void (ptr, ptr, ptr swiftself)",
             "DBW_FailableDefaultTrimHost_init_5AAE5B32_1": "swiftcc void (ptr noalias sret, i64)",
             "DBW_GlobalActorIsolatedDefaultArgClass_init_5F28131A_1_async": "swiftcc void (ptr, ptr, i64, i64, i64, ptr)",
@@ -1331,7 +1335,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:6664fd322ce1f22df00e85eda8f5d908e0cf92e24caf0cb18126a44a6b4f6c77",
+              "digest": "sha256:767471a7e923de038ac28838dba8b83c4365a39707be54ec41006b5e3ebab097",
               "flags": [
                 "-swift-version",
                 "5",
@@ -1375,7 +1379,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:0e97c9dde85584bb4580af5525503b3be87e1a63d953a76951886b66223f28f3",
+              "digest": "sha256:dd22b62f7a6aa9201b83150aebb37a37ec5b1e314ae88c9d9c09b917c678304e",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -1579,6 +1583,10 @@
             "$s20SwiftBindingsTestLib7JournalV5limitACyxGSgs5Int32V_tcfC": "swiftcc void (ptr noalias sret, i32, ptr)",
             "$s20SwiftBindingsTestLib8PinRangeV3rawACyxq_GSi_tcfC": "swiftcc void (ptr noalias sret, i64, ptr, ptr, ptr, ptr)",
             "$s20SwiftBindingsTestLib8WireNoteV13decodeMessage7decoderyxz_tAA0E7DecoderRzlF": "swiftcc void (ptr, ptr, ptr, ptr swiftself)",
+            "$s20SwiftBindingsTestLib9GceHolderV12firstElementAA0eH0VyxGSgvg": "swiftcc void (ptr noalias sret, ptr, ptr noalias swiftself)",
+            "$s20SwiftBindingsTestLib9GceHolderV13maybeElementsSayAA0E7ElementVyxGGSgvg": "swiftcc i64 (ptr, ptr noalias swiftself)",
+            "$s20SwiftBindingsTestLib9GceHolderV14elementsByRankSDySSAA0E7ElementVyxGGvg": "swiftcc ptr (ptr, ptr noalias swiftself)",
+            "$s20SwiftBindingsTestLib9GceHolderV8elementsSayAA0E7ElementVyxGGvg": "swiftcc ptr (ptr, ptr noalias swiftself)",
             "$s20SwiftBindingsTestLib9InoutCellV8exchangeyyxzF": "swiftcc void (ptr, ptr, ptr swiftself)",
             "DBW_FailableDefaultTrimHost_init_5AAE5B32_1": "swiftcc void (ptr noalias sret, i64)",
             "DBW_GlobalActorIsolatedDefaultArgClass_init_5F28131A_1_async": "swiftcc void (ptr, ptr, i64, i64, i64, ptr)",
@@ -2383,7 +2391,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:6664fd322ce1f22df00e85eda8f5d908e0cf92e24caf0cb18126a44a6b4f6c77",
+              "digest": "sha256:767471a7e923de038ac28838dba8b83c4365a39707be54ec41006b5e3ebab097",
               "flags": [
                 "-swift-version",
                 "5",
@@ -2427,7 +2435,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:0e97c9dde85584bb4580af5525503b3be87e1a63d953a76951886b66223f28f3",
+              "digest": "sha256:dd22b62f7a6aa9201b83150aebb37a37ec5b1e314ae88c9d9c09b917c678304e",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -2631,6 +2639,10 @@
             "$s20SwiftBindingsTestLib7JournalV5limitACyxGSgs5Int32V_tcfC": "swiftcc void (ptr noalias sret, i32, ptr)",
             "$s20SwiftBindingsTestLib8PinRangeV3rawACyxq_GSi_tcfC": "swiftcc void (ptr noalias sret, i64, ptr, ptr, ptr, ptr)",
             "$s20SwiftBindingsTestLib8WireNoteV13decodeMessage7decoderyxz_tAA0E7DecoderRzlF": "swiftcc void (ptr, ptr, ptr, ptr swiftself)",
+            "$s20SwiftBindingsTestLib9GceHolderV12firstElementAA0eH0VyxGSgvg": "swiftcc void (ptr noalias sret, ptr, ptr noalias swiftself)",
+            "$s20SwiftBindingsTestLib9GceHolderV13maybeElementsSayAA0E7ElementVyxGGSgvg": "swiftcc i64 (ptr, ptr noalias swiftself)",
+            "$s20SwiftBindingsTestLib9GceHolderV14elementsByRankSDySSAA0E7ElementVyxGGvg": "swiftcc ptr (ptr, ptr noalias swiftself)",
+            "$s20SwiftBindingsTestLib9GceHolderV8elementsSayAA0E7ElementVyxGGvg": "swiftcc ptr (ptr, ptr noalias swiftself)",
             "$s20SwiftBindingsTestLib9InoutCellV8exchangeyyxzF": "swiftcc void (ptr, ptr, ptr swiftself)",
             "DBW_FailableDefaultTrimHost_init_5AAE5B32_1": "swiftcc void (ptr noalias sret, i64)",
             "DBW_GlobalActorIsolatedDefaultArgClass_init_5F28131A_1_async": "swiftcc void (ptr, ptr, i64, i64, i64, ptr)",
@@ -2921,7 +2933,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:6664fd322ce1f22df00e85eda8f5d908e0cf92e24caf0cb18126a44a6b4f6c77",
+              "digest": "sha256:767471a7e923de038ac28838dba8b83c4365a39707be54ec41006b5e3ebab097",
               "flags": [
                 "-swift-version",
                 "5",
@@ -2965,7 +2977,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:0e97c9dde85584bb4580af5525503b3be87e1a63d953a76951886b66223f28f3",
+              "digest": "sha256:dd22b62f7a6aa9201b83150aebb37a37ec5b1e314ae88c9d9c09b917c678304e",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -3169,6 +3181,10 @@
             "$s20SwiftBindingsTestLib7JournalV5limitACyxGSgs5Int32V_tcfC": "swiftcc void (ptr noalias sret, i32, ptr)",
             "$s20SwiftBindingsTestLib8PinRangeV3rawACyxq_GSi_tcfC": "swiftcc void (ptr noalias sret, i64, ptr, ptr, ptr, ptr)",
             "$s20SwiftBindingsTestLib8WireNoteV13decodeMessage7decoderyxz_tAA0E7DecoderRzlF": "swiftcc void (ptr, ptr, ptr, ptr swiftself)",
+            "$s20SwiftBindingsTestLib9GceHolderV12firstElementAA0eH0VyxGSgvg": "swiftcc void (ptr noalias sret, ptr, ptr noalias swiftself)",
+            "$s20SwiftBindingsTestLib9GceHolderV13maybeElementsSayAA0E7ElementVyxGGSgvg": "swiftcc i64 (ptr, ptr noalias swiftself)",
+            "$s20SwiftBindingsTestLib9GceHolderV14elementsByRankSDySSAA0E7ElementVyxGGvg": "swiftcc ptr (ptr, ptr noalias swiftself)",
+            "$s20SwiftBindingsTestLib9GceHolderV8elementsSayAA0E7ElementVyxGGvg": "swiftcc ptr (ptr, ptr noalias swiftself)",
             "$s20SwiftBindingsTestLib9InoutCellV8exchangeyyxzF": "swiftcc void (ptr, ptr, ptr swiftself)",
             "DBW_FailableDefaultTrimHost_init_5AAE5B32_1": "swiftcc void (ptr noalias sret, i64)",
             "DBW_GlobalActorIsolatedDefaultArgClass_init_5F28131A_1_async": "swiftcc void (ptr, ptr, i64, i64, i64, ptr)",
@@ -3447,7 +3463,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:6664fd322ce1f22df00e85eda8f5d908e0cf92e24caf0cb18126a44a6b4f6c77",
+              "digest": "sha256:767471a7e923de038ac28838dba8b83c4365a39707be54ec41006b5e3ebab097",
               "flags": [
                 "-swift-version",
                 "5",
@@ -3491,7 +3507,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:0e97c9dde85584bb4580af5525503b3be87e1a63d953a76951886b66223f28f3",
+              "digest": "sha256:dd22b62f7a6aa9201b83150aebb37a37ec5b1e314ae88c9d9c09b917c678304e",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -3695,6 +3711,10 @@
             "$s20SwiftBindingsTestLib7JournalV5limitACyxGSgs5Int32V_tcfC": "swiftcc void (ptr noalias sret, i32, ptr)",
             "$s20SwiftBindingsTestLib8PinRangeV3rawACyxq_GSi_tcfC": "swiftcc void (ptr noalias sret, i64, ptr, ptr, ptr, ptr)",
             "$s20SwiftBindingsTestLib8WireNoteV13decodeMessage7decoderyxz_tAA0E7DecoderRzlF": "swiftcc void (ptr, ptr, ptr, ptr swiftself)",
+            "$s20SwiftBindingsTestLib9GceHolderV12firstElementAA0eH0VyxGSgvg": "swiftcc void (ptr noalias sret, ptr, ptr noalias swiftself)",
+            "$s20SwiftBindingsTestLib9GceHolderV13maybeElementsSayAA0E7ElementVyxGGSgvg": "swiftcc i64 (ptr, ptr noalias swiftself)",
+            "$s20SwiftBindingsTestLib9GceHolderV14elementsByRankSDySSAA0E7ElementVyxGGvg": "swiftcc ptr (ptr, ptr noalias swiftself)",
+            "$s20SwiftBindingsTestLib9GceHolderV8elementsSayAA0E7ElementVyxGGvg": "swiftcc ptr (ptr, ptr noalias swiftself)",
             "$s20SwiftBindingsTestLib9InoutCellV8exchangeyyxzF": "swiftcc void (ptr, ptr, ptr swiftself)",
             "DBW_FailableDefaultTrimHost_init_5AAE5B32_1": "swiftcc void (ptr noalias sret, i64)",
             "DBW_GlobalActorIsolatedDefaultArgClass_init_5F28131A_1_async": "swiftcc void (ptr, ptr, i64, i64, i64, ptr)",
@@ -4499,7 +4519,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:6664fd322ce1f22df00e85eda8f5d908e0cf92e24caf0cb18126a44a6b4f6c77",
+              "digest": "sha256:767471a7e923de038ac28838dba8b83c4365a39707be54ec41006b5e3ebab097",
               "flags": [
                 "-swift-version",
                 "5",
@@ -4543,7 +4563,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:0e97c9dde85584bb4580af5525503b3be87e1a63d953a76951886b66223f28f3",
+              "digest": "sha256:dd22b62f7a6aa9201b83150aebb37a37ec5b1e314ae88c9d9c09b917c678304e",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -4747,6 +4767,10 @@
             "$s20SwiftBindingsTestLib7JournalV5limitACyxGSgs5Int32V_tcfC": "swiftcc void (ptr noalias sret, i32, ptr)",
             "$s20SwiftBindingsTestLib8PinRangeV3rawACyxq_GSi_tcfC": "swiftcc void (ptr noalias sret, i64, ptr, ptr, ptr, ptr)",
             "$s20SwiftBindingsTestLib8WireNoteV13decodeMessage7decoderyxz_tAA0E7DecoderRzlF": "swiftcc void (ptr, ptr, ptr, ptr swiftself)",
+            "$s20SwiftBindingsTestLib9GceHolderV12firstElementAA0eH0VyxGSgvg": "swiftcc void (ptr noalias sret, ptr, ptr noalias swiftself)",
+            "$s20SwiftBindingsTestLib9GceHolderV13maybeElementsSayAA0E7ElementVyxGGSgvg": "swiftcc i64 (ptr, ptr noalias swiftself)",
+            "$s20SwiftBindingsTestLib9GceHolderV14elementsByRankSDySSAA0E7ElementVyxGGvg": "swiftcc ptr (ptr, ptr noalias swiftself)",
+            "$s20SwiftBindingsTestLib9GceHolderV8elementsSayAA0E7ElementVyxGGvg": "swiftcc ptr (ptr, ptr noalias swiftself)",
             "$s20SwiftBindingsTestLib9InoutCellV8exchangeyyxzF": "swiftcc void (ptr, ptr, ptr swiftself)",
             "DBW_FailableDefaultTrimHost_init_5AAE5B32_1": "swiftcc void (ptr noalias sret, i64)",
             "DBW_GlobalActorIsolatedDefaultArgClass_init_5F28131A_1_async": "swiftcc void (ptr, ptr, i64, i64, i64, ptr)",
@@ -5037,7 +5061,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:6664fd322ce1f22df00e85eda8f5d908e0cf92e24caf0cb18126a44a6b4f6c77",
+              "digest": "sha256:767471a7e923de038ac28838dba8b83c4365a39707be54ec41006b5e3ebab097",
               "flags": [
                 "-swift-version",
                 "5",
@@ -5081,7 +5105,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:0e97c9dde85584bb4580af5525503b3be87e1a63d953a76951886b66223f28f3",
+              "digest": "sha256:dd22b62f7a6aa9201b83150aebb37a37ec5b1e314ae88c9d9c09b917c678304e",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -5157,7 +5181,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:6664fd322ce1f22df00e85eda8f5d908e0cf92e24caf0cb18126a44a6b4f6c77",
+              "digest": "sha256:767471a7e923de038ac28838dba8b83c4365a39707be54ec41006b5e3ebab097",
               "flags": [
                 "-swift-version",
                 "5",
@@ -5201,7 +5225,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:0e97c9dde85584bb4580af5525503b3be87e1a63d953a76951886b66223f28f3",
+              "digest": "sha256:dd22b62f7a6aa9201b83150aebb37a37ec5b1e314ae88c9d9c09b917c678304e",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -5397,7 +5421,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:6664fd322ce1f22df00e85eda8f5d908e0cf92e24caf0cb18126a44a6b4f6c77",
+              "digest": "sha256:767471a7e923de038ac28838dba8b83c4365a39707be54ec41006b5e3ebab097",
               "flags": [
                 "-swift-version",
                 "5",
@@ -5441,7 +5465,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:0e97c9dde85584bb4580af5525503b3be87e1a63d953a76951886b66223f28f3",
+              "digest": "sha256:dd22b62f7a6aa9201b83150aebb37a37ec5b1e314ae88c9d9c09b917c678304e",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -5529,7 +5553,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:6664fd322ce1f22df00e85eda8f5d908e0cf92e24caf0cb18126a44a6b4f6c77",
+              "digest": "sha256:767471a7e923de038ac28838dba8b83c4365a39707be54ec41006b5e3ebab097",
               "flags": [
                 "-swift-version",
                 "5",
@@ -5573,7 +5597,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:0e97c9dde85584bb4580af5525503b3be87e1a63d953a76951886b66223f28f3",
+              "digest": "sha256:dd22b62f7a6aa9201b83150aebb37a37ec5b1e314ae88c9d9c09b917c678304e",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -5649,7 +5673,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:6664fd322ce1f22df00e85eda8f5d908e0cf92e24caf0cb18126a44a6b4f6c77",
+              "digest": "sha256:767471a7e923de038ac28838dba8b83c4365a39707be54ec41006b5e3ebab097",
               "flags": [
                 "-swift-version",
                 "5",
@@ -5693,7 +5717,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:0e97c9dde85584bb4580af5525503b3be87e1a63d953a76951886b66223f28f3",
+              "digest": "sha256:dd22b62f7a6aa9201b83150aebb37a37ec5b1e314ae88c9d9c09b917c678304e",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -5889,7 +5913,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:6664fd322ce1f22df00e85eda8f5d908e0cf92e24caf0cb18126a44a6b4f6c77",
+              "digest": "sha256:767471a7e923de038ac28838dba8b83c4365a39707be54ec41006b5e3ebab097",
               "flags": [
                 "-swift-version",
                 "5",
@@ -5933,7 +5957,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:0e97c9dde85584bb4580af5525503b3be87e1a63d953a76951886b66223f28f3",
+              "digest": "sha256:dd22b62f7a6aa9201b83150aebb37a37ec5b1e314ae88c9d9c09b917c678304e",
               "flags": [
                 "-wmo",
                 "-parse-as-library",

@@ -71,7 +71,12 @@ import Foundation
 // v12: a function's or initializer's availability disambiguation key ends an `async`
 // declaration's signature with `@async`, so a sync and an async overload keep their own floors.
 // A v11 host keys the async overload unmarked, where a v12 consumer no longer looks.
-let kSchemaVersion = 12
+// v13: an overload's signature refinement keys spell each typealias as the type it names (beside
+// the written spelling), and a family whose overloads disagree under one signature carries a
+// `|*` key, whose parameter names are the ones every overload of the family agrees on. A v12
+// host leaves such a family unmarked, and a v13 consumer would read its label-only entry, the
+// last overload's names and defaults, for every overload that misses a refinement.
+let kSchemaVersion = 13
 
 /// Top-level JSON document. Mirrors the .NET-side `InterfaceFactsJson` contract.
 ///

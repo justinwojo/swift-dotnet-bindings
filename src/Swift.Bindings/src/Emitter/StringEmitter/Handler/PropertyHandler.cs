@@ -371,6 +371,7 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
                 TypeDatabase = propertyEnv.TypeDatabase,
                 IsParameter = false,
                 GenericContext = propertyGenericContext,
+                RawSpellingLacksGenericContext = true,
                 // This projection OVERRIDES the type name for container-shaped properties, so it needs
                 // the same module context the scalar existential path above already has: an element
                 // owned by a sibling module must name that module, or `[any SiblingProtocol]` emits a
@@ -1301,6 +1302,7 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
                 TypeDatabase = propertyEnv.TypeDatabase,
                 IsParameter = false,
                 GenericContext = genericContext,
+                RawSpellingLacksGenericContext = true,
                 // Thread EmissionContext so a collection/optional getter whose existential element's proxy
                 // was suppressed (its EveryProtocol conformance was not emitted) throws
                 // SuppressedProxyReferenceException during the AsProjected element projection below,
@@ -1636,7 +1638,7 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
             // the general projection path (containers) reached here was the symmetric gap.
             // The setter body converts through this projection, so a sibling module's existential
             // element must name its owning module here too (same reason as the getter).
-            new ProjectionContext { TypeDatabase = propertyEnv.TypeDatabase, IsParameter = true, GenericContext = genericContext, EmissionContext = propertyEnv.EmissionContext, CurrentModuleName = propertyEnv.ExistentialHandler.CurrentModuleName });
+            new ProjectionContext { TypeDatabase = propertyEnv.TypeDatabase, IsParameter = true, GenericContext = genericContext, RawSpellingLacksGenericContext = true, EmissionContext = propertyEnv.EmissionContext, CurrentModuleName = propertyEnv.ExistentialHandler.CurrentModuleName });
         if (projection != null)
         {
             // Persist the CONSUME degrade for the COLLECTION setter surface: a `[any P]`/`Set`/`[K: any P]`/

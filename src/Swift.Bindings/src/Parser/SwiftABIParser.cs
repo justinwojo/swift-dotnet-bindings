@@ -879,12 +879,64 @@ namespace BindingsGeneration
         /// Reads a per-parameter swiftinterface fact for one overload. The producer keys these facts
         /// by the member's labels, which overloads can share (<c>f(_:_:)</c> taking <c>any P</c> beside
         /// <c>f(_:_:)</c> taking a closure); for such a family it adds a <c>key|signature</c> entry per
-        /// overload, so that entry is read first and the label-only entry (the last declaration's
-        /// values) only when the overload has none.
+        /// overload, so that entry is read first. The label-only entry holds the last declaration's
+        /// values, so an overload whose own entry is missing (its signature matched none the producer
+        /// recorded) reads it only when every overload of the family has those same values; when the
+        /// family disagrees it gets no fact rather than a sibling's.
         /// </summary>
-        private static bool TryGetOverloadFact<T>(Dictionary<string, T> facts, string key, string parameterSignature, [System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out T value)
-            => facts.TryGetValue(MemberSignatureNormalizer.ComposeKey(key, parameterSignature), out value)
-               || facts.TryGetValue(key, out value);
+        internal static bool TryGetOverloadFact<T>(Dictionary<string, T> facts, string key, string parameterSignature, [System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out T value)
+        {
+            // An empty signature (a parameter type the signature cannot spell) composes to the
+            // label-only key itself, which is no refinement: it answers only when the family agrees.
+            if (!string.IsNullOrEmpty(parameterSignature)
+                && facts.TryGetValue(MemberSignatureNormalizer.ComposeKey(key, parameterSignature), out value))
+                return true;
+            if (IsAmbiguousOverloadFamily(facts, key))
+            {
+                value = default;
+                return false;
+            }
+            return facts.TryGetValue(key, out value);
+        }
+
+        private static readonly ConditionalWeakTable<object, HashSet<string>> _ambiguousOverloadFamilies = new();
+
+        /// <summary>
+        /// True when the producer recorded per-signature entries (<c>key|signature</c>) under the
+        /// label-only <paramref name="key"/> whose values differ from one another or from the
+        /// label-only entry, or marked the family as holding overloads it could not tell apart
+        /// (<see cref="MemberSignatureNormalizer.AmbiguousFamilySignature"/>): the label-only entry
+        /// then speaks for one overload of the family only.
+        /// </summary>
+        private static bool IsAmbiguousOverloadFamily<T>(Dictionary<string, T> facts, string key)
+            => _ambiguousOverloadFamilies.GetValue(facts, static dictionary =>
+            {
+                var typed = (Dictionary<string, T>)dictionary;
+                var ambiguous = new HashSet<string>(StringComparer.Ordinal);
+                var valuesByFamily = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+                foreach (var (factKey, factValue) in typed)
+                {
+                    var bar = factKey.LastIndexOf('|');
+                    if (bar <= 0)
+                        continue;
+                    var family = factKey.Substring(0, bar);
+                    if (string.Equals(factKey.Substring(bar + 1), MemberSignatureNormalizer.AmbiguousFamilySignature, StringComparison.Ordinal))
+                    {
+                        ambiguous.Add(family);
+                        continue;
+                    }
+                    if (!valuesByFamily.TryGetValue(family, out var values))
+                    {
+                        values = new HashSet<string>(StringComparer.Ordinal);
+                        if (typed.TryGetValue(family, out var labelOnly))
+                            values.Add(JsonConvert.SerializeObject(labelOnly));
+                        valuesByFamily[family] = values;
+                    }
+                    values.Add(JsonConvert.SerializeObject(factValue));
+                }
+                ambiguous.UnionWith(valuesByFamily.Where(entry => entry.Value.Count > 1).Select(entry => entry.Key));
+                return ambiguous;
+            }).Contains(key);
 
         /// <summary>
         /// Replaces the internal parameter names the argument loop took from the label-only key with
@@ -896,18 +948,65 @@ namespace BindingsGeneration
         /// </summary>
         private void ApplyOverloadParameterNames(MethodDecl methodDecl, string? paramScopedKey, string printedName, string parameterSignature)
         {
-            if (string.IsNullOrEmpty(parameterSignature))
-                return;
             var scopedRefinedKey = paramScopedKey is null ? null : MemberSignatureNormalizer.ComposeKey(paramScopedKey, parameterSignature);
-            var key = scopedRefinedKey is not null
-                      && (_facts.ParameterNames.ContainsKey(paramScopedKey!) || _facts.ParameterNames.ContainsKey(scopedRefinedKey))
-                ? scopedRefinedKey
-                : MemberSignatureNormalizer.ComposeKey(printedName, parameterSignature);
-            if (!_facts.ParameterNames.TryGetValue(key, out var names))
+            var scopedFamily = paramScopedKey is not null
+                && (_facts.ParameterNames.ContainsKey(paramScopedKey) || _facts.ParameterNames.ContainsKey(scopedRefinedKey!));
+            var bareKey = scopedFamily ? paramScopedKey! : printedName;
+            if (!string.IsNullOrEmpty(parameterSignature)
+                && _facts.ParameterNames.TryGetValue(MemberSignatureNormalizer.ComposeKey(bareKey, parameterSignature), out var names))
+            {
+                for (int i = 1; i < methodDecl.CSSignature.Count && i - 1 < names.Count; i++)
+                    methodDecl.CSSignature[i].PrivateName = names[i - 1];
                 return;
-            for (int i = 1; i < methodDecl.CSSignature.Count && i - 1 < names.Count; i++)
-                methodDecl.CSSignature[i].PrivateName = names[i - 1];
+            }
+            // The argument loop took the label-only entry, which an overload family's last
+            // declaration wrote. When the family's overloads disagree, an overload with no entry of
+            // its own takes only the names every overload of the family gives a position, and keeps
+            // its argument label wherever they differ, rather than a sibling's parameter name.
+            if (IsAmbiguousOverloadFamily(_facts.ParameterNames, bareKey))
+            {
+                var agreed = FamilyAgreedParameterNames(_facts.ParameterNames, bareKey);
+                for (int i = 1; i < methodDecl.CSSignature.Count; i++)
+                    methodDecl.CSSignature[i].PrivateName = i - 1 < agreed.Count ? agreed[i - 1] : string.Empty;
+            }
         }
+
+        private static readonly ConditionalWeakTable<Dictionary<string, List<string>>, Dictionary<string, List<string>>> _familyAgreedParameterNames = new();
+
+        /// <summary>
+        /// The parameter names every overload of the family under <paramref name="key"/> gives each
+        /// position, empty where any two differ. The family's overloads share their labels, so they
+        /// share their parameter count. Every overload is represented: by its own <c>key|signature</c>
+        /// entry, or, for overloads the producer could not tell apart, by the family marker, whose
+        /// value is the names those overloads agree on.
+        /// </summary>
+        private static List<string> FamilyAgreedParameterNames(Dictionary<string, List<string>> names, string key)
+            => _familyAgreedParameterNames.GetValue(names, static dictionary =>
+            {
+                var agreedByFamily = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+                foreach (var (factKey, value) in dictionary)
+                {
+                    var bar = factKey.LastIndexOf('|');
+                    var family = bar <= 0 ? factKey : factKey.Substring(0, bar);
+                    if (!agreedByFamily.TryGetValue(family, out var agreed))
+                    {
+                        agreedByFamily[family] = new List<string>(value);
+                        continue;
+                    }
+                    if (agreed.Count != value.Count)
+                    {
+                        for (int i = 0; i < agreed.Count; i++)
+                            agreed[i] = string.Empty;
+                        continue;
+                    }
+                    for (int i = 0; i < agreed.Count; i++)
+                    {
+                        if (!string.Equals(agreed[i], value[i], StringComparison.Ordinal))
+                            agreed[i] = string.Empty;
+                    }
+                }
+                return agreedByFamily;
+            }).TryGetValue(key, out var familyNames) ? familyNames : new List<string>();
 
         /// <summary>
         /// Applies default parameter value expressions from swiftinterface data to a method's arguments.
@@ -2428,6 +2527,16 @@ namespace BindingsGeneration
                                         // it to the real type ("simd.simd_float4x4"). Preserve the
                                         // textually-parsed label since CreateTypeSpec doesn't see it.
                                         var assocChildren = assocValuesNode.Children.ToList();
+                                        // `case foo(label: (A, B))`: the elements parsed above are the
+                                        // inner tuple's, and the payload node's one child is that tuple,
+                                        // so each element pairs with the inner tuple's own children.
+                                        if (parsedTuple is TupleTypeSpec { TypeLabel.Length: > 0 }
+                                            && assocChildren.Count == 1
+                                            && (assocChildren[0].Kind == kTuple || assocChildren[0].Name == kTuple)
+                                            && assocChildren[0].Children?.Count() == parsedElements.Count)
+                                        {
+                                            assocChildren = assocChildren[0].Children.ToList();
+                                        }
                                         for (int i = 0; i < parsedElements.Count && i < assocChildren.Count; i++)
                                         {
                                             if (assocChildren[i].Kind == "TypeNameAlias")
@@ -2447,6 +2556,9 @@ namespace BindingsGeneration
                                                 // that Swift surfaces as a struct) can be recognized at
                                                 // type resolution and its case skipped rather than
                                                 // reconstructed from a raw payload it has no initializer for.
+                                                // An alias inside it (`[M.Alias]`) takes the place of its
+                                                // printed name first, as in any other type position.
+                                                parsedElements[i] = ResolveAliasedTypes(parsedElements[i], assocChildren[i]);
                                                 ThreadNominalUsrs(parsedElements[i], assocChildren[i]);
                                             }
                                         }
@@ -2481,6 +2593,7 @@ namespace BindingsGeneration
                                                 var typeSpec = TypeSpecParser.Parse(tupleElement.PrintedName);
                                                 if (typeSpec != null)
                                                 {
+                                                    typeSpec = ResolveAliasedTypes(typeSpec, tupleElement);
                                                     ThreadNominalUsrs(typeSpec, tupleElement);
                                                     enumCaseDecl.AssociatedValues.Add(typeSpec);
                                                 }
@@ -2522,6 +2635,7 @@ namespace BindingsGeneration
                                         // Thread the ABI USR onto the textually-parsed spec so a
                                         // clang-imported payload (e.g. a bridged NSError struct) is
                                         // recognized at type resolution and its case skipped.
+                                        typeSpec = ResolveAliasedTypes(typeSpec, assocValuesNode);
                                         ThreadNominalUsrs(typeSpec, assocValuesNode);
                                         enumCaseDecl.AssociatedValues.Add(typeSpec);
                                     }
@@ -4474,6 +4588,14 @@ namespace BindingsGeneration
                         return arraySpec;
                     }
                     var spec = ParseTypeSpecOrDegrade(node.PrintedName);
+                    // printedName spells a typealias the way the declaration wrote it, wherever it
+                    // appears: a generic argument (`[M.Outer.Alias]`), a function type's parameter or
+                    // result, a tuple element, or the qualifier of a nominal reached through an alias
+                    // (`M.OuterAlias.Nested`). An alias has no type record, so a member spelled through
+                    // one would project to a placeholder or be skipped. The node's children carry the
+                    // structure, so each alias child takes the place of its printed counterpart and
+                    // each nominal its USR's canonical name (ResolveAliasedTypes).
+                    spec = ResolveAliasedTypes(spec, node);
                     // swift-api-digester prints an implicitly unwrapped optional with `?` and gives
                     // it Optional's USR, so printedName alone can't tell `T!` from `T?`. The node's
                     // structural name is the only surviving signal. Mark the spec rather than
@@ -4495,25 +4617,6 @@ namespace BindingsGeneration
                     // nominal in this reference (outer type + nested generic args), for the mixed
                     // ObjC+Swift bridge. See _objcImportedTypeNames.
                     CaptureObjCImportedTypeNames(node);
-                    // When a typealias appears inside Optional<T>, swift-api-digester encodes the
-                    // underlying nominal in the TypeNameAlias child node — but TypeSpecParser
-                    // only sees PrintedName ("simd.float4x4?"), so it keeps the alias name as the
-                    // Optional's inner spec. The alias itself isn't registered in the type
-                    // database, so the lookup falls back to SwiftOptional<IntPtr>. Substitute
-                    // the resolved child via the existing TypeNameAlias unwrap path so the inner
-                    // generic param refers to the real nominal (e.g. simd.simd_float4x4 →
-                    // System.Numerics.Matrix4x4, RealityKit.…ShadowMapCullMode →
-                    // RealityFoundation.MaterialParameterTypes.FaceCulling).
-                    if (node.Name == "Optional" &&
-                        spec is NamedTypeSpec optionalSpec &&
-                        optionalSpec.Name == "Swift.Optional" &&
-                        optionalSpec.GenericParameters.Count == 1 &&
-                        node.Children.Count() == 1 &&
-                        node.Children.First().Kind == "TypeNameAlias")
-                    {
-                        var unwrappedInner = CreateTypeSpec(node.Children.First());
-                        optionalSpec.GenericParameters[0] = unwrappedInner;
-                    }
                     // Propagate escaping attribute from ABI JSON typeAttributes.
                     // Swift public API convention: closures are @escaping unless
                     // explicitly marked noescape. TypeSpecParser doesn't parse
@@ -4551,6 +4654,182 @@ namespace BindingsGeneration
             }
         }
 
+        const string kTypeNameAlias = "TypeNameAlias";
+
+        private static bool IsMetatypeNode(Node node)
+            => node.Name is "Metatype" or "ExistentialMetatype";
+
+        /// <summary>
+        /// True when the type database holds a record under the alias's own name
+        /// (<c>simd.simd_float3</c>, which a bundled database maps to <c>Vector3</c>). Such an alias is
+        /// a type the projection already models, so it keeps its spelling: resolving it would reach the
+        /// same type by a route the projection handles differently in some positions (a collection
+        /// element), and change a member that binds today.
+        /// </summary>
+        private bool IsModeledAlias(TypeSpec spec)
+            => spec is NamedTypeSpec { GenericParameters.Count: 0, InnerType: null } named
+               && named.Name.Contains('.') && !named.Name.Contains('<')
+               && _typeDatabase.TryPeekTypeRecord(SwiftTypeName.FromModuleQualifiedName(named.Name), out _);
+
+        /// <summary>
+        /// Puts the type each typealias names in the place the alias holds in <paramref name="spec"/>,
+        /// which was parsed from <paramref name="node"/>'s printedName, and names each nominal by its
+        /// USR. swift-api-digester (the <c>-dump-sdk</c> dialect every Apple-framework binding reads)
+        /// prints a typealias as written, as a <c>TypeNameAlias</c> node whose one child is the type it
+        /// names, so the printed text keeps the alias name in every position: a generic argument
+        /// (<c>[M.Outer.P]</c>), a function type's parameters and result, a tuple element, an optional.
+        /// It also prints a nominal reached through an aliased qualifier as written
+        /// (<c>M.OuterAlias.Nested</c>) while its USR names the declaration
+        /// (<c>s:1M5OuterV6NestedV</c>). The ABI descriptor of a module compiled from source prints
+        /// every type desugared, so both dialects reduce to the same spec. An alias has no type record,
+        /// so an alias name left in place projects to a placeholder or skips the member.
+        /// <para>
+        /// The node's children map onto the spec by position, the same correspondence
+        /// <see cref="ThreadNominalUsrs"/> uses: a nominal's generic arguments (sugar included, <c>[K: V]</c>
+        /// is <c>Dictionary</c> with two children); a tuple's elements; a function type's result then its
+        /// parameters (one parameter as itself, several as a tuple, none as <c>()</c>). A position whose
+        /// counts disagree is left as printed, and a metatype is not descended into.
+        /// </para>
+        /// </summary>
+        internal TypeSpec ResolveAliasedTypes(TypeSpec spec, Node node)
+        {
+            if (node.Kind == kTypeNameAlias)
+            {
+                if (node.Children?.Any() != true || IsModeledAlias(spec))
+                    return spec;
+                return WithSpellingMarkersOf(spec, CreateTypeSpec(node));
+            }
+            if (IsMetatypeNode(node))
+                return spec;
+            var children = node.Children?.ToList() ?? new List<Node>();
+            switch (spec)
+            {
+                case TupleTypeSpec tuple when tuple.Elements.Count > 0 && children.Count == tuple.Elements.Count:
+                    for (int i = 0; i < children.Count; i++)
+                        tuple.Elements[i] = ResolveAliasedTypes(tuple.Elements[i], children[i]);
+                    return tuple;
+                case ClosureTypeSpec closure when node.Kind == kFunc && children.Count == 2:
+                    closure.ReturnType = ResolveAliasedTypes(closure.ReturnType, children[0]);
+                    closure.Arguments = ResolveAliasedTypes(closure.Arguments, children[1]);
+                    return closure;
+                case NamedTypeSpec named:
+                    var canonical = WithCanonicalNominalName(named, node);
+                    if (canonical.InnerType is null && children.Count == canonical.GenericParameters.Count)
+                    {
+                        for (int i = 0; i < children.Count; i++)
+                            canonical.GenericParameters[i] = ResolveAliasedTypes(canonical.GenericParameters[i], children[i]);
+                    }
+                    return canonical;
+                default:
+                    return spec;
+            }
+        }
+
+        /// <summary>
+        /// The resolved type of an alias, carrying what the printed spelling recorded about the
+        /// position rather than the type: a tuple element's label, <c>inout</c>, a variadic element.
+        /// </summary>
+        private static TypeSpec WithSpellingMarkersOf(TypeSpec printed, TypeSpec resolved)
+        {
+            var hasMarkers = printed.TypeLabel != null || printed.IsInOut || printed.IsVariadic || printed.IsAny
+                || printed.IsImplicitlyUnwrappedOptional;
+            if (!hasMarkers)
+                return resolved;
+            // Never write a per-position marker onto the shared empty-tuple instance.
+            if (ReferenceEquals(resolved, TupleTypeSpec.Empty))
+                resolved = new TupleTypeSpec();
+            resolved.TypeLabel ??= printed.TypeLabel;
+            resolved.IsInOut |= printed.IsInOut;
+            resolved.IsVariadic |= printed.IsVariadic;
+            resolved.IsAny |= printed.IsAny;
+            resolved.IsImplicitlyUnwrappedOptional |= printed.IsImplicitlyUnwrappedOptional;
+            return resolved;
+        }
+
+        /// <summary>
+        /// <paramref name="named"/> renamed to the declaration its node's USR names, when printedName
+        /// reached it through a typealias: <c>M.OuterAlias.Nested</c> with USR
+        /// <c>s:1M5OuterV6NestedV</c> is <c>M.Outer.Nested</c>. Only a struct, class or enum USR of the
+        /// same module as the printed name is followed, and only for a name without a member-type chain
+        /// behind a generic base; any other spec is returned as it is.
+        /// </summary>
+        private static NamedTypeSpec WithCanonicalNominalName(NamedTypeSpec named, Node node)
+        {
+            // The node names the same declaration the printed name ends in; a node that names any
+            // other type does not stand for this spec, and its USR must not rename it.
+            if (node.Kind != kNominal || named.InnerType != null || !named.Name.Contains('.')
+                || node.Name != named.Name.Substring(named.Name.LastIndexOf('.') + 1))
+                return named;
+            var canonicalName = CanonicalNominalNameFromUsr(node.usr);
+            if (canonicalName is null || canonicalName == named.Name)
+                return named;
+            var printedModule = named.Name.Substring(0, named.Name.IndexOf('.'));
+            var canonicalDot = canonicalName.IndexOf('.');
+            if (canonicalDot < 0 || canonicalName.Substring(0, canonicalDot) != printedModule)
+                return named;
+            var renamed = new NamedTypeSpec(canonicalName);
+            renamed.GenericParameters.AddRange(named.GenericParameters);
+            renamed.Usr = named.Usr;
+            renamed.IsAny = named.IsAny;
+            renamed.IsInOut = named.IsInOut;
+            renamed.IsVariadic = named.IsVariadic;
+            renamed.IsImplicitlyUnwrappedOptional = named.IsImplicitlyUnwrappedOptional;
+            renamed.TypeLabel = named.TypeLabel;
+            renamed.Attributes.AddRange(named.Attributes);
+            return renamed;
+        }
+
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string?> _canonicalNominalNames = new(StringComparer.Ordinal);
+
+        /// <summary>
+        /// The module-qualified name of the struct, class or enum a Swift USR names
+        /// (<c>s:1M5OuterV6NestedV</c> → <c>M.Outer.Nested</c>), read by demangling the USR as a type;
+        /// null for any other USR, or a declaration whose name cannot be spelled from the USR alone
+        /// (a private or local type, a type in an extension context).
+        /// </summary>
+        internal static string? CanonicalNominalNameFromUsr(string? usr)
+        {
+            if (string.IsNullOrEmpty(usr) || usr.Length < 4 || !usr.StartsWith("s:", StringComparison.Ordinal)
+                || usr[^1] is not ('V' or 'C' or 'O'))
+                return null;
+            return _canonicalNominalNames.GetOrAdd(usr, static key =>
+            {
+                try
+                {
+                    var global = new Swift5Demangler().DemangleSymbol("$s" + key.Substring(2) + "D");
+                    var typeMangling = global?.Children.FirstOrDefault();
+                    if (typeMangling?.Kind != NodeKind.TypeMangling || typeMangling.Children.Count != 1)
+                        return null;
+                    var type = typeMangling.Children[0];
+                    if (type.Kind == NodeKind.Type && type.Children.Count == 1)
+                        type = type.Children[0];
+                    return NominalName(type);
+                }
+                catch (Exception)
+                {
+                    return null;
+                }
+            });
+
+            static string? NominalName(BindingsGeneration.Demangling.Node node)
+            {
+                switch (node.Kind)
+                {
+                    case NodeKind.Module:
+                        return node.HasText ? node.Text : null;
+                    case NodeKind.Structure:
+                    case NodeKind.Class:
+                    case NodeKind.Enum:
+                        if (node.Children.Count != 2 || node.Children[1].Kind != NodeKind.Identifier || !node.Children[1].HasText)
+                            return null;
+                        var context = NominalName(node.Children[0]);
+                        return context is null ? null : context + "." + node.Children[1].Text;
+                    default:
+                        return null;
+                }
+            }
+        }
+
         /// <summary>
         /// Threads each reference node's Swift USR onto the matching <see cref="NamedTypeSpec"/> —
         /// the outer spec from <paramref name="node"/> and, positionally, the generic-argument specs
@@ -4564,6 +4843,18 @@ namespace BindingsGeneration
         /// </summary>
         private static void ThreadNominalUsrs(TypeSpec spec, Node node)
         {
+            // An alias child stands for the type it names (ResolveAliasedTypes put that type in
+            // its place), so its own children are matched against the spec, not the alias node's.
+            if (node.Kind == kTypeNameAlias && node.Children?.FirstOrDefault() is { } aliased)
+            {
+                ThreadNominalUsrs(spec, aliased);
+                return;
+            }
+            // A metatype's one child is its instance type, not a generic argument: `Box<T>.Type`
+            // has one child (Box<T>) and the spec one generic argument (T), which must not take
+            // Box's USR.
+            if (IsMetatypeNode(node))
+                return;
             // A tuple element leaks an absent type in the same way a generic argument does — an enum
             // case's associated values are encoded as a tuple `(label: T, …)`, so the USR that marks
             // T's nominal kind (or, for a bridged NSError, the clang `…Code` enum) reaches T only if

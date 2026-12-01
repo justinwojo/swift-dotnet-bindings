@@ -238,14 +238,20 @@ namespace BindingsGeneration
             TypeDecl? parentTypeDecl = null,
             SortedDictionary<string, List<string>>? compositionCollector = null)
         {
+            // A property accessor's raw type spelling is translated without the generic context
+            // (PropertyHandler), so every projection of its type says so, and the getter body, the
+            // declared property type and the validation of both agree.
+            var rawSpellingLacksGenericContext = MethodDecl.IsAccessor && !MethodDecl.IsSubscriptAccessor;
             if (Marshaling is { } marshaling)
-                return marshaling.NewProjectionContext(isParameter, genericContext, parentTypeDecl, compositionCollector);
+                return marshaling.NewProjectionContext(isParameter, genericContext, parentTypeDecl, compositionCollector)
+                    with { RawSpellingLacksGenericContext = rawSpellingLacksGenericContext };
 
             return new ProjectionContext
             {
                 TypeDatabase = TypeDatabase,
                 IsParameter = isParameter,
                 GenericContext = genericContext,
+                RawSpellingLacksGenericContext = rawSpellingLacksGenericContext,
                 ParentTypeDecl = parentTypeDecl,
                 CurrentModuleName = ExistentialHandler.CurrentModuleName,
                 CompositionCollector = compositionCollector,

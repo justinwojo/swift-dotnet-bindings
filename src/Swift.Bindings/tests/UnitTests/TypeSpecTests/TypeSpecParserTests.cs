@@ -187,13 +187,14 @@ public class TypeSpecParserTests : IClassFixture<TypeSpecParserTests.TestFixture
     // segment: `AsyncStream<T>.Continuation?` is Optional<AsyncStream<T>.Continuation>. Binding it
     // to the segment leaves an outer AsyncStream<T> that name-based classifiers read as the stream.
     [Theory]
-    [InlineData("_Concurrency.AsyncStream<M.Event>.Continuation?", "Swift.Optional")]
-    [InlineData("_Concurrency.AsyncStream<M.Event>.Continuation!", "Swift.ImplicitlyUnwrappedOptional")]
-    public static void TestEmbeddedClassOptionalWrapsWholeChain(string text, string wrapper)
+    [InlineData("_Concurrency.AsyncStream<M.Event>.Continuation?", false)]
+    [InlineData("_Concurrency.AsyncStream<M.Event>.Continuation!", true)]
+    public static void TestEmbeddedClassOptionalWrapsWholeChain(string text, bool implicitlyUnwrapped)
     {
         var ns = TypeSpecParser.Parse(text) as NamedTypeSpec;
         Assert.NotNull(ns);
-        Assert.Equal(wrapper, ns.Name);
+        Assert.Equal("Swift.Optional", ns.Name);
+        Assert.Equal(implicitlyUnwrapped, ns.IsImplicitlyUnwrappedOptional);
         var inner = Assert.IsType<NamedTypeSpec>(Assert.Single(ns.GenericParameters));
         Assert.Equal("_Concurrency.AsyncStream", inner.Name);
         Assert.NotNull(inner.InnerType);

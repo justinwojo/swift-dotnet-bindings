@@ -1580,11 +1580,14 @@ public static partial class ConcreteProtocolSpecializationEmitter
                         // byte[] / [UInt8]: pin via fixed(byte*), pass (ptr, length).
                         // Swift reconstructs as Data(bytesNoCopy:...,deallocator:.none);
                         // pin lifetime covers the entire @_cdecl call.
+                        // The pinned local is named after the parameter without its keyword
+                        // escape (`_p@for` is not an identifier), clear of the user's names.
+                        var pinnedName = syntheticScope.Reserve($"_p{NameProvider.StripVerbatimPrefix(csName)}");
                         publicParams.Add($"{conformerCsType} {csName}");
                         pinvokeParams.Add($"IntPtr {csName}");
                         pinvokeParams.Add($"nint {csName}Len");
-                        fixedStatements.Add($"fixed (byte* _p{csName} = {csName})");
-                        callArgs.Add($"(IntPtr)_p{csName}");
+                        fixedStatements.Add($"fixed (byte* {pinnedName} = {csName})");
+                        callArgs.Add($"(IntPtr){pinnedName}");
                         callArgs.Add($"(nint)({csName} is null ? 0 : {csName}.Length)");
                         needsUnsafe = true;
                         break;

@@ -128,7 +128,8 @@ internal static class ThrowingClosureSimplificationEmitter
                 declaredTypes.Add(simplifiedType);
 
                 var originalType = closureHandler.GetCSharpDelegateType(throwingClosure.ClosureSpec);
-                var wrapperName = $"_wrapped_{paramName}";
+                // Without the parameter's keyword escape: `_wrapped_@in` is not an identifier.
+                var wrapperName = $"_wrapped_{NameProvider.StripVerbatimPrefix(paramName)}";
                 var wrapperBody = BuildWrapperLambda(throwingClosure, closureHandler, paramName);
                 wrapperSetup.Add($"{originalType} {wrapperName} = {wrapperBody};");
                 callArgs.Add(wrapperName);

@@ -132,6 +132,22 @@ public class MultiPATCombiner {
     }
 }
 
+/// A DataProtocol parameter whose C# name is a keyword (`for`, the label a signing method's
+/// overloads share). The `[UInt8]` specialization pins the array under a local named after the
+/// parameter, which must not carry the keyword's `@` escape.
+public class KeywordNamedBytesCounter {
+    public init() {}
+
+    public func count<D: DataProtocol>(for: D) -> Int {
+        return `for`.count
+    }
+
+    /// A second parameter spelled like the pinned local the first would get.
+    public func count<D: DataProtocol>(for: D, plus _pfor: Int) -> Int {
+        return `for`.count + _pfor
+    }
+}
+
 // MARK: - CSM Generic Parent Specialization
 // Exercises the parent-generic × method-generic cartesian emission path. The parent
 // generic T is constrained to SearchableItem (a Self-requiring protocol with three

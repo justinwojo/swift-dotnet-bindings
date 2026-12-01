@@ -87,6 +87,15 @@ public class CsmDataProtocolTests : TestBase
             "CombinedCount(byte[], byte[])");
     }
 
+    public void TestKeywordNamedBytesCounter_ByteArrayAndData()
+    {
+        var counter = new KeywordNamedBytesCounter();
+        AssertEqual(4, (int)counter.Count(@for: new byte[] { 1, 2, 3, 4 }), "Count(byte[] @for)");
+        using var data = Data.FromByteArray(new byte[] { 5, 6 });
+        AssertEqual(2, (int)counter.Count(@for: data), "Count(Data @for)");
+        AssertEqual(7, (int)counter.Count(new byte[] { 1, 2, 3 }, 4), "Count(byte[] @for, nint _pfor)");
+    }
+
     public void TestBytesNamespace_CountBytes_ByteArray()
     {
         using var data = Data.FromByteArray(new byte[] { 10, 20, 30 });

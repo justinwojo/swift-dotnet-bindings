@@ -115,7 +115,9 @@ final class SignatureFactsWalker: SyntaxVisitor {
     /// `ThrowsWalker` uses for typed throws, and keeps the bare entry as the fallback for a
     /// lookup whose signature the consumer cannot rebuild.
     private struct Staged<Value: Equatable> {
-        let signature: String
+        /// The parameter types as written first, then (when it differs) as the ABI descriptor of
+        /// a module compiled from source prints them, with this interface's typealiases desugared.
+        let signatures: [String]
         let value: Value
     }
     private var stagedParameterNames: [String: [Staged<[String]>]] = [:]
@@ -164,10 +166,13 @@ final class SignatureFactsWalker: SyntaxVisitor {
 
     private let converter: SourceLocationConverter
     private let closureTypeAliases: ClosureTypeAliasIndex
+    /// The interface's `-module-name`, which qualifies every reference to one of its typealiases.
+    private let moduleName: String?
 
-    init(converter: SourceLocationConverter, closureTypeAliases: ClosureTypeAliasIndex) {
+    init(converter: SourceLocationConverter, closureTypeAliases: ClosureTypeAliasIndex, moduleName: String?) {
         self.converter = converter
         self.closureTypeAliases = closureTypeAliases
+        self.moduleName = moduleName
         super.init(viewMode: .sourceAccurate)
     }
 
@@ -182,7 +187,8 @@ final class SignatureFactsWalker: SyntaxVisitor {
         let tree = Parser.parse(source: source)
         let converter = SourceLocationConverter(fileName: filePath, tree: tree)
         let walker = SignatureFactsWalker(converter: converter,
-                                          closureTypeAliases: ClosureTypeAliasIndex.build(tree))
+                                          closureTypeAliases: ClosureTypeAliasIndex.build(tree),
+                                          moduleName: ProtocolFactsWalker.extractModuleName(from: source))
         walker.walk(tree)
         walker.finalize()
         return (walker.parameterNames, walker.defaultParameterValues,
@@ -362,7 +368,7 @@ final class SignatureFactsWalker: SyntaxVisitor {
     // MARK: - Overload refinements
 
     private func finalize() {
-        Self.refine(stagedParameterNames, into: &parameterNames)
+        Self.refine(stagedParameterNames, into: &parameterNames, agreed: Self.agreedNames)
         Self.refine(stagedDefaultParameterValues, into: &defaultParameterValues)
         Self.refine(stagedAutoclosureParameters, into: &autoclosureParameters)
         Self.refine(stagedConstLiteralParameters, into: &constLiteralParameters)
@@ -372,30 +378,81 @@ final class SignatureFactsWalker: SyntaxVisitor {
     /// Adds `bareKey|signature` for every overload of a bare key that more than one
     /// signature shares. Each overload gets its own entry even when its facts are empty
     /// (no default, no autoclosure), so a lookup by signature never falls back onto a
-    /// sibling's values. Declarations that still share a normalized signature but disagree
-    /// get no refinement: the facts of neither can be chosen by source order.
-    private static func refine<Value: Equatable>(_ staged: [String: [Staged<Value>]], into facts: inout [String: Value]) {
-        for (bareKey, declarations) in staged {
-            let groups = Dictionary(grouping: declarations, by: \.signature)
-            guard groups.count > 1 else { continue }
-            for (signature, siblings) in groups where !signature.isEmpty {
-                guard let value = siblings.first?.value,
-                      siblings.allSatisfy({ $0.value == value }) else { continue }
-                facts["\(bareKey)|\(signature)"] = value
+    /// sibling's values. An overload is entered under each of its signatures (as written,
+    /// and with typealiases desugared), so the lookup finds it whichever of the two the ABI
+    /// prints. Declarations that still share a normalized signature but disagree get no
+    /// refinement: the facts of neither can be chosen by source order. The family is then
+    /// marked ambiguous (`bareKey|*`), so an overload the lookup cannot place never reads the
+    /// label-only entry, which holds whichever declaration came last. The marker holds what
+    /// `agreed` makes of every declaration's value: for parameter names, the names the whole
+    /// family gives each position, which an overload the lookup cannot place may still take.
+    private static func refine<Value: Equatable>(_ staged: [String: [Staged<Value>]], into facts: inout [String: Value],
+                                                 agreed: ([Value]) -> Value = { $0[0] }) {
+        for (bareKey, declarations) in staged where declarations.count > 1 {
+            // Declarations that share their written signature may still differ desugared.
+            let refines = Set(declarations.map { $0.signatures }).count > 1
+            var valuesBySignature: [String: [Value]] = [:]
+            for declaration in declarations {
+                for signature in Set(declaration.signatures) {
+                    valuesBySignature[signature, default: []].append(declaration.value)
+                }
+            }
+            var ambiguous = false
+            for (signature, values) in valuesBySignature where !signature.isEmpty {
+                guard let value = values.first,
+                      values.allSatisfy({ $0 == value }) else {
+                    ambiguous = true
+                    continue
+                }
+                if refines {
+                    facts["\(bareKey)|\(signature)"] = value
+                }
+            }
+            if ambiguous {
+                facts["\(bareKey)|\(ambiguousFamilySignature)"] = agreed(declarations.map(\.value))
             }
         }
     }
 
-    private static func stage<Value: Equatable>(_ value: Value, signature: String, key: String,
-                                     in staged: inout [String: [Staged<Value>]]) {
-        staged[key, default: []].append(Staged(signature: signature, value: value))
+    /// Per position, the name every declaration gives it, or an empty name where two differ.
+    /// Declarations sharing a key share their labels, and so their parameter count.
+    private static func agreedNames(_ declarations: [[String]]) -> [String] {
+        let first = declarations[0]
+        guard declarations.allSatisfy({ $0.count == first.count }) else {
+            return first.map { _ in "" }
+        }
+        return first.indices.map { i in
+            declarations.allSatisfy({ $0[i] == first[i] }) ? first[i] : ""
+        }
     }
 
-    /// The normalized parameter-type signature the .NET side rebuilds from the ABI
+    /// The signature under which a family whose overloads cannot all be told apart is marked.
+    /// No parameter type normalizes to it. Mirrors `MemberSignatureNormalizer` on the .NET side.
+    static let ambiguousFamilySignature = "*"
+
+    private static func stage<Value: Equatable>(_ value: Value, signatures: [String], key: String,
+                                     in staged: inout [String: [Staged<Value>]]) {
+        staged[key, default: []].append(Staged(signatures: signatures, value: value))
+    }
+
+    /// The normalized parameter-type signatures the .NET side rebuilds from the ABI
     /// (`MemberSignatureNormalizer.BuildSignature`), as `AvailabilityWalker` and
-    /// `ThrowsWalker` key their overload refinements.
-    private static func parameterSignature(_ params: FunctionParameterListSyntax) -> String {
-        params.map { AvailabilityWalker.normalizeParamType($0.type.dottedDescription) }.joined(separator: ",")
+    /// `ThrowsWalker` key their overload refinements: the parameter types as written, which a
+    /// `swift-api-digester` dump prints, then, when a parameter names one of this interface's
+    /// typealiases, the same types desugared, which the ABI descriptor of a module compiled
+    /// from source prints.
+    private func parameterSignatures(_ params: FunctionParameterListSyntax) -> [String] {
+        let written = params.map { AvailabilityWalker.normalizeParamType($0.type.dottedDescription) }
+            .joined(separator: ",")
+        var anyDesugared = false
+        let desugared = params.map { param -> String in
+            guard let expanded = closureTypeAliases.desugared(param.type, moduleName: moduleName) else {
+                return AvailabilityWalker.normalizeParamType(param.type.dottedDescription)
+            }
+            anyDesugared = true
+            return AvailabilityWalker.normalizeParamType(expanded.dottedDescription)
+        }.joined(separator: ",")
+        return anyDesugared && desugared != written ? [written, desugared] : [written]
     }
 
     // MARK: - Helpers
@@ -422,10 +479,10 @@ final class SignatureFactsWalker: SyntaxVisitor {
         // Every `func name(` / `init(` line qualifies; FunctionDeclSyntax /
         // InitializerDeclSyntax covers exactly that set, so no shape gate is needed.
         // Zero-param signatures are skipped (emit only when the param list is non-empty).
-        let signature = Self.parameterSignature(params)
+        let signatures = parameterSignatures(params)
         if !internalNames.isEmpty {
             parameterNames[paramNamesKey] = internalNames
-            Self.stage(internalNames, signature: signature, key: paramNamesKey, in: &stagedParameterNames)
+            Self.stage(internalNames, signatures: signatures, key: paramNamesKey, in: &stagedParameterNames)
         }
 
         let publicShapeOk = DeclAccess.isPublicOrOpen(modifiers)
@@ -443,7 +500,7 @@ final class SignatureFactsWalker: SyntaxVisitor {
             if closureAttrs.contains(where: { !$0.isEmpty }) {
                 closureParameterAttributes[trackerKey] = closureAttrs
             }
-            Self.stage(closureAttrs, signature: signature, key: trackerKey, in: &stagedClosureParameterAttributes)
+            Self.stage(closureAttrs, signatures: signatures, key: trackerKey, in: &stagedClosureParameterAttributes)
         }
 
         // Defaults / Autoclosure / Variadic / ConstLiteral — public members only
@@ -453,11 +510,11 @@ final class SignatureFactsWalker: SyntaxVisitor {
         if defaults.contains(where: { $0 != nil }) {
             defaultParameterValues[trackerKey] = defaults
         }
-        Self.stage(defaults, signature: signature, key: trackerKey, in: &stagedDefaultParameterValues)
+        Self.stage(defaults, signatures: signatures, key: trackerKey, in: &stagedDefaultParameterValues)
         if autoclosures.contains(where: { $0 }) {
             autoclosureParameters[trackerKey] = autoclosures
         }
-        Self.stage(autoclosures, signature: signature, key: trackerKey, in: &stagedAutoclosureParameters)
+        Self.stage(autoclosures, signatures: signatures, key: trackerKey, in: &stagedAutoclosureParameters)
         if variadicHit {
             variadicMembers.append(trackerKey)
         }
@@ -468,7 +525,7 @@ final class SignatureFactsWalker: SyntaxVisitor {
             if constFlags.contains(where: { $0 }) {
                 constLiteralParameters[trackerKey] = constFlags
             }
-            Self.stage(constFlags, signature: signature, key: trackerKey, in: &stagedConstLiteralParameters)
+            Self.stage(constFlags, signatures: signatures, key: trackerKey, in: &stagedConstLiteralParameters)
         }
     }
 

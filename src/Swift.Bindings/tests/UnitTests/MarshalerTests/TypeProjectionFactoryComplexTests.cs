@@ -69,6 +69,86 @@ public class TypeProjectionFactoryComplexTests
         Assert.IsType<BlittableProjection>(arrayProj.ElementProjection);
     }
 
+    [Fact]
+    public void Project_ArrayOfAUserGenericOverTheParentsParameter_ProjectsWhereTheRawSpellingLacksTheContext()
+    {
+        // `[Box<T>]` in `Holder<T>`. A property's raw spelling is translated without the generic
+        // context, so it answers a placeholder and the projection is the property's only spelling.
+        // A method's raw spelling carries the context and binds as `SwiftArray<Box<T>>`, which the
+        // factory leaves alone so the method's signature does not change.
+        var db = new MockTypeDatabase();
+        db.AddType("TestModule.Box", new TypeRecord
+        {
+            CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", "Box"),
+            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Box"),
+            MetadataAccessor = "",
+            Flags = TypeRecordFlags.None,
+            Kind = TypeRecordKind.Struct
+        });
+        var array = new NamedTypeSpec("Swift.Array", new NamedTypeSpec("TestModule.Box", new NamedTypeSpec("τ_0_0")));
+        var genericContext = new GenericContext(new Dictionary<string, GenericParameterCSName>
+        {
+            ["τ_0_0"] = new GenericParameterCSName("T")
+        });
+
+        var forMethod = _factory.Project(array, CreateContext(db) with { GenericContext = genericContext });
+        var forProperty = _factory.Project(array, CreateContext(db) with
+        {
+            GenericContext = genericContext,
+            RawSpellingLacksGenericContext = true
+        });
+
+        Assert.Null(forMethod);
+        Assert.NotNull(forProperty);
+        Assert.Equal("IReadOnlyList<TestModule.Box<T>>", forProperty.PublicType);
+    }
+
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, false)]
+    public void MethodEnvironment_ProjectionContext_SaysWhetherTheRawSpellingLacksTheGenericContext(
+        bool isAccessor, bool isSubscriptAccessor, bool expected)
+    {
+        // Every validation and emission path of a property accessor projects through its method
+        // environment, so the environment must carry the property's spelling rule; a getter
+        // validated under the method rule is withheld while its declaration still binds.
+        var module = EmitterTestHelpers.CreateEmptyModule();
+        var holder = new ClassDecl
+        {
+            Name = "Holder",
+            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Holder"),
+            MangledName = "$s10TestModule6HolderCN",
+            Properties = new List<PropertyDecl>(),
+            Methods = new List<MethodDecl>(),
+            Types = new List<TypeDecl>(),
+            Operators = new List<OperatorDecl>(),
+            Subscripts = new List<SubscriptDecl>(),
+            GenericParameters = new List<GenericArgumentDecl>(),
+            Conformances = new List<TypeConformance>(),
+            ParentDecl = module,
+            ModuleDecl = module
+        };
+        var method = new MethodDecl
+        {
+            Name = "elements",
+            MangledName = "$s10TestModule6HolderV8elementsSayAA3BoxVyxGGvg",
+            MethodType = MethodType.Instance,
+            IsConstructor = false,
+            Throws = false,
+            IsAsync = false,
+            CSSignature = new List<ArgumentDecl>(),
+            GenericParameters = new List<GenericArgumentDecl>(),
+            ParentDecl = holder,
+            ModuleDecl = module,
+            IsAccessor = isAccessor,
+            IsSubscriptAccessor = isSubscriptAccessor,
+        };
+        var env = new MethodEnvironment(method, new MockTypeDatabase());
+
+        Assert.Equal(expected, env.NewProjectionContext(isParameter: false).RawSpellingLacksGenericContext);
+    }
+
     #endregion
 
     #region Dictionary Routing

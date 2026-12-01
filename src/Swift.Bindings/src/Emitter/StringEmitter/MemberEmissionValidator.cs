@@ -422,6 +422,8 @@ public static class MemberEmissionValidator
                     TypeDatabase = typeDatabase,
                     IsParameter = false,
                     GenericContext = boundGenericContext,
+                    // The property emits the type this projection names (PropertyHandler).
+                    RawSpellingLacksGenericContext = true,
                     ParentTypeDecl = property.ParentDecl as TypeDecl
                 });
                 if (projection != null)

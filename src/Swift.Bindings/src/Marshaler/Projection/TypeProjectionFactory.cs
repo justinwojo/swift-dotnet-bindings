@@ -26,6 +26,15 @@ public record ProjectionContext
     /// <summary>Optional generic context for resolving τ_0_0 → T0 mappings in bound generic types.</summary>
     public GenericContext? GenericContext { get; init; }
 
+    /// <summary>
+    /// Whether the member's raw type spelling, which it falls back to when this factory projects
+    /// nothing, is translated without <see cref="GenericContext"/>, as a property's is. A collection
+    /// slot holding a user-defined generic bound to a type parameter of the enclosing declaration
+    /// (<c>[Box&lt;T&gt;]</c>) then has no spelling but the projection's. A method's raw spelling
+    /// carries the context, so its collection keeps the raw shape it binds with.
+    /// </summary>
+    public bool RawSpellingLacksGenericContext { get; init; }
+
     /// <summary>Optional composition collector for multi-protocol existential interfaces.
     /// When non-null, ExistentialHandler instances will collect composition interface names during projection.</summary>
     public SortedDictionary<string, List<string>>? CompositionCollector { get; init; }
@@ -182,32 +191,10 @@ public class TypeProjectionFactory
             var innerProjection = Project(inner, context with { IsParameter = false });
             if (innerProjection == null)
             {
-                // Bound-generic optional fallback: Optional<UserType<A,B>> where inner factory
-                // returns null (user-defined generics bail at line 184). Resolve via
-                // BoundGenericsHandler to get raw C# name, then create projection for the base type.
-                if (inner is NamedTypeSpec innerBoundGeneric && innerBoundGeneric.ContainsGenericParameters &&
-                    innerBoundGeneric.HasModule() &&
-                    !IsStdlibContainer(innerBoundGeneric.Name))
-                {
-                    // This raw name becomes the projection's emitted C# type, and a generic
-                    // argument that is a closure renders its delegate signature here — so an
-                    // existential inside it has to name the module owning the protocol.
-                    var bgh = new BoundGenericsHandler(context.TypeDatabase, conformanceGraph: null,
-                        currentModuleName: context.CurrentModuleName);
-                    // The module context lets the translator walk the declaration chain, the same way
-                    // a plain return is spelled, when the inner type names a type nested in a bound
-                    // generic (`Outer<Int32>.Leaf`). That nested leaf, not its outer, is the type the
-                    // projection wraps, so its record is looked up through the full InnerType chain.
-                    var rawCSharpName = bgh.TranslateBoundGenericTypeToCSharp(inner,
-                        context.GenericContext ?? GenericContext.Empty, context.ParentTypeDecl?.ModuleDecl);
-                    if (!rawCSharpName.Contains("AnyType") &&
-                        context.TypeDatabase.TryGetTypeRecord(SwiftTypeName.FromTypeSpec(innerBoundGeneric), out var baseRecord))
-                    {
-                        var baseProjection = CreateProjectionForTypeRecord(baseRecord, rawCSharpName);
-                        if (baseProjection != null)
-                            return new OptionalProjection(baseProjection, isExistentialInner);
-                    }
-                }
+                // Bound-generic optional fallback: Optional<UserType<A,B>>, whose inner the factory
+                // does not project (user-defined generics return null below).
+                if (TryProjectUserBoundGeneric(inner, context) is { } baseProjection)
+                    return new OptionalProjection(baseProjection, isExistentialInner);
 
                 // Apple framework ObjC class fallback: for Optional<T> where T is from a known
                 // Apple framework module AND has an ObjC class naming convention (2-3 letter
@@ -852,12 +839,69 @@ public class TypeProjectionFactory
     /// .NET's binding of the class does not carry. It projects as the class, and its slot carries the
     /// identity spelled with the arguments (<see cref="AsCollectionValue"/>, <see cref="AsHashedKey"/>),
     /// as the raw translator's does (BoundGenericsHandler.IsBoundGenericObjCClass).
+    /// <para>
+    /// A user-defined bound generic over the enclosing declaration's type parameter
+    /// (<c>[Box&lt;T&gt;]</c> in <c>Holder&lt;T&gt;</c>) projects as it does inside an Optional
+    /// (<see cref="TryProjectContextBoundGeneric"/>).
+    /// </para>
     /// </summary>
     private ITypeProjection? ProjectCollectionSlot(TypeSpec slotTypeSpec, ProjectionContext context)
         => TryProjectOptionalBoundGenericObjCElement(slotTypeSpec, context)
            ?? Project(slotTypeSpec, context)
            ?? TryProjectObjCElement(slotTypeSpec)
-           ?? TryProjectBoundGenericObjCElement(slotTypeSpec, context);
+           ?? TryProjectBoundGenericObjCElement(slotTypeSpec, context)
+           ?? TryProjectContextBoundGeneric(slotTypeSpec, context);
+
+    /// <summary>
+    /// A collection slot holding a user-defined bound generic whose arguments name a type parameter
+    /// of the enclosing declaration (<c>[Box&lt;T&gt;]</c>, <c>[String: Box&lt;T&gt;]?</c> in
+    /// <c>Holder&lt;T&gt;</c>), in a member whose raw spelling carries no generic context
+    /// (<see cref="ProjectionContext.RawSpellingLacksGenericContext"/>). Such a collection has no
+    /// other spelling: the raw translation answers an <c>AnyType</c> placeholder and the member is
+    /// skipped. Here the slot projects as the same type inside an Optional does
+    /// (<see cref="TryProjectUserBoundGeneric"/>). A slot whose arguments are all concrete
+    /// (<c>[Box&lt;Int32&gt;]</c>) keeps the raw spelling it has always had, so that member's C#
+    /// signature does not change.
+    /// </summary>
+    private ITypeProjection? TryProjectContextBoundGeneric(TypeSpec slotTypeSpec, ProjectionContext context)
+    {
+        if (!context.RawSpellingLacksGenericContext || context.GenericContext is null
+            || slotTypeSpec is not NamedTypeSpec { ContainsGenericParameters: true })
+            return null;
+        var contextFree = new BoundGenericsHandler(context.TypeDatabase, conformanceGraph: null,
+                currentModuleName: context.CurrentModuleName)
+            .TranslateBoundGenericTypeToCSharp(slotTypeSpec, GenericContext.Empty, context.ParentTypeDecl?.ModuleDecl);
+        return contextFree.Contains("AnyType") ? TryProjectUserBoundGeneric(slotTypeSpec, context) : null;
+    }
+
+    /// <summary>
+    /// A user-defined bound generic (<c>UserType&lt;A, B&gt;</c>), which the factory itself does not
+    /// project: the type record of its base, carrying the raw C# spelling of the bound type, which
+    /// <see cref="BoundGenericsHandler"/> translates with the enclosing declaration's generic context
+    /// (a parent's <c>T</c> stays <c>T</c>). Null when the type is not one, or when an argument has no
+    /// spelling (the translator answers an <c>AnyType</c> placeholder).
+    /// </summary>
+    private ITypeProjection? TryProjectUserBoundGeneric(TypeSpec typeSpec, ProjectionContext context)
+    {
+        if (typeSpec is not NamedTypeSpec boundGeneric || !boundGeneric.ContainsGenericParameters ||
+            !boundGeneric.HasModule() || IsStdlibContainer(boundGeneric.Name))
+            return null;
+        // This raw name becomes the projection's emitted C# type, and a generic argument that is a
+        // closure renders its delegate signature here — so an existential inside it has to name the
+        // module owning the protocol.
+        var bgh = new BoundGenericsHandler(context.TypeDatabase, conformanceGraph: null,
+            currentModuleName: context.CurrentModuleName);
+        // The module context lets the translator walk the declaration chain, the same way a plain
+        // return is spelled, when the type names a type nested in a bound generic
+        // (`Outer<Int32>.Leaf`). That nested leaf, not its outer, is the type the projection wraps,
+        // so its record is looked up through the full InnerType chain.
+        var rawCSharpName = bgh.TranslateBoundGenericTypeToCSharp(typeSpec,
+            context.GenericContext ?? GenericContext.Empty, context.ParentTypeDecl?.ModuleDecl);
+        if (rawCSharpName.Contains("AnyType") ||
+            !context.TypeDatabase.TryGetTypeRecord(SwiftTypeName.FromTypeSpec(boundGeneric), out var baseRecord))
+            return null;
+        return CreateProjectionForTypeRecord(baseRecord, rawCSharpName);
+    }
 
     /// <summary>
     /// The optional of a bound generic Objective-C class in a collection slot

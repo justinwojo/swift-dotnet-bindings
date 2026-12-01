@@ -45,6 +45,20 @@ public class ThrowingClosureSimplificationTests
     }
 
     [Fact]
+    public void KeywordNamedClosureParameter_NamesItsWrapperWithoutTheEscape()
+    {
+        // Method: func run(in: (Int) throws -> Void). The C# parameter is `@in`; the local wrapping
+        // it is an identifier of its own, `_wrapped_in`, not `_wrapped_@in`.
+        var method = CreateMethodWithThrowingClosure("run", "in",
+            hasClosureReturn: false, closureArgType: "Swift.Int");
+        var output = EmitOverload(method);
+
+        Assert.Contains(" @in)", output);
+        Assert.Contains("_wrapped_in", output);
+        Assert.DoesNotContain("_wrapped_@", output);
+    }
+
+    [Fact]
     public void NonVoidThrowingClosure_ProducesFuncOverload()
     {
         // Method: func transform(body: (Input) throws -> Bool)

@@ -234,10 +234,13 @@ public class TypeSpecParser
         if (tokenizer.Peek().Kind == TypeTokenKind.ExclamationPoint)
         {
             tokenizer.Next();
-            // Same for implicitly unwrapped optional
+            // An implicitly unwrapped optional is Swift.Optional: the same type, layout and
+            // projection. The `!` spelling survives only as a marker, for the one place it matters
+            // (a witness signature, where Swift rejects `T?` for a `T!` requirement).
             type.IsAny = isAny;
             isAny = false;
-            type = WrapAsBoundGeneric(type, "Swift.ImplicitlyUnwrappedOptional");
+            type = WrapAsBoundGeneric(type, "Swift.Optional");
+            type.IsImplicitlyUnwrappedOptional = true;
         }
 
         type.IsInOut = inout;

@@ -106,9 +106,10 @@ public abstract class TypeSpec
     /// It matters in exactly one place — rendering a Swift witness signature. Swift's conformance
     /// checker does NOT accept a <c>T?</c> witness for a <c>T!</c> requirement (it reports
     /// "candidate has non-matching type"), so a synthesized stub must reproduce the spelling the
-    /// protocol used. swift-api-digester makes this recoverable only via the type node's structural
-    /// <c>name</c> ("ImplicitlyUnwrappedOptional"); its <c>printedName</c> renders IUO with <c>?</c>
-    /// and its USR is Optional's either way.
+    /// protocol used. The two ABI-dump dialects record it differently: the descriptor of a module
+    /// compiled from source prints IUO with <c>?</c>, leaving only the type node's structural
+    /// <c>name</c> ("ImplicitlyUnwrappedOptional"), while a <c>-dump-sdk</c> dump prints <c>T!</c>,
+    /// which the type-spec parser reads as this marker. Optional's USR names it either way.
     /// </summary>
     public bool IsImplicitlyUnwrappedOptional { get; set; } = false;
 

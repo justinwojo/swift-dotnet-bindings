@@ -148,6 +148,133 @@ public class EnumCasePayloadParserTests
         Assert.Null(second.Usr);
     }
 
+    [Fact]
+    public void ParseModule_EnumCasePayloadSpelledThroughATypealias_ParsesToTheTypeTheAliasNames()
+    {
+        // `case many([Outer.P])` and `case pair(x: [Outer.P], y: OuterAlias.Nested)`, where
+        // `Outer.P = Payload` and `OuterAlias = Outer`. A `-dump-sdk` dump prints the aliases as
+        // written: the alias as a TypeNameAlias node whose child is the type it names, the nested
+        // type under its aliased qualifier with the USR of its declaration. The payload must parse
+        // to the types the aliases name, as the descriptor of a module compiled from source prints
+        // them, or the case projects to a placeholder and is skipped.
+        var many = BuildCaseWithPayloadNode("many", ArrayOfAliasP());
+
+        var tuple = CreateNode(kind: "Tuple");
+        tuple.PrintedName = "(x: [TestModule.Outer.P], y: TestModule.OuterAlias.Nested)";
+        tuple.Children = new[] { ArrayOfAliasP(), NestedViaAlias() };
+        var pair = BuildCaseWithPayloadNode("pair", tuple);
+
+        using var fixture = CreateParserWithNodes(BuildPayloadEnum(many, pair));
+        var enumDecl = Assert.IsType<EnumDecl>(fixture.Parser.ParseModule().ModuleDecl.Types.Single());
+
+        var manyPayload = Assert.IsType<NamedTypeSpec>(Assert.Single(enumDecl.Cases.Single(c => c.Name == "many").AssociatedValues));
+        Assert.Equal("Swift.Array", manyPayload.Name);
+        Assert.Equal("TestModule.Payload", Assert.IsType<NamedTypeSpec>(Assert.Single(manyPayload.GenericParameters)).Name);
+
+        var pairPayload = enumDecl.Cases.Single(c => c.Name == "pair").AssociatedValues;
+        Assert.Equal(2, pairPayload.Count);
+        var x = Assert.IsType<NamedTypeSpec>(pairPayload[0]);
+        Assert.Equal(("x", "Swift.Array"), (x.TypeLabel, x.Name));
+        Assert.Equal("TestModule.Payload", Assert.IsType<NamedTypeSpec>(Assert.Single(x.GenericParameters)).Name);
+        var y = Assert.IsType<NamedTypeSpec>(pairPayload[1]);
+        Assert.Equal(("y", "TestModule.Outer.Nested"), (y.TypeLabel, y.Name));
+
+        static Node ArrayOfAliasP()
+        {
+            var payload = CreateNode(kind: "TypeNominal", name: "Payload");
+            payload.PrintedName = "TestModule.Payload";
+            payload.usr = "s:10TestModule7PayloadV";
+            var alias = CreateNode(kind: "TypeNameAlias", name: "P");
+            alias.PrintedName = "TestModule.Outer.P";
+            alias.Children = new[] { payload };
+            var array = CreateNode(kind: "TypeNominal", name: "Array");
+            array.PrintedName = "[TestModule.Outer.P]";
+            array.usr = "s:Sa";
+            array.Children = new[] { alias };
+            return array;
+        }
+
+        static Node NestedViaAlias()
+        {
+            var nested = CreateNode(kind: "TypeNominal", name: "Nested");
+            nested.PrintedName = "TestModule.OuterAlias.Nested";
+            nested.usr = "s:10TestModule5OuterV6NestedV";
+            return nested;
+        }
+    }
+
+    [Fact]
+    public void ParseModule_EnumCasePayloadOfOneLabeledTuple_PairsEachElementWithItsOwnNode()
+    {
+        // `case wrong(x: ([Key: Bool], Int32))` and `case wrapped(x: ([Outer.P], Int32))`. The
+        // payload node holds one child, the inner tuple, while its printedName parses to the inner
+        // tuple's elements under the outer label. Each element must pair with its own node inside
+        // that tuple: paired with the whole tuple, `[Key: Bool]` would read the tuple's second child
+        // (Int32) as its value type.
+        var wrong = BuildCaseWithPayloadNode("wrong", LabeledTuple(
+            "(x: ([TestModule.Key : Swift.Bool], Swift.Int32))", DictionaryOfKeyToBool()));
+        var wrapped = BuildCaseWithPayloadNode("wrapped", LabeledTuple(
+            "(x: ([TestModule.Outer.P], Swift.Int32))", ArrayOfAliasP()));
+
+        using var fixture = CreateParserWithNodes(BuildPayloadEnum(wrong, wrapped));
+        var enumDecl = Assert.IsType<EnumDecl>(fixture.Parser.ParseModule().ModuleDecl.Types.Single());
+
+        var wrongCase = enumDecl.Cases.Single(c => c.Name == "wrong");
+        Assert.Equal("x", wrongCase.OuterTupleLabel);
+        Assert.Equal(2, wrongCase.AssociatedValues.Count);
+        var dictionary = Assert.IsType<NamedTypeSpec>(wrongCase.AssociatedValues[0]);
+        Assert.Equal("Swift.Dictionary", dictionary.Name);
+        Assert.Equal(new[] { "TestModule.Key", "Swift.Bool" },
+            dictionary.GenericParameters.Select(p => Assert.IsType<NamedTypeSpec>(p).Name));
+        Assert.Equal("s:SD", dictionary.Usr);
+        Assert.Equal("Swift.Int32", Assert.IsType<NamedTypeSpec>(wrongCase.AssociatedValues[1]).Name);
+
+        var wrappedCase = enumDecl.Cases.Single(c => c.Name == "wrapped");
+        var array = Assert.IsType<NamedTypeSpec>(wrappedCase.AssociatedValues[0]);
+        Assert.Equal("Swift.Array", array.Name);
+        Assert.Equal("TestModule.Payload", Assert.IsType<NamedTypeSpec>(Assert.Single(array.GenericParameters)).Name);
+
+        static Node LabeledTuple(string printedName, Node first)
+        {
+            var inner = CreateNode(kind: "Tuple");
+            inner.PrintedName = printedName.Substring("(x: ".Length, printedName.Length - "(x: ".Length - 1);
+            inner.Children = new[] { first, Nominal("Int32", "Swift.Int32", "s:s5Int32V") };
+            var outer = CreateNode(kind: "Tuple");
+            outer.PrintedName = printedName;
+            outer.Children = new[] { inner };
+            return outer;
+        }
+
+        static Node DictionaryOfKeyToBool()
+        {
+            var dictionary = Nominal("Dictionary", "[TestModule.Key : Swift.Bool]", "s:SD");
+            dictionary.Children = new[]
+            {
+                Nominal("Key", "TestModule.Key", "s:10TestModule3KeyV"),
+                Nominal("Bool", "Swift.Bool", "s:Sb"),
+            };
+            return dictionary;
+        }
+
+        static Node ArrayOfAliasP()
+        {
+            var alias = CreateNode(kind: "TypeNameAlias", name: "P");
+            alias.PrintedName = "TestModule.Outer.P";
+            alias.Children = new[] { Nominal("Payload", "TestModule.Payload", "s:10TestModule7PayloadV") };
+            var array = Nominal("Array", "[TestModule.Outer.P]", "s:Sa");
+            array.Children = new[] { alias };
+            return array;
+        }
+
+        static Node Nominal(string name, string printedName, string usr)
+        {
+            var node = CreateNode(kind: "TypeNominal", name: name);
+            node.PrintedName = printedName;
+            node.usr = usr;
+            return node;
+        }
+    }
+
     #region Test Helpers
 
     /// <summary>
@@ -169,12 +296,17 @@ public class EnumCasePayloadParserTests
     private static Node BuildCaseWithPayload(
         string caseName, string payloadKind, string payloadPrintedName, string? payloadUsr = null)
     {
-        var caseNode = CreateNode(kind: "Var", declKind: "EnumElement", name: caseName,
-            mangledName: $"$s10TestModule11PayloadEnumO{caseName.Length}{caseName}yACcADmF");
-
         var payloadNode = CreateNode(kind: payloadKind);
         payloadNode.PrintedName = payloadPrintedName;
         payloadNode.usr = payloadUsr;
+        return BuildCaseWithPayloadNode(caseName, payloadNode);
+    }
+
+    private static Node BuildCaseWithPayloadNode(string caseName, Node payloadNode)
+    {
+        var payloadPrintedName = payloadNode.PrintedName;
+        var caseNode = CreateNode(kind: "Var", declKind: "EnumElement", name: caseName,
+            mangledName: $"$s10TestModule11PayloadEnumO{caseName.Length}{caseName}yACcADmF");
 
         var enumReturn = CreateNode(kind: "TypeNominal", name: "PayloadEnum");
         enumReturn.PrintedName = "TestModule.PayloadEnum";

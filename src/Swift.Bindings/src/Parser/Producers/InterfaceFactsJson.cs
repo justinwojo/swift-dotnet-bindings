@@ -114,13 +114,19 @@ internal partial class InterfaceFactsJsonContext : JsonSerializerContext
 ///   so a sync and an async overload (<c>init(rawValue:)</c> beside <c>init(rawValue:) async</c>)
 ///   keep a key each instead of the sync one taking the async one's floor. A v11 host keys the
 ///   async overload unmarked, where a v12 consumer no longer looks.</item>
+/// <item><b>v13</b> — an overload's signature refinement keys spell each typealias as the type
+///   it names, beside the written spelling, and a family whose overloads disagree under one
+///   signature carries a <c>|*</c> key, whose parameter names are the ones every overload of
+///   the family agrees on. A v12 host leaves such a family unmarked, and its
+///   label-only entry (the last overload's names and defaults) would reach every overload that
+///   misses a refinement.</item>
 /// </list>
 /// </summary>
 internal sealed class InterfaceFactsJson
 {
     /// <summary>Bump in lockstep with <c>kSchemaVersion</c> in
     /// <c>tools/SwiftInterfaceParser/Sources/SwiftInterfaceParser/Output.swift</c>.</summary>
-    public const int ExpectedSchemaVersion = 12;
+    public const int ExpectedSchemaVersion = 13;
 
     [JsonPropertyName("schemaVersion")]
     public int SchemaVersion { get; set; }
