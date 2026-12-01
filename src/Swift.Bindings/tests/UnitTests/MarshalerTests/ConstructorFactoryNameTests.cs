@@ -198,6 +198,137 @@ public class ConstructorFactoryNameTests
         AssertNoNumericSuffix(unrelatedProperty);
     }
 
+    [Fact]
+    public void ResolveConstructorFactories_FirstClaimantKeepsConstructor_OnlyLaterSiblingsBecomeFactories()
+    {
+        // A struct lane that used to emit the family's first initializer as the constructor keeps it
+        // there; only the sibling that used to be dropped becomes a factory.
+        var id = Init(("id", "Swift.String"));
+        var secret = Init(("secret", "Swift.String"));
+
+        var map = OverloadNameDisambiguator.ResolveConstructorFactories(
+            new[] { (id, ProjectedKey(id)), (secret, ProjectedKey(secret)) },
+            new HashSet<string>(StringComparer.Ordinal), firstClaimantKeepsConstructor: true);
+
+        Assert.False(map.ContainsKey(id));
+        Assert.Equal("CreateWithSecret", map[secret].FactoryName);
+    }
+
+    [Fact]
+    public void ResolveConstructorFactories_FirstClaimantKeepsConstructor_PassesOverAVariadicInitializer()
+    {
+        // The constructor path declines a variadic initializer, which used to leave the constructor to
+        // the next sibling; that sibling keeps it.
+        var values = Init(("values", "Swift.Int32"));
+        values.HasVariadicParameter = true;
+        var list = Init(("list", "Swift.Int32"));
+
+        var map = OverloadNameDisambiguator.ResolveConstructorFactories(
+            new[] { (values, ProjectedKey(values)), (list, ProjectedKey(list)) },
+            new HashSet<string>(StringComparer.Ordinal), firstClaimantKeepsConstructor: true);
+
+        Assert.False(map.ContainsKey(list));
+        Assert.Equal("CreateWithValues", map[values].FactoryName);
+    }
+
+    [Fact]
+    public void ResolveConstructorFactories_FirstClaimantKeepsConstructor_AVariadicSurvivorPassesItToTheFirstDeclared()
+    {
+        // Deprecated init(a:), then init(b:...) and init(c:). The survivor rule moved init(b:) to the
+        // front, the constructor path declined it, and init(a:) took the constructor: `new T(x)` reached
+        // init(a:), and still does, rather than moving to init(c:).
+        var a = Deprecated(Init(("a", "Swift.Int32")));
+        var b = Init(("b", "Swift.Int32"));
+        b.HasVariadicParameter = true;
+        var c = Init(("c", "Swift.Int32"));
+
+        var map = OverloadNameDisambiguator.ResolveConstructorFactories(
+            new[] { a, b, c }.Select(m => (m, ProjectedKey(m))).ToArray(),
+            new HashSet<string>(StringComparer.Ordinal), firstClaimantKeepsConstructor: true);
+
+        Assert.False(map.ContainsKey(a));
+        Assert.Equal("CreateWithB", map[b].FactoryName);
+        Assert.Equal("CreateWithC", map[c].FactoryName);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ResolveConstructorFactories_FirstClaimantKeepsConstructor_ASuppressedMemberTakesNoFactoryName(bool notPublic)
+    {
+        // A positional initializer the binding suppresses emits nothing; its bare `CreateWith` must not
+        // knock the visible siblings off the label rung.
+        var hidden = Init(("", "Swift.Int"));
+        if (notPublic)
+            hidden.IsModuleInternal = true;
+        else
+            hidden.IsSpiProtected = true;
+        var a = Init(("a", "Swift.Int"));
+        var b = Init(("b", "Swift.Int"));
+
+        var map = OverloadNameDisambiguator.ResolveConstructorFactories(
+            new[] { hidden, a, b }.Select(m => (m, ProjectedKey(m))).ToArray(),
+            new HashSet<string>(StringComparer.Ordinal), firstClaimantKeepsConstructor: true);
+
+        Assert.False(map.ContainsKey(hidden));
+        Assert.False(map.ContainsKey(a));
+        Assert.Equal("CreateWithB", map[b].FactoryName);
+        Assert.Equal(OverloadNameOutcome.LabelDerived, map[b].Outcome);
+    }
+
+    private static MethodDecl Deprecated(MethodDecl init)
+    {
+        init.AvailabilityAnnotations = new List<AvailabilityAnnotation>
+        {
+            new(Platform: "*", IntroducedVersion: null, DeprecatedVersion: null, ObsoletedVersion: null,
+                IsUnconditionallyDeprecated: true, IsUnconditionallyUnavailable: false, Message: null, Renamed: null),
+        };
+        return init;
+    }
+
+    [Fact]
+    public void ResolveConstructorFactories_FirstClaimantKeepsConstructor_KeepsItFromALaterPositionalSibling()
+    {
+        // `new T(x)` already reached init(id:); a positional sibling declared after it must not take the
+        // constructor and send that call to another Swift initializer. It is named from its type
+        // instead, having no label to be named by.
+        var labeled = Init(("id", "Swift.String"));
+        var positional = Init(("", "Swift.String"));
+
+        var map = OverloadNameDisambiguator.ResolveConstructorFactories(
+            new[] { (labeled, ProjectedKey(labeled)), (positional, ProjectedKey(positional)) },
+            new HashSet<string>(StringComparer.Ordinal), firstClaimantKeepsConstructor: true);
+
+        Assert.False(map.ContainsKey(labeled));
+        Assert.StartsWith("Create", map[positional].FactoryName);
+        Assert.NotEqual("CreateWith", map[positional].FactoryName);
+        Assert.Equal(OverloadNameOutcome.TypeDerived, map[positional].Outcome);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ResolveConstructorFactories_FirstClaimantKeepsConstructor_ADeprecatedInitializerYields(bool deprecatedDeclaredFirst)
+    {
+        // The survivor rule these lanes shipped with: the library's recommended initializer keeps
+        // `new T(…)`, wherever the interface lists it, and the deprecated one becomes the factory.
+        var current = Init(("probabilities", "Swift.Int32"));
+        var legacy = Init(("levelProbabilities", "Swift.Int32"));
+        legacy.AvailabilityAnnotations = new List<AvailabilityAnnotation>
+        {
+            new(Platform: "*", IntroducedVersion: null, DeprecatedVersion: null, ObsoletedVersion: null,
+                IsUnconditionallyDeprecated: true, IsUnconditionallyUnavailable: false, Message: null, Renamed: null),
+        };
+        var ordered = deprecatedDeclaredFirst ? new[] { legacy, current } : new[] { current, legacy };
+
+        var map = OverloadNameDisambiguator.ResolveConstructorFactories(
+            ordered.Select(m => (m, ProjectedKey(m))).ToArray(),
+            new HashSet<string>(StringComparer.Ordinal), firstClaimantKeepsConstructor: true);
+
+        Assert.False(map.ContainsKey(current));
+        Assert.Equal("CreateWithLevelProbabilities", map[legacy].FactoryName);
+    }
+
     private static MethodDecl Init(params (string label, string type)[] labels)
     {
         var sig = new List<ArgumentDecl> { InitArg(string.Empty, "()") }; // CSSignature[0] = return

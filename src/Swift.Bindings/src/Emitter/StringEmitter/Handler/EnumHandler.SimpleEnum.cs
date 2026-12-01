@@ -196,10 +196,10 @@ namespace BindingsGeneration
             foreach (var caseDecl in enumDecl.Cases)
             {
                 if (caseDecl.IsUnavailable)
-                    RecordUnavailableCaseSkipped(enumDecl, caseDecl, NameProvider.GetCaseName(caseDecl.Name, caseNameMap), BindingItemKind.Property);
+                    RecordUnavailableCaseSkipped(enumDecl, caseDecl, NameProvider.GetCaseName(caseDecl, caseNameMap), BindingItemKind.Property);
                 if (!caseDecl.IsNameable)
                     continue;
-                var casePascalName = NameProvider.GetCaseName(caseDecl.Name, caseNameMap);
+                var casePascalName = NameProvider.GetCaseName(caseDecl, caseNameMap);
 
                 // The emitted C# member value is the SAME scalar the @_cdecl wrapper marshals
                 // this case as (GetCaseMarshalScalar): the real Swift source raw value for
@@ -213,7 +213,7 @@ namespace BindingsGeneration
                 AvailabilityAttributeEmitter.EmitAvailabilityAttributes(csWriter, caseDecl, parentDecl: enumDecl, emitObsolete: true);
                 csWriter.WriteLine($"{casePascalName} = {memberValue},");
             }
-            RecordInterfaceOnlyUnavailableCases(enumDecl, caseNameMap, simpleEnum: true);
+            RecordInterfaceOnlyUnavailableCases(enumDecl, simpleEnum: true);
 
             csWriter.Indent--;
             csWriter.WriteLine("}");
@@ -561,7 +561,7 @@ namespace BindingsGeneration
         /// cannot ask Swift (module-internal or main-actor). Uses raw values from the interface when it prints
         /// them and otherwise the case names, which are Swift's raw values only for a case declared without one.
         /// </summary>
-        private static void EmitStringRawValueExtensions(CSharpWriter csWriter, EnumDecl enumDecl, string enumName, Dictionary<string, string>? caseNameMap = null, string? extensionsClassName = null)
+        private static void EmitStringRawValueExtensions(CSharpWriter csWriter, EnumDecl enumDecl, string enumName, EnumCaseNameMap? caseNameMap = null, string? extensionsClassName = null)
         {
             var className = extensionsClassName ?? $"{enumName}Extensions";
             csWriter.WriteLine($"public static partial class {className}");
@@ -588,7 +588,7 @@ namespace BindingsGeneration
             foreach (var caseDecl in enumDecl.Cases)
             {
                 if (!caseDecl.IsNameable) continue;
-                var casePascalName = NameProvider.GetCaseName(caseDecl.Name, caseNameMap);
+                var casePascalName = NameProvider.GetCaseName(caseDecl, caseNameMap);
                 var rawValue = caseDecl.RawValue ?? caseDecl.Name;
                 csWriter.WriteLine($"{enumName}.{casePascalName} => \"{rawValue}\",");
             }
@@ -614,7 +614,7 @@ namespace BindingsGeneration
             foreach (var caseDecl in enumDecl.Cases)
             {
                 if (!caseDecl.IsNameable) continue;
-                var casePascalName = NameProvider.GetCaseName(caseDecl.Name, caseNameMap);
+                var casePascalName = NameProvider.GetCaseName(caseDecl, caseNameMap);
                 var rawValue = caseDecl.RawValue ?? caseDecl.Name;
                 csWriter.WriteLine($"\"{rawValue}\" => {enumName}.{casePascalName},");
             }

@@ -534,6 +534,70 @@ public class ClosureParamTombstoneEmitterTests
     }
 
     [Fact]
+    public void GetMethodSignatureKey_ClosuresProjectingToDifferentDelegates_KeyApart()
+    {
+        // `present(from: Int, completion: (Bool) -> Void)` beside `(Int) -> Void`: the two project
+        // to Present(nint, Action<bool>) and Present(nint, Action<nint>), which C# overloads. The
+        // primary-signature dedup keyed both closure positions as the bare Swift.AnyType fallback, so
+        // the later overload was dropped as a duplicate signature.
+        var typeDatabase = CreateTypeDatabase();
+        RegisterScalar(typeDatabase, "Swift.Int", CSharpTypeName.NIntType, "$sSiMa");
+        RegisterScalar(typeDatabase, "Swift.Bool", CSharpTypeName.FromNamespaceAndName("System", "Boolean"), "$sSbMa");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
+        var classDecl = CreateClassDecl("Presenter", moduleDecl);
+
+        MethodDecl Present(string payload)
+        {
+            var method = CreateMethod("present", classDecl, moduleDecl);
+            method.CSSignature.Add(CreateArg("from", new NamedTypeSpec("Swift.Int"), moduleDecl));
+            var closure = new ClosureTypeSpec(
+                new TupleTypeSpec(new TypeSpec[] { new NamedTypeSpec(payload) }), TupleTypeSpec.Empty);
+            closure.Attributes.Add(new TypeSpecAttribute("escaping"));
+            method.CSSignature.Add(CreateArg("completion", closure, moduleDecl));
+            return method;
+        }
+
+        var boolKey = BaseHandler.GetMethodSignatureKey(Present("Swift.Bool"), typeDatabase);
+        var intKey = BaseHandler.GetMethodSignatureKey(Present("Swift.Int"), typeDatabase);
+
+        Assert.NotEqual(boolKey, intKey);
+        Assert.Contains("Action<bool>", boolKey);
+    }
+
+    [Fact]
+    public void GetMethodSignatureKey_TombstonedClosure_StaysBare()
+    {
+        // A closure the binding cannot project becomes `object?` in C#, which carries no delegate
+        // identity: it keeps the bare fallback key, so two such overloads still dedup and the first
+        // keeps its natural name.
+        var typeDatabase = CreateTypeDatabase();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
+        var classDecl = CreateClassDecl("Bare", moduleDecl);
+        var method = CreateMethod("handle", classDecl, moduleDecl);
+        method.CSSignature.Add(CreateArg("callback", BuildUnsupportedClosure(), moduleDecl));
+        method.IsClosureParamTombstone = true;
+
+        var key = BaseHandler.GetMethodSignatureKey(method, typeDatabase);
+
+        Assert.DoesNotContain("[", key);
+    }
+
+    private static void RegisterScalar(TypeDatabase typeDatabase, string swiftName, CSharpTypeName csName, string accessor)
+    {
+        typeDatabase.AddOutOfModuleTypes(new[]
+        {
+            (identifier: SwiftTypeName.FromModuleQualifiedName(swiftName), record: new TypeRecord
+            {
+                CSharpTypeName = csName,
+                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName(swiftName),
+                MetadataAccessor = accessor,
+                Flags = TypeRecordFlags.Frozen,
+                Kind = TypeRecordKind.Struct,
+            })
+        });
+    }
+
+    [Fact]
     public void GetProjectedCSharpMethodKey_PrePassTombstoneView_MatchesMainLoopFlagView()
     {
         // PreReserveAdoptedOverrideNames runs BEFORE the main loop sets

@@ -34,15 +34,16 @@ namespace BindingsGeneration
         /// Whether this initializer's parent shape can express the constructor's work as a static factory.
         ///
         /// <para>A factory hands back a finished instance from a STATIC body, so it needs a terminal that
-        /// writes no instance state. A class has one — the private handle-taking constructor, which adopts
-        /// the Swift initializer's +1 exactly as the constructor's own <c>_handle = new SwiftClassHandle…</c>
-        /// does — and so does a frozen blittable struct, whose value is simply returned. A non-frozen struct
-        /// and a frozen struct projected as a class do not: their indirect-result setup allocates into the
-        /// <c>_payload</c> instance field BEFORE the call, and the handle-taking constructor of a
-        /// frozen-struct-as-class COPIES its buffer rather than adopting it, so a factory built on it would
-        /// leak the source's +1. Those shapes keep the pre-existing outcome — the first claimant emits as
-        /// the constructor, the rest are recorded as duplicate signatures — rather than trading a dropped
-        /// member for a leaking one.</para>
+        /// writes no instance state of its own. A class has one — the private handle-taking constructor,
+        /// which adopts the Swift initializer's +1 exactly as the constructor's own
+        /// <c>_handle = new SwiftClassHandle…</c> does — and so does a frozen blittable struct, whose value is
+        /// simply returned. A non-frozen struct's constructor allocates its result buffer into its own
+        /// <c>_payload</c> before the call; the factory allocates it into the instance it is building
+        /// instead, through the private handle-taking constructor, which for this shape adopts the buffer,
+        /// so the initializer writes straight into the returned instance. A frozen struct projected as a
+        /// class has a handle-taking constructor that COPIES its buffer, so the factory copies the
+        /// initializer's result into the instance and then destroys and frees the source, which a
+        /// non-copyable struct (no copy witness) cannot do.</para>
         ///
         /// <para>Checked at the emission site rather than only at name resolution because the indirect-result
         /// decision is an emitter-side fact: a shape whose terminal this method cannot name would otherwise
@@ -60,7 +61,11 @@ namespace BindingsGeneration
                 case StructDecl structDecl:
                 {
                     var typeRecord = _env.TypeDatabase.GetTypeRecordOrThrow(structDecl.SwiftTypeName);
-                    if (!MarshallingHelpers.IsTypeFrozen(typeRecord) || MarshallingHelpers.RequiresMemoryManagement(typeRecord))
+                    if (!MarshallingHelpers.IsTypeFrozen(typeRecord))
+                        return TryBuildAdoptingFactoryAllocation(out _);
+                    if (MarshallingHelpers.IsFrozenStructProjectedAsClass(typeRecord))
+                        return !WrapperValidation.IsNonCopyableStructParent(structDecl);
+                    if (MarshallingHelpers.RequiresMemoryManagement(typeRecord))
                         return false;
                     // A frozen blittable struct arrives either directly in the return local or, through a
                     // @_cdecl wrapper, in the pre-declared _cdeclResult. Any other indirect arrangement has
@@ -123,6 +128,52 @@ namespace BindingsGeneration
             InjectConsumeDegradedMarker(csWriter, preSignatureCheckpoint);
         }
 
+        /// <summary>
+        /// The non-frozen struct factory's result-buffer setup: the constructor's own indirect-result
+        /// allocation with the buffer adopted by the instance the factory builds rather than written into
+        /// <c>this._payload</c>. The instance holds the buffer from before the call, exactly as the
+        /// constructor's <c>_payload</c> does, so the two share one ownership story on every path. False
+        /// when the constructor's setup has a form this rewrite does not know, which sends the member back
+        /// to the duplicate-signature skip instead of emitting a body that leaves the result unassigned.
+        /// </summary>
+        private bool TryBuildAdoptingFactoryAllocation(out string[] lines)
+        {
+            lines = Array.Empty<string>();
+            var allocation = _syncPlan.IndirectResultConstructor?.AllocationCode;
+            if (allocation is null)
+                return false;
+            var allocationLines = allocation.Split('\n');
+            const string payloadAllocation = "_payload = new SwiftSafeHandle<";
+            const string payloadSize = "(IntPtr)NativeMemory.Alloc(_payloadSize));";
+            if (allocationLines.Length < 2
+                || !allocationLines[0].TrimStart().StartsWith(payloadAllocation, StringComparison.Ordinal)
+                || !allocationLines[0].TrimEnd().EndsWith(payloadSize, StringComparison.Ordinal))
+                return false;
+            var result = _initFactoryResultName;
+            lines = new[] { $"{result} = new {GetInitFactoryReturnTypeName()}(new SwiftHandle((IntPtr)NativeMemory.Alloc(_payloadSize)));" }
+                .Concat(allocationLines.Skip(1).Select(line => line.Replace("_payload.", $"{result}._payload.", StringComparison.Ordinal)))
+                .ToArray();
+            return true;
+        }
+
+        /// <summary>
+        /// Writes the factory's indirect-result setup in place of the constructor's, for the shape whose
+        /// constructor allocates into <c>this._payload</c>. Returns false for every other shape, whose
+        /// constructor setup writes no instance state and serves the factory unchanged.
+        /// </summary>
+        private bool TryEmitInitFactoryIndirectResult(CSharpWriter csWriter)
+        {
+            if (!_emittingInitFactory || _env.ParentDecl is not StructDecl structDecl ||
+                MarshallingHelpers.IsTypeFrozen(_env.TypeDatabase.GetTypeRecordOrThrow(structDecl.SwiftTypeName)))
+                return false;
+            if (!TryBuildAdoptingFactoryAllocation(out var lines))
+                throw new InvalidOperationException("A non-frozen struct init factory reached emission without an adoptable result buffer.");
+            foreach (var line in lines)
+                csWriter.WriteLine(line);
+            csWriter.WriteLine();
+            return true;
+        }
+
         /// <summary>Declares the factory's result local ahead of the try block that assigns it.</summary>
         private void EmitInitFactoryResultDeclaration(CSharpWriter csWriter)
         {
@@ -162,7 +213,9 @@ namespace BindingsGeneration
         /// <see cref="EmitReturnConstructor"/>'s terminals one for one — a class adopts the returned +1
         /// through its private handle constructor (which is literally the constructor's
         /// <c>_handle = new SwiftClassHandle…</c> body), and a frozen blittable struct is copied out of the
-        /// return location. Shapes with no such terminal never reach here: <see cref="CanEmitInitFactory"/>
+        /// return location. A non-frozen struct's instance was built around the result buffer before the
+        /// call (<see cref="TryEmitInitFactoryIndirectResult"/>), and a frozen struct projected as a class is
+        /// copied out of it. Shapes with no such terminal never reach here: <see cref="CanEmitInitFactory"/>
         /// declines them at the emission site.
         /// </summary>
         private void EmitReturnInitFactory(CSharpWriter csWriter)
@@ -173,6 +226,34 @@ namespace BindingsGeneration
             {
                 csWriter.WriteLine($"{_initFactoryResultName} = new {typeName}((SwiftHandle){ReturnLocalName});");
                 return;
+            }
+
+            if (_env.ParentDecl is StructDecl structDecl)
+            {
+                var typeRecord = _env.TypeDatabase.GetTypeRecordOrThrow(structDecl.SwiftTypeName);
+                // A non-frozen struct's instance already holds the buffer the initializer wrote.
+                if (!MarshallingHelpers.IsTypeFrozen(typeRecord))
+                    return;
+                if (MarshallingHelpers.IsFrozenStructProjectedAsClass(typeRecord))
+                {
+                    // The handle-taking constructor copies, so the initializer's result is copied into the
+                    // instance and then destroyed and freed: the source's +1 ends here rather than leaking.
+                    var metadataName = $"{_initFactoryResultName}Metadata";
+                    csWriter.WriteLine("unsafe {");
+                    csWriter.Indent++;
+                    if (!(_requiresIndirectResult && _env.MethodDecl.UsesCdeclConstructorWrapper))
+                    {
+                        csWriter.WriteLine($"IntPtr {BufferPtrName} = (IntPtr)NativeMemory.Alloc((nuint)sizeof({typeName}.Buffer));");
+                        csWriter.WriteLine($"*({typeName}.Buffer*){BufferPtrName} = {ReturnLocalName};");
+                    }
+                    csWriter.WriteLine($"{_initFactoryResultName} = new {typeName}(new SwiftHandle({BufferPtrName}));");
+                    csWriter.WriteLine($"var {metadataName} = SwiftObjectHelper<{typeName}>.GetTypeMetadata();");
+                    csWriter.WriteLine($"{metadataName}.ValueWitnessTable->Destroy((void*){BufferPtrName}, {metadataName});");
+                    csWriter.WriteLine($"NativeMemory.Free((void*){BufferPtrName});");
+                    csWriter.Indent--;
+                    csWriter.WriteLine("}");
+                    return;
+                }
             }
 
             if (_requiresIndirectResult)

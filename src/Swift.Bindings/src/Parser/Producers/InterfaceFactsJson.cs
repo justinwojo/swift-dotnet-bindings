@@ -142,13 +142,17 @@ internal partial class InterfaceFactsJsonContext : JsonSerializerContext
 ///   where it had covered only <c>mutating func</c>. A v16 host reports such a getter as
 ///   non-mutating, and its wrapper would reach the getter through an immutable receiver, which
 ///   swiftc rejects for the whole wrapper module.</item>
+/// <item><b>v18</b> — <c>enumCaseLabels</c> leaves out a key that two or more cases of one enum
+///   share (<c>case rect(Int)</c> beside <c>case rect(width: Int)</c>). A v17 host records the last
+///   case's labels under it, and the parser gives them to every case of the family the ABI printed
+///   unlabeled, so <c>rect(_:)</c> would be named and called as <c>rect(width:)</c>.</item>
 /// </list>
 /// </summary>
 internal sealed class InterfaceFactsJson
 {
     /// <summary>Bump in lockstep with <c>kSchemaVersion</c> in
     /// <c>tools/SwiftInterfaceParser/Sources/SwiftInterfaceParser/Output.swift</c>.</summary>
-    public const int ExpectedSchemaVersion = 17;
+    public const int ExpectedSchemaVersion = 18;
 
     [JsonPropertyName("schemaVersion")]
     public int SchemaVersion { get; set; }

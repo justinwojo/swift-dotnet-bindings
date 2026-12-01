@@ -387,7 +387,7 @@ internal static class SimpleEnumCaseFloors
     /// floored case refuses below its floor; every other value, including an undeclared one, passes.
     /// </summary>
     internal static void EmitGuard(CSharpWriter writer, EnumDecl enumDecl, CSharpTypeName enumCSharpTypeName,
-        Dictionary<string, string>? caseNameMap)
+        EnumCaseNameMap? caseNameMap)
     {
         var floored = FlooredCases(enumDecl);
         if (floored.Count == 0)
@@ -413,7 +413,7 @@ internal static class SimpleEnumCaseFloors
         writer.Indent++;
         foreach (var (caseDecl, floor) in floored)
         {
-            var caseName = NameProvider.GetCaseName(caseDecl.Name, caseNameMap);
+            var caseName = NameProvider.GetCaseName(caseDecl, caseNameMap);
             writer.WriteLine($"case {qualifiedEnum}.{caseName}:");
             writer.Indent++;
             AvailabilityAttributeEmitter.EmitRuntimeAvailabilityGuard(writer, floor, $"{enumDecl.Name}.{caseDecl.Name}");

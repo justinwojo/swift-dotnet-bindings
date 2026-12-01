@@ -861,6 +861,11 @@ namespace BindingsGeneration
                             // shares the row's (type, name) and must stay a loss.
                             if (methodDecl.GateReducedFrom is { } reduction)
                                 RecordGateReducedRecovery(methodDecl, reduction.Original);
+                            // A reduced form takes its declaration's name; the spelling it had when
+                            // its own shorter list decided the Get prefix stays as an obsolete forwarder.
+                            if (env.LegacyReducedArityCSharpName != null)
+                                new WrapperEmitter(env, new SignatureHandler(env), emissionContext: emissionCtx)
+                                    .TryEmitLegacyNameForwarder(csWriter, projectedKey, emittedProjectedSignatures, reservedOverloadShapes);
                         }
                         // AF13: stash the emission-time symbol this method settled on, keyed by
                         // decl identity, so a later env-less emitter (e.g. the concrete-protocol
@@ -1331,35 +1336,51 @@ namespace BindingsGeneration
             {
                 if (slots.Count < 2)
                     continue;
-                var members = slots.Select(i => sortedDecl[i]).ToList();
-                int preferred = members.FindIndex(m => !IsDeprecatedForSurvival(m));
+                var members = slots.Select(i => (MethodDecl)sortedDecl[i]).ToList();
+                int preferred = SurvivorIndex(members, sortedDecl.OfType<MethodDecl>());
                 if (preferred <= 0)
-                    continue; // the first declared already survives, or every member is deprecated
-                var family = new HashSet<BaseDecl>(members, ReferenceEqualityComparer.Instance);
-                var outsideLabelPrefixes = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var other in sortedDecl)
-                {
-                    if (other is not MethodDecl { IsConstructor: true } otherInit || family.Contains(other))
-                        continue;
-                    // Its full labels, and each prefix the loop could emit it as by dropping trailing
-                    // parameters: only defaulted ones can be dropped, so a prefix stops at the last
-                    // required parameter.
-                    var args = otherInit.CSSignature.Skip(1).ToList();
-                    var shortest = args.Count;
-                    while (shortest > 0 && args[shortest - 1].HasDefaultArg)
-                        shortest--;
-                    for (int n = shortest; n <= args.Count; n++)
-                        outsideLabelPrefixes.Add(string.Join(",", args.Take(n).Select(arg => arg.Name)));
-                }
-                if (members.Take(preferred + 1).Any(m =>
-                        outsideLabelPrefixes.Contains(string.Join(",", PrimarySignatureLabels((MethodDecl)m)))))
-                    continue;
+                    continue; // the first declared survives
                 reordered ??= new List<BaseDecl>(sortedDecl);
                 reordered[slots[0]] = members[preferred];
                 for (int j = 1; j <= preferred; j++)
                     reordered[slots[j]] = members[j - 1];
             }
             return reordered ?? sortedDecl;
+        }
+
+        /// <summary>
+        /// The index in <paramref name="members"/> (a family of colliding initializers, in declaration
+        /// order) of the one that keeps the C# constructor: the first the library does not deprecate,
+        /// unless moving it ahead of the members declared before it would let it take the labels of an
+        /// initializer outside the family (any of <paramref name="initializers"/> not in
+        /// <paramref name="members"/>), in which case the first declared. See
+        /// <see cref="OrderConstructorCollisionFamilies"/> for why.
+        /// </summary>
+        internal static int SurvivorIndex(IReadOnlyList<MethodDecl> members, IEnumerable<MethodDecl> initializers)
+        {
+            int preferred = members.ToList().FindIndex(m => !IsDeprecatedForSurvival(m));
+            if (preferred <= 0)
+                return 0; // the first declared already survives, or every member is deprecated
+            var family = new HashSet<MethodDecl>(members, ReferenceEqualityComparer.Instance);
+            var outsideLabelPrefixes = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var otherInit in initializers)
+            {
+                if (!otherInit.IsConstructor || family.Contains(otherInit))
+                    continue;
+                // Its full labels, and each prefix the loop could emit it as by dropping trailing
+                // parameters: only defaulted ones can be dropped, so a prefix stops at the last
+                // required parameter.
+                var args = otherInit.CSSignature.Skip(1).ToList();
+                var shortest = args.Count;
+                while (shortest > 0 && args[shortest - 1].HasDefaultArg)
+                    shortest--;
+                for (int n = shortest; n <= args.Count; n++)
+                    outsideLabelPrefixes.Add(string.Join(",", args.Take(n).Select(arg => arg.Name)));
+            }
+            return members.Take(preferred + 1).Any(m =>
+                    outsideLabelPrefixes.Contains(string.Join(",", PrimarySignatureLabels(m))))
+                ? 0
+                : preferred;
         }
 
         /// <summary>The argument labels <see cref="GetMethodSignatureKey"/> keys a method by, in order.</summary>
@@ -1759,7 +1780,7 @@ namespace BindingsGeneration
             for (int i = 1; i < methodDecl.CSSignature.Count; i++)
             {
                 var arg = methodDecl.CSSignature[i];
-                string paramType = BuildPrimaryParamKey(arg.SwiftTypeSpec, typeDatabase, methodDecl.Name, logger);
+                string paramType = BuildPrimaryParamKey(arg.SwiftTypeSpec, typeDatabase, methodDecl.Name, logger, methodDecl.IsClosureParamTombstone);
                 // Label is the external Swift argument label (or "argN" for `_`-prefixed
                 // positional labels — synthesized by SwiftABIParser.ExtractParameterNames).
                 paramEntries.Add($"{arg.Name}:{paramType}");
@@ -1779,7 +1800,7 @@ namespace BindingsGeneration
         /// resolved C# name without generic args), causing primary dedup to silently drop
         /// every container-typed overload past the first one.
         /// </summary>
-        private static string BuildPrimaryParamKey(TypeSpec? typeSpec, ITypeDatabase typeDatabase, string methodName, ILogger? logger)
+        private static string BuildPrimaryParamKey(TypeSpec? typeSpec, ITypeDatabase typeDatabase, string methodName, ILogger? logger, bool closureTombstone)
         {
             if (typeSpec is null) return "unknown";
             if (typeSpec is NamedTypeSpec named)
@@ -1797,18 +1818,21 @@ namespace BindingsGeneration
                 }
                 if (named.GenericParameters.Count == 0)
                     return baseName;
-                var args = string.Join(",", named.GenericParameters.Select(g => BuildPrimaryParamKey(g, typeDatabase, methodName, logger)));
+                var args = string.Join(",", named.GenericParameters.Select(g => BuildPrimaryParamKey(g, typeDatabase, methodName, logger, closureTombstone)));
                 return $"{baseName}<{args}>";
             }
             if (typeSpec is TupleTypeSpec tuple)
             {
                 if (tuple.IsEmptyTuple) return "Swift.Void";
-                var elems = string.Join(",", tuple.Elements.Select(e => BuildPrimaryParamKey(e, typeDatabase, methodName, logger)));
+                var elems = string.Join(",", tuple.Elements.Select(e => BuildPrimaryParamKey(e, typeDatabase, methodName, logger, closureTombstone)));
                 return $"({elems})";
             }
             try
             {
                 var typeRecord = typeDatabase.GetTypeRecordOrAnyType(typeSpec);
+                // A tombstoned member's closures all project to `object?`, so they carry no identity.
+                if (closureTombstone && typeSpec is ClosureTypeSpec)
+                    return typeRecord.CSharpTypeName.FullyQualifiedName;
                 return WithProjectedIdentity(typeRecord.CSharpTypeName.FullyQualifiedName, typeSpec, typeDatabase);
             }
             catch (Exception ex)
@@ -1823,15 +1847,20 @@ namespace BindingsGeneration
         /// says nothing about the C# type it projects to: <c>f(_: Int, _: any P)</c> and
         /// <c>f(_: Int, _: () -&gt; Int)</c> shared one key although they project to <c>F(nint, IP)</c> and
         /// <c>F(nint, Func&lt;nint&gt;)</c>, and the later was dropped as a duplicate. Such a position also
-        /// carries the C# type it projects to, so the projected-key dedup sees both. Two positions stay
-        /// bare, so overloads differing only there remain duplicates and the first keeps its natural name:
-        /// a closure, whose overloads the completion-handler Task forwarders and the closure tombstone
-        /// (every unsupported shape becomes <c>object?</c>) cannot tell apart; and a type that projects to
-        /// <c>object</c>, which C# cannot overload on beside another such type or a tombstone.
+        /// carries the C# type it projects to, so the projected-key dedup sees both. A closure position
+        /// carries the delegate it projects to the same way: <c>present(from:completion:)</c> taking
+        /// <c>(Bool) -&gt; Void</c> beside one taking <c>(Int) -&gt; Void</c> project to
+        /// <c>Present(nint, Action&lt;bool&gt;)</c> and <c>Present(nint, Action&lt;nint&gt;)</c>, which C#
+        /// overloads, and the later was dropped as a duplicate. Their completion-handler Task forwarders
+        /// do share one signature; that lane reserves its projected key and the later one yields there.
+        /// A position whose projection is <c>object</c> stays bare (a type that projects to <c>object</c>,
+        /// or a closure of a member emitted as a closure tombstone, where every closure becomes
+        /// <c>object?</c>), so overloads differing only there remain duplicates and the first keeps its
+        /// natural name: C# cannot overload on it.
         /// </summary>
         private static string WithProjectedIdentity(string resolvedName, TypeSpec typeSpec, ITypeDatabase typeDatabase)
         {
-            if (resolvedName != CSharpTypeName.AnyType.FullyQualifiedName || typeSpec is ClosureTypeSpec)
+            if (resolvedName != CSharpTypeName.AnyType.FullyQualifiedName)
                 return resolvedName;
             string? projected;
             try

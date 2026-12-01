@@ -89,6 +89,12 @@ namespace BindingsGeneration
         /// <summary>An <c>int</c> forwarder to the member taking the Swift <c>Int</c> as <c>nint</c>.</summary>
         public const string NativeWidthForwarder = "native-width forwarder to";
 
+        /// <summary>
+        /// An obsolete forwarder keeping a member's earlier C# spelling, to the member that now
+        /// carries the declaration's name (<c>GetSerializingData()</c> to <c>SerializingData()</c>).
+        /// </summary>
+        public const string RenamedForwarder = "renamed forwarder to";
+
         /// <summary>A <c>string</c> forwarder to the member taking a Swift <c>URL</c> as <c>NSUrl</c>.</summary>
         public const string UrlStringForwarder = "string-path forwarder to";
 

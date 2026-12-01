@@ -1651,6 +1651,103 @@ public class ProtocolConformanceValidatorTests
 
     #endregion
 
+    #region Label-Distinguished Subscripts
+
+    // `subscript(attributes key: Int) -> Int` required by a protocol, which the interface projects to an
+    // indexer. A conforming type that also declares the unlabeled `subscript(_ key: Int) -> Int` gives
+    // the unlabeled one the C# indexer and binds the witness as GetAttributes, so the interface indexer
+    // would run the unlabeled body: the conformance is refused, whichever is declared first.
+    [Theory]
+    [InlineData(new[] { "attributes" }, true)]
+    [InlineData(new[] { "attributes", "" }, false)]
+    [InlineData(new[] { "", "attributes" }, false)]
+    // An unlabeled sibling over another tuple type has an indexer of its own: the witness keeps its.
+    [InlineData(new[] { "attributes", "" }, true, "(Swift.Int, Swift.Int)", "(Swift.Int, Swift.Bool)")]
+    [InlineData(new[] { "", "attributes" }, true, "(Swift.Int, Swift.Int)", "(Swift.Int, Swift.Bool)")]
+    // The same tuple type: the sibling takes the indexer.
+    [InlineData(new[] { "attributes", "" }, false, "(Swift.Int, Swift.Int)", "(Swift.Int, Swift.Int)")]
+    public void CanFullyImplementProtocol_LabeledSubscriptRequirement_NeedsTheWitnessToOwnTheIndexer(
+        string[] concreteLabels, bool expected, string? witnessIndexType = null, string? siblingIndexType = null)
+    {
+        var typeDatabase = CreateTypeDatabase();
+        var moduleDecl = CreateModuleDecl("TestModule");
+        var protocolDecl = new ProtocolDecl
+        {
+            Name = "Attributed",
+            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Attributed"),
+            MangledName = "$s10TestModule10AttributedP",
+            Types = new List<TypeDecl>(),
+            Operators = new List<OperatorDecl>(),
+            GenericSignature = null,
+            AssociatedTypes = new List<AssociatedTypeDecl>(),
+            InheritedProtocols = new List<NamedTypeSpec>(),
+            IsClassBound = false,
+            HasSelfRequirement = false,
+            Properties = new List<PropertyDecl>(),
+            Methods = new List<MethodDecl>(),
+            Subscripts = new List<SubscriptDecl>(),
+            ParentDecl = moduleDecl,
+            ModuleDecl = moduleDecl
+        };
+        TypeSpec? IndexType(string? spelling) => spelling == null ? null : TypeSpecParser.Parse(spelling);
+        protocolDecl.Subscripts.Add(IntSubscript("attributes", protocolDecl, moduleDecl, IndexType(witnessIndexType)));
+        moduleDecl.Protocols.Add(protocolDecl);
+
+        var concreteType = CreateStructDecl("Record", moduleDecl);
+        foreach (var label in concreteLabels)
+            concreteType.Subscripts.Add(IntSubscript(label, concreteType, moduleDecl,
+                IndexType(label.Length == 0 ? siblingIndexType : witnessIndexType)));
+
+        var validator = new ProtocolConformanceValidator(moduleDecl, typeDatabase);
+
+        Assert.Equal(expected, validator.CanFullyImplementProtocol(concreteType, protocolDecl));
+    }
+
+    private static SubscriptDecl IntSubscript(string label, BaseDecl parent, ModuleDecl moduleDecl, TypeSpec? indexType = null)
+    {
+        indexType ??= new NamedTypeSpec("Swift.Int");
+        var index = CreateArgument(label.Length == 0 ? "key" : label, indexType, moduleDecl);
+        index.PrivateName = "key";
+        index.IsUnlabeledSubscriptIndex = label.Length == 0;
+        var mangled = $"$s10TestModule{parent.Name.Length}{parent.Name}V{label}SiSicig";
+        return new SubscriptDecl
+        {
+            Name = "subscript",
+            MangledName = mangled,
+            IsStatic = false,
+            ReturnTypeSpec = new NamedTypeSpec("Swift.Int"),
+            IndexParameters = new List<ArgumentDecl> { index },
+            Accessors = new List<AccessorDecl>
+            {
+                new GetAccessorDecl
+                {
+                    Method = new MethodDecl
+                    {
+                        Name = "subscript_Get",
+                        MangledName = mangled,
+                        MethodType = MethodType.Instance,
+                        IsConstructor = false,
+                        CSSignature = new List<ArgumentDecl>
+                        {
+                            CreateArgument(string.Empty, new NamedTypeSpec("Swift.Int"), moduleDecl),
+                            CreateArgument(index.Name, indexType, moduleDecl),
+                        },
+                        GenericParameters = new List<GenericArgumentDecl>(),
+                        ParentDecl = parent,
+                        ModuleDecl = moduleDecl,
+                        Throws = false,
+                        IsAsync = false,
+                        IsSynthesizedAccessor = false
+                    }
+                }
+            },
+            ParentDecl = parent,
+            ModuleDecl = moduleDecl
+        };
+    }
+
+    #endregion
+
     #region Member Matching — Property Conformance
 
     [Fact]

@@ -1350,6 +1350,36 @@ public class SwiftSyntaxInterfaceFactsProducerTests(SwiftSyntaxInterfaceFactsPro
         finally { File.Delete(path); }
     }
 
+    /// <summary>
+    /// Cases sharing a base name (<c>case rect(Swift.Int)</c> beside <c>case rect(width: Swift.Int)</c>)
+    /// share the fact key <c>Shape.rect</c>, which cannot say which of them a label list belongs to.
+    /// The key is left out, so each case keeps the labels its own ABI description prints; recording
+    /// the last case's labels gave <c>rect(_:)</c> the label <c>height</c>, and the binding named and
+    /// called it as <c>rect(height:)</c>. A base name only one case uses keeps its entry.
+    /// </summary>
+    [SkippableFact]
+    public void EnumCaseLabels_KeySharedByCasesOfOneBaseName_IsLeftOut()
+    {
+        var binaryPath = ResolveBinaryOrSkip(nameof(EnumCaseLabels_KeySharedByCasesOfOneBaseName_IsLeftOut));
+        var path = WriteTempFile(
+            "public enum Shape {\n" +
+            "  case rect(Swift.Int)\n" +
+            "  case rect(width: Swift.Int)\n" +
+            "  case rect(height: Swift.Int)\n" +
+            "  case circle(radius: Swift.Double), circle(diameter: Swift.Double)\n" +
+            "  case point(x: Swift.Int, y: Swift.Int)\n" +
+            "}\n");
+        try
+        {
+            var labels = new SwiftSyntaxInterfaceFactsProducer(binaryPath).Produce(path, NullLogger.Instance).Facts.EnumCaseLabels;
+            Assert.NotNull(labels);
+            Assert.False(labels!.ContainsKey("Shape.rect"));
+            Assert.False(labels.ContainsKey("Shape.circle"));
+            Assert.Equal(new string?[] { "x", "y" }, labels["Shape.point"]);
+        }
+        finally { File.Delete(path); }
+    }
+
     #endregion
 
     #region Availability — protocol requirements without an access modifier (F-2)

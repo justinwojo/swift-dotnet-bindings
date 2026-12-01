@@ -641,6 +641,23 @@ namespace BindingsGeneration
         internal GateReductionOrigin? GateReducedFrom { get; init; }
 
         /// <summary>
+        /// For a reduced-arity overload that leaves trailing defaulted parameters to Swift, the
+        /// declaration whose defaults it omits. Null for every other decl.
+        /// </summary>
+        internal MethodDecl? DefaultArgumentsOmittedFrom { get; init; }
+
+        /// <summary>
+        /// The Swift declaration this decl's C# name is shaped from: the full declaration for a
+        /// reduced-arity overload (default-argument or gate-reduced), this decl otherwise. A name
+        /// decision that reads the parameter list (the noun-getter <c>Get</c> prefix) reads it here,
+        /// so every C# form of one Swift declaration takes the same base name.
+        /// </summary>
+        internal MethodDecl NamingDeclaration =>
+            (DefaultArgumentsOmittedFrom ?? GateReducedFrom?.Original) is { } source && !ReferenceEquals(source, this)
+                ? source.NamingDeclaration
+                : this;
+
+        /// <summary>
         /// True for a reduced-arity (default-argument) overload whose Swift side is a
         /// <c>@_silgen_name</c> shim that fills the dropped defaults. The shim takes every
         /// parameter <c>OptionalPointerWrapperEmitter.ShouldWidenParam</c> widens as an address,

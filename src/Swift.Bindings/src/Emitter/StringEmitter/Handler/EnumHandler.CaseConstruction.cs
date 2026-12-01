@@ -29,6 +29,21 @@ namespace BindingsGeneration
         /// Refuses a case member a previous attempt withdrew: records the skip under the member's
         /// own name and leaves the usual tombstone comment in its place.
         /// </summary>
+        /// <summary>
+        /// Declines a case whose "enum case" global a sibling shares (<see cref="EnumDecl.HasAmbiguousCaseSymbol"/>):
+        /// no factory, reader or <c>CaseTag</c> constant, recorded once under the factory's name.
+        /// </summary>
+        private static void RefuseAmbiguousCase(CSharpWriter csWriter, EnumDecl enumDecl, EnumCaseDecl caseDecl, EnumCaseNameMap? caseNameMap)
+        {
+            var memberName = NameProvider.GetCaseName(caseDecl, caseNameMap);
+            var details = $"Case '{caseDecl.FullSwiftName}' shares the mangled name {caseDecl.MangledName} with another case of the non-frozen enum {enumDecl.Name}; "
+                + "Swift does not mangle case labels, so the library exports one case symbol for both and no client outside it can build or recognise either.";
+            ReportCollector.RecordMemberSkipped(BindingItemKind.Method, memberName, enumDecl, SkipReason.AmbiguousEnumCaseSymbol, details);
+            UnsupportedCommentEmitter.EmitMemberSkipped(
+                csWriter, memberName, BindingItemKind.Method, SkipReason.AmbiguousEnumCaseSymbol, details,
+                containingDecl: caseDecl.ParentDecl);
+        }
+
         private static void RefuseFaultedCaseMember(CSharpWriter csWriter, EnumDecl enumDecl, EnumCaseDecl caseDecl, string memberName, string details)
         {
             ReportCollector.RecordMemberSkipped(BindingItemKind.Method, memberName, enumDecl, SkipReason.EmitterFault, details);
@@ -57,13 +72,14 @@ namespace BindingsGeneration
         /// Reports the members each case the ABI omits as unavailable
         /// (<see cref="EnumDecl.InterfaceOnlyUnavailableCases"/>) would have had: a payload case's
         /// factory and reader, a payload-free case's constant. An enum bound as a C# enum has only
-        /// constants.
+        /// constants. Such a case has no declaration in the enum, so it is named by its Swift name
+        /// alone (the case name map covers only declared cases).
         /// </summary>
-        private static void RecordInterfaceOnlyUnavailableCases(EnumDecl enumDecl, Dictionary<string, string>? caseNameMap, bool simpleEnum)
+        private static void RecordInterfaceOnlyUnavailableCases(EnumDecl enumDecl, bool simpleEnum)
         {
             foreach (var omitted in enumDecl.InterfaceOnlyUnavailableCases)
             {
-                var caseName = NameProvider.GetCaseName(omitted.Name, caseNameMap);
+                var caseName = NameProvider.ToPascalCase(omitted.Name);
                 if (simpleEnum || !omitted.HasPayload)
                 {
                     RecordUnavailableCaseSkipped(enumDecl, omitted.Name, omitted.Unavailability, caseName, BindingItemKind.Property);
@@ -184,11 +200,11 @@ namespace BindingsGeneration
         /// <summary>
         /// Emits a static method for an enum case with associated values.
         /// </summary>
-        private bool EmitEnumCaseWithAssociatedValues(CSharpWriter csWriter, EnumDecl enumDecl, EnumCaseDecl caseDecl, ModuleDecl moduleDecl, ITypeDatabase typeDatabase, string enumTypeName, PInvokeHelperContext? pinvokeHelperContext, Dictionary<string, string>? propertyRenames = null, Dictionary<string, string>? caseNameMap = null, SwiftWriter? swiftWriter = null, ModuleEmissionContext? emissionCtx = null)
+        private bool EmitEnumCaseWithAssociatedValues(CSharpWriter csWriter, EnumDecl enumDecl, EnumCaseDecl caseDecl, ModuleDecl moduleDecl, ITypeDatabase typeDatabase, string enumTypeName, PInvokeHelperContext? pinvokeHelperContext, Dictionary<string, string>? propertyRenames = null, EnumCaseNameMap? caseNameMap = null, SwiftWriter? swiftWriter = null, ModuleEmissionContext? emissionCtx = null)
         {
             var caseName = caseDecl.Name;
             var capitalizedName = NameProvider.GetFinalMemberName(
-                NameProvider.GetCaseName(caseName, caseNameMap), propertyRenames);
+                NameProvider.GetCaseName(caseDecl, caseNameMap), propertyRenames);
             var pInvokeName = $"PInvoke_{capitalizedName}";
             var libPath = typeDatabase.GetLibraryPath(moduleDecl.Name);
             // Module context so an existential reached through this handler's closure arm names
@@ -710,7 +726,7 @@ namespace BindingsGeneration
             {
                 var enumSwiftName = enumDecl.SwiftTypeName?.Name ?? enumDecl.Name;
                 cdeclSymbol = EnumCaseWrapperEmitter.GetCaseFactorySymbolName(
-                    moduleDecl.Name, enumSwiftName, caseName, caseDecl.MangledName);
+                    moduleDecl.Name, enumSwiftName, caseName, EnumCaseWrapperEmitter.GetCaseSymbolIdentity(enumDecl, caseDecl));
 
                 // Create a minimal MethodEnvironment for GetCdeclParamMapping
                 var dummyMethod = new MethodDecl

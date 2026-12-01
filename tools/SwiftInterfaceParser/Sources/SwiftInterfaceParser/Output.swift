@@ -94,7 +94,11 @@ import Foundation
 // v17: an extension property's `isMutating` also records a `mutating get`. A v16 host reports
 // such a getter as non-mutating, and its wrapper would reach the getter through an immutable
 // receiver, which swiftc rejects for the whole wrapper module.
-let kSchemaVersion = 17
+// v18: `enumCaseLabels` leaves out a key that two or more cases of one enum share (`case
+// rect(Int)` beside `case rect(width: Int)`). A v17 host records the last case's labels under it,
+// and the consumer gives them to every case of the family the ABI printed unlabeled, so the
+// binding names and calls `rect(_:)` as `rect(width:)`.
+let kSchemaVersion = 18
 
 /// Top-level JSON document. Mirrors the .NET-side `InterfaceFactsJson` contract.
 ///

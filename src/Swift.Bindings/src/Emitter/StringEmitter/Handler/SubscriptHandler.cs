@@ -226,6 +226,22 @@ namespace BindingsGeneration
             // primary indexers always take precedence over convenience nint→int overloads.
             var convenienceCandidates = new List<(SubscriptDecl decl, string returnTypeName, List<(string typeName, string paramName, ITypeProjection? projection)> paramInfos)>();
 
+            // A C# indexer has no argument labels, so subscripts that differ only by them
+            // (`subscript(key: String)` beside `subscript(attributes key: String)`) project to one
+            // indexer signature. The indexer goes to the unlabeled subscript, the one Swift spells
+            // `value[key]` too, wherever it is declared; a labeled one beside it is reached through
+            // accessors named from its labels. Index signatures an unlabeled subscript will claim:
+            var unlabeledIndexKeys = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var candidate in subscripts)
+            {
+                if (NameProvider.GetSubscriptLabelToken(candidate).Length == 0 &&
+                    TryPlanIndexer(candidate, typeDatabase, boundGenericsHandler, subscriptValidationPipeline,
+                        currentModuleName, out _, out _, out var candidatePlans) == null)
+                    unlabeledIndexKeys.Add(IndexSignatureKey(candidatePlans.Select(p => p.TypeName)));
+            }
+            var namedAccessorKeys = new HashSet<string>(StringComparer.Ordinal);
+            HashSet<string>? memberNames = null;
+
             foreach (var subscriptDecl in subscripts)
             {
                 // Attribute everything this subscript iteration writes to the SubscriptDecl.
@@ -260,12 +276,46 @@ namespace BindingsGeneration
                     continue;
 
                 // Dedup by signature key
-                var key = string.Join(",", paramInfos.Select(p => p.typeName));
-                if (!emittedKeys.Add(key))
+                var key = IndexSignatureKey(paramInfos.Select(p => p.typeName));
+                var labelToken = NameProvider.GetSubscriptLabelToken(subscriptDecl);
+                string? namedAccessorKey = null;
+                if (labelToken.Length > 0 && (unlabeledIndexKeys.Contains(key) || emittedKeys.Contains(key)))
                 {
-                    ReportCollector.RecordMemberSkipped(subscriptDecl,
-                        SkipReason.DuplicateSignature, "Duplicate subscript signature.");
+                    // Named-accessor arm: the indexer signature belongs to a sibling.
+                    memberNames ??= CollectMemberNames(typeDecl, typeDatabase);
+                    var (getName, setName) = NamedAccessorNames(labelToken);
+                    if (memberNames.Contains(getName) || (subscriptDecl.HasSetter && memberNames.Contains(setName)))
+                    {
+                        ReportCollector.RecordMemberSkipped(subscriptDecl, SkipReason.DuplicateSignature,
+                            $"Subscript differs from a sibling only by argument labels, and its named accessor {getName} is taken by another member.");
+                        continue;
+                    }
+                    namedAccessorKey = $"{labelToken}({key})";
+                    if (!namedAccessorKeys.Add(namedAccessorKey))
+                    {
+                        ReportCollector.RecordMemberSkipped(subscriptDecl, SkipReason.DuplicateSignature,
+                            "Subscript has the argument labels and index types of a sibling; C# cannot overload on the element type.");
+                        continue;
+                    }
+                }
+                else if (!emittedKeys.Add(key))
+                {
+                    ReportCollector.RecordMemberSkipped(subscriptDecl, SkipReason.DuplicateSignature,
+                        "Subscript has the index types of a sibling and no argument labels to tell it apart; C# cannot overload an indexer on the element type.");
                     continue;
+                }
+                // Every subscript's backing methods are `subscript_Get` / `subscript_Set` over the
+                // marshalled index types, and different index types can marshal alike (`String` is a
+                // pointer and a length, as is `(Int, Int)`), so beside a sibling each takes a name of
+                // its own from its labels and index types.
+                if (subscripts.Count > 1)
+                    RenameAccessors(subscriptDecl, labelToken + IndexTypeToken(paramInfos.Select(p => p.typeName)));
+                void ReleaseKey()
+                {
+                    if (namedAccessorKey != null)
+                        namedAccessorKeys.Remove(namedAccessorKey);
+                    else
+                        emittedKeys.Remove(key);
                 }
 
                 // Preflight accessor methods — ensure all can be emitted. The preflight refuses for
@@ -349,7 +399,7 @@ namespace BindingsGeneration
                     // The key was reserved ahead of this preflight, and nothing was written under it —
                     // give it back so an overload that projects to the same indexer signature and CAN
                     // be emitted is not dropped as a duplicate of a subscript that never emitted.
-                    emittedKeys.Remove(key);
+                    ReleaseKey();
                     continue;
                 }
 
@@ -566,16 +616,24 @@ namespace BindingsGeneration
                                 "Subscript accessor was not emitted; the indexer body would call a method that does not exist.");
                             // Nothing claims the indexer signature, so an overload that projects to the
                             // same one stays eligible.
-                            emittedKeys.Remove(key);
+                            ReleaseKey();
                             return;
                         }
 
-                        // Emit indexer declaration
                         var subscriptHelperPrefix = context.PInvokeHelperContext != null ? $"{context.PInvokeHelperContext.HelperClassName}." : "";
-                        EmitIndexer(csWriter, subscriptDecl, typeDatabase, returnTypeName, paramInfos, currentModuleName, subscriptHelperPrefix, context.GetEmissionContext());
+                        if (namedAccessorKey != null)
+                        {
+                            EmitNamedAccessors(csWriter, subscriptDecl, typeDatabase, returnTypeName, paramInfos,
+                                currentModuleName, subscriptHelperPrefix, context.GetEmissionContext(), labelToken);
+                        }
+                        else
+                        {
+                            // Emit indexer declaration
+                            EmitIndexer(csWriter, subscriptDecl, typeDatabase, returnTypeName, paramInfos, currentModuleName, subscriptHelperPrefix, context.GetEmissionContext());
 
-                        // Collect candidate for convenience int/uint overload (deferred to second pass)
-                        convenienceCandidates.Add((subscriptDecl, returnTypeName, paramInfos));
+                            // Collect candidate for convenience int/uint overload (deferred to second pass)
+                            convenienceCandidates.Add((subscriptDecl, returnTypeName, paramInfos));
+                        }
 
                         ReportCollector.RecordMemberEmitted(subscriptDecl);
                     });
@@ -590,21 +648,211 @@ namespace BindingsGeneration
             }
         }
 
+        private static string IndexSignatureKey(IEnumerable<string> indexTypeNames) => string.Join(",", indexTypeNames);
+
         /// <summary>
-        /// Emits the C# indexer syntax with getter/setter bodies that call the accessor methods.
+        /// The C# index signature <see cref="EmitSubscripts"/> keys <paramref name="subscriptDecl"/>'s
+        /// indexer by, or null when the subscript does not plan as an indexer. Subscripts with one key
+        /// contend for one C# indexer.
         /// </summary>
-        private static void EmitIndexer(
+        internal static string? GetIndexerSignatureKey(SubscriptDecl subscriptDecl, TypeDecl typeDecl, ITypeDatabase typeDatabase)
+        {
+            var currentModuleName = typeDecl.SwiftTypeName?.Module ?? typeDecl.ModuleDecl?.Name;
+            var boundGenericsHandler = new BoundGenericsHandler(typeDatabase, conformanceGraph: null,
+                currentModuleName: currentModuleName);
+            return TryPlanIndexer(subscriptDecl, typeDatabase, boundGenericsHandler, new MemberValidationPipeline(typeDatabase),
+                    currentModuleName, out _, out _, out var plans) == null
+                ? IndexSignatureKey(plans.Select(p => p.TypeName))
+                : null;
+        }
+
+        private static (string Get, string Set) NamedAccessorNames(string labelToken) => ($"Get{labelToken}", $"Set{labelToken}");
+
+        /// <summary>
+        /// The C# names the named-accessor arm must step around: the type's own name (a member cannot
+        /// share it, CS0542), its nested types' names, the members the generator synthesizes on it, the
+        /// members of an enum's cases the binding emits (<c>{Case}</c>), and each method's and property's
+        /// PascalCase name with the <c>Get</c> / <c>Set</c> forms it can take (a throwing property emits
+        /// as <c>GetX()</c>). Over-inclusive on purpose — a false hit only refuses the labeled
+        /// subscript, where a miss would be a duplicate member in the generated type.
+        /// </summary>
+        private static HashSet<string> CollectMemberNames(TypeDecl typeDecl, ITypeDatabase typeDatabase)
+        {
+            var names = new HashSet<string>(StringComparer.Ordinal)
+            {
+                NameProvider.ToPascalCase(typeDecl.Name),
+                NameProvider.GetEmittedNestedTypeLeafName(typeDecl, typeDatabase),
+            };
+            foreach (var nested in typeDecl.Types)
+            {
+                names.Add(NameProvider.ToPascalCase(nested.Name));
+                names.Add(NameProvider.GetEmittedNestedTypeLeafName(nested, typeDatabase));
+            }
+            NameProvider.AddSynthesizedMemberNames(typeDecl, typeDatabase, names);
+            if (typeDecl is EnumDecl enumDecl)
+            {
+                var caseNameMap = NameProvider.ComputeCaseNameMap(enumDecl.Cases);
+                // A case the binding refuses (its symbol is shared with a sibling) emits no member.
+                foreach (var caseDecl in enumDecl.Cases.Where(c => !enumDecl.HasAmbiguousCaseSymbol(c)))
+                    names.Add(NameProvider.GetCaseName(caseDecl, caseNameMap));
+            }
+            foreach (var name in typeDecl.Methods.Select(m => m.Name)
+                         .Concat(typeDecl.Properties.Select(p => p.Name)))
+            {
+                var pascal = NameProvider.ToPascalCase(name);
+                names.Add(pascal);
+                names.Add("Get" + pascal);
+                names.Add("Set" + pascal);
+            }
+            return names;
+        }
+
+        /// <summary>
+        /// Gives a subscript's private backing methods a name of their own: every subscript's
+        /// accessors are <c>subscript_Get</c> / <c>subscript_Set</c>, and two whose index types marshal
+        /// alike would otherwise declare the same private method twice. The <c>subscript_</c> prefix
+        /// and the <c>_Get</c> / <c>_Set</c> suffix the accessor recognizers read are kept.
+        /// </summary>
+        private static void RenameAccessors(SubscriptDecl subscriptDecl, string token)
+        {
+            if (token.Length == 0)
+                return;
+            foreach (var accessor in subscriptDecl.Accessors)
+            {
+                if (accessor.Method.Name == "subscript_Get")
+                    accessor.Method.Name = $"subscript_{token}_Get";
+                else if (accessor.Method.Name == "subscript_Set")
+                    accessor.Method.Name = $"subscript_{token}_Set";
+            }
+        }
+
+        /// <summary>
+        /// The C# index types as one identifier fragment: <c>nint,nint</c> gives <c>NintNint</c>,
+        /// <c>global::Foo.Bar?</c> gives <c>GlobalFooBar</c>.
+        /// </summary>
+        private static string IndexTypeToken(IEnumerable<string> indexTypeNames)
+        {
+            var token = new System.Text.StringBuilder();
+            foreach (var typeName in indexTypeNames)
+            {
+                var upper = true;
+                foreach (var ch in typeName)
+                {
+                    if (!char.IsAsciiLetterOrDigit(ch))
+                    {
+                        upper = true;
+                        continue;
+                    }
+                    token.Append(upper ? char.ToUpperInvariant(ch) : ch);
+                    upper = false;
+                }
+            }
+            return token.ToString();
+        }
+
+        /// <summary>
+        /// Emits a labeled subscript whose indexer signature a sibling holds as two named methods,
+        /// <c>Get{Labels}(index…)</c> and <c>Set{Labels}(index…, value)</c>. Each body is the one the
+        /// indexer accessor would carry; only its <c>get</c> / <c>set</c> keyword becomes the method
+        /// header, so the two arms cannot drift apart in how they marshal.
+        /// </summary>
+        private static void EmitNamedAccessors(
             CSharpWriter csWriter,
             SubscriptDecl subscriptDecl,
             ITypeDatabase typeDatabase,
             string returnTypeName,
             List<(string typeName, string paramName, ITypeProjection? projection)> paramInfos,
             string? currentModuleName,
-            string helperPrefix = "",
-            ModuleEmissionContext? emissionContext = null)
+            string helperPrefix,
+            ModuleEmissionContext? emissionContext,
+            string labelToken)
         {
+            var (getName, setName) = NamedAccessorNames(labelToken);
             var paramList = string.Join(", ", paramInfos.Select(p => $"{p.typeName} {p.paramName}"));
+            var indexTypes = string.Join(",", paramInfos.Select(p => p.typeName));
+            var declaringName = subscriptDecl.ParentDecl?.Name ?? "";
+            var swiftSignature = NameProvider.GetSubscriptSwiftSignature(subscriptDecl);
 
+            var getter = subscriptDecl.Accessors.OfType<GetAccessorDecl>().FirstOrDefault();
+            if (getter != null)
+            {
+                EmitMemberAttributes(csWriter, subscriptDecl, typeDatabase, emissionContext, recordDegradations: true);
+                RecordNamedAccessor(emissionContext, subscriptDecl, getter, getName, $"{getName}({indexTypes})", typeDatabase);
+                var start = csWriter.CurrentOffset;
+                EmitIndexerGetter(csWriter, getter, subscriptDecl, typeDatabase, paramInfos, currentModuleName, helperPrefix, emissionContext);
+                RewriteAccessorKeyword(csWriter, start, "get", $"public {returnTypeName} {getName}({paramList})");
+                csWriter.WriteLine();
+                ReportCollector.RecordOverloadRenamed(declaringName, swiftSignature, "this[]", getName,
+                    OverloadNameOutcome.LabelDerived.ToString());
+            }
+
+            var setter = subscriptDecl.Accessors.OfType<SetAccessorDecl>().FirstOrDefault();
+            if (setter != null)
+            {
+                EmitMemberAttributes(csWriter, subscriptDecl, typeDatabase, emissionContext, recordDegradations: getter == null);
+                RecordNamedAccessor(emissionContext, subscriptDecl, setter, setName,
+                    $"{setName}({indexTypes},{returnTypeName})", typeDatabase);
+                var start = csWriter.CurrentOffset;
+                EmitIndexerSetter(csWriter, setter, subscriptDecl, typeDatabase, paramInfos, currentModuleName, emissionContext);
+                var valueSeparator = paramList.Length > 0 ? ", " : "";
+                RewriteAccessorKeyword(csWriter, start, "set", $"public void {setName}({paramList}{valueSeparator}{returnTypeName} value)");
+                csWriter.WriteLine();
+                ReportCollector.RecordOverloadRenamed(declaringName, swiftSignature, "this[]", setName,
+                    OverloadNameOutcome.LabelDerived.ToString());
+            }
+        }
+
+        private static void RecordNamedAccessor(ModuleEmissionContext? emissionContext, SubscriptDecl subscriptDecl,
+            AccessorDecl accessor, string name, string projectedKey, ITypeDatabase typeDatabase)
+        {
+            if (emissionContext is null)
+                return;
+            var symbol = emissionContext.BuildAccessorEntrySymbol(new[] { accessor }) ?? subscriptDecl.MangledName;
+            emissionContext.RecordApiManifestEntry(
+                ModuleEmissionContext.BuildApiManifestKey(subscriptDecl.ParentDecl, name, projectedKey, typeDatabase),
+                symbol, subscriptDecl, typeDatabase);
+        }
+
+        /// <summary>
+        /// Replaces the first <paramref name="keyword"/> accessor keyword written since
+        /// <paramref name="start"/> (a line opening <c>get =&gt;</c>, <c>get {</c>, <c>set =&gt;</c> or
+        /// <c>set {</c>, past any attribute lines) with <paramref name="header"/>.
+        /// </summary>
+        private static void RewriteAccessorKeyword(CSharpWriter csWriter, int start, string keyword, string header)
+        {
+            var text = csWriter.WrittenText;
+            var lineStart = start;
+            while (lineStart < text.Length)
+            {
+                var lineEnd = text.IndexOf('\n', lineStart);
+                if (lineEnd < 0)
+                    lineEnd = text.Length;
+                var at = lineStart;
+                while (at < lineEnd && (text[at] == ' ' || text[at] == '\t'))
+                    at++;
+                var after = at + keyword.Length;
+                if (after < lineEnd && string.CompareOrdinal(text, at, keyword, 0, keyword.Length) == 0
+                    && text[after] is ' ' or '{')
+                {
+                    csWriter.ReplaceWritten(at, keyword.Length, header);
+                    return;
+                }
+                lineStart = lineEnd + 1;
+            }
+            throw new InvalidOperationException($"Subscript accessor body carries no '{keyword}' keyword to name.");
+        }
+
+        /// <summary>
+        /// Writes what precedes a subscript member's declaration: the main-actor remark and marker,
+        /// the unsupported-type flag and the availability attributes.
+        /// </summary>
+        private static void EmitMemberAttributes(
+            CSharpWriter csWriter,
+            SubscriptDecl subscriptDecl,
+            ITypeDatabase typeDatabase,
+            ModuleEmissionContext? emissionContext,
+            bool recordDegradations)
+        {
             // Surface Swift @MainActor isolation on the public indexer, mirroring EXACTLY the oracle
             // inputs the Swift @_cdecl subscript wrapper uses (SubscriptWrapperEmitter): the accessor's
             // own isolation flags plus the parent type's. This keeps the consumer-facing contract in
@@ -647,14 +895,33 @@ namespace BindingsGeneration
 
             // Record EVERY distinct degraded existential across the indexer (return + each index
             // parameter), not just the one the flag names, so SWIFTBIND023 fires per distinct type.
-            UnsupportedSwiftTypeSupport.RecordExistentialDegradations(
-                emissionContext, typeDatabase, closureHandler,
-                new[] { subscriptDecl.ReturnTypeSpec }.Concat(subscriptDecl.IndexParameters.Select(p => p.SwiftTypeSpec)));
+            if (recordDegradations)
+                UnsupportedSwiftTypeSupport.RecordExistentialDegradations(
+                    emissionContext, typeDatabase, closureHandler,
+                    new[] { subscriptDecl.ReturnTypeSpec }.Concat(subscriptDecl.IndexParameters.Select(p => p.SwiftTypeSpec)));
 
             if (needsMainActor)
                 TypeAnnotationHelper.EmitSwiftMainActorMemberAttribute(csWriter);
 
             AvailabilityAttributeEmitter.EmitAvailabilityAttributes(csWriter, subscriptDecl, subscriptDecl.ParentDecl, emitObsolete: true);
+        }
+
+        /// <summary>
+        /// Emits the C# indexer syntax with getter/setter bodies that call the accessor methods.
+        /// </summary>
+        private static void EmitIndexer(
+            CSharpWriter csWriter,
+            SubscriptDecl subscriptDecl,
+            ITypeDatabase typeDatabase,
+            string returnTypeName,
+            List<(string typeName, string paramName, ITypeProjection? projection)> paramInfos,
+            string? currentModuleName,
+            string helperPrefix = "",
+            ModuleEmissionContext? emissionContext = null)
+        {
+            var paramList = string.Join(", ", paramInfos.Select(p => $"{p.typeName} {p.paramName}"));
+
+            EmitMemberAttributes(csWriter, subscriptDecl, typeDatabase, emissionContext, recordDegradations: true);
             // Record the indexer against the same index types the declaration below is written from.
             emissionContext?.RecordSubscriptApiManifestEntry(
                 subscriptDecl, paramInfos.Select(p => p.typeName), typeDatabase);

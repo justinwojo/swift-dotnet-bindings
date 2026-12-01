@@ -18,6 +18,7 @@ row with its reason, the engines it affects and one disposition:
 | intended | A deliberate surface change (rename, reshaped API) with a replacement. |
 | regression | An unintended loss. Fixed in this release, or listed as a release blocker. |
 | behaviour change | The member keeps its signature but behaves differently at run time; the change and how to get the old behaviour are stated. |
+| additive-with-obsolete | Renamed, with the old spelling kept as an `[Obsolete]`, `[EditorBrowsable(Never)]` forwarder to the new name: code compiled against the old name still builds, with a warning. |
 
 Engines are named as in `SwiftTransitionGuard`: NativeAOT, CoreCLR with JIT, Mono (JIT and full
 AOT), CoreCLR interpreter arm64, CoreCLR interpreter x64. The previous release supported .NET 10
@@ -146,6 +147,125 @@ payload reader borrowed the reference of the value it was read from, so a failur
 `AnyError` now copies: the payload reader takes and owns its own retain, and the payload writer
 hands the destination a retain of its own, so a failure outlives the `SwiftResult` or collection
 it came from and nothing is released twice. Its public members are unchanged.
+
+### Names for members that shared one C# spelling
+
+Six naming fixes, compared against the generator at `3774fa196` on the whole BindingTests corpus:
+the public declarations of every generated file match outside the new fixtures, except for the
+two changes in the first table. The API-manifest gate reports no removed member and no
+retarget. Each fixture below is new, so its members are additions; `Collisions/` holds the Swift
+fixtures and the `RuntimeTestsApp` tests that call every member listed.
+
+| Member | Change | Engines affected | Disposition |
+|---|---|---|---|
+| `OptionsBuilderHost.Builders.DirectionsOptions()` | The form that leaves the block to Swift's default takes the declaration's name. It was `GetDirectionsOptions()`, a `Get` prefix decided from its own empty parameter list. | none | additive-with-obsolete (`GetDirectionsOptions()` forwards to it) |
+| `MotionFromTo<TValue>.CreateWithToByTimingIsAdditive(TValue, TValue, MotionTiming, bool)` | `init(to:by:timing:isAdditive:)` shared its C# constructor signature with `init(from:to:timing:isAdditive:)` (`TValue?` and `TValue` are one C# type) and was dropped. The first initializer keeps the constructor. | none | intended (addition) |
+
+`VariadicHolder(IEnumerable<int>)` keeps its constructor: its family's first member, `init(values:)`,
+is variadic and has no constructor form, so `init(list:)` keeps the constructor it had.
+
+**Enum cases sharing a base name** (`EnumCaseFamilies.swift`, `EnumCaseFamilyTests`). Swift allows
+`case rect(Int)`, `case rect(width: Int)` and `case rect(height: Int)` in one enum. Every member of
+such a family took the bare case name, numbered (`Rect3`), and the generated enum declared one
+`CaseTag` member several times, so the module did not compile. Each case is now named from its
+labels (`RectWidth`, `RectHeight`), and the one unlabeled member keeps the bare name (`Rect`), for
+the factory, the `CaseTag` member and the `TryGet` reader. The interface-facts host recorded one
+label list per base name, so the unlabeled case was given the last case's labels and its wrapper
+built `rect(height:)`; a base name several cases share is now left out of `enumCaseLabels`, and each
+case keeps the labels its ABI description prints (facts schema 17). In a non-frozen enum, two cases
+with the same base name and payload types share one mangled case symbol, because Swift does not
+mangle case labels; no client outside the library can build or recognise either, so the pair is
+refused (`AmbiguousEnumCaseSymbol`, two skip markers on `CaseFamilySetting.circle`) and a value of
+it reads as an unknown case. Cases whose payload types differ (`ToneLevel`, `ToneGain`) bind. When
+labels and types both repeat in other positions (`indexed(row: Int, Int)` beside
+`indexed(Int, row: Int)`), each position is named in order (`IndexedWithRowAndInt`,
+`IndexedWithIntAndRow`), and a labeled position by its label and type when the label spells a type
+(`indexed(int: Int, Int)` → `IndexedWithIntIntAndInt`), never by a number. The one exception is a
+sibling case literally named like one of those spellings, which keeps its own name while the
+family member it displaces takes the ordinary case-name collision suffix (pinned by a unit test). A payload the binding reads back through a Swift case
+pattern (a URL, a collection of them) has no `TryGet` reader on a case that shares its base name,
+because Swift has no pattern that names such a case (`CaseFamilyFrozenLink`, two records in the skip
+report); its factory and its `CaseTag` member bind.
+
+**Nested types named like generated members** (`GeneratedMemberTypeNames.swift`,
+`GeneratedMemberTypeNameTests`). A nested Swift type named `Payload`, `Dispose`, `Tag`, `CaseTag`,
+`Buffer` or `PayloadBuffer` collided with the member of that name the binding generates on its
+container. The nested type now takes a kind suffix: `PayloadInfo`, `DisposeInfo`, `CaseTagInfo`,
+`BufferInfo`, `PayloadBufferInfo`, and `TagKind` for an enum. Only names that collide move: a
+non-frozen struct has no `Buffer` member, so its nested `Buffer` keeps its name.
+
+**Subscripts that differ only by labels** (`LabeledSubscriptCollisions.swift`,
+`LabeledSubscriptCollisionTests`). A C# indexer carries no labels, so `subscript(key:)` beside
+`subscript(attributes key:)` projected to one `this[string]` and the later one was dropped. The
+unlabeled subscript keeps the indexer, and a labeled sibling is reached through `Get{Labels}` and
+`Set{Labels}` methods (`GetAttributes`, `SetAttributes`, `GetRowColumn`, `GetScaled`). A type with
+only labeled subscripts keeps its first one as the indexer, as before. One behaviour change: when
+a labeled subscript is declared before the unlabeled one (`LabeledFirstSubscripts`), the indexer
+used to read the labeled subscript and now reads the unlabeled one, which is what Swift's
+`value[i]` calls; the labeled subscript moves to `GetScaled`. No corpus member was in that position
+before this fixture. A protocol subscript requirement with labels is an interface indexer, so a type
+whose witness for it binds as named accessors (because an unlabeled sibling holds the indexer) no
+longer implements that interface; the indexer would have run the sibling's body. A sibling over an
+index type that projects differently has an indexer of its own and does not count. A named accessor
+that would take the type's own name, the member name of an enum case the binding emits, or a name a
+member already has, refuses the labeled subscript.
+
+**Reduced-arity overloads named from their declaration** (`ReducedArityNames.swift`,
+`ReducedArityNameTests`). An overload that leaves a non-constant default to Swift decided its `Get`
+prefix from its own shorter parameter list, so `serializingData(flag:count:)` emitted
+`SerializingData(bool, nint)` beside `GetSerializingData()`. Every form of a declaration now takes
+the declaration's name, and the old spelling stays as an obsolete forwarder unless another member
+owns it. Where one did, the old spelling belonged to the overload: `report(detail:)` emitted
+`GetReport()` and the sibling `getReport()` was dropped as a collision. `GetReport()` now calls
+`getReport()` and the overload is `Report()`; no corpus member was in that position before this
+fixture. An `@_spi` sibling is never emitted, so it does not take the old spelling.
+
+**Initializers that differ only by labels on structs projected as classes**
+(`NonFailableInitLabelCollision.swift`, `NonFailableInitLabelCollisionTests`). A non-frozen struct
+and a frozen struct C# keeps in a managed buffer had no static-factory terminal, so the second of
+two label-only initializers was dropped. The first keeps the constructor earlier releases emitted
+for it, and each later sibling becomes a `CreateWith{Labels}` factory (`CreateWithSessionSecret`,
+`CreateWithCode`). The constructor stays with the initializer that held it, by the same survivor
+rule that chose it before: the first declared one the library does not deprecate, unless that one
+shares its labels with an initializer outside the family, in which case the first declared; when
+that one is variadic, which has no constructor form, the next in the same order. A positional
+sibling declared later does not take it, and neither does an `@_spi` or non-public initializer,
+which the binding never emits and which takes no factory name either. Classes and frozen blittable structs keep their all-factory
+families. A constructor or factory of a struct the binding holds in a heap buffer now allocates
+that buffer after converting its arguments and after refusing a simple-enum case the running OS
+does not have, so an argument that fails either way leaves nothing behind, and a throwing initializer releases the buffer before the exception: it was allocated
+before the call and holds no value, so a non-frozen struct's handle no longer destroys
+uninitialized memory when it is finalized, and a frozen struct's raw buffer no longer leaks. Every
+such constructor in the binding changes the same way; none changes its signature.
+
+**Overloads that differ only by closure type** (`ClosureOverloadCollisions.swift`,
+`ClosureOverloadCollisionTests`). The dedupe key gave every closure parameter the same type, so
+`present(from:completion: (Bool) -> Void)` and `present(from:completion: (Int) -> Void)` collided
+and the second was dropped as a duplicate. Closure positions are now keyed by their delegate type,
+and both bind as `Present(nint, Action<bool>)` and `Present(nint, Action<nint>)`.
+
+| Member | Change | Engines affected | Disposition |
+|---|---|---|---|
+| `CaseFamilyFrozenRect.Rect`, `RectWidth`, `RectHeight` (factories, `CaseTag` members, `TryGet` readers) | new fixture | none | intended (addition) |
+| `CaseFamilySetting.ToneLevel`, `ToneGain` (same three kinds); `circle(radius:)`, `circle(diameter:)` refused | new fixture | none | intended (addition; two skip markers) |
+| `CaseFamilyFrozenRect.Summary`, `CaseFamilySetting.Summary`, `TestLibFunctions.MakeCaseFamilyCircle(double)` | new fixture: what the tests read cases back through | none | intended (addition) |
+| `CaseFamilyFrozenLink.Link(NSUrl)`, `LinkPrimary(NSUrl)`, `CaseTag`, `Tag`, `Summary`; `TryGetLink`, `TryGetLinkPrimary` refused | new fixture | none | intended (addition; two skip-report records) |
+| `GeneratedNameMessage.PayloadInfo`, `TagKind`, `CaseTagInfo`, `DisposeInfo`, `GetPayloadSize()`, `TagMethod(bool)`, `DescribeTag(TagKind)` | new fixture | none | intended (addition) |
+| `GeneratedNameHolder.PayloadInfo`, `DisposeInfo`, `Doubled(PayloadInfo)`; `GeneratedNameEnvelope.PayloadInfo`, `Buffer`, `GetBuffer()`; `GeneratedNameRecord.BufferInfo`, `PayloadBufferInfo`, `MakeBuffer()` | new fixture | none | intended (addition) |
+| The constructors and stored-value accessors of those nested types and of `GeneratedNameEnvelope` and `GeneratedNameRecord` (`Name`, `Count`, `Size`, `Raw`, `Value`, `Bytes`, `Items`) | new fixture | none | intended (addition) |
+| `LabeledSubscriptStore.GetAttributes(string)`, `SetAttributes(string, nint)`, `GetRowColumn(nint, nint)`; `LabeledFirstSubscripts.GetScaled(nint)` | new fixture | none | intended (addition) |
+| `ReducedArityNaming.SerializingData()`, `Report()`; `Functions.ReducedArityTotal()` | new fixture | none | intended (addition) |
+| `ReducedArityNaming` constructor, `SerializingData(bool, nint)`, `SerializingData(bool)`, `Report(nint)`, `GetReport()`; `Functions.ReducedArityTotal(nint)`, `ReducedArityDefaultSeed` | new fixture | none | intended (addition) |
+| `ReducedArityNaming.GetSerializingData()`; `Functions.GetReducedArityTotal()` | new fixture: the old spelling of each | none | additive-with-obsolete |
+| `LabelOnlyClientConfig.CreateWithSessionSecret(string)`, `CreateWithToken(string)`; `LabelOnlyFrozenToken.CreateWithCode(string)`, `CreateWithToken(string)` | new fixture | none | intended (addition) |
+| The `LabelOnlyClientConfig(string)` and `LabelOnlyFrozenToken(string)` constructors, their `DispatchMarker` and `TrackedTag`; `LabelOnlyInitTracked` (constructor, `Tag`, `LiveCount`); `LabelOnlyInitError` | new fixture | none | intended (addition) |
+| `ClosureOverloadPresenter.Present(nint, Action<bool>)`, `Present(nint, Action<nint>)`, its constructor | new fixture | none | intended (addition) |
+| `LabeledSubscriptStore` and `LabeledFirstSubscripts` constructors and indexers | new fixture | none | intended (addition) |
+
+The skip-surface baseline gains three markers, all from these fixtures: the two refused
+`CaseFamilySetting.circle` cases and `LabelOnlyFrozenToken.tracked`, an `@usableFromInline` stored
+property a frozen struct needs and the binding does not expose. The refused `CaseFamilyFrozenLink`
+readers are recorded in the skip report only, like every refused enum payload reader.
 
 ## SwiftBindings.Runtime
 

@@ -25,7 +25,11 @@ public record struct GenericParameterCSName(string TypeParameter);
 /// <param name="PropertyNames">Sibling property names in PascalCase (drives the Foo→FooMethod/WithFoo rename).</param>
 /// <param name="IsSelfReturning">Whether the method returns Self (builder/fluent pattern).</param>
 /// <param name="ParentTypeName">The enclosing type name (drives the CS0542 parent-name collision rename).</param>
-/// <param name="ParameterCount">The public-signature parameter count (drives the "Get" prefix gate).</param>
+/// <param name="ParameterCount">The parameter count of the Swift declaration the member stands for
+/// (drives the "Get" prefix gate). A reduced-arity overload counts its full declaration's
+/// parameters, not its own (see <see cref="MethodDecl.NamingDeclaration"/>), so the all-defaults
+/// form of <c>serializingData(flag: Bool = true)</c> stays <c>SerializingData()</c> beside
+/// <c>SerializingData(bool)</c> rather than reading as a getter <c>GetSerializingData()</c>.</param>
 /// <param name="IsMutating">Whether the method is <c>mutating</c> — a mutating method advances/changes
 /// state and is therefore not a getter, so it is excluded from the noun→"Get" prefix (e.g. an
 /// <c>AsyncIteratorProtocol.next()</c> stays <c>NextAsync</c>, not <c>GetNextAsync</c>).</param>
@@ -60,9 +64,17 @@ public readonly record struct PublicMethodNameContext(
         PropertyNames: siblingPropertyNames,
         IsSelfReturning: MethodEnvironment.IsSelfReturningMethod(decl),
         ParentTypeName: NameProvider.GetEnclosingTypeCollisionName(decl.ParentDecl as TypeDecl),
-        ParameterCount: decl.CSSignature.Skip(1).Count(a => !DefaultParameterOverloadEmitter.IsDebugParameter(a) && !a.SwiftTypeSpec.IsEmptyTuple),
+        ParameterCount: CountNamingParameters(decl.NamingDeclaration),
         IsMutating: decl.IsMutating,
         ParentGenericParameterNames: GetParentGenericParameterNames(decl.ParentDecl as TypeDecl));
+
+    /// <summary>
+    /// The parameters of <paramref name="decl"/>'s own list that a C# signature declares: debug
+    /// parameters (<c>#file</c>, <c>#line</c>) are always left to Swift and a Void parameter carries
+    /// no value.
+    /// </summary>
+    internal static int CountNamingParameters(MethodDecl decl) =>
+        decl.CSSignature.Skip(1).Count(a => !DefaultParameterOverloadEmitter.IsDebugParameter(a) && !a.SwiftTypeSpec.IsEmptyTuple);
 
     // The declaring type's own generic parameter C# names, projected exactly as the class
     // declaration emits them (GetCSharpGenericParameterName over GetTypeDeclOwnGenericParams) so
@@ -396,7 +408,7 @@ public static class NameProvider
             foreach (var enumCase in enumDecl.Cases)
             {
                 if (!enumCase.IsUnavailable && (!enumCase.IsSpiProtected || EmitsSpiCaseAsMember(enumDecl, enumCase, simpleEnum)))
-                    names.Add(GetCaseName(enumCase.Name, caseNameMap));
+                    names.Add(GetCaseName(enumCase, caseNameMap));
             }
         }
         return names;
@@ -1312,6 +1324,26 @@ public static class NameProvider
     /// sibling call-label builder (<c>CdeclParamMapper.BuildSwiftCallArgLabel</c>) guards the same
     /// value — dropping it here would emit <c>obj[_: x]</c>, which does not parse.
     /// </remarks>
+    /// <summary>
+    /// The PascalCase join of a subscript's external argument labels (<c>subscript(attributes key:)</c>
+    /// gives <c>Attributes</c>, <c>subscript(row r:, column c:)</c> gives <c>RowColumn</c>), or empty
+    /// when every index position is unlabeled. A C# indexer cannot carry labels, so two subscripts
+    /// that differ only by them project to one indexer signature; the labeled one is reached through
+    /// accessors named from these labels instead (<c>GetAttributes</c> / <c>SetAttributes</c>).
+    /// </summary>
+    public static string GetSubscriptLabelToken(SubscriptDecl subscriptDecl)
+        => string.Concat(subscriptDecl.IndexParameters
+            .Where(p => !HasNoExternalSubscriptLabel(p))
+            .Select(p => ToPascalCase(p.GetSwiftName())));
+
+    /// <summary>
+    /// A subscript's Swift spelling with its argument labels: <c>subscript(attributes:)</c>,
+    /// <c>subscript(_:)</c> for an unlabeled position.
+    /// </summary>
+    public static string GetSubscriptSwiftSignature(SubscriptDecl subscriptDecl)
+        => "subscript(" + string.Concat(subscriptDecl.IndexParameters
+            .Select(p => (HasNoExternalSubscriptLabel(p) ? "_" : p.GetSwiftName()) + ":")) + ")";
+
     private static bool HasNoExternalSubscriptLabel(ArgumentDecl param)
         => param.IsUnlabeledSubscriptIndex
             || string.IsNullOrEmpty(param.Name)
@@ -1646,18 +1678,28 @@ public static class NameProvider
     /// newer SDK inserts ahead of it cannot move it, nor, through the type-rename exclusions, a
     /// sibling type named after it. A case unavailable on the binding's platform emits no member and
     /// takes its name last for the same reason.</para>
+    /// <para>The map is keyed by the case itself, not its Swift base name: Swift lets cases share a
+    /// base name when their argument labels differ (<c>case circle(radius: Double)</c> beside
+    /// <c>case circle(diameter: Double)</c>), and a name-keyed map gave both the same C# name. In
+    /// such a family the case without labels (a payload-free case, or else the single case whose
+    /// payload is unlabeled) keeps the base name, and every other case is named by its labels
+    /// (<c>CircleRadius</c>, <c>CircleDiameter</c>), or by its payload types when its labels do not
+    /// separate it (<c>CircleWithInt</c>), the same rungs the method overload ladder walks. Each
+    /// name is a function of the case's own declaration, so a case added upstream cannot rename
+    /// another.</para>
     /// Returns null if no collisions exist (caller can use ToPascalCase directly).
     /// </summary>
-    public static Dictionary<string, string>? ComputeCaseNameMap(IReadOnlyList<EnumCaseDecl> declaredCases)
+    public static EnumCaseNameMap? ComputeCaseNameMap(IReadOnlyList<EnumCaseDecl> declaredCases)
     {
-        var cases = declaredCases.Where(c => c.IsNameable).Concat(declaredCases.Where(c => !c.IsNameable));
+        var cases = declaredCases.Where(c => c.IsNameable).Concat(declaredCases.Where(c => !c.IsNameable)).ToList();
+        var natural = BaseNameFamilyNames(cases);
         // First pass: detect if any collisions exist (fast path — most enums have none)
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         bool hasCollision = false;
         foreach (var caseDecl in cases)
         {
-            var pascalName = ToPascalCase(caseDecl.Name);
-            if (!seen.Add(pascalName))
+            var pascalName = natural.TryGetValue(caseDecl, out var familyName) ? familyName : ToPascalCase(caseDecl.Name);
+            if (!seen.Add(pascalName) || familyName != null)
             {
                 hasCollision = true;
                 break;
@@ -1667,32 +1709,160 @@ public static class NameProvider
         if (!hasCollision)
             return null;
 
-        // Second pass: build collision-free mapping
+        // Second pass: build collision-free mapping. Every case that keeps its plain PascalCase name
+        // claims it first, so a label-derived name never displaces a case literally named that way
+        // (`case circleRadius` beside `case circle(radius:)`).
         var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var map = new Dictionary<string, string>();
-        foreach (var caseDecl in cases)
+        var map = new EnumCaseNameMap();
+        foreach (var pass in new[] { false, true })
         {
-            var pascalName = ToPascalCase(caseDecl.Name);
-            if (usedNames.Add(pascalName))
+            foreach (var caseDecl in cases)
             {
-                map[caseDecl.Name] = pascalName;
-            }
-            else
-            {
+                bool familyNamed = natural.TryGetValue(caseDecl, out var familyName);
+                if (familyNamed != pass)
+                    continue;
+                var pascalName = familyName ?? ToPascalCase(caseDecl.Name);
                 // Collision: append numeric suffix
-                var candidate = NameCollisionPolicy.ResolveCaseOnlyMemberName(pascalName, usedNames.Contains);
+                var candidate = usedNames.Contains(pascalName)
+                    ? NameCollisionPolicy.ResolveCaseOnlyMemberName(pascalName, usedNames.Contains)
+                    : pascalName;
                 usedNames.Add(candidate);
-                map[caseDecl.Name] = candidate;
+                map.Add(caseDecl, candidate);
             }
         }
         return map;
     }
 
     /// <summary>
+    /// The label- or type-derived names of the cases that share a Swift base name with a sibling.
+    /// Cases with a base name of their own, and the one case of a family that keeps the bare name,
+    /// are absent.
+    /// </summary>
+    private static Dictionary<EnumCaseDecl, string> BaseNameFamilyNames(IReadOnlyList<EnumCaseDecl> cases)
+        => BaseNameFamilies(cases).ToDictionary(f => f.Case, f => f.Name, (IEqualityComparer<EnumCaseDecl>)ReferenceEqualityComparer.Instance);
+
+    private static List<(EnumCaseDecl Case, string Name, OverloadNameOutcome Outcome)> BaseNameFamilies(IReadOnlyList<EnumCaseDecl> cases)
+    {
+        var names = new List<(EnumCaseDecl Case, string Name, OverloadNameOutcome Outcome)>();
+        // A derived name must not land on a case that is literally called that (`case circleRadius`).
+        var plainNames = new HashSet<string>(cases.Select(c => ToPascalCase(c.Name)), StringComparer.OrdinalIgnoreCase);
+        foreach (var family in cases.GroupBy(c => c.Name, StringComparer.Ordinal))
+        {
+            var members = family.ToList();
+            if (members.Count < 2)
+                continue;
+            // The bare name belongs to the member with nothing else to be called by: a payload-free
+            // case, or failing one, the single case whose payload carries no label.
+            var owner = members.FirstOrDefault(c => !c.HasAssociatedValues);
+            if (owner == null)
+            {
+                var unlabeled = members.Where(c => CaseLabelSuffix(c).Length == 0).ToList();
+                owner = unlabeled.Count == 1 ? unlabeled[0] : null;
+            }
+            var discriminands = members.Where(c => !ReferenceEquals(c, owner)).ToList();
+            var labelNames = discriminands.Select(c => ToPascalCase(c.Name) + CaseLabelSuffix(c)).ToList();
+            bool labelsSeparate = Separate(labelNames);
+            var chosen = labelsSeparate
+                ? labelNames
+                : discriminands.Select((c, i) => labelNames[i] + CasePayloadTypeSuffix(c)).ToList();
+            // The same labels and types in other positions (`indexed(row: Int, Int)` beside
+            // `indexed(Int, row: Int)`): each position is named in order, by its label or else its type,
+            // and when a label spells a type (`indexed(int: Int, Int)` beside `indexed(Int, int: Int)`),
+            // by its label and its type.
+            if (!labelsSeparate && !Separate(chosen))
+            {
+                var positional = discriminands.Select((c, i) => CasePositionalName(c, withLabeledTypes: false) ?? chosen[i]).ToList();
+                chosen = Separate(positional)
+                    ? positional
+                    : discriminands.Select((c, i) => CasePositionalName(c, withLabeledTypes: true) ?? chosen[i]).ToList();
+            }
+            for (int i = 0; i < discriminands.Count; i++)
+                names.Add((discriminands[i], chosen[i], labelsSeparate ? OverloadNameOutcome.LabelDerived : OverloadNameOutcome.TypeDerived));
+        }
+        return names;
+
+        bool Separate(List<string> candidates)
+            => candidates.Distinct(StringComparer.OrdinalIgnoreCase).Count() == candidates.Count
+               && candidates.All(n => !plainNames.Contains(n));
+    }
+
+    /// <summary>
+    /// <c>{Case}With{Position}[And{Position}]</c>, each position named by its label or, unlabeled, its
+    /// Swift type (<c>indexed(Int, row: Int)</c> → <c>IndexedWithIntAndRow</c>), and a labeled position
+    /// by its label and its type when <paramref name="withLabeledTypes"/> is set
+    /// (<c>indexed(Int, int: Int)</c> → <c>IndexedWithIntAndIntInt</c>); null for a payload that is
+    /// one value, which has a single position.
+    /// </summary>
+    private static string? CasePositionalName(EnumCaseDecl caseDecl, bool withLabeledTypes)
+    {
+        if (!string.IsNullOrEmpty(caseDecl.OuterTupleLabel) || caseDecl.IsSingleTuplePayload || caseDecl.AssociatedValues.Count < 2)
+            return null;
+        var sb = new System.Text.StringBuilder(ToPascalCase(caseDecl.Name));
+        for (int i = 0; i < caseDecl.AssociatedValues.Count; i++)
+        {
+            var value = caseDecl.AssociatedValues[i];
+            sb.Append(i == 0 ? "With" : "And").Append(string.IsNullOrEmpty(value.TypeLabel) || value.TypeLabel == "_"
+                ? OverloadNameDisambiguator.BuildSwiftTypeToken(value)
+                : withLabeledTypes
+                    ? ToPascalCase(value.TypeLabel) + OverloadNameDisambiguator.BuildSwiftTypeToken(value)
+                    : ToPascalCase(value.TypeLabel));
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Publishes the label- and type-derived names of an enum's same-base-name case families to the
+    /// overload-rename ledger the ship gate reads. Called once per emitted enum, not from
+    /// <see cref="ComputeCaseNameMap"/>, which every name consumer calls again.
+    /// </summary>
+    public static void RecordCaseFamilyRenames(EnumDecl enumDecl, EnumCaseNameMap? caseNameMap)
+    {
+        if (caseNameMap is null)
+            return;
+        var cases = enumDecl.Cases.Where(c => !c.IsSpiProtected).Concat(enumDecl.Cases.Where(c => c.IsSpiProtected)).ToList();
+        foreach (var (caseDecl, _, outcome) in BaseNameFamilies(cases))
+        {
+            ReportCollector.RecordOverloadRenamed(
+                enumDecl.Name, caseDecl.FullSwiftName, ToPascalCase(caseDecl.Name), GetCaseName(caseDecl, caseNameMap), outcome.ToString());
+        }
+    }
+
+    /// <summary>The capitalized argument labels of a case's payload (<c>circle(radius:)</c> → <c>Radius</c>).</summary>
+    private static string CaseLabelSuffix(EnumCaseDecl caseDecl)
+    {
+        var sb = new System.Text.StringBuilder();
+        if (!string.IsNullOrEmpty(caseDecl.OuterTupleLabel))
+            AppendLabel(sb, caseDecl.OuterTupleLabel);
+        else
+        {
+            foreach (var value in caseDecl.AssociatedValues)
+                AppendLabel(sb, value.TypeLabel);
+        }
+        return sb.ToString();
+
+        static void AppendLabel(System.Text.StringBuilder sb, string? label)
+        {
+            if (string.IsNullOrEmpty(label) || label == "_")
+                return;
+            sb.Append(ToPascalCase(label));
+        }
+    }
+
+    /// <summary><c>With{Type}[And{Type}]</c> from a case's Swift payload types.</summary>
+    private static string CasePayloadTypeSuffix(EnumCaseDecl caseDecl)
+    {
+        // A single tuple payload (`pair((Int, Int))`) is one value, not the two of `pair(Int, Int)`.
+        var sb = new System.Text.StringBuilder(caseDecl.IsSingleTuplePayload ? "WithTuple" : "");
+        for (int i = 0; i < caseDecl.AssociatedValues.Count; i++)
+            sb.Append(caseDecl.IsSingleTuplePayload ? "" : i == 0 ? "With" : "And").Append(OverloadNameDisambiguator.BuildSwiftTypeToken(caseDecl.AssociatedValues[i]));
+        return sb.ToString();
+    }
+
+    /// <summary>
     /// Gets the PascalCase name for an enum case, using the collision map if available.
     /// </summary>
-    public static string GetCaseName(string swiftCaseName, Dictionary<string, string>? caseNameMap)
-        => caseNameMap?.TryGetValue(swiftCaseName, out var mapped) == true ? mapped : ToPascalCase(swiftCaseName);
+    public static string GetCaseName(EnumCaseDecl caseDecl, EnumCaseNameMap? caseNameMap)
+        => caseNameMap?.TryGetValue(caseDecl, out var mapped) == true ? mapped : ToPascalCase(caseDecl.Name);
 
     /// <summary>
     /// Computes property/member renames needed to avoid property/nested-type name collisions.
@@ -1828,7 +1998,7 @@ public static class NameProvider
             var simpleEnum = IsSimpleEnumRecord(enumDecl, typeDatabase);
             var caseNames = enumDecl.Cases
                 .Where(c => !c.IsUnavailable && (!c.IsSpiProtected || EmitsSpiCaseAsMember(enumDecl, c, simpleEnum)))
-                .Select(c => GetCaseName(c.Name, caseNameMap));
+                .Select(c => GetCaseName(c, caseNameMap));
             memberNames = memberNames.Concat(caseNames);
         }
 
@@ -1984,6 +2154,7 @@ public static class NameProvider
     /// </summary>
     public static void PrecomputeNestedTypeRenames(ModuleDecl moduleDecl, ITypeDatabase typeDatabase)
     {
+        ApplySynthesizedMemberTypeRenames(null, moduleDecl.Types, typeDatabase);
         foreach (var typeDecl in moduleDecl.Types)
             PrecomputeNestedTypeRenamesRecursive(typeDecl, typeDatabase);
         foreach (var protocolDecl in moduleDecl.Protocols)
@@ -1995,6 +2166,8 @@ public static class NameProvider
         // Apply renames for this type's nested type collisions
         ApplyNestedTypeRenames(typeDecl, typeDatabase);
         ApplyEnclosingTypeNestedRenames(typeDecl, typeDatabase);
+        if (typeDecl is not ProtocolDecl)
+            ApplySynthesizedMemberTypeRenames(typeDecl, typeDecl.Types, typeDatabase);
 
         // Recurse into nested types
         foreach (var nestedType in typeDecl.Types)
@@ -2125,6 +2298,83 @@ public static class NameProvider
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// Renames a type whose emitted C# leaf is the name of a member the generator synthesizes
+    /// (<see cref="SynthesizedMemberNames"/>), on its container or on itself: a <c>struct Payload</c>
+    /// nested in a payload enum lands on the enum's <c>Payload</c> handle (CS0102), an
+    /// <c>enum Tag</c> there on its case discriminator, a <c>struct Buffer</c> in a buffer-backed
+    /// struct on its <c>Buffer</c> view, and any class-projected <c>Payload</c> or <c>Dispose</c>
+    /// on its own handle or <c>Dispose()</c> (CS0542). The synthesized members never yield, so the
+    /// type takes the kind-aware suffix (<c>PayloadInfo</c>, <c>TagKind</c>), as a nested type
+    /// named like a property of its type does.
+    /// <para>The new leaf depends only on the type's own leaf and kind, the projection shapes of it
+    /// and its container, and the leaves of its siblings and its own members: a member an SDK adds
+    /// to the container cannot move it. A protocol and an <c>@_spi</c> type are left alone, and a
+    /// type the projection lifts out of its container (registered under another leaf) does not
+    /// collide.</para>
+    /// </summary>
+    private static void ApplySynthesizedMemberTypeRenames(TypeDecl? container, IReadOnlyList<TypeDecl> types, ITypeDatabase typeDatabase)
+    {
+        if (types.Count == 0)
+            return;
+        var containerNames = container is null ? null : SynthesizedMemberNames(container, typeDatabase);
+        string? containerLeaf = container is not null && typeDatabase.TryGetTypeRecord(container.SwiftTypeName, out var containerRecord)
+            ? LeafOfTypeName(containerRecord.CSharpTypeName.Name)
+            : null;
+        foreach (var type in types)
+        {
+            if (type.IsSpiProtected || type is ProtocolDecl
+                || !typeDatabase.TryGetTypeRecord(type.SwiftTypeName, out var record))
+                continue;
+            var oldCSharpName = record.CSharpTypeName.Name;
+            var lastDot = oldCSharpName.LastIndexOf('.');
+            var leaf = LeafOfTypeName(oldCSharpName);
+            // Only a type C# declares directly inside this container can meet its members.
+            var containerCollision = containerNames is not null && containerNames.Contains(leaf)
+                && lastDot >= 0 && LeafOfTypeName(oldCSharpName.Substring(0, lastDot)) == containerLeaf;
+            var ownNames = SynthesizedMemberNames(type, typeDatabase);
+            // An enum named Tag keeps its name: its discriminator dodges to TagValue instead, as it
+            // has always shipped (EnumHandler.GetTagPropertyName).
+            var selfCollision = ownNames is not null && ownNames.Contains(leaf)
+                && !(type is EnumDecl && leaf == CaseDiscriminatorName);
+            if (!containerCollision && !selfCollision)
+                continue;
+
+            var taken = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var sibling in types)
+            {
+                if (!ReferenceEquals(sibling, type) && !sibling.IsSpiProtected)
+                {
+                    taken.Add(GetNaturalTypeLeafName(sibling));
+                    if (typeDatabase.TryGetTypeRecord(sibling.SwiftTypeName, out var siblingRecord))
+                        taken.Add(LeafOfTypeName(siblingRecord.CSharpTypeName.Name));
+                }
+            }
+            taken.UnionWith(GetTypeRenameExclusions(type, typeDatabase));
+            if (containerNames is not null)
+                taken.UnionWith(containerNames);
+            if (ownNames is not null)
+                taken.UnionWith(ownNames);
+            if (containerLeaf is not null)
+                taken.Add(containerLeaf);
+            var newLeaf = NameCollisionPolicy.ResolveTypeSideName(leaf, NameCollisionPolicy.TypeSuffixFor(type), taken.Contains);
+
+            var @namespace = record.CSharpTypeName.Namespace;
+            var newCSharpName = oldCSharpName.Substring(0, lastDot + 1) + newLeaf;
+            typeDatabase.ApplyEmissionResult(type.SwiftTypeName, new TypeEmissionResult
+            {
+                CSharpTypeName = CSharpTypeName.FromNamespaceAndName(@namespace, newCSharpName),
+            });
+            CascadeTypeRename(type, oldCSharpName, newCSharpName, @namespace, typeDatabase);
+        }
+    }
+
+    private static string LeafOfTypeName(string name)
+    {
+        var dot = name.LastIndexOf('.');
+        return dot >= 0 ? name.Substring(dot + 1) : name;
     }
 
     /// <summary>
@@ -2949,4 +3199,25 @@ public sealed class SyntheticLocalNames
         => new SyntheticLocalNames(new SyntheticNameScope(
             NameProvider.GetEmittedParameterNames(method)
                 .Concat(NameProvider.GetParameterDerivedLocalNames(method))));
+}
+
+/// <summary>
+/// The C# names <see cref="NameProvider.ComputeCaseNameMap"/> gives an enum's cases, keyed by the
+/// case declaration itself: two cases may share a Swift base name, so the name cannot be the key.
+/// </summary>
+public sealed class EnumCaseNameMap
+{
+    private readonly Dictionary<EnumCaseDecl, string> _names = new(ReferenceEqualityComparer.Instance);
+
+    internal void Add(EnumCaseDecl caseDecl, string name) => _names[caseDecl] = name;
+
+    /// <summary>The C# name of <paramref name="caseDecl"/>.</summary>
+    public string this[EnumCaseDecl caseDecl] => _names[caseDecl];
+
+    /// <summary>Whether the map names <paramref name="caseDecl"/>, and its C# name if so.</summary>
+    public bool TryGetValue(EnumCaseDecl caseDecl, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? name)
+        => _names.TryGetValue(caseDecl, out name);
+
+    /// <summary>Every case's C# name.</summary>
+    public IEnumerable<string> Values => _names.Values;
 }

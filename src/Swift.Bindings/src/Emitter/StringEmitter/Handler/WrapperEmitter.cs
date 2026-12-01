@@ -583,7 +583,6 @@ namespace BindingsGeneration
             }
 
             EmitSwiftSelf(csWriter);
-            EmitIndirectResultConstructor(csWriter);
 
             // For generic constructors, marshal generic arguments and get witness tables
             if (isGeneric)
@@ -603,6 +602,11 @@ namespace BindingsGeneration
                 EmitProtocolWitnessTables(csWriter);
             }
 
+            // The result storage is allocated after every argument conversion, next to the call: a
+            // conversion that throws (a null string, an unconvertible existential) would otherwise leave
+            // storage that holds no value, which a handle's finalizer destroys or a raw buffer leaks.
+            EmitIndirectResultArgumentPreflight(csWriter);
+            EmitIndirectResultConstructor(csWriter);
             EmitArrayOwnershipRetain(csWriter);
             EmitStringInoutWritebackScopeStart(csWriter);
             EmitRawBufferFixedStart(csWriter);
@@ -611,7 +615,7 @@ namespace BindingsGeneration
             EmitInConventionOptionalCleanup(csWriter);
             EmitObjCExistentialConformerKeepAlive(csWriter);
             EmitGenericInoutWriteback(csWriter);
-            EmitSwiftError(csWriter);
+            EmitSwiftError(csWriter, releaseUninitializedResult: true);
             EmitReturnConstructor(csWriter);
             EmitRawBufferFixedEnd(csWriter);
             EmitDisposeScopeRegistration(csWriter);
@@ -1517,8 +1521,25 @@ namespace BindingsGeneration
         private void EmitIndirectResultConstructor(CSharpWriter csWriter)
         {
             if (_syncPlan.IndirectResultConstructor == null) return;
+            if (TryEmitInitFactoryIndirectResult(csWriter)) return;
             csWriter.WriteLines(_syncPlan.IndirectResultConstructor.AllocationCode);
             csWriter.WriteLine();
+        }
+
+        /// <summary>
+        /// Refuses a floored case of a simple-enum argument before a constructor allocates its result
+        /// storage. The call's own guard runs inside its argument list, after the allocation, and would
+        /// leave that storage holding no value; this one runs first, and the call's then passes.
+        /// </summary>
+        private void EmitIndirectResultArgumentPreflight(CSharpWriter csWriter)
+        {
+            if (_syncPlan.IndirectResultConstructor == null)
+                return;
+            foreach (var parameter in _pInvokeSignature.Parameters)
+            {
+                if (parameter.Type is MarshalledType.SimpleEnum { CaseFloorGuard: { } guard })
+                    csWriter.WriteLine($"{SimpleEnumCaseFloors.RequireAvailable(guard, parameter.Name)};");
+            }
         }
 
         /// <summary>
@@ -1601,11 +1622,46 @@ namespace BindingsGeneration
         /// Emits the SwiftError handling.
         /// </summary>
         /// <param name="csWriter">The IndentedTextWriter instance.</param>
-        private void EmitSwiftError(CSharpWriter csWriter)
+        /// <param name="releaseUninitializedResult">Set by the constructor and init-factory body, whose
+        /// result buffer is allocated before the call (<see cref="EmitUninitializedResultRelease"/>).</param>
+        private void EmitSwiftError(CSharpWriter csWriter, bool releaseUninitializedResult = false)
         {
             if (_syncPlan.SwiftError == null) return;
+            if (releaseUninitializedResult)
+                EmitUninitializedResultRelease(csWriter, _syncPlan.SwiftError.SuccessCondition);
             csWriter.WriteLines(_syncPlan.SwiftError.ErrorCheckCode);
             csWriter.WriteLine();
+        }
+
+        /// <summary>
+        /// A throwing initializer of a struct the binding holds in a heap buffer writes no result
+        /// when it throws, and the constructor (or init factory) allocated that buffer before the
+        /// call. Release it before the throw without destroying a value that was never there: a
+        /// payload handle would otherwise run the value-witness Destroy over uninitialized memory
+        /// when it is finalized, and a raw buffer would leak.
+        /// </summary>
+        private void EmitUninitializedResultRelease(CSharpWriter csWriter, string successCondition)
+        {
+            if (!_env.MethodDecl.IsConstructor || _syncPlan.IndirectResultConstructor?.AllocationCode is not { } allocation)
+                return;
+            var setup = allocation.TrimStart();
+            string[] release;
+            if (setup.StartsWith("_payload = new SwiftSafeHandle<", StringComparison.Ordinal))
+            {
+                var payload = _emittingInitFactory ? $"{_initFactoryResultName}._payload" : "_payload";
+                release = [$"{payload}.MarkContentsBorrowed();", $"{payload}.Dispose();"];
+            }
+            else if (setup.StartsWith($"IntPtr {BufferPtrName} = (IntPtr)NativeMemory.Alloc(", StringComparison.Ordinal))
+                release = [$"NativeMemory.Free((void*){BufferPtrName});"];
+            else
+                return;
+            csWriter.WriteLine($"if (!({successCondition}))");
+            csWriter.WriteLine("{");
+            csWriter.Indent++;
+            foreach (var line in release)
+                csWriter.WriteLine(line);
+            csWriter.Indent--;
+            csWriter.WriteLine("}");
         }
 
         /// <summary>

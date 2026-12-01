@@ -183,6 +183,17 @@ public static class EnumCaseWrapperEmitter
     }
 
     /// <summary>
+    /// The string a case's wrapper symbols hash: its mangled name, which is unique per case except
+    /// among cases that share a base name and payload types (<c>circle(radius: Double)</c>,
+    /// <c>circle(diameter: Double)</c>), where Swift mangles alike. Those add their full Swift name,
+    /// so each case gets its own wrapper; every other case keeps the symbol it always had.
+    /// </summary>
+    public static string GetCaseSymbolIdentity(EnumDecl enumDecl, EnumCaseDecl caseDecl)
+        => enumDecl.Cases.Any(c => !ReferenceEquals(c, caseDecl) && c.MangledName == caseDecl.MangledName)
+            ? $"{caseDecl.MangledName}|{caseDecl.FullSwiftName}"
+            : caseDecl.MangledName;
+
+    /// <summary>
     /// Gets the @_cdecl symbol name for an enum case factory wrapper.
     /// </summary>
     public static string GetCaseFactorySymbolName(string moduleName, string enumTypeName, string caseName, string mangledName)
@@ -309,6 +320,15 @@ public static class EnumCaseWrapperEmitter
            && !WrapperValidation.IsInheritedGenericContext(enumDecl)
            && !WrapperValidation.IsTypeOrEnclosingModuleInternal(enumDecl)
            && enumDecl.SwiftTypeName?.ModuleQualifiedName is not null;
+
+    /// <summary>
+    /// Whether another case of <paramref name="enumDecl"/> has <paramref name="caseDecl"/>'s base
+    /// name (<c>link(primary:)</c> beside <c>link(secondary:)</c>). Swift builds such a case by its
+    /// full name but has no pattern that names it (every <c>case .link…</c> pattern is ambiguous), so
+    /// a payload bridge cannot read it.
+    /// </summary>
+    public static bool SharesSwiftBaseName(EnumDecl enumDecl, EnumCaseDecl caseDecl)
+        => enumDecl.Cases.Any(c => !ReferenceEquals(c, caseDecl) && string.Equals(c.Name, caseDecl.Name, StringComparison.Ordinal));
 
     /// <summary>
     /// Gets the @_cdecl symbol name for an enum case payload bridge. It carries the same

@@ -856,7 +856,7 @@ public class CaseOnlyCollisionPassTests
 
         CaseOnlyCollisionPass.Precompute(moduleDecl, typeDatabase);
 
-        Assert.Equal("AudioKind", NameProvider.GetCaseName("audioKind", NameProvider.ComputeCaseNameMap(lower.Cases)));
+        Assert.Equal("AudioKind", NameProvider.GetCaseName(lower.Cases.Single(c => c.Name == "audioKind"), NameProvider.ComputeCaseNameMap(lower.Cases)));
         Assert.True(typeDatabase.TryGetTypeRecord(lowerSwiftName, out var renamed));
         Assert.Equal($"Audio{NameCollisionPolicy.EnumTypeSuffix}3", renamed!.CSharpTypeName.Name);
     }

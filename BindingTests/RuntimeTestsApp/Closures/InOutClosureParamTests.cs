@@ -220,6 +220,11 @@ public class InOutClosureParamTests : TestBase
 
         var emptied = OptionsBuilderHost.Builders.DirectionsOptions(slot => slot.Value.RemoveAll());
         AssertEqual(0, emptied.Count, "Nested-namespace builder writes back");
+
+        // The form that leaves the block to Swift's default takes the declaration's name; it used to
+        // decide a Get prefix from its own empty list (GetDirectionsOptions, now an obsolete forwarder).
+        var defaulted = OptionsBuilderHost.Builders.DirectionsOptions();
+        AssertEqual(1, defaulted.Count, "Nested-namespace builder runs Swift's default block");
     }
 
     /// <summary>

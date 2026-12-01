@@ -798,7 +798,7 @@ internal static class NativeIntOverloadEmitter
         {
             var caseNameMap = NameProvider.ComputeCaseNameMap(enumDecl.Cases);
             foreach (var enumCase in enumDecl.Cases)
-                taken.Add(NameProvider.GetCaseName(enumCase.Name, caseNameMap));
+                taken.Add(NameProvider.GetCaseName(enumCase, caseNameMap));
         }
 
         // A member may not carry its enclosing type's name (CS0542), which a type named for the

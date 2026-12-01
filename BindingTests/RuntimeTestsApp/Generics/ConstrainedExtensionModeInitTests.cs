@@ -42,4 +42,23 @@ public class ConstrainedExtensionModeInitTests : TestBase
         using var toBy = MotionFromToSwiftBindingsTestLib_MotionScalarCsmExtensions.FromSwiftBindingsTestLibMotionScalar(to, by);
         AssertEqual("generic.toBy", toBy.Route, "init(to:by:timing:isAdditive:) ran");
     }
+
+    /// <summary>
+    /// The open generic type's two unconstrained initializers share one C# parameter list
+    /// (<c>TValue?</c> and <c>TValue</c> are one C# type for an unconstrained parameter). The first
+    /// keeps the constructor; the second, which used to be dropped, is a <c>CreateWith…</c> factory.
+    /// </summary>
+    public void TestOpenGeneric_LabelOnlySiblingIsAFactory()
+    {
+        using var to = new MotionScalar(3.0);
+        using var by = new MotionScalar(1.0);
+        using var timing = MotionTiming.Linear;
+
+        using var toOnly = new MotionFromTo<MotionScalar>(null, to, timing);
+        AssertEqual("generic.to", toOnly.Route, "the constructor runs init(from:to:timing:isAdditive:)");
+
+        using var toBy = MotionFromTo<MotionScalar>.CreateWithToByTimingIsAdditive(to, by, timing);
+        AssertEqual("generic.toBy", toBy.Route, "the factory runs init(to:by:timing:isAdditive:)");
+        AssertEqual(1, toBy.TimingRate, "the factory passes timing through");
+    }
 }

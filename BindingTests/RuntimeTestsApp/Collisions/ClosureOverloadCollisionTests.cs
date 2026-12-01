@@ -82,4 +82,23 @@ public class ClosureOverloadCollisionTests : TestBase
     }
 
     #endregion
+
+    #region Closure overloads told apart by their delegate type
+
+    public void TestClosureOverloadsWithDifferentDelegatesBothReachSwift()
+    {
+        // present(from:completion:) twice, one closure taking Bool, one taking Int. The second used
+        // to be dropped as a duplicate signature; each now reaches its own Swift body.
+        using var presenter = new ClosureOverloadPresenter();
+
+        bool? flag = null;
+        presenter.Present(3, (bool cancelled) => flag = cancelled);
+        AssertEqual(true, flag, "the (Bool) -> Void overload reports origin > 0");
+
+        nint? count = null;
+        presenter.Present(3, (nint doubled) => count = doubled);
+        AssertEqual((nint)6, count, "the (Int) -> Void overload reports origin * 2");
+    }
+
+    #endregion
 }

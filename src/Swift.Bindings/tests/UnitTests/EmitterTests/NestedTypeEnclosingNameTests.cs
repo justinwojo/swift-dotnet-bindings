@@ -389,6 +389,86 @@ public class NestedTypeEnclosingNameTests
         Assert.True(context.SwiftMemberDeclarations.ContainsKey("OuterEntityPropertyFactory.Create(string)"));
     }
 
+    // A Swift type named like a member the generator adds to its C# type (the payload handle,
+    // Dispose(), a class-projected enum's CaseTag and Tag, a buffer-backed struct's Buffer and
+    // PayloadBuffer) was CS0102 against its container or CS0542 against itself, and the module was
+    // refused. Those members never yield, so the type takes the kind-aware suffix.
+    [Theory]
+    [InlineData("payload", "Payload", "struct", "Outer.PayloadInfo")]
+    [InlineData("payload", "Tag", "enum", "Outer.TagKind")]
+    [InlineData("payload", "CaseTag", "struct", "Outer.CaseTagInfo")]
+    [InlineData("payload", "Dispose", "struct", "Outer.DisposeInfo")]
+    [InlineData("class", "Payload", "struct", "Outer.PayloadInfo")]
+    [InlineData("class", "Dispose", "struct", "Outer.DisposeInfo")]
+    [InlineData("struct", "Dispose", "struct", "Outer.DisposeInfo")]
+    [InlineData("managed", "Buffer", "struct", "Outer.BufferInfo")]
+    [InlineData("managed", "PayloadBuffer", "struct", "Outer.PayloadBufferInfo")]
+    // A class-projected type named like its own handle collides whatever holds it.
+    [InlineData("namespace", "Payload", "class", "Outer.PayloadInfo")]
+    [InlineData("namespace", "Dispose", "class", "Outer.DisposeInfo")]
+    public void PrecomputeNestedTypeRenames_NestedTypeNamedLikeASynthesizedMember_TakesTheKindSuffix(
+        string containerKind, string nestedSwiftName, string nestedKind, string expected)
+    {
+        var fixture = new Fixture(containerKind);
+        var nested = fixture.AddNested(nestedSwiftName, nestedKind);
+
+        NameProvider.PrecomputeNestedTypeRenames(fixture.Module, fixture.Database);
+
+        Assert.Equal(expected, fixture.CSharpName(nested));
+    }
+
+    [Theory]
+    // A value struct carries only Dispose, so a Payload in it or of its own shape is free.
+    [InlineData("struct", "Payload", "struct")]
+    [InlineData("namespace", "Payload", "struct")]
+    // Buffer and Tag belong to other projections.
+    [InlineData("class", "Buffer", "struct")]
+    // An enum named Tag keeps its name; its discriminator is the member that dodges (TagValue).
+    [InlineData("struct", "Tag", "enum")]
+    [InlineData("namespace", "Tag", "payload")]
+    public void PrecomputeNestedTypeRenames_NameNoSynthesizedMemberTakes_IsKept(string containerKind, string nestedSwiftName, string nestedKind)
+    {
+        var fixture = new Fixture(containerKind);
+        var nested = fixture.AddNested(nestedSwiftName, nestedKind);
+
+        NameProvider.PrecomputeNestedTypeRenames(fixture.Module, fixture.Database);
+
+        Assert.Equal($"Outer.{nestedSwiftName}", fixture.CSharpName(nested));
+    }
+
+    [Theory]
+    [InlineData("class", "Payload", "PayloadInfo")]
+    [InlineData("class", "Dispose", "DisposeInfo")]
+    [InlineData("managed", "Buffer", "BufferInfo")]
+    [InlineData("payload", "Payload", "PayloadKind")]
+    [InlineData("payload", "CaseTag", "CaseTagKind")]
+    [InlineData("struct", "Payload", "Payload")]
+    public void PrecomputeNestedTypeRenames_TopLevelTypeNamedLikeItsOwnSynthesizedMember_TakesTheKindSuffix(
+        string kind, string swiftName, string expected)
+    {
+        var fixture = new Fixture("struct");
+        var type = fixture.AddTopLevel(swiftName, kind);
+
+        NameProvider.PrecomputeNestedTypeRenames(fixture.Module, fixture.Database);
+
+        Assert.Equal(expected, fixture.CSharpName(type));
+    }
+
+    [Fact]
+    public void PrecomputeNestedTypeRenames_SynthesizedMemberRename_StepsOverASiblingAndCarriesDescendants()
+    {
+        var fixture = new Fixture("payload");
+        var payload = fixture.AddNested("Payload", "struct");
+        var deep = fixture.AddNested("Deep", "struct", parent: payload);
+        fixture.AddNested("PayloadInfo", "struct");
+
+        NameProvider.PrecomputeNestedTypeRenames(fixture.Module, fixture.Database);
+
+        Assert.NotEqual("Outer.PayloadInfo", fixture.CSharpName(payload));
+        Assert.StartsWith("Outer.PayloadInfo", fixture.CSharpName(payload));
+        Assert.Equal($"{fixture.CSharpName(payload)}.Deep", fixture.CSharpName(deep));
+    }
+
     private sealed class Fixture
     {
         public TypeDatabase Database { get; } = new();
@@ -418,7 +498,7 @@ public class NestedTypeEnclosingNameTests
             var decl = Create(kind, swiftName, SwiftTypeName.FromModuleQualifiedName($"TestModule.{swiftName}"));
             decl.ParentDecl = Module;
             Module.Types.Add(decl);
-            Register(decl, NameProvider.GetNaturalTypeLeafName(decl));
+            Register(decl, NameProvider.GetNaturalTypeLeafName(decl), kind == "managed");
             return decl;
         }
 
@@ -430,7 +510,7 @@ public class NestedTypeEnclosingNameTests
             decl.IsSpiProtected = spi;
             parent.Types.Add(decl);
             Database.TryGetTypeRecord(parent.SwiftTypeName, out var parentRecord);
-            Register(decl, $"{parentRecord!.CSharpTypeName.Name}.{NameProvider.GetNaturalTypeLeafName(decl)}");
+            Register(decl, $"{parentRecord!.CSharpTypeName.Name}.{NameProvider.GetNaturalTypeLeafName(decl)}", kind == "managed");
             return decl;
         }
 
@@ -461,14 +541,15 @@ public class NestedTypeEnclosingNameTests
         /// <summary>Registers <paramref name="protocol"/> as the type database does: by its interface's leaf.</summary>
         public void RegisterInterface(ProtocolDecl protocol, string interfaceName) => Register(protocol, interfaceName);
 
-        private void Register(TypeDecl decl, string csharpName)
+        // A "managed" struct is a frozen struct holding a reference, projected as a class over a Buffer.
+        private void Register(TypeDecl decl, string csharpName, bool managed = false)
         {
             _types.RegisterType(decl.SwiftTypeName, new TypeRecord
             {
                 CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", csharpName),
                 SwiftTypeName = decl.SwiftTypeName,
                 MetadataAccessor = "$sMa",
-                Flags = TypeRecordFlags.Frozen,
+                Flags = managed ? TypeRecordFlags.Frozen | TypeRecordFlags.RequiresMemoryManagement : TypeRecordFlags.Frozen,
                 Kind = decl switch { ProtocolDecl => TypeRecordKind.Protocol, EnumDecl => TypeRecordKind.Enum, ClassDecl => TypeRecordKind.Class, _ => TypeRecordKind.Struct },
             });
             if (!_added)

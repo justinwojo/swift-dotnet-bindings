@@ -9,11 +9,12 @@ using Xunit;
 namespace BindingsGeneration.Tests;
 
 /// <summary>
-/// Two initializers of a type with no static-factory recovery (a non-frozen struct) that project to one
-/// C# constructor signature: one keeps the constructor and the other is reported as a duplicate. Which
-/// one survives must not follow declaration order. A deprecated initializer yields to one that is not,
-/// and among equals the first declared keeps the constructor, so `new T(…)` reaches the initializer the
-/// library recommends wherever the .swiftinterface happens to list it.
+/// Two initializers of a non-frozen struct that project to one C# constructor signature: one keeps the
+/// constructor, and the other becomes a <c>CreateWith{Labels}</c> factory when its labels name it, or
+/// is reported as a duplicate when nothing can (same labels, Swift types that project alike). Which one
+/// keeps the constructor must not follow declaration order. A deprecated initializer yields to one that
+/// is not, and among equals the first declared keeps the constructor, so `new T(…)` reaches the
+/// initializer the library recommends wherever the .swiftinterface happens to list it.
 /// </summary>
 public sealed class ConstructorCollisionSurvivorTests : IDisposable
 {
@@ -38,11 +39,9 @@ public sealed class ConstructorCollisionSurvivorTests : IDisposable
 
         var (report, csharp) = Emit(deprecatedDeclaredFirst ? new[] { legacy, current } : new[] { current, legacy });
 
-        var dropped = Assert.Single(report.SkippedItems, i => i.Reason == SkipReason.DuplicateSignature);
-        Assert.Equal($"{ModuleName}.Score", dropped.ContainingType);
-        Assert.Contains("levelProbabilities:", dropped.DeclId);
-        Assert.Contains(EntryPoint("probabilities"), csharp);
-        Assert.DoesNotContain(Symbol("levelProbabilities"), csharp);
+        Assert.DoesNotContain(report.SkippedItems, i => i.Reason == SkipReason.DuplicateSignature);
+        AssertKeepsConstructor(csharp, "probabilities");
+        AssertIsFactory(csharp, "levelProbabilities");
     }
 
     [Theory]
@@ -55,10 +54,9 @@ public sealed class ConstructorCollisionSurvivorTests : IDisposable
 
         var (report, csharp) = Emit(new[] { first, second });
 
-        var dropped = Assert.Single(report.SkippedItems, i => i.Reason == SkipReason.DuplicateSignature);
-        Assert.Contains("beta:", dropped.DeclId);
-        Assert.Contains(EntryPoint("alpha"), csharp);
-        Assert.DoesNotContain(Symbol("beta"), csharp);
+        Assert.DoesNotContain(report.SkippedItems, i => i.Reason == SkipReason.DuplicateSignature);
+        AssertKeepsConstructor(csharp, "alpha");
+        AssertIsFactory(csharp, "beta");
     }
 
     [Theory]
@@ -102,13 +100,13 @@ public sealed class ConstructorCollisionSurvivorTests : IDisposable
     public void ASurvivorReorder_NeverDropsAConstructorOutsideTheFamily(bool outsiderHasTrailingParameter)
     {
         // init(old:) and the second init(value:) project alike (an Action<nint> parameter), so they
-        // form a family whose preferred member is the second init(value:). The primary signature reads
-        // both closures as one type, though, so moving that member ahead of init(value: () -> ()) would
-        // drop the latter, a constructor with a C# signature of its own. The reorder is refused and
-        // the declared order decides, as it did before any sort. The outsider can also carry a trailing
-        // defaulted parameter this validation rejects, which the loop can drop to emit the constructor
-        // without it, so a label prefix of a constructor outside the family blocks the move as well. (A
-        // required trailing parameter cannot be dropped and blocks nothing; see the next test.)
+        // form a family whose preferred member is the second init(value:). Before the factory lane,
+        // moving it ahead of init(old:) could drop init(value: () -> ()), whose labels it shares, so
+        // the declared order decided and init(old:) kept the constructor. It still does: `new Score(key,
+        // Action<nint>)` keeps calling the initializer it called, and the second init(value:) becomes a
+        // factory. init(value: () -> ()) projects to Action, a C# signature of its own, and stays a
+        // constructor beside it. The outsider can also carry a trailing defaulted parameter, which the
+        // loop can drop to emit it under the same labels; that keeps the declared order as well.
         const string oldSymbol = "$s8Survivor5ScoreV11selectedKey3oldACSS_ySictcfC";
         const string plainSymbol = "$s8Survivor5ScoreV11selectedKey5valueACSS_yyctcfC";
         const string intSymbol = "$s8Survivor5ScoreV11selectedKey5valueACSS_ySictcfC";
@@ -118,21 +116,24 @@ public sealed class ConstructorCollisionSurvivorTests : IDisposable
             plain.CSSignature.Add(TestDecls.Param("edges", new NamedTypeSpec("Remap.Unbound"), hasDefault: true));
         var withInt = Init("value", deprecated: false, Closure("(Swift.Int)->()"), intSymbol);
 
-        var (_, csharp) = Emit(new[] { legacy, plain, withInt });
+        var (report, csharp) = Emit(new[] { legacy, plain, withInt });
 
+        Assert.DoesNotContain(report.SkippedItems, i => i.Reason == SkipReason.DuplicateSignature);
+        Assert.Contains($"EntryPoint = \"{intSymbol}\"", csharp);
         Assert.Contains($"EntryPoint = \"{oldSymbol}\"", csharp);
-        Assert.DoesNotContain(intSymbol, csharp);
+        Assert.Contains("public static Score CreateWithSelectedKeyValue(", csharp);
+        Assert.DoesNotContain("CreateWithSelectedKeyOld(", csharp);
         if (!outsiderHasTrailingParameter)
             Assert.Contains($"EntryPoint = \"{plainSymbol}\"", csharp);
     }
 
     [Fact]
-    public void ARequiredTrailingParameterOutsideTheFamilyDoesNotBlockTheReorder()
+    public void ARequiredTrailingParameterOutsideTheFamilyDoesNotMoveTheConstructor()
     {
         // init(selectedKey:value:required:) shares the preferred member's labels only as a prefix, and
         // its trailing parameter has no default, so the loop can never emit it as init(selectedKey:value:)
-        // and it cannot take that member's primary key. The family still reorders: the current
-        // init(value:) keeps the constructor and the deprecated init(old:) is dropped.
+        // and it cannot take that member's primary key. The current init(value:) keeps the constructor
+        // and the deprecated init(old:) becomes a factory.
         const string oldSymbol = "$s8Survivor5ScoreV11selectedKey3oldACSS_ySictcfC";
         const string intSymbol = "$s8Survivor5ScoreV11selectedKey5valueACSS_ySictcfC";
         const string requiredSymbol = "$s8Survivor5ScoreV11selectedKey5value8requiredACSS_SiSbtcfC";
@@ -145,17 +146,18 @@ public sealed class ConstructorCollisionSurvivorTests : IDisposable
 
         Assert.Contains($"EntryPoint = \"{intSymbol}\"", csharp);
         Assert.Contains($"EntryPoint = \"{requiredSymbol}\"", csharp);
-        Assert.DoesNotContain(oldSymbol, csharp);
-        var dropped = Assert.Single(report.SkippedItems, i => i.Reason == SkipReason.DuplicateSignature);
-        Assert.Contains("old", dropped.DeclId);
+        Assert.Contains($"EntryPoint = \"{oldSymbol}\"", csharp);
+        Assert.Contains("public static Score CreateWithSelectedKeyOld(", csharp);
+        Assert.DoesNotContain("CreateWithSelectedKeyValue(", csharp);
+        Assert.DoesNotContain(report.SkippedItems, i => i.Reason == SkipReason.DuplicateSignature);
     }
 
     [Fact]
-    public void OnlyThePreferredInitializerAndThoseBeforeItMove()
+    public void ThePreferredInitializerKeepsTheConstructor_EveryOtherFamilyMemberBecomesAFactory()
     {
-        // The preferred init(modern:) moves ahead of the deprecated init(old:) and init(stale:). The
-        // losing init(value:) of the same family stays behind init(value: () -> ()), whose primary
-        // signature it shares, so that constructor still emits.
+        // The preferred init(modern:) keeps the constructor over the deprecated init(old:) and
+        // init(stale:) declared before it and the init(value:) declared after it; each of those becomes
+        // a factory. init(value: () -> ()) projects to a signature of its own and stays a constructor.
         const string valueIntSymbol = "$s8Survivor5ScoreV11selectedKey5valueACSS_ySictcfC";
         const string valuePlainSymbol = "$s8Survivor5ScoreV11selectedKey5valueACSS_yyctcfC";
         const string modernSymbol = "$s8Survivor5ScoreV11selectedKey6modernACSS_ySictcfC";
@@ -169,9 +171,31 @@ public sealed class ConstructorCollisionSurvivorTests : IDisposable
 
         Assert.Contains($"EntryPoint = \"{modernSymbol}\"", csharp);
         Assert.Contains($"EntryPoint = \"{valuePlainSymbol}\"", csharp);
-        Assert.DoesNotContain(valueIntSymbol, csharp);
-        Assert.DoesNotContain("selectedKey3old", csharp);
-        Assert.DoesNotContain("selectedKey5stale", csharp);
+        Assert.DoesNotContain("CreateWithSelectedKeyModern(", csharp);
+        foreach (var factory in new[] { "Old", "Stale", "Value" })
+            Assert.Contains($"public static Score CreateWithSelectedKey{factory}(", csharp);
+        Assert.Contains(valueIntSymbol, csharp);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnInitializerTheBindingSuppresses_NeverTakesTheConstructor(bool notPublic)
+    {
+        // The suppressed initializer is declared first, but it never emitted, so the visible one held
+        // the constructor and still does; the suppressed one emits nothing, factory or constructor.
+        var hidden = Init("hidden", deprecated: false);
+        if (notPublic)
+            hidden.IsModuleInternal = true;
+        else
+            hidden.IsSpiProtected = true;
+        var visible = Init("visible", deprecated: false);
+
+        var (_, csharp) = Emit(new[] { hidden, visible });
+
+        AssertKeepsConstructor(csharp, "visible");
+        Assert.DoesNotContain(Symbol("hidden"), csharp);
+        Assert.DoesNotContain(FactoryName("hidden") + "(", csharp);
     }
 
     private static TypeSpec Closure(string signature) => TypeSpecParser.Parse("@escaping[] " + signature)!;
@@ -210,6 +234,22 @@ public sealed class ConstructorCollisionSurvivorTests : IDisposable
 
     // The constructor's P/Invoke binds the initializer's own symbol, so the entry point names the survivor.
     private static string EntryPoint(string secondLabel) => $"EntryPoint = \"{Symbol(secondLabel)}\"";
+
+    private static string FactoryName(string secondLabel)
+        => $"CreateWithSelectedKey{char.ToUpperInvariant(secondLabel[0])}{secondLabel[1..]}";
+
+    // The initializer binds (its symbol is in the output) and no factory carries its name.
+    private static void AssertKeepsConstructor(string csharp, string secondLabel)
+    {
+        Assert.Contains(EntryPoint(secondLabel), csharp);
+        Assert.DoesNotContain(FactoryName(secondLabel) + "(", csharp);
+    }
+
+    private static void AssertIsFactory(string csharp, string secondLabel)
+    {
+        Assert.Contains(EntryPoint(secondLabel), csharp);
+        Assert.Contains($"public static Score {FactoryName(secondLabel)}(", csharp);
+    }
 
     private (BindingReport Report, string CSharp) Emit(IEnumerable<MethodDecl> inits, Action<TypeDatabase>? extendTypeDatabase = null)
     {

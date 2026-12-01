@@ -79,3 +79,77 @@ public struct LabeledPortDescriptor {
         self.value = rawPort
     }
 }
+
+// MARK: Structs projected as classes
+//
+// A non-frozen struct and a frozen struct that needs memory management both project to C# classes
+// whose constructor writes the Swift value into storage the instance owns. Their label-only init
+// siblings used to keep the first claimant as the constructor and drop the rest. The first still
+// keeps the constructor, and each later sibling recovers as a factory. Every value holds a counted object, so a factory that leaks the initialized value or
+// releases it twice shows up as a wrong live count once the instances are disposed.
+
+/// What the throwing siblings below throw.
+public enum LabelOnlyInitError: Error {
+    case empty
+}
+
+/// Counts its live instances; see the two structs below.
+public final class LabelOnlyInitTracked {
+    private static var live: Int32 = 0
+    public let tag: String
+    public init(tag: String) { self.tag = tag; Self.live += 1 }
+    deinit { Self.live -= 1 }
+    public static var liveCount: Int32 { live }
+}
+
+/// Non-frozen: two inits with one String parameter each, told apart only by their labels.
+public struct LabelOnlyClientConfig {
+    public let dispatchMarker: String
+    let tracked: LabelOnlyInitTracked
+
+    public init(clientId: String) {
+        self.dispatchMarker = "client:\(clientId)"
+        self.tracked = LabelOnlyInitTracked(tag: clientId)
+    }
+
+    public init(sessionSecret: String) {
+        self.dispatchMarker = "session:\(sessionSecret)"
+        self.tracked = LabelOnlyInitTracked(tag: sessionSecret)
+    }
+
+    /// Throws on an empty token, having initialized nothing: the result storage the factory
+    /// allocated holds no value, so nothing may destroy one.
+    public init(token: String) throws {
+        guard !token.isEmpty else { throw LabelOnlyInitError.empty }
+        self.dispatchMarker = "token:\(token)"
+        self.tracked = LabelOnlyInitTracked(tag: token)
+    }
+
+    public var trackedTag: String { tracked.tag }
+}
+
+/// Frozen, with a String and a class reference stored inline, so C# holds it in a managed buffer.
+@frozen
+public struct LabelOnlyFrozenToken {
+    public let dispatchMarker: String
+    @usableFromInline let tracked: LabelOnlyInitTracked
+
+    public init(text: String) {
+        self.dispatchMarker = "text:\(text)"
+        self.tracked = LabelOnlyInitTracked(tag: text)
+    }
+
+    public init(code: String) {
+        self.dispatchMarker = "code:\(code)"
+        self.tracked = LabelOnlyInitTracked(tag: code)
+    }
+
+    /// Throws on an empty token, having initialized nothing.
+    public init(token: String) throws {
+        guard !token.isEmpty else { throw LabelOnlyInitError.empty }
+        self.dispatchMarker = "token:\(token)"
+        self.tracked = LabelOnlyInitTracked(tag: token)
+    }
+
+    public var trackedTag: String { tracked.tag }
+}

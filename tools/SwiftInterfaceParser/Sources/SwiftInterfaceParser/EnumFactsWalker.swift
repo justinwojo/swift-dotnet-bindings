@@ -37,6 +37,13 @@ import SwiftParser
 ///    (SwiftSyntax can see all elements; only the first is emitted because the
 ///    downstream consumer expects first-only emission per case-line).
 ///
+/// 4a. **Cases sharing a base name** (`case rect(Int)` beside `case rect(width: Int)`, legal since
+///    Swift 5.3): the key holds only the base name, so it cannot say which member of such a family a
+///    label list belongs to. A key two or more cases of one scope share is left out of
+///    `enumCaseLabels`, every element of a grouped declaration counted; each case's labels then come
+///    from its own ABI description alone. Without this the last case's labels reached every case of
+///    the family that the ABI printed unlabeled.
+///
 /// 5. **Raw values (`enumCaseRawValues`)**: string-literal AND integer-literal raw
 ///    values contribute. For the string form (`= "..."`), escape sequences are
 ///    preserved verbatim as written in source — SwiftSyntax's segment text for a basic
@@ -63,6 +70,9 @@ final class EnumFactsWalker: SyntaxVisitor {
     private(set) var enumCaseLabels: [String: [String?]] = [:]
     private(set) var enumCaseRawValues: [String: String] = [:]
 
+    /// How many case elements declare each key, to leave a shared key out of `enumCaseLabels`.
+    private var caseKeyCounts: [String: Int] = [:]
+
     /// Scope stack tracking nesting context; for type decls pushes simple name,
     /// for extensions pushes first-dot-stripped target. Joined with `.` to build
     /// the type-prefix portion of every emitted key.
@@ -87,7 +97,11 @@ final class EnumFactsWalker: SyntaxVisitor {
         let converter = SourceLocationConverter(fileName: filePath, tree: tree)
         let walker = EnumFactsWalker(converter: converter)
         walker.walk(tree)
-        return (walker.enumCaseLabels, walker.enumCaseRawValues)
+        var labels = walker.enumCaseLabels
+        for (key, count) in walker.caseKeyCounts where count > 1 {
+            labels.removeValue(forKey: key)
+        }
+        return (labels, walker.enumCaseRawValues)
     }
 
     // MARK: - Type decls (gated push: access-modifier shape + same-line `{`)
@@ -225,6 +239,9 @@ final class EnumFactsWalker: SyntaxVisitor {
         // and `case a, b = "B"` also emits nothing for raw values. Inspect ONLY
         // `elements.first` and decide based on its own associated value / raw value
         // (or absence thereof).
+        for each in node.elements {
+            caseKeyCounts["\(typePrefix).\(each.name.text)", default: 0] += 1
+        }
         guard let element = node.elements.first else { return .skipChildren }
         let caseName = element.name.text
         let key = "\(typePrefix).\(caseName)"

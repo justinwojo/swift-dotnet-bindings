@@ -292,13 +292,31 @@ public class BaseHandlerDedupTests
 
     public static TheoryData<TypeSpec, TypeSpec> UnrecordedTypesCSharpCannotOverloadOn => new()
     {
-        // Two closure shapes: the Task forwarders and the closure tombstone cannot tell them apart.
-        { Closure(TupleTypeSpec.Empty, IntResult), Closure(TupleTypeSpec.Empty, new NamedTypeSpec("Swift.Bool")) },
         // Two existentials the binding cannot project: both are `object`.
         { Existential("Shapes.PayloadA"), Existential("Shapes.PayloadB") },
-        // An unprojectable existential beside a closure that may become the `object?` tombstone.
+    };
+
+    public static TheoryData<TypeSpec, TypeSpec> ClosuresWithDistinctDelegates => new()
+    {
+        // Func<nint> beside Func<bool>: C# overloads on the delegate type.
+        { Closure(TupleTypeSpec.Empty, IntResult), Closure(TupleTypeSpec.Empty, new NamedTypeSpec("Swift.Bool")) },
+        // An unprojectable existential (`object`) beside a closure that binds as Action<Action>.
         { Existential("Shapes.PayloadA"), Closure(new TupleTypeSpec(new List<TypeSpec> { Closure(TupleTypeSpec.Empty, TupleTypeSpec.Empty) }), TupleTypeSpec.Empty) },
     };
+
+    [Theory]
+    [MemberData(nameof(ClosuresWithDistinctDelegates))]
+    public void GetMethodSignatureKey_ClosuresWithDistinctDelegates_ProduceDistinctKeys(TypeSpec first, TypeSpec second)
+    {
+        // The key carries the closure's projected delegate, so both overloads emit. A closure that
+        // binds as the `object?` tombstone keeps its bare key and still collides
+        // (ClosureParamTombstoneEmitterTests.GetMethodSignatureKey_TombstonedClosure_StaysBare).
+        var typeDatabase = ShapesDatabase();
+        var keyA = InvokeGetMethodSignatureKey(CreateMethod("f", first), typeDatabase);
+        var keyB = InvokeGetMethodSignatureKey(CreateMethod("f", second), typeDatabase);
+
+        Assert.NotEqual(keyA, keyB);
+    }
 
     [Theory]
     [MemberData(nameof(UnrecordedTypesCSharpCannotOverloadOn))]

@@ -93,6 +93,8 @@ public class NameProviderSanitizationTests
     private static List<EnumCaseDecl> MakeCases(params string[] names)
         => names.Select(n => new EnumCaseDecl { Name = n, MangledName = $"$s_mangled_{n}", ParentDecl = null, ModuleDecl = null }).ToList();
 
+    private static EnumCaseDecl Case(List<EnumCaseDecl> cases, string name) => cases.Single(c => c.Name == name);
+
     [Fact]
     public void ComputeCaseNameMap_EmojiSanitizedCollision_Deduplicates()
     {
@@ -103,8 +105,8 @@ public class NameProviderSanitizationTests
         var map = NameProvider.ComputeCaseNameMap(cases);
         Assert.NotNull(map);
         // First gets Error__, second gets Error__2
-        var firstName = map["error\U0001F6AB"];
-        var secondName = map["error\U0001F536"];
+        var firstName = map[Case(cases, "error\U0001F6AB")];
+        var secondName = map[Case(cases, "error\U0001F536")];
         Assert.NotEqual(firstName, secondName);
         Assert.Equal("Error__", firstName);
         Assert.Equal("Error__2", secondName);
@@ -125,8 +127,8 @@ public class NameProviderSanitizationTests
         var cases = MakeCases("M", "m");
         var map = NameProvider.ComputeCaseNameMap(cases);
         Assert.NotNull(map);
-        Assert.Equal("M", map["M"]);
-        Assert.Equal("M2", map["m"]);
+        Assert.Equal("M", map[Case(cases, "M")]);
+        Assert.Equal("M2", map[Case(cases, "m")]);
     }
 
     [Fact]
@@ -136,9 +138,9 @@ public class NameProviderSanitizationTests
         var cases = MakeCases("Foo", "foo", "FOO");
         var map = NameProvider.ComputeCaseNameMap(cases);
         Assert.NotNull(map);
-        Assert.Equal("Foo", map["Foo"]);
-        Assert.Equal("Foo2", map["foo"]);
-        Assert.Equal("Foo3", map["FOO"]);
+        Assert.Equal("Foo", map[Case(cases, "Foo")]);
+        Assert.Equal("Foo2", map[Case(cases, "foo")]);
+        Assert.Equal("Foo3", map[Case(cases, "FOO")]);
     }
 
     [Theory]
@@ -153,9 +155,9 @@ public class NameProviderSanitizationTests
         cases.Insert(spiFirst ? 0 : cases.Count, spi);
         var map = NameProvider.ComputeCaseNameMap(cases);
         Assert.NotNull(map);
-        Assert.Equal("AudioKind", map["audioKind"]);
-        Assert.Equal("AudioKind2", map["AudioKind"]);
-        Assert.Equal("Off", NameProvider.GetCaseName("off", map));
+        Assert.Equal("AudioKind", map[Case(cases, "audioKind")]);
+        Assert.Equal("AudioKind2", map[Case(cases, "AudioKind")]);
+        Assert.Equal("Off", NameProvider.GetCaseName(Case(cases, "off"), map));
     }
 
     [Fact]
@@ -173,17 +175,17 @@ public class NameProviderSanitizationTests
         Assert.Equal(allNames.Count, uniqueNames.Count);
 
         // First occurrences keep their original PascalCase name
-        Assert.Equal("M", map["M"]);
-        Assert.Equal("L", map["L"]);
+        Assert.Equal("M", map[Case(cases, "M")]);
+        Assert.Equal("L", map[Case(cases, "L")]);
         // Lowercase variants get numeric suffixes
-        Assert.Equal("M2", map["m"]);
-        Assert.Equal("L2", map["l"]);
+        Assert.Equal("M2", map[Case(cases, "m")]);
+        Assert.Equal("L2", map[Case(cases, "l")]);
     }
 
     [Fact]
     public void GetCaseName_WithNullMap_FallsBackToToPascalCase()
     {
-        var result = NameProvider.GetCaseName("north", null);
+        var result = NameProvider.GetCaseName(MakeCases("north")[0], null);
         Assert.Equal("North", result);
     }
 
@@ -192,8 +194,8 @@ public class NameProviderSanitizationTests
     {
         var cases = MakeCases("M", "m");
         var map = NameProvider.ComputeCaseNameMap(cases);
-        Assert.Equal("M", NameProvider.GetCaseName("M", map));
-        Assert.Equal("M2", NameProvider.GetCaseName("m", map));
+        Assert.Equal("M", NameProvider.GetCaseName(Case(cases, "M"), map));
+        Assert.Equal("M2", NameProvider.GetCaseName(Case(cases, "m"), map));
     }
 
     [Fact]
@@ -203,9 +205,9 @@ public class NameProviderSanitizationTests
         var cases = MakeCases("open", "Open", "close", "reset");
         var map = NameProvider.ComputeCaseNameMap(cases);
         Assert.NotNull(map);
-        Assert.Equal("Open", map["open"]);
-        Assert.Equal("Open2", map["Open"]);
-        Assert.Equal("Close", map["close"]);
-        Assert.Equal("Reset", map["reset"]);
+        Assert.Equal("Open", map[Case(cases, "open")]);
+        Assert.Equal("Open2", map[Case(cases, "Open")]);
+        Assert.Equal("Close", map[Case(cases, "close")]);
+        Assert.Equal("Reset", map[Case(cases, "reset")]);
     }
 }

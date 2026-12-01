@@ -342,6 +342,32 @@ namespace BindingsGeneration
         }
 
         /// <summary>
+        /// The name a reduced-arity overload carried when the <c>Get</c> prefix was decided from its
+        /// own (shorter) parameter list instead of its declaration's, or null when that spelling is
+        /// <see cref="CSharpMethodName"/>. The all-defaults form of a noun-named member with a result
+        /// used to emit as <c>GetSerializingData()</c> beside <c>SerializingData(bool)</c>; it now
+        /// emits as <c>SerializingData()</c>, and the old spelling is kept as an obsolete forwarder so
+        /// code written against it still compiles.
+        /// </summary>
+        internal string? LegacyReducedArityCSharpName
+        {
+            get
+            {
+                if (AdoptedOverrideCSharpName != null || MethodDecl.IsConstructor || MethodDecl.IsAccessor
+                    || ReferenceEquals(MethodDecl.NamingDeclaration, MethodDecl))
+                    return null;
+                var ctx = PublicMethodNameContext.ForMethod(MethodDecl, SiblingPropertyNames) with
+                {
+                    ParameterCount = PublicMethodNameContext.CountNamingParameters(MethodDecl),
+                };
+                if (DisambiguatedNameInput != null)
+                    ctx = ctx with { MethodName = DisambiguatedNameInput };
+                var legacy = NameProvider.GetPublicMethodName(ctx);
+                return string.Equals(legacy, CSharpMethodName, StringComparison.Ordinal) ? null : legacy;
+            }
+        }
+
+        /// <summary>
         /// Whether the emitted member carries the <c>static</c> keyword. One answer for the primary
         /// signature and every convenience overload written next to it: a module-level free function
         /// carries <see cref="MethodType.Instance"/> but is emitted static on its holder class, so an

@@ -875,6 +875,91 @@ public class EnumHandlerOutputTests
         Assert.Equal(EnumDecl.NameKeyedCaseId("plain"), ids["plain"]);
     }
 
+    // Cases sharing a Swift base name, told apart by labels (`rect(width:)`, `rect(height:)`). Swift
+    // mangles a case by base name and payload types, so two such cases with one payload type share
+    // a mangled name.
+    private static EnumDecl SameBaseNameEnum(bool isFrozen, bool samePayloadType)
+    {
+        var enumDecl = CreateEnumDecl("Shape", EmitterTestHelpers.CreateEmptyModule("TestModule"), isFrozen);
+        EnumCaseDecl Payload(string name, string label, string type, string mangled)
+        {
+            var c = CreateCase(name);
+            c.MangledName = mangled;
+            c.AssociatedValues.Add(new NamedTypeSpec(type) { TypeLabel = label });
+            return c;
+        }
+        enumDecl.Cases.Add(Payload("rect", "width", "Swift.Int", "$s10TestModule5ShapeO4rectyACSi_tcACmF"));
+        enumDecl.Cases.Add(samePayloadType
+            ? Payload("rect", "height", "Swift.Int", "$s10TestModule5ShapeO4rectyACSi_tcACmF")
+            : Payload("rect", "height", "Swift.String", "$s10TestModule5ShapeO4rectyACSS_tcACmF"));
+        enumDecl.Cases.Add(Payload("square", "side", "Swift.Int", "$s10TestModule5ShapeO6squareyACSi_tcACmF"));
+        enumDecl.Cases.Add(CreateCase("none"));
+        return enumDecl;
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public void Emit_SameBaseNameCases_EachGetItsOwnFactoryReaderTagAndWrapper(bool isFrozen, bool samePayloadType)
+    {
+        var (csOutput, swiftOutput) = EmitEnum(SameBaseNameEnum(isFrozen, samePayloadType), CreateXCFrameworkTypeDatabaseWithString());
+
+        var tags = CaseTagValues(csOutput);
+        Assert.Contains("RectWidth", tags.Keys);
+        Assert.Contains("RectHeight", tags.Keys);
+        Assert.Equal(tags.Count, tags.Values.Distinct().Count());
+        foreach (var member in new[] { "Shape RectWidth(", "Shape RectHeight(", "bool TryGetRectWidth(", "bool TryGetRectHeight(" })
+            Assert.Contains(member, csOutput);
+
+        // One wrapper per case, each building its own case, and each factory calling its own.
+        var entryPoints = Regex.Matches(csOutput, @"EntryPoint = ""(?<s>SBW_TestModule_Shape_rect_\w+)""").Select(m => m.Groups["s"].Value).ToList();
+        Assert.Equal(2, entryPoints.Distinct().Count());
+        Assert.Contains(".rect(width: ", swiftOutput);
+        Assert.Contains(".rect(height: ", swiftOutput);
+        foreach (var entryPoint in entryPoints)
+            Assert.Contains($"@_cdecl(\"{entryPoint}\")", swiftOutput);
+        Assert.DoesNotContain("AmbiguousEnumCaseSymbol", csOutput);
+    }
+
+    [Fact]
+    public void Emit_ResilientCasesSharingAMangledName_AreDeclinedAndLeftOutOfTheTagMap()
+    {
+        // A non-frozen enum exports one "enum case" global per mangled name, so `rect(width: Int)` and
+        // `rect(height: Int)` have one tag between them, and a client outside the module builds the
+        // same case for either. Neither may be built or reported; the rest of the enum binds.
+        var enumDecl = SameBaseNameEnum(isFrozen: false, samePayloadType: true);
+        Assert.True(enumDecl.HasAmbiguousCaseSymbol(enumDecl.Cases[0]));
+        Assert.False(enumDecl.HasAmbiguousCaseSymbol(enumDecl.Cases[2]));
+        var (csOutput, swiftOutput) = EmitEnum(enumDecl, CreateXCFrameworkTypeDatabaseWithString());
+
+        var tags = CaseTagValues(csOutput);
+        Assert.Equal(["None", "Square"], tags.Keys.Order(StringComparer.Ordinal));
+        Assert.DoesNotContain("Shape RectWidth(", csOutput);
+        Assert.DoesNotContain("TryGetRect", csOutput);
+        Assert.DoesNotContain(".rect(", swiftOutput);
+        Assert.Matches(@"Unsupported: method '(Shape\.)?RectWidth' — enum cases differ only by labels", csOutput);
+        Assert.Matches(@"Unsupported: method '(Shape\.)?RectHeight' — enum cases differ only by labels", csOutput);
+        Assert.Contains("Shape Square(", csOutput);
+
+        var map = Regex.Match(csOutput, @"_swiftCaseTagMapValue \?\?= new\((?<args>.*?)\);", RegexOptions.Singleline).Groups["args"].Value;
+        Assert.DoesNotContain("rectyACSi_tcACmFWC", map);
+        Assert.Contains("squareyACSi_tcACmFWC", map);
+    }
+
+    [Fact]
+    public void CaseSymbolIdentity_ChangesOnlyForCasesSharingAMangledName()
+    {
+        var shared = SameBaseNameEnum(isFrozen: true, samePayloadType: true);
+        Assert.NotEqual(
+            EnumCaseWrapperEmitter.GetCaseSymbolIdentity(shared, shared.Cases[0]),
+            EnumCaseWrapperEmitter.GetCaseSymbolIdentity(shared, shared.Cases[1]));
+        // Every other case keeps the wrapper symbol it has always had.
+        Assert.Equal(shared.Cases[2].MangledName, EnumCaseWrapperEmitter.GetCaseSymbolIdentity(shared, shared.Cases[2]));
+        var distinct = SameBaseNameEnum(isFrozen: true, samePayloadType: false);
+        Assert.Equal(distinct.Cases[0].MangledName, EnumCaseWrapperEmitter.GetCaseSymbolIdentity(distinct, distinct.Cases[0]));
+    }
+
     private static Dictionary<string, long> SimpleEnumValues(string csOutput, string enumName)
     {
         var body = Regex.Match(csOutput, $@"public enum {enumName} : \w+\s*\{{(?<body>[^}}]*)\}}").Groups["body"].Value;
@@ -2429,6 +2514,38 @@ public class EnumHandlerOutputTests
         Assert.DoesNotContain("TryGetLink", csOutput);
         Assert.DoesNotContain("_payload_", swiftOutput);
         Assert.Contains(report!.SkippedItems, i => i.Name == "TryGetLink" && i.Reason == SkipReason.UnsupportedType);
+    }
+
+    // `case link(URL)` beside `case link(primary: URL)` of a frozen enum: Swift builds each by its full
+    // name, but every `case .link…` pattern is ambiguous, so a payload bridge for either would not
+    // compile. Both readers are refused, while both factories and the tag still bind.
+    [Fact]
+    public void Emit_ObjCBridgeablePayload_OnCasesSharingABaseName_RefusesTheReaders()
+    {
+        var typeDatabase = CreateTypeDatabaseWithObjCBridgeableUrl();
+        typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var enumDecl = CreateEnumDecl("Payload", moduleDecl, isFrozen: true);
+        foreach (var label in new[] { "", "primary" })
+        {
+            var linkCase = CreateCase("link");
+            linkCase.AssociatedValues.Add(new NamedTypeSpec("Foundation.URL") { TypeLabel = label });
+            enumDecl.Cases.Add(linkCase);
+        }
+
+        var (csOutput, swiftOutput, report) = EmitReported(enumDecl, typeDatabase);
+
+        Assert.DoesNotContain("guard case let .link", swiftOutput);
+        Assert.DoesNotContain("_payload_", swiftOutput);
+        foreach (var reader in new[] { "TryGetLink", "TryGetLinkPrimary" })
+        {
+            Assert.DoesNotContain($"bool {reader}(", csOutput);
+            Assert.Contains(report!.SkippedItems, i => i.Name == reader && i.Reason == SkipReason.UnsupportedType
+                && i.Details!.Contains("shares its base name", StringComparison.Ordinal));
+        }
+        Assert.Contains("Payload Link(", csOutput);
+        Assert.Contains("Payload LinkPrimary(", csOutput);
+        Assert.Contains(".link(primary: ", swiftOutput);
     }
 
     // The payload bridge returns one value or one collection, wrapped at most once in Optional.

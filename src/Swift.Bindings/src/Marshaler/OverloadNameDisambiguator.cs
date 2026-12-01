@@ -376,15 +376,16 @@ internal static class OverloadNameDisambiguator
     /// Whether a parent type's constructors can be recovered as static factories at all.
     ///
     /// <para>A factory has to hand back a finished instance from a STATIC body, so it needs a
-    /// terminal that does not write instance state. A class has one (the private handle-adopting
-    /// constructor, which takes the Swift init's +1 exactly as <c>_handle = new SwiftClassHandle&lt;…&gt;(…)</c>
-    /// does) and so does a frozen blittable struct (the value is simply returned). A non-frozen struct
-    /// and a frozen struct projected as a class do NOT: their constructor's indirect-result setup
-    /// allocates into the <c>_payload</c> instance field BEFORE the call, and the handle-taking
-    /// constructor of a frozen-struct-as-class COPIES its buffer rather than adopting it, so a factory
-    /// built on it would leak the source's +1. Those shapes keep the pre-existing behaviour — the
-    /// first claimant emits as the constructor and the rest are skipped — rather than trading a
-    /// dropped member for a leaking one.</para>
+    /// terminal that does not write instance state of its own. A class has one (the private
+    /// handle-adopting constructor, which takes the Swift init's +1 exactly as
+    /// <c>_handle = new SwiftClassHandle&lt;…&gt;(…)</c> does) and so does a frozen blittable struct (the
+    /// value is simply returned). A non-frozen struct builds its instance around the result buffer
+    /// through the private handle-taking constructor, which adopts it, before the call, as its
+    /// constructor does with <c>_payload</c>. A frozen struct projected as a class has a copying
+    /// handle-taking constructor, so its factory copies the result in and destroys the source; a
+    /// non-copyable one has no copy witness and keeps the pre-existing behaviour — the first claimant
+    /// emits as the constructor and the rest are skipped. The emitter re-checks its own half of this
+    /// (<c>WrapperEmitter.CanEmitInitFactory</c>), which sees the result convention.</para>
     /// </summary>
     internal static bool SupportsInitFactoryRecovery(TypeDecl parent, ITypeDatabase typeDatabase)
     {
@@ -395,11 +396,30 @@ internal static class OverloadNameDisambiguator
             case StructDecl structDecl:
                 if (!typeDatabase.TryGetTypeRecord(structDecl.SwiftTypeName, out var record))
                     return false;
-                return MarshallingHelpers.IsTypeFrozen(record) && !MarshallingHelpers.RequiresMemoryManagement(record);
+                if (!MarshallingHelpers.IsTypeFrozen(record))
+                    return true;
+                if (MarshallingHelpers.IsFrozenStructProjectedAsClass(record))
+                    return !WrapperValidation.IsNonCopyableStructParent(structDecl);
+                return !MarshallingHelpers.RequiresMemoryManagement(record);
             default:
                 return false;
         }
     }
+
+    /// <summary>
+    /// Whether an all-labeled initializer family on <paramref name="parent"/> keeps its first claimant
+    /// as the constructor. A non-frozen struct and a frozen struct projected as a class gained the
+    /// factory terminal after releases that emitted such a family's first initializer as the
+    /// constructor and dropped the rest. Turning every member into a factory would delete that
+    /// constructor from code already compiled against it, and handing it to another member would send
+    /// that code to a different Swift initializer, so the member that held it keeps it and only the
+    /// members that used to be dropped become factories. A class and a frozen blittable struct had the
+    /// terminal from the start and keep their all-factory families.
+    /// </summary>
+    private static bool FirstClaimantKeepsConstructor(TypeDecl parent, ITypeDatabase typeDatabase)
+        => parent is StructDecl structDecl
+            && typeDatabase.TryGetTypeRecord(structDecl.SwiftTypeName, out var record)
+            && (!MarshallingHelpers.IsTypeFrozen(record) || MarshallingHelpers.IsFrozenStructProjectedAsClass(record));
 
     private static Dictionary<MethodDecl, ConstructorFactoryAssignment> ComputeConstructorFactories(
         TypeDecl parent, ITypeDatabase typeDatabase)
@@ -439,7 +459,9 @@ internal static class OverloadNameDisambiguator
             inits.Add((m, BaseHandler.GetProjectedCSharpMethodKey(m, typeDatabase, null, siblingMemberNames)));
         }
 
-        return ResolveConstructorFactories(inits, siblingKeys, siblingMemberNames);
+        return ResolveConstructorFactories(inits, siblingKeys, siblingMemberNames,
+            firstClaimantKeepsConstructor: FirstClaimantKeepsConstructor(parent, typeDatabase),
+            initializers: parent.Methods.Where(m => m.IsConstructor).ToList());
     }
 
     /// <summary>
@@ -452,10 +474,22 @@ internal static class OverloadNameDisambiguator
     /// <param name="siblingProjectedKeys">The projected signatures of the type's other methods.</param>
     /// <param name="siblingMemberNames">The emitted names of the type's properties and nested types,
     /// which a factory name must clear regardless of its parameter list (CS0102).</param>
+    /// <param name="firstClaimantKeepsConstructor">The constructor stays with the member that held it
+    /// before these lanes had a factory terminal, instead of every member becoming a factory or the
+    /// positional one taking it (see <see cref="FirstClaimantKeepsConstructor"/>): the member the
+    /// survivor rule of <c>BaseHandler.OrderConstructorCollisionFamilies</c> keeps
+    /// (<c>BaseHandler.SurvivorIndex</c>), or the first member after it in that rule's order the
+    /// constructor path accepts (it declines a variadic initializer). An <c>@_spi</c> or non-public
+    /// member, which the binding suppresses and that rule never saw, is left out of both the ranking
+    /// and the factory names.</param>
+    /// <param name="initializers">Every initializer of the type, which the survivor rule reads for the
+    /// labels of those outside a family; the family's own members when null.</param>
     public static Dictionary<MethodDecl, ConstructorFactoryAssignment> ResolveConstructorFactories(
         IReadOnlyList<(MethodDecl Init, string ProjectedKey)> inits,
         IReadOnlySet<string> siblingProjectedKeys,
-        IReadOnlySet<string>? siblingMemberNames = null)
+        IReadOnlySet<string>? siblingMemberNames = null,
+        bool firstClaimantKeepsConstructor = false,
+        IReadOnlyList<MethodDecl>? initializers = null)
     {
         var result = new Dictionary<MethodDecl, ConstructorFactoryAssignment>(ReferenceEqualityComparer.Instance);
 
@@ -499,9 +533,29 @@ internal static class OverloadNameDisambiguator
             // constructor. Leave the whole family alone rather than invent names for it.
             if (positionalCount > 1)
                 continue;
+            // A member the binding suppresses (SPI, module-internal) emits under no name, so on the lane
+            // whose factories are new it neither takes the constructor nor competes for a factory name.
+            // The older lane keeps the names it has always produced.
+            var visible = firstClaimantKeepsConstructor
+                ? family.Where(m => !m.IsSpiProtected && !m.IsModuleInternal).ToList()
+                : family;
+            if (firstClaimantKeepsConstructor)
+            {
+                // The constructor loop's own order: the survivor first, the members declared before it
+                // next, the rest in place; the first of those the constructor handler accepts (not a
+                // variadic) keeps the constructor, exactly as it did before any factory existed.
+                owner = null;
+                if (visible.Count > 0)
+                {
+                    int survivor = BaseHandler.SurvivorIndex(visible, initializers ?? family);
+                    owner = visible.Where((_, i) => i == survivor)
+                        .Concat(visible.Where((_, i) => i != survivor))
+                        .FirstOrDefault(m => !m.HasVariadicParameter);
+                }
+            }
 
-            var discriminands = new List<MethodDecl>(family.Count);
-            foreach (var m in family)
+            var discriminands = new List<MethodDecl>(visible.Count);
+            foreach (var m in visible)
             {
                 if (!ReferenceEquals(m, owner))
                     discriminands.Add(m);

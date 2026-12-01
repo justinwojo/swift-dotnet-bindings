@@ -149,7 +149,7 @@ namespace BindingsGeneration
             if (enumDecl.IsNamespaceEnum)
             {
                 // Caseless as bound: any case it has is unavailable here and only reported.
-                RecordInterfaceOnlyUnavailableCases(enumDecl, caseNameMap: null, simpleEnum: false);
+                RecordInterfaceOnlyUnavailableCases(enumDecl, simpleEnum: false);
 
                 // A caseless enum that ALSO has no static members and no nested types is a pure
                 // uninhabited marker — a protocol associated-type placeholder or a phantom closure
@@ -193,6 +193,7 @@ namespace BindingsGeneration
             // Compute case name map for case-insensitive collision avoidance
             // (e.g., Swift M vs m → C# M vs M2)
             var caseNameMap = NameProvider.ComputeCaseNameMap(enumDecl.Cases);
+            NameProvider.RecordCaseFamilyRenames(enumDecl, caseNameMap);
 
             // Build child context for nested handlers
             var childContext = context with {
@@ -333,12 +334,17 @@ namespace BindingsGeneration
                 if (caseDecl.IsUnavailable)
                 {
                     var unavailableName = NameProvider.GetFinalMemberName(
-                        NameProvider.GetCaseName(caseDecl.Name, caseNameMap), propertyRenames);
+                        NameProvider.GetCaseName(caseDecl, caseNameMap), propertyRenames);
                     RecordUnavailableCaseSkipped(enumDecl, caseDecl, unavailableName,
                         caseDecl.HasAssociatedValues ? BindingItemKind.Method : BindingItemKind.Property);
                     if (caseDecl.HasAssociatedValues)
                         RecordUnavailableCaseSkipped(enumDecl, caseDecl,
-                            $"TryGet{NameProvider.GetCaseName(caseDecl.Name, caseNameMap)}", BindingItemKind.Method);
+                            $"TryGet{NameProvider.GetCaseName(caseDecl, caseNameMap)}", BindingItemKind.Method);
+                    continue;
+                }
+                if (enumDecl.HasAmbiguousCaseSymbol(caseDecl))
+                {
+                    RefuseAmbiguousCase(csWriter, enumDecl, caseDecl, caseNameMap);
                     continue;
                 }
                 if (caseDecl.HasAssociatedValues)
@@ -346,7 +352,7 @@ namespace BindingsGeneration
                     // Each case factory is its own recovery leaf: a compile error inside one is
                     // attributed to (and withdraws) that factory alone, never the enum's surface.
                     var factoryName = NameProvider.GetFinalMemberName(
-                        NameProvider.GetCaseName(caseDecl.Name, caseNameMap), propertyRenames);
+                        NameProvider.GetCaseName(caseDecl, caseNameMap), propertyRenames);
                     var factoryId = EnumCaseMemberIds.Factory(enumDecl, factoryName);
                     if (EmitterFaultGate.IsDenied(factoryId, out var factoryFault))
                     {
@@ -407,10 +413,10 @@ namespace BindingsGeneration
                     reservedNames.Add(tagPropertyName);
                 }
                 foreach (var assocCase in enumDecl.Cases.Where(c => c.HasAssociatedValues))
-                    reservedNames.Add($"TryGet{NameProvider.GetCaseName(assocCase.Name, caseNameMap)}");
+                    reservedNames.Add($"TryGet{NameProvider.GetCaseName(assocCase, caseNameMap)}");
                 foreach (var simpleCase in enumDecl.Cases.Where(c => !c.HasAssociatedValues))
                     reservedNames.Add(NameProvider.GetFinalMemberName(
-                        NameProvider.GetCaseName(simpleCase.Name, caseNameMap), propertyRenames));
+                        NameProvider.GetCaseName(simpleCase, caseNameMap), propertyRenames));
                 foreach (var p in enumDecl.Properties)
                 {
                     // Only members that will actually be EMITTED claim a C# name. An internal or
@@ -463,7 +469,7 @@ namespace BindingsGeneration
                 !enumDecl.Methods.Any(m => !m.IsConstructor && m.IsMutating) &&
                 !enumDecl.Properties.Any(p => !p.IsStatic && p.Accessors.Any(a => a is SetAccessorDecl));
 
-            RecordInterfaceOnlyUnavailableCases(enumDecl, caseNameMap, simpleEnum: false);
+            RecordInterfaceOnlyUnavailableCases(enumDecl, simpleEnum: false);
 
             // Handle simple cases via RawRepresentable if available, otherwise via enum-tag construction.
             // Enum element symbols from ABI JSON are often not exported callable functions.
@@ -519,12 +525,12 @@ namespace BindingsGeneration
             }
 
             // Emit TryGet methods for cases with associated values (an unavailable case's reader was
-            // reported skipped with its factory above)
-            foreach (var caseDecl in enumDecl.Cases.Where(c => c.HasAssociatedValues && !c.IsUnavailable))
+            // reported skipped with its factory above, an ambiguous case's refused with it)
+            foreach (var caseDecl in enumDecl.Cases.Where(c => c.HasAssociatedValues && !c.IsUnavailable && !enumDecl.HasAmbiguousCaseSymbol(c)))
             {
                 // Same leaf discipline as the case factories above: a reader that fails to
                 // compile withdraws only itself.
-                var tryGetName = $"TryGet{NameProvider.GetCaseName(caseDecl.Name, caseNameMap)}";
+                var tryGetName = $"TryGet{NameProvider.GetCaseName(caseDecl, caseNameMap)}";
                 var tryGetId = EnumCaseMemberIds.Reader(enumDecl, tryGetName);
                 if (EmitterFaultGate.IsDenied(tryGetId, out var tryGetFault))
                 {
@@ -637,10 +643,10 @@ namespace BindingsGeneration
                 propertyNames.Add(tagPropertyName);
             }
             foreach (var caseDecl in enumDecl.Cases.Where(c => c.HasAssociatedValues && !c.IsUnavailable))
-                propertyNames.Add($"TryGet{NameProvider.GetCaseName(caseDecl.Name, caseNameMap)}");
+                propertyNames.Add($"TryGet{NameProvider.GetCaseName(caseDecl, caseNameMap)}");
             foreach (var caseDecl in enumDecl.Cases.Where(c => !c.HasAssociatedValues && !c.IsUnavailable))
                 propertyNames.Add(NameProvider.GetFinalMemberName(
-                    NameProvider.GetCaseName(caseDecl.Name, caseNameMap), propertyRenames));
+                    NameProvider.GetCaseName(caseDecl, caseNameMap), propertyRenames));
 
             // Record enum operators. Equality operators are emitted below through the
             // EnumEqualityMethodsWriter for Equatable enums-as-class; for simple raw-value enums
@@ -977,11 +983,11 @@ namespace BindingsGeneration
         /// When <paramref name="canCacheCases"/> is true, the case is cached as a lazy singleton to avoid
         /// repeated native memory allocation on each access.
         /// </summary>
-        private void EmitSimpleCaseFromTag(CSharpWriter csWriter, EnumDecl enumDecl, EnumCaseDecl caseDecl, string enumTypeName, bool canCacheCases, Dictionary<string, string>? propertyRenames = null, Dictionary<string, string>? caseNameMap = null)
+        private void EmitSimpleCaseFromTag(CSharpWriter csWriter, EnumDecl enumDecl, EnumCaseDecl caseDecl, string enumTypeName, bool canCacheCases, Dictionary<string, string>? propertyRenames = null, EnumCaseNameMap? caseNameMap = null)
         {
             var caseName = caseDecl.Name;
             var capitalizedName = NameProvider.GetFinalMemberName(
-                NameProvider.GetCaseName(caseName, caseNameMap), propertyRenames);
+                NameProvider.GetCaseName(caseDecl, caseNameMap), propertyRenames);
             // Strip backticks for field names (belt-and-suspenders — parser should already strip them)
             var fieldName = caseName.Replace("`", "");
             // The tag to inject: the running library's for a name-keyed enum (resolved before the

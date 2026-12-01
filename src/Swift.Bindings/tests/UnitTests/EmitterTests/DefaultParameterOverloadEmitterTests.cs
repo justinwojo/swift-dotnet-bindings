@@ -1715,6 +1715,131 @@ public class DefaultParameterOverloadEmitterTests
 
     #endregion
 
+    #region Name of a reduced-arity overload
+
+    /// <summary>
+    /// A class <c>{typeName}</c> with one instance method <c>{methodName}</c> returning
+    /// <c>Int</c> whose parameters are <paramref name="args"/>: the noun-named member with a result
+    /// whose all-defaults form used to read as a getter.
+    /// </summary>
+    private static (MethodDecl method, MethodEnvironment env) CreateValueMethodEnvironment(
+        string typeName, string methodName, params ArgumentDecl[] args)
+    {
+        var (method, env) = CreateClassMethodEnvironment(typeName, methodName, args);
+        method.CSSignature[0] = new ArgumentDecl
+        {
+            Name = "",
+            PrivateName = "",
+            SwiftTypeSpec = new NamedTypeSpec("Swift.Int"),
+            IsInOut = false,
+            IsGeneric = false,
+            ParentDecl = method,
+            ModuleDecl = method.ModuleDecl,
+        };
+        return (method, env);
+    }
+
+    private static (ModuleEmissionContext Context, string CSharp) RunOverloadsCapturingCSharp(MethodEnvironment env)
+    {
+        var emissionContext = new ModuleEmissionContext();
+        var csOutput = new StringWriter();
+        DefaultParameterOverloadEmitter.TryEmitOverloads(
+            new CSharpWriter(csOutput), new SwiftWriter(new StringWriter()), env, NullLogger.Instance, emissionContext);
+        return (emissionContext, csOutput.ToString());
+    }
+
+    [Fact]
+    public void ReducedArityOverload_TakesItsNameFromTheFullDeclaration()
+    {
+        var (method, _) = CreateValueMethodEnvironment("Ser", "serializingData",
+            CreateArgWithDefault("flag", "Step()"), CreateArgWithDefault("count", "Step()"));
+
+        var allDefaults = DefaultParameterOverloadEmitter.BuildOverloadDecl(method, 2);
+
+        Assert.Same(method, allDefaults.NamingDeclaration);
+        Assert.Equal("SerializingData", NameProvider.GetPublicMethodName(PublicMethodNameContext.ForMethod(allDefaults, null)));
+    }
+
+    [Fact]
+    public void AllDefaultsForm_EmitsUnderTheDeclarationsName_AndKeepsTheOldSpellingAsAnObsoleteForwarder()
+    {
+        // serializingData(flag: Int = Step()) -> Int: the full form is SerializingData(nint), so the
+        // form that leaves `flag` to Swift is SerializingData(), not the getter GetSerializingData().
+        var (_, env) = CreateValueMethodEnvironment("Ser", "serializingData", CreateArgWithDefault("flag", "Step()"));
+
+        var (context, cs) = RunOverloadsCapturingCSharp(env);
+
+        Assert.Contains("Ser.SerializingData()", context.ApiManifestEntries.Keys);
+        Assert.Contains("Ser.GetSerializingData()", context.ApiManifestEntries.Keys);
+        Assert.Contains("renamed forwarder to SerializingData()", context.SwiftMemberDeclarations["Ser.GetSerializingData()"]);
+        Assert.Contains("Obsolete(\"Renamed to SerializingData", cs);
+        Assert.Contains("=> SerializingData();", cs[cs.IndexOf("GetSerializingData()", StringComparison.Ordinal)..]);
+    }
+
+    [Fact]
+    public void AllDefaultsForm_GivesUpTheOldSpellingToASiblingThatOwnsIt()
+    {
+        // `getSerializingData()` beside `serializingData(flag:)` owns GetSerializingData(); the old
+        // spelling of the all-defaults form displaced it, so the forwarder never takes it.
+        var (method, env) = CreateValueMethodEnvironment("Ser", "serializingData", CreateArgWithDefault("flag", "Step()"));
+        AddSibling(method);
+        var sibling = ((TypeDecl)method.ParentDecl!).Methods[^1];
+        sibling.Name = "getSerializingData";
+        sibling.CSSignature[0] = method.CSSignature[0] with { ParentDecl = sibling };
+
+        var (context, cs) = RunOverloadsCapturingCSharp(env);
+
+        Assert.Contains("Ser.SerializingData()", context.ApiManifestEntries.Keys);
+        Assert.DoesNotContain("Ser.GetSerializingData()", context.ApiManifestEntries.Keys);
+        Assert.DoesNotContain("GetSerializingData", cs);
+    }
+
+    [Fact]
+    public void AllDefaultsForm_KeepsTheOldSpelling_BesideAnSpiSiblingOfThatName()
+    {
+        // An @_spi `getSerializingData()` is never emitted, so it owns no C# name: the forwarder that
+        // keeps GetSerializingData() callable still emits.
+        var (method, env) = CreateValueMethodEnvironment("Ser", "serializingData", CreateArgWithDefault("flag", "Step()"));
+        AddSibling(method);
+        var sibling = ((TypeDecl)method.ParentDecl!).Methods[^1];
+        sibling.Name = "getSerializingData";
+        sibling.CSSignature[0] = method.CSSignature[0] with { ParentDecl = sibling };
+        sibling.IsSpiProtected = true;
+
+        var (context, _) = RunOverloadsCapturingCSharp(env);
+
+        Assert.Contains("Ser.GetSerializingData()", context.ApiManifestEntries.Keys);
+    }
+
+    [Fact]
+    public void GateReducedForm_TakesTheDeclarationsName_AndReportsItsOldSpelling()
+    {
+        // The rescue that drops an unbindable trailing default emits the reduced form as the member
+        // itself; it is named from the declaration as every other form is.
+        var (method, _) = CreateValueMethodEnvironment("Ser", "serializingData", CreateArgWithDefault("flag", "Step()"));
+        var reduced = DefaultParameterOverloadEmitter.BuildGateReducedDecl(method, 1);
+
+        var env = new MethodEnvironment(reduced, new TypeDatabase());
+
+        Assert.Equal("SerializingData", env.CSharpMethodName);
+        Assert.Equal("GetSerializingData", env.LegacyReducedArityCSharpName);
+        Assert.Null(new MethodEnvironment(method, new TypeDatabase()).LegacyReducedArityCSharpName);
+    }
+
+    [Fact]
+    public void AllDefaultsForm_OfAMemberWithoutAResult_HasNoOldSpelling()
+    {
+        // Only a member with a result ever took the Get prefix; a void one keeps one name throughout.
+        var (_, env) = CreateClassMethodEnvironment("Ser", "flush", CreateArgWithDefault("flag", "Step()"));
+
+        var (context, cs) = RunOverloadsCapturingCSharp(env);
+
+        Assert.Contains("Ser.Flush()", context.ApiManifestEntries.Keys);
+        Assert.DoesNotContain("Obsolete", cs);
+    }
+
+    #endregion
+
     #region All-defaults form (interior defaults)
 
     [Fact]

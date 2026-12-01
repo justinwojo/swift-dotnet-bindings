@@ -27,7 +27,7 @@ namespace BindingsGeneration
             EnumDecl enumDecl,
             List<EnumCaseDecl> simpleCases,
             Dictionary<string, string>? propertyRenames,
-            Dictionary<string, string>? caseNameMap)
+            EnumCaseNameMap? caseNameMap)
         {
             const string details = TombstonedRawValueSurfaceDetails;
 
@@ -44,7 +44,7 @@ namespace BindingsGeneration
             foreach (var caseDecl in simpleCases)
             {
                 var caseName = NameProvider.GetFinalMemberName(
-                    NameProvider.GetCaseName(caseDecl.Name, caseNameMap), propertyRenames);
+                    NameProvider.GetCaseName(caseDecl, caseNameMap), propertyRenames);
                 ReportCollector.RecordMemberSkipped(
                     BindingItemKind.Property, caseName, enumDecl, SkipReason.ModuleInternal, details);
                 UnsupportedCommentEmitter.EmitMemberSkipped(
@@ -94,7 +94,7 @@ namespace BindingsGeneration
         /// Returns the initializer FromRawValue binds (null when none was emitted) and, when FromRawValue
         /// was refused, why (it is reported skipped with its own marker).
         /// </summary>
-        private (MethodDecl? Bound, string? Refusal) EmitRawRepresentableSupport(CSharpWriter csWriter, SwiftWriter swiftWriter, EnumDecl enumDecl, List<EnumCaseDecl> simpleCases, ModuleDecl moduleDecl, ITypeDatabase typeDatabase, string enumTypeName, PInvokeHelperContext? pinvokeHelperContext, bool canCacheCases = false, Dictionary<string, string>? propertyRenames = null, Dictionary<string, string>? caseNameMap = null, ModuleEmissionContext? ctx = null)
+        private (MethodDecl? Bound, string? Refusal) EmitRawRepresentableSupport(CSharpWriter csWriter, SwiftWriter swiftWriter, EnumDecl enumDecl, List<EnumCaseDecl> simpleCases, ModuleDecl moduleDecl, ITypeDatabase typeDatabase, string enumTypeName, PInvokeHelperContext? pinvokeHelperContext, bool canCacheCases = false, Dictionary<string, string>? propertyRenames = null, EnumCaseNameMap? caseNameMap = null, ModuleEmissionContext? ctx = null)
         {
             // Every route out of this method — FromRawValue and each case accessor — is backed by an
             // SBW_ @_cdecl wrapper written into swiftWriter, so the whole surface is unemittable the
@@ -594,7 +594,7 @@ namespace BindingsGeneration
                     continue;
                 var caseName = caseDecl.Name;
                 var capitalizedName = NameProvider.GetFinalMemberName(
-                    NameProvider.GetCaseName(caseName, caseNameMap), propertyRenames);
+                    NameProvider.GetCaseName(caseDecl, caseNameMap), propertyRenames);
                 var fieldName = caseName;
 
                 // For enums with CaseByIndex wrapper: construct cases by index.

@@ -788,6 +788,11 @@ public static class DefaultParameterOverloadEmitter
                 else
                 {
                     wrapperEmitter.EmitMethod(csWriter, swiftWriter);
+                    // The overload now takes its declaration's name; its earlier spelling stays
+                    // callable as an obsolete forwarder.
+                    if (recordedProjectedKey != null)
+                        wrapperEmitter.TryEmitLegacyNameForwarder(csWriter, recordedProjectedKey,
+                            env.EmittedProjectedSignatures, env.ReservedOverloadShapes);
                 }
                 PInvokeEmitter.EmitPInvoke(csWriter, overloadEnv, signatureHandler);
                 emittedCount++;
@@ -1022,6 +1027,7 @@ public static class DefaultParameterOverloadEmitter
             IsMutating = original.IsMutating,
             UsesWrapperLibrary = true,
             CallsDefaultArgumentShim = true,
+            DefaultArgumentsOmittedFrom = original,
             AvailabilityAnnotations = original.AvailabilityAnnotations,
             // A shorter overload of a simulator-only member reaches the same missing device symbol,
             // so it is refused, and documented as refused, the same way.

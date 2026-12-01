@@ -317,6 +317,7 @@ public static class SkipCauseClassifier
         Add(SkipReason.NetUnavailableType, CauseOwner.DotNetToolchain, RecoveryStage.Plan, AttributionConfidence.High);
         Add(SkipReason.AbsentFrameworkType, CauseOwner.Environment, RecoveryStage.Plan, AttributionConfidence.Medium);
         Add(SkipReason.AmbiguousSwiftOverloadCall, CauseOwner.Generator, RecoveryStage.Plan, AttributionConfidence.High);
+        Add(SkipReason.AmbiguousEnumCaseSymbol, CauseOwner.SwiftToolchain, RecoveryStage.Plan, AttributionConfidence.High);
 
         // Discovered only after the Swift wrapper is built, when the symbol turns out not to exist.
         Add(SkipReason.MissingWrapperSymbol, CauseOwner.Generator, RecoveryStage.SymbolValidation, AttributionConfidence.High);

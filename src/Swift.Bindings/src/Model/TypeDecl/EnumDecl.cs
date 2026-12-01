@@ -103,6 +103,27 @@ namespace BindingsGeneration
         /// an enum declared <c>indirect</c> as a whole.
         /// </summary>
         public bool IsIndirect { get; set; }
+
+        /// <summary>
+        /// The case's full Swift name, base name and argument labels (<c>circle(radius:)</c>,
+        /// <c>pair(_:_:)</c>), or the bare base name for a case with no payload. Swift lets cases
+        /// share a base name when their labels differ, so this, not <see cref="BaseDecl.Name"/>,
+        /// identifies a case among its siblings.
+        /// </summary>
+        public string FullSwiftName
+        {
+            get
+            {
+                if (!HasAssociatedValues)
+                    return Name;
+                var labels = !string.IsNullOrEmpty(OuterTupleLabel)
+                    ? new[] { OuterTupleLabel }
+                    : IsSingleTuplePayload
+                        ? new string?[] { null }
+                        : AssociatedValues.Select(v => v.TypeLabel).ToArray();
+                return $"{Name}({string.Concat(labels.Select(l => (string.IsNullOrEmpty(l) ? "_" : l) + ":"))})";
+            }
+        }
     }
 
     /// <summary>
@@ -426,6 +447,21 @@ namespace BindingsGeneration
         /// which holds the tag the library that defines a resilient enum gives the case.
         /// </summary>
         public static string GetCaseTagSymbol(EnumCaseDecl caseDecl) => caseDecl.MangledName + "WC";
+
+        /// <summary>
+        /// Whether a resilient enum's case shares its mangled name, and so its "enum case" global,
+        /// with a sibling. Swift mangles a case by base name and payload types, not labels, so
+        /// <c>case circle(radius: Double)</c> and <c>case circle(diameter: Double)</c> of a
+        /// non-<c>@frozen</c> enum are one symbol: the library exports a single global holding one
+        /// of the two tags, and a client outside the module that builds either case gets the same
+        /// one. Neither case can be built or recognised by its tag from outside the module, so the
+        /// binding names neither. A <c>@frozen</c> enum's tags are its declaration order and its
+        /// cases are built inline, so it is unaffected.
+        /// </summary>
+        public bool HasAmbiguousCaseSymbol(EnumCaseDecl caseDecl)
+            => !IsFrozen
+               && !string.IsNullOrEmpty(caseDecl.MangledName)
+               && Cases.Any(c => !ReferenceEquals(c, caseDecl) && c.MangledName == caseDecl.MangledName);
 
         /// <summary>
         /// Gets the scalar value that both (a) the emitted C# enum member is assigned and

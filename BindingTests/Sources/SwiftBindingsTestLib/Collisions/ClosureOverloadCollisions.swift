@@ -35,3 +35,22 @@ public func transformCollection(items: [String]) -> String {
 public func transformCollection(unique items: Set<String>) -> String {
     return "set:\(items.sorted().joined(separator: ","))"
 }
+
+// MARK: - Closure overloads told apart by their delegate type
+// Pattern: two overloads with the same labels whose completion closures take different payloads.
+// They project to `Present(nint, Action<bool>)` and `Present(nint, Action<nint>)`, ordinary C#
+// overloads, but the dedup that runs ahead of the C# projection keyed both closure positions alike
+// and dropped the second as a duplicate signature.
+
+/// Two `present(from:completion:)` overloads, one reporting a cancellation flag, one a count.
+public final class ClosureOverloadPresenter {
+    public init() {}
+
+    public func present(from origin: Int, completion: @escaping (Bool) -> Void) {
+        completion(origin > 0)
+    }
+
+    public func present(from origin: Int, completion: @escaping (Int) -> Void) {
+        completion(origin * 2)
+    }
+}

@@ -493,6 +493,16 @@ public enum SkipReason
     AmbiguousSwiftOverloadCall,
 
     /// <summary>
+    /// A case of a non-<c>@frozen</c> enum shares its base name and payload types with a sibling
+    /// (<c>case circle(radius: Double)</c> beside <c>case circle(diameter: Double)</c>). Swift mangles
+    /// a case without its labels, so both cases have one "enum case" global: the library exports a
+    /// single tag for the two, and any client outside the module, the binding's wrapper included,
+    /// builds the same case for either. The binding names neither case rather than build or report
+    /// the wrong one; a value of either case reads as a case the binding does not name.
+    /// </summary>
+    AmbiguousEnumCaseSymbol,
+
+    /// <summary>
     /// An EveryProtocol reverse-dispatch surface (proxy-backed member) was <b>emitted but degraded</b>
     /// because the protocol's <c>{Protocol}Proxy</c> conformance could not be synthesized. Unlike
     /// <see cref="EveryProtocolConformanceSkipped"/> (recorded once for the suppressed proxy <em>class</em>,

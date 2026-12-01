@@ -490,7 +490,9 @@ public class ProtocolConformanceValidator
                 continue;
 
             // Find matching subscript in CONCRETE TYPE
-            var concreteSubscript = FindMatchingSubscript(concreteType, protoSubscript, protocolDecl);
+            var concreteSubscript = FindMatchingSubscript(concreteType, protoSubscript, protocolDecl, out var witnessIsNamedAccessor);
+            if (witnessIsNamedAccessor)
+                return Fail(BindingItemKind.Subscript, subscriptKey, "the conforming type's witness binds as named accessors, and the indexer the interface calls belongs to a sibling subscript that differs only by argument labels");
             if (concreteSubscript == null)
                 return Fail(BindingItemKind.Subscript, subscriptKey, "no matching subscript on the conforming type");
 
@@ -1140,19 +1142,48 @@ public class ProtocolConformanceValidator
     }
 
     /// <summary>
-    /// Finds matching subscript in concrete type or its emittable ancestors by signature.
+    /// The subscript whose C# indexer implements the interface indexer for <paramref name="protoSubscript"/>.
+    /// The key is label-blind, as an indexer is, so among subscripts of one C# index signature it is
+    /// the one <see cref="SubscriptHandler"/> gives the indexer: the unlabeled subscript, else the first
+    /// declared; its siblings bind as named accessors. When the Swift witness (the sibling with the
+    /// requirement's labels) is one of those, the interface indexer would call another subscript's
+    /// body: <paramref name="witnessIsNamedAccessor"/> is set and null returned. The contenders are
+    /// grouped by the indexer signature the emitter keys them by, not by the requirement key, which
+    /// reads types the projection tells apart (two tuples) as one.
     /// </summary>
-    private SubscriptDecl? FindMatchingSubscript(TypeDecl type, SubscriptDecl protoSubscript, ProtocolDecl protocolContext)
+    private SubscriptDecl? FindMatchingSubscript(TypeDecl type, SubscriptDecl protoSubscript, ProtocolDecl protocolContext, out bool witnessIsNamedAccessor)
     {
+        witnessIsNamedAccessor = false;
         var protoKey = ProtocolSignatureHelper.GetSubscriptSignatureKey(protoSubscript, _typeDatabase, protocolContext);
+        var protoLabels = NameProvider.GetSubscriptLabelToken(protoSubscript);
 
         foreach (var ancestor in GetEmittableAncestors(type))
         {
-            var match = ancestor.Subscripts.FirstOrDefault(s =>
-                !s.IsStatic &&
-                ProtocolSignatureHelper.GetSubscriptSignatureKey(s, _typeDatabase, null) == protoKey);
-            if (match != null)
-                return match;
+            var matches = ancestor.Subscripts
+                .Where(s => !s.IsStatic && ProtocolSignatureHelper.GetSubscriptSignatureKey(s, _typeDatabase, null) == protoKey)
+                .ToList();
+            if (matches.Count == 0)
+                continue;
+            if (matches.Count == 1)
+                return matches[0];
+            bool Emits(SubscriptDecl s) => MemberEmissionValidator.CanEmitSubscript(s, _typeDatabase, out _, out _) == null;
+            bool HasRequirementLabels(SubscriptDecl s) => string.Equals(NameProvider.GetSubscriptLabelToken(s), protoLabels, StringComparison.Ordinal);
+            var witness = matches.FirstOrDefault(s => HasRequirementLabels(s) && Emits(s));
+            var witnessKey = witness == null ? null : SubscriptHandler.GetIndexerSignatureKey(witness, ancestor, _typeDatabase);
+            if (witnessKey == null)
+                return matches.FirstOrDefault(s => NameProvider.GetSubscriptLabelToken(s).Length == 0 && Emits(s))
+                    ?? matches.FirstOrDefault(Emits)
+                    ?? matches[0];
+            var contenders = matches
+                .Where(s => Emits(s) && SubscriptHandler.GetIndexerSignatureKey(s, ancestor, _typeDatabase) == witnessKey)
+                .ToList();
+            var indexer = contenders.FirstOrDefault(s => NameProvider.GetSubscriptLabelToken(s).Length == 0) ?? contenders[0];
+            if (!HasRequirementLabels(indexer))
+            {
+                witnessIsNamedAccessor = true;
+                return null;
+            }
+            return witness;
         }
         return null;
     }

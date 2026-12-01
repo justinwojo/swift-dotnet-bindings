@@ -17,7 +17,7 @@ namespace BindingsGeneration
         /// derived from the case's name otherwise, which <see cref="EmitCaseTagMap"/> translates to the
         /// running library's tag.
         /// </summary>
-        private void EmitCaseTagEnum(CSharpWriter csWriter, EnumDecl enumDecl, Dictionary<string, string>? caseNameMap = null)
+        private void EmitCaseTagEnum(CSharpWriter csWriter, EnumDecl enumDecl, EnumCaseNameMap? caseNameMap = null)
         {
             csWriter.WriteLine("/// <summary>");
             csWriter.WriteLine($"/// Enum representing the possible cases of {enumDecl.Name}.");
@@ -32,10 +32,10 @@ namespace BindingsGeneration
 
             // Emit payload cases first (in declaration order). A case unavailable on the binding's
             // platform gets no member: no value of it can be built or read here, and its tag stays an
-            // unnamed value.
-            foreach (var caseDecl in enumDecl.PayloadCases.Where(c => !c.IsUnavailable))
+            // unnamed value. Nor does a case sharing its "enum case" global with a sibling.
+            foreach (var caseDecl in enumDecl.PayloadCases.Where(c => !c.IsUnavailable && !enumDecl.HasAmbiguousCaseSymbol(c)))
             {
-                var capitalizedName = NameProvider.GetCaseName(caseDecl.Name, caseNameMap);
+                var capitalizedName = NameProvider.GetCaseName(caseDecl, caseNameMap);
                 var tag = enumDecl.GetCaseId(caseDecl);
                 csWriter.WriteLine($"{capitalizedName} = {tag},");
             }
@@ -43,7 +43,7 @@ namespace BindingsGeneration
             // Then emit no-payload cases
             foreach (var caseDecl in enumDecl.NoPayloadCases.Where(c => !c.IsUnavailable))
             {
-                var capitalizedName = NameProvider.GetCaseName(caseDecl.Name, caseNameMap);
+                var capitalizedName = NameProvider.GetCaseName(caseDecl, caseNameMap);
                 var tag = enumDecl.GetCaseId(caseDecl);
                 csWriter.WriteLine($"{capitalizedName} = {tag},");
             }
@@ -62,7 +62,7 @@ namespace BindingsGeneration
         /// nested <c>CaseTag</c> enum and every case-derived member name so the fallback can
         /// never itself collide.
         /// </summary>
-        internal static string GetTagPropertyName(EnumDecl enumDecl, string typeNameWithGenerics, Dictionary<string, string>? caseNameMap, ITypeDatabase? typeDatabase = null, Dictionary<string, string>? propertyRenames = null)
+        internal static string GetTagPropertyName(EnumDecl enumDecl, string typeNameWithGenerics, EnumCaseNameMap? caseNameMap, ITypeDatabase? typeDatabase = null, Dictionary<string, string>? propertyRenames = null)
         {
             const string preferred = NameProvider.CaseDiscriminatorName;
 
@@ -86,7 +86,7 @@ namespace BindingsGeneration
             var reserved = new HashSet<string>(StringComparer.Ordinal) { simpleName, "CaseTag" };
             foreach (var c in enumDecl.Cases)
             {
-                var caseName = NameProvider.GetCaseName(c.Name, caseNameMap);
+                var caseName = NameProvider.GetCaseName(c, caseNameMap);
                 reserved.Add(caseName);
                 // A case named like the enum emits under its member-side rename, which
                 // ComputePropertyRenames keeps off this fallback's first choice.
@@ -126,9 +126,12 @@ namespace BindingsGeneration
             csWriter.WriteLine($"private static global::Swift.Runtime.SwiftEnumCaseMap {CaseTagMapField} => {CaseTagMapField}Value ??= new(");
             csWriter.Indent++;
             csWriter.WriteLine($"\"{libraryPath}\",");
-            csWriter.WriteLine($"new string[] {{ {string.Join(", ", cases.Select(c => $"\"{EnumDecl.GetCaseTagSymbol(c)}\""))} }},");
-            csWriter.WriteLine($"new uint[] {{ {string.Join(", ", cases.Select(c => $"{enumDecl.GetCaseId(c)}u"))} }},");
-            csWriter.WriteLine($"new uint[] {{ {string.Join(", ", cases.Select(c => $"{enumDecl.GetCaseTag(c)}u"))} }});");
+            // A case sharing its "enum case" global with a sibling has no tag of its own to read, so
+            // neither is in the map, and a value of either reads as a case the binding does not name.
+            var mapped = cases.Where(c => !enumDecl.HasAmbiguousCaseSymbol(c)).ToList();
+            csWriter.WriteLine($"new string[] {{ {string.Join(", ", mapped.Select(c => $"\"{EnumDecl.GetCaseTagSymbol(c)}\""))} }},");
+            csWriter.WriteLine($"new uint[] {{ {string.Join(", ", mapped.Select(c => $"{enumDecl.GetCaseId(c)}u"))} }},");
+            csWriter.WriteLine($"new uint[] {{ {string.Join(", ", mapped.Select(c => $"{enumDecl.GetCaseTag(c)}u"))} }});");
             csWriter.Indent--;
             csWriter.WriteLine();
         }
@@ -193,10 +196,10 @@ namespace BindingsGeneration
         /// Emits a TryGet method for an enum case with associated values.
         /// The method extracts the associated value(s) if the enum is in the specified case.
         /// </summary>
-        private void EmitTryGetMethod(CSharpWriter csWriter, EnumDecl enumDecl, EnumCaseDecl caseDecl, ITypeDatabase typeDatabase, string typeNameWithGenerics, string tagPropertyName, Dictionary<string, string>? caseNameMap = null, ModuleEmissionContext? emissionCtx = null, SwiftWriter? swiftWriter = null)
+        private void EmitTryGetMethod(CSharpWriter csWriter, EnumDecl enumDecl, EnumCaseDecl caseDecl, ITypeDatabase typeDatabase, string typeNameWithGenerics, string tagPropertyName, EnumCaseNameMap? caseNameMap = null, ModuleEmissionContext? emissionCtx = null, SwiftWriter? swiftWriter = null)
         {
             var caseName = caseDecl.Name;
-            var capitalizedName = NameProvider.GetCaseName(caseName, caseNameMap);
+            var capitalizedName = NameProvider.GetCaseName(caseDecl, caseNameMap);
 
             // Swift represents multi-value associated types as a tuple payload. The ABI parser
             // unwraps the tuple's elements into AssociatedValues (Count > 1), so build a synthetic
@@ -268,7 +271,12 @@ namespace BindingsGeneration
 
                 if (TryClassifyBridgedPayload(typeSpec, typeDatabase, emissionCtx, enumDecl.ModuleDecl?.Name, out var bridgedPayload))
                 {
-                    if (!TryEmitBridgedPayloadTryGet(csWriter, swiftWriter, enumDecl, caseDecl, typeDatabase, capitalizedName, tagPropertyName, bridgedPayload, emissionCtx))
+                    // The bridge reads the payload with a Swift case pattern, and Swift has no pattern
+                    // naming one of several cases that share a base name (`.link(primary:)` beside
+                    // `.link(secondary:)` is "ambiguous use of 'link'", labels or not).
+                    if (EnumCaseWrapperEmitter.SharesSwiftBaseName(enumDecl, caseDecl))
+                        RefuseBridgedPayloadTryGet(enumDecl, caseName, capitalizedName, bridgedPayload, inTuple: false, sharedBaseName: true);
+                    else if (!TryEmitBridgedPayloadTryGet(csWriter, swiftWriter, enumDecl, caseDecl, typeDatabase, capitalizedName, tagPropertyName, bridgedPayload, emissionCtx))
                         RefuseBridgedPayloadTryGet(enumDecl, caseName, capitalizedName, bridgedPayload, inTuple: false);
                     return;
                 }
@@ -481,10 +489,10 @@ namespace BindingsGeneration
         /// Generates multiple out parameters, one for each tuple element.
         /// Uses TupleTypeMetadata to get element offsets at runtime.
         /// </summary>
-        private void EmitTryGetMethodForTuple(CSharpWriter csWriter, EnumDecl enumDecl, EnumCaseDecl caseDecl, TupleTypeSpec tupleSpec, ITypeDatabase typeDatabase, string typeNameWithGenerics, string tagPropertyName, Dictionary<string, string>? caseNameMap = null, ModuleEmissionContext? emissionCtx = null)
+        private void EmitTryGetMethodForTuple(CSharpWriter csWriter, EnumDecl enumDecl, EnumCaseDecl caseDecl, TupleTypeSpec tupleSpec, ITypeDatabase typeDatabase, string typeNameWithGenerics, string tagPropertyName, EnumCaseNameMap? caseNameMap = null, ModuleEmissionContext? emissionCtx = null)
         {
             var caseName = caseDecl.Name;
-            var capitalizedName = NameProvider.GetCaseName(caseName, caseNameMap);
+            var capitalizedName = NameProvider.GetCaseName(caseDecl, caseNameMap);
             // Module context so an existential reached through this handler's closure arm names
             // the module owning its protocol (see EmitTryGetMethod).
             var boundGenericsHandler = new BoundGenericsHandler(typeDatabase, conformanceGraph: null,
@@ -959,7 +967,7 @@ namespace BindingsGeneration
                 return false;
 
             var enumSwiftName = enumDecl.SwiftTypeName?.Name ?? enumDecl.Name;
-            var symbol = EnumCaseWrapperEmitter.GetCasePayloadBridgeSymbolName(moduleDecl.Name, enumSwiftName, caseDecl.Name, caseDecl.MangledName);
+            var symbol = EnumCaseWrapperEmitter.GetCasePayloadBridgeSymbolName(moduleDecl.Name, enumSwiftName, caseDecl.Name, EnumCaseWrapperEmitter.GetCaseSymbolIdentity(enumDecl, caseDecl));
             EnumCaseWrapperEmitter.EmitSwiftCasePayloadBridge(swiftWriter, enumDecl, caseDecl, symbol, payload.IsOptional, emissionCtx);
 
             var outType = payload.IsOptional ? $"{core.PublicType}?" : core.PublicType;
@@ -1021,7 +1029,7 @@ namespace BindingsGeneration
             return true;
         }
 
-        private void RefuseBridgedPayloadTryGet(EnumDecl enumDecl, string caseName, string capitalizedName, BridgedPayload payload, bool inTuple)
+        private void RefuseBridgedPayloadTryGet(EnumDecl enumDecl, string caseName, string capitalizedName, BridgedPayload payload, bool inTuple, bool sharedBaseName = false)
         {
             var what = payload.Kind switch
             {
@@ -1030,7 +1038,9 @@ namespace BindingsGeneration
                 _ => "a type holding Objective-C-bridgeable Swift values",
             };
             _logger.LogWarning($"Enum case '{enumDecl.Name}.{caseName}' carries '{payload.DisplayType}', {what}. Skipping TryGet method.");
-            var why = inTuple
+            var why = sharedBaseName
+                ? "and the case shares its base name with another case of the enum, which no Swift case pattern can tell apart to read it"
+                : inTuple
                 ? "and it is one element of a multi-value payload, which the case's payload bridge does not return"
                 : payload.Kind == BridgedPayloadKind.Unsupported
                     ? "in a shape the case's payload bridge does not return (it takes one value or one collection, optionally wrapped once in Optional)"

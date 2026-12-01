@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 using RuntimeTestsApp.Infrastructure;
+using Swift.Runtime;
 using SwiftBindingsTestLib;
 
 namespace RuntimeTestsApp.Collisions;
@@ -92,5 +93,61 @@ public class NonFailableInitLabelCollisionTests : TestBase
 
         AssertTrue(tcp.DispatchMarker != udp.DispatchMarker, "same argument through two struct factories reaches two different Swift inits");
         AssertEqual(tcp.Value, udp.Value, "both struct factories forward the same argument");
+    }
+
+    public void TestLabelOnlyInitsOnANonFrozenStructRecoverAsFactories()
+    {
+        // Both inits take one String and differ only by label. The struct projects as a class, and its
+        // second init used to be dropped as a duplicate constructor; the first keeps the constructor.
+        int before = LabelOnlyInitTracked.LiveCount;
+        using (var client = new LabelOnlyClientConfig("app_1"))
+        using (var session = LabelOnlyClientConfig.CreateWithSessionSecret("sec_2"))
+        {
+            AssertEqual("client:app_1", client.DispatchMarker, "the constructor still reaches the clientId: init body");
+            AssertEqual("session:sec_2", session.DispatchMarker, "the sessionSecret: factory reaches the sessionSecret: init body");
+            AssertEqual("app_1", client.TrackedTag, "the clientId: value reads back through its own payload");
+            AssertEqual("sec_2", session.TrackedTag, "the sessionSecret: value reads back through its own payload");
+            AssertEqual(before + 2, LabelOnlyInitTracked.LiveCount, "each value holds exactly one tracked object");
+        }
+        AssertEqual(before, LabelOnlyInitTracked.LiveCount, "disposing the values releases what the inits built");
+    }
+
+    public void TestAThrowingFactoryReleasesTheStorageItAllocated()
+    {
+        // The factory allocates the result storage before calling the init, which throws without
+        // writing it. The storage must go without a destroy of the value that is not there: a
+        // destroy over it would release whatever bytes the allocation held.
+        int before = LabelOnlyInitTracked.LiveCount;
+        AssertThrows<SwiftException>(() => LabelOnlyClientConfig.CreateWithToken(""), "the non-frozen token: factory throws on an empty token");
+        AssertThrows<SwiftException>(() => LabelOnlyFrozenToken.CreateWithToken(""), "the frozen token: factory throws on an empty token");
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        AssertEqual(before, LabelOnlyInitTracked.LiveCount, "a throwing init built nothing");
+
+        using (var client = LabelOnlyClientConfig.CreateWithToken("t1"))
+        using (var token = LabelOnlyFrozenToken.CreateWithToken("t2"))
+        {
+            AssertEqual("token:t1", client.DispatchMarker, "the non-frozen token: factory reaches its init body");
+            AssertEqual("token:t2", token.DispatchMarker, "the frozen token: factory reaches its init body");
+        }
+        AssertEqual(before, LabelOnlyInitTracked.LiveCount, "disposing the values releases what the inits built");
+    }
+
+    public void TestLabelOnlyInitsOnAManagedFrozenStructRecoverAsFactories()
+    {
+        // A frozen struct holding a String and a class reference: C# keeps it in a managed buffer. The
+        // factory copies the initialized value in and releases the buffer the init wrote, so the live
+        // count returns to where it started once the copies are disposed.
+        int before = LabelOnlyInitTracked.LiveCount;
+        using (var text = new LabelOnlyFrozenToken("hello"))
+        using (var code = LabelOnlyFrozenToken.CreateWithCode("42"))
+        {
+            AssertEqual("text:hello", text.DispatchMarker, "the constructor still reaches the text: init body");
+            AssertEqual("code:42", code.DispatchMarker, "the code: factory reaches the code: init body");
+            AssertEqual("42", code.TrackedTag, "the code: value reads back through its own payload");
+            AssertEqual(before + 2, LabelOnlyInitTracked.LiveCount, "each value holds exactly one tracked object");
+        }
+        AssertEqual(before, LabelOnlyInitTracked.LiveCount, "disposing the values releases what the inits built");
     }
 }
