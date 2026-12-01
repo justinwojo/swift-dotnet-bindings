@@ -101,6 +101,28 @@ public class HandleLivenessTests : TestBase
     }
 
     // ── Results a C# closure hands back ───────────────────────────────────────────────────
+    //
+    // The nodes a closure returns that C# does not keep are released by their wrappers'
+    // finalizers, so these tests count them the way the leak probes count tracked objects: each
+    // starts only once every node an earlier test made has been drained, the nodes are made on a
+    // thread that has exited before they are counted, and the count is drained with the
+    // tracker's conservative-root eviction before it is compared. Under Mono's conservative scan
+    // a stale word on the test thread or in a parked pool worker can otherwise pin one dead
+    // wrapper past a plain collection, and the node it owns would be counted against this test
+    // or, once released, against the next one.
+
+    static int LiveNodes() => LivenessNode.Live;
+
+    /// <summary>
+    /// Drains the nodes earlier tests made and requires none left, so a node released late can
+    /// neither fail this test's count nor cancel out a node this test leaks.
+    /// </summary>
+    static void AssertNoEarlierNodes()
+    {
+        var left = LifetimeTracker.DrainCounter(LiveNodes);
+        if (left != 0)
+            throw new AssertionException($"{left} node(s) an earlier test made are still alive; that test leaked them");
+    }
 
     /// <summary>
     /// Swift keeps every node a C# closure returns, though a collection runs after each and C# kept
@@ -109,17 +131,17 @@ public class HandleLivenessTests : TestBase
     public void TestSwiftKeepsTheNodesAClosureReturns()
     {
         const int count = 20;
-        Collect();
-        var before = LivenessNode.Live;
-        using (var first = new LivenessNode("r"))
-        using (var reader = new LivenessReader(first))
+        AssertNoEarlierNodes();
+        var (kept, escaping) = LifetimeTracker.RunIsolated(() =>
         {
-            AssertEqual(Names(count), reader.MakeNodes(count, name => new LivenessNode(name), Collect), "every node Swift kept");
-            AssertEqual(Names(count), reader.MakeEscapingNodes(count, name => new LivenessNode(name), Collect), "every node an escaping closure returned");
-        }
-        for (int i = 0; i < 5 && LivenessNode.Live != before; i++)
-            Collect();
-        AssertEqual(before, LivenessNode.Live, "no node outlives its last owner");
+            using var first = new LivenessNode("r");
+            using var reader = new LivenessReader(first);
+            return (reader.MakeNodes(count, name => new LivenessNode(name), Collect),
+                reader.MakeEscapingNodes(count, name => new LivenessNode(name), Collect));
+        });
+        AssertEqual(Names(count), kept, "every node Swift kept");
+        AssertEqual(Names(count), escaping, "every node an escaping closure returned");
+        LifetimeTracker.AssertCounterDrainsTo(LiveNodes, 0, "no node outlives its last owner");
     }
 
     /// <summary>
@@ -131,8 +153,7 @@ public class HandleLivenessTests : TestBase
         const int count = 20;
         foreach (var escaping in new[] { false, true })
         {
-            Collect();
-            var before = LivenessNode.Live;
+            AssertNoEarlierNodes();
             var made = new List<LivenessNode>();
             using (var first = new LivenessNode("r"))
             using (var reader = new LivenessReader(first))
@@ -146,27 +167,28 @@ public class HandleLivenessTests : TestBase
                 var names = escaping ? reader.MakeEscapingNodes(count, make, Collect) : reader.MakeNodes(count, make, Collect);
                 AssertEqual(Names(count), names, $"every node Swift kept (escaping: {escaping})");
             }
-            AssertEqual(before + count, LivenessNode.Live, $"C# still holds every node it made (escaping: {escaping})");
+            AssertEqual(count, LivenessNode.Live, $"C# still holds every node it made (escaping: {escaping})");
             foreach (var node in made)
                 node.Dispose();
-            AssertEqual(before, LivenessNode.Live, $"disposing C#'s wrappers releases the last reference (escaping: {escaping})");
+            AssertEqual(0, LivenessNode.Live, $"disposing C#'s wrappers releases the last reference (escaping: {escaping})");
         }
     }
 
     /// <summary>The closures' results are read on a worker while a collector runs beside it.</summary>
     public void TestClosureResultsSurviveACollectorRunningBeside()
     {
-        Collect();
-        var before = LivenessNode.Live;
-        using var stop = new CancellationTokenSource();
-        var collector = Task.Run(() =>
+        AssertNoEarlierNodes();
+        // The isolated thread is the worker, so every node is made on a thread that has exited
+        // before the count is drained.
+        var result = LifetimeTracker.RunIsolated(() =>
         {
-            while (!stop.IsCancellationRequested)
-                CollectAndYield();
-        });
-        try
-        {
-            var worker = Task.Run(() =>
+            using var stop = new CancellationTokenSource();
+            var collector = Task.Run(() =>
+            {
+                while (!stop.IsCancellationRequested)
+                    CollectAndYield();
+            });
+            try
             {
                 using var first = new LivenessNode("r");
                 using var reader = new LivenessReader(first);
@@ -183,16 +205,14 @@ public class HandleLivenessTests : TestBase
                     }
                 }
                 return "ok";
-            });
-            AssertEqual("ok", worker.GetAwaiter().GetResult(), "every result Swift kept is the one C# returned");
-        }
-        finally
-        {
-            stop.Cancel();
-            collector.GetAwaiter().GetResult();
-        }
-        for (int i = 0; i < 5 && LivenessNode.Live != before; i++)
-            Collect();
-        AssertEqual(before, LivenessNode.Live, "no node outlives its last owner");
+            }
+            finally
+            {
+                stop.Cancel();
+                collector.GetAwaiter().GetResult();
+            }
+        });
+        AssertEqual("ok", result, "every result Swift kept is the one C# returned");
+        LifetimeTracker.AssertCounterDrainsTo(LiveNodes, 0, "no node outlives its last owner");
     }
 }

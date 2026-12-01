@@ -58,11 +58,57 @@ public class SwiftLoweringOracleTests
     [Fact]
     public void IrLayout_ReadsPackedStructs_AndRejectsAFormItDoesNotModel()
     {
-        var ir = SwiftIrModule.Parse("%T1M1PV = type <{ %Ts5Int32V, [4 x i8], i64 }>\n%Ts5Int32V = type <{ i32 }>\n%T1M1UV = type { i32, i64 }\n");
+        var ir = SwiftIrModule.Parse("%T1M1PV = type <{ %Ts5Int32V, [4 x i8], i64 }>\n%Ts5Int32V = type <{ i32 }>\n%T1M1VV = type { <4 x float> }\n");
 
         Assert.Equal(16, ir.LayoutOf("%T1M1PV")!.Size);
         Assert.Null(ir.LayoutOf("%T1M1XV"));
-        Assert.Throws<FormatException>(() => ir.LayoutOf("%T1M1UV"));
+        Assert.Throws<FormatException>(() => ir.LayoutOf("%T1M1VV"));
+    }
+
+    /// <summary>
+    /// The runtime's own types a Swift value stores (a closure, an existential container, a class
+    /// reference, a weak or unowned reference) are unpacked IR structs: each element sits at its
+    /// natural alignment and the size rounds up to the largest one. Swift's packed spelling of the
+    /// value around them keeps its explicit padding.
+    /// </summary>
+    [Fact]
+    public void IrLayout_PlacesUnpackedStructElementsAtTheirNaturalAlignment()
+    {
+        var ir = SwiftIrModule.Parse(string.Join("\n",
+            "%swift.function = type { ptr, ptr }",
+            "%T1M1PP = type { [24 x i8], ptr, ptr }",
+            "%swift.unowned = type { ptr }",
+            "%T1M1UV = type { i8, i64, i16 }",
+            "%T1M1HV = type <{ %swift.function, %TSi }>",
+            "%T1M1CV = type <{ %Ts5Int32V, [4 x i8], %T1M1PP }>",
+            "%T1M1OV = type <{ %swift.unowned, %TSi }>",
+            "%T1M1NV = type { i8, <{ i8, i32 }> }",
+            "%Ts5Int32V = type <{ i32 }>",
+            "%TSi = type <{ i64 }>",
+            ""));
+
+        static string Leaves(SwiftIrLayout layout) => string.Join(", ", layout.Leaves);
+
+        var unpacked = ir.LayoutOf("%T1M1UV")!;
+        Assert.Equal(24, unpacked.Size);
+        Assert.Equal("i8@0:1, i64@8:8, i16@16:2", Leaves(unpacked));
+
+        var closureHolder = ir.LayoutOf("%T1M1HV")!;
+        Assert.Equal(24, closureHolder.Size);
+        Assert.Equal("ptr@0:8, ptr@8:8, i64@16:8", Leaves(closureHolder));
+
+        var existentialHolder = ir.LayoutOf("%T1M1CV")!;
+        Assert.Equal(48, existentialHolder.Size);
+        Assert.Equal("i32@0:4, bytes@4:4, bytes@8:24, ptr@32:8, ptr@40:8", Leaves(existentialHolder));
+
+        var unownedHolder = ir.LayoutOf("%T1M1OV")!;
+        Assert.Equal(16, unownedHolder.Size);
+        Assert.Equal("ptr@0:8, i64@8:8", Leaves(unownedHolder));
+
+        // A packed struct nested in an unpacked one is byte-aligned, so it follows its neighbour directly.
+        var nested = ir.LayoutOf("%T1M1NV")!;
+        Assert.Equal(6, nested.Size);
+        Assert.Equal("i8@0:1, i8@1:1, i32@2:4", Leaves(nested));
     }
 
     /// <summary>
@@ -99,6 +145,14 @@ public class SwiftLoweringOracleTests
             ["metatype"] = "names both a metatype and a nested type",
             ["== infix"] = "names both a metatype and a nested type",
             ["carrierWithAlignedObjCEnum"] = AlignmentNotRecorded,
+            // A payload kept in a box leaves the enum loadable, but where its tag and payload sit is
+            // not modeled. Refusing them also shows the box is not mistaken for an inline payload,
+            // which would predict an address-only enum swiftc passes in registers.
+            ["carrierBoxedPayload"] = "has payload cases",
+            ["carrierIndirectPayload"] = "has payload cases",
+            // A tuple with an address-only element, passed or returned, splits into one argument or
+            // result per element, which is not modeled. Stored, it makes its container address-only.
+            ["pair"] = "is resilient to its clients",
         };
         var unexpected = new List<string>();
         foreach (var entry in report.With(SwiftOracleOutcome.Refused))

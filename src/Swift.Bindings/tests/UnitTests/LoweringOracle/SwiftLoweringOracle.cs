@@ -358,6 +358,12 @@ public static class SwiftLoweringOracle
         {
             if (type is not StructDecl { IsFrozen: true } s || s.GenericParameters.Count > 0 || !s.MangledName.StartsWith("$s", StringComparison.Ordinal))
                 continue;
+            // Another module's type this module only extends with nested types of its own
+            // (`extension String.Index { struct … }`): the module declares none of its storage, so
+            // its layout is the declaring module's to compare (a corpus dependency's own report
+            // does). Its nested types are this module's own and are compared on their own.
+            if (s.IsUnresolvedForeignHost)
+                continue;
             var irName = "%T" + s.MangledName[2..];
             var predicted = lowering.Resolver.Resolve(new NamedTypeSpec(s.SwiftTypeName.ModuleQualifiedName));
             SwiftIrLayout? actual;

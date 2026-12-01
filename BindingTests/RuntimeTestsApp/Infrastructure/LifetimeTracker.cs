@@ -222,11 +222,40 @@ public static class LifetimeTracker
     // immediately with no sleeps.
     private static (int alloc, int dealloc, int live) DrainWhileAbove(
         int target, int timeoutMs, bool requireFirstFollowUp = false)
+        => DrainWhileAbove(DrainAndSnapshot, s => s.live, target, timeoutMs, requireFirstFollowUp);
+
+    /// <summary>
+    /// Drains a fixture's own live counter toward <paramref name="target"/> the way
+    /// <see cref="AssertNoLeaks(string)"/> drains the tracker's: collections and finalizer drains,
+    /// conservative-root eviction, one wake of the parked pool workers and a bounded wait for an
+    /// in-flight release. Returns the count it settled at. For a fixture class that counts its
+    /// own instances outside the tracker's registry. Called before a probe, it drains what an
+    /// earlier test left behind, so a straggler released late cannot land in the probe's count.
+    /// </summary>
+    public static int DrainCounter(Func<int> live, int target = 0)
+        => DrainWhileAbove(() => { GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect(); return live(); },
+            n => n, target, AssertQuiescenceTimeoutMs, requireFirstFollowUp: false);
+
+    /// <summary>
+    /// Asserts that a fixture's own live counter comes back to exactly <paramref name="expected"/>
+    /// after the probe's last owner lets go, draining it with <see cref="DrainCounter"/> first. A
+    /// count still above <paramref name="expected"/> after the bounded drain is a leak, and one
+    /// below it is an over-release. Draining only releases, so neither can turn green.
+    /// </summary>
+    public static void AssertCounterDrainsTo(Func<int> live, int expected, string context)
+    {
+        int settled = DrainCounter(live, expected);
+        if (settled != expected)
+            throw new AssertionException($"{context}: Expected {expected}, got {settled}");
+    }
+
+    private static T DrainWhileAbove<T>(
+        Func<T> drainAndRead, Func<T, int> liveOf, int target, int timeoutMs, bool requireFirstFollowUp)
     {
         var deadline = Environment.TickCount64 + timeoutMs;
-        var snap = DrainAndSnapshot();
+        var snap = drainAndRead();
         bool poolRefreshed = false;
-        while (snap.live > target &&
+        while (liveOf(snap) > target &&
                (Environment.TickCount64 < deadline || (requireFirstFollowUp && !poolRefreshed)))
         {
             // Clear a conservative-root phantom, then re-drain: cheap, and resolves at once
@@ -239,8 +268,8 @@ public static class LifetimeTracker
                 RefreshParkedPoolWorkers();
                 poolRefreshed = true;
             }
-            snap = DrainAndSnapshot();
-            if (snap.live <= target)
+            snap = drainAndRead();
+            if (liveOf(snap) <= target)
                 break;
             // DIAGNOSTIC (see RunLoopAutoreleaseDrainDiagnostic): give a run-loop /
             // autorelease-scheduled release a chance to run. Separate from the exact-count
@@ -248,14 +277,14 @@ public static class LifetimeTracker
             if (RunLoopAutoreleaseDrainDiagnostic)
             {
                 PumpRunLoopAndDrainAutoreleasePool();
-                snap = DrainAndSnapshot();
-                if (snap.live <= target)
+                snap = drainAndRead();
+                if (liveOf(snap) <= target)
                     break;
             }
             // Still above target: yield briefly so an in-flight async release can land,
             // then re-drain and re-test against the deadline.
             Thread.Sleep(QuiescencePollMs);
-            snap = DrainAndSnapshot();
+            snap = drainAndRead();
         }
         return snap;
     }

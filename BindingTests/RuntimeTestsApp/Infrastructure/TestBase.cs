@@ -431,23 +431,14 @@ public abstract class TestBase
     }
 
     /// <summary>
-    /// Runs a synchronous batch on the caller's thread while a dedicated collector applies
-    /// pressure. The requested number of full collections and finalizer drains must finish
-    /// within the active batch.
-    /// </summary>
-    protected void RunWithConcurrentGCPressure(
-        Action workload, int collectionIntervalMs = 10, int minimumOverlappingCollections = 1)
-        => RunWithConcurrentGCPressureCore(_ => workload(), collectionIntervalMs, minimumOverlappingCollections);
-
-    /// <summary>
     /// Runs <paramref name="iteration"/> at least <paramref name="minimumIterations"/> times on the
     /// caller's thread while a dedicated collector applies pressure, and keeps running further
     /// iterations until the collector has finished <paramref name="minimumOverlappingCollections"/>
     /// full collections and finalizer drains inside the batch. A fixed-length batch can finish before
-    /// a slow collection does; extending the batch until the overlap is observed keeps the
-    /// requirement whole without depending on timing. The extension is bounded by
-    /// <see cref="DefaultAsyncTimeout"/>; a collector that cannot overlap the batch in that time
-    /// still fails the overlap assertion.
+    /// a slow collection does (a loaded host can deschedule the collector for the whole batch);
+    /// extending the batch until the overlap is observed keeps the requirement whole without
+    /// depending on timing. The extension is bounded by <see cref="DefaultAsyncTimeout"/>; a
+    /// collector that cannot overlap the batch in that time still fails the overlap assertion.
     /// </summary>
     protected void RunWithConcurrentGCPressure(
         Action<int> iteration, int minimumIterations, int collectionIntervalMs = 10,

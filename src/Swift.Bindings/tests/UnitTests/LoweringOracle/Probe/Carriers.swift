@@ -196,3 +196,39 @@ public func carrierOptionalFrozenObjCEnum(_ a: CarrierFrozenObjCEnum?) -> Carrie
 @_alignment(16) @objc @frozen public enum CarrierAlignedObjCEnum: Int32 { case a = 1, b = 2 }
 @frozen public struct CarrierWithAlignedObjCEnum { public var tag: Int8; public var e: CarrierAlignedObjCEnum }
 public func carrierWithAlignedObjCEnum(_ a: CarrierWithAlignedObjCEnum) -> Int8 { a.tag }
+
+// ---- the runtime's own types stored inline: swiftc spells them as unpacked IR structs ----
+@frozen public struct CarrierWithAnyObject { public var o: AnyObject; public var n: Int }
+@frozen public struct CarrierWithClassBound { public var p: any CarrierClassProtocol; public var n: Int }
+@frozen public struct CarrierWithClassBoundComposition { public var p: any CarrierClassProtocol & CarrierProtocol; public var n: Int }
+@frozen public struct CarrierUnownedBox<T: AnyObject> { public unowned var reference: T }
+@frozen public struct CarrierWithUnowned { public var box: CarrierUnownedBox<CarrierClass>; public var n: Int }
+public func carrierWithAnyObject(_ a: CarrierWithAnyObject) -> CarrierWithAnyObject { a }
+public func carrierWithClassBound(_ a: CarrierWithClassBound) -> CarrierWithClassBound { a }
+public func carrierWithClassBoundComposition(_ a: CarrierWithClassBoundComposition) -> CarrierWithClassBoundComposition { a }
+public func carrierWithUnowned(_ a: CarrierWithUnowned) -> CarrierWithUnowned { a }
+
+// ---- a frozen enum storing an address-only payload inline: address-only itself ----
+@frozen public enum CarrierResilientPayload { case value(CarrierResilient); case none }
+@frozen public struct CarrierWithResilientPayload { public var choice: CarrierResilientPayload; public var n: Int }
+public func carrierResilientPayload(_ a: CarrierResilientPayload) -> CarrierResilientPayload { a }
+public func carrierWithResilientPayload(_ a: CarrierWithResilientPayload) -> CarrierWithResilientPayload { a }
+// The same payload inside a tuple, stored as a field or as a payload: address-only too.
+@frozen public struct CarrierWithResilientTuple { public var pair: (Int, CarrierResilient); public var n: Int }
+@frozen public enum CarrierTuplePayload { case value(Int, (Int, CarrierResilient)); case none }
+@frozen public struct CarrierWithTuplePayload { public var choice: CarrierTuplePayload; public var n: Int }
+public func carrierWithResilientTuple(_ a: CarrierWithResilientTuple) -> CarrierWithResilientTuple { a }
+public func carrierTuplePayload(_ a: CarrierTuplePayload) -> CarrierTuplePayload { a }
+public func carrierWithTuplePayload(_ a: CarrierWithTuplePayload) -> CarrierWithTuplePayload { a }
+// The same payload kept in an indirect case's box, or in an indirect enum's: one reference, loadable.
+@frozen public enum CarrierBoxedPayload { indirect case value(CarrierResilient); case none }
+@frozen public indirect enum CarrierIndirectPayload { case value(CarrierResilient); case none }
+public func carrierBoxedPayload(_ a: CarrierBoxedPayload) -> CarrierBoxedPayload { a }
+public func carrierIndirectPayload(_ a: CarrierIndirectPayload) -> CarrierIndirectPayload { a }
+
+// ---- a type nested in an extension of another module's nested type, and a holder of it ----
+extension String.Index {
+    @frozen public struct CarrierNestedInIndex { public var a: Int; public var b: Int }
+}
+@frozen public struct CarrierWithNestedInIndex { public var inner: String.Index.CarrierNestedInIndex; public var n: Int }
+public func carrierWithNestedInIndex(_ a: CarrierWithNestedInIndex) -> CarrierWithNestedInIndex { a }

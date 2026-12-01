@@ -266,16 +266,24 @@ public sealed class SwiftIrModule
     /// a byte array means "bytes of some kind", never a typed scalar). Null when the type is unknown;
     /// a <see cref="FormatException"/> when it is declared in a form this reader does not model.
     /// </summary>
+    /// <remarks>
+    /// swiftc spells a Swift value's own type packed (<c>&lt;{ … }&gt;</c>), with any padding as an
+    /// explicit byte array. The runtime's types it stores inside one (a closure's
+    /// <c>%swift.function</c>, an existential container, <c>%AnyObject</c>, <c>%swift.weak</c>,
+    /// <c>%swift.unowned</c>) are unpacked (<c>{ … }</c>): LLVM places each element at its natural
+    /// alignment and rounds the size up to the largest one, which is what this reader does for them.
+    /// </remarks>
     public SwiftIrLayout? LayoutOf(string typeName)
     {
         if (!_types.TryGetValue(typeName, out var body))
             return null;
         var leaves = ImmutableArray.CreateBuilder<SwiftIrLeaf>();
-        var size = Flatten(body, 0, leaves, depth: 0);
+        var (size, _) = Flatten(body, 0, leaves, depth: 0);
         return new SwiftIrLayout(size, leaves.ToImmutable());
     }
 
-    private int Flatten(string type, int offset, ImmutableArray<SwiftIrLeaf>.Builder leaves, int depth)
+    /// <summary>Lays out <paramref name="type"/> at <paramref name="offset"/>: its size and its natural alignment.</summary>
+    private (int Size, int Alignment) Flatten(string type, int offset, ImmutableArray<SwiftIrLeaf>.Builder leaves, int depth)
     {
         if (depth > 64)
             throw new FormatException("type nests too deeply");
@@ -294,12 +302,20 @@ public sealed class SwiftIrModule
             {
                 if (count > 0)
                     leaves.Add(new SwiftIrLeaf(offset, count, null));
-                return count;
+                return (count, 1);
             }
-            int cursor = offset;
+            // An array's elements are laid out back to back, each at its own size (LLVM's element
+            // stride is its size rounded up to its alignment, which a well-formed element already is).
+            int cursor = offset, alignment = 1;
             for (int i = 0; i < count; i++)
-                cursor += Flatten(element, cursor, leaves, depth + 1);
-            return cursor - offset;
+            {
+                var (size, elementAlignment) = Flatten(element, cursor, leaves, depth + 1);
+                cursor += size;
+                alignment = elementAlignment;
+            }
+            if (count == 0)
+                alignment = Flatten(element, offset, ImmutableArray.CreateBuilder<SwiftIrLeaf>(), depth + 1).Alignment;
+            return (cursor - offset, alignment);
         }
         if (type.StartsWith('%'))
         {
@@ -309,20 +325,36 @@ public sealed class SwiftIrModule
         }
         var scalar = ScalarSize(type) ?? throw new FormatException($"no size for {type}");
         leaves.Add(new SwiftIrLeaf(offset, scalar, type));
-        return scalar;
+        // Every scalar this reader sizes is naturally aligned on the Apple arm64 and x86_64 targets.
+        return (scalar, scalar);
     }
 
-    private int FlattenStruct(string elements, int offset, ImmutableArray<SwiftIrLeaf>.Builder leaves, bool packed, int depth)
+    private (int Size, int Alignment) FlattenStruct(string elements, int offset, ImmutableArray<SwiftIrLeaf>.Builder leaves, bool packed, int depth)
     {
-        int cursor = offset;
+        int cursor = offset, alignment = 1;
         foreach (var element in SplitTopLevel(elements))
         {
-            if (!packed)
-                throw new FormatException("an unpacked struct type is not modeled");
-            cursor += Flatten(element, cursor, leaves, depth + 1);
+            if (packed)
+            {
+                cursor += Flatten(element, cursor, leaves, depth + 1).Size;
+                continue;
+            }
+            // Where an element lands depends on its alignment, which is known only once it is read:
+            // read it into a scratch list at offset zero, then place its leaves at the aligned offset.
+            var scratch = ImmutableArray.CreateBuilder<SwiftIrLeaf>();
+            var (size, elementAlignment) = Flatten(element, 0, scratch, depth + 1);
+            cursor = AlignUp(cursor - offset, elementAlignment) + offset;
+            foreach (var leaf in scratch)
+                leaves.Add(leaf with { Offset = leaf.Offset + cursor });
+            cursor += size;
+            alignment = Math.Max(alignment, elementAlignment);
         }
-        return cursor - offset;
+        return packed
+            ? (cursor - offset, 1)
+            : (AlignUp(cursor - offset, alignment), alignment);
     }
+
+    private static int AlignUp(int value, int alignment) => (value + alignment - 1) / alignment * alignment;
 
     private static int? ScalarSize(string type) => type switch
     {

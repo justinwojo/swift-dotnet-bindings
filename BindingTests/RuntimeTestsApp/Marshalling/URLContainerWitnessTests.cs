@@ -201,29 +201,32 @@ public class URLContainerWitnessTests : TestBase
     /// <summary>
     /// The layout-mismatch failure mode is a corrupt read: reinterpreting the multi-word Optional&lt;URL&gt;
     /// as a one-word optional pointer reads unrelated storage bytes as an ObjC pointer. Driving the
-    /// reverse read-in dispatch for 250 rounds with fresh URLs under witnessed collector
-    /// pressure. Each summary requires the setter and method to observe a valid URL and nil.
+    /// reverse read-in dispatch for at least 250 rounds with fresh URLs under witnessed collector
+    /// pressure, extended until a full collection and finalizer drain has finished inside the batch.
+    /// Each summary requires the setter and method to observe a valid URL and nil.
     /// Lifetime mode retains the original collection and finalizer drain after every call.
     /// </summary>
     public void TestReverseOptionalSinkDispatchSurvivesGCPressure()
     {
+        const int Rounds = 250;
         if (TestRunFlags.Lifetime)
-            RunBatch();
-        else
-            RunWithConcurrentGCPressure(RunBatch);
-
-        void RunBatch()
         {
-            for (int i = 0; i < 250; i++)
+            for (int i = 0; i < Rounds; i++)
             {
-                var summary = TestLibFunctions.ExerciseURLOptionalSink(new CSharpURLOptionalSink());
-                AssertEqual(ExpectedSinkSummary, summary, $"reverse optional sink dispatch iteration {i}");
-                if (TestRunFlags.Lifetime)
-                {
-                    GC.Collect();
-                    GC.WaitForPendingFinalizers();
-                }
+                Round(i);
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
             }
+        }
+        else
+        {
+            RunWithConcurrentGCPressure(Round, minimumIterations: Rounds);
+        }
+
+        void Round(int i)
+        {
+            var summary = TestLibFunctions.ExerciseURLOptionalSink(new CSharpURLOptionalSink());
+            AssertEqual(ExpectedSinkSummary, summary, $"reverse optional sink dispatch iteration {i}");
         }
     }
 

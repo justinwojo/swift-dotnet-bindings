@@ -246,6 +246,26 @@ public sealed class SwiftLayoutResolver
         };
     }
 
+    /// <summary>
+    /// A value stored inside another (a struct's field, an enum's payload). Stored, a tuple with an
+    /// address-only element is itself address-only, which <see cref="ResolveTuple"/> does not answer
+    /// because a returned tuple is split into its elements' results instead.
+    /// </summary>
+    private SwiftLayoutResult ResolveStored(TypeSpec spec, int depth, Scope scope)
+    {
+        var resolved = Resolve(spec, depth, scope);
+        if (resolved.Layout is null && !resolved.IsIndirect && spec is TupleTypeSpec { IsInOut: false } tuple && depth <= MaxDepth)
+        {
+            foreach (var element in tuple.Elements)
+            {
+                var stored = ResolveStored(element, depth + 1, scope);
+                if (stored.IsIndirect)
+                    return SwiftLayoutResult.Indirect($"tuple element '{element.ToString(true)}': {stored.Reason}");
+            }
+        }
+        return resolved;
+    }
+
     private SwiftLayoutResult ResolveTuple(TupleTypeSpec tuple, int depth, Scope scope)
     {
         if (tuple.IsEmptyTuple || tuple.Elements.Count == 0)
@@ -450,7 +470,7 @@ public sealed class SwiftLayoutResolver
                                 return SwiftLayoutResult.Indirect($"'{name}.{property.Name}' is an unowned reference to a class that is not a native Swift class, which the runtime tracks by its address");
                         }
                     }
-                    var field = Resolve(property.SwiftTypeSpec, depth + 1, fieldScope);
+                    var field = ResolveStored(property.SwiftTypeSpec, depth + 1, fieldScope);
                     if (field.Layout is null)
                     {
                         // A field Swift stores out of line makes the whole struct address-only.
@@ -479,7 +499,24 @@ public sealed class SwiftLayoutResolver
                 if (e.GenericParameters.Count > 0 || named.GenericParameters.Count > 0)
                     return SwiftLayoutResult.Unknown($"'{name}' is generic; its layout depends on its arguments");
                 if (e.Cases.Any(c => c.AssociatedValues.Count > 0))
+                {
+                    // Where the payloads sit is not modelled, but a payload stored inline that is
+                    // address-only makes the whole enum address-only, as a field does a struct. An
+                    // indirect case stores only its box's reference. The payloads are spelled in the
+                    // enum's own (non-generic) context, not the caller's.
+                    foreach (var c in e.Cases)
+                    {
+                        if (e.IsIndirect || c.IsIndirect)
+                            continue;
+                        foreach (var value in c.AssociatedValues)
+                        {
+                            var payload = ResolveStored(value, depth + 1, Scope.Empty);
+                            if (payload.IsIndirect)
+                                return SwiftLayoutResult.Indirect($"'{name}.{c.Name}' stores its payload inline: {payload.Reason}");
+                        }
+                    }
                     return SwiftLayoutResult.Unknown($"'{name}' has payload cases, whose layout this model does not describe");
+                }
                 return e.Cases.Count switch
                 {
                     0 => SwiftLayoutResult.Unknown($"'{name}' has no cases"),
