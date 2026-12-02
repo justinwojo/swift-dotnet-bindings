@@ -7096,6 +7096,100 @@ public class EnumHandlerOutputTests
         Assert.Empty(CSharpSyntaxTree.ParseText(csOutput).GetDiagnostics());
     }
 
+    /// <summary>
+    /// A mutating member of an enum with cases runs on a variable holding the case; the case it
+    /// leaves crosses back through a second slot (on a return or a throw, as Swift keeps a mutation
+    /// made before a throw), and the C# extension takes its receiver by reference and stores it there.
+    /// </summary>
+    [Theory]
+    [InlineData("Swift.Bool", false, false, "bool Toggle(this ref Mode self)")]
+    [InlineData("TestModule.Mode", false, true, "Mode Toggle(this ref Mode self)")]
+    [InlineData("Swift.Void", true, false, "void Toggle(this ref Mode self)")]
+    [InlineData("Swift.String", false, true, "string Toggle(this ref Mode self)")]
+    public void Emit_SimpleEnumMutatingMember_WritesTheCaseItLeftBackToTheReceiver(
+        string returnType, bool throws, bool frozen, string signature)
+    {
+        var typeDatabase = CreateTypeDatabaseWithString();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var enumDecl = CreateEnumDecl("Mode", moduleDecl, isFrozen: frozen);
+        enumDecl.Cases.Add(CreateCase("on"));
+        enumDecl.Cases.Add(CreateCase("off"));
+        enumDecl.Methods.Add(new MethodDecl
+        {
+            Name = "toggle",
+            MangledName = "$s10TestModule4ModeO6toggleyyF",
+            MethodType = MethodType.Instance,
+            IsConstructor = false,
+            IsMutating = true,
+            CSSignature = new List<ArgumentDecl>
+            {
+                new() { SwiftTypeSpec = returnType == "Swift.Void" ? new TupleTypeSpec(new List<TypeSpec>()) : new NamedTypeSpec(returnType), Name = "", PrivateName = "", IsInOut = false, IsGeneric = false, ParentDecl = null, ModuleDecl = moduleDecl },
+            },
+            GenericParameters = new List<GenericArgumentDecl>(),
+            ParentDecl = enumDecl,
+            ModuleDecl = moduleDecl,
+            Throws = throws,
+            IsAsync = false,
+        });
+
+        var (csOutput, swiftOutput) = EmitEnum(enumDecl, typeDatabase);
+
+        Assert.Empty(CSharpSyntaxTree.ParseText(csOutput).GetDiagnostics());
+        var extensions = Assert.Single(CSharpSyntaxTree.ParseText(csOutput).GetRoot().DescendantNodes()
+            .OfType<ClassDeclarationSyntax>(), type => type.Identifier.ValueText == "ModeExtensions");
+        var member = GetExtensionMethod(extensions, "Toggle");
+        Assert.Contains(signature, member);
+        // The write-back precedes the error check and the return, so it holds on both exits.
+        var writeBack = member.IndexOf("self = (Mode)", System.StringComparison.Ordinal);
+        Assert.True(writeBack > 0, member);
+        Assert.True(member.IndexOf("PInvoke_Toggle(", System.StringComparison.Ordinal) < writeBack, member);
+        if (throws)
+            Assert.True(writeBack < member.IndexOf("__error != ", System.StringComparison.Ordinal), member);
+        var returnAt = member.IndexOf("return ", System.StringComparison.Ordinal);
+        if (returnAt >= 0)
+            Assert.True(writeBack < returnAt, member);
+        Assert.Matches(@"partial \S+ PInvoke_Toggle\(int tag, out int selfOut", csOutput);
+
+        var wrapper = GetSwiftWrapper(swiftOutput, "_sbw_Mode_toggle");
+        Assert.Contains("_ tag: Swift.Int32, _ __sbSelfOut: Swift.UnsafeMutablePointer<Swift.Int32>", wrapper);
+        Assert.Matches(@"(guard )?var value", wrapper);
+        Assert.Contains("defer { __sbSelfOut.pointee = __sbSelfOutTag(value) }", wrapper);
+        Assert.Contains("value.toggle()", wrapper);
+    }
+
+    [Fact]
+    public void Emit_SimpleEnumNonMutatingMember_KeepsAByValueReceiver()
+    {
+        var typeDatabase = CreateTypeDatabaseWithString();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var enumDecl = CreateEnumDecl("Mode", moduleDecl, isFrozen: false);
+        enumDecl.Cases.Add(CreateCase("on"));
+        enumDecl.Cases.Add(CreateCase("off"));
+        enumDecl.Methods.Add(new MethodDecl
+        {
+            Name = "flag",
+            MangledName = "$s10TestModule4ModeO4flagSbyF",
+            MethodType = MethodType.Instance,
+            IsConstructor = false,
+            CSSignature = new List<ArgumentDecl>
+            {
+                new() { SwiftTypeSpec = new NamedTypeSpec("Swift.Bool"), Name = "", PrivateName = "", IsInOut = false, IsGeneric = false, ParentDecl = null, ModuleDecl = moduleDecl },
+            },
+            GenericParameters = new List<GenericArgumentDecl>(),
+            ParentDecl = enumDecl,
+            ModuleDecl = moduleDecl,
+            Throws = false,
+            IsAsync = false,
+        });
+
+        var (csOutput, swiftOutput) = EmitEnum(enumDecl, typeDatabase);
+
+        Assert.Contains("Flag(this Mode self)", csOutput);
+        Assert.DoesNotContain("selfOut", csOutput);
+        Assert.DoesNotContain("__sbSelfOut", swiftOutput);
+        Assert.Contains("let value", GetSwiftWrapper(swiftOutput, "_sbw_Mode_flag"));
+    }
+
     #region @_cdecl Enum Case Factory ABI Tests
 
     [Fact]

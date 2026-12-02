@@ -525,6 +525,18 @@ namespace BindingsGeneration
                     if (EmissionSeam.TryDenyUpFront(methodDecl, csWriter))
                         continue;
 
+                    // A member lifted to async by its isolation is awaited from an async body, where
+                    // Swift would bind a same-named declared-async sibling that accepts the call in its
+                    // place. Ahead of the dedup reservations too, so an async twin this refusal leaves
+                    // the C# name to is not dropped as its duplicate.
+                    if (SwiftOverloadCallPinning.LiftedCallWinner(methodDecl, typeDatabase) is { } liftedCallWinner)
+                    {
+                        RecordLiftedCallSkip(methodDecl, liftedCallWinner);
+                        UnsupportedCommentEmitter.EmitMemberSkipped(csWriter, methodDecl.Name, BindingItemKind.Method,
+                            SkipReason.AmbiguousSwiftOverloadCall, containingDecl: methodDecl.ParentDecl);
+                        continue;
+                    }
+
                     // The projected names this iteration itself claims below, in claim order. Emit has
                     // internal skip-and-return paths, so a name claimed ahead of it can outlive its
                     // claimant and cost a SECOND member: a sibling projecting to the same name is then
@@ -1217,6 +1229,21 @@ namespace BindingsGeneration
                 return "_";
             var label = NameProvider.RecoverSwiftArgumentLabel(arg);
             return string.IsNullOrEmpty(label) ? "_" : label;
+        }
+
+        /// <summary>
+        /// Records the refusal of a member lifted to async by its isolation whose awaited call Swift
+        /// would bind to <paramref name="winningSibling"/>, a same-named declared-async sibling
+        /// (<see cref="SwiftOverloadCallPinning.LiftedCallWinner"/>).
+        /// </summary>
+        protected void RecordLiftedCallSkip(MethodDecl methodDecl, string winningSibling)
+        {
+            var target = SwiftOverloadCallPinning.Describe(methodDecl);
+            _logger.LogInformation(
+                "Skipping '{Target}': its binding awaits it, and from an async body Swift resolves that call to the " +
+                "same-named '{Sibling}' instead.", target, winningSibling);
+            ReportCollector.RecordMemberSkipped(methodDecl, SkipReason.AmbiguousSwiftOverloadCall,
+                SwiftOverloadCallPinning.LiftedCallSkipDetail(methodDecl, winningSibling));
         }
 
         /// <summary>

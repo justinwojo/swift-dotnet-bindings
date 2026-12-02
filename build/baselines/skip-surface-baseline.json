@@ -562,6 +562,18 @@
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
+      "reason": "method \u0027IsolatedInoutHolder.scale\u0027 \u2014 parameter or return type not yet supported (The member is isolated to an actor, so its binding awaits it from another task; its inout parameter \u0027value\u0027 would have to write back to caller storage across that await, which the async bridge has no way to hold. No binding is emitted.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027IsolatedPinTwinActor.twin\u0027 \u2014 call would resolve to a same-named Swift overload",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
       "reason": "method \u0027LabeledKeyCurve.Signing.LabeledSigningKey.init\u0027 \u2014 ModuleInternal (Not public in the module\u0027s public Swift interface (internal, @usableFromInline internal or unavailable): the initializer is not projected as public API.)",
       "count": 1
     },

@@ -393,6 +393,42 @@ public class MemberValidationPipelineTests
         Assert.True(result.ShouldEmit);
     }
 
+    /// <summary>
+    /// An async member (declared, or isolated to an actor and so awaited from another module) taking
+    /// an inout parameter: the async bridge awaits it from a task that outlives the P/Invoke, so the
+    /// parameter's write-back has no caller storage to land in. It is refused with a report row rather
+    /// than left to wrapper verification, which only withdrew it as an emitter fault.
+    /// </summary>
+    [Theory]
+    [InlineData(true, true, false, "isolated to an actor")]
+    [InlineData(true, false, false, "is async")]
+    [InlineData(true, true, true, null)]
+    [InlineData(false, false, false, null)]
+    public void ValidateMethodEmission_AsyncMemberWithInoutParameter_IsRefused(
+        bool isAsync, bool byIsolation, bool asyncGetter, string expectedWhy)
+    {
+        var pipeline = new MemberValidationPipeline(CreateTypeDatabase());
+        var method = CreateMethodWithArgs("scale", TupleTypeSpec.Empty, new NamedTypeSpec("Swift.Int32"));
+        method.CSSignature[1].IsInOut = true;
+        method.CSSignature[1].PrivateName = "value";
+        method.IsAsync = isAsync;
+        method.IsAsyncByIsolation = byIsolation;
+        if (asyncGetter)
+            method.AsyncPropertyName = "scale";
+
+        var result = pipeline.ValidateMethodEmission(method, null!);
+
+        if (expectedWhy is null)
+        {
+            Assert.NotEqual(SkipReason.UnsupportedSignature, result.Reason);
+            return;
+        }
+        Assert.False(result.ShouldEmit);
+        Assert.Equal(SkipReason.UnsupportedSignature, result.Reason);
+        Assert.Contains(expectedWhy, result.Details!);
+        Assert.Contains("inout parameter 'value'", result.Details!);
+    }
+
     [Fact]
     public void ValidateMethodEmission_VariadicMethod_NotSuppressed()
     {

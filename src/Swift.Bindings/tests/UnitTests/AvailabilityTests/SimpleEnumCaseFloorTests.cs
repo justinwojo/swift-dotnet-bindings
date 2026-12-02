@@ -43,7 +43,8 @@ public class SimpleEnumCaseFloorTests
         Assert.Contains("\"ios\", 99, 0", require[future..refusal]);
         Assert.DoesNotContain("Status.Active", require);
         Assert.DoesNotContain("Status.Inactive", require);
-        Assert.Contains("return value;", require);
+        // A value no floor refuses still has to name a case: the guard ends in the runtime's check.
+        Assert.Contains($"return {SimpleEnumCaseFloors.CaseIdentityGuard}(value);", require);
         Assert.Contains("public static class __StatusCaseFloors", cs);
         AssertParses(cs);
     }
@@ -223,6 +224,36 @@ public class SimpleEnumCaseFloorTests
         Assert.Equal($"(int){Guard}(mode)", SimpleEnumCaseFloors.ToNative(record, "int", "mode"));
         Assert.Equal("(int)mode", SimpleEnumCaseFloors.ToNative(record with { HasCaseFloorGuard = false }, "int", "mode"));
         Assert.Equal($"{Guard}(mode)", SimpleEnumCaseFloors.RequireAvailable(record, "mode"));
+    }
+
+    /// <summary>
+    /// A C# enum value is a bare integer, so one naming no case (<c>default</c>, a cast) can reach
+    /// Swift, whose case switch then traps the process. An enum with no floored case, crossing by
+    /// case identity, routes its values through the runtime's check instead, which throws an
+    /// <see cref="ArgumentOutOfRangeException"/>; one crossing as its raw value (whose Swift side
+    /// has no case codec) keeps the plain cast.
+    /// </summary>
+    [Fact]
+    public void UnflooredEnumCrossingByIdentity_IsSpelledThroughTheRuntimesCaseCheck()
+    {
+        var record = new TypeRecord
+        {
+            CSharpTypeName = CSharpTypeName.FromNamespaceAndName(Module, "Status"),
+            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName($"{Module}.Status"),
+            MetadataAccessor = "$s10TestModule6StatusOMa",
+            Flags = TypeRecordFlags.SimpleEnum,
+            Kind = TypeRecordKind.Enum,
+            CrossingCases = new[] { new SimpleEnumCrossingCase("active", 0, null), new SimpleEnumCrossingCase("inactive", 1, null) },
+            CrossingSlotCount = 2,
+        };
+
+        Assert.Equal(SimpleEnumCaseFloors.CaseIdentityGuard, record.CaseFloorGuard);
+        Assert.Equal($"(int){SimpleEnumCaseFloors.CaseIdentityGuard}(mode)", SimpleEnumCaseFloors.ToNative(record, "int", "mode"));
+        // A floored enum names its own guard, which ends in the same check.
+        Assert.Equal("global::TestModule.__StatusCaseFloors.Require", (record with { HasCaseFloorGuard = true }).CaseFloorGuard);
+        // No case codec: no check to make.
+        Assert.Null((record with { CrossingCases = null }).CaseFloorGuard);
+        Assert.Null((record with { Flags = TypeRecordFlags.None }).CaseFloorGuard);
     }
 
     /// <summary>

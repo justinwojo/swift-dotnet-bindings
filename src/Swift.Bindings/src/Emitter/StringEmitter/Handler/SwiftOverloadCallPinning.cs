@@ -64,7 +64,9 @@ internal sealed class SwiftCallPinPlan
 /// function types of different arity, or between a function and a non-function, an existential
 /// being no function and a non-optional function conforming to no protocol a module declares). The target counts
 /// as winning only on rules that hold whatever else the solver weighs: it is synchronous where the
-/// sibling is async (wrappers call a synchronous target from a synchronous body); it is favored
+/// sibling is async (wrappers call a synchronous target from a synchronous body, and await a target
+/// lifted to async by its isolation from an async body, where a declared-async sibling beats it
+/// instead: see <see cref="LiftedCallWinner"/>); it is favored
 /// where the sibling is disfavored; it is async where the sibling is not and neither is favored
 /// over the other; or, as its declaration states it, it takes every passed argument at exactly the
 /// same type and needs fewer defaults. Every other sibling is a competitor. Competitors are removed by spelling out omitted
@@ -244,6 +246,143 @@ internal static class SwiftOverloadCallPinning
 
     private static readonly IReadOnlyDictionary<ArgumentDecl, string> NoPins =
         new Dictionary<ArgumentDecl, string>(ReferenceEqualityComparer.Instance);
+
+    /// <summary>
+    /// Whether Swift sees <paramref name="method"/> as <c>async</c>: declared so, not lifted to async
+    /// by its isolation (<see cref="MethodDecl.IsAsyncByIsolation"/>), which leaves the declaration
+    /// synchronous.
+    /// </summary>
+    internal static bool IsDeclaredAsync(MethodDecl method) => method.IsAsync && !method.IsAsyncByIsolation;
+
+    /// <summary>
+    /// Whether the awaited call to <paramref name="method"/>, a synchronous member lifted to async by
+    /// its isolation, names it by its full name (<c>bump(_:extra:)(a, b)</c>) rather than by its base
+    /// name (<see cref="SpellAwaitedCall"/>).
+    ///
+    /// <para>The binding awaits such a member from an async body, where Swift takes a declared-async
+    /// overload over a synchronous one: <c>await box.bump(a)</c> would run a sibling
+    /// <c>bump(_:extra:) async</c> whose defaulted <c>extra</c> lets it accept the call. A full name
+    /// leaves only the declarations with exactly those argument labels to choose from, so it reaches
+    /// the member whatever the module, or a module extending the type, declares beside it. It takes
+    /// every argument, so it is used only where the call passes every parameter: not for a member
+    /// with no parameters (a full name needs at least one label), nor for a call that leaves
+    /// defaulted or debug parameters to Swift, nor for a variadic or empty-tuple parameter. Those calls
+    /// keep the base name, and <see cref="LiftedCallWinner"/> refuses the member when a sibling Swift
+    /// could prefer is visible.</para>
+    /// </summary>
+    internal static bool CallsByFullName(MethodDecl method)
+    {
+        if (!method.IsAsyncByIsolation || method.AsyncPropertyName != null || method.IsAccessor
+            || method.DefaultArgumentsOmittedFrom != null || method.GateReducedFrom != null
+            || method.SignatureBeforeDebugStrip != null)
+            return false;
+        var parameters = method.CSSignature.Skip(1).ToList();
+        return parameters.Count > 0
+            && parameters.All(a => !a.SwiftTypeSpec.IsEmptyTuple && !a.SwiftTypeSpec.IsVariadic
+                && !SwiftABIParser.IsVariadicArraySpec(a.SwiftTypeSpec));
+    }
+
+    /// <summary>Whether two declarations share Swift's argument labels (a full name), whatever emission stripped.</summary>
+    private static bool SameArgumentLabels(MethodDecl a, MethodDecl b) =>
+        SwiftParameters(a).Select(CdeclParamMapper.BuildSwiftCallArgLabel)
+            .SequenceEqual(SwiftParameters(b).Select(CdeclParamMapper.BuildSwiftCallArgLabel));
+
+    /// <summary>
+    /// The awaited call <c>{callee}(…)</c> to <paramref name="method"/> with <paramref name="arguments"/>
+    /// (each the label the call writes, e.g. <c>"extra: "</c> or <c>""</c>, and the value): by full
+    /// name with the labels moved into it when <see cref="CallsByFullName"/> says so and the call
+    /// passes every parameter, by base name otherwise. <paramref name="separator"/> joins the values.
+    /// </summary>
+    internal static string SpellAwaitedCall(MethodDecl method, string callee,
+        IReadOnlyList<(string Label, string Value)> arguments, string separator = ", ")
+    {
+        if (!CallsByFullName(method))
+            return $"{callee}({string.Join(separator, arguments.Select(a => a.Label + a.Value))})";
+        // LiftedCallWinner let the member through on the promise of a call by full name, which takes
+        // every argument; a call passing fewer would reach whatever Swift prefers.
+        if (arguments.Count != method.CSSignature.Count - 1)
+            throw new InvalidOperationException(
+                $"The awaited call to '{Describe(method)}' must pass every argument to call it by its full name; it passes {arguments.Count}.");
+        // A label in a full name is a name, so a keyword one is written in backticks there.
+        var fullName = string.Concat(arguments.Select(a => FullNameLabel(a.Label) + ":"));
+        return $"{callee}({fullName})({string.Join(separator, arguments.Select(a => a.Value))})";
+    }
+
+    /// <summary>
+    /// One argument of a call, written with its label in front, as that label
+    /// (<see cref="CdeclParamMapper.BuildSwiftCallArgLabel"/>, e.g. <c>"extra: "</c>) and the value.
+    /// An argument written without the label is all value.
+    /// </summary>
+    internal static (string Label, string Value) SplitCallArgLabel(ArgumentDecl parameter, string argument)
+    {
+        var label = CdeclParamMapper.BuildSwiftCallArgLabel(parameter);
+        return label.Length > 0 && argument.StartsWith(label, StringComparison.Ordinal)
+            ? (label, argument[label.Length..])
+            : ("", argument);
+    }
+
+    private static string FullNameLabel(string callLabel)
+    {
+        var label = callLabel.TrimEnd().TrimEnd(':');
+        if (label.Length == 0)
+            return "_";
+        return label.StartsWith('`') ? label : NameProvider.EscapeSwiftKeyword(label);
+    }
+
+    /// <summary>
+    /// The same-named declared-async sibling the awaited call to <paramref name="method"/> may reach
+    /// instead of it, or null. Only a member lifted to async by its isolation is at risk: the binding
+    /// awaits it from an async body, where Swift takes any declared-async overload that accepts the
+    /// call over the synchronous member, favoring included. A call by full name
+    /// (<see cref="CallsByFullName"/>) still reaches a sibling under the same full name (an async twin
+    /// taking the same arguments), which no spelling of the call can tell apart; a call by base name
+    /// reaches any sibling that accepts it, defaulted parameters included. Such a member is withheld:
+    /// a sibling only a later module declares stays out of reach of this check, which is why the
+    /// full name is used wherever it can be.
+    /// </summary>
+    public static string? LiftedCallWinner(MethodDecl method, ITypeDatabase? typeDatabase)
+    {
+        if (!method.IsAsyncByIsolation || method.AsyncPropertyName != null || method.IsAccessor)
+            return null;
+        var declaration = method.SpecializedFrom ?? method;
+        var siblings = VisibleSiblings(declaration).Where(IsDeclaredAsync).ToList();
+        if (siblings.Count == 0)
+            return null;
+
+        var kinds = new NominalKinds(typeDatabase);
+        var declared = DeclaredParameters(method, declaration);
+        var call = new List<CallArg>();
+        foreach (var arg in method.CSSignature.Skip(1).Where(a => !a.SwiftTypeSpec.IsEmptyTuple))
+        {
+            var label = CdeclParamMapper.BuildSwiftCallArgLabel(arg);
+            var passed = arg.SwiftTypeSpec is ClosureTypeSpec { IsAutoClosure: true } autoclosure
+                ? autoclosure.ReturnType
+                : arg.SwiftTypeSpec;
+            call.Add(arg.IsGeneric || IsGenericSpec(passed)
+                ? new CallArg(label, declared(arg), null, null, null)
+                : new CallArg(label, declared(arg), passed.ToString(), passed, null));
+        }
+
+        bool byFullName = CallsByFullName(method);
+        foreach (var sibling in siblings)
+        {
+            // A full name names only the declarations with exactly the member's argument labels.
+            if (byFullName && !SameArgumentLabels(sibling, method))
+                continue;
+            if (!MayAccept(sibling, call, kinds, out _, out _, out _))
+                continue;
+            return Describe(sibling) + " async";
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// The report detail of a member <see cref="LiftedCallWinner"/> refused for
+    /// <paramref name="winningSibling"/>.
+    /// </summary>
+    public static string LiftedCallSkipDetail(MethodDecl method, string winningSibling) =>
+        $"'{Describe(method)}' is isolated to an actor, so its binding awaits it; from that async body Swift resolves " +
+        $"the call to the same-named '{winningSibling}', which it prefers over a synchronous declaration.";
 
     /// <summary>The parameters Swift declares, debug parameters emission removed included.</summary>
     private static IEnumerable<ArgumentDecl> SwiftParameters(MethodDecl method)
@@ -588,8 +727,10 @@ internal static class SwiftOverloadCallPinning
         var competitors = new List<MethodDecl>();
         foreach (var sibling in siblings)
         {
-            // Every wrapper calls a synchronous target from a synchronous body, where Swift takes a
+            // A wrapper calls a synchronous target from a synchronous body, where Swift takes a
             // synchronous declaration over an async one whatever else it weighs, variadics included.
+            // It awaits an async target, one declared async or lifted to async by its isolation,
+            // from an async body, where SurelyLoses weighs the two against each other.
             if (!declaration.IsAsync && sibling.IsAsync)
                 continue;
             if (!MayAccept(sibling, call, kinds, out var bound, out int siblingDefaults, out bool usesVariadic))
@@ -648,9 +789,11 @@ internal static class SwiftOverloadCallPinning
     /// <summary>
     /// Whether Swift is sure to rank <paramref name="sibling"/> below the target for a call both
     /// may take. A synchronous target against an async sibling is settled before this. Every rule
-    /// here needs the same type at every literal argument (literal typing outranks favoring). Then
-    /// a favored target beats a disfavored sibling. In an async body Swift ranks a synchronous
-    /// sibling below an async target whatever conversions either needs; only favoring weighs more.
+    /// here needs the same type at every literal argument (literal typing outranks favoring). In an
+    /// async body a target lifted to async by its isolation, a synchronous declaration, never beats
+    /// a declared-async sibling. Then a favored target beats a disfavored sibling. In an async body
+    /// Swift ranks a synchronous sibling below a declared-async target whatever conversions either
+    /// needs; only favoring weighs more.
     /// Between declarations of the same async-ness, a target taking every argument at exactly the
     /// sibling's types wins on needing fewer defaults. Types are compared as the target declares
     /// them: a specialized copy still calls its generic declaration.
@@ -672,11 +815,18 @@ internal static class SwiftOverloadCallPinning
             allIdentical &= identical;
         }
 
+        // The target is awaited from an async body here. A member lifted to async by its isolation
+        // is a synchronous declaration, which Swift ranks below a declared-async sibling there before
+        // it weighs favoring or anything else.
+        bool targetDeclaredAsync = IsDeclaredAsync(target);
+        bool siblingDeclaredAsync = IsDeclaredAsync(sibling);
+        if (!targetDeclaredAsync && siblingDeclaredAsync)
+            return false;
         if (!target.IsDisfavoredOverload && sibling.IsDisfavoredOverload)
             return true;
         if (target.IsDisfavoredOverload != sibling.IsDisfavoredOverload)
             return false;
-        if (target.IsAsync != sibling.IsAsync)
+        if (targetDeclaredAsync != siblingDeclaredAsync)
             return true;
         // A member the conformer declares itself outranks a protocol extension's member of the
         // same name however many defaults it needs, so fewer defaults keep the call only between
@@ -698,7 +848,7 @@ internal static class SwiftOverloadCallPinning
     private static bool IsMoreConstrainedTwin(MethodDecl target, MethodDecl sibling)
     {
         if (!ReferenceEquals(target.ParentDecl, sibling.ParentDecl) || target.ParentDecl == null
-            || target.IsAsync != sibling.IsAsync || target.Throws != sibling.Throws
+            || IsDeclaredAsync(target) != IsDeclaredAsync(sibling) || target.Throws != sibling.Throws
             || target.IsDisfavoredOverload != sibling.IsDisfavoredOverload
             || target.MethodType != sibling.MethodType || target.IsConstructor != sibling.IsConstructor
             || string.IsNullOrEmpty(target.RawGenericSig) || string.IsNullOrEmpty(sibling.RawGenericSig))

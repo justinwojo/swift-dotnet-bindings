@@ -22,6 +22,11 @@ namespace BindingsGeneration;
 /// names one. The record carries the method so a site needs only the type record it already reads,
 /// and the module database persists it so a downstream binding refuses the same values.</para>
 ///
+/// <para>An enum crossing by case identity has a second refusal: a value naming no case at all
+/// (<c>default</c>, a cast, a deserialized integer), which Swift has no case for and stops the process
+/// on. Its record names the runtime's <see cref="CaseIdentityGuard"/> when no case is floored, and
+/// its <c>Require</c> ends in it otherwise, so every site above refuses both the same way.</para>
+///
 /// <para>Only the managed-to-Swift direction is refused. A value Swift returns is a case the running OS
 /// has (an OS that lacks the case cannot produce it), and the return projection is a plain cast.</para>
 /// </summary>
@@ -86,6 +91,15 @@ internal static class SimpleEnumCaseFloors
     private static string GuardClassName(string enumCSharpName) => $"__{enumCSharpName}CaseFloors";
 
     /// <summary>
+    /// The runtime method that refuses a value naming no case of an enum crossing by case identity
+    /// (<c>default</c>, a cast, a deserialized integer) with an <see cref="System.ArgumentOutOfRangeException"/>
+    /// before it reaches Swift, which would otherwise stop the process. Generic over the enum, so a
+    /// site names it whatever module declares the enum, and the enum's case codec decides, so a case
+    /// a newer binary added passes. A floored enum's <c>Require</c> ends in it.
+    /// </summary>
+    internal const string CaseIdentityGuard = "global::Swift.Runtime.SimpleEnumCaseCodecs.RequireCase";
+
+    /// <summary>
     /// The P/Invoke argument for a simple-enum value: <c>(underlying)value</c>, through the enum's
     /// <c>Require</c> when <paramref name="record"/> names one.
     /// </summary>
@@ -111,7 +125,8 @@ internal static class SimpleEnumCaseFloors
         => guard is null ? $"({underlyingType}){valueExpression}" : $"({underlyingType}){guard}({valueExpression})";
 
     /// <summary>
-    /// Refuses, before anything reaches Swift, a floored case held inside a parameter's container: an
+    /// Refuses, before anything reaches Swift, a floored case (or, for an enum crossing by case
+    /// identity, a value naming no case) held inside a parameter's container: an
     /// <c>Optional</c>, <c>Array</c>, <c>Set</c> or <c>Dictionary</c> (keys and values) or a tuple, to
     /// any depth. Those values cross as a container the runtime builds from the C# values, which writes
     /// each enum straight into Swift memory with no <c>init(rawValue:)</c>, so no wrapper refuses them
@@ -141,7 +156,7 @@ internal static class SimpleEnumCaseFloors
     /// earlier one untouched too.</para>
     ///
     /// <para>Returns whether anything was written: false when the type holds no simple enum with a
-    /// floored case, or names it only at the top level, where <see cref="ToNative(string?, string,
+    /// guard (a floored case, or a case codec), or names it only at the top level, where <see cref="ToNative(string?, string,
     /// string)"/> already refuses it.</para>
     /// </summary>
     internal static bool EmitContainedValueRefusal(CSharpWriter writer, TypeSpec typeSpec, string parameterName,
@@ -384,7 +399,8 @@ internal static class SimpleEnumCaseFloors
     /// <summary>
     /// Writes the enum's <c>Require</c> into its static guard class beside the enum, in the scope the
     /// enum is declared in (<paramref name="enumCSharpTypeName"/> is the enum's record name). Each
-    /// floored case refuses below its floor; every other value, including an undeclared one, passes.
+    /// floored case refuses below its floor; any other value passes, except that an enum crossing by
+    /// case identity refuses one naming no case (<see cref="CaseIdentityGuard"/>).
     /// </summary>
     internal static void EmitGuard(CSharpWriter writer, EnumDecl enumDecl, CSharpTypeName enumCSharpTypeName,
         EnumCaseNameMap? caseNameMap)
@@ -422,7 +438,10 @@ internal static class SimpleEnumCaseFloors
         }
         writer.Indent--;
         writer.WriteLine("}");
-        writer.WriteLine("return value;");
+        // An enum crossing by case identity also refuses a value that names no case.
+        writer.WriteLine(SimpleEnumCrossing.HasCaseCodec(SimpleEnumCrossing.GetCaseMap(enumDecl))
+            ? $"return {CaseIdentityGuard}(value);"
+            : "return value;");
         writer.Indent--;
         writer.WriteLine("}");
         writer.WriteLine("#pragma warning restore CA1416");

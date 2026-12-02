@@ -33,6 +33,15 @@ namespace BindingsGeneration
             if (asyncProperty is not null)
                 method.AsyncPropertyName = asyncProperty.Name;
 
+            // A member lifted to async by its isolation is awaited, and from that async body Swift would
+            // bind a same-named declared-async sibling that accepts the call in its place.
+            if (asyncProperty is null && SwiftOverloadCallPinning.LiftedCallWinner(member, typeDatabase) is { } liftedCallWinner)
+            {
+                ReportCollector.RecordMemberSkipped(member, SkipReason.AmbiguousSwiftOverloadCall,
+                    SwiftOverloadCallPinning.LiftedCallSkipDetail(member, liftedCallWinner));
+                return;
+            }
+
             var verdict = GenericParentAsyncBridgeEmitter.EvaluateEnumInstanceMember(method, enumDecl, typeDatabase);
             if (verdict.Plan is not { } plan || _simpleEnumEmissionContext is not { } ctx)
             {
@@ -143,18 +152,18 @@ namespace BindingsGeneration
                 cdeclParams.Add($"_ errorCallback: {errorCallbackType}");
             cdeclParams.Add("_ _sbwTask: Swift.Int64");
             cdeclParams.Add("_ _sbwCancelKey: Swift.Int64");
-            var memberCallArgs = new List<string>();
+            var memberCallArgs = new List<(string Label, string Value)>();
             for (int i = 0; i < plan.Arguments.Count; i++)
             {
                 var arg = plan.Arguments[i];
                 cdeclParams.Add($"_ _a{i}: {((NamedTypeSpec)arg.SwiftTypeSpec).Name}");
-                memberCallArgs.Add($"{ClosureEmitter.GetSwiftArgLabelForCdecl(arg)}_a{i}");
+                memberCallArgs.Add((ClosureEmitter.GetSwiftArgLabelForCdecl(arg), $"_a{i}"));
             }
             cdeclParams.Add($"_ tag: {swiftScalarType}");
 
             var memberExpression = method.AsyncPropertyName is { } propertyName
                 ? $"value.{NameProvider.EscapeSwiftKeyword(propertyName)}"
-                : $"value.{NameProvider.ParserNameToSwift(method)}({string.Join(", ", memberCallArgs)})";
+                : SwiftOverloadCallPinning.SpellAwaitedCall(method, $"value.{NameProvider.ParserNameToSwift(method)}", memberCallArgs);
             var awaited = (method.Throws ? "try await " : "await ") + memberExpression;
             bool needsMainActor = WrapperValidation.NeedsMainActorAnnotation(enumDecl, method.IsMainActorIsolated, method.IsNonisolated);
             var resultSpelling = GenericParentAsyncBridgeEmitter.SpellResultType(method.CSSignature[0].SwiftTypeSpec, enumDecl, moduleName);

@@ -1149,78 +1149,80 @@ namespace BindingsGeneration
                 hasReadCode = true;
             }
 
-            // Generate argument list for the actual Swift method call
-            var methodCallArgs = string.Join(", ", _env.MethodDecl.CSSignature.Skip(1)
-                .Select(p =>
+            // Generate argument list for the actual Swift method call: each argument's label and value,
+            // kept apart so a call by full name can move the labels into the callee.
+            var methodCallArgs = _env.MethodDecl.CSSignature.Skip(1)
+                .Select(p => SwiftOverloadCallPinning.SplitCallArgLabel(p, BuildMethodCallArg(p))).ToList();
+            string BuildMethodCallArg(ArgumentDecl p)
+            {
+                // In @_cdecl mode, the function parameter uses PrivateName (Swift internal name)
+                // while Name is the Swift external label. Use the correct variable name.
+                var varName = (usesCdecl && !string.IsNullOrEmpty(p.PrivateName)) ? p.PrivateName : p.Name;
+                // CdeclParamMapper.Map escapes this binding when it collides with an injected
+                // synthetic (resultPtr/_self/…) OR a sibling user binding; mirror that here so
+                // the call references the same (possibly renamed) binding. No-op when there's no
+                // collision. Self-excluded from the sibling set (same as Map).
+                if (usesCdecl)
+                    varName = NameProvider.EscapeReservedSwiftWrapperLabel(
+                        varName, CdeclParamMapper.ExcludeSelf(asyncSiblings, varName));
+                // Provenance-aware call label (canonical builder) — preserves labels that
+                // genuinely begin with '_' (e.g. _self) and backtick-escapes keywords.
+                var argName = $"{CdeclParamMapper.BuildSwiftCallArgLabel(p)}{varName}";
+
+                // For baseline async-throwing closure params, the adapter closure built
+                // inside Task {} substitutes for the original closure arg at the call site.
+                if (baselineAsyncClosureParams.Any(bp => ReferenceEquals(bp, p)))
                 {
-                    // In @_cdecl mode, the function parameter uses PrivateName (Swift internal name)
-                    // while Name is the Swift external label. Use the correct variable name.
-                    var varName = (usesCdecl && !string.IsNullOrEmpty(p.PrivateName)) ? p.PrivateName : p.Name;
-                    // CdeclParamMapper.Map escapes this binding when it collides with an injected
-                    // synthetic (resultPtr/_self/…) OR a sibling user binding; mirror that here so
-                    // the call references the same (possibly renamed) binding. No-op when there's no
-                    // collision. Self-excluded from the sibling set (same as Map).
-                    if (usesCdecl)
-                        varName = NameProvider.EscapeReservedSwiftWrapperLabel(
-                            varName, CdeclParamMapper.ExcludeSelf(asyncSiblings, varName));
                     // Provenance-aware call label (canonical builder) — preserves labels that
                     // genuinely begin with '_' (e.g. _self) and backtick-escapes keywords.
-                    var argName = $"{CdeclParamMapper.BuildSwiftCallArgLabel(p)}{varName}";
-
-                    // For baseline async-throwing closure params, the adapter closure built
-                    // inside Task {} substitutes for the original closure arg at the call site.
-                    if (baselineAsyncClosureParams.Any(bp => ReferenceEquals(bp, p)))
+                    var label = CdeclParamMapper.BuildSwiftCallArgLabel(p);
+                    return $"{label}{SwiftClosureArgument.Render(ClosureEmitter.GetAdaptedClosureVarName(p.Name), _env.ClosureHandler.GetClosureTypeSpec(p))}";
+                }
+                // Bridged non-async closure param: pass the adapter rebuilt from the
+                // (funcPtr, context) pair, never the raw pointers.
+                if (syncClosureBindingNames.TryGetValue(p, out var syncClosureCallName))
+                {
+                    var label = CdeclParamMapper.BuildSwiftCallArgLabel(p);
+                    return $"{label}{SwiftClosureArgument.Render($"_adapted_{syncClosureCallName}", _env.ClosureHandler.GetClosureTypeSpec(p))}";
+                }
+                // For non-frozen params, use the captured value
+                if (nonFrozenParams.Any(nfp => ReferenceEquals(nfp, p)))
+                {
+                    // Provenance-aware call label (canonical builder) — preserves labels that
+                    // genuinely begin with '_' (e.g. _self) and backtick-escapes keywords.
+                    var label = CdeclParamMapper.BuildSwiftCallArgLabel(p);
+                    return $"{label}{p.Name}Value";
+                }
+                // For large optional params, use the deref'd value
+                if (largeOptionalParams.Any(lop => ReferenceEquals(lop, p)))
+                {
+                    // Provenance-aware call label (canonical builder) — preserves labels that
+                    // genuinely begin with '_' (e.g. _self) and backtick-escapes keywords.
+                    var label = CdeclParamMapper.BuildSwiftCallArgLabel(p);
+                    return $"{label}{p.Name}Val";
+                }
+                // For @_cdecl-converted params, use the reconstructed value
+                if (usesCdecl && cdeclReconstructionLines.Count > 0)
+                {
+                    // Map names the reconstructed value `{escapedLabel}Val`, so escape here too
+                    // (sibling-aware, self-excluded — same as Map) to find and reference the
+                    // same line. No-op when there's no collision.
+                    var rawLabel_ = !string.IsNullOrEmpty(p.PrivateName) ? p.PrivateName : p.Name;
+                    var label_ = NameProvider.EscapeReservedSwiftWrapperLabel(
+                        rawLabel_, CdeclParamMapper.ExcludeSelf(asyncSiblings, rawLabel_));
+                    // Reconstruction lines appear in two shapes: `let NameVal = ...` (no type
+                    // annotation) and `let NameVal: Type = ...` (existential path). Match both.
+                    if (cdeclReconstructionLines.Any(line =>
+                            line.Contains($"let {label_}Val ") || line.Contains($"let {label_}Val:")))
                     {
-                        // Provenance-aware call label (canonical builder) — preserves labels that
-                        // genuinely begin with '_' (e.g. _self) and backtick-escapes keywords.
-                        var label = CdeclParamMapper.BuildSwiftCallArgLabel(p);
-                        return $"{label}{SwiftClosureArgument.Render(ClosureEmitter.GetAdaptedClosureVarName(p.Name), _env.ClosureHandler.GetClosureTypeSpec(p))}";
+                        // Provenance-aware call label (canonical builder) — preserves labels
+                        // that genuinely begin with '_' (e.g. _self) and escapes keywords.
+                        var argLabel = CdeclParamMapper.BuildSwiftCallArgLabel(p);
+                        return $"{argLabel}{label_}Val";
                     }
-                    // Bridged non-async closure param: pass the adapter rebuilt from the
-                    // (funcPtr, context) pair, never the raw pointers.
-                    if (syncClosureBindingNames.TryGetValue(p, out var syncClosureCallName))
-                    {
-                        var label = CdeclParamMapper.BuildSwiftCallArgLabel(p);
-                        return $"{label}{SwiftClosureArgument.Render($"_adapted_{syncClosureCallName}", _env.ClosureHandler.GetClosureTypeSpec(p))}";
-                    }
-                    // For non-frozen params, use the captured value
-                    if (nonFrozenParams.Any(nfp => ReferenceEquals(nfp, p)))
-                    {
-                        // Provenance-aware call label (canonical builder) — preserves labels that
-                        // genuinely begin with '_' (e.g. _self) and backtick-escapes keywords.
-                        var label = CdeclParamMapper.BuildSwiftCallArgLabel(p);
-                        return $"{label}{p.Name}Value";
-                    }
-                    // For large optional params, use the deref'd value
-                    if (largeOptionalParams.Any(lop => ReferenceEquals(lop, p)))
-                    {
-                        // Provenance-aware call label (canonical builder) — preserves labels that
-                        // genuinely begin with '_' (e.g. _self) and backtick-escapes keywords.
-                        var label = CdeclParamMapper.BuildSwiftCallArgLabel(p);
-                        return $"{label}{p.Name}Val";
-                    }
-                    // For @_cdecl-converted params, use the reconstructed value
-                    if (usesCdecl && cdeclReconstructionLines.Count > 0)
-                    {
-                        // Map names the reconstructed value `{escapedLabel}Val`, so escape here too
-                        // (sibling-aware, self-excluded — same as Map) to find and reference the
-                        // same line. No-op when there's no collision.
-                        var rawLabel_ = !string.IsNullOrEmpty(p.PrivateName) ? p.PrivateName : p.Name;
-                        var label_ = NameProvider.EscapeReservedSwiftWrapperLabel(
-                            rawLabel_, CdeclParamMapper.ExcludeSelf(asyncSiblings, rawLabel_));
-                        // Reconstruction lines appear in two shapes: `let NameVal = ...` (no type
-                        // annotation) and `let NameVal: Type = ...` (existential path). Match both.
-                        if (cdeclReconstructionLines.Any(line =>
-                                line.Contains($"let {label_}Val ") || line.Contains($"let {label_}Val:")))
-                        {
-                            // Provenance-aware call label (canonical builder) — preserves labels
-                            // that genuinely begin with '_' (e.g. _self) and escapes keywords.
-                            var argLabel = CdeclParamMapper.BuildSwiftCallArgLabel(p);
-                            return $"{argLabel}{label_}Val";
-                        }
-                    }
-                    return argName;
-                }));
+                }
+                return argName;
+            }
 
             // For async instance methods on Swift classes, C# calls Arc.UnknownObjectRetain on self
             // before invoking this wrapper (isa-dispatch: objc_retain for an @objc:NSObject-rooted
@@ -1525,7 +1527,7 @@ namespace BindingsGeneration
             string selfConversion,
             string selfComment,
             bool isEmptyTuple,
-            string methodCallArgs,
+            IReadOnlyList<(string Label, string Value)> methodCallArgs,
             string methodCallPrefix,
             string stringMarshalCode,
             string callbackResultArgs,
@@ -1582,9 +1584,14 @@ namespace BindingsGeneration
             // initializer is called as `.init(...)`, which a keyword escape would break.
             var asyncPropertyName = _env.MethodDecl.AsyncPropertyName;
             var calledName = _env.MethodDecl.IsConstructor ? "init" : NameProvider.ParserNameToSwift(_env.MethodDecl);
+            // A synchronous member lifted to async by its isolation is called by its full name, which a
+            // declared-async sibling Swift prefers in this async body cannot share
+            // (SwiftOverloadCallPinning.CallsByFullName).
             var callExpression = asyncPropertyName != null
                 ? $"{methodCallPrefix}{asyncPropertyName}"
-                : $"{methodCallPrefix}{calledName}(\n{i}                {methodCallArgs}\n{i}            )";
+                : SwiftOverloadCallPinning.CallsByFullName(_env.MethodDecl)
+                    ? SwiftOverloadCallPinning.SpellAwaitedCall(_env.MethodDecl, $"{methodCallPrefix}{calledName}", methodCallArgs)
+                    : $"{methodCallPrefix}{calledName}(\n{i}                {string.Join(", ", methodCallArgs.Select(a => a.Label + a.Value))}\n{i}            )";
 
             // Non-throwing async: use plain `await` without do/catch wrapper
             // to avoid "no calls to throwing functions occur within 'try' expression" warning.

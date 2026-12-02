@@ -1016,7 +1016,10 @@ namespace BindingsGeneration
                 .Where(a => a.Name != "self")
                 .ToList();
 
-            var csParams = new List<string> { $"this {enumName} self" };
+            // A mutating member takes its receiver by reference and leaves in it the case the Swift
+            // member left, as Swift's own `value.toggle()` does to a variable.
+            bool mutating = methodDecl.IsMutating;
+            var csParams = new List<string> { mutating ? $"this ref {enumName} self" : $"this {enumName} self" };
             var csParamNames = new List<string> { "self" };
             foreach (var param in paramDecls)
             {
@@ -1038,6 +1041,7 @@ namespace BindingsGeneration
             var bodyScope = new SyntheticNameScope(csParamNames);
             var memberArgs = PlanMemberArguments(paramDecls, enumDecl, typeDatabase, csUnderlyingType, bodyScope);
             var errorChannel = PlanErrorChannel(throws, moduleName, bodyScope);
+            var selfOut = mutating ? bodyScope.Mint("selfOut") : null;
 
             // All parameters validated — now emit Swift wrapper
             var wrapperSymbol = $"SBW_{moduleName}_{enumName}_{methodDecl.Name}_{DeterministicHash8(methodDecl.MangledName)}";
@@ -1065,15 +1069,22 @@ namespace BindingsGeneration
                 TypeAnnotationHelper.EmitMainActorGuard(csWriter, mainActor);
                 EmitMemberAvailabilityGuard(csWriter, methodDecl, enumDecl, $"{enumName}.{methodPascalName}");
                 var callArgs = new List<string> { SimpleEnumCaseFloors.ToNative(CaseFloorGuardOf(enumDecl, typeDatabase), csUnderlyingType, "self") };
+                if (selfOut is not null)
+                    callArgs.Add($"out {selfOut}");
                 callArgs.AddRange(memberArgs.CallArgs);
                 if (errorChannel is not null)
                     callArgs.Add(errorChannel.CallArgument);
                 var resultPtrName = bodyScope.Mint("resultPtr");
                 var sliceName = bodyScope.Mint("slice");
                 csWriter.WriteLine($"IntPtr {resultPtrName};");
+                if (selfOut is not null)
+                    csWriter.WriteLine($"{csUnderlyingType} {selfOut};");
                 errorChannel?.WriteDeclaration(csWriter);
                 WritePinnedNativeCall(csWriter, memberArgs,
                     () => csWriter.WriteLine($"{resultPtrName} = PInvoke_{methodPascalName}({string.Join(", ", callArgs)});"));
+                // Before a thrown error is raised: Swift keeps a mutation made before the throw.
+                if (selfOut is not null)
+                    csWriter.WriteLine($"self = ({enumName}){selfOut};");
                 // A thrown error comes back with no result to free.
                 errorChannel?.WriteCheck(csWriter);
                 csWriter.WriteLine("try");
@@ -1094,6 +1105,8 @@ namespace BindingsGeneration
 
                 // P/Invoke for method
                 var pinvokeParams = new List<string> { $"{csUnderlyingType} tag" };
+                if (mutating)
+                    pinvokeParams.Add($"out {csUnderlyingType} selfOut");
                 pinvokeParams.AddRange(memberArgs.PInvokeParams);
                 if (errorChannel is not null)
                     pinvokeParams.Add(SimpleEnumErrorChannel.PInvokeParameter);
@@ -1116,12 +1129,17 @@ namespace BindingsGeneration
 
                 // Build P/Invoke call arguments: cast enum to underlying type
                 var callArgs = new List<string> { SimpleEnumCaseFloors.ToNative(CaseFloorGuardOf(enumDecl, typeDatabase), csUnderlyingType, "self") };
+                if (selfOut is not null)
+                    callArgs.Add($"out {selfOut}");
                 callArgs.AddRange(memberArgs.CallArgs);
                 if (errorChannel is not null)
                     callArgs.Add(errorChannel.CallArgument);
+                if (selfOut is not null)
+                    csWriter.WriteLine($"{csUnderlyingType} {selfOut};");
                 errorChannel?.WriteDeclaration(csWriter);
+                var writeBack = selfOut is null ? null : new ReceiverWriteBack($"self = ({enumName}){selfOut};", bodyScope.Mint("result"));
                 WritePinnedNativeCall(csWriter, memberArgs, () => WriteNativeCallReturn(
-                    csWriter, returnsVoid, returnsEnum, enumName, $"PInvoke_{methodPascalName}({string.Join(", ", callArgs)})", errorChannel));
+                    csWriter, returnsVoid, returnsEnum, enumName, $"PInvoke_{methodPascalName}({string.Join(", ", callArgs)})", errorChannel, writeBack));
 
                 csWriter.Indent--;
                 csWriter.WriteLine("}");
@@ -1129,6 +1147,8 @@ namespace BindingsGeneration
 
                 // Emit P/Invoke declaration
                 var pinvokeParams = new List<string> { $"{csUnderlyingType} tag" };
+                if (mutating)
+                    pinvokeParams.Add($"out {csUnderlyingType} selfOut");
                 pinvokeParams.AddRange(memberArgs.PInvokeParams);
                 if (errorChannel is not null)
                     pinvokeParams.Add(SimpleEnumErrorChannel.PInvokeParameter);
@@ -1250,6 +1270,9 @@ namespace BindingsGeneration
             MethodDecl methodDecl, string wrapperSymbol, string swiftScalarType,
             string moduleName, bool returnsEnum, bool returnsString = false)
         {
+            // A mutating member is called on a copy of the case, which then crosses back through a
+            // second slot so the C# receiver (a `ref this`) takes the case the member left.
+            bool mutating = methodDecl.IsMutating;
             var enumQualifiedName = enumDecl.SwiftTypeName.ModuleQualifiedName;
             bool throws = methodDecl.Throws;
             // A throwing string result returns nil with the error.
@@ -1266,6 +1289,11 @@ namespace BindingsGeneration
             // Sibling bindings so a reserved-name escape (e.g. `tag`) also dodges a sibling user
             // binding. The call-value loop reuses the same set, keeping decl and call in sync.
             var siblings = CdeclParamMapper.CollectSiblingBindingNames(paramDecls);
+            var selfOut = "__sbSelfOut";
+            while (siblings.Contains(selfOut))
+                selfOut += "_";
+            if (mutating)
+                swiftParams.Add($"_ {selfOut}: Swift.UnsafeMutablePointer<{swiftScalarType}>");
             foreach (var param in paramDecls)
             {
                 bool isEnumParam = IsSimpleEnumParam(param.SwiftTypeSpec, enumDecl);
@@ -1308,7 +1336,19 @@ namespace BindingsGeneration
             // C# performs (`(underlying)self`) and this switch agree by construction. For
             // integral RawRepresentable enums that scalar is the real Swift raw value (e.g.
             // 17009); otherwise it is the declaration-order tag.
-            EmitTagToEnumSwitch(swiftWriter, enumDecl, enumQualifiedName, swiftScalarType);
+            EmitTagToEnumSwitch(swiftWriter, enumDecl, enumQualifiedName, swiftScalarType, mutable: mutating);
+            if (mutating)
+            {
+                // Whatever way the member leaves (a return or a throw, after which Swift keeps the
+                // mutation too), the case it left crosses back.
+                var tagOf = selfOut + "Tag";
+                swiftWriter.WriteLine($"func {tagOf}(_ result: {enumQualifiedName}) -> {swiftScalarType} {{");
+                swiftWriter.Indent++;
+                EmitEnumToTagSwitch(swiftWriter, enumDecl, enumQualifiedName, "result", swiftScalarType);
+                swiftWriter.Indent--;
+                swiftWriter.WriteLine("}");
+                swiftWriter.WriteLine($"defer {{ {selfOut}.pointee = {tagOf}(value) }}");
+            }
 
             // Build method call with arguments, converting enum-typed scalar params back to enum
             var callArgs = new List<string>();
@@ -1353,17 +1393,19 @@ namespace BindingsGeneration
         /// the wrapper traps.
         /// </summary>
         private void EmitTagToEnumSwitch(SwiftWriter swiftWriter, EnumDecl enumDecl,
-            string enumQualifiedName, string swiftScalarType, string? noCaseStatement = null)
+            string enumQualifiedName, string swiftScalarType, string? noCaseStatement = null, bool mutable = false)
         {
+            // A mutating member is called on a variable, whose final case the wrapper hands back.
+            var binding = mutable ? "var" : "let";
             // An enum crossing by case identity maps through its shared helpers, which also carry a
             // case the binding does not know (SimpleEnumCrossing).
             if (SimpleEnumCrossing.GetCaseMap(enumDecl) is { Cases: not null } caseMap)
             {
-                swiftWriter.WriteLine($"guard let {SwiftCaseLocal} = {SimpleEnumCrossing.ScalarToOptionalCase(caseMap, enumQualifiedName, "tag")} else {{ "
+                swiftWriter.WriteLine($"guard {binding} {SwiftCaseLocal} = {SimpleEnumCrossing.ScalarToOptionalCase(caseMap, enumQualifiedName, "tag")} else {{ "
                     + (noCaseStatement ?? $"Swift.preconditionFailure(\"[SwiftBindings] \\(tag) names no case of {enumQualifiedName}\")") + " }");
                 return;
             }
-            swiftWriter.WriteLine($"let {SwiftCaseLocal}: {enumQualifiedName}");
+            swiftWriter.WriteLine($"{binding} {SwiftCaseLocal}: {enumQualifiedName}");
             swiftWriter.WriteLine("switch tag {");
             foreach (var caseDecl in enumDecl.Cases)
             {
@@ -2035,9 +2077,33 @@ namespace BindingsGeneration
         /// its result is held until the slot has been checked, so a thrown error raises before the
         /// wrapper's sentinel can be returned as a value.
         /// </summary>
+        /// <summary>
+        /// The statement a mutating member writes its receiver back with once the native call returns
+        /// (before a thrown error is raised: Swift keeps a mutation made before the throw), and the
+        /// local that holds the call's result meanwhile.
+        /// </summary>
+        private sealed record ReceiverWriteBack(string Statement, string ResultLocal);
+
         private static void WriteNativeCallReturn(CSharpWriter csWriter, bool returnsVoid, bool returnsEnum, string enumName, string call,
-            SimpleEnumErrorChannel? errorChannel = null)
+            SimpleEnumErrorChannel? errorChannel = null, ReceiverWriteBack? writeBack = null)
         {
+            if (writeBack is not null)
+            {
+                if (returnsVoid)
+                {
+                    csWriter.WriteLine($"{call};");
+                    csWriter.WriteLine(writeBack.Statement);
+                    errorChannel?.WriteCheck(csWriter);
+                    return;
+                }
+                csWriter.WriteLine($"var {writeBack.ResultLocal} = {call};");
+                csWriter.WriteLine(writeBack.Statement);
+                errorChannel?.WriteCheck(csWriter);
+                csWriter.WriteLine(returnsEnum
+                    ? $"return ({enumName}){writeBack.ResultLocal};"
+                    : $"return {writeBack.ResultLocal};");
+                return;
+            }
             if (errorChannel is not null)
             {
                 if (returnsVoid)

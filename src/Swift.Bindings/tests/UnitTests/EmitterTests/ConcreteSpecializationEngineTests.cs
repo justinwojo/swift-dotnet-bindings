@@ -1063,6 +1063,36 @@ public class ConcreteSpecializationEngineTests
         }
     }
 
+    /// <summary>
+    /// A specialization is emitted apart from its declaration, so the declaration's refusals must
+    /// hold for it too: a member lifted to async beside a declared-async twin (whose awaited call
+    /// Swift resolves to the twin) and an async member taking an inout parameter get no
+    /// specialization, as their declarations get no binding.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void IsCsmAsyncEligible_RefusesWhatTheDeclarationRefuses(bool inout)
+    {
+        var (typeDecl, db, engine) = CreateHostWithJoinItemsOverloads(AsyncJoinItemsSignature(), AsyncJoinItemsSignature());
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.Int"), "System", "Int64");
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.String"), "Swift", "SwiftString");
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.Array"), "Swift", "SwiftArray");
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.Set"), "Swift", "SwiftSet");
+        var first = typeDecl.Methods[0];
+        var second = typeDecl.Methods[1];
+        first.IsAsync = true;
+        second.IsAsync = true;
+        Assert.True(ConcreteProtocolSpecializationEmitter.IsCsmAsyncEligible(first, typeDecl, db, engine, new ModuleEmissionContext()));
+
+        if (inout)
+            first.CSSignature[^1].IsInOut = true;
+        else
+            first.IsAsyncByIsolation = true;
+
+        Assert.False(ConcreteProtocolSpecializationEmitter.IsCsmAsyncEligible(first, typeDecl, db, engine, new ModuleEmissionContext()));
+    }
+
     /// <summary>The <c>process</c> call of each specialized primary's Swift wrapper.</summary>
     private static List<string> SpecializedProcessCalls(string swift)
         => System.Text.RegularExpressions.Regex.Matches(swift, @"TestLib\.Processor\.process\([^\n]*item: _item[^\n]*")

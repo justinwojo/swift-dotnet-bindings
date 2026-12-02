@@ -82,7 +82,8 @@ public class DependencyAvailabilityFactsTests
             NullLogger.Instance);
 
         Assert.Equal($"global::{DepModule}.__ModeCaseFloors.Require", FinalizedModeRecord(dir, facts).CaseFloorGuard);
-        Assert.Null(FinalizedModeRecord(dir, SwiftInterfaceFacts.Empty).CaseFloorGuard);
+        // Without the floor the values still pass the runtime's check that they name a case.
+        Assert.Equal(SimpleEnumCaseFloors.CaseIdentityGuard, FinalizedModeRecord(dir, SwiftInterfaceFacts.Empty).CaseFloorGuard);
     }
 
     // ---- helpers -----------------------------------------------------------------------------

@@ -967,6 +967,12 @@ public static partial class ConcreteProtocolSpecializationEmitter
                 method.Name);
             return false;
         }
+        // A member lifted to async whose awaited call Swift would resolve to a declared-async sibling,
+        // and an async member taking an inout parameter, are refused and reported as declarations
+        // (IHandler, MemberValidationPipeline); no specialization of them is emitted either.
+        if (SwiftOverloadCallPinning.LiftedCallWinner(method, typeDatabase) != null
+            || method.CSSignature.Skip(1).Any(a => a.IsInOut))
+            return false;
         if (!WrapperValidation.IsXCFrameworkMode(typeDatabase)) return false;
         return true;
     }

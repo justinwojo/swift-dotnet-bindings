@@ -62,6 +62,11 @@ public static partial class ConcreteProtocolSpecializationEmitter
         if (method.IsMutating) return false;
         if (method.IsMainActorIsolated || method.IsActorIsolated) return false;
         if (method.HasTypedThrows) return false;
+        // A member lifted to async whose awaited call Swift would resolve to a declared-async sibling,
+        // and an async member taking an inout parameter, stay on the type-member path, which refuses
+        // and reports them.
+        if (SwiftOverloadCallPinning.LiftedCallWinner(method, typeDatabase) != null) return false;
+        if (method.CSSignature.Skip(1).Any(a => a.IsInOut)) return false;
 
         // Only generic-parent cases route here. Non-generic parents go through the
         // existing closed-conformer async CSM path (IsCsmAsyncEligible).
@@ -163,6 +168,8 @@ public static partial class ConcreteProtocolSpecializationEmitter
         if (method.IsMutating) return false;
         if (method.IsMainActorIsolated || method.IsActorIsolated) return false;
         if (method.HasTypedThrows) return false;
+        if (SwiftOverloadCallPinning.LiftedCallWinner(method, typeDatabase) != null) return false;
+        if (method.CSSignature.Skip(1).Any(a => a.IsInOut)) return false;
         // Selective per-param admission walk — mirror of the predicate. See
         // IsCsmAsyncEligibleForGenericParent for the rationale. Only Utf8Slice
         // (Swift.String) params are admitted; every other ABI category routes
@@ -738,7 +745,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
         // Reconstructions emit BEFORE the `Task {` block so the Swift String
         // captures into the Task body; the raw Utf8 pointer's lifetime is bound
         // to the synchronous wrapper return only.
-        var callArgs = new List<string>();
+        var callArgs = new List<(string Label, string Value)>();
         var reconstructions = new List<string>();
         foreach (var arg in method.CSSignature.Skip(1))
         {
@@ -752,7 +759,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
             swiftParams.Add($"_ _{label}Utf8Len: Swift.Int");
             reconstructions.Add(
                 $"let _{label}Val = Swift.String(bytes: Swift.UnsafeBufferPointer(start: _{label}Utf8Ptr, count: _{label}Utf8Len), encoding: .utf8)!");
-            callArgs.Add($"{argLabel}_{label}Val");
+            callArgs.Add((argLabel, $"_{label}Val"));
         }
 
         swiftParams.Add("_ self_: Swift.UnsafeRawPointer");
@@ -774,8 +781,9 @@ public static partial class ConcreteProtocolSpecializationEmitter
         bool needsMainActor = WrapperValidation.NeedsMainActorAnnotation(
             method.ParentDecl, method.IsMainActorIsolated, method.IsNonisolated);
 
-        var methodCallSwift = NameProvider.ParserNameToSwift(method);
-        var callArgsSwift = string.Join(", ", callArgs);
+        // A synchronous member lifted to async by its isolation is called by its full name
+        // (SwiftOverloadCallPinning.CallsByFullName).
+        var awaitedCall = SwiftOverloadCallPinning.SpellAwaitedCall(method, $"__self.{NameProvider.ParserNameToSwift(method)}", callArgs);
 
         swiftWriter.WriteLine();
         swiftWriter.WriteLine(
@@ -821,13 +829,13 @@ public static partial class ConcreteProtocolSpecializationEmitter
                 // Void: no result buffer. `try await` the call, then signal completion
                 // with the context alone — the success completion is (context) -> Void.
                 swiftWriter.WriteLine(
-                    $"            try await __self.{methodCallSwift}({callArgsSwift})");
+                    $"            try await {awaitedCall}");
                 swiftWriter.WriteLine("            completion(context)");
             }
             else
             {
                 swiftWriter.WriteLine(
-                    $"            let _result = try await __self.{methodCallSwift}({callArgsSwift})");
+                    $"            let _result = try await {awaitedCall}");
                 swiftWriter.WriteLine(
                     $"            resultPtr.initializeMemory(as: ({returnSwiftType}).self, repeating: _result, count: 1)");
                 swiftWriter.WriteLine("            completion(resultPtr, context)");
@@ -849,13 +857,13 @@ public static partial class ConcreteProtocolSpecializationEmitter
             if (isVoid)
             {
                 swiftWriter.WriteLine(
-                    $"        await __self.{methodCallSwift}({callArgsSwift})");
+                    $"        await {awaitedCall}");
                 swiftWriter.WriteLine("        completion(context)");
             }
             else
             {
                 swiftWriter.WriteLine(
-                    $"        let _result = await __self.{methodCallSwift}({callArgsSwift})");
+                    $"        let _result = await {awaitedCall}");
                 swiftWriter.WriteLine(
                     $"        resultPtr.initializeMemory(as: ({returnSwiftType}).self, repeating: _result, count: 1)");
                 swiftWriter.WriteLine("        completion(resultPtr, context)");

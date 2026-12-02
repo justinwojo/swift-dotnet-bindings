@@ -304,6 +304,18 @@ namespace BindingsGeneration
                         if (EmissionSeam.TryDenyUpFront(methodDecl, csWriter))
                             continue;
 
+                        // A free function lifted to async by its global actor is awaited from an async
+                        // body, where Swift would bind a same-named declared-async sibling that accepts
+                        // the call in its place (IHandler's type-member twin of this refusal).
+                        if (SwiftOverloadCallPinning.LiftedCallWinner(methodDecl, env.TypeDatabase) is { } liftedCallWinner)
+                        {
+                            RecordLiftedCallSkip(methodDecl, liftedCallWinner);
+                            UnsupportedCommentEmitter.EmitMemberSkipped(csWriter, methodDecl.Name, BindingItemKind.Method,
+                                SkipReason.AmbiguousSwiftOverloadCall, containingDecl: methodDecl.ParentDecl);
+                            csWriter.WriteLine();
+                            continue;
+                        }
+
                         // The projected names this iteration itself claims below (mirrors the type-body
                         // sibling). Emit has internal skip-and-return paths, so a name claimed ahead of
                         // it can outlive its claimant and cost a SECOND free function: one projecting to

@@ -60,16 +60,22 @@ public class SwiftUIBridgeGeneratedApiTests : TestBase
 
     public void TestArrayEnumView_InvalidRawValueThrowsNotCrash()
     {
-        // An out-of-range raw value must surface as a graceful
-        // InvalidOperationException (Swift failable init → nil → Create returns null),
-        // NOT a force-unwrap SIGTRAP inside the @_cdecl wrapper.
-        AssertThrows<InvalidOperationException>(() =>
+        // A value naming no case must be refused before the bridge, as every generated member
+        // refuses one: an ArgumentOutOfRangeException naming the enum and the value, NOT a
+        // force-unwrap SIGTRAP inside the @_cdecl wrapper.
+        try
         {
             using var session = global::SwiftBindingsTestLib.ArrayEnumViewSession.Create(new[]
             {
                 (global::SwiftBindingsTestLib.AlertStyle)99,
             });
-        }, "invalid AlertStyle raw value throws InvalidOperationException");
+            throw new AssertionException("invalid AlertStyle value must throw ArgumentOutOfRangeException");
+        }
+        catch (ArgumentOutOfRangeException ex)
+        {
+            AssertTrue(ex.Message.Contains("AlertStyle") && ex.Message.Contains("99"),
+                $"the exception names the enum and the value: {ex.Message}");
+        }
         TestLogger.Info("ArrayEnumView: invalid raw value degraded gracefully (no force-unwrap crash)");
     }
 

@@ -168,6 +168,15 @@ public class MemberValidationPipeline
                     "Closure-bearing member (closure parameter or return) on a @usableFromInline internal parent type: its closure wrapper must name the internal parent and has no direct CallConvSwift fallback.");
         }
 
+        // 3d. An inout parameter of an async member: one declared async, or a synchronous member its
+        // isolation to an actor lifts to async (the binding awaits it from another task). The async
+        // bridge runs the member after its entry point returns, so no caller storage is left for the
+        // inout to write back to, and its wrapper takes the argument by value while the C# side
+        // passes a reference: a mismatch that compiles on both sides. No binding is emitted.
+        if (methodDecl.IsAsync && methodDecl.AsyncPropertyName == null
+            && methodDecl.CSSignature.Skip(1).FirstOrDefault(a => a.IsInOut) is { } asyncInout)
+            return ValidationResult.Skip(SkipReason.UnsupportedSignature, AsyncInoutDetails(methodDecl, asyncInout));
+
         // 4. Variadic methods — Swift variadic params (T...) appear as Array<T> in ABI JSON.
         // At the ABI level, variadic T... IS Array<T>, so CallConvSwift can dispatch correctly
         // by passing SwiftArray<T> as a single pointer. @_cdecl wrappers cannot call variadic
@@ -874,6 +883,16 @@ public class MemberValidationPipeline
 
         return ValidationResult.Emit;
     }
+
+    /// <summary>
+    /// The report detail of an async member refused for its inout parameter
+    /// <paramref name="inout"/> (gate 3d).
+    /// </summary>
+    internal static string AsyncInoutDetails(MethodDecl methodDecl, ArgumentDecl inout) =>
+        (methodDecl.IsAsyncByIsolation
+            ? "The member is isolated to an actor, so its binding awaits it from another task"
+            : "The member is async, so its binding awaits it")
+        + $"; its inout parameter '{(string.IsNullOrEmpty(inout.PrivateName) ? inout.Name : inout.PrivateName)}' would have to write back to caller storage across that await, which the async bridge has no way to hold. No binding is emitted.";
 
     /// <summary>
     /// Validates whether a property should be emitted. Consolidates property-level bound generic

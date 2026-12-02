@@ -564,13 +564,21 @@ public record TypeRecord
     public bool CrossingNameKeyed { get; init; }
 
     /// <summary>
-    /// The fully qualified <c>Require</c> of a simple enum with <see cref="HasCaseFloorGuard"/>, named
-    /// from the record's current C# name so it follows a rename of an enclosing type; null otherwise.
+    /// The method a simple enum's values pass through on their way to Swift, or null. For an enum
+    /// with <see cref="HasCaseFloorGuard"/>, its fully qualified <c>Require</c>, named from the
+    /// record's current C# name so it follows a rename of an enclosing type. For any other enum
+    /// crossing by case identity with a case codec, the runtime's
+    /// <see cref="SimpleEnumCaseFloors.CaseIdentityGuard"/>, which refuses a value that names no case
+    /// (a floored enum's <c>Require</c> ends in it too).
     /// </summary>
     public string? CaseFloorGuard =>
-        HasCaseFloorGuard && (Flags & TypeRecordFlags.SimpleEnum) != 0
-            ? SimpleEnumCaseFloors.GuardName(CSharpTypeName)
-            : null;
+        (Flags & TypeRecordFlags.SimpleEnum) == 0
+            ? null
+            : HasCaseFloorGuard
+                ? SimpleEnumCaseFloors.GuardName(CSharpTypeName)
+                : SimpleEnumCrossing.HasCaseCodec(SimpleEnumCrossing.GetCaseMap(this))
+                    ? SimpleEnumCaseFloors.CaseIdentityGuard
+                    : null;
 }
 
 /// <summary>

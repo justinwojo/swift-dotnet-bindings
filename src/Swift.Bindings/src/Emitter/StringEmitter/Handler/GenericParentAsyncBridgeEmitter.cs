@@ -340,14 +340,14 @@ internal static class GenericParentAsyncBridgeEmitter
             requirementParams.Add("_ _self: Swift.UnsafeMutableRawPointer");
             forwardArgs.Add("_self");
         }
-        var memberCallArgs = new List<string>();
+        var memberCallArgs = new List<(string Label, string Value)>();
         for (int i = 0; i < plan.Arguments.Count; i++)
         {
             var arg = plan.Arguments[i];
             var swiftType = ((NamedTypeSpec)arg.SwiftTypeSpec).Name;
             requirementParams.Add($"_ _a{i}: {swiftType}");
             forwardArgs.Add($"_a{i}");
-            memberCallArgs.Add($"{ClosureEmitter.GetSwiftArgLabelForCdecl(arg)}_a{i}");
+            memberCallArgs.Add((ClosureEmitter.GetSwiftArgLabelForCdecl(arg), $"_a{i}"));
         }
         requirementParams.Add($"_ callback: {callbackType}");
         forwardArgs.Add("callback");
@@ -366,7 +366,7 @@ internal static class GenericParentAsyncBridgeEmitter
         var receiver = plan.IsStatic ? "Self" : "__self";
         var memberExpression = method.AsyncPropertyName is { } propertyName
             ? $"{receiver}.{NameProvider.EscapeSwiftKeyword(propertyName)}"
-            : $"{receiver}.{NameProvider.ParserNameToSwift(method)}({string.Join(", ", memberCallArgs)})";
+            : SwiftOverloadCallPinning.SpellAwaitedCall(method, $"{receiver}.{NameProvider.ParserNameToSwift(method)}", memberCallArgs);
         var awaited = (throws ? "try await " : "await ") + memberExpression;
 
         var availability = WrapperEmitterHelpers.MergeAvailability(method.AvailabilityAnnotations, parent);

@@ -1060,6 +1060,9 @@ public static class DefaultParameterOverloadEmitter
             ModuleDecl = original.ModuleDecl,
             Throws = original.Throws,
             IsAsync = original.IsAsync,
+            // A member lifted to async by its isolation stays a synchronous declaration, which overload
+            // planning weighs differently from a declared-async one (SwiftOverloadCallPinning).
+            IsAsyncByIsolation = original.IsAsyncByIsolation,
             IsSynthesizedAccessor = original.IsSynthesizedAccessor,
             IsAccessor = original.IsAccessor,
             IsMutating = original.IsMutating,

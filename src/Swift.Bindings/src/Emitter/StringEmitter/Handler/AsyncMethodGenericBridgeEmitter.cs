@@ -582,6 +582,9 @@ public static class AsyncMethodGenericBridgeEmitter
 
         // Regular parameters (with existential opening for the generic param).
         var callArgs = new List<string>();
+        // Each passed argument as its label and value, for a call by full name.
+        var callArgPairs = new List<(string Label, string Value)>();
+        bool omitsAny = false;
         var reconstructions = new List<string>();
         // Sibling bindings so the hand-emitted generic-pointer binding and the Map'd non-generic
         // params each dodge their siblings (user-vs-sibling reserved-name collision class).
@@ -596,6 +599,7 @@ public static class AsyncMethodGenericBridgeEmitter
                 // to stay on this declaration.
                 if (pinPlan.PinFor(arg) is { } pin)
                     callArgs.Add(pin);
+                omitsAny = true;
                 continue;
             }
 
@@ -612,6 +616,7 @@ public static class AsyncMethodGenericBridgeEmitter
                 swiftParams.Add($"_ {genericBinding}: Swift.UnsafeRawPointer");
                 var argLabel = GetSwiftArgLabel(arg);
                 callArgs.Add($"{argLabel}(Swift.Unmanaged<Swift.AnyObject>.fromOpaque({genericBinding}).takeUnretainedValue() as! any {genericInfo.ConstraintProtocolSwiftName})");
+                callArgPairs.Add(SwiftOverloadCallPinning.SplitCallArgLabel(arg, callArgs[^1]));
             }
             else
             {
@@ -623,6 +628,7 @@ public static class AsyncMethodGenericBridgeEmitter
                 var (cdeclParam, reconstruction, callArg) = CdeclParamMapper.Map(arg, label, env, omitLabels: false, useUtf8Strings: true, reservedSiblings: siblings);
                 swiftParams.Add(cdeclParam);
                 callArgs.Add(callArg);
+                callArgPairs.Add(SwiftOverloadCallPinning.SplitCallArgLabel(arg, callArg));
                 if (!string.IsNullOrEmpty(reconstruction))
                     reconstructions.Add(reconstruction);
             }
@@ -648,7 +654,12 @@ public static class AsyncMethodGenericBridgeEmitter
 
         var callTarget = isInstance ? "__self" : moduleQualifiedName;
         var swiftMethodName = NameProvider.ParserNameToSwift(methodDecl);
-        var callExpr = $"{callTarget}.{swiftMethodName}({string.Join(", ", callArgs)})";
+        // A synchronous member lifted to async by its isolation is called by its full name when the
+        // call passes every argument (SwiftOverloadCallPinning.CallsByFullName); a call leaving
+        // defaults to Swift keeps the base name its pin plan was made for.
+        var callExpr = !omitsAny && SwiftOverloadCallPinning.CallsByFullName(methodDecl)
+            ? SwiftOverloadCallPinning.SpellAwaitedCall(methodDecl, $"{callTarget}.{swiftMethodName}", callArgPairs)
+            : $"{callTarget}.{swiftMethodName}({string.Join(", ", callArgs)})";
         var awaitKeyword = throws ? "try await" : "await";
 
         bool needsMainActor = WrapperValidation.NeedsMainActorAnnotation(

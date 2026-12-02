@@ -2,6 +2,8 @@
 // Licensed under the MIT License.
 
 using System.Collections.Concurrent;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
 
 namespace Swift.Runtime;
 
@@ -91,6 +93,61 @@ public static class SimpleEnumCaseCodecs
             return true;
         (t_initializedWithoutCodec ??= new()).Add(enumType);
         return false;
+    }
+
+    /// <summary>
+    /// Returns <paramref name="value"/> when it names a case of its Swift enum; throws
+    /// <see cref="ArgumentOutOfRangeException"/> naming the type and the value otherwise. A C# enum
+    /// value is a bare integer, so <c>default</c>, a cast or a deserializer can produce one that names
+    /// no case, and Swift, handed it, has no case to turn it into and stops the process. Generated
+    /// bindings pass every value of an enum crossing by case identity through here on its way to
+    /// Swift. The enum's case codec decides (<see cref="ISimpleEnumCaseCodec.Store"/>), so a case
+    /// the binding has no constant for, one a newer binary added, passes; each value it accepts is
+    /// remembered, so a value is asked about once per process. An enum with no codec, or whose
+    /// metadata does not resolve, passes unchecked, and Swift still refuses an invalid value.
+    /// </summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public static TEnum RequireCase<TEnum>(TEnum value) where TEnum : struct, Enum
+    {
+        if (AcceptedValues<TEnum>.Values.ContainsKey(value))
+            return value;
+        if (!TryGet(typeof(TEnum), out var codec))
+            return value;
+        var scalar = ToInt64(value);
+        if (!NamesCase<TEnum>(codec, scalar))
+            throw new ArgumentOutOfRangeException(nameof(value), value,
+                $"{typeof(TEnum).Name} value {scalar} names no case of the Swift enum.");
+        AcceptedValues<TEnum>.Values.TryAdd(value, 0);
+        return value;
+    }
+
+    /// <summary>The values of <typeparamref name="TEnum"/> <see cref="RequireCase"/> found to name a case.</summary>
+    private static class AcceptedValues<TEnum> where TEnum : struct, Enum
+    {
+        internal static readonly ConcurrentDictionary<TEnum, byte> Values = new();
+    }
+
+    /// <summary>
+    /// Whether <paramref name="value"/> names a case: the codec builds the case in a temporary of the
+    /// enum's size, which is then destroyed (should the binary give the enum a payload case).
+    /// </summary>
+    private static unsafe bool NamesCase<TEnum>(ISimpleEnumCaseCodec codec, long value)
+    {
+        if (!TypeMetadata.TryGetTypeMetadata<TEnum>(out var resolved) || !resolved.Value.IsValid)
+            return true;
+        var metadata = resolved.Value;
+        var temp = NativeMemory.Alloc((nuint)Math.Max(checked((int)metadata.Size), 1));
+        try
+        {
+            if (!codec.Store(value, (IntPtr)temp))
+                return false;
+            metadata.ValueWitnessTable->Destroy(temp, metadata);
+            return true;
+        }
+        finally
+        {
+            NativeMemory.Free(temp);
+        }
     }
 
     /// <summary>The C# enum value of a constant widened to <see cref="long"/> (truncated to the underlying width).</summary>

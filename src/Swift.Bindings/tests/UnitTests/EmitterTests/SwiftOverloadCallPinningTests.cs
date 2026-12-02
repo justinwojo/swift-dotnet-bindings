@@ -666,6 +666,156 @@ public class SwiftOverloadCallPinningTests
         Assert.Same(SwiftCallPinPlan.Unchanged, plan);
     }
 
+    // A synchronous member isolated to an actor binds as async: its wrapper awaits it from an async
+    // body, where Swift takes a declared-async overload that accepts the call over the synchronous
+    // declaration, favoring included. The wrapper calls such a member by its full name, which only
+    // declarations with exactly its labels share; where it cannot, the member is refused.
+
+    private static MethodDecl Lifted(MethodDecl method) => method with { IsAsync = true, IsAsyncByIsolation = true };
+
+    private static MethodDecl DeclaredAsync(MethodDecl method) => method with { IsAsync = true };
+
+    [Fact]
+    public void LiftedTarget_AsyncSiblingTakingTheCallThroughADefault_IsCalledByItsFullName()
+    {
+        // bump(_:) isolated beside bump(_:extra: = 100) async: `await box.bump(x)` runs the async
+        // sibling; `await box.bump(_:)(x)` names only bump(_:).
+        var target = Lifted(Method("bump", disfavored: false, Arg("", "Swift.Int32")));
+        var sibling = DeclaredAsync(Method("bump", disfavored: false, Arg("", "Swift.Int32"), Arg("extra", "Swift.Int32", "100")));
+        Host(target, sibling);
+
+        Assert.True(SwiftOverloadCallPinning.CallsByFullName(target));
+        Assert.Null(SwiftOverloadCallPinning.LiftedCallWinner(target, typeDatabase: null));
+        Assert.Equal("__self.bump(_:)(value)",
+            SwiftOverloadCallPinning.SpellAwaitedCall(target, "__self.bump", [("", "value")]));
+        // The declared-async sibling itself is awaited as Swift ranks it, by its base name.
+        Assert.False(SwiftOverloadCallPinning.CallsByFullName(sibling));
+        Assert.Equal("__self.bump(value, extra: e)",
+            SwiftOverloadCallPinning.SpellAwaitedCall(sibling, "__self.bump", [("", "value"), ("extra: ", "e")]));
+    }
+
+    [Fact]
+    public void LiftedTarget_FullName_MovesEveryLabelIntoTheCallee()
+    {
+        var target = Lifted(Method("move", disfavored: false,
+            Arg("", "Swift.Int32"), Arg("to", "Swift.Int32"), Arg("in", "Swift.Int32")));
+        Host(target);
+
+        Assert.Equal("value.move(_:to:`in`:)(_a0, _a1, _a2)",
+            SwiftOverloadCallPinning.SpellAwaitedCall(target, "value.move", [("", "_a0"), ("to: ", "_a1"), ("in: ", "_a2")]));
+    }
+
+    [Fact]
+    public void LiftedTarget_WithNoParameters_IsRefusedWhenAnAsyncSiblingTakesTheCall()
+    {
+        // A full name needs a label, so `await box.reset()` stays by base name, and a
+        // reset(extra: = 100) async beside it takes that call.
+        var target = Lifted(Method("reset", disfavored: false));
+        var sibling = DeclaredAsync(Method("reset", disfavored: false, Arg("extra", "Swift.Int32", "100")));
+        Host(target, sibling);
+
+        Assert.False(SwiftOverloadCallPinning.CallsByFullName(target));
+        Assert.Equal("reset(extra:) async", SwiftOverloadCallPinning.LiftedCallWinner(target, typeDatabase: null));
+    }
+
+    [Fact]
+    public void LiftedTarget_AsyncTwinUnderTheSameFullName_IsRefused()
+    {
+        var target = Lifted(Method("twin", disfavored: false, Arg("", "Swift.Int32")));
+        var twin = DeclaredAsync(Method("twin", disfavored: false, Arg("", "Swift.Int32")));
+        Host(target, twin);
+
+        Assert.Equal("twin(_:) async", SwiftOverloadCallPinning.LiftedCallWinner(target, typeDatabase: null));
+        // The twin, declared async, is what the awaited call reaches: it is not refused.
+        Assert.Null(SwiftOverloadCallPinning.LiftedCallWinner(twin, typeDatabase: null));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void LiftedTarget_NoDeclaredAsyncRival_IsNotRefused(bool siblingLifted, bool otherLabels)
+    {
+        // A synchronous sibling (isolated or not) loses to nothing here, and an async sibling whose
+        // labels the call cannot match does not take it.
+        var target = Lifted(Method("reset", disfavored: false));
+        var sibling = otherLabels
+            ? DeclaredAsync(Method("reset", disfavored: false, Arg("hard", "Swift.Bool")))
+            : Method("reset", disfavored: false, Arg("extra", "Swift.Int32", "100"));
+        if (siblingLifted)
+            sibling = Lifted(sibling);
+        Host(target, sibling);
+
+        Assert.Null(SwiftOverloadCallPinning.LiftedCallWinner(target, typeDatabase: null));
+    }
+
+    [Fact]
+    public void LiftedTarget_AsyncSiblingWhoseDebugParametersEmissionRemoved_KeepsItsSwiftFullName()
+    {
+        // f(_:) isolated beside f(_:line: = #line) async, whose own shim already dropped `line`:
+        // Swift still names the sibling f(_:line:), so `await f(_:)(x)` names only the target,
+        // whichever of the two emission reached first.
+        var target = Lifted(Method("f", disfavored: false, Arg("", "Swift.Int32")));
+        var sibling = DeclaredAsync(Method("f", disfavored: false,
+            Arg("", "Swift.Int32"), Arg("line", "Swift.UInt", "#line")));
+        sibling.SignatureBeforeDebugStrip = sibling.CSSignature;
+        sibling.CSSignature = sibling.CSSignature.Take(2).ToList();
+        Host(target, sibling);
+
+        Assert.Null(SwiftOverloadCallPinning.LiftedCallWinner(target, typeDatabase: null));
+    }
+
+    [Theory]
+    [InlineData("extra", false)]
+    [InlineData("", true)]
+    public void LiftedTarget_VariadicAsyncSibling_TakesTheFullNameCallOnlyUnderTheSameLabels(string variadicLabel, bool refused)
+    {
+        // f(_:) isolated beside f(_:extra: Int32...) async: `await f(_:)(x)` names only f(_:). A
+        // variadic sibling under the member's own labels, f(_: Int32...) async, is named by it too
+        // and takes the single argument.
+        var target = Lifted(Method("f", disfavored: false, Arg("", "Swift.Int32")));
+        var variadic = Arg(variadicLabel, "Swift.Int32");
+        variadic.SwiftTypeSpec = new NamedTypeSpec("Swift.Array", new NamedTypeSpec("Swift.Int32") { IsVariadic = true });
+        var sibling = DeclaredAsync(variadicLabel.Length == 0
+            ? Method("f", disfavored: false, variadic)
+            : Method("f", disfavored: false, Arg("", "Swift.Int32"), variadic));
+        Host(target, sibling);
+
+        Assert.Equal(refused, SwiftOverloadCallPinning.LiftedCallWinner(target, typeDatabase: null) != null);
+    }
+
+    [Fact]
+    public void LiftedTarget_TrimmedCall_DisfavoredAsyncSiblingStillTakesIt()
+    {
+        // A trimmed variant of an isolated member leaves `flag` to Swift, so its call stays by base
+        // name: bump(_:) async, though disfavored, takes it from the synchronous declaration in the
+        // async body, and the variant is refused. Favoring would decide it between two async ones.
+        var target = Lifted(Method("bump", disfavored: false, Arg("", "Swift.Int32"), Arg("flag", "Swift.Bool", "compute()")));
+        var sibling = DeclaredAsync(Method("bump", disfavored: true, Arg("", "Swift.Int32")));
+        Host(target, sibling);
+
+        Assert.True(SwiftOverloadCallPinning.Plan(target, arg => arg.HasDefaultArg, typeDatabase: null).IsRefused);
+
+        var declared = DeclaredAsync(Method("bump", disfavored: false, Arg("", "Swift.Int32"), Arg("flag", "Swift.Bool", "compute()")));
+        Host(declared, sibling);
+        Assert.False(SwiftOverloadCallPinning.Plan(declared, arg => arg.HasDefaultArg, typeDatabase: null).IsRefused);
+    }
+
+    [Fact]
+    public void LiftedTarget_VariadicOrReducedCall_KeepsTheBaseName()
+    {
+        var variadic = Arg("", "Swift.Int32");
+        variadic.SwiftTypeSpec = new NamedTypeSpec("Swift.Array", new NamedTypeSpec("Swift.Int32") { IsVariadic = true });
+        var target = Lifted(Method("sum", disfavored: false, variadic));
+        Host(target);
+        Assert.False(SwiftOverloadCallPinning.CallsByFullName(target));
+
+        var full = Lifted(Method("bump", disfavored: false, Arg("", "Swift.Int32"), Arg("extra", "Swift.Int32", "1")));
+        var reduced = Lifted(Method("bump", disfavored: false, Arg("", "Swift.Int32"))) with { DefaultArgumentsOmittedFrom = full };
+        Host(full);
+        Assert.False(SwiftOverloadCallPinning.CallsByFullName(reduced));
+    }
+
     [Fact]
     public void AutoclosureArgument_IsNotTakenByAFunctionParameter()
     {
