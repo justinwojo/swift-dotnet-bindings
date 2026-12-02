@@ -65,6 +65,61 @@ public class ProtocolExtensionClosureBridgeTests
 
     #endregion
 
+    #region TryEmit: naming
+
+    /// <summary>
+    /// The bridge declares the member under the shared method name (the one every other emitter
+    /// gives it), so it takes the same collision renames: a sibling property's name, the conformer's
+    /// own name (CS0542) and <c>Dispose</c>. Plain PascalCase declared a second member of the
+    /// property's name (CS0102) or a member named like its type (CS0542), and failed the build.
+    /// </summary>
+    [Theory]
+    [InlineData("tally", "TallyMethod")]
+    [InlineData("myProtocol", "GetMyProtocol")]
+    [InlineData("dispose", "DisposeSwift")]
+    [InlineData("forEach", "ForEach")]
+    public void TryEmit_DeclaresTheSharedMethodName(string swiftName, string expected)
+    {
+        var (csWriter, swiftWriter, csOutput) = CreateWriters();
+        var method = CreateProtocolExtMethodWithClosure(
+            swiftName, new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty));
+        var env = new MethodEnvironment(method, CreateTypeDatabase(), new HashSet<string> { "Tally" });
+
+        Assert.True(ProtocolExtensionClosureBridge.TryEmit(csWriter, swiftWriter, env, CreateClassDecl("MyProtocol")));
+
+        Assert.Equal(expected, env.CSharpMethodName);
+        Assert.Contains($"public unsafe void {expected}(", csOutput.ToString());
+    }
+
+    /// <summary>
+    /// The name the bridge declared before it took the shared name (its Swift name in PascalCase)
+    /// is the one legacy name the member keeps, so the wrapper writes it as an obsolete forwarder.
+    /// A member whose name did not change keeps none.
+    /// </summary>
+    [Theory]
+    [InlineData("tally", "Tally")]
+    [InlineData("dispose", "Dispose")]
+    [InlineData("forEach", null)]
+    public void TryEmit_KeepsTheFormerBridgeNameAsTheLegacyName(string swiftName, string legacy)
+    {
+        var (csWriter, swiftWriter, _) = CreateWriters();
+        var method = CreateProtocolExtMethodWithClosure(
+            swiftName, new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty));
+        var env = new MethodEnvironment(method, CreateTypeDatabase(), new HashSet<string> { "Tally" })
+        {
+            EmissionContext = new ModuleEmissionContext(),
+        };
+
+        Assert.True(ProtocolExtensionClosureBridge.TryEmit(csWriter, swiftWriter, env, CreateClassDecl("MyProtocol")));
+
+        if (legacy is null)
+            Assert.Empty(env.LegacyCSharpNames);
+        else
+            Assert.Equal(new[] { legacy }, env.LegacyCSharpNames);
+    }
+
+    #endregion
+
     #region TryEmit: void closure emits bridge
 
     [Fact]

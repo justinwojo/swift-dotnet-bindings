@@ -143,6 +143,60 @@ public class ProtocolExtensionClosureTests : TestBase
         AssertEqual<string?>(PExtClosureProbe.ResponseUrl, http.Url?.AbsoluteString, "Url.AbsoluteString read through the slot");
     }
 
+    // ── Names of bridged members ────────────────────────────────────────
+
+    /// <summary>
+    /// <c>tally(_:)</c> shares its name with the conformer's <c>tally</c> property, so the bridge
+    /// names it the way every emitter names such a method (<c>TallyMethod</c>); the property keeps
+    /// <c>Tally</c>.
+    /// </summary>
+    public void TestBridgedMemberNamedAfterAPropertyTakesTheCollisionName()
+    {
+        using var host = new PExtNamingHost(seed: 3);
+        var fired = 0;
+        host.TallyMethod(() => fired++);
+        AssertEqual(1, fired, "TallyMethod reached tally(_:), which calls the closure once");
+        AssertEqual(5, host.Tally, "the property keeps its own name and value");
+    }
+
+    /// <summary>
+    /// <c>pExtNamingHost(_:)</c> spells the conformer's own type name, which C# forbids as a member
+    /// name, so it takes the shared <c>Get</c> rename.
+    /// </summary>
+    public void TestBridgedMemberNamedAfterItsTypeTakesTheGetName()
+    {
+        using var host = new PExtNamingHost(seed: 3);
+        var fired = 0;
+        host.GetPExtNamingHost(() => fired++);
+        AssertEqual(2, fired, "GetPExtNamingHost reached pExtNamingHost(_:), which calls the closure twice");
+    }
+
+    public void TestBridgedMemberWithTheSharedNameKeepsIt()
+    {
+        using var host = new PExtNamingHost(seed: 3);
+        var fired = 0;
+        host.RunNamed(() => fired++);
+        AssertEqual(1, fired, "RunNamed reached runNamed(_:)");
+    }
+
+    /// <summary>
+    /// <c>dispose(_:)</c> takes the inherited-collision name <c>DisposeSwift</c> beside the class's
+    /// own <c>Dispose()</c>. Its former name compiled as an overload, so it stays as an obsolete
+    /// forwarder, and neither call disposes the host.
+    /// </summary>
+    public void TestBridgedDisposeTakesTheInheritedCollisionNameAndKeepsItsFormerName()
+    {
+        using var host = new PExtNamingHost(seed: 3);
+        var fired = 0;
+        host.DisposeSwift(() => fired++);
+        AssertEqual(3, fired, "DisposeSwift reached dispose(_:), which calls the closure three times");
+#pragma warning disable CS0618 // the renamed member's forwarder is what this asserts
+        host.Dispose(() => fired++);
+#pragma warning restore CS0618
+        AssertEqual(6, fired, "the former name Dispose(Action) forwards to DisposeSwift");
+        AssertEqual(5, host.Tally, "the host is still alive after both calls");
+    }
+
     /// <summary>
     /// Creates the tracked object, captures it in the escaping delegate, runs the bridge, and
     /// returns on a dedicated thread that the caller joins before collecting. The

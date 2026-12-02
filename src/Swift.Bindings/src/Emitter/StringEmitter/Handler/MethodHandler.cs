@@ -402,7 +402,9 @@ namespace BindingsGeneration
                 }
             }
 
-            // Emit Swift wrapper for constructors with debug params (#file, #line, etc.)
+            // Install the Swift wrapper for constructors with debug params (#file, #line, etc.). Its
+            // text is written below, once the thunk and @_cdecl routes have declined the initializer.
+            Action<SwiftWriter>? writeDebugParamShim = null;
             if (!methodEnv.MethodDecl.UsesWrapperLibrary &&
                 DefaultParameterOverloadEmitter.HasDebugParameters(methodEnv.MethodDecl))
             {
@@ -413,7 +415,7 @@ namespace BindingsGeneration
                     MethodHandler.RecordAmbiguousSwiftCallSkip(methodEnv.MethodDecl, debugCallWinner, _logger);
                     return;
                 }
-                DefaultParameterOverloadEmitter.EmitDebugParamWrapper(swiftWriter, methodEnv);
+                writeDebugParamShim = DefaultParameterOverloadEmitter.InstallDebugParamWrapper(methodEnv);
             }
 
             // Try native ARM64 thunk for constructors (preferred over @_cdecl).
@@ -450,6 +452,7 @@ namespace BindingsGeneration
                 if (methodEnv.MethodDecl.CSSignature.Skip(1).Any(methodEnv.ClosureHandler.IsClosure))
                     methodEnv.MethodDecl.HasClosureParams = true;
             }
+            MethodHandler.WriteDebugParamShimUnlessClaimed(swiftWriter, methodEnv, writeDebugParamShim);
 
             // Variadic constructors cannot be wrapped by @_cdecl: Swift represents T...
             // as Array<T> in ABI JSON, but the Swift call site `Type(values: arr)` is
@@ -1230,6 +1233,23 @@ namespace BindingsGeneration
         return true;
     }
 
+    /// <summary>
+    /// Writes the debug-parameter shim <see cref="DefaultParameterOverloadEmitter.InstallDebugParamWrapper"/>
+    /// installed, unless a constructor route has claimed the initializer: the native thunk branches to
+    /// the initializer's own symbol and the <c>@_cdecl</c> constructor wrapper calls it by name, leaving
+    /// the debug parameters to Swift, so neither reaches the shim and writing it would ship dead code.
+    /// A method's shim is always written; its <c>@_cdecl</c> wrapper calls the shim.
+    /// </summary>
+    internal static void WriteDebugParamShimUnlessClaimed(SwiftWriter swiftWriter, MethodEnvironment methodEnv, Action<SwiftWriter>? writeDebugParamShim)
+    {
+        if (writeDebugParamShim is null)
+            return;
+        if (methodEnv.MethodDecl.IsConstructor
+            && (methodEnv.MethodDecl.UsesCdeclConstructorWrapper || methodEnv.MethodDecl.UsesNativeThunk))
+            return;
+        writeDebugParamShim(swiftWriter);
+    }
+
     internal static void RecordAmbiguousSwiftCallSkip(MethodDecl method, string winningSibling, ILogger logger)
         {
             var target = SwiftOverloadCallPinning.Describe(method);
@@ -1457,8 +1477,10 @@ namespace BindingsGeneration
             // so a pre-emission predictor must see the same install coming.
             bool hadDebugParams = DefaultParameterOverloadEmitter.WillInstallDebugParamWrapper(methodEnv.MethodDecl);
 
-            // Emit Swift wrapper for methods with debug params (#file, #line, etc.)
-            // Must happen before SignatureHandler — updates MangledName + UsesWrapperLibrary.
+            // Install the Swift wrapper for methods with debug params (#file, #line, etc.)
+            // Must happen before SignatureHandler — updates MangledName + UsesWrapperLibrary. Its text
+            // is written once the constructor routes below have declined a constructor.
+            Action<SwiftWriter>? writeDebugParamShim = null;
             if (hadDebugParams)
             {
                 // The shim leaves the debug parameters out; decline the member when that call would
@@ -1468,7 +1490,7 @@ namespace BindingsGeneration
                     RecordAmbiguousSwiftCallSkip(methodEnv.MethodDecl, debugCallWinner, _logger);
                     return;
                 }
-                DefaultParameterOverloadEmitter.EmitDebugParamWrapper(swiftWriter, methodEnv);
+                writeDebugParamShim = DefaultParameterOverloadEmitter.InstallDebugParamWrapper(methodEnv);
             }
 
             // Try native ARM64 thunk for constructors (preferred over @_cdecl).
@@ -1503,6 +1525,7 @@ namespace BindingsGeneration
                 if (methodEnv.MethodDecl.CSSignature.Skip(1).Any(methodEnv.ClosureHandler.IsClosure))
                     methodEnv.MethodDecl.HasClosureParams = true;
             }
+            WriteDebugParamShimUnlessClaimed(swiftWriter, methodEnv, writeDebugParamShim);
 
             // Debug param + @_cdecl: check if the debug-param-wrapped method qualifies for @_cdecl.
             // EmitDebugParamWrapper already set UsesWrapperLibrary=true which blocks ShouldEmitWrapper,

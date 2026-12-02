@@ -240,13 +240,17 @@ public class Bundle05MultiSpecAccessorsTests : TestBase
     /// <c>*Query.temperature()</c> / MusicKit no-arg accessor pattern).
     /// Static methods on a constrained extension emit on the per-spec
     /// extensions class itself (<c>SwiftBindingsTestLib_DBundle05Container_SwiftBindingsTestLib_DBundle05SpecKeyAExtensions
-    /// .DefaultAlphaRank()</c>) — no <c>this</c> receiver — because C#
+    /// .GetDefaultAlphaRank()</c>) — no <c>this</c> receiver — because C#
     /// can't dispatch static extension methods on closed generic
     /// instantiations.
     /// </summary>
     public void TestAlphaSpecialization_DefaultAlphaRankStaticMethod()
     {
-        var rank = SwiftBindingsTestLib_DBundle05Container_SwiftBindingsTestLib_DBundle05SpecKeyAExtensions.DefaultAlphaRank();
+        var rank = SwiftBindingsTestLib_DBundle05Container_SwiftBindingsTestLib_DBundle05SpecKeyAExtensions.GetDefaultAlphaRank();
+#pragma warning disable CS0618 // the former name's forwarder reaches the same member
+        AssertEqual(17, SwiftBindingsTestLib_DBundle05Container_SwiftBindingsTestLib_DBundle05SpecKeyAExtensions.DefaultAlphaRank(),
+            "The former name DefaultAlphaRank forwards to GetDefaultAlphaRank.");
+#pragma warning restore CS0618
         AssertEqual(17, rank,
             "Static-factory method shape on a constrained extension must emit on the per-spec " +
             "extensions class with no `this` receiver and round-trip the Swift body's " +
@@ -260,7 +264,7 @@ public class Bundle05MultiSpecAccessorsTests : TestBase
     /// </summary>
     public void TestBetaSpecialization_DefaultBetaRankStaticMethod()
     {
-        var rank = SwiftBindingsTestLib_DBundle05Container_SwiftBindingsTestLib_DBundle05SpecKeyBExtensions.DefaultBetaRank();
+        var rank = SwiftBindingsTestLib_DBundle05Container_SwiftBindingsTestLib_DBundle05SpecKeyBExtensions.GetDefaultBetaRank();
         AssertEqual(23, rank,
             "Beta static-factory must reach C# at its own mangled " +
             "symbol (23). Combined with the alpha case, a single test would not catch " +

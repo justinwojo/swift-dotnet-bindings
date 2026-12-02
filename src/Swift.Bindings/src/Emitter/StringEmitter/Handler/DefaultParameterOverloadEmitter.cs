@@ -1887,6 +1887,17 @@ public static class DefaultParameterOverloadEmitter
     }
 
     internal static void EmitDebugParamWrapper(SwiftWriter swiftWriter, MethodEnvironment env)
+        => InstallDebugParamWrapper(env)?.Invoke(swiftWriter);
+
+    /// <summary>
+    /// Installs the debug-parameter shim on <paramref name="env"/> — promotes its symbol, marks the
+    /// member as wrapped and strips the debug parameters — and returns the writer of the shim's Swift
+    /// text, or null when the member takes no shim. A constructor writes it only once the thunk or
+    /// the <c>@_cdecl</c> constructor wrapper has declined the initializer: either route calls the
+    /// initializer itself (by its own symbol, or by name with Swift filling in the debug defaults),
+    /// so a shim written for a constructor one of them claims would be dead code nothing calls.
+    /// </summary>
+    internal static Action<SwiftWriter>? InstallDebugParamWrapper(MethodEnvironment env)
     {
         var methodDecl = env.MethodDecl;
         var parentTypeDecl = methodDecl.ParentDecl as TypeDecl;
@@ -2023,7 +2034,7 @@ public static class DefaultParameterOverloadEmitter
         if (WrapperValidation.HasRawGenericTypeParams(methodDecl))
         {
             StripDebugParameters(methodDecl);
-            return;
+            return null;
         }
 
         // Internal methods: strip debug params but don't emit Swift wrapper — the wrapper
@@ -2033,7 +2044,7 @@ public static class DefaultParameterOverloadEmitter
             (methodDecl.ParentDecl is TypeDecl parentInternal && parentInternal.IsModuleInternal))
         {
             StripDebugParameters(methodDecl);
-            return;
+            return null;
         }
 
         // Same inout-closure conflict as TryEmitOverloads's trim shim (this is the same
@@ -2042,90 +2053,97 @@ public static class DefaultParameterOverloadEmitter
         if (keptArgs.Any(a => a.IsInOut && a.SwiftTypeSpec is ClosureTypeSpec))
         {
             StripDebugParameters(methodDecl);
-            return;
+            return null;
         }
 
-        swiftWriter.WriteLine();
+        // The origin anchor names the member by its Swift signature, debug parameters included, so
+        // it is taken before the install below strips them.
+        var originAnchor = FragmentOwners.ForDeclWrapper(methodDecl).Artifact;
 
-        if (isFreeFunction)
+        void Write(SwiftWriter swiftWriter)
         {
-            var moduleName = ArraySliceNormalizationEmitter.UnescapeModuleName(methodDecl.ModuleDecl?.Name ?? "");
-            var callPrefix = !string.IsNullOrEmpty(moduleName) ? $"{moduleName}." : "";
-            WriteShimDeclaration(swiftWriter, env, env.EmissionContext, SwiftWrapperSynthesizer.DebugParameterStrip, methodDecl, availability: null, declaringType: null,
-                $"@_silgen_name(\"{wrapperSymbol}\")",
-                $"public func {swiftFuncName}({swiftParamString}){asyncKeyword}{throwsClause}{returnClause} {{");
-            swiftWriter.Indent++;
-            foreach (var line in derefLines) swiftWriter.WriteLine(line);
-            var escapedMethodName = NameProvider.ParserNameToSwift(methodDecl);
-            var callExpr = $"{tryPrefix}{awaitPrefix}{callPrefix}{escapedMethodName}({callArgString})";
-            if (hasLargeOptionalReturn)
-                foreach (var bufLine in OptionalPointerWrapperEmitter.GetReturnBufferCode(callExpr, returnType))
-                    swiftWriter.WriteLine(bufLine);
+            swiftWriter.WriteLine();
+
+            if (isFreeFunction)
+            {
+                var moduleName = ArraySliceNormalizationEmitter.UnescapeModuleName(methodDecl.ModuleDecl?.Name ?? "");
+                var callPrefix = !string.IsNullOrEmpty(moduleName) ? $"{moduleName}." : "";
+                WriteShimDeclaration(swiftWriter, env, env.EmissionContext, SwiftWrapperSynthesizer.DebugParameterStrip, methodDecl, availability: null, declaringType: null,
+                    $"@_silgen_name(\"{wrapperSymbol}\")",
+                    $"public func {swiftFuncName}({swiftParamString}){asyncKeyword}{throwsClause}{returnClause} {{");
+                swiftWriter.Indent++;
+                foreach (var line in derefLines) swiftWriter.WriteLine(line);
+                var escapedMethodName = NameProvider.ParserNameToSwift(methodDecl);
+                var callExpr = $"{tryPrefix}{awaitPrefix}{callPrefix}{escapedMethodName}({callArgString})";
+                if (hasLargeOptionalReturn)
+                    foreach (var bufLine in OptionalPointerWrapperEmitter.GetReturnBufferCode(callExpr, returnType))
+                        swiftWriter.WriteLine(bufLine);
+                else
+                    swiftWriter.WriteLine(isVoid ? callExpr : $"return {callExpr}");
+                swiftWriter.Indent--;
+                swiftWriter.WriteLine("}");
+            }
+            else if (methodDecl.IsConstructor)
+            {
+                // Constructor — emit as static factory function in extension
+                // (mirrors EmitSwiftOverloadWrapper constructor branch)
+                var swiftModuleQualifiedName = parentTypeDecl!.SwiftTypeName.ModuleQualifiedName;
+                var ctorReturnType = swiftModuleQualifiedName;
+                var ctorReturnClause = methodDecl.IsFailable
+                    ? $" -> {ctorReturnType}?"
+                    : $" -> {ctorReturnType}";
+                // The @_silgen_name wrapper inside is symbol-bearing, but this plain extension is not;
+                // the anchor pins the symbol-less extension to the member that owns it, and the
+                // post-processor strips it with the block it names.
+                OriginAnchorEmitter.Write(swiftWriter, originAnchor);
+                swiftWriter.WriteLine($"extension {swiftModuleQualifiedName} {{");
+                swiftWriter.Indent++;
+                WriteShimDeclaration(swiftWriter, env, env.EmissionContext, SwiftWrapperSynthesizer.DebugParameterStrip, methodDecl, availability: null, parentTypeDecl,
+                    $"@_silgen_name(\"{wrapperSymbol}\")",
+                    $"public static func {swiftFuncName}({swiftParamString}){asyncKeyword}{throwsClause}{ctorReturnClause} {{");
+                swiftWriter.Indent++;
+                foreach (var line in derefLines) swiftWriter.WriteLine(line);
+                var callExpr = $"{tryPrefix}{awaitPrefix}{swiftModuleQualifiedName}({callArgString})";
+                swiftWriter.WriteLine($"return {callExpr}");
+                swiftWriter.Indent--;
+                swiftWriter.WriteLine("}");
+                swiftWriter.Indent--;
+                swiftWriter.WriteLine("}");
+            }
             else
-                swiftWriter.WriteLine(isVoid ? callExpr : $"return {callExpr}");
-            swiftWriter.Indent--;
-            swiftWriter.WriteLine("}");
-        }
-        else if (methodDecl.IsConstructor)
-        {
-            // Constructor — emit as static factory function in extension
-            // (mirrors EmitSwiftOverloadWrapper constructor branch)
-            var swiftModuleQualifiedName = parentTypeDecl!.SwiftTypeName.ModuleQualifiedName;
-            var ctorReturnType = swiftModuleQualifiedName;
-            var ctorReturnClause = methodDecl.IsFailable
-                ? $" -> {ctorReturnType}?"
-                : $" -> {ctorReturnType}";
-            // The @_silgen_name wrapper inside is symbol-bearing, but this plain extension is not;
-            // the anchor pins the symbol-less extension to the member that owns it, and the
-            // post-processor strips it with the block it names.
-            OriginAnchorEmitter.Write(swiftWriter, FragmentOwners.ForDeclWrapper(methodDecl).Artifact);
-            swiftWriter.WriteLine($"extension {swiftModuleQualifiedName} {{");
-            swiftWriter.Indent++;
-            WriteShimDeclaration(swiftWriter, env, env.EmissionContext, SwiftWrapperSynthesizer.DebugParameterStrip, methodDecl, availability: null, parentTypeDecl,
-                $"@_silgen_name(\"{wrapperSymbol}\")",
-                $"public static func {swiftFuncName}({swiftParamString}){asyncKeyword}{throwsClause}{ctorReturnClause} {{");
-            swiftWriter.Indent++;
-            foreach (var line in derefLines) swiftWriter.WriteLine(line);
-            var callExpr = $"{tryPrefix}{awaitPrefix}{swiftModuleQualifiedName}({callArgString})";
-            swiftWriter.WriteLine($"return {callExpr}");
-            swiftWriter.Indent--;
-            swiftWriter.WriteLine("}");
-            swiftWriter.Indent--;
-            swiftWriter.WriteLine("}");
-        }
-        else
-        {
-            var swiftModuleQualifiedName = parentTypeDecl!.SwiftTypeName.ModuleQualifiedName;
-            bool isStatic = methodDecl.MethodType == MethodType.Static;
-            var staticKeyword = isStatic ? "static " : "";
-            var selfPrefix = isStatic ? "Self" : "self";
-            // Mirror the EmitSwiftWrapper rule: mutating methods on value types need
-            // `mutating` on the @_silgen_name shim so `self.<originalMethod>(...)` compiles.
-            bool dbgNeedsMutating = !isStatic
-                && methodDecl.IsMutating
-                && !(parentTypeDecl is ClassDecl);
-            var dbgMutatingKeyword = dbgNeedsMutating ? "mutating " : "";
-            // The @_silgen_name wrapper inside is symbol-bearing, but this plain extension is not;
-            // the anchor pins the symbol-less extension to the member that owns it, and the
-            // post-processor strips it with the block it names.
-            OriginAnchorEmitter.Write(swiftWriter, FragmentOwners.ForDeclWrapper(methodDecl).Artifact);
-            swiftWriter.WriteLine($"extension {swiftModuleQualifiedName} {{");
-            swiftWriter.Indent++;
-            WriteShimDeclaration(swiftWriter, env, env.EmissionContext, SwiftWrapperSynthesizer.DebugParameterStrip, methodDecl, availability: null, parentTypeDecl,
-                $"@_silgen_name(\"{wrapperSymbol}\")",
-                $"public {staticKeyword}{dbgMutatingKeyword}func {swiftFuncName}({swiftParamString}){asyncKeyword}{throwsClause}{returnClause} {{");
-            swiftWriter.Indent++;
-            foreach (var line in derefLines) swiftWriter.WriteLine(line);
-            var callExpr = $"{tryPrefix}{awaitPrefix}{selfPrefix}.{NameProvider.ParserNameToSwift(methodDecl)}({callArgString})";
-            if (hasLargeOptionalReturn)
-                foreach (var bufLine in OptionalPointerWrapperEmitter.GetReturnBufferCode(callExpr, returnType))
-                    swiftWriter.WriteLine(bufLine);
-            else
-                swiftWriter.WriteLine(isVoid ? callExpr : $"return {callExpr}");
-            swiftWriter.Indent--;
-            swiftWriter.WriteLine("}");
-            swiftWriter.Indent--;
-            swiftWriter.WriteLine("}");
+            {
+                var swiftModuleQualifiedName = parentTypeDecl!.SwiftTypeName.ModuleQualifiedName;
+                bool isStatic = methodDecl.MethodType == MethodType.Static;
+                var staticKeyword = isStatic ? "static " : "";
+                var selfPrefix = isStatic ? "Self" : "self";
+                // Mirror the EmitSwiftWrapper rule: mutating methods on value types need
+                // `mutating` on the @_silgen_name shim so `self.<originalMethod>(...)` compiles.
+                bool dbgNeedsMutating = !isStatic
+                    && methodDecl.IsMutating
+                    && !(parentTypeDecl is ClassDecl);
+                var dbgMutatingKeyword = dbgNeedsMutating ? "mutating " : "";
+                // The @_silgen_name wrapper inside is symbol-bearing, but this plain extension is not;
+                // the anchor pins the symbol-less extension to the member that owns it, and the
+                // post-processor strips it with the block it names.
+                OriginAnchorEmitter.Write(swiftWriter, originAnchor);
+                swiftWriter.WriteLine($"extension {swiftModuleQualifiedName} {{");
+                swiftWriter.Indent++;
+                WriteShimDeclaration(swiftWriter, env, env.EmissionContext, SwiftWrapperSynthesizer.DebugParameterStrip, methodDecl, availability: null, parentTypeDecl,
+                    $"@_silgen_name(\"{wrapperSymbol}\")",
+                    $"public {staticKeyword}{dbgMutatingKeyword}func {swiftFuncName}({swiftParamString}){asyncKeyword}{throwsClause}{returnClause} {{");
+                swiftWriter.Indent++;
+                foreach (var line in derefLines) swiftWriter.WriteLine(line);
+                var callExpr = $"{tryPrefix}{awaitPrefix}{selfPrefix}.{NameProvider.ParserNameToSwift(methodDecl)}({callArgString})";
+                if (hasLargeOptionalReturn)
+                    foreach (var bufLine in OptionalPointerWrapperEmitter.GetReturnBufferCode(callExpr, returnType))
+                        swiftWriter.WriteLine(bufLine);
+                else
+                    swiftWriter.WriteLine(isVoid ? callExpr : $"return {callExpr}");
+                swiftWriter.Indent--;
+                swiftWriter.WriteLine("}");
+                swiftWriter.Indent--;
+                swiftWriter.WriteLine("}");
+            }
         }
 
         // Promote the emission env's symbol to target the wrapper.
@@ -2135,6 +2153,7 @@ public static class DefaultParameterOverloadEmitter
         // Remove debug params from CSSignature so downstream iterators
         // (marshalling, SafeHandle, closure callbacks) never see them.
         StripDebugParameters(methodDecl);
+        return Write;
     }
 
     /// <summary>

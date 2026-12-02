@@ -151,6 +151,52 @@ public class ThemeBridgeEmitterTests : IDisposable
         Assert.Equal("instanceColor", info.Properties[0].Name);
     }
 
+    /// <summary>
+    /// The bridge is its own Swift module and reaches the theme through the public interface, so a
+    /// property that is not public there (<c>@usableFromInline internal</c>, <c>@_spi</c>) gets no
+    /// accessor: one naming it would not compile.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void AnalyzeClass_SkipsPropertiesOutsideThePublicInterface(bool moduleInternal, bool spi)
+    {
+        var cls = CreateThemeClass("MyTheme", "shared", new[] { ("accent", "SwiftUI.Color") });
+        var hidden = CreateProperty("hiddenAccent", "SwiftUI.Color", isStatic: false, hasSetter: true);
+        hidden.IsModuleInternal = moduleInternal;
+        hidden.IsSpiProtected = spi;
+        cls.Properties.Add(hidden);
+
+        var info = ThemeBridgeEmitter.AnalyzeClassForThemeBridge(cls, "TestModule");
+
+        Assert.NotNull(info);
+        Assert.Equal(new[] { "accent" }, info.Properties.Select(p => p.Name));
+    }
+
+    /// <summary>
+    /// Every accessor reaches the theme through its singleton, so a singleton outside the public
+    /// interface leaves the bridge nothing to reach; so does a class outside it.
+    /// </summary>
+    [Theory]
+    [InlineData("singleton-internal")]
+    [InlineData("singleton-spi")]
+    [InlineData("class-internal")]
+    [InlineData("class-spi")]
+    public void AnalyzeClass_ReturnsNull_WhenTheSingletonOrClassIsOutsideThePublicInterface(string hiddenPart)
+    {
+        var cls = CreateThemeClass("MyTheme", "shared", new[] { ("accent", "SwiftUI.Color") });
+        var singleton = cls.Properties.Single(p => p.IsStatic);
+        switch (hiddenPart)
+        {
+            case "singleton-internal": singleton.IsModuleInternal = true; break;
+            case "singleton-spi": singleton.IsSpiProtected = true; break;
+            case "class-internal": cls.IsModuleInternal = true; break;
+            case "class-spi": cls.IsSpiProtected = true; break;
+        }
+
+        Assert.Null(ThemeBridgeEmitter.AnalyzeClassForThemeBridge(cls, "TestModule"));
+    }
+
     [Fact]
     public void AnalyzeClass_SkipsReadOnlyProperties()
     {

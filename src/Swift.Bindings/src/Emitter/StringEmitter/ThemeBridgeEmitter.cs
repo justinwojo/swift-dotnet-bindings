@@ -112,6 +112,13 @@ public static class ThemeBridgeEmitter
     /// </summary>
     public static ThemeBridgeInfo? AnalyzeClassForThemeBridge(ClassDecl classDecl, string moduleName)
     {
+        // The bridge is a separate Swift module that reaches the class through its public interface,
+        // so a class, singleton or property that is not public there (`@usableFromInline internal`,
+        // `@_spi`) is out of its reach: an accessor naming one does not compile. The same visibility
+        // rule every other emitter applies.
+        if (IsOutsidePublicInterface(classDecl))
+            return null;
+
         // 1. Find singleton property
         var singletonName = FindSingletonProperty(classDecl);
         if (singletonName == null)
@@ -121,7 +128,7 @@ public static class ThemeBridgeEmitter
         var themeProperties = new List<ThemeProperty>();
         foreach (var property in classDecl.Properties)
         {
-            if (property.IsStatic)
+            if (property.IsStatic || IsOutsidePublicInterface(property))
                 continue;
 
             // Must have a setter
@@ -146,7 +153,7 @@ public static class ThemeBridgeEmitter
     {
         foreach (var property in classDecl.Properties)
         {
-            if (!property.IsStatic)
+            if (!property.IsStatic || IsOutsidePublicInterface(property))
                 continue;
 
             if (!SingletonPropertyNames.Contains(property.Name))
@@ -161,6 +168,14 @@ public static class ThemeBridgeEmitter
         }
         return null;
     }
+
+    /// <summary>
+    /// Whether a declaration is absent from the module's public Swift interface: module-internal
+    /// (<c>@usableFromInline internal</c>) or behind an <c>@_spi</c>.
+    /// </summary>
+    private static bool IsOutsidePublicInterface(TypeDecl type) => type.IsModuleInternal || type.IsSpiProtected;
+
+    private static bool IsOutsidePublicInterface(PropertyDecl property) => property.IsModuleInternal || property.IsSpiProtected;
 
     /// <summary>
     /// Escapes a Swift keyword with backticks if needed (e.g., "default" → "`default`").

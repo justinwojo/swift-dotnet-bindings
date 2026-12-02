@@ -184,6 +184,18 @@ public static class MemberEmissionValidator
                         allSiblingsConstrained = false;
                 }
             }
+            // The re-surfacing does not happen when the closed parent has no C# spelling for an
+            // instance member (a keyword-spelled pin on a constrained parent), in a single- or a
+            // multi-specialization group: say so here, since this is the row the report keeps for
+            // the member. A mixed group re-surfaces nothing and keeps its own reason.
+            if (allSiblingsConstrained
+                && ConstrainedExtensionEmitter.ExtractSameTypeConstraint(property) is { } ownPin
+                && ConstrainedExtensionEmitter.WithholdsPinnedInstanceMember(
+                    constrainedExtensionParent, ownPin, property.IsStatic, typeDatabase, out var withheldDetails))
+            {
+                skipDetails = $"Constrained-extension property '{property.Name}' is withheld {withheldDetails}, so no closed-generic extension method can take it.";
+                return SkipReason.UnsatisfiedGenericConstraint;
+            }
             if (siblingCount > 1)
             {
                 skipDetails = allSiblingsConstrained
@@ -196,7 +208,7 @@ public static class MemberEmissionValidator
             // closed-generic extension method bound to the correct concrete
             // mangled symbol. Open-generic emission here would PInvoke a symbol
             // that only exists for one instantiation.
-            if (ConstrainedExtensionEmitter.ExtractSameTypeConstraint(property) != null)
+            if (ConstrainedExtensionEmitter.ExtractSameTypeConstraint(property) is not null)
             {
                 skipDetails = $"Single-specialization constrained-extension property '{property.Name}' on generic type '{constrainedExtensionParent.Name}' is suppressed at the open-generic class level; emitted as a closed-generic extension method via ConstrainedExtensionEmitter.";
                 return SkipReason.UnsupportedType;

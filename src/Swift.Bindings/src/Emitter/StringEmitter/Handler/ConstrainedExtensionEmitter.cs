@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Justin Wojciechowski.
 // Licensed under the MIT License.
 
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.Logging;
 using static BindingsGeneration.ExtensionMarshallingHelper;
 
@@ -358,6 +359,46 @@ public static class ConstrainedExtensionEmitter
         }));
     }
 
+    /// <summary>
+    /// Whether the C# spelling of the closed parent (<see cref="RenderClosedCSharpParent"/>) accepts
+    /// any type argument: true when no level of the parent chain that takes the concrete argument
+    /// carries a <c>where</c> clause. The closing pin admits only a parent with one generic parameter
+    /// in all (<see cref="ExtractClosingPin"/>), so every clause found constrains the pinned one.
+    /// </summary>
+    internal static bool ParentAcceptsUnconstrainedArgument(TypeDecl typeDecl, ITypeDatabase typeDatabase)
+    {
+        for (BaseDecl? current = typeDecl; current is TypeDecl level; current = level.ParentDecl)
+        {
+            if (GenericTypeEmitter.GetTypeDeclOwnGenericParams(level).Count > 0
+                && !string.IsNullOrEmpty(GenericTypeEmitter.GetWhereClause(level, typeDatabase)))
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Whether an instance member pinned to <paramref name="concreteTypeName"/> on
+    /// <paramref name="parent"/> is withheld: C# spells the concrete type with a keyword
+    /// (<c>nint</c>, <c>string</c>), which implements none of the generated constraints, and the
+    /// parent's C# declaration constrains the parameter, so <c>Parent&lt;nint&gt;</c> is no type the
+    /// extension method could take. <paramref name="details"/> is the reason every report of the
+    /// member gives. A static member never spells the closed C# type, so it is never withheld.
+    /// </summary>
+    internal static bool WithholdsPinnedInstanceMember(
+        TypeDecl parent, SwiftTypeName concreteTypeName, bool isStatic, ITypeDatabase typeDatabase,
+        [NotNullWhen(true)] out string? details)
+    {
+        details = null;
+        if (isStatic)
+            return false;
+        var concreteCsName = ResolveCSharpName(concreteTypeName, typeDatabase);
+        if (concreteCsName == null || !IsCSharpPrimitiveType(concreteCsName)
+            || ParentAcceptsUnconstrainedArgument(parent, typeDatabase))
+            return false;
+        details = $"on {parent.Name}<{concreteTypeName.Name}>: {concreteCsName} does not satisfy the constraints of the parent's generic parameter";
+        return true;
+    }
+
     private static void EmitSpecializationClass(
         CSharpWriter csWriter,
         SwiftWriter swiftWriter,
@@ -382,22 +423,22 @@ public static class ConstrainedExtensionEmitter
             return;
         }
 
-        // Primitive types (int, uint, float, etc.) cannot satisfy ISwiftObject constraints
-        // on generic parent types, so an instance member has no `this Parent<int> self`
-        // receiver to extend. A static member never spells the closed C# type — the concrete
-        // specialization lives only in its Swift wrapper body — so statics still emit.
-        if (IsCSharpPrimitiveType(concreteCsName))
+        // An instance member extends `this Parent<Concrete> self`, a type C# accepts only when the
+        // concrete argument satisfies the constraints the parent's C# declaration places on its
+        // parameter. A type C# spells with a keyword (`nint`) implements none of the generated
+        // constraints, so it closes the parent only when the parent constrains the parameter not at
+        // all (`struct Box<T>`). Otherwise the instance members have no receiver to extend and are
+        // withheld; the open-generic validators, which run first, write each one's marker and report
+        // row (MemberEmissionValidator, MemberValidationPipeline). A static member never spells the
+        // closed C# type — the concrete specialization lives only in its Swift wrapper body — so
+        // statics still emit.
+        if (WithholdsPinnedInstanceMember(typeDecl, concreteTypeName, isStatic: false, typeDatabase, out _))
         {
             properties = properties.Where(p => p.IsStatic).ToList();
             openGenericReturnProperties = new List<PropertyDecl>();
             methods = methods.Where(m => m.MethodType == MethodType.Static).ToList();
             if (properties.Count == 0 && methods.Count == 0)
-            {
-                logger.LogDebug(
-                    "ConstrainedExtensionEmitter: Skipping primitive concrete type {Type} — cannot satisfy ISwiftObject.",
-                    concreteCsName);
                 return;
-            }
         }
 
         var closedGenericCsType = RenderClosedCSharpParent(typeDecl, concreteCsName, typeDatabase);
@@ -460,6 +501,7 @@ public static class ConstrainedExtensionEmitter
             return emitted;
         }
 
+        var emittedProperties = new List<PropertyDecl>();
         foreach (var property in properties)
         {
             if (EmitOwned(property, () => TryEmitPropertyExtension(
@@ -469,6 +511,7 @@ public static class ConstrainedExtensionEmitter
                 substitutedReturnTypeSpec: null)))
             {
                 emittedCount++;
+                emittedProperties.Add(property);
             }
         }
 
@@ -504,15 +547,40 @@ public static class ConstrainedExtensionEmitter
                 substitutedReturnTypeSpec: substituted)))
             {
                 emittedCount++;
+                emittedProperties.Add(property);
             }
         }
+
+        // The names this class's emitted properties take, so a method's shared name can step
+        // around them and an obsolete earlier spelling never takes a name a member owns. A C# method
+        // name is held per kind: a static member's method takes no parameters and an instance
+        // member's takes `this Parent<Concrete> self`, so the two can share a name. An instance
+        // property's `Get` accessor is an instance method; a static property is a C# property, which
+        // no method of either kind can share a name with.
+        var accessorNames = new HashSet<string>(
+            emittedProperties.Select(p => p.IsStatic
+                ? NameProvider.GetPropertyBaseName(p)
+                : $"Get{NameProvider.GetPropertyBaseName(p)}"),
+            StringComparer.Ordinal);
+        var propertyClaims = emittedProperties.SelectMany(p => p.IsStatic
+                ? new[] { (NameProvider.GetPropertyBaseName(p), true), (NameProvider.GetPropertyBaseName(p), false) }
+                : new[] { ($"Get{NameProvider.GetPropertyBaseName(p)}", false) })
+            .ToHashSet();
+        // Only a method whose return the emitter binds takes a name; one it refuses below holds none.
+        var methodNames = AssignMethodNames(
+            methods.Where(m => m.CSSignature.Count <= 1
+                && ResolveMethodReturn(m, typeDecl, concreteTypeName, typeDatabase).SkipDetails is null),
+            accessorNames, propertyClaims);
+        var claimedNames = new HashSet<(string Name, bool IsStatic)>(
+            propertyClaims.Concat(methodNames.Select(kv => (kv.Value, kv.Key.MethodType == MethodType.Static))));
 
         foreach (var method in methods)
         {
             if (EmitOwned(method, () => TryEmitMethodExtension(
                 csWriter, swiftWriter, method, typeDecl, concreteTypeName,
                 closedGenericCsType, moduleName, wrapperLibPath,
-                typeDatabase, emissionContext, pinvokeDeclarations, logger)))
+                typeDatabase, emissionContext, pinvokeDeclarations, logger,
+                methodNames.GetValueOrDefault(method, ""), claimedNames)))
             {
                 emittedCount++;
             }
@@ -1450,6 +1518,66 @@ public static class ConstrainedExtensionEmitter
     }
 
     /// <summary>
+    /// What a zero-argument constrained-extension method returns on one concrete specialization:
+    /// the return spec with the parent's open parameter substituted, its marshalling shape and C#
+    /// type, or why the emitter cannot bind it (<see cref="MethodReturn.SkipDetails"/>). Pure, so
+    /// the extension class can learn which methods bind before it names any of them.
+    /// </summary>
+    internal readonly record struct MethodReturn(
+        TypeSpec? EffectiveReturnTypeSpec, CEReturnShape Shape, string CSharpReturnType, bool IsVoidReturn,
+        string? SkipDetails);
+
+    internal static MethodReturn ResolveMethodReturn(
+        MethodDecl method, TypeDecl parentTypeDecl, SwiftTypeName concreteTypeName, ITypeDatabase typeDatabase)
+    {
+        // CSSignature[0] is the return slot.
+        var returnTypeSpec = method.CSSignature.Count > 0 ? method.CSSignature[0].SwiftTypeSpec : null;
+
+        // Substitute the parent's open generic param if the return spec references
+        // it. The supported shape is bare-T substitution — `func payloadValue() -> T`
+        // becomes `Concrete` after substitution, and `ClassifyReturnType` accepts
+        // a fully-resolved NamedTypeSpec. Bound-generic returns like
+        // `func temperature() -> Query<T>` substitute to `Query<Concrete>`, which
+        // still has `GenericParameters.Count > 0`; those are refused below with
+        // their own reason rather than being silently mis-emitted.
+        TypeSpec? effectiveReturnTypeSpec = returnTypeSpec;
+        if (returnTypeSpec != null && parentTypeDecl.IsGeneric)
+        {
+            var parentParamNames = new HashSet<string>(
+                parentTypeDecl.GenericParameters.Select(p => p.TypeName));
+            if (TypeSpecHelpers.ContainsAnyTypeName(returnTypeSpec, parentParamNames))
+            {
+                var substituted = SubstituteParentGenericParameter(returnTypeSpec, parentTypeDecl, concreteTypeName);
+                if (substituted == null)
+                    return new(null, default, "", false, "open-generic return substitution unsupported");
+                effectiveReturnTypeSpec = substituted;
+            }
+        }
+
+        // Bound-generic returns (Query<Concrete>) survive substitution but
+        // `ClassifyReturnType` rejects any spec with remaining generic
+        // parameters: refuse with an explicit reason so the unsupported shape
+        // is visible rather than swallowed by the generic "unsupported return
+        // type" one below.
+        if (effectiveReturnTypeSpec is NamedTypeSpec substitutedNamed && substitutedNamed.ContainsGenericParameters)
+            return new(null, default, "", false, $"bound-generic return ({substitutedNamed.Name}) not yet supported");
+
+        var classification = ClassifyCEReturnShape(effectiveReturnTypeSpec, typeDatabase);
+        // Allow Void returns for methods (rare, but legal) — represented by a null
+        // spec that ClassifyCEReturnShape rejects. Promote that null to a synthetic
+        // Void shape on the method side only.
+        bool isVoidReturn = effectiveReturnTypeSpec == null
+            || (effectiveReturnTypeSpec is TupleTypeSpec t && t.IsEmptyTuple);
+        if (classification == null && !isVoidReturn)
+            return new(null, default, "", false, "unsupported return type");
+
+        var (shape, csharpReturnType) = isVoidReturn
+            ? (CEReturnShape.Primitive, "void")
+            : classification!.Value;
+        return new(effectiveReturnTypeSpec, shape, csharpReturnType, isVoidReturn, null);
+    }
+
+    /// <summary>
     /// Emits one constrained-extension method for a concrete specialization.
     /// Initial scope: zero-argument sync, non-throwing, non-mutating methods —
     /// covers the canonical Apple-framework cases (`WeatherKit.*Query` static
@@ -1470,7 +1598,9 @@ public static class ConstrainedExtensionEmitter
         ITypeDatabase typeDatabase,
         ModuleEmissionContext emissionContext,
         List<Action> pinvokeDeclarations,
-        ILogger logger)
+        ILogger logger,
+        string methodPublicName,
+        IReadOnlySet<(string Name, bool IsStatic)> claimedNames)
     {
         if (method.CSSignature.Count > 1)
         {
@@ -1482,85 +1612,25 @@ public static class ConstrainedExtensionEmitter
             return false;
         }
 
-        // CSSignature[0] is the return slot.
-        var returnTypeSpec = method.CSSignature.Count > 0 ? method.CSSignature[0].SwiftTypeSpec : null;
-
-        // Substitute the parent's open generic param if the return spec references
-        // it. The supported shape is bare-T substitution — `func payloadValue() -> T`
-        // becomes `Concrete` after substitution, and `ClassifyReturnType` accepts
-        // a fully-resolved NamedTypeSpec. Bound-generic returns like
-        // `func temperature() -> Query<T>` substitute to `Query<Concrete>`, which
-        // still has `GenericParameters.Count > 0`; `ClassifyReturnType` rejects
-        // those today and the method drops via the `classification == null`
-        // branch below. The bound-generic-return shape is tracked as a follow-up
-        // under the same Fix J doc rather than being silently mis-emitted here.
-        TypeSpec? effectiveReturnTypeSpec = returnTypeSpec;
-        if (returnTypeSpec != null && parentTypeDecl.IsGeneric)
-        {
-            var parentParamNames = new HashSet<string>(
-                parentTypeDecl.GenericParameters.Select(p => p.TypeName));
-            if (TypeSpecHelpers.ContainsAnyTypeName(returnTypeSpec, parentParamNames))
-            {
-                var substituted = SubstituteParentGenericParameter(returnTypeSpec, parentTypeDecl, concreteTypeName);
-                if (substituted == null)
-                {
-                    UnsupportedCommentEmitter.EmitMemberSkipped(
-                        csWriter, method.Name, BindingItemKind.Method,
-                        SkipReason.UnsupportedSignature,
-                        $"on {parentTypeDecl.Name}<{concreteTypeName.Name}>: open-generic return substitution unsupported",
-                        containingDecl: method.ParentDecl);
-                    logger.LogDebug(
-                        "ConstrainedExtensionEmitter: Skipping method {Name} on {Parent}<{Concrete}> — open-generic return substitution unsupported.",
-                        method.Name, parentTypeDecl.Name, concreteTypeName.Name);
-                    return false;
-                }
-                effectiveReturnTypeSpec = substituted;
-            }
-        }
-
-        // Bound-generic returns (Query<Concrete>) survive substitution but
-        // `ClassifyReturnType` rejects any spec with remaining generic
-        // parameters. Drop with an explicit diagnostic so the unsupported shape
-        // is visible rather than swallowed by the generic "unsupported return
-        // shape" branch below.
-        if (effectiveReturnTypeSpec is NamedTypeSpec substitutedNamed && substitutedNamed.ContainsGenericParameters)
+        var resolved = ResolveMethodReturn(method, parentTypeDecl, concreteTypeName, typeDatabase);
+        if (resolved.SkipDetails is { } skipDetails)
         {
             UnsupportedCommentEmitter.EmitMemberSkipped(
                 csWriter, method.Name, BindingItemKind.Method,
                 SkipReason.UnsupportedSignature,
-                $"on {parentTypeDecl.Name}<{concreteTypeName.Name}>: bound-generic return ({substitutedNamed.Name}) not yet supported",
+                $"on {parentTypeDecl.Name}<{concreteTypeName.Name}>: {skipDetails}",
                 containingDecl: method.ParentDecl);
             logger.LogDebug(
-                "ConstrainedExtensionEmitter: Skipping method {Name} on {Parent}<{Concrete}> — bound-generic return ({ReturnType}) is not yet supported.",
-                method.Name, parentTypeDecl.Name, concreteTypeName.Name, substitutedNamed.Name);
+                "ConstrainedExtensionEmitter: Skipping method {Name} on {Parent}<{Concrete}> — {Details}.",
+                method.Name, parentTypeDecl.Name, concreteTypeName.Name, skipDetails);
             return false;
         }
-
-        var classification = ClassifyCEReturnShape(effectiveReturnTypeSpec, typeDatabase);
-        // Allow Void returns for methods (rare, but legal) — represented by a null
-        // spec that ClassifyCEReturnShape rejects. Promote that null to a synthetic
-        // Void shape on the method side only.
-        bool isVoidReturn = effectiveReturnTypeSpec == null
-            || (effectiveReturnTypeSpec is TupleTypeSpec t && t.IsEmptyTuple);
-        if (classification == null && !isVoidReturn)
-        {
-            UnsupportedCommentEmitter.EmitMemberSkipped(
-                csWriter, method.Name, BindingItemKind.Method,
-                SkipReason.UnsupportedSignature,
-                $"on {parentTypeDecl.Name}<{concreteTypeName.Name}>: unsupported return type",
-                containingDecl: method.ParentDecl);
-            logger.LogDebug(
-                "ConstrainedExtensionEmitter: Skipping method {Name} on {Parent}<{Concrete}> — unsupported return type {ReturnType}.",
-                method.Name, parentTypeDecl.Name, concreteTypeName.Name, effectiveReturnTypeSpec);
-            return false;
-        }
-
-        var (shape, csharpReturnType) = isVoidReturn
-            ? (CEReturnShape.Primitive, "void")
-            : classification!.Value;
+        var effectiveReturnTypeSpec = resolved.EffectiveReturnTypeSpec;
+        var shape = resolved.Shape;
+        var csharpReturnType = resolved.CSharpReturnType;
+        bool isVoidReturn = resolved.IsVoidReturn;
 
         bool isStatic = method.MethodType == MethodType.Static;
-        var methodPublicName = NameProvider.ToPascalCase(method.Name);
 
         // Symbol naming uses a SBW_CEMethod_ prefix to keep methods distinguishable
         // from properties (`SBW_CEGet_*`). The shape parallels the property one so
@@ -1762,6 +1832,9 @@ public static class ConstrainedExtensionEmitter
         csWriter.Indent--;
         csWriter.WriteLine("}");
 
+        EmitLegacyNameForwarder(csWriter, method, parentTypeDecl, concreteTypeName, closedGenericCsType,
+            csharpReturnType, isStatic, methodPublicName, claimedNames, emissionContext, typeDatabase);
+
         // ----- Swift @_cdecl wrapper -----
         EmitSwiftMethodWrapper(swiftWriter, method, parentTypeDecl, concreteTypeName,
             symbolName, moduleName, shape, isStatic, isVoidReturn, effectiveReturnTypeSpec, emissionContext, typeDatabase);
@@ -1819,6 +1892,83 @@ public static class ConstrainedExtensionEmitter
         });
 
         return true;
+    }
+
+    /// <summary>
+    /// The C# name of a constrained-extension method: the shared public-method name every other
+    /// emitter gives a Swift method (<see cref="NameProvider.GetPublicMethodName(in PublicMethodNameContext)"/>
+    /// over <see cref="PublicMethodNameContext.ForMethod"/>), so a member reads the same here as it
+    /// would on its parent type. The extension class holds no properties, only their <c>Get</c>
+    /// accessors (<paramref name="accessorNames"/>), so those are the names a method must step around.
+    /// </summary>
+    internal static string MethodName(MethodDecl method, IReadOnlySet<string> accessorNames)
+        => NameProvider.GetPublicMethodName(PublicMethodNameContext.ForMethod(method, accessorNames));
+
+    /// <summary>
+    /// The C# name of each method of one extension class. Every method here takes no arguments, so
+    /// two of them can take one shared name (<c>count()</c> and <c>getCount()</c> are both
+    /// <c>GetCount</c>). The method whose own PascalCase spelling is that name keeps it, whatever the
+    /// declaration order; another one of the same kind (static, or extending the instance) keeps its
+    /// own PascalCase spelling, the name it had before the shared rule, when that is free. So does a
+    /// method whose shared name a property holds: the shared rule steps around one property name
+    /// (<c>GetRank</c> → <c>GetRankMethod</c>), not a second one that holds the result. A name is
+    /// held per kind (<paramref name="propertyClaims"/>: an instance accessor holds the instance
+    /// kind, a static property both).
+    /// </summary>
+    internal static Dictionary<MethodDecl, string> AssignMethodNames(
+        IEnumerable<MethodDecl> methods, IReadOnlySet<string> accessorNames,
+        IReadOnlySet<(string Name, bool IsStatic)> propertyClaims)
+    {
+        var names = new Dictionary<MethodDecl, string>(ReferenceEqualityComparer.Instance);
+        var taken = new HashSet<(string Name, bool IsStatic)>(propertyClaims);
+        var ordered = methods.Select(m => (Method: m, Shared: MethodName(m, accessorNames), Own: NameProvider.ToPascalCase(m.Name)))
+            .OrderBy(m => string.Equals(m.Shared, m.Own, StringComparison.Ordinal) ? 0 : 1);
+        foreach (var (method, shared, own) in ordered)
+        {
+            bool isStatic = method.MethodType == MethodType.Static;
+            var name = shared;
+            if (!taken.Add((name, isStatic)) && taken.Add((own, isStatic)))
+                name = own;
+            names[method] = name;
+        }
+        return names;
+    }
+
+    /// <summary>
+    /// Keeps a constrained-extension method reachable under the name it emitted as before it took the
+    /// shared method name (<see cref="MethodName"/>): its Swift name in PascalCase. Writes an obsolete
+    /// forwarder of that name next to the member, inside the member's fragment, so a withdrawal of the
+    /// member takes it along. None when the names agree, when a member of the class owns the old name,
+    /// or when the parser renamed a keyword-named method (that one never compiled under its old name).
+    /// </summary>
+    private static void EmitLegacyNameForwarder(
+        CSharpWriter csWriter, MethodDecl method, TypeDecl parentTypeDecl, SwiftTypeName concreteTypeName,
+        string closedGenericCsType, string csharpReturnType, bool isStatic, string currentName,
+        IReadOnlySet<(string Name, bool IsStatic)> claimedNames, ModuleEmissionContext emissionContext,
+        ITypeDatabase typeDatabase)
+    {
+        if (!string.Equals(method.GetSwiftName(), method.Name, StringComparison.Ordinal))
+            return;
+        // An instance member of a keyword-spelled pin (`Box<nint>`) is bound for the first time
+        // under the shared name, so it has no earlier spelling to keep.
+        if (!isStatic && ResolveCSharpName(concreteTypeName, typeDatabase) is { } concreteCsName
+            && IsCSharpPrimitiveType(concreteCsName))
+            return;
+        var legacyName = NameProvider.ToPascalCase(method.Name);
+        if (string.Equals(legacyName, currentName, StringComparison.Ordinal) || claimedNames.Contains((legacyName, isStatic)))
+            return;
+
+        var parameters = isStatic ? "" : $"this {closedGenericCsType} self";
+        var arguments = isStatic ? "" : "self";
+        csWriter.WriteLine();
+        csWriter.WriteLine($"[Obsolete(\"{UnsupportedSwiftTypeSupport.EscapeStringLiteral($"Renamed to {currentName}: a constrained-extension method takes the name the method takes everywhere else it is bound.")}\")]");
+        csWriter.WriteLine("[global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]");
+        csWriter.WriteLine($"public static {csharpReturnType} {legacyName}({parameters}) => {currentName}({arguments});");
+
+        var parameterTypes = isStatic ? Array.Empty<string>() : new[] { $"this {closedGenericCsType}" };
+        emissionContext.RecordSwiftDeclarationAt(ExtensionClassName(parentTypeDecl, concreteTypeName), legacyName,
+            parameterTypes, method, typeDatabase,
+            via: $"{currentName}({string.Join(",", parameterTypes)})", viaKind: SwiftDeclarationMapEmitter.RenamedForwarder);
     }
 
     private static void EmitSwiftMethodWrapper(

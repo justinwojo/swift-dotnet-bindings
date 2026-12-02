@@ -400,7 +400,9 @@ namespace BindingsGeneration
         /// A keyword-renamed extension default (<see cref="KeywordRenamedSwiftName"/>) keeps what it
         /// emitted as from its Swift name: its own name and, for a reduced-arity overload, the
         /// reduced-arity forwarder's name it carried as well. Any other member keeps
-        /// <see cref="LegacyReducedArityCSharpName"/>. A default named with a Swift keyword keeps none, and
+        /// <see cref="LegacyReducedArityCSharpName"/>, and a member the protocol-extension closure bridge
+        /// wrote keeps its Swift name in PascalCase, the name the bridge gave it before it took
+        /// <see cref="CSharpMethodName"/>. A default named with a Swift keyword keeps none, and
         /// neither does a static extension method: neither was bound in a released binding.
         /// </summary>
         internal IReadOnlyList<string> LegacyCSharpNames
@@ -408,7 +410,20 @@ namespace BindingsGeneration
             get
             {
                 if (KeywordSpelledExtensionDefaultName is not { } swiftName)
-                    return LegacyReducedArityCSharpName is { } reduced ? new[] { reduced } : Array.Empty<string>();
+                {
+                    var legacy = new List<string>();
+                    if (LegacyReducedArityCSharpName is { } reduced)
+                        legacy.Add(reduced);
+                    // The protocol-extension closure bridge (the one writer that records its own
+                    // declaration) named the member its Swift name in PascalCase before it took the
+                    // shared method name.
+                    if (EmissionContext?.GetWrittenMethodDeclaration(MethodDecl) != null
+                        && NameProvider.ToPascalCase(MethodDecl.GetSwiftName()) is var bridged
+                        && !string.Equals(bridged, CSharpMethodName, StringComparison.Ordinal)
+                        && !legacy.Contains(bridged))
+                        legacy.Add(bridged);
+                    return legacy;
+                }
                 // A Swift keyword's default, and a static extension method of any name, were never
                 // bound under another name in a released binding.
                 if (NameProvider.IsSwiftKeyword(swiftName) || MethodDecl.NamingDeclaration.MethodType == MethodType.Static)

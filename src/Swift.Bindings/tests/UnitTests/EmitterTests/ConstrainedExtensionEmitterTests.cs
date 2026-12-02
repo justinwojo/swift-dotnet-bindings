@@ -744,18 +744,146 @@ public class ConstrainedExtensionEmitterTests
         Assert.Contains("TestModule.Wrapper<Swift.Int32>.rank", swiftOutput);
     }
 
+    /// <summary>
+    /// An unconstrained parent (<c>enum Wrapper&lt;T&gt;</c>) has no C# <c>where</c> clause, so
+    /// <c>Wrapper&lt;int&gt;</c> is a valid receiver and a primitive pin's instance members bind on it.
+    /// </summary>
     [Fact]
-    public void EmitConstrainedExtensions_PrimitivePin_InstancePropertyStaysOut()
+    public void EmitConstrainedExtensions_PrimitivePin_UnconstrainedParent_InstanceMembersBindOnTheClosedType()
     {
         var tdb = BuildEmissionTypeDatabase(extraTypes: null);
         var enumDecl = CreateGenericEnumDecl("Wrapper", "T");
         enumDecl.Properties.Add(CreatePropertyWithConstraint(
             "rank", "Swift.Int32", returnTypeSpec: new NamedTypeSpec("Swift.Int32")));
+        enumDecl.Methods.Add(CreateMethodWithConcreteConstraint(
+            "ping", "Swift.Int32", TupleTypeSpec.Empty, isStatic: false));
+        enumDecl.Methods.Add(CreateMethodWithConcreteConstraint(
+            "total", "Swift.Int32", new NamedTypeSpec("Swift.Int"), isStatic: false));
 
         var (csOutput, swiftOutput) = Emit(enumDecl, tdb);
 
-        Assert.DoesNotContain("GetRank", csOutput);
-        Assert.DoesNotContain("SBW_CEGet_", swiftOutput);
+        Assert.Contains("public static int GetRank(this Wrapper<int> self)", csOutput);
+        Assert.Contains("public static void Ping(this Wrapper<int> self)", csOutput);
+        Assert.Contains("SBW_CEGet_", swiftOutput);
+        Assert.Contains("obj.ping()", swiftOutput);
+        Assert.DoesNotContain("// Unsupported:", csOutput);
+        // Bound for the first time, so under the shared name only: no earlier spelling to keep.
+        Assert.Contains("public static nint GetTotal(this Wrapper<int> self)", csOutput);
+        Assert.DoesNotContain("Obsolete", csOutput);
+    }
+
+    /// <summary>
+    /// A parent whose C# parameter keeps a constraint (here the <c>ISwiftObject</c> seed an
+    /// unresolved protocol conformance leaves) cannot be closed over <c>int</c>: the instance members
+    /// are withheld, and the static, which never spells the closed type, still binds. Their marker
+    /// and report row come from the open-generic validators
+    /// (<see cref="Validators_ReportAWithheldPinnedInstanceMemberAsUnsatisfied"/>), so the
+    /// extension class writes no second marker.
+    /// </summary>
+    [Fact]
+    public void EmitConstrainedExtensions_PrimitivePin_ConstrainedParent_WithholdsInstanceMembers()
+    {
+        var tdb = BuildEmissionTypeDatabase(extraTypes: null);
+        var enumDecl = CreateGenericEnumDecl("Wrapper", "T");
+        enumDecl.GenericParameters[0] = new GenericArgumentDecl("τ_0_0", "T",
+            new List<GenericParameterConformance>
+            {
+                new(new[] { "τ_0_0" }, SwiftTypeName.FromModuleQualifiedName("OtherModule.Labeled"), ConformanceKind.Protocol),
+            },
+            new());
+        Assert.NotEqual("", GenericTypeEmitter.GetWhereClause(enumDecl, tdb));
+        enumDecl.Properties.Add(CreatePropertyWithConstraint(
+            "rank", "Swift.Int32", returnTypeSpec: new NamedTypeSpec("Swift.Int32")));
+        enumDecl.Methods.Add(CreateMethodWithConcreteConstraint(
+            "ping", "Swift.Int32", TupleTypeSpec.Empty, isStatic: false));
+        enumDecl.Properties.Add(CreateStaticPropertyWithConstraint(
+            "unit", "Swift.Int32", new NamedTypeSpec("Swift.Int32")));
+
+        var (csOutput, swiftOutput) = Emit(enumDecl, tdb);
+
+        Assert.DoesNotContain("this Wrapper<", csOutput);
+        Assert.DoesNotContain("// Unsupported:", csOutput);
+        Assert.Contains("public static int Unit", csOutput);
+        Assert.DoesNotContain("obj.ping()", swiftOutput);
+    }
+
+    /// <summary>
+    /// The rows the report keeps for a withheld pinned member come from the open-generic
+    /// validators, which run first: they must name the withholding, not claim the member was
+    /// re-surfaced as an extension method. On an unconstrained parent the same members still route.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void Validators_ReportAWithheldPinnedInstanceMemberAsUnsatisfied(bool constrainedParent, bool multiSpecialization)
+    {
+        var tdb = BuildEmissionTypeDatabase(extraTypes: null);
+        var enumDecl = CreateGenericEnumDecl("Wrapper", "T");
+        if (constrainedParent)
+        {
+            enumDecl.GenericParameters[0] = new GenericArgumentDecl("τ_0_0", "T",
+                new List<GenericParameterConformance>
+                {
+                    new(new[] { "τ_0_0" }, SwiftTypeName.FromModuleQualifiedName("OtherModule.Labeled"), ConformanceKind.Protocol),
+                },
+                new());
+        }
+        var property = CreatePropertyWithConstraint(
+            "rank", "Swift.Int32", returnTypeSpec: new NamedTypeSpec("Swift.Int32"));
+        var method = CreateMethodWithConcreteConstraint(
+            "ping", "Swift.Int32", TupleTypeSpec.Empty, isStatic: false);
+        property.ParentDecl = enumDecl;
+        method.ParentDecl = enumDecl;
+        enumDecl.Properties.Add(property);
+        enumDecl.Methods.Add(method);
+        if (multiSpecialization)
+        {
+            // The same property pinned to a second type the parent's constraint does not refuse.
+            var sibling = CreatePropertyWithConstraint(
+                "rank", "TestModule.ConcreteA", returnTypeSpec: new NamedTypeSpec("Swift.Int32"));
+            sibling.ParentDecl = enumDecl;
+            enumDecl.Properties.Add(sibling);
+            var siblingReason = MemberEmissionValidator.CanEmitProperty(sibling, tdb, out var siblingDetails, out _);
+            Assert.NotEqual(SkipReason.UnsatisfiedGenericConstraint, siblingReason);
+            Assert.Contains("each specialization is emitted", siblingDetails);
+        }
+
+        var propertyReason = MemberEmissionValidator.CanEmitProperty(property, tdb, out var propertyDetails, out _);
+        var methodResult = new MemberValidationPipeline(tdb).ValidateMethodEmission(method, null);
+
+        if (constrainedParent)
+        {
+            Assert.Equal(SkipReason.UnsatisfiedGenericConstraint, propertyReason);
+            Assert.Contains("is withheld on Wrapper<Int32>: int does not satisfy", propertyDetails);
+            Assert.Equal(SkipReason.UnsatisfiedGenericConstraint, methodResult.Reason);
+            Assert.Contains("is withheld on Wrapper<Int32>: int does not satisfy", methodResult.Details);
+            Assert.False(methodResult.IsRoutedElsewhere);
+        }
+        else
+        {
+            Assert.NotEqual(SkipReason.UnsatisfiedGenericConstraint, propertyReason);
+            Assert.Contains(multiSpecialization ? "each specialization is emitted" : "emitted as a closed-generic extension method", propertyDetails);
+            Assert.True(methodResult.IsRoutedElsewhere);
+        }
+    }
+
+    [Fact]
+    public void ParentAcceptsUnconstrainedArgument_ReadsTheParentsWhereClause()
+    {
+        var tdb = BuildEmissionTypeDatabase(extraTypes: null);
+        var open = CreateGenericEnumDecl("Wrapper", "T");
+        var constrained = CreateGenericEnumDecl("Wrapper", "T");
+        constrained.GenericParameters[0] = new GenericArgumentDecl("τ_0_0", "T",
+            new List<GenericParameterConformance>
+            {
+                new(new[] { "τ_0_0" }, SwiftTypeName.FromModuleQualifiedName("OtherModule.Labeled"), ConformanceKind.Protocol),
+            },
+            new());
+
+        Assert.True(ConstrainedExtensionEmitter.ParentAcceptsUnconstrainedArgument(open, tdb));
+        Assert.False(ConstrainedExtensionEmitter.ParentAcceptsUnconstrainedArgument(constrained, tdb));
     }
 
     private static (string csOutput, string swiftOutput) EmitStaticRankFor(string concreteType)
@@ -1464,8 +1592,9 @@ public class ConstrainedExtensionEmitterTests
         // dispatch static extension methods on closed generic instantiations, so static
         // factories live on the extensions class itself.
         Assert.Contains("public static partial class TestModule_DWrapper_TestModule_DConcreteAExtensions", csOutput);
-        // Swift.Int -> nint (word-sized) per ExtensionMarshallingHelper.ResolveCSharpTypeName.
-        Assert.Contains("public static nint Rank()", csOutput);
+        // Swift.Int -> nint (word-sized) per ExtensionMarshallingHelper.ResolveCSharpTypeName. The
+        // name is the shared method name (a zero-argument noun that returns a value takes `Get`).
+        Assert.Contains("public static nint GetRank()", csOutput);
         // Symbol prefix distinguishes methods from properties.
         Assert.Contains("SBW_CEMethod_TestModule_DWrapper_TestModule_DConcreteA_rank_static", csOutput);
         // Static methods omit `_self` from the P/Invoke signature entirely.
@@ -1653,6 +1782,222 @@ public class ConstrainedExtensionEmitterTests
 
         Assert.Contains("obj.`init`", swiftOutput);
         Assert.DoesNotContain("obj.init", swiftOutput);
+    }
+
+    /// <summary>
+    /// A constrained-extension method takes the name the shared method-naming rule gives it, and its
+    /// former plain-PascalCase name stays as an obsolete forwarder to the same member, for an
+    /// instance method and for a static.
+    /// </summary>
+    [Theory]
+    [InlineData(false, "public static nint GetRank(this Wrapper<TestModule.ConcreteA> self)", "public static nint Rank(this Wrapper<TestModule.ConcreteA> self) => GetRank(self);")]
+    [InlineData(true, "public static nint GetRank()", "public static nint Rank() => GetRank();")]
+    public void EmitConstrainedExtensions_RenamedMethod_KeepsItsFormerNameAsAnObsoleteForwarder(bool isStatic, string renamed, string forwarder)
+    {
+        var (csOutput, _) = EmitForGenericEnumWithMethod(
+            methodName: "rank", returnTypeSpec: new NamedTypeSpec("Swift.Int"), isStatic: isStatic);
+
+        Assert.Contains(renamed, csOutput);
+        Assert.Contains(forwarder, csOutput);
+        Assert.Contains("[Obsolete(\"Renamed to GetRank:", csOutput);
+    }
+
+    /// <summary>
+    /// A method whose name already is the shared one (a verb, or a void method) gets no forwarder,
+    /// and neither does a keyword-named method: its wrapper never compiled before it took its Swift
+    /// name, so its former name was never part of a binding.
+    /// </summary>
+    [Theory]
+    [InlineData("ping", "ping")]
+    [InlineData("_lock", "lock")]
+    public void EmitConstrainedExtensions_MethodWithNoFormerName_GetsNoForwarder(string name, string swiftName)
+    {
+        var enumDecl = CreateGenericEnumDecl("Wrapper", "T");
+        var method = name == "ping"
+            ? CreateMethodWithConcreteConstraint(name, "TestModule.ConcreteA", TupleTypeSpec.Empty, isStatic: false)
+            : CreateMethodWithConcreteConstraint(name, "TestModule.ConcreteA", new NamedTypeSpec("Swift.Int"), isStatic: false);
+        if (name != swiftName)
+            method.OriginalSwiftName = swiftName;
+        enumDecl.Methods.Add(method);
+
+        var (csOutput, _) = RunEmitter(enumDecl);
+
+        Assert.DoesNotContain("Obsolete", csOutput);
+    }
+
+    /// <summary>
+    /// A method whose shared name lands on a sibling property's accessor takes the shared collision
+    /// rename instead of declaring the accessor's name twice.
+    /// </summary>
+    [Fact]
+    public void EmitConstrainedExtensions_MethodNamedLikeAPropertyAccessor_TakesTheCollisionName()
+    {
+        var enumDecl = CreateGenericEnumDecl("Wrapper", "T");
+        enumDecl.Properties.Add(CreatePropertyWithConstraint(
+            "rank", "TestModule.ConcreteA", returnTypeSpec: new NamedTypeSpec("Swift.Int32")));
+        enumDecl.Methods.Add(CreateMethodWithConcreteConstraint(
+            "rank", "TestModule.ConcreteA", new NamedTypeSpec("Swift.Int32"), isStatic: false));
+
+        var (csOutput, _) = RunEmitter(enumDecl);
+
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(csOutput, @"public static int GetRank\(this"));
+        Assert.Contains(ConstrainedExtensionEmitter.MethodName(enumDecl.Methods[0], new HashSet<string> { "GetRank" }) + "(this Wrapper<TestModule.ConcreteA> self)", csOutput);
+    }
+
+    /// <summary>
+    /// Two zero-argument methods that take one shared name (<c>rank()</c> and <c>getRank()</c> are
+    /// both <c>GetRank</c>) are not declared twice: the later keeps its own spelling, the name it had
+    /// before, so neither loses a name a shipped binding declared. A static and an instance method
+    /// may share a name, since one is an extension method and the other is not.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EmitConstrainedExtensions_MethodsSharingOneSharedName_KeepTheirFormerSpellings(bool nounFirst)
+    {
+        var enumDecl = CreateGenericEnumDecl("Wrapper", "T");
+        var getRank = CreateMethodWithConcreteConstraint(
+            "getRank", "TestModule.ConcreteA", new NamedTypeSpec("Swift.Int"), isStatic: false);
+        var rank = CreateMethodWithConcreteConstraint(
+            "rank", "TestModule.ConcreteA", new NamedTypeSpec("Swift.Int"), isStatic: false);
+        enumDecl.Methods.AddRange(nounFirst ? new[] { rank, getRank } : new[] { getRank, rank });
+
+        var names = ConstrainedExtensionEmitter.AssignMethodNames(enumDecl.Methods, new HashSet<string>(), new HashSet<(string, bool)>());
+        Assert.Equal("GetRank", names[getRank]);
+        Assert.Equal("Rank", names[rank]);
+
+        var (csOutput, _) = RunEmitter(enumDecl);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(csOutput, @"public static nint GetRank\(this"));
+        Assert.Contains("public static nint Rank(this Wrapper<TestModule.ConcreteA> self)", csOutput);
+        Assert.DoesNotContain("Obsolete", csOutput);
+
+        var mixed = new[]
+        {
+            CreateMethodWithConcreteConstraint("rank", "TestModule.ConcreteA", new NamedTypeSpec("Swift.Int"), isStatic: true),
+            CreateMethodWithConcreteConstraint("rank", "TestModule.ConcreteA", new NamedTypeSpec("Swift.Int"), isStatic: false),
+        };
+        var mixedNames = ConstrainedExtensionEmitter.AssignMethodNames(mixed, new HashSet<string>(), new HashSet<(string, bool)>());
+        Assert.Equal("GetRank", mixedNames[mixed[0]]);
+        Assert.Equal("GetRank", mixedNames[mixed[1]]);
+
+        // A name the other kind holds does not take a former spelling away: a void instance `rank()`
+        // keeps `Rank(this …)`, and the static `rank() -> Int`, now `GetRank()`, still forwards from
+        // `Rank()`, which coexists with it as it did before.
+        var mixedDecl = CreateGenericEnumDecl("Wrapper", "T");
+        mixedDecl.Methods.Add(CreateMethodWithConcreteConstraint(
+            "rank", "TestModule.ConcreteA", new NamedTypeSpec("Swift.Int"), isStatic: true));
+        mixedDecl.Methods.Add(CreateMethodWithConcreteConstraint(
+            "rank", "TestModule.ConcreteA", TupleTypeSpec.Empty, isStatic: false));
+        var (mixedOutput, _) = RunEmitter(mixedDecl);
+        Assert.Contains("public static void Rank(this Wrapper<TestModule.ConcreteA> self)", mixedOutput);
+        Assert.Contains("public static nint Rank() => GetRank();", mixedOutput);
+    }
+
+    /// <summary>
+    /// A static property binds as a C# property of its own name, so a static method's obsolete
+    /// former spelling never declares that name a second time.
+    /// </summary>
+    [Fact]
+    public void EmitConstrainedExtensions_StaticPropertyName_IsNotTakenByAForwarder()
+    {
+        var enumDecl = CreateGenericEnumDecl("Wrapper", "T");
+        enumDecl.Properties.Add(CreateStaticPropertyWithConstraint(
+            "Rank", "TestModule.ConcreteA", new NamedTypeSpec("Swift.Int32")));
+        enumDecl.Methods.Add(CreateMethodWithConcreteConstraint(
+            "rank", "TestModule.ConcreteA", new NamedTypeSpec("Swift.Int"), isStatic: true));
+
+        var (csOutput, _) = RunEmitter(enumDecl);
+
+        Assert.Contains("public static int Rank", csOutput);
+        Assert.Contains("public static nint GetRank()", csOutput);
+        Assert.DoesNotContain("Rank() => GetRank()", csOutput);
+    }
+
+    /// <summary>
+    /// The shared rule steps a method around one property's name (<c>rank()</c> beside a
+    /// <c>getRank</c> property becomes <c>GetRankMethod</c>); when a second property holds that name
+    /// too, the method keeps its own spelling instead of declaring the name twice.
+    /// </summary>
+    [Fact]
+    public void EmitConstrainedExtensions_SharedNameHeldByASecondProperty_KeepsTheMethodsOwnName()
+    {
+        var enumDecl = CreateGenericEnumDecl("Wrapper", "T");
+        enumDecl.Properties.Add(CreateStaticPropertyWithConstraint(
+            "getRank", "TestModule.ConcreteA", new NamedTypeSpec("Swift.Int32")));
+        enumDecl.Properties.Add(CreateStaticPropertyWithConstraint(
+            "getRankMethod", "TestModule.ConcreteA", new NamedTypeSpec("Swift.Int32")));
+        enumDecl.Methods.Add(CreateMethodWithConcreteConstraint(
+            "rank", "TestModule.ConcreteA", new NamedTypeSpec("Swift.Int"), isStatic: true));
+
+        var (csOutput, _) = RunEmitter(enumDecl);
+
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(csOutput, @"\bGetRankMethod\b"));
+        Assert.Contains("public static nint Rank()", csOutput);
+        Assert.DoesNotContain("Obsolete", csOutput);
+    }
+
+    /// <summary>
+    /// A property the extension class does not emit owns no name: an instance method beside it keeps
+    /// its former spelling as a forwarder.
+    /// </summary>
+    [Fact]
+    public void EmitConstrainedExtensions_UnemittedPropertyName_DoesNotBlockAForwarder()
+    {
+        var enumDecl = CreateGenericEnumDecl("Wrapper", "T");
+        enumDecl.Properties.Add(CreateStaticPropertyWithConstraint(
+            "rank", "TestModule.ConcreteA",
+            new TupleTypeSpec(new[] { new NamedTypeSpec("Swift.Int"), new NamedTypeSpec("Swift.Int") })));
+        enumDecl.Methods.Add(CreateMethodWithConcreteConstraint(
+            "rank", "TestModule.ConcreteA", new NamedTypeSpec("Swift.Int"), isStatic: false));
+
+        var (csOutput, _) = RunEmitter(enumDecl);
+
+        Assert.Contains("public static nint GetRank(this Wrapper<TestModule.ConcreteA> self)", csOutput);
+        Assert.Contains("public static nint Rank(this Wrapper<TestModule.ConcreteA> self) => GetRank(self);", csOutput);
+    }
+
+    /// <summary>
+    /// An instance property's accessor holds its name for instance methods only: a static method
+    /// whose shared rename (<c>GetRankMethod</c>) a static property holds falls back to its own
+    /// spelling, <c>GetRank()</c>, which coexists with the accessor <c>GetRank(this …)</c>.
+    /// </summary>
+    [Fact]
+    public void EmitConstrainedExtensions_InstanceAccessorName_DoesNotBlockAStaticMethod()
+    {
+        var enumDecl = CreateGenericEnumDecl("Wrapper", "T");
+        enumDecl.Properties.Add(CreatePropertyWithConstraint(
+            "rank", "TestModule.ConcreteA", returnTypeSpec: new NamedTypeSpec("Swift.Int32")));
+        enumDecl.Properties.Add(CreateStaticPropertyWithConstraint(
+            "getRankMethod", "TestModule.ConcreteA", new NamedTypeSpec("Swift.Int32")));
+        enumDecl.Methods.Add(CreateMethodWithConcreteConstraint(
+            "getRank", "TestModule.ConcreteA", new NamedTypeSpec("Swift.Int"), isStatic: true));
+
+        var (csOutput, _) = RunEmitter(enumDecl);
+
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(csOutput, @"\bGetRankMethod\b"));
+        Assert.Contains("public static int GetRank(this Wrapper<TestModule.ConcreteA> self)", csOutput);
+        Assert.Contains("public static nint GetRank()", csOutput);
+    }
+
+    /// <summary>
+    /// A method the emitter refuses (here an unsupported tuple return) holds no name, so it does not
+    /// take a former spelling away from a sibling that binds.
+    /// </summary>
+    [Fact]
+    public void EmitConstrainedExtensions_RefusedMethod_DoesNotBlockAForwarder()
+    {
+        var enumDecl = CreateGenericEnumDecl("Wrapper", "T");
+        enumDecl.Methods.Add(CreateMethodWithConcreteConstraint(
+            "Rank", "TestModule.ConcreteA",
+            new TupleTypeSpec(new[] { new NamedTypeSpec("Swift.Int"), new NamedTypeSpec("Swift.Int") }), isStatic: false));
+        enumDecl.Methods.Add(CreateMethodWithConcreteConstraint(
+            "rank", "TestModule.ConcreteA", new NamedTypeSpec("Swift.Int"), isStatic: false));
+
+        var (csOutput, _) = RunEmitter(enumDecl);
+
+        Assert.Contains("// Unsupported: method 'Rank'", csOutput);
+        Assert.Contains("public static nint GetRank(this Wrapper<TestModule.ConcreteA> self)", csOutput);
+        Assert.Contains("public static nint Rank(this Wrapper<TestModule.ConcreteA> self) => GetRank(self);", csOutput);
     }
 
     // ==================== Method test helpers ====================

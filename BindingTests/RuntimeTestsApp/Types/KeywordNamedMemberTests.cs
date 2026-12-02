@@ -91,8 +91,8 @@ public class KeywordNamedMemberTests : TestBase
     public void TestConstrainedExtensionKeywordMembersReachTheirSwiftMembers()
     {
         using var shelf = TestLibFunctions.KeywordShelfMake(10);
-        AssertEqual(11, shelf._lock(), "_lock is lock(), value + 1");
-        AssertEqual(20, shelf._default(), "_default is default(), value * 2");
+        AssertEqual(11, shelf.Get_lock(), "Get_lock is lock(), value + 1, named like any zero-argument lock()");
+        AssertEqual(20, shelf.Get_default(), "Get_default is default(), value * 2");
         AssertEqual(110, shelf.GetRepeat(), "GetRepeat is the repeat getter, value + 100");
         AssertEqual(210, shelf.GetInit(), "GetInit is the init getter, value + 200");
     }

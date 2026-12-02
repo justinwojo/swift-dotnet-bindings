@@ -150,3 +150,43 @@ public final class PExtClosureSecondSeed: PExtClosureProtocol {
     public let seed: Int32
     public init(seed: Int32) { self.seed = seed }
 }
+
+// MARK: - Names of bridged protocol-extension members
+//
+// The closure bridge names the member it writes the way every other emitter names a method, so
+// a member that shares its name with a conformer's property (`tally`) or with the conformer type
+// itself (`pExtNamingHost`) takes the shared collision rename instead of a name C# rejects as a
+// duplicate member or as a member named after its enclosing type. `runNamed` is the control: its
+// name was already the shared one and stays as it is.
+public protocol PExtNamingProtocol {
+    var seed: Int32 { get }
+}
+
+extension PExtNamingProtocol {
+    public func tally(_ callback: @escaping () -> Void) {
+        callback()
+    }
+
+    public func pExtNamingHost(_ callback: @escaping () -> Void) {
+        callback()
+        callback()
+    }
+
+    public func runNamed(_ callback: @escaping () -> Void) {
+        callback()
+    }
+
+    /// Bound beside the conformer's own `Dispose()`; the overload compiled, so its former C# name
+    /// stays as an obsolete forwarder.
+    public func dispose(_ callback: @escaping () -> Void) {
+        callback()
+        callback()
+        callback()
+    }
+}
+
+public final class PExtNamingHost: PExtNamingProtocol {
+    public let seed: Int32
+    public var tally: Int32 = 5
+    public init(seed: Int32) { self.seed = seed }
+}

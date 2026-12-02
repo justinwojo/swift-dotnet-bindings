@@ -362,6 +362,41 @@ Disposition for all of them: intended. They are not counted in the totals below,
 members removed, reshaped, skipped or guarded. `SwiftBindings.Apple` and the Apple framework
 bindings were not regenerated for this change; their classes follow the same rule.
 
+### Constrained-extension and closure-bridge method names, keyword-pinned extensions
+
+Two emitters named methods with plain PascalCase rather than the shared method-name rule every
+other emitter uses: the constrained-extension emitter (`extension Box where T == X`, bound as
+`…Extensions` classes of extension methods) and the protocol-extension closure bridge. Both now
+take the shared name (a zero-argument noun that returns a value takes `Get`; a name a sibling
+property's accessor holds takes the collision rename; `Dispose` becomes `DisposeSwift`; a member
+named like its type takes `Get`). Where a name a shipped binding declared changes, the former
+spelling stays as an `[Obsolete]`, `[EditorBrowsable(Never)]` forwarder. A closure-bridge member
+whose PascalCase name collided with a property or with its own type never compiled (CS0102,
+CS0542), so it has no former name. A constrained extension pinned to a type C# spells with a
+keyword (`where T == Int`, bound as `Box<nint>`) used to keep only its statics, although nothing
+stops a parent with no C# constraint from closing over `nint`; its instance members now bind, under
+the shared name only, since they had no former one. On a parent whose C# type parameter keeps a constraint they are still withheld, now with
+an `UnsatisfiedGenericConstraint` report row (the row used to claim they were emitted as extension
+methods). Fixtures: `Generics/PrimitivePinnedExtensions.swift` (`PrimitivePinnedExtensionTests`) and
+the `PExtNaming` protocol in `Protocols/ProtocolExtensionClosures.swift`
+(`ProtocolExtensionClosureTests`).
+
+| Member | Change | Engines affected | Disposition |
+|---|---|---|---|
+| `SwiftBindingsTestLib_DBundle05Container_SwiftBindingsTestLib_DBundle05SpecKeyAExtensions.DefaultAlphaRank()`, `…SpecKeyBExtensions.DefaultBetaRank()` | Became `GetDefaultAlphaRank()` and `GetDefaultBetaRank()` | none | additive-with-obsolete (`DefaultAlphaRank()` and `DefaultBetaRank()` forward to them) |
+| A protocol-extension closure-bridge member named `dispose`, for example `PExtNamingHost.Dispose(Action)` | Became `DisposeSwift(Action)`, as `dispose` is named on every other path | none | additive-with-obsolete (`Dispose(Action)` forwards to it) |
+| `KeywordShelf<KeywordShelfItem>` extensions `_lock()`, `_default()` | Became `Get_lock()` and `Get_default()`, as a zero-argument `lock()` is named on every other path | none | intended (never shipped: added after `sdk-v11.0.0`) |
+| Theme-bridge accessors for a property of a SwiftUI theme class that is outside the module's public interface (`@usableFromInline internal`, `@_spi`), and for a theme whose class or singleton is | No longer generated. The bridge's Swift named a member the bridge module cannot see, so it did not compile. | none | unsafe-before (the bridge failed to build) |
+| `PrimitivePinBox<nint>` extensions `GetTripled`, `GetQuadrupled`, `ResetCount`; `PrimitivePinBox<SwiftString>` extensions `GetCaption`, `GetHeadline` (the `T == String` control, which closes over a wrapper type and bound before); `PrimitivePinEquatableBox<nint>` extensions `GetDoubledRaw`, `GetHalvedRaw` | new fixture: instance members of keyword-pinned extensions | none | intended (addition) |
+| The statics `GetUnitStride()`, `GetEquatableUnit()`, `GetLabeledUnit()`; `PrimitivePinBox`, `PrimitivePinEquatableBox`, `PrimitivePinLabeledBox` with their constructors and `Raw`; `IPrimitivePinLabeled`; `nint.GetPinLabel()`; `MakeIntPrimitivePinBox`, `MakeStringPrimitivePinBox`, `MakeIntPrimitivePinEquatableBox` | new fixture | none | intended (addition) |
+| `Headline`, `UnitStride`, `EquatableUnit`, `LabeledUnit` on the same extension classes | new fixture: the plain-PascalCase spelling of each member that is not a keyword-pinned instance member | none | additive-with-obsolete |
+| `PrimitivePinLabeledBox<nint>` instance members `labeledRaw`, `labeledTwice` | new fixture: withheld (`IPrimitivePinLabeled` constrains the C# type parameter and `nint` does not implement it) | none | intended (two skip markers and two report rows) |
+| `PExtNamingHost.TallyMethod(Action)`, `GetPExtNamingHost(Action)`, `RunNamed(Action)`, `Tally`, its constructor | new fixture | none | intended (addition) |
+
+The Apple framework bindings were not regenerated for this change; every constrained-extension
+method and closure-bridge member they declare follows the same rule, with a forwarder wherever the
+name changes.
+
 ## SwiftBindings.Runtime
 
 `nuke pack --version 0.21.0-dev` diffs the Runtime against `SwiftBindings.Runtime 0.20.2` from

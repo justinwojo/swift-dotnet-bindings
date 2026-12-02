@@ -610,6 +610,44 @@ public class ConstructorHandlerOutputTests
     }
 
     [Fact]
+    public void Emit_DirectConstructor_WithDebugParameter_CallsTheDebugParameterShim()
+    {
+        // With no constructor wrapper to claim it, the P/Invoke calls the debug-parameter shim,
+        // which supplies the parameter's default, so the shim is written and is the entry point.
+        var typeDatabase = CreateTypeDatabase();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var parentDecl = CreateClassDecl("Logger", moduleDecl, typeDatabase);
+        var constructor = CreateConstructorDeclForClass(
+            "init",
+            parentDecl,
+            moduleDecl,
+            isFailable: false,
+            parameters: new List<ArgumentDecl>
+            {
+                CreateArgument("seed", new NamedTypeSpec("Swift.Int"), moduleDecl),
+                new ArgumentDecl
+                {
+                    SwiftTypeSpec = new NamedTypeSpec("Swift.StaticString"),
+                    Name = "file",
+                    PrivateName = "file",
+                    HasDefaultArg = true,
+                    IsInOut = false,
+                    IsGeneric = false,
+                    ParentDecl = null,
+                    ModuleDecl = moduleDecl
+                },
+            });
+
+        var (csOutput, swiftOutput) = EmitConstructor(constructor, typeDatabase);
+
+        Assert.DoesNotContain("// Unsupported:", csOutput);
+        Assert.False(constructor.UsesCdeclConstructorWrapper);
+        Assert.Matches(@"@_silgen_name\(""(DBG_Logger_init_[0-9A-F]{8})""\)", swiftOutput);
+        var shim = System.Text.RegularExpressions.Regex.Match(swiftOutput, @"DBG_Logger_init_[0-9A-F]{8}").Value;
+        Assert.Contains($"EntryPoint = \"{shim}\"", csOutput);
+    }
+
+    [Fact]
     public void Emit_ConventionCConstructorOverloads_EachKeepsItsOwnCallbackSlot()
     {
         // Two initializers of one class that both take a C callback under the same label. Each
@@ -672,6 +710,9 @@ public class ConstructorHandlerOutputTests
         Assert.Contains("EntryPoint = \"SBW_TestModule_Logger_init_", csOutput);
         Assert.DoesNotContain("CallConvSwift", csOutput);
         Assert.Matches(@"var (_convC_init_[0-9A-F]{8}_callback)_delSaved = \1_del;\s+try\s*\{", csOutput);
+        // The wrapper calls the initializer by name, so the debug-parameter shim that would forward
+        // to its symbol has no caller and is not written.
+        Assert.DoesNotContain("DBG_", swiftOutput);
     }
 
     [Fact]

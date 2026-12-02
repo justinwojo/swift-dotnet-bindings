@@ -1105,6 +1105,41 @@ partial class Build
         Log.Information("Compile-check passed (0 errors).");
     }
 
+    /// <summary>
+    /// Type-checks the runtime tests against the regenerated bindings: the C# compile of
+    /// RuntimeTestsApp alone (MSBuild's <c>Compile</c> target, no app bundle, no native step). The
+    /// compile gate otherwise never builds the tests, so a generator change that renames or drops a
+    /// member a test calls passes it and fails only the next runtime run. It writes the obj/ state a
+    /// full build of the same configuration writes (source-generator output included), so a later
+    /// app build reuses it. Fail-closed regardless of --permissive.
+    /// </summary>
+    void RunRuntimeTestsTypeCheck()
+    {
+        Log.Information("--- Type-check RuntimeTestsApp against the regenerated bindings ---");
+        try
+        {
+            lock (InTreeManagedBuildLock)
+                DotNetBuild(s => s
+                    .SetProjectFile(BindingTestsDir / "RuntimeTestsApp" / "RuntimeTestsApp.csproj")
+                    .SetProperty("BtTargetFramework", BtFramework)
+                    .SetConfiguration("Debug")
+                    // BuildOnlySettings marks the run as a build, which the step that creates the
+                    // source generators' output directory requires; the app persists that output
+                    // for its test manifest, and the compiler fails (CS0016) without the directory.
+                    .SetProcessAdditionalArguments("\"-t:BuildOnlySettings;Compile\"")
+                    .SetVerbosity(DotNetVerbosity.quiet));
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException(
+                "RuntimeTestsApp failed its type-check against the regenerated bindings (the errors above " +
+                "say why). A CS error at a test's call site means a test calls a member the generator no " +
+                "longer emits under that name or signature: fix the test or the generator, and keep a " +
+                "renamed public member's former name as an [Obsolete] forwarder.", ex);
+        }
+        Log.Information("RuntimeTestsApp type-check passed (0 errors).");
+    }
+
     // ============================================================
     // BuildAsyncWrapper target — ports build-async-wrapper.sh
     // ============================================================
@@ -1608,6 +1643,11 @@ partial class Build
                     }
 
                     ReportBindingTestResults();
+
+                    // The runtime tests are compiled (not built or run) against the regenerated
+                    // bindings, so a test call the generator broke fails here rather than at the next
+                    // runtime run. Unconditional and fail-closed.
+                    RunRuntimeTestsTypeCheck();
 
                     // Cross-artifact parity gate: diff the generated C# against the built
                     // Swift libraries (symbol existence, struct-mirror arity, vtable parity)

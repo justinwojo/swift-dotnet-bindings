@@ -600,6 +600,17 @@ public class MemberValidationPipeline
 
             if (ConstrainedExtensionEmitter.IsEmittableConstrainedExtensionMethod(methodDecl))
             {
+                // A keyword-spelled pin on a constrained parent leaves an instance method no closed
+                // receiver to extend, so the emitter withholds it; report it here rather than as routed.
+                if (ConstrainedExtensionEmitter.WithholdsPinnedInstanceMember(
+                        methodConstrainedParent, ConstrainedExtensionEmitter.ExtractSameTypeConstraintForMethod(methodDecl)!,
+                        methodDecl.MethodType == MethodType.Static, _typeDatabase, out var withheldDetails))
+                {
+                    return ValidationResult.Skip(
+                        SkipReason.UnsatisfiedGenericConstraint,
+                        $"Constrained-extension method '{methodDecl.Name}' is withheld {withheldDetails}, so no closed-generic extension method can take it.");
+                }
+
                 return ValidationResult.RoutedElsewhere(
                     $"Constrained-extension method '{methodDecl.Name}' on generic type '{methodConstrainedParent.Name}' is suppressed at the open-generic class level; emitted as a closed-generic extension method via ConstrainedExtensionEmitter.");
             }

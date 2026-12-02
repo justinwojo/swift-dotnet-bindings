@@ -92,7 +92,10 @@ public static class ProtocolExtensionClosureBridge
         var asyncLibName = env.TypeDatabase.AsyncLibraryName ?? "SwiftBindings";
         var mangledHash = EmitterUtility.DeterministicHash8(method.MangledName);
         var closureParamName = NameProvider.GetCSharpParameterName(closureArg);
-        var methodName = NameProvider.ToPascalCase(method.Name);
+        // The name every other emitter gives the member (collision renames, overload disambiguation),
+        // which the dedup pass has already reserved; a name this bridge derived on its own could take
+        // a sibling property's or the enclosing type's name.
+        var methodName = env.CSharpMethodName;
         var callbackBaseName = $"PExtCB_{mangledHash}";
 
         // For generic containing types, emit callback + funcPtr + P/Invoke into the

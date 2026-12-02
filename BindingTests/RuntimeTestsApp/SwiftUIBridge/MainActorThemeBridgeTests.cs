@@ -3,6 +3,7 @@
 
 #if SWIFTUI_BRIDGE
 
+using System.Reflection;
 using RuntimeTestsApp.Infrastructure;
 
 namespace RuntimeTestsApp.SwiftUIBridge;
@@ -63,6 +64,30 @@ public class MainActorThemeBridgeTests : TestBase
         // main actor without trapping in MainActor.assumeIsolated.
         global::SwiftBindingsTestLib.MainActorBridgeTheme.SetHeadline(Swift.SwiftFont.System(21));
         global::SwiftBindingsTestLib.MainActorBridgeTheme.SetHeadline(Swift.SwiftFont.Custom("Menlo", 13));
+    }
+
+    /// <summary>
+    /// The bridge is a module of its own and reaches the theme through its public interface, so a
+    /// property outside it (<c>@usableFromInline internal</c>, <c>@_spi</c>) gets no accessor: one
+    /// would not compile. The public properties beside them keep theirs (the tests above).
+    /// </summary>
+    public void TestPropertiesOutsideThePublicInterfaceGetNoAccessor()
+    {
+        var theme = typeof(global::SwiftBindingsTestLib.MainActorBridgeTheme);
+        foreach (var name in new[] { "SetHiddenAccent", "GetHiddenAccent", "SetSpiAccent", "GetSpiAccent" })
+            AssertTrue(theme.GetMethod(name, BindingFlags.Public | BindingFlags.Static) == null,
+                $"{name} is not bridged");
+    }
+
+    /// <summary>
+    /// Every accessor reaches its theme through the singleton, so a theme whose singleton is internal
+    /// gets no accessors at all, though its own <c>accent</c> is public.
+    /// </summary>
+    public void TestThemeWithAnInternalSingletonGetsNoAccessor()
+    {
+        var theme = typeof(global::SwiftBindingsTestLib.InternalSingletonBridgeTheme);
+        AssertTrue(theme.GetMethod("SetAccent", BindingFlags.Public | BindingFlags.Static) == null, "SetAccent is not bridged");
+        AssertTrue(theme.GetMethod("GetAccent", BindingFlags.Public | BindingFlags.Static) == null, "GetAccent is not bridged");
     }
 }
 
