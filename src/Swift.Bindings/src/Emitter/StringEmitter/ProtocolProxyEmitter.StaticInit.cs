@@ -137,8 +137,9 @@ public partial class ProtocolProxyEmitter
             // (ExistentialContainerFactory.GetOrCreate), payload-pointer reads
             // (NewFromPayload), and externally-constructed/synthetic containers — none of
             // which own a value-witness +1, so releasing their (often borrowed or zeroed)
-            // container would be a use-after-free / null-metadata crash.
-            private readonly bool _ownsContainer;
+            // container would be a use-after-free / null-metadata crash. A borrowed opaque
+            // proxy also comes to own a container when it takes its own copy before a mutation.
+            private bool _ownsContainer;
 
             """);
     }

@@ -2694,6 +2694,306 @@ public class ProtocolProxyEmitterTests
         Assert.DoesNotContain("TItem", output);
     }
 
+    // ---- Inherited members forward through the declaring protocol's proxy ----
+    //
+    // A Swift-vended `any Child` is wrapped by the child's proxy, whose container holds the child's
+    // witness table; the ancestor's members are dispatched by the ancestor's proxy. Each inherited
+    // member therefore builds the ancestor's proxy over the same value, retargeted to the ancestor's
+    // witness table, instead of throwing NotSupportedException.
+
+    private void RegisterProtocolWithFlags(string name, TypeRecordFlags flags)
+    {
+        _typeDatabase.AddOutOfModuleTypes(new[]
+        {
+            (SwiftTypeName.FromModuleQualifiedName($"TestModule.{name}"), new TypeRecord
+            {
+                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", $"I{name}"),
+                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName($"TestModule.{name}"),
+                MetadataAccessor = "",
+                Flags = flags,
+                Kind = TypeRecordKind.Protocol
+            })
+        });
+    }
+
+    /// <summary>A same-module parent with a settable property, a mutating method and an async method, and a child refining it.</summary>
+    private (ProtocolDecl Parent, ProtocolDecl Child) CreateInheritingPair(bool classBound, bool? parentClassBound = null)
+    {
+        var parentBound = parentClassBound ?? classBound;
+        RegisterProtocolWithFlags("ForwardBase", parentBound ? TypeRecordFlags.ClassBound : TypeRecordFlags.None);
+        RegisterProtocolWithFlags("ForwardChild", classBound ? TypeRecordFlags.ClassBound : TypeRecordFlags.None);
+        RegisterSwiftIntType();
+
+        var module = new ModuleDecl
+        {
+            Name = "TestModule",
+            Properties = new List<PropertyDecl>(),
+            Methods = new List<MethodDecl>(),
+            Types = new List<TypeDecl>(),
+            Dependencies = new List<string>(),
+            Protocols = new List<ProtocolDecl>(),
+            ParentDecl = null,
+            ModuleDecl = null
+        };
+        var parent = CreateProtocolWithProperty("ForwardBase", "counter", hasGetter: true, hasSetter: true);
+        parent.IsClassBound = parentBound;
+        parent.ModuleDecl = module;
+        var bump = CreateMethodDecl("bump");
+        bump.IsMutating = true;
+        parent.Methods.Add(bump);
+        var ping = CreateMethodDecl("ping");
+        parent.Methods.Add(ping);
+        var delayed = CreateMethodDecl("delayed");
+        delayed.IsAsync = true;
+        parent.Methods.Add(delayed);
+
+        var child = CreateProtocolWithMethod("ForwardChild", "childPing");
+        child.IsClassBound = classBound;
+        child.ModuleDecl = module;
+        child.InheritedProtocols.Add(new NamedTypeSpec("TestModule.ForwardBase"));
+        module.Protocols.Add(parent);
+        module.Protocols.Add(child);
+        return (parent, child);
+    }
+
+    [Fact]
+    public void EmitProxyClass_InheritedMembers_ForwardThroughTheAncestorsProxy()
+    {
+        var (_, child) = CreateInheritingPair(classBound: false);
+
+        var output = EmitProxyClass(child);
+
+        Assert.DoesNotContain("dispatch via parent protocol proxy", output);
+        // The view: the C# implementation when there is one, else the ancestor's proxy over this
+        // value with the ancestor's witness table.
+        var view = ExtractMethodBody(output, "private IForwardBase __SwiftInheritedView0()");
+        Assert.Contains("return impl;", view);
+        Assert.Contains("new ForwardBaseProxy(global::Swift.Runtime.SwiftProtocolRegistry.Retarget<IForwardBase>(this, _swiftContainer))", view);
+
+        // A setter or a mutating method runs on a view that owns its own copy, since the witness
+        // stores the new value over the old one, and this proxy's value may be borrowed. The result
+        // comes back as a copy; the old value is released only when this proxy owned it.
+        var mutableView = ExtractMethodBody(output, "private IForwardBase __SwiftInheritedMutableView0()");
+        Assert.Contains("CopyWireBufferRetains((IntPtr)(&owned), (IntPtr)(&borrowed)", mutableView);
+        Assert.Contains("new ForwardBaseProxy(owned, ownsContainer: true)", mutableView);
+        var writeBack = ExtractMethodBody(output, "private void __SwiftInheritedWriteBack0(IForwardBase view)");
+        Assert.Contains("CopyWireBufferRetains((IntPtr)(&owned), (IntPtr)(&updated), metadata)", writeBack);
+        Assert.Contains("_swiftContainer.Payload0 = owned.Payload0;", writeBack);
+        Assert.Contains("_swiftContainer.Payload2 = owned.Payload2;", writeBack);
+        var destroyAt = writeBack.IndexOf("DestroyWireBufferRetains", StringComparison.Ordinal);
+        Assert.True(destroyAt > writeBack.IndexOf("if (_ownsContainer)", StringComparison.Ordinal), writeBack);
+        Assert.True(destroyAt > writeBack.IndexOf("CopyWireBufferRetains", StringComparison.Ordinal), "the copy is taken before the old value is released");
+        Assert.Contains("proxy.Dispose();", writeBack);
+        // A proxy disposed during the call (by a callback) has released its value: nothing to update.
+        var disposedAt = writeBack.IndexOf("if (_disposed)", StringComparison.Ordinal);
+        Assert.True(disposedAt >= 0 && disposedAt < writeBack.IndexOf("CopyWireBufferRetains", StringComparison.Ordinal)
+            && disposedAt > writeBack.IndexOf("try", StringComparison.Ordinal), writeBack);
+
+        var counterDeclaration = System.Text.RegularExpressions.Regex.Match(output, @"public [\w.:]+ Counter\r?\n");
+        Assert.True(counterDeclaration.Success, "the inherited Counter property is declared");
+        var counter = ExtractMethodBody(output, counterDeclaration.Value);
+        Assert.Contains("get { var __view = this.__SwiftInheritedView0(); try { return __view.Counter; }", counter);
+        Assert.Contains("set { var __view = this.__SwiftInheritedMutableView0(); try { __view.Counter = value; }", counter);
+        Assert.Equal(1, EmitterTestHelpers.CountOccurrences(counter, "this.__SwiftInheritedWriteBack0(__view)"));
+
+        var bump = ExtractMethodBody(output, "public void Bump()");
+        Assert.Contains("var __view = this.__SwiftInheritedMutableView0();", bump);
+        Assert.Contains("__view.Bump();", bump);
+        Assert.Contains("this.__SwiftInheritedWriteBack0(__view)", bump);
+
+        var ping = ExtractMethodBody(output, "public void Ping()");
+        Assert.Contains("var __view = this.__SwiftInheritedView0();", ping);
+        Assert.Contains("__view.Ping();", ping);
+        Assert.DoesNotContain("WriteBack", ping);
+        Assert.Contains("global::System.GC.KeepAlive(this)", ping);
+
+        // An async member returns the ancestor's task (no await: the proxy class is unsafe) and
+        // carries the ancestor proxy's own SB0003 marker, since that proxy cannot call an async
+        // requirement on a Swift value either.
+        var delayedLine = output.Split('\n').Single(l => l.Contains(" DelayedAsync(global::System.Threading.CancellationToken cancellationToken = default)"));
+        Assert.DoesNotContain("async ", delayedLine);
+        Assert.Contains("return __view.DelayedAsync(cancellationToken);", delayedLine);
+        var delayedAt = output.IndexOf(delayedLine, StringComparison.Ordinal);
+        var markerAt = output.LastIndexOf("async methods require Swift concurrency runtime", delayedAt, StringComparison.Ordinal);
+        Assert.True(markerAt > output.LastIndexOf("public ", delayedAt - 1, StringComparison.Ordinal),
+            "the async forwarder carries the SB0003 marker");
+    }
+
+    [Fact]
+    public void EmitProxyClass_InheritedView_RefusesADisposedProxyFirst()
+    {
+        var (_, child) = CreateInheritingPair(classBound: false);
+
+        var view = ExtractMethodBody(EmitProxyClass(child), "private IForwardBase __SwiftInheritedView0()");
+
+        var disposedAt = view.IndexOf("if (_disposed) throw", StringComparison.Ordinal);
+        Assert.True(disposedAt >= 0 && disposedAt < view.IndexOf("return impl;", StringComparison.Ordinal), view);
+    }
+
+    [Fact]
+    public void EmitProxyClass_ClassBoundChildOfAnOpaqueAncestor_CopiesTheInstanceBack()
+    {
+        // The ancestor's opaque container holds the child's instance inline; a witness that assigns
+        // self stores another instance in the view's copy, so the instance word, and only it, comes
+        // back, retained, releasing the old instance only if this proxy owned it. The second word is
+        // the child's witness table.
+        var (_, child) = CreateInheritingPair(classBound: true, parentClassBound: false);
+
+        var output = EmitProxyClass(child);
+
+        var writeBack = ExtractMethodBody(output, "private void __SwiftInheritedWriteBack0(IForwardBase view)");
+        Assert.Contains("global::Swift.Runtime.Arc.UnknownObjectRetain(updated.Payload0);", writeBack);
+        Assert.Contains("_swiftContainer.Payload0 = updated.Payload0;", writeBack);
+        Assert.True(writeBack.IndexOf("Arc.UnknownObjectRelease(previous)", StringComparison.Ordinal)
+            > writeBack.IndexOf("if (_ownsContainer)", StringComparison.Ordinal), writeBack);
+        Assert.Contains("proxy.Dispose();", writeBack);
+        Assert.True(writeBack.IndexOf("if (_disposed)", StringComparison.Ordinal) is var classDisposedAt && classDisposedAt >= 0
+            && classDisposedAt < writeBack.IndexOf("UnknownObjectRetain", StringComparison.Ordinal), writeBack);
+        Assert.DoesNotContain("Payload1", writeBack);
+        Assert.Contains("__SwiftInheritedWriteBack0(__view)", ExtractMethodBody(output, "public void Bump()"));
+    }
+
+    [Fact]
+    public void EmitProxyClass_InheritedParameterNamedLikeTheViewLocal_GetsAnotherLocal()
+    {
+        var (parent, child) = CreateInheritingPair(classBound: false);
+        RegisterSwiftIntType();
+        var take = CreateMethodDecl("take");
+        take.CSSignature.Add(new ArgumentDecl
+        {
+            Name = "__view", PrivateName = "__view", SwiftTypeSpec = new NamedTypeSpec("Swift.Int"),
+            IsInOut = false, IsGeneric = false, ParentDecl = null, ModuleDecl = null
+        });
+        parent.Methods.Add(take);
+
+        var output = EmitProxyClass(child);
+
+        var body = ExtractMethodBody(output, "public void Take(nint __view)");
+        Assert.Contains("var __view_ = this.__SwiftInheritedView0();", body);
+        Assert.Contains("__view_.Take(__view);", body);
+    }
+
+    [Fact]
+    public void EmitProxyClass_BorrowedOpaqueValue_TakesItsOwnCopyBeforeAMutation()
+    {
+        // A borrowed proxy (a closure argument, a reverse-dispatch receiver) holds the bytes of a
+        // value another owner holds, without a retain. A setter or a mutating witness stores the
+        // new value over the old one and so releases it; the proxy must own a copy before that.
+        var (parent, _) = CreateInheritingPair(classBound: false);
+
+        var output = EmitProxyClass(parent);
+
+        var ownForMutation = ExtractMethodBody(output, "private void __SwiftOwnForMutation()");
+        Assert.Contains("if (_ownsContainer || _csharpImpl != null", ownForMutation);
+        Assert.Contains("CopyWireBufferRetains((IntPtr)(&owned), (IntPtr)containerPtr", ownForMutation);
+        Assert.Contains("_ownsContainer = true;", ownForMutation);
+        Assert.Contains("GC.ReRegisterForFinalize(this);", ownForMutation);
+
+        var counterDeclaration = System.Text.RegularExpressions.Regex.Match(output, @"public [\w.:]+ Counter\r?\n");
+        var counter = ExtractMethodBody(output, counterDeclaration.Value);
+        var setter = counter[counter.IndexOf("set", StringComparison.Ordinal)..];
+        Assert.True(setter.IndexOf("this.__SwiftOwnForMutation();", StringComparison.Ordinal) is var ownAt && ownAt >= 0
+            && ownAt < setter.IndexOf("fixed (", StringComparison.Ordinal), setter);
+        Assert.DoesNotContain("__SwiftOwnForMutation", counter[..counter.IndexOf("set", StringComparison.Ordinal)]);
+
+        var bump = ExtractMethodBody(output, "public void Bump()");
+        Assert.True(bump.IndexOf("this.__SwiftOwnForMutation();", StringComparison.Ordinal) is var bumpOwnAt && bumpOwnAt >= 0
+            && bumpOwnAt < bump.IndexOf("fixed (", StringComparison.Ordinal), bump);
+        Assert.DoesNotContain("__SwiftOwnForMutation", ExtractMethodBody(output, "public void Ping()"));
+    }
+
+    [Fact]
+    public void EmitProxyClass_ClassBoundProxy_HasNoMutationCopy()
+    {
+        // The two-word class-bound layout holds an instance; nothing stores it back.
+        var (parent, _) = CreateInheritingPair(classBound: true);
+
+        Assert.DoesNotContain("__SwiftOwnForMutation", EmitProxyClass(parent));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EmitProxyClass_DistinctInheritedRequirementsWithOneCSharpSignature_EachReachTheirOwnWitness(bool rightReturnsString)
+    {
+        // `Left.get(left:)` and `Right.get(right:)` both project to `Get(nint)`. The public member
+        // answers Left's; Right's interface slot gets an explicit forwarder through Right's proxy,
+        // so a caller holding IRight reaches Right's witness, not Left's, whether or not the two
+        // requirements return the same type.
+        RegisterSwiftIntType();
+        RegisterSwiftString();
+        RegisterProtocolWithFlags("Left", TypeRecordFlags.None);
+        RegisterProtocolWithFlags("Right", TypeRecordFlags.None);
+        RegisterProtocolWithFlags("Both", TypeRecordFlags.None);
+        var module = new ModuleDecl
+        {
+            Name = "TestModule", Properties = new List<PropertyDecl>(), Methods = new List<MethodDecl>(),
+            Types = new List<TypeDecl>(), Dependencies = new List<string>(), Protocols = new List<ProtocolDecl>(),
+            ParentDecl = null, ModuleDecl = null
+        };
+        ProtocolDecl Parent(string name, string label, bool returnsString = false)
+        {
+            var protocol = CreateSimpleProtocol(name);
+            protocol.ModuleDecl = module;
+            var get = CreateMethodDecl("get");
+            if (returnsString)
+                get.CSSignature[0] = get.CSSignature[0] with { SwiftTypeSpec = new NamedTypeSpec("Swift.String") };
+            get.CSSignature.Add(new ArgumentDecl
+            {
+                Name = label, PrivateName = "value", SwiftTypeSpec = new NamedTypeSpec("Swift.Int"),
+                IsInOut = false, IsGeneric = false, ParentDecl = null, ModuleDecl = null
+            });
+            protocol.Methods.Add(get);
+            module.Protocols.Add(protocol);
+            return protocol;
+        }
+        Parent("Left", "left");
+        Parent("Right", "right", rightReturnsString);
+        var child = CreateProtocolWithMethod("Both", "own");
+        child.ModuleDecl = module;
+        child.InheritedProtocols.Add(new NamedTypeSpec("TestModule.Left"));
+        child.InheritedProtocols.Add(new NamedTypeSpec("TestModule.Right"));
+        module.Protocols.Add(child);
+
+        var output = EmitProxyClass(child);
+
+        var implicitView = ExtractMethodBody(output, "public void Get(nint value)");
+        Assert.Contains("__SwiftInheritedView0()", implicitView);
+        var explicitImpl = ExtractMethodBody(output, rightReturnsString ? "string IRight.Get(nint value)" : "void IRight.Get(nint value)");
+        Assert.Contains("__SwiftInheritedView1()", explicitImpl);
+        Assert.DoesNotContain("NotSupportedException", explicitImpl);
+        Assert.Contains("new RightProxy(", ExtractMethodBody(output, "private IRight __SwiftInheritedView1()"));
+    }
+
+    [Fact]
+    public void EmitProxyClass_InheritedMembersOfAClassBoundChild_WriteNothingBack()
+    {
+        // A class-bound ancestor has no mutating requirement: the ancestor's proxy mutates the instance itself.
+        var (_, child) = CreateInheritingPair(classBound: true);
+
+        var output = EmitProxyClass(child);
+
+        Assert.Contains("SwiftProtocolRegistry.Retarget<IForwardBase>(this, _swiftContainer)", output);
+        Assert.DoesNotContain("WriteBack", output);
+        Assert.DoesNotContain("dispatch via parent protocol proxy", output);
+    }
+
+    [Fact]
+    public void EmitProxyClass_InheritedMembersOfAnAncestorWithoutAProxy_KeepTheStubs()
+    {
+        // A suppressed ancestor proxy is a class the module never writes: nothing to forward through.
+        var (_, child) = CreateInheritingPair(classBound: false);
+        var ctx = new ModuleEmissionContext();
+        ctx.RecordSuppressedProxy("ForwardBaseProxy");
+
+        var output = EmitProxyClassWithContext(child, ctx);
+
+        Assert.DoesNotContain("__SwiftInheritedView", output);
+        Assert.DoesNotContain("ForwardBaseProxy(", output);
+        Assert.Contains("dispatch via parent protocol proxy", output);
+        Assert.Contains("public void Bump()", output);
+    }
+
     [Fact]
     public void EmitProxyClass_TupleParamWithDateElements_ReceiverConvertsPerElement()
     {

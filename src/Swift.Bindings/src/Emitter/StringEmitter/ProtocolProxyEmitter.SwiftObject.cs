@@ -116,6 +116,32 @@ public partial class ProtocolProxyEmitter
                     // from Dispose/finalize.
                 }
             """;
+        // A borrowed opaque container is a bitwise copy of bytes another owner holds, with no
+        // retain of its own. A setter or mutating requirement stores the new value back over the
+        // container, which destroys the old one: on a borrowed container that releases what the
+        // owner still holds (the box of a boxed value, a reference in an inline one). So before
+        // the first mutation a borrowed proxy takes its own copy and owns it from then on, as a
+        // mutated Swift parameter does. The class-bound layout has no mutating requirement and
+        // never stores back.
+        var ownForMutation = useClassBoundContainerLayout
+            ? ""
+            : """
+
+            private void __SwiftOwnForMutation()
+            {
+                if (_ownsContainer || _csharpImpl != null || !_swiftContainer.ObjectMetadata.IsValid)
+                    return;
+                ExistentialContainer1 owned = default;
+                fixed (ExistentialContainer1* containerPtr = &_swiftContainer)
+                {
+                    Swift.Runtime.InteropServices.SwiftMarshal.CopyWireBufferRetains((IntPtr)(&owned), (IntPtr)containerPtr,
+                        Swift.Runtime.TypeMetadata.GetExistentialTypeMetadata(_swiftContainer.Count));
+                }
+                _swiftContainer = owned;
+                _ownsContainer = true;
+                GC.ReRegisterForFinalize(this);
+            }
+            """;
         var disposeAndFinalizer = $$"""
             public void Dispose()
             {
@@ -162,7 +188,7 @@ public partial class ProtocolProxyEmitter
             private void ReleaseAdoptedSwiftContainer()
             {
             {{releaseAdoptedBody}}
-            }
+            }{{ownForMutation}}
             """;
         var newFromPayloadBody = useClassBoundContainerLayout
             ? $"// Class-bound (AnyObject-rooted or EveryObjCProtocol): Swift passes a 2-word\n                // existential ([classRef][witnessTable]). Read exactly two wire words;\n                // preserve both so foreign implementations round-trip through their own WT.\n                var wordPtr = (IntPtr*)payload;\n                var container = new ExistentialContainer1\n                {{\n                    Payload0 = wordPtr[0],\n                    Payload1 = wordPtr[1],\n                }};\n                return new {proxyClassName}(container);"

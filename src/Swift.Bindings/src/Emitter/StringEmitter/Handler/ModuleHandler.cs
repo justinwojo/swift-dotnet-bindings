@@ -395,7 +395,7 @@ namespace BindingsGeneration
                         // list under it would answer a later ambiguity question about the wrong
                         // signature — fail-open if the count comes out higher, fail-closed (a valid
                         // overload declined) if lower.
-                        int reservedRequiredCount = OverloadAmbiguityGuard.RequiredCountFor(methodDecl, env.TypeDatabase, projectedKey);
+                        int reservedRequiredCount = OverloadAmbiguityGuard.RequiredCountFor(methodDecl, env.TypeDatabase, projectedKey, context.GetEmissionContext());
                         var claimedKey = disambiguatedNameInput == null
                             ? projectedKey
                             : GetProjectedCSharpMethodKey(methodDecl, env.TypeDatabase, _logger, siblingPropertyNames: null, nameOverride: disambiguatedNameInput);

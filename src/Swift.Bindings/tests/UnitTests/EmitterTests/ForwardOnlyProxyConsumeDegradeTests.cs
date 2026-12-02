@@ -195,6 +195,31 @@ public class ForwardOnlyProxyConsumeDegradeTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(ParameterShape.CountThenDefaultedOptional)]
+    [InlineData(ParameterShape.CountThenDefaultedOptionalArray)]
+    public void ForwardOnlyProxy_AsyncDefaultedExistentialTail_KeepsAnUnmarkedOverloadWithoutIt(ParameterShape shape)
+    {
+        // apply(count: Int, base: (any P)? = nil) async. As in the synchronous case, a caller that
+        // leaves `base` out must reach an unmarked overload. Both members end in an optional
+        // CancellationToken, so the primary's `= null` would tie that call with the trim (CS0121):
+        // the primary requires `base` in C# instead, and the trim takes the short call.
+        var protocolDecl = BuildProtocol("Boxable", withInitRequirement: true);
+        var (cs, ctx) = EmitModule(protocolDecl, "BoxHost", "apply", shape, wrapperLibrary: true, isAsync: true);
+
+        Assert.True(ctx.IsReadOnlyProxy("TestModule.Boxable"));
+        var declarations = ApplyDeclarations(cs).Where(d => !d.Signature.Contains("=>")).ToList();
+        var listing = string.Join("\n", declarations.Select(d => (d.Marked ? "[SB0008] " : "") + d.Signature));
+        Assert.True(declarations.Count == 2, listing);
+        var primary = Assert.Single(declarations, d => d.Signature.Contains("IBoxable"));
+        Assert.True(primary.Marked, listing);
+        Assert.DoesNotContain("= null", primary.Signature);
+        Assert.Contains("CancellationToken cancellationToken = default", primary.Signature);
+        var trimmed = Assert.Single(declarations, d => !d.Signature.Contains("IBoxable"));
+        Assert.False(trimmed.Marked, "the overload without the existential must not carry SB0008: " + trimmed.Signature);
+        Assert.Matches(@"ApplyAsync\(\s*nint count, global::System\.Threading\.CancellationToken cancellationToken = default\)", trimmed.Signature);
+    }
+
     // Every public Apply(...) declaration line, with whether an SB0008 [Obsolete] sits directly above it.
     private static List<(string Signature, bool Marked)> ApplyDeclarations(string cs)
     {
@@ -202,7 +227,7 @@ public class ForwardOnlyProxyConsumeDegradeTests : IDisposable
         var found = new List<(string, bool)>();
         for (int i = 0; i < lines.Length; i++)
         {
-            if (!Regex.IsMatch(lines[i], @"\bpublic\b[^=;]*\bApply\s*\("))
+            if (!Regex.IsMatch(lines[i], @"\bpublic\b[^=;]*\bApply(Async)?\s*\("))
                 continue;
             bool marked = false;
             for (int j = i - 1; j >= 0 && j >= i - 8; j--)
@@ -326,7 +351,7 @@ public class ForwardOnlyProxyConsumeDegradeTests : IDisposable
 
     // A retained class with one instance member consuming `any P` (or `[any P]`). A type member routes
     // its existential through TypeProjectionFactory -> ExistentialProjection, the consume path under test.
-    private static ClassDecl BuildConsumerClass(string typeName, string memberName, string protocolName, ParameterShape shape, ModuleDecl owner)
+    private static ClassDecl BuildConsumerClass(string typeName, string memberName, string protocolName, ParameterShape shape, ModuleDecl owner, bool isAsync = false)
     {
         var consumer = new ClassDecl
         {
@@ -382,7 +407,7 @@ public class ForwardOnlyProxyConsumeDegradeTests : IDisposable
             ParentDecl = consumer,
             ModuleDecl = owner,
             Throws = false,
-            IsAsync = false,
+            IsAsync = isAsync,
             IsSynthesizedAccessor = false
         });
         if (shape >= ParameterShape.CountThenDefaultedOptional)
@@ -510,7 +535,7 @@ public class ForwardOnlyProxyConsumeDegradeTests : IDisposable
     // is NOT pre-seeded: ModuleHandler's own forward-only admission decides it.
     private (string cs, ModuleEmissionContext ctx) EmitModule(
         ProtocolDecl protocolDecl, string consumerType, string memberName, ParameterShape shape, bool wrapperLibrary,
-        ProtocolDecl? extraProtocol = null)
+        ProtocolDecl? extraProtocol = null, bool isAsync = false)
     {
         var moduleDecl = new ModuleDecl
         {
@@ -531,7 +556,7 @@ public class ForwardOnlyProxyConsumeDegradeTests : IDisposable
             moduleDecl.Types.Add(extraProtocol);
             moduleDecl.Protocols.Add(extraProtocol);
         }
-        moduleDecl.Types.Add(BuildConsumerClass(consumerType, memberName, protocolDecl.Name, shape, moduleDecl));
+        moduleDecl.Types.Add(BuildConsumerClass(consumerType, memberName, protocolDecl.Name, shape, moduleDecl, isAsync));
         var typeDatabase = BuildTypeDatabase(protocolDecl.Name, consumerType, extraProtocol?.Name);
         // A wrapper library routes the member through WrapperEmitter (the @_cdecl wrapper path); without
         // one it takes the direct P/Invoke path (PInvokeEmitter). Both carry their own consume gate.

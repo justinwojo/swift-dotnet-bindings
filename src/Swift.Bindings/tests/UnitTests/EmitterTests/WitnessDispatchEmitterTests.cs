@@ -257,6 +257,38 @@ public class WitnessDispatchEmitterTests
         Assert.DoesNotContain("UnsafeMutableRawPointer(mutating:", output);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EmitMethod_MutatingRequirement_StoresTheValueBackIntoTheContainer(bool throws)
+    {
+        // A mutating requirement runs on the accessor's copy of the existential; the copy must be
+        // written back to the caller's container on every exit, or the proxy keeps the old value.
+        var protocolDecl = CreateProtocolWithMethodAndParams("Counter", "bump",
+            returnType: throws ? new NamedTypeSpec("Swift.Int32") : TupleTypeSpec.Empty,
+            paramTypes: new[] { ("amount", new NamedTypeSpec("Swift.Int32") as TypeSpec) });
+        protocolDecl.Methods[0].IsMutating = true;
+        protocolDecl.Methods[0].Throws = throws;
+        var output = EmitDispatch(protocolDecl);
+
+        var load = output.IndexOf("var existential = containerPtr.load(as: (any TestModule.Counter).self)", StringComparison.Ordinal);
+        var storeBack = output.IndexOf("defer { Swift.UnsafeMutableRawPointer(mutating: containerPtr).assumingMemoryBound(to: (any TestModule.Counter).self).pointee = existential }", StringComparison.Ordinal);
+        var call = output.IndexOf("existential.bump(", StringComparison.Ordinal);
+        Assert.True(load >= 0 && storeBack > load && call > storeBack, output);
+    }
+
+    [Fact]
+    public void EmitMethod_NonmutatingRequirement_LeavesTheContainerAlone()
+    {
+        var protocolDecl = CreateProtocolWithMethodAndParams("Counter", "peek",
+            returnType: TupleTypeSpec.Empty,
+            paramTypes: new[] { ("amount", new NamedTypeSpec("Swift.Int32") as TypeSpec) });
+        var output = EmitDispatch(protocolDecl);
+
+        Assert.Contains("existential.peek(", output);
+        Assert.DoesNotContain("UnsafeMutableRawPointer(mutating: containerPtr)", output);
+    }
+
     [Fact]
     public void EmitMethod_WithMultipleParams_GeneratesAllLoadCalls()
     {

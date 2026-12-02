@@ -751,14 +751,6 @@ namespace BindingsGeneration
         public bool IsSettablePropertyAccessor { get; set; }
 
         /// <summary>
-        /// Always false: a returned <c>any Encodable</c> / <c>any Decodable</c> is carried by the
-        /// runtime's coding carriers (<see cref="ExistentialHandler.TryGetRuntimeCodingCarrier"/>) like
-        /// any other existential with a proxy, so no return keeps an <c>object</c> carrier. Kept for
-        /// the return-body emitter that still reads it.
-        /// </summary>
-        public bool ReturnIsCodingObjectCarrier => false;
-
-        /// <summary>
         /// Whether the return of this member ACTUALLY projects to <c>Swift.Runtime.ExistentialUnion</c> —
         /// i.e. the return is a PAT existential with known conformers, in a position eligible per
         /// <see cref="AllowsExistentialReturnUnionProjection"/>, AND the conformer/engine gate inside

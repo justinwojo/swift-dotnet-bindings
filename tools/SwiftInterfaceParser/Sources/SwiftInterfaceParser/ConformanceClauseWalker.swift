@@ -36,23 +36,33 @@ import SwiftParser
 ///    no type the generator can resolve, so a reader treats that condition as unread rather than
 ///    absent. A declaration whose clause keeps no entry records nothing.
 ///
-/// 4. **Scope push gate**: identical to `ClassInheritanceWalker`.
+/// 4. **Type aliases**: an entry naming one of the interface's own type aliases records the alias's
+///    target instead (`typealias Persistable = Swift.Codable` makes `Kit.Persistable` record
+///    `Swift.Codable`; an alias of a composition records each member), through the same alias index
+///    that desugars signatures (`ClosureTypeAliasIndex`). Swift resolves the alias to that target, and
+///    the generator's type databases hold no record of a module-level alias, so the alias name would
+///    otherwise read as a type it cannot resolve.
 ///
-/// 5. **Order**: file order. Every declaration is its own record, so a type with an unconditional
+/// 5. **Scope push gate**: identical to `ClassInheritanceWalker`.
+///
+/// 6. **Order**: file order. Every declaration is its own record, so a type with an unconditional
 ///    and a conditional extension carries both.
 final class ConformanceClauseWalker: SyntaxVisitor {
     let converter: SourceLocationConverter
     /// The interface's own module (`-module-name`), or nil when the interface does not name it.
     let moduleName: String?
+    /// The interface's type aliases, which an entry may name (contract item 4).
+    let aliases: ClosureTypeAliasIndex
 
     private(set) var clauses: [String: [ConformanceClauseJson]] = [:]
 
     private var scopeStack: [String] = []
     private var scopePushed: [Bool] = []
 
-    init(converter: SourceLocationConverter, moduleName: String?) {
+    init(converter: SourceLocationConverter, moduleName: String?, aliases: ClosureTypeAliasIndex) {
         self.converter = converter
         self.moduleName = moduleName
+        self.aliases = aliases
         super.init(viewMode: .sourceAccurate)
     }
 
@@ -60,7 +70,8 @@ final class ConformanceClauseWalker: SyntaxVisitor {
         let tree = Parser.parse(source: source)
         let converter = SourceLocationConverter(fileName: filePath, tree: tree)
         let walker = ConformanceClauseWalker(
-            converter: converter, moduleName: ProtocolFactsWalker.extractModuleName(from: source))
+            converter: converter, moduleName: ProtocolFactsWalker.extractModuleName(from: source),
+            aliases: ClosureTypeAliasIndex.build(tree))
         walker.walk(tree)
         return walker.clauses
     }
@@ -172,18 +183,30 @@ final class ConformanceClauseWalker: SyntaxVisitor {
     }
 
     /// Appends the names one inheritance entry conforms the type to (contract item 3).
-    private func appendEntries(of type: TypeSyntax, keepingUnread: Bool, to names: inout [String]) {
+    private func appendEntries(of type: TypeSyntax, keepingUnread: Bool, to names: inout [String], aliasDepth: Int = 0) {
         if let composition = type.as(CompositionTypeSyntax.self) {
             for element in composition.elements {
-                appendEntries(of: element.type, keepingUnread: keepingUnread, to: &names)
+                appendEntries(of: element.type, keepingUnread: keepingUnread, to: &names, aliasDepth: aliasDepth)
             }
             return
         }
         if let attributed = type.as(AttributedTypeSyntax.self) {
-            appendEntries(of: attributed.baseType, keepingUnread: keepingUnread, to: &names)
+            appendEntries(of: attributed.baseType, keepingUnread: keepingUnread, to: &names, aliasDepth: aliasDepth)
             return
         }
         if type.is(SuppressedTypeSyntax.self) {
+            return
+        }
+        // The bound only guards a self-referential alias, which the index leaves partly expanded.
+        if aliasDepth < 4, let target = aliases.desugared(type, moduleName: moduleName) {
+            // The index rewrites a whole-entry alias in place; a target it had to parenthesize is the
+            // same type.
+            var unwrapped = target
+            while let tuple = unwrapped.as(TupleTypeSyntax.self), tuple.elements.count == 1,
+                  let only = tuple.elements.first, only.firstName == nil {
+                unwrapped = only.type
+            }
+            appendEntries(of: unwrapped, keepingUnread: keepingUnread, to: &names, aliasDepth: aliasDepth + 1)
             return
         }
         let dotted = type.dottedDescription.trimmingCharacters(in: .whitespacesAndNewlines)

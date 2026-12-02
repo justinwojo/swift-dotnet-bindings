@@ -54,4 +54,33 @@ public class ConditionalConformanceTests : TestBase
         using var box = new ConditionalBox<int>(item: 3);
         AssertEqual(3, box.Item, "the type itself still binds");
     }
+
+    /// <summary>
+    /// A conformance spelled through a type alias of <c>Codable</c> holds for every <c>T</c> as one
+    /// spelled directly does; it used to stay undeclared, so the value could not reach an
+    /// <c>any Encodable</c> parameter.
+    /// </summary>
+    public void TestAConformanceThroughATypeAliasIsDeclared()
+    {
+        AssertTrue(typeof(global::Swift.ISwiftEncodable).IsAssignableFrom(typeof(AliasedCodableBox<int>)), "AliasedCodableBox is ISwiftEncodable");
+        AssertTrue(typeof(global::Swift.ISwiftDecodable).IsAssignableFrom(typeof(AliasedCodableBox<int>)), "AliasedCodableBox is ISwiftDecodable");
+        AssertTrue(typeof(global::Swift.ISwiftEncodable).IsAssignableFrom(typeof(AliasedStoredBox<string>)), "AliasedStoredBox is ISwiftEncodable");
+        AssertTrue(typeof(global::Swift.ISwiftDecodable).IsAssignableFrom(typeof(AliasedStoredBox<string>)), "AliasedStoredBox is ISwiftDecodable");
+
+        for (int i = 0; i < 8; i++)
+        {
+            using var box = new AliasedCodableBox<int>(count: i);
+            AssertEqual($"{{\"count\":{i}}}", TestLibFunctions.ConditionalConformanceJSON(box), $"iter {i}: Swift's encode(to:) through the alias");
+        }
+        using var stored = new AliasedStoredBox<string>(count: 9);
+        AssertEqual("{\"count\":9}", TestLibFunctions.ConditionalConformanceJSON(stored), "Swift's encode(to:) through an alias of an alias");
+    }
+
+    public void TestAWhereClauseConformanceThroughATypeAliasStaysUndeclared()
+    {
+        AssertFalse(typeof(global::Swift.ISwiftEncodable).IsAssignableFrom(typeof(AliasedConditionalBox<int>)), "AliasedConditionalBox is not ISwiftEncodable");
+
+        using var box = new AliasedConditionalBox<int>(item: 5);
+        AssertEqual(5, box.Item, "the type itself still binds");
+    }
 }

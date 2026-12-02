@@ -91,6 +91,39 @@ internal static class OverloadDefaultFloor
         return floors.TryGetValue(decl, out var floor) ? floor : 0;
     }
 
+    /// <summary>
+    /// How many leading projected parameters of an async member marked SB0008 must be required in C#
+    /// so that the overload without its consume-degraded defaulted existential keeps the short call:
+    /// one past the last defaulted parameter, in the trailing default run, that carries an existential
+    /// a C#-authored conformer cannot reach Swift through (<see cref="SuppressedProxyTypeSpecWalk"/>).
+    /// Zero for any other member, and without an emission context.
+    ///
+    /// <para><see cref="DefaultParameterOverloadEmitter"/> gives such a member an unmarked trim without
+    /// the existential, so a caller that leaves it out is not warned about a parameter it never
+    /// passes. A synchronous trim already wins that call (C# prefers the candidate that fills no
+    /// default), but an async member and its trim both end in an optional <c>CancellationToken</c>,
+    /// so the call ties (CS0121) unless the primary stops accepting it. As with a sibling's overlap
+    /// above, Swift still applies the default; only the C# <c>= value</c> goes, and the trim carries
+    /// the short call.</para>
+    /// </summary>
+    internal static int DegradedTrimFloor(MethodDecl decl, ITypeDatabase typeDatabase, ModuleEmissionContext? emissionContext)
+    {
+        if (emissionContext == null || !decl.IsAsync || decl.IsAccessor || decl.IsSubscriptAccessor
+            || decl.ParentDecl is ProtocolDecl)
+            return 0;
+        var parameters = decl.CSSignature.Skip(1)
+            .Where(a => !DefaultParameterOverloadEmitter.IsDebugParameter(a) && !a.SwiftTypeSpec.IsEmptyTuple)
+            .ToList();
+        // Side-effect free: no composition collector, as the walk requires.
+        var handler = new ExistentialHandler(typeDatabase) { CurrentModuleName = (decl.ModuleDecl as ModuleDecl)?.Name };
+        for (int i = parameters.Count - 1; i >= 0 && parameters[i].HasDefaultArg; i--)
+        {
+            if (SuppressedProxyTypeSpecWalk.CollectSuppressedProxyNames(parameters[i].SwiftTypeSpec, handler, emissionContext).Count > 0)
+                return i + 1;
+        }
+        return 0;
+    }
+
     private static Dictionary<MethodDecl, int> Compute(object scope, ITypeDatabase typeDatabase)
     {
         var floors = new Dictionary<MethodDecl, int>(ReferenceEqualityComparer.Instance);

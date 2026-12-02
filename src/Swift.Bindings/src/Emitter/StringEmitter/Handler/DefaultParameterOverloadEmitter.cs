@@ -216,9 +216,12 @@ public static class DefaultParameterOverloadEmitter
         // defaulted existential out and never touches it. The inline `= null` does not separate that
         // call from the degraded member; only an overload without the parameter does, and that trim
         // carries no marker of its own (C# prefers it for a call that supplies no such argument).
+        // An async primary's C# default would tie with that trim through the CancellationToken both
+        // end in, so OverloadDefaultFloor.DegradedTrimFloor made the existential required there and the
+        // trim is the only member that takes the call without it.
         bool degradedPrimaryNeedsTrims = primaryEmitted &&
-            emissionContext?.WasConsumeDegradedMember(methodDecl) == true &&
-            TrailingDefaultsCarryExistential(methodDecl, env);
+            (emissionContext?.WasConsumeDegradedMember(methodDecl) == true && TrailingDefaultsCarryExistential(methodDecl, env)
+             || OverloadDefaultFloor.DegradedTrimFloor(methodDecl, env.TypeDatabase, emissionContext) > 0);
         bool trailingDefaultsAreMappable = primaryEmitted && !env.PrimaryOmitsDefaultedParameters &&
             !PrimaryIsFailableFactory(methodDecl) &&
             !degradedPrimaryNeedsTrims &&

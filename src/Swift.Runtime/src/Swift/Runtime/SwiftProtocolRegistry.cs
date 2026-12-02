@@ -135,7 +135,7 @@ public static class SwiftProtocolRegistry
     public static ExistentialContainer1 Retarget<TProtocol>(object convertible, ExistentialContainer1 container)
         where TProtocol : class
     {
-        if (!TryLookup(s_byProxy, convertible.GetType(), out var source))
+        if (!TryLookupProxy(convertible.GetType(), out var source))
             return container;
         var target = typeof(TProtocol);
         if (source.Interface == target || !target.IsAssignableFrom(source.Interface))
@@ -205,6 +205,19 @@ public static class SwiftProtocolRegistry
             return true;
         OwningModuleInitializers.Run(type);
         return map.TryGetValue(type, out entry);
+    }
+
+    // A subclass of a generated proxy holds its base proxy's container, so it is that proxy's
+    // value: without the walk its container would pass unretargeted, with the wrong witness table.
+    private static bool TryLookupProxy(Type proxyType, [NotNullWhen(true)] out ProtocolEntry? entry)
+    {
+        for (Type? type = proxyType; type != null && type != typeof(object); type = type.BaseType)
+        {
+            if (TryLookup(s_byProxy, type, out entry))
+                return true;
+        }
+        entry = null;
+        return false;
     }
 
     private static InvalidOperationException Refusal(Type source, Type target, string reason) =>

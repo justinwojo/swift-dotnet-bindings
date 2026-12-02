@@ -764,7 +764,7 @@ namespace BindingsGeneration
                     // member, and writing this member's parameter list under it would answer a later
                     // ambiguity question about the wrong signature — fail-open if the count comes out
                     // higher, fail-closed (a valid overload declined) if lower.
-                    int reservedRequiredCount = OverloadAmbiguityGuard.RequiredCountFor(methodDecl, typeDatabase, projectedKey);
+                    int reservedRequiredCount = OverloadAmbiguityGuard.RequiredCountFor(methodDecl, typeDatabase, projectedKey, emissionCtx);
                     // A recovered init factory reserved its own name's key, not the constructor's, so the
                     // shape must be recorded under the key it actually holds.
                     var claimedKey = initFactoryName != null

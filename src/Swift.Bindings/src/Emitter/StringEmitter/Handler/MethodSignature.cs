@@ -1230,6 +1230,8 @@ namespace BindingsGeneration
             // A same-named sibling whose own optional tail overlaps this one would tie a call that
             // stops inside both (CS0121); the overlapping defaults stay Swift-side only.
             suffixStart = Math.Max(suffixStart, OverloadDefaultFloor.RequiredFloor(_env.MethodDecl, _env.TypeDatabase));
+            // An async SB0008 member's defaulted existential leaves the short call to its unmarked trim.
+            suffixStart = Math.Max(suffixStart, OverloadDefaultFloor.DegradedTrimFloor(_env.MethodDecl, _env.TypeDatabase, _env.EmissionContext));
 
             // Apply defaults only within the trailing suffix
             for (int i = suffixStart; i < _parameters.Count; i++)

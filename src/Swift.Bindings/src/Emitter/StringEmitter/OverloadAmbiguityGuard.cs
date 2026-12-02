@@ -648,11 +648,15 @@ internal static class OverloadAmbiguityGuard
     /// <summary>
     /// Convenience for the common call: how many parameters a caller MUST supply for
     /// <paramref name="decl"/>'s emitted C# signature, derived from the projected key's arity minus
-    /// the optional tail.
+    /// the optional tail. A primary's reservation passes its <paramref name="emissionContext"/>, so an
+    /// async SB0008 member records the defaults <see cref="OverloadDefaultFloor.DegradedTrimFloor"/>
+    /// made required.
     /// </summary>
-    internal static int RequiredCountFor(MethodDecl decl, ITypeDatabase typeDatabase, string projectedKey)
+    internal static int RequiredCountFor(MethodDecl decl, ITypeDatabase typeDatabase, string projectedKey,
+        ModuleEmissionContext? emissionContext = null)
     {
         var shape = ParseKey(projectedKey, int.MaxValue);
-        return Math.Max(0, shape.ParameterTypes.Count - CountOptionalTail(decl, typeDatabase));
+        int required = Math.Max(0, shape.ParameterTypes.Count - CountOptionalTail(decl, typeDatabase));
+        return Math.Max(required, OverloadDefaultFloor.DegradedTrimFloor(decl, typeDatabase, emissionContext));
     }
 }

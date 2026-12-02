@@ -274,6 +274,10 @@ public partial class ProtocolProxyEmitter
     private const string StaticAbstractStubMessage =
         "Static protocol members cannot be dispatched through a protocol proxy; call this member on a concrete conforming type instead.";
 
+    /// <summary>The ancestor proxy's own SB0003 message for an async requirement (see <c>WitnessDispatchEmitter</c>).</summary>
+    private const string InheritedAsyncForwarderMessage =
+        "This member cannot be called on protocol-typed values: async methods require Swift concurrency runtime. Use a concrete type instead (SB0003).";
+
     private const string InheritedStubMessage =
         "This inherited protocol member must be dispatched through the parent protocol proxy; it always throws on this type.";
 
@@ -422,12 +426,11 @@ public partial class ProtocolProxyEmitter
     }
 
     /// <summary>
-    /// Emits NotSupportedException stub implementations for inherited protocol interface members.
-    /// When C# interface uses inheritance (IDrawable : IDescribable), the proxy must implement
-    /// parent interface members to satisfy the C# compiler (CS0535).
-    /// Uses stubs because the parent protocol's witness dispatch P/Invoke symbols are declared
-    /// in the parent proxy's NativeMethods, not the child proxy's. Full dispatch support would
-    /// require duplicating P/Invoke declarations across proxy classes.
+    /// Emits the inherited protocol interface members a child proxy must implement (CS0535) when
+    /// its C# interface inherits the parent's (IDrawable : IDescribable). Each member forwards to
+    /// the ancestor's proxy over this value (see <see cref="TryEmitInheritedView"/>), whose
+    /// NativeMethods declare the ancestor's witness accessors; an ancestor with no proxy to forward
+    /// through keeps NotSupportedException stubs.
     /// </summary>
     private void EmitInheritedInterfaceImplementations(
         CSharpWriter writer, ProtocolDecl protocolDecl, WitnessDispatchEmitter dispatchEmitter,
@@ -479,7 +482,7 @@ public partial class ProtocolProxyEmitter
             return;
 
         writer.WriteLine();
-        writer.WriteLine("// Inherited protocol interface implementations (stubs — dispatch via parent proxy)");
+        writer.WriteLine("// Inherited protocol interface implementations (forwarded through the declaring protocol's proxy)");
 
         // Tracks already-emitted explicit-interface impls so the covariant-return forwarder
         // doesn't double-write the same `Interface.Method(params)` line. Multiple inheritance
@@ -539,9 +542,15 @@ public partial class ProtocolProxyEmitter
         // construction. Soft (InterfaceOnly) results still emit in the interface, so they
         // still get stubs here.
         var inheritedGateEvaluator = new MemberGateEvaluator(_typeDatabase);
+        var inheritedViewIndex = 0;
 
         foreach (var inheritedProto in allInherited)
         {
+            // The ancestor's own proxy answers its members; null keeps the throwing stubs.
+            var view = TryEmitInheritedView(writer, protocolDecl, inheritedProto, inheritedViewIndex);
+            if (view != null)
+                inheritedViewIndex++;
+
             // Emit inherited property stubs
             foreach (var property in inheritedProto.Properties)
             {
@@ -551,7 +560,10 @@ public partial class ProtocolProxyEmitter
                     continue;
                 if (!emittedMembers.Add($"property:{property.Name}"))
                     continue;
-                EmitInheritedPropertyStub(writer, property);
+                if (view != null)
+                    EmitInheritedPropertyForwarder(writer, property, protocolDecl, view);
+                else
+                    EmitInheritedPropertyStub(writer, property);
                 // Track inherited property names so inherited methods with the same name
                 // get renamed (e.g., RichText property + RichText(range) method collision).
                 emittedCSharpPropertyNames.Add(NameProvider.GetPropertyName(property));
@@ -589,6 +601,17 @@ public partial class ProtocolProxyEmitter
                 var projectedKey = ProtocolMethodDisambiguator.EffectiveProjectedKey(method, inheritedProto, _typeDatabase, inheritedOwnPropertyNames);
                 if (emittedCSharpKeys.TryGetValue(projectedKey, out var existingMethod))
                 {
+                    // A different Swift requirement (another name or labels) that projects to the
+                    // same C# signature: the public member answers the first one, so this ancestor's
+                    // interface slot gets its own explicit forwarder to this requirement's witness,
+                    // declaring this requirement's own return type.
+                    if (view != null
+                        && EveryProtocolEmitter.GetMethodKey(existingMethod) != EveryProtocolEmitter.GetMethodKey(method))
+                    {
+                        if (emittedExplicitImplSignatures.Add($"{view.InterfaceType}.{projectedKey}"))
+                            EmitInheritedMethodStub(writer, method, inheritedProto, inheritedOwnPropertyNames, protocolDecl, view, explicitInterface: true);
+                        continue;
+                    }
                     // Same C# overload key already emitted. If the inherited base method's
                     // projected return type differs from the already-emitted (refined) one,
                     // this is a covariant-return shadowing case (CS0738). Emit an explicit
@@ -598,7 +621,7 @@ public partial class ProtocolProxyEmitter
                     continue;
                 }
                 emittedCSharpKeys[projectedKey] = method;
-                EmitInheritedMethodStub(writer, method, inheritedProto, emittedCSharpPropertyNames);
+                EmitInheritedMethodStub(writer, method, inheritedProto, emittedCSharpPropertyNames, protocolDecl, view);
             }
         }
     }
@@ -622,6 +645,269 @@ public partial class ProtocolProxyEmitter
             return depProtos.FirstOrDefault(p => p.Name == inherited.NameWithoutModule);
         }
         return null;
+    }
+
+    /// <summary>
+    /// How a child proxy reaches one ancestor's members: <see cref="ViewMethod"/> returns the
+    /// ancestor-typed object that answers them (the C# implementation, or the ancestor's proxy over
+    /// this value retargeted to the ancestor's witness table); <see cref="MutableViewMethod"/> and
+    /// <see cref="WriteBackMethod"/>, when set, give a member that can mutate the value a view over
+    /// its own copy and take the result back; <see cref="InterfaceType"/> is the ancestor's C#
+    /// interface.
+    /// </summary>
+    private sealed record InheritedView(string ViewMethod, string? MutableViewMethod, string? WriteBackMethod, string InterfaceType);
+
+    /// <summary>
+    /// Emits the members a child proxy uses to forward an ancestor protocol's members, or returns
+    /// null when the ancestor has no proxy to forward through (its members then keep the throwing
+    /// stubs). A Swift-vended <c>any Child</c> conforms to the ancestor, but its container holds the
+    /// child's witness table, and the ancestor's witness accessors are declared on the ancestor's
+    /// proxy. So the child builds a short-lived, non-owning ancestor proxy over the same value with
+    /// the ancestor's witness table (<c>SwiftProtocolRegistry.Retarget</c>, which refuses rather than
+    /// pass a wrong table), and the member behaves exactly as on a Swift-vended <c>any Ancestor</c>.
+    /// The view borrows this proxy's value. A member of an opaque ancestor that can mutate it (a
+    /// setter or a mutating method) runs on a view that owns a copy instead, since the witness
+    /// stores the new value over the old one and so releases it, and this proxy's value may be
+    /// borrowed. The result is copied back: the payload words of an opaque child, or the instance of
+    /// a class-bound child (whose value the ancestor's opaque layout holds inline, and which a
+    /// witness that assigns <c>self</c> can replace with another instance of its type). A
+    /// class-bound ancestor has no mutating requirement and never stores back.
+    /// </summary>
+    private InheritedView? TryEmitInheritedView(CSharpWriter writer, ProtocolDecl proxiedProto, ProtocolDecl ancestor, int index)
+    {
+        // An Objective-C-rooted proxy holds the object, not a Swift witness table to retarget.
+        if (_useObjCBase || ancestor.AssociatedTypes.Count > 0 || ancestor.SwiftTypeName == null)
+            return null;
+
+        var existentialHandler = new ExistentialHandler(_typeDatabase) { CurrentModuleName = _moduleName };
+        var ancestorList = new ProtocolListTypeSpec(new[] { new NamedTypeSpec(ancestor.SwiftTypeName.ModuleQualifiedName) });
+        if (existentialHandler.IsObjCProtocolExistential(ancestorList)
+            || existentialHandler.IsStdlibCodingExistential(ancestorList)
+            || existentialHandler.IsProxyReferenceUnavailable(ancestorList, _emissionContext)
+            || !existentialHandler.TryGetFilteredProxyClassName(ancestorList, out var proxyClassName))
+            return null;
+        // A same-module ancestor routed through the Objective-C carrier has the class-bound layout
+        // under a different registration; keep the stubs rather than guess its container.
+        var ancestorModule = ancestor.ModuleDecl?.Name ?? ancestor.SwiftTypeName.Module;
+        if (string.Equals(ancestorModule, _moduleName, StringComparison.Ordinal)
+            && !_emissionContext.IsImplicitFallback
+            && _emissionContext.UsesObjCBase(ancestor.SwiftTypeName.ModuleQualifiedName))
+            return null;
+
+        proxyClassName = existentialHandler.QualifyProxyClassName(proxyClassName, ancestorList);
+        var interfaceType = existentialHandler.GetPublicExistentialType(ancestorList);
+        if (interfaceType == "object" || interfaceType == TypeDatabaseExtensions.AnyType.CSharpTypeName.FullyQualifiedName)
+            return null;
+
+        var viewMethod = $"__SwiftInheritedView{index}";
+        var canMutate = !IsProtocolClassBound(ancestor)
+            && (ancestor.Properties.Any(p => !p.IsStatic && p.Accessors.OfType<SetAccessorDecl>().Any())
+                || ancestor.Methods.Any(m => m.IsMutating && m.MethodType != MethodType.Static));
+        var mutableViewMethod = canMutate ? $"__SwiftInheritedMutableView{index}" : null;
+        var writeBackMethod = canMutate ? $"__SwiftInheritedWriteBack{index}" : null;
+
+        writer.WriteLine();
+        writer.WriteLines($$"""
+            // {{ancestor.Name}}'s members, answered by its proxy over this value.
+            private {{interfaceType}} {{viewMethod}}()
+            {
+                if (_disposed) throw new global::System.ObjectDisposedException(GetType().Name);
+                var impl = _csharpImpl;
+                if (impl != null)
+                    return impl;
+                return new {{proxyClassName}}(global::Swift.Runtime.SwiftProtocolRegistry.Retarget<{{interfaceType}}>(this, _swiftContainer));
+            }
+            """);
+        if (mutableViewMethod == null || writeBackMethod == null)
+            return new InheritedView(viewMethod, null, null, interfaceType);
+
+        // A mutation runs on a view that owns its own copy of the value, so whatever the
+        // ancestor's witness stores back releases only the view's copy, never the value this
+        // proxy holds (which may be borrowed). The write-back then takes a copy of the result
+        // and releases the old value only if this proxy owned it.
+        var opaqueChild = UsesOpaqueContainerLayout(proxiedProto);
+        writer.WriteLines($$"""
+            private {{interfaceType}} {{mutableViewMethod}}()
+            {
+                if (_disposed) throw new global::System.ObjectDisposedException(GetType().Name);
+                var impl = _csharpImpl;
+                if (impl != null)
+                    return impl;
+                var borrowed = global::Swift.Runtime.SwiftProtocolRegistry.Retarget<{{interfaceType}}>(this, _swiftContainer);
+                ExistentialContainer1 owned = default;
+                global::Swift.Runtime.InteropServices.SwiftMarshal.CopyWireBufferRetains((IntPtr)(&owned), (IntPtr)(&borrowed),
+                    global::Swift.Runtime.TypeMetadata.GetExistentialTypeMetadata(1));
+                return new {{proxyClassName}}(owned, ownsContainer: true);
+            }
+            private void {{writeBackMethod}}({{interfaceType}} view)
+            {
+                if (_csharpImpl != null || view is not {{proxyClassName}} proxy)
+                    return;
+                try
+                {
+                    // A callback during the call may have disposed this proxy, releasing its value.
+                    if (_disposed)
+                        return;
+                    var updated = ((global::Swift.Runtime.ISwiftExistentialConvertible<global::Swift.Runtime.ExistentialContainer1>)proxy).GetExistentialContainer();
+            """);
+        writer.Indent += 2;
+        if (opaqueChild)
+        {
+            writer.WriteLines("""
+                var metadata = global::Swift.Runtime.TypeMetadata.GetExistentialTypeMetadata(1);
+                ExistentialContainer1 owned = default;
+                global::Swift.Runtime.InteropServices.SwiftMarshal.CopyWireBufferRetains((IntPtr)(&owned), (IntPtr)(&updated), metadata);
+                if (_ownsContainer)
+                {
+                    fixed (ExistentialContainer1* containerPtr = &_swiftContainer)
+                        global::Swift.Runtime.InteropServices.SwiftMarshal.DestroyWireBufferRetains((IntPtr)containerPtr, metadata);
+                }
+                else
+                {
+                    _ownsContainer = true;
+                    GC.ReRegisterForFinalize(this);
+                }
+                _swiftContainer.Payload0 = owned.Payload0;
+                _swiftContainer.Payload1 = owned.Payload1;
+                _swiftContainer.Payload2 = owned.Payload2;
+                """);
+        }
+        else
+        {
+            // A class-bound child: the ancestor's opaque layout holds the instance inline, and a
+            // witness that assigns self can replace it with another instance of its type.
+            writer.WriteLines("""
+                if (updated.Payload0 != _swiftContainer.Payload0)
+                {
+                    global::Swift.Runtime.Arc.UnknownObjectRetain(updated.Payload0);
+                    var previous = _swiftContainer.Payload0;
+                    _swiftContainer.Payload0 = updated.Payload0;
+                    if (_ownsContainer)
+                    {
+                        global::Swift.Runtime.Arc.UnknownObjectRelease(previous);
+                    }
+                    else
+                    {
+                        _ownsContainer = true;
+                        GC.ReRegisterForFinalize(this);
+                    }
+                }
+                """);
+        }
+        writer.Indent -= 2;
+        writer.WriteLines("""
+                }
+                finally
+                {
+                    proxy.Dispose();
+                }
+            }
+            """);
+        return new InheritedView(viewMethod, mutableViewMethod, writeBackMethod, interfaceType);
+    }
+
+    /// <summary>
+    /// Whether this proxy holds its value in the opaque five-word layout, which a mutation stores
+    /// back over, rather than the class-bound or Objective-C <c>[instance][witness table]</c> one.
+    /// </summary>
+    private bool UsesOpaqueContainerLayout(ProtocolDecl protocolDecl) =>
+        !IsProtocolClassBound(protocolDecl) && !_useObjCBase;
+
+    /// <summary>
+    /// The C# return type an inherited method's member declares (a task for an async method).
+    /// </summary>
+    private string ProjectedReturnTypeName(MethodDecl method)
+    {
+        var returnType = method.CSSignature.FirstOrDefault()?.SwiftTypeSpec;
+        var returnTypeName = returnType != null && !returnType.IsEmptyTuple
+            ? GetCSharpTypeName(returnType, isParameter: false)
+            : "void";
+        if (method.IsAsync)
+            returnTypeName = returnTypeName == "void" ? "Task" : $"Task<{returnTypeName}>";
+        return returnTypeName;
+    }
+
+    /// <summary>
+    /// The name of the forwarder's local holding the view: one no parameter of the member takes.
+    /// </summary>
+    private static string InheritedViewLocal(IEnumerable<string> parameterNames)
+    {
+        var taken = new HashSet<string>(parameterNames.Select(n => n.TrimStart('@')), StringComparer.Ordinal);
+        var local = "__view";
+        while (taken.Contains(local))
+            local += "_";
+        return local;
+    }
+
+    /// <summary>
+    /// Emits an inherited property that forwards to the ancestor's proxy (see <see cref="TryEmitInheritedView"/>).
+    /// </summary>
+    private void EmitInheritedPropertyForwarder(CSharpWriter writer, PropertyDecl property, ProtocolDecl proxiedProto, InheritedView view)
+    {
+        var csharpTypeName = GetInterfaceCompatiblePropertyTypeName(property);
+        var propertyName = NameProvider.GetPropertyName(property);
+        var hasGetter = property.Accessors.OfType<GetAccessorDecl>().Any();
+        var hasSetter = property.Accessors.OfType<SetAccessorDecl>().Any();
+        var mutates = view.MutableViewMethod != null && view.WriteBackMethod != null;
+        var setterView = mutates ? view.MutableViewMethod : view.ViewMethod;
+        var writeBack = mutates ? $"this.{view.WriteBackMethod}(__view); " : "";
+
+        AvailabilityAttributeEmitter.EmitAvailabilityAttributes(writer, property, proxiedProto, emitObsolete: true);
+        writer.WriteLine($"public {csharpTypeName} {propertyName}");
+        writer.WriteLine("{");
+        writer.Indent++;
+        if (hasGetter)
+            writer.WriteLine($"get {{ var __view = this.{view.ViewMethod}(); try {{ return __view.{propertyName}; }} finally {{ global::System.GC.KeepAlive(this); }} }}");
+        if (hasSetter)
+            writer.WriteLine($"set {{ var __view = this.{setterView}(); try {{ __view.{propertyName} = value; }} finally {{ {writeBack}global::System.GC.KeepAlive(this); }} }}");
+        writer.Indent--;
+        writer.WriteLine("}");
+    }
+
+    /// <summary>
+    /// Emits an inherited method that forwards to the ancestor's proxy (see <see cref="TryEmitInheritedView"/>).
+    /// An async method returns the ancestor's task: the ancestor's proxy cannot call an async
+    /// requirement on a Swift value (it throws SB0003, as on a value typed as the ancestor), so the
+    /// forwarder carries the same marker and reaches only a C# implementation, which needs neither
+    /// this value kept alive nor a mutation copied back. (The proxy class is <c>unsafe</c>, where an
+    /// <c>await</c> does not compile.) With <paramref name="explicitInterface"/> set the forwarder
+    /// implements that interface's member explicitly (see <see cref="EmitInheritedInterfaceImplementations"/>).
+    /// </summary>
+    private void EmitInheritedMethodForwarder(CSharpWriter writer, MethodDecl method, ProtocolDecl proxiedProto,
+        InheritedView view, string returnTypeName, string methodName, List<string> parameters, List<string> arguments,
+        List<string> parameterNames, bool hasReturn, string? explicitInterface = null)
+    {
+        var local = InheritedViewLocal(parameterNames);
+        var call = $"{local}.{methodName}({string.Join(", ", arguments)})";
+        var mutates = method.IsMutating && view.MutableViewMethod != null && view.WriteBackMethod != null;
+        var writeBack = mutates ? $"this.{view.WriteBackMethod}({local}); " : "";
+        var finallyBlock = $"finally {{ {writeBack}global::System.GC.KeepAlive(this); }}";
+        var declaration = explicitInterface != null
+            ? $"{returnTypeName} {explicitInterface}.{methodName}({string.Join(", ", parameters)})"
+            : $"public {returnTypeName} {methodName}({string.Join(", ", parameters)})";
+
+        if (method.IsAsync)
+        {
+            if (explicitInterface == null)
+            {
+                foreach (var line in ForwardStubObsoleteLines(InheritedAsyncForwarderMessage))
+                    writer.WriteLine(line);
+                AvailabilityAttributeEmitter.EmitAvailabilityAttributes(writer, method, proxiedProto, emitObsolete: false);
+            }
+            writer.WriteLine($"{declaration} {{ var {local} = this.{view.ViewMethod}(); return {call}; }}");
+            return;
+        }
+        if (explicitInterface == null)
+            AvailabilityAttributeEmitter.EmitAvailabilityAttributes(writer, method, proxiedProto, emitObsolete: true);
+        var body = hasReturn ? $"return {call};" : $"{call};";
+        writer.WriteLine(declaration);
+        writer.WriteLine("{");
+        writer.Indent++;
+        writer.WriteLine($"var {local} = this.{(mutates ? view.MutableViewMethod : view.ViewMethod)}();");
+        writer.WriteLine($"try {{ {body} }}");
+        writer.WriteLine(finallyBlock);
+        writer.Indent--;
+        writer.WriteLine("}");
     }
 
     /// <summary>
@@ -650,16 +936,16 @@ public partial class ProtocolProxyEmitter
     /// Emits a NotSupportedException stub for an inherited protocol method.
     /// </summary>
     private void EmitInheritedMethodStub(CSharpWriter writer, MethodDecl method,
-        ProtocolDecl declaringProto, IReadOnlySet<string>? propertyNames = null)
+        ProtocolDecl declaringProto, IReadOnlySet<string>? propertyNames = null,
+        ProtocolDecl? proxiedProto = null, InheritedView? view = null, bool explicitInterface = false)
     {
         var returnType = method.CSSignature.FirstOrDefault()?.SwiftTypeSpec;
         var hasReturn = returnType != null && !returnType.IsEmptyTuple;
-        var returnTypeName = hasReturn ? GetCSharpTypeName(returnType!, isParameter: false) : "void";
-
-        if (method.IsAsync)
-            returnTypeName = returnTypeName == "void" ? "Task" : $"Task<{returnTypeName}>";
+        var returnTypeName = ProjectedReturnTypeName(method);
 
         var parameters = new List<string>();
+        var arguments = new List<string>();
+        var parameterNames = new List<string>();
         foreach (var param in method.CSSignature.Skip(1))
         {
             if (DefaultParameterOverloadEmitter.IsDebugParameter(param))
@@ -672,9 +958,19 @@ public partial class ProtocolProxyEmitter
             var paramTypeName = GetCSharpTypeName(param.SwiftTypeSpec, isParameter: true);
             var paramName = NameProvider.GetCSharpParameterName(param);
             parameters.Add($"{inoutModifier}{paramTypeName} {paramName}");
+            arguments.Add($"{inoutModifier}{paramName}");
+            parameterNames.Add(paramName);
         }
         if (method.IsAsync)
-            parameters.Add($"global::System.Threading.CancellationToken {NameProvider.ResolveCancellationTokenName(method)} = default");
+        {
+            var tokenName = NameProvider.ResolveCancellationTokenName(method);
+            // An explicit implementation takes no default (CS1066); the interface's applies.
+            parameters.Add(explicitInterface
+                ? $"global::System.Threading.CancellationToken {tokenName}"
+                : $"global::System.Threading.CancellationToken {tokenName} = default");
+            arguments.Add(tokenName);
+            parameterNames.Add(tokenName);
+        }
 
         var isSelfReturning = MethodEnvironment.IsSelfReturningMethod(method);
         var methodName = NameProvider.GetPublicMethodName(ProtocolMethodDisambiguator.EffectiveNameInput(method, declaringProto, _typeDatabase), method.IsAsync, hasReturn,
@@ -682,6 +978,14 @@ public partial class ProtocolProxyEmitter
             isSelfReturning: isSelfReturning,
             parameterCount: method.CSSignature.Skip(1).Count(a => !DefaultParameterOverloadEmitter.IsDebugParameter(a) && !a.SwiftTypeSpec.IsEmptyTuple),
             isMutating: method.IsMutating);
+
+        if (view != null)
+        {
+            EmitInheritedMethodForwarder(writer, method, proxiedProto ?? declaringProto, view,
+                returnTypeName, methodName, parameters, arguments, parameterNames, hasReturn,
+                explicitInterface ? view.InterfaceType : null);
+            return;
+        }
 
         EmitAlwaysThrowingStubDiagnostics(writer, InheritedStubMessage);
         writer.WriteLine($"public {returnTypeName} {methodName}({string.Join(", ", parameters)}) => throw new NotSupportedException(\"Inherited protocol member — dispatch via parent protocol proxy.\");");
@@ -1351,6 +1655,7 @@ public partial class ProtocolProxyEmitter
             // Same source of truth as the Swift setter forwarder and the setter P/Invoke.
             bool setterAccessorGated = AvailabilityAttributeEmitter.EmitSetterAccessorAvailability(
                 writer, property.AvailabilityAnnotations, setterAvailability);
+            var ownForMutation = UsesOpaqueContainerLayout(protocolDecl) ? "this.__SwiftOwnForMutation();\n" + accessorBodyIndent : "";
 
             if (isSetterDispatchable && isStringProperty)
             {
@@ -1364,7 +1669,7 @@ public partial class ProtocolProxyEmitter
                             _csharpImpl.{{propertyName}} = value;
                             return;
                         }
-                        fixed (ExistentialContainer1* containerPtr = &_swiftContainer)
+                        {{ownForMutation}}fixed (ExistentialContainer1* containerPtr = &_swiftContainer)
                         {
                             var str = value?.ToString() ?? string.Empty;
                             var utf8Bytes = global::System.Text.Encoding.UTF8.GetBytes(str);
@@ -1391,7 +1696,7 @@ public partial class ProtocolProxyEmitter
                             _csharpImpl.{{propertyName}} = value;
                             return;
                         }
-                        fixed (ExistentialContainer1* containerPtr = &_swiftContainer)
+                        {{ownForMutation}}fixed (ExistentialContainer1* containerPtr = &_swiftContainer)
                         {
                             var valueCopy = ({{marshalType}})value;
                             NativeMethods.{{setterSymbol}}((IntPtr)containerPtr, (IntPtr)(&valueCopy));
@@ -1755,6 +2060,11 @@ public partial class ProtocolProxyEmitter
             method.AvailabilityAnnotations, protocolDecl, $"{protocolDecl.Name}.{methodName}");
         if (methodGuard != null)
             writer.WriteLine(methodGuard);
+
+        // A mutating requirement stores the new value back over the container; a borrowed
+        // container must be this proxy's own copy first (see __SwiftOwnForMutation).
+        if (method.IsMutating && dispatchKind != MethodDispatchKind.NotDispatchable && UsesOpaqueContainerLayout(protocolDecl))
+            writer.WriteLine("this.__SwiftOwnForMutation();");
 
         if (dispatchKind == MethodDispatchKind.ExistentialReturn)
         {

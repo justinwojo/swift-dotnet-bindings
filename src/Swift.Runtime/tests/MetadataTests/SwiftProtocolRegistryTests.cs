@@ -85,6 +85,30 @@ public class SwiftProtocolRegistryTests
         Assert.Equal(IntWitnessTable(HashableMp).Handle, ExistentialContainerFactory.GetOrCreate(asSelf)[0]);
     }
 
+    public interface IEqF { }
+    public interface IHashF : IEqF { }
+
+    private class HashFProxy : IHashF, ISwiftExistentialConvertible<ExistentialContainer1>
+    {
+        public required ExistentialContainer1 Container { get; init; }
+        public ExistentialContainer1 GetExistentialContainer() => Container;
+    }
+
+    private sealed class HashFProxySubclass : HashFProxy { }
+
+    [Fact]
+    public void SubclassOfARefinedProxy_IsRetargetedAsItsBaseProxy()
+    {
+        SwiftProtocolRegistry.Register(typeof(IEqF), typeof(Proxy<IEqF>), false, SwiftCore, EquatableMp);
+        SwiftProtocolRegistry.Register(typeof(IHashF), typeof(HashFProxy), false, SwiftCore, HashableMp);
+        var subclass = new HashFProxySubclass { Container = IntAsHashable() };
+
+        var container = SwiftProtocolRegistry.Retarget<IEqF>(subclass, subclass.Container);
+
+        Assert.Equal(IntWitnessTable(EquatableMp).Handle, container[0]);
+        Assert.Equal((nint)42, container.Payload0);
+    }
+
     [Fact]
     public void RefinedProxyPassedAsBase_WrapFallbackOverloadIsRetargetedToo()
     {

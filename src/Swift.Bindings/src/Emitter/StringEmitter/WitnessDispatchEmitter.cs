@@ -1746,8 +1746,7 @@ public class WitnessDispatchEmitter
         writer.WriteLine($"public func {accessorSymbol}({swiftParamsString}){swiftReturnDecl} {{");
         writer.Indent++;
 
-        // Load existential — use var for methods that may be mutating in the future
-        writer.WriteLine($"var existential = containerPtr.load(as: (any {moduleQualifiedName}).self)");
+        EmitMethodExistentialBinding(writer, method, protocolDecl, moduleQualifiedName);
 
         // Unmarshal parameters
         var callArgs = new List<string>();
@@ -1882,7 +1881,7 @@ public class WitnessDispatchEmitter
         writer.WriteLine($"{mainActorAttr}@_cdecl(\"{accessorSymbol}\")");
         writer.WriteLine($"public func {accessorSymbol}({string.Join(", ", swiftParams)}){swiftReturnDecl} {{");
         writer.Indent++;
-        writer.WriteLine($"var existential = containerPtr.load(as: (any {moduleQualifiedName}).self)");
+        EmitMethodExistentialBinding(writer, method, protocolDecl, moduleQualifiedName);
 
         for (int i = 0; i < parameters.Count; i++)
         {
@@ -1968,7 +1967,7 @@ public class WitnessDispatchEmitter
         writer.WriteLine($"public func {accessorSymbol}({swiftParamsString}){swiftReturnDecl} {{");
         writer.Indent++;
 
-        writer.WriteLine($"var existential = containerPtr.load(as: (any {moduleQualifiedName}).self)");
+        EmitMethodExistentialBinding(writer, method, protocolDecl, moduleQualifiedName);
 
         // Unmarshal parameters
         var callArgs = new List<string>();
@@ -2178,7 +2177,7 @@ public class WitnessDispatchEmitter
         writer.Indent++;
 
         // Load existential from container
-        writer.WriteLine($"var existential = containerPtr.load(as: (any {moduleQualifiedName}).self)");
+        EmitMethodExistentialBinding(writer, method, protocolDecl, moduleQualifiedName);
 
         // Unmarshal parameters
         var callArgs = new List<string>();
@@ -2324,7 +2323,7 @@ public class WitnessDispatchEmitter
         writer.WriteLine($"public func {accessorSymbol}({swiftParamsString}){swiftReturnDecl} {{");
         writer.Indent++;
 
-        writer.WriteLine($"var existential = containerPtr.load(as: (any {moduleQualifiedName}).self)");
+        EmitMethodExistentialBinding(writer, method, protocolDecl, moduleQualifiedName);
 
         // Unmarshal parameters
         var callArgs = new List<string>();
@@ -2405,7 +2404,7 @@ public class WitnessDispatchEmitter
         writer.WriteLine($"public func {accessorSymbol}({swiftParamsString}) {{");
         writer.Indent++;
 
-        writer.WriteLine($"var existential = containerPtr.load(as: (any {moduleQualifiedName}).self)");
+        EmitMethodExistentialBinding(writer, method, protocolDecl, moduleQualifiedName);
 
         // Unmarshal parameters
         var callArgs = new List<string>();
@@ -2765,6 +2764,21 @@ public class WitnessDispatchEmitter
     /// coerced to this requirement's result type. A coercion, unlike a function-reference cast,
     /// composes with `try`, `inout` arguments, and non-class existentials.
     /// </summary>
+    /// <summary>
+    /// Binds <c>existential</c> to a copy of the container's value for a method accessor. A
+    /// <c>mutating</c> requirement changes that copy, so the accessor stores it back into the
+    /// caller's container on every exit (return or throw), as the property setter accessors do;
+    /// without it the mutation is lost and the proxy keeps the old value. The C# proxy passes the
+    /// address of its own container, so the stored value is what its next call reads.
+    /// </summary>
+    private void EmitMethodExistentialBinding(SwiftWriter writer, MethodDecl method, ProtocolDecl protocolDecl, string moduleQualifiedName)
+    {
+        writer.WriteLine($"var existential = containerPtr.load(as: (any {moduleQualifiedName}).self)");
+        if (!method.IsMutating || IsProtocolClassBoundTransitive(protocolDecl))
+            return;
+        writer.WriteLine($"defer {{ Swift.UnsafeMutableRawPointer(mutating: containerPtr).assumingMemoryBound(to: (any {moduleQualifiedName}).self).pointee = existential }}");
+    }
+
     private static string ExistentialMethodCall(MethodDecl method, ProtocolDecl protocolDecl, string callArgs)
     {
         var call = $"existential.{NameProvider.ParserNameToSwift(method)}({callArgs})";

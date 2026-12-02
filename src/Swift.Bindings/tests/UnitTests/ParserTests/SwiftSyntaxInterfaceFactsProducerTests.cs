@@ -1436,6 +1436,50 @@ public class SwiftSyntaxInterfaceFactsProducerTests(SwiftSyntaxInterfaceFactsPro
     }
 
     /// <summary>
+    /// A clause entry that names one of the module's type aliases conforms the type to what the alias
+    /// names: Swift prints <c>struct Box&lt;T&gt; : Kit.Persistable</c> for an alias of <c>Codable</c>,
+    /// and the conformance check reads only protocol names. An alias of another alias, of a
+    /// composition and a conditional clause through an alias resolve the same way; a name that is
+    /// not an alias stays as written.
+    /// </summary>
+    [SkippableFact]
+    public void ConformanceClauses_ResolveATypeAliasToWhatItNames()
+    {
+        var binaryPath = ResolveBinaryOrSkip(nameof(ConformanceClauses_ResolveATypeAliasToWhatItNames));
+        var path = WriteTempFile(
+            "// swift-interface-format-version: 1.0\n" +
+            "// swift-module-flags: -target arm64-apple-ios15.0 -module-name Kit\n" +
+            "public typealias Persistable = Swift.Codable\n" +
+            "public typealias Stored = Kit.Persistable\n" +
+            "public typealias Writable = Swift.Encodable\n" +
+            "public typealias Keyed = Swift.Hashable & Swift.Sendable\n" +
+            "public protocol Plain {}\n" +
+            "public struct Box<T> : Kit.Persistable {\n" +
+            "}\n" +
+            "public struct Chain<T> : Kit.Stored, Kit.Plain {\n" +
+            "}\n" +
+            "public struct Pair<T> : Kit.Keyed {\n" +
+            "}\n" +
+            "public struct Cond<T> {\n" +
+            "}\n" +
+            "extension Kit.Cond : Kit.Writable where T : Swift.Encodable {}\n");
+        try
+        {
+            var clauses = new SwiftSyntaxInterfaceFactsProducer(binaryPath).Produce(path, NullLogger.Instance)
+                .Facts.ConformanceClauses;
+            Assert.NotNull(clauses);
+
+            Assert.Equal(new[] { "Swift.Codable" }, Assert.Single(clauses!["Box"]).InheritedTypes);
+            Assert.Equal(new[] { "Swift.Codable", "Kit.Plain" }, Assert.Single(clauses["Chain"]).InheritedTypes);
+            Assert.Equal(new[] { "Swift.Hashable", "Swift.Sendable" }, Assert.Single(clauses["Pair"]).InheritedTypes);
+            var cond = Assert.Single(clauses["Cond"]);
+            Assert.Equal(new[] { "Swift.Encodable" }, cond.InheritedTypes);
+            Assert.Equal("where T : Swift.Encodable", cond.Condition);
+        }
+        finally { File.Delete(path); }
+    }
+
+    /// <summary>
     /// An extension of another module's same-named type conforms that type, not the local one:
     /// recording it under the stripped name would hand the local class an interface its native
     /// class never adopted.

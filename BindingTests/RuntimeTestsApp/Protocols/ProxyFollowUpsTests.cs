@@ -27,10 +27,9 @@ public class ProxyFollowUpsTests : TestBase
 {
     public ProxyFollowUpsTests(TestResults results) : base(results) { }
 
-    // A child proxy dispatches the members its own protocol declares; members it inherits are
-    // stubs on every child proxy (dispatch goes through the parent's proxy), so each check below
-    // reads a member of the protocol the value was vended as. Swift's own reads of the parent's
-    // members (Combined, Doubled) show the whole witness table came across.
+    // Each check below reads a member of the protocol the value was vended as. Swift's own reads of
+    // the parent's members (Combined, Doubled) show the whole witness table came across. (A child
+    // proxy's inherited members are covered by InheritedMemberForwardingTests.)
     public void TestRefinementOfAFactoryProtocolReadsSwiftValues()
     {
         var child = TestLibFunctions.MakeInheritedFactoryChild(4, 6);
@@ -73,6 +72,34 @@ public class ProxyFollowUpsTests : TestBase
         AssertEqual(5, top.Measure(5), "top-level Measure without a tracker");
         using var nested = new ForwardOnlyTrackerHost("nested");
         AssertEqual(5, nested.Measure(5), "nested Measure without a tracker");
+    }
+
+    /// <summary>
+    /// The async member's unmarked overload. Both it and the marked member end in an optional
+    /// CancellationToken, so the marked member requires the tracker in C# (Swift still defaults it)
+    /// and a call without one binds the unmarked overload instead of tying with it.
+    /// </summary>
+    public async Task TestDefaultedForwardOnlyParameterHasAnUnmarkedAsyncOverload()
+    {
+        var token = typeof(System.Threading.CancellationToken);
+        AssertUnmarked(typeof(ForwardOnlyTopTrackerHost).GetMethod("RunAsync", new[] { typeof(int), token }), "top-level host RunAsync(int, CancellationToken)");
+        AssertUnmarked(typeof(ForwardOnlyTrackerHost).GetMethod("RunAsync", new[] { typeof(int), token }), "nested host RunAsync(int, CancellationToken)");
+
+        using var top = new ForwardOnlyTopTrackerHost("top");
+        AssertEqual(5, await WithTimeout(top.RunAsync(5), DefaultAsyncTimeout), "top-level RunAsync without a tracker");
+        using var nested = new ForwardOnlyTrackerHost("nested");
+        AssertEqual(6, await WithTimeout(nested.RunAsync(6), DefaultAsyncTimeout), "nested RunAsync without a tracker");
+
+        var topTracker = TestLibFunctions.MakeSwiftForwardOnlyTracker();
+        var nestedTracker = TestLibFunctions.MakeSwiftNestedForwardOnlyTracker();
+        using (topTracker as IDisposable)
+        using (nestedTracker as IDisposable)
+        {
+#pragma warning disable SB0008 // the trackers are Swift-vended
+            AssertEqual(12, await WithTimeout(top.RunAsync(5, topTracker), DefaultAsyncTimeout), "top-level RunAsync with a Swift tracker");
+            AssertEqual(13, await WithTimeout(nested.RunAsync(6, nestedTracker), DefaultAsyncTimeout), "nested RunAsync with a Swift tracker");
+#pragma warning restore SB0008
+        }
     }
 
     public void TestDefaultedForwardOnlyParameterStillTakesASwiftValue()
