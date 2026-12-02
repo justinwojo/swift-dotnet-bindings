@@ -346,7 +346,7 @@ internal sealed class SwiftTransitionGuards
     public static SwiftTransitionGuards Plan(string @namespace, IReadOnlyList<string> sources)
     {
         var parseOptions = new CSharpParseOptions(LanguageVersion.Preview);
-        var trees = sources.Select(s => CSharpSyntaxTree.ParseText(s, parseOptions)).ToList();
+        var trees = RecentSyntaxTrees.ParseEach(sources, parseOptions);
         var roots = trees.Select(t => t.GetRoot()).ToList();
         var enums = EnumsOf(roots);
         var discovered = roots.SelectMany(r => Discover(r, enums)).ToList();
@@ -447,7 +447,7 @@ internal sealed class SwiftTransitionGuards
         if (!sources.Any(SwiftRouteMarkers.MayApply))
             return new Dictionary<string, SwiftRouteMarkerSettlement>(StringComparer.Ordinal);
         var parseOptions = new CSharpParseOptions(LanguageVersion.Preview);
-        var trees = sources.Select(s => CSharpSyntaxTree.ParseText(s, parseOptions)).ToList();
+        var trees = RecentSyntaxTrees.ParseEach(sources, parseOptions);
         var compilation = CSharpCompilation.Create(
             "SwiftTransitionGuards", trees, References.Value,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true));
@@ -587,7 +587,7 @@ internal sealed class SwiftTransitionGuards
     {
         if (!RewritesAny)
             return source;
-        var root = CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(LanguageVersion.Preview)).GetRoot();
+        var root = RecentSyntaxTrees.Parse(source, new CSharpParseOptions(LanguageVersion.Preview)).GetRoot();
         var newline = source.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
         var edits = new List<(int Start, int Length, string Text)>();
         foreach (var unit in root.DescendantNodes().Where(IsFunction))
@@ -926,7 +926,7 @@ internal sealed class SwiftTransitionGuards
                 || s.Contains(ClassName, StringComparison.Ordinal)))
             return [];
         var parseOptions = new CSharpParseOptions(LanguageVersion.Preview);
-        var roots = sources.Select(s => CSharpSyntaxTree.ParseText(s, parseOptions).GetRoot()).ToList();
+        var roots = sources.Select(s => RecentSyntaxTrees.Parse(s, parseOptions).GetRoot()).ToList();
         var enums = EnumsOf(roots);
         var declared = roots.SelectMany(r => Discover(r, enums)).Select(d => d.Hazard).DistinctBy(h => h.Name).ToDictionary(h => h.Name, StringComparer.Ordinal);
         var routedByName = routed.Select(r => (Name: MaskName(r.Member, r.EntryPoint), r.Member, r.EntryPoint))

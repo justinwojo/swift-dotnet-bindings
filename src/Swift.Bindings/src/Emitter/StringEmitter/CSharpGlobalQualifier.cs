@@ -33,6 +33,7 @@ namespace BindingsGeneration;
 internal static class CSharpGlobalQualifier
 {
     private const string GlobalPrefix = "global::";
+    private const string AliasPrefix = "__SwiftBindings";
 
     /// <summary>Roots every binding can reference regardless of the frameworks it touches.</summary>
     private static readonly string[] s_fixedRoots = { "System", "Swift", "Microsoft", "ObjCRuntime" };
@@ -193,11 +194,15 @@ internal static class CSharpGlobalQualifier
 
             if (!aliases.TryGetValue(spelling, out var alias))
             {
-                var stem = "__SwiftBindings" + spelling[(spelling.LastIndexOf('.') + 1)..];
+                var stem = AliasPrefix + spelling[(spelling.LastIndexOf('.') + 1)..];
                 alias = stem;
+                // Every alias starts with the prefix, so only a name that does can collide with one;
+                // the set holds just those rather than every identifier of the file.
                 usedNames ??= trees.SelectMany(t => t.GetRoot().DescendantTokens())
                     .Where(t => t.IsKind(SyntaxKind.IdentifierToken)).Select(t => t.ValueText)
-                    .Concat(declaredTypeNames).ToHashSet(StringComparer.Ordinal);
+                    .Concat(declaredTypeNames)
+                    .Where(n => n.StartsWith(AliasPrefix, StringComparison.Ordinal))
+                    .ToHashSet(StringComparer.Ordinal);
                 for (var suffix = 1; !usedNames.Add(alias); suffix++)
                     alias = stem + suffix;
                 aliases.Add(spelling, alias);
@@ -546,8 +551,8 @@ internal static class CSharpGlobalQualifier
         // Documentation comments stay plain trivia: the qualifier reads no name inside one, and
         // parsing their XML was most of the parse.
         var baseOptions = new CSharpParseOptions(LanguageVersion.Preview, DocumentationMode.None);
-        yield return CSharpSyntaxTree.ParseText(source, baseOptions.WithPreprocessorSymbols(symbols));
+        yield return RecentSyntaxTrees.Parse(source, baseOptions.WithPreprocessorSymbols(symbols));
         if (symbols.Count > 0)
-            yield return CSharpSyntaxTree.ParseText(source, baseOptions);
+            yield return RecentSyntaxTrees.Parse(source, baseOptions);
     }
 }

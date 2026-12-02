@@ -254,6 +254,28 @@ public sealed class SwiftRouteMarkersTests
         Assert.Equal(routed, reread.Revert(file, routed));
     }
 
+    /// <summary>
+    /// Files whose text is the same string (two empty files read from disk) are still separate files
+    /// of the one compilation the settlement builds.
+    /// </summary>
+    [Fact]
+    public void TheWrapperCompile_SettlesAModuleWithTwoFilesOfTheSameText()
+    {
+        var file = "M.Types.Box.cs";
+        var routed = Module($$"""
+                    {{Marker(Sentence + ".")}}
+                    {{Hide}}
+                    public long Get(long a) => Native.Routed(a);
+            """);
+        var sources = new Dictionary<string, string> { [file] = routed, ["M.Types.A.cs"] = string.Empty, ["M.Types.B.cs"] = string.Empty };
+
+        var (settled, markers) = SwiftBridgeFinalizer.SettleMarkers([file, "M.Types.A.cs", "M.Types.B.cs"], sources);
+
+        Assert.Equal("Box.Get(long)", Assert.Single(markers).Member);
+        Assert.Equal(string.Empty, settled["M.Types.A.cs"]);
+        Assert.Equal(string.Empty, settled["M.Types.B.cs"]);
+    }
+
     [Fact]
     public void AJournalWithoutMarkers_ReadsAsSettlingNone()
     {

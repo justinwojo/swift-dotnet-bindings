@@ -628,6 +628,34 @@ public sealed class SwiftBridgeRoutingTests
         }
     }
 
+    /// <summary>Each file's shims are written with that file's own line ending.</summary>
+    [Fact]
+    public void SplitModule_EachShimKeepsTheLineEndingOfItsOwnFile()
+    {
+        var self = SelfPlan();
+        var throwing = ThrowingPlan();
+        var plans = new SwiftCallPlanSet
+        {
+            Module = "M",
+            Coverage = [Set(self, "$s1M1CC1fyS2iF").Coverage[0], Set(throwing, "$s1M1tyS2iKF", member: "M.D::PInvoke_t").Coverage[0]],
+            Plans = [self, throwing],
+        };
+        var main = Source(Import("$s1M1CC1fyS2iF", "private static partial long PInvoke_f(long a, global::System.Runtime.InteropServices.Swift.SwiftSelf self);"))
+            .ReplaceLineEndings("\r\n");
+        var split = TypeSource("D", Import("$s1M1tyS2iKF", "private static partial long PInvoke_t(long a, out global::System.Runtime.InteropServices.Swift.SwiftError error);"))
+            .ReplaceLineEndings("\n");
+
+        var routing = SwiftBridgeRouting.Plan(plans, [new SwiftBridgeSource("M.cs", main), new SwiftBridgeSource("M.Types.D.cs", split)], Library);
+
+        Assert.All(routing.Routes, r => Assert.True(r.IsBridged, r.Refusal));
+        var mainShim = routing.Rewrites.Single(r => r.File == "M.cs").Replacement;
+        var splitShim = routing.Rewrites.Single(r => r.File == "M.Types.D.cs").Replacement;
+        Assert.Contains("\r\n", mainShim);
+        Assert.DoesNotContain("\n", mainShim.Replace("\r\n", "", StringComparison.Ordinal));
+        Assert.Contains("\n", splitShim);
+        Assert.DoesNotContain("\r", splitShim);
+    }
+
     [Fact]
     public void SplitModule_TheSameImportInTwoFiles_IsRefused()
     {

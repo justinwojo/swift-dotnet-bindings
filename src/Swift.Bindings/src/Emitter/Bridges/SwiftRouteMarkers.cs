@@ -175,7 +175,7 @@ internal static class SwiftRouteMarkers
         if (!source.Contains(NotePrefix, StringComparison.Ordinal)
             && !source.Contains(WrapperValidation.DirectCallConvSwiftDiagnosticId, StringComparison.Ordinal))
             return (settled, marked);
-        var root = CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(LanguageVersion.Preview)).GetRoot();
+        var root = RecentSyntaxTrees.Parse(source, new CSharpParseOptions(LanguageVersion.Preview)).GetRoot();
         foreach (var member in root.DescendantNodes().Where(n => n is BaseMethodDeclarationSyntax or BasePropertyDeclarationSyntax))
         {
             var site = SwiftTransitionGuards.Describe(member);

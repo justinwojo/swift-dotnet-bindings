@@ -319,6 +319,10 @@ public sealed class SwiftBridgeRouting
         }
         var plansBySymbol = plans.Plans.ToDictionary(p => p.Symbol, StringComparer.Ordinal);
 
+        // A file's line ending, judged once per file: the whole module is one file, and scanning it
+        // again for every routed import was most of this method's time.
+        var newlines = new Dictionary<SwiftBridgeSource, string>(ReferenceEqualityComparer.Instance);
+
         var routes = new List<SwiftBridgeRoute>();
         var rewrites = new Dictionary<string, SwiftBridgeRewrite>(StringComparer.Ordinal);
         var bridged = new SortedDictionary<string, SwiftCallPlan>(StringComparer.Ordinal);
@@ -342,7 +346,8 @@ public sealed class SwiftBridgeRouting
                 var (file, method) = found;
                 var twinName = TwinName(method.Identifier.ValueText, plan.Symbol);
                 var type = method.Parent as TypeDeclarationSyntax;
-                var newline = file.Source.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+                if (!newlines.TryGetValue(file, out var newline))
+                    newlines[file] = newline = file.Source.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
                 if (type is null)
                     refusal = "its import is not declared in a type";
                 else if (type.Members.OfType<MethodDeclarationSyntax>().Any(m => m.Identifier.ValueText == twinName))
@@ -443,7 +448,7 @@ public sealed class SwiftBridgeRouting
     public const string AssemblyFilePattern = "*.Bridges.*.s";
 
     private static CompilationUnitSyntax Parse(string source) =>
-        (CompilationUnitSyntax)CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(LanguageVersion.Preview)).GetRoot();
+        (CompilationUnitSyntax)RecentSyntaxTrees.Parse(source, new CSharpParseOptions(LanguageVersion.Preview)).GetRoot();
 
     /// <summary>Every Swift-convention import of <paramref name="root"/>, with its IL member and entry point.</summary>
     private static IEnumerable<(MethodDeclarationSyntax Method, string Member, string EntryPoint)> ForwardImports(SyntaxNode root)

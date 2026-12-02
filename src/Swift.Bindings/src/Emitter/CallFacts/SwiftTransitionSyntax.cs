@@ -88,7 +88,7 @@ internal static class SwiftTransitionSyntax
     /// <summary>The sites of <paramref name="source"/>; the types it declares are added to <paramref name="types"/>.</summary>
     public static List<SwiftTransitionSite> Scan(string source, List<string> issues, SwiftManagedTypeIndex? types)
     {
-        var tree = CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(LanguageVersion.Preview));
+        var tree = RecentSyntaxTrees.Parse(source, new CSharpParseOptions(LanguageVersion.Preview));
         var root = tree.GetRoot();
         types?.Add(root);
         var enums = SwiftManagedTypeIndex.DeclarationSpine(root).OfType<EnumDeclarationSyntax>().Select(e => e.Identifier.ValueText).ToHashSet(StringComparer.Ordinal);

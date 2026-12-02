@@ -494,18 +494,7 @@ public static class WrapperValidation
         var moduleTypes = currentModule?.Types;
         if (moduleTypes != null)
         {
-            TypeDecl? FindDecl(IEnumerable<TypeDecl> types, string fqName)
-            {
-                foreach (var t in types)
-                {
-                    if (t is StructDecl or EnumDecl && t.SwiftTypeName.ModuleQualifiedName == fqName)
-                        return t;
-                    var nested = FindDecl(t.Types, fqName);
-                    if (nested != null) return nested;
-                }
-                return null;
-            }
-            var decl = FindDecl(moduleTypes, namedSpec.Name);
+            var decl = ModuleValueTypeIndex.Find(moduleTypes, namedSpec.Name);
             if (decl != null && IsNonCopyableStructParent(decl))
                 return true;
             // A same-module declaration that is NOT itself ~Copyable still falls through to the
