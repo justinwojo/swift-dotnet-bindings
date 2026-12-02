@@ -1,5 +1,5 @@
 {
-  "git_sha": "8d1ef6c05",
+  "git_sha": "8f22d8675",
   "entries": [
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
@@ -238,6 +238,18 @@
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
+      "reason": "method \u0027CompletionOrdinaryShapes.report\u0027 \u2014 closure signature not yet supported (Closure parameter passes \u0027any Swift.Error\u0027 by value in registers, a lowering the direct callback does not model.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027CompletionOrdinaryShapes.reportThrowing\u0027 \u2014 closure signature not yet supported (Closure parameter passes \u0027any Swift.Error\u0027 by value in registers, a lowering the direct callback does not model.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
       "reason": "method \u0027CrossModuleClosureTombstoneHost.collect\u0027 \u2014 closure signature not yet supported (Parameter \u0027factory\u0027 has unsupported closure type that cannot be marshalled.)",
       "count": 1
     },
@@ -305,6 +317,18 @@
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
       "reason": "method \u0027DescribableBox.Wrap\u0027 \u2014 GenericEnumCaseConstructor (generic-enum payload-case constructor has no exported function symbol and no @_cdecl wrapper route; a direct mangled-symbol P/Invoke would throw EntryPointNotFoundException on first use.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027DirectLaneBadgeHost.init\u0027 \u2014 closure signature not yet supported (Closure parameter passes \u0027Swift.Optional\u003Cany SwiftBindingsTestLib.DirectLaneBadge\u003E\u0027 by value in registers, a lowering the direct callback does not model.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027DirectLaneBadgeHost.init\u0027 \u2014 closure signature not yet supported (Closure parameter returns \u0027any SwiftBindingsTestLib.DirectLaneBadge\u0027 from its callback, a result the direct callback cannot hand back to Swift.)",
       "count": 1
     },
     {
@@ -1072,6 +1096,42 @@
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
+      "reason": "method \u0027directDescribeOptionalAny\u0027 \u2014 parameter or return type not yet supported (An inout String or an ABI-mismatched inout type (class/ObjC-bridged, protocol/existential, non-copyable, or non-frozen) combined with a large-Optional parameter or return has no qualified marshalling path. Scalar String support in the ordinary method wrapper does not qualify this composition; the OptionalPointer wrapper cannot forward these inouts and the direct fallback is not established safe.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027directHiddenFirstTuple\u0027 \u2014 parameter or return type not yet supported (tuple return element \u0027Any\u0027 is address-only; its per-element indirect result has no direct-call P/Invoke shape)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027directReplaceAny\u0027 \u2014 protocol-typed parameter/return not yet projected (inout parameter \u0027arg1\u0027 is a protocol existential. Swift passes \u0060inout any P\u0060 as a single pointer to the caller\u0027s existential storage, but the @_cdecl wrapper declines the shape and the direct CallConvSwift fallback declares the existential container by value \u2014 the callee would read the class reference as a storage address and the caller\u0027s variable would never be written back.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027directTaggedRefPair\u0027 \u2014 parameter or return type not yet supported (tuple return element \u0027any SwiftBindingsTestLib.TupleTagged\u0027 is address-only; its per-element indirect result has no direct-call P/Invoke shape)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027directTrackedAnyPair\u0027 \u2014 parameter or return type not yet supported (tuple return element \u0027Any\u0027 is address-only; its per-element indirect result has no direct-call P/Invoke shape)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027directTrackedLabelPair\u0027 \u2014 parameter or return type not yet supported (tuple return element \u0027SwiftBindingsTestLib.TupleTrackedLabel\u0027 is address-only; its per-element indirect result has no direct-call P/Invoke shape)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
       "reason": "method \u0027getType\u0027 \u2014 parameter or return type not yet supported (unsupported placeholder type)",
       "count": 1
     },
@@ -1366,6 +1426,24 @@
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
+      "reason": "property \u0027DirectTupleAccessorHost.taggedRefPair\u0027 \u2014 parameter or return type not yet supported (Type contains tuple with unsupported element (closure or AnyType).)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "property \u0027DirectTupleAccessorHost.trackedAnyPair\u0027 \u2014 type not exported in the module\u0027s public ABI (Type resolution failed for property type \u0027(Any, Swift.Int32)\u0027.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "property \u0027DirectTupleAccessorHost.trackedLabelPair\u0027 \u2014 type not exported in the module\u0027s public ABI (Type resolution failed for property type \u0027(SwiftBindingsTestLib.TupleTrackedLabel, Swift.Int32)\u0027.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
       "reason": "property \u0027GvpOpaque.pair\u0027 \u2014 type could not be resolved to a concrete projection (Property type resolved to AnyType (SwiftBindingsTestLib.GvpPair\u003CSwift.AnyType, Swift.AnyType\u003E).)",
       "count": 1
     },
@@ -1625,12 +1703,6 @@
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
       "reason": "property \u0027RefWeighedBox.slot\u0027 \u2014 ModuleInternal (Internal property suppressed from bindings.)",
-      "count": 1
-    },
-    {
-      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
-      "marker": "Unsupported",
-      "reason": "property \u0027ReturnedClosureVendor.storedPairMaker\u0027 \u2014 closure signature not yet supported (Closure-typed property setter passes \u0027(Swift.Int32, Swift.Int32)\u0027 by value in registers, a lowering the direct callback does not model.)",
       "count": 1
     },
     {
@@ -2093,7 +2165,7 @@
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "UnsupportedSwiftType",
       "reason": "Existential type fallback",
-      "count": 41
+      "count": 42
     },
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
