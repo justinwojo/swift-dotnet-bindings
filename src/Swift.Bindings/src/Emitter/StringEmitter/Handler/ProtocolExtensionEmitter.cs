@@ -1543,6 +1543,14 @@ public static class ProtocolExtensionEmitter
             WhereConstraints = extMethod.WhereConstraints,
         };
 
+    /// <summary>The conformer, then each superclass of this module it inherits from.</summary>
+    private static IEnumerable<TypeDecl> ConformerAndSuperclasses(TypeDecl conformingType)
+    {
+        yield return conformingType;
+        for (var ancestor = (conformingType as ClassDecl)?.ResolvedSuperclass; ancestor != null; ancestor = ancestor.ResolvedSuperclass)
+            yield return ancestor;
+    }
+
     /// <summary>
     /// Binds the setter of the settable extension property <paramref name="extMethod"/>, whose getter
     /// <paramref name="conformingType"/> carries, as a <c>SetX(value)</c> method beside the getter's
@@ -1568,8 +1576,11 @@ public static class ProtocolExtensionEmitter
         // converts to its type (a subclass, an Optional, a bridged number), so the setter would not
         // be the extension's: it is reported rather than bound. A read-only one shadows only the
         // getter, and the extension's setter, the only one an assignment can reach, is bound below.
-        var settableShadow = conformingType.Properties.FirstOrDefault(p => p.GetSwiftName() == extMethod.MethodName
-            && p.IsStatic == extMethod.IsStatic && p.Accessors.Any(a => a is SetAccessorDecl));
+        // A property a superclass declares is the conformer's as much as one it declares itself.
+        var settableShadow = ConformerAndSuperclasses(conformingType)
+            .SelectMany(t => t.Properties)
+            .FirstOrDefault(p => p.GetSwiftName() == extMethod.MethodName
+                && p.IsStatic == extMethod.IsStatic && p.Accessors.Any(a => a is SetAccessorDecl));
         if (settableShadow is not null)
         {
             var shadowedType = ParsePropertyReturn(extMethod, typeDatabase, logger) is { returnTypeSpec: { } declared }

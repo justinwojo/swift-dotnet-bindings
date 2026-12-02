@@ -1635,7 +1635,7 @@ namespace BindingsGeneration
         /// <returns>The flag's name, or null when the constructor needs no guard.</returns>
         private string? EmitUnwrittenPayloadGuardStart(CSharpWriter csWriter)
         {
-            if (_emittingInitFactory || _syncPlan.IndirectResultConstructor?.AllocatesOwningPayload != true)
+            if (_syncPlan.IndirectResultConstructor?.AllocatesOwningPayload != true)
                 return null;
             var flag = new SyntheticNameScope(_wrapperSignature.Parameters.Select(p => p.Name)
                 .Append(ReturnLocalName)).Reserve("__payloadWritten");
@@ -1667,7 +1667,8 @@ namespace BindingsGeneration
             csWriter.Indent++;
             csWriter.WriteLine($"if (!{flag})");
             csWriter.Indent++;
-            csWriter.WriteLine("_payload.MarkConsumed();");
+            // An init factory's instance adopted the buffer as the constructor's own payload does.
+            csWriter.WriteLine(_emittingInitFactory ? $"{_initFactoryResultName}._payload.MarkConsumed();" : "_payload.MarkConsumed();");
             csWriter.Indent--;
             csWriter.Indent--;
             csWriter.WriteLine("}");

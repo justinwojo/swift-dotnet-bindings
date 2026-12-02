@@ -274,8 +274,10 @@ public class NestedTypeEnclosingNameTests
     public void SwiftDeclarationRecord_LeavesOutAForeignTypeThisModuleOnlyConformsToAProtocol()
     {
         // `extension String: P {}` brings the foreign String into the module's types, and its
-        // handler counts it emitted, but the binding declares no C# type at its path. A foreign type
-        // whose extension nests a type is the host of that type and keeps its entry.
+        // handler counts it emitted, but the binding declares no C# type at its path, nor does a
+        // member the extension adds, which is declared in an extensions class and records its Swift
+        // parent along with itself. A foreign type whose extension nests a type is the host of that
+        // type and keeps its entry.
         var fixture = new Fixture("struct");
         var foreignTypes = new ModuleTypeDatabase("Foreign", "/tmp/Foreign.dylib");
         TypeDecl AddForeign(string name)
@@ -310,6 +312,8 @@ public class NestedTypeEnclosingNameTests
         fixture.Database.AddModuleDatabase(foreignTypes);
 
         var context = new ModuleEmissionContext();
+        fixture.AddProperty(conformedOnly, "ping");
+        context.RecordSwiftDeclarationAt("ConformedTestModuleExtensions", "Ping", null, conformedOnly.Properties[0], fixture.Database);
         ReportCollector.Start(fixture.Module);
         try
         {
@@ -325,6 +329,7 @@ public class NestedTypeEnclosingNameTests
         }
 
         Assert.DoesNotContain(context.SwiftTypeDeclarations, t => t.Value == "type Foreign.Conformed");
+        Assert.Contains(context.SwiftMemberDeclarations, m => m.Key == "ConformedTestModuleExtensions.Ping");
         Assert.Contains(context.SwiftTypeDeclarations, t => t.Value == "type Foreign.Host");
         Assert.Contains(context.SwiftTypeDeclarations, t => t.Value == "type Foreign.Host.Hosted");
         Assert.Contains(context.SwiftTypeDeclarations, t => t.Value == "type TestModule.Outer");

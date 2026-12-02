@@ -26,6 +26,14 @@ namespace RuntimeTestsApp.Protocols;
 /// specializations differ only in their result, so each is named by its conformer
 /// (<c>DecodeSwiftBindingsTestLibVendedTimestamp</c>, <c>DecodeSwiftBindingsTestLibVendedFlag</c>)
 /// rather than one of them taking <c>Decode(nint)</c> and the other disappearing.</para>
+///
+/// <para>The general decoder also binds as <c>Decode&lt;T&gt;(nint)</c>, and <c>VendedFlag</c>
+/// satisfies its constraint, so <c>Decode&lt;VendedFlag&gt;</c> compiles. It calls the general
+/// decoder, as a Swift caller generic over <c>T</c> would. C# cannot repeat the choice Swift makes
+/// for a caller that names <c>VendedFlag</c>, which picks the fast path: the binding declares that
+/// one as <c>DecodeSwiftBindingsTestLibVendedFlag</c>. The two return the same flag for an integer
+/// column and differ only where the library's decoders do: on a real column, where the general one
+/// throws and the fast one reads off.</para>
 /// </summary>
 public class SwiftVendedRowValuesTests : TestBase
 {
@@ -137,6 +145,23 @@ public class SwiftVendedRowValuesTests : TestBase
         // one Swift picks for a VendedFlag reads it as off.
         using var fromReal = row.DecodeSwiftBindingsTestLibVendedFlag((nint)3);
         AssertTrue(!fromReal.IsOn, "decode(atIndex: 3) as VendedFlag runs the fast decoder");
+    }
+
+    public void TestGenericDecodeOfTheFlagRunsTheGeneralDecoder()
+    {
+        using var row = new VendedRow();
+        using var enabled = row.Decode<VendedFlag>((nint)4);
+        AssertTrue(enabled.IsOn, "Decode<VendedFlag>(4) reads the integer column as the fast path does");
+
+        try
+        {
+            row.Decode<VendedFlag>((nint)3).Dispose();
+            AssertTrue(false, "Decode<VendedFlag>(3) should throw: the general decoder refuses a real column");
+        }
+        catch (SwiftException<VendedRowError> ex)
+        {
+            AssertEqual(VendedRowError.TypeMismatch, ex.Error, "Decode<VendedFlag>(3) throws typeMismatch");
+        }
     }
 
     public void TestDecodeSpecializationPropagatesSwiftErrors()

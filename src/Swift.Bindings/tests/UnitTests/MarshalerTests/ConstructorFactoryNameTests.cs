@@ -276,6 +276,31 @@ public class ConstructorFactoryNameTests
         Assert.Equal(OverloadNameOutcome.LabelDerived, map[b].Outcome);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ResolveConstructorFactories_FirstClaimantKeepsConstructor_ASuppressedPositionalTwinLeavesTheFamilyNamed(bool notPublic)
+    {
+        // A suppressed positional initializer beside a visible one emits nothing, so the visible one is
+        // the family's only positional member: it keeps the constructor and the labelled sibling still
+        // gets a factory rather than the whole family being left unnamed.
+        var hidden = Init(("", "Swift.Int"));
+        if (notPublic)
+            hidden.IsModuleInternal = true;
+        else
+            hidden.IsSpiProtected = true;
+        var positional = Init(("", "Swift.Int"));
+        var a = Init(("a", "Swift.Int"));
+
+        var map = OverloadNameDisambiguator.ResolveConstructorFactories(
+            new[] { hidden, positional, a }.Select(m => (m, ProjectedKey(m))).ToArray(),
+            new HashSet<string>(StringComparer.Ordinal), firstClaimantKeepsConstructor: true);
+
+        Assert.False(map.ContainsKey(hidden));
+        Assert.False(map.ContainsKey(positional));
+        Assert.Equal("CreateWithA", map[a].FactoryName);
+    }
+
     private static MethodDecl Deprecated(MethodDecl init)
     {
         init.AvailabilityAnnotations = new List<AvailabilityAnnotation>

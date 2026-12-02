@@ -135,6 +135,29 @@ public class SwiftAsyncSlotCompletionTests
     }
 
     [Fact]
+    public async Task CancellationDuringTheRead_LosesToTheValueBeingRead()
+    {
+        // The token fires while the result is being read: the read value, which may hold references
+        // only its owner releases, is delivered rather than dropped by a task already cancelled.
+        using var cts = new CancellationTokenSource();
+        SwiftAsyncSlotCompletion<int>? completion = null;
+        bool canceledDuringRead = true;
+        completion = new SwiftAsyncSlotCompletion<int>(_ =>
+        {
+            cts.Cancel();
+            canceledDuringRead = completion!.TrySetCanceled(cts.Token);
+            return 7;
+        });
+        var (context, _, resource) = StartCall(completion);
+
+        SwiftAsyncSlotCompletion.CompleteFromNative(context, IntPtr.Zero);
+
+        Assert.False(canceledDuringRead);
+        Assert.Equal(7, await completion.Task);
+        Assert.Equal(1, resource.DisposeCount);
+    }
+
+    [Fact]
     public void Constructor_NullReader_Throws()
         => Assert.Throws<ArgumentNullException>(() => new SwiftAsyncSlotCompletion<int>(null!));
 }

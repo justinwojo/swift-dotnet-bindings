@@ -195,7 +195,9 @@ public static partial class ConcreteProtocolSpecializationEmitter
             // An async method emits as `{Name}Async(…, CancellationToken)`: a trailing parameter no
             // specialization in this set takes, so it holds none of their slots.
             if (existing.IsAsync) continue;
-            var existingCsName = NameProvider.ToPascalCase(existing.Name);
+            // A sibling the overload resolver renames by its labels emits, trims included, under that name.
+            var existingCsName = NameProvider.ToPascalCase(
+                OverloadNameDisambiguator.ForMethod(existing, typeDatabase).NameInput ?? existing.Name);
             var existingHolder = SwiftOverloadCallPinning.Describe(existing);
             foreach (var existingSigKey in BuildCSharpSignatureKeysForNonGeneric(existingCsName, existing, typeDatabase))
                 emittedSignatures.Seed(existingSigKey, existingHolder);

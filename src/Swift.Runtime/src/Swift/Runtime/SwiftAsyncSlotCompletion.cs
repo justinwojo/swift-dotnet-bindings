@@ -203,14 +203,24 @@ namespace Swift.Runtime
         /// <summary>The task the call completes.</summary>
         public Task<TResult> Task => _tcs.Task;
 
+        // Which of a cancellation and Swift's result decides the task: Pending until one of them
+        // claims it. A claimed read always delivers its value, so a value read never goes unowned.
+        private const int Pending = 0, Reading = 1, Canceled = 2;
+        private int _state;
+
         /// <inheritdoc/>
-        public override bool TrySetCanceled(CancellationToken token) => _tcs.TrySetCanceled(token);
+        /// <remarks>
+        /// Returns false once Swift's result has started to be read: the task then completes with
+        /// that value, or faults if the read throws.
+        /// </remarks>
+        public override bool TrySetCanceled(CancellationToken token) =>
+            Interlocked.CompareExchange(ref _state, Canceled, Pending) == Pending && _tcs.TrySetCanceled(token);
 
         private protected override void SetFromSlotThenCleanup(IntPtr slot, SwiftAsyncCallHolder holder)
         {
-            // A call cancelled from C# has already completed its task: nobody receives a value read
-            // now, and a read can take references (ReadResult's copy) that nothing would release.
-            if (_tcs.Task.IsCompleted)
+            // A call cancelled from C# has claimed its task for the cancellation: nobody would receive a
+            // value read now, and a read can take references (ReadResult's copy) that nothing would release.
+            if (Interlocked.CompareExchange(ref _state, Reading, Pending) != Pending)
             {
                 holder.Cleanup();
                 return;

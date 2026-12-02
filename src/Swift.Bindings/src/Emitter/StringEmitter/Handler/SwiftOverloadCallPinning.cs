@@ -698,6 +698,11 @@ internal static class SwiftOverloadCallPinning
             return false;
         if (target.IsAsync != sibling.IsAsync)
             return true;
+        // A member the conformer declares itself outranks a protocol extension's member of the
+        // same name however many defaults it needs, so fewer defaults keep the call only between
+        // declarations of the same kind.
+        if (target.IsProtocolExtensionMethod && !sibling.IsProtocolExtensionMethod)
+            return false;
         return allIdentical && siblingDefaults > targetDefaults;
     }
 

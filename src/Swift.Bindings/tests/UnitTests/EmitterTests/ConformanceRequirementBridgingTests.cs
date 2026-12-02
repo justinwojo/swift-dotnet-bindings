@@ -232,6 +232,30 @@ public class ConformanceRequirementBridgingTests
     }
 
     /// <summary>
+    /// A protocol nested in a type is emitted inside that type, so a bridge to its requirement names
+    /// the interface through the enclosing type. The protocol's record names it as the module
+    /// processor does, by the protocol's own name alone.
+    /// </summary>
+    [Fact]
+    public void RequirementOfANestedProtocol_IsBridgedThroughTheEnclosingTypesInterface()
+    {
+        var (module, db) = CreateModule("Outer.Measuring", Array.Empty<string>(), new[] { "Outer", "Gauge" }, protocolInterfaceName: "IMeasuring");
+        var outer = CreateClass("Outer", module);
+        var protocol = CreateProtocol("Outer.Measuring", module, CreateMethod("reading", module, Int, ("scaledBy", Int)));
+        protocol.Name = "Measuring";
+        module.Protocols.Remove(protocol);
+        protocol.ParentDecl = outer;
+        outer.Types.Add(protocol);
+        var gauge = CreateClass("Gauge", module);
+        gauge.Properties.Add(CreateGetOnlyProperty("reading", Int, module, gauge));
+        AddWitness(gauge, CreateMethod("reading", module, Int, ("scaledBy", Int)));
+
+        var bridge = Assert.Single(new ProtocolConformanceValidator(module, db).GetRequirementBridges(gauge, protocol));
+
+        Assert.Equal("global::TestModule.Outer.IMeasuring", bridge.InterfaceTypeName);
+    }
+
+    /// <summary>
     /// A witness the conformer inherits is named in its declaring class's body, against that class's
     /// properties: a property the subclass adds does not rename it.
     /// </summary>
@@ -608,7 +632,8 @@ public class ConformanceRequirementBridgingTests
     internal static (ModuleDecl Module, TypeDatabase Database) CreateModule(string protocolName, params string[] associatedTypeProtocols)
         => CreateModule(protocolName, associatedTypeProtocols, Array.Empty<string>());
 
-    internal static (ModuleDecl Module, TypeDatabase Database) CreateModule(string protocolName, string[] associatedTypeProtocols, string[] classNames)
+    internal static (ModuleDecl Module, TypeDatabase Database) CreateModule(
+        string protocolName, string[] associatedTypeProtocols, string[] classNames, string? protocolInterfaceName = null)
     {
         var module = new ModuleDecl
         {
@@ -628,7 +653,7 @@ public class ConformanceRequirementBridgingTests
         var protocolTypeName = SwiftTypeName.FromModuleQualifiedName($"TestModule.{protocolName}");
         testModule.RegisterType(protocolTypeName, new TypeRecord
         {
-            CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", $"I{protocolName}"),
+            CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", protocolInterfaceName ?? $"I{protocolName}"),
             SwiftTypeName = protocolTypeName,
             MetadataAccessor = $"$s10TestModule{protocolName.Length}{protocolName}Ma",
             Flags = TypeRecordFlags.None,

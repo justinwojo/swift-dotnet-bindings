@@ -2623,6 +2623,18 @@ public sealed class ModuleEmissionContext
         _swiftTypeNames[path] = type.SwiftTypeName.ModuleQualifiedName;
     }
 
+    /// <summary>Withdraws the entry of a type the binding declares no C# type for.</summary>
+    public void ForgetSwiftTypeDeclaration(TypeDecl type, ITypeDatabase? typeDatabase)
+    {
+        var path = BuildParentPath(type, typeDatabase);
+        // Only its own entry: a type of this module the path also names keeps its.
+        if (!_swiftTypeNames.TryGetValue(path, out var recorded)
+            || !string.Equals(recorded, type.SwiftTypeName.ModuleQualifiedName, StringComparison.Ordinal))
+            return;
+        _swiftTypeDeclarations.Remove(path);
+        _swiftTypeNames.Remove(path);
+    }
+
     /// <summary>
     /// Drops the recorded types of other modules that this generation did not emit. Recording a member
     /// records its Swift parents, and a member standing for another module's declaration (a key-path

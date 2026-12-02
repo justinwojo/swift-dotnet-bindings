@@ -176,6 +176,72 @@ public class ConcreteSpecializationEngineTests
     }
 
     /// <summary>
+    /// Two non-generic siblings that project to one C# signature are told apart by their labels, so
+    /// one of them emits as <c>JoinItems(…)</c>: the slot it holds is under that name, and a
+    /// specialization projecting to it is a CS0111 duplicate.
+    /// </summary>
+    [Fact]
+    public void EmitConcreteSpecializations_NonGenericSiblingRenamedByItsLabel_ReservesTheRenamedSlot()
+    {
+        var db = new ResolvingTypeDatabase { AsyncLibraryName = "SwiftBindings" };
+        db.Register(SwiftTypeName.FromModuleQualifiedName("TestLib.Host"), "TestLib", "Host");
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.String"), "Swift", "SwiftString");
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.Array"), "Swift", "SwiftArray");
+        var engine = new ConcreteSpecializationEngine(db);
+        var typeDecl = CreateClassWithSomeCollectionElementMethod("Host", "Swift.String");
+        var generic = typeDecl.Methods[0];
+        MethodDecl Join(string label) => generic with
+        {
+            Name = "join",
+            MangledName = $"$sHostjoin{label}Array",
+            GenericParameters = new List<GenericArgumentDecl>(),
+            CSSignature = new List<ArgumentDecl>
+            {
+                generic.CSSignature[0],
+                generic.CSSignature[1] with
+                {
+                    Name = label,
+                    PrivateName = label,
+                    SwiftTypeSpec = new NamedTypeSpec("Swift.Array", new NamedTypeSpec("Swift.String")),
+                    IsGeneric = false,
+                },
+            },
+        };
+        var other = Join("other");
+        var items = Join("items");
+        typeDecl.Methods.Add(other);
+        typeDecl.Methods.Add(items);
+        Assert.Equal("joinItems", OverloadNameDisambiguator.ForMethod(items, db).NameInput);
+
+        var (cs, _) = EmitSpecializations(typeDecl, db, engine);
+
+        Assert.DoesNotContain("public string JoinItems(Swift.SwiftArray<Swift.SwiftString> items)", cs);
+    }
+
+    /// <summary>
+    /// An async <c>joinItems</c> and an async <c>joinItemsAsync</c> both emit as
+    /// <c>JoinItemsAsync</c>: the async suffix is not added twice. Their specializations over one
+    /// conformer take the same parameters, so only one of them can be declared (CS0111).
+    /// </summary>
+    [Fact]
+    public void EmitConcreteSpecializations_AsyncSiblingsWhoseNamesShareTheAsyncSuffix_DeclareOneSignatureOnce()
+    {
+        var (typeDecl, db, engine) = CreateHostWithJoinItemsOverloads(
+            CreateClassWithSomeCollectionElementMethod("Host", "Swift.String").Methods[0].CSSignature);
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.String"), "Swift", "SwiftString");
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.Array"), "Swift", "SwiftArray");
+        var joinItems = typeDecl.Methods[0];
+        joinItems.IsAsync = true;
+        typeDecl.Methods.Add(joinItems with { Name = "joinItemsAsync", MangledName = "$sHostjoinItemsAsync" });
+
+        var (cs, _) = EmitSpecializations(typeDecl, db, engine);
+
+        var declared = ParameterTypeLists(cs, "JoinItemsAsync");
+        Assert.NotEmpty(declared);
+        Assert.Equal(declared.Count, declared.Distinct(StringComparer.Ordinal).Count());
+    }
+
+    /// <summary>
     /// A sibling whose trailing defaults all map to inline C# defaults emits only its primary, never
     /// the trims, so a specialization projecting to one of those trims is not a duplicate and emits.
     /// </summary>

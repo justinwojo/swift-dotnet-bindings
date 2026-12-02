@@ -474,6 +474,26 @@ public class ProtocolExtensionConformerShapeTests
     }
 
     [Fact]
+    public void ExtensionSetter_BesideASettablePropertyOfAnotherTypeTheConformerInherits_IsReported()
+    {
+        // The superclass's setter is the conformer's too: an assignment on the conformer reaches it
+        // whenever the value converts, exactly as for a property the conformer declares itself.
+        var (moduleDecl, widget, typeDatabase) = CreateSetup("TestModule", "Widget", "Gadget");
+        var baseWidget = CreateClassDecl("BaseWidget", moduleDecl);
+        baseWidget.Properties.Add(TestDecls.Property("readout", new NamedTypeSpec("Swift.String"), hasSetter: true));
+        widget.ResolvedSuperclass = baseWidget;
+        var property = CreateExtProperty("readout", "public var readout: Swift.Int32 { get set }", hasSetter: true);
+
+        var ctx = new ModuleEmissionContext();
+        var skipped = Inject(moduleDecl, CreateExtensionMethodDict("TestModule.Gadget", property), typeDatabase, ctx);
+
+        Assert.DoesNotContain(widget.Methods, m => m.ExtensionPropertySetterOf == "readout");
+        var row = Assert.Single(skipped);
+        Assert.Equal(SkipReason.AmbiguousSwiftOverloadCall, row.Reason);
+        Assert.Contains("Swift.String", row.Details);
+    }
+
+    [Fact]
     public void ExtensionGetter_OfAClosedGenericClassBesideTheConformersPropertyOfAnotherType_ReadsTheExtensionsProperty()
     {
         var (moduleDecl, widget, typeDatabase) = CreateSetup("TestModule", "Widget", "Gadget");

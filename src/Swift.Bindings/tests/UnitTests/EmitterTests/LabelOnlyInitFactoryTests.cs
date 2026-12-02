@@ -80,6 +80,25 @@ public class LabelOnlyInitFactoryTests
         }
     }
 
+    [Fact]
+    public void NonFrozenStruct_FactoryAdoptingItsResultBuffer_KeepsAnUnwrittenPayloadFromBeingDestroyed()
+    {
+        // The factory's instance owns the buffer from before the call, as the constructor's does, so an
+        // exit before Swift writes it (an argument that fails to marshal, a Swift error) must leave the
+        // buffer to be freed without a value-witness Destroy, in both members.
+        var (cs, _) = EmitWithLabelOnlyInits("CacheKey", isFrozen: false, throws: true, parameterType: "Swift.String");
+
+        int factoryStart = cs.IndexOf("public static CacheKey CreateWithB(", StringComparison.Ordinal);
+        int constructorStart = cs.IndexOf("public CacheKey(", StringComparison.Ordinal);
+        Assert.InRange(constructorStart, 0, factoryStart);
+        foreach (var body in new[] { cs[constructorStart..factoryStart], cs[factoryStart..] })
+        {
+            var guarded = System.Text.RegularExpressions.Regex.Match(body,
+                @"bool (\w+) = false;\s*try\s*\{\s*PInvoke_[\s\S]*?finally\s*\{\s*if \(!\1\)\s*([\w.]*)_payload\.MarkConsumed\(\);");
+            Assert.True(guarded.Success, body);
+        }
+    }
+
     [Theory]
     [InlineData(false, "CacheKey")]
     [InlineData(true, "Blob")]

@@ -67,7 +67,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
         {
             RecordDuplicateSpecializationSignature(
                 originalMethod, parentTypeDecl, pairing, surfaceOwner,
-                $"{nameInput ?? NameProvider.ToPascalCase(originalMethod.Name)}Async (async signature {sigKey})",
+                $"{AsyncMemberName(originalMethod, nameInput)} (async signature {sigKey})",
                 DescribeAsyncSignatureHolder(emissionContext, sigKey, originalMethod), logger);
             return false;
         }
@@ -256,7 +256,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
         }
 
         // A conformer no parameter shows names the member, as on the sync lane.
-        var csMethodName = AsyncNameInput(originalMethod, pairing, typeDatabase) ?? NameProvider.ToPascalCase(originalMethod.Name);
+        var csMethodName = AsyncMemberName(originalMethod, AsyncNameInput(originalMethod, pairing, typeDatabase));
         sigKey = BuildAsyncSignatureKey(csMethodName, originalMethod, pairing.ToArray(), substitutedSignature);
 
         return true;
@@ -654,6 +654,17 @@ public static partial class ConcreteProtocolSpecializationEmitter
     {
         var suffix = HiddenConformerNameSuffix(originalMethod, pairing, typeDatabase, primaryKeepsDefaults: true);
         return suffix.Length == 0 ? null : NameProvider.ToPascalCase(originalMethod.Name) + suffix;
+    }
+
+    /// <summary>
+    /// The C# name an async specialization declares, so the signature key holds the member the
+    /// consumer sees: the <c>Async</c> suffix is added once, and an async <c>fetch</c> and an async
+    /// <c>fetchAsync</c> both declare <c>FetchAsync</c>.
+    /// </summary>
+    private static string AsyncMemberName(MethodDecl originalMethod, string? nameInput)
+    {
+        var name = nameInput ?? NameProvider.ToPascalCase(originalMethod.Name);
+        return name.EndsWith("Async", StringComparison.Ordinal) ? name : name + "Async";
     }
 
     /// <summary>

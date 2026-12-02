@@ -348,6 +348,24 @@ public class ProtocolExtensionOrdinaryLaneTests
     }
 
     [Fact]
+    public void CallerLocationDefaultBesideAConformerMemberNeedingMoreDefaults_IsDeclinedNamingTheSibling()
+    {
+        // `probe()` reaches the conformer's own probe(using:extra:): Swift ranks a member the
+        // conformer declares above a protocol extension's, however many defaults it fills.
+        var (moduleDecl, widget, typeDatabase) = CreateClassConformer();
+        AddConformerMethod(widget, "probe", ("using", "Swift.String", "\"x\""), ("extra", "Swift.Int", "0"));
+        var member = CreateExtMethod("probe", "public func probe(line: Swift.UInt = #line) -> Swift.Int32");
+        var ctx = new ModuleEmissionContext();
+
+        var skipped = Inject(moduleDecl, CreateExtensionMethodDict("TestModule.Gadget", member), typeDatabase, ctx);
+
+        var row = Assert.Single(skipped);
+        Assert.Equal(SkipReason.AmbiguousSwiftOverloadCall, row.Reason);
+        Assert.Contains("probe(using:extra:)", row.Details);
+        Assert.Empty(ctx.ProtocolExtSwiftWrapperLines);
+    }
+
+    [Fact]
     public void PortableCallerLocationDefault_IsSpelledOutWhenASiblingWouldTakeTheCallWithout()
     {
         var (moduleDecl, widget, typeDatabase) = CreateClassConformer();

@@ -1679,6 +1679,17 @@ public class ProtocolConformanceValidator
             || !_typeDatabase.TryGetTypeRecord(protocolDecl.SwiftTypeName, out var protocolRecord)
             || protocolRecord.Kind != TypeRecordKind.Protocol)
             return false;
+        // A protocol's record names its interface by the protocol's own name alone, but a protocol
+        // nested in a type is emitted inside that type's C# declaration, so its interface is named
+        // through the enclosing type's record.
+        var interfaceTypeName = protocolRecord.CSharpTypeName.FullyQualifiedName;
+        if (protocolDecl.ParentDecl is TypeDecl protocolParent)
+        {
+            if (protocolParent.SwiftTypeName is null
+                || !_typeDatabase.TryGetTypeRecord(protocolParent.SwiftTypeName, out var protocolParentRecord))
+                return false;
+            interfaceTypeName = $"{protocolParentRecord.CSharpTypeName.FullyQualifiedName}.{protocolRecord.CSharpTypeName.Name}";
+        }
 
         var visibleSignature = requirement.CSSignature.Skip(1)
             .Where(a => !DefaultParameterOverloadEmitter.IsDebugParameter(a) && !a.SwiftTypeSpec.IsEmptyTuple)
@@ -1727,7 +1738,7 @@ public class ProtocolConformanceValidator
         }
 
         bridge = new RequirementBridge(
-            InterfaceTypeName: $"global::{protocolRecord.CSharpTypeName.FullyQualifiedName}",
+            InterfaceTypeName: $"global::{interfaceTypeName}",
             InterfaceMethodName: interfaceMethodName,
             ResultType: resultType,
             IsAsync: requirement.IsAsync,

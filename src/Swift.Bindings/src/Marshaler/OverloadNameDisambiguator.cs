@@ -516,10 +516,17 @@ internal static class OverloadNameDisambiguator
                 continue;
             var parameterPortion = key[paren..];
 
+            // A member the binding suppresses (SPI, module-internal) emits under no name, so on the lane
+            // whose factories are new it neither takes the constructor nor competes for a factory name.
+            // The older lane keeps the names it has always produced.
+            var visible = firstClaimantKeepsConstructor
+                ? family.Where(m => !m.IsSpiProtected && !m.IsModuleInternal).ToList()
+                : family;
+
             // Bare-slot ownership: the single fully positional initializer, if there is exactly one.
             MethodDecl? owner = null;
             int positionalCount = 0;
-            foreach (var m in family)
+            foreach (var m in visible)
             {
                 if (BaseHandler.BuildFactoryLabelSuffix(m).Length != 0)
                     continue;
@@ -533,12 +540,6 @@ internal static class OverloadNameDisambiguator
             // constructor. Leave the whole family alone rather than invent names for it.
             if (positionalCount > 1)
                 continue;
-            // A member the binding suppresses (SPI, module-internal) emits under no name, so on the lane
-            // whose factories are new it neither takes the constructor nor competes for a factory name.
-            // The older lane keeps the names it has always produced.
-            var visible = firstClaimantKeepsConstructor
-                ? family.Where(m => !m.IsSpiProtected && !m.IsModuleInternal).ToList()
-                : family;
             if (firstClaimantKeepsConstructor)
             {
                 // The constructor loop's own order: the survivor first, the members declared before it
