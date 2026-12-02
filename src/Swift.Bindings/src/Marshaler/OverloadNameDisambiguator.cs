@@ -143,11 +143,86 @@ internal static class OverloadNameDisambiguator
             candidates.Add((m, BaseHandler.GetProjectedCSharpMethodKey(m, typeDatabase, null, siblingPropertyNames: null)));
         }
 
+        var inherited = InheritedOccupiedKeys(parent, typeDatabase);
         return Resolve(
             candidates,
             (decl, nameOverride) => BaseHandler.GetProjectedCSharpMethodKey(decl, typeDatabase, null, siblingPropertyNames: null, nameOverride: nameOverride),
-            decl => UnrenamedNaturalName(decl));
+            decl => UnrenamedNaturalName(decl),
+            inheritedOccupant: inherited.Count == 0
+                ? null
+                : (method, key) => !method.IsOverride
+                    && inherited.TryGetValue(OccupancyKey(method, key), out var occupants)
+                    && occupants.Any(o => IsLabelOverloadOf(method, o)),
+            inheritedHolds: inherited.Count == 0
+                ? null
+                : key => inherited.ContainsKey(key) || inherited.ContainsKey("static " + key),
+            overridesInheritedOccupant: inherited.Count == 0
+                ? null
+                : (method, key) => method.IsOverride
+                    && inherited.TryGetValue(OccupancyKey(method, key), out var occupants)
+                    && occupants.Any(o => IsSameSelector(method, o)));
     }
+
+    /// <summary>
+    /// The members a class's projected ancestors emit, by the projected key each occupies (under the
+    /// name it emits with) tagged with static-ness. A subclass member that is not an override, shares
+    /// an inherited member's Swift name and key, and differs from it only by argument labels is, in
+    /// Swift, an overload beside the inherited member: <c>scale(times:)</c> added under an inherited
+    /// <c>scale(by:)</c>. Under the shared C# name it would hide the inherited member, so a call on the
+    /// subclass, and an interface the inherited member witnesses, would reach the overload instead. It
+    /// walks the ladder as a sibling would. A member whose Swift name differs (<c>Foo</c> under
+    /// <c>foo</c>) has no label to be named by and keeps hiding, as before.
+    /// </summary>
+    private static Dictionary<string, List<MethodDecl>> InheritedOccupiedKeys(TypeDecl parent, ITypeDatabase typeDatabase)
+    {
+        var occupied = new Dictionary<string, List<MethodDecl>>(StringComparer.Ordinal);
+        if (parent is not ClassDecl classDecl)
+            return occupied;
+        for (var ancestor = classDecl.ResolvedSuperclass; ancestor != null; ancestor = ancestor.ResolvedSuperclass)
+        {
+            if (TypeSkipConditions.ClassAncestorWillBeSkipped(ancestor))
+                break;
+            var assignments = ForTypeBody(ancestor, typeDatabase);
+            foreach (var m in ancestor.Methods)
+            {
+                if (m.IsConstructor || m.IsAccessor || m.IsSubscriptAccessor)
+                    continue;
+                var assignment = assignments.TryGetValue(m, out var a) ? a : OverloadNameAssignment.Natural;
+                if (assignment.IsRefused)
+                    continue;
+                var key = BaseHandler.GetProjectedCSharpMethodKey(m, typeDatabase, null, siblingPropertyNames: null,
+                    nameOverride: assignment.NameInput);
+                var occupancy = OccupancyKey(m, key);
+                if (!occupied.TryGetValue(occupancy, out var occupants))
+                    occupied[occupancy] = occupants = new List<MethodDecl>();
+                occupants.Add(m);
+            }
+        }
+        return occupied;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="method"/> is a Swift overload of <paramref name="inherited"/> told apart
+    /// by its argument labels: the same Swift name, different labels position by position
+    /// (<c>combine(_:at:)</c> is not <c>combine(at:_:)</c>, though both flatten to <c>combineAt</c>).
+    /// </summary>
+    private static bool IsLabelOverloadOf(MethodDecl method, MethodDecl inherited)
+        => string.Equals(method.Name, inherited.Name, StringComparison.Ordinal)
+           && !SelectorLabels(method).SequenceEqual(SelectorLabels(inherited), StringComparer.Ordinal);
+
+    /// <summary>Whether <paramref name="method"/> and <paramref name="inherited"/> share a Swift name and labels.</summary>
+    private static bool IsSameSelector(MethodDecl method, MethodDecl inherited)
+        => string.Equals(method.Name, inherited.Name, StringComparison.Ordinal)
+           && SelectorLabels(method).SequenceEqual(SelectorLabels(inherited), StringComparer.Ordinal);
+
+    /// <summary>The argument labels of <paramref name="method"/>'s Swift selector, <c>_</c> for none.</summary>
+    private static IEnumerable<string> SelectorLabels(MethodDecl method)
+        => method.CSSignature.Skip(1)
+            .Where(arg => arg.SwiftTypeSpec != null && !arg.SwiftTypeSpec.IsEmptyTuple)
+            .Select(arg => arg.GetSwiftName() is { Length: > 0 } label && !SwiftBuilder.IsAutoGeneratedArgName(label) ? label : "_");
+
+    private static string OccupancyKey(MethodDecl method, string projectedKey)
+        => (method.MethodType == MethodType.Static ? "static " : "") + projectedKey;
 
     /// <summary>
     /// Resolves one scope's collision families. <paramref name="emittingMethods"/> is the caller's
@@ -165,11 +240,21 @@ internal static class OverloadNameDisambiguator
     /// <param name="bareNameOwner">Replaces the content-based bare-name ownership rule for a lane
     /// whose surface already shipped under a different one: given a contested family, returns the
     /// member that keeps the natural name (null for none). Every other member still walks the ladder.</param>
+    /// <param name="inheritedOccupant">Whether an inherited member already holds this member's natural
+    /// key (<see cref="InheritedOccupiedKeys"/>). Such a family is contested even with one member, and
+    /// the inherited member owns the natural name: every member it answers for walks the ladder.</param>
+    /// <param name="inheritedHolds">Whether an inherited member emits under a projected key. A family
+    /// renamed because it would hide an inherited member must not land on another one's name instead.</param>
+    /// <param name="overridesInheritedOccupant">Whether a member overrides the inherited member that
+    /// holds this key. That override keeps the name; an override of another inherited member does not.</param>
     public static Dictionary<MethodDecl, OverloadNameAssignment> Resolve(
         IReadOnlyList<(MethodDecl Method, string ProjectedKey)> emittingMethods,
         Func<MethodDecl, string, string> projectWithNameOverride,
         Func<MethodDecl, string> unrenamedNaturalName,
-        Func<IReadOnlyList<MethodDecl>, MethodDecl?>? bareNameOwner = null)
+        Func<IReadOnlyList<MethodDecl>, MethodDecl?>? bareNameOwner = null,
+        Func<MethodDecl, string, bool>? inheritedOccupant = null,
+        Func<string, bool>? inheritedHolds = null,
+        Func<MethodDecl, string, bool>? overridesInheritedOccupant = null)
     {
         var result = new Dictionary<MethodDecl, OverloadNameAssignment>(ReferenceEqualityComparer.Instance);
 
@@ -198,7 +283,12 @@ internal static class OverloadNameDisambiguator
         foreach (var key in order)
         {
             var family = families[key];
-            if (family.Count < 2)
+            // Members that would hide an inherited member of the same key; the inherited member keeps
+            // the name, so they are discriminated even when nothing in this body contests it.
+            var hidesInherited = inheritedOccupant == null
+                ? null
+                : family.Where(m => inheritedOccupant(m, key)).ToList();
+            if (family.Count < 2 && hidesInherited is not { Count: > 0 })
                 continue;
 
             var contestedName = NameComponentOf(key);
@@ -209,7 +299,17 @@ internal static class OverloadNameDisambiguator
             // (`conflict(_:)` → `ConflictMethod`, because a `conflict` property took `Conflict`) from
             // out-claiming the sibling literally named `conflictMethod`.
             MethodDecl? owner = null;
-            if (bareNameOwner != null)
+            if (hidesInherited is { Count: > 0 })
+            {
+                // The inherited member owns the name. A member of this body that does not hide it keeps
+                // the name beside it: the override of that member first (it is that member, in the same
+                // slot; an override of another inherited member answers for that member's name), else a
+                // member whose Swift name differs only by case (it has no label to be named by).
+                owner = family.FirstOrDefault(m => overridesInheritedOccupant?.Invoke(m, key) == true)
+                    ?? family.FirstOrDefault(m => !m.IsOverride && !hidesInherited.Contains(m))
+                    ?? family.FirstOrDefault(m => !hidesInherited.Contains(m));
+            }
+            else if (bareNameOwner != null)
             {
                 owner = bareNameOwner(family);
             }
@@ -254,8 +354,12 @@ internal static class OverloadNameDisambiguator
                 .Select((m, i) => BuildTypeDerivedNameInput(m, labelInputs[i]))
                 .ToList();
 
-            var chosen = RungFits(discriminands, labelInputs, projectWithNameOverride, reserved) ? labelInputs
-                : RungFits(discriminands, typeInputs, projectWithNameOverride, reserved) ? typeInputs
+            // A family renamed off an inherited member's name also keeps clear of every other
+            // inherited name: `scale(times:)` under inherited `scale(by:)` and `scaleTimes(_:)`
+            // must not become a `ScaleTimes` that hides the second one.
+            var avoidsInherited = hidesInherited is { Count: > 0 } ? inheritedHolds : null;
+            var chosen = RungFits(discriminands, labelInputs, projectWithNameOverride, reserved, avoidsInherited, overridesInheritedOccupant) ? labelInputs
+                : RungFits(discriminands, typeInputs, projectWithNameOverride, reserved, avoidsInherited, overridesInheritedOccupant) ? typeInputs
                 : null;
 
             if (chosen != null)
@@ -293,7 +397,9 @@ internal static class OverloadNameDisambiguator
                 var m = discriminands[i];
                 var nameInput = typeInputs[i];
                 var candidateKey = projectWithNameOverride(m, nameInput);
-                if (reserved.Add(candidateKey))
+                var holdsAnother = avoidsInherited?.Invoke(candidateKey) == true
+                    && overridesInheritedOccupant?.Invoke(m, candidateKey) != true;
+                if (!holdsAnother && reserved.Add(candidateKey))
                 {
                     survivor ??= m;
                     if (string.Equals(nameInput, m.Name, StringComparison.Ordinal))
@@ -636,13 +742,18 @@ internal static class OverloadNameDisambiguator
         IReadOnlyList<MethodDecl> discriminands,
         IReadOnlyList<string> nameInputs,
         Func<MethodDecl, string, string> projectWithNameOverride,
-        IReadOnlySet<string> reserved)
+        IReadOnlySet<string> reserved,
+        Func<string, bool>? inheritedHolds = null,
+        Func<MethodDecl, string, bool>? overridesInheritedOccupant = null)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 0; i < discriminands.Count; i++)
         {
             var key = projectWithNameOverride(discriminands[i], nameInputs[i]);
-            if (reserved.Contains(key) || !seen.Add(key))
+            // An override may land on the name of the inherited member it overrides: that is its slot.
+            var holdsAnother = inheritedHolds?.Invoke(key) == true
+                && overridesInheritedOccupant?.Invoke(discriminands[i], key) != true;
+            if (reserved.Contains(key) || holdsAnother || !seen.Add(key))
                 return false;
         }
         return true;

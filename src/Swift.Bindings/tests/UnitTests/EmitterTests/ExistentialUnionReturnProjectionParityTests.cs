@@ -91,25 +91,35 @@ public class ExistentialUnionReturnProjectionParityTests
     }
 
     /// <summary>
-    /// A pure-read <c>any Encodable</c> keeps the owning <c>object</c> carrier on the same position gate:
-    /// the position-blind factory names the runtime marker interface, which has no class to carry a
-    /// Swift-vended value, so a signature taken from the factory left the body nothing to construct and
-    /// the member shipped as an SB0006 throw stub.
+    /// An <c>any Encodable</c> result is the runtime's typed coding carrier: the signature names the
+    /// marker interface and the body constructs <c>SwiftEncodableExistential</c> owning the container,
+    /// so the value can be passed back where Swift takes the existential. Before the carrier the result
+    /// degraded to an untyped owning <c>object</c>, which no <c>any Encodable</c> parameter accepted.
     /// </summary>
     [SkippableFact]
     [Trait("Category", GeneratedBindingsOutputRequirement.TraitCategory)]
-    public void CodingExistentialReturn_IsTheOwningObjectCarrier()
+    public void CodingExistentialReturn_IsTheTypedRuntimeCarrier()
     {
         var generated = LoadGeneratedBindingsOrSkip();
 
-        const string signature = "public static object CodingMakeEncodable(";
-        Assert.Contains(signature, generated);
-        Assert.DoesNotContain("global::Swift.ISwiftEncodable CodingMakeEncodable(", generated);
-        var body = ExtractMethodBody(generated, signature);
-        Assert.False(string.IsNullOrEmpty(body), "Could not find the CodingMakeEncodable body.");
-        Assert.DoesNotContain("NotSupportedException", body!);
-        Assert.Contains("ExistentialContainer1", body!);
-        AssertNoAttributeBefore(generated, signature, "SB0006");
+        foreach (var (signature, carrier) in new[]
+        {
+            ("public static global::Swift.ISwiftEncodable CodingMakeEncodable(", "SwiftEncodableExistential"),
+            ("public static global::Swift.ISwiftEncodable CodingMakeTrackedEncodable(", "SwiftEncodableExistential"),
+            ("public static global::Swift.ISwiftEncodable? CodingMakeOptionalEncodable(", "SwiftEncodableExistential"),
+            ("public static global::Swift.ISwiftDecodable CodingMakeDecodable(", "SwiftDecodableExistential"),
+            ("public static global::Swift.ISwiftDecodable? CodingMakeOptionalDecodable(", "SwiftDecodableExistential"),
+        })
+        {
+            Assert.Contains(signature, generated);
+            var body = ExtractMethodBody(generated, signature);
+            Assert.False(string.IsNullOrEmpty(body), $"Could not find the body of {signature}");
+            Assert.DoesNotContain("NotSupportedException", body!);
+            Assert.Contains($"new global::Swift.Runtime.{carrier}(", body!);
+            Assert.Contains("ownsContainer: true", body!);
+            AssertNoAttributeBefore(generated, signature, "SB0006");
+        }
+        Assert.DoesNotContain("public static object CodingMakeEncodable(", generated);
     }
 
     /// <summary>

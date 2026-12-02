@@ -41,6 +41,7 @@ public sealed record PartialSwiftInterfaceFacts
     public Dictionary<string, List<List<string>>>? ClosureParameterAttributes { get; init; }
     public Dictionary<string, string>? ObjCRuntimeNames { get; init; }
     public Dictionary<string, List<string>>? ClassInheritedTypes { get; init; }
+    public Dictionary<string, List<ConformanceClause>>? ConformanceClauses { get; init; }
     public Dictionary<string, List<string>>? SubscriptLabels { get; init; }
     public HashSet<string>? VariadicMembers { get; init; }
     public HashSet<string>? AsyncAccessorMembers { get; init; }

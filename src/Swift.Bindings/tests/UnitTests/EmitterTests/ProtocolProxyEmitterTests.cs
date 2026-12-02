@@ -6816,70 +6816,48 @@ public class ProtocolProxyEmitterTests
     }
 
     [Fact]
-    public void EmitProxyClass_CodableRefiningProtocol_RefusesACSharpImplementationBeforeAnyCarrier()
-    {
-        var output = EmitProxyClass(Refining("Identified", "Swift.Decodable", "Swift.Encodable"));
-
-        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(output,
-            "Cannot pass a C# implementation of 'IIdentified' to Swift: the protocol refines Encodable or Decodable").Count);
-        Assert.DoesNotContain("_everyProtocolHandle = NativeMethods.CreateEveryProtocol();", output);
-        // A Swift-vended value still wraps.
-        Assert.Matches(@"public (unsafe )?IdentifiedProxy\((global::Swift\.Runtime\.)?ExistentialContainer1 container", output);
-
-        var plain = EmitProxyClass(CreateSimpleProtocol("Plain"));
-        Assert.Contains("_everyProtocolHandle = NativeMethods.CreateEveryProtocol();", plain);
-        Assert.DoesNotContain("refines Encodable or Decodable", plain);
-    }
-
-    [Fact]
     public void RefinesStdlibCodingProtocol_FollowsEveryInheritanceEdge()
     {
         var none = new List<ProtocolDecl>();
-        Assert.True(ProtocolProxyEmitter.RefinesStdlibCodingProtocol(Refining("A", "Swift.Encodable"), none));
-        Assert.True(ProtocolProxyEmitter.RefinesStdlibCodingProtocol(Refining("B", "Swift.Decodable"), none));
-        Assert.True(ProtocolProxyEmitter.RefinesStdlibCodingProtocol(Refining("C", "Codable"), none));
-        Assert.False(ProtocolProxyEmitter.RefinesStdlibCodingProtocol(Refining("D", "Swift.Hashable"), none));
+        Assert.True(EveryProtocolEmitter.RefinesStdlibCodingProtocol(Refining("A", "Swift.Encodable"), none));
+        Assert.True(EveryProtocolEmitter.RefinesStdlibCodingProtocol(Refining("B", "Swift.Decodable"), none));
+        Assert.True(EveryProtocolEmitter.RefinesStdlibCodingProtocol(Refining("C", "Codable"), none));
+        Assert.False(EveryProtocolEmitter.RefinesStdlibCodingProtocol(Refining("D", "Swift.Hashable"), none));
 
         var fromSignature = CreateSimpleProtocol("E");
         fromSignature.GenericSignature = "<Self : Swift.Encodable>";
-        Assert.True(ProtocolProxyEmitter.RefinesStdlibCodingProtocol(fromSignature, none));
+        Assert.True(EveryProtocolEmitter.RefinesStdlibCodingProtocol(fromSignature, none));
+        Assert.True(EveryProtocolEmitter.InheritsUnsatisfiedStdlibProtocol(fromSignature, none));
 
         // Through a parent the module declares.
         var parent = Refining("Parent", "Swift.Encodable");
         var child = Refining("Child", "TestModule.Parent");
-        Assert.True(ProtocolProxyEmitter.RefinesStdlibCodingProtocol(child, new List<ProtocolDecl> { parent, child }));
+        Assert.True(EveryProtocolEmitter.RefinesStdlibCodingProtocol(child, new List<ProtocolDecl> { parent, child }));
 
         // A module's own protocol that happens to be named Encodable is not the standard library's.
         var lookalike = CreateSimpleProtocol("Encodable");
         var user = Refining("User", "Encodable");
-        Assert.False(ProtocolProxyEmitter.RefinesStdlibCodingProtocol(user, new List<ProtocolDecl> { lookalike, user }));
+        Assert.False(EveryProtocolEmitter.RefinesStdlibCodingProtocol(user, new List<ProtocolDecl> { lookalike, user }));
     }
 
     [Fact]
-    public void EmitProxyClass_RefiningCodableThroughADependencyParent_RefusesACSharpImplementation()
+    public void EmitProxyClass_ReadOnlyCodableRefiningProtocol_RefusesACSharpImplementationAndWrapsSwiftValues()
     {
-        // `Child: Dep.Parent` with `Dep.Parent: Codable`: the module's carrier synthesizes the
-        // dependency parent's conformance too, so the coding ancestry must be followed across it.
-        var depParent = Refining("Parent", "Swift.Decodable", "Swift.Encodable");
-        depParent.SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("Dep.Parent");
-        var child = Refining("Child", "Dep.Parent");
-        child.ModuleDecl = new ModuleDecl
-        {
-            Name = "TestModule",
-            Properties = new List<PropertyDecl>(),
-            Methods = new List<MethodDecl>(),
-            Types = new List<TypeDecl>(),
-            Dependencies = new List<string> { "Dep" },
-            Protocols = new List<ProtocolDecl> { child },
-            DependencyProtocols = new Dictionary<string, List<ProtocolDecl>> { ["Dep"] = new() { depParent } },
-            ParentDecl = null,
-            ModuleDecl = null
-        };
+        // ModuleHandler marks a Codable-refining protocol read-only; its proxy then refuses a C#
+        // implementation before anything is allocated and still wraps a Swift-vended value.
+        var protocol = Refining("Identified", "Swift.Decodable", "Swift.Encodable");
+        var context = new ModuleEmissionContext();
+        context.MarkReadOnlyProxy(protocol);
+        var emitter = new ProtocolProxyEmitter(_typeDatabase, NullLogger.Instance, "TestModule", context);
 
-        var output = EmitProxyClass(child);
+        var stringWriter = new StringWriter();
+        emitter.EmitProxyClass(new CSharpWriter(stringWriter), protocol);
+        var output = stringWriter.ToString();
 
-        Assert.Contains("Cannot pass a C# implementation of 'IChild' to Swift: the protocol refines Encodable or Decodable", output);
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(output,
+            "Cannot create a Swift-backed proxy from a C# implementation of 'IIdentified'").Count);
         Assert.DoesNotContain("_everyProtocolHandle = NativeMethods.CreateEveryProtocol();", output);
+        Assert.Matches(@"public (unsafe )?IdentifiedProxy\((global::Swift\.Runtime\.)?ExistentialContainer1 container", output);
     }
 
     #endregion

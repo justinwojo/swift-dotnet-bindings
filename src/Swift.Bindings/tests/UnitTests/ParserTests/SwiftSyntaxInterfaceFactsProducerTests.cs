@@ -1320,6 +1320,94 @@ public class SwiftSyntaxInterfaceFactsProducerTests(SwiftSyntaxInterfaceFactsPro
     }
 
     /// <summary>
+    /// Every nominal type's own inheritance clause and every same-module extension clause record with
+    /// the condition that guards them: an extension's generic arguments and where clause, or nothing
+    /// when the conformance holds for every instantiation. Another module's extension records nothing.
+    /// </summary>
+    [SkippableFact]
+    public void ConformanceClauses_RecordEachClauseWithItsCondition()
+    {
+        var binaryPath = ResolveBinaryOrSkip(nameof(ConformanceClauses_RecordEachClauseWithItsCondition));
+        var path = WriteTempFile(
+            "// swift-interface-format-version: 1.0\n" +
+            "// swift-module-flags: -target arm64-apple-ios15.0 -module-name Kit\n" +
+            "import Dep\n" +
+            "public struct Box<T> {\n" +
+            "  public struct Inner : Swift.Hashable {\n" +
+            "  }\n" +
+            "}\n" +
+            "extension Kit.Box : Swift.Equatable where T : Swift.Equatable {}\n" +
+            "extension Kit.Box : Swift.Encodable, Swift.Decodable {}\n" +
+            "public struct Tally<T> : Swift.Equatable, Swift.Codable {\n" +
+            "}\n" +
+            "extension Dep.Other : Swift.Equatable {}\n");
+        try
+        {
+            var clauses = new SwiftSyntaxInterfaceFactsProducer(binaryPath).Produce(path, NullLogger.Instance)
+                .Facts.ConformanceClauses;
+            Assert.NotNull(clauses);
+
+            var box = clauses!["Box"];
+            var conditional = Assert.Single(box, c => c.InheritedTypes.Contains("Swift.Equatable"));
+            Assert.Equal("where T : Swift.Equatable", conditional.Condition);
+            var coding = Assert.Single(box, c => c.InheritedTypes.Contains("Swift.Encodable"));
+            Assert.Equal(new[] { "Swift.Encodable", "Swift.Decodable" }, coding.InheritedTypes);
+            Assert.Equal("", coding.Condition);
+
+            Assert.Equal(new[] { "Swift.Hashable" }, Assert.Single(clauses["Box.Inner"]).InheritedTypes);
+            var tally = Assert.Single(clauses["Tally"]);
+            Assert.Equal(new[] { "Swift.Equatable", "Swift.Codable" }, tally.InheritedTypes);
+            Assert.Equal("", tally.Condition);
+            Assert.False(clauses.ContainsKey("Other"));
+            Assert.False(clauses.ContainsKey("Dep.Other"));
+        }
+        finally { File.Delete(path); }
+    }
+
+    /// <summary>
+    /// A composition entry conforms the type to each of its members, an attributed entry to its base
+    /// type, and a suppression to nothing; another shape is kept as written only under a condition. Dropping a composition would lose the condition its members
+    /// hold under, so an unconditional clause elsewhere would read as the only one.
+    /// </summary>
+    [SkippableFact]
+    public void ConformanceClauses_RecordEachMemberOfACompositionEntry()
+    {
+        var binaryPath = ResolveBinaryOrSkip(nameof(ConformanceClauses_RecordEachMemberOfACompositionEntry));
+        var path = WriteTempFile(
+            "// swift-interface-format-version: 1.0\n" +
+            "// swift-module-flags: -target arm64-apple-ios15.0 -module-name Kit\n" +
+            "public protocol Tagged : Swift.Encodable {}\n" +
+            "public protocol Other {}\n" +
+            "public struct Box<T> : ~Swift.Copyable {\n" +
+            "}\n" +
+            "extension Kit.Box : Kit.Tagged & Kit.Other where T == Swift.Int {}\n" +
+            "extension Kit.Box : @unchecked Swift.Sendable {}\n" +
+            "extension Kit.Box : (Kit.Other) where T == Swift.String {}\n" +
+            "open class Base<T> {\n" +
+            "}\n" +
+            "open class Sub<T> : Kit.Base<T>, Swift.Sendable {\n" +
+            "}\n");
+        try
+        {
+            var clauses = new SwiftSyntaxInterfaceFactsProducer(binaryPath).Produce(path, NullLogger.Instance)
+                .Facts.ConformanceClauses;
+            Assert.NotNull(clauses);
+
+            var box = clauses!["Box"];
+            var conditional = Assert.Single(box, c => c.Condition == "where T == Swift.Int");
+            Assert.Equal(new[] { "Kit.Tagged", "Kit.Other" }, conditional.InheritedTypes);
+            var sendable = Assert.Single(box, c => c.Condition.Length == 0);
+            Assert.Equal(new[] { "Swift.Sendable" }, sendable.InheritedTypes);
+            // Under a condition an entry that is not a name is kept as written, so the condition is
+            // not lost; in an unconditional clause (a generic superclass) it is dropped.
+            var unread = Assert.Single(box, c => c.Condition == "where T == Swift.String");
+            Assert.Equal(new[] { "(Kit.Other)" }, unread.InheritedTypes);
+            Assert.Equal(new[] { "Swift.Sendable" }, Assert.Single(clauses["Sub"]).InheritedTypes);
+        }
+        finally { File.Delete(path); }
+    }
+
+    /// <summary>
     /// An extension of another module's same-named type conforms that type, not the local one:
     /// recording it under the stripped name would hand the local class an interface its native
     /// class never adopted.

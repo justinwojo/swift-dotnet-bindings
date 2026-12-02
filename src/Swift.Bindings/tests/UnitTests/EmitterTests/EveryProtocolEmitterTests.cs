@@ -997,7 +997,7 @@ public partial class EveryProtocolEmitterTests
 
     /// <summary>
     /// Swift system modules are outside the unloaded-module rule: their protocols stay with the
-    /// arms that predate it (trivial markers, Codable stubs, the unsatisfied-stdlib list).
+    /// arms that predate it (trivial markers, the Error stub, the unsatisfied-stdlib list).
     /// <c>Swift.CustomReflectable</c> is in none of those, so it is the one shape that reaches the
     /// rule, and the rule must not change its outcome.
     /// </summary>
@@ -3357,74 +3357,85 @@ public partial class EveryProtocolEmitterTests
 
     #endregion
 
-    #region Codable Stub Tests
+    #region Coding Protocol And Error Stub Tests
 
-    [Fact]
-    public void EmitCodableStubs_ProtocolInheritsDecodable_EmitsDecodableStub()
+    [Theory]
+    [InlineData("Swift.Decodable")]
+    [InlineData("Swift.Encodable")]
+    [InlineData("Swift.Codable")]
+    public void CodingRefiningProtocol_GetsNoCarrierConformanceAndIsForwardOnly(string coding)
     {
-        var protocol = CreateProtocolWithInheritance("MyDecodableProto", "Swift.Decodable");
+        // The carrier has nothing to encode and cannot build itself from a decoder, so a protocol
+        // refining a coding protocol is read-only: no carrier conformance, no stub, and the
+        // forward-safe arm admits it so a Swift-vended value still reads through its own witnesses.
+        var protocol = CreateProtocolWithMethod("CodingChild", "identify");
+        protocol.InheritedProtocols.Add(new NamedTypeSpec(coding));
 
-        var output = EmitCodableStubs(new[] { protocol }, new[] { protocol });
-
-        Assert.Contains("extension EveryProtocol: Decodable", output);
-        Assert.Contains("init(from decoder: Decoder)", output);
+        Assert.True(EveryProtocolEmitter.InheritsUnsatisfiedStdlibProtocol(protocol, new[] { protocol }));
+        Assert.True(EveryProtocolEmitter.HasForwardSafeReverseImpossibleReason(protocol, _typeDatabase, new[] { protocol }));
+        Assert.DoesNotContain("extension EveryProtocol", EmitConformance(protocol));
+        var stubs = EmitErrorStub(new[] { protocol }, new[] { protocol });
+        Assert.DoesNotContain("Decodable", stubs);
+        Assert.DoesNotContain("Encodable", stubs);
     }
 
     [Fact]
-    public void EmitCodableStubs_ProtocolInheritsEncodable_EmitsEncodableStub()
+    public void CodingRefiningProtocol_ThroughAnotherProtocolOfTheModule_IsForwardOnly()
     {
-        var protocol = CreateProtocolWithInheritance("MyEncodableProto", "Swift.Encodable");
+        var parentProto = CreateProtocolWithInheritance("ParentProto", "Swift.Decodable");
+        var childProto = CreateProtocolWithMethod("ChildProto", "identify");
+        childProto.InheritedProtocols.Add(new NamedTypeSpec("TestModule.ParentProto"));
 
-        var output = EmitCodableStubs(new[] { protocol }, new[] { protocol });
+        Assert.True(EveryProtocolEmitter.InheritsUnsatisfiedStdlibProtocol(childProto, new[] { parentProto, childProto }));
+    }
 
-        Assert.Contains("extension EveryProtocol: Encodable", output);
-        Assert.Contains("encode(to encoder: Encoder)", output);
+    [Theory]
+    [InlineData("Swift.Encodable")]
+    [InlineData("Swift.Hashable")]
+    public void ProtocolRefiningAnotherModulesProtocol_IsNotResolvedToALocalNamesake(string stdlibParent)
+    {
+        // `protocol Child: Dep.Shared` beside this module's unrelated `protocol Shared: Encodable`:
+        // only this module's Shared refines the stdlib protocol, and Child names the other one.
+        var localShared = CreateProtocolWithInheritance("Shared", stdlibParent);
+        var child = CreateProtocolWithMethod("Child", "identify");
+        child.InheritedProtocols.Add(new NamedTypeSpec("Dep.Shared"));
+
+        Assert.False(EveryProtocolEmitter.InheritsUnsatisfiedStdlibProtocol(child, new[] { localShared, child }));
+
+        var localChild = CreateProtocolWithMethod("LocalChild", "identify");
+        localChild.InheritedProtocols.Add(new NamedTypeSpec("TestModule.Shared"));
+        Assert.True(EveryProtocolEmitter.InheritsUnsatisfiedStdlibProtocol(localChild, new[] { localShared, localChild }));
     }
 
     [Fact]
-    public void EmitCodableStubs_ProtocolInheritsCodable_EmitsBothStubs()
-    {
-        var protocol = CreateProtocolWithInheritance("MyCodableProto", "Swift.Codable");
-
-        var output = EmitCodableStubs(new[] { protocol }, new[] { protocol });
-
-        Assert.Contains("extension EveryProtocol: Decodable", output);
-        Assert.Contains("extension EveryProtocol: Encodable", output);
-    }
-
-    [Fact]
-    public void EmitCodableStubs_ProtocolInheritsError_EmitsErrorStub()
+    public void ErrorStub_ProtocolInheritsError_EmitsErrorStub()
     {
         var protocol = CreateProtocolWithInheritance("MyErrorProto", "Swift.Error");
 
-        var output = EmitCodableStubs(new[] { protocol }, new[] { protocol });
+        var output = EmitErrorStub(new[] { protocol }, new[] { protocol });
 
         Assert.Contains("extension EveryProtocol: Swift.Error", output);
     }
 
     [Fact]
-    public void EmitCodableStubs_NoInheritance_EmitsNothing()
+    public void ErrorStub_TransitiveError_EmitsErrorStub()
     {
-        var protocol = CreateProtocolWithInheritance("PlainProto");
+        var parentProto = CreateProtocolWithInheritance("ParentProto", "Swift.Error");
+        var childProto = CreateProtocolWithInheritance("ChildProto", "TestModule.ParentProto");
 
-        var output = EmitCodableStubs(new[] { protocol }, new[] { protocol });
+        var output = EmitErrorStub(new[] { childProto }, new[] { parentProto, childProto });
 
-        Assert.DoesNotContain("Decodable", output);
-        Assert.DoesNotContain("Encodable", output);
-        Assert.DoesNotContain("Error", output);
+        Assert.Contains("extension EveryProtocol: Swift.Error", output);
     }
 
     [Fact]
-    public void EmitCodableStubs_TransitiveDecodable_EmitsDecodableStub()
+    public void ErrorStub_NoInheritance_EmitsNothing()
     {
-        // ChildProto inherits ParentProto which inherits Decodable
-        var parentProto = CreateProtocolWithInheritance("ParentProto", "Swift.Decodable");
-        var childProto = CreateProtocolWithInheritance("ChildProto", "TestModule.ParentProto");
+        var protocol = CreateProtocolWithInheritance("PlainProto");
 
-        var allProtocols = new[] { parentProto, childProto };
-        var output = EmitCodableStubs(new[] { childProto }, allProtocols);
+        var output = EmitErrorStub(new[] { protocol }, new[] { protocol });
 
-        Assert.Contains("extension EveryProtocol: Decodable", output);
+        Assert.DoesNotContain("Error", output);
     }
 
     #endregion
@@ -3453,7 +3464,7 @@ public partial class EveryProtocolEmitterTests
     {
         // Composition protocol: inherits from non-trivial protocols but has no own members
         var protocol = CreateCompositionProtocol("SafeEnumCodable",
-            "TestModule.SafeEnumDecodable", "Swift.Encodable");
+            "TestModule.SafeEnumDecodable", "Swift.Sendable");
 
         var output = EmitConformance(protocol);
 
@@ -3586,12 +3597,10 @@ public partial class EveryProtocolEmitterTests
     }
 
     [Fact]
-    public void PreScan_InheritsStubbedCodable_StillEmits()
+    public void PreScan_InheritsCodable_SkipsTheCarrierConformance()
     {
-        // Codable and its halves get explicit stub conformances on EveryProtocol
-        // (EmitCodableStubsIfNeeded), so the inherited edge is witnessed and must NOT read as
-        // unavailable. This is the exemption most at risk from the new InheritedProtocols arm:
-        // the genericSig arm never had to rule on it.
+        // A Codable-refining protocol inherits an unsatisfiable stdlib protocol: the carrier has
+        // no stub to satisfy it, so the conformance is skipped and the protocol reads forward only.
         var codableChild = CreateProtocolWithMethod("CodableChild", "childMethod");
         codableChild.InheritedProtocols.Add(new NamedTypeSpec("Swift.Codable"));
 
@@ -3600,7 +3609,8 @@ public partial class EveryProtocolEmitterTests
 
         var output = new StringWriter();
         emitter.EmitProtocolConformance(new SwiftWriter(output), codableChild, new HashSet<string>());
-        Assert.Contains("extension EveryProtocol", output.ToString());
+        Assert.DoesNotContain("extension EveryProtocol", output.ToString());
+        Assert.True(emitter.IsConformanceSkipped(codableChild));
     }
 
     [Theory]
@@ -3965,12 +3975,12 @@ public partial class EveryProtocolEmitterTests
         };
     }
 
-    private string EmitCodableStubs(IReadOnlyList<ProtocolDecl> suitableProtocols,
+    private string EmitErrorStub(IReadOnlyList<ProtocolDecl> suitableProtocols,
         IReadOnlyList<ProtocolDecl> allProtocols)
     {
         var output = new System.IO.StringWriter();
         var writer = new SwiftWriter(output);
-        _emitter.EmitCodableStubsIfNeeded(writer, suitableProtocols, allProtocols, _typeDatabase);
+        _emitter.EmitErrorStubIfNeeded(writer, suitableProtocols, allProtocols);
         return output.ToString();
     }
 

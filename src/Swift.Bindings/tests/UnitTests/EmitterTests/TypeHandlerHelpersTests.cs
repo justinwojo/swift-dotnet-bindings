@@ -113,6 +113,60 @@ public class TypeHandlerHelpersTests
         Assert.Contains("conditional", row.Details);
     }
 
+    /// <summary>
+    /// The ABI JSON carries no where clause, so a generic type's conformance is unprovable from it
+    /// alone. The swiftinterface's own clause decides: one with no condition declares the interface,
+    /// one with a condition keeps it undeclared and the report row quotes that condition.
+    /// </summary>
+    [Theory]
+    [InlineData("Swift.Equatable", "IEquatable", "Swift.Equatable")]
+    [InlineData("Swift.Encodable", "ISwiftEncodable", "Swift.Codable")]
+    [InlineData("Swift.Decodable", "ISwiftDecodable", "Swift.Codable")]
+    public void GetImplementedInterfaces_GenericType_ReadsTheConditionFromTheInterfaceClause(
+        string protocol, string marker, string clauseEntry)
+    {
+        var typeDatabase = protocol == "Swift.Equatable"
+            ? CreateTypeDatabase()
+            : CreateTypeDatabaseWithCodingProtocol(protocol);
+
+        (List<string> Interfaces, BindingReport Report) Emit(string condition)
+        {
+            var moduleDecl = CreateModuleDecl("TestModule");
+            moduleDecl.ConformanceClauses = new Dictionary<string, List<ConformanceClause>>
+            {
+                ["Box"] = new() { new ConformanceClause(new[] { clauseEntry }, condition) },
+            };
+            var decl = CreateStructDeclWithConformances("Box", moduleDecl,
+                new TypeConformance(
+                    SwiftTypeName.FromModuleQualifiedName("TestModule.Box"),
+                    SwiftTypeName.FromModuleQualifiedName(protocol),
+                    "$s10TestModule3BoxVyxGAAMc"));
+            decl.GenericParameters.Add(new GenericArgumentDecl(
+                "τ_0_0", "T", new List<GenericParameterConformance>(), new List<GenericParameterConformance>()));
+            ReportCollector.Start(moduleDecl);
+            try
+            {
+                var interfaces = ProtocolConformanceHelper.GetImplementedInterfaces(
+                    decl, "Box<T>", "TestModule", typeDatabase);
+                return (interfaces, ReportCollector.Complete()!);
+            }
+            finally
+            {
+                ReportCollector.Reset();
+            }
+        }
+
+        var (unconditional, unconditionalReport) = Emit("");
+        Assert.Contains(unconditional, i => i.Contains(marker));
+        Assert.DoesNotContain(unconditionalReport.SkippedItems, i => i.Name == protocol);
+
+        var (conditional, conditionalReport) = Emit($"where T : {protocol}");
+        Assert.DoesNotContain(conditional, i => i.Contains(marker));
+        var row = Assert.Single(conditionalReport.SkippedItems, i => i.Name == protocol);
+        Assert.Equal(SkipReason.ConformanceNotFullyImplementable, row.Reason);
+        Assert.Contains($"where T : {protocol}", row.Details);
+    }
+
     [Theory]
     [InlineData("Swift.Encodable", "ISwiftEncodable")]
     [InlineData("Swift.Decodable", "ISwiftDecodable")]
@@ -202,6 +256,107 @@ public class TypeHandlerHelpersTests
         Assert.Contains(protocol, refinerRow.Details);
         Assert.Contains(ProtocolConformanceHelper.GetImplementedInterfaces(
             TaggedBox(parameterConstraint: protocol), "Box<T>", "TestModule", refinerDatabase), i => i.Contains("ITagged"));
+    }
+
+    [Theory]
+    [InlineData("Swift.Encodable")]
+    [InlineData("Swift.Decodable")]
+    public void GetImplementedInterfaces_CodingRefiner_ReadsItsOwnConditionFromTheInterfaceClause(string protocol)
+    {
+        // `struct Box<T>: Encodable` with `extension Box: Tagged where T == Int`: the coding
+        // conformance is unconditional, the refiner's is not, so ITagged stays off the open type.
+        var typeDatabase = CreateTypeDatabaseWithCodingProtocol(protocol, refiner: "TestModule.Tagged");
+
+        (List<string> Interfaces, BindingReport Report) Emit(string refinerCondition)
+        {
+            var moduleDecl = CreateModuleDecl("TestModule");
+            moduleDecl.ConformanceClauses = new Dictionary<string, List<ConformanceClause>>
+            {
+                ["Box"] = new()
+                {
+                    // An entry that is not a name (a generic superclass) never reads as one.
+                    new ConformanceClause(new[] { protocol, "TestModule.Base<T>" }, ""),
+                    new ConformanceClause(new[] { "Tagged" }, refinerCondition),
+                },
+            };
+            var decl = CreateStructDeclWithConformances("Box", moduleDecl,
+                new TypeConformance(
+                    SwiftTypeName.FromModuleQualifiedName("TestModule.Box"),
+                    SwiftTypeName.FromModuleQualifiedName(protocol),
+                    "$s10TestModule3BoxVyxGSEAAMc"),
+                new TypeConformance(
+                    SwiftTypeName.FromModuleQualifiedName("TestModule.Box"),
+                    SwiftTypeName.FromModuleQualifiedName("TestModule.Tagged"),
+                    "$s10TestModule3BoxVyxGAA6TaggedAAMc"));
+            decl.GenericParameters.Add(new GenericArgumentDecl(
+                "τ_0_0", "T", new List<GenericParameterConformance>(), new List<GenericParameterConformance>()));
+            ReportCollector.Start(moduleDecl);
+            try
+            {
+                var interfaces = ProtocolConformanceHelper.GetImplementedInterfaces(
+                    decl, "Box<T>", "TestModule", typeDatabase);
+                return (interfaces, ReportCollector.Complete()!);
+            }
+            finally
+            {
+                ReportCollector.Reset();
+            }
+        }
+
+        var (unconditional, unconditionalReport) = Emit("");
+        Assert.Contains(unconditional, i => i.Contains("ITagged"));
+        Assert.DoesNotContain(unconditionalReport.SkippedItems, i => i.Name == "TestModule.Tagged");
+
+        var (conditional, conditionalReport) = Emit("where T == Swift.Int");
+        Assert.DoesNotContain(conditional, i => i.Contains("ITagged"));
+        var row = Assert.Single(conditionalReport.SkippedItems, i => i.Name == "TestModule.Tagged");
+        Assert.Contains("where T == Swift.Int", row.Details);
+
+        // Through an alias the generator cannot resolve (`typealias TagAlias = Tagged`,
+        // `extension Box: TagAlias where T == Int`), or an entry the parser keeps as written because
+        // it is not a name, the conformance cannot be proven unconditional.
+        AssertDroppedUnderAnUnreadEntry("TagAlias");
+        AssertDroppedUnderAnUnreadEntry("(TestModule.Tagged)");
+
+        void AssertDroppedUnderAnUnreadEntry(string entry)
+        {
+            var moduleDecl = CreateModuleDecl("TestModule");
+            moduleDecl.ConformanceClauses = new Dictionary<string, List<ConformanceClause>>
+            {
+                ["Box"] = new()
+                {
+                    new ConformanceClause(new[] { protocol }, ""),
+                    new ConformanceClause(new[] { entry }, "where T == Swift.Int"),
+                },
+            };
+            var aliased = CreateStructDeclWithConformances("Box", moduleDecl,
+                new TypeConformance(
+                    SwiftTypeName.FromModuleQualifiedName("TestModule.Box"),
+                    SwiftTypeName.FromModuleQualifiedName(protocol),
+                    "$s10TestModule3BoxVyxGSEAAMc"),
+                new TypeConformance(
+                    SwiftTypeName.FromModuleQualifiedName("TestModule.Box"),
+                    SwiftTypeName.FromModuleQualifiedName("TestModule.Tagged"),
+                    "$s10TestModule3BoxVyxGAA6TaggedAAMc"));
+            aliased.GenericParameters.Add(new GenericArgumentDecl(
+                "τ_0_0", "T", new List<GenericParameterConformance>(), new List<GenericParameterConformance>()));
+            BindingReport aliasedReport;
+            List<string> aliasedInterfaces;
+            ReportCollector.Start(moduleDecl);
+            try
+            {
+                aliasedInterfaces = ProtocolConformanceHelper.GetImplementedInterfaces(aliased, "Box<T>", "TestModule", typeDatabase);
+                aliasedReport = ReportCollector.Complete()!;
+            }
+            finally
+            {
+                ReportCollector.Reset();
+            }
+            Assert.DoesNotContain(aliasedInterfaces, i => i.Contains("ITagged"));
+            Assert.Contains(aliasedInterfaces, i => i.Contains(protocol == "Swift.Encodable" ? "ISwiftEncodable" : "ISwiftDecodable"));
+            var aliasRow = Assert.Single(aliasedReport.SkippedItems, i => i.Name == "TestModule.Tagged");
+            Assert.Contains($"{entry} where T == Swift.Int", aliasRow.Details);
+        }
     }
 
     private static TypeDatabase CreateTypeDatabaseWithCodingProtocol(string protocol, string refiner = "")

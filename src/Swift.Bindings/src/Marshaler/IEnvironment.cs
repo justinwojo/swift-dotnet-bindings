@@ -677,25 +677,12 @@ namespace BindingsGeneration
         public bool IsSettablePropertyAccessor { get; set; }
 
         /// <summary>
-        /// Whether the return of this member is a pure-read <c>any Encodable</c> / <c>any Decodable</c>,
-        /// which keeps the owning <c>object</c> carrier: the runtime marker interface the position-blind
-        /// projection factory names has no class to carry a Swift-vended value. The signature builder
-        /// and the return body both consult this, so the body never asks the factory for the marker's
-        /// (never emitted) proxy.
+        /// Always false: a returned <c>any Encodable</c> / <c>any Decodable</c> is carried by the
+        /// runtime's coding carriers (<see cref="ExistentialHandler.TryGetRuntimeCodingCarrier"/>) like
+        /// any other existential with a proxy, so no return keeps an <c>object</c> carrier. Kept for
+        /// the return-body emitter that still reads it.
         /// </summary>
-        public bool ReturnIsCodingObjectCarrier
-        {
-            get
-            {
-                if (!AllowsExistentialReturnUnionProjection)
-                    return false;
-                var signatureArgs = MethodDecl.CSSignature;
-                var returnSpec = signatureArgs.Count > 0 ? signatureArgs[0].SwiftTypeSpec : null;
-                return returnSpec != null
-                    && ExistentialHandler.IsExistential(returnSpec)
-                    && ExistentialHandler.IsStdlibCodingExistential(ExistentialHandler.ToProtocolListTypeSpec(returnSpec)!);
-            }
-        }
+        public bool ReturnIsCodingObjectCarrier => false;
 
         /// <summary>
         /// Whether the return of this member ACTUALLY projects to <c>Swift.Runtime.ExistentialUnion</c> —

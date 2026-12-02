@@ -104,6 +104,10 @@ let objcRuntimeNames = ObjCRuntimeNamesWalker.parse(filePath: path, source: sour
 // declared in Objective-C, which the ABI descriptor omits.
 let classInheritedTypes = ClassInheritanceWalker.parse(filePath: path, source: source)
 
+// Each declaration naming conformances, with its condition — the only record of a conformance's
+// where-clause, which the ABI descriptor omits.
+let conformanceClauses = ConformanceClauseWalker.parse(filePath: path, source: source)
+
 // Derive protocolExtensionMethods from candidates + protocolNames using the
 // first-dot-stripped lookup: strip the leading module component from the extension's
 // qualified type name, then match against the protocol-names set.
@@ -193,6 +197,8 @@ let output = ParserOutput(
         "ObjCRuntimeNames",
         // Inheritance clauses of classes and extensions.
         "ClassInheritedTypes",
+        // Conformance clauses with their conditions.
+        "ConformanceClauses",
         // Protocol-level facts.
         "ConventionCProtocols",
         "ConventionCProtocolPositions",
@@ -232,6 +238,7 @@ let output = ParserOutput(
         spiOnlyConformances: spiOnlyConformances,
         objcRuntimeNames: objcRuntimeNames,
         classInheritedTypes: classInheritedTypes,
+        conformanceClauses: conformanceClauses,
         conventionCProtocols: protocolFacts.conventionCProtocols,
         conventionCProtocolPositions: protocolFacts.conventionCProtocolPositions,
         hiddenRequirementProtocols: protocolFacts.hiddenRequirementProtocols,

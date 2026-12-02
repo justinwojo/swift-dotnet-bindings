@@ -151,6 +151,15 @@ namespace BindingsGeneration
         /// record of them; <c>SwiftABIParser.ApplyObjCProtocolConformances</c> reads it.</summary>
         public required Dictionary<string, List<string>> ClassInheritedTypes { get; init; }
 
+        /// <summary>Each declaration of a type that names conformances, keyed by qualified type path
+        /// (module stripped, e.g. <c>"Outer.Inner"</c>): the type's own inheritance clause and each
+        /// extension's, with the condition the extension attaches (its generic arguments and
+        /// <c>where</c> clause; empty for none). The ABI descriptor lists a generic type's
+        /// conformances without their where-clauses, so this is the only record of whether one
+        /// holds for every generic argument; <c>EquatableConformanceHelper</c> reads it through
+        /// <see cref="ModuleDecl.ConformanceClauses"/>. Empty when no interface was read.</summary>
+        public required Dictionary<string, List<ConformanceClause>> ConformanceClauses { get; init; }
+
         /// <summary>Subscript external labels. Key: "TypeName.subscript(label1:label2:)"
         /// (e.g., "AES.subscript(bitAt:)"). Value: list of external labels (e.g.,
         /// <c>["bitAt"]</c>).</summary>
@@ -438,6 +447,7 @@ namespace BindingsGeneration
             ClosureParameterAttributes = new Dictionary<string, List<List<string>>>(),
             ObjCRuntimeNames = new Dictionary<string, string>(),
             ClassInheritedTypes = new Dictionary<string, List<string>>(),
+            ConformanceClauses = new Dictionary<string, List<ConformanceClause>>(),
             SubscriptLabels = new Dictionary<string, List<string>>(),
             VariadicMembers = new HashSet<string>(),
             AsyncAccessorMembers = new HashSet<string>(),
@@ -452,5 +462,17 @@ namespace BindingsGeneration
             DroppedExtensionCandidates = new List<DroppedExtensionCandidate>(),
             SpiOnlyConformances = new HashSet<string>(),
         };
+    }
+
+    /// <summary>
+    /// One declaration of a type that names conformances, read from the swiftinterface: the
+    /// inheritance-clause entries it names (dotted, as written) and the condition it attaches — an
+    /// extension's generic arguments on the extended type and its <c>where</c> clause,
+    /// whitespace-collapsed; empty for the type's own clause and for an unconstrained extension.
+    /// </summary>
+    public sealed record ConformanceClause(IReadOnlyList<string> InheritedTypes, string Condition)
+    {
+        /// <summary>Whether the declaration's conformances hold for every generic argument.</summary>
+        public bool IsUnconditional => Condition.Length == 0;
     }
 }

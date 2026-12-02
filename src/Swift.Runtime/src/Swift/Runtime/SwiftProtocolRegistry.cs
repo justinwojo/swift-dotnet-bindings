@@ -50,6 +50,10 @@ public static class SwiftProtocolRegistry
     private static readonly ConcurrentDictionary<Type, ProtocolEntry> s_byInterface = new();
     private static readonly ConcurrentDictionary<Type, ProtocolEntry> s_byProxy = new();
 
+    // The standard library's Encodable and Decodable have no binding to register them; their
+    // carriers are the runtime's own. Registration only records names: the descriptors load lazily.
+    static SwiftProtocolRegistry() => SwiftCodingExistentials.Register();
+
     /// <summary>The proxy class registered for <paramref name="protocolInterface"/>, or null.</summary>
     [return: DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.NonPublicConstructors)]
     internal static Type? ProxyTypeOf(Type protocolInterface) =>

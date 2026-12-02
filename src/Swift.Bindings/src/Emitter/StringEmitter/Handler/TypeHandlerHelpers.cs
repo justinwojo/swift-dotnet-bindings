@@ -1290,10 +1290,15 @@ internal static class ProtocolConformanceHelper
                 {
                     ReportCollector.RecordConformanceDropped(
                         typeDecl, conformance.Protocol.ModuleQualifiedName,
-                        "the Swift conformance is conditional on a generic parameter being Equatable, "
-                        + "which the ABI JSON does not carry — emitting IEquatable<T> unconditionally "
-                        + "would bind a witness that traps when the consumer instantiates with a "
-                        + "non-Equatable argument");
+                        EquatableConformanceHelper.TryGetInterfaceCondition(
+                            typeDecl, typeDatabase, "Swift.Equatable", out var equatableCondition)
+                            ? $"the Swift conformance is declared only `{equatableCondition}` — emitting "
+                              + "IEquatable<T> on the open generic type would bind a witness that traps "
+                              + "when the consumer instantiates with an argument outside that condition"
+                            : "the Swift conformance is conditional on a generic parameter being Equatable, "
+                              + "which the ABI JSON does not carry — emitting IEquatable<T> unconditionally "
+                              + "would bind a witness that traps when the consumer instantiates with a "
+                              + "non-Equatable argument");
                     continue;
                 }
 
@@ -2020,14 +2025,44 @@ internal static class ProtocolConformanceHelper
             return false;
         foreach (var coding in new[] { "Swift.Encodable", "Swift.Decodable" })
         {
-            if (!EquatableConformanceHelper.ProtocolRefines(conformance.Protocol, coding, typeDatabase)
-                || EquatableConformanceHelper.IsConformanceUnconditionalForCSharp(typeDecl, typeDatabase, coding))
+            if (!EquatableConformanceHelper.ProtocolRefines(conformance.Protocol, coding, typeDatabase))
+                continue;
+            // The refining protocol's own conformance can carry a condition the coding one does not
+            // (`Box<T>: Encodable`, `extension Box: Tagged where T == Int`): its interface would
+            // still put every instantiation where `any Tagged` is expected.
+            var refiner = conformance.Protocol.ModuleQualifiedName;
+            if (refiner != coding
+                && EquatableConformanceHelper.TryGetInterfaceCondition(typeDecl, typeDatabase, refiner, out var refinerCondition))
+            {
+                ReportCollector.RecordConformanceDropped(
+                    typeDecl, refiner,
+                    $"the Swift conformance to {refiner} is declared only `{refinerCondition}`; declaring the "
+                    + "interface on the open generic type would let an instantiation outside that condition "
+                    + $"be boxed as the {refiner} existential");
+                return true;
+            }
+            if (refiner != coding
+                && EquatableConformanceHelper.MayBeDeclaredOnlyUnderAnUnreadClause(typeDecl, typeDatabase, refiner, out var unreadClause))
+            {
+                ReportCollector.RecordConformanceDropped(
+                    typeDecl, refiner,
+                    $"the swiftinterface declares no unconditional conformance to {refiner}, and `{unreadClause}` "
+                    + "names a type the generator cannot resolve (a type alias, most often), so the conformance "
+                    + "may hold only under that condition; declaring the interface on the open generic type could "
+                    + $"let an instantiation outside it be boxed as the {refiner} existential");
+                return true;
+            }
+            if (EquatableConformanceHelper.IsConformanceUnconditionalForCSharp(typeDecl, typeDatabase, coding))
                 continue;
             ReportCollector.RecordConformanceDropped(
                 typeDecl, conformance.Protocol.ModuleQualifiedName,
-                $"the Swift conformance may be conditional on a generic parameter conforming to {coding}, "
-                + "which the ABI JSON does not carry; declaring the interface unconditionally would let an "
-                + $"instantiation whose argument does not conform be boxed as the {coding} existential");
+                EquatableConformanceHelper.TryGetInterfaceCondition(typeDecl, typeDatabase, coding, out var codingCondition)
+                    ? $"the Swift conformance to {coding} is declared only `{codingCondition}`; declaring the "
+                      + "interface on the open generic type would let an instantiation outside that condition "
+                      + $"be boxed as the {coding} existential"
+                    : $"the Swift conformance may be conditional on a generic parameter conforming to {coding}, "
+                      + "which the ABI JSON does not carry; declaring the interface unconditionally would let an "
+                      + $"instantiation whose argument does not conform be boxed as the {coding} existential");
             return true;
         }
         return false;

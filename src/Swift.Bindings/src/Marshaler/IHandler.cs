@@ -790,7 +790,7 @@ namespace BindingsGeneration
                         // Set before Emit so every CSharpMethodName reader (signature, override modifier,
                         // forwarding overloads/bridges) and the EmittedCSharpName stamp below agree.
                         // No-op for non-overrides and for overrides whose names already match the slot.
-                        env.AdoptedOverrideCSharpName = TryResolveAdoptedOverrideName(env);
+                        env.AdoptedOverrideCSharpName = TryResolveAdoptedOverrideName(env, out var adoptedOverloadNameInput);
 
                         // Scenario C (dedup parity — in-loop fallback): the override added only
                         // its LOCALLY computed key (`Process`) to emittedProjectedSignatures at the Add()
@@ -845,7 +845,10 @@ namespace BindingsGeneration
                         if (methodDecl.WasEmitted)
                         {
                             methodDecl.EmittedCSharpName = env.CSharpMethodName;
-                            methodDecl.EmittedOverloadNameInput = env.DisambiguatedNameInput;
+                            // An override in an ancestor's disambiguated slot carries that ancestor's
+                            // input forward, so a further override adopts the same name instead of
+                            // stopping at this one.
+                            methodDecl.EmittedOverloadNameInput = env.DisambiguatedNameInput ?? adoptedOverloadNameInput;
                             if (methodDecl.IsConstructor && methodDecl.IsFailable && !methodDecl.IsAsync)
                                 methodDecl.EmittedFailableFactoryName = env.FailableFactoryName ?? "TryCreate";
                             // Record the consumer-visible contract for this emitted member —
@@ -1519,7 +1522,7 @@ namespace BindingsGeneration
                 // key-based rather than emitting-partition-based, so the two can legitimately differ.
                 var env = new MethodEnvironment(method, typeDatabase, siblingPropertyNames, context.PInvokeHelperContext, context.CompositionCollector);
                 env.DisambiguatedNameInput = OverloadNameDisambiguator.ForMethod(method, typeDatabase).NameInput;
-                var adopted = TryResolveAdoptedOverrideName(env);
+                var adopted = TryResolveAdoptedOverrideName(env, out _);
                 if (adopted == null) continue;
 
                 int paren = key.IndexOf('(');
@@ -1554,8 +1557,9 @@ namespace BindingsGeneration
         /// <see cref="TypeRecord.EmittedClassMethods"/> persists no argument labels, so a cross-module
         /// ancestor's two same-type slots are indistinguishable.
         /// </summary>
-        private static string? TryResolveAdoptedOverrideName(MethodEnvironment env)
+        private static string? TryResolveAdoptedOverrideName(MethodEnvironment env, out string? ancestorNameInput)
         {
+            ancestorNameInput = null;
             var method = env.MethodDecl;
             if (!method.IsOverride) return null;
             if (method.ParentDecl is not ClassDecl classDecl) return null;
@@ -1576,11 +1580,15 @@ namespace BindingsGeneration
                     if (!OverrideSelectorMatches(candidate, method, paramCount)) continue;
 
                     var ancestorName = candidate.EmittedCSharpName;
-                    if (string.IsNullOrEmpty(ancestorName) || ancestorName == derivedName) return null;
+                    if (string.IsNullOrEmpty(ancestorName)) return null;
+                    // The ancestor's name input travels with this override even when its own shaping
+                    // already lands on the ancestor's name, so the next override down still adopts it.
+                    ancestorNameInput = candidate.EmittedOverloadNameInput;
+                    if (ancestorName == derivedName) return null;
                     // Adopt only when the ancestor's name came from OVERLOAD disambiguation — never a
                     // different rename (property collision, CS0542/CS0102), which could collide in the
                     // derived body.
-                    return candidate.EmittedOverloadNameInput != null ? ancestorName : null;
+                    return ancestorNameInput != null ? ancestorName : null;
                 }
             }
             return null;

@@ -38,6 +38,15 @@ namespace BindingsGeneration
         public HashSet<string>? InternalTypeNames { get; set; }
 
         /// <summary>
+        /// Each declaration of one of the module's types that names conformances, keyed by the type's
+        /// path below the module (<c>"Outer.Inner"</c>), with the condition it attaches
+        /// (<see cref="SwiftInterfaceFacts.ConformanceClauses"/>). Read by
+        /// <c>EquatableConformanceHelper</c> to prove a generic type's conformance unconditional,
+        /// which the ABI descriptor cannot show. Null when no swiftinterface was read.
+        /// </summary>
+        public IReadOnlyDictionary<string, List<ConformanceClause>>? ConformanceClauses { get; set; }
+
+        /// <summary>
         /// The module's properties.
         /// </summary>
         public required List<PropertyDecl> Properties { get; set; }

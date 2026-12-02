@@ -207,6 +207,29 @@ public class ConformanceRequirementBridgingTests
     }
 
     /// <summary>
+    /// The base class witnesses `scale(by:)`; a subclass adds `scale(times:)`, an overload under another
+    /// label that projects to the same C# name and types. Swift's witness stays the inherited method, so
+    /// the subclass keeps the conformance, and nothing routes the requirement to the overload.
+    /// </summary>
+    [Fact]
+    public void InheritedFullNameWitness_WinsOverTheSubclassOverloadUnderAnotherLabel()
+    {
+        var (module, db) = CreateModule("Scaling", Array.Empty<string>(), new[] { "ScalerBase", "Scaler" });
+        var protocol = CreateProtocol("Scaling", module, CreateMethod("scale", module, Int, ("by", Int)));
+        var scalerBase = CreateClass("ScalerBase", module);
+        AddWitness(scalerBase, CreateMethod("scale", module, Int, ("by", Int)));
+        var scaler = CreateClass("Scaler", module);
+        scaler.ResolvedSuperclass = scalerBase;
+        var overload = CreateMethod("scale", module, Int, ("times", Int));
+        AddWitness(scaler, overload);
+
+        var validator = new ProtocolConformanceValidator(module, db);
+
+        Assert.True(validator.CanFullyImplementProtocol(scaler, protocol, out var gap), gap?.ToString());
+        Assert.DoesNotContain(validator.GetRequirementBridges(scaler, protocol), b => ReferenceEquals(b.Witness, overload));
+    }
+
+    /// <summary>
     /// A declaring class nested in a non-generic type has a closed name to cast to, so its inherited
     /// witness is bridged through it.
     /// </summary>

@@ -73,6 +73,11 @@ public enum InterfaceFactKind
     // omits a class's conformances to protocols declared in Objective-C (no Swift conformance
     // descriptor exists), so the swiftinterface is the only record of them.
     ClassInheritedTypes,
+    // Qualified-type-path → each declaration naming conformances (the type's own clause and each
+    // extension's) with the condition it attaches. The ABI descriptor drops a conformance's
+    // where-clause, so the swiftinterface is the only record of whether a generic type's
+    // conformance holds for every generic argument.
+    ConformanceClauses,
     // Qualified keys ("Outer.Inner.propertyName") of properties whose `get` accessor carries
     // the `async` effect specifier. Neither of the generator's other inputs can prove this:
     // swift-api-digester's ABI JSON marks accessor nodes with `throwing` but has no async

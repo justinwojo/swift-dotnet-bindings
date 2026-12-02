@@ -2098,10 +2098,10 @@ namespace BindingsGeneration
             emitter.ReserveRequirementNames(suitableProtocols.Concat(crossModuleParents));
             emitter.EmitEveryProtocolClass(swiftWriter, suitableProtocols);
 
-            // Emit Codable/Error stub conformances on EveryProtocol if any suitable protocol
-            // requires them. These stubs let EveryProtocol satisfy the inherited Codable/Error
-            // requirements when conforming to protocols that inherit Decodable/Encodable/Error.
-            emitter.EmitCodableStubsIfNeeded(swiftWriter, suitableProtocols, protocols, typeDatabase);
+            // Emit an Error stub conformance on each carrier lane whose protocols inherit Error, so
+            // the carrier satisfies the inherited conformance. (A protocol refining a coding
+            // protocol is read-only and never reaches a carrier.)
+            emitter.EmitErrorStubIfNeeded(swiftWriter, suitableProtocols, protocols);
 
             // Emit a no-op NSCoding stub on the ObjC-rooted carrier when a suitable protocol
             // transitively inherits NSCoding (e.g. RoomPlan.RoomCaptureViewDelegate). Without it

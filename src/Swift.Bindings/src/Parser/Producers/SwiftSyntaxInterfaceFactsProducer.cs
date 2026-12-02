@@ -342,6 +342,9 @@ public sealed class SwiftSyntaxInterfaceFactsProducer : IInterfaceFactsProducer
             ClassInheritedTypes = covered.Contains(InterfaceFactKind.ClassInheritedTypes)
                 ? ConvertListDict(parsed.Facts.ClassInheritedTypes)
                 : null,
+            ConformanceClauses = covered.Contains(InterfaceFactKind.ConformanceClauses)
+                ? ConvertConformanceClauses(parsed.Facts.ConformanceClauses)
+                : null,
 
             // Protocol-level facts.
             ConventionCProtocols = covered.Contains(InterfaceFactKind.ConventionCProtocols)
@@ -403,6 +406,23 @@ public sealed class SwiftSyntaxInterfaceFactsProducer : IInterfaceFactsProducer
         foreach (var kv in input)
         {
             result[kv.Key] = new List<T>(kv.Value);
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Converts the wire-shape conformance clauses to <see cref="ConformanceClause"/> records.
+    /// </summary>
+    private static Dictionary<string, List<ConformanceClause>> ConvertConformanceClauses(
+        Dictionary<string, List<ConformanceClauseJson>>? input)
+    {
+        var result = new Dictionary<string, List<ConformanceClause>>(StringComparer.Ordinal);
+        if (input is null) return result;
+        foreach (var kv in input)
+        {
+            result[kv.Key] = kv.Value
+                .Select(c => new ConformanceClause(c.InheritedTypes.ToArray(), c.Condition ?? string.Empty))
+                .ToList();
         }
         return result;
     }
@@ -586,6 +606,8 @@ public sealed class SwiftSyntaxInterfaceFactsProducer : IInterfaceFactsProducer
             throw new InvalidOperationException("SwiftInterfaceParser declared ObjCRuntimeNames coverage but emitted null facts.objcRuntimeNames.");
         if (covered.Contains(InterfaceFactKind.ClassInheritedTypes) && payload.ClassInheritedTypes is null)
             throw new InvalidOperationException("SwiftInterfaceParser declared ClassInheritedTypes coverage but emitted null facts.classInheritedTypes.");
+        if (covered.Contains(InterfaceFactKind.ConformanceClauses) && payload.ConformanceClauses is null)
+            throw new InvalidOperationException("SwiftInterfaceParser declared ConformanceClauses coverage but emitted null facts.conformanceClauses.");
 
         // Protocol-level facts.
         if (covered.Contains(InterfaceFactKind.ConventionCProtocols) && payload.ConventionCProtocols is null)

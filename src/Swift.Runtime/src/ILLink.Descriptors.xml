@@ -20,6 +20,10 @@
     <type fullname="Swift.SwiftSet`1" preserve="all" />
     <type fullname="Swift.SwiftClosedRange`1" preserve="all" />
     <type fullname="Swift.AnyHashable" preserve="all" />
+    <!-- The any Encodable / any Decodable carriers. Their CallConvSwift metadata call lives on the
+         internal SwiftCodingExistentials, so preserving these two whole is safe for ILC. -->
+    <type fullname="Swift.Runtime.SwiftEncodableExistential" preserve="all" />
+    <type fullname="Swift.Runtime.SwiftDecodableExistential" preserve="all" />
     <!-- KeyPath class hierarchy — preserve="all" keeps the static explicit
          interface implementations (NewFromPayload, GetTypeMetadata,
          MarshalToSwift, GetProtocolConformanceDescriptor) reachable via

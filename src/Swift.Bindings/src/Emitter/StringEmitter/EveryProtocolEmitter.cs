@@ -644,76 +644,22 @@ public partial class EveryProtocolEmitter
     }
 
     /// <summary>
-    /// Emits stub conformances for Decodable, Encodable, and/or Error on EveryProtocol
-    /// when any suitable protocol inherits from them. Without these stubs, Swift rejects
-    /// `extension EveryProtocol: SomeProtocol` when SomeProtocol inherits Decodable/Encodable/Error.
-    /// The stubs are no-ops since actual encoding/decoding happens on the C# side.
-    /// Each plain carrier lane gets the stubs its own protocols need.
+    /// Emits a stub <c>Error</c> conformance on each plain carrier lane when any of its suitable
+    /// protocols inherits <c>Error</c>, directly or through another protocol of the module. Without
+    /// it, Swift rejects <c>extension EveryProtocol: SomeProtocol</c> when SomeProtocol inherits
+    /// Error. Error has no requirement the carrier must witness. (A protocol refining
+    /// <c>Encodable</c> or <c>Decodable</c> never reaches the carrier: it inherits an unsatisfiable
+    /// stdlib protocol and is read-only, see <see cref="InheritsUnsatisfiedStdlibProtocol"/>.)
     /// </summary>
-    public void EmitCodableStubsIfNeeded(SwiftWriter writer, IReadOnlyList<ProtocolDecl> suitableProtocols,
-        IReadOnlyList<ProtocolDecl> allProtocols, ITypeDatabase typeDatabase)
+    public void EmitErrorStubIfNeeded(SwiftWriter writer, IReadOnlyList<ProtocolDecl> suitableProtocols,
+        IReadOnlyList<ProtocolDecl> allProtocols)
     {
         foreach (var lane in suitableProtocols.GroupBy(CarrierLaneOf).OrderBy(g => g.Key))
-            EmitCodableStubsIfNeeded(writer, PlainCarrierClassName(lane.Key), lane.ToList(), allProtocols, typeDatabase);
-    }
-
-    private void EmitCodableStubsIfNeeded(SwiftWriter writer, string carrier, IReadOnlyList<ProtocolDecl> suitableProtocols,
-        IReadOnlyList<ProtocolDecl> allProtocols, ITypeDatabase typeDatabase)
-    {
-        bool needsDecodable = false;
-        bool needsEncodable = false;
-        bool needsError = false;
-
-        foreach (var protocol in suitableProtocols)
         {
-            foreach (var inherited in protocol.InheritedProtocols)
-            {
-                var simpleName = inherited.NameWithoutModule;
-                if (simpleName is "Decodable" or "Codable")
-                    needsDecodable = true;
-                if (simpleName is "Encodable" or "Codable")
-                    needsEncodable = true;
-                if (simpleName == "Error")
-                    needsError = true;
-
-                // Also check transitively: if an inherited protocol is in allProtocols,
-                // check its inherited protocols recursively
-                CheckTransitiveCodableNeeds(simpleName, inherited.Name, allProtocols, typeDatabase,
-                    ref needsDecodable, ref needsEncodable, ref needsError,
-                    new HashSet<string>(StringComparer.Ordinal));
-            }
-        }
-
-        if (needsDecodable)
-        {
-            writer.WriteLines($$"""
-                // Stub Decodable conformance for {{carrier}}.
-                // Actual decoding happens on the C# side via vtable dispatch.
-                extension {{carrier}}: Decodable {
-                    public convenience init(from decoder: Decoder) throws {
-                        self.init()
-                    }
-                }
-
-                """);
-        }
-
-        if (needsEncodable)
-        {
-            writer.WriteLines($$"""
-                // Stub Encodable conformance for {{carrier}}.
-                // Actual encoding happens on the C# side via vtable dispatch.
-                extension {{carrier}}: Encodable {
-                    public func encode(to encoder: Encoder) throws {
-                        // no-op — encoding is handled by C# proxy
-                    }
-                }
-
-                """);
-        }
-
-        if (needsError)
-        {
+            var visited = new HashSet<string>(StringComparer.Ordinal);
+            if (!lane.Any(protocol => InheritsError(protocol.InheritedProtocols, allProtocols, visited)))
+                continue;
+            var carrier = PlainCarrierClassName(lane.Key);
             writer.WriteLines($$"""
                 // Stub Error conformance for {{carrier}}.
                 // Error handling is managed by the C# proxy via vtable dispatch.
@@ -723,35 +669,23 @@ public partial class EveryProtocolEmitter
         }
     }
 
-    private void CheckTransitiveCodableNeeds(string simpleName, string fullName,
-        IReadOnlyList<ProtocolDecl> allProtocols, ITypeDatabase typeDatabase,
-        ref bool needsDecodable, ref bool needsEncodable, ref bool needsError,
-        HashSet<string> visited)
+    private static bool InheritsError(IEnumerable<NamedTypeSpec> inheritedProtocols,
+        IReadOnlyList<ProtocolDecl> allProtocols, HashSet<string> visited)
     {
-        if (!visited.Add(fullName))
-            return;
-
-        // Look up in same-module protocols
-        var found = allProtocols.FirstOrDefault(p =>
-            p.Name == simpleName || p.Name == fullName ||
-            p.SwiftTypeName?.ToString() == fullName);
-
-        if (found != null)
+        foreach (var inherited in inheritedProtocols)
         {
-            foreach (var inherited in found.InheritedProtocols)
-            {
-                var innerSimpleName = inherited.NameWithoutModule;
-                if (innerSimpleName is "Decodable" or "Codable")
-                    needsDecodable = true;
-                if (innerSimpleName is "Encodable" or "Codable")
-                    needsEncodable = true;
-                if (innerSimpleName == "Error")
-                    needsError = true;
-
-                CheckTransitiveCodableNeeds(innerSimpleName, inherited.Name, allProtocols, typeDatabase,
-                    ref needsDecodable, ref needsEncodable, ref needsError, visited);
-            }
+            var simpleName = inherited.NameWithoutModule;
+            if (simpleName == "Error")
+                return true;
+            if (!visited.Add(inherited.Name))
+                continue;
+            var found = allProtocols.FirstOrDefault(p =>
+                p.Name == simpleName || p.Name == inherited.Name ||
+                p.SwiftTypeName?.ToString() == inherited.Name);
+            if (found != null && InheritsError(found.InheritedProtocols, allProtocols, visited))
+                return true;
         }
+        return false;
     }
 
     /// <summary>
@@ -764,7 +698,7 @@ public partial class EveryProtocolEmitter
     /// <c>encode(with:)</c> does nothing and <c>init?(coder:)</c> forwards to the carrier's
     /// designated init — the carrier is a synthetic reverse-dispatch shim that never
     /// participates in a real archiving round-trip, so there is no state to encode/decode.
-    /// Mirrors <see cref="EmitCodableStubsIfNeeded"/> but on the ObjC carrier and gated on
+    /// Mirrors <see cref="EmitErrorStubIfNeeded"/> but on the ObjC carrier and gated on
     /// the ObjC route, so a module with no NSCoding-rooted protocols carries no stub and no
     /// real NSCoder path is affected.
     /// </summary>
@@ -8202,14 +8136,6 @@ public partial class EveryProtocolEmitter
         if (typeName == "NSCoding" && IsNSObjectProtocolOnly(protocolDecl, _allProtocols))
             return false;
 
-        // Codable and its halves get explicit EveryProtocol stub conformances
-        // (EmitCodableStubsIfNeeded), so inheriting them is satisfied rather than unavailable.
-        // The genericSig arm never needed this — Swift.Decodable's module isn't autoBridge and
-        // its typeName doesn't start with "_", so it fell through to `return false` anyway — but
-        // the InheritedProtocols arm reaches here for the same edge and must agree.
-        if (s_codableStubbedProtocols.Contains(typeName))
-            return false;
-
         // Case 1: Known ObjC/Apple framework module
         if (AppleFrameworkRegistry.IsAutoBridgeModule(moduleName) ||
             AppleFrameworkRegistry.IsOptionalFallbackModule(moduleName) ||
@@ -8307,15 +8233,6 @@ public partial class EveryProtocolEmitter
     /// </summary>
     internal static bool IsConformanceWithdrawn(ProtocolDecl protocolDecl, out string details)
         => EmitterFaultGate.IsDenied(ConformanceUnit(protocolDecl), out details);
-
-    /// <summary>
-    /// Protocols whose conformance EveryProtocol carries via an emitted stub rather than a
-    /// per-protocol witness extension (see <c>EmitCodableStubsIfNeeded</c>).
-    /// </summary>
-    private static readonly HashSet<string> s_codableStubbedProtocols = new(StringComparer.Ordinal)
-    {
-        "Codable", "Decodable", "Encodable"
-    };
 
     /// <summary>
     /// Whether any protocol this one inherits will be left without a witness on the carrier.
@@ -8575,17 +8492,80 @@ public partial class EveryProtocolEmitter
     /// </summary>
     internal static bool InheritsUnsatisfiedStdlibProtocol(ProtocolDecl protocolDecl, IReadOnlyList<ProtocolDecl>? allProtocols = null)
     {
-        return InheritsUnsatisfiedStdlibProtocolRecursive(protocolDecl, allProtocols, new HashSet<string>(StringComparer.Ordinal));
+        return InheritsUnsatisfiedStdlibProtocolRecursive(protocolDecl, allProtocols, new HashSet<string>(StringComparer.Ordinal))
+            || RefinesStdlibCodingProtocol(protocolDecl, CodingAncestorCandidates(protocolDecl, allProtocols));
+    }
+
+    /// <summary>
+    /// The protocols a coding-ancestry walk can resolve: the caller's list, then the declaring
+    /// module's own protocols and those of every <c>--framework-dependency</c> module (a local
+    /// protocol can refine a dependency's, whose carrier conformance the module's EveryProtocol
+    /// would also synthesize).
+    /// </summary>
+    private static IReadOnlyList<ProtocolDecl> CodingAncestorCandidates(ProtocolDecl protocolDecl, IReadOnlyList<ProtocolDecl>? allProtocols)
+    {
+        var moduleDecl = protocolDecl.ModuleDecl;
+        IEnumerable<ProtocolDecl> candidates = allProtocols ?? [];
+        if (moduleDecl != null)
+            candidates = candidates.Concat(moduleDecl.Protocols)
+                .Concat(moduleDecl.DependencyProtocols.Values.SelectMany(protocols => protocols));
+        return candidates.ToList();
+    }
+
+    /// <summary>
+    /// Whether <paramref name="protocolDecl"/> refines <c>Swift.Encodable</c> or <c>Swift.Decodable</c>,
+    /// itself or through an ancestor in <paramref name="moduleProtocols"/>, by either channel that
+    /// records an inheritance (<see cref="ProtocolDecl.InheritedProtocols"/> and the genericSig's
+    /// direct <c>Self</c> constraints). The carrier has nothing to supply for <c>encode(to:)</c> or
+    /// <c>init(from:)</c>: a stub would encode a C# implementation as <c>{}</c> and decode an empty
+    /// carrier, a silent wrong result. A module's own protocol named <c>Encodable</c> is not the
+    /// standard library's.
+    /// </summary>
+    internal static bool RefinesStdlibCodingProtocol(ProtocolDecl protocolDecl, IReadOnlyList<ProtocolDecl> moduleProtocols)
+    {
+        var visited = new HashSet<ProtocolDecl>(ReferenceEqualityComparer.Instance);
+        var pending = new Stack<ProtocolDecl>();
+        pending.Push(protocolDecl);
+        while (pending.Count > 0)
+        {
+            var current = pending.Pop();
+            if (!visited.Add(current))
+                continue;
+
+            var parents = current.InheritedProtocols.Select(inherited => inherited.Name);
+            if (!string.IsNullOrEmpty(current.GenericSignature))
+                parents = parents.Concat(current.ParsedGenericSignature.DirectConformanceTargets("τ_0_0", "Self"));
+
+            foreach (var parent in parents)
+            {
+                var local = moduleProtocols.FirstOrDefault(p =>
+                    p.SwiftTypeName?.ModuleQualifiedName == parent || (parent.IndexOf('.') < 0 && p.Name == parent));
+                if (local != null)
+                {
+                    pending.Push(local);
+                    continue;
+                }
+                var qualified = parent.IndexOf('.') < 0 ? $"Swift.{parent}" : parent;
+                if (qualified == "Swift.Codable" || TypeDatabaseExtensions.IsStdlibCodingProtocol(qualified))
+                    return true;
+            }
+        }
+        return false;
     }
 
     /// <summary>
     /// Set of stdlib protocol names whose requirements EveryProtocol can't implement.
     /// These protocols require properties (description), initializers (init(from:)),
     /// or static members that can't be provided via the vtable callback pattern.
-    /// Note: Codable (Decodable/Encodable) and Error are handled separately via Codable stubs.
+    /// The coding protocols are among them: the carrier has no state to encode and no way to
+    /// build itself from a decoder, so a protocol refining either is read-only — a Swift-vended
+    /// value reads through its own witnesses, and C# cannot implement it.
     /// </summary>
     private static readonly HashSet<string> s_unsatisfiedStdlibProtocols = new(StringComparer.Ordinal)
     {
+        "Encodable",
+        "Decodable",
+        "Codable",
         "CustomStringConvertible",
         "CustomDebugStringConvertible",
         "LosslessStringConvertible",
@@ -8633,12 +8613,15 @@ public partial class EveryProtocolEmitter
                 return true;
 
             // For non-Swift-qualified names (including unqualified), resolve via
-            // the allProtocols list which has full ProtocolDecl with module info.
+            // the allProtocols list which has full ProtocolDecl with module info. A qualified
+            // name resolves only to the protocol of that module: `Dep.Shared` is not this
+            // module's unrelated `Shared`.
             if (allProtocols != null)
             {
                 var inheritedDecl = allProtocols.FirstOrDefault(p =>
-                    p.Name == simpleName || p.Name == name ||
-                    p.SwiftTypeName?.ToString() == name);
+                    p.Name == name
+                    || p.SwiftTypeName?.ToString() == name
+                    || p.SwiftTypeName?.ModuleQualifiedName == name);
                 if (inheritedDecl != null && InheritsUnsatisfiedStdlibProtocolRecursive(inheritedDecl, allProtocols, visited))
                     return true;
             }

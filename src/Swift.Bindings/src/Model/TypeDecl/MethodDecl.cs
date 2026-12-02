@@ -332,7 +332,8 @@ namespace BindingsGeneration
         /// for a property collision the derived class does not have. The old scheme could read that
         /// distinction off the name itself — a trailing digit meant disambiguation — which stops working
         /// once disambiguated names are ordinary words; this flag carries the fact explicitly instead of
-        /// re-deriving it from the spelling.
+        /// re-deriving it from the spelling. An override that adopted such a name carries the
+        /// ancestor's input, so the fact survives any number of further overrides.
         /// </summary>
         public string? EmittedOverloadNameInput { get; set; }
 

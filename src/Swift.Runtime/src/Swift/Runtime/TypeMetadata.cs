@@ -865,6 +865,23 @@ public readonly struct TypeMetadata : IEquatable<TypeMetadata>
     }
 
     /// <summary>
+    /// The <c>any P</c> metadata of one protocol that is not class-bound, built from its descriptor:
+    /// the opaque layout, three inline words, the dynamic type and one witness table.
+    /// </summary>
+    /// <param name="protocol">The protocol's descriptor.</param>
+    /// <exception cref="SwiftRuntimeException">The runtime returned no metadata.</exception>
+    internal static unsafe TypeMetadata GetOpaqueExistentialTypeMetadata(ProtocolDescriptor protocol)
+    {
+        IntPtr descriptor = protocol.Handle;
+        // classConstraint 1 is ProtocolClassConstraint::Any, the opaque layout; 0 (::Class) would
+        // describe the two-word class-bound existential. The protocol array is read synchronously.
+        var handle = SwiftCoreNativeMethods.GetExistentialTypeMetadata(1, IntPtr.Zero, 1, (IntPtr)(&descriptor));
+        if (handle == IntPtr.Zero)
+            throw new SwiftRuntimeException("swift_getExistentialTypeMetadata returned no metadata for a single opaque protocol.");
+        return new TypeMetadata(handle);
+    }
+
+    /// <summary>
     /// Direct CallConvSwift P/Invoke to the Swift runtime's existential metadata function.
     /// Proven safe on both Mono and NativeAOT (NativeAOT investigation, March 2026).
     /// </summary>

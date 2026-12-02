@@ -105,7 +105,12 @@ import Foundation
 // tell overloads apart by their parameter signature (`key|*` family marker, `key|<sig>`,
 // `key|!<sig>`). A v19 host keys `Type.member` alone, so one declaration's isolation reaches a
 // static or instance namesake and its overloads.
-let kSchemaVersion = 20
+// v21: `conformanceClauses` records, per nominal type, each declaration that names conformances
+// (the type's own clause and each extension) with the condition the extension attaches. The ABI
+// descriptor lists a generic type's conformances without their where-clauses, so a v20 host,
+// which emits no such key, leaves the consumer unable to tell `extension Box: Equatable {}` from
+// `extension Box: Equatable where T: Equatable {}`.
+let kSchemaVersion = 21
 
 /// Top-level JSON document. Mirrors the .NET-side `InterfaceFactsJson` contract.
 ///
@@ -186,6 +191,9 @@ struct Facts: Encodable {
     // Qualified-type-path → inheritance-clause entries of a class or extension.
     var classInheritedTypes: [String: [String]]?
 
+    // Qualified-type-path → each declaration naming conformances, with its condition.
+    var conformanceClauses: [String: [ConformanceClauseJson]]?
+
     // Protocol-level facts.
     var conventionCProtocols: [String]?
     var conventionCProtocolPositions: [String: SourcePositionJson]?
@@ -210,6 +218,13 @@ struct DroppedExtensionCandidateInfo: Encodable {
     /// The enclosing extension's `where` clause, or "".
     let whereClause: String
     let reason: String
+}
+
+/// Wire shape for one declaration's conformance clause: the inherited entries it names, and the
+/// condition it attaches (an extension's generic arguments and `where` clause; "" for none).
+struct ConformanceClauseJson: Encodable {
+    let inheritedTypes: [String]
+    let condition: String
 }
 
 struct SourcePositionJson: Encodable {

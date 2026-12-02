@@ -1161,11 +1161,13 @@ public class ClassInheritanceEmissionTests
     }
 
     [Fact]
-    public void OverrideOfRootMethod_PastMiddleOverloadUnderAnotherLabel_HidesItAndLeavesItWithoutASlot()
+    public void OverrideOfRootMethod_PastMiddleOverloadUnderAnotherLabel_KeepsTheSlotAndNamesTheOverloadApart()
     {
         // open class Root { open func mark(for: String) }
         // open class Middle: Root { public func mark(at: String) }
         // final class Leaf: Middle { override func mark(for: String) }
+        // Middle's `mark(at:)` is an overload, not the inherited member: it is named by its label so
+        // it never hides Root's `Mark`, and Leaf's override keeps Root's virtual slot.
         var (root, middle, leaf) = CreateOpenChain();
         var rootMark = CreateMethodDeclWithParam("mark", "Swift.String", "for");
         rootMark.IsOpen = true;
@@ -1181,12 +1183,262 @@ public class ClassInheritanceEmissionTests
         Assert.False(middleMark.IsOverriddenInModule);
 
         var output = EmitClassHierarchyMulti(new[] { root, middle, leaf }, CreateTypeDatabaseWithString());
+        Assert.Contains("public virtual void Mark(", GetClassBody(output, "Root"));
         var middleBody = GetClassBody(output, "Middle");
-        Assert.Contains("public new void Mark(", middleBody);
+        Assert.Contains("public void MarkAt(", middleBody);
+        Assert.DoesNotContain("void Mark(", middleBody);
         Assert.DoesNotContain("virtual", middleBody);
         var leafBody = GetClassBody(output, "Leaf");
-        Assert.Contains("public new void Mark(", leafBody);
-        Assert.DoesNotContain("override", leafBody);
+        Assert.Contains("override void Mark(", leafBody);
+        Assert.DoesNotContain("new void Mark(", leafBody);
+    }
+
+    /// <summary>
+    /// A subclass method under another label (`scale(times:)` beside the inherited `scale(by:)`) is a
+    /// Swift overload. Projected under the inherited C# name it would hide the inherited method, and
+    /// with it the base class's protocol witness, so it is named by its label instead.
+    /// </summary>
+    [Fact]
+    public void SubclassOverloadUnderAnotherLabel_IsNamedApartFromTheInheritedMethod()
+    {
+        var root = CreateClassDecl("Root");
+        root.IsOpen = true;
+        root.Methods.Add(CreateMethodDeclWithParam("scale", "Swift.String", "by"));
+        var child = CreateClassDecl("Child");
+        child.IsFinal = true;
+        child.ResolvedSuperclass = root;
+        child.Methods.Add(CreateMethodDeclWithParam("scale", "Swift.String", "times"));
+
+        SwiftOverridability.MarkSameModuleOverrides(new[] { root, child });
+        var output = EmitClassHierarchyMulti(new[] { root, child }, CreateTypeDatabaseWithString());
+
+        Assert.Contains("void Scale(", GetClassBody(output, "Root"));
+        var childBody = GetClassBody(output, "Child");
+        Assert.Contains("public void ScaleTimes(", childBody);
+        Assert.DoesNotContain("new void Scale(", childBody);
+    }
+
+    /// <summary>
+    /// The renamed overload keeps clear of every inherited name, not only the one it would hide:
+    /// beside an inherited `scaleTimes(_:)`, the label-derived `ScaleTimes` would hide that one instead.
+    /// </summary>
+    [Fact]
+    public void SubclassOverloadUnderAnotherLabel_DoesNotLandOnAnotherInheritedName()
+    {
+        var root = CreateClassDecl("Root");
+        root.IsOpen = true;
+        root.Methods.Add(CreateMethodDeclWithParam("scale", "Swift.String", "by"));
+        root.Methods.Add(CreateMethodDeclWithParam("scaleTimes", "Swift.String", "_"));
+        var child = CreateClassDecl("Child");
+        child.IsFinal = true;
+        child.ResolvedSuperclass = root;
+        child.Methods.Add(CreateMethodDeclWithParam("scale", "Swift.String", "times"));
+
+        SwiftOverridability.MarkSameModuleOverrides(new[] { root, child });
+        var output = EmitClassHierarchyMulti(new[] { root, child }, CreateTypeDatabaseWithString());
+
+        var rootBody = GetClassBody(output, "Root");
+        Assert.Contains("void Scale(", rootBody);
+        Assert.Contains("void ScaleTimes(", rootBody);
+        var childBody = GetClassBody(output, "Child");
+        Assert.DoesNotContain("void Scale(", childBody);
+        Assert.DoesNotContain("void ScaleTimes(", childBody);
+        Assert.Contains("public void Scale", childBody);
+    }
+
+    /// <summary>
+    /// A renamed overload's name is adopted by every override below it, however deep: the second
+    /// override down must still bind the renamed slot, not the inherited method it was named apart from.
+    /// </summary>
+    [Fact]
+    public void RenamedOverload_IsAdoptedByEveryOverrideBelowIt()
+    {
+        var root = CreateClassDecl("Root");
+        root.IsOpen = true;
+        var rootScale = CreateMethodDeclWithParam("scale", "Swift.String", "by");
+        rootScale.IsOpen = true;
+        root.Methods.Add(rootScale);
+        var child = CreateClassDecl("Child");
+        child.IsOpen = true;
+        child.ResolvedSuperclass = root;
+        var childScale = CreateMethodDeclWithParam("scale", "Swift.String", "over");
+        childScale.IsOpen = true;
+        child.Methods.Add(childScale);
+        var grandchild = CreateClassDecl("Grandchild");
+        grandchild.IsOpen = true;
+        grandchild.ResolvedSuperclass = child;
+        var grandchildScale = CreateMethodDeclWithParam("scale", "Swift.String", "over");
+        grandchildScale.IsOverride = true;
+        grandchildScale.IsOpen = true;
+        grandchild.Methods.Add(grandchildScale);
+        var leaf = CreateClassDecl("Leaf");
+        leaf.IsFinal = true;
+        leaf.ResolvedSuperclass = grandchild;
+        var leafScale = CreateMethodDeclWithParam("scale", "Swift.String", "over");
+        leafScale.IsOverride = true;
+        leaf.Methods.Add(leafScale);
+
+        SwiftOverridability.MarkSameModuleOverrides(new[] { root, child, grandchild, leaf });
+        var output = EmitClassHierarchyMulti(new[] { root, child, grandchild, leaf }, CreateTypeDatabaseWithString());
+
+        Assert.Contains("virtual void ScaleOver(", GetClassBody(output, "Child"));
+        Assert.Contains("override void ScaleOver(", GetClassBody(output, "Grandchild"));
+        var leafBody = GetClassBody(output, "Leaf");
+        Assert.Contains("override void ScaleOver(", leafBody);
+        Assert.DoesNotContain("void Scale(", leafBody);
+    }
+
+    /// <summary>
+    /// An override whose own shaping already lands on the renamed slot's name (a `scale` property turns
+    /// its `Scale` into `ScaleMethod`) still passes the rename on, so the next override adopts it too.
+    /// </summary>
+    [Fact]
+    public void RenamedOverload_IsAdoptedPastAnOverrideThatReachedTheNameByItsOwnShaping()
+    {
+        var root = CreateClassDecl("Root");
+        root.IsOpen = true;
+        var rootScale = CreateMethodDeclWithParam("scale", "Swift.String", "by");
+        rootScale.IsOpen = true;
+        root.Methods.Add(rootScale);
+        var child = CreateClassDecl("Child");
+        child.IsOpen = true;
+        child.ResolvedSuperclass = root;
+        var childScale = CreateMethodDeclWithParam("scale", "Swift.String", "method");
+        childScale.IsOpen = true;
+        child.Methods.Add(childScale);
+        var grandchild = CreateClassDecl("Grandchild");
+        grandchild.IsOpen = true;
+        grandchild.ResolvedSuperclass = child;
+        var scaleProperty = CreateSimplePropertyDecl("scale");
+        scaleProperty.ParentDecl = grandchild;
+        grandchild.Properties.Add(scaleProperty);
+        var grandchildScale = CreateMethodDeclWithParam("scale", "Swift.String", "method");
+        grandchildScale.IsOverride = true;
+        grandchildScale.IsOpen = true;
+        grandchild.Methods.Add(grandchildScale);
+        var leaf = CreateClassDecl("Leaf");
+        leaf.IsFinal = true;
+        leaf.ResolvedSuperclass = grandchild;
+        var leafScale = CreateMethodDeclWithParam("scale", "Swift.String", "method");
+        leafScale.IsOverride = true;
+        leaf.Methods.Add(leafScale);
+
+        SwiftOverridability.MarkSameModuleOverrides(new[] { root, child, grandchild, leaf });
+        var output = EmitClassHierarchyMulti(new[] { root, child, grandchild, leaf }, CreateTypeDatabaseWithString());
+
+        Assert.Contains("virtual void ScaleMethod(", GetClassBody(output, "Child"));
+        Assert.Contains("override void ScaleMethod(", GetClassBody(output, "Grandchild"));
+        var leafBody = GetClassBody(output, "Leaf");
+        Assert.Contains("override void ScaleMethod(", leafBody);
+        Assert.DoesNotContain("void Scale(", leafBody);
+    }
+
+    /// <summary>
+    /// Labels are compared position by position: `combine(_:at:)` beside an inherited `combine(at:_:)`
+    /// is an overload, though both labels flatten to `combineAt`.
+    /// </summary>
+    [Fact]
+    public void SubclassOverloadWithTheSameLabelsInAnotherOrder_IsNamedApart()
+    {
+        static MethodDecl Combine(string firstLabel, string secondLabel)
+        {
+            var method = CreateMethodDeclWithParam("combine", "Swift.String", firstLabel);
+            method.CSSignature.Add(new ArgumentDecl
+            {
+                SwiftTypeSpec = new NamedTypeSpec("Swift.String"),
+                Name = secondLabel,
+                PrivateName = secondLabel == "_" ? "other" : secondLabel,
+                IsInOut = false,
+                IsGeneric = false,
+                ParentDecl = null,
+                ModuleDecl = null,
+            });
+            return method;
+        }
+        var root = CreateClassDecl("Root");
+        root.IsOpen = true;
+        root.Methods.Add(Combine("at", "_"));
+        var child = CreateClassDecl("Child");
+        child.IsFinal = true;
+        child.ResolvedSuperclass = root;
+        child.Methods.Add(Combine("_", "at"));
+
+        SwiftOverridability.MarkSameModuleOverrides(new[] { root, child });
+        var output = EmitClassHierarchyMulti(new[] { root, child }, CreateTypeDatabaseWithString());
+
+        Assert.Contains("void Combine(", GetClassBody(output, "Root"));
+        var childBody = GetClassBody(output, "Child");
+        Assert.DoesNotContain("void Combine(", childBody);
+        Assert.Contains("public void Combine", childBody);
+    }
+
+    /// <summary>
+    /// When an override shares the inherited name with a hiding overload and a member whose Swift name
+    /// differs only by case, the override keeps the name: it is the inherited member's slot.
+    /// </summary>
+    [Fact]
+    public void OverrideBesideACaseDistinctSibling_KeepsTheInheritedName()
+    {
+        var root = CreateClassDecl("Root");
+        root.IsOpen = true;
+        var rootScale = CreateMethodDeclWithParam("scale", "Swift.String", "_");
+        rootScale.IsOpen = true;
+        root.Methods.Add(rootScale);
+        var child = CreateClassDecl("Child");
+        child.IsFinal = true;
+        child.ResolvedSuperclass = root;
+        child.Methods.Add(CreateMethodDeclWithParam("Scale", "Swift.String", "count"));
+        child.Methods.Add(CreateMethodDeclWithParam("scale", "Swift.String", "times"));
+        var childOverride = CreateMethodDeclWithParam("scale", "Swift.String", "_");
+        childOverride.IsOverride = true;
+        child.Methods.Add(childOverride);
+
+        SwiftOverridability.MarkSameModuleOverrides(new[] { root, child });
+        var output = EmitClassHierarchyMulti(new[] { root, child }, CreateTypeDatabaseWithString());
+
+        var childBody = GetClassBody(output, "Child");
+        Assert.Contains("override void Scale(", childBody);
+        Assert.DoesNotContain("new void Scale(", childBody);
+    }
+
+    /// <summary>
+    /// A subclass that overrides two inherited label overloads and adds a third: the override of the
+    /// member that holds the inherited name keeps it, whatever the declaration order, and the
+    /// override of the other one keeps that one's name.
+    /// </summary>
+    [Fact]
+    public void OverridesOfTwoInheritedLabelOverloads_EachKeepTheirOwnName()
+    {
+        var root = CreateClassDecl("Root");
+        root.IsOpen = true;
+        var rootScale = CreateMethodDeclWithParam("scale", "Swift.String", "_");
+        rootScale.IsOpen = true;
+        var rootAbout = CreateMethodDeclWithParam("scale", "Swift.String", "about");
+        rootAbout.IsOpen = true;
+        root.Methods.Add(rootScale);
+        root.Methods.Add(rootAbout);
+        var child = CreateClassDecl("Child");
+        child.IsFinal = true;
+        child.ResolvedSuperclass = root;
+        var childAbout = CreateMethodDeclWithParam("scale", "Swift.String", "about");
+        childAbout.IsOverride = true;
+        child.Methods.Add(childAbout);
+        child.Methods.Add(CreateMethodDeclWithParam("scale", "Swift.String", "times"));
+        var childScale = CreateMethodDeclWithParam("scale", "Swift.String", "_");
+        childScale.IsOverride = true;
+        child.Methods.Add(childScale);
+
+        SwiftOverridability.MarkSameModuleOverrides(new[] { root, child });
+        var output = EmitClassHierarchyMulti(new[] { root, child }, CreateTypeDatabaseWithString());
+
+        var rootBody = GetClassBody(output, "Root");
+        Assert.Contains("virtual void Scale(", rootBody);
+        Assert.Contains("virtual void ScaleAbout(", rootBody);
+        var childBody = GetClassBody(output, "Child");
+        Assert.Contains("override void Scale(", childBody);
+        Assert.Contains("override void ScaleAbout(", childBody);
+        Assert.Contains("void ScaleTimes(", childBody);
+        Assert.DoesNotContain("new void Scale", childBody);
     }
 
     [Fact]

@@ -1270,14 +1270,27 @@ public class ProtocolConformanceValidator
         // Across the class chain the nearest ancestor's pick wins, except that an async requirement takes
         // an inherited async method with its labels over a nearer synchronous one: Swift ranks the
         // matching effect above the nearer declaration (its witness thunk calls the ancestor's method).
+        //
+        // A nearer pick without the requirement's full name (`scale(times:)` against `scale(by:)`) is an
+        // overload in Swift, not the witness: the witness is an ancestor's method that carries the full
+        // name, so the walk keeps looking and returns the nearer overload only when no ancestor has one
+        // (the caller then looks for a protocol-extension default).
         var protoLabelInput = OverloadNameDisambiguator.BuildLabelDerivedNameInput(protoMethod);
         MethodDecl? synchronousPick = null;
         var synchronousPickIsAmbiguous = false;
+        MethodDecl? overloadPick = null;
+        var overloadPickIsAmbiguous = false;
         foreach (var ancestor in GetEmittableAncestors(type))
         {
             var pick = PickWitnessIn(ancestor, out var pickIsAmbiguous);
             if (pick == null)
                 continue;
+            if (!HasRequirementFullName(protoMethod, pick))
+            {
+                if (overloadPick == null)
+                    (overloadPick, overloadPickIsAmbiguous) = (pick, pickIsAmbiguous);
+                continue;
+            }
             if (protoMethod.IsAsync && !pick.IsAsync)
             {
                 if (synchronousPick == null)
@@ -1298,6 +1311,11 @@ public class ProtocolConformanceValidator
         {
             ambiguous = synchronousPickIsAmbiguous;
             return synchronousPick;
+        }
+        if (overloadPick != null)
+        {
+            ambiguous = overloadPickIsAmbiguous;
+            return overloadPick;
         }
 
         MethodDecl? PickWitnessIn(TypeDecl ancestor, out bool pickAmbiguous)

@@ -683,6 +683,10 @@ namespace BindingsGeneration
                 // via --framework-dependency, even when the bound source never uses them.
                 if (!string.IsNullOrWhiteSpace(swiftInterfacePath) && File.Exists(swiftInterfacePath))
                     decl.SwiftInterfacePath = swiftInterfacePath;
+                // The swiftinterface's conformance clauses, with their where-clauses: the only proof that
+                // a generic type's conformance holds for every argument (EquatableConformanceHelper).
+                if (!string.IsNullOrWhiteSpace(swiftInterfacePath) && File.Exists(swiftInterfacePath))
+                    decl.ConformanceClauses = facts.ConformanceClauses;
                 decl.InternalTypeNames = CollectInternalTypeNames(decl);
                 internalTypeNames = decl.InternalTypeNames;
 

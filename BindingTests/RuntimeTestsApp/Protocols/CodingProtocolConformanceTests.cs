@@ -73,25 +73,28 @@ public class CodingProtocolConformanceTests : TestBase
         AssertEqual("{\"codingID\":9}", TestLibFunctions.CodingEncodedExistentialJSON(box), "the refining class encodes as Encodable");
     }
 
-    public void TestAnEncodableResultIsAnOwningCarrier()
+    public void TestAnEncodableResultIsTheRuntimeCarrier()
     {
-        // The marker interface has no class to carry a Swift-vended value, so the result stays the
-        // owning carrier a read of an existential with no proxy returns.
+        // The marker interface has no class of its own; a Swift-vended value arrives as the runtime's
+        // coding carrier, which owns the existential and can be handed back where Swift takes one.
         for (int i = 0; i < 8; i++)
         {
-            object result = TestLibFunctions.CodingMakeEncodable(value: i);
-            AssertNotNull(result, $"iter {i}: the result");
-            var owner = result as IDisposable;
-            AssertNotNull(owner, $"iter {i}: the carrier owns the existential");
-            owner!.Dispose();
+            var result = TestLibFunctions.CodingMakeEncodable(value: i);
+            var carrier = result as global::Swift.Runtime.SwiftEncodableExistential;
+            AssertNotNull(carrier, $"iter {i}: the result is the runtime's Encodable carrier");
+            using (carrier)
+            {
+                AssertEqual($"{{\"x\":{i},\"y\":{i + 1}}}", TestLibFunctions.CodingEncodedExistentialJSON(result),
+                    $"iter {i}: passed back, Swift encodes it with the vended type's own witness");
+            }
         }
     }
 
     public void TestACSharpAuthoredMarkerIsRefusedBeforeSwift()
     {
-        // The marker carries no Swift conformance; only a type the binding wraps can be boxed as the
-        // Encodable existential.
-        AssertThrows<InvalidCastException>(() => TestLibFunctions.CodingEncodedExistentialJSON(new CSharpEncodable()),
+        // The marker carries no Swift conformance; only a type the binding wraps, or a value Swift
+        // vended, can be boxed as the Encodable existential.
+        AssertThrows<NotSupportedException>(() => TestLibFunctions.CodingEncodedExistentialJSON(new CSharpEncodable()),
             "a C# implementation of ISwiftEncodable has no Swift conformance to box");
     }
 
@@ -115,21 +118,24 @@ public class CodingProtocolConformanceTests : TestBase
         }
     }
 
-    public void TestASwiftVendedRefiningExistentialIsRefusedAsTheEncodableExistential()
+    public void TestASwiftVendedRefiningExistentialPassesAsTheEncodableExistential()
     {
         // Passing `any CodingIdentified` where `any Encodable` is expected needs the value's Encodable
-        // witness table, which the runtime finds through a registered protocol descriptor. The runtime
-        // registers none for its coding markers yet, so the call is refused before Swift rather than
-        // handing Swift the refining protocol's witness table.
-        var made = TestLibFunctions.CodingIdentifiedMake(codingID: 5);
-        AssertThrows<InvalidOperationException>(() => TestLibFunctions.CodingEncodedExistentialJSON(made),
-            "no Encodable witness table is known for a value bound as ICodingIdentified");
-        AssertEqual(5, TestLibFunctions.CodingIdentifiedID(made), "the value is still usable afterwards");
+        // witness table, which the runtime finds through the Encodable descriptor it registers for its
+        // coding marker; Swift then encodes the value with the record's own witness.
+        for (int i = 0; i < 8; i++)
+        {
+            var made = TestLibFunctions.CodingIdentifiedMake(codingID: 5 + i);
+            AssertEqual($"{{\"codingID\":{5 + i},\"note\":\"made\"}}", TestLibFunctions.CodingEncodedExistentialJSON(made),
+                $"iter {i}: the refining existential, retargeted to Encodable");
+            AssertEqual(5 + i, TestLibFunctions.CodingIdentifiedID(made), $"iter {i}: the value is still usable afterwards");
+        }
     }
 
     public void TestACSharpImplementationOfACodableRefiningProtocolIsRefusedBeforeSwift()
     {
-        // Swift would accept a carrier for it and encode it as `{}`; the binding refuses instead.
+        // The refining protocol's proxy is read-only: Swift would accept a C# carrier for it and encode
+        // it as `{}`, so the binding refuses instead.
         AssertThrows<NotSupportedException>(() => TestLibFunctions.CodingIdentifiedID(new CSharpIdentified()),
             "a C# implementation has no encode(to:) for Swift to call");
         AssertThrows<NotSupportedException>(() => TestLibFunctions.CodingIdentifiedJSON(new CSharpIdentified()),

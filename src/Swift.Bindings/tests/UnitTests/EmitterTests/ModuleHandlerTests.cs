@@ -2275,6 +2275,47 @@ public class ModuleHandlerTests
             "A protocol with a synthesizable reverse conformance must not be marked read-only.");
     }
 
+    [Theory]
+    [InlineData("Swift.Encodable")]
+    [InlineData("Swift.Decodable")]
+    [InlineData("Swift.Codable")]
+    public void Emit_CodableRefiningProtocol_AdmittedAsReadOnlyProxyWithNoCarrierStub(string coding)
+    {
+        // The carrier cannot encode a C# implementation or build itself from a decoder, so a
+        // protocol refining a coding protocol reads forward only: no carrier conformance, no
+        // Encodable/Decodable stub on the carrier, a read-only proxy.
+        var protocolDecl = BuildForwardSafeHiddenRequirementProtocol("Identified");
+        protocolDecl.HasUnsatisfiedHiddenRequirements = false;
+        protocolDecl.InheritedProtocols.Add(new NamedTypeSpec(coding));
+
+        var emissionCtx = EmitModuleWithProtocolReturningContext("TestModule", protocolDecl, out var swiftOutput);
+
+        Assert.True(emissionCtx.IsReadOnlyProxy("TestModule.Identified"));
+        Assert.DoesNotContain(": Encodable", swiftOutput);
+        Assert.DoesNotContain(": Decodable", swiftOutput);
+        Assert.DoesNotContain("TestModule.Identified {", swiftOutput);
+    }
+
+    [Fact]
+    public void Emit_ProtocolRefiningCodableThroughADependencyParent_AdmittedAsReadOnlyProxy()
+    {
+        // `Child: Dep.Parent` with `Dep.Parent: Codable`: the coding ancestry is followed across
+        // the dependency, whose declarations the module's own protocol list does not hold.
+        var depParent = BuildForwardSafeHiddenRequirementProtocol("Parent");
+        depParent.HasUnsatisfiedHiddenRequirements = false;
+        depParent.SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("Dep.Parent");
+        depParent.InheritedProtocols.Add(new NamedTypeSpec("Swift.Decodable"));
+        depParent.InheritedProtocols.Add(new NamedTypeSpec("Swift.Encodable"));
+        var child = BuildForwardSafeHiddenRequirementProtocol("Child");
+        child.HasUnsatisfiedHiddenRequirements = false;
+        child.InheritedProtocols.Add(new NamedTypeSpec("Dep.Parent"));
+
+        var emissionCtx = EmitModuleWithProtocolReturningContext("TestModule", child, out _,
+            module => module.DependencyProtocols = new Dictionary<string, List<ProtocolDecl>> { ["Dep"] = new() { depParent } });
+
+        Assert.True(emissionCtx.IsReadOnlyProxy("TestModule.Child"));
+    }
+
     // A non-class, non-Self protocol with one forward-safe instance method, blocked from reverse
     // conformance only by a stripped `__`-prefixed hidden requirement (HasUnsatisfiedHiddenRequirements).
     // Mirrors CreateSimpleProtocol + CreateProtocolWithMethod from EveryProtocolEmitterTests so it
@@ -2334,6 +2375,10 @@ public class ModuleHandlerTests
     // fresh emission context, and returns that context so the read-only admission decision can be
     // asserted directly.
     private static ModuleEmissionContext EmitModuleWithProtocolReturningContext(string moduleName, ProtocolDecl protocolDecl)
+        => EmitModuleWithProtocolReturningContext(moduleName, protocolDecl, out _);
+
+    private static ModuleEmissionContext EmitModuleWithProtocolReturningContext(
+        string moduleName, ProtocolDecl protocolDecl, out string swiftOutput, Action<ModuleDecl> customizeModule = null)
     {
         var moduleDecl = new ModuleDecl
         {
@@ -2346,6 +2391,8 @@ public class ModuleHandlerTests
             ParentDecl = null,
             ModuleDecl = null
         };
+        protocolDecl.ModuleDecl = moduleDecl;
+        customizeModule?.Invoke(moduleDecl);
 
         var typeDatabase = new TypeDatabase();
         var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");
@@ -2377,6 +2424,7 @@ public class ModuleHandlerTests
         var context = new TypeHandlerContext(null, new(), null, EmissionContext: emissionCtx);
         handler.Emit(csWriter, swiftWriter, env, conductor, context);
 
+        swiftOutput = swiftStringWriter.ToString();
         return emissionCtx;
     }
 

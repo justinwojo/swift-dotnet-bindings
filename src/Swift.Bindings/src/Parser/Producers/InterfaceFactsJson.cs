@@ -156,13 +156,18 @@ internal partial class InterfaceFactsJsonContext : JsonSerializerContext
 ///   family marker, then <c>key|&lt;sig&gt;</c> and <c>key|!&lt;sig&gt;</c>). A v19 host keys
 ///   <c>Type.member</c> alone, so an instance member's isolation lifts a plain static namesake and a
 ///   <c>nonisolated</c> overload keeps its isolated sibling synchronous.</item>
+/// <item><b>v21</b> — <c>conformanceClauses</c> added: for each nominal type, every declaration
+///   naming conformances (its own clause and each extension's) with the condition the extension
+///   attaches. The ABI descriptor drops a conformance's where-clause, so a v20 host, which emits no
+///   such key, would leave <c>extension Box: Equatable {}</c> indistinguishable from
+///   <c>extension Box: Equatable where T: Equatable {}</c>.</item>
 /// </list>
 /// </summary>
 internal sealed class InterfaceFactsJson
 {
     /// <summary>Bump in lockstep with <c>kSchemaVersion</c> in
     /// <c>tools/SwiftInterfaceParser/Sources/SwiftInterfaceParser/Output.swift</c>.</summary>
-    public const int ExpectedSchemaVersion = 20;
+    public const int ExpectedSchemaVersion = 21;
 
     [JsonPropertyName("schemaVersion")]
     public int SchemaVersion { get; set; }
@@ -290,6 +295,11 @@ internal sealed class InterfaceFactsJsonPayload
     // together).
     [JsonPropertyName("classInheritedTypes")]
     public Dictionary<string, List<string>>? ClassInheritedTypes { get; set; }
+
+    // Qualified-type-path → each declaration naming conformances, with its condition. Populated by
+    // the SwiftSyntax host (ConformanceClauseWalker); schema v20.
+    [JsonPropertyName("conformanceClauses")]
+    public Dictionary<string, List<ConformanceClauseJson>>? ConformanceClauses { get; set; }
 
     [JsonPropertyName("subscriptLabels")]
     public Dictionary<string, List<string>>? SubscriptLabels { get; set; }
@@ -429,6 +439,16 @@ internal sealed class ExtensionMemberCandidateJson
 
     [JsonPropertyName("whereConstraints")]
     public List<string> WhereConstraints { get; set; } = new();
+}
+
+/// <summary>Wire shape for <see cref="ConformanceClause"/>.</summary>
+internal sealed class ConformanceClauseJson
+{
+    [JsonPropertyName("inheritedTypes")]
+    public List<string> InheritedTypes { get; set; } = new();
+
+    [JsonPropertyName("condition")]
+    public string Condition { get; set; } = string.Empty;
 }
 
 internal sealed class SourcePositionJson

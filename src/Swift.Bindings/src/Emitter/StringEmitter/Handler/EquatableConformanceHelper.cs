@@ -33,6 +33,14 @@ namespace BindingsGeneration;
 /// <c>IEquatable</c> / <c>Equals(T?)</c> / <c>GetHashCode</c> / <c>operator ==</c> surface so
 /// reference equality is inherited from <c>object</c> instead.</para>
 ///
+/// <para>The swiftinterface does carry the where-clause. When the module was read with one, its
+/// conformance clauses (<see cref="ModuleDecl.ConformanceClauses"/>) decide first: a declaration
+/// naming the protocol (or a protocol that refines it) with no condition proves the conformance
+/// holds for every generic argument, and one whose every such declaration carries a condition
+/// proves it conditional, with the condition quoted in the report row
+/// (<see cref="TryGetInterfaceCondition"/>). The generic-parameter rule still applies on top, so a
+/// condition the type's own constraints already guarantee stays bindable.</para>
+///
 /// <para>This is intentionally conservative: when the parser cannot prove the conformance is
 /// safe, we drop typed equality. Consumers that genuinely need value equality on a generic
 /// type whose witnesses are conditional are pushed to <c>Equals(object?)</c>, which still
@@ -77,6 +85,10 @@ internal static class EquatableConformanceHelper
             return true;
         }
 
+        if (ClassifyFromInterface(typeDecl, typeDatabase, protocolModuleQualifiedName, out _)
+            == InterfaceConformanceCondition.Unconditional)
+            return true;
+
         foreach (var param in genericParameters)
         {
             if (!ParameterGuaranteesProtocol(param, typeDatabase, protocolModuleQualifiedName))
@@ -85,6 +97,179 @@ internal static class EquatableConformanceHelper
 
         return true;
     }
+
+    /// <summary>
+    /// The condition the swiftinterface attaches to the generic <paramref name="typeDecl"/>'s
+    /// conformance to <paramref name="protocolModuleQualifiedName"/>, when the interface shows the
+    /// conformance declared only under conditions (every declaration naming the protocol, or a
+    /// protocol refining it, carries a <c>where</c> clause or generic arguments). Several
+    /// conditions are joined with <c>" or "</c>. False when the interface was not read, does not
+    /// name the conformance, or declares it unconditionally.
+    /// </summary>
+    public static bool TryGetInterfaceCondition(
+        TypeDecl typeDecl,
+        ITypeDatabase? typeDatabase,
+        string protocolModuleQualifiedName,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? condition)
+    {
+        condition = null;
+        if (typeDecl.GenericParameters is not { Count: > 0 })
+            return false;
+        if (ClassifyFromInterface(typeDecl, typeDatabase, protocolModuleQualifiedName, out var found)
+            != InterfaceConformanceCondition.Conditional)
+            return false;
+        condition = found!;
+        return true;
+    }
+
+    private enum InterfaceConformanceCondition { Unknown, Unconditional, Conditional }
+
+    /// <summary>
+    /// Whether the swiftinterface shows no unconditional conformance of <paramref name="typeDecl"/> to
+    /// <paramref name="protocolModuleQualifiedName"/> while one of the type's <c>where</c>-clause
+    /// declarations names an entry the type databases cannot resolve, most often a type alias
+    /// (<c>extension Box: TagAlias where T == Int</c>). That declaration may be the conformance, so
+    /// it cannot be proven unconditional. False when the interface was not read.
+    /// </summary>
+    public static bool MayBeDeclaredOnlyUnderAnUnreadClause(
+        TypeDecl typeDecl,
+        ITypeDatabase? typeDatabase,
+        string protocolModuleQualifiedName,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? clause)
+    {
+        clause = null;
+        if (typeDecl.GenericParameters is not { Count: > 0 })
+            return false;
+        var clauses = typeDecl.ModuleDecl?.ConformanceClauses;
+        if (clauses == null || !clauses.TryGetValue(TypePathBelowModule(typeDecl), out var declared))
+            return false;
+        if (ClassifyFromInterface(typeDecl, typeDatabase, protocolModuleQualifiedName, out _)
+            == InterfaceConformanceCondition.Unconditional)
+            return false;
+        foreach (var conditional in declared.Where(c => !c.IsUnconditional))
+        {
+            var unresolved = conditional.InheritedTypes.FirstOrDefault(entry => !EntryResolves(entry, typeDecl, typeDatabase));
+            if (unresolved == null)
+                continue;
+            clause = $"{unresolved} {conditional.Condition}";
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Whether an inheritance-clause entry names a type the type databases know (or <c>Codable</c>).
+    /// </summary>
+    private static bool EntryResolves(string entry, TypeDecl typeDecl, ITypeDatabase? typeDatabase)
+    {
+        if (typeDatabase == null)
+            return false;
+        foreach (var candidate in EntryCandidates(entry, typeDecl))
+        {
+            if (candidate == "Swift.Codable"
+                || typeDatabase.TryGetTypeRecord(SwiftTypeName.FromModuleQualifiedName(candidate), out _))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Reads the module's swiftinterface conformance clauses for <paramref name="typeDecl"/>. A clause
+    /// reaches the target when one of its entries is the target or a protocol refining it
+    /// (<c>Codable</c> counts for <c>Encodable</c> and <c>Decodable</c>; refinement edges come from the
+    /// type database). Any reaching clause without a condition makes the conformance unconditional;
+    /// reaching clauses that all carry one make it conditional. Unknown when the module was read
+    /// without an interface or no clause reaches the target (it may arrive through a path the clauses
+    /// do not spell, such as a protocol that refines it from another module).
+    /// </summary>
+    private static InterfaceConformanceCondition ClassifyFromInterface(
+        TypeDecl typeDecl,
+        ITypeDatabase? typeDatabase,
+        string protocolModuleQualifiedName,
+        out string? condition)
+    {
+        condition = null;
+        var clauses = typeDecl.ModuleDecl?.ConformanceClauses;
+        if (clauses == null || !clauses.TryGetValue(TypePathBelowModule(typeDecl), out var declared))
+            return InterfaceConformanceCondition.Unknown;
+
+        var conditions = new List<string>();
+        foreach (var clause in declared)
+        {
+            if (!clause.InheritedTypes.Any(entry => EntryReaches(entry, protocolModuleQualifiedName, typeDecl, typeDatabase)))
+                continue;
+            if (clause.IsUnconditional)
+                return InterfaceConformanceCondition.Unconditional;
+            if (!conditions.Contains(clause.Condition))
+                conditions.Add(clause.Condition);
+        }
+
+        if (conditions.Count == 0)
+            return InterfaceConformanceCondition.Unknown;
+        condition = string.Join(" or ", conditions);
+        return InterfaceConformanceCondition.Conditional;
+    }
+
+    /// <summary>
+    /// The key <see cref="ModuleDecl.ConformanceClauses"/> uses: the type's Swift-spelled path below
+    /// its module (<c>Outer.Inner</c>).
+    /// </summary>
+    private static string TypePathBelowModule(TypeDecl typeDecl)
+    {
+        var parts = new List<string>();
+        for (BaseDecl? current = typeDecl; current is TypeDecl td; current = td.ParentDecl)
+            parts.Add(SwiftDeclSpelling.SwiftSpelledName(td));
+        parts.Reverse();
+        return string.Join(".", parts);
+    }
+
+    /// <summary>
+    /// Whether an inheritance-clause entry, spelled as the interface writes it (<c>Swift.Equatable</c>,
+    /// <c>Kit.Shape</c>, or unqualified), names <paramref name="targetModuleQualifiedName"/> or a protocol
+    /// that refines it.
+    /// </summary>
+    private static bool EntryReaches(string entry, string targetModuleQualifiedName, TypeDecl typeDecl, ITypeDatabase? typeDatabase)
+    {
+        foreach (var candidate in EntryCandidates(entry, typeDecl))
+        {
+            if (candidate == targetModuleQualifiedName)
+                return true;
+            // `Codable` is the stdlib typealias for `Encodable & Decodable`, not a protocol record.
+            if (candidate == "Swift.Codable"
+                && targetModuleQualifiedName is "Swift.Encodable" or "Swift.Decodable")
+                return true;
+            if (ProtocolRefines(SwiftTypeName.FromModuleQualifiedName(candidate), targetModuleQualifiedName, typeDatabase))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// The module-qualified names an entry may mean: itself when qualified, else the type's own
+    /// module's declaration, then the standard library's.
+    /// </summary>
+    private static List<string> EntryCandidates(string entry, TypeDecl typeDecl)
+    {
+        var candidates = new List<string>();
+        // An entry the interface spells as something other than a dotted name (the parser keeps one
+        // only under a condition) names no type record; it reads as unresolved, never as a name.
+        if (!IsDottedName(entry))
+            return candidates;
+        if (entry.Contains('.'))
+        {
+            candidates.Add(entry);
+        }
+        else
+        {
+            if (!string.IsNullOrEmpty(typeDecl.SwiftTypeName.Module))
+                candidates.Add($"{typeDecl.SwiftTypeName.Module}.{entry}");
+            candidates.Add($"Swift.{entry}");
+        }
+        return candidates;
+    }
+
+    private static bool IsDottedName(string entry)
+        => entry.Length > 0 && entry.All(c => c == '.' || c == '_' || char.IsLetterOrDigit(c));
 
     /// <summary>
     /// Whether <paramref name="protocol"/> is, or transitively refines, <paramref name="targetModuleQualifiedName"/>.

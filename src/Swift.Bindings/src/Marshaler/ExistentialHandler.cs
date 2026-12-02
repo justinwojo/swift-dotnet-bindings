@@ -1509,19 +1509,41 @@ public class ExistentialHandler
     }
 
     /// <summary>
-    /// Whether the existential is exactly <c>any Encodable</c> or <c>any Decodable</c> (markers aside):
-    /// a pure read of one keeps the owning <c>object</c> carrier, since the runtime's marker interface
-    /// has no class to carry a Swift-vended value.
+    /// Whether the existential is exactly <c>any Encodable</c> or <c>any Decodable</c> (markers aside),
+    /// whose values the runtime's own carriers hold (<see cref="TryGetRuntimeCodingCarrier"/>).
     /// </summary>
     public bool IsStdlibCodingExistential(ProtocolListTypeSpec protocolList)
     {
         if (CompositionHasNonProtocolParticipant(protocolList) || MarkerChangesTheLayout(protocolList))
             return false;
-        var effective = EffectiveProtocols(protocolList);
-        return effective.Count == 1
-            && effective[0].GenericParameters.Count == 0
-            && TypeDatabaseExtensions.IsStdlibCodingProtocol(effective[0].Name);
+        // Objective-C protocols count too: `any Encodable & NSCopying` is class-bound, a different
+        // container from the carrier's opaque one-witness-table layout.
+        var participants = NonMarkerProtocols(protocolList);
+        return participants.Count == 1
+            && participants[0].GenericParameters.Count == 0
+            && TypeDatabaseExtensions.IsStdlibCodingProtocol(participants[0].Name);
     }
+
+    /// <summary>
+    /// The runtime class that carries an <c>any Encodable</c> or <c>any Decodable</c> value, used
+    /// wherever a protocol's generated proxy class would be: no binding emits a proxy for the
+    /// standard library's coding protocols, whose requirements take encoder and decoder existentials
+    /// a C# type cannot implement. The carrier holds Swift-vended values and refuses a C#
+    /// implementation before any call.
+    /// </summary>
+    public bool TryGetRuntimeCodingCarrier(ProtocolListTypeSpec protocolList, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? carrierClassName)
+    {
+        carrierClassName = null;
+        if (!IsStdlibCodingExistential(protocolList))
+            return false;
+        carrierClassName = NonMarkerProtocols(protocolList)[0].Name == "Swift.Encodable"
+            ? EncodableCarrierClassName
+            : DecodableCarrierClassName;
+        return true;
+    }
+
+    internal const string EncodableCarrierClassName = "global::Swift.Runtime.SwiftEncodableExistential";
+    internal const string DecodableCarrierClassName = "global::Swift.Runtime.SwiftDecodableExistential";
 
     private string ProjectPublicExistentialType(ProtocolListTypeSpec protocolList, bool allowUnionProjection, bool recordReferences)
     {
@@ -1624,12 +1646,6 @@ public class ExistentialHandler
             }
 
             var firstProtocolTypeName = SwiftTypeName.FromTypeSpec(firstProtocol);
-
-            // `any Encodable` / `any Decodable` read out of Swift: the marker interface has no class that
-            // carries a Swift-vended value, so a pure read keeps the owning `object` carrier. A parameter
-            // takes the marker, which every bound coding conformer implements.
-            if (allowUnionProjection && IsStdlibCodingExistential(protocolList))
-                return "object";
 
             var emissionModule = ProtocolConformanceHelper.ResolveProtocolEmissionModule(firstProtocolTypeName, _typeDatabase);
             var interfaceName = NameProvider.GetInterfaceName(firstProtocol.NameWithoutModule, moduleName: emissionModule);
@@ -1833,6 +1849,8 @@ public class ExistentialHandler
     /// <returns>The proxy class name.</returns>
     public string GetProxyClassName(ProtocolListTypeSpec protocolList)
     {
+        if (TryGetRuntimeCodingCarrier(protocolList, out var codingCarrier))
+            return codingCarrier;
         // Marker protocols name no proxy: the collector registers a composition under its
         // effective protocols (`any P & Q & Sendable` emits `PAndQProxy`), so a reference has to
         // drop them the same way or it names a class the module never writes. A marker-only list
@@ -2063,10 +2081,12 @@ public class ExistentialHandler
                     (typeRecord.Flags.HasFlag(TypeRecordFlags.HasSelfRequirement) ||
                      typeRecord.Flags.HasFlag(TypeRecordFlags.HasAssociatedTypes)))
                     return true;
-                // Encodable and Decodable project to the runtime's members-free marker interfaces. No
-                // binding emits a proxy for them: their requirements take the encoder and decoder
-                // existentials, which C# cannot implement, so there is no C# conformer to wrap.
-                if (TypeDatabaseExtensions.IsStdlibCodingProtocol(swiftTypeName.ModuleQualifiedName))
+                // No binding emits a proxy for Encodable or Decodable: their requirements take the
+                // encoder and decoder existentials, which C# cannot implement. `any Encodable` and
+                // `any Decodable` alone have the runtime's carriers; a composition naming either one
+                // has no class.
+                if (TypeDatabaseExtensions.IsStdlibCodingProtocol(swiftTypeName.ModuleQualifiedName)
+                    && !IsStdlibCodingExistential(protocolList))
                     return true;
                 if (IsNestedProtocolShadowedByTopLevelNamesake(swiftTypeName))
                     return true;
@@ -2241,6 +2261,11 @@ public class ExistentialHandler
     public bool TryGetFilteredProxyClassName(ProtocolListTypeSpec protocolList, out string proxyClassName)
     {
         proxyClassName = "";
+        if (TryGetRuntimeCodingCarrier(protocolList, out var codingCarrier))
+        {
+            proxyClassName = codingCarrier;
+            return true;
+        }
         var protocols = EffectiveProtocols(protocolList)
             .OrderBy(p => p.NameWithoutModule, StringComparer.Ordinal)
             .ToList();

@@ -202,8 +202,8 @@ open class SubtypeNameMiddle: SubtypeNameRoot {
     /// A different `public` Swift method that also projects as `Weight(int)`.
     public func Weight(_ n: Int32) -> Int32 { n * 10 }
 
-    /// The same Swift base name and parameter types as the root's `mark(for:)` under another label,
-    /// so a different Swift method that also projects as `Mark(int)`.
+    /// The same Swift base name and parameter types as the root's `mark(for:)` under another label:
+    /// an overload beside it, named apart as `MarkAt(int)` so the inherited `Mark(int)` stays reachable.
     public func mark(at n: Int32) -> String { "middle-mark-at:\(n)" }
 
     /// A different Swift method whose optional class parameter projects as `SubtypeNameRoot?`, which

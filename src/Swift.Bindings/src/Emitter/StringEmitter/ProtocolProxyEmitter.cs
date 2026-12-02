@@ -89,65 +89,6 @@ public partial class ProtocolProxyEmitter
     private bool _isReadOnlyProxy;
 
     /// <summary>
-    /// The protocol refines <c>Encodable</c> or <c>Decodable</c>, so a C# implementation cannot be
-    /// carried into Swift (see <see cref="RefinesStdlibCodingProtocol"/>): the implementation
-    /// constructors refuse it, and the proxy only wraps Swift-vended values.
-    /// </summary>
-    private bool _refusesCSharpImplementation;
-
-    /// <summary>
-    /// The protocols an ancestor walk can resolve: the module's own first, then those of every
-    /// <c>--framework-dependency</c> module (a local protocol can refine a dependency's, whose carrier
-    /// conformance the module's EveryProtocol also synthesizes).
-    /// </summary>
-    private static IReadOnlyList<ProtocolDecl> AncestorCandidates(ModuleDecl? moduleDecl)
-        => moduleDecl == null
-            ? []
-            : moduleDecl.Protocols.Concat(moduleDecl.DependencyProtocols.Values.SelectMany(protocols => protocols)).ToList();
-
-    /// <summary>
-    /// Whether <paramref name="protocolDecl"/> refines <c>Swift.Encodable</c> or <c>Swift.Decodable</c>,
-    /// itself or through an ancestor declared in <paramref name="moduleProtocols"/> (the module's own
-    /// protocols and its dependencies'). A C# implementation
-    /// of such a protocol has nothing to supply for <c>encode(to:)</c> or <c>init(from:)</c> — their
-    /// interfaces are the runtime's member-free markers, and the encoder and decoder existentials have no
-    /// C# form — so the carrier that would stand for it in Swift could only answer with stubs: an
-    /// <c>encode(to:)</c> that writes nothing and an <c>init(from:)</c> that builds an empty carrier.
-    /// Swift would accept that carrier and encode it as <c>{}</c>, a silent wrong result.
-    /// </summary>
-    internal static bool RefinesStdlibCodingProtocol(ProtocolDecl protocolDecl, IReadOnlyList<ProtocolDecl> moduleProtocols)
-    {
-        var visited = new HashSet<ProtocolDecl>(ReferenceEqualityComparer.Instance);
-        var pending = new Stack<ProtocolDecl>();
-        pending.Push(protocolDecl);
-        while (pending.Count > 0)
-        {
-            var current = pending.Pop();
-            if (!visited.Add(current))
-                continue;
-
-            var parents = current.InheritedProtocols.Select(inherited => inherited.Name);
-            if (!string.IsNullOrEmpty(current.GenericSignature))
-                parents = parents.Concat(current.ParsedGenericSignature.DirectConformanceTargets("τ_0_0", "Self"));
-
-            foreach (var parent in parents)
-            {
-                var local = moduleProtocols.FirstOrDefault(p =>
-                    p.SwiftTypeName?.ModuleQualifiedName == parent || (parent.IndexOf('.') < 0 && p.Name == parent));
-                if (local != null)
-                {
-                    pending.Push(local);
-                    continue;
-                }
-                var qualified = parent.IndexOf('.') < 0 ? $"Swift.{parent}" : parent;
-                if (qualified == "Swift.Codable" || TypeDatabaseExtensions.IsStdlibCodingProtocol(qualified))
-                    return true;
-            }
-        }
-        return false;
-    }
-
-    /// <summary>
     /// Whether this proxy uses the EveryProtocol carrier family at all — i.e. whether it may call
     /// the <c>Create</c> / <c>SetDeinitCallback</c> / <c>GetMetadata</c> factory trio (or its
     /// EveryObjCProtocol / EveryEntityProtocol twins).
@@ -344,8 +285,6 @@ public partial class ProtocolProxyEmitter
         // keeps the legacy non-read-only behaviour so existing proxy tests stay green.
         _isReadOnlyProxy = !_emissionContext.IsImplicitFallback
             && _emissionContext.IsReadOnlyProxy(protocolDecl);
-        _refusesCSharpImplementation = !_isReadOnlyProxy
-            && RefinesStdlibCodingProtocol(protocolDecl, AncestorCandidates(protocolDecl.ModuleDecl));
         PrepareDefaultsState(protocolDecl);
         ReportObjCOptionalRequirements(protocolDecl);
 

@@ -296,10 +296,11 @@ public class ClassSubtypeIdentityTests : TestBase
     //
     // SubtypeNameMiddle declares, for each member SubtypeNameLeaf overrides on SubtypeNameRoot, a
     // different Swift member under the same C# name (`label(_:)` and `Label(_:)`, `color` and
-    // `Color`, the method `kind()` and the property `getKind`, `weight(_:)` and `Weight(_:)`,
-    // `mark(for:)` and `mark(at:)`). C# binds an `override` to the middle class's member, so the
-    // leaf's member hides it instead, and each call reaches the Swift member the receiver's static
-    // type names.
+    // `Color`, the method `kind()` and the property `getKind`, `weight(_:)` and `Weight(_:)`).
+    // C# binds an `override` to the middle class's member, so the leaf's member hides it instead,
+    // and each call reaches the Swift member the receiver's static type names. The middle's
+    // `mark(at:)` is a Swift overload beside the inherited `mark(for:)`, so it is named apart
+    // (`MarkAt`) and the inherited `Mark` stays reachable on the middle type, as in Swift.
 
     public void TestNameCollidingLeafDispatchesThroughTheRoot()
     {
@@ -322,7 +323,8 @@ public class ClassSubtypeIdentityTests : TestBase
         AssertEqual("middle-Color", middle.Color, "the middle's own property must answer");
         AssertEqual("middle-getKind", middle.GetKind, "the middle's property must answer, not the root's method of its C# name");
         AssertEqual(20, middle.Weight(2), "the middle's own public method must answer");
-        AssertEqual("middle-mark-at:3", middle.Mark(3), "the middle's differently labeled method must answer");
+        AssertEqual("middle-mark-at:3", middle.MarkAt(3), "the middle's differently labeled overload must answer under its own name");
+        AssertEqual("leaf-mark-for:3", middle.Mark(3), "the inherited labeled method must stay reachable on the middle type");
         AssertEqual("middle-Label:1|middle-Color|middle-getKind|20|middle-mark-at:3", SubtypeNameFactory.DescribeAsMiddle(middle),
             "Swift's own dispatch on the middle type must agree");
     }
@@ -358,7 +360,7 @@ public class ClassSubtypeIdentityTests : TestBase
     {
         // The leaf's members are new declarations, never overrides of the middle's.
         foreach (var (name, parameters) in new[] { ("Label", new[] { typeof(int) }), ("GetKind", System.Type.EmptyTypes),
-                     ("Weight", new[] { typeof(int) }), ("Mark", new[] { typeof(int) }) })
+                     ("Weight", new[] { typeof(int) }) })
         {
             var method = typeof(SubtypeNameLeaf).GetMethod(name, InstancePublic, parameters);
             AssertNotNull(method, $"SubtypeNameLeaf.{name} is bound");
@@ -373,6 +375,12 @@ public class ClassSubtypeIdentityTests : TestBase
         AssertNotNull(rootMark, "SubtypeNameRoot.Mark is bound");
         if (rootMark != null)
             AssertEqual(true, rootMark.IsVirtual && !rootMark.IsFinal, "SubtypeNameRoot.Mark (open mark(for:)) overridable");
+        // The middle names its `mark(at:)` apart, so nothing between them takes the root's `Mark`
+        // and the leaf's `mark(for:)` overrides it.
+        var leafMark = typeof(SubtypeNameLeaf).GetMethod("Mark", InstancePublic, new[] { typeof(int) });
+        AssertNotNull(leafMark, "SubtypeNameLeaf.Mark is bound");
+        if (leafMark != null)
+            AssertEqual(typeof(SubtypeNameRoot), leafMark.GetBaseDefinition().DeclaringType, "SubtypeNameLeaf.Mark overrides the root's slot");
         var middleWeight = typeof(SubtypeNameMiddle).GetMethod("Weight", InstancePublic, new[] { typeof(int) });
         AssertNotNull(middleWeight, "SubtypeNameMiddle.Weight is bound");
         if (middleWeight != null)
@@ -381,12 +389,12 @@ public class ClassSubtypeIdentityTests : TestBase
 
     public void TestLabelOnlyOverloadKeepsNoSlotForItsSibling()
     {
-        // `mark(at:)` shares the root `mark(for:)`'s base name and parameter types; the leaf overrides
-        // only `mark(for:)`, so the middle's public `mark(at:)` gets no slot.
-        var mark = typeof(SubtypeNameMiddle).GetMethod("Mark", InstancePublic, new[] { typeof(int) });
-        AssertNotNull(mark, "SubtypeNameMiddle.Mark is bound");
+        // `mark(at:)` shares the root `mark(for:)`'s base name and parameter types, so it is named
+        // apart (`MarkAt`); the leaf overrides only `mark(for:)`, so `mark(at:)` gets no slot.
+        var mark = typeof(SubtypeNameMiddle).GetMethod("MarkAt", InstancePublic, new[] { typeof(int) });
+        AssertNotNull(mark, "SubtypeNameMiddle.MarkAt is bound");
         if (mark != null)
-            AssertEqual(false, mark.IsVirtual, "SubtypeNameMiddle.Mark (public mark(at:)) virtual");
+            AssertEqual(false, mark.IsVirtual, "SubtypeNameMiddle.MarkAt (public mark(at:)) virtual");
     }
 
     private void AssertSlot(
