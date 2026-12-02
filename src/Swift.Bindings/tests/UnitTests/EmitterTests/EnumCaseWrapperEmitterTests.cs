@@ -293,6 +293,36 @@ public class EnumCaseWrapperEmitterTests
         Assert.Contains("resultPtr.initializeMemory(as: TestModule.Status.self", output);
     }
 
+    /// <summary>
+    /// A case named after a Swift keyword is constructed and matched by its backticked name: after a
+    /// dot a bare <c>init</c> is the initializer, so <c>Status.init(value0)</c> would not build the case.
+    /// </summary>
+    [Theory]
+    [InlineData("init")]
+    [InlineData("default")]
+    public void EmitWrapper_KeywordNamedCase_EscapesTheCaseName(string caseName)
+    {
+        var (moduleDecl, typeDb) = CreateTestEnvironment();
+        typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
+
+        var enumDecl = CreateEnumDecl("Status", moduleDecl);
+        var caseDecl = CreateCaseDecl(caseName, new List<TypeSpec> { new NamedTypeSpec("Swift.Int") }, moduleDecl);
+        var env = new MethodEnvironment(CreateDummyMethod(caseName, enumDecl, moduleDecl), typeDb);
+        var sw = new StringWriter();
+        var swiftWriter = new SwiftWriter(sw);
+
+        EnumCaseWrapperEmitter.EmitSwiftCaseFactoryWrapper(
+            swiftWriter, enumDecl, caseDecl, $"SBW_TestModule_Status_{caseName}_12345678", env, new ModuleEmissionContext());
+        EnumCaseWrapperEmitter.EmitSwiftCasePayloadBridge(
+            swiftWriter, enumDecl, caseDecl, $"SBW_TestModule_Status_{caseName}_payload", optionalPayload: false, new ModuleEmissionContext());
+
+        var output = sw.ToString();
+        Assert.Contains($"TestModule.Status.`{caseName}`(value0)", output);
+        Assert.Contains($"guard case let .`{caseName}`(", output);
+        Assert.DoesNotContain($"TestModule.Status.{caseName}(", output);
+        Assert.DoesNotContain($"case let .{caseName}(", output);
+    }
+
     [Fact]
     public void EmitWrapper_StringAssociatedValue_EmitsUtf8Reconstruction()
     {

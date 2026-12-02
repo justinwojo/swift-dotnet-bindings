@@ -21,8 +21,8 @@ public class KeywordNamedExtensionMemberTests : TestBase
     public void TestKeywordNamedProtocolExtensionDefaultsReachTheirSwiftMembers()
     {
         using var conformer = new KeywordNamedConformer(4);
-        AssertEqual(5, conformer.GetCase(), "GetCase is case(), base + 1");
-        AssertEqual(7, conformer.Default(3), "Default is default(for:), base + offset");
+        AssertEqual(5, conformer.Get_case(), "Get_case is case(), base + 1");
+        AssertEqual(7, conformer._default(3), "_default is default(for:), base + offset");
         AssertEqual(12, conformer.GetRepeat(), "GetRepeat is the repeat getter, base * 3");
     }
 

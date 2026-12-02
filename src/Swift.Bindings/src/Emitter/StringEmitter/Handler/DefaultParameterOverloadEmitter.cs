@@ -801,7 +801,7 @@ public static class DefaultParameterOverloadEmitter
                     // The overload now takes its declaration's name; its earlier spelling stays
                     // callable as an obsolete forwarder.
                     if (recordedProjectedKey != null)
-                        wrapperEmitter.TryEmitLegacyNameForwarder(csWriter, recordedProjectedKey,
+                        wrapperEmitter.TryEmitLegacyNameForwarders(csWriter, recordedProjectedKey,
                             env.EmittedProjectedSignatures, env.ReservedOverloadShapes);
                 }
                 PInvokeEmitter.EmitPInvoke(csWriter, overloadEnv, signatureHandler);

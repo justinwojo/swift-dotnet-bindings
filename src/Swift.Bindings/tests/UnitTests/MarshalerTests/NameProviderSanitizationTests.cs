@@ -82,6 +82,23 @@ public class NameProviderSanitizationTests
 #pragma warning restore CS0618
     }
 
+    /// <summary>
+    /// A method name the generator synthesizes is stored as the parser stores a declared one: a C#
+    /// keyword under an underscore with its Swift name kept, backticks dropped, anything else as is.
+    /// </summary>
+    [Theory]
+    [InlineData("lock", "_lock", "lock")]
+    [InlineData("`default`", "_default", "default")]
+    [InlineData("default", "_default", "default")]
+    [InlineData("`repeat`", "repeat", null)]
+    [InlineData("shutdown", "shutdown", null)]
+    public void ToParserMethodName_MatchesTheParserSpelling(string swiftName, string expectedName, string? expectedOriginal)
+    {
+        var (name, original) = NameProvider.ToParserMethodName(swiftName);
+        Assert.Equal(expectedName, name);
+        Assert.Equal(expectedOriginal, original);
+    }
+
     [Theory]
     [InlineData("_default")]
     [InlineData("_class")]

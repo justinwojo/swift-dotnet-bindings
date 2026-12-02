@@ -3022,6 +3022,25 @@ public sealed class ModuleEmissionContext
     public EmittedApiShape GetEmittedApiShape(MethodDecl methodDecl) =>
         _emittedApiShapes.TryGetValue(methodDecl, out var shape) ? shape : default;
 
+    /// <summary>
+    /// A method declaration as written, which a forwarder to it restates: the C# name, return
+    /// type, generic parameter list (<c>&lt;T&gt;</c> or empty), parameter list, the arguments that pass
+    /// each parameter on, the parameters' names, and the where clause (or empty).
+    /// </summary>
+    internal sealed record WrittenMethodDeclaration(string Name, string ReturnType, string GenericParameters,
+        string Parameters, IReadOnlyList<string> Arguments, IReadOnlyList<string> ParameterNames, string WhereClause);
+
+    // Declarations written by a writer other than WrapperEmitter, which a forwarder cannot rebuild
+    // from the declared signature. Keyed by reference identity, like the shapes above.
+    private readonly Dictionary<MethodDecl, WrittenMethodDeclaration> _writtenMethodDeclarations =
+        new(ReferenceEqualityComparer.Instance);
+
+    internal void RecordWrittenMethodDeclaration(MethodDecl methodDecl, WrittenMethodDeclaration declaration) =>
+        _writtenMethodDeclarations[methodDecl] = declaration;
+
+    internal WrittenMethodDeclaration? GetWrittenMethodDeclaration(MethodDecl methodDecl) =>
+        _writtenMethodDeclarations.TryGetValue(methodDecl, out var declaration) ? declaration : null;
+
     // The private accessor methods a property's body calls, as they were declared. A property
     // companion that calls one of them must agree with the signature actually written, which
     // depends on the route the accessor took (a direct call keeps the raw Swift type, a C

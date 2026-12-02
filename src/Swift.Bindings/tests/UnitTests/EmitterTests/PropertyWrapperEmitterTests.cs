@@ -2178,6 +2178,102 @@ public class PropertyWrapperEmitterTests
         Assert.Contains("TestModule.MyType.shared = newValue", output);
     }
 
+    /// <summary>
+    /// A generic class's property is read and written through dispatch protocols that redeclare it,
+    /// and Swift refuses a keyword as a declared name: the redeclaration and every access spell the
+    /// Swift name, backticked (<c>init</c> needs it even after a dot).
+    /// </summary>
+    [Theory]
+    [InlineData("default")]
+    [InlineData("repeat")]
+    [InlineData("init")]
+    [InlineData("associatedtype")]
+    [InlineData("deinit")]
+    [InlineData("fileprivate")]
+    public void EmitSwiftWrappers_GenericClassParent_KeywordName_SpellsTheSwiftName(string name)
+    {
+        var swiftSpelling = $"`{name}`";
+        foreach (var isGetter in new[] { true, false })
+        {
+            var (moduleDecl, typeDb) = CreateTestEnvironment("GenericBox");
+            typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
+            var parentDecl = CreateClassDecl("GenericBox", moduleDecl);
+            parentDecl.GenericParameters = new List<GenericArgumentDecl>
+            {
+                new("τ_0_0", "T", new List<GenericParameterConformance>(), new List<GenericParameterConformance>())
+            };
+            var accessor = CreateAccessorMethod($"{(isGetter ? "getter" : "setter")}:{name}", isGetter, parentDecl, moduleDecl);
+            var propertyDecl = new PropertyDecl
+            {
+                Name = name,
+                SwiftTypeSpec = new NamedTypeSpec("Swift.Int"),
+                HasStorage = true,
+                IsStatic = false,
+                Accessors = new List<AccessorDecl>
+                {
+                    isGetter ? new GetAccessorDecl { Method = accessor } : new SetAccessorDecl { Method = accessor },
+                },
+                ParentDecl = parentDecl,
+                ModuleDecl = moduleDecl,
+            };
+            var env = new MethodEnvironment(accessor, typeDb);
+            var sw = new StringWriter();
+            if (isGetter)
+                PropertyWrapperEmitter.EmitSwiftGetterWrapper(new SwiftWriter(sw), propertyDecl, $"SBW_Get_TestModule_GenericBox_{name}", env, new ModuleEmissionContext());
+            else
+                PropertyWrapperEmitter.EmitSwiftSetterWrapper(new SwiftWriter(sw), propertyDecl, $"SBW_Set_TestModule_GenericBox_{name}", env, new ModuleEmissionContext());
+
+            var output = sw.ToString();
+            Assert.Contains($"var {swiftSpelling}: Swift.Int {{ get{(isGetter ? "" : " set")} }}", output);
+            Assert.Contains(isGetter ? $"obj.{swiftSpelling}" : $"obj.{swiftSpelling} = newValue", output);
+            Assert.DoesNotContain($"var {name}:", output);
+            Assert.DoesNotContain($"obj.{name}", output);
+        }
+    }
+
+    /// <summary>
+    /// A class property is read and written by its Swift name: one named <c>init</c> as
+    /// <c>obj.`init`</c> (after a dot, Swift reads a bare <c>init</c> as the initializer), and a
+    /// projected value the parser stores as <c>projectedCount</c> as <c>obj.$count</c>.
+    /// </summary>
+    [Theory]
+    [InlineData("init", null, "`init`", true)]
+    [InlineData("init", null, "`init`", false)]
+    [InlineData("projectedCount", "$count", "$count", true)]
+    [InlineData("projectedCount", "$count", "$count", false)]
+    public void EmitSwiftWrappers_ClassParent_KeywordOrProjectedName_SpellsTheSwiftName(
+        string name, string? originalSwiftName, string swiftSpelling, bool isGetter)
+    {
+        var (moduleDecl, typeDb) = CreateTestEnvironment("Holder");
+        typeDb.AsyncLibraryName = "TestModuleSwiftBindings";
+        var parentDecl = CreateClassDecl("Holder", moduleDecl);
+        var accessor = CreateAccessorMethod($"{(isGetter ? "getter" : "setter")}:{name}", isGetter, parentDecl, moduleDecl);
+        var propertyDecl = new PropertyDecl
+        {
+            Name = name,
+            OriginalSwiftName = originalSwiftName,
+            SwiftTypeSpec = new NamedTypeSpec("Swift.Int"),
+            HasStorage = true,
+            IsStatic = false,
+            Accessors = new List<AccessorDecl>
+            {
+                isGetter ? new GetAccessorDecl { Method = accessor } : new SetAccessorDecl { Method = accessor },
+            },
+            ParentDecl = parentDecl,
+            ModuleDecl = moduleDecl,
+        };
+        var env = new MethodEnvironment(accessor, typeDb);
+        var sw = new StringWriter();
+        if (isGetter)
+            PropertyWrapperEmitter.EmitSwiftGetterWrapper(new SwiftWriter(sw), propertyDecl, $"SBW_Get_TestModule_Holder_{name}", env, new ModuleEmissionContext());
+        else
+            PropertyWrapperEmitter.EmitSwiftSetterWrapper(new SwiftWriter(sw), propertyDecl, $"SBW_Set_TestModule_Holder_{name}", env, new ModuleEmissionContext());
+
+        var output = sw.ToString();
+        Assert.Contains(isGetter ? $"obj.{swiftSpelling}" : $"obj.{swiftSpelling} = newValue", output);
+        Assert.DoesNotContain($"obj.{name}", output);
+    }
+
     [Fact]
     public void EmitSwiftSetterWrapper_GenericClassParent_EmitsProtocolErasure()
     {

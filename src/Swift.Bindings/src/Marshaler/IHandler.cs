@@ -870,11 +870,12 @@ namespace BindingsGeneration
                             // shares the row's (type, name) and must stay a loss.
                             if (methodDecl.GateReducedFrom is { } reduction)
                                 RecordGateReducedRecovery(methodDecl, reduction.Original);
-                            // A reduced form takes its declaration's name; the spelling it had when
-                            // its own shorter list decided the Get prefix stays as an obsolete forwarder.
-                            if (env.LegacyReducedArityCSharpName != null)
+                            // A reduced form takes its declaration's name, and a keyword-named extension
+                            // default the parser's keyword spelling; the spelling either had before stays
+                            // as an obsolete forwarder.
+                            if (env.LegacyCSharpNames.Count > 0)
                                 new WrapperEmitter(env, new SignatureHandler(env), emissionContext: emissionCtx)
-                                    .TryEmitLegacyNameForwarder(csWriter, projectedKey, emittedProjectedSignatures, reservedOverloadShapes);
+                                    .TryEmitLegacyNameForwarders(csWriter, projectedKey, emittedProjectedSignatures, reservedOverloadShapes);
                         }
                         // AF13: stash the emission-time symbol this method settled on, keyed by
                         // decl identity, so a later env-less emitter (e.g. the concrete-protocol

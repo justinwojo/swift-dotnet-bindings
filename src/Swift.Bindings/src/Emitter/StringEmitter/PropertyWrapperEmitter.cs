@@ -480,11 +480,11 @@ public static class PropertyWrapperEmitter
         // For noncopyable types, use inline pointer borrow instead of obj (no let binding = no copy)
         string propAccess;
         if (isStatic)
-            propAccess = $"{moduleQualifiedName}.{propertyDecl.Name}";
+            propAccess = $"{moduleQualifiedName}.{NameProvider.ParserNameToSwift(propertyDecl)}";
         else if (isNonCopyableParent || readsSelfThroughPointer)
-            propAccess = $"self_.assumingMemoryBound(to: {moduleQualifiedName}.self).pointee.{propertyDecl.Name}";
+            propAccess = $"self_.assumingMemoryBound(to: {moduleQualifiedName}.self).pointee.{NameProvider.ParserNameToSwift(propertyDecl)}";
         else
-            propAccess = $"obj.{propertyDecl.Name}";
+            propAccess = $"obj.{NameProvider.ParserNameToSwift(propertyDecl)}";
 
         // `get throws`: reading the property is a throwing expression, and the whole read +
         // return has to sit inside a do/catch that hands the error back through errorOut. Every
@@ -817,24 +817,24 @@ public static class PropertyWrapperEmitter
         // Emit assignment
         if (isStatic)
         {
-            swiftWriter.WriteLine($"{moduleQualifiedName}.{propertyDecl.Name} = {valueExpr}");
+            swiftWriter.WriteLine($"{moduleQualifiedName}.{NameProvider.ParserNameToSwift(propertyDecl)} = {valueExpr}");
         }
         else if (isGenericClassParent && protocolName != null)
         {
             // Generic class: use protocol-based type erasure
             SelfReconstructionEmitter.EmitProtocolCast(swiftWriter, protocolName, isMutable: true);
-            swiftWriter.WriteLine($"obj.{propertyDecl.Name} = {valueExpr}");
+            swiftWriter.WriteLine($"obj.{NameProvider.ParserNameToSwift(propertyDecl)} = {valueExpr}");
         }
         else if (isClass)
         {
             // Class: reconstruct from Unmanaged, assign property
             swiftWriter.WriteLine($"let obj = Swift.Unmanaged<{moduleQualifiedName}>.fromOpaque(self_).takeUnretainedValue()");
-            swiftWriter.WriteLine($"obj.{propertyDecl.Name} = {valueExpr}");
+            swiftWriter.WriteLine($"obj.{NameProvider.ParserNameToSwift(propertyDecl)} = {valueExpr}");
         }
         else
         {
             // Struct: mutate through pointer
-            swiftWriter.WriteLine($"self_.assumingMemoryBound(to: {moduleQualifiedName}.self).pointee.{propertyDecl.Name} = {valueExpr}");
+            swiftWriter.WriteLine($"self_.assumingMemoryBound(to: {moduleQualifiedName}.self).pointee.{NameProvider.ParserNameToSwift(propertyDecl)} = {valueExpr}");
         }
 
         swiftWriter.Indent--;
@@ -1102,7 +1102,7 @@ public static class PropertyWrapperEmitter
         swiftWriter.Indent++;
         // Source-level call to the closed instantiation. Swift compiler resolves the open T
         // metadata and any PWTs at compile time, so the wrapper takes no extra parameters.
-        swiftWriter.WriteLine($"let result = {closedReturnType}.{propertyDecl.Name}");
+        swiftWriter.WriteLine($"let result = {closedReturnType}.{NameProvider.ParserNameToSwift(propertyDecl)}");
         swiftWriter.WriteLine($"resultPtr.initializeMemory(as: {closedReturnType}.self, repeating: result, count: 1)");
         swiftWriter.Indent--;
         swiftWriter.WriteLine("}");
@@ -1221,10 +1221,10 @@ public static class PropertyWrapperEmitter
             bodyLines.Add("let obj = selfPtr.assumingMemoryBound(to: Self.self).pointee");
 
         var propAccess = isStatic
-            ? $"Self.{propertyDecl.Name}"
+            ? $"Self.{NameProvider.ParserNameToSwift(propertyDecl)}"
             : !isClass && readsInPlace
-                ? $"selfPtr.assumingMemoryBound(to: Self.self).pointee.{propertyDecl.Name}"
-                : $"obj.{propertyDecl.Name}";
+                ? $"selfPtr.assumingMemoryBound(to: Self.self).pointee.{NameProvider.ParserNameToSwift(propertyDecl)}"
+                : $"obj.{NameProvider.ParserNameToSwift(propertyDecl)}";
 
         if (isString)
         {
@@ -1361,7 +1361,7 @@ public static class PropertyWrapperEmitter
         TypeDecl parentTypeDecl)
     {
         var memberDecl = GenericProtocolEmitter.BuildPropertyGetterMemberDeclaration(
-            propertyDecl.Name, propertyDecl.SwiftTypeSpec);
+            NameProvider.ParserNameToSwift(propertyDecl), propertyDecl.SwiftTypeSpec);
         var extensionAvailability = WrapperEmitterHelpers.MergeAvailability(
             propertyDecl.AvailabilityAnnotations, parentTypeDecl);
         return GenericProtocolEmitter.EmitProtocolAndConformance(
@@ -1535,11 +1535,11 @@ public static class PropertyWrapperEmitter
         }
 
         if (isStatic)
-            bodyLines.Add($"Self.{propertyDecl.Name} = {valueExpr}");
+            bodyLines.Add($"Self.{NameProvider.ParserNameToSwift(propertyDecl)} = {valueExpr}");
         else if (isClass)
-            bodyLines.Add($"obj.{propertyDecl.Name} = {valueExpr}");
+            bodyLines.Add($"obj.{NameProvider.ParserNameToSwift(propertyDecl)} = {valueExpr}");
         else
-            bodyLines.Add($"selfPtr.assumingMemoryBound(to: Self.self).pointee.{propertyDecl.Name} = {valueExpr}");
+            bodyLines.Add($"selfPtr.assumingMemoryBound(to: Self.self).pointee.{NameProvider.ParserNameToSwift(propertyDecl)} = {valueExpr}");
 
         // The dispatch protocol + conformance extension carry no @_cdecl symbol; the anchor pins
         // both symbol-less blocks to the property that owns them so a wrapper-compile failure inside
@@ -1651,7 +1651,7 @@ public static class PropertyWrapperEmitter
         swiftWriter.WriteLines($$"""
             {{originAnchor}}
             private protocol {{protocolName}} {
-                var {{propertyDecl.Name}}: {{propertySwiftType}} { get set }
+                var {{NameProvider.ParserNameToSwift(propertyDecl)}}: {{propertySwiftType}} { get set }
             }
             {{originAnchor}}
             {{extensionAvailPrefix}}extension {{moduleQualifiedName}}: {{protocolName}} {}

@@ -19,6 +19,9 @@ public final class MainActorBridgeTheme {
 
     public var headline: SwiftUI.Font = .system(size: 17)
 
+    /// Named after a keyword that the bridge has to escape after a dot (`.init` is the initializer).
+    public var `init`: SwiftUI.Color = SwiftUI.Color(red: 0.6, green: 0.5, blue: 0.4, opacity: 1.0)
+
     private init() {}
 }
 #endif

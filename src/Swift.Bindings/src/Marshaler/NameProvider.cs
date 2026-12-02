@@ -1161,6 +1161,23 @@ public static class NameProvider
     }
 
     /// <summary>
+    /// The parser's C#-keyword escape: the name the ABI parser stores for a Swift method
+    /// (<c>lock</c> → <c>_lock</c>) with the Swift spelling kept apart when the two differ, so
+    /// <see cref="BaseDecl.GetSwiftName"/> recovers it. A C# method name derives from the stored
+    /// name, so a method a pass builds from interface text has to be named this way too, or the same
+    /// Swift member takes another C# name on that path (<c>Lock</c> beside <c>_lock</c>).
+    /// <see cref="StripParserKeywordPrefix"/> is the inverse; both use the same predicate.
+    /// </summary>
+    public static (string Name, string? OriginalSwiftName) ToParserMethodName(string swiftName)
+    {
+        if (swiftName.Length >= 2 && swiftName[0] == '`' && swiftName[^1] == '`')
+            swiftName = swiftName[1..^1];
+        return SyntaxFacts.GetKeywordKind(swiftName) != SyntaxKind.None
+            ? ($"_{swiftName}", swiftName)
+            : (swiftName, null);
+    }
+
+    /// <summary>
     /// Strips the underscore prefix added by the parser for C# keywords.
     /// e.g., "_for" -> "for", "_in" -> "in"
     /// </summary>
@@ -1200,10 +1217,10 @@ public static class NameProvider
     /// </summary>
     private static readonly HashSet<string> _swiftKeywords = new()
     {
-        "as", "break", "case", "catch", "class", "continue", "default", "defer",
-        "do", "else", "enum", "extension", "fallthrough", "false", "for", "func",
+        "as", "associatedtype", "break", "case", "catch", "class", "continue", "default", "defer",
+        "deinit", "do", "else", "enum", "extension", "fallthrough", "false", "fileprivate", "for", "func",
         "guard", "if", "import", "in", "init", "inout", "internal", "is", "let",
-        "nil", "operator", "private", "protocol", "public", "repeat", "rethrows",
+        "nil", "operator", "precedencegroup", "private", "protocol", "public", "repeat", "rethrows",
         "return", "self", "Self", "static", "struct", "subscript", "super",
         "switch", "throw", "throws", "true", "try", "typealias", "var", "where", "while"
     };

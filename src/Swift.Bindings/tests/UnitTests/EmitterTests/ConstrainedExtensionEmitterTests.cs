@@ -1620,6 +1620,41 @@ public class ConstrainedExtensionEmitterTests
         Assert.DoesNotContain(result.Violations, v => v.RuleId == "CC-006");
     }
 
+    /// <summary>
+    /// A constrained-extension method the parser stored under its C#-keyword name (<c>_lock</c>,
+    /// <c>_default</c>) is called by its Swift name, backticked where Swift needs it, on an instance
+    /// and on the closed type.
+    /// </summary>
+    [Theory]
+    [InlineData("lock", false, "obj.lock()")]
+    [InlineData("default", false, "obj.`default`()")]
+    [InlineData("lock", true, ">.lock()")]
+    [InlineData("default", true, ">.`default`()")]
+    public void EmitConstrainedExtensions_KeywordNamedMethod_CallsTheSwiftName(string swiftName, bool isStatic, string expectedCall)
+    {
+        var enumDecl = CreateGenericEnumDecl("Wrapper", "T");
+        enumDecl.Methods.Add(CreateMethodWithConcreteConstraint(
+            $"_{swiftName}", "TestModule.ConcreteA", TupleTypeSpec.Empty, isStatic) with { OriginalSwiftName = swiftName });
+
+        var (_, swiftOutput) = RunEmitter(enumDecl);
+
+        Assert.Contains(expectedCall, swiftOutput);
+        Assert.DoesNotContain($"._{swiftName}(", swiftOutput);
+    }
+
+    /// <summary>
+    /// A constrained-extension property named <c>init</c> is read as <c>obj.`init`</c>: after a dot,
+    /// Swift reads a bare <c>init</c> as the initializer.
+    /// </summary>
+    [Fact]
+    public void EmitConstrainedExtensions_PropertyNamedInit_EscapesTheAccess()
+    {
+        var (_, swiftOutput) = EmitForGenericEnumWithProperty(propertyName: "init", returnTypeName: "Swift.String");
+
+        Assert.Contains("obj.`init`", swiftOutput);
+        Assert.DoesNotContain("obj.init", swiftOutput);
+    }
+
     // ==================== Method test helpers ====================
 
     private static MethodDecl CreateMethodWithConcreteConstraint(

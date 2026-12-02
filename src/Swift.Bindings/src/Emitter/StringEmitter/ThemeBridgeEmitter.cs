@@ -41,7 +41,14 @@ public static class ThemeBridgeEmitter
     /// <summary>
     /// A settable property on a theme class that can be bridged.
     /// </summary>
-    public record ThemeProperty(string Name, ThemePropertyKind Kind, PropertyDecl? Declaration = null);
+    public record ThemeProperty(string Name, ThemePropertyKind Kind, PropertyDecl? Declaration = null)
+    {
+        /// <summary>
+        /// The property's name as Swift spells it (a projected value <c>$accent</c> is stored as
+        /// <c>projectedAccent</c>), which the generated Swift reaches it by.
+        /// </summary>
+        public string SwiftName => Declaration?.GetSwiftName() ?? Name;
+    }
 
     /// <summary>
     /// The kind of theme property (determines ABI shape and Swift constructor).
@@ -498,7 +505,7 @@ public static class ThemeBridgeEmitter
                 sb.AppendLine($"    _ r: Swift.Double, _ g: Swift.Double, _ b: Swift.Double, _ a: Swift.Double");
                 sb.AppendLine(") {");
                 sb.AppendLine("    SBW_onMainThread {");
-                sb.AppendLine($"        {info.ClassName}.{escapedSingleton}.{prop.Name} = {ctor}");
+                sb.AppendLine($"        {info.ClassName}.{escapedSingleton}.{EscapeSwiftKeyword(prop.SwiftName)} = {ctor}");
                 sb.AppendLine("    }");
                 sb.AppendLine("}");
             }
@@ -522,7 +529,7 @@ public static class ThemeBridgeEmitter
                 sb.AppendLine("        } else {");
                 sb.AppendLine("            font = .system(size: CGFloat(size))");
                 sb.AppendLine("        }");
-                sb.AppendLine($"        {info.ClassName}.{escapedSingleton}.{prop.Name} = font");
+                sb.AppendLine($"        {info.ClassName}.{escapedSingleton}.{EscapeSwiftKeyword(prop.SwiftName)} = font");
                 sb.AppendLine("    }");
                 sb.AppendLine("}");
             }
@@ -545,7 +552,7 @@ public static class ThemeBridgeEmitter
                 sb.AppendLine("        } else {");
                 sb.AppendLine("            font = UIFont.systemFont(ofSize: CGFloat(size))");
                 sb.AppendLine("        }");
-                sb.AppendLine($"        {info.ClassName}.{escapedSingleton}.{prop.Name} = font");
+                sb.AppendLine($"        {info.ClassName}.{escapedSingleton}.{EscapeSwiftKeyword(prop.SwiftName)} = font");
                 sb.AppendLine("    }");
                 sb.AppendLine("}");
             }
@@ -584,12 +591,12 @@ public static class ThemeBridgeEmitter
             {
                 // UIColor has getRed directly
                 sb.AppendLine("        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0");
-                sb.AppendLine($"        {info.ClassName}.{escapedSingleton}.{prop.Name}.getRed(&r, green: &g, blue: &b, alpha: &a)");
+                sb.AppendLine($"        {info.ClassName}.{escapedSingleton}.{EscapeSwiftKeyword(prop.SwiftName)}.getRed(&r, green: &g, blue: &b, alpha: &a)");
             }
             else
             {
                 // SwiftUI.Color → convert to UIColor first
-                sb.AppendLine($"        let uiColor = UIColor({info.ClassName}.{escapedSingleton}.{prop.Name})");
+                sb.AppendLine($"        let uiColor = UIColor({info.ClassName}.{escapedSingleton}.{EscapeSwiftKeyword(prop.SwiftName)})");
                 sb.AppendLine("        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0");
                 sb.AppendLine("        uiColor.getRed(&r, green: &g, blue: &b, alpha: &a)");
             }

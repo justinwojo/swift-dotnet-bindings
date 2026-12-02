@@ -383,7 +383,7 @@ public static class EnumCaseWrapperEmitter
             WrapperEmitterHelpers.MergeAvailabilityFromAncestors(caseDecl.AvailabilityAnnotations, enumDecl));
         swiftWriter.WriteLine($"public func {swiftFuncName}(_ enumPtr: Swift.UnsafeRawPointer) -> Swift.UnsafeMutableRawPointer? {{");
         swiftWriter.Indent++;
-        swiftWriter.WriteLine($"guard case let .{caseDecl.Name}({binding}) = enumPtr.assumingMemoryBound(to: {enumModuleQualifiedName}.self).pointee else {{ return nil }}");
+        swiftWriter.WriteLine($"guard case let .{NameProvider.ParserNameToSwift(caseDecl)}({binding}) = enumPtr.assumingMemoryBound(to: {enumModuleQualifiedName}.self).pointee else {{ return nil }}");
         swiftWriter.WriteLine("return Swift.Unmanaged.passRetained(value as Swift.AnyObject).toOpaque()");
         swiftWriter.Indent--;
         swiftWriter.WriteLine("}");
@@ -421,7 +421,7 @@ public static class EnumCaseWrapperEmitter
                     : "";
                 destructuredArgs.Add($"{elemLabel}{valName}.{elemAccessor}");
             }
-            return $"{enumQualifiedName}.{caseDecl.Name}({string.Join(", ", destructuredArgs)})";
+            return $"{enumQualifiedName}.{NameProvider.ParserNameToSwift(caseDecl)}({string.Join(", ", destructuredArgs)})";
         }
 
         // `case foo((a, b, ...))` — a single UNLABELED tuple-typed associated value — was
@@ -432,7 +432,7 @@ public static class EnumCaseWrapperEmitter
         // by the OuterTupleLabel branch below.
         if (caseDecl.IsSingleTuplePayload && callArgs.Count > 1)
         {
-            return $"{enumQualifiedName}.{caseDecl.Name}(({string.Join(", ", callArgs)}))";
+            return $"{enumQualifiedName}.{NameProvider.ParserNameToSwift(caseDecl)}(({string.Join(", ", callArgs)}))";
         }
 
         // `case foo(label: (a:, b:, ...))` was flattened upstream into N AssociatedValues
@@ -440,11 +440,11 @@ public static class EnumCaseWrapperEmitter
         // Wrap the flattened call args back into `label: (a: …, b: …)`.
         if (!string.IsNullOrEmpty(caseDecl.OuterTupleLabel) && callArgs.Count > 1)
         {
-            return $"{enumQualifiedName}.{caseDecl.Name}({caseDecl.OuterTupleLabel}: ({string.Join(", ", callArgs)}))";
+            return $"{enumQualifiedName}.{NameProvider.ParserNameToSwift(caseDecl)}({caseDecl.OuterTupleLabel}: ({string.Join(", ", callArgs)}))";
         }
 
         // Standard path: callArgs from GetCdeclParamMapping already include labels
         var argsString = string.Join(", ", callArgs);
-        return $"{enumQualifiedName}.{caseDecl.Name}({argsString})";
+        return $"{enumQualifiedName}.{NameProvider.ParserNameToSwift(caseDecl)}({argsString})";
     }
 }

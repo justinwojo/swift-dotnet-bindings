@@ -967,7 +967,7 @@ public static class ConstrainedExtensionEmitter
                 ClassifySelfAccess(parentTypeDecl, isMutating: false, isConsuming: false));
 
         // Emit getter body
-        var propAccess = $"{selfRef}.{property.Name}";
+        var propAccess = $"{selfRef}.{NameProvider.ParserNameToSwift(property)}";
         switch (shape)
         {
             case CEReturnShape.String:
@@ -1892,8 +1892,8 @@ public static class ConstrainedExtensionEmitter
         var selfRef = isStatic ? "" : EmitSwiftSelfAccess(swiftWriter, parentTypeDecl, closedGenericSwiftType, selfAccess);
 
         var callExpression = isStatic
-            ? $"{closedGenericSwiftType}.{method.Name}()"
-            : $"{selfRef}.{method.Name}()";
+            ? $"{closedGenericSwiftType}.{NameProvider.ParserNameToSwift(method)}()"
+            : $"{selfRef}.{NameProvider.ParserNameToSwift(method)}()";
 
         if (isVoidReturn)
         {

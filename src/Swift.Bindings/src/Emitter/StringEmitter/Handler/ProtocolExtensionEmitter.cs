@@ -4065,9 +4065,11 @@ public static class ProtocolExtensionEmitter
             ));
         }
 
+        var (storedName, originalSwiftName) = SyntheticMethodName(extMethod);
         return new MethodDecl
         {
-            Name = extMethod.MethodName,
+            Name = storedName,
+            OriginalSwiftName = originalSwiftName,
             MangledName = symbolName,
             MethodType = MethodType.Instance,
             IsConstructor = false,
@@ -4092,6 +4094,15 @@ public static class ProtocolExtensionEmitter
             IsMainActorIsolated = extMethod.IsMainActorIsolated || conformingType.IsMainActorIsolated,
         };
     }
+
+    /// <summary>
+    /// The name a synthetic method stores, as the parser stores the same member read from the ABI: a
+    /// method named with a C# keyword under an underscore (<c>lock</c> → <c>_lock</c>, so its C# name
+    /// is the one every other path gives it) with the Swift spelling kept for generated Swift; a
+    /// property under its Swift name, which the parser never escapes.
+    /// </summary>
+    internal static (string Name, string? OriginalSwiftName) SyntheticMethodName(ProtocolExtensionMethodDecl extMethod)
+        => extMethod.IsProperty ? (extMethod.MethodName, null) : NameProvider.ToParserMethodName(extMethod.MethodName);
 
     /// <summary>
     /// Rebuilds the sibling-property/nested-type name set that ClassHandler / StructHandler
@@ -4215,9 +4226,11 @@ public static class ProtocolExtensionEmitter
             ? new List<GenericArgumentDecl>(conformingType.GenericParameters)
             : new List<GenericArgumentDecl>();
 
+        var (storedName, originalSwiftName) = SyntheticMethodName(extMethod);
         return new MethodDecl
         {
-            Name = extMethod.MethodName,
+            Name = storedName,
+            OriginalSwiftName = originalSwiftName,
             MangledName = symbolName,
             MethodType = extMethod.IsStatic ? MethodType.Static : MethodType.Instance,
             IsConstructor = false,

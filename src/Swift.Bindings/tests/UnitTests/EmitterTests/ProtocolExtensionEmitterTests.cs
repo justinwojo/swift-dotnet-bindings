@@ -48,6 +48,109 @@ public class ProtocolExtensionEmitterTests
         Assert.Empty(ctx.ProtocolExtSwiftWrapperLines);
     }
 
+    /// <summary>
+    /// An extension default named with a keyword takes the name the parser gives a method of that
+    /// name (<c>lock</c> stored as <c>_lock</c>, <c>`default`</c> as <c>_default</c>, each keeping its
+    /// Swift name), so the conformer's C# member is the one its own method or the protocol's
+    /// interface member would be, and the wrapper calls the Swift name. A C#-only keyword was bound
+    /// under its raw name before (<c>Lock()</c>), and keeps that spelling as an obsolete forwarder;
+    /// a Swift keyword was never bound, so it has none.
+    /// </summary>
+    [Theory]
+    [InlineData("lock", "public func lock() -> Swift.Double", "_lock", "lock", ".lock()", "Get_lock", "Lock")]
+    [InlineData("default", "public func default(for offset: Swift.Double) -> Swift.Double", "_default", "default", ".`default`(for:", "_default", null)]
+    [InlineData("shutdown", "public func shutdown()", "shutdown", null, ".shutdown()", "Shutdown", null)]
+    public void KeywordNamedExtensionDefault_TakesTheParserMethodName(
+        string swiftName, string signature, string storedName, string? originalSwiftName, string swiftCall,
+        string csharpName, string? legacyCSharpName)
+    {
+        var (moduleDecl, conformingType, typeDatabase) = CreateSetup("TestModule", "Plugin", "Lockable");
+        var extMethods = CreateExtensionMethodDict("TestModule.Lockable", CreateExtMethod(swiftName, signature));
+
+        var ctx = new ModuleEmissionContext();
+        ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
+
+        var injected = Assert.Single(conformingType.Methods);
+        Assert.Equal(storedName, injected.Name);
+        Assert.Equal(originalSwiftName, injected.OriginalSwiftName);
+        Assert.Equal(swiftName, injected.GetSwiftName());
+        Assert.Contains(swiftCall, string.Join("\n", ctx.ProtocolExtSwiftWrapperLines));
+        var env = new MethodEnvironment(injected, typeDatabase);
+        Assert.Equal(csharpName, env.CSharpMethodName);
+        Assert.Equal(legacyCSharpName is null ? Array.Empty<string>() : new[] { legacyCSharpName }, env.LegacyCSharpNames);
+    }
+
+    /// <summary>
+    /// A static extension method was not bound in a released binding, so a keyword-named one takes
+    /// the parser's spelling with no earlier name to keep.
+    /// </summary>
+    [Fact]
+    public void KeywordNamedStaticExtensionMethod_KeepsNoOldSpelling()
+    {
+        var (moduleDecl, conformingType, typeDatabase) = CreateSetup("TestModule", "Plugin", "Lockable");
+        var extMethod = CreateExtMethod("lock", "public static func lock() -> Swift.Double");
+        extMethod.IsStatic = true;
+        var extMethods = CreateExtensionMethodDict("TestModule.Lockable", extMethod);
+
+        var ctx = new ModuleEmissionContext();
+        ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
+
+        var injected = Assert.Single(conformingType.Methods);
+        Assert.Equal(MethodType.Static, injected.MethodType);
+        var env = new MethodEnvironment(injected, typeDatabase);
+        Assert.Equal("Get_lock", env.CSharpMethodName);
+        Assert.Empty(env.LegacyCSharpNames);
+    }
+
+    /// <summary>
+    /// A shorter overload of a keyword-renamed extension default keeps both spellings it had: its
+    /// own (<c>Object()</c>) and the reduced-arity forwarder's (<c>GetObject()</c>). The parser spelling's
+    /// reduced-arity form (<c>Get_object()</c>) never shipped, so it is not offered.
+    /// </summary>
+    [Fact]
+    public void KeywordNamedExtensionDefault_ShorterOverloadKeepsItsOldSpellings()
+    {
+        var (moduleDecl, conformingType, typeDatabase) = CreateSetup("TestModule", "Plugin", "Lockable");
+        var extMethods = CreateExtensionMethodDict("TestModule.Lockable",
+            CreateExtMethod("object", "public func object(value: Swift.Int32 = 0) -> Swift.Double"));
+
+        var ctx = new ModuleEmissionContext();
+        ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
+
+        var injected = Assert.Single(conformingType.Methods);
+        var full = new MethodEnvironment(injected, typeDatabase);
+        Assert.Equal("_object", full.CSharpMethodName);
+        Assert.Equal(new[] { "Object" }, full.LegacyCSharpNames);
+
+        var trimmed = DefaultParameterOverloadEmitter.BuildOverloadDeclDropping("sym", injected, new[] { 0 });
+        var trim = new MethodEnvironment(trimmed, typeDatabase);
+        Assert.Equal("_object", trim.CSharpMethodName);
+        Assert.Equal(new[] { "Object", "GetObject" }, trim.LegacyCSharpNames);
+    }
+
+    /// <summary>
+    /// A default named with a Swift keyword was never bound before it took the parser's spelling,
+    /// so neither it nor a shorter overload of it offers an earlier name (not even the reduced-arity
+    /// <c>Get_default()</c>).
+    /// </summary>
+    [Fact]
+    public void SwiftKeywordNamedExtensionDefault_ShorterOverloadKeepsNoOldSpelling()
+    {
+        var (moduleDecl, conformingType, typeDatabase) = CreateSetup("TestModule", "Plugin", "Lockable");
+        var extMethods = CreateExtensionMethodDict("TestModule.Lockable",
+            CreateExtMethod("default", "public func default(value: Swift.Int32 = 0) -> Swift.Double"));
+
+        var ctx = new ModuleEmissionContext();
+        ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
+
+        var injected = Assert.Single(conformingType.Methods);
+        Assert.Empty(new MethodEnvironment(injected, typeDatabase).LegacyCSharpNames);
+        var trimmed = DefaultParameterOverloadEmitter.BuildOverloadDeclDropping("sym", injected, new[] { 0 });
+        var trim = new MethodEnvironment(trimmed, typeDatabase);
+        Assert.Equal("_default", trim.CSharpMethodName);
+        Assert.Empty(trim.LegacyCSharpNames);
+    }
+
     // ─── Optional<Class> param renders nullable pointer ─────────────────
 
     [Fact]

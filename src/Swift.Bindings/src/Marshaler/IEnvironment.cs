@@ -368,6 +368,65 @@ namespace BindingsGeneration
         }
 
         /// <summary>
+        /// The Swift name of a protocol-extension default named with a C# keyword that Swift does not
+        /// reserve (<c>lock</c>, <c>object</c>), or null. The conformer's own method and the protocol's
+        /// interface member already emitted <c>func lock()</c> under the parser's spelling
+        /// (<c>Get_lock()</c>); the injected default emitted from the Swift name (<c>Lock()</c>) and now
+        /// emits as they do. A Swift keyword (<c>`default`</c>) needed backticks, and an extension
+        /// default spelled with them was never bound before it took this name, so it is not one. Read
+        /// off the naming declaration, so a shorter overload of the default is one too.
+        /// </summary>
+        internal string? KeywordRenamedSwiftName =>
+            KeywordSpelledExtensionDefaultName is { } swiftName && !NameProvider.IsSwiftKeyword(swiftName) ? swiftName : null;
+
+        // The Swift name of a protocol-extension default the parser spelling renamed (`_lock`,
+        // `_default`), whichever language reserves the keyword, or null.
+        private string? KeywordSpelledExtensionDefaultName
+        {
+            get
+            {
+                var naming = MethodDecl.NamingDeclaration;
+                if (!naming.IsProtocolExtensionMethod || naming.IsExtensionPropertyGetter
+                    || AdoptedOverrideCSharpName != null || DisambiguatedNameInput != null
+                    || naming.OriginalSwiftName is not { } swiftName
+                    || !string.Equals(naming.Name, "_" + swiftName, StringComparison.Ordinal))
+                    return null;
+                return swiftName;
+            }
+        }
+
+        /// <summary>
+        /// The spellings a member emitted under before a rename, each kept as an obsolete forwarder.
+        /// A keyword-renamed extension default (<see cref="KeywordRenamedSwiftName"/>) keeps what it
+        /// emitted as from its Swift name: its own name and, for a reduced-arity overload, the
+        /// reduced-arity forwarder's name it carried as well. Any other member keeps
+        /// <see cref="LegacyReducedArityCSharpName"/>. A default named with a Swift keyword keeps none, and
+        /// neither does a static extension method: neither was bound in a released binding.
+        /// </summary>
+        internal IReadOnlyList<string> LegacyCSharpNames
+        {
+            get
+            {
+                if (KeywordSpelledExtensionDefaultName is not { } swiftName)
+                    return LegacyReducedArityCSharpName is { } reduced ? new[] { reduced } : Array.Empty<string>();
+                // A Swift keyword's default, and a static extension method of any name, were never
+                // bound under another name in a released binding.
+                if (NameProvider.IsSwiftKeyword(swiftName) || MethodDecl.NamingDeclaration.MethodType == MethodType.Static)
+                    return Array.Empty<string>();
+                var ctx = PublicMethodNameContext.ForMethod(MethodDecl, SiblingPropertyNames) with { MethodName = swiftName };
+                var names = new List<string> { NameProvider.GetPublicMethodName(ctx) };
+                if (!ReferenceEquals(MethodDecl.NamingDeclaration, MethodDecl))
+                    names.Add(NameProvider.GetPublicMethodName(ctx with
+                    {
+                        ParameterCount = PublicMethodNameContext.CountNamingParameters(MethodDecl),
+                    }));
+                return names.Distinct(StringComparer.Ordinal)
+                    .Where(n => !string.Equals(n, CSharpMethodName, StringComparison.Ordinal))
+                    .ToList();
+            }
+        }
+
+        /// <summary>
         /// Whether the emitted member carries the <c>static</c> keyword. One answer for the primary
         /// signature and every convenience overload written next to it: a module-level free function
         /// carries <see cref="MethodType.Instance"/> but is emitted static on its holder class, so an

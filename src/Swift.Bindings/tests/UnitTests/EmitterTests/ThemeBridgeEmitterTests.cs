@@ -1002,6 +1002,69 @@ public class ThemeBridgeEmitterTests : IDisposable
         Assert.DoesNotContain("MyTheme.default.", swiftContent);
     }
 
+    /// <summary>
+    /// A theme property is reached by its Swift name, escaped where Swift needs it: after a dot a
+    /// bare <c>init</c> is the initializer, so a property named <c>init</c> is <c>.`init`</c>.
+    /// </summary>
+    [Fact]
+    public void EmitThemeBridge_KeywordNamedProperty_EscapesTheAccess()
+    {
+        var themeInfos = new List<ThemeBridgeEmitter.ThemeBridgeInfo>
+        {
+            new("MyTheme", "TestModule", "shared", new List<ThemeBridgeEmitter.ThemeProperty>
+            {
+                new("init", ThemeBridgeEmitter.ThemePropertyKind.Color),
+                new("default", ThemeBridgeEmitter.ThemePropertyKind.Font),
+            })
+        };
+
+        ThemeBridgeEmitter.EmitThemeBridge(_tempDir, "TestModule", "TestModule", themeInfos,
+            viewBridgeExists: false, NullLogger.Instance);
+
+        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
+
+        Assert.Contains("MyTheme.shared.`init` = ", swiftContent);
+        Assert.Contains("UIColor(MyTheme.shared.`init`)", swiftContent);
+        Assert.Contains("MyTheme.shared.`default` = ", swiftContent);
+        Assert.DoesNotContain("MyTheme.shared.init", swiftContent);
+        Assert.DoesNotContain("MyTheme.shared.default", swiftContent);
+    }
+
+    /// <summary>
+    /// A projected value is stored as <c>projectedAccent</c>; Swift reaches it as <c>$accent</c>.
+    /// </summary>
+    [Fact]
+    public void EmitThemeBridge_ProjectedProperty_SpellsTheSwiftName()
+    {
+        var projected = new PropertyDecl
+        {
+            Name = "projectedAccent",
+            OriginalSwiftName = "$accent",
+            IsStatic = false,
+            SwiftTypeSpec = new NamedTypeSpec("SwiftUI.Color"),
+            HasStorage = false,
+            Accessors = new List<AccessorDecl>(),
+            ParentDecl = null,
+            ModuleDecl = null,
+        };
+        var themeInfos = new List<ThemeBridgeEmitter.ThemeBridgeInfo>
+        {
+            new("MyTheme", "TestModule", "shared", new List<ThemeBridgeEmitter.ThemeProperty>
+            {
+                new("projectedAccent", ThemeBridgeEmitter.ThemePropertyKind.Color, projected),
+            })
+        };
+
+        ThemeBridgeEmitter.EmitThemeBridge(_tempDir, "TestModule", "TestModule", themeInfos,
+            viewBridgeExists: false, NullLogger.Instance);
+
+        var swiftContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.swift"));
+
+        Assert.Contains("MyTheme.shared.$accent = ", swiftContent);
+        Assert.Contains("UIColor(MyTheme.shared.$accent)", swiftContent);
+        Assert.DoesNotContain("MyTheme.shared.projectedAccent", swiftContent);
+    }
+
     #endregion
 
     #region UIKit — Swift Emission

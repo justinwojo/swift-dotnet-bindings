@@ -37,6 +37,26 @@ public class MainActorThemeBridgeTests : TestBase
         }
     }
 
+    public void TestColorNamedInitReachesItsOwnProperty()
+    {
+        var original = global::SwiftBindingsTestLib.MainActorBridgeTheme.GetInit();
+        AssertApproxEqual(0.6, original.R, 1e-3, "The getter read init's initial red, not accent's");
+        AssertApproxEqual(0.4, original.B, 1e-3, "The getter read init's initial blue");
+        try
+        {
+            global::SwiftBindingsTestLib.MainActorBridgeTheme.SetInit(new Swift.SwiftColor(0.2, 0.4, 0.8, 1.0));
+            var read = global::SwiftBindingsTestLib.MainActorBridgeTheme.GetInit();
+            AssertApproxEqual(0.2, read.R, 1e-3, "red round-trips through init");
+            AssertApproxEqual(0.8, read.B, 1e-3, "blue round-trips through init");
+            var accent = global::SwiftBindingsTestLib.MainActorBridgeTheme.GetAccent();
+            AssertTrue(System.Math.Abs(accent.R - 0.2) > 1e-3, "writing init left accent alone");
+        }
+        finally
+        {
+            global::SwiftBindingsTestLib.MainActorBridgeTheme.SetInit(original);
+        }
+    }
+
     public void TestFontSetterReachesTheSingleton()
     {
         // Font has no getter in the bridge, so this is a smoke test: each call must complete on the

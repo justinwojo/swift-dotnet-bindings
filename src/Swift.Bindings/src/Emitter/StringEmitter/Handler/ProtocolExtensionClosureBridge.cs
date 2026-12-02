@@ -428,6 +428,10 @@ public static class ProtocolExtensionClosureBridge
             method,
             csharpName: methodName,
             parameterPortion: ModuleEmissionContext.FormatParameterPortion(new[] { delegateType }));
+        // A forwarder to this member (an obsolete earlier spelling) restates this declaration.
+        env.EmissionContext?.RecordWrittenMethodDeclaration(method, new ModuleEmissionContext.WrittenMethodDeclaration(
+            methodName, returnType, methodGenericClause, string.Join(", ", publicParams),
+            new[] { closureParamName }, new[] { closureParamName }, methodGenericConstraints));
 
         // Emit XML doc. The closure is the only parameter written, so it is the only one a tag
         // may name.
