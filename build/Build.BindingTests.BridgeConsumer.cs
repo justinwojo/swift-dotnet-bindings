@@ -1380,7 +1380,7 @@ partial class Build
                 <ApplicationVersion>1</ApplicationVersion>
                 <SupportedOSPlatformVersion>{(catalyst ? "17.0" : "15.0")}</SupportedOSPlatformVersion>
                 {(direct ? "<IsPackable>false</IsPackable>\n<TreatWarningsAsErrors>false</TreatWarningsAsErrors>" : "")}
-                <NoWarn>$(NoWarn);CA1416;CA1422{(device ? ";IL2121" : "")}{(direct ? ";CS0649;CS0114;CS8604" : "")}</NoWarn>
+                <NoWarn>$(NoWarn);CA1416;CA1422{(direct ? ";CS0649;CS0114;CS8604" : "")}</NoWarn>
               </PropertyGroup>
               <PropertyGroup Condition="'$(RuntimeIdentifier)' == 'iossimulator-arm64' OR '$(RuntimeIdentifier)' == 'tvossimulator-arm64' OR $(TargetFramework.EndsWith('-maccatalyst'))">
                 <MtouchLink>None</MtouchLink>

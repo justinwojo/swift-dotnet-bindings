@@ -535,7 +535,7 @@ partial class Build
                 <ApplicationVersion>1</ApplicationVersion>
                 <SupportedOSPlatformVersion>15.0</SupportedOSPlatformVersion>
                 <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
-                <NoWarn>$(NoWarn);CA1416;CA1422;CS0649;CS0114;CS8604{(platform.OnDevice ? ";IL2121" : "")}</NoWarn>
+                <NoWarn>$(NoWarn);CA1416;CA1422;CS0649;CS0114;CS8604</NoWarn>
               </PropertyGroup>
               <PropertyGroup Condition="'$(RuntimeIdentifier)' == '{ForceLoadSimRid}'">
                 <MtouchLink>None</MtouchLink>

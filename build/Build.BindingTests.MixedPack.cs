@@ -634,9 +634,7 @@ partial class Build
                 <ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
                 <ApplicationVersion>1</ApplicationVersion>
                 <SupportedOSPlatformVersion>15.0</SupportedOSPlatformVersion>
-                <!-- ILLink considers some NativeAOT-required suppressions unused (IL2121),
-                     as in RuntimeTestsApp. Keep all actual trim diagnostics enabled. -->
-                <NoWarn>$(NoWarn);CA1416;CA1422{(lane.IsNet11 && lane.DeviceCoreClr && rid == "ios-arm64" ? ";IL2121" : "")}</NoWarn>
+                <NoWarn>$(NoWarn);CA1416;CA1422</NoWarn>
               </PropertyGroup>
 
               <!-- Simulator (Mono JIT): no trimming. -->

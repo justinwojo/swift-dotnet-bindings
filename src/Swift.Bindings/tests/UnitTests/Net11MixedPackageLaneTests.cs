@@ -41,8 +41,7 @@ public class Net11MixedPackageLaneTests
             Assert.Equal(aot.ToString().ToLowerInvariant(), Value(project, "PublishAotUsingRuntimePack"));
             Assert.Equal(framework == "net11.0" ? "false" : null, Value(project, "UseMonoRuntime"));
             var suppressedWarnings = Value(project, "NoWarn").Split(';');
-            Assert.Equal(framework == "net11.0" && coreClr && device,
-                suppressedWarnings.Contains("IL2121"));
+            Assert.DoesNotContain("IL2121", suppressedWarnings);
             Assert.DoesNotContain("IL2104", suppressedWarnings);
             var reference = Assert.Single(project.Descendants("PackageReference"));
             Assert.Equal("MixedPackFixture.SbMixedPack", reference.Attribute("Include")!.Value);

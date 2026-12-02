@@ -12,10 +12,11 @@
 // closure-bearing members, parameter packs, internal-parent members, Codable synthesis, …).
 //
 // This is a compile-gate-shaped leg (host-only: build a standalone simulator-slice xcframework,
-// generate, compile-check the generated C#, assert the report) with NO app build and NO sim/device
-// run — so it is fast and hermetic, but it is OPT-IN and never part of the default `nuke
-// binding-tests` run or `--compile-only`. It is fail-closed on all of its assertions: a non-zero
-// generator exit, a C# compile failure, an unmet design floor, or drift against the frozen
+// generate, compile-check the generated C#, build one default-trimmed consumer app, assert the
+// report) with NO sim/device run — so it is fast and hermetic, but it is OPT-IN and never part of
+// the default `nuke binding-tests` run or `--compile-only`. It is fail-closed on all of its
+// assertions: a non-zero generator exit, a C# compile failure, an IL trim warning in the consumer
+// app's build, an unmet design floor, or drift against the frozen
 // build/baselines/partial-success-kitchen-baseline.json all fail the gate.
 
 using System;
@@ -89,6 +90,10 @@ partial class Build
 
         // 4. Positive controls must be present in the emitted C# (the "partial" is not an empty shell).
         AssertKitchenPositiveControls(outputDir);
+
+        // 4b. An ordinary app that consumes the binding builds with no trim warning from it or the
+        //     runtime under the platform's default trimming.
+        AssertKitchenConsumerTrimClean(outputDir);
 
         // 5. Parse the skip report and enforce the design floors + exact drift against the baseline.
         var reportPath = outputDir / "binding-report.json";
@@ -256,6 +261,158 @@ partial class Build
             throw new Exception($"--partial-success-kitchen: positive-control type(s) not emitted: {string.Join(", ", missing)}. "
                 + "The must-emit surface was lost — this is not a partial success.");
         Log.Information("  positive controls emitted: {Controls}", string.Join(", ", KitchenPositiveControls));
+    }
+
+    // An app on the iOS simulator (arm64, Mono) trims by default (SdkOnly), and ILLink analyzes
+    // every member it keeps of the runtime, the Apple supplement and the generated binding (all
+    // three are trimmable). A trim warning in a kept member, including an
+    // UnconditionalSuppressMessage that suppresses nothing (IL2121), reaches the consumer's build as
+    // a warning, rolled up per assembly into IL2104, and fails any consumer that treats warnings as
+    // errors. Which members a consumer keeps depends on what it calls, so this app roots the three
+    // SwiftBindings assemblies whole: every member any consumer could reach is analyzed here, not
+    // just the few this app calls. Every app in this repository hides that family (MtouchLink None
+    // or NoWarn), so this app is otherwise written the way a consumer writes one: outside the
+    // repository, so it inherits no Directory.Build.* file, with no NoWarn and no
+    // TreatWarningsAsErrors, and the build's own output is read for IL warnings. It overrides the
+    // link mode only on .NET 11, whose simulator default (CoreCLR) does not trim: there it takes
+    // SdkOnly, the default of the same runtime on a device.
+    void AssertKitchenConsumerTrimClean(AbsolutePath outputDir)
+    {
+        const string appName = "KitchenTrimConsumer";
+        const string rid = "iossimulator-arm64";
+        // Named for this checkout too, so runs from two worktrees never share the app.
+        var checkoutTag = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(RootDirectory.ToString())))[..8];
+        var appDir = (AbsolutePath)Path.Combine(Path.GetTempPath(),
+            $"swift-bindings-kitchen-trim-consumer-{BtFramework}-{checkoutTag}");
+        if (Directory.Exists(appDir)) appDir.DeleteDirectory();
+        appDir.CreateDirectory();
+        // The temporary directory sits under the /var -> /private/var link, and NuGet records a
+        // project's transitive references relative to the unresolved path, which then miss. Build
+        // from the resolved one.
+        appDir = (AbsolutePath)ProcessTasks.StartProcess("/bin/pwd", "-P", workingDirectory: appDir, logOutput: false)
+            .AssertZeroExitCode().Output.Single().Text.Trim();
+        // The binding library is the generated C# the compile check above already built; the app
+        // takes it the way a consumer takes its own binding project.
+        var bindingProject = outputDir / ".compile-check" / "KitchenCompileCheck.csproj";
+
+        File.WriteAllText(appDir / $"{appName}.csproj", $"""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <OutputType>Exe</OutputType>
+                <TargetFramework>{BtFramework}-ios</TargetFramework>
+                <RuntimeIdentifier>{rid}</RuntimeIdentifier>
+                <Nullable>enable</Nullable>
+                <ImplicitUsings>enable</ImplicitUsings>
+                <ApplicationId>com.swiftbindings.kitchentrimconsumer</ApplicationId>
+                <SupportedOSPlatformVersion>15.0</SupportedOSPlatformVersion>{(RuntimeLane.IsNet11 ? "\n    <MtouchLink>SdkOnly</MtouchLink>" : "")}
+              </PropertyGroup>
+              <ItemGroup>
+                <ProjectReference Include="{bindingProject}" />
+                <TrimmerRootAssembly Include="Swift.Runtime" />
+                <TrimmerRootAssembly Include="SwiftBindings.Apple" />
+                <TrimmerRootAssembly Include="{bindingProject.NameWithoutExtension}" />
+              </ItemGroup>
+            </Project>
+            """);
+        File.WriteAllText(appDir / "Program.cs", $$"""
+            using Swift.Runtime;
+
+            public static class Program
+            {
+                public static void Main(string[] args)
+                {
+                    using var value = new {{KitchenModule}}.KitchenOk(args.Length);
+                    using var instance = new {{KitchenModule}}.KitchenOkClass();
+                    Console.WriteLine($"{value.X} {instance.GetPing()} {SwiftObjectHelper<{{KitchenModule}}.KitchenOkClass>.GetTypeMetadata().Size}");
+                }
+            }
+            """);
+
+        // The iOS 27 SDK fails the build (MT7199) without a scene manifest. The app is only built,
+        // never launched, so it names no scene configuration.
+        File.WriteAllText(appDir / "Info.plist", """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+            <plist version="1.0">
+            <dict>
+                <key>UIApplicationSceneManifest</key>
+                <dict>
+                    <key>UIApplicationSupportsMultipleScenes</key>
+                    <false/>
+                </dict>
+            </dict>
+            </plist>
+            """);
+
+        Log.Information("=== partial-success-kitchen: building a default-trimmed consumer app ({Rid} Debug) ===", rid);
+        var warnings = BuildKitchenTrimConsumer(appDir, appName, extraArgs: "");
+
+        // Positive control: the runtime was analyzed only if ILLink rewrote it. ILLink also writes
+        // an assembly it merely copies (link mode None) into linked/, byte for byte, so the copy
+        // there must differ from the runtime the app took: the iOS build of the runtime project
+        // (whichever framework's build the app's framework selected). A build that stopped
+        // trimming would otherwise pass vacuously.
+        var obj = appDir / "obj";
+        var runtimeBin = RootDirectory / "src" / "Swift.Runtime" / "src" / "bin" / "Debug";
+        var runtimeInputs = Directory.Exists(runtimeBin)
+            ? Directory.GetDirectories(runtimeBin, "*-ios")
+                .Select(dir => Path.Combine(dir, "Swift.Runtime.dll"))
+                .Where(File.Exists)
+                .ToList()
+            : new List<string>();
+        var linked = Directory.Exists(obj)
+            ? Directory.GetFiles(obj, "Swift.Runtime.dll", SearchOption.AllDirectories)
+                .Where(path => Path.GetFileName(Path.GetDirectoryName(path)) == "linked")
+                .ToList()
+            : new List<string>();
+        if (linked.Count == 0 || runtimeInputs.Count == 0)
+            throw new Exception("--partial-success-kitchen: the consumer app's build never ran ILLink on the runtime (no " +
+                $"linked/Swift.Runtime.dll under {obj}, or no iOS build of the runtime under {runtimeBin}), so it analyzed nothing.");
+        var inputs = runtimeInputs.Select(File.ReadAllBytes).ToList();
+        if (linked.Any(path => File.ReadAllBytes(path) is var bytes && inputs.Any(input => bytes.AsSpan().SequenceEqual(input))))
+            throw new Exception("--partial-success-kitchen: ILLink copied Swift.Runtime.dll into the consumer app unchanged, so it " +
+                $"analyzed nothing. The {rid} Debug build is expected to trim (SdkOnly).");
+
+        if (warnings.Count > 0)
+        {
+            // A rooted assembly reports each warning itself; any other reports one IL2104 for all
+            // of its warnings. Then rebuild from scratch with the per-warning view so the failure
+            // names each member.
+            var detail = new List<string>();
+            if (warnings.Any(line => line.Contains("IL2104", StringComparison.Ordinal)))
+            {
+                foreach (var dir in new[] { appDir / "bin", obj })
+                    if (Directory.Exists(dir)) dir.DeleteDirectory();
+                detail = BuildKitchenTrimConsumer(appDir, appName, extraArgs: "-p:TrimmerSingleWarn=false");
+            }
+            foreach (var line in warnings.Union(detail, StringComparer.Ordinal)) Log.Error("  ✗ {Line}", line);
+            throw new Exception($"--partial-success-kitchen: a default-trimmed consumer of the binding gets {warnings.Count} " +
+                "trim warning(s) (see log). Fix the member each one names; never NoWarn it in a shipped targets file.");
+        }
+        Log.Information("  consumer app trimmed with no IL warning ({Count} linked Swift.Runtime.dll).", linked.Count);
+        appDir.DeleteDirectory();
+    }
+
+    // Builds the consumer app and returns its distinct IL diagnostics (warning or error).
+    static List<string> BuildKitchenTrimConsumer(AbsolutePath appDir, string appName, string extraArgs)
+    {
+        var proc = ProcessTasks.StartProcess("dotnet",
+            $"build \"{appDir / $"{appName}.csproj"}\" -c Debug -nologo {extraArgs}",
+            workingDirectory: appDir, logOutput: false);
+        proc.WaitForExit();
+        var output = proc.Output.Select(o => o.Text).ToList();
+        if (proc.ExitCode != 0)
+        {
+            foreach (var line in output) Log.Error("  [consumer] {Line}", line);
+            throw new Exception($"--partial-success-kitchen: the consumer app build exited {proc.ExitCode}.");
+        }
+        return output
+            .Select(line => System.Text.RegularExpressions.Regex.Match(line, @"\b(?:warning|error) IL\d{4}:[^\[]*"))
+            .Where(m => m.Success)
+            .Select(m => m.Value.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
     }
 
     static void LogKitchenReport(KitchenReportProjection report)

@@ -39,6 +39,8 @@ public static class SwiftProtocolRegistry
     private sealed class ProtocolEntry
     {
         public required Type Interface { get; init; }
+        // Keeps the proxy's type initializer, which InheritedDefaultsRefusal.Refuse runs by handle.
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.NonPublicConstructors)]
         public required Type Proxy { get; init; }
         public required bool IsClassBound { get; init; }
         public required bool IsObjC { get; init; }
@@ -49,6 +51,7 @@ public static class SwiftProtocolRegistry
     private static readonly ConcurrentDictionary<Type, ProtocolEntry> s_byProxy = new();
 
     /// <summary>The proxy class registered for <paramref name="protocolInterface"/>, or null.</summary>
+    [return: DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.NonPublicConstructors)]
     internal static Type? ProxyTypeOf(Type protocolInterface) =>
         s_byInterface.TryGetValue(protocolInterface, out var entry) ? entry.Proxy : null;
 
@@ -63,7 +66,9 @@ public static class SwiftProtocolRegistry
     /// <param name="isClassBound">Whether <c>any Foo</c> uses the two-word class-bound layout.</param>
     /// <param name="libraryName">The library exporting the protocol descriptor, or null when unknown.</param>
     /// <param name="descriptorSymbol">The protocol descriptor symbol (<c>$s…Mp</c>), or null when unknown.</param>
-    public static void Register(Type protocolInterface, Type proxyType, bool isClassBound, string? libraryName, string? descriptorSymbol)
+    public static void Register(Type protocolInterface,
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.NonPublicConstructors)] Type proxyType,
+        bool isClassBound, string? libraryName, string? descriptorSymbol)
     {
         ArgumentNullException.ThrowIfNull(protocolInterface);
         ArgumentNullException.ThrowIfNull(proxyType);
@@ -96,7 +101,8 @@ public static class SwiftProtocolRegistry
     /// Objective-C protocol is the object alone, with no witness table, so a value passed as one
     /// is never retargeted.
     /// </summary>
-    public static void RegisterObjC(Type protocolInterface, Type proxyType)
+    public static void RegisterObjC(Type protocolInterface,
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.NonPublicConstructors)] Type proxyType)
     {
         ArgumentNullException.ThrowIfNull(protocolInterface);
         ArgumentNullException.ThrowIfNull(proxyType);
