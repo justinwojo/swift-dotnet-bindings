@@ -572,6 +572,26 @@ A consumer build refuses `AbsentNonPrimitive`, `TamperedOrMismatched`, and a `Pr
 assembly whose rules fail, and accepts an absent manifest on a primitive-only binding
 ([consumer-transition-check.md](consumer-transition-check.md)).
 
+### Pending evidence (local only)
+
+The ledger cross-check in `binding-tests --compile-only` fails on every evidence gap of the
+compile check's bridged members. While a change adds bridged members, the receipts for them are
+recorded once per batch, so a local run before that would stay red on gaps that only say no
+receipt exists yet. `nuke binding-tests ... --evidence-pending` demotes exactly those gaps to a
+warning, and nothing else:
+
+- A gap is demoted only when every part of its evidence reads `swiftc shows no <target> on
+  <triple> under <compiler>`, all for one target, with no recorded reason. A contradiction, an
+  unobserved target with a reason, a missing triple or compiler family, and a refused module stay
+  errors (`BridgeTwinPlans.IsMissingReceiptEvidence`).
+- The run prints a warning when the switch activates, and a banner at the end of the cross-check
+  listing every demoted member with its evidence.
+- The switch refuses to activate when `CI` or `GITHUB_ACTIONS` is set: the build throws rather than
+  run demoted. No workflow or CI script names it, and a unit test keeps it that way.
+- Only the compile check's ledger cross-check reads it. The runtime assembly's own evidence check,
+  the pack-time transition evidence (`nuke pack`, SWIFTBIND133) and the consumer check
+  (SWIFTBIND132) stay strict, so a release cannot ship on pending evidence.
+
 ## Limits
 
 - Matching signatures do not establish aggregate byte offsets, metadata or witness-table

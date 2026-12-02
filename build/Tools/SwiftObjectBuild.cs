@@ -43,21 +43,32 @@ public sealed class SwiftObjectBuild
 
         _settings = settings.Clone();
         ObjectDirectory = objectDirectory;
-        _objectBySource = new Dictionary<string, string>(StringComparer.Ordinal);
+        _objectBySource = MapObjects(_settings.SourceFiles, objectDirectory);
+    }
+
+    /// <summary>
+    /// Names an object in <paramref name="objectDirectory"/> for every Swift source among
+    /// <paramref name="inputs"/>, keyed by the source exactly as the command line spells it. Throws when
+    /// a source is relative or listed twice, or when there is no Swift source.
+    /// </summary>
+    internal static Dictionary<string, string> MapObjects(IEnumerable<string> inputs, string objectDirectory)
+    {
+        var objectBySource = new Dictionary<string, string>(StringComparer.Ordinal);
         var index = 0;
-        foreach (var source in _settings.SourceFiles.Where(IsSwiftSource))
+        foreach (var source in inputs.Where(IsSwiftSource))
         {
             // The driver looks a source up in the map by the spelling it was given on the command
             // line, so the map key is that spelling, and it has to be absolute to mean one file.
             if (!Path.IsPathRooted(source))
-                throw new ArgumentException($"Swift source must be an absolute path to be mapped to an object: {source}", nameof(settings));
-            if (_objectBySource.ContainsKey(source))
-                throw new ArgumentException($"Swift source listed twice: {source}", nameof(settings));
+                throw new ArgumentException($"Swift source must be an absolute path to be mapped to an object: {source}", nameof(inputs));
+            if (objectBySource.ContainsKey(source))
+                throw new ArgumentException($"Swift source listed twice: {source}", nameof(inputs));
             // The index keeps two sources with one file name, from different directories, apart.
-            _objectBySource.Add(source, Path.Combine(objectDirectory, $"{index++}-{Path.GetFileNameWithoutExtension(source)}.o"));
+            objectBySource.Add(source, Path.Combine(objectDirectory, $"{index++}-{Path.GetFileNameWithoutExtension(source)}.o"));
         }
-        if (_objectBySource.Count == 0)
-            throw new ArgumentException("SwiftObjectBuild needs at least one Swift source.", nameof(settings));
+        if (objectBySource.Count == 0)
+            throw new ArgumentException("An output-file map needs at least one Swift source.", nameof(inputs));
+        return objectBySource;
     }
 
     /// <summary>Where the compile leaves the objects (and the output-file map).</summary>
@@ -102,16 +113,19 @@ public sealed class SwiftObjectBuild
     }
 
     /// <summary>The driver's output-file map: <c>{"&lt;source&gt;": {"object": "&lt;object&gt;"}}</c> per Swift source.</summary>
-    public string OutputFileMapJson()
+    public string OutputFileMapJson() => OutputFileMapJson(_settings.SourceFiles, _objectBySource);
+
+    /// <summary>The output-file map naming <paramref name="objectBySource"/>, in the order of <paramref name="inputs"/>.</summary>
+    internal static string OutputFileMapJson(IEnumerable<string> inputs, IReadOnlyDictionary<string, string> objectBySource)
     {
         using var stream = new MemoryStream();
         using (var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
         {
             writer.WriteStartObject();
-            foreach (var source in _settings.SourceFiles.Where(_objectBySource.ContainsKey))
+            foreach (var source in inputs.Where(objectBySource.ContainsKey))
             {
                 writer.WriteStartObject(source);
-                writer.WriteString("object", _objectBySource[source]);
+                writer.WriteString("object", objectBySource[source]);
                 writer.WriteEndObject();
             }
             writer.WriteEndObject();
@@ -119,5 +133,5 @@ public sealed class SwiftObjectBuild
         return Encoding.UTF8.GetString(stream.ToArray());
     }
 
-    static bool IsSwiftSource(string path) => path.EndsWith(".swift", StringComparison.OrdinalIgnoreCase);
+    internal static bool IsSwiftSource(string path) => path.EndsWith(".swift", StringComparison.OrdinalIgnoreCase);
 }

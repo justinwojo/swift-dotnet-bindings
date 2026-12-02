@@ -1613,8 +1613,19 @@ partial class Build
                 }
             }
 
+            // The first link compiles the sources and keeps each one's object (named by an output-file
+            // map under the merge directory, removed with it); a weak-link relink links those objects
+            // again rather than recompiling the wrapper. Linker arguments never reach a frontend job,
+            // so the objects a recompile would produce are the ones already on disk.
+            var objectDir = mergeDir / "second" / "objects";
+            var objectBySource = SwiftObjectBuild.MapObjects(wrapperSources, objectDir);
+            Directory.CreateDirectory(objectDir);
+            var outputFileMap = objectDir / "output-file-map.json";
+            File.WriteAllText(outputFileMap, SwiftObjectBuild.OutputFileMapJson(wrapperSources, objectBySource));
             var sourcesArg = string.Join(" ",
                 wrapperSources.Select(s => $"\"{s}\""));
+            var objectsArg = string.Join(" ",
+                wrapperSources.Select(s => $"\"{objectBySource[s]}\""));
             var thunkObjectsArg = thunkObjects.Count > 0
                 ? " " + string.Join(" ", thunkObjects.Select(o => $"\"{o}\""))
                 : "";
@@ -1636,7 +1647,17 @@ partial class Build
                 ReadDylibLoads(firstSliceFramework / wrapperModule));
             var weakLinkFlags = BindingsGeneration.OsFrameworkWeakLinking.SwiftcFlags(firstSliceFrameworks.Append(frameworkModule));
 
-            bool Link(IReadOnlyList<string> extraArgs)
+            bool Link(IReadOnlyList<string> extraArgs) => LinkInputs(extraArgs, $"-output-file-map \"{outputFileMap}\" {sourcesArg}");
+
+            bool Relink(IReadOnlyList<string> extraArgs)
+            {
+                var missing = objectBySource.Values.FirstOrDefault(o => !File.Exists(o));
+                if (missing != null)
+                    throw new InvalidOperationException($"Cannot relink {wrapperModule} from objects: the compile left no {missing}.");
+                return LinkInputs(extraArgs, objectsArg);
+            }
+
+            bool LinkInputs(IReadOnlyList<string> extraArgs, string inputsArg)
             {
                 var swiftcArgs = string.Join(" ", new[]
                 {
@@ -1653,7 +1674,7 @@ partial class Build
                     "-Xlinker -install_name",
                     $"-Xlinker {installName}",
                     $"-o \"{binaryPath}\"",
-                    sourcesArg + thunkObjectsArg,
+                    inputsArg + thunkObjectsArg,
                 });
                 var swiftcProc = ProcessTasks.StartProcess("xcrun", swiftcArgs,
                     workingDirectory: outdir, logOutput: false);
@@ -1663,7 +1684,7 @@ partial class Build
 
             if (!Link(Array.Empty<string>()))
                 return "fail";
-            WeakLinkOsFrameworks($"{wrapperModule} ({platform.DeviceSdkName} slice)", binaryPath, Link);
+            WeakLinkOsFrameworks($"{wrapperModule} ({platform.DeviceSdkName} slice)", binaryPath, Relink);
 
             // Mirror Sdk.targets _CompileAppleFrameworkSecondWrapperSlice: write the
             // device slice's embedded Info.plist before merging so xcodebuild's

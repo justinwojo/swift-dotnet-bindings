@@ -311,7 +311,19 @@ partial class Build
         foreach (var arg in GetCatalystSearchPathArgs(target, sdkPath))
             settings.AddExtraArgument(arg);
 
-        SwiftCompiler.Execute(settings);
+        // Batch mode: one frontend per CPU instead of one per source, each of which parsed the whole
+        // module again (minutes for the main fixture). The objects go beside the framework, never
+        // inside it, and are removed once linked; the outputs are byte-identical to an unbatched build.
+        var batch = new SwiftBatchCompile(settings, $"{frameworkDir}.objects");
+        try
+        {
+            batch.Prepare();
+            SwiftCompiler.Execute(batch.CompileSettings());
+        }
+        finally
+        {
+            batch.Cleanup();
+        }
 
         // Copy private swiftinterface (same as public for our purposes)
         File.Copy(
@@ -502,7 +514,9 @@ partial class Build
     /// <para>A non-zero generator exit aborts the leg by default — see <see cref="GeneratorExitGate"/>
     /// for why continuing turns one real error into an avalanche of unrelated compile errors.</para>
     /// </summary>
-    void RunRegenerateBindings(bool strict, ApplePlatform? platformOverride = null)
+    /// <param name="speculateHarnessWrapper">The caller builds the harness wrapper of this output next
+    /// (<see cref="RunBuildAsyncWrapper"/>), so its compile may start alongside the generator.</param>
+    void RunRegenerateBindings(bool strict, ApplePlatform? platformOverride = null, bool speculateHarnessWrapper = false)
     {
         Log.Information("=== Regenerating bindings for {Module} ===", ModuleName);
 
@@ -601,7 +615,13 @@ partial class Build
         try
         {
             // Run generator (may exit non-zero for unsupported features)
-            var genProcess = runs.Start("dotnet", string.Join(" ", genArgs), BindingTestsDir);
+            // Each time the generator starts compiling its own wrapper, the harness wrapper compile
+            // starts on the same sources; the wrapper build step keeps it only if its inputs are
+            // still exactly those (Build.BindingTests.HarnessWrapper.cs).
+            var genProcess = runs.Start("dotnet", string.Join(" ", genArgs), BindingTestsDir,
+                speculateHarnessWrapper
+                    ? SpeculateHarnessWrapperOnGeneratorCompile(platformOverride ?? ResolvedPlatform, BtOutputDir)
+                    : null);
 
             if (Directory.Exists(BtDepXcframeworkDir))
             {
@@ -649,32 +669,42 @@ partial class Build
             // output directories or competes with a rerun for the CPU. The dependency chain and the
             // ObjC start are awaited so neither can start a process after the abort.
             runs.Abort();
+            CancelHarnessWrapperSpeculation();
             WaitQuietly(new Task?[] { dependency, objc }.OfType<Task>().ToArray());
             throw;
         }
 
-        // Direct-mode fixture: generated with no wrapper library into output-direct/ (iOS only).
-        RegenerateDirectModeBindings(platformOverride ?? ApplePlatform.IOS, strict);
+        try
+        {
+            // Direct-mode fixture: generated with no wrapper library into output-direct/ (iOS only).
+            RegenerateDirectModeBindings(platformOverride ?? ApplePlatform.IOS, strict);
 
-        // Report output
-        var csCount = Directory.GetFiles(BtOutputDir, "*.cs", SearchOption.AllDirectories).Length;
-        var swiftCount = Directory.GetFiles(BtOutputDir, "*.swift", SearchOption.AllDirectories).Length;
-        Log.Information("Generated: {CsCount} C# files, {SwiftCount} Swift wrapper files", csCount, swiftCount);
+            // Report output
+            var csCount = Directory.GetFiles(BtOutputDir, "*.cs", SearchOption.AllDirectories).Length;
+            var swiftCount = Directory.GetFiles(BtOutputDir, "*.swift", SearchOption.AllDirectories).Length;
+            Log.Information("Generated: {CsCount} C# files, {SwiftCount} Swift wrapper files", csCount, swiftCount);
 
-        // Stamp the active smoke-flag set so AssertBindingsNotStale can
-        // detect flag-set drift under a later --skip-regen run.
-        StampSmokeFlagsSidecar(BtOutputDir);
+            // Stamp the active smoke-flag set so AssertBindingsNotStale can
+            // detect flag-set drift under a later --skip-regen run.
+            StampSmokeFlagsSidecar(BtOutputDir);
 
-        // Same idea on a different axis: stamp the platform so a later
-        // --skip-regen run across platform boundaries (iOS regen then tvOS
-        // --skip-regen) is rejected instead of silently reusing mismatched
-        // bindings.
-        StampTargetPlatformSidecar(BtOutputDir, platformOverride ?? ApplePlatform.IOS);
+            // Same idea on a different axis: stamp the platform so a later
+            // --skip-regen run across platform boundaries (iOS regen then tvOS
+            // --skip-regen) is rejected instead of silently reusing mismatched
+            // bindings.
+            StampTargetPlatformSidecar(BtOutputDir, platformOverride ?? ApplePlatform.IOS);
 
-        // Report-artifact gate for the CSM "recovered" disposition: the skipped open-shell property
-        // must carry the RecoveredBy linkage its closed projections produced (see method).
-        AssertTypedCollectionRecoveryAnnotated(BtOutputDir);
-        AssertGateReducedRecoveryAnnotated(BtOutputDir);
+            // Report-artifact gate for the CSM "recovered" disposition: the skipped open-shell property
+            // must carry the RecoveredBy linkage its closed projections produced (see method).
+            AssertTypedCollectionRecoveryAnnotated(BtOutputDir);
+            AssertGateReducedRecoveryAnnotated(BtOutputDir);
+        }
+        catch
+        {
+            // No wrapper build follows a failed regeneration to take the speculative compile.
+            CancelHarnessWrapperSpeculation();
+            throw;
+        }
     }
 
     /// <summary>
@@ -1103,34 +1133,22 @@ partial class Build
         var platform = platformOverride ?? ResolvedPlatform;
         var outputDir = outputDirOverride ?? BtOutputDir;
         var sliceId = platform.SimulatorSliceId;
-        var xcfwSliceDir = BtXcframeworkDir / sliceId;
-        var depXcfwSliceDir = BtDepXcframeworkDir / sliceId;
 
-        // Collect generated Swift wrapper files (exclude SwiftUI bridge)
-        var swiftFiles = Directory.GetFiles(outputDir, "*.swift")
-            .Where(f => !f.EndsWith(".SwiftUIBridge.swift"))
-            .ToList();
-
-        if (swiftFiles.Count == 0)
+        // Post-process with the generator's OWN scrub oracle (not a bespoke harness stripper):
+        // SwiftWrapperPostProcessor.Process, reading the persisted internalTypeNames, exactly as
+        // the generator-own wrapper compile does — so this wrapper matches it by construction.
+        // The plan also says whether the compile started alongside the generator had exactly these
+        // inputs (Build.BindingTests.HarnessWrapper.cs); if so, that compile is the one kept.
+        var (plan, speculated) = PlanHarnessWrapperBuild(platform, outputDir);
+        if (plan is null)
         {
             Log.Information("No Swift wrapper files found — skipping async wrapper build.");
             return true;
         }
 
         Log.Information("=== Building {Module} async wrapper ===", WrapperModule);
-        Log.Information("Platform: {Platform}, Swift wrapper files: {Count}", platform.Name, swiftFiles.Count);
-
-        // Post-process with the generator's OWN scrub oracle (not a bespoke harness stripper):
-        // SwiftWrapperPostProcessor.Process, reading the persisted internalTypeNames, exactly as
-        // the generator-own wrapper compile does — so this wrapper matches it by construction.
-        Log.Information("Post-processing Swift wrappers (shared generator oracle)...");
-        var cleanedDir = outputDir / ".wrapper-build";
-        if (Directory.Exists(cleanedDir))
-            ((AbsolutePath)cleanedDir).DeleteDirectory();
-        cleanedDir.CreateDirectory();
-
-        var internalTypeNames = LoadInternalTypeNames(outputDir / "wrapper-context.json");
-        var manifest = RunWrapperPostProcess(swiftFiles, cleanedDir, internalTypeNames, ModuleName, platform.Name);
+        Log.Information("Platform: {Platform}, Swift wrapper files: {Count}", platform.Name, plan.SwiftNames.Count);
+        var manifest = plan.Manifest;
         File.WriteAllText(outputDir / "wrapper-stripped-count", manifest.StrippedBlockTotal.ToString());
         manifest.Save(outputDir / "wrapper-strip-manifest.json");
 
@@ -1138,91 +1156,56 @@ partial class Build
         // baseline allows — a NEW emitter defect, never a reason for the harness to strip more.
         EnforceWrapperStripTripwire(manifest, LoadWrapperStripBaseline(), platform.Name);
 
-        var cleanedFiles = Directory.GetFiles(cleanedDir, "*.swift").ToList();
-        if (cleanedFiles.Count == 0)
+        if (plan.SwiftNames.Count == 0)
         {
             Log.Information("No cleaned Swift files to compile.");
+            CleanupWrapperBuild(plan.BuildDir);
             return true;
         }
 
-        // Compile the native thunk assembly files for this platform's CPU arch.
-        // The generator emits both {ns}.arm64.s and {ns}.x86_64.s; pick the set
-        // matching SliceArchitecture so the x86_64 cells compile the SysV thunks
-        // and the arm64 cells compile the AAPCS64 ones, each with its own triple.
-        var thunkObjects = new List<string>();
-        // The wrapper identity's data-only file links into every architecture's slice with them.
-        foreach (var asmFile in Directory.GetFiles(outputDir, $"*.{platform.SliceArchitecture}.s")
-                     .Concat(Directory.GetFiles(outputDir, "*" + BindingsGeneration.SwiftWrapperIdentityFormat.AssemblyFileSuffix)))
-        {
-            var objFile = Path.ChangeExtension(asmFile, ".o");
-            XcRunTool($"clang -c {asmFile} -o {objFile} -target {platform.SimulatorTarget}");
-            thunkObjects.Add(objFile);
-        }
-
-        // Create output framework structure
+        // Single-shot compile of the native thunk assembly for this platform's CPU arch (the
+        // generator emits both {ns}.arm64.s and {ns}.x86_64.s; the plan picks SliceArchitecture's)
+        // with the wrapper. The wrapper is the generator's output scrubbed by the SAME
+        // SwiftWrapperPostProcessor the generator-own compile uses, so there is no strip-and-retry
+        // fallback — a compile failure is a generator/emitter defect to fix at emission. The objects
+        // are kept so the weak-link relink below links them again rather than recompiling.
+        // A failed build leaves no wrapper behind, never the previous one.
         var wrapperXcfDir = outputDir / $"{WrapperModule}.xcframework";
         if (Directory.Exists(wrapperXcfDir))
             ((AbsolutePath)wrapperXcfDir).DeleteDirectory();
-        var outputFwDir = wrapperXcfDir / sliceId / $"{WrapperModule}.framework";
-        outputFwDir.CreateDirectory();
 
-        var sdkPath = XcRun.GetSdkPath(platform.SimulatorSdkName);
-
-        // Single-shot compile. The wrapper is the generator's output scrubbed by the SAME
-        // SwiftWrapperPostProcessor the generator-own compile uses, so there is no strip-and-retry
-        // fallback — a compile failure is a generator/emitter defect to fix at emission.
-        var allSourceFiles = cleanedFiles.Concat(thunkObjects).ToList();
-
-        var settings = new SwiftCompilerSettings()
-            .SetEmitLibrary()
-            .SetTarget(platform.SimulatorTarget)
-            .SetSdk(sdkPath)
-            .AddFrameworkSearchPath(xcfwSliceDir + "/")
-            .SetModuleName(WrapperModule)
-            .SetStrictConcurrency("minimal")
-            .SetInstallName($"@rpath/{WrapperModule}.framework/{WrapperModule}")
-            .SetOutputPath(outputFwDir / WrapperModule)
-            .AddSourceFiles(allSourceFiles);
-
-        if (Directory.Exists(depXcfwSliceDir))
-            settings.AddFrameworkSearchPath(depXcfwSliceDir + "/");
-
-        // The wrapper `import`s the fixture module, so compiling it re-resolves every framework
-        // the fixture's .swiftinterface names. On Mac Catalyst that means the same iOSSupport
-        // search paths the fixture compile needed: without them `import StoreKit` picks up the
-        // macOS headers, dies on the missing UIKit include, and the wrapper library is silently
-        // skipped — which surfaces later as DllNotFoundException on every wrapper P/Invoke
-        // rather than as a compile error here. No-op on every other target.
-        foreach (var arg in GetCatalystSearchPathArgs(platform.SimulatorTarget, sdkPath))
-            settings.AddExtraArgument(arg);
-
-        // Keep the objects (under the scratch directory, removed with it) so the weak-link relink
-        // below links them again rather than recompiling the whole wrapper.
-        var objectBuild = new SwiftObjectBuild(settings, cleanedDir / ".objects");
-        objectBuild.Prepare();
-        var process = SwiftCompiler.Run(objectBuild.CompileSettings());
-        process.WaitForExit();
-
-        if (process.ExitCode != 0)
+        var objectBuild = speculated;
+        if (objectBuild is null)
         {
-            var compileLog = string.Join("\n", process.Output.Select(o => o.Text));
-            var errorLines = compileLog.Split('\n').Where(l => l.Contains("error:")).Take(20);
-            Log.Warning("Wrapper compilation failed:");
-            foreach (var line in errorLines)
-                Log.Warning("  {Error}", line);
-            Log.Information("Continuing without wrapper library (Tier 3 tests will fail).");
-            CleanupWrapperBuild(cleanedDir);
-            return false;
+            var (compiled, process) = StartHarnessWrapperCompile(plan, logOutput: true);
+            process.WaitForExit();
+            if (process.ExitCode != 0)
+            {
+                var compileLog = string.Join("\n", process.Output.Select(o => o.Text));
+                var errorLines = compileLog.Split('\n').Where(l => l.Contains("error:")).Take(20);
+                Log.Warning("Wrapper compilation failed:");
+                foreach (var line in errorLines)
+                    Log.Warning("  {Error}", line);
+                Log.Information("Continuing without wrapper library (Tier 3 tests will fail).");
+                CleanupWrapperBuild(plan.BuildDir);
+                return false;
+            }
+            objectBuild = compiled;
         }
 
         Log.Information("Compilation succeeded.");
 
         // Load safety (P1): weak-link every OS framework the wrapper loads, as the generator's own
         // wrapper link does, so a symbol an older OS lacks can never stop the wrapper loading.
-        WeakLinkOsFrameworks(WrapperModule, outputFwDir / WrapperModule, extra => SwiftCompiler.Relink(objectBuild, extra));
+        WeakLinkOsFrameworks(WrapperModule, plan.Binary, extra => SwiftCompiler.Relink(objectBuild, extra));
+
+        // Create output framework structure
+        var outputFwDir = wrapperXcfDir / sliceId / $"{WrapperModule}.framework";
+        outputFwDir.CreateDirectory();
+        File.Copy(plan.Binary, outputFwDir / WrapperModule);
 
         // Clean up temporary build directory
-        CleanupWrapperBuild(cleanedDir);
+        CleanupWrapperBuild(plan.BuildDir);
 
         // Create framework Info.plist
         PlistGenerator.WriteFrameworkPlist(
@@ -1439,6 +1422,9 @@ partial class Build
                     RequireStoreKitSandboxConfiguration("tvos");
             }
 
+            // --evidence-pending is local-only: refused under CI before anything runs.
+            AnnounceEvidencePending();
+
             // --mono-aot only re-flavors the physical-device app build; it has no meaning on any
             // other lane. Silently ignoring it would hand back a green NativeAOT (or simulator) run
             // under the name of a runtime that never ran.
@@ -1566,7 +1552,7 @@ partial class Build
                 try
                 {
                     RunBuildXcframework();
-                    RunRegenerateBindings(strict: Strict || failClosed);
+                    RunRegenerateBindings(strict: Strict || failClosed, speculateHarnessWrapper: true);
 
                     // The C# compile-check, the async-wrapper build and the bridge build each read the
                     // regenerated output and write their own place, so they run side by side. Their

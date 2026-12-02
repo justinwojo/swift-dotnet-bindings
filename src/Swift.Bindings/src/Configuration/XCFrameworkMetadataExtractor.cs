@@ -572,6 +572,11 @@ namespace BindingsGeneration
                         platform += $"-{slice.SupportedPlatformVariant}";
                     platforms.Add(platform);
                 }
+
+                // xcodebuild -create-xcframework does not order AvailableLibraries reproducibly, so the
+                // plist's slice order is not a property of the binding. Sort, so that two builds of the
+                // same slices write the same metadata.
+                platforms.Sort(StringComparer.Ordinal);
             }
             catch (Exception ex)
             {

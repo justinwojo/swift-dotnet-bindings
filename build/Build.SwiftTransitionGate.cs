@@ -322,6 +322,7 @@ partial class Build
         var output = BtOutputDir / ".swift-transition-gate";
         output.CreateDirectory();
         var failed = new List<string>();
+        var pendingEvidence = new List<string>();
         var compileCheckOutput = CompileCheckOutputDirFor(platform);
         var routed = SwiftBridgeRoutedPlatforms.Contains(platform, StringComparer.Ordinal);
         if (routed)
@@ -394,9 +395,13 @@ partial class Build
 
             // A forward plan the evidence cannot judge executable stays a direct Swift-convention
             // import, and nothing above sees it: no twin exists and the coverage agrees with itself.
-            foreach (var gap in routing.EvidenceGaps)
+            // Under the local-only --evidence-pending, a gap that is only a missing receipt is listed
+            // below instead (EvidencePendingSwitch).
+            var (evidenceGaps, pending) = EvidencePendingSwitch.Split(routing.EvidenceGaps, routing.MissingReceiptGaps, EvidencePendingActive);
+            pendingEvidence.AddRange(pending);
+            foreach (var gap in evidenceGaps)
                 Log.Error("  evidence {Gap}", gap);
-            if (routing.EvidenceGaps.Length > 0)
+            if (evidenceGaps.Count > 0)
             {
                 Log.Error("  the lowering evidence is stale or contradicts these plans: rerun `swift-lowering-oracle` for this " +
                           "platform, unprofiled, under each qualified Xcode (DEVELOPER_DIR), or correct the plan");
@@ -405,6 +410,14 @@ partial class Build
         }
         failed.AddRange(CheckRuntimeBridgeTwins(compileCheckOutput));
         failed.AddRange(CheckCompiledTransitionEvidence(compileCheckOutput, routed));
+        if (pendingEvidence.Count > 0)
+        {
+            Log.Warning("--evidence-pending: {Count} planned bridge(s) have no lowering receipt in the committed record, so each keeps " +
+                        "its guarded direct import. NOT a qualifying pass: record them with `swift-lowering-oracle` under each " +
+                        "toolchain profile before the batch gate.", pendingEvidence.Count);
+            foreach (var gap in pendingEvidence)
+                Log.Warning("  evidence pending {Gap}", gap);
+        }
         if (failed.Count > 0)
             throw new Exception($"Transition ledger cross-check ({platform}) FAILED for {string.Join(", ", failed)} — see the lines above.");
     }

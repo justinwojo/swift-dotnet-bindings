@@ -642,6 +642,44 @@ public class SwiftTransitionScannerTests
             Assert.Empty(plans.EvidenceGaps);
     }
 
+    [Theory]
+    // Receipts that do not show the target, with nothing recorded for it: the plan is newer than the record.
+    [InlineData("swiftc shows no $sT on arm64-apple-ios15.0-simulator under Apple Swift version 6.2.4", true)]
+    [InlineData("swiftc shows no $sT on arm64-apple-ios15.0 under Apple Swift version 6.2.4; swiftc shows no $sT on arm64-apple-ios15.0 under Apple Swift version 6.4", true)]
+    // A reason the oracle recorded for not showing it is evidence, not a missing receipt.
+    [InlineData("swiftc shows no $sT on arm64-apple-ios15.0 under Apple Swift version 6.2.4: @usableFromInline internal", false)]
+    [InlineData("swiftc shows no $sT on arm64-apple-ios15.0 under Apple Swift version 6.2.4; swiftc shows no $sT on arm64-apple-ios15.0 under Apple Swift version 6.4: not public", false)]
+    // A contradiction, a missing slice, a refused record, or two targets are not either.
+    [InlineData("swiftc gives swiftcc i64 (ptr) on arm64-apple-ios15.0 under X; the plan predicts swiftcc void (ptr)", false)]
+    [InlineData("no evidence for arm64-apple-ios15.0 under Apple Swift version 6.2.4", false)]
+    [InlineData("swiftc shows no $sT on arm64-apple-ios15.0 under Apple Swift version 6.2.4; no evidence for x86_64-apple-ios15.0-simulator under Apple Swift version 6.2.4", false)]
+    [InlineData("the qualification record has no receipt of M under Apple Swift 6.4", false)]
+    [InlineData("swiftc shows no $sT on arm64-apple-ios15.0 under A; swiftc shows no $sU on arm64-apple-ios15.0 under A", false)]
+    [InlineData("", false)]
+    public void BridgeTwinPlans_IsMissingReceiptEvidence_OnlyForReceiptsThatDoNotShowTheTarget(string evidence, bool missing) =>
+        Assert.Equal(missing, BridgeTwinPlans.IsMissingReceiptEvidence(evidence));
+
+    [Fact]
+    public void BridgeTwinPlans_MissingReceiptGaps_AreTheEvidenceGapsOnlyAMissingReceiptExplains()
+    {
+        var sidecar = JsonNode.Parse(Sidecar(SelfErrorPlan("SBSR_1")))!.AsObject();
+        JsonObject Entry(string member, string evidence) => new()
+        {
+            ["member"] = member, ["status"] = "Planned", ["symbol"] = "SBSR_1",
+            ["executable"] = false, ["evidence"] = evidence,
+        };
+        sidecar["coverage"] = new JsonArray(
+            Entry("M::PInvoke_new", "swiftc shows no $sT on arm64-apple-ios15.0 under Apple Swift version 6.2.4"),
+            Entry("M::PInvoke_wrong", "swiftc gives swiftcc i64 (ptr) on arm64-apple-ios15.0 under X; the plan predicts swiftcc void (ptr)"));
+
+        var plans = BridgeTwinPlans.FromSidecars(new[] { ("A" + BridgeTwinPlans.SidecarSuffix, sidecar.ToJsonString()) });
+
+        Assert.Equal(2, plans.EvidenceGaps.Length);
+        var missing = Assert.Single(plans.MissingReceiptGaps);
+        Assert.Contains("M::PInvoke_new", missing);
+        Assert.Contains(missing, plans.EvidenceGaps);
+    }
+
     [Fact]
     public void BridgeTwinPlans_EvidenceGaps_IgnoreTransitionsThatWereNotPlanned()
     {

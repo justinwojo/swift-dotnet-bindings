@@ -287,6 +287,7 @@ internal sealed class SwiftTransitionGuards
     {
         var found = new List<(SwiftTransitionHazard, SyntaxNode)>();
         var ordinals = new Dictionary<string, int>(StringComparer.Ordinal);
+        var pointerNames = SwiftTransitionSyntax.SwiftFunctionPointerNames(root);
         foreach (var node in root.DescendantNodes())
         {
             switch (node)
@@ -316,7 +317,7 @@ internal sealed class SwiftTransitionGuards
                     found.Add((new SwiftTransitionHazard(MaskName(member, entryPoint), SwiftTransitionKind.ForwardPInvoke, member, entryPoint, facts), method));
                     break;
                 }
-                case InvocationExpressionSyntax invocation when SwiftTransitionSyntax.SwiftFunctionPointerCalled(invocation) is { } pointer:
+                case InvocationExpressionSyntax invocation when SwiftTransitionSyntax.SwiftFunctionPointerCalled(invocation, pointerNames) is { } pointer:
                 {
                     var facts = FactsOf(pointer, enums);
                     if (facts == SwiftTransitionFacts.None)
@@ -482,6 +483,7 @@ internal sealed class SwiftTransitionGuards
                 bridges[function] = set = new SortedSet<string>(StringComparer.Ordinal);
             set.Add(bridge);
         }
+        var pointerNames = roots.ToDictionary(r => r.SyntaxTree, SwiftTransitionSyntax.SwiftFunctionPointerNames);
         foreach (var node in roots.SelectMany(r => r.DescendantNodes()))
         {
             switch (node)
@@ -513,7 +515,7 @@ internal sealed class SwiftTransitionGuards
                             Seed(reference, bridge);
                     break;
                 }
-                case InvocationExpressionSyntax invocation when SwiftTransitionSyntax.SwiftFunctionPointerCalled(invocation) is not null:
+                case InvocationExpressionSyntax invocation when SwiftTransitionSyntax.SwiftFunctionPointerCalled(invocation, pointerNames[invocation.SyntaxTree]) is not null:
                     Seed(invocation, null);
                     break;
             }
@@ -1111,6 +1113,7 @@ internal sealed class SwiftTransitionGuards
         private readonly List<SyntaxNode> _operators = new();
         private readonly List<CastExpressionSyntax> _casts = new();
         private readonly List<TypeDeclarationSyntax> _types = new();
+        private readonly HashSet<SyntaxTree> _treesWithNameof = new();
         private readonly Dictionary<IMethodSymbol, SyntaxNode> _functions = new(SymbolEqualityComparer.Default);
         private readonly Dictionary<SyntaxNode, SymbolInfo> _symbolInfo = new();
         private readonly Dictionary<SyntaxNode, ITypeSymbol?> _typeOf = new();
@@ -1153,17 +1156,29 @@ internal sealed class SwiftTransitionGuards
                         case TypeDeclarationSyntax type:
                             _types.Add(type);
                             break;
+                        case InvocationExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.ValueText: "nameof" } }:
+                            _treesWithNameof.Add(tree);
+                            break;
                     }
                 }
             }
         }
 
+        // The graph asks what a node binds to and compares symbols by their original definitions with
+        // SymbolEqualityComparer.Default, which ignores nullable annotations; the nullable analysis a
+        // model otherwise runs over each body only refines those annotations, and was most of the
+        // binding time. Roslyn marks the option experimental (RSEXPERIMENTAL001); were it withdrawn,
+        // this would stop compiling rather than change what the graph finds.
+#pragma warning disable RSEXPERIMENTAL001
+        private static readonly SemanticModelOptions s_modelOptions = SemanticModelOptions.DisableNullableAnalysis;
+
         private SemanticModel ModelOf(SyntaxNode node)
         {
             if (!_models.TryGetValue(node.SyntaxTree, out var model))
-                _models[node.SyntaxTree] = model = _compilation.GetSemanticModel(node.SyntaxTree);
+                _models[node.SyntaxTree] = model = _compilation.GetSemanticModel(node.SyntaxTree, s_modelOptions);
             return model;
         }
+#pragma warning restore RSEXPERIMENTAL001
 
         // What the model binds each node to, asked once per node: propagation reaches the same
         // reference from every callee that shares its name (and every constructor initializer and
@@ -1452,8 +1467,9 @@ internal sealed class SwiftTransitionGuards
             }
         }
 
-        private static bool IsInNameof(SyntaxNode node) =>
-            node.Ancestors().OfType<InvocationExpressionSyntax>().Any(i => i.Expression is IdentifierNameSyntax { Identifier.ValueText: "nameof" });
+        // Only a tree that holds a nameof can put a reference inside one.
+        private bool IsInNameof(SyntaxNode node) =>
+            _treesWithNameof.Contains(node.SyntaxTree) && node.Ancestors().OfType<InvocationExpressionSyntax>().Any(i => i.Expression is IdentifierNameSyntax { Identifier.ValueText: "nameof" });
 
         private static bool Matches(ISymbol symbol, IMethodSymbol target, SyntaxNode reference) => symbol switch
         {

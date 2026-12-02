@@ -121,6 +121,30 @@ namespace BindingsGeneration.Tests
             finally { fixture.Dispose(); }
         }
 
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void Extract_PlatformsAreSorted_WhateverTheSliceOrderOfThePlist(bool deviceFirst)
+        {
+            // xcodebuild has written the same two slices in either order; the metadata must not follow it.
+            var fixture = new MetadataFixture("SliceOrder");
+            try
+            {
+                fixture.WriteInnerPlist("2.0.0", "15.0", "18.0");
+                (string, string?)[] slices = [("ios", "simulator"), ("ios", null), ("tvos", null)];
+                fixture.WriteOuterPlist(deviceFirst ? Enumerable.Reverse(slices).ToArray() : slices);
+
+                var metadata = XCFrameworkMetadataExtractor.Extract(
+                    fixture.DylibPath, fixture.XCFrameworkPath, "SliceOrder", _logger, fixture.Runner);
+
+                Assert.Equal(new[] { "ios", "ios-simulator", "tvos" }, metadata.Platforms);
+                XCFrameworkMetadataExtractor.EmitMetadataJson(metadata, fixture.XCFrameworkPath, _logger);
+                var json = JObject.Parse(File.ReadAllText(Path.Combine(fixture.XCFrameworkPath, "binding-metadata.json")));
+                Assert.Equal(new[] { "ios", "ios-simulator", "tvos" }, json["platforms"]!.Values<string>());
+            }
+            finally { fixture.Dispose(); }
+        }
+
         [Fact]
         public void Extract_PlaceholderVersion_PreservesRawVersionInMetadataJson()
         {
@@ -433,6 +457,24 @@ namespace BindingsGeneration.Tests
                 </plist>
                 """;
             File.WriteAllText(Path.Combine(XCFrameworkPath, "Info.plist"), xml);
+        }
+
+        /// <summary>Writes an outer plist listing one slice per (platform, variant), in the given order.</summary>
+        public void WriteOuterPlist(params (string Platform, string? Variant)[] slices)
+        {
+            var moduleName = Path.GetFileNameWithoutExtension(
+                Path.GetFileNameWithoutExtension(XCFrameworkPath));
+            var entries = string.Concat(slices.Select(slice =>
+            {
+                var identifier = slice.Variant == null ? $"{slice.Platform}-arm64" : $"{slice.Platform}-arm64-{slice.Variant}";
+                var variant = slice.Variant == null ? "" : $"<key>SupportedPlatformVariant</key><string>{slice.Variant}</string>";
+                return $"<dict><key>LibraryIdentifier</key><string>{identifier}</string>"
+                    + $"<key>LibraryPath</key><string>{moduleName}.framework</string>"
+                    + $"<key>SupportedArchitectures</key><array><string>arm64</string></array>"
+                    + $"<key>SupportedPlatform</key><string>{slice.Platform}</string>{variant}</dict>";
+            }));
+            File.WriteAllText(Path.Combine(XCFrameworkPath, "Info.plist"),
+                $"<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>AvailableLibraries</key><array>{entries}</array></dict></plist>");
         }
 
         public void Dispose()

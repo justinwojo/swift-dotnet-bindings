@@ -112,6 +112,7 @@ public sealed class BridgeTwinPlans
         Withdrawals = gaps.Withdrawals.ToImmutableArray();
         WithdrawalProblems = gaps.WithdrawalProblems.ToImmutableArray();
         EvidenceGaps = evidenceGaps;
+        MissingReceiptGaps = gaps.MissingReceipt.ToImmutableArray();
     }
 
     /// <summary>What the coverage of the sidecars read says about routing: every gap, and how each is explained.</summary>
@@ -121,6 +122,7 @@ public sealed class BridgeTwinPlans
         public List<string> Unrecorded { get; } = new();
         public List<TransitionWithdrawal> Withdrawals { get; } = new();
         public List<string> WithdrawalProblems { get; } = new();
+        public List<string> MissingReceipt { get; } = new();
     }
 
     /// <summary>Why the source does not read; any one makes every twin unverifiable.</summary>
@@ -161,6 +163,41 @@ public sealed class BridgeTwinPlans
     /// defines), are not gaps.
     /// </summary>
     public ImmutableArray<string> EvidenceGaps { get; }
+
+    /// <summary>
+    /// The gaps of <see cref="EvidenceGaps"/> whose only reason is that a receipt does not show the
+    /// target, with no reason recorded for it (<see cref="IsMissingReceiptEvidence"/>): the plan is
+    /// newer than the record. The local-only <c>--evidence-pending</c> switch reports these instead of
+    /// failing on them; every other reader treats them as the gaps they are.
+    /// </summary>
+    public ImmutableArray<string> MissingReceiptGaps { get; }
+
+    /// <summary>
+    /// Whether a plan's evidence says only that receipts do not show its target: every part reads
+    /// <c>swiftc shows no {target} on {triple} under {compiler}</c> (the generator's
+    /// <c>SwiftLoweringJudgement</c> spelling), for one target, with no recorded reason after it. A
+    /// contradiction, a missing slice, a refused record and a reason the oracle recorded are not.
+    /// </summary>
+    public static bool IsMissingReceiptEvidence(string evidence)
+    {
+        ArgumentNullException.ThrowIfNull(evidence);
+        string? target = null;
+        foreach (var part in evidence.Split("; "))
+        {
+            var match = MissingReceiptPart.Match(part);
+            if (!match.Success)
+                return false;
+            var symbol = match.Groups["symbol"].Value;
+            if (target is not null && target != symbol)
+                return false;
+            target = symbol;
+        }
+        return target is not null;
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex MissingReceiptPart = new(
+        @"^swiftc shows no (?<symbol>\S+) on (?<triple>\S+) under (?<compiler>[^:;]+)$",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     public int Count => _plans.Count;
 
@@ -250,7 +287,12 @@ public sealed class BridgeTwinPlans
                     var entryPoint = entry.TryGetProperty("entryPoint", out var ep) && ep.ValueKind == JsonValueKind.String ? ep.GetString() : null;
                     var target = entry.TryGetProperty("symbol", out var s) ? s.GetString() : null;
                     if (EvidenceGap(entry, executable, target, plans) is { } evidence)
-                        evidenceGaps.Add($"{name}: {member} is planned through {target}, but its lowering evidence does not make it executable: {evidence}");
+                    {
+                        var evidenceGap = $"{name}: {member} is planned through {target}, but its lowering evidence does not make it executable: {evidence}";
+                        evidenceGaps.Add(evidenceGap);
+                        if (IsMissingReceiptEvidence(evidence))
+                            gaps.MissingReceipt.Add(evidenceGap);
+                    }
                     if (withdrawal is not null && bridged)
                         gaps.WithdrawalProblems.Add($"{name}: {member} is still called through its bridge {target}, but the module records that its bridges were withdrawn (a partial restoration)");
                     if (executable == bridged)

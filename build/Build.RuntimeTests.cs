@@ -1055,7 +1055,7 @@ partial class Build
                 var combinedIosRun = Device && ResolvedPlatform == ApplePlatform.IOS;
                 RunBuildXcframework(includeDeviceOverride: combinedIosRun ? true : null);
                 _combinedIosFixturesBuilt = combinedIosRun;
-                RunRegenerateBindings(strict: Strict);
+                RunRegenerateBindings(strict: Strict, speculateHarnessWrapper: true);
                 var (compileCheck, wrapperBuild, bridgeBuild) = StartGeneratedArtifactBuilds();
                 try
                 {
@@ -1735,7 +1735,7 @@ partial class Build
     void RegenerateAndGateTvosCorpus(ApplePlatform platform)
     {
         RunBuildXcframework(platformOverride: platform);
-        RunRegenerateBindings(strict: Strict, platformOverride: platform);
+        RunRegenerateBindings(strict: Strict, platformOverride: platform, speculateHarnessWrapper: true);
         AssertAsyncWrapperBuilt(RunBuildAsyncWrapper(platformOverride: platform), "tvOS Simulator");
         RunBuildBridge(platformOverride: platform);
         RunCompileCheck(platform.Name);
@@ -4002,7 +4002,11 @@ partial class Build
         if (Directory.Exists(depXcfwSliceDir))
             settings.AddFrameworkSearchPath(depXcfwSliceDir + "/");
 
-        var process = SwiftCompiler.Run(settings);
+        // Keep the objects (under the scratch directory, removed with it) so the weak-link relink
+        // below links them again rather than recompiling the whole wrapper.
+        var objectBuild = new SwiftObjectBuild(settings, cleanedDir / ".objects");
+        objectBuild.Prepare();
+        var process = SwiftCompiler.Run(objectBuild.CompileSettings());
         process.WaitForExit();
 
         if (process.ExitCode != 0)
@@ -4020,14 +4024,7 @@ partial class Build
         Log.Information("Device wrapper compilation succeeded.");
 
         // Load safety (P1): weak-link every OS framework the device wrapper loads.
-        WeakLinkOsFrameworks(WrapperModule, outputFwDir / WrapperModule, extra =>
-        {
-            foreach (var arg in extra)
-                settings.AddExtraArgument(arg);
-            var relink = SwiftCompiler.Run(settings);
-            relink.WaitForExit();
-            return relink.ExitCode == 0;
-        });
+        WeakLinkOsFrameworks(WrapperModule, outputFwDir / WrapperModule, extra => SwiftCompiler.Relink(objectBuild, extra));
 
         CleanupWrapperBuild(cleanedDir);
 
@@ -4160,7 +4157,11 @@ partial class Build
             if (Directory.Exists(xcfwSliceDir))
                 settings.AddFrameworkSearchPath(xcfwSliceDir + "/");
 
-            var process = SwiftCompiler.Run(settings);
+            // Keep the objects (under the scratch directory, removed with it) so the weak-link relink
+            // below links them again rather than recompiling the whole wrapper.
+            var objectBuild = new SwiftObjectBuild(settings, cleanedDir / ".objects");
+            objectBuild.Prepare();
+            var process = SwiftCompiler.Run(objectBuild.CompileSettings());
             process.WaitForExit();
 
             compiled = process.ExitCode == 0;
@@ -4168,14 +4169,7 @@ partial class Build
             {
                 Log.Information("Dependency wrapper device compilation succeeded.");
                 // Load safety (P1): weak-link every OS framework the device dependency wrapper loads.
-                WeakLinkOsFrameworks(depWrapperName, outputFwDir / depWrapperName, extra =>
-                {
-                    foreach (var arg in extra)
-                        settings.AddExtraArgument(arg);
-                    var relink = SwiftCompiler.Run(settings);
-                    relink.WaitForExit();
-                    return relink.ExitCode == 0;
-                });
+                WeakLinkOsFrameworks(depWrapperName, outputFwDir / depWrapperName, extra => SwiftCompiler.Relink(objectBuild, extra));
             }
             else
             {

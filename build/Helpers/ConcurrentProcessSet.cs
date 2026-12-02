@@ -24,13 +24,19 @@ sealed class ConcurrentProcessSet
     /// failure. Throws once <see cref="Abort"/> has run, so a sibling that finishes after the step
     /// failed cannot start the next process of its chain.
     /// </summary>
-    public IProcess Start(string toolPath, string arguments, string workingDirectory)
+    /// <param name="onOutputLine">Sees each output line as it arrives (on the reader's thread, so it
+    /// must not block); the output is still captured and not logged.</param>
+    public IProcess Start(string toolPath, string arguments, string workingDirectory, Action<string>? onOutputLine = null)
     {
         lock (gate)
         {
             if (aborted)
                 throw new OperationCanceledException("A sibling step failed; no further processes are started.");
-            var process = ProcessTasks.StartProcess(toolPath, arguments, workingDirectory: workingDirectory, logOutput: false);
+            // Nuke hands output to a logger only when it logs output; this one only observes.
+            var process = onOutputLine is null
+                ? ProcessTasks.StartProcess(toolPath, arguments, workingDirectory: workingDirectory, logOutput: false)
+                : ProcessTasks.StartProcess(toolPath, arguments, workingDirectory: workingDirectory, logOutput: true,
+                    logger: (_, text) => onOutputLine(text));
             started.Add(process);
             return process;
         }

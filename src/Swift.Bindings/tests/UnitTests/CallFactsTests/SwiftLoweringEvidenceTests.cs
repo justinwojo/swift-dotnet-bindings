@@ -450,6 +450,45 @@ public class SwiftLoweringEvidenceTests
         Assert.True(SwiftLoweringQualification.Qualify(Record("M", QualifiedCompilers, Ios.Slices, new Dictionary<string, string>()), Ios).Authorizes);
     }
 
+    // The transition gate's --evidence-pending demotes only the gaps it reads as a missing receipt;
+    // it reads them from the generator's own spelling, so the two must agree on every verdict shape.
+    [Fact]
+    public void TheGateReadsOnlyAMissingReceiptAsOne()
+    {
+        // Every qualified family's receipt lacks the target on every slice: a plan newer than the record.
+        var missing = SwiftLoweringQualification.Qualify(Record("M", QualifiedCompilers, Ios.Slices, new Dictionary<string, string>()), Ios)
+            .Judge(Symbol, Callee);
+        Assert.False(missing.Executable);
+        Assert.True(SwiftTransitionGateMissingReceipt(missing.Evidence), missing.Evidence);
+
+        // A receipt that contradicts the prediction is not.
+        var contradicted = SwiftLoweringQualification.Qualify(
+                Record("M", QualifiedCompilers, Ios.Slices, new Dictionary<string, string> { [Symbol] = "swiftcc void ()" }), Ios)
+            .Judge(Symbol, Callee);
+        Assert.False(contradicted.Executable);
+        Assert.False(SwiftTransitionGateMissingReceipt(contradicted.Evidence), contradicted.Evidence);
+
+        // Nor is a target the oracle recorded a reason for not showing.
+        var withReason = Ios.Slices.Aggregate(SwiftLoweringEvidence.Empty, (e, t) => QualifiedCompilers.Aggregate(e, (r, c) => r.WithSlice("M", c, SwiftLoweringContract.Current, "test", t,
+            Slice(t, new Dictionary<string, string>()) with { Unobserved = ImmutableSortedDictionary.CreateRange(StringComparer.Ordinal, [KeyValuePair.Create(Symbol, "@usableFromInline internal")]) })));
+        var unobserved = SwiftLoweringQualification.Qualify(withReason, Ios).Judge(Symbol, Callee);
+        Assert.False(unobserved.Executable);
+        Assert.False(SwiftTransitionGateMissingReceipt(unobserved.Evidence), unobserved.Evidence);
+
+        // Nor a record that refuses the artifact outright (here: no receipt of it at all).
+        var refused = SwiftLoweringQualification.Qualify(SwiftLoweringEvidence.Empty, Ios).Judge(Symbol, Callee);
+        Assert.False(refused.Executable);
+        Assert.False(SwiftTransitionGateMissingReceipt(refused.Evidence), refused.Evidence);
+
+        // And an executable verdict is no gap at all.
+        var shown = SwiftLoweringQualification.Qualify(Record("M", QualifiedCompilers, Ios.Slices, Shows), Ios).Judge(Symbol, Callee);
+        Assert.True(shown.Executable);
+        Assert.False(SwiftTransitionGateMissingReceipt(shown.Evidence), shown.Evidence);
+    }
+
+    private static bool SwiftTransitionGateMissingReceipt(string evidence) =>
+        SwiftBindings.TransitionGate.BridgeTwinPlans.IsMissingReceiptEvidence(evidence);
+
     [Fact]
     public void AnUnobservedTarget_SaysWhy()
     {

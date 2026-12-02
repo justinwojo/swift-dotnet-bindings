@@ -136,9 +136,10 @@ internal static class SwiftTransitionSyntax
                 SwiftTransitionKind.CallbackAddress, ContainingMember(address), name, Target: MemberOf(target), CallbackName: name));
         }
 
+        var pointerNames = SwiftFunctionPointerNames(root);
         foreach (var invocation in root.DescendantNodes().OfType<InvocationExpressionSyntax>())
         {
-            var pointer = SwiftFunctionPointerCalled(invocation);
+            var pointer = SwiftFunctionPointerCalled(invocation, pointerNames);
             if (pointer is null)
                 continue;
             sites.Add(new SwiftTransitionSite(
@@ -238,6 +239,47 @@ internal static class SwiftTransitionSyntax
             default:
                 return null;
         }
+    }
+
+    /// <summary>
+    /// <see cref="SwiftFunctionPointerCalled(InvocationExpressionSyntax)"/>, skipping the scope walk for
+    /// a call through a name that is not among <paramref name="pointerNames"/>, the
+    /// <see cref="SwiftFunctionPointerNames"/> of the call's tree.
+    /// </summary>
+    internal static FunctionPointerTypeSyntax? SwiftFunctionPointerCalled(InvocationExpressionSyntax invocation, HashSet<string> pointerNames) =>
+        invocation.Expression is IdentifierNameSyntax callee && !pointerNames.Contains(callee.Identifier.ValueText)
+            ? null
+            : SwiftFunctionPointerCalled(invocation);
+
+    /// <summary>
+    /// Every name <paramref name="root"/> declares as an <c>unmanaged[Swift]</c> function pointer: a
+    /// parameter, local or field of that type, or a <c>var</c> initialized by a cast to one. A call
+    /// through any other name cannot resolve to one in <see cref="SwiftFunctionPointerCalled"/>,
+    /// whose scope walk otherwise searches every enclosing body once per call.
+    /// </summary>
+    internal static HashSet<string> SwiftFunctionPointerNames(SyntaxNode root)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var node in root.DescendantNodes())
+        {
+            switch (node)
+            {
+                case ParameterSyntax { Type: { } type } parameter when AsSwiftFunctionPointer(type) is not null:
+                    names.Add(parameter.Identifier.ValueText);
+                    break;
+                case VariableDeclarationSyntax declaration:
+                    foreach (var variable in declaration.Variables)
+                    {
+                        var declared = declaration.Type.IsVar
+                            ? (variable.Initializer?.Value as CastExpressionSyntax)?.Type
+                            : declaration.Type;
+                        if (declared is not null && AsSwiftFunctionPointer(declared) is not null)
+                            names.Add(variable.Identifier.ValueText);
+                    }
+                    break;
+            }
+        }
+        return names;
     }
 
     /// <summary>The type <paramref name="name"/> is declared with directly in <paramref name="scope"/>, if any.</summary>

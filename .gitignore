@@ -217,6 +217,7 @@ BindingTests/output-objc/
 BindingTests/output-direct/
 BindingTests/output-consumer-shape/
 BindingTests/output-dep/
+BindingTests/output-harness-wrapper/
 BindingTests/SwiftBridge/device/
 BindingTests/RuntimeTestsApp/TestClasses.g.txt
 BindingTests/RuntimeTestsApp.Mac/TestClasses.g.txt

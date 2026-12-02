@@ -174,9 +174,8 @@ internal static class CSharpGlobalQualifier
     private static SortedDictionary<int, (int OldLength, string Text)> CollectRuntimeExplicitInterfaceAliases(
         SyntaxTree[] trees, IReadOnlySet<string> declaredTypeNames, SortedDictionary<int, string> insertions)
     {
-        var usedNames = trees.SelectMany(t => t.GetRoot().DescendantTokens())
-            .Where(t => t.IsKind(SyntaxKind.IdentifierToken)).Select(t => t.ValueText)
-            .Concat(declaredTypeNames).ToHashSet(StringComparer.Ordinal);
+        // Every identifier of the file, gathered only once a file needs an alias name (few do).
+        HashSet<string>? usedNames = null;
         var aliases = new Dictionary<string, string>(StringComparer.Ordinal);
         var replacements = new SortedDictionary<int, (int, string)>();
         foreach (var specifier in trees.SelectMany(t => t.GetRoot().DescendantNodes()
@@ -196,6 +195,9 @@ internal static class CSharpGlobalQualifier
             {
                 var stem = "__SwiftBindings" + spelling[(spelling.LastIndexOf('.') + 1)..];
                 alias = stem;
+                usedNames ??= trees.SelectMany(t => t.GetRoot().DescendantTokens())
+                    .Where(t => t.IsKind(SyntaxKind.IdentifierToken)).Select(t => t.ValueText)
+                    .Concat(declaredTypeNames).ToHashSet(StringComparer.Ordinal);
                 for (var suffix = 1; !usedNames.Add(alias); suffix++)
                     alias = stem + suffix;
                 aliases.Add(spelling, alias);
@@ -541,7 +543,9 @@ internal static class CSharpGlobalQualifier
             }
         }
 
-        var baseOptions = new CSharpParseOptions(LanguageVersion.Preview);
+        // Documentation comments stay plain trivia: the qualifier reads no name inside one, and
+        // parsing their XML was most of the parse.
+        var baseOptions = new CSharpParseOptions(LanguageVersion.Preview, DocumentationMode.None);
         yield return CSharpSyntaxTree.ParseText(source, baseOptions.WithPreprocessorSymbols(symbols));
         if (symbols.Count > 0)
             yield return CSharpSyntaxTree.ParseText(source, baseOptions);
