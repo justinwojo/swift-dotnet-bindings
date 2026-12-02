@@ -8320,6 +8320,9 @@ public class EnumHandlerOutputTests
         // conversion that throws leaves no owning handle over memory Swift never wrote.
         var allocations = Regex.Matches(cs, @"_payload = new [^\n]*SwiftSafeHandle[^\n]*\n\s*var resultPtr = [^\n]*\n\s*bool __payloadWritten = false;\s*try\s*\{\s*PInvoke_init_");
         Assert.Equal(2, allocations.Count);
+        // Allocated exactly once per member: a second allocation would redeclare resultPtr.
+        Assert.All(Regex.Split(cs, @"\bpublic "), member =>
+            Assert.True(Regex.Matches(member, @"var resultPtr = ").Count <= 1, member));
         var throwingCtor = Regex.Match(cs, @"public Status\(\s*string \w+,\s*bool strict\)");
         Assert.True(cs.IndexOf("_payload = new", throwingCtor.Index, StringComparison.Ordinal)
             > cs.IndexOf("parsing", throwingCtor.Index + throwingCtor.Length, StringComparison.Ordinal),

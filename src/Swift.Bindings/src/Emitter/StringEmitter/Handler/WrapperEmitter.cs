@@ -610,7 +610,6 @@ namespace BindingsGeneration
             EmitArrayOwnershipRetain(csWriter);
             EmitStringInoutWritebackScopeStart(csWriter);
             EmitRawBufferFixedStart(csWriter);
-            EmitIndirectResultConstructor(csWriter);
             var payloadWrittenFlag = EmitUnwrittenPayloadGuardStart(csWriter);
             EmitPInvokeCall(csWriter);
             EmitPayloadWritten(csWriter, payloadWrittenFlag);
