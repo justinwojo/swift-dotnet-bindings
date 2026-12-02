@@ -451,6 +451,33 @@ public class SwiftSyntaxInterfaceFactsProducerTests(SwiftSyntaxInterfaceFactsPro
             $"the unfloored opaque overload took its namesake's floor; keys: {facts.Keys}");
     }
 
+    /// <summary>
+    /// Two overloads whose parameter types differ only in their qualifier (<c>Outer.Kind</c> and
+    /// <c>Other.Kind</c>) share a plain signature, so a floor on one cannot be stored under it; it is
+    /// stored under the qualified signature instead, and only its own overload reads it. Before, the
+    /// floored overload lost its floor and bound with none.
+    /// </summary>
+    [SkippableFact]
+    public void OverloadsDifferingOnlyInTheirTypesQualifier_KeepTheirOwnFloor()
+    {
+        var source = """
+            // swift-module-flags: -module-name Kit
+            public struct Host {
+              @available(iOS 99, macOS 99, tvOS 99, macCatalyst 99, *)
+              public func pick(_ k: Kit.Outer.Kind)
+              public func pick(_ k: Kit.Other.Kind)
+              @available(iOS 99, macOS 99, tvOS 99, macCatalyst 99, *)
+              public func maybe(_ v: Swift.Int32?)
+              public func maybe(_ v: Swift.Int32)
+            }
+            """;
+        using var facts = ProduceKeyedFacts(source, "Host");
+        Assert.True(facts.Floored("pick(_:)", "Kit.Outer.Kind"), $"the floored overload lost its floor; keys: {facts.Keys}");
+        Assert.False(facts.Floored("pick(_:)", "Kit.Other.Kind"), $"the unfloored overload took its namesake's floor; keys: {facts.Keys}");
+        Assert.True(facts.Floored("maybe(_:)", "Swift.Int32?"), $"the floored optional overload lost its floor; keys: {facts.Keys}");
+        Assert.False(facts.Floored("maybe(_:)", "Swift.Int32"), $"the unfloored overload took its namesake's floor; keys: {facts.Keys}");
+    }
+
     [SkippableFact]
     public void CanonicallyEquivalentProtocolNames_StayDistinctInTheKey()
     {
@@ -636,9 +663,10 @@ public class SwiftSyntaxInterfaceFactsProducerTests(SwiftSyntaxInterfaceFactsPro
             node.GenericSig = genericSig;
             node.sugared_genericSig = sugaredSig;
             var bareKey = $"{_type}.{printedName}";
-            var disambKey = MemberSignatureNormalizer.ComposeKey(bareKey, SwiftABIParser.ComputeAbiParamSignature(node));
-            var found = _annotations.TryGetValue(disambKey, out var annotations) ||
-                        _annotations.TryGetValue(bareKey, out annotations);
+            // The parser's own lookup: the plain signature, then the qualified one, then the bare key.
+            var signature = SwiftABIParser.ComputeAbiParamSignature(node);
+            var found = MemberSignatureNormalizer.TryGetMemberAvailability(_annotations, bareKey,
+                string.IsNullOrEmpty(signature) ? null : signature, out var annotations, SwiftABIParser.ComputeAbiQualifiedSignature(node));
             return found && annotations!.Any(a => a.IntroducedVersion == "99");
         }
 

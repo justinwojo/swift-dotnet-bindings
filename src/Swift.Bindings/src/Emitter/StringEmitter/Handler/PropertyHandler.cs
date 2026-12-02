@@ -2004,11 +2004,13 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
             }
 
             var accessorEnv = (MethodEnvironment)methodHandler.Marshal(accessor.Method, propertyEnv.TypeDatabase);
-            // Thread PInvokeHelperContext from parent type context
-            if (context.PInvokeHelperContext != null && accessorEnv.PInvokeHelperContext == null)
-            {
-                accessorEnv = new MethodEnvironment(accessorEnv.MethodDecl, accessorEnv.TypeDatabase, accessorEnv.SiblingPropertyNames, context.PInvokeHelperContext, context.CompositionCollector);
-            }
+            // The getter becomes a method beside the type's other properties, so it is named against
+            // them the way the type's own methods are: a sibling property spelling `Get{Name}Async`
+            // (Swift `getCountAsync` beside an async `count`) is a CS0102 duplicate otherwise.
+            // Thread PInvokeHelperContext from parent type context.
+            accessorEnv = new MethodEnvironment(accessorEnv.MethodDecl, accessorEnv.TypeDatabase,
+                AsyncGetterSiblingMemberNames(propertyDecl, context, propertyEnv.TypeDatabase),
+                accessorEnv.PInvokeHelperContext ?? context.PInvokeHelperContext, context.CompositionCollector);
             if (context.CompositionCollector != null)
                 accessorEnv.ExistentialHandler.SetCompositionCollector(context.CompositionCollector);
 
@@ -2035,6 +2037,28 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
 
         propertyDecl.MarkEmitted();
         ReportCollector.RecordMemberEmitted(propertyDecl);
+    }
+
+    /// <summary>
+    /// The C# names the type's other properties and its nested types take, which the method an
+    /// async getter becomes must not repeat. Mirrors the sibling set the type handlers give their
+    /// own methods (property names after the type's rename channels, nested-type leaves).
+    /// </summary>
+    private static IReadOnlySet<string>? AsyncGetterSiblingMemberNames(PropertyDecl propertyDecl, TypeHandlerContext context, ITypeDatabase typeDatabase)
+    {
+        if (propertyDecl.ParentDecl is not TypeDecl parent)
+            return null;
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var sibling in parent.Properties)
+        {
+            if (ReferenceEquals(sibling, propertyDecl))
+                continue;
+            var name = NameProvider.GetFinalMemberName(NameProvider.GetPropertyName(sibling, parent), context.PropertyRenames);
+            names.Add(NameProvider.GetFinalMemberName(name, context.EnumPropertyRenames));
+        }
+        foreach (var nested in parent.Types)
+            names.Add(NameProvider.GetEmittedNestedTypeLeafName(nested, typeDatabase));
+        return names;
     }
 
     /// <summary>

@@ -2938,6 +2938,37 @@ public class PropertyHandlerTests
         Assert.True(property.WasEmitted);
     }
 
+    /// <summary>
+    /// The method an async getter becomes sits beside the type's other properties, so it is named
+    /// against them as the type's methods are: a sibling property spelling <c>GetCountAsync</c>
+    /// (Swift <c>getCountAsync</c>) beside an async <c>count</c> made a CS0102 duplicate, and the
+    /// compile recovery withdrew one of the two. The method yields its name, as a method does to a
+    /// property it collides with.
+    /// </summary>
+    [Fact]
+    public void Emit_AsyncPropertyGetter_YieldsToASiblingPropertySpellingItsName()
+    {
+        var typeDatabase = CreateTypeDatabaseWithInt();
+        var moduleDecl = CreateModuleDeclForEmission("TestModule");
+        var classDecl = CreateClassDeclForEmission("DataFetcher", moduleDecl);
+        classDecl.Properties.Add(new PropertyDecl
+        {
+            Name = "getCountAsync",
+            SwiftTypeSpec = new NamedTypeSpec("Swift.Int"),
+            IsStatic = false,
+            HasStorage = false,
+            Accessors = new List<AccessorDecl>(),
+            ParentDecl = classDecl,
+            ModuleDecl = moduleDecl,
+        });
+
+        var property = CreateAsyncPropertyDecl(classDecl, moduleDecl, "count", "Swift.Int");
+        var (csOutput, _) = EmitProperty(property, typeDatabase);
+
+        Assert.Contains("GetCountMethodAsync(", csOutput);
+        Assert.DoesNotContain(" GetCountAsync(", csOutput);
+    }
+
     [Fact]
     public void Emit_AsyncThrowingPropertyGetter_UsesTaskAndTryAwait()
     {

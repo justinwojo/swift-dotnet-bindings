@@ -55,6 +55,11 @@ namespace BindingsGeneration
         {
             foreach (var accessor in subscriptDecl.Accessors)
             {
+                if (accessor.Method.IsAsyncByIsolation)
+                {
+                    details = "Subscript is isolated to an actor, so reading it from outside is an await; a C# indexer has no async accessor form.";
+                    return true;
+                }
                 if (accessor.Method.IsAsync)
                 {
                     details = "Subscript accessor is async; a C# indexer has no async accessor form.";

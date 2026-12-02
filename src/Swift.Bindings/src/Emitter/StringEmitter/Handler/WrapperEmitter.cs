@@ -508,15 +508,15 @@ namespace BindingsGeneration
 
         /// <summary>
         /// Emits the Debug-only main-thread guard as the first statement of a <c>@MainActor</c>-isolated
-        /// member's body, a property accessor's backing method included: the public property calls it
-        /// on every read and write. A subscript accessor has none, since the parser records no
-        /// isolation of a subscript's own and so cannot tell a <c>nonisolated</c> one apart. Compiled
-        /// out in Release (<c>[Conditional("DEBUG")]</c>), so it is purely a development-time check
-        /// and changes no release output. Must run immediately after the opening brace.
+        /// member's body, a property's or subscript's accessor backing method included: the public
+        /// property or indexer calls it on every read and write. The parser gives a subscript's
+        /// accessors the subscript's own isolation, so a <c>nonisolated</c> one carries no guard.
+        /// Compiled out in Release (<c>[Conditional("DEBUG")]</c>), so it is purely a development-time
+        /// check and changes no release output. Must run immediately after the opening brace.
         /// </summary>
         private void EmitMainActorGuard(CSharpWriter csWriter)
         {
-            if (!IsMainActorMember || _env.MethodDecl.BacksSubscript)
+            if (!IsMainActorMember)
                 return;
             csWriter.WriteLine("global::Swift.Runtime.MainActorGuard.AssertMainThread();");
         }

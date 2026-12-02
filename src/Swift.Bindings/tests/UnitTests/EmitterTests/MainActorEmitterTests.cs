@@ -70,18 +70,25 @@ public class MainActorEmitterTests
         Assert.DoesNotContain(Attribute, cs);
     }
 
-    // The parser records no isolation of a subscript's own, so a subscript accessor on a @MainActor
-    // type cannot be told apart from a `nonisolated` one, which a background caller may legally use.
-    [Fact]
-    public void SubscriptAccessor_CarriesNoGuard()
+    /// <summary>
+    /// A subscript accessor carries the guard its isolation calls for, as a property accessor does:
+    /// the parser now records a subscript's own isolation, so a <c>nonisolated</c> subscript on a
+    /// <c>@MainActor</c> type is told apart (no guard) from an isolated one (guard). Before, every
+    /// subscript accessor went unguarded.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false, false, true)]   // subscript of a @MainActor type
+    [InlineData(false, true, false, true)]   // @MainActor subscript
+    [InlineData(true, false, true, false)]   // nonisolated subscript on a @MainActor type
+    [InlineData(false, false, false, false)] // plain subscript
+    public void SubscriptAccessor_CarriesTheGuardItsIsolationCallsFor(bool parentIsolated, bool memberIsolated, bool memberNonisolated, bool expectGuard)
     {
-        var cs = GenerateSyncInstanceMethodCSharp(parentIsolated: true, memberIsolated: false, memberNonisolated: false,
+        var cs = GenerateSyncInstanceMethodCSharp(parentIsolated, memberIsolated, memberNonisolated,
             isAccessor: true, backsSubscript: true);
-        Assert.DoesNotContain(GuardCall, cs);
+        Assert.Equal(expectGuard, cs.Contains(GuardCall, StringComparison.Ordinal));
     }
 
-    // The exclusion follows what the method backs, not its name: a method that happens to be named
-    // like a subscript's backing method keeps its guard.
+    // A method that happens to be named like a subscript's backing method keeps its guard.
     [Fact]
     public void MethodNamedLikeASubscriptAccessor_KeepsTheGuard()
     {

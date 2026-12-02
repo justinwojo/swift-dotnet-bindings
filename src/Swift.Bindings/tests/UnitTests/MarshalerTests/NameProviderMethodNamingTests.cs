@@ -50,6 +50,27 @@ public class NameProviderMethodNamingTests
 
     #endregion
 
+    /// <summary>
+    /// An async member's name is decided with its <c>Async</c> suffix, so a sibling property that
+    /// spells the suffixed name (<c>getCountAsync</c> → <c>GetCountAsync</c>) collides with it even
+    /// though the unsuffixed name (<c>GetCount</c>) is free. The method yields to the property, as it
+    /// does for an unsuffixed collision; before, both bound as <c>GetCountAsync</c> (CS0102) and the
+    /// compile recovery withdrew one of them.
+    /// </summary>
+    [Theory]
+    [InlineData("count", true, 0, "GetCountMethodAsync")]
+    [InlineData("getCount", false, 0, "GetCountMethodAsync")]
+    [InlineData("refresh", false, 1, "RefreshMethodAsync")]
+    public void AsyncMember_YieldsToASiblingPropertySpellingItsSuffixedName(string swiftName, bool hasReturnValue, int parameterCount, string expected)
+    {
+        var properties = new HashSet<string> { "GetCountAsync", "RefreshAsync" };
+        Assert.Equal(expected, NameProvider.GetPublicMethodName(swiftName, isAsync: true, hasReturnValue: hasReturnValue,
+            propertyNames: properties, parameterCount: parameterCount));
+        // No sibling spells the suffixed name: nothing changes.
+        Assert.Equal(expected.Replace("MethodAsync", "Async"), NameProvider.GetPublicMethodName(swiftName, isAsync: true,
+            hasReturnValue: hasReturnValue, propertyNames: new HashSet<string>(), parameterCount: parameterCount));
+    }
+
     [Fact]
     public void AsyncPrefix_IsStrippedOnlyForAsyncMethods()
     {

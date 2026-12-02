@@ -110,7 +110,13 @@ import Foundation
 // descriptor lists a generic type's conformances without their where-clauses, so a v20 host,
 // which emits no such key, leaves the consumer unable to tell `extension Box: Equatable {}` from
 // `extension Box: Equatable where T: Equatable {}`.
-let kSchemaVersion = 21
+// v22: an isolation family member its parameter signature cannot place, and an availability
+// overload whose signature merges written types that disagree, is entered again under its
+// qualified signature (`key|=<sig>`, `key|!=<sig>`: `inout`, type qualifiers and optionality
+// kept). The isolation keys also cover subscripts and module-level variables, and a `nonisolated`
+// free function enters `nonisolatedMembers`. A v21 host leaves such a member unplaced, so a plain
+// overload beside an isolated `inout` namesake binds async, and an isolated subscript binds sync.
+let kSchemaVersion = 22
 
 /// Top-level JSON document. Mirrors the .NET-side `InterfaceFactsJson` contract.
 ///

@@ -30,8 +30,13 @@ import SwiftParser
 ///      - none has it → nothing;
 ///      - they disagree → the family marker `key|*`, then `key|<sig>` for a signature whose
 ///        declarations all have the fact and `key|!<sig>` for one whose declarations all lack
-///        it. A signature whose declarations disagree gets neither; the reader falls back to
-///        the set's conservative default.
+///        it. A signature whose declarations disagree gets neither; its declarations are then
+///        told apart by their qualified signature (`AvailabilityWalker.buildQualifiedParamSignature`,
+///        which keeps `inout`, the type qualifiers, optionality and `async`): `key|=<qsig>` for
+///        one whose declarations all have the fact, `key|!=<qsig>` for one whose declarations
+///        all lack it. A declaration neither places takes the set's conservative default.
+///
+///    Subscripts key as `[static ]Type.subscript(<labels>)`, the ABI's printedName for them.
 ///
 /// 2. **Custom-actor short-name set**: built from `customActorTypes` qualified paths
 ///    by taking each path's last `.`-separated component. Used for:
@@ -62,9 +67,9 @@ import SwiftParser
 ///      `@_Concurrency.MainActor`. Custom-actor-only isolation goes to
 ///      `actorIsolatedMembers` only.
 ///
-/// 5. **Free-function path**: only `public`/`open` `func` at top level — no init,
-///    no var, no bare func. Top-level `init`/`var` are not tracked even with
-///    `@MainActor`.
+/// 5. **Free-function path**: `public`/`open` `func` and `var`/`let` at top level, keyed by
+///    the bare printedName (a function) or name (a variable). A `nonisolated` free function
+///    enters `nonisolatedMembers` like a member does.
 ///
 /// 6. **Custom-actor decl-level skip**: `customActorIsolatorMap` records only when
 ///    the type decl is NOT an `actor` keyword decl — `@MyActor public actor MyActor`
@@ -74,7 +79,7 @@ import SwiftParser
 ///    qualified path don't overwrite. We emit only the first match.
 ///
 /// 8. **Top-level free function with @MainActor**: bare `printedName` key (no type
-///    prefix). Free top-level vars/inits with @MainActor are NOT tracked.
+///    prefix).
 final class ActorIsolationWalker: SyntaxVisitor {
     let filePath: String
     let converter: SourceLocationConverter
@@ -89,6 +94,7 @@ final class ActorIsolationWalker: SyntaxVisitor {
     /// family is written out (`writeFamilies`).
     private struct StagedIsolation {
         let signature: String
+        let qualifiedSignature: String
         let isActorIsolated: Bool
         let isMainActorIsolated: Bool
         let isNonisolated: Bool
@@ -258,14 +264,25 @@ final class ActorIsolationWalker: SyntaxVisitor {
         if collectCustomActorTypesOnly { return .skipChildren }
         // A keyword-named member keys by its unescaped name, as the ABI prints it.
         let kind = MemberKind.function(name: DeclAccess.unescape(node.name.text))
-        emitMember(kind: kind, attributes: node.attributes, modifiers: node.modifiers, params: node.signature.parameterClause)
+        emitMember(kind: kind, attributes: node.attributes, modifiers: node.modifiers, params: node.signature.parameterClause,
+                   isAsync: node.signature.effectSpecifiers?.asyncSpecifier != nil)
         return .skipChildren
     }
 
     override func visit(_ node: InitializerDeclSyntax) -> SyntaxVisitorContinueKind {
         if collectCustomActorTypesOnly { return .skipChildren }
         let kind = MemberKind.initializer
-        emitMember(kind: kind, attributes: node.attributes, modifiers: node.modifiers, params: node.signature.parameterClause)
+        emitMember(kind: kind, attributes: node.attributes, modifiers: node.modifiers, params: node.signature.parameterClause,
+                   isAsync: node.signature.effectSpecifiers?.asyncSpecifier != nil)
+        return .skipChildren
+    }
+
+    /// A subscript is isolated like a property: a global-actor-isolated type prints the
+    /// attribute on it, and an actor's instance subscript is isolated to the instance.
+    override func visit(_ node: SubscriptDeclSyntax) -> SyntaxVisitorContinueKind {
+        if collectCustomActorTypesOnly { return .skipChildren }
+        emitMember(kind: .subscript, attributes: node.attributes, modifiers: node.modifiers, params: node.parameterClause,
+                   isAsync: false)
         return .skipChildren
     }
 
@@ -278,7 +295,7 @@ final class ActorIsolationWalker: SyntaxVisitor {
             return .skipChildren
         }
         let kind = MemberKind.property(name: DeclAccess.unescape(identifier.identifier.text))
-        emitMember(kind: kind, attributes: node.attributes, modifiers: node.modifiers, params: nil)
+        emitMember(kind: kind, attributes: node.attributes, modifiers: node.modifiers, params: nil, isAsync: false)
         return .skipChildren
     }
 
@@ -348,13 +365,15 @@ final class ActorIsolationWalker: SyntaxVisitor {
         case function(name: String)
         case initializer
         case property(name: String)
+        case `subscript`
     }
 
     /// Per-decl member emission. Three buckets contributed:
     ///  - actor-isolated (any of @MainActor / @_Concurrency.MainActor / custom actor)
     ///  - main-actor-isolated (subset: only @MainActor / @_Concurrency.MainActor)
     ///  - nonisolated (member has the `nonisolated` modifier)
-    private func emitMember(kind: MemberKind, attributes: AttributeListSyntax, modifiers: DeclModifierListSyntax, params: FunctionParameterClauseSyntax?) {
+    private func emitMember(kind: MemberKind, attributes: AttributeListSyntax, modifiers: DeclModifierListSyntax,
+                            params: FunctionParameterClauseSyntax?, isAsync: Bool) {
         let isMainActor = hasMainActorAttribute(attributes)
         // Member-level custom-actor matching uses the short-name set AND the imported
         // `@(?:\w+\.)+(?!MainActor\b)(\w*Actor)\b` heuristic — same as type-level
@@ -393,29 +412,40 @@ final class ActorIsolationWalker: SyntaxVisitor {
         case .property(let name):
             printedName = name
             isStatic = hasStaticModifier(modifiers)
+        case .subscript:
+            printedName = params.map { AvailabilityWalker.buildPrintedNameForSubscript(params: $0) } ?? "subscript()"
+            isStatic = hasStaticModifier(modifiers)
         }
         let signature = params.map { AvailabilityWalker.buildParamSignature(params: $0) } ?? ""
+        let qualifiedSignature = params.map {
+            AvailabilityWalker.buildQualifiedParamSignature(params: $0, isAsync: isAsync)
+        } ?? ""
 
-        // Free function path: only `public`/`open` `func` qualifies (the `PublicFuncRegex`
-        // shape) — no init/var/subscript at module scope, no bare/protocol-style
-        // unmodified funcs at top level. `nonisolated` means nothing at module scope, so a
-        // free function never enters `nonisolatedMembers`.
+        // Free function and variable path: only a `public`/`open` `func`, `var` or `let`
+        // qualifies (the `PublicFuncRegex` shape) — no init/subscript at module scope, no
+        // bare/protocol-style unmodified decls at top level. A variable keys by its name, which
+        // never carries the parentheses a function's printedName does.
         if scopeStack.isEmpty {
-            guard case .function = kind,
-                  let access = firstAccessModifier(modifiers),
+            switch kind {
+            case .function, .property: break
+            case .initializer, .subscript: return
+            }
+            guard let access = firstAccessModifier(modifiers),
                   access == "public" || access == "open"
             else { return }
             stage(key: printedName, StagedIsolation(
                 signature: signature,
+                qualifiedSignature: qualifiedSignature,
                 isActorIsolated: isAnyActor,
                 isMainActorIsolated: isMainActor && !hasIsolatedParam,
-                isNonisolated: false))
+                isNonisolated: isNonisolated))
             return
         }
 
         let qualifiedType = scopeStack.map { $0.name }.joined(separator: ".")
         stage(key: "\(isStatic ? "static " : "")\(qualifiedType).\(printedName)", StagedIsolation(
             signature: signature,
+            qualifiedSignature: qualifiedSignature,
             isActorIsolated: isAnyActor,
             isMainActorIsolated: isMainActor && !hasIsolatedParam,
             isNonisolated: isNonisolated))
@@ -448,6 +478,17 @@ final class ActorIsolationWalker: SyntaxVisitor {
                 set.insert("\(key)|\(signature)")
             } else if !siblings.contains(where: { $0[keyPath: fact] }) {
                 set.insert("\(key)|!\(signature)")
+            } else {
+                // The plain signature drops `inout` and the qualifiers, so `f(_: inout Int32)`
+                // and `f(_: Int32)` share it; the qualified one tells them apart.
+                let marker = AvailabilityWalker.qualifiedSignatureMarker
+                for (qualified, twins) in Dictionary(grouping: siblings, by: \.qualifiedSignature) {
+                    if twins.allSatisfy({ $0[keyPath: fact] }) {
+                        set.insert("\(key)|\(marker)\(qualified)")
+                    } else if !twins.contains(where: { $0[keyPath: fact] }) {
+                        set.insert("\(key)|!\(marker)\(qualified)")
+                    }
+                }
             }
         }
     }

@@ -96,8 +96,15 @@ internal static class MemberSignatureNormalizer
     /// distinguished only by their generic specialization (<c>Array&lt;Int&gt;</c>
     /// vs <c>Array&lt;String&gt;</c>) keep distinct signatures.
     /// Returns an empty string when the input is empty.
+    /// <para/>
+    /// With <paramref name="keepQualification"/>, a type head keeps its module and enclosing-type
+    /// qualifiers (<c>Foundation.Date</c>, <c>Kit.Outer.Kind</c>) instead of its last segment, and its
+    /// optionality (<c>Swift.Int?</c>, an implicitly unwrapped <c>!</c> as <c>?</c>), for
+    /// <see cref="BuildQualifiedSignature"/>. <c>Swift.Array</c> and <c>Swift.Dictionary</c> read as
+    /// the <c>Array</c> and <c>Dictionary</c> their unqualified sugar folds to. Mirrors the interface
+    /// producer's <c>normalizeParamType(_:keepQualification:)</c>.
     /// </summary>
-    public static string NormalizeParamType(string raw)
+    public static string NormalizeParamType(string raw, bool keepQualification = false)
     {
         if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
         var s = raw.Trim();
@@ -118,7 +125,7 @@ internal static class MemberSignatureNormalizer
                     // `some` stays in the key, over the whole normalized constraint; the
                     // parentheses of `some (P)` or `some (P & Q)` add nothing to it.
                     if (prefix == "some")
-                        return "some " + NormalizeParamType(PeelEnclosingParentheses(s));
+                        return "some " + NormalizeParamType(PeelEnclosingParentheses(s), keepQualification);
                     stripped = true;
                     break;
                 }
@@ -161,7 +168,7 @@ internal static class MemberSignatureNormalizer
                                wrapped.StartsWith("any ", StringComparison.Ordinal) ||
                                TrySplitTopLevelComposition(wrapped) != null ||
                                HasTopLevelArrow(wrapped);
-            return NormalizeParamType((parenthesize ? "(" + wrapped + ")" : wrapped) + new string('?', optionalDepth + 1));
+            return NormalizeParamType((parenthesize ? "(" + wrapped + ")" : wrapped) + new string('?', optionalDepth + 1), keepQualification);
         }
 
         // `(some P)?` and `(any P & Q)?` parenthesize an opaque type or a composition only to
@@ -171,7 +178,7 @@ internal static class MemberSignatureNormalizer
         {
             var inner = PeelEnclosingParentheses(s);
             if (inner.StartsWith("some ", StringComparison.Ordinal) || TrySplitTopLevelComposition(inner) != null)
-                return NormalizeParamType(inner) + new string('?', optionalDepth);
+                return NormalizeParamType(inner, keepQualification) + new string('?', optionalDepth);
         }
 
         // A protocol composition (`Error & FloorQ`, `(any P & Q)`) has no canonical order: the
@@ -186,7 +193,7 @@ internal static class MemberSignatureNormalizer
             var members = new List<string>(composition.Count);
             foreach (var member in composition)
             {
-                var normalized = NormalizeParamType(member);
+                var normalized = NormalizeParamType(member, keepQualification);
                 if (!members.Contains(normalized))
                     members.Add(normalized);
             }
@@ -223,17 +230,30 @@ internal static class MemberSignatureNormalizer
 
         outer = outer.TrimEnd();
 
-        // Take the last `.`-segment of the outer head so module / nested-type
-        // qualifiers don't matter (`Foundation.Array` and `Array` collide).
-        var lastDot = outer.LastIndexOf('.');
-        if (lastDot >= 0 && lastDot + 1 < outer.Length)
-            outer = outer.Substring(lastDot + 1);
+        if (keepQualification)
+        {
+            // Every segment keeps its place; only the backticks go.
+            outer = outer.Replace("`", string.Empty);
+            if (outer is "Swift.Array" or "Swift.Dictionary")
+                outer = outer.Substring("Swift.".Length);
+        }
+        else
+        {
+            // Take the last `.`-segment of the outer head so module / nested-type
+            // qualifiers don't matter (`Foundation.Array` and `Array` collide).
+            var lastDot = outer.LastIndexOf('.');
+            if (lastDot >= 0 && lastDot + 1 < outer.Length)
+                outer = outer.Substring(lastDot + 1);
 
-        // Strip backticks on the outer head (`\`class\`` → `class`).
-        if (outer.Length >= 2 && outer[0] == '`' && outer[outer.Length - 1] == '`')
-            outer = outer.Substring(1, outer.Length - 2);
+            // Strip backticks on the outer head (`\`class\`` → `class`).
+            if (outer.Length >= 2 && outer[0] == '`' && outer[outer.Length - 1] == '`')
+                outer = outer.Substring(1, outer.Length - 2);
+        }
 
-        if (argsInner is null) return outer;
+        // The plain signature drops optionality (`Int?` keys as `Int`); the qualified one keeps it.
+        var optionalTail = keepQualification ? new string('?', optionalDepth) : string.Empty;
+
+        if (argsInner is null) return outer + optionalTail;
 
         // Recursively normalize each comma-split argument, then reassemble with
         // the outer head. The recursion guarantees nested generics + qualifiers
@@ -248,8 +268,8 @@ internal static class MemberSignatureNormalizer
         // side only and silently desync the Swift producer.
         var parts = new List<string>();
         foreach (var part in SplitGenericArgsTopLevel(argsInner))
-            parts.Add(NormalizeParamType(part));
-        return outer + "<" + string.Join(",", parts) + ">";
+            parts.Add(NormalizeParamType(part, keepQualification));
+        return outer + "<" + string.Join(",", parts) + ">" + optionalTail;
     }
 
     /// <summary>
@@ -287,6 +307,36 @@ internal static class MemberSignatureNormalizer
         }
         return WithAsyncMarker(sb.ToString(), isAsync);
     }
+
+    /// <summary>
+    /// The qualified signature: <see cref="BuildAvailabilitySignature"/> with each type head keeping
+    /// its qualifiers and optionality (<see cref="NormalizeParamType"/> with
+    /// <c>keepQualification</c>). The plain signatures drop <c>inout</c> (the throws, signature and
+    /// isolation facts) and the qualifiers (every family), so <c>f(_: inout Int32)</c> beside
+    /// <c>f(_: Int32)</c>, or <c>f(_: A.Kind)</c> beside <c>f(_: B.Kind)</c>, share one; the
+    /// producer enters such a member again under <c>key|=&lt;this&gt;</c>
+    /// (<see cref="QualifiedSignatureMarker"/>). Mirrors the producer's
+    /// <c>buildQualifiedParamSignature</c>.
+    /// </summary>
+    public static string BuildQualifiedSignature(IReadOnlyList<string> rawParamTypes, IReadOnlyList<bool> inOut, bool isAsync = false)
+    {
+        var sb = new StringBuilder();
+        for (int i = 0; i < rawParamTypes.Count; i++)
+        {
+            if (i > 0) sb.Append(',');
+            if (inOut[i] || rawParamTypes[i].Trim().StartsWith("inout ", StringComparison.Ordinal))
+                sb.Append("inout ");
+            sb.Append(NormalizeParamType(rawParamTypes[i], keepQualification: true));
+        }
+        return WithAsyncMarker(sb.ToString(), isAsync);
+    }
+
+    /// <summary>
+    /// Marks a key part as a qualified signature (<see cref="BuildQualifiedSignature"/>): the
+    /// producer writes <c>key|=&lt;sig&gt;</c> (and <c>key|!=&lt;sig&gt;</c> for an isolation fact a
+    /// member lacks). No plain signature starts with <c>=</c>.
+    /// </summary>
+    public const string QualifiedSignatureMarker = "=";
 
     /// <summary>
     /// The trailing element of an <c>async</c> declaration's availability signature. Swift
@@ -436,11 +486,18 @@ internal static class MemberSignatureNormalizer
     /// producer keys it when an <c>async</c> sibling shares its name: the sibling's own lookup
     /// falls back to the bare key, which must then not hold the sync member's floor. A
     /// <see langword="null"/> signature (one that could not be computed) reads the bare key only.
+    /// Between the two, <paramref name="qualifiedSignature"/> is tried as <c>{bareKey}|={qualified}</c>,
+    /// where the producer keys a member whose plain signature it shares with a declaration written
+    /// with other types and other annotations.
     /// </summary>
     public static bool TryGetMemberAvailability<TValue>(IReadOnlyDictionary<string, TValue> availability,
-        string bareKey, string? signature, [System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out TValue annotations)
+        string bareKey, string? signature, [System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out TValue annotations,
+        string? qualifiedSignature = null)
     {
         if (signature != null && availability.TryGetValue(bareKey + "|" + signature, out annotations))
+            return true;
+        if (qualifiedSignature != null
+            && availability.TryGetValue(bareKey + "|" + QualifiedSignatureMarker + qualifiedSignature, out annotations))
             return true;
         return availability.TryGetValue(bareKey, out annotations);
     }

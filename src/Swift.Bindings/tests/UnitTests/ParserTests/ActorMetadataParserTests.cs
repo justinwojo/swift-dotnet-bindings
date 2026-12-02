@@ -415,6 +415,240 @@ public class ActorMetadataParserTests
         Assert.Equal(expectLifted, method.IsAsyncByIsolation);
     }
 
+    /// <summary>
+    /// The plain parameter signature drops <c>inout</c> and the type qualifiers, so an isolated
+    /// <c>bump(_: inout Int32)</c> beside a plain <c>bump(_: Int32)</c>, or an isolated
+    /// <c>kind(_: Outer.Kind)</c> beside a plain <c>kind(_: Other.Kind)</c>, share one: before the
+    /// qualified key, neither could be placed and the plain overload was lifted to async with its
+    /// sibling. A free function is keyed the same way, and its <c>nonisolated</c> is recorded. Runs
+    /// the real interface producer against the interface text and the parser against matching ABI
+    /// nodes.
+    /// </summary>
+    [SkippableFact]
+    public void ParseModule_QualifiedSignature_PlacesOverloadsThePlainSignatureCannot()
+    {
+        var facts = ProduceIsolationFacts("""
+            // swift-module-flags: -module-name TestModule
+            public class Counter {
+              @TestModule.StorageActor public func bump(_ value: inout Swift.Int32) -> Swift.Int32
+              public func bump(_ value: Swift.Int32) -> Swift.Int32
+              @TestModule.StorageActor public func kind(_ k: TestModule.Outer.Kind) -> Swift.Int32
+              public func kind(_ k: TestModule.Other.Kind) -> Swift.Int32
+            }
+            @TestModule.StorageActor public func freeBump(_ v: inout Swift.Int32) -> Swift.Int32
+            nonisolated public func freeBump(_ v: Swift.Int32) -> Swift.Int32
+            """);
+
+        var int32 = CreateNode(kind: "TypeNominal", name: "Int32", moduleName: "Swift", mangledName: "$ss5Int32V")
+            with { PrintedName = "Swift.Int32" };
+        var inoutInt32 = int32 with { paramValueOwnership = "InOut" };
+        Node Nominal(string path) => CreateNode(kind: "TypeNominal", name: path.Split('.').Last(), mangledName: "$s")
+            with { PrintedName = path };
+        Node Function(string name, Node parameter, string mangledSuffix) =>
+            CreateNode(kind: "Function", declKind: "Func", name: name,
+                mangledName: $"$s10TestModule7CounterC{name.Length}{name}{mangledSuffix}", children: [int32, parameter])
+                with { PrintedName = $"{name}(_:)" };
+        var typeNode = CreateNode(kind: "TypeDecl", declKind: "Class", name: "Counter",
+            mangledName: "$s10TestModule7CounterCN", children: new[]
+            {
+                Function("bump", inoutInt32, "ys5Int32VADzF"), Function("bump", int32, "ys5Int32VADF"),
+                Function("kind", Nominal("TestModule.Outer.Kind"), "yAA5OuterV4KindOF"),
+                Function("kind", Nominal("TestModule.Other.Kind"), "yAA5OtherV4KindOF"),
+            });
+        var freeInout = CreateNode(kind: "Function", declKind: "Func", name: "freeBump",
+            mangledName: "$s10TestModule8freeBumpys5Int32VADzF", children: [int32, inoutInt32]) with { PrintedName = "freeBump(_:)" };
+        var freePlain = CreateNode(kind: "Function", declKind: "Func", name: "freeBump",
+            mangledName: "$s10TestModule8freeBumpys5Int32VADF", children: [int32, int32]) with { PrintedName = "freeBump(_:)" };
+
+        var module = ParseModule([typeNode, freeInout, freePlain], facts);
+        var cls = Assert.IsType<ClassDecl>(Assert.Single(module.Types));
+
+        var bumps = cls.Methods.Where(m => m.Name == "bump").ToList();
+        Assert.True(Assert.Single(bumps, m => m.CSSignature[1].IsInOut).IsAsyncByIsolation, "the isolated inout overload awaits its actor");
+        Assert.False(Assert.Single(bumps, m => !m.CSSignature[1].IsInOut).IsAsync, "the plain overload must not take its inout sibling's isolation");
+
+        var kinds = cls.Methods.Where(m => m.Name == "kind").ToList();
+        Assert.True(Assert.Single(kinds, m => m.CSSignature[1].SwiftTypeSpec.ToString().Contains("Outer")).IsAsyncByIsolation,
+            "the isolated overload awaits its actor");
+        Assert.False(Assert.Single(kinds, m => m.CSSignature[1].SwiftTypeSpec.ToString().Contains("Other")).IsAsync,
+            "an overload differing only in its parameter type's qualifier keeps its own isolation");
+
+        var frees = module.Methods.Where(m => m.Name == "freeBump").ToList();
+        Assert.True(Assert.Single(frees, m => m.CSSignature[1].IsInOut).IsAsyncByIsolation);
+        var nonisolatedFree = Assert.Single(frees, m => !m.CSSignature[1].IsInOut);
+        Assert.False(nonisolatedFree.IsAsync, "a nonisolated free function stays synchronous beside an isolated namesake");
+        Assert.True(nonisolatedFree.IsNonisolated);
+    }
+
+    /// <summary>
+    /// A subscript is isolated like a property. One isolated to a global actor, and an actor's
+    /// instance subscript, read through an <c>await</c> from outside, so its getter is lifted to
+    /// async (and the indexer refused, since a C# indexer has no async form); a <c>@MainActor</c>
+    /// subscript stays synchronous with its main-actor flag, and a <c>nonisolated</c> one stays
+    /// synchronous. Before, the producer recorded nothing for a subscript and every one bound as a
+    /// synchronous indexer. Module-level variables now carry their isolation too.
+    /// </summary>
+    [SkippableFact]
+    public void ParseModule_SubscriptAndModuleVariableIsolation_IsRecorded()
+    {
+        var facts = ProduceIsolationFacts("""
+            // swift-module-flags: -module-name TestModule
+            public class Grid {
+              @TestModule.StorageActor public subscript(index: Swift.Int32) -> Swift.Int32 { get }
+              @_Concurrency.MainActor public subscript(row row: Swift.Int32) -> Swift.Int32 { get }
+            }
+            public actor Pool {
+              public subscript(index: Swift.Int32) -> Swift.Int32 { get }
+              nonisolated public subscript(key key: Swift.Int32) -> Swift.Int32 { get }
+            }
+            @TestModule.StorageActor public var sharedLevel: Swift.Int32
+            public let plainSeed: Swift.Int32
+            """);
+
+        var int32 = CreateNode(kind: "TypeNominal", name: "Int32", moduleName: "Swift", mangledName: "$ss5Int32V")
+            with { PrintedName = "Swift.Int32" };
+        Node Subscript(string owner, string printedName, string mangled)
+        {
+            var getter = CreateNode(kind: "Function", declKind: "Accessor", name: "subscript", mangledName: mangled + "ig",
+                children: [int32, int32]) with { AccessorKind = "get" };
+            return CreateNode(kind: "Subscript", declKind: "Subscript", name: "subscript", mangledName: mangled + "ip",
+                children: [int32, int32]) with { PrintedName = printedName, Accessors = [getter] };
+        }
+        var grid = CreateNode(kind: "TypeDecl", declKind: "Class", name: "Grid", mangledName: "$s10TestModule4GridCN",
+            children: new[]
+            {
+                Subscript("Grid", "subscript(_:)", "$s10TestModule4GridCys5Int32VAEc"),
+                Subscript("Grid", "subscript(row:)", "$s10TestModule4GridC3rows5Int32VAF_tc"),
+            });
+        var pool = CreateNode(kind: "TypeDecl", declKind: "Class", name: "Pool", mangledName: "$s10TestModule4PoolCN",
+            children: new[]
+            {
+                Subscript("Pool", "subscript(_:)", "$s10TestModule4PoolCys5Int32VAEc"),
+                Subscript("Pool", "subscript(key:)", "$s10TestModule4PoolC3keys5Int32VAF_tc"),
+            }) with { Conformances = [CreateConformanceNode("Actor", "$sScA")] };
+        Node ModuleVariable(string name) => CreateNode(kind: "Var", declKind: "Var", name: name,
+            mangledName: $"$s10TestModule{name.Length}{name}s5Int32Vvp", children: [int32])
+            with { Accessors = [CreateNode(kind: "Accessor", declKind: "Accessor", name: "_",
+                mangledName: $"$s10TestModule{name.Length}{name}s5Int32Vvg", children: [int32]) with { AccessorKind = "get" }] };
+
+        var module = ParseModule([grid, pool, ModuleVariable("sharedLevel"), ModuleVariable("plainSeed")], facts);
+        MethodDecl Getter(string type, string printedName) =>
+            Assert.Single(Assert.Single(Assert.Single(module.Types, t => t.Name == type).Subscripts, s => s.PrintedName == printedName)
+                .Accessors.OfType<GetAccessorDecl>()).Method;
+
+        Assert.True(Getter("Grid", "subscript(_:)").IsAsyncByIsolation, "a subscript isolated to a global actor reads through it");
+        var mainActor = Getter("Grid", "subscript(row:)");
+        Assert.False(mainActor.IsAsync, "a @MainActor subscript stays synchronous");
+        Assert.True(mainActor.IsMainActorIsolated, "and carries the flag its Debug guard reads");
+        Assert.True(Getter("Pool", "subscript(_:)").IsAsyncByIsolation, "an actor's instance subscript reads through the actor");
+        var nonisolated = Getter("Pool", "subscript(key:)");
+        Assert.False(nonisolated.IsAsync, "a nonisolated subscript stays synchronous");
+        Assert.True(nonisolated.IsNonisolated);
+
+        Assert.True(Assert.Single(module.Properties, p => p.Name == "sharedLevel").IsActorIsolated);
+        Assert.False(Assert.Single(module.Properties, p => p.Name == "plainSeed").IsActorIsolated);
+    }
+
+    /// <summary>
+    /// The ABI can print a labelled subscript with its label erased (<c>subscript(_:)</c> for
+    /// <c>subscript(bitAt:)</c>); the interface keys the subscript's isolation by its label. When
+    /// the labels are recovered from the interface, the isolation is read under the recovered key
+    /// too, so a <c>@MainActor</c> subscript keeps its flag and one isolated to a global actor is
+    /// not bound as a synchronous indexer.
+    /// </summary>
+    [SkippableFact]
+    public void ParseModule_SubscriptWithAnErasedAbiLabel_ReadsItsIsolationUnderTheRecoveredLabel()
+    {
+        var facts = ProduceIsolationFacts("""
+            // swift-module-flags: -module-name TestModule
+            public class Bits {
+              @_Concurrency.MainActor public subscript(bitAt index: Swift.Int32) -> Swift.Int32 { get }
+            }
+            public class Bytes {
+              @TestModule.StorageActor public subscript(byteAt index: Swift.Int32) -> Swift.Int32 { get }
+            }
+            """);
+
+        var int32 = CreateNode(kind: "TypeNominal", name: "Int32", moduleName: "Swift", mangledName: "$ss5Int32V")
+            with { PrintedName = "Swift.Int32" };
+        Node Owner(string name, string mangled)
+        {
+            var getter = CreateNode(kind: "Function", declKind: "Accessor", name: "subscript", mangledName: mangled + "ig",
+                children: [int32, int32]) with { AccessorKind = "get" };
+            var subscript = CreateNode(kind: "Subscript", declKind: "Subscript", name: "subscript", mangledName: mangled + "ip",
+                children: [int32, int32]) with { PrintedName = "subscript(_:)", Accessors = [getter] };
+            return CreateNode(kind: "TypeDecl", declKind: "Class", name: name, mangledName: $"$s10TestModule{name.Length}{name}CN",
+                children: new[] { subscript });
+        }
+
+        var module = ParseModule([Owner("Bits", "$s10TestModule4BitsC5bitAts5Int32VAF_tc"),
+            Owner("Bytes", "$s10TestModule5BytesC6byteAts5Int32VAF_tc")], facts);
+        MethodDecl Getter(string type) =>
+            Assert.Single(Assert.Single(Assert.Single(module.Types, t => t.Name == type).Subscripts)
+                .Accessors.OfType<GetAccessorDecl>()).Method;
+
+        var mainActor = Getter("Bits");
+        Assert.True(mainActor.IsMainActorIsolated, "the @MainActor subscript carries the flag its Debug guard reads");
+        Assert.False(mainActor.IsAsync);
+        Assert.True(Getter("Bytes").IsAsyncByIsolation, "a subscript isolated to a global actor reads through it");
+    }
+
+    /// <summary>
+    /// The OS floor of a subscript whose ABI name drops its label is read under the label the
+    /// interface gives it, as its labels and isolation are: under the ABI's <c>subscript(_:)</c>
+    /// the floor misses and the subscript binds with none.
+    /// </summary>
+    [Fact]
+    public void ParseModule_SubscriptWithAnErasedAbiLabel_ReadsItsFloorUnderTheRecoveredLabel()
+    {
+        var facts = SwiftInterfaceFacts.Empty with
+        {
+            SubscriptLabels = new Dictionary<string, List<string>> { ["Bits.subscript(bitAt:)"] = ["bitAt"] },
+            AvailabilityAnnotations = new Dictionary<string, List<AvailabilityAnnotation>>
+            {
+                ["Bits.subscript(bitAt:)"] = [new AvailabilityAnnotation("iOS", "17.0", null, null, false, false, null, null)],
+            },
+        };
+        var int32 = CreateNode(kind: "TypeNominal", name: "Int32", moduleName: "Swift", mangledName: "$ss5Int32V")
+            with { PrintedName = "Swift.Int32" };
+        var getter = CreateNode(kind: "Function", declKind: "Accessor", name: "subscript", mangledName: "$s10TestModule4BitsC5bitAts5Int32VAF_tcig",
+            children: [int32, int32]) with { AccessorKind = "get" };
+        var subscript = CreateNode(kind: "Subscript", declKind: "Subscript", name: "subscript", mangledName: "$s10TestModule4BitsC5bitAts5Int32VAF_tcip",
+            children: [int32, int32]) with { PrintedName = "subscript(_:)", Accessors = [getter] };
+        var bits = CreateNode(kind: "TypeDecl", declKind: "Class", name: "Bits", mangledName: "$s10TestModule4BitsCN",
+            children: new[] { subscript });
+
+        var module = ParseModule([bits], facts);
+        var parsed = Assert.Single(Assert.Single(module.Types, t => t.Name == "Bits").Subscripts);
+
+        Assert.Equal("17.0", Assert.Single(parsed.AvailabilityAnnotations!).IntroducedVersion);
+        Assert.Equal("bitAt", Assert.Single(parsed.IndexParameters).Name);
+    }
+
+    private static SwiftInterfaceFacts ProduceIsolationFacts(string interfaceText)
+    {
+        var binaryPath = SwiftSyntaxInterfaceFactsProducer.TryLocateBinary();
+        Skip.IfNot(binaryPath is not null && File.Exists(binaryPath),
+            "SwiftInterfaceParser binary not found. Run `nuke compile` (or set SWIFT_INTERFACE_PARSER_PATH).");
+        var interfacePath = Path.Combine(Path.GetTempPath(), $"ActorIsolation-{Guid.NewGuid()}.swiftinterface");
+        File.WriteAllText(interfacePath, interfaceText);
+        try
+        {
+            var produced = new SwiftSyntaxInterfaceFactsProducer(binaryPath!).Produce(interfacePath, NullLogger.Instance).Facts;
+            return SwiftInterfaceFacts.Empty with
+            {
+                ActorIsolatedMembers = produced.ActorIsolatedMembers!,
+                MainActorIsolatedMembers = produced.MainActorIsolatedMembers!,
+                NonisolatedMembers = produced.NonisolatedMembers!,
+                SubscriptLabels = produced.SubscriptLabels!,
+            };
+        }
+        finally
+        {
+            File.Delete(interfacePath);
+        }
+    }
+
     #region Test Helpers
 
     private static Node CreateConformanceNode(string protocolName, string mangledName) =>

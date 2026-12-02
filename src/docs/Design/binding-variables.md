@@ -8,7 +8,7 @@ As-built map of how Swift `var`/`let` members become C# surface. This is not a S
 |---|---|---|
 | Instance / static properties on classes, structs, enums | Yes | Via type handlers → `PropertyHandler` |
 | Protocol property requirements | Yes | Interface + proxy/witness path (`ProtocolHandler` / `ProtocolProxyEmitter`) |
-| Module-level globals (`public var` / `let` at file scope) | **No** | Parsed onto `ModuleDecl.Properties` but not emitted (see below) |
+| Module-level globals (`public var` / `let` at file scope) | **No** | Parsed onto `ModuleDecl.Properties`; not emitted, reported as a skipped member (see below) |
 | Subscripts | Separate | `SubscriptHandler` (same accessor-method idea, different public shape) |
 | `willSet` / `didSet` as C# events | **No** | Open decision; declined for now (see below) |
 | `@objc dynamic` KVO | Partial | Separate path: `KvoExtensionEmitter` for primitive stored props on NSObject-rooted classes |
@@ -57,9 +57,9 @@ Skipped members leave an `// Unsupported:` tombstone and a binding-report row; t
 
 ### Module-level globals (not emitted)
 
-`SwiftABIParser.ParseModule` collects top-level `Var` nodes into `ModuleDecl.Properties`. `ModuleHandler` emits top-level **free functions** into a module wrapper class (`Functions` / `GlobalFunctions` / …) but has **no** loop that marshals `moduleDecl.Properties` through `PropertyHandler`. Globals are only scanned for Apple-framework import inference (`ScanModuleMembersForFrameworkImports`) and for recovery quarantine signature edges.
+`SwiftABIParser.ParseModule` collects top-level `Var` nodes into `ModuleDecl.Properties`, with their actor-isolation flags (a global isolated to a global actor, `@MainActor`, or `nonisolated`). `ModuleHandler` emits top-level **free functions** into a module wrapper class (`Functions` / `GlobalFunctions` / …) but has **no** loop that marshals `moduleDecl.Properties` through `PropertyHandler`. Globals are scanned for Apple-framework import inference (`ScanModuleMembersForFrameworkImports`) and for recovery quarantine signature edges, and each public one is recorded in the binding report as a skipped member (`MissingHandler`) whose detail names its isolation, so a consumer can see the variable was not bound rather than find it silently absent.
 
-**As-built gap:** public module-level variables are not part of the generated C# API. Closing that would need a deliberate design (static class home, naming, wrapper strategy) — not implied by current code.
+**As-built gap:** public module-level variables are not part of the generated C# API. Closing that would need a deliberate design (static class home, naming, wrapper strategy, and for an isolated global an async getter as an isolated static property gets) — not implied by current code.
 
 ---
 
@@ -167,6 +167,6 @@ Reopen only if a concrete consumer needs C#-side pre/post-set hooks that cannot 
 | Wrappers | `Emitter/StringEmitter/PropertyWrapperEmitter.cs`, `ObjCOverridePropertyWrapperEmitter.cs`, `NativeThunkEmitter` |
 | Gates | `MemberEmissionValidator.CanEmitProperty`, `MemberValidationPipeline.ValidatePropertyEmission` |
 | Type handlers | `ClassHandler`, `FrozenStructHandler`, `NonFrozenStructHandler`, `EnumHandler` |
-| Module (no globals emit) | `ModuleHandler` (free functions only) |
+| Module (no globals emit) | `ModuleHandler` (free functions; globals get a report row only) |
 | Async stream props | `AsyncStreamHandler`, `AsyncStreamEmitter` |
 | KVO | `KvoExtensionEmitter` |

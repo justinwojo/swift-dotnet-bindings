@@ -105,6 +105,7 @@ final class AvailabilityWalker: SyntaxVisitor {
     private struct StagedAnnotation {
         let bareKey: String
         let paramSig: String
+        let qualifiedSig: String
         let annotations: [AvailabilityAnnotationJson]
         let position: SourcePositionJson?
     }
@@ -113,6 +114,7 @@ final class AvailabilityWalker: SyntaxVisitor {
     /// annotations it carries (empty when it has none).
     private struct MemberDeclaration {
         let rawParams: ExactText
+        let qualifiedSig: ExactText
         let annotations: [AvailabilityAnnotationJson]
     }
     /// The declarations seen under each bare key, grouped by normalized param signature. 2+
@@ -166,16 +168,23 @@ final class AvailabilityWalker: SyntaxVisitor {
     ///     stored for that key. The .NET side computes the same key for each of them
     ///     and cannot tell which floor is its own, so a missing floor is preferred to
     ///     one taken from a sibling. Declarations written identically (the same member
-    ///     in two constrained extensions) keep the legacy merge.
+    ///     in two constrained extensions) keep the legacy merge. Such a declaration whose
+    ///     qualified signature (`buildQualifiedParamSignature`: the type qualifiers and
+    ///     optionality kept) it shares only with declarations carrying its own annotations
+    ///     is stored under `{bareKey}|={qualifiedSig}`, which the .NET side looks up next.
     private func finalize() {
         let positionsByBareKey = availabilityAnnotationPositions
         var stored: [ExactText: [AvailabilityAnnotationJson]] = [:]
         var storageOrder: [ExactText] = []
         for staged in stagedMemberAnnotations {
             let groups = memberSignatures[ExactText(staged.bareKey)] ?? [:]
-            if Self.normalizationMerged(groups[ExactText(staged.paramSig)] ?? []) { continue }
+            let group = groups[ExactText(staged.paramSig)] ?? []
             let storageKey: String
-            if groups.count <= 1 {
+            if Self.normalizationMerged(group) {
+                let twins = group.filter { $0.qualifiedSig == ExactText(staged.qualifiedSig) }
+                guard twins.allSatisfy({ $0.annotations == staged.annotations }) else { continue }
+                storageKey = "\(staged.bareKey)|\(AvailabilityWalker.qualifiedSignatureMarker)\(staged.qualifiedSig)"
+            } else if groups.count <= 1 {
                 storageKey = staged.bareKey
             } else {
                 // An empty signature (no parameters) is keyed `{bareKey}|` too: its overload
@@ -244,16 +253,17 @@ final class AvailabilityWalker: SyntaxVisitor {
     /// overload-count check in `finalize()` covers decls without annotations
     /// (Family-F-1: the recommended overload has no annotations but its presence
     /// must trigger disambiguation).
-    private func recordMemberSignature(bareKey: String, paramSig: String, rawParams: String,
+    private func recordMemberSignature(bareKey: String, paramSig: String, qualifiedSig: String, rawParams: String,
                                        annotations: [AvailabilityAnnotationJson]) {
         memberSignatures[ExactText(bareKey), default: [:]][ExactText(paramSig), default: []]
-            .append(MemberDeclaration(rawParams: ExactText(rawParams), annotations: annotations))
+            .append(MemberDeclaration(rawParams: ExactText(rawParams), qualifiedSig: ExactText(qualifiedSig),
+                                      annotations: annotations))
     }
 
     /// Stage member annotations for the post-walk finalize pass. The bareKey
     /// here is what `memberKey(printedName:)` produced; finalize() decides
     /// whether to actually store under bare or disamb.
-    private func stageMemberAnnotations(bareKey: String, paramSig: String,
+    private func stageMemberAnnotations(bareKey: String, paramSig: String, qualifiedSig: String,
                                         annotations: [AvailabilityAnnotationJson],
                                         anchor: TokenSyntax, declEnd: AbsolutePosition) {
         let position = declarationPosition(anchor: anchor, declEnd: declEnd)
@@ -264,6 +274,7 @@ final class AvailabilityWalker: SyntaxVisitor {
             stagedMemberAnnotations.append(StagedAnnotation(
                 bareKey: bareKey,
                 paramSig: paramSig,
+                qualifiedSig: qualifiedSig,
                 annotations: annotations,
                 position: position
             ))
@@ -622,13 +633,16 @@ final class AvailabilityWalker: SyntaxVisitor {
         let paramSig = AvailabilityWalker.buildAvailabilityParamSignature(
             params: node.signature.parameterClause,
             isAsync: node.signature.effectSpecifiers?.asyncSpecifier != nil)
+        let qualifiedSig = AvailabilityWalker.buildQualifiedParamSignature(
+            params: node.signature.parameterClause,
+            isAsync: node.signature.effectSpecifiers?.asyncSpecifier != nil)
         let annotations = collectAnnotations(declAttrs: node.attributes)
-        recordMemberSignature(bareKey: key, paramSig: paramSig,
+        recordMemberSignature(bareKey: key, paramSig: paramSig, qualifiedSig: qualifiedSig,
                               rawParams: AvailabilityWalker.writtenParamTypes(params: node.signature.parameterClause),
                               annotations: annotations)
         let anchor = declAnchorToken(modifiers: node.modifiers, fallback: node.funcKeyword)
         let declEnd = node.body?.leftBrace.position ?? declSignatureEnd(node)
-        stageMemberAnnotations(bareKey: key, paramSig: paramSig, annotations: annotations,
+        stageMemberAnnotations(bareKey: key, paramSig: paramSig, qualifiedSig: qualifiedSig, annotations: annotations,
                                anchor: anchor, declEnd: declEnd)
         return .skipChildren
     }
@@ -644,13 +658,16 @@ final class AvailabilityWalker: SyntaxVisitor {
         let paramSig = AvailabilityWalker.buildAvailabilityParamSignature(
             params: node.signature.parameterClause,
             isAsync: node.signature.effectSpecifiers?.asyncSpecifier != nil)
+        let qualifiedSig = AvailabilityWalker.buildQualifiedParamSignature(
+            params: node.signature.parameterClause,
+            isAsync: node.signature.effectSpecifiers?.asyncSpecifier != nil)
         let annotations = collectAnnotations(declAttrs: node.attributes)
-        recordMemberSignature(bareKey: key, paramSig: paramSig,
+        recordMemberSignature(bareKey: key, paramSig: paramSig, qualifiedSig: qualifiedSig,
                               rawParams: AvailabilityWalker.writtenParamTypes(params: node.signature.parameterClause),
                               annotations: annotations)
         let anchor = declAnchorToken(modifiers: node.modifiers, fallback: node.initKeyword)
         let declEnd = node.body?.leftBrace.position ?? declSignatureEnd(node)
-        stageMemberAnnotations(bareKey: key, paramSig: paramSig, annotations: annotations,
+        stageMemberAnnotations(bareKey: key, paramSig: paramSig, qualifiedSig: qualifiedSig, annotations: annotations,
                                anchor: anchor, declEnd: declEnd)
         return .skipChildren
     }
@@ -676,10 +693,10 @@ final class AvailabilityWalker: SyntaxVisitor {
         // Vars cannot be overloaded; sig is empty. Recording still ensures the
         // bare-key path stays the storage path.
         let annotations = collectAnnotations(declAttrs: node.attributes)
-        recordMemberSignature(bareKey: key, paramSig: "", rawParams: "", annotations: annotations)
+        recordMemberSignature(bareKey: key, paramSig: "", qualifiedSig: "", rawParams: "", annotations: annotations)
         let anchor = declAnchorToken(modifiers: node.modifiers, fallback: node.bindingSpecifier)
         let declEnd = signatureEndForVar(node)
-        stageMemberAnnotations(bareKey: key, paramSig: "", annotations: annotations,
+        stageMemberAnnotations(bareKey: key, paramSig: "", qualifiedSig: "", annotations: annotations,
                                anchor: anchor, declEnd: declEnd)
         return .skipChildren
     }
@@ -692,16 +709,17 @@ final class AvailabilityWalker: SyntaxVisitor {
         }
         // SubscriptDecl's printedName format from `ExtractSubscriptPrintedName`:
         // `subscript(label1:label2:)` using external labels (`_` or external word).
-        let printed = buildPrintedNameForSubscript(params: node.parameterClause)
+        let printed = AvailabilityWalker.buildPrintedNameForSubscript(params: node.parameterClause)
         let key = memberKey(printedName: printed)
         let paramSig = AvailabilityWalker.buildParamSignature(params: node.parameterClause)
+        let qualifiedSig = AvailabilityWalker.buildQualifiedParamSignature(params: node.parameterClause)
         let annotations = collectAnnotations(declAttrs: node.attributes)
-        recordMemberSignature(bareKey: key, paramSig: paramSig,
+        recordMemberSignature(bareKey: key, paramSig: paramSig, qualifiedSig: qualifiedSig,
                               rawParams: AvailabilityWalker.writtenParamTypes(params: node.parameterClause),
                               annotations: annotations)
         let anchor = declAnchorToken(modifiers: node.modifiers, fallback: node.subscriptKeyword)
         let declEnd = signatureEndForSubscript(node)
-        stageMemberAnnotations(bareKey: key, paramSig: paramSig, annotations: annotations,
+        stageMemberAnnotations(bareKey: key, paramSig: paramSig, qualifiedSig: qualifiedSig, annotations: annotations,
                                anchor: anchor, declEnd: declEnd)
         return .skipChildren
     }
@@ -797,6 +815,28 @@ final class AvailabilityWalker: SyntaxVisitor {
         return tails.joined(separator: ",")
     }
 
+    /// The qualified signature: `buildAvailabilityParamSignature` with each type head keeping its
+    /// module and enclosing-type qualifiers (`normalizeParamType(_:keepQualification:)`). The plain
+    /// signatures drop both `inout` (the throws, signature and isolation facts) and the qualifiers
+    /// (every family), so `f(_: inout Int32)` beside `f(_: Int32)`, or `f(_: A.Kind)` beside
+    /// `f(_: B.Kind)`, share one; a fact whose family members disagree under that shared signature
+    /// is written again under this one (`key|=<sig>`), which tells them apart. Mirrors
+    /// `MemberSignatureNormalizer.BuildQualifiedSignature` on the .NET side.
+    static func buildQualifiedParamSignature(params: FunctionParameterClauseSyntax, isAsync: Bool = false) -> String {
+        var tails: [String] = []
+        for param in params.parameters {
+            let raw = param.type.dottedDescription
+            let isInOut = raw.trimmingCharacters(in: .whitespaces).hasPrefix("inout ")
+            tails.append((isInOut ? "inout " : "") + normalizeParamType(raw, keepQualification: true))
+        }
+        if isAsync { tails.append(asyncSignatureMarker) }
+        return tails.joined(separator: ",")
+    }
+
+    /// Marks a key part as a qualified signature (`buildQualifiedParamSignature`). No plain
+    /// signature starts with `=`.
+    static let qualifiedSignatureMarker = "="
+
     /// The trailing element of an `async` declaration's availability signature. `@` starts no
     /// parameter type, so the marker never reads as one.
     static let asyncSignatureMarker = "@async"
@@ -836,7 +876,14 @@ final class AvailabilityWalker: SyntaxVisitor {
     /// duplication entirely is to key availability on a stable identity (usr / mangled
     /// name) instead of a normalized textual signature — but a `.swiftinterface`
     /// carries no usr/mangled name, so that is out-of-scope Finding 3 work.
-    static func normalizeParamType(_ raw: String) -> String {
+    ///
+    /// With `keepQualification`, a type head keeps its module and enclosing-type qualifiers
+    /// (`Foundation.Date`, `Kit.Outer.Kind`) instead of its last segment, and its optionality
+    /// (`Swift.Int?`), for the qualified signature (`buildQualifiedParamSignature`). The standard
+    /// library's collection heads are the exception: their sugar (`[T]`, `[K: V]`) carries no
+    /// qualifier, so `Swift.Array` and `Swift.Dictionary` read as the `Array` and `Dictionary`
+    /// the sugar folds to.
+    static func normalizeParamType(_ raw: String, keepQualification: Bool = false) -> String {
         var s = raw.trimmingCharacters(in: .whitespaces)
         let prefixes = ["inout", "borrowing", "consuming", "some", "any", "__owned", "__shared"]
         var stripped = true
@@ -850,7 +897,7 @@ final class AvailabilityWalker: SyntaxVisitor {
                     // same constraint, so `some` stays in the key; the parentheses of
                     // `some (P)` or `some (P & Q)` add nothing to it. Mirrors the .NET side.
                     if prefix == "some" {
-                        return "some " + normalizeParamType(peelEnclosingParentheses(s))
+                        return "some " + normalizeParamType(peelEnclosingParentheses(s), keepQualification: keepQualification)
                     }
                     stripped = true
                     break
@@ -879,7 +926,7 @@ final class AvailabilityWalker: SyntaxVisitor {
             let parenthesize = wrapped.hasPrefix("some ") || wrapped.hasPrefix("any ")
                 || splitTopLevelComposition(wrapped) != nil || hasTopLevelArrow(wrapped)
             return normalizeParamType((parenthesize ? "(" + wrapped + ")" : wrapped)
-                + String(repeating: "?", count: optionalDepth + 1))
+                + String(repeating: "?", count: optionalDepth + 1), keepQualification: keepQualification)
         }
 
         // `(some P)?` and `(any P & Q)?` parenthesize an opaque type or a composition only to
@@ -890,7 +937,7 @@ final class AvailabilityWalker: SyntaxVisitor {
         if chars.count >= 2, chars.first == "(", chars.last == ")", enclosesWhole(chars) {
             let inner = peelEnclosingParentheses(s)
             if inner.hasPrefix("some ") || splitTopLevelComposition(inner) != nil {
-                return normalizeParamType(inner) + String(repeating: "?", count: optionalDepth)
+                return normalizeParamType(inner, keepQualification: keepQualification) + String(repeating: "?", count: optionalDepth)
             }
         }
 
@@ -905,7 +952,7 @@ final class AvailabilityWalker: SyntaxVisitor {
         // for one member.
         if let members = splitTopLevelComposition(s) {
             var unique: [String] = []
-            for member in members.map({ normalizeParamType($0) })
+            for member in members.map({ normalizeParamType($0, keepQualification: keepQualification) })
             where !unique.contains(where: { $0.utf16.elementsEqual(member.utf16) }) {
                 unique.append(member)
             }
@@ -934,20 +981,32 @@ final class AvailabilityWalker: SyntaxVisitor {
             outer = s
         }
 
-        // Take last `.`-segment of the outer head.
-        if let lastDot = outer.lastIndex(of: ".") {
-            outer = String(outer[outer.index(after: lastDot)...])
-        }
-        // Strip backticks on the outer head.
-        if outer.count >= 2, outer.hasPrefix("`"), outer.hasSuffix("`") {
-            outer = String(outer.dropFirst().dropLast())
+        if keepQualification {
+            // Every segment keeps its place; only the backticks go.
+            outer = outer.replacingOccurrences(of: "`", with: "")
+            if outer == "Swift.Array" || outer == "Swift.Dictionary" {
+                outer = String(outer.dropFirst("Swift.".count))
+            }
+        } else {
+            // Take last `.`-segment of the outer head.
+            if let lastDot = outer.lastIndex(of: ".") {
+                outer = String(outer[outer.index(after: lastDot)...])
+            }
+            // Strip backticks on the outer head.
+            if outer.count >= 2, outer.hasPrefix("`"), outer.hasSuffix("`") {
+                outer = String(outer.dropFirst().dropLast())
+            }
         }
 
-        guard let argsInner = argsInner else { return outer }
+        // The plain signature drops optionality (`Int?` keys as `Int`); the qualified one keeps
+        // each level, an implicitly unwrapped `!` as the `?` the ABI prints for it.
+        let optionalTail = keepQualification ? String(repeating: "?", count: optionalDepth) : ""
+
+        guard let argsInner = argsInner else { return outer + optionalTail }
 
         // Recursively normalize each comma-split argument, then reassemble.
-        let parts = splitTopLevelCommas(argsInner).map { normalizeParamType($0) }
-        return outer + "<" + parts.joined(separator: ",") + ">"
+        let parts = splitTopLevelCommas(argsInner).map { normalizeParamType($0, keepQualification: keepQualification) }
+        return outer + "<" + parts.joined(separator: ",") + ">" + optionalTail
     }
 
     /// Splits a protocol composition into its members at top-level `&`, after peeling one
@@ -1136,7 +1195,7 @@ final class AvailabilityWalker: SyntaxVisitor {
         return results
     }
 
-    private func buildPrintedNameForSubscript(params: FunctionParameterClauseSyntax) -> String {
+    static func buildPrintedNameForSubscript(params: FunctionParameterClauseSyntax) -> String {
         // Mirrors the ABI JSON's printedName for a SubscriptDecl. Subscripts are called
         // bracket-style (`obj[val]`) with NO label by default, so a single-name parameter
         // like `subscript(key: KeyType)` keys as `subscript(_:)`. Only a two-name param

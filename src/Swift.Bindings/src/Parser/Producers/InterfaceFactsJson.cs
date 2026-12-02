@@ -161,13 +161,20 @@ internal partial class InterfaceFactsJsonContext : JsonSerializerContext
 ///   attaches. The ABI descriptor drops a conformance's where-clause, so a v20 host, which emits no
 ///   such key, would leave <c>extension Box: Equatable {}</c> indistinguishable from
 ///   <c>extension Box: Equatable where T: Equatable {}</c>.</item>
+/// <item><b>v22</b> — an isolation family member its parameter signature cannot place, and an
+///   availability overload whose signature merges written types that disagree, is entered again
+///   under its qualified signature (<c>key|=&lt;sig&gt;</c>, <c>key|!=&lt;sig&gt;</c>: <c>inout</c>,
+///   type qualifiers and optionality kept). The isolation keys also cover subscripts and
+///   module-level variables, and a <c>nonisolated</c> free function enters
+///   <c>nonisolatedMembers</c>. A v21 host leaves such a member unplaced, so a plain overload beside
+///   an isolated <c>inout</c> namesake binds async, and an isolated subscript binds sync.</item>
 /// </list>
 /// </summary>
 internal sealed class InterfaceFactsJson
 {
     /// <summary>Bump in lockstep with <c>kSchemaVersion</c> in
     /// <c>tools/SwiftInterfaceParser/Sources/SwiftInterfaceParser/Output.swift</c>.</summary>
-    public const int ExpectedSchemaVersion = 21;
+    public const int ExpectedSchemaVersion = 22;
 
     [JsonPropertyName("schemaVersion")]
     public int SchemaVersion { get; set; }
@@ -297,7 +304,7 @@ internal sealed class InterfaceFactsJsonPayload
     public Dictionary<string, List<string>>? ClassInheritedTypes { get; set; }
 
     // Qualified-type-path → each declaration naming conformances, with its condition. Populated by
-    // the SwiftSyntax host (ConformanceClauseWalker); schema v20.
+    // the SwiftSyntax host (ConformanceClauseWalker); schema v21.
     [JsonPropertyName("conformanceClauses")]
     public Dictionary<string, List<ConformanceClauseJson>>? ConformanceClauses { get; set; }
 

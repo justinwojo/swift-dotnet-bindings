@@ -2070,8 +2070,9 @@ public static class MethodWrapperEmitter
             }
             else
             {
-                var typeStr = ExistentialBypassEmitter.RenderModuleQualifiedSwiftTypeSpec(arg.SwiftTypeSpec);
-                parts.Add(typeStr);
+                // An inout argument is passed as `&x`, which binds only to an inout parameter.
+                var typeStr = ExistentialBypassEmitter.RenderModuleQualifiedSwiftTypeSpec(arg.SwiftTypeSpec.NonReferenceCloneOf());
+                parts.Add(IsInOutParameter(arg) ? "inout " + typeStr : typeStr);
             }
         }
         var paramList = string.Join(", ", parts);
@@ -2136,7 +2137,10 @@ public static class MethodWrapperEmitter
         bool paramsMatch = true;
         for (int i = 0; i < myParams.Count; i++)
         {
-            if (!Equals(myParams[i].SwiftTypeSpec, otherParams[i].SwiftTypeSpec))
+            // An inout parameter and a plain one of the same type are told apart at the call site
+            // (`&x` against `x`), so overloads differing by it are not a return-type-only pair.
+            if (!Equals(myParams[i].SwiftTypeSpec, otherParams[i].SwiftTypeSpec)
+                || IsInOutParameter(myParams[i]) != IsInOutParameter(otherParams[i]))
             {
                 paramsMatch = false;
                 break;
@@ -2199,13 +2203,18 @@ public static class MethodWrapperEmitter
                 continue;
             if (arg.SwiftTypeSpec.IsEmptyTuple)
                 continue;
-            parts.Add(ExistentialBypassEmitter.RenderModuleQualifiedSwiftTypeSpec(arg.SwiftTypeSpec));
+            // The call passes an inout argument as `&x`, which binds only to an inout parameter.
+            var inoutMarker = IsInOutParameter(arg) ? "inout " : string.Empty;
+            parts.Add(inoutMarker + ExistentialBypassEmitter.RenderModuleQualifiedSwiftTypeSpec(arg.SwiftTypeSpec.NonReferenceCloneOf()));
         }
         var paramList = string.Join(", ", parts);
         var returnType = ExistentialBypassEmitter.RenderModuleQualifiedSwiftTypeSpec(
             methodDecl.CSSignature.First().SwiftTypeSpec);
         return $"({paramList}) -> {returnType}";
     }
+
+    // ArgumentDecl.IsInOut is set by the parser independently of SwiftTypeSpec.IsInOut.
+    private static bool IsInOutParameter(ArgumentDecl arg) => arg.IsInOut || arg.SwiftTypeSpec.IsInOut;
 
     // Strips a leading `label: ` from a CdeclParamMapper-generated call arg. Swift
     // function values (variadic bitcast, overload disambiguation `as` cast) are

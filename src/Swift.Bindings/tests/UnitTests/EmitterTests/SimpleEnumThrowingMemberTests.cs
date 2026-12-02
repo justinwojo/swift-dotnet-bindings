@@ -157,8 +157,9 @@ public class SimpleEnumThrowingMemberTests
         Assert.DoesNotContain("SBW_GetErrorDescription", cs);
     }
 
-    // An async instance member's receiver is the enum's value, which the async bridge does not carry.
-    // An async static has no receiver and binds through that bridge (SimpleEnumAsyncStaticTests).
+    // An async instance member binds through the enum-receiver async bridge, which is a generated
+    // Swift wrapper (SimpleEnumAsyncStaticTests). A run that builds no wrapper must refuse it with a
+    // row, never emit a synchronous member over the async entry point.
     [Fact]
     public void AsyncMethod_IsReported_NotEmittedAsAWrapperThatCannotCompile()
     {
@@ -173,7 +174,7 @@ public class SimpleEnumThrowingMemberTests
         Assert.DoesNotContain(" Load(", cs);
         var row = Assert.Single(report.SkippedItems, s => s.Name == "load");
         Assert.Equal(SkipReason.UnsupportedSignature, row.Reason);
-        Assert.Contains("async", row.Details);
+        Assert.Contains("Swift wrapper", row.Details);
     }
 
     [Fact]

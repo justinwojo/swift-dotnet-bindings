@@ -976,8 +976,13 @@ namespace BindingsGeneration
         {
             var moduleName = moduleDecl.Name;
             var methodPascalName = NameProvider.ToPascalCase(methodDecl.Name);
-            if (RefuseAsyncMember(methodDecl))
+            // An async instance member binds through the enum-receiver async bridge.
+            if (methodDecl.IsAsync)
+            {
+                EmitSimpleEnumAsyncInstanceMember(csWriter, swiftWriter, enumDecl, enumName, methodDecl, asyncProperty: null,
+                    moduleDecl, typeDatabase, csUnderlyingType, swiftScalarType);
                 return;
+            }
             bool throws = methodDecl.Throws;
 
             // Determine return type
@@ -1530,10 +1535,11 @@ namespace BindingsGeneration
                     SkipReason.UnsupportedType, "Property has no getter accessor.");
                 return;
             }
+            // An async getter binds through the enum-receiver async bridge.
             if (getter.Method.IsAsync)
             {
-                ReportCollector.RecordMemberSkipped(propertyDecl, SkipReason.AsyncProperty,
-                    "An async property of an enum projected as a C# enum has no async bridge; its accessor is not emitted.");
+                EmitSimpleEnumAsyncInstanceMember(csWriter, swiftWriter, enumDecl, enumName, getter.Method, propertyDecl,
+                    moduleDecl, typeDatabase, csUnderlyingType, swiftScalarType);
                 return;
             }
             bool throws = getter.Method.Throws;

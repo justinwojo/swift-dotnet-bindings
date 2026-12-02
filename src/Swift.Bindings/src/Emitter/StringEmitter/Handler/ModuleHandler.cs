@@ -183,6 +183,7 @@ namespace BindingsGeneration
             context.GetEmissionContext().Marshaling?.Existential.SetCompositionCollector(conductor.CompositionInterfaces);
             {
                 ReportModuleLevelOperators(moduleDecl, env.TypeDatabase);
+                ReportModuleLevelVariables(moduleDecl);
                 ReportActorIsolatedSetters(moduleDecl);
 
                 // Emit top-level methods
@@ -619,6 +620,29 @@ namespace BindingsGeneration
                         $"module-level operator function '{op.OperatorSymbol}': operators are bound only where a " +
                         "type declares them, and C# declares an operator inside one of its operand types");
                 ReportCollector.RecordMemberSkipped(op, reason, details);
+            }
+        }
+
+        /// <summary>
+        /// Records a row for every public variable the module declares at module level
+        /// (<c>public var</c> / <c>let</c> at file scope). The generator binds free functions into a
+        /// module wrapper class but has no home for a module-level variable, so before this one fell
+        /// out of the binding with nothing in the report. One isolated to a global actor names that
+        /// isolation: reading it from outside the actor is an <c>await</c>, so a binding would be an
+        /// async getter, as an isolated static's is.
+        /// </summary>
+        private static void ReportModuleLevelVariables(ModuleDecl moduleDecl)
+        {
+            foreach (var variable in moduleDecl.Properties)
+            {
+                if (variable.IsModuleInternal || variable.IsSpiProtected)
+                    continue;
+                var isolation = variable.IsNonisolated ? " It is nonisolated."
+                    : variable.IsMainActorIsolated ? " It is isolated to the main actor."
+                    : variable.IsActorIsolated ? " It is isolated to a global actor, so reading it from outside is an await."
+                    : string.Empty;
+                ReportCollector.RecordMemberSkipped(variable, SkipReason.MissingHandler,
+                    $"'{variable.Name}' is a module-level variable: module-level variables have no C# binding.{isolation}");
             }
         }
 

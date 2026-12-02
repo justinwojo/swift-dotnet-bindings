@@ -5338,6 +5338,103 @@ public class MethodWrapperEmitterTests
         Assert.False(MethodWrapperEmitter.HasReturnTypeOnlyOverloadSibling(siblingB, parent));
     }
 
+    [Fact]
+    public void HasReturnTypeOnlyOverloadSibling_OverloadsDifferingByInout_ReturnsFalse()
+    {
+        // `scale(_: Int32) -> Bool` beside `scale(_: inout Int32)`: a call passing `&x` picks the
+        // inout one and a call passing `x` the other, so neither needs the disambiguation cast, and
+        // a cast that pins the inout overload to `(Int32) -> ()` cannot compile.
+        var moduleDecl = new ModuleDecl
+        {
+            Name = "TestModule",
+            Properties = new List<PropertyDecl>(),
+            Methods = new List<MethodDecl>(),
+            Types = new List<TypeDecl>(),
+            Dependencies = new List<string>(),
+            Protocols = new List<ProtocolDecl>(),
+            ParentDecl = null,
+            ModuleDecl = null
+        };
+        var parent = CreateClassDecl("Scaler", moduleDecl);
+        ArgumentDecl MakeParam(bool inOut) => new ArgumentDecl
+        {
+            Name = "_", PrivateName = "value", SwiftTypeSpec = new NamedTypeSpec("Swift.Int32"),
+            IsInOut = inOut, IsGeneric = false, ParentDecl = null, ModuleDecl = moduleDecl
+        };
+        ArgumentDecl MakeReturn(TypeSpec spec) => new ArgumentDecl
+        {
+            Name = "", PrivateName = "", SwiftTypeSpec = spec,
+            IsInOut = false, IsGeneric = false, ParentDecl = null, ModuleDecl = moduleDecl
+        };
+        MethodDecl MakeMethod(string mangled, TypeSpec returns, bool inOut) => new MethodDecl
+        {
+            Name = "scale",
+            MangledName = mangled,
+            MethodType = MethodType.Instance, IsConstructor = false,
+            CSSignature = new List<ArgumentDecl> { MakeReturn(returns), MakeParam(inOut) },
+            GenericParameters = new List<GenericArgumentDecl>(),
+            ParentDecl = parent, ModuleDecl = moduleDecl,
+            Throws = false, IsAsync = false, IsSynthesizedAccessor = false
+        };
+        var plain = MakeMethod("plain", new NamedTypeSpec("Swift.Bool"), inOut: false);
+        var inout = MakeMethod("inout", new TupleTypeSpec(), inOut: true);
+        parent.Methods.Add(plain);
+        parent.Methods.Add(inout);
+
+        Assert.False(MethodWrapperEmitter.HasReturnTypeOnlyOverloadSibling(plain, parent));
+        Assert.False(MethodWrapperEmitter.HasReturnTypeOnlyOverloadSibling(inout, parent));
+    }
+
+    [Fact]
+    public void BuildOverloadDisambiguationSignature_InoutParameter_KeepsItsInout()
+    {
+        // A genuine return-type-only pair whose parameter is inout: the cast's function type must
+        // say so, or the `&x` argument has no inout parameter to bind to.
+        var moduleDecl = new ModuleDecl
+        {
+            Name = "TestModule",
+            Properties = new List<PropertyDecl>(),
+            Methods = new List<MethodDecl>(),
+            Types = new List<TypeDecl>(),
+            Dependencies = new List<string>(),
+            Protocols = new List<ProtocolDecl>(),
+            ParentDecl = null,
+            ModuleDecl = null
+        };
+        var method = new MethodDecl
+        {
+            Name = "scale",
+            MangledName = "inout",
+            MethodType = MethodType.Instance, IsConstructor = false,
+            CSSignature = new List<ArgumentDecl>
+            {
+                new() { Name = "", PrivateName = "", SwiftTypeSpec = new NamedTypeSpec("Swift.Bool"),
+                    IsInOut = false, IsGeneric = false, ParentDecl = null, ModuleDecl = moduleDecl },
+                new() { Name = "_", PrivateName = "value", SwiftTypeSpec = new NamedTypeSpec("Swift.Int32"),
+                    IsInOut = true, IsGeneric = false, ParentDecl = null, ModuleDecl = moduleDecl },
+            },
+            GenericParameters = new List<GenericArgumentDecl>(),
+            ParentDecl = null, ModuleDecl = moduleDecl,
+            Throws = false, IsAsync = false, IsSynthesizedAccessor = false
+        };
+
+        Assert.Equal("(inout Swift.Int32) -> Swift.Bool", MethodWrapperEmitter.BuildOverloadDisambiguationSignature(method));
+
+        // The variadic call site casts the same way, so an inout parameter beside the variadic one
+        // keeps its inout in both forms.
+        method.HasVariadicParameter = true;
+        method.CSSignature.Add(new ArgumentDecl
+        {
+            Name = "_", PrivateName = "rest",
+            SwiftTypeSpec = new NamedTypeSpec("Swift.Array", new NamedTypeSpec("Swift.Int")),
+            IsInOut = false, IsGeneric = false, ParentDecl = null, ModuleDecl = moduleDecl
+        });
+        Assert.Equal("(inout Swift.Int32, Swift.Int...) -> Swift.Bool",
+            MethodWrapperEmitter.BuildVariadicCastSignature(method, useArrayForm: false));
+        Assert.Equal("(inout Swift.Int32, [Swift.Int]) -> Swift.Bool",
+            MethodWrapperEmitter.BuildVariadicCastSignature(method, useArrayForm: true));
+    }
+
     [Theory]
     [InlineData(true, false)]   // throws-only
     [InlineData(false, true)]   // async-only

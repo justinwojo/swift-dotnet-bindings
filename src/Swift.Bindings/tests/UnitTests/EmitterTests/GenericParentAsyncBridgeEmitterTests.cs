@@ -248,6 +248,33 @@ public class GenericParentAsyncBridgeEmitterTests
         Assert.Contains("'label'", result.Details);
     }
 
+    /// <summary>
+    /// A static member of a generic struct has no receiver either, so nothing in the bridge depends on
+    /// the parent being a class: it binds with the struct's metadata alone, and is refused for the
+    /// shapes a class's static is, naming the struct. Before, it was not a candidate and kept the
+    /// generic-parent ABI skip.
+    /// </summary>
+    [Theory]
+    [InlineData("Swift.Int32")]
+    [InlineData(Generic)]
+    public void Evaluate_GenericStructStatic_IsBridgedWithoutAReceiver(string resultType)
+    {
+        var (method, db) = CreateAsyncMember(new NamedTypeSpec(resultType), structParent: true,
+            parameters: new[] { ("count", (TypeSpec)new NamedTypeSpec("Swift.Int32")) });
+        method.MethodType = MethodType.Static;
+
+        var verdict = GenericParentAsyncBridgeEmitter.Evaluate(method, db);
+
+        Assert.True(verdict.IsCandidate);
+        Assert.Null(verdict.Refusal);
+        Assert.True(verdict.Plan!.IsStatic);
+        Assert.True(Validate(method, db).ShouldEmit);
+
+        var (constrained, db2) = CreateAsyncMember(new NamedTypeSpec(resultType), structParent: true, constrainParent: true);
+        constrained.MethodType = MethodType.Static;
+        Assert.Contains("on a generic struct", GenericParentAsyncBridgeEmitter.Evaluate(constrained, db2).Refusal);
+    }
+
     [Fact]
     public void Evaluate_MethodOwnGeneric_IsNotACandidate()
     {

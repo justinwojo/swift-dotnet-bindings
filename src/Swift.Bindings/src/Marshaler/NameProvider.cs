@@ -2809,6 +2809,12 @@ public static class NameProvider
         if (ctx.IsAsync && !name.EndsWith("Async"))
             name = $"{name}Async";
 
+        // 5b. Property collision on the suffixed name: step 4 checks the name before the suffix, so
+        // a sibling property spelling the suffixed one (`getCountAsync` → `GetCountAsync` beside an
+        // async `count`) is a CS0102 duplicate step 4 cannot see. The method yields, as it does there.
+        if (ctx.IsAsync && ctx.PropertyNames != null && ctx.PropertyNames.Contains(name))
+            name = $"{NameCollisionPolicy.ResolveMethodCollisionName(name[..^"Async".Length], ctx.IsSelfReturning)}Async";
+
         // 6. Generic-parameter collision: C# forbids a member named identically to a type parameter
         // of its declaring type (CS0102: `AnimationDescription<T>` + Swift method `t(duration:)` →
         // member `T`). Mirror the property-collision shapes so fluent members stay fluent. This

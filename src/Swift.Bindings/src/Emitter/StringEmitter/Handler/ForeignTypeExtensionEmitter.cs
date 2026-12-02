@@ -679,9 +679,11 @@ public static class ForeignTypeExtensionEmitter
     /// dropped on the extended type) and includes any enclosing extension-scope
     /// <c>@available</c> floor. For overloaded methods the walker also stores a
     /// disambiguated <c>{bareKey}|{paramSig}</c> entry; we try that first when a
-    /// method signature is available so each overload sees its own floor.
+    /// method signature is available so each overload sees its own floor, then the qualified
+    /// <c>{bareKey}|={qualifiedSig}</c> entry the walker writes for overloads whose plain signatures
+    /// coincide (<c>f(_: A.Kind)</c> beside <c>f(_: B.Kind)</c>).
     /// </summary>
-    private static IReadOnlyList<AvailabilityAnnotation>? LookupMemberAvailability(
+    internal static IReadOnlyList<AvailabilityAnnotation>? LookupMemberAvailability(
         IReadOnlyDictionary<string, List<AvailabilityAnnotation>>? availabilityAnnotations,
         string strippedExtendedType,
         ProtocolExtensionMethodDecl extMethod)
@@ -690,27 +692,30 @@ public static class ForeignTypeExtensionEmitter
             return null;
 
         var bareKey = $"{strippedExtendedType}.{extMethod.PrintedName}";
-        var paramSig = extMethod.IsProperty ? null : TryComputeMethodParamSig(extMethod);
-        return MemberSignatureNormalizer.TryGetMemberAvailability(availabilityAnnotations, bareKey, paramSig, out var annotations)
+        var (paramSig, qualifiedSig) = extMethod.IsProperty ? (null, null) : TryComputeMethodParamSigs(extMethod);
+        return MemberSignatureNormalizer.TryGetMemberAvailability(availabilityAnnotations, bareKey, paramSig, out var annotations,
+                qualifiedSig)
             ? annotations : null;
     }
 
     /// <summary>
-    /// Computes the normalized parameter signature for an extension method by
+    /// Computes the normalized parameter signatures for an extension method by
     /// scraping the source-text parameter list out of the raw signature. Mirrors
     /// the swiftinterface walker's <c>buildAvailabilityParamSignature</c> (which feeds the
-    /// same key the consumer composes, <c>inout</c> parameters marked). Returns the empty string for zero-param
-    /// methods so the caller falls back to the bare-key lookup unchanged.
+    /// same key the consumer composes, <c>inout</c> parameters marked) and its
+    /// <c>buildQualifiedParamSignature</c> (the type qualifiers kept). The plain signature is the
+    /// empty string for zero-param methods so the caller falls back to the bare-key lookup unchanged.
     /// </summary>
-    private static string? TryComputeMethodParamSig(ProtocolExtensionMethodDecl extMethod)
+    private static (string? Plain, string? Qualified) TryComputeMethodParamSigs(ProtocolExtensionMethodDecl extMethod)
     {
         var sig = extMethod.RawSignature;
-        if (SwiftParameterClause.Find(sig) is not { } clause) return null;
+        if (SwiftParameterClause.Find(sig) is not { } clause) return (null, null);
         var inside = sig.Substring(clause.Open + 1, clause.Close - clause.Open - 1).Trim();
         var isAsync = ProtocolExtensionEmitter.IsAsyncSignature(sig);
-        return MemberSignatureNormalizer.BuildAvailabilitySignature(
-            string.IsNullOrEmpty(inside) ? Array.Empty<string>() : MemberSignatureNormalizer.ExtractParamTypesFromSwiftClause(inside),
-            isAsync);
+        IReadOnlyList<string> types = string.IsNullOrEmpty(inside) ? Array.Empty<string>() : MemberSignatureNormalizer.ExtractParamTypesFromSwiftClause(inside);
+        // The raw types still carry their `inout`, which the qualified signature reads itself.
+        return (MemberSignatureNormalizer.BuildAvailabilitySignature(types, isAsync),
+            MemberSignatureNormalizer.BuildQualifiedSignature(types, new bool[types.Count], isAsync));
     }
 
     /// <summary>

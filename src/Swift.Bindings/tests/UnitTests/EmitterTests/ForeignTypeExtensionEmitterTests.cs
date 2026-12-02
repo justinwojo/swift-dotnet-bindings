@@ -553,6 +553,35 @@ public class ForeignTypeExtensionEmitterTests
         Assert.All(report.SkippedItems, r => Assert.Equal("tag", r.Name));
     }
 
+    /// <summary>
+    /// Two extension overloads whose parameter types differ only by the enclosing type of a
+    /// same-named type (<c>pick(_: Kit.A.Kind)</c>, <c>pick(_: Kit.B.Kind)</c>) share their plain
+    /// signature, so the interface keys each one's floor under its qualified signature
+    /// (<c>key|=&lt;sig&gt;</c>). Each overload reads its own floor there, not the bare key's merge.
+    /// </summary>
+    [Fact]
+    public void LookupMemberAvailability_OverloadsToldApartOnlyByQualification_EachReadsItsOwnFloor()
+    {
+        static List<AvailabilityAnnotation> Floor(string version) =>
+            [new AvailabilityAnnotation("iOS", version, null, null, false, false, null, null)];
+        var availability = new Dictionary<string, List<AvailabilityAnnotation>>
+        {
+            ["Widget.pick(_:)"] = Floor("16.0"),
+            ["Widget.pick(_:)|=Kit.A.Kind"] = Floor("17.0"),
+            ["Widget.pick(_:)|=Kit.B.Kind"] = Floor("18.0"),
+        };
+        ProtocolExtensionMethodDecl Member(string type) => new()
+        {
+            ProtocolQualifiedName = "Kit.Widget",
+            MethodName = "pick",
+            PrintedName = "pick(_:)",
+            RawSignature = $"func pick(_ kind: {type}) -> Swift.Bool",
+        };
+
+        Assert.Equal("17.0", Assert.Single(ForeignTypeExtensionEmitter.LookupMemberAvailability(availability, "Widget", Member("Kit.A.Kind"))!).IntroducedVersion);
+        Assert.Equal("18.0", Assert.Single(ForeignTypeExtensionEmitter.LookupMemberAvailability(availability, "Widget", Member("Kit.B.Kind"))!).IntroducedVersion);
+    }
+
     private static MethodDecl AbiMethod(string name, ModuleDecl moduleDecl, TypeDecl parent, bool isStatic, string returnType) => new()
     {
         Name = name,

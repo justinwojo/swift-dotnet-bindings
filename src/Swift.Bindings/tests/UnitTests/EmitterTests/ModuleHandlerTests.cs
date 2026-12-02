@@ -1806,6 +1806,60 @@ public class ModuleHandlerTests
         Assert.True(report.TotalMembers >= report.EmittedMembers + 1);
     }
 
+    /// <summary>
+    /// A public module-level variable has no C# home, so it is not bound; it must still be reported,
+    /// and one isolated to a global actor says so, since reading it from outside that actor is an
+    /// <c>await</c>. Before, every module-level variable fell out of the binding with no row. An
+    /// internal one stays out of the report.
+    /// </summary>
+    [Fact]
+    public void Emit_ModuleLevelVariable_RecordsAMemberRowNamingItsIsolation()
+    {
+        BindingReport report;
+        try
+        {
+            EmitModuleWithDependencies("TestModule", new List<string>(), customizeModule: m =>
+            {
+                PropertyDecl Variable(string name, bool isolated, bool mainActor = false, bool isInternal = false, bool nonisolated = false) => new()
+                {
+                    Name = name,
+                    IsStatic = false,
+                    HasStorage = true,
+                    SwiftTypeSpec = new NamedTypeSpec("Swift.Int32"),
+                    Accessors = new List<AccessorDecl>(),
+                    IsActorIsolated = isolated,
+                    IsMainActorIsolated = mainActor,
+                    IsNonisolated = nonisolated,
+                    IsModuleInternal = isInternal,
+                    ParentDecl = m,
+                    ModuleDecl = m,
+                };
+                m.Properties.Add(Variable("sharedLevel", isolated: true));
+                m.Properties.Add(Variable("mainLevel", isolated: true, mainActor: true));
+                m.Properties.Add(Variable("plainSeed", isolated: false));
+                m.Properties.Add(Variable("freeSeed", isolated: false, nonisolated: true));
+                m.Properties.Add(Variable("hiddenSeed", isolated: false, isInternal: true));
+                ReportCollector.Start(m);
+            });
+            report = ReportCollector.Complete();
+        }
+        finally
+        {
+            ReportCollector.Reset();
+        }
+
+        var isolated = Assert.Single(report.SkippedItems, i => i.Name == "sharedLevel");
+        Assert.Equal(BindingItemKind.Property, isolated.Kind);
+        Assert.Equal(SkipReason.MissingHandler, isolated.Reason);
+        Assert.Contains("global actor", isolated.Details);
+        Assert.Contains("main actor", Assert.Single(report.SkippedItems, i => i.Name == "mainLevel").Details);
+        var plain = Assert.Single(report.SkippedItems, i => i.Name == "plainSeed");
+        Assert.Contains("module-level variable", plain.Details);
+        Assert.DoesNotContain("actor", plain.Details);
+        Assert.Contains("nonisolated", Assert.Single(report.SkippedItems, i => i.Name == "freeSeed").Details);
+        Assert.DoesNotContain(report.SkippedItems, i => i.Name == "hiddenSeed");
+    }
+
     [Fact]
     public void Emit_GatedSwiftObjectType_WrapsFactoryRegistrationInAvailabilityGuard()
     {

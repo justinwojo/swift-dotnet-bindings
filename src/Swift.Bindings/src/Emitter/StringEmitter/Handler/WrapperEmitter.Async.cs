@@ -1577,10 +1577,14 @@ namespace BindingsGeneration
             var availabilityLines = BuildAvailabilityLines(availability, i);
 
             // Async property getters use property access syntax (no parens), not method call syntax.
+            // A method is called by its Swift spelling: the parser holds a C#-keyword name with an
+            // underscore in front (`checked` as `_checked`), which names nothing in Swift. An
+            // initializer is called as `.init(...)`, which a keyword escape would break.
             var asyncPropertyName = _env.MethodDecl.AsyncPropertyName;
+            var calledName = _env.MethodDecl.IsConstructor ? "init" : NameProvider.ParserNameToSwift(_env.MethodDecl);
             var callExpression = asyncPropertyName != null
                 ? $"{methodCallPrefix}{asyncPropertyName}"
-                : $"{methodCallPrefix}{_env.MethodDecl.Name}(\n{i}                {methodCallArgs}\n{i}            )";
+                : $"{methodCallPrefix}{calledName}(\n{i}                {methodCallArgs}\n{i}            )";
 
             // Non-throwing async: use plain `await` without do/catch wrapper
             // to avoid "no calls to throwing functions occur within 'try' expression" warning.

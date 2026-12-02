@@ -425,19 +425,20 @@ namespace BindingsGeneration
         /// (null for an accessor, whose property has no overloads). See
         /// <see cref="HasIsolationFact"/>.
         /// </summary>
-        private void ApplyMemberActorIsolation(MethodDecl methodDecl, TypeDecl parentTypeDecl, string printedName, string? signature)
+        private void ApplyMemberActorIsolation(MethodDecl methodDecl, TypeDecl parentTypeDecl, string printedName, string? signature,
+            string? qualifiedSignature = null, bool? isStatic = null)
         {
-            var isStatic = methodDecl.MethodType == MethodType.Static && !methodDecl.IsConstructor;
-            var (key, shortKey) = IsolationKeys(parentTypeDecl, printedName, isStatic);
+            var isTypeMember = isStatic ?? (methodDecl.MethodType == MethodType.Static && !methodDecl.IsConstructor);
+            var (key, shortKey) = IsolationKeys(parentTypeDecl, printedName, isTypeMember);
 
-            if (HasIsolationFact(_facts.ActorIsolatedMembers, key, shortKey, signature, whenUnplaced: true))
+            if (HasIsolationFact(_facts.ActorIsolatedMembers, key, shortKey, signature, whenUnplaced: true, qualifiedSignature))
                 methodDecl.IsActorIsolated = true;
 
             // Set @MainActor-specific flag (subset of IsActorIsolated)
-            if (HasIsolationFact(_facts.MainActorIsolatedMembers, key, shortKey, signature, whenUnplaced: false))
+            if (HasIsolationFact(_facts.MainActorIsolatedMembers, key, shortKey, signature, whenUnplaced: false, qualifiedSignature))
                 methodDecl.IsMainActorIsolated = true;
 
-            if (HasIsolationFact(_facts.NonisolatedMembers, key, shortKey: null, signature, whenUnplaced: false))
+            if (HasIsolationFact(_facts.NonisolatedMembers, key, shortKey: null, signature, whenUnplaced: false, qualifiedSignature))
                 methodDecl.IsNonisolated = true;
         }
 
@@ -473,21 +474,26 @@ namespace BindingsGeneration
         /// family's bare key when all its declarations have the fact; when they disagree it writes
         /// the family marker <c>key|*</c>, then <c>key|&lt;sig&gt;</c> for a parameter signature whose
         /// declarations all have it and <c>key|!&lt;sig&gt;</c> for one whose declarations all lack it.
-        /// A declaration of a disagreeing family that its signature cannot place (two of the family's
-        /// declarations share it, or the ABI's spelling normalizes to none the interface wrote) takes
+        /// Declarations sharing a signature that disagree are told apart by their qualified signature
+        /// (<paramref name="qualifiedSignature"/>: <c>key|=&lt;qsig&gt;</c>, <c>key|!=&lt;qsig&gt;</c>), which
+        /// keeps the <c>inout</c> and the type qualifiers the plain one drops.
+        /// A declaration of a disagreeing family that neither signature places (two of the family's
+        /// declarations share both, or the ABI's spelling normalizes to none the interface wrote) takes
         /// <paramref name="whenUnplaced"/>: actor isolation is assumed, since an isolated member bound
         /// synchronously races its actor while a plain one bound async costs an <c>await</c>; the
         /// main-actor and nonisolated facts, which keep a member synchronous, are not.
         /// </summary>
-        internal static bool HasIsolationFact(HashSet<string> facts, string key, string? shortKey, string? signature, bool whenUnplaced)
+        internal static bool HasIsolationFact(HashSet<string> facts, string key, string? shortKey, string? signature, bool whenUnplaced,
+            string? qualifiedSignature = null)
         {
-            var verdict = ReadIsolationFact(facts, key, signature, whenUnplaced);
+            var verdict = ReadIsolationFact(facts, key, signature, qualifiedSignature, whenUnplaced);
             if (verdict is null && shortKey is not null && shortKey != key)
-                verdict = ReadIsolationFact(facts, shortKey, signature, whenUnplaced);
+                verdict = ReadIsolationFact(facts, shortKey, signature, qualifiedSignature, whenUnplaced);
             return verdict ?? false;
         }
 
-        private static bool? ReadIsolationFact(HashSet<string> facts, string key, string? signature, bool whenUnplaced)
+        private static bool? ReadIsolationFact(HashSet<string> facts, string key, string? signature, string? qualifiedSignature,
+            bool whenUnplaced)
         {
             if (facts.Contains(key))
                 return true;
@@ -498,6 +504,14 @@ namespace BindingsGeneration
                 if (facts.Contains($"{key}|{signature}"))
                     return true;
                 if (facts.Contains($"{key}|!{signature}"))
+                    return false;
+            }
+            if (qualifiedSignature is not null)
+            {
+                const string q = MemberSignatureNormalizer.QualifiedSignatureMarker;
+                if (facts.Contains($"{key}|{q}{qualifiedSignature}"))
+                    return true;
+                if (facts.Contains($"{key}|!{q}{qualifiedSignature}"))
                     return false;
             }
             return whenUnplaced;
@@ -519,6 +533,39 @@ namespace BindingsGeneration
         /// static methods are. An actor isolates its instances, not its type, so an actor's static
         /// property is isolated only by an attribute of its own.
         /// </summary>
+        /// <summary>
+        /// Gives a subscript's accessors the isolation the interface records for the subscript
+        /// (keyed <c>[static ]Type.subscript(labels)</c> and told apart by signature like a method),
+        /// then lifts an isolated getter to async the way an isolated property's getter is lifted
+        /// (<see cref="LiftActorIsolatedPropertyToAsync"/>): reading a subscript isolated to a
+        /// global actor, or an actor's instance subscript, from outside that isolation is an
+        /// <c>await</c> in Swift. A C# indexer has no async form, so the subscript handler refuses
+        /// such a subscript (<see cref="MethodDecl.IsAsyncByIsolation"/> names why) instead of
+        /// binding a synchronous indexer that races its actor. A <c>@MainActor</c> subscript stays
+        /// synchronous and its accessors carry the main-actor flag the Debug guard reads; a
+        /// <c>nonisolated</c> one stays synchronous with no guard.
+        /// </summary>
+        private void ApplySubscriptActorIsolation(SubscriptDecl subscriptDecl, TypeDecl parentTypeDecl, string printedName, Node node)
+        {
+            var signature = ComputeAbiParamSignature(node);
+            var qualifiedSignature = ComputeAbiQualifiedSignature(node);
+            foreach (var accessor in subscriptDecl.Accessors)
+                ApplyMemberActorIsolation(accessor.Method, parentTypeDecl, printedName, signature, qualifiedSignature,
+                    isStatic: subscriptDecl.IsStatic);
+
+            foreach (var getter in subscriptDecl.Accessors.OfType<GetAccessorDecl>())
+            {
+                var method = getter.Method;
+                if (method.IsAsync || method.IsNonisolated || method.IsMainActorIsolated)
+                    continue;
+                bool isolatedByParentActor = !subscriptDecl.IsStatic && parentTypeDecl is ClassDecl { IsActor: true };
+                if (!isolatedByParentActor && !method.IsActorIsolated)
+                    continue;
+                method.IsAsync = true;
+                method.IsAsyncByIsolation = true;
+            }
+        }
+
         private static void LiftActorIsolatedPropertyToAsync(PropertyDecl propertyDecl, TypeDecl parentTypeDecl)
         {
             if (propertyDecl.IsNonisolated || propertyDecl.IsMainActorIsolated)
@@ -572,10 +619,12 @@ namespace BindingsGeneration
         /// LEFT EMPTY so an unmatched bare-key lookup safely returns nothing rather
         /// than misapplying another overload's annotations.
         /// </summary>
-        private void ApplyMemberAvailability(BaseDecl decl, TypeDecl parentTypeDecl, string printedName, string? signature = null)
+        private void ApplyMemberAvailability(BaseDecl decl, TypeDecl parentTypeDecl, string printedName, string? signature = null,
+            string? qualifiedSignature = null)
         {
             var bareKey = $"{BuildTypeQualifiedPath(parentTypeDecl)}.{printedName}";
-            if (MemberSignatureNormalizer.TryGetMemberAvailability(_facts.AvailabilityAnnotations, bareKey, signature, out var annotations))
+            if (MemberSignatureNormalizer.TryGetMemberAvailability(_facts.AvailabilityAnnotations, bareKey, signature, out var annotations,
+                    qualifiedSignature))
                 decl.AvailabilityAnnotations = annotations;
         }
 
@@ -621,16 +670,45 @@ namespace BindingsGeneration
             return spelled ? MemberSignatureNormalizer.WithAsyncMarker(signature, markAsync) : signature;
         }
 
+        /// <summary>
+        /// The qualified signature of an ABI function/init/subscript node
+        /// (<see cref="MemberSignatureNormalizer.BuildQualifiedSignature"/>): every parameter's type
+        /// head keeps its qualifiers and optionality, an <c>inout</c> parameter is marked, and an
+        /// <paramref name="markAsync"/> declaration ends with the async marker. The interface
+        /// producer enters a member again under it when the plain signature cannot place it
+        /// (<c>f(_: inout Int32)</c> beside <c>f(_: Int32)</c>). Null when a parameter could not be
+        /// spelled as the interface spells it.
+        /// </summary>
+        internal static string? ComputeAbiQualifiedSignature(Node node, IReadOnlyList<bool>? variadicParameters = null, bool markAsync = false)
+        {
+            if (!CollectAbiParameterTypes(node, variadicParameters, out var raw, out var inOut))
+                return null;
+            return MemberSignatureNormalizer.BuildQualifiedSignature(raw, inOut, markAsync);
+        }
+
         // The parameter part of ComputeAbiParamSignature. `spelled` is false when a parameter could
         // not be spelled as the interface spells it, so no signature is offered at all.
         private static string ComputeAbiParameterTypes(Node node, IReadOnlyList<bool>? variadicParameters, bool markInOut, out bool spelled)
         {
-            spelled = true;
-            if (node.Children == null) return string.Empty;
+            spelled = CollectAbiParameterTypes(node, variadicParameters, out var raw, out var inOut);
+            if (!spelled)
+                return string.Empty;
+            if (!markInOut || !inOut.Contains(true))
+                return MemberSignatureNormalizer.BuildSignature(raw);
+            return string.Join(",", raw.Select((printed, k) =>
+                (inOut[k] ? "inout " : string.Empty) + MemberSignatureNormalizer.BuildSignature(new[] { printed })));
+        }
+
+        // Each parameter's ABI printedName, spelled as the interface spells it, and whether the ABI
+        // marks it inout. False when a parameter could not be spelled so.
+        private static bool CollectAbiParameterTypes(Node node, IReadOnlyList<bool>? variadicParameters,
+            out List<string> raw, out List<bool> inOut)
+        {
+            raw = new List<string>();
+            inOut = new List<bool>();
+            if (node.Children == null) return true;
             var sourceNames = MapGenericParametersToSourceNames(node.GenericSig, node.sugared_genericSig);
             sourceNames = AddOpaqueParameterSpellings(node.GenericSig, sourceNames);
-            var raw = new List<string>();
-            var inOut = new List<bool>();
             int i = 0;
             foreach (var child in node.Children)
             {
@@ -651,17 +729,11 @@ namespace BindingsGeneration
                 // concrete type of that name, so no signature is offered and the lookup falls
                 // back to the bare key.
                 if (DepthIndexGenericParameterName.IsMatch(printed))
-                {
-                    spelled = false;
-                    return string.Empty;
-                }
+                    return false;
                 raw.Add(printed);
-                inOut.Add(markInOut && child.paramValueOwnership == "InOut");
+                inOut.Add(child.paramValueOwnership == "InOut");
             }
-            if (!inOut.Contains(true))
-                return MemberSignatureNormalizer.BuildSignature(raw);
-            return string.Join(",", raw.Select((printed, k) =>
-                (inOut[k] ? "inout " : string.Empty) + MemberSignatureNormalizer.BuildSignature(new[] { printed })));
+            return true;
         }
 
         /// <summary>
@@ -3891,7 +3963,7 @@ namespace BindingsGeneration
             // Facts keyed by parameter signature wait for the variadic marking above: a variadic
             // parameter and an array-typed sibling print identically in the ABI descriptor, and only
             // the per-parameter variadic flag tells the two overloads' keys apart.
-            var parameterSignature = ApplySignatureKeyedFacts(methodDecl, parentDecl, node);
+            var (parameterSignature, qualifiedSignature) = ApplySignatureKeyedFacts(methodDecl, parentDecl, node);
             // Member-level actor isolation from the swiftinterface. It waits for the parameter
             // signature because overloads that share their labels can differ in isolation (one
             // `nonisolated`, or one attributed to a global actor), and only the signature tells the
@@ -3899,15 +3971,17 @@ namespace BindingsGeneration
             // below, so running it first changes nothing it keys.
             if (parentDecl is TypeDecl isolationParent)
             {
-                ApplyMemberActorIsolation(methodDecl, isolationParent, node.PrintedName, parameterSignature);
+                ApplyMemberActorIsolation(methodDecl, isolationParent, node.PrintedName, parameterSignature, qualifiedSignature);
             }
             else if (parentDecl is ModuleDecl)
             {
                 // Free functions are keyed by their bare printedName, refined by signature like a member.
-                if (HasIsolationFact(_facts.ActorIsolatedMembers, node.PrintedName, shortKey: null, parameterSignature, whenUnplaced: true))
+                if (HasIsolationFact(_facts.ActorIsolatedMembers, node.PrintedName, shortKey: null, parameterSignature, whenUnplaced: true, qualifiedSignature))
                     methodDecl.IsActorIsolated = true;
-                if (HasIsolationFact(_facts.MainActorIsolatedMembers, node.PrintedName, shortKey: null, parameterSignature, whenUnplaced: false))
+                if (HasIsolationFact(_facts.MainActorIsolatedMembers, node.PrintedName, shortKey: null, parameterSignature, whenUnplaced: false, qualifiedSignature))
                     methodDecl.IsMainActorIsolated = true;
+                if (HasIsolationFact(_facts.NonisolatedMembers, node.PrintedName, shortKey: null, parameterSignature, whenUnplaced: false, qualifiedSignature))
+                    methodDecl.IsNonisolated = true;
             }
 
             // Actor-isolated instance methods are effectively async from outside the actor —
@@ -3988,7 +4062,7 @@ namespace BindingsGeneration
         /// flags are known. Returns the parameter signature, which the per-parameter facts read after
         /// it use to tell overloads that share their labels apart.
         /// </summary>
-        private string ApplySignatureKeyedFacts(MethodDecl methodDecl, BaseDecl parentDecl, Node node)
+        private (string Signature, string? Qualified) ApplySignatureKeyedFacts(MethodDecl methodDecl, BaseDecl parentDecl, Node node)
         {
             var variadicParameters = methodDecl.CSSignature.Skip(1)
                 .Select(p => IsVariadicArraySpec(p.SwiftTypeSpec))
@@ -3997,6 +4071,8 @@ namespace BindingsGeneration
             // An initializer or method made async by its actor's isolation is written sync in the
             // interface, so only a declared async marks the key.
             var availabilitySignature = ComputeAbiParamSignature(node, variadicParameters, markInOut: true,
+                markAsync: methodDecl.IsAsync && !methodDecl.IsAsyncByIsolation);
+            var qualifiedSignature = ComputeAbiQualifiedSignature(node, variadicParameters,
                 markAsync: methodDecl.IsAsync && !methodDecl.IsAsyncByIsolation);
 
             // An `init!` reads as an `init?` in the ABI descriptor; the interface tells them apart.
@@ -4038,20 +4114,20 @@ namespace BindingsGeneration
 
             if (parentDecl is TypeDecl parentType)
             {
-                ApplyMemberAvailability(methodDecl, parentType, node.PrintedName, availabilitySignature);
+                ApplyMemberAvailability(methodDecl, parentType, node.PrintedName, availabilitySignature, qualifiedSignature);
             }
             else if (parentDecl is ModuleDecl)
             {
                 // Free function availability: keyed by bare printedName, with optional
                 // disamb suffix when overload disambiguation is needed.
                 if (MemberSignatureNormalizer.TryGetMemberAvailability(_facts.AvailabilityAnnotations, node.PrintedName,
-                        availabilitySignature, out var freeFuncAnnotations))
+                        availabilitySignature, out var freeFuncAnnotations, qualifiedSignature))
                 {
                     methodDecl.AvailabilityAnnotations = freeFuncAnnotations;
                 }
             }
 
-            return signature;
+            return (signature, qualifiedSignature);
         }
 
         /// <summary>
@@ -4505,6 +4581,14 @@ namespace BindingsGeneration
                 ApplyMemberAvailability(decl, propParentType, sanitizedName);
                 ApplyMemberPosition(decl, propParentType, sanitizedName);
             }
+            else if (parentDecl is ModuleDecl)
+            {
+                // A module-level variable is keyed by its bare name, as a free function is by its
+                // printedName. Its isolation names why the module handler reports it unbound.
+                decl.IsActorIsolated = HasIsolationFact(_facts.ActorIsolatedMembers, sanitizedName, null, null, whenUnplaced: false);
+                decl.IsMainActorIsolated = HasIsolationFact(_facts.MainActorIsolatedMembers, sanitizedName, null, null, whenUnplaced: false);
+                decl.IsNonisolated = HasIsolationFact(_facts.NonisolatedMembers, sanitizedName, null, null, whenUnplaced: false);
+            }
             // Propagate the property's availability to its accessor MethodDecls so the
             // private *_Get/*_Set backing methods emit [SupportedOSPlatform] attributes
             // matching the public wrapper. Without this, backing methods that reference
@@ -4682,32 +4766,20 @@ namespace BindingsGeneration
             // argument label (`subscript(i:)`) while the ABI printedName is frequently
             // label-erased (`subscript(_:)`), so a name-mismatch would over-suppress a
             // genuinely public subscript.
-            if (parentDecl is TypeDecl subscriptParentType)
-            {
-                ApplyMemberAvailability(decl, subscriptParentType, node.PrintedName, ComputeAbiParamSignature(node));
-                ApplyMemberPosition(decl, subscriptParentType, node.PrintedName);
-            }
-            // Propagate subscript availability to accessor MethodDecls (same rationale as
-            // CreatePropertyDecl — backing accessors referencing newer-SDK types need matching
-            // attributes to satisfy CA1416 inside wider class-level surfaces). Defensive copy
-            // per accessor so downstream mutation cannot feed back into the parent decl.
-            if (decl.AvailabilityAnnotations is { Count: > 0 } subscriptAvailability)
-            {
-                foreach (var accessor in decl.Accessors)
-                    accessor.Method.AvailabilityAnnotations = new List<AvailabilityAnnotation>(subscriptAvailability);
-            }
-
-            // Apply parameter labels from swiftinterface if available.
-            // ABI JSON may not encode all label variations for subscripts (e.g., "subscript(_:)"
-            // when the actual declaration is "subscript(bitAt:)"). Cross-reference labels from
-            // the swiftinterface to fix the parameter names.
+            // The interface keys a subscript's labels, availability and isolation by its argument
+            // labels. ABI JSON may not encode all label variations for subscripts (e.g.,
+            // "subscript(_:)" when the actual declaration is "subscript(bitAt:)"), so the labels are
+            // cross-referenced from the swiftinterface, and the key they were found under is the
+            // one the subscript's other interface facts are read under.
+            List<string>? labels = null;
+            var interfacePrintedName = node.PrintedName;
             if (indexParameters.Count > 0 && parentDecl is TypeDecl subscriptLabelParentType)
             {
                 var typePath = BuildTypeQualifiedPath(subscriptLabelParentType);
 
                 // Try matching by ABI printed name first (may be correct for some subscripts)
                 var abiKey = $"{typePath}.{node.PrintedName}";
-                if (!_facts.SubscriptLabels.TryGetValue(abiKey, out var labels))
+                if (!_facts.SubscriptLabels.TryGetValue(abiKey, out labels))
                 {
                     // ABI key didn't match — search for a subscript with matching parameter count.
                     // For ambiguous cases (multiple subscripts with the same param count),
@@ -4720,38 +4792,59 @@ namespace BindingsGeneration
                     if (candidates.Count == 1)
                     {
                         labels = candidates[0].Value;
-                    }
-                }
-
-                if (labels != null)
-                {
-                    for (int i = 0; i < Math.Min(labels.Count, indexParameters.Count); i++)
-                    {
-                        var label = labels[i];
-                        if (label == "_")
-                        {
-                            // No argument label — force the "indexN" name pattern so
-                            // FixSubscriptCallArg strips the label from bracket syntax.
-                            // The ABI JSON may have a param name (e.g., "key" from subscript(key:))
-                            // that looks like a label but isn't — subscripts with single-name params
-                            // have no argument label in Swift.
-                            if (!indexParameters[i].Name.StartsWith("index"))
-                                indexParameters[i].Name = $"index{i}";
-                            indexParameters[i].IsUnlabeledSubscriptIndex = true;
-                        }
-                        else
-                        {
-                            // Apply C#-keyword safety so the Name field stays a valid C# identifier,
-                            // while OriginalSwiftName preserves the raw Swift label for emission paths
-                            // that backtick-escape via NameProvider.ParserNameToSwift.
-                            var (csLabel, swiftLabel) = ExtractUniqueNameWithOriginal(label);
-                            indexParameters[i].Name = csLabel;
-                            indexParameters[i].OriginalSwiftName = swiftLabel;
-                            indexParameters[i].IsUnlabeledSubscriptIndex = false;
-                        }
+                        interfacePrintedName = candidates[0].Key.Substring(typePath.Length + 1);
                     }
                 }
             }
+
+            if (parentDecl is TypeDecl subscriptParentType)
+            {
+                ApplyMemberAvailability(decl, subscriptParentType, interfacePrintedName, ComputeAbiParamSignature(node),
+                    ComputeAbiQualifiedSignature(node));
+                ApplyMemberPosition(decl, subscriptParentType, node.PrintedName);
+            }
+            // Propagate subscript availability to accessor MethodDecls (same rationale as
+            // CreatePropertyDecl — backing accessors referencing newer-SDK types need matching
+            // attributes to satisfy CA1416 inside wider class-level surfaces). Defensive copy
+            // per accessor so downstream mutation cannot feed back into the parent decl.
+            if (decl.AvailabilityAnnotations is { Count: > 0 } subscriptAvailability)
+            {
+                foreach (var accessor in decl.Accessors)
+                    accessor.Method.AvailabilityAnnotations = new List<AvailabilityAnnotation>(subscriptAvailability);
+            }
+
+            // Apply the parameter labels recovered from the swiftinterface.
+            if (labels != null)
+            {
+                for (int i = 0; i < Math.Min(labels.Count, indexParameters.Count); i++)
+                {
+                    var label = labels[i];
+                    if (label == "_")
+                    {
+                        // No argument label — force the "indexN" name pattern so
+                        // FixSubscriptCallArg strips the label from bracket syntax.
+                        // The ABI JSON may have a param name (e.g., "key" from subscript(key:))
+                        // that looks like a label but isn't — subscripts with single-name params
+                        // have no argument label in Swift.
+                        if (!indexParameters[i].Name.StartsWith("index"))
+                            indexParameters[i].Name = $"index{i}";
+                        indexParameters[i].IsUnlabeledSubscriptIndex = true;
+                    }
+                    else
+                    {
+                        // Apply C#-keyword safety so the Name field stays a valid C# identifier,
+                        // while OriginalSwiftName preserves the raw Swift label for emission paths
+                        // that backtick-escape via NameProvider.ParserNameToSwift.
+                        var (csLabel, swiftLabel) = ExtractUniqueNameWithOriginal(label);
+                        indexParameters[i].Name = csLabel;
+                        indexParameters[i].OriginalSwiftName = swiftLabel;
+                        indexParameters[i].IsUnlabeledSubscriptIndex = false;
+                    }
+                }
+            }
+
+            if (parentDecl is TypeDecl isolationParentType && interfacePrintedName is not null)
+                ApplySubscriptActorIsolation(decl, isolationParentType, interfacePrintedName, node);
 
             // Propagate extension flag to subscript accessor MethodDecls.
             if (node.isFromExtension == true)

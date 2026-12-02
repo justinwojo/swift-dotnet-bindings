@@ -59,6 +59,50 @@ public class AsyncSwiftWrapperTests
 
     #endregion
 
+    #region Keyword-named members
+
+    /// <summary>
+    /// The parser holds a member named after a C# keyword with an underscore in front (`checked` as
+    /// `_checked`). The async wrapper is Swift, so it must call the member by its Swift spelling,
+    /// backticked where Swift needs it; calling `_checked` names nothing and the wrapper does not
+    /// compile, which withdrew every keyword-named async member.
+    /// </summary>
+    [Theory]
+    [InlineData("_checked", "checked", "__self.checked(")]
+    [InlineData("_is", "is", "__self.`is`(")]
+    [InlineData("_default", "default", "__self.`default`(")]
+    public void AsyncWrapper_KeywordNamedMethod_CallsTheSwiftSpelling(string parsedName, string swiftName, string expectedCall)
+    {
+        var (_, swiftOutput) = GenerateAsyncMethodWithComplexReturn(
+            returnTypeName: "TestModule.DataResult",
+            returnKind: TypeRecordKind.Struct,
+            methodName: parsedName,
+            originalSwiftName: swiftName);
+
+        Assert.Contains(expectedCall, swiftOutput);
+        Assert.DoesNotContain($"__self.{parsedName}(", swiftOutput);
+    }
+
+    /// <summary>
+    /// An async initializer is called as <c>Type.init(...)</c>. `init` is a Swift keyword, so the
+    /// keyword escape a method name takes would turn the call into <c>Type.`init`(...)</c>, which
+    /// does not compile and withdrew every async and actor-isolated initializer.
+    /// </summary>
+    [Fact]
+    public void AsyncWrapper_Initializer_CallsInitUnescaped()
+    {
+        var (_, swiftOutput) = GenerateAsyncMethodWithComplexReturn(
+            returnTypeName: "TestModule.Pipeline",
+            returnKind: TypeRecordKind.Class,
+            methodName: "init",
+            isConstructor: true);
+
+        Assert.Contains(".init(", swiftOutput);
+        Assert.DoesNotContain("`init`", swiftOutput);
+    }
+
+    #endregion
+
     #region BitwiseCopyable Avoidance Tests
 
     [Fact]
@@ -1534,7 +1578,10 @@ public class AsyncSwiftWrapperTests
         bool wrapInOptional = false,
         string nativeTypeName = null,
         bool selfIsObjCRooted = false,
-        TypeSpec returnSpecOverride = null)
+        TypeSpec returnSpecOverride = null,
+        string methodName = "fetchResult",
+        string originalSwiftName = null,
+        bool isConstructor = false)
     {
         var moduleDecl = new ModuleDecl
         {
@@ -1601,10 +1648,11 @@ public class AsyncSwiftWrapperTests
 
         var methodDecl = new MethodDecl
         {
-            Name = "fetchResult",
+            Name = methodName,
+            OriginalSwiftName = originalSwiftName,
             MangledName = $"$s10TestModule8PipelineC11fetchResult_tYaKF",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
+            MethodType = isConstructor ? MethodType.Static : MethodType.Instance,
+            IsConstructor = isConstructor,
             CSSignature = csSignature,
             GenericParameters = new List<GenericArgumentDecl>(),
             ParentDecl = parentDecl,
