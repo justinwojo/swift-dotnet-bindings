@@ -1505,7 +1505,8 @@ namespace BindingsGeneration
                         ? (IReadOnlyCollection<string>)emissionContext.SuppressedProxyClassNames
                         : null,
                     suppressedProxyNamespace: namespaceResolver.ResolveNamespace(moduleName),
-                    withdrawnTypeNames: withdrawnTypeNameSet);
+                    withdrawnTypeNames: withdrawnTypeNameSet,
+                    forwardOnlyProtocolKeys: emissionContext.ReadOnlyProxyProtocolKeys.ToList());
 
                 // Emit the Swift type-ownership manifest (swift-types.json) so a mixed-framework
                 // ObjC pass can dedup its declarations against the ObjC runtime names this Swift

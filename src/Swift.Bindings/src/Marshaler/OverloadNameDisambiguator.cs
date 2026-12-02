@@ -144,6 +144,7 @@ internal static class OverloadNameDisambiguator
         }
 
         var inherited = InheritedOccupiedKeys(parent, typeDatabase);
+        var inheritedProperties = InheritedPropertyNames(parent);
         return Resolve(
             candidates,
             (decl, nameOverride) => BaseHandler.GetProjectedCSharpMethodKey(decl, typeDatabase, null, siblingPropertyNames: null, nameOverride: nameOverride),
@@ -160,7 +161,28 @@ internal static class OverloadNameDisambiguator
                 ? null
                 : (method, key) => method.IsOverride
                     && inherited.TryGetValue(OccupancyKey(method, key), out var occupants)
-                    && occupants.Any(o => IsSameSelector(method, o)));
+                    && occupants.Any(o => IsSameSelector(method, o)),
+            inheritedPropertyHolds: inheritedProperties is { Count: > 0 } ? inheritedProperties.Contains : null);
+    }
+
+    /// <summary>
+    /// The C# names of the properties a class's projected ancestors emit. A label-derived name that
+    /// lands on one would hide it: <c>scale(times:)</c> renamed <c>ScaleTimes</c> beside an inherited
+    /// <c>scaleTimes</c> property turns every read of the property on the subclass into the method group.
+    /// </summary>
+    private static HashSet<string> InheritedPropertyNames(TypeDecl parent)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        if (parent is not ClassDecl classDecl)
+            return names;
+        for (var ancestor = classDecl.ResolvedSuperclass; ancestor != null; ancestor = ancestor.ResolvedSuperclass)
+        {
+            if (TypeSkipConditions.ClassAncestorWillBeSkipped(ancestor))
+                break;
+            foreach (var property in ancestor.Properties)
+                names.Add(NameProvider.GetPropertyName(property, ancestor));
+        }
+        return names;
     }
 
     /// <summary>
@@ -210,6 +232,13 @@ internal static class OverloadNameDisambiguator
         => string.Equals(method.Name, inherited.Name, StringComparison.Ordinal)
            && !SelectorLabels(method).SequenceEqual(SelectorLabels(inherited), StringComparer.Ordinal);
 
+    /// <summary>The C# member name a projected key carries (the text before its parameter list).</summary>
+    private static string KeyName(string projectedKey)
+    {
+        var end = projectedKey.IndexOfAny(['(', '<']);
+        return end < 0 ? projectedKey : projectedKey[..end];
+    }
+
     /// <summary>Whether <paramref name="method"/> and <paramref name="inherited"/> share a Swift name and labels.</summary>
     private static bool IsSameSelector(MethodDecl method, MethodDecl inherited)
         => string.Equals(method.Name, inherited.Name, StringComparison.Ordinal)
@@ -247,6 +276,8 @@ internal static class OverloadNameDisambiguator
     /// renamed because it would hide an inherited member must not land on another one's name instead.</param>
     /// <param name="overridesInheritedOccupant">Whether a member overrides the inherited member that
     /// holds this key. That override keeps the name; an override of another inherited member does not.</param>
+    /// <param name="inheritedPropertyHolds">Whether an inherited property emits under a C# name. A
+    /// renamed family takes the <c>Method</c> suffix on its label rung rather than land on it.</param>
     public static Dictionary<MethodDecl, OverloadNameAssignment> Resolve(
         IReadOnlyList<(MethodDecl Method, string ProjectedKey)> emittingMethods,
         Func<MethodDecl, string, string> projectWithNameOverride,
@@ -254,7 +285,8 @@ internal static class OverloadNameDisambiguator
         Func<IReadOnlyList<MethodDecl>, MethodDecl?>? bareNameOwner = null,
         Func<MethodDecl, string, bool>? inheritedOccupant = null,
         Func<string, bool>? inheritedHolds = null,
-        Func<MethodDecl, string, bool>? overridesInheritedOccupant = null)
+        Func<MethodDecl, string, bool>? overridesInheritedOccupant = null,
+        Func<string, bool>? inheritedPropertyHolds = null)
     {
         var result = new Dictionary<MethodDecl, OverloadNameAssignment>(ReferenceEqualityComparer.Instance);
 
@@ -350,6 +382,17 @@ internal static class OverloadNameDisambiguator
             // hand the label rung to whichever sibling the walk reached first and push the other down
             // a rung — declaration order leaking back into the names.
             var labelInputs = discriminands.Select(BuildLabelDerivedNameInput).ToList();
+            // A label-derived name that an inherited property holds takes the property-collision
+            // suffix (`conflict(_:)` beside a `conflict` property is `ConflictMethod`), so a renamed
+            // family does not hide an inherited property, whichever collision renamed it.
+            if (inheritedPropertyHolds != null)
+            {
+                for (int i = 0; i < labelInputs.Count; i++)
+                {
+                    if (inheritedPropertyHolds(KeyName(projectWithNameOverride(discriminands[i], labelInputs[i]))))
+                        labelInputs[i] += "Method";
+                }
+            }
             var typeInputs = discriminands
                 .Select((m, i) => BuildTypeDerivedNameInput(m, labelInputs[i]))
                 .ToList();

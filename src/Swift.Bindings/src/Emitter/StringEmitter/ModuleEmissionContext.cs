@@ -3820,6 +3820,12 @@ public sealed class ModuleEmissionContext
     public void MarkReadOnlyProxy(string protocolKey) => _readOnlyProxyProtocols.Add(protocolKey);
 
     /// <summary>
+    /// The keys of every protocol marked forward-only, persisted in the module database so a
+    /// dependent module's generation knows a C#-authored conformer cannot reach Swift through them.
+    /// </summary>
+    public IReadOnlySet<string> ReadOnlyProxyProtocolKeys => _readOnlyProxyProtocols;
+
+    /// <summary>
     /// Returns true when the given protocol gets a read-only (Swift-vended-only) proxy
     /// rather than a full EveryProtocol-backed proxy. See <see cref="MarkReadOnlyProxy(ProtocolDecl)"/>.
     /// </summary>

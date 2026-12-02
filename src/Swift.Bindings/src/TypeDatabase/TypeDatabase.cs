@@ -784,6 +784,20 @@ namespace BindingsGeneration
                 }
             }
 
+            // Forward-only protocols: the module emitted a proxy that reads Swift-vended values but
+            // has no reverse carrier, so a dependent module marks a member taking one SB0008.
+            // Element is optional — older databases predate it.
+            if (xmlDoc.SelectSingleNode("//swifttypedatabase/forwardOnlyProtocols") is { } forwardOnlyNode)
+            {
+                foreach (XmlNode? protocolNode in forwardOnlyNode.ChildNodes)
+                {
+                    if (protocolNode?.NodeType != XmlNodeType.Element || protocolNode.Name != "protocol") continue;
+                    var protocolName = protocolNode.Attributes?["name"]?.Value;
+                    if (!string.IsNullOrEmpty(protocolName))
+                        moduleDatabase.RegisterForwardOnlyProtocol(protocolName);
+                }
+            }
+
             return moduleDatabase;
         }
 
@@ -1108,6 +1122,17 @@ namespace BindingsGeneration
             {
                 _outOfModuleTypes.TryAdd(identifier, record);
             }
+        }
+
+        /// <inheritdoc/>
+        public bool IsCrossModuleForwardOnlyProtocol(string protocolKey)
+        {
+            foreach (var moduleDb in _modules.Values)
+            {
+                if (moduleDb.ForwardOnlyProtocolKeys.Contains(protocolKey))
+                    return true;
+            }
+            return false;
         }
 
         /// <inheritdoc/>

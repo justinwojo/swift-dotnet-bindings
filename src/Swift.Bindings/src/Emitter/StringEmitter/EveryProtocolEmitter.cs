@@ -81,6 +81,10 @@ public partial class EveryProtocolEmitter
     {
         foreach (var protocol in protocols)
         {
+            var lowered = GetCrossModulePrefix(protocol) + LowerFirst(protocol.Name);
+            if (!_protocolNamesByLoweredSpelling.TryGetValue(lowered, out var names))
+                _protocolNamesByLoweredSpelling[lowered] = names = new HashSet<string>(StringComparer.Ordinal);
+            names.Add(protocol.Name);
             foreach (var property in protocol.Properties)
                 _requirementNames.Add(NameProvider.ParserNameToSwift(property));
             foreach (var method in protocol.Methods)
@@ -89,6 +93,16 @@ public partial class EveryProtocolEmitter
                 _requirementNames.Add(associatedType.Name);
         }
     }
+
+    /// <summary>
+    /// The protocol names the carriers conform to, keyed by the spelling a vtable global takes from
+    /// them (cross-module prefix, then the name with its first letter lowered). Swift tells
+    /// <c>Probe</c> and <c>probe</c> apart; their globals must differ too.
+    /// </summary>
+    private readonly Dictionary<string, HashSet<string>> _protocolNamesByLoweredSpelling = new(StringComparer.Ordinal);
+
+    private static string LowerFirst(string name) =>
+        string.IsNullOrEmpty(name) ? name : char.ToLowerInvariant(name[0]) + name.Substring(1);
 
     /// <summary>
     /// <paramref name="preferred"/>, lengthened with trailing underscores until no reserved
@@ -674,14 +688,13 @@ public partial class EveryProtocolEmitter
     {
         foreach (var inherited in inheritedProtocols)
         {
-            var simpleName = inherited.NameWithoutModule;
-            if (simpleName == "Error")
+            // Only the standard library's Error: a module's own protocol named Error is followed
+            // like any other.
+            if (inherited.Name is "Swift.Error" or "Error")
                 return true;
             if (!visited.Add(inherited.Name))
                 continue;
-            var found = allProtocols.FirstOrDefault(p =>
-                p.Name == simpleName || p.Name == inherited.Name ||
-                p.SwiftTypeName?.ToString() == inherited.Name);
+            var found = ResolveProtocolReference(inherited.Name, allProtocols);
             if (found != null && InheritsError(found.InheritedProtocols, allProtocols, visited))
                 return true;
         }
@@ -756,9 +769,7 @@ public partial class EveryProtocolEmitter
             if (simpleName is "NSCoding" or "NSSecureCoding")
                 return true;
 
-            var inheritedDecl = allProtocols.FirstOrDefault(p =>
-                p.Name == simpleName || p.Name == inherited.Name ||
-                p.SwiftTypeName?.ToString() == inherited.Name);
+            var inheritedDecl = ResolveProtocolReference(inherited.Name, allProtocols);
             if (inheritedDecl != null && TransitivelyInheritsNSCoding(inheritedDecl, allProtocols, visited))
                 return true;
         }
@@ -3161,11 +3172,11 @@ public partial class EveryProtocolEmitter
         writer.Indent++;
         if (hasGetter)
         {
-            writer.WriteLine($"get {{ Swift.fatalError(\"[SwiftBindings] EveryProtocol: closure property '{property.Name}' cannot be dispatched through vtable\") }}");
+            writer.WriteLine($"get {{ Swift.fatalError(\"[SwiftBindings] {BaseClassName}: closure property '{property.Name}' cannot be dispatched through vtable\") }}");
         }
         if (hasSetter)
         {
-            writer.WriteLine($"set {{ Swift.fatalError(\"[SwiftBindings] EveryProtocol: closure property '{property.Name}' cannot be dispatched through vtable\") }}");
+            writer.WriteLine($"set {{ Swift.fatalError(\"[SwiftBindings] {BaseClassName}: closure property '{property.Name}' cannot be dispatched through vtable\") }}");
         }
         writer.Indent--;
         writer.WriteLine("}");
@@ -3182,7 +3193,7 @@ public partial class EveryProtocolEmitter
         var swiftTypeName = ContainsSelfTypeParam(property.SwiftTypeSpec)
             ? RenderResultTypeWithSelfSubstitutionForDeclaration(property.SwiftTypeSpec)
             : GetSwiftTypeNameForDeclaration(property.SwiftTypeSpec);
-        var message = $"[SwiftBindings] EveryProtocol: static property '{property.Name}' cannot be dispatched through vtable";
+        var message = $"[SwiftBindings] {BaseClassName}: static property '{property.Name}' cannot be dispatched through vtable";
 
         writer.WriteLine($"public static var {NameProvider.ParserNameToSwift(property)}: {swiftTypeName} {{");
         writer.Indent++;
@@ -3208,11 +3219,11 @@ public partial class EveryProtocolEmitter
         writer.Indent++;
         if (hasGetter)
         {
-            writer.WriteLine($"get {{ Swift.fatalError(\"[SwiftBindings] EveryProtocol: Self-typed property '{property.Name}' cannot be dispatched through vtable\") }}");
+            writer.WriteLine($"get {{ Swift.fatalError(\"[SwiftBindings] {BaseClassName}: Self-typed property '{property.Name}' cannot be dispatched through vtable\") }}");
         }
         if (hasSetter)
         {
-            writer.WriteLine($"set {{ Swift.fatalError(\"[SwiftBindings] EveryProtocol: Self-typed property '{property.Name}' cannot be dispatched through vtable\") }}");
+            writer.WriteLine($"set {{ Swift.fatalError(\"[SwiftBindings] {BaseClassName}: Self-typed property '{property.Name}' cannot be dispatched through vtable\") }}");
         }
         writer.Indent--;
         writer.WriteLine("}");
@@ -3338,7 +3349,7 @@ public partial class EveryProtocolEmitter
             }
             writer.WriteLine("else {");
             writer.Indent++;
-            writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] EveryProtocol: no sibling vtable populated for getter of '{property.Name}'\")");
+            writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] {BaseClassName}: no sibling vtable populated for getter of '{property.Name}'\")");
             writer.Indent--;
             writer.WriteLine("}");
         }
@@ -3405,11 +3416,11 @@ public partial class EveryProtocolEmitter
     /// conformance must still provide a witness, so the body refuses with a branded message naming
     /// the requirement and its protocol instead of trapping on a bare nil unwrap.
     /// </summary>
-    internal static void EmitEmptySlotGuard(SwiftWriter writer, string slotExpr, string requirement, string protocolName)
+    internal void EmitEmptySlotGuard(SwiftWriter writer, string slotExpr, string requirement, string protocolName)
     {
         writer.WriteLine($"guard {slotExpr} != nil else {{");
         writer.Indent++;
-        writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] EveryProtocol: no C# callback is registered for {requirement} on {protocolName}; the binding does not project this requirement to C#\")");
+        writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] {BaseClassName}: no C# callback is registered for {requirement} on {protocolName}; the binding does not project this requirement to C#\")");
         writer.Indent--;
         writer.WriteLine("}");
     }
@@ -3460,7 +3471,7 @@ public partial class EveryProtocolEmitter
             }
             writer.WriteLine("else {");
             writer.Indent++;
-            writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] EveryProtocol: no sibling vtable populated for setter of '{property.Name}'\")");
+            writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] {BaseClassName}: no sibling vtable populated for setter of '{property.Name}'\")");
             writer.Indent--;
             writer.WriteLine("}");
         }
@@ -3658,7 +3669,7 @@ public partial class EveryProtocolEmitter
             }
             writer.WriteLine("else {");
             writer.Indent++;
-            writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] EveryProtocol: no sibling vtable populated for getter of subscript\")");
+            writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] {BaseClassName}: no sibling vtable populated for getter of subscript\")");
             writer.Indent--;
             writer.WriteLine("}");
         }
@@ -3757,7 +3768,7 @@ public partial class EveryProtocolEmitter
             }
             writer.WriteLine("else {");
             writer.Indent++;
-            writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] EveryProtocol: no sibling vtable populated for setter of subscript\")");
+            writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] {BaseClassName}: no sibling vtable populated for setter of subscript\")");
             writer.Indent--;
             writer.WriteLine("}");
         }
@@ -4124,7 +4135,7 @@ public partial class EveryProtocolEmitter
 
         writer.WriteLine($"public func {NameProvider.ParserNameToSwift(method)}{genericClause}({string.Join(", ", parameters)}){asyncDecl}{throwsDecl}{returnDecl}{genericWhereClause} {{");
         writer.Indent++;
-        writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] EveryProtocol: closure method '{method.Name}' cannot be dispatched through vtable\")");
+        writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] {BaseClassName}: closure method '{method.Name}' cannot be dispatched through vtable\")");
         writer.Indent--;
         writer.WriteLine("}");
         writer.WriteLine();
@@ -4284,7 +4295,7 @@ public partial class EveryProtocolEmitter
             writer.WriteLine($"throw NSError(domain: \"SwiftBindings\", code: -1, userInfo: [NSLocalizedDescriptionKey: \"Protocol method with generic parameters is not supported\"])");
         }
         else
-            writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] EveryProtocol: method-level generic method '{method.Name}' cannot be dispatched through vtable\")");
+            writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] {BaseClassName}: method-level generic method '{method.Name}' cannot be dispatched through vtable\")");
 
         writer.Indent--;
         writer.WriteLine("}");
@@ -4330,7 +4341,7 @@ public partial class EveryProtocolEmitter
 
         writer.WriteLine($"public func {NameProvider.ParserNameToSwift(method)}({string.Join(", ", parameters)}){asyncDecl}{throwsDecl}{returnDecl} {{");
         writer.Indent++;
-        writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] EveryProtocol: Self-typed method '{method.Name}' cannot be dispatched through vtable\")");
+        writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] {BaseClassName}: Self-typed method '{method.Name}' cannot be dispatched through vtable\")");
         writer.Indent--;
         writer.WriteLine("}");
         writer.WriteLine();
@@ -4403,7 +4414,7 @@ public partial class EveryProtocolEmitter
 
         writer.WriteLine($"public func {NameProvider.ParserNameToSwift(method)}({string.Join(", ", parameters)}){asyncDecl}{throwsDecl}{returnDecl} {{");
         writer.Indent++;
-        writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] EveryProtocol: method '{method.Name}' with an inout parameter that cannot be written back cannot be dispatched through vtable\")");
+        writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] {BaseClassName}: method '{method.Name}' with an inout parameter that cannot be written back cannot be dispatched through vtable\")");
         writer.Indent--;
         writer.WriteLine("}");
         writer.WriteLine();
@@ -4535,7 +4546,7 @@ public partial class EveryProtocolEmitter
 
         writer.WriteLine($"public func {NameProvider.ParserNameToSwift(method)}({string.Join(", ", parameters)}){asyncDecl}{throwsDecl}{returnDecl} {{");
         writer.Indent++;
-        writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] EveryProtocol: {reason}\")");
+        writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] {BaseClassName}: {reason}\")");
         writer.Indent--;
         writer.WriteLine("}");
         writer.WriteLine();
@@ -4578,9 +4589,9 @@ public partial class EveryProtocolEmitter
         writer.WriteLine($"public var {NameProvider.ParserNameToSwift(property)}: {swiftTypeName} {{");
         writer.Indent++;
         if (hasGetter)
-            writer.WriteLine($"get {{ Swift.fatalError(\"[SwiftBindings] EveryProtocol: property '{property.Name}' with a nested @objc protocol existential cannot be dispatched through vtable\") }}");
+            writer.WriteLine($"get {{ Swift.fatalError(\"[SwiftBindings] {BaseClassName}: property '{property.Name}' with a nested @objc protocol existential cannot be dispatched through vtable\") }}");
         if (hasSetter)
-            writer.WriteLine($"set {{ Swift.fatalError(\"[SwiftBindings] EveryProtocol: property '{property.Name}' with a nested @objc protocol existential cannot be dispatched through vtable\") }}");
+            writer.WriteLine($"set {{ Swift.fatalError(\"[SwiftBindings] {BaseClassName}: property '{property.Name}' with a nested @objc protocol existential cannot be dispatched through vtable\") }}");
         writer.Indent--;
         writer.WriteLine("}");
         writer.WriteLine();
@@ -4620,7 +4631,7 @@ public partial class EveryProtocolEmitter
 
         writer.WriteLine($"public func {NameProvider.ParserNameToSwift(method)}({string.Join(", ", parameters)}){asyncDecl}{throwsDecl}{returnDecl} {{");
         writer.Indent++;
-        writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] EveryProtocol: method '{method.Name}' with a nested @objc protocol existential cannot be dispatched through vtable\")");
+        writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] {BaseClassName}: method '{method.Name}' with a nested @objc protocol existential cannot be dispatched through vtable\")");
         writer.Indent--;
         writer.WriteLine("}");
         writer.WriteLine();
@@ -4647,9 +4658,9 @@ public partial class EveryProtocolEmitter
         writer.WriteLine($"public subscript({string.Join(", ", parameters)}) -> {returnTypeName} {{");
         writer.Indent++;
         if (subscript.HasGetter)
-            writer.WriteLine($"get {{ Swift.fatalError(\"[SwiftBindings] EveryProtocol: subscript with a nested @objc protocol existential cannot be dispatched through vtable\") }}");
+            writer.WriteLine($"get {{ Swift.fatalError(\"[SwiftBindings] {BaseClassName}: subscript with a nested @objc protocol existential cannot be dispatched through vtable\") }}");
         if (subscript.HasSetter)
-            writer.WriteLine($"set {{ Swift.fatalError(\"[SwiftBindings] EveryProtocol: subscript with a nested @objc protocol existential cannot be dispatched through vtable\") }}");
+            writer.WriteLine($"set {{ Swift.fatalError(\"[SwiftBindings] {BaseClassName}: subscript with a nested @objc protocol existential cannot be dispatched through vtable\") }}");
         writer.Indent--;
         writer.WriteLine("}");
         writer.WriteLine();
@@ -4678,11 +4689,11 @@ public partial class EveryProtocolEmitter
         writer.Indent++;
         if (subscript.HasGetter)
         {
-            writer.WriteLine($"get {{ Swift.fatalError(\"[SwiftBindings] EveryProtocol: Self-typed subscript cannot be dispatched through vtable\") }}");
+            writer.WriteLine($"get {{ Swift.fatalError(\"[SwiftBindings] {BaseClassName}: Self-typed subscript cannot be dispatched through vtable\") }}");
         }
         if (subscript.HasSetter)
         {
-            writer.WriteLine($"set {{ Swift.fatalError(\"[SwiftBindings] EveryProtocol: Self-typed subscript cannot be dispatched through vtable\") }}");
+            writer.WriteLine($"set {{ Swift.fatalError(\"[SwiftBindings] {BaseClassName}: Self-typed subscript cannot be dispatched through vtable\") }}");
         }
         writer.Indent--;
         writer.WriteLine("}");
@@ -5029,7 +5040,7 @@ public partial class EveryProtocolEmitter
         }
         writer.WriteLine("else {");
         writer.Indent++;
-        writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] EveryProtocol: no sibling vtable populated for method {method.Name}\")");
+        writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] {BaseClassName}: no sibling vtable populated for method {method.Name}\")");
         writer.Indent--;
         writer.WriteLine("}");
 
@@ -5266,7 +5277,7 @@ public partial class EveryProtocolEmitter
             }
             writer.WriteLine("else {");
             writer.Indent++;
-            writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] EveryProtocol: no sibling vtable populated for method {method.Name}\")");
+            writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] {BaseClassName}: no sibling vtable populated for method {method.Name}\")");
             writer.Indent--;
             writer.WriteLine("}");
         }
@@ -5681,7 +5692,7 @@ public partial class EveryProtocolEmitter
             }
             writer.WriteLine("else {");
             writer.Indent++;
-            writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] EveryProtocol: no sibling vtable populated for closure method {method.Name}\")");
+            writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] {BaseClassName}: no sibling vtable populated for closure method {method.Name}\")");
             writer.Indent--;
             writer.WriteLine("}");
         }
@@ -5815,7 +5826,7 @@ public partial class EveryProtocolEmitter
                 }
                 writer.WriteLine("else {");
                 writer.Indent++;
-                writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] EveryProtocol: no sibling vtable populated for closure property '{property.Name}' getter\")");
+                writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] {BaseClassName}: no sibling vtable populated for closure property '{property.Name}' getter\")");
                 writer.Indent--;
                 writer.WriteLine("}");
             }
@@ -5827,7 +5838,7 @@ public partial class EveryProtocolEmitter
             if (isOptional)
                 writer.WriteLine("guard let _fnPtr = fnPtrSlot else { return nil }");
             else
-                writer.WriteLine("guard let _fnPtr = fnPtrSlot else { Swift.fatalError(\"[SwiftBindings] EveryProtocol: closure property '" + property.Name + "' getter returned nil function pointer\") }");
+                writer.WriteLine("guard let _fnPtr = fnPtrSlot else { Swift.fatalError(\"[SwiftBindings] " + BaseClassName + ": closure property '" + property.Name + "' getter returned nil function pointer\") }");
             writer.WriteLine($"let _ctxPtr: Swift.UnsafeMutableRawPointer? = ctxPtrSlot");
             writer.WriteLine($"let _box: Swift.AnyObject? = ctxPtrSlot.map {{ {ClosureContextHelperEmitter.WrapFunctionName}($0) }}");
             writer.WriteLine($"let _cdecl = Swift.unsafeBitCast(_fnPtr, to: ({conventionCType}).self)");
@@ -5949,7 +5960,7 @@ public partial class EveryProtocolEmitter
             }
             writer.WriteLine("else {");
             writer.Indent++;
-            writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] EveryProtocol: no sibling vtable populated for closure-returning method {method.Name}\")");
+            writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] {BaseClassName}: no sibling vtable populated for closure-returning method {method.Name}\")");
             writer.Indent--;
             writer.WriteLine("}");
         }
@@ -5958,7 +5969,7 @@ public partial class EveryProtocolEmitter
             let ctxPtrSlot = resultPtr.load(fromByteOffset: Swift.MemoryLayout<Swift.UnsafeRawPointer>.size, as: Swift.UnsafeMutableRawPointer?.self)
             resultPtr.deallocate()
             """);
-        writer.WriteLine("guard let _fnPtr = fnPtrSlot else { Swift.fatalError(\"[SwiftBindings] EveryProtocol: closure-returning method '" + method.Name + "' returned nil function pointer\") }");
+        writer.WriteLine("guard let _fnPtr = fnPtrSlot else { Swift.fatalError(\"[SwiftBindings] " + BaseClassName + ": closure-returning method '" + method.Name + "' returned nil function pointer\") }");
         writer.WriteLine($"let _ctxPtr: Swift.UnsafeMutableRawPointer? = ctxPtrSlot");
         writer.WriteLine($"let _box: Swift.AnyObject? = ctxPtrSlot.map {{ {ClosureContextHelperEmitter.WrapFunctionName}($0) }}");
         writer.WriteLine($"let _cdecl = Swift.unsafeBitCast(_fnPtr, to: ({conventionCType}).self)");
@@ -7197,16 +7208,18 @@ public partial class EveryProtocolEmitter
     private string GetVtableInstanceName(ProtocolDecl protocolDecl)
     {
         var name = protocolDecl.Name;
+        // Same-module convention: the name with its first letter lowered. Cross-module: keep the
+        // module prefix uppercase so it reads as "_Module_protocolName_vtable". When another
+        // protocol lowers to the same spelling (Swift's `Probe` beside `probe`) each keeps its own
+        // casing instead; a lowered spelling never starts with the uppercase letter that keeps
+        // `_Probe_vtable` apart from every other global.
         var prefix = GetCrossModulePrefix(protocolDecl);
-        if (prefix.Length == 0)
-        {
-            // Same-module convention: lowercase first letter, drop a leading underscore is unneeded.
-            return CarrierScopeName($"_{char.ToLowerInvariant(name[0])}{name.Substring(1)}_vtable");
-        }
-        // Cross-module: keep the module prefix uppercase so it reads as "_Module_protocolName_vtable".
+        var lowered = LowerFirst(name);
+        if (_protocolNamesByLoweredSpelling.TryGetValue(prefix + lowered, out var namesakes) && namesakes.Count > 1)
+            lowered = name;
         // Witness bodies read the global unqualified, so a requirement of the same name would
         // shadow it: name it apart from every requirement (CarrierScopeName).
-        return CarrierScopeName($"_{prefix}{char.ToLowerInvariant(name[0])}{name.Substring(1)}_vtable");
+        return CarrierScopeName($"_{prefix}{lowered}_vtable");
     }
 
     private string GetSetVtableFunctionName(ProtocolDecl protocolDecl)
@@ -7607,9 +7620,7 @@ public partial class EveryProtocolEmitter
             // this protocol transitively requires it too.
             if (allProtocols != null)
             {
-                var inheritedDecl = allProtocols.FirstOrDefault(p =>
-                    p.Name == simpleName || p.Name == name ||
-                    p.SwiftTypeName?.ToString() == name);
+                var inheritedDecl = ResolveProtocolReference(name, allProtocols);
                 if (inheritedDecl != null && IsClassBoundProtocolRecursive(inheritedDecl, allProtocols, visited))
                     return true;
             }
@@ -7704,9 +7715,7 @@ public partial class EveryProtocolEmitter
 
             if (allProtocols != null)
             {
-                var inheritedDecl = allProtocols.FirstOrDefault(p =>
-                    p.Name == simpleName || p.Name == inherited.Name ||
-                    p.SwiftTypeName?.ToString() == inherited.Name);
+                var inheritedDecl = ResolveProtocolReference(inherited.Name, allProtocols);
                 if (inheritedDecl != null)
                     CollectObjCRootKinds(inheritedDecl, allProtocols, visited, ref sawNSObjectProtocol, ref sawDisqualifying);
             }
@@ -7765,9 +7774,7 @@ public partial class EveryProtocolEmitter
 
             if (allProtocols != null)
             {
-                var inheritedDecl = allProtocols.FirstOrDefault(p =>
-                    p.Name == simpleName || p.Name == inherited.Name ||
-                    p.SwiftTypeName?.ToString() == inherited.Name);
+                var inheritedDecl = ResolveProtocolReference(inherited.Name, allProtocols);
                 if (inheritedDecl != null &&
                     HasClassSuperclassRequirementRecursive(inheritedDecl, typeDatabase, allProtocols, visited))
                 {
@@ -7814,9 +7821,7 @@ public partial class EveryProtocolEmitter
                 // synthesizing a spurious Class record for a protocol-typed name.
                 if (allProtocols != null)
                 {
-                    var constraintDecl = allProtocols.FirstOrDefault(p =>
-                        p.Name == constraintSimple || p.Name == constraint ||
-                        p.SwiftTypeName?.ToString() == constraint);
+                    var constraintDecl = ResolveProtocolReference(constraint, allProtocols);
                     if (constraintDecl != null)
                     {
                         if (HasClassSuperclassRequirementRecursive(constraintDecl, typeDatabase, allProtocols, visited))
@@ -7901,9 +7906,7 @@ public partial class EveryProtocolEmitter
 
             if (allProtocols != null)
             {
-                var inheritedDecl = allProtocols.FirstOrDefault(p =>
-                    p.Name == simpleName || p.Name == inherited.Name ||
-                    p.SwiftTypeName?.ToString() == inherited.Name);
+                var inheritedDecl = ResolveProtocolReference(inherited.Name, allProtocols);
                 if (inheritedDecl != null)
                 {
                     CollectClassSuperclassKinds(
@@ -7946,9 +7949,7 @@ public partial class EveryProtocolEmitter
                 // as a foreign class superclass and hide the transitive Entity root.
                 if (allProtocols != null)
                 {
-                    var constraintDecl = allProtocols.FirstOrDefault(p =>
-                        p.Name == constraintSimple || p.Name == constraint ||
-                        p.SwiftTypeName?.ToString() == constraint);
+                    var constraintDecl = ResolveProtocolReference(constraint, allProtocols);
                     if (constraintDecl != null)
                     {
                         CollectClassSuperclassKinds(
@@ -8093,9 +8094,7 @@ public partial class EveryProtocolEmitter
             return false;
         if (_allProtocols != null)
         {
-            var constraintDecl = _allProtocols.FirstOrDefault(p =>
-                p.Name == constraintSimple || p.Name == constraint ||
-                p.SwiftTypeName?.ToString() == constraint);
+            var constraintDecl = ResolveProtocolReference(constraint, _allProtocols);
             if (constraintDecl != null &&
                 IsEntityRootedProtocol(constraintDecl, _typeDatabase, _allProtocols))
                 return false;
@@ -8283,21 +8282,18 @@ public partial class EveryProtocolEmitter
         if (!visited.Add(qualifiedName))
             return false;
 
-        if (protocolDecl.Name == "CaseIterable")
+        if (protocolDecl.Name == "CaseIterable" && IsSwiftStdlibProtocol(protocolDecl))
             return true;
 
         foreach (var inherited in protocolDecl.InheritedProtocols)
         {
             var name = inherited.Name;
-            var simpleName = GetSimpleName(name);
-            if (simpleName == "CaseIterable")
+            if (name is "Swift.CaseIterable" or "CaseIterable")
                 return true;
 
             if (allProtocols != null)
             {
-                var inheritedDecl = allProtocols.FirstOrDefault(p =>
-                    p.Name == simpleName || p.Name == name ||
-                    p.SwiftTypeName?.ToString() == name);
+                var inheritedDecl = ResolveProtocolReference(name, allProtocols);
                 if (inheritedDecl != null && InheritsCaseIterableRecursive(inheritedDecl, allProtocols, visited))
                     return true;
             }
@@ -8419,6 +8415,21 @@ public partial class EveryProtocolEmitter
     /// interface is generic and cannot host the proxy's [DllImport]/[UnmanagedCallersOnly]
     /// members).
     /// </summary>
+    /// <summary>
+    /// The two reasons a module admits a forward-only proxy for (the admission arms of
+    /// <c>ModuleHandler</c>'s read-only chain): a class-superclass requirement that is not
+    /// Entity-rooted, or <see cref="HasForwardSafeReverseImpossibleReason"/>. Neither kind of
+    /// protocol ever gets a reverse carrier, so a C#-authored conformer of one cannot reach Swift.
+    /// A dependent module reads a dependency's protocol through it when the dependency's own
+    /// decision was not persisted.
+    /// </summary>
+    internal static bool IsForwardReadableWithoutReverseCarrier(
+        ProtocolDecl protocolDecl, ITypeDatabase typeDatabase, IReadOnlyList<ProtocolDecl> protocols)
+        => (HasClassSuperclassRequirement(protocolDecl, typeDatabase, protocols)
+                && !IsEntityRootedProtocol(protocolDecl, typeDatabase, protocols)
+                && !InheritsUnsatisfiedStdlibProtocol(protocolDecl, protocols))
+            || HasForwardSafeReverseImpossibleReason(protocolDecl, typeDatabase, protocols);
+
     internal static bool HasForwardSafeReverseImpossibleReason(
         ProtocolDecl protocolDecl,
         ITypeDatabase typeDatabase,
@@ -8434,10 +8445,20 @@ public partial class EveryProtocolEmitter
         // initializer requirement the carrier cannot witness. All of them leave `any P` a valid
         // read target through its own witness table: a forward read dispatches only instance
         // members, and the value Swift hands out already carries the witnesses for the rest.
-        if (!protocolDecl.HasUnsatisfiedHiddenRequirements
-            && !InheritsUnsatisfiedStdlibProtocol(protocolDecl, allProtocols)
-            && !HasTypeLevelRequirementCarrierCannotWitness(protocolDecl))
-            return false;
+        bool ownReason = protocolDecl.HasUnsatisfiedHiddenRequirements
+            || InheritsUnsatisfiedStdlibProtocol(protocolDecl, allProtocols)
+            || HasTypeLevelRequirementCarrierCannotWitness(protocolDecl);
+        // A refinement inherits its ancestor's type-level requirement, and with it the reason C#
+        // cannot implement it, while still reading through the Swift value's own witness table. Its
+        // forward read also dispatches the ancestors' instance members, so every ancestor it rests
+        // on has to be free of the forward-unsafe signals checked below, not just the refinement.
+        IReadOnlyList<ProtocolDecl> lineage = [protocolDecl];
+        if (!ownReason)
+        {
+            lineage = ProtocolLineage(protocolDecl, allProtocols);
+            if (!HasTypeLevelRequirementCarrierCannotWitness(lineage))
+                return false;
+        }
 
         // ...AND carry NO forward-UNSAFE skip reason. A protocol can be reverse-impossible for a
         // forward-safe reason AND simultaneously carry one of these signals (e.g.
@@ -8457,13 +8478,16 @@ public partial class EveryProtocolEmitter
         // generic is in scope). The C# forward-read proxy gates per-member, so its plain
         // dispatchable property/method would still emit a NativeMethods P/Invoke whose @_cdecl
         // target was never generated -> runtime EntryPointNotFoundException. Fail closed.
-        if (protocolDecl.HasMissingRequirements
-            || protocolDecl.HasConventionCClosureParameters
-            || protocolDecl.HasMissingTbdMethodDescriptors
-            || HasSuppressedRequiredMember(protocolDecl)
-            || IsMixedGenericProtocol(protocolDecl)
-            || protocolDecl.Subscripts.Any(s => !s.IsStatic && HasSubscriptLevelGenericDependentMember(s)))
-            return false;
+        foreach (var member in lineage)
+        {
+            if (member.HasMissingRequirements
+                || member.HasConventionCClosureParameters
+                || member.HasMissingTbdMethodDescriptors
+                || HasSuppressedRequiredMember(member)
+                || IsMixedGenericProtocol(member)
+                || member.Subscripts.Any(s => !s.IsStatic && HasSubscriptLevelGenericDependentMember(s)))
+                return false;
+        }
 
         return true;
     }
@@ -8477,12 +8501,50 @@ public partial class EveryProtocolEmitter
     /// A protocol whose requirements are all type-level has nothing to read and stays suppressed.
     /// </summary>
     internal static bool HasTypeLevelRequirementCarrierCannotWitness(ProtocolDecl protocolDecl)
+        => HasTypeLevelRequirementCarrierCannotWitness([protocolDecl]);
+
+    /// <summary>
+    /// The same question over a protocol and the ancestors it refines (<paramref name="lineage"/>,
+    /// from <see cref="ProtocolLineage"/>): a type-level requirement anywhere in it keeps C# from
+    /// implementing the protocol, and an instance member anywhere in it gives the read something to
+    /// dispatch. A refinement of a factory-only protocol that adds a property is readable; the
+    /// factory-only protocol itself is not.
+    /// </summary>
+    internal static bool HasTypeLevelRequirementCarrierCannotWitness(IReadOnlyList<ProtocolDecl> lineage)
     {
-        bool hasInstanceMembers = protocolDecl.Properties.Any(p => !p.IsStatic)
-            || protocolDecl.Methods.Any(m => !m.IsConstructor && m.MethodType != MethodType.Static)
-            || protocolDecl.Subscripts.Any(s => !s.IsStatic);
+        bool hasInstanceMembers = lineage.Any(p => p.Properties.Any(prop => !prop.IsStatic)
+            || p.Methods.Any(m => !m.IsConstructor && m.MethodType != MethodType.Static)
+            || p.Subscripts.Any(sub => !sub.IsStatic));
         return hasInstanceMembers
-            && protocolDecl.Methods.Any(m => m.IsConstructor || m.MethodType == MethodType.Static);
+            && lineage.Any(p => p.Methods.Any(m => m.IsConstructor || m.MethodType == MethodType.Static));
+    }
+
+    /// <summary>
+    /// <paramref name="protocolDecl"/> followed by every ancestor it refines that resolves to a
+    /// declaration (through <see cref="ResolveProtocolReference"/> over the caller's list, the
+    /// declaring module's protocols and its dependencies'), each once. An ancestor that does not
+    /// resolve (a stdlib or platform protocol) is not part of it.
+    /// </summary>
+    internal static IReadOnlyList<ProtocolDecl> ProtocolLineage(ProtocolDecl protocolDecl, IReadOnlyList<ProtocolDecl>? allProtocols)
+    {
+        var candidates = CodingAncestorCandidates(protocolDecl, allProtocols);
+        var lineage = new List<ProtocolDecl>();
+        var visited = new HashSet<ProtocolDecl>(ReferenceEqualityComparer.Instance);
+        var pending = new Stack<ProtocolDecl>();
+        pending.Push(protocolDecl);
+        while (pending.Count > 0)
+        {
+            var current = pending.Pop();
+            if (!visited.Add(current))
+                continue;
+            lineage.Add(current);
+            foreach (var inherited in current.InheritedProtocols)
+            {
+                if (ResolveProtocolReference(inherited.Name, candidates) is { } ancestor)
+                    pending.Push(ancestor);
+            }
+        }
+        return lineage;
     }
 
     /// <summary>
@@ -8618,10 +8680,7 @@ public partial class EveryProtocolEmitter
             // module's unrelated `Shared`.
             if (allProtocols != null)
             {
-                var inheritedDecl = allProtocols.FirstOrDefault(p =>
-                    p.Name == name
-                    || p.SwiftTypeName?.ToString() == name
-                    || p.SwiftTypeName?.ModuleQualifiedName == name);
+                var inheritedDecl = ResolveProtocolReference(name, allProtocols);
                 if (inheritedDecl != null && InheritsUnsatisfiedStdlibProtocolRecursive(inheritedDecl, allProtocols, visited))
                     return true;
             }
@@ -8645,6 +8704,44 @@ public partial class EveryProtocolEmitter
             return ManglingProbes.IsStdlibMangledName(protocolDecl.MangledName);
         // No module info available — assume stdlib for backward compat
         return true;
+    }
+
+    /// <summary>
+    /// The protocol an inheritance entry or a generic-signature constraint names, among
+    /// <paramref name="candidates"/>. A module-qualified reference resolves only to that module's
+    /// protocol, or to one of a module Apple re-exports under the umbrella's name
+    /// (<c>RealityKit.HasTransform</c> for RealityFoundation's): <c>Dep.Shape</c> is not this
+    /// module's unrelated <c>Shape</c>, and a protocol of another module named like one of this
+    /// module's must not borrow its ancestry. An unqualified reference resolves by name, as does a
+    /// candidate that records no module.
+    /// </summary>
+    internal static ProtocolDecl? ResolveProtocolReference(string reference, IEnumerable<ProtocolDecl>? candidates)
+    {
+        if (candidates == null || string.IsNullOrEmpty(reference))
+            return null;
+        int dot = reference.IndexOf('.');
+        if (dot < 0)
+            return candidates.FirstOrDefault(p => p.Name == reference);
+        var module = reference[..dot];
+        var name = reference[(dot + 1)..];
+        var simpleName = GetSimpleName(reference);
+        ProtocolDecl? reexported = null;
+        ProtocolDecl? unplaced = null;
+        foreach (var p in candidates)
+        {
+            if (p.SwiftTypeName is not { } swiftName)
+            {
+                if (unplaced == null && (p.Name == simpleName || p.Name == name))
+                    unplaced = p;
+                continue;
+            }
+            if (swiftName.ModuleQualifiedName == reference)
+                return p;
+            if (reexported == null && swiftName.ModuleQualifiedName == $"{swiftName.Module}.{name}"
+                && AppleFrameworkRegistry.GetCompileImportSourceModules(module).Contains(swiftName.Module, StringComparer.Ordinal))
+                reexported = p;
+        }
+        return reexported ?? unplaced;
     }
 
     /// <summary>

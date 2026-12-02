@@ -42,6 +42,7 @@ namespace BindingsGeneration
         private readonly ConcurrentDictionary<SwiftTypeName, TypeRecord> _typeRecords;
 
         private readonly HashSet<string> _suppressedProxyClassNames = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _forwardOnlyProtocolKeys = new(StringComparer.Ordinal);
 
         /// <summary>
         /// Optional logger used solely to surface registry collisions in
@@ -253,5 +254,16 @@ namespace BindingsGeneration
         /// Gets the set of proxy class names suppressed during this module's emission.
         /// </summary>
         public IReadOnlyCollection<string> SuppressedProxyClassNames => _suppressedProxyClassNames;
+
+        /// <summary>
+        /// Records a protocol (by module-qualified Swift name) whose proxy this module emitted
+        /// forward-only: it reads Swift-vended values, but a C#-authored conformer cannot reach Swift.
+        /// </summary>
+        public void RegisterForwardOnlyProtocol(string protocolKey) => _forwardOnlyProtocolKeys.Add(protocolKey);
+
+        /// <summary>
+        /// The module-qualified names of the protocols this module emitted forward-only proxies for.
+        /// </summary>
+        public IReadOnlyCollection<string> ForwardOnlyProtocolKeys => _forwardOnlyProtocolKeys;
     }
 }

@@ -2649,7 +2649,9 @@ public partial class EveryProtocolEmitterTests
         // ABI transitivity: HasCollision's genericSig constrains Self to HasTransform,
         // whose own genericSig constrains Self to Entity. The Entity root is reachable
         // only by following the protocol-typed genericSig constraint transitively
-        // through the supplied module protocol list.
+        // through the supplied module protocol list. RealityFoundation's interface spells its
+        // own protocols with the umbrella's name (RealityKit re-exports it), so the constraint
+        // `RealityKit.HasTransform` names RealityFoundation's HasTransform.
         var realityKit = new ModuleTypeDatabase("RealityKit", "/fake/RealityKit.framework/RealityKit");
         var entityName = SwiftTypeName.FromModuleQualifiedName("RealityKit.Entity");
         realityKit.RegisterType(entityName, new TypeRecord
@@ -2662,10 +2664,16 @@ public partial class EveryProtocolEmitterTests
         });
         _typeDatabase.AddModuleDatabase(realityKit);
 
-        var hasTransform = CreateProtocolWithMethod("HasTransform", "doSomething");
+        var hasTransform = CreateProtocolWithMethod("HasTransform", "doSomething") with
+        {
+            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("RealityFoundation.HasTransform"),
+        };
         hasTransform.GenericSignature = "<Self : RealityKit.Entity>";
 
-        var hasCollision = CreateProtocolWithMethod("HasCollision", "collide");
+        var hasCollision = CreateProtocolWithMethod("HasCollision", "collide") with
+        {
+            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("RealityFoundation.HasCollision"),
+        };
         hasCollision.GenericSignature = "<Self : RealityKit.HasTransform>";
 
         var all = new[] { hasCollision, hasTransform };
@@ -3405,6 +3413,135 @@ public partial class EveryProtocolEmitterTests
         var localChild = CreateProtocolWithMethod("LocalChild", "identify");
         localChild.InheritedProtocols.Add(new NamedTypeSpec("TestModule.Shared"));
         Assert.True(EveryProtocolEmitter.InheritsUnsatisfiedStdlibProtocol(localChild, new[] { localShared, localChild }));
+    }
+
+    /// <summary>
+    /// <c>protocol Child: Dep.Shape</c> beside this module's unrelated <c>Shape</c>, which carries the
+    /// trait each inheritance walk looks for: only a child naming this module's Shape inherits it.
+    /// </summary>
+    [Theory]
+    [InlineData("classBound")]
+    [InlineData("objcRoot")]
+    [InlineData("classSuperclass")]
+    [InlineData("entityRooted")]
+    [InlineData("caseIterable")]
+    [InlineData("error")]
+    [InlineData("nsCoding")]
+    public void InheritanceWalks_ReadAnotherModulesNamesake_NotTheLocalProtocol(string trait)
+    {
+        var localShape = CreateProtocolWithMethod("Shape", "outline");
+        switch (trait)
+        {
+            case "classBound":
+            case "objcRoot":
+                localShape.InheritedProtocols.Add(new NamedTypeSpec("ObjectiveC.NSObjectProtocol"));
+                break;
+            case "classSuperclass":
+                RegisterClassRecord("Widgets.Widget");
+                localShape.InheritedProtocols.Add(new NamedTypeSpec("Widgets.Widget"));
+                break;
+            case "entityRooted":
+                RegisterClassRecord("RealityKit.Entity");
+                localShape.GenericSignature = "<Self : RealityKit.Entity>";
+                break;
+            case "caseIterable":
+                localShape.InheritedProtocols.Add(new NamedTypeSpec("Swift.CaseIterable"));
+                break;
+            case "error":
+                localShape.InheritedProtocols.Add(new NamedTypeSpec("Swift.Error"));
+                break;
+            case "nsCoding":
+                localShape.GenericSignature = "<Self : Foundation.NSCoding>";
+                break;
+        }
+
+        bool Inherits(string parent)
+        {
+            var child = CreateProtocolWithMethod("Child", "identify");
+            if (trait == "nsCoding")
+                child.InheritedProtocols.Add(new NamedTypeSpec("ObjectiveC.NSObjectProtocol"));
+            child.InheritedProtocols.Add(new NamedTypeSpec(parent));
+            var all = new[] { localShape, child };
+            return trait switch
+            {
+                "classBound" => EveryProtocolEmitter.IsClassBoundProtocol(child, all),
+                "objcRoot" => EveryProtocolEmitter.IsNSObjectProtocolOnly(child, all),
+                "classSuperclass" => EveryProtocolEmitter.HasClassSuperclassRequirement(child, _typeDatabase, all),
+                "entityRooted" => EveryProtocolEmitter.IsEntityRootedProtocol(child, _typeDatabase, all),
+                "caseIterable" => EveryProtocolEmitter.InheritsCaseIterable(child, all),
+                "error" => EmitErrorStub(new[] { child }, all).Contains("Swift.Error", StringComparison.Ordinal),
+                _ => EmitObjCCodingStub(new[] { child }, all).Contains("NSCoding", StringComparison.Ordinal),
+            };
+        }
+
+        Assert.False(Inherits("Dep.Shape"), $"Dep.Shape borrowed the local Shape's {trait}");
+        Assert.True(Inherits("TestModule.Shape"), $"the local Shape's {trait} was not followed");
+    }
+
+    [Fact]
+    public void ErrorStub_NamesakeListedFirst_DoesNotHideTheNamedProtocolsError()
+    {
+        // The dependency's Shape refines Error; this module's Shape, listed first, does not.
+        var localShape = CreateProtocolWithMethod("Shape", "outline");
+        var dependencyShape = CreateProtocolWithInheritance("Shape", "Swift.Error") with
+        {
+            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("Dep.Shape"),
+        };
+        var child = CreateProtocolWithMethod("Child", "identify");
+        child.InheritedProtocols.Add(new NamedTypeSpec("Dep.Shape"));
+
+        var output = EmitErrorStub(new[] { child }, new[] { localShape, dependencyShape, child });
+
+        Assert.Contains("extension EveryProtocol: Swift.Error", output);
+    }
+
+    [Fact]
+    public void ResolveProtocolReference_UmbrellaSpelling_ReachesTheReexportedModulesProtocol()
+    {
+        var hasTransform = CreateProtocolWithMethod("HasTransform", "move") with
+        {
+            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("RealityFoundation.HasTransform"),
+        };
+        var localNamesake = CreateProtocolWithMethod("HasTransform", "move");
+
+        Assert.Same(hasTransform, EveryProtocolEmitter.ResolveProtocolReference("RealityKit.HasTransform", new[] { localNamesake, hasTransform }));
+        Assert.Same(localNamesake, EveryProtocolEmitter.ResolveProtocolReference("TestModule.HasTransform", new[] { hasTransform, localNamesake }));
+        Assert.Null(EveryProtocolEmitter.ResolveProtocolReference("Dep.HasTransform", new[] { localNamesake, hasTransform }));
+
+        // A protocol nested in a type keeps its enclosing path through the umbrella spelling, and a
+        // top-level namesake of the same leaf in the source module is not it.
+        var nested = CreateProtocolWithMethod("Component", "move") with
+        {
+            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("RealityFoundation.Entity.Component"),
+        };
+        var topLevel = CreateProtocolWithMethod("Component", "move") with
+        {
+            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("RealityFoundation.Component"),
+        };
+        Assert.Same(nested, EveryProtocolEmitter.ResolveProtocolReference("RealityKit.Entity.Component", new[] { topLevel, nested }));
+        Assert.Same(topLevel, EveryProtocolEmitter.ResolveProtocolReference("RealityKit.Component", new[] { nested, topLevel }));
+    }
+
+    private void RegisterClassRecord(string qualifiedName)
+    {
+        var name = SwiftTypeName.FromModuleQualifiedName(qualifiedName);
+        var module = new ModuleTypeDatabase(name.Module, $"/fake/{name.Module}.framework/{name.Module}");
+        module.RegisterType(name, new TypeRecord
+        {
+            CSharpTypeName = CSharpTypeName.FromNamespaceAndName(name.Module, name.Name),
+            SwiftTypeName = name,
+            MetadataAccessor = "",
+            Flags = TypeRecordFlags.RequiresMemoryManagement,
+            Kind = TypeRecordKind.Class,
+        });
+        _typeDatabase.AddModuleDatabase(module);
+    }
+
+    private string EmitObjCCodingStub(IReadOnlyList<ProtocolDecl> suitableProtocols, IReadOnlyList<ProtocolDecl> allProtocols)
+    {
+        var output = new System.IO.StringWriter();
+        _emitter.EmitObjCCodingStubIfNeeded(new SwiftWriter(output), suitableProtocols, allProtocols);
+        return output.ToString();
     }
 
     [Fact]
@@ -5657,6 +5794,66 @@ public partial class EveryProtocolEmitterTests
         protocol.Methods.Add(CreateStaticMethodDecl("fastDecode"));
 
         Assert.False(EveryProtocolEmitter.HasForwardSafeReverseImpossibleReason(protocol, _typeDatabase));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void HasForwardSafeReverseImpossibleReason_RefinementOfATypeLevelRequirement_ReturnsTrue(bool constructor)
+    {
+        // A child of a protocol with a factory or initializer requirement inherits it: C# cannot
+        // implement the child either, and a value Swift hands out reads through its own witness
+        // table. Before, only the declaring protocol was recognised and the child stayed suppressed.
+        var parent = CreateProtocolWithMethod("FactoryBase", "describe");
+        parent.Methods.Add(constructor
+            ? CreateMethodDecl("init", isConstructor: true)
+            : CreateStaticMethodDecl("makeDefault"));
+        var child = CreateProtocolWithMethod("FactoryChild", "combined");
+        child.InheritedProtocols.Add(new NamedTypeSpec("TestModule.FactoryBase"));
+        var grandchild = CreateSimpleProtocol("FactoryGrandchild");
+        grandchild.InheritedProtocols.Add(new NamedTypeSpec("TestModule.FactoryChild"));
+        var all = new[] { parent, child, grandchild };
+
+        Assert.True(EveryProtocolEmitter.HasForwardSafeReverseImpossibleReason(child, _typeDatabase, all));
+        Assert.True(EveryProtocolEmitter.HasForwardSafeReverseImpossibleReason(grandchild, _typeDatabase, all));
+    }
+
+    [Fact]
+    public void HasForwardSafeReverseImpossibleReason_RefinementAddsTheOnlyInstanceMember_ReturnsTrueForTheChildOnly()
+    {
+        // The parent has nothing to read and stays suppressed; the child adds what there is to read.
+        var parent = CreateSimpleProtocol("TypeOnlyBase");
+        parent.Methods.Add(CreateStaticMethodDecl("make"));
+        var child = CreateProtocolWithMethod("TypeOnlyChild", "reading");
+        child.InheritedProtocols.Add(new NamedTypeSpec("TestModule.TypeOnlyBase"));
+        var all = new[] { parent, child };
+
+        Assert.False(EveryProtocolEmitter.HasForwardSafeReverseImpossibleReason(parent, _typeDatabase, all));
+        Assert.True(EveryProtocolEmitter.HasForwardSafeReverseImpossibleReason(child, _typeDatabase, all));
+    }
+
+    [Fact]
+    public void HasForwardSafeReverseImpossibleReason_RefinementOfAForwardUnsafeAncestor_ReturnsFalse()
+    {
+        // The child's read dispatches the ancestor's members too, so the ancestor's missing ABI
+        // surface keeps the child suppressed.
+        var parent = CreateProtocolWithMethod("FactoryBase", "describe");
+        parent.Methods.Add(CreateStaticMethodDecl("makeDefault"));
+        parent.HasMissingTbdMethodDescriptors = true;
+        var child = CreateProtocolWithMethod("FactoryChild", "combined");
+        child.InheritedProtocols.Add(new NamedTypeSpec("TestModule.FactoryBase"));
+
+        Assert.False(EveryProtocolEmitter.HasForwardSafeReverseImpossibleReason(child, _typeDatabase, new[] { parent, child }));
+    }
+
+    [Fact]
+    public void HasForwardSafeReverseImpossibleReason_RefinementOfAnInstanceOnlyProtocol_ReturnsFalse()
+    {
+        var parent = CreateProtocolWithMethod("PlainBase", "describe");
+        var child = CreateProtocolWithMethod("PlainChild", "combined");
+        child.InheritedProtocols.Add(new NamedTypeSpec("TestModule.PlainBase"));
+
+        Assert.False(EveryProtocolEmitter.HasForwardSafeReverseImpossibleReason(child, _typeDatabase, new[] { parent, child }));
     }
 
     [Fact]

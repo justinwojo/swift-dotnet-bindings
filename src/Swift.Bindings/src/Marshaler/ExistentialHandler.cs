@@ -2018,9 +2018,8 @@ public class ExistentialHandler
     /// one <c>ModuleHandler</c> marked through <see cref="ModuleEmissionContext.MarkReadOnlyProxy"/>
     /// because its reverse conformance cannot be synthesized for a forward-safe reason. The read-only
     /// set covers the current module only and is keyed on the protocol's module-qualified name, so a
-    /// nested protocol never reads a top-level namesake's mark, and a reference that qualifies to
-    /// another module never matches it (a dependency's forward-only set is not persisted in its
-    /// module database).
+    /// nested protocol never reads a top-level namesake's mark. A reference that qualifies to another
+    /// module reads that module's state instead (<see cref="IsDependencyForwardOnlyProtocol"/>).
     /// </summary>
     public bool IsForwardOnlyProxyReference(ProtocolListTypeSpec protocolList, ModuleEmissionContext? ctx)
     {
@@ -2028,8 +2027,58 @@ public class ExistentialHandler
             return false;
         var bareName = GetProxyClassName(protocolList);
         if (!string.Equals(QualifyProxyClassName(bareName, protocolList), bareName, StringComparison.Ordinal))
-            return false;
+            return NonMarkerProtocols(protocolList).Any(p => IsDependencyForwardOnlyProtocol(ProtocolKey(p)));
         return NonMarkerProtocols(protocolList).Any(p => ctx.IsReadOnlyProxy(ProtocolKey(p)));
+    }
+
+    private Dictionary<string, bool>? _dependencyForwardOnly;
+
+    /// <summary>
+    /// Whether another module's protocol has a forward-only proxy: its module database records it,
+    /// or its parsed declaration (a <c>--framework-dependency</c>) shows one of the two reasons its
+    /// module admits a forward-only proxy for (<see cref="EveryProtocolEmitter.IsForwardReadableWithoutReverseCarrier"/>).
+    /// The declaration is read too because a dependency bound from its xcframework alone has no
+    /// database, and the two readings agree: the module never gives either kind of protocol a reverse
+    /// carrier, whether it then emits the proxy forward-only or suppresses it.
+    /// </summary>
+    private bool IsDependencyForwardOnlyProtocol(string protocolKey)
+    {
+        _dependencyForwardOnly ??= new(StringComparer.Ordinal);
+        if (_dependencyForwardOnly.TryGetValue(protocolKey, out var known))
+            return known;
+
+        bool forwardOnly = _typeDatabase.IsCrossModuleForwardOnlyProtocol(protocolKey);
+        if (!forwardOnly)
+        {
+            var pool = DependencyProtocolPool();
+            var match = pool.FirstOrDefault(p =>
+                string.Equals(p.SwiftTypeName?.ModuleQualifiedName ?? p.Name, protocolKey, StringComparison.Ordinal));
+            if (match != null)
+                forwardOnly = EveryProtocolEmitter.IsForwardReadableWithoutReverseCarrier(match, _typeDatabase, pool);
+        }
+        _dependencyForwardOnly[protocolKey] = forwardOnly;
+        return forwardOnly;
+    }
+
+    private List<ProtocolDecl>? _dependencyProtocolPool;
+
+    /// <summary>
+    /// Every protocol the parsed dependencies declare, nested ones included, across all of them: a
+    /// dependency's protocol can be nested in a type and can refine another dependency's, and its
+    /// own module saw both when it decided.
+    /// </summary>
+    private List<ProtocolDecl> DependencyProtocolPool()
+    {
+        if (_dependencyProtocolPool != null)
+            return _dependencyProtocolPool;
+        var pool = new List<ProtocolDecl>();
+        foreach (var module in _typeDatabase.GetDependencyModuleDecls())
+        {
+            pool.AddRange(module.Protocols);
+            foreach (var type in module.Types)
+                pool.AddRange(SuppressedProxyPrecomputer.EnumerateNestedProtocols(type));
+        }
+        return _dependencyProtocolPool = pool;
     }
 
     // The module-qualified name the emission context keys per-protocol state on

@@ -198,10 +198,10 @@ internal static class SwiftOverloadCallPinning
         if (unpinned.Count == 0)
             return SwiftCallPinPlan.Unchanged;
 
-        // A default read from the interface is keyed by its declaration's printed name, which a
-        // same-named sibling with the same labels shares; its text may be the sibling's, so it is
-        // never written out. A metatype the wrapper binds is spelled from its type instead.
-        bool defaultsTrusted = !SharesPrintedName(declaration);
+        // A default read from the interface is this declaration's own even beside a sibling that
+        // prints the same name: the parser keys a family's defaults by parameter types as well, and
+        // gives an overload it cannot place a default only when the whole family agrees on it
+        // (SwiftABIParser.TryGetOverloadFact). A metatype the wrapper binds is spelled from its type.
         var spellable = new List<(ArgumentDecl Arg, string Pin)>();
         foreach (var arg in args)
         {
@@ -212,7 +212,7 @@ internal static class SwiftOverloadCallPinning
                 spellable.Add((arg, CdeclParamMapper.BuildSwiftCallArgLabel(arg) + metatype + ".self"));
                 pinnedTypes[arg] = metatype + ".Type";
             }
-            else if (defaultsTrusted && SpellDefault(arg) is { } pin)
+            else if (SpellDefault(arg) is { } pin)
             {
                 spellable.Add((arg, pin));
             }
@@ -507,26 +507,6 @@ internal static class SwiftOverloadCallPinning
         var left = SwiftParameters(a).Select(x => CdeclParamMapper.BuildSwiftCallArgLabel(x) + x.SwiftTypeSpec).ToList();
         var right = SwiftParameters(b).Select(x => CdeclParamMapper.BuildSwiftCallArgLabel(x) + x.SwiftTypeSpec).ToList();
         return left.SequenceEqual(right, StringComparer.Ordinal);
-    }
-
-    /// <summary>
-    /// Whether another member of the declaration's scope prints the same name — labels included —
-    /// and so shares the key its interface defaults are recorded under.
-    /// </summary>
-    private static bool SharesPrintedName(MethodDecl declaration)
-    {
-        IEnumerable<MethodDecl>? members = declaration.ParentDecl switch
-        {
-            TypeDecl typeDecl => typeDecl.Methods,
-            _ => declaration.ModuleDecl?.Methods,
-        };
-        if (members == null)
-            return false;
-        var printed = Describe(declaration);
-        return members.Any(m =>
-            !IsSameDeclaration(m, declaration) &&
-            !m.IsAccessor &&
-            string.Equals(Describe(m), printed, StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -941,6 +921,8 @@ internal static class SwiftOverloadCallPinning
     {
         if (string.Equals(paramType, argType, StringComparison.Ordinal))
             return false;
+        if (MetatypeInstance(paramType) is { } paramInstance && MetatypeInstance(argType) is { } argInstance)
+            return ProvablyRejectsMetatype(paramInstance, argInstance, kinds);
         var (paramHead, paramArgs) = SplitType(paramType);
         var (argHead, argArgs) = SplitType(argType);
         if (paramHead == "Swift.Optional")
@@ -988,6 +970,29 @@ internal static class SwiftOverloadCallPinning
             default:
                 return false;
         }
+    }
+
+    /// <summary>
+    /// Whether a metatype parameter <c>P.Type</c> cannot take the metatype <c>A.self</c>. A metatype
+    /// converts only to its superclass's metatype or to an existential metatype, never by value
+    /// conversion, so a struct's or enum's metatype parameter takes only that type's own metatype,
+    /// and a class's takes no metatype of a struct or enum. A name the database does not know may
+    /// be an alias of the parameter's type or of a subclass, and a protocol's <c>.Type</c> spelling
+    /// may name its existential metatype, so neither is judged.
+    /// </summary>
+    private static bool ProvablyRejectsMetatype(string paramInstance, string argInstance, NominalKinds kinds)
+    {
+        if (string.Equals(paramInstance, argInstance, StringComparison.Ordinal)
+            || !IsPlainName(paramInstance) || !IsPlainName(argInstance))
+            return false;
+        var argKind = IsClosed(argInstance) ? TypeRecordKind.Struct : kinds.Of(argInstance);
+        var paramKind = IsClosed(paramInstance) ? TypeRecordKind.Struct : kinds.Of(paramInstance);
+        return paramKind switch
+        {
+            TypeRecordKind.Struct or TypeRecordKind.Enum => argKind is TypeRecordKind.Struct or TypeRecordKind.Enum or TypeRecordKind.Class,
+            TypeRecordKind.Class => argKind is TypeRecordKind.Struct or TypeRecordKind.Enum,
+            _ => false,
+        };
     }
 
     private static bool IsCGFloat(string name) => name.EndsWith(".CGFloat", StringComparison.Ordinal) || name == "CGFloat";

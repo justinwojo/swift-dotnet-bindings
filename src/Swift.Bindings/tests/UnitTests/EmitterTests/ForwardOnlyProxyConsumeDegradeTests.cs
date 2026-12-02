@@ -162,7 +162,65 @@ public class ForwardOnlyProxyConsumeDegradeTests : IDisposable
         Assert.Contains("BoxableProxy", row.Details);
     }
 
-    public enum ParameterShape { Scalar, Array, SettableSubscript }
+    [Theory]
+    [InlineData(true, ParameterShape.CountThenDefaultedOptional)]
+    [InlineData(false, ParameterShape.CountThenDefaultedOptional)]
+    [InlineData(true, ParameterShape.CountThenDefaultedOptionalArray)]
+    public void ForwardOnlyProxy_DefaultedExistentialTail_KeepsAnUnmarkedOverloadWithoutIt(bool forwardOnly, ParameterShape shape)
+    {
+        // apply(count: Int, base: (any P)? = nil). The primary consumes the existential, so on a
+        // forward-only proxy it carries SB0008. A caller that leaves `base` out hands C# nothing
+        // Swift cannot take, so it must reach an unmarked overload without `base` rather than the
+        // marked primary through its C# default. With a reverse carrier nothing degrades and the
+        // primary's C# default serves that caller.
+        var protocolDecl = BuildProtocol("Boxable", withInitRequirement: forwardOnly);
+        var (cs, ctx) = EmitModule(protocolDecl, "BoxHost", "apply", shape, wrapperLibrary: true);
+
+        Assert.Equal(forwardOnly, ctx.IsReadOnlyProxy("TestModule.Boxable"));
+        // The int-narrowing forwarders (`=> Apply((nint)count, ...)`) follow their target's marker.
+        var declarations = ApplyDeclarations(cs).Where(d => !d.Signature.Contains("=>")).ToList();
+        var listing = string.Join("\n", declarations.Select(d => (d.Marked ? "[SB0008] " : "") + d.Signature));
+        var primary = Assert.Single(declarations, d => d.Signature.Contains("IBoxable"));
+        Assert.Equal(forwardOnly, primary.Marked);
+        if (forwardOnly)
+        {
+            Assert.True(declarations.Count == 2, listing);
+            var trimmed = Assert.Single(declarations, d => !d.Signature.Contains("IBoxable"));
+            Assert.False(trimmed.Marked, "the overload without the existential must not carry SB0008: " + trimmed.Signature);
+        }
+        else
+        {
+            Assert.True(declarations.Count == 1, listing);
+            Assert.Contains("= null", primary.Signature);
+        }
+    }
+
+    // Every public Apply(...) declaration line, with whether an SB0008 [Obsolete] sits directly above it.
+    private static List<(string Signature, bool Marked)> ApplyDeclarations(string cs)
+    {
+        var lines = cs.Split('\n');
+        var found = new List<(string, bool)>();
+        for (int i = 0; i < lines.Length; i++)
+        {
+            if (!Regex.IsMatch(lines[i], @"\bpublic\b[^=;]*\bApply\s*\("))
+                continue;
+            bool marked = false;
+            for (int j = i - 1; j >= 0 && j >= i - 8; j--)
+            {
+                var prior = lines[j].Trim();
+                if (prior.Length == 0 || prior.StartsWith("///"))
+                    continue;
+                if (!prior.StartsWith("["))
+                    break;
+                if (prior.Contains("Obsolete") && prior.Contains("\"SB0008\""))
+                    marked = true;
+            }
+            found.Add((lines[i].Trim(), marked));
+        }
+        return found;
+    }
+
+    public enum ParameterShape { Scalar, Array, SettableSubscript, CountThenDefaultedOptional, CountThenDefaultedOptionalArray }
 
     private List<SkippedItem> _rows = new();
 
@@ -291,9 +349,13 @@ public class ForwardOnlyProxyConsumeDegradeTests : IDisposable
             consumer.Subscripts.Add(BuildSettableSubscript(consumer, owner, existential, protocolName));
             return consumer;
         }
-        TypeSpec paramType = shape == ParameterShape.Scalar
-            ? existential
-            : new NamedTypeSpec("Swift.Array", existential);
+        TypeSpec paramType = shape switch
+        {
+            ParameterShape.Scalar => existential,
+            ParameterShape.Array => new NamedTypeSpec("Swift.Array", existential),
+            ParameterShape.CountThenDefaultedOptional => new NamedTypeSpec("Swift.Optional", existential),
+            _ => new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("Swift.Array", existential)),
+        };
         consumer.Methods.Add(new MethodDecl
         {
             Name = memberName,
@@ -311,7 +373,9 @@ public class ForwardOnlyProxyConsumeDegradeTests : IDisposable
                     IsInOut = false,
                     IsGeneric = false,
                     ParentDecl = null,
-                    ModuleDecl = null
+                    ModuleDecl = null,
+                    HasDefaultArg = shape >= ParameterShape.CountThenDefaultedOptional,
+                    SwiftDefaultExpression = shape >= ParameterShape.CountThenDefaultedOptional ? "nil" : null,
                 }
             },
             GenericParameters = new List<GenericArgumentDecl>(),
@@ -321,6 +385,19 @@ public class ForwardOnlyProxyConsumeDegradeTests : IDisposable
             IsAsync = false,
             IsSynthesizedAccessor = false
         });
+        if (shape >= ParameterShape.CountThenDefaultedOptional)
+        {
+            consumer.Methods[^1].CSSignature.Insert(1, new ArgumentDecl
+            {
+                Name = "count",
+                SwiftTypeSpec = new NamedTypeSpec("Swift.Int"),
+                PrivateName = "count",
+                IsInOut = false,
+                IsGeneric = false,
+                ParentDecl = null,
+                ModuleDecl = null
+            });
+        }
         return consumer;
     }
 

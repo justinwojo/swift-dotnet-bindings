@@ -188,17 +188,32 @@ public class SwiftOverloadCallPinningTests
     }
 
     [Fact]
-    public void SiblingWithTheSamePrintedName_DefaultIsNotTrusted()
+    public void SiblingWithTheSamePrintedName_OwnDefaultIsSpelled()
     {
-        // Interface defaults are recorded under the printed name, so beside another describe(a:b:)
-        // the recorded `b` default may be that sibling's. With a shorter describe(a:) winning the
-        // reduced call, nothing is written out and the plan is refused.
-        // (Were the default trusted, `b: true` would rule out both siblings: the shorter one has no
-        // `b`, and the other one's `b` is a String.)
+        // Two independent describe(a:b:) overloads with their own defaults. The parser keys each
+        // overload's defaults by its parameter types, so the recorded `b` default is the target's own
+        // and may be written out: `b: true` rules out both siblings (the shorter one has no `b`, and
+        // the other one's `b` is a String), where the call left short would reach describe(a:).
         var target = Method("describe", disfavored: false, Arg("a", "Swift.Int"), Arg("b", "Swift.Bool", "true"));
         var samePrinted = Method("describe", disfavored: false, Arg("a", "Swift.Int"), Arg("b", "Swift.String", "\"\""));
         var shorter = Method("describe", disfavored: false, Arg("a", "Swift.Int"));
         Host(target, samePrinted, shorter);
+
+        var plan = SwiftOverloadCallPinning.Plan(target, arg => arg.HasDefaultArg, typeDatabase: null);
+
+        Assert.False(plan.IsRefused, $"refused for {plan.WinningSibling}");
+        Assert.Equal("b: true", plan.PinFor(target.CSSignature[2]));
+    }
+
+    [Fact]
+    public void SiblingWithTheSamePrintedName_DefaultThatCannotSettleIt_StillRefuses()
+    {
+        // The sibling differs only in its result and its own default, so it takes `b: true` exactly
+        // as the target does: no spelled default keeps the call off it.
+        var target = Method("describe", disfavored: false, Arg("a", "Swift.Int"), Arg("b", "Swift.Bool", "true"));
+        var rival = Method("describe", disfavored: false, Arg("a", "Swift.Int"), Arg("b", "Swift.Bool", "false"));
+        rival.CSSignature[0] = Arg("", "Swift.String");
+        Host(target, rival);
 
         var plan = SwiftOverloadCallPinning.Plan(target, arg => arg.HasDefaultArg, typeDatabase: null);
 
@@ -1081,6 +1096,60 @@ public class SwiftOverloadCallPinningTests
             general, arg => arg.HasDefaultArg, RowDatabase(), boundGenericType: Bind(concrete));
 
         Assert.True(plan.IsRefused, because);
+    }
+
+    [Theory]
+    [InlineData("TestLib.Flag", false, "a struct's metatype is no other type's")]
+    [InlineData("Swift.Int", false, "a closed standard-library type's metatype is no other type's")]
+    [InlineData("TestLib.Box", false, "a struct's metatype never converts to a class metatype")]
+    [InlineData("TestLib.Timestamp", true, "the rival takes exactly the spelled metatype")]
+    [InlineData("TestLib.Unknown", true, "a type the database does not know may be an alias of the bound type")]
+    public void RowDecoder_ConcreteMetatypeRival_IsRuledOutByTheSpelledMetatype(string rivalInstance, bool refused, string because)
+    {
+        // The general decoder beside a concrete `decode(_: R.Type, atIndex:)`. The specialization
+        // spells `Timestamp.self`, a value of type `Timestamp.Type`, which no metatype parameter of
+        // another value type takes: metatypes convert only to a superclass's or an existential's.
+        var (general, rival) = GeneralDecoderBesideConcreteRival(rivalInstance);
+
+        var plan = SwiftOverloadCallPinning.Plan(
+            general, arg => arg.HasDefaultArg, RowDatabase(), boundGenericType: Bind("TestLib.Timestamp"));
+
+        Assert.True(refused == plan.IsRefused, because);
+        if (refused)
+            Assert.Equal(SwiftOverloadCallPinning.Describe(rival), plan.WinningSibling);
+        else
+            Assert.Equal("TestLib.Timestamp.self", plan.PinFor(general.CSSignature[1]));
+    }
+
+    [Theory]
+    [InlineData("TestLib.Timestamp", false, "a struct's metatype is no class metatype")]
+    [InlineData("TestLib.Box", true, "the class itself")]
+    [InlineData("TestLib.Unknown", true, "an unknown type may be a subclass")]
+    public void ConcreteClassMetatypeRival_TakesOnlyMetatypesOfClasses(string boundInstance, bool refused, string because)
+    {
+        var (general, _) = GeneralDecoderBesideConcreteRival("TestLib.Box");
+
+        var plan = SwiftOverloadCallPinning.Plan(
+            general, arg => arg.HasDefaultArg, RowDatabase(), boundGenericType: Bind(boundInstance));
+
+        Assert.True(refused == plan.IsRefused, because);
+    }
+
+    /// <summary>
+    /// The general row decoder beside a concrete twin <c>decode(_ type: R.Type = R.self, atIndex: Int)</c>,
+    /// which the call leaving the metatype out reaches as well.
+    /// </summary>
+    private static (MethodDecl General, MethodDecl Rival) GeneralDecoderBesideConcreteRival(string rivalInstance)
+    {
+        var (general, _) = RowDecoders();
+        var rival = Method("decode", disfavored: false, Arg("", rivalInstance + ".Type", rivalInstance + ".self"), Arg("atIndex", "Swift.Int")) with
+        {
+            ModuleDecl = general.ModuleDecl,
+            Throws = true,
+        };
+        rival.CSSignature[0] = Arg("", rivalInstance);
+        Host(general, rival);
+        return (general, rival);
     }
 
     [Fact]

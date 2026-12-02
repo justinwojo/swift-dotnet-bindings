@@ -532,13 +532,21 @@ public class PInvokeHelperContext
     /// generated C# compiles. The simple-name-only spelling is preserved for the
     /// common case (no collision) so existing baselines and snapshots are stable.
     /// </summary>
-    private string GetProtocolNameDiscriminator(HelperPwtEntry entry)
+    private string GetProtocolNameDiscriminator(HelperPwtEntry entry) => ProtocolNameDiscriminator(PwtEntries, entry);
+
+    /// <summary>
+    /// The discriminator of <see cref="GetProtocolNameDiscriminator"/> over <paramref name="entries"/>.
+    /// Names collide when they share a spelling once the first letter is lowered, the spelling the
+    /// descriptor and cache fields use: Swift tells <c>Probe</c> and <c>probe</c> apart, and both would
+    /// otherwise declare <c>_probeDescriptor</c>.
+    /// </summary>
+    internal static string ProtocolNameDiscriminator(IEnumerable<HelperPwtEntry> entries, HelperPwtEntry entry)
     {
-        // Quick scan: only one entry with this simple name → no discriminator needed.
+        var camel = LowerFirst(entry.ProtocolName);
         int sameNameCount = 0;
-        foreach (var other in PwtEntries)
+        foreach (var other in entries)
         {
-            if (other.ProtocolName == entry.ProtocolName)
+            if (string.Equals(LowerFirst(other.ProtocolName), camel, StringComparison.Ordinal))
                 sameNameCount++;
             if (sameNameCount > 1) break;
         }
@@ -547,6 +555,10 @@ public class PInvokeHelperContext
 
         return "_" + EmitterUtility.DeterministicHash8(entry.ProtocolModuleQualifiedName);
     }
+
+    /// <summary>A protocol name with its first letter lowered, as the helper's field names spell it.</summary>
+    internal static string LowerFirst(string name) =>
+        string.IsNullOrEmpty(name) ? name : char.ToLowerInvariant(name[0]) + name.Substring(1);
 
     /// <summary>
     /// Returns the parameter declarations for the **type metadata accessor** P/Invoke
@@ -773,7 +785,7 @@ public class PInvokeHelperContext
         // (one protocol with that simple name) and an _<8-char-hash> suffix
         // when more than one entry shares the simple name.
         var discriminator = GetProtocolNameDiscriminator(entry);
-        var camelProtocol = char.ToLowerInvariant(entry.ProtocolName[0]) + entry.ProtocolName.Substring(1);
+        var camelProtocol = LowerFirst(entry.ProtocolName);
         var descriptorFieldName = $"_{camelProtocol}{discriminator}Descriptor";
         var cacheFieldName = $"_{camelProtocol}{discriminator}WitnessTableCache";
         var helperMethodName = $"Get{entry.ProtocolName}{discriminator}PWT";

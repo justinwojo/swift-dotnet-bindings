@@ -571,6 +571,41 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
+        public async Task Emit_ForwardOnlyProtocols_RoundTripToTheDependentModule()
+        {
+            // A dependency's forward-only proxies have no reverse carrier, so a dependent module has
+            // to mark a member taking one SB0008. Its database carries them by Swift protocol name.
+            var dir = CreateTempDir();
+            try
+            {
+                var module = new ModuleTypeDatabase("DepModule", "/fake/DepModule.dylib");
+                var swiftName = SwiftTypeName.FromModuleQualifiedName("DepModule.Factory");
+                module.RegisterType(swiftName, new TypeRecord
+                {
+                    CSharpTypeName = CSharpTypeName.FromNamespaceAndName("DepModule", "IFactory"),
+                    SwiftTypeName = swiftName,
+                    MetadataAccessor = "$s9DepModule7FactoryMp",
+                    Flags = TypeRecordFlags.None,
+                    Kind = TypeRecordKind.Protocol,
+                });
+
+                var path = ModuleDatabaseEmitter.Emit(
+                    module, dir, NullLogger.Instance,
+                    forwardOnlyProtocolKeys: new[] { "DepModule.Factory", "DepModule.Outer.Tracker" });
+                Assert.NotNull(path);
+                Assert.Contains("<forwardOnlyProtocols>", File.ReadAllText(path!));
+
+                var typeDatabase = new TypeDatabase();
+                await typeDatabase.LoadModuleDatabaseFromFile(path);
+
+                Assert.True(typeDatabase.IsCrossModuleForwardOnlyProtocol("DepModule.Factory"));
+                Assert.True(typeDatabase.IsCrossModuleForwardOnlyProtocol("DepModule.Outer.Tracker"));
+                Assert.False(typeDatabase.IsCrossModuleForwardOnlyProtocol("DepModule.Tracker"));
+            }
+            finally { Directory.Delete(dir, true); }
+        }
+
+        [Fact]
         public async Task Emit_NoSuppressedProxies_OmitsElement()
         {
             // When a module's emission suppresses zero proxies, the XML must NOT contain

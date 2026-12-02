@@ -228,6 +228,13 @@ public interface ITypeDatabase
         => Array.Empty<(string, string)>();
 
     /// <summary>
+    /// Whether a loaded module database records <paramref name="protocolKey"/> (a module-qualified
+    /// Swift protocol name) as a forward-only proxy of its module: a C#-authored conformer of it
+    /// cannot reach Swift. Defaults to false for test mocks.
+    /// </summary>
+    public bool IsCrossModuleForwardOnlyProtocol(string protocolKey) => false;
+
+    /// <summary>
     /// Records a framework-dependency module's parsed <see cref="ModuleDecl"/> so consumer-side
     /// emitters can walk its declarations (e.g. constructor shapes) that the TypeRecord projection
     /// discards. Only <see cref="ModuleTypeDatabase"/> records are retained for type resolution;

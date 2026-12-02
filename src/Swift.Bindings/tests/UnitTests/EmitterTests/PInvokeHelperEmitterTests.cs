@@ -1072,6 +1072,51 @@ public class PInvokeHelperEmitterTests
         Assert.Single(ctx.RawCodeBlocks);
     }
 
+    /// <summary>
+    /// Two unresolvable protocols whose names differ only by case (`CaseNamed`, `caseNamed`) lowered
+    /// their first letter into ONE descriptor field and cache name, so the helper declared the same
+    /// member twice. A case-only twin takes the qualified-name discriminator a same-name one takes.
+    /// </summary>
+    [Fact]
+    public void Emit_ProtocolsDifferingOnlyByCase_GetDistinctDescriptorMembers()
+    {
+        HelperPwtEntry Entry(int index, string param, string name) => new(
+            GenericParamIndex: index,
+            GenericParamCsName: param,
+            ProtocolName: name,
+            ProtocolModuleQualifiedName: "TestModule." + name,
+            IsResolvable: false,
+            ResolvableInterfaceName: null,
+            DescriptorSymbol: $"$s10TestModule{name.Length}{name}Mp",
+            LibraryPath: "/tmp/TestModule.dylib");
+        var entries = new List<HelperPwtEntry> { Entry(0, "T", "CaseNamed"), Entry(1, "U", "caseNamed") };
+
+        Assert.NotEqual(
+            PInvokeHelperContext.ProtocolNameDiscriminator(entries, entries[0]),
+            PInvokeHelperContext.ProtocolNameDiscriminator(entries, entries[1]));
+
+        var ctx = new PInvokeHelperContext(
+            typeName: "CaseWrapper",
+            genericTypeParameters: new[] { "T", "U" },
+            pwtEntries: entries,
+            exceedsRegisterThreshold: false);
+        ctx.GetTypeMetadataAccessorArgumentList();
+
+        Assert.Equal(2, ctx.RawCodeBlocks.Count);
+        var fields = ctx.RawCodeBlocks
+            .SelectMany(block => System.Text.RegularExpressions.Regex.Matches(block, @"\b(_\w+Descriptor)\b").Select(m => m.Groups[1].Value))
+            .Distinct()
+            .ToList();
+        Assert.Equal(2, fields.Count);
+    }
+
+    [Fact]
+    public void ProtocolNameDiscriminator_NoTwin_IsEmpty()
+    {
+        var entry = new HelperPwtEntry(0, "T", "Gauge", "TestModule.Gauge", false, null, "$s10TestModule5GaugeMp", "/tmp/TestModule.dylib");
+        Assert.Equal(string.Empty, PInvokeHelperContext.ProtocolNameDiscriminator(new[] { entry }, entry));
+    }
+
     [Fact]
     public void Emit_GenericEnum_MarkerProtocolConstraint_DoesNotAddPwtArg()
     {

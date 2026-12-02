@@ -165,6 +165,44 @@ public class CarrierLaneTests
     }
 
     [Fact]
+    public void SecondCarrier_NamesItselfInItsTrapMessages()
+    {
+        var (_, swift, _) = EmitModule(Gauge(), Probe());
+
+        var second = swift[swift.IndexOf("extension EveryProtocol2: ", StringComparison.Ordinal)..];
+        second = second[..second.IndexOf("\n}\n", StringComparison.Ordinal)];
+        Assert.Contains("[SwiftBindings] EveryProtocol2: ", second);
+        Assert.DoesNotContain("[SwiftBindings] EveryProtocol: ", second);
+    }
+
+    /// <summary>
+    /// Swift tells `CaseNamed` and `caseNamed` apart, but the vtable globals are named from the
+    /// protocol with its first letter lowered, so both named one global and the wrapper failed to
+    /// compile. Protocols that would share it keep their own casing instead.
+    /// </summary>
+    [Fact]
+    public void ProtocolsDifferingOnlyByCase_GetTheirOwnVtableGlobals()
+    {
+        var upper = TestDecls.Protocol("CaseNamed", TestDecls.Method("upperValue", returnType: new NamedTypeSpec("Swift.Int")));
+        var lower = TestDecls.Protocol("caseNamed", TestDecls.Method("lowerValue", returnType: new NamedTypeSpec("Swift.Int")));
+
+        var (_, swift, _) = EmitModule(upper, lower);
+
+        Assert.Contains("private var _CaseNamed_vtable = CaseNamed_vtable()", swift);
+        Assert.Contains("private var _caseNamed_vtable = caseNamed_vtable()", swift);
+        Assert.Matches(@"extension EveryProtocol\d*: (\w+\.)?CaseNamed\b", swift);
+        Assert.Matches(@"extension EveryProtocol\d*: (\w+\.)?caseNamed\b", swift);
+    }
+
+    [Fact]
+    public void ProtocolWithoutACaseOnlyTwin_KeepsTheLoweredVtableGlobal()
+    {
+        var (_, swift, _) = EmitModule(Gauge());
+
+        Assert.Contains("private var _gauge_vtable = Gauge_vtable()", swift);
+    }
+
+    [Fact]
     public void ParentOfAnotherModule_KeepsTheConformanceOnItsOwnLane()
     {
         var localError = TestDecls.Protocol("Error", TestDecls.Method("reading", returnType: new NamedTypeSpec("Swift.Int")));

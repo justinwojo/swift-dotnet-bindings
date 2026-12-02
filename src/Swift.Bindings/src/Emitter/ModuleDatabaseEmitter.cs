@@ -46,6 +46,9 @@ namespace BindingsGeneration
         /// class remarks). Records matching one of these names are dropped from the serialized
         /// database. Null/empty means "nothing was withdrawn".
         /// </param>
+        /// <param name="forwardOnlyProtocolKeys">
+        /// Module-qualified names of the protocols this emission gave forward-only proxies.
+        /// </param>
         /// <returns>The path to the emitted XML file, or null if no records to emit.</returns>
         public static string? Emit(
             ModuleTypeDatabase moduleDatabase,
@@ -53,7 +56,8 @@ namespace BindingsGeneration
             ILogger logger,
             IReadOnlyCollection<string>? suppressedProxyClassNames = null,
             string? suppressedProxyNamespace = null,
-            IReadOnlyCollection<string>? withdrawnTypeNames = null)
+            IReadOnlyCollection<string>? withdrawnTypeNames = null,
+            IReadOnlyCollection<string>? forwardOnlyProtocolKeys = null)
         {
             var withdrawn = withdrawnTypeNames is { Count: > 0 }
                 ? new HashSet<string>(withdrawnTypeNames, StringComparer.Ordinal)
@@ -158,6 +162,18 @@ namespace BindingsGeneration
                         writer.WriteEndElement();
                     }
                     writer.WriteEndElement(); // suppressedProxies
+                }
+
+                if (forwardOnlyProtocolKeys is { Count: > 0 })
+                {
+                    writer.WriteStartElement("forwardOnlyProtocols");
+                    foreach (var protocolKey in forwardOnlyProtocolKeys.OrderBy(k => k, StringComparer.Ordinal))
+                    {
+                        writer.WriteStartElement("protocol");
+                        writer.WriteAttributeString("name", protocolKey);
+                        writer.WriteEndElement();
+                    }
+                    writer.WriteEndElement(); // forwardOnlyProtocols
                 }
 
                 writer.WriteEndElement(); // swifttypedatabase

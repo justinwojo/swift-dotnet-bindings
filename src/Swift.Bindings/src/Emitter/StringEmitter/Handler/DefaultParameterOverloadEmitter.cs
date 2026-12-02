@@ -210,8 +210,18 @@ public static class DefaultParameterOverloadEmitter
         // so for it the trailing trims are the only way to pass a mappable default. A recovery call
         // has no primary at all (its full signature was unbindable), so nothing reaches those forms
         // unless the trims are built.
+        //
+        // A primary marked SB0008 is the exception: a C#-authored conformer passed in its position
+        // never reaches Swift, so the primary warns at every call, including one that leaves the
+        // defaulted existential out and never touches it. The inline `= null` does not separate that
+        // call from the degraded member; only an overload without the parameter does, and that trim
+        // carries no marker of its own (C# prefers it for a call that supplies no such argument).
+        bool degradedPrimaryNeedsTrims = primaryEmitted &&
+            emissionContext?.WasConsumeDegradedMember(methodDecl) == true &&
+            TrailingDefaultsCarryExistential(methodDecl, env);
         bool trailingDefaultsAreMappable = primaryEmitted && !env.PrimaryOmitsDefaultedParameters &&
             !PrimaryIsFailableFactory(methodDecl) &&
+            !degradedPrimaryNeedsTrims &&
             AllTrailingDefaultsAreCSharpMappable(methodDecl, env.TypeDatabase);
         // A failable factory used to stop here too, so its trims of mappable defaults are new
         // members. They cost against C# arity so they never rename a sibling that already shipped.
@@ -909,6 +919,34 @@ public static class DefaultParameterOverloadEmitter
     /// <summary>
     /// Counts the number of consecutive trailing parameters with HasDefaultArg.
     /// </summary>
+    /// <summary>
+    /// Whether a parameter of the trailing default run carries an existential, itself or as an
+    /// element of an optional, collection or tuple: the positions a consume degrade (SB0008) can sit
+    /// in that a trim leaves out.
+    /// </summary>
+    private static bool TrailingDefaultsCarryExistential(MethodDecl methodDecl, MethodEnvironment env)
+    {
+        var args = methodDecl.CSSignature.Skip(1).ToList();
+        for (int i = args.Count - 1; i >= 0; i--)
+        {
+            if (IsDebugParameter(args[i]))
+                continue;
+            if (!args[i].HasDefaultArg)
+                break;
+            if (CarriesExistential(args[i].SwiftTypeSpec, env.ExistentialHandler))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool CarriesExistential(TypeSpec spec, ExistentialHandler existentialHandler) => spec switch
+    {
+        _ when existentialHandler.IsExistential(spec) => true,
+        NamedTypeSpec named => named.GenericParameters.Any(p => CarriesExistential(p, existentialHandler)),
+        TupleTypeSpec tuple => tuple.Elements.Any(e => CarriesExistential(e, existentialHandler)),
+        _ => false,
+    };
+
     internal static int CountTrailingDefaults(MethodDecl methodDecl)
     {
         var args = methodDecl.CSSignature.Skip(1).ToList(); // skip return type

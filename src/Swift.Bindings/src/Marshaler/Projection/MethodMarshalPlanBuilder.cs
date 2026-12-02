@@ -506,19 +506,7 @@ internal class MethodMarshalPlanBuilder
         // emission, and the list is built lazily on call).
         _ = helperContext.GetTypeMetadataAccessorArgumentList();
 
-        var camelProtocol = char.ToLowerInvariant(matching.ProtocolName[0]) + matching.ProtocolName.Substring(1);
-        // Replicate PInvokeHelperContext.GetProtocolNameDiscriminator: empty unless
-        // multiple entries share the simple name.
-        int sameNameCount = 0;
-        foreach (var other in helperContext.PwtEntries)
-        {
-            if (other.ProtocolName == matching.ProtocolName)
-                sameNameCount++;
-            if (sameNameCount > 1) break;
-        }
-        var discriminator = sameNameCount > 1
-            ? "_" + EmitterUtility.DeterministicHash8(matching.ProtocolModuleQualifiedName)
-            : string.Empty;
+        var discriminator = PInvokeHelperContext.ProtocolNameDiscriminator(helperContext.PwtEntries, matching);
         var helperMethodName = $"Get{matching.ProtocolName}{discriminator}PWT";
 
         pwtExpression =

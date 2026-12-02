@@ -1219,6 +1219,62 @@ public class ClassInheritanceEmissionTests
     }
 
     /// <summary>
+    /// The label-derived name keeps clear of an inherited PROPERTY too: beside an inherited
+    /// `scaleTimes` property, `ScaleTimes` would hide it and a read of the property on the subclass
+    /// would name the method group. It takes the property-collision suffix instead.
+    /// </summary>
+    [Fact]
+    public void SubclassOverloadUnderAnotherLabel_DoesNotHideAnInheritedProperty()
+    {
+        var root = CreateClassDecl("Root");
+        root.IsOpen = true;
+        root.Methods.Add(CreateMethodDeclWithParam("scale", "Swift.String", "by"));
+        var property = CreateSimplePropertyDecl("scaleTimes");
+        property.ParentDecl = root;
+        root.Properties.Add(property);
+        var child = CreateClassDecl("Child");
+        child.IsFinal = true;
+        child.ResolvedSuperclass = root;
+        child.Methods.Add(CreateMethodDeclWithParam("scale", "Swift.String", "times"));
+
+        SwiftOverridability.MarkSameModuleOverrides(new[] { root, child });
+        var output = EmitClassHierarchyMulti(new[] { root, child }, CreateTypeDatabaseWithString());
+
+        Assert.Contains("string ScaleTimes", GetClassBody(output, "Root"));
+        var childBody = GetClassBody(output, "Child");
+        Assert.Contains("public void ScaleTimesMethod(", childBody);
+        Assert.DoesNotContain("void ScaleTimes(", childBody);
+        Assert.DoesNotContain("new void Scale(", childBody);
+    }
+
+    /// <summary>
+    /// The same holds for a family renamed against its own sibling rather than an inherited method:
+    /// `scale(by:)` and `scale(times:)` declared together beside an inherited `scaleTimes` property.
+    /// </summary>
+    [Fact]
+    public void SiblingOverloadsRenamedByLabel_DoNotHideAnInheritedProperty()
+    {
+        var root = CreateClassDecl("Root");
+        root.IsOpen = true;
+        var property = CreateSimplePropertyDecl("scaleTimes");
+        property.ParentDecl = root;
+        root.Properties.Add(property);
+        var child = CreateClassDecl("Child");
+        child.IsFinal = true;
+        child.ResolvedSuperclass = root;
+        child.Methods.Add(CreateMethodDeclWithParam("scale", "Swift.String", "by"));
+        child.Methods.Add(CreateMethodDeclWithParam("scale", "Swift.String", "times"));
+
+        SwiftOverridability.MarkSameModuleOverrides(new[] { root, child });
+        var output = EmitClassHierarchyMulti(new[] { root, child }, CreateTypeDatabaseWithString());
+
+        Assert.Contains("string ScaleTimes", GetClassBody(output, "Root"));
+        var childBody = GetClassBody(output, "Child");
+        Assert.Contains("public void ScaleTimesMethod(", childBody);
+        Assert.DoesNotContain("void ScaleTimes(", childBody);
+    }
+
+    /// <summary>
     /// The renamed overload keeps clear of every inherited name, not only the one it would hide:
     /// beside an inherited `scaleTimes(_:)`, the label-derived `ScaleTimes` would hide that one instead.
     /// </summary>
