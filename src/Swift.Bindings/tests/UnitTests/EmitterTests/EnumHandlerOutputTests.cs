@@ -7152,9 +7152,10 @@ public class EnumHandlerOutputTests
 
         var wrapper = GetSwiftWrapper(swiftOutput, "_sbw_Mode_toggle");
         Assert.Contains("_ tag: Swift.Int32, _ __sbSelfOut: Swift.UnsafeMutablePointer<Swift.Int32>", wrapper);
-        Assert.Matches(@"(guard )?var value", wrapper);
-        Assert.Contains("defer { __sbSelfOut.pointee = __sbSelfOutTag(value) }", wrapper);
-        Assert.Contains("value.toggle()", wrapper);
+        // The write-back and the call read the case the wrapper bound, under the reserved local name.
+        Assert.Matches($@"(guard )?var {Regex.Escape(EnumHandler.SwiftCaseLocal)}\b", wrapper);
+        Assert.Contains($"defer {{ __sbSelfOut.pointee = __sbSelfOutTag({EnumHandler.SwiftCaseLocal}) }}", wrapper);
+        Assert.Contains($"{EnumHandler.SwiftCaseLocal}.toggle()", wrapper);
     }
 
     [Fact]
@@ -7187,7 +7188,7 @@ public class EnumHandlerOutputTests
         Assert.Contains("Flag(this Mode self)", csOutput);
         Assert.DoesNotContain("selfOut", csOutput);
         Assert.DoesNotContain("__sbSelfOut", swiftOutput);
-        Assert.Contains("let value", GetSwiftWrapper(swiftOutput, "_sbw_Mode_flag"));
+        Assert.Contains($"let {EnumHandler.SwiftCaseLocal}", GetSwiftWrapper(swiftOutput, "_sbw_Mode_flag"));
     }
 
     #region @_cdecl Enum Case Factory ABI Tests

@@ -162,8 +162,8 @@ namespace BindingsGeneration
             cdeclParams.Add($"_ tag: {swiftScalarType}");
 
             var memberExpression = method.AsyncPropertyName is { } propertyName
-                ? $"value.{NameProvider.EscapeSwiftKeyword(propertyName)}"
-                : SwiftOverloadCallPinning.SpellAwaitedCall(method, $"value.{NameProvider.ParserNameToSwift(method)}", memberCallArgs);
+                ? $"{SwiftCaseLocal}.{NameProvider.EscapeSwiftKeyword(propertyName)}"
+                : SwiftOverloadCallPinning.SpellAwaitedCall(method, $"{SwiftCaseLocal}.{NameProvider.ParserNameToSwift(method)}", memberCallArgs);
             var awaited = (method.Throws ? "try await " : "await ") + memberExpression;
             bool needsMainActor = WrapperValidation.NeedsMainActorAnnotation(enumDecl, method.IsMainActorIsolated, method.IsNonisolated);
             var resultSpelling = GenericParentAsyncBridgeEmitter.SpellResultType(method.CSSignature[0].SwiftTypeSpec, enumDecl, moduleName);

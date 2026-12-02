@@ -101,7 +101,9 @@ public class SimpleEnumAsyncStaticTests
             NormalizeQualifiers(cs));
         // The receiver crosses as the scalar and is turned back into the case before the await.
         Assert.Contains("_ tag: Swift.Int32", swift);
-        Assert.Contains("await value.describe(scale: _a0)", swift);
+        // The await reads the case the wrapper bound, under the reserved local name.
+        Assert.Contains($"let {EnumHandler.SwiftCaseLocal}", swift);
+        Assert.Contains($"await {EnumHandler.SwiftCaseLocal}.describe(scale: _a0)", swift);
         Assert.Contains("(int)self", cs);
         Assert.DoesNotContain("has no async bridge", cs);
         Assert.Contains(emissionContext.ApiManifestEntries.Keys,
@@ -122,7 +124,8 @@ public class SimpleEnumAsyncStaticTests
 
         Assert.Contains("public static Task<int> GetWeightAsync(this Status self, CancellationToken cancellationToken = default)",
             NormalizeQualifiers(cs));
-        Assert.Contains("await value.weight", swift);
+        Assert.Contains($"let {EnumHandler.SwiftCaseLocal}", swift);
+        Assert.Contains($"await {EnumHandler.SwiftCaseLocal}.weight", swift);
         AssertParses(cs);
     }
 

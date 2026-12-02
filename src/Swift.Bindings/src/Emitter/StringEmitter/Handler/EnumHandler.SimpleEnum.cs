@@ -1347,7 +1347,7 @@ namespace BindingsGeneration
                 EmitEnumToTagSwitch(swiftWriter, enumDecl, enumQualifiedName, "result", swiftScalarType);
                 swiftWriter.Indent--;
                 swiftWriter.WriteLine("}");
-                swiftWriter.WriteLine($"defer {{ {selfOut}.pointee = {tagOf}(value) }}");
+                swiftWriter.WriteLine($"defer {{ {selfOut}.pointee = {tagOf}({SwiftCaseLocal}) }}");
             }
 
             // Build method call with arguments, converting enum-typed scalar params back to enum
