@@ -380,8 +380,8 @@ public func makeTrackedRefSet(count: Int32) -> Set<TrackedRef> {
 }
 
 /// Factory returning `[Any]` whose elements are `TrackedRef`s. Each element read hands the
-/// existential over at +1; `ExistentialContainer0` cannot unbox a class, so the read throws, and
-/// the leak probe checks that the element is released all the same.
+/// existential over at +1 and reads back as the element's wrapper, which takes its own reference;
+/// the leak probe checks that the container the read received is released.
 public func makeTrackedRefAnyArray(count: Int32) -> [Any] {
     var result: [Any] = []
     for i in 0..<count {

@@ -84,6 +84,21 @@ public func makeHiddenTrackedOptionalAny(tag: Int32) -> Any? {
     HiddenTrackedBox(ref: TrackedRef(tag: tag))
 }
 
+/// `[Any]` whose elements C# cannot read: each element read hands the existential over at +1 and
+/// is refused, and the leak probe checks that the element is released all the same.
+public func makeHiddenTrackedAnyArray(count: Int32) -> [Any] {
+    (0..<count).map { HiddenTrackedBox(ref: TrackedRef(tag: $0)) }
+}
+
+/// The `[String: Any]` counterpart of `makeHiddenTrackedAnyArray(count:)`, keyed `"k0"`, `"k1"`, ….
+public func makeHiddenTrackedAnyMap(count: Int32) -> [String: Any] {
+    var result: [String: Any] = [:]
+    for i in 0..<count {
+        result["k\(i)"] = HiddenTrackedBox(ref: TrackedRef(tag: i))
+    }
+    return result
+}
+
 /// Fixed-width numbers in an `Any`, one function per Swift type.
 public func makeUInt8Any(_ value: UInt8) -> Any { value }
 public func makeInt8Any(_ value: Int8) -> Any { value }

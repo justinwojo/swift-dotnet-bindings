@@ -243,8 +243,8 @@ public class CollectionReadOwnershipLeakTests : TestBase
     /// An element read of <c>[Any]</c> and a value read of <c>[String: Any]</c> release the
     /// existential Swift handed over at +1. The generated conversion borrowed it
     /// (<c>ExistentialContainer0.Unbox</c>), so every read pinned the boxed value. A class payload
-    /// cannot be unboxed and the read throws, which must not keep the element alive either, nor
-    /// leave alive the entries an enumeration stepped over or never reached.
+    /// reads back as its wrapper, which takes its own reference; once the wrappers are disposed
+    /// nothing may be left alive.
     /// </summary>
     public void TestBareAnyCollectionReadsReleaseElements()
     {
@@ -262,7 +262,7 @@ public class CollectionReadOwnershipLeakTests : TestBase
             {
                 AssertEqual(count, list.Count, "[Any] keeps every element");
                 for (int e = 0; e < count; e++)
-                    AssertThrows<NotSupportedException>(() => _ = list[e], "a class element of [Any] does not unbox");
+                    AssertTrackedRefElement(list[e], e, "a class element of [Any]");
             }
             finally
             {
@@ -274,11 +274,78 @@ public class CollectionReadOwnershipLeakTests : TestBase
             {
                 AssertEqual(count, map.Count, "[String: Any] keeps every entry");
                 for (int k = 0; k < count; k++)
-                    AssertThrows<NotSupportedException>(() => _ = map[$"k{k}"], "a class value of [String: Any] does not unbox");
+                    AssertTrackedRefElement(map[$"k{k}"], k, "a class value of [String: Any]");
+                var values = map.Values.ToList();
+                try
+                {
+                    AssertEqual(count, values.Count, "enumerating class values of [String: Any] reads every one");
+                }
+                finally
+                {
+                    foreach (var value in values)
+                        (value as IDisposable)?.Dispose();
+                }
+                AssertEqual(count, map.Keys.Count(), "Keys still reads every entry");
+            }
+            finally
+            {
+                (map as IDisposable)?.Dispose();
+            }
+        }
+    }
+
+    private void AssertTrackedRefElement(object? value, int tag, string message)
+    {
+        var tracked = value as TrackedRef;
+        try
+        {
+            AssertNotNull(tracked, $"{message}: reads back as TrackedRef, got {value?.GetType().FullName ?? "null"}");
+            AssertEqual(tag, tracked!.Tag, $"{message}: the instance Swift stored");
+        }
+        finally
+        {
+            (value as IDisposable)?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// A payload C# cannot read (a Swift struct no binding projects) is refused, and the refused
+    /// read must not keep the element alive, nor leave alive the entries an enumeration stepped over
+    /// or never reached.
+    /// </summary>
+    public void TestRefusedBareAnyCollectionReadsReleaseElements()
+    {
+        AssertNoLeaksAfter(() => ReadRefusedBareAnyCollections(10, 3),
+            "a refused [Any] or [String: Any] element read must still destroy the +1 container");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ReadRefusedBareAnyCollections(int iterations, int count)
+    {
+        for (int i = 0; i < iterations; i++)
+        {
+            var list = TestLibFunctions.MakeHiddenTrackedAnyArray(count);
+            try
+            {
+                AssertEqual(count, list.Count, "[Any] keeps every element");
+                for (int e = 0; e < count; e++)
+                    AssertThrows<NotSupportedException>(() => _ = list[e], "an unreadable element of [Any] is refused");
+            }
+            finally
+            {
+                (list as IDisposable)?.Dispose();
+            }
+
+            var map = TestLibFunctions.MakeHiddenTrackedAnyMap(count);
+            try
+            {
+                AssertEqual(count, map.Count, "[String: Any] keeps every entry");
+                for (int k = 0; k < count; k++)
+                    AssertThrows<NotSupportedException>(() => _ = map[$"k{k}"], "an unreadable value of [String: Any] is refused");
                 AssertThrows<NotSupportedException>(() => _ = map.Values.ToList(),
-                    "enumerating class values of [String: Any] stops at the first one");
+                    "enumerating unreadable values of [String: Any] stops at the first one");
                 AssertThrows<NotSupportedException>(() => _ = map.Values.ElementAt(count - 1),
-                    "the class value ElementAt reaches does not unbox; the ones it steps over are released unread");
+                    "the value ElementAt reaches is refused; the ones it steps over are released unread");
                 AssertEqual(count, map.Keys.Count(), "Keys still reads every entry");
             }
             finally
