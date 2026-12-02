@@ -782,6 +782,48 @@ public class ConstructorHandlerOutputTests
     }
 
     [Fact]
+    public void Emit_ObjCRootedThrowingGenericInoutConstructor_HelperRaisesSwiftsErrorWhenTheWritebackAlsoThrows()
+    {
+        // The throwing form of the initializer above. The helper writes the argument back before it
+        // checks for Swift's error, and the write-back can throw. When Swift threw as well, Swift's
+        // error is still the call's outcome: the write-back's exit raises it, which releases the error
+        // Swift handed over, rather than rethrowing the write-back's own exception and orphaning it.
+        var typeDatabase = CreateTypeDatabase();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var box = CreateClassDecl("Box", moduleDecl, typeDatabase);
+        box.IsObjCRooted = true;
+        var genericParameter = new GenericArgumentDecl(
+            "τ_0_0", "T", new List<GenericParameterConformance>(), new List<GenericParameterConformance>());
+        box.GenericParameters.Add(genericParameter);
+        var value = CreateArgument("value", new NamedTypeSpec("τ_0_0"), moduleDecl);
+        value.IsInOut = true;
+        value.IsGeneric = true;
+        var constructor = CreateConstructorDeclForClass("init", box, moduleDecl,
+            parameters: new List<ArgumentDecl> { value, CreateArgument("tag", new NamedTypeSpec("Swift.Int"), moduleDecl) },
+            genericParameters: new List<GenericArgumentDecl> { genericParameter },
+            mangledName: "$s10TestModule3BoxC_3tagACyxGxz_SitKcfC");
+        constructor.Throws = true;
+
+        var (csOutput, _) = EmitConstructor(constructor, typeDatabase, new PInvokeHelperContext("Box_PInvoke", new[] { "TT" }));
+
+        Assert.False(csOutput.Contains("// Unsupported:", StringComparison.Ordinal), csOutput);
+        Assert.Contains("NativeHandle CreateSwiftInstance_", csOutput);
+        var helper = csOutput[csOutput.IndexOf("NativeHandle CreateSwiftInstance_", StringComparison.Ordinal)..];
+        var writeback = helper.IndexOf("SwiftMarshal.MarshalBorrowedValueFromSlot<", StringComparison.Ordinal);
+        Assert.True(writeback >= 0, helper);
+        bool raisesSwiftError = false;
+        for (var catchStart = helper.IndexOf("catch", writeback, StringComparison.Ordinal);
+             catchStart > 0;
+             catchStart = helper.IndexOf("catch", catchStart + 1, StringComparison.Ordinal))
+        {
+            var rethrow = helper.IndexOf("throw;", catchStart, StringComparison.Ordinal);
+            var errorRaised = helper.IndexOf("SBW_ReleaseError", catchStart, StringComparison.Ordinal);
+            raisesSwiftError |= rethrow > 0 && errorRaised > catchStart && errorRaised < rethrow;
+        }
+        Assert.True(raisesSwiftError, helper);
+    }
+
+    [Fact]
     public void Emit_ConventionCConstructor_FrozenStructWithConstParameter_IsSkippedWithoutAWrapper()
     {
         // A `_const` parameter needs a literal at the call site, so neither wrapper can forward it:

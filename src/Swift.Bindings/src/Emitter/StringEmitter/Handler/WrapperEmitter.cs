@@ -775,10 +775,9 @@ namespace BindingsGeneration
                 EmitObjCExistentialConformerKeepAlive(csWriter);
                 // Swift's write to a generic `inout` reaches the caller through the helper's own
                 // `ref` parameter. The instance in the buffer is still unread, so a write-back that
-                // throws releases it.
-                EmitGenericInoutWriteback(csWriter, releaseUnreadResult: true,
+                // throws releases it, and raises Swift's error instead when Swift threw.
+                EmitGenericInoutWritebackThenSwiftError(csWriter, releaseUnreadResult: true,
                     unreadResultRelease: "if (*buf != IntPtr.Zero) global::Swift.Runtime.Arc.UnknownObjectRelease(*buf);");
-                EmitSwiftError(csWriter);
                 csWriter.WriteLine("if (*buf == IntPtr.Zero)");
                 csWriter.Indent++;
                 csWriter.WriteLine("throw new InvalidOperationException(\"Swift initializer returned null.\");");
@@ -797,9 +796,9 @@ namespace BindingsGeneration
                 EmitInConventionOptionalCleanup(csWriter);
                 EmitObjCExistentialConformerKeepAlive(csWriter);
                 // The returned instance is still unread (the base constructor adopts it only after
-                // the helper returns), so a generic `inout` write-back that throws releases it.
-                EmitGenericInoutWriteback(csWriter, releaseUnreadResult: true);
-                EmitSwiftError(csWriter);
+                // the helper returns), so a generic `inout` write-back that throws releases it, and
+                // raises Swift's error instead when Swift threw.
+                EmitGenericInoutWritebackThenSwiftError(csWriter, releaseUnreadResult: true);
                 csWriter.WriteLine($"if ({ReturnLocalName} == IntPtr.Zero)");
                 csWriter.Indent++;
                 csWriter.WriteLine("throw new InvalidOperationException(\"Swift initializer returned null.\");");
@@ -1712,10 +1711,11 @@ namespace BindingsGeneration
         /// is what releases the error Swift handed over (and, for an initializer, the result storage
         /// Swift never wrote), which rethrowing the write-back's exception would orphan. When Swift
         /// returned normally, an initializer's result in a raw buffer is still unowned there (the return
-        /// adopts it), so that exit destroys and frees it.
+        /// adopts it), so that exit destroys and frees it. <paramref name="unreadResultRelease"/> is
+        /// <see cref="EmitGenericInoutWriteback"/>'s, for a body that holds its result in storage of its own.
         /// </summary>
         private void EmitGenericInoutWritebackThenSwiftError(CSharpWriter csWriter, bool releaseUnreadResult,
-            bool releaseUninitializedResult = false)
+            bool releaseUninitializedResult = false, string? unreadResultRelease = null)
         {
             var unreadConstructorResult = releaseUninitializedResult ? UnreadRawConstructorResultRelease() : null;
             bool guardsWriteback = _syncPlan.GenericInoutWritebackLines.Count > 0
@@ -1726,7 +1726,7 @@ namespace BindingsGeneration
                 csWriter.WriteLine("{");
                 csWriter.Indent++;
             }
-            EmitGenericInoutWriteback(csWriter, releaseUnreadResult);
+            EmitGenericInoutWriteback(csWriter, releaseUnreadResult, unreadResultRelease);
             if (guardsWriteback)
             {
                 csWriter.Indent--;

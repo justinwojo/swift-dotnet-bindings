@@ -24,3 +24,15 @@ public final class WritebackObjCBox<Value>: NSObject {
         super.init()
     }
 }
+
+/// The throwing twin, for the exit where Swift threw and the write-back after it throws too: Swift's
+/// error (holding a `TrackedRef`) must still be raised and released. A negative tag makes Swift throw.
+public final class WritebackThrowingObjCBox<Value>: NSObject {
+    public let ref: TrackedRef
+
+    public init(_ value: inout Value, tag: Int32) throws {
+        if tag < 0 { throw WritebackThrowingError.refused(TrackedRef(tag: tag)) }
+        ref = TrackedRef(tag: tag)
+        super.init()
+    }
+}

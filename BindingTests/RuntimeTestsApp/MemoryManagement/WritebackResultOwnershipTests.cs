@@ -188,6 +188,7 @@ public class WritebackResultOwnershipTests : TestBase
             ("struct initializer", (carrier, tag) => { var value = carrier; using var _ = new WritebackThrowingStructBox<ThrowingWritebackCarrier>(ref value, tag); }),
             ("frozen struct initializer", (carrier, tag) => { var value = carrier; using var _ = new WritebackThrowingFrozenBox<ThrowingWritebackCarrier>(ref value, tag); }),
             ("class initializer", (carrier, tag) => { var value = carrier; using var _ = new WritebackThrowingClassBox<ThrowingWritebackCarrier>(ref value, tag); }),
+            ("ObjC-rooted class initializer", (carrier, tag) => { var value = carrier; using var _ = new WritebackThrowingObjCBox<ThrowingWritebackCarrier>(ref value, tag); }),
         };
 
         foreach (var (label, call) in members)
