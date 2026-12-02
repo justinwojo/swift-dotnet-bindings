@@ -52,3 +52,12 @@ public final class TipEdgeHost {
         self.actionHandler = actionHandler
     }
 }
+
+/// The same rescue on a FREE function. The member-emission gate refuses the full
+/// `gateReducedSum(_:bonus:edges:)` for its trailing `[SwiftUI.Edge]`; the rescue binds
+/// `gateReducedSum(_:bonus:)` through a @_cdecl wrapper that lets Swift fill `edges = []`,
+/// and `bonus = 10` stays reachable as a C# default. Before free functions took the rescue,
+/// the refusal cost every form of the function.
+public func gateReducedSum(_ value: Int, bonus: Int = 10, edges: [Edge] = []) -> Int {
+    value + bonus + edges.count
+}

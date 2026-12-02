@@ -34,4 +34,13 @@ public class GateReducedInitTests : TestBase
             AssertEqual(value, (int)host.Total, $"Reduced init({value}) adds zero from the default empty edges");
         }
     }
+
+    public void TestFreeFunctionRescueKeepsItsDefaultArgumentForms()
+    {
+        // gateReducedSum(_:bonus:edges:) is refused for its trailing [SwiftUI.Edge]; its trimmed
+        // form must still reach Swift with both defaults (bonus = 10, edges = []) and with an
+        // explicit bonus.
+        AssertEqual(15, (int)SwiftBindingsTestLib.Functions.GateReducedSum(5), "bonus and edges left to Swift");
+        AssertEqual(7, (int)SwiftBindingsTestLib.Functions.GateReducedSum(5, bonus: 2), "explicit bonus, edges left to Swift");
+    }
 }

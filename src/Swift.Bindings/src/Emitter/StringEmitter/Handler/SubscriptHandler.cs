@@ -693,7 +693,7 @@ namespace BindingsGeneration
             {
                 var caseNameMap = NameProvider.ComputeCaseNameMap(enumDecl.Cases);
                 // A case the binding refuses (its symbol is shared with a sibling) emits no member.
-                foreach (var caseDecl in enumDecl.Cases.Where(c => !enumDecl.HasAmbiguousCaseSymbol(c)))
+                foreach (var caseDecl in NameProvider.CasesEmittingMembers(enumDecl, typeDatabase).Where(c => !enumDecl.HasAmbiguousCaseSymbol(c)))
                     names.Add(NameProvider.GetCaseName(caseDecl, caseNameMap));
             }
             foreach (var name in typeDecl.Methods.Select(m => m.Name)

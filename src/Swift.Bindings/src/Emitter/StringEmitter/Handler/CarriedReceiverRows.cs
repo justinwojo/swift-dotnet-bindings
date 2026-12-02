@@ -30,7 +30,7 @@ internal static class CarriedReceiverRows
         // index in the ABI, so a generic member's types do not compare; its labels and flags do. A
         // parameter of type `some P` is a generic parameter of the method in the ABI.
         var isGeneric = DeclaresOwnGenerics(member.RawSignature, member.MethodName);
-        var signature = isGeneric ? null : ProtocolExtensionEmitter.ExtensionOverloadKey(member, typeDatabase, logger);
+        var signature = isGeneric ? null : ProtocolExtensionEmitter.ExtensionOverloadKey(member, logger);
         var types = signature is null ? null : ProtocolExtensionEmitter.ExtensionTypeSlots(member, typeDatabase, logger);
         return new CarriedMemberIdentity(
             IsProperty: false,

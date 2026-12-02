@@ -148,18 +148,16 @@ public partial class EveryProtocolEmitterTests
         Assert.All(plan.Requirements, r => Assert.NotNull(r.Reason));
     }
 
-    [Theory]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    public void Planner_DefaultThatIsNotAnUnconstrainedInstanceMember_IsNotBoxed(bool isStatic, bool constrained)
+    [Fact]
+    public void Planner_DefaultThatIsNotAnUnconstrainedInstanceMember_IsNotBoxed()
     {
         // A forwarding type that conforms to the protocol alone is only guaranteed to pick up a
         // default written in an unconstrained extension of the protocol itself.
         var protocol = DelegateProtocol("Constrained");
         var index = IndexFor("Constrained",
             ExtensionDefault("progressed", "progressed(value:)", "public func progressed(value: Swift.Int32)"),
-            ExtensionDefault("scale", "scale()", "public func scale() -> Swift.Int32", isStatic: isStatic,
-                whereConstraints: constrained ? new List<string> { "Self : AnyObject" } : null));
+            ExtensionDefault("scale", "scale()", "public func scale() -> Swift.Int32",
+                whereConstraints: new List<string> { "Self : AnyObject" }));
 
         var plan = ReverseDispatchDefaults.Build(protocol, _typeDatabase, index);
 
@@ -170,10 +168,29 @@ public partial class EveryProtocolEmitterTests
     }
 
     [Fact]
+    public void Planner_StaticExtensionMember_IsNotTheDefaultOfAnInstanceRequirement()
+    {
+        // A static `scale()` in an extension cannot witness the instance requirement `scale()`: the
+        // requirement has no default (the interface declares it abstract, as ProtocolHandler reads the
+        // same index), so it is not a defaulted requirement of the plan at all.
+        var protocol = DelegateProtocol("StaticOnly");
+        var index = IndexFor("StaticOnly",
+            ExtensionDefault("progressed", "progressed(value:)", "public func progressed(value: Swift.Int32)"),
+            ExtensionDefault("scale", "scale()", "public func scale() -> Swift.Int32", isStatic: true));
+
+        var plan = ReverseDispatchDefaults.Build(protocol, _typeDatabase, index);
+
+        Assert.DoesNotContain(plan.Requirements, r => r.Member.Name == "scale");
+        var progressed = Assert.Single(plan.Requirements, r => r.Member.Name == "progressed");
+        Assert.Equal(DefaultedRequirementVerdict.Boxed, progressed.Verdict);
+    }
+
+    [Fact]
     public void Planner_ExtensionOverloadSharingOnlyNameAndLabels_IsNotTheDefault()
     {
         // The extension's scale() returns a different type: it is an overload, not the default, and a
-        // forwarding type that relied on it would not conform.
+        // forwarding type that relied on it would not conform. The index matches it by its return
+        // type too, so scale() is not a defaulted requirement of the plan at all.
         var protocol = DelegateProtocol("Overloaded");
         var index = IndexFor("Overloaded",
             ExtensionDefault("progressed", "progressed(value:)", "public func progressed(value: Swift.Int32)"),
@@ -181,9 +198,7 @@ public partial class EveryProtocolEmitterTests
 
         var plan = ReverseDispatchDefaults.Build(protocol, _typeDatabase, index);
 
-        var scale = Assert.Single(plan.Requirements, r => r.Member.Name == "scale");
-        Assert.Equal(DefaultedRequirementVerdict.RefusedValue, scale.Verdict);
-        Assert.Contains("same parameter and return types", scale.Reason);
+        Assert.DoesNotContain(plan.Requirements, r => r.Member.Name == "scale");
         Assert.Equal(DefaultedRequirementVerdict.Boxed,
             Assert.Single(plan.Requirements, r => r.Member.Name == "progressed").Verdict);
     }

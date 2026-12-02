@@ -64,15 +64,16 @@ import SwiftParser
 ///
 /// 11. **Method name**: `node.name.text` for funcs (skipped if non-identifier
 ///     like an operator symbol — the word-identifier gate `\w+` rejects those),
-///     property name for vars (the binding's identifier text, backtick-stripped
-///     to match the `(\w+)` capture in `ExtensionVarRegex`).
+///     property name for vars (the binding's identifier text). A keyword name
+///     escaped with backticks (`` `case` ``) is read unescaped, in the name and in
+///     the raw signature alike, as the other walkers read it.
 ///
 /// 12. **Printed name**: Swift-canonical `name(label1:label2:)` — first-name
 ///     of each parameter. Property printedName is just the property name.
 ///
 /// 14. **Dropped candidates**: every PUBLIC (`public`/`open`) declaration the rules above do
 ///     not take — an operator, initializer, subscript, typealias or nested type, a member with
-///     modifiers or effects outside the strict shapes, a backticked name, and every member of an
+///     modifiers or effects outside the strict shapes, and every member of an
 ///     extension whose header fails rule 1 — is recorded in `droppedExtensionCandidates` with
 ///     its kind, name and the reason, so the host reports it instead of losing it silently.
 ///
@@ -215,9 +216,7 @@ final class ExtensionsWalker: SyntaxVisitor {
             modifiers = f.modifiers
             kindReason = isOperator
                 ? "operators declared in an extension are not read by the foreign-extension path"
-                : unescaped != f.name.text
-                    ? "its name is escaped with backticks, which the foreign-extension path does not read"
-                    : "its modifiers are not a shape the foreign-extension path reads"
+                : "its modifiers are not a shape the foreign-extension path reads"
         } else if let v = decl.as(VariableDeclSyntax.self) {
             guard let binding = v.bindings.first,
                   let pattern = binding.pattern.as(IdentifierPatternSyntax.self) else { return }
@@ -318,8 +317,10 @@ final class ExtensionsWalker: SyntaxVisitor {
     private func handleFunc(_ node: FunctionDeclSyntax,
                              extendedType: String,
                              whereConstraints: [String]) {
-        // Operator funcs — `\w+` capture rejects them.
-        guard RegexShape.isWordIdentifier(node.name.text) else {
+        // A keyword name is escaped (`` `case` ``); the member is the identifier inside the backticks,
+        // as every other walker reads it. Operator funcs — `\w+` capture rejects them.
+        let methodName = Self.withoutBackticks(node.name.text)
+        guard RegexShape.isWordIdentifier(methodName) else {
             recordDroppedDecl(DeclSyntax(node), extendedType: extendedType, reason: nil)
             return
         }
@@ -329,11 +330,13 @@ final class ExtensionsWalker: SyntaxVisitor {
             return
         }
 
-        let methodName = node.name.text
         let printedName = buildFuncPrintedName(name: methodName,
                                                 params: node.signature.parameterClause.parameters)
         let anchorLine = accessModifierLine(node.modifiers)
-        let detached = node.detached.with(\.attributes, sameLineAttributes(node.attributes, anchorLine: anchorLine))
+        // The raw signature spells the name unescaped as well: its readers anchor on `func <name>`.
+        let detached = node.detached
+            .with(\.attributes, sameLineAttributes(node.attributes, anchorLine: anchorLine))
+            .with(\.name, node.name.with(\.tokenKind, .identifier(methodName)))
         let rawSignature = collapseWhitespace(detached.dottedDescription)
         let returnsSelf = detectSelfReturn(returnClause: node.signature.returnClause)
         let isMainActor = hasMainActorAttribute(node.attributes)
@@ -373,17 +376,9 @@ final class ExtensionsWalker: SyntaxVisitor {
         // single-binding `var`/`let`; multi-binding `var a, b: Int` is never produced).
         guard let binding = node.bindings.first,
               let pattern = binding.pattern.as(IdentifierPatternSyntax.self) else { return }
-        // `ExtensionVarRegex`'s `(\w+)` capture fails on backtick-escaped names
-        // entirely — emit nothing. SwiftSyntax's `.text` strips the backticks, so
-        // the source representation via `trimmedDescription` is used to detect
-        // the escape.
-        let sourceText = pattern.identifier.dottedDescription
-        if sourceText.hasPrefix("`") {
-            recordDroppedDecl(DeclSyntax(node), extendedType: extendedType,
-                              reason: "its name is escaped with backticks, which the foreign-extension path does not read")
-            return
-        }
-        let propertyName = pattern.identifier.text
+        // A keyword name is escaped (`` `default` ``); the property is the identifier inside the
+        // backticks, as every other walker reads it.
+        let propertyName = Self.withoutBackticks(pattern.identifier.text)
         guard RegexShape.isWordIdentifier(propertyName) else {
             recordDroppedDecl(DeclSyntax(node), extendedType: extendedType,
                               reason: "its name is not a word identifier the foreign-extension path reads")
@@ -514,9 +509,15 @@ final class ExtensionsWalker: SyntaxVisitor {
         } else {
             multilineAccessorFirstLine = nil
         }
-        let bindingForSig = multilineAccessorFirstLine != nil
+        var bindingForSig = multilineAccessorFirstLine != nil
             ? binding.with(\.accessorBlock, nil)
             : binding
+        // The raw signature spells the name unescaped: its readers anchor on `var <name>`.
+        if let pattern = bindingForSig.pattern.as(IdentifierPatternSyntax.self) {
+            let unescaped = Self.withoutBackticks(pattern.identifier.text)
+            bindingForSig = bindingForSig.with(\.pattern, PatternSyntax(
+                pattern.with(\.identifier, pattern.identifier.with(\.tokenKind, .identifier(unescaped)))))
+        }
         let detached = node.detached
             .with(\.attributes, sameLineAttributes(node.attributes, anchorLine: anchorLine))
             .with(\.bindings, PatternBindingListSyntax([bindingForSig]))

@@ -150,7 +150,7 @@ public static partial class CrossModuleExtensionEmitter
         var methodName = emittedSignatures.ClaimMethod(method, input =>
         {
             var name = NameProvider.ToPascalCase(input);
-            return (name, $"{staticPrefix}{name}({string.Join(",", parameters.Select(p => p.PublicCSharpType))})");
+            return (name, $"{staticPrefix}{name}({string.Join(",", ClaimedParameterTypes(method, typeDatabase)!)})");
         });
         if (methodName is null)
             return false;
@@ -758,7 +758,7 @@ public static partial class CrossModuleExtensionEmitter
         // (IsExtensionPropertyGetter, set by ProtocolExtensionEmitter's swiftinterface-derived
         // synthesis) is READ, not called: `target.name`, no parens — mirrors the identical
         // struct-receiver fix in CrossModuleExtensionEmitter.Struct.cs.
-        var methodSwiftName = NameProvider.EscapeSwiftKeyword(method.Name);
+        var methodSwiftName = NameProvider.EscapeSwiftKeyword(method.GetSwiftName());
         var callExpr = method.IsExtensionPropertyGetter
             ? $"{dispatchTarget}.{methodSwiftName}"
             : $"{dispatchTarget}.{methodSwiftName}({string.Join(", ", callArgsForMethod)})";
@@ -1248,7 +1248,7 @@ public static partial class CrossModuleExtensionEmitter
         // the same C# method whatever their Swift effects. An async member's `Async` suffix is part
         // of its name and its trailing CancellationToken part of its parameters, so a synchronous
         // `fooAsync(_:)` over the same types declares a different method and keeps its name.
-        var claimedParameterTypes = parameters.Select(p => p.CSharpType).ToList();
+        var claimedParameterTypes = ClaimedParameterTypes(method, typeDatabase)!.ToList();
         if (isAsync)
             claimedParameterTypes.Add("global::System.Threading.CancellationToken");
         var publicMethodName = emittedSignatures.ClaimMethod(method, input =>
@@ -1754,7 +1754,7 @@ public static partial class CrossModuleExtensionEmitter
         // Same IsExtensionPropertyGetter carve-out as the sync class trampoline above — an
         // async/throwing extension-default property getter (if one is ever synthesized) is
         // still READ, not called.
-        var asyncMethodSwiftName = NameProvider.EscapeSwiftKeyword(method.Name);
+        var asyncMethodSwiftName = NameProvider.EscapeSwiftKeyword(method.GetSwiftName());
         var callExpr = method.IsExtensionPropertyGetter
             ? $"__self.{asyncMethodSwiftName}"
             : $"__self.{asyncMethodSwiftName}({callArgsString})";

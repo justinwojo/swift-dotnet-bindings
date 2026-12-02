@@ -116,6 +116,95 @@ public sealed class TrailingDefaultRescueReportingTests : IDisposable
         Assert.True(SkipAttributionLinker.IsLoss(row));
     }
 
+    [Fact]
+    public void RescuedFreeFunction_KeepsItsTrimmedForm_AndIsRecovered()
+    {
+        // A free function refused only for its trailing defaulted SwiftUI parameter takes the same
+        // rescue a type member takes: place(tip:) emits, and Swift fills `edges`. Losing the refused
+        // full form must not cost the forms a caller can still reach.
+        var place = TestDecls.Method(
+            "place",
+            parameters: new[]
+            {
+                TestDecls.Param("tip", new NamedTypeSpec("Swift.String")),
+                TestDecls.Param("edges", new NamedTypeSpec("SwiftUI.Edge"), hasDefault: true),
+            },
+            module: ModuleName) with
+        {
+            MangledName = "$s6Rescue5place3tip5edgesySS_7SwiftUI4EdgeOtF",
+        };
+
+        var (report, csharp) = Emit(Array.Empty<MethodDecl>(), new[] { place });
+
+        Assert.Matches(@"public static void Place\(\s*string tip\)", csharp);
+        Assert.DoesNotContain("SwiftUI.Edge edges", csharp);
+        var row = Assert.Single(report.SkippedItems, i => i.DeclId == DeclIdFactory.ForMethod(place).Canonical);
+        Assert.Equal(new[] { "Rescue.place(tip:)" }, row.RecoveredBy);
+        Assert.False(SkipAttributionLinker.IsLoss(row));
+    }
+
+    [Fact]
+    public void RescuedFreeFunction_WhoseShortestTrimIsHeld_TakesTheNextOne()
+    {
+        // Trimming `edges` alone leaves Place(string tip, string bonus), the C# signature the bindable
+        // place(tip:other:) holds. Trimming `bonus` too leaves place(tip:), a call Swift still
+        // resolves to the refused declaration, so the rescue keeps going rather than giving up.
+        var place = TestDecls.Method(
+            "place",
+            parameters: new[]
+            {
+                TestDecls.Param("tip", new NamedTypeSpec("Swift.String")),
+                TestDecls.Param("bonus", new NamedTypeSpec("Swift.String"), hasDefault: true),
+                TestDecls.Param("edges", new NamedTypeSpec("SwiftUI.Edge"), hasDefault: true),
+            },
+            module: ModuleName) with
+        {
+            MangledName = "$s6Rescue5place3tip5bonus5edgesySS_SS7SwiftUI4EdgeOtF",
+        };
+        var other = TestDecls.Method(
+            "place",
+            parameters: new[]
+            {
+                TestDecls.Param("tip", new NamedTypeSpec("Swift.String")),
+                TestDecls.Param("other", new NamedTypeSpec("Swift.String")),
+            },
+            module: ModuleName) with
+        {
+            MangledName = "$s6Rescue5place3tip5otherySS_SStF",
+        };
+
+        var (report, csharp) = Emit(Array.Empty<MethodDecl>(), new[] { place, other });
+
+        Assert.Matches(@"public static void Place\(\s*string tip,\s*string other\)", csharp);
+        Assert.Matches(@"public static void Place\(\s*string tip\)", csharp);
+        var row = Assert.Single(report.SkippedItems, i => i.DeclId == DeclIdFactory.ForMethod(place).Canonical);
+        Assert.Equal(new[] { "Rescue.place(tip:)" }, row.RecoveredBy);
+    }
+
+    [Fact]
+    public void RefusedFreeFunctionTheRescueCannotTrim_StaysLost()
+    {
+        // The control: the SwiftUI parameter is required, so no trim clears the gate.
+        var place = TestDecls.Method(
+            "place",
+            parameters: new[]
+            {
+                TestDecls.Param("edges", new NamedTypeSpec("SwiftUI.Edge")),
+                TestDecls.Param("tip", new NamedTypeSpec("Swift.String"), hasDefault: true),
+            },
+            module: ModuleName) with
+        {
+            MangledName = "$s6Rescue5place5edges3tipy7SwiftUI4EdgeO_SStF",
+        };
+
+        var (report, csharp) = Emit(Array.Empty<MethodDecl>(), new[] { place });
+
+        Assert.DoesNotMatch(@"public static void Place\(", csharp);
+        var row = Assert.Single(report.SkippedItems, i => i.DeclId == DeclIdFactory.ForMethod(place).Canonical);
+        Assert.Null(row.RecoveredBy);
+        Assert.True(SkipAttributionLinker.IsLoss(row));
+    }
+
     // `init(tip: <tipType>, edges: SwiftUI.Edge = …)` on Rescue.Host.
     private static MethodDecl Init(TypeSpec tipType, string symbol, bool disfavored, string tipLabel = "tip")
     {
@@ -137,7 +226,7 @@ public sealed class TrailingDefaultRescueReportingTests : IDisposable
         return init;
     }
 
-    private (BindingReport Report, string CSharp) Emit(IEnumerable<MethodDecl> inits)
+    private (BindingReport Report, string CSharp) Emit(IEnumerable<MethodDecl> inits, IEnumerable<MethodDecl>? freeFunctions = null)
     {
         var moduleDecl = new ModuleDecl
         {
@@ -174,6 +263,12 @@ public sealed class TrailingDefaultRescueReportingTests : IDisposable
             host.Methods.Add(init);
         }
         moduleDecl.Types.Add(host);
+        foreach (var function in freeFunctions ?? Array.Empty<MethodDecl>())
+        {
+            function.ParentDecl = moduleDecl;
+            function.ModuleDecl = moduleDecl;
+            moduleDecl.Methods.Add(function);
+        }
         var typeDatabase = FixtureModuleFactory.BuildTypeDatabase(moduleDecl);
         // A wrapper library: the rescue emits only through a @_cdecl wrapper that lets Swift fill the
         // dropped default.

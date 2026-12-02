@@ -904,12 +904,15 @@ public class MemberValidationPipeline
         // Direct-lane closure-callback argument ABI — the property mirror of the method gate.
         // A settable closure property hands the closure to Swift through a reverse CallConvSwift
         // trampoline; Swift passes a loadable callback argument by value in registers, and a shape
-        // whose explosion this generator does not model would be read as an address.
+        // whose explosion this generator does not model would be read as an address. The refusal is
+        // the setter's: a getter the invoke thunk carries keeps the property, emitted getter-only
+        // (MemberEmissionValidator.IsGetterOnlyClosureProperty), and only a property with no other
+        // accessor to keep is skipped here.
         if (ClosureEmitter.HasUnmodelledDirectLaneClosureAccessorArg(
-                propertyDecl, new ClosureHandler(_typeDatabase), _typeDatabase, out var propertyDirectLaneShape))
+                propertyDecl, new ClosureHandler(_typeDatabase), _typeDatabase, out var propertyDirectLaneShape)
+            && !MemberEmissionValidator.IsGetterOnlyClosureProperty(propertyDecl, _typeDatabase, out _))
             return ValidationResult.Skip(SkipReason.UnsupportedClosure,
-                $"Closure-typed property setter passes '{propertyDirectLaneShape}' by value in registers, " +
-                "a lowering the direct callback does not model.");
+                MemberEmissionValidator.UnmodelledClosureSetterDetails(propertyDirectLaneShape));
 
         // Constrained-extension multi-specialization conflict — see
         // MemberEmissionValidator.CanEmitProperty for the full rationale. PropertyHandler.Emit

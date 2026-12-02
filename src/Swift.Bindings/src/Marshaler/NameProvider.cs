@@ -404,12 +404,8 @@ public static class NameProvider
             // A case emits under its case-only-disambiguated name (`AudioKind2`), not its plain
             // PascalCase, so the exclusion holds the name the case actually takes.
             var caseNameMap = ComputeCaseNameMap(enumDecl.Cases);
-            var simpleEnum = IsSimpleEnumRecord(enumDecl, typeDatabase);
-            foreach (var enumCase in enumDecl.Cases)
-            {
-                if (!enumCase.IsUnavailable && (!enumCase.IsSpiProtected || EmitsSpiCaseAsMember(enumDecl, enumCase, simpleEnum)))
-                    names.Add(GetCaseName(enumCase, caseNameMap));
-            }
+            foreach (var enumCase in CasesEmittingMembers(enumDecl, typeDatabase))
+                names.Add(GetCaseName(enumCase, caseNameMap));
         }
         return names;
     }
@@ -422,6 +418,17 @@ public static class NameProvider
     /// </summary>
     private static bool EmitsSpiCaseAsMember(EnumDecl enumDecl, EnumCaseDecl enumCase, bool simpleEnum)
         => !simpleEnum && (enumCase.HasAssociatedValues || !enumDecl.IsRawRepresentable);
+
+    /// <summary>
+    /// The cases of <paramref name="enumDecl"/> that emit a member of its C# type, and so hold a name
+    /// a sibling member must step around: every case but one unavailable on the binding's platform
+    /// and an <c>@_spi</c> case the projection skips (<see cref="EmitsSpiCaseAsMember"/>).
+    /// </summary>
+    public static IEnumerable<EnumCaseDecl> CasesEmittingMembers(EnumDecl enumDecl, ITypeDatabase typeDatabase)
+    {
+        var simpleEnum = IsSimpleEnumRecord(enumDecl, typeDatabase);
+        return enumDecl.Cases.Where(c => !c.IsUnavailable && (!c.IsSpiProtected || EmitsSpiCaseAsMember(enumDecl, c, simpleEnum)));
+    }
 
     /// <summary>
     /// The name a member of <paramref name="containingType"/> must not take (CS0542, a member named
@@ -1693,8 +1700,9 @@ public static class NameProvider
     /// </summary>
     public static EnumCaseNameMap? ComputeCaseNameMap(IReadOnlyList<EnumCaseDecl> declaredCases)
     {
-        var cases = declaredCases.Where(c => c.IsNameable).Concat(declaredCases.Where(c => !c.IsNameable)).ToList();
-        var natural = BaseNameFamilyNames(cases);
+        var cases = declaredCases.OrderBy(CaseNamingTier).ToList();
+        var natural = CaseFamilies(declaredCases).ToDictionary(
+            f => f.Case, f => f.Name, (IEqualityComparer<EnumCaseDecl>)ReferenceEqualityComparer.Instance);
         // First pass: detect if any collisions exist (fast path — most enums have none)
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         bool hasCollision = false;
@@ -1713,13 +1721,17 @@ public static class NameProvider
 
         // Second pass: build collision-free mapping. Every case that keeps its plain PascalCase name
         // claims it first, so a label-derived name never displaces a case literally named that way
-        // (`case circleRadius` beside `case circle(radius:)`).
+        // (`case circleRadius` beside `case circle(radius:)`). Each tier (see CaseNamingTier) takes
+        // every name it emits under before the next takes any.
         var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var map = new EnumCaseNameMap();
+        foreach (var tier in cases.Select(CaseNamingTier).Distinct())
         foreach (var pass in new[] { false, true })
         {
             foreach (var caseDecl in cases)
             {
+                if (CaseNamingTier(caseDecl) != tier)
+                    continue;
                 bool familyNamed = natural.TryGetValue(caseDecl, out var familyName);
                 if (familyNamed != pass)
                     continue;
@@ -1736,12 +1748,25 @@ public static class NameProvider
     }
 
     /// <summary>
+    /// The order cases are named in: the nameable cases, then the available <c>@_spi</c> cases (which
+    /// may still emit a factory), then the cases unavailable on the binding's platform (which emit
+    /// nothing). A case is named against its own tier and the tiers before it, so a later tier never
+    /// makes a family of an earlier tier's case or holds a name it would take.
+    /// </summary>
+    private static int CaseNamingTier(EnumCaseDecl caseDecl)
+        => caseDecl.IsNameable ? 0 : caseDecl.IsUnavailable ? 2 : 1;
+
+    /// <summary>
     /// The label- or type-derived names of the cases that share a Swift base name with a sibling.
     /// Cases with a base name of their own, and the one case of a family that keeps the bare name,
-    /// are absent.
+    /// are absent. A case's family and the names it must step around are the cases of its own tier and
+    /// the tiers before it (<see cref="CaseNamingTier"/>), so an <c>@_spi</c> or unavailable case never
+    /// makes a family of an emitted case or holds a name it would take.
     /// </summary>
-    private static Dictionary<EnumCaseDecl, string> BaseNameFamilyNames(IReadOnlyList<EnumCaseDecl> cases)
-        => BaseNameFamilies(cases).ToDictionary(f => f.Case, f => f.Name, (IEqualityComparer<EnumCaseDecl>)ReferenceEqualityComparer.Instance);
+    private static IEnumerable<(EnumCaseDecl Case, string Name, OverloadNameOutcome Outcome)> CaseFamilies(IReadOnlyList<EnumCaseDecl> declaredCases)
+        => Enumerable.Range(0, 3).SelectMany(tier =>
+            BaseNameFamilies(declaredCases.Where(c => CaseNamingTier(c) <= tier).ToList())
+                .Where(f => CaseNamingTier(f.Case) == tier));
 
     private static List<(EnumCaseDecl Case, string Name, OverloadNameOutcome Outcome)> BaseNameFamilies(IReadOnlyList<EnumCaseDecl> cases)
     {
@@ -1821,8 +1846,7 @@ public static class NameProvider
     {
         if (caseNameMap is null)
             return;
-        var cases = enumDecl.Cases.Where(c => !c.IsSpiProtected).Concat(enumDecl.Cases.Where(c => c.IsSpiProtected)).ToList();
-        foreach (var (caseDecl, _, outcome) in BaseNameFamilies(cases))
+        foreach (var (caseDecl, _, outcome) in CaseFamilies(enumDecl.Cases))
         {
             ReportCollector.RecordOverloadRenamed(
                 enumDecl.Name, caseDecl.FullSwiftName, ToPascalCase(caseDecl.Name), GetCaseName(caseDecl, caseNameMap), outcome.ToString());
@@ -1997,10 +2021,7 @@ public static class NameProvider
         if (typeDecl is EnumDecl enumDecl)
         {
             var caseNameMap = ComputeCaseNameMap(enumDecl.Cases);
-            var simpleEnum = IsSimpleEnumRecord(enumDecl, typeDatabase);
-            var caseNames = enumDecl.Cases
-                .Where(c => !c.IsUnavailable && (!c.IsSpiProtected || EmitsSpiCaseAsMember(enumDecl, c, simpleEnum)))
-                .Select(c => GetCaseName(c, caseNameMap));
+            var caseNames = CasesEmittingMembers(enumDecl, typeDatabase).Select(c => GetCaseName(c, caseNameMap));
             memberNames = memberNames.Concat(caseNames);
         }
 

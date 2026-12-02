@@ -1124,13 +1124,15 @@ public class SwiftSyntaxInterfaceFactsProducerTests(SwiftSyntaxInterfaceFactsPro
             var make = Assert.Single(facts.ExtensionMemberCandidates!, c => c.MethodName == "make");
             Assert.True(make.IsStatic);
             Assert.Equal("ObjectiveC.NSObject", make.ExtendedTypeName);
+            // A keyword name escaped with backticks is the identifier inside them: taken, unescaped.
+            Assert.Equal("public var default: Swift.Int { get }",
+                Assert.Single(facts.ExtensionMemberCandidates!, c => c.MethodName == "default").RawSignature);
 
             var dropped = facts.DroppedExtensionCandidates!;
             Assert.Equal(
                 new[]
                 {
                     "Foundation.Date|operator|+|+(_:_:)|True",
-                    "Foundation.Date|property|default|default|False",
                     "Foundation.Date|property|effectful|effectful|False",
                     "Foundation.Date|initializer|init|init(seed:)|False",
                     "Foundation.Date|subscript|subscript|subscript(_:)|False",
@@ -1182,6 +1184,53 @@ public class SwiftSyntaxInterfaceFactsProducerTests(SwiftSyntaxInterfaceFactsPro
             var members = facts.ProtocolExtensionMethods!.SelectMany(p => p.Value).Select(m => m.MethodName).ToList();
             Assert.Contains("own", members);
             Assert.DoesNotContain("foreign", members);
+        }
+        finally { File.Delete(path); }
+    }
+
+    /// <summary>
+    /// A keyword member name is escaped in the interface (<c>func `case`()</c>); the extension member is
+    /// the identifier inside the backticks, as every other walker reads it. It is taken as a member
+    /// (of a protocol extension and of another module's type alike) with its name and raw signature
+    /// spelled unescaped, since the signature's readers anchor on <c>func &lt;name&gt;</c>.
+    /// </summary>
+    [SkippableFact]
+    public void ExtensionMemberWithAKeywordName_IsTakenUnescaped()
+    {
+        var binaryPath = ResolveBinaryOrSkip(nameof(ExtensionMemberWithAKeywordName_IsTakenUnescaped));
+        var path = WriteTempFile(
+            "// swift-module-flags: -module-name Kit\n" +
+            "public protocol Shape {}\n" +
+            "extension Kit.Shape {\n" +
+            "  public func `case`() -> Swift.Int32\n" +
+            "  public func `default`(for value: Swift.Int32) -> Swift.Int32\n" +
+            "  public var `repeat`: Swift.Int32 {\n" +
+            "    get\n" +
+            "  }\n" +
+            "}\n" +
+            "extension Foundation.Date {\n" +
+            "  public func `switch`(_ value: Swift.Int32) -> Swift.Int32\n" +
+            "}\n");
+        try
+        {
+            var facts = new SwiftSyntaxInterfaceFactsProducer(binaryPath).Produce(path, NullLogger.Instance).Facts;
+
+            var protocolMembers = facts.ProtocolExtensionMethods!["Kit.Shape"];
+            var caseMember = Assert.Single(protocolMembers, m => m.MethodName == "case");
+            Assert.Equal("case()", caseMember.PrintedName);
+            Assert.Equal("public func case() -> Swift.Int32", caseMember.RawSignature);
+            var defaultMember = Assert.Single(protocolMembers, m => m.MethodName == "default");
+            Assert.Equal("default(for:)", defaultMember.PrintedName);
+            Assert.Contains("func default(for value: Swift.Int32)", defaultMember.RawSignature);
+            var repeatMember = Assert.Single(protocolMembers, m => m.MethodName == "repeat");
+            Assert.True(repeatMember.IsProperty);
+            Assert.StartsWith("public var repeat: Swift.Int32", repeatMember.RawSignature);
+
+            var foreign = Assert.Single(facts.ExtensionMemberCandidates!, c => c.MethodName == "switch");
+            Assert.Equal("Foundation.Date", foreign.ExtendedTypeName);
+            Assert.Equal("public func switch(_ value: Swift.Int32) -> Swift.Int32", foreign.RawSignature);
+
+            Assert.Empty(facts.DroppedExtensionCandidates!);
         }
         finally { File.Delete(path); }
     }

@@ -159,6 +159,79 @@ public class EnumCaseFamilyNameTests
         Assert.Equal(before["Square"], after["Square"]);
     }
 
+    private static EnumCaseDecl Unavailable(EnumCaseDecl caseDecl)
+    {
+        caseDecl.Unavailability = "unavailable on iOS";
+        return caseDecl;
+    }
+
+    private static EnumCaseDecl Spi(EnumCaseDecl caseDecl)
+    {
+        caseDecl.IsSpiProtected = true;
+        return caseDecl;
+    }
+
+    // A case unavailable on the binding's platform emits no member, so it does not make a family of
+    // an available case it shares a base name with: `circle(radius:)` is `Circle` with or without an
+    // unavailable `circle(diameter:)` beside it, and the unavailable case takes a name of its own.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnUnavailableSibling_DoesNotRenameAnAvailableCase(bool spi)
+    {
+        var alone = Names(Case("circle", ("radius", "Swift.Double")), Case("square"));
+        var hidden = Case("circle", ("diameter", "Swift.Double"));
+        var beside = Names(Case("circle", ("radius", "Swift.Double")), spi ? Spi(hidden) : Unavailable(hidden), Case("square"));
+
+        Assert.Equal("Circle", alone["circle(radius:)"]);
+        Assert.Equal(alone["circle(radius:)"], beside["circle(radius:)"]);
+        Assert.Equal(alone["square"], beside["square"]);
+        Assert.Equal(3, beside.Values.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+    }
+
+    // An unavailable case spelled like an available case's label-derived name does not hold that
+    // name: the family is still named by its labels, and the unavailable case steps aside.
+    [Fact]
+    public void AnUnavailableCaseSpelledLikeADerivedName_DoesNotPushTheFamilyToItsTypes()
+    {
+        var names = Names(
+            Unavailable(Case("circleRadius")),
+            Case("circle", ("radius", "Swift.Double")),
+            Case("circle", ("diameter", "Swift.Double")));
+
+        Assert.Equal("CircleRadius", names["circle(radius:)"]);
+        Assert.Equal("CircleDiameter", names["circle(diameter:)"]);
+        Assert.NotEqual("CircleRadius", names["circleRadius"]);
+    }
+
+    // An @_spi case still emits its factory, so an unavailable case renames it no more than it
+    // renames a public one: the SPI family keeps its label-derived names, and the unavailable case,
+    // named last, steps aside.
+    [Fact]
+    public void AnUnavailableCase_DoesNotRenameAnSpiCase()
+    {
+        var names = Names(
+            Unavailable(Case("circleRadius")),
+            Spi(Case("circle", ("radius", "Swift.Double"))),
+            Spi(Case("circle", ("diameter", "Swift.Double"))),
+            Case("square"));
+
+        Assert.Equal("CircleRadius", names["circle(radius:)"]);
+        Assert.Equal("CircleDiameter", names["circle(diameter:)"]);
+        Assert.NotEqual("CircleRadius", names["circleRadius"]);
+    }
+
+    // An unavailable case declared ahead of an available one with the same C# spelling does not take
+    // it first: `Mode` stays the available case's name.
+    [Fact]
+    public void AnUnavailableCaseDeclaredFirst_LeavesTheSharedSpellingToTheAvailableCase()
+    {
+        var names = Names(Unavailable(Case("mode")), Case("Mode"));
+
+        Assert.Equal("Mode", names["Mode"]);
+        Assert.NotEqual("Mode", names["mode"]);
+    }
+
     [Theory]
     [InlineData("circle(radius:)")]
     [InlineData("pair(_:_:)")]

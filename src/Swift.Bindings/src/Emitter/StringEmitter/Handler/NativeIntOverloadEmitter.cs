@@ -799,7 +799,7 @@ internal static class NativeIntOverloadEmitter
         if (typeDecl is EnumDecl enumDecl)
         {
             var caseNameMap = NameProvider.ComputeCaseNameMap(enumDecl.Cases);
-            foreach (var enumCase in enumDecl.Cases)
+            foreach (var enumCase in NameProvider.CasesEmittingMembers(enumDecl, typeDatabase))
                 taken.Add(NameProvider.GetCaseName(enumCase, caseNameMap));
         }
 

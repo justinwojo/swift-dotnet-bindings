@@ -48,10 +48,29 @@ public class ProtocolExtensionDefaultsIndex
     // tell an overload that only shares the requirement's name and labels from its default.
     private readonly Dictionary<string, Dictionary<string, List<ProtocolExtensionMethodDecl>>> _unconstrainedMethods = new();
 
+    // The extension methods recorded as defaults in _methodDefaults, by protocol and then by name and
+    // labels, so a requirement is matched to a default by its parameter types as well
+    // (IsExtensionDefaultFor): two requirements that share a name and labels are two requirements.
+    private readonly Dictionary<string, Dictionary<string, List<ProtocolExtensionMethodDecl>>> _methodMembers = new();
+
+    // Method keys DetectPhantomDefaults inferred: no extension member stands behind them, so they
+    // are matched by name and labels.
+    private readonly Dictionary<string, HashSet<string>> _phantomMethodDefaults = new();
+
+    private readonly Dictionary<string, ProtocolDecl> _protocolsByName = new(StringComparer.Ordinal);
+
+    private readonly Dictionary<ProtocolExtensionMethodDecl, string?> _overloadKeys = new(ReferenceEqualityComparer.Instance);
+
     public ProtocolExtensionDefaultsIndex(
         Dictionary<string, List<ProtocolExtensionMethodDecl>> extensionMethods,
         List<ProtocolDecl> protocols)
     {
+        foreach (var protocol in protocols)
+        {
+            if (protocol.SwiftTypeName?.ModuleQualifiedName is { } qualified)
+                _protocolsByName.TryAdd(qualified, protocol);
+        }
+
         // Build inheritance graph from protocol declarations
         BuildInheritanceGraph(protocols);
 
@@ -121,7 +140,52 @@ public class ProtocolExtensionDefaultsIndex
                 _methodDefaults[qualifiedProtoName] = methodSet;
             }
             methodSet.Add(method.PrintedName);
+
+            if (!_methodMembers.TryGetValue(qualifiedProtoName, out var byKey))
+            {
+                byKey = new Dictionary<string, List<ProtocolExtensionMethodDecl>>(StringComparer.Ordinal);
+                _methodMembers[qualifiedProtoName] = byKey;
+            }
+            if (!byKey.TryGetValue(method.PrintedName, out var members))
+            {
+                members = new List<ProtocolExtensionMethodDecl>();
+                byKey[method.PrintedName] = members;
+            }
+            members.Add(method);
         }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="providerProto"/> supplies the default of <paramref name="requirement"/>,
+    /// a requirement of <paramref name="requirementProto"/>: a phantom default of its name and labels,
+    /// or an extension method that matches it by name, labels and parameter types.
+    /// </summary>
+    private bool ProvidesMethodDefault(string providerProto, MethodDecl requirement, string requirementProto)
+    {
+        var labelKey = ProtocolExtensionEmitter.BuildMethodKey(requirement);
+        if (_phantomMethodDefaults.TryGetValue(providerProto, out var phantoms) && phantoms.Contains(labelKey))
+            return true;
+        if (!_methodMembers.TryGetValue(providerProto, out var byKey)
+            || !byKey.TryGetValue(labelKey, out var members))
+            return false;
+        var requirementSiblings = _protocolsByName.TryGetValue(requirementProto, out var owner)
+            ? owner.Methods
+            : new List<MethodDecl> { requirement };
+        List<string>? siblingKeys = null;
+        IReadOnlyList<string> SiblingKeys() => siblingKeys ??= members.Select(OverloadKey).OfType<string>().ToList();
+        return members.Any(member => ProtocolExtensionEmitter.IsExtensionDefaultFor(
+            member, OverloadKey(member), SiblingKeys, requirement, requirementSiblings));
+    }
+
+    private string? OverloadKey(ProtocolExtensionMethodDecl member)
+    {
+        if (!_overloadKeys.TryGetValue(member, out var key))
+        {
+            key = ProtocolExtensionEmitter.ExtensionOverloadKey(member,
+                Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+            _overloadKeys[member] = key;
+        }
+        return key;
     }
 
     /// <summary>
@@ -205,7 +269,7 @@ public class ProtocolExtensionDefaultsIndex
                 ? requirementKey.Replace(" async -> ", " -> ", StringComparison.Ordinal)
                 : requirementKey;
             return string.Equals(
-                ProtocolExtensionEmitter.ExtensionOverloadKey(member, typeDatabase,
+                ProtocolExtensionEmitter.ExtensionOverloadKey(member,
                     Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance),
                 key, StringComparison.Ordinal);
         });
@@ -289,6 +353,44 @@ public class ProtocolExtensionDefaultsIndex
                 return true;
         }
 
+        return false;
+    }
+
+    /// <summary>
+    /// <see cref="HasMethodDefault(string, string)"/> for <paramref name="requirement"/>, matched by its
+    /// parameter types as well as its name and labels: a default written for one of two requirements
+    /// that share a name and labels is not the other's.
+    /// </summary>
+    public bool HasMethodDefault(string qualifiedProtocolName, MethodDecl requirement)
+    {
+        if (ProvidesMethodDefault(qualifiedProtocolName, requirement, qualifiedProtocolName))
+            return true;
+        foreach (var providerProto in _methodMembers.Keys.Concat(_phantomMethodDefaults.Keys).Distinct(StringComparer.Ordinal))
+        {
+            if (providerProto != qualifiedProtocolName
+                && InheritsFrom(providerProto, qualifiedProtocolName)
+                && ProvidesMethodDefault(providerProto, requirement, qualifiedProtocolName))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// <see cref="HasMethodDefault(string, string, HashSet{string})"/> for <paramref name="requirement"/>,
+    /// matched by its parameter types as well as its name and labels.
+    /// </summary>
+    public bool HasMethodDefault(string qualifiedProtocolName, MethodDecl requirement, HashSet<string> concreteConformances)
+    {
+        if (ProvidesMethodDefault(qualifiedProtocolName, requirement, qualifiedProtocolName))
+            return true;
+        foreach (var providerProto in _methodMembers.Keys.Concat(_phantomMethodDefaults.Keys).Distinct(StringComparer.Ordinal))
+        {
+            if (providerProto != qualifiedProtocolName
+                && concreteConformances.Contains(providerProto)
+                && InheritsFrom(providerProto, qualifiedProtocolName)
+                && ProvidesMethodDefault(providerProto, requirement, qualifiedProtocolName))
+                return true;
+        }
         return false;
     }
 
@@ -556,9 +658,8 @@ public class ProtocolExtensionDefaultsIndex
 
                 var methodKey = BuildMethodKey(method);
 
-                // Skip if already known as an extension default
-                if (_methodDefaults.TryGetValue(protoQualifiedName, out var existingMethods) &&
-                    existingMethods.Contains(methodKey))
+                // Skip if already known as an extension default of this requirement
+                if (ProvidesMethodDefault(protoQualifiedName, method, protoQualifiedName))
                     continue;
 
                 // Check if ANY conforming type has this method
@@ -589,6 +690,12 @@ public class ProtocolExtensionDefaultsIndex
                         _methodDefaults[protoQualifiedName] = methodSet;
                     }
                     methodSet.Add(methodKey);
+                    if (!_phantomMethodDefaults.TryGetValue(protoQualifiedName, out var phantomSet))
+                    {
+                        phantomSet = new HashSet<string>(StringComparer.Ordinal);
+                        _phantomMethodDefaults[protoQualifiedName] = phantomSet;
+                    }
+                    phantomSet.Add(methodKey);
                 }
             }
         }

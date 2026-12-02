@@ -605,9 +605,115 @@ public class ProtocolExtensionDefaultsIndexTests
         Assert.True(index.HasMethodDefault("TestModule.Delegate", ProtocolExtensionEmitter.BuildMethodKey(method)));
     }
 
+    // Two requirements that share a name and labels (`run(for: Int32)`, `run(for: Bool)`) are two
+    // requirements, and a protocol extension that defaults one does not default the other. Keyed by
+    // name and labels alone, the index took the Int32 default for the Bool requirement too: the
+    // interface gave the Bool requirement a default body, the conformance validator accepted a
+    // conformer that never implements it, and reverse dispatch treated it as defaulted.
+    [Fact]
+    public void HasMethodDefault_SameLabelsOtherParameterType_IsNotTheDefault()
+    {
+        var moduleDecl = CreateModuleDeclWithTypes("TestModule");
+        var protocol = CreateProtocolDecl("Runner", "TestModule");
+        var takesInt32 = CreateMethodWithArgs(moduleDecl, "run", ("for", "Swift.Int32"));
+        var takesBool = CreateMethodWithArgs(moduleDecl, "run", ("for", "Swift.Bool"));
+        protocol.Methods.Add(takesInt32);
+        protocol.Methods.Add(takesBool);
+        var child = CreateProtocolDecl("FastRunner", "TestModule", inheritedFrom: "TestModule.Runner");
+        var protocols = new List<ProtocolDecl> { protocol, child };
+
+        var defaultForInt32 = ProtocolExtensionTestHelpers.CreateExtMethod("run", "public func run(for value: Swift.Int32) -> Swift.Int");
+        var index = new ProtocolExtensionDefaultsIndex(
+            new Dictionary<string, List<ProtocolExtensionMethodDecl>> { ["TestModule.Runner"] = new() { defaultForInt32 } },
+            protocols);
+
+        Assert.True(index.HasMethodDefault("TestModule.Runner", takesInt32));
+        Assert.False(index.HasMethodDefault("TestModule.Runner", takesBool));
+        Assert.True(index.HasMethodDefault("TestModule.Runner", takesInt32, new HashSet<string>()));
+        Assert.False(index.HasMethodDefault("TestModule.Runner", takesBool, new HashSet<string>()));
+
+        // The same through a sub-protocol's extension.
+        var viaChild = new ProtocolExtensionDefaultsIndex(
+            new Dictionary<string, List<ProtocolExtensionMethodDecl>> { ["TestModule.FastRunner"] = new() { defaultForInt32 } },
+            protocols);
+        Assert.True(viaChild.HasMethodDefault("TestModule.Runner", takesInt32));
+        Assert.False(viaChild.HasMethodDefault("TestModule.Runner", takesBool));
+        Assert.False(viaChild.HasMethodDefault("TestModule.Runner", takesBool, new HashSet<string> { "TestModule.FastRunner" }));
+    }
+
+    // The types are compared through composite types too (optionals, arrays, dictionaries, tuples),
+    // which the ABI and the interface print alike once both are module-qualified: a default for
+    // `run(for: Int32?)` is not the default of `run(for: Bool?)`, nor of `run(for: Bool)` because
+    // both happen to return an array.
+    [Theory]
+    [InlineData("Swift.Int32?", "Swift.Bool?", "Swift.Int")]
+    [InlineData("Swift.Int32", "Swift.Bool", "[Swift.Int32]")]
+    [InlineData("[Swift.String : Swift.Int32]", "[Swift.String : Swift.Bool]", "Swift.Int")]
+    [InlineData("(Swift.Int32, Swift.Bool)", "(Swift.Bool, Swift.Bool)", "Swift.Int")]
+    public void HasMethodDefault_SameLabelsOtherCompositeType_IsNotTheDefault(string defaulted, string other, string returns)
+    {
+        var moduleDecl = CreateModuleDeclWithTypes("TestModule");
+        var protocol = CreateProtocolDecl("Runner", "TestModule");
+        var takesDefaulted = CreateParsedMethod(moduleDecl, "run", returns, ("for", defaulted));
+        var takesOther = CreateParsedMethod(moduleDecl, "run", returns, ("for", other));
+        protocol.Methods.Add(takesDefaulted);
+        protocol.Methods.Add(takesOther);
+
+        var extension = ProtocolExtensionTestHelpers.CreateExtMethod("run", $"public func run(for value: {defaulted}) -> {returns}");
+        extension.PrintedName = "run(for:)"; // the helper splits a tuple's commas into labels
+        var index = new ProtocolExtensionDefaultsIndex(
+            new Dictionary<string, List<ProtocolExtensionMethodDecl>> { ["TestModule.Runner"] = new() { extension } },
+            new List<ProtocolDecl> { protocol });
+
+        Assert.True(index.HasMethodDefault("TestModule.Runner", takesDefaulted));
+        Assert.False(index.HasMethodDefault("TestModule.Runner", takesOther));
+    }
+
+    // Phantom detection asks the same question: a requirement whose sibling of the same labels has
+    // a real default is not thereby defaulted, so with no conformer able to implement it, it still
+    // becomes a phantom default of its own.
+    [Fact]
+    public void DetectPhantomDefaults_SameLabelsOtherParameterType_IsNotAlreadyDefaulted()
+    {
+        var moduleDecl = CreateModuleDeclWithTypes("TestModule");
+        var protocol = CreateProtocolDecl("Runner", "TestModule");
+        var takesInt32 = CreateMethodWithArgs(moduleDecl, "run", ("for", "Swift.Int32"));
+        var takesBool = CreateMethodWithArgs(moduleDecl, "run", ("for", "Swift.Bool"));
+        protocol.Methods.Add(takesInt32);
+        protocol.Methods.Add(takesBool);
+        moduleDecl.Protocols.Add(protocol);
+
+        var index = new ProtocolExtensionDefaultsIndex(
+            new Dictionary<string, List<ProtocolExtensionMethodDecl>>
+            {
+                ["TestModule.Runner"] = new() { ProtocolExtensionTestHelpers.CreateExtMethod("run", "public func run(for value: Swift.Int32) -> Swift.Int") }
+            },
+            moduleDecl.Protocols);
+        Assert.False(index.HasMethodDefault("TestModule.Runner", takesBool));
+
+        // A struct conformer with no `run` at all: nothing in C# can implement either requirement.
+        var conformer = ProtocolExtensionTestHelpers.CreateClassDecl("Plain", moduleDecl);
+        conformer.Conformances.Add(new TypeConformance(
+            SwiftTypeName.FromModuleQualifiedName("TestModule.Plain"),
+            SwiftTypeName.FromModuleQualifiedName("TestModule.Runner"), ""));
+        index.DetectPhantomDefaults(moduleDecl);
+
+        Assert.True(index.HasMethodDefault("TestModule.Runner", takesBool));
+    }
+
     #endregion
 
     #region Helpers
+
+    /// <summary>A requirement whose types are parsed from their printed names, as the ABI reader parses them.</summary>
+    private static MethodDecl CreateParsedMethod(ModuleDecl moduleDecl, string name, string returns, params (string Name, string TypeName)[] args)
+    {
+        var method = CreateMethodWithArgs(moduleDecl, name, args);
+        method.CSSignature[0].SwiftTypeSpec = TypeSpecParser.Parse(returns)!;
+        for (var i = 0; i < args.Length; i++)
+            method.CSSignature[i + 1].SwiftTypeSpec = TypeSpecParser.Parse(args[i].TypeName)!;
+        return method;
+    }
 
     private static MethodDecl CreateMethodWithArgs(ModuleDecl moduleDecl, string name, params (string Name, string TypeName)[] args)
     {

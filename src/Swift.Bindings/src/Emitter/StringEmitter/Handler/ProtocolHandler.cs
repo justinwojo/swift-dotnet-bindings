@@ -650,9 +650,8 @@ namespace BindingsGeneration
                 bool isExtensionDefault = false;
                 if (extensionDefaultsIndex != null)
                 {
-                    var extMethodKey = ProtocolExtensionEmitter.BuildMethodKey(methodDecl);
                     isExtensionDefault = extensionDefaultsIndex.HasMethodDefault(
-                        protoQualifiedName, extMethodKey);
+                        protoQualifiedName, methodDecl);
                 }
 
                 // ObjC `@objc optional` methods: emit as DIM with a no-op default body

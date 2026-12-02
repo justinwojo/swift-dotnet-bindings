@@ -239,47 +239,15 @@ public static class ProtocolExtensionEmitter
         ITypeDatabase typeDatabase,
         ILogger logger)
     {
-        // Matched by name, labels and parameter types, so an extension overload that shares a
-        // requirement's labels is still its own member. Types are compared only where both sides
-        // print them the same way: a requirement whose parameters and return are all concrete
-        // module-qualified types. Otherwise (a generic, associated or Self type, or a signature that does not parse)
-        // name and labels decide, which can only drop a row, never add a false one.
-        var overloadKey = ExtensionOverloadKey(extMethod, typeDatabase, logger);
+        var overloadKey = ExtensionOverloadKey(extMethod, logger);
         List<string>? siblingKeys = null;
-        string RequirementKey(MethodDecl requirement)
-        {
-            var key = AbiOverloadKey(requirement);
-            return requirement.IsAsync && !IsAsyncSignature(extMethod.RawSignature)
-                ? key.Replace(" async -> ", " -> ", StringComparison.Ordinal)
-                : key;
-        }
+        IReadOnlyList<string> SiblingKeys() => siblingKeys ??= siblings
+            .Where(s => !s.IsProperty && s.PrintedName == extMethod.PrintedName)
+            .Select(s => ExtensionOverloadKey(s, logger))
+            .OfType<string>()
+            .ToList();
         bool IsDefaultFor(MethodDecl requirement, ProtocolDecl protocol)
-        {
-            if (AbiLabelKey(requirement) != extMethod.PrintedName)
-                return false;
-            // Swift overloads on async-ness: a sync requirement never takes an async extension member
-            // for its default, while a sync member does witness an async requirement.
-            var extensionIsAsync = IsAsyncSignature(extMethod.RawSignature);
-            if (!requirement.IsAsync && extensionIsAsync)
-                return false;
-            if ((requirement.MethodType == MethodType.Static) != extMethod.IsStatic)
-                return false;
-            if (overloadKey == null || !HasOnlyConcreteSignatureTypes(requirement))
-                return true;
-            // Module qualifiers decide unless only they differ and that reading is unique on both
-            // sides: the ABI names a moved type by the module that first defined it
-            // (`@_originallyDefinedIn`: RealityKit.Entity) where the interface names its current module
-            // (RealityFoundation.Entity), and that is the same parameter type (ModuleQualifiedKeys).
-            siblingKeys ??= siblings
-                .Where(s => !s.IsProperty && s.PrintedName == extMethod.PrintedName)
-                .Select(s => ExtensionOverloadKey(s, typeDatabase, logger))
-                .OfType<string>()
-                .ToList();
-            var requirementKeys = protocol.Methods
-                .Where(m => !m.IsAccessor && AbiLabelKey(m) == extMethod.PrintedName)
-                .Select(RequirementKey);
-            return ModuleQualifiedKeys.Match(overloadKey, siblingKeys, RequirementKey(requirement), requirementKeys);
-        }
+            => IsExtensionDefaultFor(extMethod, overloadKey, SiblingKeys, requirement, protocol.Methods);
 
         var byName = new Dictionary<string, ProtocolDecl>(StringComparer.Ordinal);
         foreach (var protocol in ModuleProtocols(moduleDecl))
@@ -325,6 +293,53 @@ public static class ProtocolExtensionEmitter
                 pending.Push(inherited.Name);
         }
         return false;
+    }
+
+    /// <summary>
+    /// Whether the extension method <paramref name="extMethod"/> supplies the default of
+    /// <paramref name="requirement"/>, one of <paramref name="requirementSiblings"/> (the methods its
+    /// protocol declares). Matched by name, labels and parameter types, so an extension overload that
+    /// shares a requirement's labels is still its own member. Types are compared only where both sides
+    /// print them the same way: a requirement whose parameters and return are all concrete
+    /// module-qualified types. Otherwise (a generic, associated or Self type, or a signature that does
+    /// not parse: <paramref name="overloadKey"/> null) name and labels decide.
+    /// <paramref name="siblingKeys"/> yields the overload keys of the extension methods spelling the
+    /// same name and labels, <paramref name="extMethod"/>'s own included. The one rule both the
+    /// injection pass and <see cref="ProtocolExtensionDefaultsIndex"/> match a default by.
+    /// </summary>
+    internal static bool IsExtensionDefaultFor(
+        ProtocolExtensionMethodDecl extMethod,
+        string? overloadKey,
+        Func<IReadOnlyList<string>> siblingKeys,
+        MethodDecl requirement,
+        IEnumerable<MethodDecl> requirementSiblings)
+    {
+        if (AbiLabelKey(requirement) != extMethod.PrintedName)
+            return false;
+        // Swift overloads on async-ness: a sync requirement never takes an async extension member
+        // for its default, while a sync member does witness an async requirement.
+        var extensionIsAsync = IsAsyncSignature(extMethod.RawSignature);
+        if (!requirement.IsAsync && extensionIsAsync)
+            return false;
+        if ((requirement.MethodType == MethodType.Static) != extMethod.IsStatic)
+            return false;
+        if (overloadKey == null || !HasOnlyConcreteSignatureTypes(requirement))
+            return true;
+        string RequirementKey(MethodDecl candidate)
+        {
+            var key = AbiOverloadKey(candidate);
+            return candidate.IsAsync && !extensionIsAsync
+                ? key.Replace(" async -> ", " -> ", StringComparison.Ordinal)
+                : key;
+        }
+        // Module qualifiers decide unless only they differ and that reading is unique on both
+        // sides: the ABI names a moved type by the module that first defined it
+        // (`@_originallyDefinedIn`: RealityKit.Entity) where the interface names its current module
+        // (RealityFoundation.Entity), and that is the same parameter type (ModuleQualifiedKeys).
+        var requirementKeys = requirementSiblings
+            .Where(m => !m.IsAccessor && AbiLabelKey(m) == extMethod.PrintedName)
+            .Select(RequirementKey);
+        return ModuleQualifiedKeys.Match(overloadKey, siblingKeys(), RequirementKey(requirement), requirementKeys);
     }
 
     private static string QualifiedName(TypeDecl type) => type.SwiftTypeName.ModuleQualifiedName;
@@ -463,10 +478,23 @@ public static class ProtocolExtensionEmitter
     private static bool HasOnlyConcreteSignatureTypes(MethodDecl method)
         => method.CSSignature.Select((arg, index) => (arg, index)).All(e =>
             (e.index == 0 && e.arg.SwiftTypeSpec is { IsEmptyTuple: true })
-            || (e.arg.SwiftTypeSpec is NamedTypeSpec named
-                && named.GenericParameters.Count == 0
-                && named.Name.Contains('.')
-                && !named.Name.StartsWith("Self", StringComparison.Ordinal)));
+            || IsConcreteType(e.arg.SwiftTypeSpec));
+
+    /// <summary>
+    /// A module-qualified nominal type whose generic arguments are concrete too (an optional, array or
+    /// dictionary of such types is <c>Swift.Optional&lt;…&gt;</c>, <c>Swift.Array&lt;…&gt;</c>, … on
+    /// both sides), or a tuple of them. A generic parameter, an associated or <c>Self</c> type, a
+    /// function type or an attributed type is not.
+    /// </summary>
+    private static bool IsConcreteType(TypeSpec? spec) => spec switch
+    {
+        { HasAttributes: true } => false,
+        NamedTypeSpec named => named.Name.Contains('.')
+            && !named.Name.StartsWith("Self", StringComparison.Ordinal)
+            && named.GenericParameters.All(IsConcreteType),
+        TupleTypeSpec tuple => tuple.Elements.Count > 0 && tuple.Elements.All(IsConcreteType),
+        _ => false,
+    };
 
     /// <summary>
     /// Reports the protocol-extension members the ABI declares that never reach injection: the
@@ -640,7 +668,7 @@ public static class ProtocolExtensionEmitter
                     continue;
                 }
                 entry.CountByLabels[member.PrintedName] = entry.CountByLabels.GetValueOrDefault(member.PrintedName) + 1;
-                if (ExtensionOverloadKey(member, typeDatabase, logger) is { } overloadKey)
+                if (ExtensionOverloadKey(member, logger) is { } overloadKey)
                     entry.OverloadKeys.Add(overloadKey);
                 else
                     entry.UnparsedLabelKeys.Add(member.PrintedName);
@@ -655,11 +683,11 @@ public static class ProtocolExtensionEmitter
     /// type, which Swift also overloads on (see <see cref="AbiOverloadKey"/>). Null when its signature
     /// does not parse.
     /// </summary>
-    internal static string? ExtensionOverloadKey(ProtocolExtensionMethodDecl member, ITypeDatabase typeDatabase, ILogger logger)
+    internal static string? ExtensionOverloadKey(ProtocolExtensionMethodDecl member, ILogger logger)
     {
         if (member.IsProperty)
             return null;
-        if (ParseExtensionSignature(member, typeDatabase, logger) is not { } parsed)
+        if (ParseFunctionSignature(member.RawSignature, member.MethodName, member.ReturnsSelf, logger) is not { } parsed)
             return null;
         var returnType = member.ReturnsSelf ? "Self" : parsed.returnTypeSpec?.ToString() ?? TupleTypeSpec.Empty.ToString();
         return OverloadKeyTail(BuildOverloadAwareExtensionKey(member.MethodName, parsed.parameters),
@@ -4584,7 +4612,7 @@ public static class ProtocolExtensionEmitter
                 && (m.MethodType == MethodType.Static) == extMethod.IsStatic
                 && AbiLabelKey(m) == extMethod.PrintedName)
             .ToList();
-        if (candidates.Count <= 1 || ExtensionOverloadKey(extMethod, typeDatabase, logger) is not { } key)
+        if (candidates.Count <= 1 || ExtensionOverloadKey(extMethod, logger) is not { } key)
             return candidates;
         var exact = candidates.Where(m => AbiOverloadKey(m) == key).ToList();
         return exact.Count == 1 ? exact : candidates;

@@ -154,8 +154,15 @@ public final class ReturnedClosureVendor {
     }
 
     /// A settable closure property with a tuple result. Its setter would hand Swift a C# callback
-    /// that returns the tuple by value, which no callback signature can carry.
+    /// that returns the tuple by value, which no callback signature can carry, so the setter is
+    /// refused; the getter hands the closure back through the invoke thunk and stays.
     public var storedPairMaker: ((Int32) -> (Int32, Int32))?
+
+    /// Stores a closure in `storedPairMaker` from Swift, for C# to read back through the getter.
+    public func installPairMaker() {
+        let offset = self.offset
+        storedPairMaker = { value in (value * offset, value - offset) }
+    }
 
     /// Reads back the area of a shape this module built, to check a returned existential.
     public static func areaOf(_ shape: any ReturnedClosureShape) -> Int32 {

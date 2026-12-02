@@ -166,7 +166,7 @@ public static partial class CrossModuleExtensionEmitter
             csWriter.WriteLine("{");
             csWriter.Indent++;
 
-            var emittedSignatures = new ExtensionSignatureClaims(methods);
+            var emittedSignatures = new ExtensionSignatureClaims(methods, typeDatabase);
             var declined = new List<BaseDecl>();
             var bound = new HashSet<string>(StringComparer.Ordinal);
             // Trampoline P/Invokes accumulate here so the NativeMethods block can emit
@@ -458,6 +458,34 @@ public static partial class CrossModuleExtensionEmitter
     }
 
     /// <summary>
+    /// The C# parameter types a method's extension signature declares, as every claim of an
+    /// <see cref="ExtensionSignatureClaims"/> spells them in its key and its rename reservation
+    /// compares them: a closure as its delegate type, <c>Swift.String</c> as <c>string</c>, any other
+    /// parameter a path takes as its resolved C# type. Null when a parameter has no projection on any
+    /// path, so the method emits on none.
+    /// </summary>
+    internal static IReadOnlyList<string>? ClaimedParameterTypes(MethodDecl method, ITypeDatabase typeDatabase)
+    {
+        var types = new List<string>();
+        foreach (var parameter in method.CSSignature.Skip(1))
+        {
+            if (parameter.SwiftTypeSpec is not { } spec || ClaimedParameterType(spec, typeDatabase) is not { } type)
+                return null;
+            types.Add(type);
+        }
+        return types;
+    }
+
+    private static string? ClaimedParameterType(TypeSpec spec, ITypeDatabase typeDatabase)
+    {
+        if (spec is ClosureTypeSpec closure)
+            return TryClassifyClosureSpec("_", closure, typeDatabase)?.PublicCSharpType;
+        if (spec is NamedTypeSpec { Name: "Swift.String" })
+            return "string";
+        return ClassifyParameterType(spec, typeDatabase) is null ? null : MapBoolType(ResolveCSharpTypeName(spec, typeDatabase));
+    }
+
+    /// <summary>
     /// The C# signatures one <c>{receiver}{module}Extensions</c> class declares, each with the member
     /// that holds it. Two Swift members of a foreign receiver can project onto one C# signature
     /// (<c>scale(by:)</c> and <c>scale(to:)</c> over the same parameter type); the first keeps the
@@ -468,9 +496,10 @@ public static partial class CrossModuleExtensionEmitter
     /// that would hide they are the same call. It is withheld, and the receiver's decline pass
     /// reports it as a <see cref="SkipReason.DuplicateSignature"/> naming the member holding the
     /// signature. A rung never takes the name another method of the class emits under by its own
-    /// name over parameters that may project alike (the same effects and Swift parameter types up to
-    /// optionality, which a C# signature may not tell apart): that signature is the other member's,
-    /// and taking it first would move every existing call to it onto a different Swift member.
+    /// name over parameters that may project alike (the same effects and the same C# parameter types
+    /// the claims are keyed by, up to optionality, which a C# signature may not tell apart): that
+    /// signature is the other member's, and taking it first would move every existing call to it
+    /// onto a different Swift member.
     /// </summary>
     internal sealed class ExtensionSignatureClaims
     {
@@ -478,11 +507,16 @@ public static partial class CrossModuleExtensionEmitter
         private readonly Dictionary<BaseDecl, (BaseDecl Holder, string Signature)> _withheld =
             new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<string, List<MethodDecl>> _naturalNameOwners = new(StringComparer.Ordinal);
+        private readonly ITypeDatabase _typeDatabase;
+        private readonly Dictionary<MethodDecl, IReadOnlyList<string>?> _claimedParameterTypes =
+            new(ReferenceEqualityComparer.Instance);
 
         /// <param name="methods">Every method the class may emit, so a rung can leave each one's own
         /// name to it.</param>
-        public ExtensionSignatureClaims(IEnumerable<MethodDecl> methods)
+        /// <param name="typeDatabase">Resolves the C# parameter types the claims are keyed by.</param>
+        public ExtensionSignatureClaims(IEnumerable<MethodDecl> methods, ITypeDatabase typeDatabase)
         {
+            _typeDatabase = typeDatabase;
             foreach (var method in methods)
             {
                 if (method.IsAccessor) continue;
@@ -495,18 +529,30 @@ public static partial class CrossModuleExtensionEmitter
 
         /// <summary>
         /// Whether two methods' C# parameter lists may coincide: both async or both not (an async
-        /// member takes a trailing CancellationToken), over the same Swift parameter types once
-        /// optionality is set aside, since a nullable reference annotation does not tell two C#
-        /// signatures apart. Errs toward true: a false match only sends a rename to its next rung.
+        /// member takes a trailing CancellationToken), over the same C# parameter types the claim keys
+        /// spell (<see cref="CrossModuleExtensionEmitter.ClaimedParameterTypes"/>) once optionality is set aside, since a nullable
+        /// reference annotation does not tell two C# signatures apart. A Swift spelling the C#
+        /// signature drops (<c>@escaping</c>, a closure's argument tuple) therefore tells nothing
+        /// apart. A method whose parameters have no C# projection is never emitted (every claim path
+        /// requires them), so it holds no signature and is alike to nothing.
         /// </summary>
-        private static bool MayProjectAlike(MethodDecl a, MethodDecl b)
-            => a.IsAsync == b.IsAsync
-                && a.CSSignature.Skip(1).Select(ParameterShape)
-                    .SequenceEqual(b.CSSignature.Skip(1).Select(ParameterShape), StringComparer.Ordinal);
+        private bool MayProjectAlike(MethodDecl a, MethodDecl b)
+        {
+            if (a.IsAsync != b.IsAsync)
+                return false;
+            var aTypes = ClaimedParameterTypes(a);
+            var bTypes = ClaimedParameterTypes(b);
+            return aTypes is not null && bTypes is not null
+                && aTypes.Select(t => t.Replace("?", "", StringComparison.Ordinal))
+                    .SequenceEqual(bTypes.Select(t => t.Replace("?", "", StringComparison.Ordinal)), StringComparer.Ordinal);
+        }
 
-        private static string ParameterShape(ArgumentDecl parameter)
-            => System.Text.RegularExpressions.Regex.Replace(
-                parameter.SwiftTypeSpec?.ToString() ?? "", @"Swift\.Optional<|[?<>]", "");
+        private IReadOnlyList<string>? ClaimedParameterTypes(MethodDecl method)
+        {
+            if (!_claimedParameterTypes.TryGetValue(method, out var types))
+                _claimedParameterTypes[method] = types = CrossModuleExtensionEmitter.ClaimedParameterTypes(method, _typeDatabase);
+            return types;
+        }
 
         /// <summary>
         /// The C# name a method of the class emits under when nothing renames it: its Swift name in
@@ -873,12 +919,13 @@ public static partial class CrossModuleExtensionEmitter
         }
 
         // Claim the C# signature — static/instance distinguishes an overload pair.
+        var claimedParameterTypes = ClaimedParameterTypes(method, typeDatabase)!;
         var isStatic = method.MethodType == MethodType.Static;
         var staticPrefix = isStatic ? "static:" : "instance:";
         var methodName = emittedSignatures.ClaimMethod(method, input =>
         {
             var name = NameProvider.ToPascalCase(input);
-            return (name, $"{staticPrefix}{name}({string.Join(",", parameters.Select(p => p.csharpType))})");
+            return (name, $"{staticPrefix}{name}({string.Join(",", claimedParameterTypes)})");
         });
         if (methodName is null)
             return false;

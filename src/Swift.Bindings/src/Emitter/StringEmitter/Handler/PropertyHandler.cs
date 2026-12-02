@@ -179,6 +179,7 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
         // Handle closure properties (property type is a closure/function type)
         bool isClosure = propertyEnv.ClosureHandler.IsClosure(propertyDecl);
         bool isSetterOnlyClosure = false;
+        bool isGetterOnlyClosure = false;
         if (isClosure)
         {
             var closureTypeSpec = propertyEnv.ClosureHandler.GetClosureTypeSpec(propertyDecl);
@@ -224,6 +225,16 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
                 _logger.LogWarning($"PropertyHandler: Skipping closure property {propertyDecl.Name} — getter-only closure C# cannot invoke ({getterRefusal}).");
                 SkipProperty(SkipReason.UnsupportedClosure, MemberEmissionValidator.ReturnedClosureRefusalDetails(getterRefusal!));
                 return;
+            }
+            // The setter's twin: a setter the direct lane refuses is dropped and the getter stays.
+            // Mirrors MemberEmissionValidator.IsGetterOnlyClosureProperty, which the pipeline above
+            // consulted before letting the property through.
+            if (!isSetterOnlyClosure &&
+                MemberEmissionValidator.IsGetterOnlyClosureProperty(propertyDecl, propertyEnv.TypeDatabase, out var setterShape))
+            {
+                isGetterOnlyClosure = true;
+                ReportCollector.RecordMemberDegraded(propertyDecl, propertyDecl.ParentDecl, SkipReason.UnsupportedClosure,
+                    "Setter not bound, getter kept: " + MemberEmissionValidator.UnmodelledClosureSetterDetails(setterShape));
             }
         }
 
@@ -453,7 +464,9 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
         // but the getter (invocation) path can't marshal the closure's non-primitive parameters.
         var accessorsToEmit = isSetterOnlyClosure
             ? propertyDecl.Accessors.Where(a => a is SetAccessorDecl).ToList()
-            : propertyDecl.Accessors.ToList();
+            : isGetterOnlyClosure
+                ? propertyDecl.Accessors.Where(a => a is not SetAccessorDecl).ToList()
+                : propertyDecl.Accessors.ToList();
 
         // Issue #33: Determine wrapper strategy (thunk / @_cdecl / ObjC override) BEFORE the preflight.
         // The preflight's `ContainsPlaceholder` check builds the accessor signature by calling

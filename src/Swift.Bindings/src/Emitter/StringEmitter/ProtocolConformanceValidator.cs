@@ -388,6 +388,10 @@ public class ProtocolConformanceValidator
             // closure has no invoke thunk. If protocol requires getter, conformance can't be satisfied.
             if (protoHasGetter && MemberEmissionValidator.IsSetterOnlyClosureProperty(concreteProperty, _typeDatabase))
                 return Fail(BindingItemKind.Property, protoProperty.Name, "the conforming type's property is closure-typed and emits setter-only, so the required getter is absent");
+            // Getter-only closure: PropertyHandler drops a setter the direct closure lane refuses. If
+            // the protocol requires a setter, conformance can't be satisfied.
+            if (protoHasSetter && MemberEmissionValidator.IsGetterOnlyClosureProperty(concreteProperty, _typeDatabase, out _))
+                return Fail(BindingItemKind.Property, protoProperty.Name, "the conforming type's property is closure-typed and emits getter-only, so the required setter is absent");
 
             // Validate CONCRETE property can be emitted
             var skipReason = MemberEmissionValidator.CanEmitProperty(
@@ -462,6 +466,10 @@ public class ProtocolConformanceValidator
             // closure has no invoke thunk. If protocol requires getter, conformance can't be satisfied.
             if (protoHasGetter && MemberEmissionValidator.IsSetterOnlyClosureProperty(concreteProperty, _typeDatabase))
                 return Fail(BindingItemKind.Property, protoProperty.Name, "the conforming type's static property is closure-typed and emits setter-only, so the required getter is absent");
+            // Getter-only closure: PropertyHandler drops a setter the direct closure lane refuses. If
+            // the protocol requires a setter, conformance can't be satisfied.
+            if (protoHasSetter && MemberEmissionValidator.IsGetterOnlyClosureProperty(concreteProperty, _typeDatabase, out _))
+                return Fail(BindingItemKind.Property, protoProperty.Name, "the conforming type's static property is closure-typed and emits getter-only, so the required setter is absent");
 
             // Validate CONCRETE property can be emitted
             var skipReason = MemberEmissionValidator.CanEmitProperty(
@@ -564,8 +572,7 @@ public class ProtocolConformanceValidator
                 if (_extensionDefaultsIndex != null)
                 {
                     conformanceNames ??= GetQualifiedConformanceNames(concreteType);
-                    var extMethodKey = ProtocolExtensionEmitter.BuildMethodKey(protoMethod);
-                    if (_extensionDefaultsIndex.HasMethodDefault(qualifiedName, extMethodKey, conformanceNames))
+                    if (_extensionDefaultsIndex.HasMethodDefault(qualifiedName, protoMethod, conformanceNames))
                         continue; // Satisfied by extension default
                 }
                 return Fail(BindingItemKind.Method, protoMethod.Name, "no matching method on the conforming type and no protocol-extension default provides one");
@@ -581,7 +588,7 @@ public class ProtocolConformanceValidator
                 // interface emitter uses to decide DIM emission — direct OR inherited sub-protocol
                 // default — so the validator and emitter agree; otherwise drop the conformance (CS0535).
                 if (_extensionDefaultsIndex != null &&
-                    _extensionDefaultsIndex.HasMethodDefault(qualifiedName, ProtocolExtensionEmitter.BuildMethodKey(protoMethod)))
+                    _extensionDefaultsIndex.HasMethodDefault(qualifiedName, protoMethod))
                     continue; // Satisfied by DIM in interface
                 return Fail(BindingItemKind.Method, protoMethod.Name, $"the conforming type's method cannot be emitted ({skipReason}) and no default interface member covers it");
             }
@@ -601,7 +608,7 @@ public class ProtocolConformanceValidator
                 // agreement-gate rescue). Use the SAME predicate the interface emitter uses — direct
                 // OR inherited sub-protocol default — so validator and emitter agree; else drop (CS0535).
                 if (_extensionDefaultsIndex != null &&
-                    _extensionDefaultsIndex.HasMethodDefault(qualifiedName, ProtocolExtensionEmitter.BuildMethodKey(protoMethod)))
+                    _extensionDefaultsIndex.HasMethodDefault(qualifiedName, protoMethod))
                     continue; // Satisfied by DIM in interface
                 return Fail(BindingItemKind.Method, protoMethod.Name, "the conforming type's method is skipped or routed to a sibling extension class at emission, and no default interface member covers it");
             }
@@ -616,7 +623,7 @@ public class ProtocolConformanceValidator
             if (HasUnbridgeableAsyncClosure(concreteMethod))
             {
                 if (_extensionDefaultsIndex != null &&
-                    _extensionDefaultsIndex.HasMethodDefault(qualifiedName, ProtocolExtensionEmitter.BuildMethodKey(protoMethod)))
+                    _extensionDefaultsIndex.HasMethodDefault(qualifiedName, protoMethod))
                     continue; // Satisfied by DIM in interface
                 return Fail(BindingItemKind.Method, protoMethod.Name, "the conforming type's method takes an async closure with no Swift bridge adapter, and no default interface member covers it");
             }
@@ -666,7 +673,7 @@ public class ProtocolConformanceValidator
             if (IsShadowedByEarlierSibling(concreteMethod, emissionPipeline, emissionValidationCtx))
             {
                 if (_extensionDefaultsIndex != null &&
-                    _extensionDefaultsIndex.HasMethodDefault(qualifiedName, ProtocolExtensionEmitter.BuildMethodKey(protoMethod)))
+                    _extensionDefaultsIndex.HasMethodDefault(qualifiedName, protoMethod))
                     continue; // Satisfied by DIM in interface
                 return Fail(BindingItemKind.Method, protoMethod.Name, "the conforming type's method is dropped at emission because an earlier method has the same Swift signature key, so its C# name belongs to a different Swift function, and no default interface member covers it");
             }
@@ -768,7 +775,7 @@ public class ProtocolConformanceValidator
             // one, satisfies the requirement as it does for every other unmatched witness above.
             // The type's own method keeps its distinct C# name, so the two cannot collide.
             if (_extensionDefaultsIndex != null &&
-                _extensionDefaultsIndex.HasMethodDefault(qualifiedName, ProtocolExtensionEmitter.BuildMethodKey(protoMethod)))
+                _extensionDefaultsIndex.HasMethodDefault(qualifiedName, protoMethod))
                 continue; // Satisfied by DIM in interface
 
             if (witnessIsAmbiguous)
@@ -813,7 +820,7 @@ public class ProtocolConformanceValidator
             if (HasUnbridgeableAsyncClosure(concreteMethod))
             {
                 if (_extensionDefaultsIndex != null &&
-                    _extensionDefaultsIndex.HasMethodDefault(qualifiedName, ProtocolExtensionEmitter.BuildMethodKey(protoMethod)))
+                    _extensionDefaultsIndex.HasMethodDefault(qualifiedName, protoMethod))
                     continue; // Satisfied by DIM in interface
                 return Fail(BindingItemKind.Method, protoMethod.Name, "the conforming type's static method takes an async closure with no Swift bridge adapter, and no default interface member covers it");
             }

@@ -114,7 +114,7 @@ internal static class ReverseDispatchDefaults
                 case MethodDecl method when slot.Kind == VtableMemberKind.Method:
                     // The same key ProtocolHandler uses to emit the requirement as a default member,
                     // so the candidates are exactly the members the interface gave a throwing body.
-                    if (index.HasMethodDefault(qualifiedName, ProtocolExtensionEmitter.BuildMethodKey(method)))
+                    if (index.HasMethodDefault(qualifiedName, method))
                         candidates.Add((method, slot));
                     break;
             }

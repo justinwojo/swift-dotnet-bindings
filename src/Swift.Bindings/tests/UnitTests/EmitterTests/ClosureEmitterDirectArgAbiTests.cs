@@ -412,10 +412,12 @@ public class ClosureEmitterDirectArgAbiTests
     }
 
     [Fact]
-    public void ValidatePropertyEmission_SettableOptionalClosureWithTupleResult_IsSkipped()
+    public void ValidatePropertyEmission_SettableOptionalClosureWithTupleResult_KeepsOnlyTheGetter()
     {
         // The property form: the setter builds the same direct-lane callback, and even in
-        // xcframework mode the property wrapper cannot take a closure whose result has no C type.
+        // xcframework mode the property wrapper cannot take a closure whose result has no C type, so
+        // the setter is refused. The getter hands the closure back through the invoke thunk, which
+        // carries the tuple result, so the property keeps it and is emitted getter-only.
         var typeDatabase = CreateXCFrameworkTypeDatabase();
         var closureSpec = new ClosureTypeSpec(
             new NamedTypeSpec("Swift.Int32"),
@@ -428,8 +430,10 @@ public class ClosureEmitterDirectArgAbiTests
 
         var result = new MemberValidationPipeline(typeDatabase).ValidatePropertyEmission(property, null);
 
-        Assert.False(result.ShouldEmit);
-        Assert.Equal(SkipReason.UnsupportedClosure, result.Reason);
+        Assert.True(ClosureEmitter.HasUnmodelledDirectLaneClosureAccessorArg(
+            property, new ClosureHandler(typeDatabase), typeDatabase, out _));
+        Assert.True(result.ShouldEmit);
+        Assert.True(MemberEmissionValidator.IsGetterOnlyClosureProperty(property, typeDatabase, out _));
     }
 
     [Theory]
@@ -478,6 +482,50 @@ public class ClosureEmitterDirectArgAbiTests
         Assert.False(result.ShouldEmit);
         Assert.Equal(SkipReason.UnsupportedClosure, result.Reason);
         Assert.Contains("TestModule.Point", result.Details!);
+    }
+
+    [Fact]
+    public void ValidatePropertyEmission_DirectLaneRefusesOnlyTheSetter_KeepsTheGetter()
+    {
+        // The property wrapper carries a bare closure SETTER only on a nongeneric class, so on a
+        // struct the setter of a `(Point) -> Void` property reaches the direct trampoline, whose
+        // callback lowering does not model the frozen `TestModule.Point`. The getter returns the closure through the invoke thunk on the
+        // struct's @_cdecl getter wrapper, a convention the refusal does not touch, so the property
+        // is emitted getter-only rather than lost.
+        var typeDatabase = CreateXCFrameworkTypeDatabase();
+        var closureSpec = new ClosureTypeSpec(
+            new TupleTypeSpec(new TypeSpec[] { new NamedTypeSpec("TestModule.Point") }),
+            TupleTypeSpec.Empty);
+        closureSpec.Attributes.Add(new TypeSpecAttribute("escaping"));
+        var property = OnStructParent(CreateClosureProperty(closureSpec, withSetter: true));
+
+        var result = new MemberValidationPipeline(typeDatabase).ValidatePropertyEmission(property, null);
+
+        Assert.True(ClosureEmitter.HasUnmodelledDirectLaneClosureAccessorArg(
+            property, new ClosureHandler(typeDatabase), typeDatabase, out var shape));
+        Assert.Contains("TestModule.Point", shape);
+        Assert.True(result.ShouldEmit, $"{result.Reason}: {result.Details}");
+        Assert.True(MemberEmissionValidator.IsGetterOnlyClosureProperty(property, typeDatabase, out _));
+        Assert.False(MemberEmissionValidator.IsSetterOnlyClosureProperty(property, typeDatabase));
+    }
+
+    [Fact]
+    public void ValidatePropertyEmission_DirectLaneRefusesTheSetterAndNoGetterIsCarried_SkipsTheProperty()
+    {
+        // With no wrapper library the getter has no invoke thunk either, so no accessor is left and
+        // the property is skipped whole, as before.
+        var typeDatabase = CreateTypeDatabase();
+        var closureSpec = new ClosureTypeSpec(
+            new TupleTypeSpec(new TypeSpec[] { ArrayOfDouble(), new NamedTypeSpec("TestModule.Point") }),
+            TupleTypeSpec.Empty);
+        closureSpec.Attributes.Add(new TypeSpecAttribute("escaping"));
+        var property = OnStructParent(CreateClosureProperty(closureSpec, withSetter: true));
+
+        var result = new MemberValidationPipeline(typeDatabase).ValidatePropertyEmission(property, null);
+
+        Assert.False(result.ShouldEmit);
+        Assert.Equal(SkipReason.UnsupportedClosure, result.Reason);
+        Assert.False(MemberEmissionValidator.IsGetterOnlyClosureProperty(property, typeDatabase, out _));
     }
 
     [Fact]
@@ -691,12 +739,13 @@ public class ClosureEmitterDirectArgAbiTests
     }
 
     [Fact]
-    public void ValidatePropertyEmission_InheritedGenericContextClassParentClosureSetter_IsSkipped()
+    public void ValidatePropertyEmission_InheritedGenericContextClassParentClosureSetter_KeepsOnlyTheGetter()
     {
         // The generic-class exemption has a second bound: a nested class that inherits its generic
         // parameters from an enclosing generic type cannot be extended to carry the adapter, so the
-        // property wrapper declines it even though the class arm would otherwise take it, and the
-        // accessor lands on the direct P/Invoke.
+        // property wrapper declines the setter even though the class arm would otherwise take it, and
+        // the setter lands on the direct P/Invoke and is refused. The getter wrapper does carry such
+        // a parent, so the getter stays.
         var typeDatabase = CreateXCFrameworkTypeDatabase();
         var closureSpec = new ClosureTypeSpec(
             new TupleTypeSpec(new TypeSpec[] { new NamedTypeSpec("TestModule.Point") }),
@@ -706,9 +755,9 @@ public class ClosureEmitterDirectArgAbiTests
 
         var result = new MemberValidationPipeline(typeDatabase).ValidatePropertyEmission(property, null);
 
-        Assert.False(result.ShouldEmit);
-        Assert.Equal(SkipReason.UnsupportedClosure, result.Reason);
-        Assert.Contains("TestModule.Point", result.Details!);
+        Assert.True(result.ShouldEmit);
+        Assert.True(MemberEmissionValidator.IsGetterOnlyClosureProperty(property, typeDatabase, out var shape));
+        Assert.Contains("TestModule.Point", shape);
     }
 
     [Fact]
@@ -747,7 +796,7 @@ public class ClosureEmitterDirectArgAbiTests
         var internalParent = ((ClassDecl)property.ParentDecl!) with { IsModuleInternal = true };
 
         var result = new MemberValidationPipeline(typeDatabase)
-            .ValidatePropertyEmission(property with { ParentDecl = internalParent }, null);
+            .ValidatePropertyEmission(Reparent(property, internalParent), null);
 
         Assert.False(result.ShouldEmit);
         Assert.Equal(SkipReason.UnsupportedClosure, result.Reason);
@@ -1095,7 +1144,7 @@ public class ClosureEmitterDirectArgAbiTests
             GenericParameters = new List<GenericArgumentDecl> { OneTypeParameter() }
         };
 
-        return property with { ParentDecl = genericParent };
+        return Reparent(property, genericParent);
     }
 
     /// <summary>
@@ -1113,7 +1162,7 @@ public class ClosureEmitterDirectArgAbiTests
             MangledName = "$s10TestModule5OuterC"
         };
 
-        return property with { ParentDecl = inner with { ParentDecl = outer } };
+        return Reparent(property, inner with { ParentDecl = outer });
     }
 
     /// <summary>
@@ -1140,8 +1189,28 @@ public class ClosureEmitterDirectArgAbiTests
             ModuleDecl = property.ModuleDecl
         };
 
-        return property with { ParentDecl = structParent };
+        return Reparent(property, structParent);
     }
+
+    /// <summary>Re-parents a property onto a nongeneric STRUCT.</summary>
+    private static PropertyDecl OnStructParent(PropertyDecl property)
+    {
+        var structParent = (StructDecl)OnGenericStructParent(property).ParentDecl!;
+        return Reparent(property, structParent with { GenericParameters = new List<GenericArgumentDecl>() });
+    }
+
+    /// <summary>
+    /// Moves a property onto <paramref name="parent"/>, its accessors with it: each accessor's wrapper
+    /// is judged against the accessor's own parent, so a property moved alone would be judged on two.
+    /// </summary>
+    private static PropertyDecl Reparent(PropertyDecl property, TypeDecl parent)
+        => property with
+        {
+            ParentDecl = parent,
+            Accessors = property.Accessors
+                .Select(a => a with { Method = a.Method with { ParentDecl = parent } })
+                .ToList(),
+        };
 
     private static GenericArgumentDecl OneTypeParameter() =>
         new GenericArgumentDecl("τ_0_0", "T", new List<GenericParameterConformance>(),

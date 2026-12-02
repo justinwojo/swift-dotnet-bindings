@@ -207,7 +207,7 @@ public static class AsyncStreamEmitter
         bool needsActorAwait = (isOnCustomActor && !propertyDecl.IsNonisolated) || needsMainActor;
         var awaitPrefix = needsActorAwait ? "await " : "";
         var closureOpen = needsMainActor ? "{ @MainActor in " : "{ ";
-        var propAccess = NameProvider.EscapeSwiftKeyword(propertyDecl.Name);
+        var propAccess = NameProvider.EscapeSwiftKeyword(propertyDecl.GetSwiftName());
 
         // @_cdecl wrappers are top-level functions and don't inherit enclosing type availability.
         var availability = WrapperEmitterHelpers.MergeAvailability(propertyDecl.AvailabilityAnnotations, propertyDecl.ParentDecl);

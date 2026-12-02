@@ -155,6 +155,22 @@ public class ReturnedClosureResultTests : TestBase
         AssertEqual(14, high, "value plus the captured offset");
     }
 
+    public void TestSettableClosurePropertyWithRefusedSetter_KeepsItsGetter()
+    {
+        // The setter would hand Swift a C# callback returning the tuple by value, which no callback
+        // signature carries, so only the setter is refused: the getter still reads what Swift stored.
+        using var vendor = new ReturnedClosureVendor(5);
+        AssertTrue(vendor.StoredPairMaker == null, "nothing stored yet");
+
+        vendor.InstallPairMaker();
+        var make = vendor.StoredPairMaker;
+        AssertNotNull(make, "the closure Swift stored");
+
+        var (product, difference) = make!(6);
+        AssertEqual(30, product, "value times the captured offset");
+        AssertEqual(1, difference, "value minus the captured offset");
+    }
+
     public void TestReturnedCFunctionPointer()
     {
         using var vendor = new ReturnedClosureVendor(1);

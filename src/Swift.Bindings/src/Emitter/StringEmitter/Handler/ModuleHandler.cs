@@ -261,6 +261,20 @@ namespace BindingsGeneration
                                 methodDecl.IsClosureParamTombstone = true;
                                 // Fall through — dedup + handler.Emit run normally below.
                             }
+                            else if (TryBuildTrailingDefaultGateReduction(
+                                         methodDecl, validationResult.Reason, pipeline, null, env.TypeDatabase,
+                                         moduleDecl.Methods, null, context, out var reducedDecl))
+                            {
+                                // The trailing-default rescue, as at the type-body chokepoint: only a
+                                // trailing defaulted parameter blocks the full form, so the trimmed form
+                                // Swift completes with its defaults emits in its place (and its own
+                                // default-argument overloads follow from it). The full form's refusal is
+                                // recorded here; the emitted clone recovers that row below.
+                                ReportCollector.RecordMemberSkipped(methodDecl,
+                                    validationResult.Reason ?? SkipReason.ModuleInternal, validationResult.Details ?? "");
+                                methodDecl = reducedDecl;
+                                // Fall through — dedup + handler.Emit run normally below.
+                            }
                             else
                             {
                                 if (validationResult.IsRoutedElsewhere)

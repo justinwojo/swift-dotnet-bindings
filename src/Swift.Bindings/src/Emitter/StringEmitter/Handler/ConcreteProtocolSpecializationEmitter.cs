@@ -166,6 +166,21 @@ public static partial class ConcreteProtocolSpecializationEmitter
         ConcreteSpecializationEngine engine,
         ILogger logger)
     {
+        EmitConcreteSpecializationsCore(csWriter, swiftWriter, typeDecl, typeDatabase, emissionContext, engine, logger);
+        // The type's members and specializations are all written now, so a generic member whose
+        // same-named twin was refused as a collision can name the twin's specializations.
+        GenericCollisionRemarks.Apply(csWriter, typeDecl, emissionContext);
+    }
+
+    private static void EmitConcreteSpecializationsCore(
+        CSharpWriter csWriter,
+        SwiftWriter swiftWriter,
+        TypeDecl typeDecl,
+        ITypeDatabase typeDatabase,
+        ModuleEmissionContext emissionContext,
+        ConcreteSpecializationEngine engine,
+        ILogger logger)
+    {
         var specializableMethods = engine.FindSpecializableMethods(typeDecl);
         if (specializableMethods.Count == 0) return;
 
@@ -5257,6 +5272,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
         BaseDecl declaration = method.IsExtensionPropertyGetter
             && parentTypeDecl.Properties.FirstOrDefault(p => p.Name == method.Name && !p.IsStatic) is { } property ? property : method;
         emissionContext.RecordApiManifestEntry(key, entrySymbol);
+        emissionContext.RecordEmittedSpecialization(method, methodName);
         emissionContext.RecordSwiftDeclaration(key, declaration, typeDatabase,
             string.Join(", ", pairing.Select(p => p.Conformer.SwiftQualifiedName)),
             SwiftDeclarationMapEmitter.ConcreteSpecialization);

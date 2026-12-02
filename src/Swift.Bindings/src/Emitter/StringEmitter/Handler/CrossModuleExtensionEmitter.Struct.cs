@@ -168,7 +168,7 @@ public static partial class CrossModuleExtensionEmitter
             csWriter.WriteLine("{");
             csWriter.Indent++;
 
-            var emittedSignatures = new ExtensionSignatureClaims(methods);
+            var emittedSignatures = new ExtensionSignatureClaims(methods, typeDatabase);
             var pinvokeDecls = new List<StructPInvokeInfo>();
             var declined = new List<BaseDecl>();
             var bound = new HashSet<string>(StringComparer.Ordinal);
@@ -406,7 +406,7 @@ public static partial class CrossModuleExtensionEmitter
         var methodName = emittedSignatures.ClaimMethod(method, input =>
         {
             var name = NameProvider.ToPascalCase(input);
-            return (name, $"instance:{name}({string.Join(",", parameters.Select(p => p.CSharpType))})");
+            return (name, $"instance:{name}({string.Join(",", ClaimedParameterTypes(method, typeDatabase)!)})");
         });
         if (methodName is null)
             return false;
@@ -767,7 +767,7 @@ public static partial class CrossModuleExtensionEmitter
         // synthesis — see ConcreteProtocolSpecializationEmitter's identical branch) is READ,
         // not called: `__self.name`, no parens. Emitting `__self.name()` makes swiftc reject
         // the wrapper with "cannot call value of non-function type".
-        var methodSwiftName = NameProvider.EscapeSwiftKeyword(method.Name);
+        var methodSwiftName = NameProvider.EscapeSwiftKeyword(method.GetSwiftName());
         var callExpr = method.IsExtensionPropertyGetter
             ? $"__self.{methodSwiftName}"
             : $"__self.{methodSwiftName}({string.Join(", ", callArgs)})";
@@ -838,7 +838,7 @@ public static partial class CrossModuleExtensionEmitter
         swiftWriter.WriteLine($"public func _sbw_ext_{symbolName}({string.Join(", ", swiftParams)}){swiftReturn} {{");
         swiftWriter.Indent++;
         swiftWriter.WriteLine($"let __self = self_.assumingMemoryBound(to: {origSwiftTypeQualified}.self).pointee");
-        var accessExpr = $"__self.{NameProvider.EscapeSwiftKeyword(property.Name)}";
+        var accessExpr = $"__self.{NameProvider.EscapeSwiftKeyword(property.GetSwiftName())}";
 
         switch (returnCategory)
         {
@@ -893,11 +893,11 @@ public static partial class CrossModuleExtensionEmitter
         {
             var reconstructed = SimpleEnumCrossing.ScalarToOptionalCase(el.CrossesAsRawValue ? null : el.CaseMap, el.QualifiedSwiftType, "newValue");
             swiftWriter.WriteLine($"guard let newValueVal = {reconstructed} else {{ Swift.preconditionFailure(\"[SwiftBindings] Invalid raw value \\(newValue) for {el.QualifiedSwiftType}\") }}");
-            swiftWriter.WriteLine($"self_.assumingMemoryBound(to: {origSwiftTypeQualified}.self).pointee.{NameProvider.EscapeSwiftKeyword(property.Name)} = newValueVal");
+            swiftWriter.WriteLine($"self_.assumingMemoryBound(to: {origSwiftTypeQualified}.self).pointee.{NameProvider.EscapeSwiftKeyword(property.GetSwiftName())} = newValueVal");
         }
         else
         {
-            swiftWriter.WriteLine($"self_.assumingMemoryBound(to: {origSwiftTypeQualified}.self).pointee.{NameProvider.EscapeSwiftKeyword(property.Name)} = newValue");
+            swiftWriter.WriteLine($"self_.assumingMemoryBound(to: {origSwiftTypeQualified}.self).pointee.{NameProvider.EscapeSwiftKeyword(property.GetSwiftName())} = newValue");
         }
         swiftWriter.Indent--;
         swiftWriter.WriteLine("}");

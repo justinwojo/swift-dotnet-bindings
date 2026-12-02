@@ -1261,22 +1261,131 @@ public class CrossModuleExtensionEmitterTests
 
     // Optionality alone may not tell two C# signatures apart (a nullable reference annotation does
     // not), so a member over the same parameter types up to optionality still keeps its own name:
-    // `shifted(down: Int)` does not take `ShiftedDown` from `shiftedDown(_: Int?)`.
+    // `shifted(down:)` over a closure taking a node does not take `ShiftedDown` from
+    // `shiftedDown(_:)` over a closure taking an optional node (`Action<OtherNode>` and
+    // `Action<OtherNode?>` are one C# parameter type).
     [Fact]
     public void Emit_LabelRename_LeavesTheNameOfAMemberOverOptionalTypes()
     {
         var (csWriter, swiftWriter, csOutput, moduleDecl, receiver, conductor, env) = CreateReceiverSetup(structReceiver: false);
-        receiver.Methods.Add(IntMethod("shifted", "up", receiver, "$s10TestModule7shifted2upS2i_tF"));
-        receiver.Methods.Add(IntMethod("shifted", "down", receiver, "$s10TestModule7shifted4downS2i_tF"));
-        var overOptional = UnlabeledIntMethod("shiftedDown", receiver, "$s10TestModule11shiftedDownySiSgF");
-        overOptional.CSSignature[1].SwiftTypeSpec = new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("Swift.Int"));
+        var otherModule = new ModuleTypeDatabase("OtherModule", "/tmp/OtherModule.dylib");
+        otherModule.RegisterType(
+            SwiftTypeName.FromModuleQualifiedName("OtherModule.OtherNode"),
+            new TypeRecord
+            {
+                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("OtherModule", "OtherNode"),
+                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("OtherModule.OtherNode"),
+                MetadataAccessor = "$s11OtherModule9OtherNodeCMa",
+                Flags = TypeRecordFlags.None,
+                Kind = TypeRecordKind.Class
+            });
+        ((TypeDatabase)env.TypeDatabase).AddModuleDatabase(otherModule);
+        MethodDecl OverNodeClosure(string name, string label, bool optional, string mangledName)
+        {
+            var method = IntMethod(name, label, receiver, mangledName);
+            TypeSpec node = new NamedTypeSpec("OtherModule.OtherNode");
+            if (optional)
+                node = new NamedTypeSpec("Swift.Optional", node);
+            method.CSSignature[1] = method.CSSignature[1] with
+            {
+                SwiftTypeSpec = new ClosureTypeSpec(new TupleTypeSpec(node), TupleTypeSpec.Empty),
+            };
+            return method;
+        }
+        receiver.Methods.Add(OverNodeClosure("shifted", "up", optional: false, "$s10TestModule7shifted2upyy05OtherB04NodeCc_tF"));
+        receiver.Methods.Add(OverNodeClosure("shifted", "down", optional: false, "$s10TestModule7shifted4downyy05OtherB04NodeCc_tF"));
+        var overOptional = OverNodeClosure("shiftedDown", "value", optional: true, "$s10TestModule11shiftedDownyy05OtherB04NodeCSgcF");
+        overOptional.CSSignature[1] = overOptional.CSSignature[1] with { Name = string.Empty };
         receiver.Methods.Add(overOptional);
+        Assert.NotNull(CrossModuleExtensionEmitter.ClaimedParameterTypes(overOptional, env.TypeDatabase));
 
         var report = RunReported(moduleDecl, () => EmitReceiver(csWriter, swiftWriter, receiver, moduleDecl, conductor, env));
 
         var rename = Assert.Single(report.OverloadRenames);
         Assert.StartsWith("shifted(down:", rename.SwiftSignature, StringComparison.Ordinal);
         Assert.NotEqual("ShiftedDown", rename.EmittedName);
+    }
+
+    // A member whose parameters have no C# projection is never emitted, so it holds no name: it
+    // does not keep `shifted(down:)` from the label-derived `ShiftedDown`.
+    [Fact]
+    public void Emit_LabelRename_TakesTheNameOfAMemberThatCannotProject()
+    {
+        var (csWriter, swiftWriter, csOutput, moduleDecl, receiver, conductor, env) = CreateReceiverSetup(structReceiver: false);
+        receiver.Methods.Add(IntMethod("shifted", "up", receiver, "$s10TestModule7shifted2upS2i_tF"));
+        receiver.Methods.Add(IntMethod("shifted", "down", receiver, "$s10TestModule7shifted4downS2i_tF"));
+        var unbindable = UnlabeledIntMethod("shiftedDown", receiver, "$s10TestModule11shiftedDownyAA10UnbindableVF");
+        unbindable.CSSignature[1].SwiftTypeSpec = new NamedTypeSpec("ElsewhereModule.Unbindable");
+        receiver.Methods.Add(unbindable);
+        Assert.Null(CrossModuleExtensionEmitter.ClaimedParameterTypes(unbindable, env.TypeDatabase));
+
+        var report = RunReported(moduleDecl, () => EmitReceiver(csWriter, swiftWriter, receiver, moduleDecl, conductor, env));
+
+        var rename = Assert.Single(report.OverloadRenames);
+        Assert.StartsWith("shifted(down:", rename.SwiftSignature, StringComparison.Ordinal);
+        Assert.Equal("ShiftedDown", rename.EmittedName);
+    }
+
+    // The reservation compares parameters as the C# signature declares them, the key the claims
+    // themselves use: `@escaping` and the closure's spelling are not part of `Action<int>`, so
+    // `go(with:)` over a non-escaping closure does not take `GoWith` from `goWith(_:)` over an
+    // escaping one, and a call to `GoWith` keeps reaching `goWith(_:)`.
+    [Fact]
+    public void Emit_LabelRename_LeavesTheNameOfAMemberOverAnEscapingClosure()
+    {
+        var (csWriter, swiftWriter, csOutput, moduleDecl, receiver, conductor, env) = CreateReceiverSetup(structReceiver: false);
+        receiver.Methods.Add(ClosureMethod("go", "by", escaping: false, receiver, "$s10TestModule2go2byySiys5Int32Vc_tF"));
+        receiver.Methods.Add(ClosureMethod("go", "with", escaping: false, receiver, "$s10TestModule2go4withySiys5Int32Vc_tF"));
+        var goWithMethod = ClosureMethod("goWith", "body", escaping: true, receiver, "$s10TestModule6goWithySiys5Int32VcF");
+        goWithMethod.CSSignature[1] = goWithMethod.CSSignature[1] with { Name = string.Empty };
+        receiver.Methods.Add(goWithMethod);
+        var emissionContext = new ModuleEmissionContext();
+
+        var report = RunReported(moduleDecl, () => CrossModuleExtensionEmitter.Emit(
+            csWriter, swiftWriter, receiver, moduleDecl, conductor, env, Logger, ThreadContext(emissionContext)));
+
+        var goWith = Assert.Single(emissionContext.ApiManifestEntries, e => e.Key.Contains(".GoWith(", StringComparison.Ordinal));
+        Assert.Contains("goWith", goWith.Value, StringComparison.Ordinal);
+        var rename = Assert.Single(report.OverloadRenames);
+        Assert.StartsWith("go(with:", rename.SwiftSignature, StringComparison.Ordinal);
+        Assert.NotEqual("GoWith", rename.EmittedName);
+        Assert.Contains($" {rename.EmittedName}(this ", csOutput.ToString(), StringComparison.Ordinal);
+        Assert.Empty(report.SkippedItems);
+    }
+
+    // A member named with a Swift keyword reaches the model as `_switch` (its C# spelling), with
+    // the Swift name kept beside it. The wrapper must call the Swift member, `switch`, escaped.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void Emit_KeywordNamedMember_CallsTheSwiftName(bool structReceiver, bool isAsync)
+    {
+        var (csWriter, swiftWriter, csOutput, moduleDecl, receiver, conductor, env) = CreateReceiverSetup(structReceiver);
+        receiver.Methods.Add(UnlabeledIntMethod("_switch", receiver, "$s10TestModule6switchyS2iF") with
+        {
+            OriginalSwiftName = "switch",
+            IsAsync = isAsync,
+        });
+
+        var report = RunReported(moduleDecl, () => CrossModuleExtensionEmitter.Emit(
+            csWriter, swiftWriter, receiver, moduleDecl, conductor, env, Logger, ThreadContext(new ModuleEmissionContext())));
+
+        var swift = swiftWriter.WrittenText;
+        Assert.Contains(".`switch`(", swift, StringComparison.Ordinal);
+        Assert.DoesNotContain("._switch(", swift, StringComparison.Ordinal);
+        Assert.Empty(report.SkippedItems);
+    }
+
+    /// <summary><c>{name}({label}: (Int32) -> Void) -> Int</c>, the closure escaping or not.</summary>
+    private static MethodDecl ClosureMethod(string name, string label, bool escaping, TypeDecl receiver, string mangledName)
+    {
+        var method = IntMethod(name, label, receiver, mangledName);
+        var closure = new ClosureTypeSpec(new TupleTypeSpec(new NamedTypeSpec("Swift.Int32")), TupleTypeSpec.Empty);
+        if (escaping)
+            closure.Attributes.Add(new TypeSpecAttribute("escaping"));
+        method.CSSignature[1] = method.CSSignature[1] with { SwiftTypeSpec = closure };
+        return method;
     }
 
     // An async member's C# method takes a trailing CancellationToken, so a synchronous

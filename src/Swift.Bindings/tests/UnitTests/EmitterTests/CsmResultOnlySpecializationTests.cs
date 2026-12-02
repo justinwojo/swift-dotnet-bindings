@@ -107,6 +107,143 @@ public class CsmResultOnlySpecializationTests
         Assert.DoesNotContain(report!.OverloadRenames, r => r.NaturalName == "Store");
     }
 
+    [Fact]
+    public void AGenericHoldingItsTwinsSignature_NamesTheTwinsSpecializations()
+    {
+        // Row declares a second, differently constrained `decode` the type body emitted as
+        // `Decode<T>(nint)`; the fixture's `decode` projects to the same C# signature and was refused
+        // as a collision. Its specializations still bind, and the emitted generic's documentation
+        // must say so: a C# `Decode<Stamp>(…)` runs the emitted declaration's generic implementation.
+        var (db, engine, row) = CreateFixture();
+        var refused = row.Methods.Single(m => m.Name == "decode");
+
+        var cs = EmitWithHolder(db, engine, row, refused, recordRefusal: true);
+
+        var doc = DocumentationAbove(cs, "public T Decode<T>(nint atIndex)");
+        Assert.Contains("<remarks>", doc);
+        Assert.Contains("<c>decode(_:atIndex:)</c>", doc);
+        Assert.Contains("<c>DecodeTestLibStamp</c>", doc);
+        Assert.Contains("<c>DecodeTestLibBox</c>", doc);
+        Assert.Contains("<c>DecodeTestLibShade</c>", doc);
+        Assert.Contains("concrete type argument runs this declaration's generic Swift implementation", doc);
+        // The remark closes the documentation block, ahead of the member's attributes.
+        Assert.True(doc.IndexOf("</summary>", StringComparison.Ordinal) < doc.IndexOf("<remarks>", StringComparison.Ordinal));
+        Assert.True(doc.IndexOf("</remarks>", StringComparison.Ordinal) < doc.IndexOf("[Obsolete", StringComparison.Ordinal));
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(cs, "<remarks>"));
+    }
+
+    [Fact]
+    public void AGenericWithNoRefusedTwin_GetsNoRemark()
+    {
+        var (db, engine, row) = CreateFixture();
+        var refused = row.Methods.Single(m => m.Name == "decode");
+
+        var cs = EmitWithHolder(db, engine, row, refused, recordRefusal: false);
+
+        Assert.DoesNotContain("<remarks>", DocumentationAbove(cs, "public T Decode<T>(nint atIndex)"));
+    }
+
+    [Fact]
+    public void ARefusedTwinWithNoSpecialization_GetsNoRemark()
+    {
+        // No conformer: the refused twin binds nothing, so there is nothing to name.
+        var (db, engine, row) = CreateFixture(conformers: []);
+        var refused = row.Methods.Single(m => m.Name == "decode");
+
+        var cs = EmitWithHolder(db, engine, row, refused, recordRefusal: true);
+
+        Assert.DoesNotContain("<remarks>", cs);
+    }
+
+    [Theory]
+    [InlineData("Decode", false)]
+    [InlineData("DecodeTestLibStamp", true)]
+    public void OnlyASpecializationUnderAnotherName_IsNamed(string specializationName, bool expectRemark)
+    {
+        // A specialization declared under the holder's own name is a C# overload of it (its concrete
+        // parameter tells them apart), so a call with that argument type already reaches it and the
+        // remark's warning would be false. Only a specialization renamed apart, because with the
+        // metatype elided its parameters are the holder's, is out of reach of a plain call.
+        var (_, _, row) = CreateFixture();
+        var refused = row.Methods.Single(m => m.Name == "decode");
+        var holder = refused with
+        {
+            MangledName = "$sTestLib3RowC6decodeGeneral",
+            WasEmitted = true,
+            EmittedCSharpName = "Decode",
+            ParentDecl = row,
+        };
+        var csWriter = new CSharpWriter(new StringWriter());
+        var context = new ModuleEmissionContext();
+        using (csWriter.BeginFragment(FragmentOwners.ForDecl(holder)))
+            csWriter.WriteLine("public T Decode<T>(nint atIndex) { throw null!; }");
+        GenericCollisionRemarks.RecordRefusal(context, holder, refused);
+        context.RecordEmittedSpecialization(refused, specializationName);
+
+        GenericCollisionRemarks.Apply(csWriter, row, context);
+
+        Assert.Equal(expectRemark, csWriter.WrittenText.Contains("<remarks>", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Writes an emitted generic holder of <paramref name="refused"/>'s C# signature into the class
+    /// body, as the type-body loop does, then emits the class's specializations into the same writer.
+    /// </summary>
+    private static string EmitWithHolder(
+        ResolvingTypeDatabase db, ConcreteSpecializationEngine engine, ClassDecl row, MethodDecl refused, bool recordRefusal)
+    {
+        var holder = refused with
+        {
+            MangledName = "$sTestLib3RowC6decodeGeneral",
+            WasEmitted = true,
+            EmittedCSharpName = "Decode",
+            ParentDecl = row,
+        };
+        var csOutput = new StringWriter();
+        var csWriter = new CSharpWriter(csOutput);
+        var context = new ModuleEmissionContext();
+        csWriter.Indent++;
+        using (csWriter.BeginFragment(FragmentOwners.ForDecl(holder)))
+        {
+            csWriter.WriteLine("[global::System.Runtime.InteropServices.LibraryImport(\"SwiftBindings\")]");
+            csWriter.WriteLine("private static partial void PInvoke_decode();");
+            csWriter.WriteLine();
+            csWriter.WriteLine("/// <summary>");
+            csWriter.WriteLine("/// The general decoder.");
+            csWriter.WriteLine("/// </summary>");
+            csWriter.WriteLine("[Obsolete(\"probe\")]");
+            csWriter.WriteLine("public T Decode<T>(nint atIndex)");
+            csWriter.WriteLine("{ throw null!; }");
+        }
+        if (recordRefusal)
+            GenericCollisionRemarks.RecordRefusal(context, holder, refused);
+
+        ReportCollector.Reset();
+        try
+        {
+            ReportCollector.Start(CreateModule(Conformers));
+            ConcreteProtocolSpecializationEmitter.EmitConcreteSpecializations(
+                csWriter, new SwiftWriter(new StringWriter()), row, db, context, engine, NullLogger.Instance);
+        }
+        finally
+        {
+            ReportCollector.Reset();
+        }
+        return csWriter.WrittenText;
+    }
+
+    /// <summary>The comment and attribute lines directly above <paramref name="declaration"/>.</summary>
+    private static string DocumentationAbove(string cs, string declaration)
+    {
+        var lines = cs.Split('\n');
+        var at = Array.FindIndex(lines, l => l.Trim() == declaration);
+        Assert.True(at >= 0, $"'{declaration}' not found");
+        var start = at;
+        while (start > 0 && (lines[start - 1].TrimStart().StartsWith("///") || lines[start - 1].TrimStart().StartsWith("[")))
+            start--;
+        return string.Join("\n", lines[start..at]);
+    }
+
     // ─── Harness ─────────────────────────────────────────────────────────────
 
     private static string SwiftOutput = "";

@@ -548,6 +548,8 @@ namespace BindingsGeneration
                         {
                             ReportCollector.RecordMemberSkipped(methodDecl, SkipReason.DuplicateSignature, signatureKey);
                             UnsupportedCommentEmitter.EmitMemberSkipped(csWriter, methodDecl.Name, BindingItemKind.Method, SkipReason.DuplicateSignature, containingDecl: methodDecl.ParentDecl);
+                            RecordGenericCollisionHolder(methodDecl, sortedDecl, context,
+                                m => GetMethodSignatureKey(m, typeDatabase, _logger) == signatureKey);
                         }
                         continue;
                     }
@@ -579,6 +581,8 @@ namespace BindingsGeneration
                         _logger.LogDebug($"Skipping method '{methodDecl.Name}' — no argument label or parameter type distinguishes it from an already-emitted overload: {projectedKey}");
                         ReportCollector.RecordMemberSkipped(methodDecl, SkipReason.DuplicateSignature, overloadName.Detail);
                         UnsupportedCommentEmitter.EmitMemberSkipped(csWriter, methodDecl.Name, BindingItemKind.Method, SkipReason.DuplicateSignature, overloadName.Detail, containingDecl: methodDecl.ParentDecl);
+                        RecordGenericCollisionHolder(methodDecl, sortedDecl, context,
+                            m => HoldsProjectedSignatureOf(m, methodDecl, typeDatabase, siblingPropertyNames));
                         continue;
                     }
                     var disambiguatedNameInput = overloadName.NameInput;
@@ -715,6 +719,8 @@ namespace BindingsGeneration
                                 ReportCollector.RecordMemberSkipped(methodDecl, SkipReason.DuplicateSignature,
                                     $"Projects to an already-emitted C# signature ({projectedKey}) and no argument label or parameter type distinguishes it.");
                                 UnsupportedCommentEmitter.EmitMemberSkipped(csWriter, methodDecl.Name, BindingItemKind.Method, SkipReason.DuplicateSignature, containingDecl: methodDecl.ParentDecl);
+                                RecordGenericCollisionHolder(methodDecl, sortedDecl, context,
+                                    m => HoldsProjectedSignatureOf(m, methodDecl, typeDatabase, siblingPropertyNames));
                                 continue;
                             }
                             disambiguatedNameInput = escalated;
@@ -1026,7 +1032,7 @@ namespace BindingsGeneration
         /// trailing default-valued parameters needed to clear the gate (keeping the most
         /// parameters). Returns true with <paramref name="reducedDecl"/> only when (a) a reduced
         /// form passes the full validation pipeline and (b) no emittable sibling already projects
-        /// to the same C# signature. The full member's drop is the trigger, so the rescue is
+        /// to the same C# signature (a held signature moves on to the next larger trim). The full member's drop is the trigger, so the rescue is
         /// purely additive — it can only turn a drop into an emit.
         ///
         /// This recovers members dropped solely because a trailing default-valued parameter has an
@@ -1038,12 +1044,15 @@ namespace BindingsGeneration
         /// applies only to type-driven drops: a verify-recover withdrawal
         /// (<see cref="SkipReason.EmitterFault"/>) is declined outright, see
         /// <see cref="IsTrailingDefaultRescueEligible"/>.
+        ///
+        /// Free functions take the same rescue (ModuleHandler, with no validation context): a gate
+        /// refusal of the full form must not cost the trimmed forms a caller can still reach.
         /// </summary>
-        private bool TryBuildTrailingDefaultGateReduction(
+        protected bool TryBuildTrailingDefaultGateReduction(
             MethodDecl methodDecl,
             SkipReason? gateReason,
             MemberValidationPipeline pipeline,
-            ValidationContext validationCtx,
+            ValidationContext? validationCtx,
             ITypeDatabase typeDatabase,
             IReadOnlyList<BaseDecl> siblings,
             IReadOnlySet<string>? siblingPropertyNames,
@@ -1119,14 +1128,16 @@ namespace BindingsGeneration
                 // Redundancy/collision guard: skip the rescue when an emittable sibling already
                 // projects to the same C# signature. A constructor sibling would win the dedup slot
                 // anyway (constructor collisions are dropped, not renamed); for both kinds the rescue
-                // would otherwise duplicate a member the consumer can already call.
+                // would otherwise duplicate a member the consumer can already call. The sibling holds
+                // only this trim's signature: a larger trim declares another one and gets its own
+                // Swift resolution check above, so the rescue moves on to it.
                 var candidateKey = GetProjectedCSharpMethodKey(candidate, typeDatabase, _logger, siblingPropertyNames);
                 bool siblingProvides = siblings.OfType<MethodDecl>().Any(sib =>
                     !ReferenceEquals(sib, methodDecl) &&
                     GetProjectedCSharpMethodKey(sib, typeDatabase, _logger, siblingPropertyNames) == candidateKey &&
                     pipeline.ValidateMethodEmission(sib, validationCtx).ShouldEmit);
                 if (siblingProvides)
-                    return false;
+                    continue;
 
                 reducedDecl = candidate;
                 return true;
@@ -1134,6 +1145,34 @@ namespace BindingsGeneration
 
             return false;
         }
+
+        /// <summary>
+        /// When a generic method is refused because an emitted same-named generic sibling already holds
+        /// its signature key (the Swift-level key or the projected C# one), records the pair so the sibling's documentation can name the refused
+        /// overload's concrete specializations once they are emitted (<see cref="GenericCollisionRemarks"/>).
+        /// </summary>
+        private static void RecordGenericCollisionHolder(
+            MethodDecl refused, IEnumerable<BaseDecl> siblings, TypeHandlerContext context,
+            Func<MethodDecl, bool> holdsTheRefusedKey)
+        {
+            if (!refused.IsGeneric || refused.IsConstructor || refused.IsAccessor)
+                return;
+            var holder = siblings.OfType<MethodDecl>().FirstOrDefault(m =>
+                !ReferenceEquals(m, refused) && m.WasEmitted && m.IsGeneric && !m.IsConstructor
+                && m.Name == refused.Name && holdsTheRefusedKey(m));
+            if (holder != null)
+                GenericCollisionRemarks.RecordRefusal(context.GetEmissionContext(), holder, refused);
+        }
+
+        /// <summary>
+        /// Whether the emitted <paramref name="holder"/> declares the C# signature <paramref name="refused"/>
+        /// would take under the holder's own name, natural or derived by the overload ladder
+        /// (<see cref="MethodDecl.EmittedOverloadNameInput"/>).
+        /// </summary>
+        private bool HoldsProjectedSignatureOf(
+            MethodDecl holder, MethodDecl refused, ITypeDatabase typeDatabase, IReadOnlySet<string>? siblingPropertyNames)
+            => GetProjectedCSharpMethodKey(holder, typeDatabase, _logger, siblingPropertyNames, nameOverride: holder.EmittedOverloadNameInput)
+                == GetProjectedCSharpMethodKey(refused, typeDatabase, _logger, siblingPropertyNames, nameOverride: holder.EmittedOverloadNameInput);
 
         /// <summary>
         /// Marks the skip row of <paramref name="refused"/> recovered by <paramref name="emittedReduction"/>,

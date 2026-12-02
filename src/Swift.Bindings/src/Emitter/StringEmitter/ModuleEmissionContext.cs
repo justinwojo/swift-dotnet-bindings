@@ -23,6 +23,36 @@ public sealed class ModuleEmissionContext
     private readonly Dictionary<DeclId, DefaultOverloadReplayRecipe> _defaultOverloadInputs = new();
     private readonly Dictionary<DeclId, DefaultOverloadReplayRecipe> _defaultOverloadOutputs = new();
 
+    // A generic member's same-named generic twin the type body refused as a C# signature collision,
+    // per parent, and the concrete specializations each generic member bound (GenericCollisionRemarks).
+    private readonly Dictionary<TypeDecl, List<(MethodDecl Holder, MethodDecl Refused)>> _genericCollisionRefusals =
+        new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<MethodDecl, List<string>> _emittedSpecializationNames = new(ReferenceEqualityComparer.Instance);
+
+    internal void RecordGenericCollisionRefusal(TypeDecl parent, MethodDecl holder, MethodDecl refused)
+    {
+        if (!_genericCollisionRefusals.TryGetValue(parent, out var refusals))
+            _genericCollisionRefusals[parent] = refusals = new List<(MethodDecl, MethodDecl)>();
+        if (!refusals.Any(r => ReferenceEquals(r.Holder, holder) && ReferenceEquals(r.Refused, refused)))
+            refusals.Add((holder, refused));
+    }
+
+    /// <summary>The refusals recorded for <paramref name="parent"/>, removed so each is applied once.</summary>
+    internal IReadOnlyList<(MethodDecl Holder, MethodDecl Refused)> TakeGenericCollisionRefusals(TypeDecl parent)
+        => _genericCollisionRefusals.Remove(parent, out var refusals)
+            ? refusals
+            : Array.Empty<(MethodDecl, MethodDecl)>();
+
+    internal void RecordEmittedSpecialization(MethodDecl source, string csharpName)
+    {
+        if (!_emittedSpecializationNames.TryGetValue(source, out var names))
+            _emittedSpecializationNames[source] = names = new List<string>();
+        names.Add(csharpName);
+    }
+
+    internal IReadOnlyList<string> EmittedSpecializationNames(MethodDecl source)
+        => _emittedSpecializationNames.TryGetValue(source, out var names) ? names : Array.Empty<string>();
+
     internal bool TryGetDefaultOverloadRecipe(DeclId source, out DefaultOverloadReplayRecipe recipe) =>
         _defaultOverloadInputs.TryGetValue(source, out recipe!);
 

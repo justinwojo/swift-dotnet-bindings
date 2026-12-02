@@ -115,6 +115,36 @@ public class CaseOnlyCollisionPassTests
         Assert.Equal("Url", NameProvider.GetPropertyName(typeDecl.Properties[1]));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MemberArm_AnEnumCaseThatEmitsNoMember_DoesNotPushTheDisambiguatedName(bool unavailable)
+    {
+        // `url`/`URL` collapse on `Url`, and the later one takes `Url2`. A case named `url2` takes
+        // that name only when it emits a member: an unavailable case emits none, so the property's
+        // name must not move with the case's availability.
+        var typeDatabase = new TypeDatabase();
+        var module = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
+        var swiftName = SwiftTypeName.FromModuleQualifiedName("TestModule.Endpoint");
+        var enumDecl = CreateEnumDecl("Endpoint", swiftName, moduleDecl);
+        enumDecl.Properties.Add(CreateProperty("url"));
+        enumDecl.Properties.Add(CreateProperty("URL"));
+        enumDecl.Cases.Add(new EnumCaseDecl
+        {
+            Name = "url2", MangledName = "$sN", ParentDecl = enumDecl, ModuleDecl = moduleDecl,
+            Unavailability = unavailable ? "unavailable on iOS" : null,
+            AssociatedValues = new List<TypeSpec> { new NamedTypeSpec("Swift.Int") },
+        });
+        RegisterType(module, swiftName, "Endpoint", TypeRecordKind.Enum);
+        moduleDecl.Types.Add(enumDecl);
+        typeDatabase.AddModuleDatabase(module);
+
+        CaseOnlyCollisionPass.Precompute(moduleDecl, typeDatabase);
+
+        Assert.Equal(unavailable ? "Url2" : "Url3", enumDecl.Properties[1].CaseDisambiguatedName);
+    }
+
     // ---- Conformance: the requirement decides -------------------------------------------------
 
     [Fact]

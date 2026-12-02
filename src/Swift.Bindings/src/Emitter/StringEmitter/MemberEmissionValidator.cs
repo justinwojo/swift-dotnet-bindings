@@ -592,6 +592,36 @@ public static class MemberEmissionValidator
     }
 
     /// <summary>
+    /// Returns true if a closure property would be emitted as getter-only by PropertyHandler: its
+    /// setter hands the closure to Swift through a direct-lane trampoline whose callback argument
+    /// lowering this generator does not model
+    /// (<see cref="ClosureEmitter.HasUnmodelledDirectLaneClosureAccessorArg(PropertyDecl, ClosureHandler, ITypeDatabase, out string)"/>),
+    /// while its getter returns the closure through the invoke thunk, a different convention the
+    /// refusal does not touch. The setter alone is dropped. A property whose getter is refused too
+    /// (<see cref="IsSetterOnlyClosureProperty"/>'s ground) has no accessor left and is skipped whole.
+    /// The twin of <see cref="IsSetterOnlyClosureProperty"/>.
+    /// </summary>
+    public static bool IsGetterOnlyClosureProperty(PropertyDecl property, ITypeDatabase typeDatabase, out string setterShape)
+    {
+        setterShape = string.Empty;
+        var closureHandler = new ClosureHandler(typeDatabase);
+        if (!closureHandler.IsClosure(property)
+            || !property.Accessors.OfType<GetAccessorDecl>().Any()
+            || !property.Accessors.OfType<SetAccessorDecl>().Any())
+            return false;
+        var closureTypeSpec = closureHandler.GetClosureTypeSpec(property);
+        if (closureTypeSpec == null || !closureHandler.IsSupportedClosure(closureTypeSpec, allowInOutArguments: false))
+            return false; // Would be skipped entirely
+        if (PropertyWrapperEmitter.GetClosureGetterRefusal(property, closureTypeSpec, typeDatabase, closureHandler) != null)
+            return false; // The getter is refused as well
+        return ClosureEmitter.HasUnmodelledDirectLaneClosureAccessorArg(property, closureHandler, typeDatabase, out setterShape);
+    }
+
+    /// <summary>The skip detail for a closure property setter the direct lane refuses.</summary>
+    internal static string UnmodelledClosureSetterDetails(string shape)
+        => $"Closure-typed property setter passes '{shape}' by value in registers, a lowering the direct callback does not model.";
+
+    /// <summary>
     /// The skip detail for a member whose returned closure the invoke thunk cannot carry.
     /// </summary>
     internal static string ReturnedClosureRefusalDetails(string refusal)

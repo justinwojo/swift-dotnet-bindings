@@ -385,7 +385,7 @@ public static class CaseOnlyCollisionPass
         if (typeDecl is EnumDecl enumDecl)
         {
             var caseNameMap = NameProvider.ComputeCaseNameMap(enumDecl.Cases);
-            foreach (var enumCase in enumDecl.Cases)
+            foreach (var enumCase in NameProvider.CasesEmittingMembers(enumDecl, typeDatabase))
                 takenNames.Add(NameProvider.GetCaseName(enumCase, caseNameMap));
         }
         foreach (var adoptedName in immovableNames)
