@@ -163,6 +163,68 @@ public class DirectSwiftConventionTests : TestBase
         });
     }
 
+    // MARK: Floored enum case
+
+    /// <summary>
+    /// A case floored above the running OS (iOS 99) is refused in managed code before the direct
+    /// call, on each carrier that hands Swift the value by address or by reference; a refused
+    /// <c>inout</c> value is left as it was and Swift never ran. The floored constant is reached
+    /// through <see cref="Enum.Parse{TEnum}(string)"/> (see <c>FlooredEnumCaseTests</c>).
+    /// </summary>
+    public void TestFlooredEnumCaseIsRefusedBeforeTheDirectCall()
+    {
+        var future = Enum.Parse<FlooredCaseMode>("Future");
+        var objcFuture = Enum.Parse<FlooredObjCLevel>("Future");
+        RunDirect("Functions.DirectFloored", () =>
+        {
+            using var holder = new DirectLaneCounter(0);
+            var counter = holder;
+            AssertRefusedFloor(() => TestLibFunctions.DirectFlooredCaseModeRawValue(ref counter, future), "A non-frozen enum by value");
+            var mode = future;
+            AssertRefusedFloor(() => TestLibFunctions.DirectFlooredCaseModeInOutRawValue(ref counter, ref mode), "An inout Swift enum");
+            AssertEqual(future, mode, "A refused inout Swift enum is left as it was");
+            var level = objcFuture;
+            AssertRefusedFloor(() => TestLibFunctions.DirectFlooredObjCLevelInOutRawValue(ref counter, ref level), "An inout @objc enum");
+            AssertEqual(objcFuture, level, "A refused inout @objc enum is left as it was");
+            AssertEqual(0, counter.Steps, "Swift ran for none of the refused calls");
+            if (!ReferenceEquals(counter, holder))
+                counter.Dispose();
+        });
+    }
+
+    public void TestAvailableEnumCasePassesTheDirectCallsFloor()
+    {
+        var enhanced = Enum.Parse<FlooredCaseMode>("Enhanced");
+        RunDirect("Functions.DirectFloored", () =>
+        {
+            using var holder = new DirectLaneCounter(0);
+            var counter = holder;
+            AssertEqual(1, TestLibFunctions.DirectFlooredCaseModeRawValue(ref counter, enhanced), "A met case by value reaches Swift");
+            var mode = enhanced;
+            AssertEqual(1, TestLibFunctions.DirectFlooredCaseModeInOutRawValue(ref counter, ref mode), "A met inout case reaches Swift");
+            AssertEqual(FlooredCaseMode.Standard, mode, "Swift's write to the inout Swift enum comes back");
+            var level = FlooredObjCLevel.Low;
+            AssertEqual((nint)0, TestLibFunctions.DirectFlooredObjCLevelInOutRawValue(ref counter, ref level), "An inout @objc enum reaches Swift");
+            AssertEqual(FlooredObjCLevel.Mid, level, "Swift's write to the inout @objc enum comes back");
+            AssertEqual(3, counter.Steps, "Swift incremented the inout holder once per call");
+            if (!ReferenceEquals(counter, holder))
+                counter.Dispose();
+        });
+    }
+
+    private void AssertRefusedFloor(Action call, string what)
+    {
+        try
+        {
+            call();
+            AssertTrue(false, $"{what} reached Swift with a case the OS lacks");
+        }
+        catch (PlatformNotSupportedException e)
+        {
+            AssertTrue(e.Message.Contains("99.0", StringComparison.Ordinal), $"{what} names the case's floor: {e.Message}");
+        }
+    }
+
     // MARK: Zero-size enum
 
     public void TestZeroSizeEnumTakesNoRegisterOnTheDirectCall()

@@ -128,6 +128,31 @@ public class DirectSwiftCallLoweringTests
         Assert.Contains("ref keys", cs);
     }
 
+    [Theory]
+    // By address: a non-frozen enum by value, and any enum inout that is not stored as its raw value.
+    [InlineData("FlooredLane", "lane")]
+    [InlineData("FlooredLane", "&lane")]
+    [InlineData("FlooredPhase", "&phase")]
+    // A reference to the caller's own value: an inout enum stored as its raw value.
+    [InlineData("FlooredKeys", "&keys")]
+    // As its tag or raw value: the guard the by-value carrier already had.
+    [InlineData("FlooredPhase", "phase")]
+    [InlineData("FlooredKeys", "keys")]
+    public void FlooredEnumArgument_PassesItsCaseFloorOnceBeforeTheCall(string enumName, string parameter)
+    {
+        // Every carrier a direct import gives a simple enum refuses a case newer than the running OS
+        // before Swift sees it, as the @_cdecl wrapper does: the enum's own code traps on that case.
+        var (cs, _) = EmitDirectMethod(new NamedTypeSpec("Swift.Int"), (parameter, new NamedTypeSpec($"TestModule.{enumName}")));
+
+        var name = parameter.TrimStart('&');
+        var guardCall = $"global::TestModule.__{enumName}CaseFloors.Require({name})";
+        var guardAt = cs.IndexOf(guardCall, System.StringComparison.Ordinal);
+        Assert.True(guardAt >= 0, $"no case-floor guard for {parameter}:\n{cs}");
+        Assert.Equal(guardAt, cs.LastIndexOf(guardCall, System.StringComparison.Ordinal));
+        var callAt = cs.IndexOf("PInvoke_", cs.IndexOf("unsafe", System.StringComparison.Ordinal), System.StringComparison.Ordinal);
+        Assert.True(callAt >= 0 && guardAt < cs.IndexOf(';', callAt), $"the guard runs after the call:\n{cs}");
+    }
+
     [Fact]
     public void ZeroSizeEnumArgument_IsLeftOut()
     {
@@ -211,6 +236,21 @@ public class DirectSwiftCallLoweringTests
         Assert.Matches(@"return SwiftMarshal\.MarshalMovedValueFromSlot<(global::)?TestModule\.Lane>\(swiftIndirectResult\.Value, returnMetadata\);", cs);
     }
 
+    [Fact]
+    public void DirectOperator_InOutRawValueEnumOperand_PassesItsCaseFloorBeforeTheCall()
+    {
+        // The operand crosses as a reference to the caller's value, which no call-site guard covers.
+        var (emitted, cs) = EmitDirectOperator("Swift.Int", "TestModule.FlooredKeys", rightIsInOut: true);
+
+        Assert.True(emitted, cs);
+        Assert.Matches(@"ref (global::)?TestModule\.FlooredKeys right\b", PInvokeDeclaration(cs));
+        const string guardCall = "global::TestModule.__FlooredKeysCaseFloors.Require(right);";
+        var guardAt = cs.IndexOf(guardCall, System.StringComparison.Ordinal);
+        Assert.True(guardAt >= 0, cs);
+        Assert.Equal(guardAt, cs.LastIndexOf(guardCall, System.StringComparison.Ordinal));
+        Assert.True(guardAt < cs.IndexOf("PInvoke_", guardAt, System.StringComparison.Ordinal), cs);
+    }
+
     #endregion
 
     #region Helpers
@@ -269,7 +309,7 @@ public class DirectSwiftCallLoweringTests
     /// Emits <c>static func + (lhs: Counter, rhs: {rightType}) -> {returnType}</c> on the
     /// non-frozen struct <c>Counter</c>, which has no operator wrapper: a direct operator.
     /// </summary>
-    private static (bool emitted, string csOutput) EmitDirectOperator(string returnType, string rightType)
+    private static (bool emitted, string csOutput) EmitDirectOperator(string returnType, string rightType, bool rightIsInOut = false)
     {
         var typeDatabase = CreateTypeDatabase();
         var moduleDecl = CreateModuleDecl("TestModule");
@@ -303,7 +343,7 @@ public class DirectSwiftCallLoweringTests
             {
                 CreateArg(string.Empty, Spec(returnType), moduleDecl),
                 CreateArg("left", new NamedTypeSpec("TestModule.Counter"), moduleDecl),
-                CreateArg("right", Spec(rightType), moduleDecl),
+                CreateArg("right", Spec(rightType), moduleDecl) with { IsInOut = rightIsInOut },
             },
             GenericParameters = new List<GenericArgumentDecl>(),
             ParentDecl = parentDecl,
@@ -439,6 +479,13 @@ public class DirectSwiftCallLoweringTests
         // An @objc / NS_ENUM enum: stored as its raw value.
         Register(module, EnumRecord("Keys", TypeRecordFlags.SimpleEnum | TypeRecordFlags.Frozen, 8, "Int",
             crossesAsCaseTag: false, crossingSlotCount: 0, caseTagCount: 0));
+        // The same three shapes, each with a case floored above the deployment target.
+        Register(module, EnumRecord("FlooredLane", TypeRecordFlags.SimpleEnum, null, "Int32", crossesAsCaseTag: true,
+            crossingSlotCount: 3, caseTagCount: 3) with { HasCaseFloorGuard = true });
+        Register(module, EnumRecord("FlooredPhase", TypeRecordFlags.SimpleEnum | TypeRecordFlags.Frozen, 1, null,
+            crossesAsCaseTag: false, crossingSlotCount: 3, caseTagCount: 0) with { HasCaseFloorGuard = true });
+        Register(module, EnumRecord("FlooredKeys", TypeRecordFlags.SimpleEnum | TypeRecordFlags.Frozen, 8, "Int",
+            crossesAsCaseTag: false, crossingSlotCount: 0, caseTagCount: 0) with { HasCaseFloorGuard = true });
         typeDatabase.AddModuleDatabase(module);
 
         return typeDatabase;

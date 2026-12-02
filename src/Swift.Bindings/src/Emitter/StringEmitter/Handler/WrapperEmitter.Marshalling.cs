@@ -1502,6 +1502,38 @@ namespace BindingsGeneration
         }
 
         /// <summary>
+        /// The case floor of a simple enum a direct Swift-convention import passes by address or by
+        /// reference (<see cref="DirectSwiftCallLowering.ClassifySimpleEnum"/>): a non-frozen enum by
+        /// value, and any enum taken <c>inout</c>. Those carriers hand Swift the C# value without a
+        /// <see cref="MarshalledType.SimpleEnum"/> parameter, whose call-site guard covers the tag and
+        /// raw-value carriers, so a case newer than the running OS is refused here instead, exactly as
+        /// the <c>@_cdecl</c> wrapper's carriers refuse it (<see cref="EmitCdeclInoutSimpleEnum"/>).
+        /// </summary>
+        private void EmitDirectSimpleEnumCaseFloor(CSharpWriter csWriter, ArgumentDecl argument)
+        {
+            if (DirectSimpleEnumCaseFloorStatement(argument, _env) is { } statement)
+                csWriter.WriteLine(statement);
+        }
+
+        /// <summary>
+        /// The statement <see cref="EmitDirectSimpleEnumCaseFloor"/> writes, or null when the argument
+        /// needs none: for a body that stages a direct call's arguments itself (an operator's).
+        /// </summary>
+        internal static string? DirectSimpleEnumCaseFloorStatement(ArgumentDecl argument, MethodEnvironment env)
+        {
+            if (!DirectSwiftCallLowering.IsDirectSwiftCall(env)
+                || !env.TypeDatabase.TryGetTypeRecord(argument.SwiftTypeSpec, out var record)
+                || !DirectSwiftCallLowering.IsSimpleEnum(record)
+                || record.CaseFloorGuard == null)
+                return null;
+            var carrier = DirectSwiftCallLowering.ClassifySimpleEnum(record, argument.IsInOut);
+            return carrier == DirectSimpleEnumCarrier.ByAddress
+                || (argument.IsInOut && carrier == DirectSimpleEnumCarrier.UnderlyingValue)
+                ? $"{SimpleEnumCaseFloors.RequireAvailable(record, NameProvider.GetMarshallingBaseName(argument))};"
+                : null;
+        }
+
+        /// <summary>
         /// Emits marshalling code for frozen struct parameters passed by address
         /// (<see cref="WrapperValidation.PassesFrozenStructByAddress"/>: @_cdecl wrappers, and
         /// native thunks for structs swiftcc passes indirectly).
@@ -1519,6 +1551,7 @@ namespace BindingsGeneration
                     EmitCdeclInoutSimpleEnum(csWriter, argument, enumRecord!, enumCarrier);
                     continue;
                 }
+                EmitDirectSimpleEnumCaseFloor(csWriter, argument);
                 if (!WrapperValidation.PassesFrozenStructByAddress(argument, _env))
                     continue;
 

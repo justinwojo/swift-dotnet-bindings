@@ -804,6 +804,18 @@ namespace BindingsGeneration
                 }
             }
 
+            // An inout operand stored as its raw value crosses as a reference to the caller's own
+            // value, with no call-site guard of its own: its case floor runs first, as the ordinary
+            // body's does. (The by-address carriers never reach here: DirectOperatorShapeTheBodyCannotCarry.)
+            if (methodEnv != null)
+            {
+                foreach (var operand in methodEnv.MethodDecl.CSSignature.Skip(1))
+                {
+                    if (WrapperEmitter.DirectSimpleEnumCaseFloorStatement(operand, methodEnv) is { } caseFloor)
+                        csWriter.WriteLine(caseFloor);
+                }
+            }
+
             callSite?.EmitCallSitePreamble(csWriter);
 
             if (requiresIndirectResult)

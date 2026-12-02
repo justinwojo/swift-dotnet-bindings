@@ -145,6 +145,34 @@ public func directCyclePhase<H: DirectLaneHolder>(_ holder: inout H, _ phase: in
     phase = nextPhase(phase)
 }
 
+// A case floored above the running OS is refused before the direct call exactly as before a
+// wrapper's: each carrier below hands Swift the value without the by-value enum argument's guard.
+// The enums are EdgeCases/RuntimeAvailabilityGuard.swift's and EdgeCases/FlooredEnumInOut.swift's.
+
+/// A non-frozen enum by value is an address: the raw value Swift received.
+public func directFlooredCaseModeRawValue<H: DirectLaneHolder>(_ holder: inout H, _ mode: FlooredCaseMode) -> Int32 {
+    holder.steps += 1
+    return mode.rawValue
+}
+
+/// An `inout` Swift enum is the address of a buffer: the raw value Swift received, after which
+/// Swift writes `.standard` back.
+public func directFlooredCaseModeInOutRawValue<H: DirectLaneHolder>(_ holder: inout H, _ mode: inout FlooredCaseMode) -> Int32 {
+    holder.steps += 1
+    let received = mode.rawValue
+    mode = .standard
+    return received
+}
+
+/// An `inout` `@objc` enum is a reference to the caller's own value: the raw value Swift received,
+/// after which Swift writes `.mid` back.
+public func directFlooredObjCLevelInOutRawValue<H: DirectLaneHolder>(_ holder: inout H, _ level: inout FlooredObjCLevel) -> Int {
+    holder.steps += 1
+    let received = level.rawValue
+    level = .mid
+    return received
+}
+
 /// A zero-size enum between two integers: Swift reads `second` from the register after `first`.
 public func directUnitBetween<H: DirectLaneHolder>(_ holder: inout H, _ first: Int, _ unit: DirectUnit, _ second: Int) -> Int {
     holder.steps += 1
