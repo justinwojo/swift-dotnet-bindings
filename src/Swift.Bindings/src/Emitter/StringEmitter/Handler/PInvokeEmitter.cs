@@ -691,10 +691,13 @@ namespace BindingsGeneration
                                 // so MethodSignature drops the wrap fallback, byte-identical to the retired
                                 // CoGater wrap-fallback downgrade. Mirrors WrapperEmitter.Marshalling's
                                 // gate for the wrapper-library param path.
-                                if (!_env.ExistentialHandler.IsProxyNameSuppressed(filteredProxy, qualifiedProxy, _env.EmissionContext) &&
-                                    !_env.ExistentialHandler.IsProxyStructurallyNeverEmitted(protocolList))
+                                var proxyEmitted =
+                                    !_env.ExistentialHandler.IsProxyNameSuppressed(filteredProxy, qualifiedProxy, _env.EmissionContext) &&
+                                    !_env.ExistentialHandler.IsProxyStructurallyNeverEmitted(protocolList);
+                                if (proxyEmitted)
                                     proxyClassName = qualifiedProxy;
-                                else
+                                // A forward-only proxy keeps the fallback but has no reverse carrier.
+                                if (!proxyEmitted || _env.ExistentialHandler.IsForwardOnlyProxyReference(protocolList, _env.EmissionContext))
                                 {
                                     // Persist the CONSUME degrade: the suppressed proxy leaves the wrap
                                     // fallback off, so this parameter accepts only Swift-vended conformers.

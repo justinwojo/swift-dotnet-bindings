@@ -2546,6 +2546,27 @@ public partial class ClosureHandler
     }
 
     /// <summary>
+    /// An <c>Optional</c> of a blittable numeric primitive (<c>Int32?</c>, <c>Double?</c>, …) written
+    /// into a Swift-allocated buffer. The delegate's <c>T?</c> is <see cref="Nullable{T}"/>, which has no
+    /// Swift metadata and not Swift's layout (a leading flag where Swift appends a tag byte), so the
+    /// value is written as a <c>SwiftOptional&lt;T&gt;</c>, empty case included.
+    /// </summary>
+    public bool IsOptionalBlittablePrimitive(TypeSpec typeSpec, out NamedTypeSpec inner)
+    {
+        if (typeSpec is NamedTypeSpec { ContainsGenericParameters: true, Name: "Swift.Optional" } named &&
+            named.GenericParameters.Count == 1 &&
+            named.GenericParameters[0] is NamedTypeSpec payload &&
+            CdeclParamMapper.IsBlittablePrimitiveSwiftType(payload.Name))
+        {
+            inner = payload;
+            return true;
+        }
+
+        inner = null!;
+        return false;
+    }
+
+    /// <summary>
     /// Checks if a type is a complex enum (enum with associated values) in the type database.
     /// Complex enums are non-blittable and require heap allocation for closure parameter passing.
     /// </summary>

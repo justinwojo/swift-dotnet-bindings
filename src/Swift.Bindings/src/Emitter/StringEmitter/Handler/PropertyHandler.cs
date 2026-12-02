@@ -1470,7 +1470,8 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
                     if (!propertyEnv.ExistentialHandler.IsProxyNameSuppressed(filteredProxy, qualifiedProxy, propertyEnv.EmissionContext) &&
                         !propertyEnv.ExistentialHandler.IsProxyStructurallyNeverEmitted(innerProtocolList))
                         proxyClassName = qualifiedProxy;
-                    else
+                    // A forward-only proxy keeps the fallback but has no reverse carrier: still a degrade.
+                    if (proxyClassName == null || propertyEnv.ExistentialHandler.IsForwardOnlyProxyReference(innerProtocolList, propertyEnv.EmissionContext))
                         // Persist the CONSUME degrade: a C#-authored conformer can't be marshalled into
                         // this setter (no proxy to wrap it), so it accepts only Swift-vended values.
                         SuppressedProxyReporting.Record(propertyDecl, SuppressedProxyReporting.Site.ConsumeDegraded, qualifiedProxy, AccessorKind.Setter);
@@ -1645,7 +1646,7 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
             // `(any P)?` value whose existential element's proxy is unavailable drops its per-element wrap
             // fallback inside the leaf projection (which owns no decl). The scalar-existential setter special
             // case above already records under its own two-half gate; this is the symmetric container gap.
-            foreach (var proxyName in SuppressedProxyProjectionWalk.CollectSuppressedProxyNames(projection))
+            foreach (var proxyName in SuppressedProxyProjectionWalk.CollectConsumeDegradedProxyNames(projection))
                 SuppressedProxyReporting.Record(propertyDecl, SuppressedProxyReporting.Site.ConsumeDegraded, proxyName, AccessorKind.Setter);
 
             // A floored enum case inside the value is refused while it is still the public value,

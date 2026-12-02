@@ -81,7 +81,7 @@
         },
         {
           "class": "SuppressedProxyChannelTests",
-          "method": "TestRunIndirectBoxableConsumerFailFastsByDesign",
+          "method": "TestRunIndirectSealableConsumerFailFastsByDesign",
           "reason": "Category A indirect-return suppressed-arg callback FailFasts (process abort) by design \u2014 not invocation-testable; covered structurally by CatchFreeUcoValidatorTests."
         }
       ],
@@ -167,7 +167,7 @@
         },
         {
           "class": "SuppressedProxyChannelTests",
-          "method": "TestRunIndirectBoxableConsumerFailFastsByDesign",
+          "method": "TestRunIndirectSealableConsumerFailFastsByDesign",
           "reason": "Category A indirect-return suppressed-arg callback FailFasts (process abort) by design \u2014 not invocation-testable; covered structurally by CatchFreeUcoValidatorTests."
         }
       ],
@@ -268,7 +268,7 @@
         },
         {
           "class": "SuppressedProxyChannelTests",
-          "method": "TestRunIndirectBoxableConsumerFailFastsByDesign",
+          "method": "TestRunIndirectSealableConsumerFailFastsByDesign",
           "reason": "Category A indirect-return suppressed-arg callback FailFasts (process abort) by design \u2014 not invocation-testable; covered structurally by CatchFreeUcoValidatorTests."
         }
       ],
@@ -409,7 +409,7 @@
         },
         {
           "class": "SuppressedProxyChannelTests",
-          "method": "TestRunIndirectBoxableConsumerFailFastsByDesign",
+          "method": "TestRunIndirectSealableConsumerFailFastsByDesign",
           "reason": "Category A indirect-return suppressed-arg callback FailFasts (process abort) by design \u2014 not invocation-testable; covered structurally by CatchFreeUcoValidatorTests."
         }
       ],
@@ -520,7 +520,7 @@
         },
         {
           "class": "SuppressedProxyChannelTests",
-          "method": "TestRunIndirectBoxableConsumerFailFastsByDesign",
+          "method": "TestRunIndirectSealableConsumerFailFastsByDesign",
           "reason": "Category A indirect-return suppressed-arg callback FailFasts (process abort) by design \u2014 not invocation-testable; covered structurally by CatchFreeUcoValidatorTests."
         }
       ],
@@ -601,7 +601,7 @@
         },
         {
           "class": "SuppressedProxyChannelTests",
-          "method": "TestRunIndirectBoxableConsumerFailFastsByDesign",
+          "method": "TestRunIndirectSealableConsumerFailFastsByDesign",
           "reason": "Category A indirect-return suppressed-arg callback FailFasts (process abort) by design \u2014 not invocation-testable; covered structurally by CatchFreeUcoValidatorTests."
         }
       ],
@@ -702,7 +702,7 @@
         },
         {
           "class": "SuppressedProxyChannelTests",
-          "method": "TestRunIndirectBoxableConsumerFailFastsByDesign",
+          "method": "TestRunIndirectSealableConsumerFailFastsByDesign",
           "reason": "Category A indirect-return suppressed-arg callback FailFasts (process abort) by design \u2014 not invocation-testable; covered structurally by CatchFreeUcoValidatorTests."
         }
       ],
@@ -789,7 +789,7 @@
         },
         {
           "class": "SuppressedProxyChannelTests",
-          "method": "TestRunIndirectBoxableConsumerFailFastsByDesign",
+          "method": "TestRunIndirectSealableConsumerFailFastsByDesign",
           "reason": "Category A indirect-return suppressed-arg callback FailFasts (process abort) by design \u2014 not invocation-testable; covered structurally by CatchFreeUcoValidatorTests."
         }
       ],
@@ -870,7 +870,7 @@
         },
         {
           "class": "SuppressedProxyChannelTests",
-          "method": "TestRunIndirectBoxableConsumerFailFastsByDesign",
+          "method": "TestRunIndirectSealableConsumerFailFastsByDesign",
           "reason": "Category A indirect-return suppressed-arg callback FailFasts (process abort) by design \u2014 not invocation-testable; covered structurally by CatchFreeUcoValidatorTests."
         }
       ],
@@ -957,7 +957,7 @@
         },
         {
           "class": "SuppressedProxyChannelTests",
-          "method": "TestRunIndirectBoxableConsumerFailFastsByDesign",
+          "method": "TestRunIndirectSealableConsumerFailFastsByDesign",
           "reason": "Category A indirect-return suppressed-arg callback FailFasts (process abort) by design \u2014 not invocation-testable; covered structurally by CatchFreeUcoValidatorTests."
         }
       ],
@@ -1043,7 +1043,7 @@
         },
         {
           "class": "SuppressedProxyChannelTests",
-          "method": "TestRunIndirectBoxableConsumerFailFastsByDesign",
+          "method": "TestRunIndirectSealableConsumerFailFastsByDesign",
           "reason": "Category A indirect-return suppressed-arg callback FailFasts (process abort) by design \u2014 not invocation-testable; covered structurally by CatchFreeUcoValidatorTests."
         }
       ],
@@ -1129,7 +1129,7 @@
         },
         {
           "class": "SuppressedProxyChannelTests",
-          "method": "TestRunIndirectBoxableConsumerFailFastsByDesign",
+          "method": "TestRunIndirectSealableConsumerFailFastsByDesign",
           "reason": "Category A indirect-return suppressed-arg callback FailFasts (process abort) by design \u2014 not invocation-testable; covered structurally by CatchFreeUcoValidatorTests."
         }
       ],
@@ -1235,7 +1235,7 @@
         },
         {
           "class": "SuppressedProxyChannelTests",
-          "method": "TestRunIndirectBoxableConsumerFailFastsByDesign",
+          "method": "TestRunIndirectSealableConsumerFailFastsByDesign",
           "reason": "Category A indirect-return suppressed-arg callback FailFasts (process abort) by design \u2014 not invocation-testable; covered structurally by CatchFreeUcoValidatorTests."
         }
       ],

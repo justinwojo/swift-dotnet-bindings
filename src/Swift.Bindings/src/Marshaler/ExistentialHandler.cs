@@ -1958,6 +1958,38 @@ public class ExistentialHandler
     }
 
     /// <summary>
+    /// True when a C#-authored conformer of <paramref name="protocolList"/> cannot reach Swift: there is
+    /// no reverse carrier (EveryProtocol conformance) to wrap it in. That holds when no proxy class
+    /// exists at all (<see cref="IsProxyReferenceUnavailable"/>), and ALSO when the proxy is forward-only
+    /// (<see cref="IsForwardOnlyProxyReference"/>): such a proxy reads Swift-vended values through their
+    /// own witness table, but its C#-implementation constructor throws. The CONSUME-degrade record and its
+    /// SB0008 marker key on this predicate, never on proxy-class existence — a consume site keeps a
+    /// forward-only proxy's wrap fallback (it fails fast with a clear message) yet still degrades.
+    /// </summary>
+    public bool IsReverseCarrierUnavailable(ProtocolListTypeSpec protocolList, ModuleEmissionContext? ctx)
+    {
+        return IsProxyReferenceUnavailable(protocolList, ctx) || IsForwardOnlyProxyReference(protocolList, ctx);
+    }
+
+    /// <summary>
+    /// True when <paramref name="protocolList"/> names this module's forward-only (read-only) proxy —
+    /// one <c>ModuleHandler</c> marked through <see cref="ModuleEmissionContext.MarkReadOnlyProxy"/>
+    /// because its reverse conformance cannot be synthesized for a forward-safe reason. The read-only
+    /// set covers the current module only and is keyed on the protocol's simple name, so a reference
+    /// that qualifies to another module never matches it (a dependency's forward-only set is not
+    /// persisted in its module database).
+    /// </summary>
+    public bool IsForwardOnlyProxyReference(ProtocolListTypeSpec protocolList, ModuleEmissionContext? ctx)
+    {
+        if (ctx == null)
+            return false;
+        var bareName = GetProxyClassName(protocolList);
+        if (!string.Equals(QualifyProxyClassName(bareName, protocolList), bareName, StringComparison.Ordinal))
+            return false;
+        return NonMarkerProtocols(protocolList).Any(p => ctx.IsReadOnlyProxy(LeafName(p.NameWithoutModule)));
+    }
+
+    /// <summary>
     /// The structural (flags) half of <see cref="IsProxyReferenceUnavailable"/>, exposed separately so
     /// CONSUME sites that key their name-half on an already-computed ObjC-filtered proxy name (via
     /// <see cref="IsProxyNameSuppressed"/>) can AND it in without changing how the name is derived.

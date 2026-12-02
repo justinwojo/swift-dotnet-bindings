@@ -590,11 +590,16 @@ public class TypeProjectionFactory
         // then drop the wrap fallback and the PRODUCE arms throw to stub the member.
         bool proxyIsSuppressed = proxyClassName != null &&
             handler.IsProxyReferenceUnavailable(protocolList, context.EmissionContext);
+        // A forward-only proxy is emitted (construction stays), but it carries no C# implementation to
+        // Swift: recorded so the CONSUME sites that walk this projection report the degrade.
+        bool proxyIsForwardOnly = proxyClassName != null && !proxyIsSuppressed &&
+            handler.IsForwardOnlyProxyReference(protocolList, context.EmissionContext);
 
         return new ExistentialProjection(containerType, publicType, proxyClassName, isBareAny, isClassBoundArity1, proxyIsSuppressed, isObjCExistential,
             handler.HasOpaqueContainerLayout(protocolList),
             isAnyObject: ExistentialHandler.IsAnyObjectExistential(protocolList, context.TypeDatabase),
-            objCNativeInterface: objCNativeInterface);
+            objCNativeInterface: objCNativeInterface,
+            proxyIsForwardOnly: proxyIsForwardOnly);
     }
 
     /// <summary>

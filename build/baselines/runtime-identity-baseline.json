@@ -1,8 +1,8 @@
 {
-  "git_sha": "4e2098c3a",
+  "git_sha": "e693b97b4",
   "platforms": {
     "simulator": {
-      "pass_count": 4259,
+      "pass_count": 4377,
       "skips": [
         {
           "class": "AsyncClosureTests",
@@ -116,7 +116,7 @@
         },
         {
           "class": "SuppressedProxyChannelTests",
-          "method": "TestRunIndirectBoxableConsumerFailFastsByDesign",
+          "method": "TestRunIndirectSealableConsumerFailFastsByDesign",
           "reason": "Category A indirect-return suppressed-arg callback FailFasts (process abort) by design \u2014 not invocation-testable; covered structurally by CatchFreeUcoValidatorTests."
         }
       ],
@@ -222,7 +222,7 @@
         },
         {
           "class": "SuppressedProxyChannelTests",
-          "method": "TestRunIndirectBoxableConsumerFailFastsByDesign",
+          "method": "TestRunIndirectSealableConsumerFailFastsByDesign",
           "reason": "Category A indirect-return suppressed-arg callback FailFasts (process abort) by design \u2014 not invocation-testable; covered structurally by CatchFreeUcoValidatorTests."
         }
       ],
@@ -343,7 +343,7 @@
         },
         {
           "class": "SuppressedProxyChannelTests",
-          "method": "TestRunIndirectBoxableConsumerFailFastsByDesign",
+          "method": "TestRunIndirectSealableConsumerFailFastsByDesign",
           "reason": "Category A indirect-return suppressed-arg callback FailFasts (process abort) by design \u2014 not invocation-testable; covered structurally by CatchFreeUcoValidatorTests."
         }
       ],
@@ -424,7 +424,7 @@
         },
         {
           "class": "SuppressedProxyChannelTests",
-          "method": "TestRunIndirectBoxableConsumerFailFastsByDesign",
+          "method": "TestRunIndirectSealableConsumerFailFastsByDesign",
           "reason": "Category A indirect-return suppressed-arg callback FailFasts (process abort) by design \u2014 not invocation-testable; covered structurally by CatchFreeUcoValidatorTests."
         }
       ],
@@ -525,7 +525,7 @@
         },
         {
           "class": "SuppressedProxyChannelTests",
-          "method": "TestRunIndirectBoxableConsumerFailFastsByDesign",
+          "method": "TestRunIndirectSealableConsumerFailFastsByDesign",
           "reason": "Category A indirect-return suppressed-arg callback FailFasts (process abort) by design \u2014 not invocation-testable; covered structurally by CatchFreeUcoValidatorTests."
         }
       ],
@@ -626,7 +626,7 @@
         },
         {
           "class": "SuppressedProxyChannelTests",
-          "method": "TestRunIndirectBoxableConsumerFailFastsByDesign",
+          "method": "TestRunIndirectSealableConsumerFailFastsByDesign",
           "reason": "Category A indirect-return suppressed-arg callback FailFasts (process abort) by design \u2014 not invocation-testable; covered structurally by CatchFreeUcoValidatorTests."
         }
       ],

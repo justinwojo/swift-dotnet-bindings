@@ -275,12 +275,11 @@ public class SuppressedProxyReportingTests
 }
 
 /// <summary>
-/// Pins <see cref="SuppressedProxyProjectionWalk.CollectSuppressedProxyNames"/> — the stateless walk a
-/// decl-owning handler runs over a container/optional/tuple projection tree to find the suppressed-proxy
-/// names at its existential leaves (a <c>[any P]</c> / <c>(any P)?</c> element drops its per-element
-/// <c>static __v =&gt; new {Proxy}(__v)</c> wrap fallback but has no owning decl). The walk is keyed
-/// STRICTLY on <see cref="ExistentialProjection.SuppressedProxyName"/>: a suppressed proxy contributes
-/// its name; a live proxy, an <c>object</c>/well-known leaf, and an existential union (all null-named)
+/// Pins <see cref="SuppressedProxyProjectionWalk.CollectConsumeDegradedProxyNames"/> — the stateless walk a
+/// decl-owning handler runs over a container/optional/tuple projection tree to find the proxy names
+/// without a reverse carrier at its existential leaves (a <c>[any P]</c> / <c>(any P)?</c> element has no
+/// owning decl). The walk is keyed STRICTLY on <see cref="ExistentialProjection.ConsumeDegradedProxyName"/>:
+/// a suppressed or forward-only proxy contributes its name; a live proxy, an <c>object</c>/well-known leaf, and an existential union (all null-named)
 /// contribute nothing — so it never re-enters the ExistentialUnion projection path. Purely additive: it
 /// reads the tree and emits no C#.
 /// </summary>
@@ -306,7 +305,7 @@ public class SuppressedProxyProjectionWalkTests
 
     [Fact]
     public void Root_SuppressedExistential_YieldsName() =>
-        Assert.Equal("BoxableProxy", Assert.Single(SuppressedProxyProjectionWalk.CollectSuppressedProxyNames(Suppressed())));
+        Assert.Equal("BoxableProxy", Assert.Single(SuppressedProxyProjectionWalk.CollectConsumeDegradedProxyNames(Suppressed())));
 
     [Fact]
     public void NestedProjections_VisitEachContainerAndCollectOnlyDistinctSuppressedNames()
@@ -328,12 +327,12 @@ public class SuppressedProxyProjectionWalkTests
 
         Assert.Equal(
             new[] { "TupleProxy", "ArrayProxy", "SetProxy", "OptionalProxy", "DictionaryValueProxy", "DictionaryKeyProxy", "NestedProxy" },
-            SuppressedProxyProjectionWalk.CollectSuppressedProxyNames(tree));
+            SuppressedProxyProjectionWalk.CollectConsumeDegradedProxyNames(tree));
     }
 
     [Fact]
     public void NullProjection_YieldsEmpty() =>
-        Assert.Empty(SuppressedProxyProjectionWalk.CollectSuppressedProxyNames(null));
+        Assert.Empty(SuppressedProxyProjectionWalk.CollectConsumeDegradedProxyNames(null));
 
     // A suppressed COMPOSITION (EC2+) leaf marshals via
     // ((ISwiftExistentialConvertible<…>)x).GetExistentialContainer() and never emits a per-element
@@ -345,7 +344,35 @@ public class SuppressedProxyProjectionWalkTests
 
     [Fact]
     public void SuppressedCompositionRoot_YieldsEmpty() =>
-        Assert.Empty(SuppressedProxyProjectionWalk.CollectSuppressedProxyNames(SuppressedComposition()));
+        Assert.Empty(SuppressedProxyProjectionWalk.CollectConsumeDegradedProxyNames(SuppressedComposition()));
+
+    // Forward-only proxy: the class is emitted (the wrap fallback stays), but it has no reverse carrier.
+    private static ExistentialProjection ForwardOnly(string proxy = "BoxableProxy") =>
+        new(EC1, "IBoxable", proxy, proxyIsForwardOnly: true);
+
+    // A consume site degrades on a forward-only leaf exactly as on a suppressed one: a C#-authored
+    // conformer never reaches Swift either way.
+    [Fact]
+    public void ForwardOnlyLeaf_IsConsumeDegraded()
+    {
+        var tree = new TupleProjection(new ITypeProjection[]
+        {
+            ForwardOnly(),
+            new ArrayProjection(ForwardOnly("ArrayProxy"), isParameter: true),
+            new OptionalProjection(Suppressed("OptionalProxy")),
+            new ArrayProjection(LiveProxy(), isParameter: true),
+        });
+
+        Assert.Equal(new[] { "BoxableProxy", "ArrayProxy", "OptionalProxy" },
+            SuppressedProxyProjectionWalk.CollectConsumeDegradedProxyNames(tree));
+    }
+
+    // A forward-only EC2+ composition never had a per-element wrap fallback either: excluded like the
+    // suppressed composition.
+    [Fact]
+    public void ForwardOnlyCompositionRoot_IsNotConsumeDegraded() =>
+        Assert.Empty(SuppressedProxyProjectionWalk.CollectConsumeDegradedProxyNames(
+            new ExistentialProjection(EC2, "IBoxableAndLabelled", "BoxableAndLabelledProxy", proxyIsForwardOnly: true)));
 
 }
 
@@ -447,6 +474,17 @@ public class SuppressedProxyTypeSpecWalkTests
         Assert.Equal(
             new[] { "BoxableProxy", "ArrayItemProxy", "OptionalItemProxy", "SetItemProxy", "LabelledProxy", "DictionaryKeyProxy", "NestedItemProxy" },
             Walk(types, context));
+    }
+
+    // Forward-only proxy (emitted, read-only, no reverse carrier): every caller of this walk is a CONSUME
+    // site, so it reports the leaf exactly as the projection walk's consume twin does.
+    [Fact]
+    public void ForwardOnlyProxy_YieldsName()
+    {
+        var ctx = new ModuleEmissionContext();
+        ctx.MarkReadOnlyProxy("Boxable");
+        Assert.Equal(new[] { "BoxableProxy" },
+            Walk(new NamedTypeSpec("Swift.Array", AnyBoxable()), ctx));
     }
 
     // Proxy live (absent from the suppressed set) → nothing to report.

@@ -256,6 +256,19 @@ public static partial class ClosureEmitter
                 SwiftMarshal.MarshalToSwift(_swiftOpt, ref resultSpan);
                 """;
         }
+        else if (closureHandler.IsOptionalBlittablePrimitive(closureTypeSpec.ReturnType, out var primitivePayload))
+        {
+            var payloadType = closureHandler.TranslateTypeSpecToCSharp(primitivePayload);
+            marshalBlock = $$"""
+                // Optional primitive: Nullable<{{payloadType}}> is not Swift's layout; write Optional<{{payloadType}}>.
+                using var _swiftOpt = result is { } _resultValue
+                    ? SwiftOptional<{{payloadType}}>.NewSome(_resultValue)
+                    : SwiftOptional<{{payloadType}}>.NewNone();
+                var metadata = TypeMetadata.GetTypeMetadataOrThrow<SwiftOptional<{{payloadType}}>>();
+                var resultSpan = new Span<byte>(indirectResult, (int)metadata.Size);
+                SwiftMarshal.MarshalToSwift(_swiftOpt, ref resultSpan);
+                """;
+        }
         else if (isClassReturn)
         {
             marshalBlock = """

@@ -57,7 +57,8 @@ public static class SuppressedProxyReporting
                 + "whose EveryProtocol conformance was not emitted, so it emits a throwing stub.",
             Site.ConsumeDegraded =>
                 $"Reverse-dispatch member degraded ({Token(site)}): the setter/parameter round-trips Swift-vended "
-                + $"conformers of {subject}, but a C#-authored conformer cannot be marshalled in (proxy not emitted).",
+                + $"conformers of {subject}, but a C#-authored conformer cannot be marshalled in (no reverse-dispatch "
+                + "carrier: the proxy is suppressed or forward-only).",
             Site.ReceiverFailFast =>
                 $"Reverse-dispatch member degraded ({Token(site)}): the reverse-dispatch receiver for {subject} "
                 + "fail-fasts because the proxy was not emitted; the vtable slot is retained for layout parity.",

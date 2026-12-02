@@ -19,11 +19,16 @@ namespace BindingsGeneration;
 /// suppression predicate at the TypeSpec level instead — it constructs no projection, records nothing on
 /// the type database, and touches no collector — so it cannot alter emitted output.</para>
 ///
-/// <para>Keyed STRICTLY on the suppressed-proxy predicate at an <see cref="ExistentialContainer1"/> leaf,
+/// <para>Every caller is a CONSUME site, so the leaf predicate is reverse-carrier availability
+/// (<see cref="ExistentialHandler.IsReverseCarrierUnavailable"/>): a suppressed or never-emitted proxy, or a
+/// forward-only one whose C#-implementation constructor throws. It matches
+/// <see cref="SuppressedProxyProjectionWalk.CollectConsumeDegradedProxyNames"/>.</para>
+///
+/// <para>Keyed STRICTLY on that predicate at an <see cref="ExistentialContainer1"/> leaf,
 /// never on "is an existential": a live proxy, a well-known / <c>object</c> leaf, an existential-union
 /// leaf, and an EC2+/composition leaf (which marshals via <c>GetExistentialContainer()</c> and has NO
 /// per-element wrap fallback to drop) each contribute nothing — matching the EC1 gate on
-/// <see cref="ExistentialProjection.SuppressedProxyName"/> so the two walks report the same set. The
+/// <see cref="ExistentialProjection.ConsumeDegradedProxyName"/> so the two walks report the same set. The
 /// recursion mirrors the projection walk's container coverage (Array/ArraySlice/Set/Optional element,
 /// Dictionary key+value, Tuple elements, nested) so the two produce byte-identical rows for the same
 /// member.</para>
@@ -64,13 +69,16 @@ internal static class SuppressedProxyTypeSpecWalk
         // TypeRecord-only foreign protocol the precompute never name-records). IsProxyReferenceUnavailable
         // covers both, keeping this walk in lockstep with the (equally broad) projection walk,
         // side-effect-free (it reads TypeRecords WITHOUT the Apple-supplement recording arm).
+        // IsReverseCarrierUnavailable adds the forward-only proxy: its wrap fallback stays (the
+        // C#-implementation constructor fails fast), but a C#-authored conformer still cannot reach
+        // Swift, so every caller of this walk — all CONSUME sites — degrades on it too.
         if (handler.IsExistential(typeSpec))
         {
             var protocolList = handler.ToProtocolListTypeSpec(typeSpec);
             if (protocolList != null
                 && handler.GetCSharpExistentialType(protocolList) == "Swift.Runtime.ExistentialContainer1"
                 && handler.ProjectsToProxyInterface(protocolList)
-                && handler.IsProxyReferenceUnavailable(protocolList, ctx))
+                && handler.IsReverseCarrierUnavailable(protocolList, ctx))
             {
                 var name = handler.GetQualifiedProxyClassName(protocolList);
                 if (!names.Contains(name))

@@ -916,12 +916,13 @@ namespace BindingsGeneration
 
             // Persist the CONSUME degrade for the COLLECTION subscript-setter surface: a `[any P]`/`Set`/
             // `[K: any P]`/`(any P)?` value whose existential element's proxy was suppressed drops its
-            // per-element wrap fallback inside the leaf projection (which owns no decl) — the subscript twin
+            // per-element wrap fallback inside the leaf projection (which owns no decl), or whose forward-only
+            // proxy keeps the fallback but has no reverse carrier — the subscript twin
             // of the PropertyHandler container-setter gate. Recorded here, BEFORE the string-index early
             // return below: the fixed-block setter path (EmitCdeclSetterWithFixedBlock) still applies
             // retProjection and drops the same fallback, so it must not skip the report row.
             if (retProjection != null)
-                foreach (var proxyName in SuppressedProxyProjectionWalk.CollectSuppressedProxyNames(retProjection))
+                foreach (var proxyName in SuppressedProxyProjectionWalk.CollectConsumeDegradedProxyNames(retProjection))
                     SuppressedProxyReporting.Record(subscriptDecl, SuppressedProxyReporting.Site.ConsumeDegraded, proxyName, AccessorKind.SubscriptSetter);
 
             // @_cdecl subscript wrapper with string index params: wrap call in unsafe fixed block

@@ -25,6 +25,7 @@ public class ExistentialProjection : ITypeProjection
     private readonly bool _hasOpaqueContainerLayout;
     private readonly bool _isAnyObject;
     private readonly string? _objCNativeInterface;
+    private readonly bool _proxyIsForwardOnly;
 
     /// <summary>
     /// Creates an existential projection.
@@ -77,8 +78,16 @@ public class ExistentialProjection : ITypeProjection
     /// null otherwise. Such a value has no proxy: it crosses as its <c>Handle</c> and comes back
     /// through the Objective-C runtime's peer lookup.
     /// </param>
-    public ExistentialProjection(string containerType, string publicType, string? proxyClassName, bool isBareAny = false, bool isClassBoundArity1 = false, bool proxyIsSuppressed = false, bool isObjCExistential = false, bool hasOpaqueContainerLayout = false, bool isAnyObject = false, string? objCNativeInterface = null)
+    /// <param name="proxyIsForwardOnly">
+    /// True when <paramref name="proxyClassName"/> names an emitted forward-only (read-only) proxy
+    /// (<see cref="ExistentialHandler.IsForwardOnlyProxyReference"/>). Emission is unchanged — the proxy
+    /// class exists, so PRODUCE arms construct it and CONSUME arms keep their wrap fallback, whose
+    /// C#-implementation constructor fails fast — but a C#-authored conformer still cannot reach Swift,
+    /// so <see cref="ConsumeDegradedProxyName"/> reports the consume degrade.
+    /// </param>
+    public ExistentialProjection(string containerType, string publicType, string? proxyClassName, bool isBareAny = false, bool isClassBoundArity1 = false, bool proxyIsSuppressed = false, bool isObjCExistential = false, bool hasOpaqueContainerLayout = false, bool isAnyObject = false, string? objCNativeInterface = null, bool proxyIsForwardOnly = false)
     {
+        _proxyIsForwardOnly = proxyClassName != null && !proxyIsSuppressed && proxyIsForwardOnly;
         _objCNativeInterface = isObjCExistential ? objCNativeInterface : null;
         _isAnyObject = isAnyObject;
         _hasOpaqueContainerLayout = hasOpaqueContainerLayout;
@@ -180,6 +189,18 @@ public class ExistentialProjection : ITypeProjection
     /// </summary>
     public string? SuppressedProxyName =>
         _proxyIsSuppressed && _containerType == "Swift.Runtime.ExistentialContainer1" ? _proxyClassName : null;
+
+    /// <summary>
+    /// The proxy class name to name in a CONSUME-degrade report row: <see cref="SuppressedProxyName"/>, or
+    /// the same single-protocol <see cref="ExistentialContainer1"/> leaf whose proxy is forward-only. A
+    /// forward-only proxy keeps its wrap fallback, but that fallback's C#-implementation constructor throws,
+    /// so a C#-authored conformer passed here never reaches Swift either way. Kept in lockstep with
+    /// <see cref="SuppressedProxyTypeSpecWalk"/>'s reverse-carrier predicate.
+    /// </summary>
+    public string? ConsumeDegradedProxyName =>
+        (_proxyIsSuppressed || _proxyIsForwardOnly) && _containerType == "Swift.Runtime.ExistentialContainer1"
+            ? _proxyClassName
+            : null;
 
     /// <summary>
     /// C#→Swift parameter extraction for an <c>@objc</c> existential: read the underlying ObjC object

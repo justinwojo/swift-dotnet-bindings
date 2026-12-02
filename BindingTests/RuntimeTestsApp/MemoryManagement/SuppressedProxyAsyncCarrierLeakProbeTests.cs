@@ -22,7 +22,9 @@ namespace RuntimeTestsApp.MemoryManagement;
 ///
 /// <para>
 /// When an async Swift function returns a protocol existential whose universal C# proxy was
-/// suppressed (the <c>Boxable</c> / <c>TrackedClassBoxable</c> <c>init()</c>-requirement shape),
+/// suppressed (the <c>Sealable</c> / <c>TrackedClassSealable</c> <c>init()</c> plus
+/// <c>@convention(c)</c>-requirement shape; the forward-only <c>init()</c>-only twin, whose async
+/// returns succeed, is probed by <c>ForwardOnlyProxyAsyncCarrierLeakProbeTests</c>),
 /// the generated completion callback cannot marshal the result, so it faults the awaiting Task
 /// with <see cref="NotSupportedException"/>. But the Swift async wrapper has already written the
 /// result into the carrier via <c>initializeMemory(as: &lt;Existential&gt;.self, repeating: result,
@@ -36,7 +38,7 @@ namespace RuntimeTestsApp.MemoryManagement;
 /// orphaned carrier +1 shows up as a non-zero live count after the faulting calls and a GC drain —
 /// not merely "does not crash". Because every member here always faults (the proxy is suppressed),
 /// the probe is deterministic: RED before the carrier-release fix (the embedded refs pin), GREEN
-/// after. The trivial value-struct conformer <c>BoxableIntCell</c> the channel tests use would mask
+/// after. The trivial value-struct conformer <c>SealableIntCell</c> the channel tests use would mask
 /// the leak (its existential destroy is a no-op), so these probes vend class-backed conformers.
 /// </para>
 ///
@@ -92,7 +94,7 @@ public class SuppressedProxyAsyncCarrierLeakProbeTests : TestBase
     }
 
     /// <summary>
-    /// Scalar OPAQUE existential <c>async -&gt; any Boxable</c>: the faulting completion callback must
+    /// Scalar OPAQUE existential <c>async -&gt; any Sealable</c>: the faulting completion callback must
     /// value-witness-Destroy the <c>ExistentialContainer1</c> carrier so the embedded TrackedRef's +1
     /// is released. A leak pins one ref per faulted call.
     /// </summary>
@@ -105,9 +107,9 @@ public class SuppressedProxyAsyncCarrierLeakProbeTests : TestBase
         DrainFinalizers();
 
         LifetimeTracker.AssertNoLeaks(
-            "async -> any Boxable fault path must release the ExistentialContainer1 carrier's +1 " +
+            "async -> any Sealable fault path must release the ExistentialContainer1 carrier's +1 " +
             "(the embedded TrackedRef) before SBW_Free; a leak pins one ref per faulted call");
-        TestLogger.Info("async -> any Boxable: 50 faulted awaits, all carrier refs released");
+        TestLogger.Info("async -> any Sealable: 50 faulted awaits, all carrier refs released");
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -117,10 +119,10 @@ public class SuppressedProxyAsyncCarrierLeakProbeTests : TestBase
         {
             try
             {
-                await WithTimeout(InvokeFaultingProducer(typeof(TestLibFunctions), "FetchTrackedBoxableScalarAsync", i), DefaultAsyncTimeout);
+                await WithTimeout(InvokeFaultingProducer(typeof(TestLibFunctions), "FetchTrackedSealableScalarAsync", i), DefaultAsyncTimeout);
                 throw new AssertionException(
-                    "FetchTrackedBoxableScalar must fault the Task with NotSupportedException " +
-                    "(BoxableProxy suppressed); no exception was thrown.");
+                    "FetchTrackedSealableScalar must fault the Task with NotSupportedException " +
+                    "(SealableProxy suppressed); no exception was thrown.");
             }
             catch (NotSupportedException)
             {
@@ -130,7 +132,7 @@ public class SuppressedProxyAsyncCarrierLeakProbeTests : TestBase
     }
 
     /// <summary>
-    /// COLLECTION existential <c>async -&gt; [any Boxable]</c>: the carrier holds a +1 on the array's
+    /// COLLECTION existential <c>async -&gt; [any Sealable]</c>: the carrier holds a +1 on the array's
     /// copy-on-write storage backing every element. The faulting completion callback must
     /// value-witness-Destroy the <c>SwiftArray&lt;ExistentialContainer1&gt;</c> carrier, or the storage —
     /// and every embedded TrackedRef — leaks per faulted call.
@@ -145,9 +147,9 @@ public class SuppressedProxyAsyncCarrierLeakProbeTests : TestBase
         DrainFinalizers();
 
         LifetimeTracker.AssertNoLeaks(
-            "async -> [any Boxable] fault path must value-witness-Destroy the SwiftArray carrier's " +
+            "async -> [any Sealable] fault path must value-witness-Destroy the SwiftArray carrier's " +
             "retain on the CoW storage before SBW_Free; a leak pins every element per faulted call");
-        TestLogger.Info($"async -> [any Boxable]: 50 faulted awaits x {elementsPerCall} elements, all released");
+        TestLogger.Info($"async -> [any Sealable]: 50 faulted awaits x {elementsPerCall} elements, all released");
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -157,10 +159,10 @@ public class SuppressedProxyAsyncCarrierLeakProbeTests : TestBase
         {
             try
             {
-                await WithTimeout(InvokeFaultingProducer(typeof(TestLibFunctions), "FetchTrackedBoxableArrayAsync", elementsPerCall), DefaultAsyncTimeout);
+                await WithTimeout(InvokeFaultingProducer(typeof(TestLibFunctions), "FetchTrackedSealableArrayAsync", elementsPerCall), DefaultAsyncTimeout);
                 throw new AssertionException(
-                    "FetchTrackedBoxableArray must fault the Task with NotSupportedException " +
-                    "(per-element BoxableProxy suppressed); no exception was thrown.");
+                    "FetchTrackedSealableArray must fault the Task with NotSupportedException " +
+                    "(per-element SealableProxy suppressed); no exception was thrown.");
             }
             catch (NotSupportedException)
             {
@@ -170,12 +172,12 @@ public class SuppressedProxyAsyncCarrierLeakProbeTests : TestBase
     }
 
     /// <summary>
-    /// DICTIONARY existential <c>async -&gt; [int, any Boxable]</c>: the carrier holds a +1 on the
+    /// DICTIONARY existential <c>async -&gt; [int, any Sealable]</c>: the carrier holds a +1 on the
     /// dictionary's copy-on-write storage backing every value. The faulting completion callback must
     /// value-witness-Destroy the <c>SwiftDictionary</c> carrier, or the storage — and every embedded
     /// TrackedRef value — leaks per faulted call. Exercises the shared collection arm
     /// (<c>BuildCollectionCarrierMarshalLines</c>) on a dictionary shape, not just an array; a
-    /// <c>Set&lt;any Boxable&gt;</c> twin is infeasible since <c>Boxable</c> is not <c>Hashable</c>.
+    /// <c>Set&lt;any Sealable&gt;</c> twin is infeasible since <c>Sealable</c> is not <c>Hashable</c>.
     /// </summary>
     public void TestAsyncDictionaryExistentialFaultReleasesCarrier()
     {
@@ -187,9 +189,9 @@ public class SuppressedProxyAsyncCarrierLeakProbeTests : TestBase
         DrainFinalizers();
 
         LifetimeTracker.AssertNoLeaks(
-            "async -> [int, any Boxable] fault path must value-witness-Destroy the SwiftDictionary " +
+            "async -> [int, any Sealable] fault path must value-witness-Destroy the SwiftDictionary " +
             "carrier's retain on the CoW storage before SBW_Free; a leak pins every value per faulted call");
-        TestLogger.Info($"async -> [int, any Boxable]: 50 faulted awaits x {entriesPerCall} entries, all released");
+        TestLogger.Info($"async -> [int, any Sealable]: 50 faulted awaits x {entriesPerCall} entries, all released");
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -199,10 +201,10 @@ public class SuppressedProxyAsyncCarrierLeakProbeTests : TestBase
         {
             try
             {
-                await WithTimeout(InvokeFaultingProducer(typeof(TestLibFunctions), "FetchTrackedBoxableDictionaryAsync", entriesPerCall), DefaultAsyncTimeout);
+                await WithTimeout(InvokeFaultingProducer(typeof(TestLibFunctions), "FetchTrackedSealableDictionaryAsync", entriesPerCall), DefaultAsyncTimeout);
                 throw new AssertionException(
-                    "FetchTrackedBoxableDictionary must fault the Task with NotSupportedException " +
-                    "(per-value BoxableProxy suppressed); no exception was thrown.");
+                    "FetchTrackedSealableDictionary must fault the Task with NotSupportedException " +
+                    "(per-value SealableProxy suppressed); no exception was thrown.");
             }
             catch (NotSupportedException)
             {
@@ -212,7 +214,7 @@ public class SuppressedProxyAsyncCarrierLeakProbeTests : TestBase
     }
 
     /// <summary>
-    /// OPTIONAL-of-COLLECTION existential <c>async -&gt; [any Boxable]?</c> — the already-shipped
+    /// OPTIONAL-of-COLLECTION existential <c>async -&gt; [any Sealable]?</c> — the already-shipped
     /// suppressed arm, kept as a regression guard. Same carrier +1 on the inner array's CoW storage;
     /// the faulting callback must Destroy the carrier before faulting.
     /// </summary>
@@ -226,9 +228,9 @@ public class SuppressedProxyAsyncCarrierLeakProbeTests : TestBase
         DrainFinalizers();
 
         LifetimeTracker.AssertNoLeaks(
-            "async -> [any Boxable]? fault path must value-witness-Destroy the carrier's retain on " +
+            "async -> [any Sealable]? fault path must value-witness-Destroy the carrier's retain on " +
             "the inner array's CoW storage before SBW_Free; a leak pins every element per faulted call");
-        TestLogger.Info($"async -> [any Boxable]?: 50 faulted awaits x {elementsPerCall} elements, all released");
+        TestLogger.Info($"async -> [any Sealable]?: 50 faulted awaits x {elementsPerCall} elements, all released");
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -238,10 +240,10 @@ public class SuppressedProxyAsyncCarrierLeakProbeTests : TestBase
         {
             try
             {
-                await WithTimeout(InvokeFaultingProducer(typeof(TestLibFunctions), "FetchTrackedBoxableArrayOptionalAsync", elementsPerCall), DefaultAsyncTimeout);
+                await WithTimeout(InvokeFaultingProducer(typeof(TestLibFunctions), "FetchTrackedSealableArrayOptionalAsync", elementsPerCall), DefaultAsyncTimeout);
                 throw new AssertionException(
-                    "FetchTrackedBoxableArrayOptional must fault the Task with NotSupportedException " +
-                    "(per-element BoxableProxy suppressed); no exception was thrown.");
+                    "FetchTrackedSealableArrayOptional must fault the Task with NotSupportedException " +
+                    "(per-element SealableProxy suppressed); no exception was thrown.");
             }
             catch (NotSupportedException)
             {
@@ -251,7 +253,7 @@ public class SuppressedProxyAsyncCarrierLeakProbeTests : TestBase
     }
 
     /// <summary>
-    /// Scalar CLASS-BOUND existential <c>async -&gt; any TrackedClassBoxable</c>: the carrier is a
+    /// Scalar CLASS-BOUND existential <c>async -&gt; any TrackedClassSealable</c>: the carrier is a
     /// 16-byte <c>ClassExistentialContainer1</c> whose word 0 is a bare class reference. The faulting
     /// completion callback must release it via <c>swift_unknownObjectRelease</c> (the class-bound arm,
     /// distinct from the opaque value-witness Destroy), deallocating the cell and its embedded
@@ -266,10 +268,10 @@ public class SuppressedProxyAsyncCarrierLeakProbeTests : TestBase
         DrainFinalizers();
 
         LifetimeTracker.AssertNoLeaks(
-            "async -> any TrackedClassBoxable fault path must release the ClassExistentialContainer1 " +
+            "async -> any TrackedClassSealable fault path must release the ClassExistentialContainer1 " +
             "carrier's class reference via unknownObjectRelease before SBW_Free; a leak pins one ref " +
             "per faulted call");
-        TestLogger.Info("async -> any TrackedClassBoxable: 50 faulted awaits, all carrier refs released");
+        TestLogger.Info("async -> any TrackedClassSealable: 50 faulted awaits, all carrier refs released");
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -279,9 +281,9 @@ public class SuppressedProxyAsyncCarrierLeakProbeTests : TestBase
         {
             try
             {
-                await WithTimeout(InvokeFaultingProducer(typeof(TestLibFunctions), "FetchTrackedClassBoxableScalarAsync", i), DefaultAsyncTimeout);
+                await WithTimeout(InvokeFaultingProducer(typeof(TestLibFunctions), "FetchTrackedClassSealableScalarAsync", i), DefaultAsyncTimeout);
                 throw new AssertionException(
-                    "FetchTrackedClassBoxableScalar must fault the Task with NotSupportedException " +
+                    "FetchTrackedClassSealableScalar must fault the Task with NotSupportedException " +
                     "(class-bound proxy suppressed); no exception was thrown.");
             }
             catch (NotSupportedException)

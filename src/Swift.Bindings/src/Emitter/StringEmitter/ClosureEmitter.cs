@@ -678,6 +678,22 @@ public static partial class ClosureEmitter
                 """;
         }
 
+        // Optional primitive in a returned buffer: the managed `T?` is Nullable<T>, which has neither
+        // Swift metadata nor Swift's Optional layout, so the buffer is filled through Optional<T>.
+        if (callbackReturnType == "void*" && closureHandler.IsOptionalBlittablePrimitive(returnType, out var primitivePayload))
+        {
+            var payloadType = closureHandler.TranslateTypeSpecToCSharp(primitivePayload);
+            return $$"""
+                    var _result = {{resultExpr}};
+                            using var _resultOpt = _result is { } _resultValue ? SwiftOptional<{{payloadType}}>.NewSome(_resultValue) : SwiftOptional<{{payloadType}}>.NewNone();
+                            var _resultMetadata = TypeMetadata.GetTypeMetadataOrThrow<SwiftOptional<{{payloadType}}>>();
+                            var _resultBuffer = (void*)NativeMemory.Alloc(_resultMetadata.Size);
+                            var _resultSpan = new Span<byte>(_resultBuffer, (int)_resultMetadata.Size);
+                            SwiftMarshal.MarshalToSwift(_resultOpt, ref _resultSpan);
+                            return _resultBuffer;
+                """;
+        }
+
         if (callbackReturnType == "void*" && !closureHandler.CanUseDirectCallbackReturn(returnType))
         {
             var csharpRetType = closureHandler.TranslateTypeSpecToCSharp(returnType, isReturnType: true);
@@ -835,6 +851,19 @@ public static partial class ClosureEmitter
             return $$"""
                     var {{local}} = {{resultExpr}};
                             using var {{local}}Opt = {{local}} is null ? SwiftOptional<{{payloadType}}>.NewNone() : SwiftOptional<{{payloadType}}>.NewSome({{local}});
+                            var {{spanLocal}} = new Span<byte>((void*){{bufferExpr}}, (int)TypeMetadata.GetTypeMetadataOrThrow<SwiftOptional<{{payloadType}}>>().Size);
+                            SwiftMarshal.MarshalToSwift({{local}}Opt, ref {{spanLocal}});
+                """;
+        }
+
+        // Optional primitive: the managed `T?` is Nullable<T>, which has neither Swift metadata nor
+        // Swift's Optional layout, so the buffer is written through Optional<T>, empty case included.
+        if (csharpTypeOverride is null && closureHandler.IsOptionalBlittablePrimitive(returnType, out var primitivePayload))
+        {
+            var payloadType = closureHandler.TranslateTypeSpecToCSharp(primitivePayload);
+            return $$"""
+                    var {{local}} = {{resultExpr}};
+                            using var {{local}}Opt = {{local}} is { } {{local}}Value ? SwiftOptional<{{payloadType}}>.NewSome({{local}}Value) : SwiftOptional<{{payloadType}}>.NewNone();
                             var {{spanLocal}} = new Span<byte>((void*){{bufferExpr}}, (int)TypeMetadata.GetTypeMetadataOrThrow<SwiftOptional<{{payloadType}}>>().Size);
                             SwiftMarshal.MarshalToSwift({{local}}Opt, ref {{spanLocal}});
                 """;

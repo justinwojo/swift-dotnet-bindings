@@ -251,13 +251,14 @@ public partial class ProtocolProxyEmitter
 
     /// <summary>
     /// Records a CONSUME degrade for a reverse-dispatch receiver GETTER/return whose existential value
-    /// (or collection element) references a suppressed proxy. Unlike the setter/parameter receiver — which
-    /// THROWS <see cref="SuppressedProxyReferenceException"/> and fail-fasts (recorded by
-    /// <see cref="EmitSuppressedProxyReceiverStub"/>) — the getter marshals C#→Swift through the CONSUME
-    /// arm (<c>GetOwnedParameterElementConversion</c> / <c>GetArrayElementCarrierConversion</c>), which
-    /// silently DROPS the wrap fallback: a Swift-vended conformer still round-trips, but a C#-authored one
-    /// cannot be handed back. The projection is rebuilt read-only here (<c>IsParameter: true</c>, matching
-    /// the getter's C#→Swift direction) and the walk collects the suppressed-proxy leaves; it emits no C#.
+    /// (or collection element) has no reverse carrier: its proxy is suppressed or forward-only. Unlike the
+    /// setter/parameter receiver — which THROWS <see cref="SuppressedProxyReferenceException"/> and
+    /// fail-fasts (recorded by <see cref="EmitSuppressedProxyReceiverStub"/>) — the getter marshals C#→Swift
+    /// through the CONSUME arm (<c>GetOwnedParameterElementConversion</c> / <c>GetArrayElementCarrierConversion</c>):
+    /// a Swift-vended conformer still round-trips, but a C#-authored one cannot be handed back (a suppressed
+    /// proxy has no wrap fallback; a forward-only proxy's wrap constructor throws, which the receiver's
+    /// guard turns into a fail-fast). The projection is rebuilt read-only here (<c>IsParameter: true</c>,
+    /// matching the getter's C#→Swift direction) and the walk collects those leaves; it emits no C#.
     /// Call ONLY when the receiver did not already degrade to a fail-fast stub (see
     /// <see cref="EmitReceiverOrDegrade"/>'s return), so a member that fail-fasts on a suppressed PARAM is
     /// not also mis-recorded here.
@@ -267,7 +268,7 @@ public partial class ProtocolProxyEmitter
         if (valueTypeSpec == null)
             return;
         var projection = ProjectReceiverType(valueTypeSpec, isParameter: true);
-        foreach (var proxyName in SuppressedProxyProjectionWalk.CollectSuppressedProxyNames(projection))
+        foreach (var proxyName in SuppressedProxyProjectionWalk.CollectConsumeDegradedProxyNames(projection))
             SuppressedProxyReporting.RecordReceiver(memberDescriptor, SuppressedProxyReporting.Site.ConsumeDegraded, proxyName);
     }
 

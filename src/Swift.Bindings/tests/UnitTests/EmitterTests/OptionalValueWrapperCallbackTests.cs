@@ -105,6 +105,35 @@ public class OptionalValueWrapperCallbackTests
         Assert.Contains("private static unsafe nint run_body_", writer.ToString());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void IndirectReturn_OptionalPrimitive_WritesTheWholeOptional(bool useCdecl)
+    {
+        // (Wide) -> Int?: the delegate returns Nullable<nint>, which has no Swift metadata and not
+        // Swift's Optional layout. The buffer is an Optional<Int>, so it is written as one.
+        var callback = EmitIndirect(new ClosureTypeSpec(Wide, Optional(new NamedTypeSpec("Swift.Int"))), useCdecl);
+
+        Assert.Contains("SwiftOptional<nint>.NewSome(", callback);
+        Assert.Contains("SwiftOptional<nint>.NewNone()", callback);
+        Assert.Contains("GetTypeMetadataOrThrow<SwiftOptional<nint>>()", callback);
+        Assert.DoesNotContain("GetTypeMetadataOrThrow<nint?>", callback);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ThrowingCallback_OptionalPrimitiveResult_IsNotWrittenAsNullable(bool useCdecl)
+    {
+        var closure = new ClosureTypeSpec(TupleTypeSpec.Empty, Optional(new NamedTypeSpec("Swift.Int"))) { Throws = true };
+        var handler = new ClosureHandler(CreateTypeDatabase());
+        var writer = new StringWriter();
+        ClosureEmitter.EmitThrowingClosureCallback(new CSharpWriter(writer), "run", "body", closure, handler, "$s10TestModule3runyyF", "TestModule", useCdecl);
+        var callback = writer.ToString().Replace("global::", "", System.StringComparison.Ordinal);
+
+        Assert.DoesNotContain("GetTypeMetadataOrThrow<nint?>", callback);
+    }
+
     [Fact]
     public void IndirectReturn_PlainResilientStruct_KeepsThePayloadWrite()
     {

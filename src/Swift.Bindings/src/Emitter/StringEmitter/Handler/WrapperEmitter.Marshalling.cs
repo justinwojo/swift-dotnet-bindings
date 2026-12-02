@@ -977,13 +977,18 @@ namespace BindingsGeneration
                         // no-fallback overload. The member stays — a Swift-vended conformer still round-trips
                         // through its own witness table. Replaces the retired generate-then-strip
                         // wrap-fallback downgrade post-pass.
-                        if (!_env.ExistentialHandler.IsProxyNameSuppressed(filteredProxy, qualifiedProxy, _emissionContext) &&
-                            !_env.ExistentialHandler.IsProxyStructurallyNeverEmitted(protocolList))
+                        var proxyEmitted =
+                            !_env.ExistentialHandler.IsProxyNameSuppressed(filteredProxy, qualifiedProxy, _emissionContext) &&
+                            !_env.ExistentialHandler.IsProxyStructurallyNeverEmitted(protocolList);
+                        if (proxyEmitted)
                             proxyClassName = qualifiedProxy;
-                        else
+                        // The degrade tracks the reverse carrier, not the class: a forward-only proxy keeps
+                        // its wrap fallback (its C#-implementation constructor fails fast with a clear
+                        // message), but it cannot carry a C#-authored conformer to Swift either.
+                        if (!proxyEmitted || _env.ExistentialHandler.IsForwardOnlyProxyReference(protocolList, _emissionContext))
                         {
                             // Persist the CONSUME degrade: this parameter accepts only Swift-vended
-                            // conformers (no proxy to wrap a C#-authored one). Multiple degraded params
+                            // conformers (no reverse carrier for a C#-authored one). Multiple degraded params
                             // on one method dedup to a single method-level row (FromMethod identity).
                             SuppressedProxyReporting.Record(_env.MethodDecl, SuppressedProxyReporting.Site.ConsumeDegraded, qualifiedProxy);
                             // Flag the owning method so EmitMethod injects the warning-level SB0008 marker.
@@ -1118,12 +1123,13 @@ namespace BindingsGeneration
 
             // CONSUME degrade (collection surface): a container/optional parameter whose existential
             // element's proxy was suppressed drops its per-element `static __v => new {Proxy}(__v)` wrap
-            // fallback inside the leaf ExistentialProjection, which owns no decl. Record the decline against
+            // fallback inside the leaf ExistentialProjection, which owns no decl; a forward-only element
+            // proxy keeps the fallback but cannot carry a C#-authored conformer. Record the decline against
             // the owning method here — the SCALAR existential param path already records at its own site
             // (EmitExistentialContainerMarshalling). Property/subscript ACCESSOR methods are recorded by
             // their owning handlers (PropertyHandler / SubscriptHandler); skip them to avoid a duplicate row.
             if (!_env.MethodDecl.IsAccessor && !_env.MethodDecl.IsSubscriptAccessor)
-                foreach (var proxyName in SuppressedProxyProjectionWalk.CollectSuppressedProxyNames(projection))
+                foreach (var proxyName in SuppressedProxyProjectionWalk.CollectConsumeDegradedProxyNames(projection))
                 {
                     SuppressedProxyReporting.Record(_env.MethodDecl, SuppressedProxyReporting.Site.ConsumeDegraded, proxyName);
                     // Flag the owning method so EmitMethod injects the warning-level SB0008 marker.

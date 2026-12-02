@@ -125,12 +125,18 @@ public class ReverseDispatchHonestyTests : TestBase
     // ============================================================
     // Member-kind parity for the CONSUME-degrade marker (SB0008).
     //
-    // Every member of BoxableConsumerParity takes the same `any Boxable` parameter, so every one of them
-    // degrades identically: BoxableProxy is suppressed, the C#→Swift wrap fallback is dropped, and a
-    // C#-authored conformer handed to any of them silently never fires. They reach the emitter through
-    // four different paths (constructor, failable initializer → static TryCreate, static factory,
-    // instance method). A path that never reads the degrade record back emits a member that invites a
-    // conformer it will ignore, with no warning, one line from an identically-typed sibling that has one.
+    // Every member of a *ConsumerParity type takes the same existential parameter, so every one of them
+    // degrades identically: the protocol has no reverse-dispatch carrier, so a C#-authored conformer
+    // handed to any of them can never reach Swift. Two shapes reach that state differently, and both must
+    // mark it:
+    //   * BoxableConsumerParity — `Boxable` has an init() requirement, so its proxy is FORWARD-ONLY: the
+    //     class exists (Swift-vended values read fine) but its C#-implementation constructor throws.
+    //   * SealableConsumerParity — `Sealable` adds a @convention(c) requirement, so its proxy is
+    //     SUPPRESSED outright and the C#→Swift wrap fallback is dropped.
+    // The members reach the emitter through four different paths (constructor, failable initializer →
+    // static TryCreate, static factory, instance method). A path that never reads the degrade record back
+    // emits a member that invites a conformer it cannot carry, with no warning, one line from an
+    // identically-typed sibling that has one.
     // ============================================================
 
     private void AssertConsumeDegradeMarked(MemberInfo? member, string memberDesc)
@@ -138,8 +144,9 @@ public class ReverseDispatchHonestyTests : TestBase
         AssertNotNull(member, $"{memberDesc} must exist — the degraded member keeps its surface.");
         var obs = member!.GetCustomAttribute<ObsoleteAttribute>();
         AssertNotNull(obs,
-            $"{memberDesc} takes an existential whose reverse-dispatch proxy was suppressed, so a " +
-            "C#-authored conformer passed to it never fires. It must carry the consume-degrade marker.");
+            $"{memberDesc} takes an existential with no reverse-dispatch carrier (its proxy is forward-only " +
+            "or suppressed), so a C#-authored conformer passed to it cannot reach Swift. It must carry the " +
+            "consume-degrade marker.");
         AssertEqual("SB0008", obs!.DiagnosticId,
             $"{memberDesc} marker must use the consume-degrade diagnostic id.");
         AssertFalse(obs.IsError,
@@ -150,7 +157,7 @@ public class ReverseDispatchHonestyTests : TestBase
     public void TestConsumeDegradeMarkerOnConstructor()
     {
         AssertConsumeDegradeMarked(
-            GetBoxableTakingConstructor(typeof(BoxableConsumerParity)),
+            GetTakingConstructor(typeof(BoxableConsumerParity), typeof(IBoxable)),
             "BoxableConsumerParity(IBoxable)");
     }
 
@@ -175,6 +182,34 @@ public class ReverseDispatchHonestyTests : TestBase
             "BoxableConsumerParity.Combined(IBoxable)");
     }
 
+    public void TestConsumeDegradeMarkerOnSuppressedConstructor()
+    {
+        AssertConsumeDegradeMarked(
+            GetTakingConstructor(typeof(SealableConsumerParity), typeof(ISealable)),
+            "SealableConsumerParity(ISealable)");
+    }
+
+    public void TestConsumeDegradeMarkerOnSuppressedStaticFactory()
+    {
+        AssertConsumeDegradeMarked(
+            GetSingleMethod(typeof(SealableConsumerParity), "Make"),
+            "SealableConsumerParity.Make(ISealable)");
+    }
+
+    public void TestConsumeDegradeMarkerOnSuppressedFailableInitializerFactory()
+    {
+        AssertConsumeDegradeMarked(
+            GetSingleMethod(typeof(SealableConsumerParity), "TryCreateWithOptional"),
+            "SealableConsumerParity.TryCreateWithOptional(ISealable, out …)");
+    }
+
+    public void TestConsumeDegradeMarkerOnSuppressedInstanceMethod()
+    {
+        AssertConsumeDegradeMarked(
+            GetSingleMethod(typeof(SealableConsumerParity), "Combined"),
+            "SealableConsumerParity.Combined(ISealable)");
+    }
+
     // The annotated parameters are what keep these members alive under the device leg's NativeAOT
     // trimming — an unannotated lookup returns null there and the test fails for a reason that has
     // nothing to do with the marker it is asserting.
@@ -184,11 +219,12 @@ public class ReverseDispatchHonestyTests : TestBase
         => type.GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.Instance)
                .FirstOrDefault(m => m.Name == name);
 
-    private static ConstructorInfo? GetBoxableTakingConstructor(
-        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] Type type)
+    private static ConstructorInfo? GetTakingConstructor(
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] Type type,
+        Type parameterType)
         => type.GetConstructors()
                .FirstOrDefault(c => c.GetParameters() is { Length: 1 } p &&
-                                    p[0].ParameterType == typeof(IBoxable));
+                                    p[0].ParameterType == parameterType);
 }
 
 /// <summary>
