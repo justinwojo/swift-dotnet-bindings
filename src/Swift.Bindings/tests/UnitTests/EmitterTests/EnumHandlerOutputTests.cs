@@ -1747,10 +1747,10 @@ public class EnumHandlerOutputTests
         Assert.Contains("LibraryImport(", csOutput);
 
         // Swift wrapper should have tag-to-case conversion
-        Assert.Contains("guard let value = __sbCaseOf_TestModule_Direction_", swiftOutput);
+        Assert.Contains("guard let __sbSelf = __sbCaseOf_TestModule_Direction_", swiftOutput);
         Assert.Contains("case 0: return .north as ", swiftOutput);
         Assert.Contains("case 1: return .south as ", swiftOutput);
-        Assert.Contains("value.opposite()", swiftOutput);
+        Assert.Contains("__sbSelf.opposite()", swiftOutput);
     }
 
     [Fact]
@@ -6306,7 +6306,7 @@ public class EnumHandlerOutputTests
         var priorityImport = GetExtensionMethod(extensions, "PInvoke_GetPriority");
         Assert.Contains("LibraryImport(", priorityImport);
         Assert.Contains("EntryPoint =", priorityImport);
-        Assert.Contains("value.priority", GetSwiftWrapper(swiftOutput, "_sbw_Status_get_priority"));
+        Assert.Contains("__sbSelf.priority", GetSwiftWrapper(swiftOutput, "_sbw_Status_get_priority"));
 
         var label = GetExtensionMethod(extensions, "GetLabel");
         Assert.Contains("GetLabel(this Status self)", label);
@@ -6351,7 +6351,7 @@ public class EnumHandlerOutputTests
         Assert.DoesNotContain("rawValue: tag)!", swiftOutput);
         Assert.DoesNotContain("rawValue: Int32(tag))!", swiftOutput);
         // Must use switch-based reconstruction
-        Assert.Contains("guard let value = __sbCaseOf_TestModule_", swiftOutput);
+        Assert.Contains("guard let __sbSelf = __sbCaseOf_TestModule_", swiftOutput);
         Assert.Contains("case 0: return .success as ", swiftOutput);
         Assert.Contains("case 1: return .authFailed as ", swiftOutput);
         Assert.Contains("case 2: return .itemNotFound as ", swiftOutput);
@@ -6611,7 +6611,7 @@ public class EnumHandlerOutputTests
         // The wrapper maps the constant through the enum's case helper, which names the floored case
         // only under #available.
         var toRawWrapper = swift[swift.IndexOf("SBW_TestModule_Level_ToRawValue", StringComparison.Ordinal)..];
-        Assert.Contains("guard let value = __sbCaseOf_TestModule_Level_", toRawWrapper[..toRawWrapper.IndexOf("value.rawValue", StringComparison.Ordinal)]);
+        Assert.Contains("guard let __sbSelf = __sbCaseOf_TestModule_Level_", toRawWrapper[..toRawWrapper.IndexOf("__sbSelf.rawValue", StringComparison.Ordinal)]);
         Assert.Contains("if #available(iOS 28.0, *) { return .high as ", swift);
     }
 
@@ -7605,7 +7605,7 @@ public class EnumHandlerOutputTests
         Assert.DoesNotContain("\"debug\"", csOutput);
         Assert.DoesNotContain("\"[DEBUG]\"", csOutput);
         Assert.Contains("@_cdecl(\"SBW_TestModule_LogLevel_ToRawValue\")", swiftOutput);
-        Assert.Contains("var rawValue: Swift.String = value.rawValue", swiftOutput);
+        Assert.Contains("var rawValue: Swift.String = __sbSelf.rawValue", swiftOutput);
         Assert.Contains("TestModule.LogLevel(rawValue: rawValue)", swiftOutput);
     }
 
@@ -7668,8 +7668,8 @@ public class EnumHandlerOutputTests
         Assert.Contains("case .wrongPassword: return 17009", swiftOutput);
         Assert.Contains("case .userNotFound: return 17011", swiftOutput);
         // scalar -> enum (reconstruction / param) uses the raw value.
-        Assert.Contains("case 17009: value = .wrongPassword", swiftOutput);
-        Assert.Contains("case 17011: value = .userNotFound", swiftOutput);
+        Assert.Contains("case 17009: __sbSelf = .wrongPassword", swiftOutput);
+        Assert.Contains("case 17011: __sbSelf = .userNotFound", swiftOutput);
         Assert.Contains("case 17009: return .wrongPassword", swiftOutput);
         Assert.Contains("case 17011: return .userNotFound", swiftOutput);
     }
@@ -7737,7 +7737,7 @@ public class EnumHandlerOutputTests
 
         Assert.Contains("@_cdecl(\"SBW_TestModule_Shade_ToRawValue\")", swiftOutput);
         Assert.Contains("@_cdecl(\"SBW_TestModule_Shade_FromRawValue\")", swiftOutput);
-        Assert.Contains("return value.rawValue", swiftOutput);
+        Assert.Contains("return __sbSelf.rawValue", swiftOutput);
         Assert.Contains("TestModule.Shade(rawValue: rawValue)", swiftOutput);
         Assert.Contains("ToRawValue(this Shade value)", csOutput);
         Assert.Contains("Shade? FromRawValue(", csOutput);

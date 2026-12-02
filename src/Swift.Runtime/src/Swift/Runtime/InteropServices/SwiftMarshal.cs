@@ -278,6 +278,30 @@ public static class SwiftMarshal
     }
 
     /// <summary>
+    /// Destroys the elements of an owned tuple buffer from <paramref name="firstElement"/> on, through
+    /// each element's own value witness. A tuple result is read element by element, each moved out
+    /// of its slot, so when a conversion throws part way the elements before it belong to their
+    /// managed carriers and only the rest still hold Swift's retains; a whole-tuple destroy would
+    /// release the moved elements a second time. The caller still frees the buffer's storage.
+    /// </summary>
+    /// <param name="tuple">The tuple buffer. <c>IntPtr.Zero</c> is a no-op.</param>
+    /// <param name="tupleMetadata">The tuple's metadata, which records each element's type and offset.</param>
+    /// <param name="firstElement">The index of the first element still in the buffer.</param>
+    public static unsafe void DestroyTupleElementsFrom(IntPtr tuple, TypeMetadata tupleMetadata, int firstElement)
+    {
+        if (tuple == IntPtr.Zero || !tupleMetadata.IsValid)
+            return;
+        var layout = tupleMetadata.AsTupleMetadata();
+        for (int i = Math.Max(firstElement, 0); (nuint)i < layout->NumElements; i++)
+        {
+            var element = TypeMetadata.FromHandle(layout->GetElementTypeHandle(i));
+            if (!element.IsValid || !element.ValueWitnessTable->IsNonPOD)
+                continue;
+            element.ValueWitnessTable->Destroy((byte*)tuple + layout->GetElementOffset(i), element);
+        }
+    }
+
+    /// <summary>
     /// Takes an independent <c>+1</c> copy of a Swift value out of a wire buffer via the
     /// value witness table's <c>InitializeWithCopy</c>: the boxed/inline heap payload is retained
     /// so <paramref name="destination"/> owns a reference whose lifetime is independent of

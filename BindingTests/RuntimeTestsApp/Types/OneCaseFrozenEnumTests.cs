@@ -20,6 +20,9 @@ public class OneCaseFrozenEnumTests : TestBase
     {
         AssertEqual(41, SoleCaseMarker.Only.GetCode(), "A computed property of the one case");
         AssertEqual(1207, SoleCaseMarker.Only.Combined(12, 7), "An instance method's arguments arrive in order");
+        // The wrapper names its decoded case with a reserved local, so an argument named `value`
+        // reaches the method instead of colliding with it.
+        AssertEqual(21, SoleCaseMarker.Only.Scaled(7), "An argument named value reaches the method");
     }
 
     public void TestInOutThroughWrapper()

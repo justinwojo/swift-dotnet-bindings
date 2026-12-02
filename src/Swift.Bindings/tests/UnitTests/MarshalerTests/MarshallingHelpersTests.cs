@@ -533,6 +533,80 @@ public class MarshallingHelpersTests
 
     #endregion
 
+    #region IsUnmodeledAddressOnlyTupleReturn Tests
+
+    private static NamedTypeSpec Existential(string protocol) => new(protocol) { IsAny = true };
+
+    /// <summary>
+    /// Swift returns each address-only element of a tuple through its own leading indirect-result
+    /// argument (IR: <c>(R, Int32)</c> lowers to <c>i32 f(ptr %out0, …)</c>, <c>(any P, Int)</c> to
+    /// <c>i64 f(ptr %out0, …)</c>), and a direct import returning the tuple as a ValueTuple passes
+    /// no such argument. Each shape here must be refused on the direct path.
+    /// </summary>
+    public static TheoryData<TupleTypeSpec> AddressOnlyTupleShapes() => new()
+    {
+        // A resilient struct beside a loadable element.
+        Tuple(new NamedTypeSpec("TestModule.NonFrozen"), new NamedTypeSpec("Swift.Int")),
+        // Element order must not matter.
+        Tuple(new NamedTypeSpec("Swift.Int"), new NamedTypeSpec("TestModule.NonFrozen")),
+        // An opaque existential.
+        Tuple(Existential("TestModule.Tagged"), new NamedTypeSpec("Swift.Int")),
+        // A bare Any.
+        Tuple(new ProtocolListTypeSpec(), new NamedTypeSpec("Swift.Int")),
+        // A loadable class reference before an Any.
+        Tuple(new ProtocolListTypeSpec(), new NamedTypeSpec("TestModule.MyClass")),
+        // A composition with a protocol only the type database knows (any Tagged & Sendable).
+        Tuple(
+            new ProtocolListTypeSpec(new[] { new NamedTypeSpec("TestModule.Tagged"), new NamedTypeSpec("Swift.Sendable") }),
+            new NamedTypeSpec("Swift.Int32")),
+    };
+
+    [Theory]
+    [MemberData(nameof(AddressOnlyTupleShapes))]
+    public void IsUnmodeledAddressOnlyTupleReturn_AddressOnlyElement_ReturnsTrue(TupleTypeSpec tupleReturn)
+    {
+        var env = CreateMethodEnv(returnType: tupleReturn);
+        Assert.True(MarshallingHelpers.IsUnmodeledAddressOnlyTupleReturn(env, out var offending));
+        Assert.False(string.IsNullOrEmpty(offending));
+    }
+
+    public static TheoryData<TupleTypeSpec> LoadableTupleShapes() => new()
+    {
+        Tuple(new NamedTypeSpec("Swift.Int"), new NamedTypeSpec("Swift.Bool")),
+        Tuple(new NamedTypeSpec("Swift.String"), new NamedTypeSpec("Swift.Int")),
+        Tuple(new NamedTypeSpec("TestModule.MyClass"), new NamedTypeSpec("Swift.Int")),
+        // A class-bound existential is a reference and its witness table, returned direct.
+        Tuple(Existential("TestModule.ClassTagged"), new NamedTypeSpec("Swift.Int")),
+    };
+
+    [Theory]
+    [MemberData(nameof(LoadableTupleShapes))]
+    public void IsUnmodeledAddressOnlyTupleReturn_LoadableElements_ReturnsFalse(TupleTypeSpec tupleReturn)
+    {
+        var env = CreateMethodEnv(returnType: tupleReturn);
+        Assert.False(MarshallingHelpers.IsUnmodeledAddressOnlyTupleReturn(env, out _));
+    }
+
+    [Fact]
+    public void IsUnmodeledAddressOnlyTupleReturn_ModeledRoutes_ReturnFalse()
+    {
+        var shape = Tuple(new NamedTypeSpec("TestModule.NonFrozen"), new NamedTypeSpec("Swift.Int"));
+
+        // The @_cdecl wrapper writes the tuple into a buffer it owns.
+        var cdecl = CreateMethodEnv(returnType: shape);
+        cdecl.MethodDecl.UsesCdeclMethodWrapper = true;
+        Assert.False(MarshallingHelpers.IsUnmodeledAddressOnlyTupleReturn(cdecl, out _));
+
+        // Async results flatten through the callback.
+        Assert.False(MarshallingHelpers.IsUnmodeledAddressOnlyTupleReturn(CreateMethodEnv(returnType: shape, isAsync: true), out _));
+
+        // The uniform all-bare generic tuple keeps its multi-@out branch.
+        var allBare = CreateMethodEnv(returnType: Tuple(new NamedTypeSpec("τ_0_0"), new NamedTypeSpec("τ_0_1")));
+        Assert.False(MarshallingHelpers.IsUnmodeledAddressOnlyTupleReturn(allBare, out _));
+    }
+
+    #endregion
+
     #region Helper Methods
 
     private static MethodDecl CreateMethodDecl(string name)
@@ -769,6 +843,30 @@ public class MarshallingHelpersTests
                     MetadataAccessor = "",
                     Flags = TypeRecordFlags.None,
                     Kind = TypeRecordKind.Struct
+                },
+                ["TestModule.Tagged"] = new TypeRecord
+                {
+                    CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", "ITagged"),
+                    SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Tagged"),
+                    MetadataAccessor = "",
+                    Flags = TypeRecordFlags.None,
+                    Kind = TypeRecordKind.Protocol
+                },
+                ["Swift.Sendable"] = new TypeRecord
+                {
+                    CSharpTypeName = CSharpTypeName.FromNamespaceAndName("Swift", "ISendable"),
+                    SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("Swift.Sendable"),
+                    MetadataAccessor = "",
+                    Flags = TypeRecordFlags.None,
+                    Kind = TypeRecordKind.Protocol
+                },
+                ["TestModule.ClassTagged"] = new TypeRecord
+                {
+                    CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", "IClassTagged"),
+                    SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.ClassTagged"),
+                    MetadataAccessor = "",
+                    Flags = TypeRecordFlags.ClassBound,
+                    Kind = TypeRecordKind.Protocol
                 }
             };
         }

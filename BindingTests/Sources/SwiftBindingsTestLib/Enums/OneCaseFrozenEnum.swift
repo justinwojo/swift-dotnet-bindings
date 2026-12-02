@@ -14,6 +14,10 @@
 
     /// An instance method with two arguments, so a shifted argument shows in the result.
     public func combined(_ first: Int32, _ second: Int32) -> Int32 { first * 100 + second }
+
+    /// A method whose parameter is named `value`, the name a generated case conversion once used
+    /// for its own local.
+    public func scaled(_ value: Int32) -> Int32 { value * 3 }
 }
 
 /// An `inout` one-case enum followed by an integer the result is computed from.

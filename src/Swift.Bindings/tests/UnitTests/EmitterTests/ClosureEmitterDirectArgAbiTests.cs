@@ -94,6 +94,34 @@ public class ClosureEmitterDirectArgAbiTests
     }
 
     [Theory]
+    // Swift passes a class-bound existential as two registers (instance, witness table), but the
+    // lane declares the five-word opaque container, which the callback receives by address.
+    [InlineData("any TestModule.Shape")]
+    // The Optional is the same two words with a zero instance for nil, not an address.
+    [InlineData("Swift.Optional<any TestModule.Shape>")]
+    // The success payload is the same two-word pair, so the Result is loadable, not address-only.
+    [InlineData("Swift.Result<any TestModule.Shape, any Swift.Error>")]
+    public void ClassifyDirectClosureArg_ClassBoundExistential_IsRefused(string type)
+    {
+        var lowering = new ClosureHandler(CreateTypeDatabase())
+            .ClassifyDirectClosureArg(TypeSpecParser.Parse(type)!);
+
+        Assert.Equal(DirectClosureArgAbi.Unmodelled, lowering.Abi);
+        Assert.Contains("TestModule.Shape", lowering.Shape);
+    }
+
+    [Fact]
+    public void ClassifyDirectClosureArg_OpaqueExistential_PassesItsContainer()
+    {
+        // Swift passes an opaque existential by address, and the five-word container the lane
+        // declares is passed by reference too, so the two agree.
+        var lowering = new ClosureHandler(CreateTypeDatabase())
+            .ClassifyDirectClosureArg(TypeSpecParser.Parse("any TestModule.Encoding")!);
+
+        Assert.Equal(DirectClosureArgAbi.PassThrough, lowering.Abi);
+    }
+
+    [Theory]
     // Two Double fields arrive in d0/d1, outside the integer-word model.
     [InlineData("TestModule.Point", "TestModule.Point")]
     // The loadable Optional inherits the unmodelled field split.
@@ -361,6 +389,28 @@ public class ClosureEmitterDirectArgAbiTests
         Assert.Contains("Swift.Int32", details!);
     }
 
+    [Theory]
+    // The argument: the callback would read the instance pointer as the container's address.
+    [InlineData(true)]
+    // The result: Swift expects the pair back in two registers, not written through x8.
+    [InlineData(false)]
+    public void ShouldSkipMethodEmission_DirectLaneClassBoundExistential_IsSkipped(bool asArgument)
+    {
+        var typeDatabase = CreateTypeDatabase();
+        var shape = TypeSpecParser.Parse("any TestModule.Shape")!;
+        var closureSpec = asArgument
+            ? new ClosureTypeSpec(new TupleTypeSpec(new[] { shape }), TupleTypeSpec.Empty)
+            : new ClosureTypeSpec(new NamedTypeSpec("Swift.Int32"), shape);
+        closureSpec.Attributes.Add(new TypeSpecAttribute("escaping"));
+        var method = CreateClosureConstructor(closureSpec);
+
+        var reason = MemberEmissionValidator.ShouldSkipMethodEmission(method, typeDatabase, out var details);
+
+        Assert.Equal(SkipReason.UnsupportedClosure, reason);
+        Assert.NotNull(details);
+        Assert.Contains("TestModule.Shape", details!);
+    }
+
     [Fact]
     public void ValidatePropertyEmission_SettableOptionalClosureWithTupleResult_IsSkipped()
     {
@@ -535,15 +585,15 @@ public class ClosureEmitterDirectArgAbiTests
     }
 
     [Theory]
-    // Neither wrapper claims a failable initializer on a resilient struct.
-    [InlineData(true, SkipReason.UnsupportedClosure)]
-    // The constructor wrapper accepts the same resilient shape when it is non-failable.
-    [InlineData(false, null)]
-    public void ShouldSkipMethodEmission_OnlyNonFailableResilientConstructorsReachTheWrapper(
-        bool failable, SkipReason? expected)
+    // The constructor wrapper takes a failable initializer on a resilient struct when it has a
+    // closure, so the callback is the @_cdecl adapter's, not the direct lane's.
+    [InlineData(true)]
+    // The non-failable twin takes the same wrapper.
+    [InlineData(false)]
+    public void ShouldSkipMethodEmission_ResilientConstructorsWithACdeclClosureReachTheWrapper(bool failable)
     {
-        // The constructor wrapper declines failable initializers on resilient structs, and the
-        // standalone closure wrapper cannot take them either. The non-failable twin is wrapped.
+        // The closure's two-Double struct argument is a shape the direct lane cannot read, so a
+        // skip here would mean the member was predicted onto that lane.
         var typeDatabase = CreateXCFrameworkTypeDatabase();
         var closureSpec = new ClosureTypeSpec(
             new TupleTypeSpec(new TypeSpec[] { new NamedTypeSpec("TestModule.Point") }),
@@ -551,14 +601,9 @@ public class ClosureEmitterDirectArgAbiTests
         closureSpec.Attributes.Add(new TypeSpecAttribute("escaping"));
         var method = CreateFailableResilientStructClosureConstructor(closureSpec) with { IsFailable = failable };
 
-        var reason = MemberEmissionValidator.ShouldSkipMethodEmission(method, typeDatabase, out var details);
+        var reason = MemberEmissionValidator.ShouldSkipMethodEmission(method, typeDatabase, out _);
 
-        Assert.Equal(expected, reason);
-        if (expected.HasValue)
-        {
-            Assert.NotNull(details);
-            Assert.Contains("TestModule.Point", details);
-        }
+        Assert.Null(reason);
     }
 
     [Fact]
@@ -1255,6 +1300,12 @@ public class ClosureEmitterDirectArgAbiTests
         // P/Invoke translation still declares an integer.
         Register(testModule, "TestModule.Stage", CSharpTypeName.FromNamespaceAndName("TestModule", "Stage"),
             "$s10TestModule5StageOMa", TypeRecordFlags.SimpleEnum, TypeRecordKind.Enum);
+        // A class-bound protocol: its existential is the two-word [instance][witness table] pair.
+        Register(testModule, "TestModule.Shape", CSharpTypeName.FromNamespaceAndName("TestModule", "IShape"),
+            "$s10TestModule5ShapeMp", TypeRecordFlags.ClassBound, TypeRecordKind.Protocol);
+        // An unconstrained protocol: its existential is the five-word opaque container.
+        Register(testModule, "TestModule.Encoding", CSharpTypeName.FromNamespaceAndName("TestModule", "IEncoding"),
+            "$s10TestModule8EncodingMp", TypeRecordFlags.None, TypeRecordKind.Protocol);
         typeDatabase.AddModuleDatabase(testModule);
 
         return typeDatabase;

@@ -1327,26 +1327,29 @@ namespace BindingsGeneration
             csWriter.Indent++;
             csWriter.WriteLine($"var _tupleMetaPtr = {ReturnMetadataName}.AsTupleMetadata();");
 
-            // Step 1: Read each element from the buffer into a typed local matching the
-            // P/Invoke type. The Swift @_cdecl wrapper writes the entire tuple inline via
-            // `resultPtr.initializeMemory(as: TupleType.self)`, so ALL elements are inline
-            // in the buffer — regardless of whether they're primitives, structs, or classes.
+            // The Swift @_cdecl wrapper writes the whole tuple into the buffer in its own layout
+            // (`resultPtr.initializeMemory(as: TupleType.self)`), every element at +1, and the
+            // buffer is freed raw afterwards. Each element is therefore read and moved out of its
+            // slot in order: a reference type's slot holds the object pointer, read by value; a
+            // value type's slot (String, Data, a struct, an existential's container) is passed by
+            // address, since its data may be wider than a pointer.
             //
-            // For reference types (classes, ObjC), the inline value IS a pointer (8 bytes),
-            // so *(IntPtr*) correctly reads the pointer value for NewFromPayload.
-            //
-            // For value types > 8 bytes (String=16B, Data=16B, frozen/non-frozen structs),
-            // the inline data is larger than IntPtr. We must compute the ADDRESS of the data
-            // within the buffer and pass that to MarshalFromSwift, which reads the full size
-            // via NewFromPayload's VWT copy.
-            var rawNames = new List<string>();
-            var inlineSlots = new bool[elements.Count];
+            // A conversion can throw part way (an Any holding a type no binding projects). The
+            // elements before it then belong to managed carriers, which release them when they are
+            // collected, and the rest still hold Swift's retains, so the failure path destroys those
+            // through their element metadata (DestroyTupleElementsFrom), then rethrows. _tupleMoved
+            // counts the slots already emptied. The carriers are not disposed there: a read can
+            // return a peer the caller already holds (an Objective-C-rooted class), which is not
+            // this read's to dispose.
+            var plans = new List<(string RawRead, string? Marshal, bool ConsumedOnFailure)>();
             for (int i = 0; i < elements.Count; i++)
             {
                 var element = elements[i];
                 var rawName = $"_raw{i}";
+                var resultName = $"_te{i}";
                 var pinvokeType = GetPInvokeTypeForTupleElement(element);
                 var offsetExpr = $"(nint)_tupleMetaPtr->GetElementOffset({i})";
+                var csharpType = GetCSharpTypeForTupleElement(element);
 
                 if (SimpleEnumCrossing.HasCaseCodec(element, _env.TypeDatabase))
                 {
@@ -1354,57 +1357,63 @@ namespace BindingsGeneration
                     // not the C# constant, so read the case through the enum's case codec, as a
                     // move: the slot is ours, and a hidden payload case in it holds a reference.
                     var enumType = GetCSharpTypeForTupleElement(element);
-                    csWriter.WriteLine($"var {rawName} = global::Swift.Runtime.InteropServices.SwiftMarshal.MarshalMovedValueFromSlot<{enumType}>((byte*){resultExpr} + {offsetExpr}, global::Swift.Runtime.TypeMetadata.GetTypeMetadataOrThrow<{enumType}>());");
+                    plans.Add(($"var {resultName} = global::Swift.Runtime.InteropServices.SwiftMarshal.MarshalMovedValueFromSlot<{enumType}>((byte*){resultExpr} + {offsetExpr}, global::Swift.Runtime.TypeMetadata.GetTypeMetadataOrThrow<{enumType}>());",
+                        null, false));
+                    continue;
                 }
-                else if (pinvokeType == "IntPtr" && IsTupleElementInlineValue(element))
-                {
-                    inlineSlots[i] = true;
-                    // Inline value type: compute address within buffer (data may be > 8 bytes).
-                    // MarshalFromSwift/NewFromPayload reads the full value from this address.
-                    csWriter.WriteLine($"IntPtr {rawName} = (IntPtr)((byte*){resultExpr} + {offsetExpr});");
-                }
-                else
-                {
-                    // Primitive (reads exact size) or reference type (reads 8-byte pointer).
-                    csWriter.WriteLine($"{pinvokeType} {rawName} = *({pinvokeType}*)((byte*){resultExpr} + {offsetExpr});");
-                }
-                rawNames.Add(rawName);
-            }
 
-            // Step 2: Apply projection-aware marshalling via GetTupleElementMarshalCode.
-            // This handles all element type conversions (Optional<ObjC>, Array<T>, String,
-            // Foundation.Data, simple enums, ObjC bridged, etc.) — same logic as the
-            // non-@_cdecl tuple return path in EmitTupleReturnMarshalling.
-            var resultElements = new List<string>();
-            bool needsMarshalling = false;
-
-            for (int i = 0; i < elements.Count; i++)
-            {
-                var element = elements[i];
-                var rawName = rawNames[i];
-                var resultName = $"_te{i}";
-                var csharpType = GetCSharpTypeForTupleElement(element);
+                var inlineSlot = pinvokeType == "IntPtr" && IsTupleElementInlineValue(element);
+                // Inline value: pass the slot's address. Primitive or reference: read the value.
+                var rawRead = inlineSlot
+                    ? $"IntPtr {rawName} = (IntPtr)((byte*){resultExpr} + {offsetExpr});"
+                    : $"{pinvokeType} {rawName} = *({pinvokeType}*)((byte*){resultExpr} + {offsetExpr});";
 
                 // The buffer owns every inline element and is freed raw after this block, so an
                 // inline element is moved out of its slot rather than wrapped in place.
                 var marshalCode = GetTupleElementMarshalCode(element, rawName, resultName, csharpType,
-                    ownedInlineSlot: inlineSlots[i]);
-                if (marshalCode != null)
-                {
-                    foreach (var subLine in marshalCode.Split('\n'))
-                        csWriter.WriteLine(subLine);
-                    if (!marshalCode.Contains($"= {rawName};"))
-                        needsMarshalling = true;
-                }
-
-                resultElements.Add(resultName);
+                    ownedInlineSlot: inlineSlot);
+                // Two reads empty the slot before they can fail: ExistentialContainer0.UnboxOwned
+                // destroys the container even when the unbox throws, and a String's carrier takes
+                // the storage reference over before it is converted. Every other read leaves the
+                // slot as it was when it fails.
+                var consumedOnFailure = inlineSlot
+                    && (MarshallingHelpers.IsSwiftString(element)
+                        || (ClassifyTupleExistentialElement(element, _env.ExistentialHandler, _env.TypeDatabase, out var witnessTables) == TupleExistentialLayout.Opaque
+                            && witnessTables == 0));
+                plans.Add((rawRead, marshalCode ?? $"var {resultName} = {rawName};", consumedOnFailure));
             }
 
-            // If no elements needed marshalling, use the raw values directly
-            if (!needsMarshalling)
-                resultElements = rawNames;
+            csWriter.WriteLine("int _tupleMoved = 0;");
+            csWriter.WriteLine("try");
+            csWriter.WriteLine("{");
+            csWriter.Indent++;
+            for (int i = 0; i < elements.Count; i++)
+            {
+                var plan = plans[i];
+                csWriter.WriteLine(plan.RawRead);
+                if (plan.Marshal == null)
+                {
+                    csWriter.WriteLine($"_tupleMoved = {i + 1};");
+                    continue;
+                }
+                if (plan.ConsumedOnFailure)
+                    csWriter.WriteLine($"_tupleMoved = {i + 1};");
+                foreach (var subLine in plan.Marshal.Split('\n'))
+                    csWriter.WriteLine(subLine);
+                if (!plan.ConsumedOnFailure)
+                    csWriter.WriteLine($"_tupleMoved = {i + 1};");
+            }
 
-            csWriter.WriteLine($"return ({string.Join(", ", resultElements)});");
+            csWriter.WriteLine($"return ({string.Join(", ", Enumerable.Range(0, elements.Count).Select(i => $"_te{i}"))});");
+            csWriter.Indent--;
+            csWriter.WriteLine("}");
+            csWriter.WriteLine("catch");
+            csWriter.WriteLine("{");
+            csWriter.Indent++;
+            csWriter.WriteLine($"global::Swift.Runtime.InteropServices.SwiftMarshal.DestroyTupleElementsFrom((IntPtr){resultExpr}, {ReturnMetadataName}, _tupleMoved);");
+            csWriter.WriteLine("throw;");
+            csWriter.Indent--;
+            csWriter.WriteLine("}");
             csWriter.Indent--;
             csWriter.WriteLine("}");
         }
@@ -1502,8 +1511,9 @@ namespace BindingsGeneration
                 return true;
             if (element is NamedTypeSpec dataCheck && dataCheck.Name == "Foundation.Data")
                 return true;
-            // A bare Any is its whole 32-byte container, stored in the slot.
-            if (IsZeroWitnessTupleElement(element))
+            // A bare Any is its whole 32-byte container, stored in the slot, and so is an existential
+            // with the opaque layout, with its witness tables after it.
+            if (ClassifyTupleExistentialElement(element, _env.ExistentialHandler, _env.TypeDatabase, out _) == TupleExistentialLayout.Opaque)
                 return true;
 
             if (element is NamedTypeSpec named)
@@ -1550,6 +1560,110 @@ namespace BindingsGeneration
         };
 
         private bool IsZeroWitnessTupleElement(TypeSpec element) => IsZeroWitnessTupleElement(element, _env.TypeDatabase);
+
+        /// <summary>How a tuple element that is an existential is laid out in the tuple's storage.</summary>
+        internal enum TupleExistentialLayout
+        {
+            /// <summary>The element is not an existential.</summary>
+            NotExistential,
+            /// <summary>
+            /// The opaque container: three inline words, the type's metadata and one witness table per
+            /// protocol (none for <c>Any</c>), the layout <c>ExistentialContainer{N}</c> mirrors and
+            /// <c>swift_getExistentialTypeMetadata</c> describes.
+            /// </summary>
+            Opaque,
+            /// <summary>
+            /// Any other existential: a class-bound one (a reference and its witness tables), an
+            /// <c>@objc</c> one (an object pointer), <c>AnyObject</c>, <c>any Error</c> (a box) or a
+            /// composition the binding cannot resolve. No tuple path reads these, so a member returning
+            /// one in a tuple is refused (<see cref="FindUnreadableTupleExistentialElement"/>).
+            /// </summary>
+            Unsupported,
+        }
+
+        /// <summary>
+        /// Classifies a tuple element by its existential layout. <paramref name="witnessTables"/> is the
+        /// number of witness tables of an <see cref="TupleExistentialLayout.Opaque"/> element, which
+        /// sizes its metadata (<c>TypeMetadata.GetExistentialTypeMetadata</c>) and names its carrier.
+        /// </summary>
+        internal static TupleExistentialLayout ClassifyTupleExistentialElement(
+            TypeSpec element, ExistentialHandler existentials, ITypeDatabase typeDatabase, out int witnessTables)
+        {
+            witnessTables = 0;
+            if (IsZeroWitnessTupleElement(element, typeDatabase))
+                return TupleExistentialLayout.Opaque;
+            if (!existentials.IsExistential(element))
+                return TupleExistentialLayout.NotExistential;
+            var protocolList = existentials.ToProtocolListTypeSpec(element);
+            if (protocolList is null)
+                return TupleExistentialLayout.Unsupported;
+            if (ExistentialHandler.IsZeroWitnessExistential(protocolList, typeDatabase))
+                return TupleExistentialLayout.Opaque;
+            if (ExistentialHandler.IsBoxedErrorExistential(protocolList)
+                || !existentials.HasOpaqueContainerLayout(protocolList)
+                || !existentials.IsSupportedExistential(protocolList))
+                return TupleExistentialLayout.Unsupported;
+            witnessTables = ExistentialHandler.GetNonMarkerProtocols(protocolList, typeDatabase).Count;
+            return TupleExistentialLayout.Opaque;
+        }
+
+        /// <summary>
+        /// The first top-level element of a tuple result that is an existential no tuple path reads
+        /// (<see cref="TupleExistentialLayout.Unsupported"/>), or null when there is none. The
+        /// <c>@_cdecl</c> wrapper stores such an element in the tuple's own layout, and the read
+        /// side would take its reference or object pointer for an opaque container's first word.
+        /// </summary>
+        internal static TypeSpec? FindUnreadableTupleExistentialElement(TypeSpec returnSpec, ExistentialHandler existentials, ITypeDatabase typeDatabase)
+        {
+            if (returnSpec is not TupleTypeSpec { IsEmptyTuple: false } tuple || tuple.Elements.Count < 2)
+                return null;
+            return tuple.Elements.FirstOrDefault(e =>
+                ClassifyTupleExistentialElement(e, existentials, typeDatabase, out _) == TupleExistentialLayout.Unsupported);
+        }
+
+        /// <summary>
+        /// Whether the async bridge hands the callback this tuple element as the address of a copy
+        /// it allocated and destroys once the callback returns (<c>_tupleBufN</c> in
+        /// <c>WrapperEmitter.Async.cs</c>), rather than as the value or object pointer itself. Such
+        /// an element is borrowed: the C# side must take its own copy before the callback returns.
+        /// Any other element crosses as a value or an object pointer, which for a class or an
+        /// ObjC-bridgeable value carries a retain the C# read adopts.
+        /// </summary>
+        internal bool IsAsyncTupleElementHeapCopied(TypeSpec element)
+        {
+            if (TypeSpecHelpers.IsGenericTypeParameter(element))
+                return true;
+            if (element is ProtocolListTypeSpec || IsZeroWitnessTupleElement(element))
+                return true;
+            if (element is not NamedTypeSpec named)
+                return false;
+            // A simple enum crosses as the scalar of its case.
+            if (CdeclReturnMapping.Classify(element, _env.TypeDatabase).mapping.Kind == CdeclReturnKind.SimpleEnum)
+                return false;
+            // A class is a raw object pointer in a @convention(c) callback, and so is an Optional of
+            // one; an ObjC-bridgeable value, or an Optional of one, crosses bridged to its object.
+            if (IsClassOrObjCBridgeableValue(named))
+                return false;
+            if (named.ContainsGenericParameters
+                && named.Name == "Swift.Optional"
+                && named.GenericParameters.Count > 0
+                && named.GenericParameters[0] is NamedTypeSpec inner
+                && IsClassOrObjCBridgeableValue(inner))
+                return false;
+            return !IsSwiftPrimitive(named.Name);
+
+            bool IsClassOrObjCBridgeableValue(NamedTypeSpec type) =>
+                _env.TypeDatabase.TryGetTypeRecord(type, out var record)
+                && (record.Kind == TypeRecordKind.Class
+                    || ((record.Kind == TypeRecordKind.Struct || record.Kind == TypeRecordKind.Enum)
+                        && MarshallingHelpers.IsObjCBridgeable(record)));
+        }
+
+        bool IAsyncTupleHelpers.IsAsyncTupleElementHeapCopied(TypeSpec element) => IsAsyncTupleElementHeapCopied(element);
+
+        string? IAsyncTupleHelpers.GetAsyncTupleElementMarshalCode(TypeSpec element, string itemName, string resultName, string csharpType)
+            => GetTupleElementMarshalCode(element, itemName, resultName, csharpType,
+                borrowedSlot: IsAsyncTupleElementHeapCopied(element));
 
         /// <summary>
         /// Gets the C# type name for a tuple element.
@@ -1627,22 +1741,66 @@ namespace BindingsGeneration
         }
 
         /// <summary>
+        /// Reads an existential with the opaque layout out of a tuple element's slot. An owned slot
+        /// (the <c>@_cdecl</c> tuple buffer) holds the container at +1, which the carrier adopts
+        /// bitwise; a borrowed slot (the async bridge's copy) is copied through the existential's
+        /// value witness first, so the carrier owns a reference of its own. <c>Any</c> unboxes to the
+        /// plain value: owned, the container is destroyed once the value is out; borrowed, the value
+        /// is copied and the container left to Swift.
+        /// </summary>
+        private string GetExistentialTupleElementMarshalCode(TypeSpec element, string itemName, string resultName, int witnessTables, bool owned)
+        {
+            const string ec0 = "global::Swift.Runtime.ExistentialContainer0";
+            var protocolList = _env.ExistentialHandler.ToProtocolListTypeSpec(element);
+            if (witnessTables == 0 || protocolList is null)
+            {
+                return owned
+                    ? $"var {resultName} = {ec0}.UnboxOwned(*({ec0}*){itemName});"
+                    : $"var {resultName} = {ec0}.Unbox(*({ec0}*){itemName});";
+            }
+
+            var containerType = _env.ExistentialHandler.GetCSharpExistentialType(protocolList);
+            var container = $"_ec{resultName}";
+            var read = owned
+                ? $"var {container} = SwiftMarshal.MarshalFromSwift<{containerType}>({itemName});"
+                : $"{containerType} {container} = default;\n" +
+                  $"SwiftMarshal.CopyWireBufferRetains((IntPtr)(&{container}), {itemName}, TypeMetadata.GetExistentialTypeMetadata({witnessTables}));";
+            var publicType = _env.ExistentialHandler.GetPublicExistentialType(protocolList);
+            string carrier;
+            if (ExistentialHandler.IsNoProxyExistentialCarrier(publicType))
+                carrier = ExistentialHandler.NoProxyExistentialRead(publicType, containerType, container, classBound: false, owned: true);
+            else
+                carrier = $"new {_env.ExistentialHandler.GetRequiredProxyClassName(protocolList, _emissionContext)}({container}{OwnedExistentialCtorArg(containerType)})";
+            return $"{read}\nvar {resultName} = {carrier};";
+        }
+
+        /// <summary>
         /// Generates marshalling code for a single tuple element.
         /// </summary>
-        internal string? GetTupleElementMarshalCode(TypeSpec element, string itemName, string resultName, string csharpType, bool ownedInlineSlot = false)
+        /// <param name="ownedInlineSlot">
+        /// <paramref name="itemName"/> addresses the element's slot in a tuple buffer the caller owns
+        /// and frees raw afterwards, so the element is moved out of it.
+        /// </param>
+        /// <param name="borrowedSlot">
+        /// <paramref name="itemName"/> addresses a copy of the element Swift destroys once the caller
+        /// returns (the async bridge's heap copy), so the element is copied out of it.
+        /// </param>
+        internal string? GetTupleElementMarshalCode(TypeSpec element, string itemName, string resultName, string csharpType, bool ownedInlineSlot = false, bool borrowedSlot = false)
         {
             // An element read in place from an owned tuple buffer that is freed raw afterwards must be
             // moved out: a wrapper that adopts its payload pointer would otherwise keep an interior
-            // address of the freed buffer, and a copying wrapper would orphan the buffer's +1.
+            // address of the freed buffer, and a copying wrapper would orphan the buffer's +1. One read
+            // from a borrowed copy takes its own reference instead: adopting the copy's storage would
+            // keep an address Swift deallocates when the callback returns.
             string ReadElement(string type) => ownedInlineSlot
                 ? $"SwiftMarshal.MarshalMovedValueFromSlot<{type}>((void*){itemName}, TypeMetadata.GetTypeMetadataOrThrow<{type}>())"
-                : $"SwiftMarshal.MarshalFromSwift<{type}>({itemName})";
+                : borrowedSlot
+                    ? $"SwiftMarshal.MarshalBorrowedValueFromSlot<{type}>((void*){itemName}, TypeMetadata.GetTypeMetadataOrThrow<{type}>())"
+                    : $"SwiftMarshal.MarshalFromSwift<{type}>({itemName})";
 
-            // A bare Any in an owned slot: the slot holds the container at +1, so it is unboxed and
-            // destroyed in one step. Reading it as a pointer would treat the payload's first word as
-            // an address, and copying it out alone would leave the payload's reference behind.
-            if (ownedInlineSlot && IsZeroWitnessTupleElement(element))
-                return $"var {resultName} = global::Swift.Runtime.ExistentialContainer0.UnboxOwned(*(global::Swift.Runtime.ExistentialContainer0*){itemName});";
+            if ((ownedInlineSlot || borrowedSlot)
+                && ClassifyTupleExistentialElement(element, _env.ExistentialHandler, _env.TypeDatabase, out var witnessTables) == TupleExistentialLayout.Opaque)
+                return GetExistentialTupleElementMarshalCode(element, itemName, resultName, witnessTables, owned: ownedInlineSlot);
 
             // Handle generic type parameters (τ_0_0 → T) — received as IntPtr from heap-allocated buffer.
             // Use SwiftMarshal.MarshalFromSwift<T> which resolves via type metadata at runtime.
@@ -1775,16 +1933,27 @@ namespace BindingsGeneration
 
             // Swift.String → string conversion (received as IntPtr to heap-allocated buffer)
             // Must check before generic IntPtr path since non-primitive structs all use IntPtr.
+            // A SwiftString takes the slot's storage reference over, which is right for a slot the
+            // caller owns and a second release for a borrowed one: that is copied out instead.
             if (MarshallingHelpers.IsSwiftString(element))
-                return $"var {resultName} = SwiftMarshal.MarshalFromSwiftObject<SwiftString>({itemName}).ToString();";
+            {
+                return borrowedSlot
+                    ? $"var {resultName} = SwiftMarshal.MarshalBorrowedValueFromSlot<SwiftString>((void*){itemName}, TypeMetadata.GetTypeMetadataOrThrow<SwiftString>()).ToString();"
+                    : $"var {resultName} = SwiftMarshal.MarshalFromSwiftObject<SwiftString>({itemName}).ToString();";
+            }
 
             // Foundation.Data → byte[] conversion (received as IntPtr to heap-allocated buffer).
             // Name-gated bypass of the projection path that records the supplement reference —
             // record here so the generated csproj carries the SwiftBindings.Apple PackageReference.
+            // The read is a view that takes no retain, so a slot the caller owns is destroyed once
+            // the bytes are copied out.
             if (element is NamedTypeSpec dataElement && dataElement.Name == "Foundation.Data")
             {
                 AppleSupplementReferences.Record("Foundation.Data", "WrapperEmitter.Return:TupleElementFoundationData");
-                return $"var {resultName} = (*(Swift.Foundation.Data*)(void*){itemName}).ToByteArray();";
+                var dataRead = $"var {resultName} = (*(Swift.Foundation.Data*)(void*){itemName}).ToByteArray();";
+                return ownedInlineSlot
+                    ? $"{dataRead}\nSwiftMarshal.DestroyWireBufferRetains<global::Swift.Foundation.Data>({itemName});"
+                    : dataRead;
             }
 
             // Foundation.Date → System.DateTimeOffset conversion. The inline buffer holds the raw

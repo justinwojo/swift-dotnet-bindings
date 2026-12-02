@@ -469,9 +469,9 @@ namespace BindingsGeneration
                 // may have ABI issues: ObjC bridging, Mono JIT struct parameter bugs, or
                 // size mismatches. Heap-allocate and pass via pointer to avoid these issues.
                 //
-                // Class types and Optional<Class> are ALREADY raw pointers in @convention(c)
-                // and must NOT be heap-allocated — the C# side unmarshals them as direct
-                // object pointers (GetNSObject<T>, etc.).
+                // Class types cross as their object pointers and Optional<Class> as itself; neither
+                // is heap-allocated — the C# side unmarshals them as direct object pointers
+                // (GetNSObject<T>, etc.).
                 var elementTypes = new List<string>();
                 var callbackArgParts = new List<string>();
                 var heapAllocLines = new List<string>();
@@ -529,41 +529,12 @@ namespace BindingsGeneration
                         }
                     }
 
-                    if (isGenericTypeParam)
-                    {
-                        // Generic type params are unknown size — always heap-allocate via OpaquePointer
-                        needsHeapAlloc = true;
-                    }
-                    else if (isElementObjCBridgeableValue || isElementOptionalObjCBridgeableValue)
-                    {
-                        // Inline ObjC-bridge: pass UnsafeMutableRawPointer (or ?) directly as the
-                        // tuple element. C# reads IntPtr → GetNSObject + DangerousRelease.
-                        needsHeapAlloc = false;
-                    }
-                    else if (element is NamedTypeSpec elemNamed)
-                    {
-                        // Skip class types — they're already raw pointers in @convention(c)
-                        if (_env.TypeDatabase.TryGetTypeRecord(elemNamed, out var elemRecord) &&
-                            elemRecord.Kind == TypeRecordKind.Class)
-                        {
-                            needsHeapAlloc = false;
-                        }
-                        // Skip Optional<Class> — uses nil-pointer ABI (pointer or null)
-                        else if (elemNamed.ContainsGenericParameters &&
-                                 elemNamed.Name == "Swift.Optional" &&
-                                 elemNamed.GenericParameters.Count > 0 &&
-                                 elemNamed.GenericParameters[0] is NamedTypeSpec innerNamed &&
-                                 _env.TypeDatabase.TryGetTypeRecord(innerNamed, out var innerRecord) &&
-                                 innerRecord.Kind == TypeRecordKind.Class)
-                        {
-                            needsHeapAlloc = false;
-                        }
-                        // Non-primitive value types need heap allocation
-                        else if (!IsSwiftPrimitive(elemNamed.Name))
-                        {
-                            needsHeapAlloc = true;
-                        }
-                    }
+                    // One predicate decides for both sides whether the C# side reads an element from
+                    // a heap copy or as the value itself (IsAsyncTupleElementHeapCopied): a generic
+                    // parameter, an existential and a non-primitive value are copied; a class and an
+                    // Optional of one are already raw pointers in @convention(c), and ObjC-bridgeable
+                    // values cross as retained object pointers.
+                    needsHeapAlloc = IsAsyncTupleElementHeapCopied(element);
 
                     if (isElementObjCBridgeableValue)
                     {
@@ -601,6 +572,14 @@ namespace BindingsGeneration
                         heapCleanupLines.Add(
                             $"{ptrVar}.assumingMemoryBound(to: {elementMetatype}).deinitialize(count: 1)\n" +
                             $"                        {ptrVar}.deallocate()");
+                    }
+                    else if (IsAsyncTupleClassElement(element))
+                    {
+                        // A @convention(c) parameter cannot name a Swift class that is not @objc, so
+                        // a class crosses as its object pointer, which the C# side reads as IntPtr.
+                        // The retain C# adopts is taken below (retainLines).
+                        elementTypes.Add("Swift.UnsafeMutableRawPointer");
+                        callbackArgParts.Add($"Swift.Unmanaged.passUnretained({resultVar}.{i} as Swift.AnyObject).toOpaque()");
                     }
                     else
                     {
@@ -1733,6 +1712,16 @@ namespace BindingsGeneration
         /// Determines if a TypeSpec represents Swift.Array&lt;Swift.String&gt;.
         /// Used to detect array-of-string returns that need flat buffer serialization in async callbacks.
         /// </summary>
+        /// <summary>
+        /// Whether an async tuple element is a non-generic class, which the bridge hands the callback
+        /// as its object pointer. An Optional of a class keeps its typed parameter: the C# side reads
+        /// it as an Optional, which this pointer is not.
+        /// </summary>
+        private bool IsAsyncTupleClassElement(TypeSpec element) =>
+            element is NamedTypeSpec { ContainsGenericParameters: false } named
+            && _env.TypeDatabase.TryGetTypeRecord(named, out var record)
+            && record.Kind == TypeRecordKind.Class;
+
         private bool IsArrayOfString(TypeSpec typeSpec)
         {
             if (typeSpec is not NamedTypeSpec namedType)

@@ -165,6 +165,17 @@ public partial class ClosureHandler
             return new DirectClosureArgLowering(
                 DirectClosureArgAbi.Unmodelled, Array.Empty<string>(), typeSpec.ToString());
 
+        // A class-bound existential is the two-word [instance][witness table] pair: Swift passes it in
+        // two registers, `Optional` of it as the same pair with a zero instance for nil, and returns
+        // it in two registers. This lane declares the five-word opaque container, which the runtime
+        // passes and returns by address, so the callback would read the instance as the container's
+        // address (and the Optional and Result arms below would read it as the value's address). The
+        // @_cdecl adapter hands over the pair behind a pointer it made itself; here the member is
+        // failed closed, wherever the pair sits inline.
+        if (ContainsInlineClassBoundExistential(typeSpec))
+            return new DirectClosureArgLowering(
+                DirectClosureArgAbi.Unmodelled, Array.Empty<string>(), typeSpec.ToString());
+
         // A tuple argument would be declared as a System.ValueTuple parameter of the callback, and
         // ValueTuple is an auto-layout generic struct that no unmanaged signature can carry: CoreCLR
         // rejects the callback and Mono fails the static initializer of the type that declares it.
@@ -418,6 +429,26 @@ public partial class ClosureHandler
             return ContainsInlineObjCBridgeableValue(optionalPayload);
         if (IsSwiftResultOverAnyError(named, out var successPayload))
             return ContainsInlineObjCBridgeableValue(successPayload);
+
+        return false;
+    }
+
+    /// <summary>
+    /// True when a single class-bound protocol's existential sits in <paramref name="typeSpec"/>
+    /// itself, an <c>Optional</c> payload, or a <c>Result&lt;T, any Error&gt;</c> success payload.
+    /// </summary>
+    private bool ContainsInlineClassBoundExistential(TypeSpec typeSpec)
+    {
+        if (_existentialHandler.IsExistential(typeSpec))
+            return IsClassBoundArity1Existential(typeSpec);
+
+        if (typeSpec is not NamedTypeSpec named)
+            return false;
+
+        if (TryGetOptionalInner(named, out var optionalPayload))
+            return ContainsInlineClassBoundExistential(optionalPayload);
+        if (IsSwiftResultOverAnyError(named, out var successPayload))
+            return ContainsInlineClassBoundExistential(successPayload);
 
         return false;
     }

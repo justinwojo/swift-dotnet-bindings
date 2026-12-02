@@ -678,7 +678,7 @@ namespace BindingsGeneration
             swiftWriter.Indent++;
             // A value that names no case reports length -1, refused on the managed side.
             EmitTagToEnumSwitch(swiftWriter, enumDecl, enumQualifiedName, swiftScalarType, noCaseStatement: "return -1");
-            swiftWriter.WriteLine("var rawValue: Swift.String = value.rawValue");
+            swiftWriter.WriteLine($"var rawValue: Swift.String = {SwiftCaseLocal}.rawValue");
             swiftWriter.WriteLine("return rawValue.withUTF8 { utf8 in");
             swiftWriter.Indent++;
             swiftWriter.WriteLine("if let buffer = buffer, let base = utf8.baseAddress, utf8.count <= capacity {");
@@ -796,7 +796,7 @@ namespace BindingsGeneration
             // A value that names no case clears the found flag, refused on the managed side.
             EmitTagToEnumSwitch(swiftWriter, enumDecl, enumQualifiedName, swiftScalarType, noCaseStatement: "found.pointee = 0; return 0");
             swiftWriter.WriteLine("found.pointee = 1");
-            swiftWriter.WriteLine("return value.rawValue");
+            swiftWriter.WriteLine($"return {SwiftCaseLocal}.rawValue");
             swiftWriter.Indent--;
             swiftWriter.WriteLine("}");
             swiftWriter.WriteLine();
@@ -1235,8 +1235,8 @@ namespace BindingsGeneration
             }
 
             var callStr = callArgs.Count > 0
-                ? $"value.{NameProvider.ParserNameToSwift(methodDecl)}({string.Join(", ", callArgs)})"
-                : $"value.{NameProvider.ParserNameToSwift(methodDecl)}()";
+                ? $"{SwiftCaseLocal}.{NameProvider.ParserNameToSwift(methodDecl)}({string.Join(", ", callArgs)})"
+                : $"{SwiftCaseLocal}.{NameProvider.ParserNameToSwift(methodDecl)}()";
 
             WriteSwiftMethodBody(swiftWriter, enumDecl, enumQualifiedName, swiftScalarType, callStr, returnTypeStr,
                 throws, returnsEnum, returnsString);
@@ -1245,6 +1245,13 @@ namespace BindingsGeneration
             swiftWriter.WriteLine("}");
             swiftWriter.WriteLine();
         }
+
+        /// <summary>
+        /// The Swift local <see cref="EmitTagToEnumSwitch"/> binds the case to, which every wrapper
+        /// then reads. Reserved, so a member parameter (a method's `value`, say) cannot shadow or
+        /// redeclare it.
+        /// </summary>
+        internal const string SwiftCaseLocal = "__sbSelf";
 
         /// <summary>
         /// Emits a Swift switch statement that converts a scalar tag to an enum case.
@@ -1259,11 +1266,11 @@ namespace BindingsGeneration
             // case the binding does not know (SimpleEnumCrossing).
             if (SimpleEnumCrossing.GetCaseMap(enumDecl) is { Cases: not null } caseMap)
             {
-                swiftWriter.WriteLine($"guard let value = {SimpleEnumCrossing.ScalarToOptionalCase(caseMap, enumQualifiedName, "tag")} else {{ "
+                swiftWriter.WriteLine($"guard let {SwiftCaseLocal} = {SimpleEnumCrossing.ScalarToOptionalCase(caseMap, enumQualifiedName, "tag")} else {{ "
                     + (noCaseStatement ?? $"Swift.preconditionFailure(\"[SwiftBindings] \\(tag) names no case of {enumQualifiedName}\")") + " }");
                 return;
             }
-            swiftWriter.WriteLine("let value: " + enumQualifiedName);
+            swiftWriter.WriteLine($"let {SwiftCaseLocal}: {enumQualifiedName}");
             swiftWriter.WriteLine("switch tag {");
             foreach (var caseDecl in enumDecl.Cases)
             {
@@ -1284,7 +1291,7 @@ namespace BindingsGeneration
                     swiftWriter.Indent++;
                     swiftWriter.WriteLine($"if #available({clause}) {{");
                     swiftWriter.Indent++;
-                    swiftWriter.WriteLine($"value = .{caseName}");
+                    swiftWriter.WriteLine($"{SwiftCaseLocal} = .{caseName}");
                     swiftWriter.Indent--;
                     swiftWriter.WriteLine("} else {");
                     swiftWriter.Indent++;
@@ -1294,7 +1301,7 @@ namespace BindingsGeneration
                     swiftWriter.Indent--;
                     continue;
                 }
-                swiftWriter.WriteLine($"case {tag}: value = .{caseName}");
+                swiftWriter.WriteLine($"case {tag}: {SwiftCaseLocal} = .{caseName}");
             }
             swiftWriter.WriteLine($"default: Swift.fatalError(\"[SwiftBindings] Invalid enum tag\")");
             swiftWriter.WriteLine("}");
@@ -2124,7 +2131,7 @@ namespace BindingsGeneration
             EmitTagToEnumSwitch(swiftWriter, enumDecl, enumQualifiedName, swiftScalarType);
 
             WriteSwiftGetterBody(swiftWriter, enumDecl, enumQualifiedName, swiftScalarType,
-                $"value.{NameProvider.EscapeSwiftKeyword(propertyDecl.Name)}", swiftReturnType,
+                $"{SwiftCaseLocal}.{NameProvider.EscapeSwiftKeyword(propertyDecl.Name)}", swiftReturnType,
                 throws, returnsEnum, returnsString, returnsOptionalString);
 
             swiftWriter.Indent--;

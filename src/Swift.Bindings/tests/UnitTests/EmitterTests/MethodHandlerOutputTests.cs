@@ -1252,6 +1252,44 @@ public class MethodHandlerOutputTests
         Assert.DoesNotContain("Proxy(result)", csOutput);
     }
 
+    /// <summary>
+    /// A tuple read through the @_cdecl wrapper moves each element out of the result buffer in
+    /// order. A conversion that throws part way leaves the earlier elements with their carriers and
+    /// the rest with Swift's retains, so the failure path disposes the first and destroys the rest
+    /// through the element metadata, from the count of slots already emptied.
+    /// </summary>
+    [Fact]
+    public void Emit_CdeclTupleReturn_ReleasesUnreadElementsWhenAConversionThrows()
+    {
+        var typeDatabase = CreateTypeDatabase();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var parentDecl = CreateClassDecl("Loader", moduleDecl);
+        var method = CreateMethodDecl(
+            name: "pair",
+            parentDecl: parentDecl,
+            moduleDecl: moduleDecl,
+            returnType: new TupleTypeSpec(new List<TypeSpec> { new ProtocolListTypeSpec(), new NamedTypeSpec("Swift.String"), new NamedTypeSpec("Swift.Int") }),
+            isAsync: false,
+            throws: false,
+            methodType: MethodType.Instance);
+        method.WrapperStrategy = WrapperStrategy.CdeclMethod;
+
+        var (csOutput, _) = EmitMethod(method, typeDatabase);
+
+        Assert.Contains("int _tupleMoved = 0;", csOutput);
+        Assert.Contains("DestroyTupleElementsFrom(", csOutput);
+        Assert.Contains("_tupleMoved);", csOutput);
+        // Each read takes its slot's ownership before it can throw (the Any's unbox destroys its
+        // container either way; the String's carrier owns the bytes before it converts them), so
+        // each slot counts as emptied before its read and the cleanup never destroys it again.
+        var anyMoved = csOutput.IndexOf("_tupleMoved = 1;", StringComparison.Ordinal);
+        var anyRead = csOutput.IndexOf("UnboxOwned(", StringComparison.Ordinal);
+        Assert.True(anyMoved >= 0 && anyRead > anyMoved, "the Any slot is counted before its consuming read");
+        var stringMoved = csOutput.IndexOf("_tupleMoved = 2;", StringComparison.Ordinal);
+        var stringRead = csOutput.IndexOf("SwiftString>(_raw1)", StringComparison.Ordinal);
+        Assert.True(stringMoved >= 0 && stringRead > stringMoved, "the String slot is counted before its consuming read");
+    }
+
     #region Generic Type Callback Guards (WU4)
 
     [Fact]

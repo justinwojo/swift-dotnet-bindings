@@ -364,7 +364,9 @@ public static partial class ClosureEmitter
     /// method <c>@_cdecl</c> wrapper decided about the rest of the signature — so its callback is
     /// never the direct trampoline's and there is nothing here to answer. The same fallback exists
     /// for initializers but is limited to non-failable ones on a frozen struct, which is why the
-    /// question has an answer for the rest of them.
+    /// question has an answer for the rest of them. A failable initializer on a resilient struct is
+    /// not one of those refusals: the constructor wrapper keeps it on its direct call only when it
+    /// takes no closure, and every member asked about here takes one.
     ///
     /// Wrapper eligibility is otherwise decided from a fully-built method environment, which
     /// validation does not have, so only the rejections a declaration plus the type database can
@@ -383,11 +385,6 @@ public static partial class ClosureEmitter
         // callback is a @_cdecl one no matter what the constructor wrapper decided.
         if (!method.IsFailable && method.ParentDecl is StructDecl { IsFrozen: true })
             return false;
-
-        // A failable initializer on a resilient struct is declined outright, and the fallback above
-        // does not take it either, so nothing claims it.
-        if (method.IsFailable && method.ParentDecl is StructDecl { IsFrozen: false })
-            return true;
 
         if (method.HasVariadicParameter || ConstructorAdmissibility.HasConstLiteralParameter(method))
             return true;

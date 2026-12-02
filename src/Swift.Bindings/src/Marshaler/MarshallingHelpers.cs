@@ -931,6 +931,51 @@ namespace BindingsGeneration
                    !env.TupleHandler.AllElementsAreBareGenericTypeParameter(tupleSpec);
         }
 
+        /// <summary>
+        /// True for non-cdecl sync returns of multi-element tuples with an address-only element
+        /// that no generic tuple branch models: a resilient struct or enum, an existential with an
+        /// opaque buffer (<c>any P</c>, <c>Any</c>) or any other element the layout resolver says a
+        /// Swift-convention call returns indirectly (<see cref="SwiftLayoutResolver.IsAddressOnlyResult"/>).
+        /// Swift splits such a tuple result: each address-only element becomes its own leading
+        /// indirect-result pointer argument and the loadable rest returns direct (IR:
+        /// <c>(R, Int32)</c> lowers to <c>i32 f(ptr %out0, …)</c>). A direct import declares the
+        /// tuple as a <c>ValueTuple</c> return instead, so the callee writes the element through an
+        /// argument register the call passed something else in, and the caller reads registers the
+        /// callee never set. Callers must skip the member rather than emit. The uniform all-bare
+        /// generic shape keeps its own multi-@out branch, and the excluded paths mirror
+        /// <see cref="IsUnmodeledMixedGenericTupleReturn"/>.
+        /// </summary>
+        public static bool IsUnmodeledAddressOnlyTupleReturn(MethodEnvironment env, out string offendingElement)
+        {
+            offendingElement = string.Empty;
+            if (env.MethodDecl.IsConstructor) return false;
+            if (env.MethodDecl.IsAsync) return false;
+            if (env.MethodDecl.UsesCdeclWrapper) return false;
+            if (env.MethodDecl.UsesNativeThunk) return false;
+            if (env.MethodDecl.UsesWrapperLibrary) return false;
+
+            var returnType = env.MethodDecl.CSSignature.First();
+            if (returnType.SwiftTypeSpec is not TupleTypeSpec tupleSpec) return false;
+            if (tupleSpec.IsEmptyTuple) return false;
+            if (tupleSpec.Elements.Count < 2) return false;
+            if (env.TupleHandler.AllElementsAreBareGenericTypeParameter(tupleSpec)) return false;
+
+            foreach (var element in tupleSpec.Elements)
+            {
+                // The layout resolver cannot place a composition whose participants it only knows
+                // from the type database (any P & Sendable), but the opaque container is address-only
+                // whatever its participants.
+                if (SwiftLayoutResolver.IsAddressOnlyResult(element, env.MethodDecl, env.ParentDecl as TypeDecl, env.TypeDatabase)
+                    || WrapperEmitter.ClassifyTupleExistentialElement(element, env.ExistentialHandler, env.TypeDatabase, out _)
+                        == WrapperEmitter.TupleExistentialLayout.Opaque)
+                {
+                    offendingElement = element.ToString(true);
+                    return true;
+                }
+            }
+            return false;
+        }
+
         public static bool IsTypeFrozen(TypeRecord typeRecord)
         {
             return (typeRecord.Flags & TypeRecordFlags.Frozen) != 0;

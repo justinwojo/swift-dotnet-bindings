@@ -219,6 +219,33 @@ public class SimpleEnumThrowingMemberTests
         Assert.Equal(SkipReason.UnsupportedSignature, row.Reason);
     }
 
+    /// <summary>
+    /// Each wrapper binds the receiver's case to a local and calls the member on it. A parameter
+    /// named <c>value</c> once shared that local's name, so the wrapper redeclared it (or the call
+    /// passed the receiver as the argument) and the member was withdrawn. The local is reserved.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void InstanceMethod_WithAParameterNamedValue_KeepsTheReceiverLocalApart(bool throws)
+    {
+        var (enumDecl, module) = CreateLevel();
+        var method = CreateMethod(Shape.InstanceReturningScalar, "scaled", enumDecl, module, throws);
+        method.CSSignature[1] = Arg("Swift.Int", "value", module);
+        enumDecl.Methods.Add(method);
+
+        var (cs, swift, report) = Emit(enumDecl, module);
+
+        var wrapper = SwiftWrapper(swift, "_sbw_Level_scaled");
+        Assert.Contains($"let {EnumHandler.SwiftCaseLocal}", wrapper);
+        // The receiver is the reserved local; the argument is the caller's `value`.
+        Assert.Matches($@"{Regex.Escape(EnumHandler.SwiftCaseLocal)}\.scaled\((value: )?value\)", wrapper);
+        Assert.DoesNotMatch(@"\blet value\b", wrapper);
+        Assert.StartsWith("__sb", EnumHandler.SwiftCaseLocal);
+        Assert.Contains("Scaled", ExtensionsClass(cs).Members.OfType<MethodDeclarationSyntax>().Select(m => m.Identifier.ValueText));
+        Assert.DoesNotContain(report.SkippedItems, s => s.Name == "scaled");
+    }
+
     // ─── Harness ─────────────────────────────────────────────────────────────
 
     private static (string Cs, string Swift, BindingReport Report) Emit(EnumDecl enumDecl, ModuleDecl module,

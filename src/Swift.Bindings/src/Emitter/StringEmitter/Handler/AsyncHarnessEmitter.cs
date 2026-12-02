@@ -17,6 +17,12 @@ namespace BindingsGeneration
         string GetPInvokeTypeForTupleElement(TypeSpec element);
         string GetCSharpTypeForTupleElement(TypeSpec element, bool applyIdiomaticConversion = true);
         string? GetTupleElementMarshalCode(TypeSpec element, string itemName, string resultName, string csharpType);
+        /// <summary>
+        /// The read of one element of an async tuple result, as the bridge hands it to the callback:
+        /// a heap copy Swift destroys after the callback is copied out, never adopted.
+        /// </summary>
+        string? GetAsyncTupleElementMarshalCode(TypeSpec element, string itemName, string resultName, string csharpType);
+        bool IsAsyncTupleElementHeapCopied(TypeSpec element);
     }
 
     /// <summary>
@@ -462,7 +468,13 @@ namespace BindingsGeneration
             // Build flattened callback parameter lists
             var delegateParams = new List<string>();  // For delegate* signature
             var methodParams = new List<string>();    // For method signature
+            // An element passed as a value or an object pointer may carry a retain only its read
+            // adopts, while a heap copy belongs to the bridge, which destroys it after the callback.
+            // The values are read first, so a heap copy's read that throws (an Any holding a type no
+            // binding projects) leaves no retain behind; the carriers already read release theirs
+            // when they are collected.
             var marshalLines = new List<string>();
+            var heapCopyMarshalLines = new List<string>();
             var resultElements = new List<string>();
 
             for (int i = 0; i < elements.Count; i++)
@@ -477,10 +489,10 @@ namespace BindingsGeneration
                 methodParams.Add($"{pInvokeType} {rawParamName}");
 
                 // Determine how to marshal this element
-                var marshalCode = _tupleHelpers.GetTupleElementMarshalCode(element, rawParamName, resultName, csharpType);
+                var marshalCode = _tupleHelpers.GetAsyncTupleElementMarshalCode(element, rawParamName, resultName, csharpType);
                 if (marshalCode != null)
                 {
-                    marshalLines.Add(marshalCode);
+                    (_tupleHelpers.IsAsyncTupleElementHeapCopied(element) ? heapCopyMarshalLines : marshalLines).Add(marshalCode);
                 }
 
                 // Build the result element (with label if present)
@@ -496,7 +508,7 @@ namespace BindingsGeneration
 
             var delegateTypeParams = string.Join(", ", delegateParams) + ", IntPtr, void";
             var methodParamList = string.Join(", ", methodParams) + ", IntPtr task";
-            var marshalResultCode = string.Join("\n                    ", marshalLines);
+            var marshalResultCode = string.Join("\n                    ", marshalLines.Concat(heapCopyMarshalLines));
             var tupleConstruction = $"var result = ({string.Join(", ", resultElements)});";
 
             var text = $$"""

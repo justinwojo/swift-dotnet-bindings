@@ -1067,11 +1067,13 @@ internal class MethodMarshalPlanBuilder
                         var elementMetaCalls = new List<string>();
                         foreach (var element in tupleSpec.Elements)
                         {
-                            // A bare Any has no C# type that carries its metadata: its slot is the
-                            // zero-protocol existential container.
-                            if (WrapperEmitter.IsZeroWitnessTupleElement(element, _env.TypeDatabase))
+                            // An existential's slot is its container, which no C# type's metadata
+                            // describes: Any is the zero-protocol container, `any P` the opaque one
+                            // with a witness table per protocol.
+                            if (WrapperEmitter.ClassifyTupleExistentialElement(element, _env.ExistentialHandler, _env.TypeDatabase, out var witnessTables)
+                                == WrapperEmitter.TupleExistentialLayout.Opaque)
                             {
-                                elementMetaCalls.Add("TypeMetadata.GetExistentialTypeMetadata(0)");
+                                elementMetaCalls.Add($"TypeMetadata.GetExistentialTypeMetadata({witnessTables})");
                                 continue;
                             }
                             var elemTypeName = GetTupleElementMetadataTypeName(element);

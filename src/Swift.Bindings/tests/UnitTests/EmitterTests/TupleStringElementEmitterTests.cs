@@ -464,6 +464,165 @@ public class TupleMarshallingEmitterTests
         Assert.DoesNotContain("MarshalFromSwift<System.DateTimeOffset>", code);
     }
 
+    private static NamedTypeSpec Existential(string protocol) => new(protocol) { IsAny = true };
+
+    /// <summary>
+    /// A tuple element is laid out by its existential kind: <c>Any</c> and <c>any P</c> are opaque
+    /// containers (the second with a witness table, which sizes its metadata), and the rest have
+    /// layouts no tuple read models, so a member returning one is refused.
+    /// </summary>
+    [Fact]
+    public void ClassifyTupleExistentialElement_ByLayout()
+    {
+        CreateWrapperEmitter(out var env);
+
+        Assert.Equal(WrapperEmitter.TupleExistentialLayout.Opaque,
+            WrapperEmitter.ClassifyTupleExistentialElement(new ProtocolListTypeSpec(), env.ExistentialHandler, env.TypeDatabase, out var anyTables));
+        Assert.Equal(0, anyTables);
+        Assert.Equal(WrapperEmitter.TupleExistentialLayout.Opaque,
+            WrapperEmitter.ClassifyTupleExistentialElement(Existential("TestModule.Tagged"), env.ExistentialHandler, env.TypeDatabase, out var taggedTables));
+        Assert.Equal(1, taggedTables);
+        Assert.Equal(WrapperEmitter.TupleExistentialLayout.Unsupported,
+            WrapperEmitter.ClassifyTupleExistentialElement(Existential("TestModule.ClassTagged"), env.ExistentialHandler, env.TypeDatabase, out _));
+        Assert.Equal(WrapperEmitter.TupleExistentialLayout.Unsupported,
+            WrapperEmitter.ClassifyTupleExistentialElement(Existential("Swift.Error"), env.ExistentialHandler, env.TypeDatabase, out _));
+        Assert.Equal(WrapperEmitter.TupleExistentialLayout.NotExistential,
+            WrapperEmitter.ClassifyTupleExistentialElement(new NamedTypeSpec("Swift.Int"), env.ExistentialHandler, env.TypeDatabase, out _));
+
+        var tuple = new TupleTypeSpec(new List<TypeSpec> { new NamedTypeSpec("Swift.Int"), Existential("TestModule.ClassTagged") });
+        Assert.NotNull(WrapperEmitter.FindUnreadableTupleExistentialElement(tuple, env.ExistentialHandler, env.TypeDatabase));
+        var readable = new TupleTypeSpec(new List<TypeSpec> { new ProtocolListTypeSpec(), Existential("TestModule.Tagged") });
+        Assert.Null(WrapperEmitter.FindUnreadableTupleExistentialElement(readable, env.ExistentialHandler, env.TypeDatabase));
+    }
+
+    /// <summary>
+    /// The @_cdecl wrapper stores an <c>any P</c> element as its whole container at +1. It is read
+    /// by the slot's address into the container type and adopted by an owning carrier, never read
+    /// as a pointer through the <c>AnyType</c> placeholder.
+    /// </summary>
+    [Fact]
+    public void OwnedInlineSlot_OpaqueExistential_MovesTheContainerIntoAnOwningCarrier()
+    {
+        var emitter = CreateWrapperEmitter();
+        var tagged = Existential("TestModule.Tagged");
+
+        Assert.True(emitter.IsTupleElementInlineValue(tagged));
+        var code = emitter.GetTupleElementMarshalCode(tagged, "_raw0", "_te0", "TestModule.ITagged", ownedInlineSlot: true);
+
+        Assert.NotNull(code);
+        Assert.Contains("MarshalFromSwift<Swift.Runtime.ExistentialContainer1>(_raw0)", code!);
+        Assert.Contains("ownsContainer: true", code);
+        Assert.DoesNotContain("AnyType", code);
+        Assert.DoesNotContain("CopyWireBufferRetains", code);
+    }
+
+    /// <summary>
+    /// The async bridge passes an <c>any P</c> element as a copy it destroys after the callback, so
+    /// the carrier takes a container of its own through the existential's value witness.
+    /// </summary>
+    [Fact]
+    public void BorrowedSlot_OpaqueExistential_CopiesTheContainer()
+    {
+        var emitter = CreateWrapperEmitter();
+        var tagged = Existential("TestModule.Tagged");
+
+        var code = emitter.GetTupleElementMarshalCode(tagged, "rawItem0", "item0", "TestModule.ITagged", borrowedSlot: true);
+
+        Assert.NotNull(code);
+        Assert.Contains("CopyWireBufferRetains((IntPtr)(&_ecitem0), rawItem0, TypeMetadata.GetExistentialTypeMetadata(1))", code!);
+        Assert.Contains("ownsContainer: true", code);
+        Assert.DoesNotContain("MarshalFromSwift<", code);
+    }
+
+    /// <summary>
+    /// A borrowed <c>Any</c> is unboxed into a value of C#'s own and the container left to Swift:
+    /// destroying it as well would release Swift's reference twice.
+    /// </summary>
+    [Fact]
+    public void BorrowedSlot_BareAny_UnboxesWithoutDestroying()
+    {
+        var emitter = CreateWrapperEmitter();
+
+        var code = emitter.GetTupleElementMarshalCode(new ProtocolListTypeSpec(), "rawItem0", "item0", "object", borrowedSlot: true);
+
+        Assert.NotNull(code);
+        Assert.Contains("ExistentialContainer0.Unbox(*(global::Swift.Runtime.ExistentialContainer0*)rawItem0)", code!);
+        Assert.DoesNotContain("UnboxOwned", code);
+    }
+
+    /// <summary>
+    /// A non-frozen struct's carrier adopts the storage it is given. The async bridge deallocates
+    /// its copy once the callback returns, so the element is copied out of it instead.
+    /// </summary>
+    [Fact]
+    public void BorrowedSlot_NonFrozenStruct_CopiesOutOfTheSlot()
+    {
+        var emitter = CreateWrapperEmitter();
+        var label = new NamedTypeSpec("TestModule.Label");
+
+        Assert.True(emitter.IsAsyncTupleElementHeapCopied(label));
+        var code = emitter.GetTupleElementMarshalCode(label, "rawItem0", "item0", "TestModule.Label", borrowedSlot: true);
+
+        Assert.NotNull(code);
+        Assert.Contains("MarshalBorrowedValueFromSlot<TestModule.Label>((void*)rawItem0", code!);
+        Assert.DoesNotContain("MarshalFromSwift<TestModule.Label>(rawItem0)", code);
+    }
+
+    /// <summary>
+    /// The async bridge heap-copies a String and deinitializes the copy after the callback, so the
+    /// read copies the string out. A moving read would hand the copy's storage reference to a
+    /// <c>SwiftString</c> that releases it a second time.
+    /// </summary>
+    [Fact]
+    public void BorrowedSlot_String_CopiesOutOfTheSlot()
+    {
+        var emitter = CreateWrapperEmitter();
+        var str = new NamedTypeSpec("Swift.String");
+
+        Assert.True(emitter.IsAsyncTupleElementHeapCopied(str));
+        var code = emitter.GetTupleElementMarshalCode(str, "rawItem0", "item0", "string", borrowedSlot: true);
+
+        Assert.NotNull(code);
+        Assert.Contains("MarshalBorrowedValueFromSlot<SwiftString>((void*)rawItem0", code!);
+        Assert.DoesNotContain("MarshalFromSwiftObject<SwiftString>(rawItem0)", code);
+    }
+
+    /// <summary>
+    /// A Data read is a view of the slot's two words that takes no retain: from a borrowed slot that
+    /// is the whole read, and from a slot the caller owns the slot is destroyed once the bytes are
+    /// copied out, or the storage the result held at +1 is never released.
+    /// </summary>
+    [Fact]
+    public void Data_ReleasesAnOwnedSlotAndLeavesABorrowedOne()
+    {
+        var emitter = CreateWrapperEmitter();
+        var data = new NamedTypeSpec("Foundation.Data");
+
+        var owned = emitter.GetTupleElementMarshalCode(data, "_raw0", "_te0", "byte[]", ownedInlineSlot: true);
+        var borrowed = emitter.GetTupleElementMarshalCode(data, "rawItem0", "item0", "byte[]", borrowedSlot: true);
+
+        Assert.NotNull(owned);
+        Assert.Contains("ToByteArray()", owned!);
+        Assert.Contains("DestroyWireBufferRetains<global::Swift.Foundation.Data>(_raw0)", owned);
+        Assert.NotNull(borrowed);
+        Assert.Contains("ToByteArray()", borrowed!);
+        Assert.DoesNotContain("DestroyWireBufferRetains", borrowed);
+    }
+
+    /// <summary>
+    /// The bridge heap-copies an existential element (Any included) like any other value, and passes a
+    /// primitive by value; the C# read decides from the same predicate.
+    /// </summary>
+    [Fact]
+    public void AsyncTupleElementHeapCopied_ExistentialsAndValues()
+    {
+        var emitter = CreateWrapperEmitter();
+
+        Assert.True(emitter.IsAsyncTupleElementHeapCopied(new ProtocolListTypeSpec()));
+        Assert.True(emitter.IsAsyncTupleElementHeapCopied(Existential("TestModule.Tagged")));
+        Assert.False(emitter.IsAsyncTupleElementHeapCopied(new NamedTypeSpec("Swift.Int")));
+    }
+
     [Fact]
     public void OwnedInlineSlot_NonFrozenStruct_MovesOutOfSlot()
     {
@@ -559,7 +718,9 @@ public class TupleMarshallingEmitterTests
     /// that drive the buffer-backed element handling). The tuple-element helpers under test operate
     /// on a supplied <see cref="TypeSpec"/>, so the host method's own return shape is irrelevant.
     /// </summary>
-    private static WrapperEmitter CreateWrapperEmitter()
+    private static WrapperEmitter CreateWrapperEmitter() => CreateWrapperEmitter(out _);
+
+    private static WrapperEmitter CreateWrapperEmitter(out MethodEnvironment environment)
     {
         var moduleDecl = new ModuleDecl
         {
@@ -613,6 +774,20 @@ public class TupleMarshallingEmitterTests
             Flags = TypeRecordFlags.RequiresMemoryManagement,
             Kind = TypeRecordKind.Struct
         });
+        // An existential of Tagged has the opaque container with one witness table; ClassTagged is
+        // class-bound, so its existential is a reference and a witness table, not that container.
+        foreach (var (name, flags) in new[] { ("Tagged", TypeRecordFlags.None), ("ClassTagged", TypeRecordFlags.ClassBound) })
+        {
+            var protocolName = SwiftTypeName.FromModuleQualifiedName($"TestModule.{name}");
+            module.RegisterType(protocolName, new TypeRecord
+            {
+                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", $"I{name}"),
+                SwiftTypeName = protocolName,
+                MetadataAccessor = string.Empty,
+                Flags = flags,
+                Kind = TypeRecordKind.Protocol
+            });
+        }
         typeDatabase.AddModuleDatabase(module);
 
         var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");
@@ -651,6 +826,7 @@ public class TupleMarshallingEmitterTests
         var handler = new MethodHandler(new NullLogger<MethodHandler>());
         var env = (MethodEnvironment)handler.Marshal(methodDecl, typeDatabase);
         var signatureHandler = new SignatureHandler(env);
+        environment = env;
         return new WrapperEmitter(env, signatureHandler);
     }
 }

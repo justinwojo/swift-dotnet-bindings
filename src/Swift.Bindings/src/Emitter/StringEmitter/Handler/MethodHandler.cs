@@ -1786,6 +1786,34 @@ namespace BindingsGeneration
                 return;
             }
 
+            // The same split for an address-only element that is not a bare generic parameter: a
+            // resilient struct, an `any P` or an `Any` beside loadable elements is its own leading
+            // indirect-result argument, which a ValueTuple-returning direct import does not pass.
+            if (!isAccessor && MarshallingHelpers.IsUnmodeledAddressOnlyTupleReturn(methodEnv, out var addressOnlyElement))
+            {
+                ReportCollector.RecordMemberSkipped(methodEnv.MethodDecl, SkipReason.UnsupportedSignature,
+                    $"Tuple return element '{addressOnlyElement}' is address-only: Swift returns it through its own leading indirect-result argument while the loadable elements return direct, a split the direct-call P/Invoke cannot express.");
+                UnsupportedCommentEmitter.EmitMemberSkipped(csWriter, methodEnv.MethodDecl.Name, BindingItemKind.Method, SkipReason.UnsupportedSignature, $"tuple return element '{addressOnlyElement}' is address-only; its per-element indirect result has no direct-call P/Invoke shape", containingDecl: methodEnv.MethodDecl.ParentDecl);
+                return;
+            }
+
+            // A tuple result with an existential element whose layout no tuple read models (class-bound,
+            // @objc, AnyObject, any Error): the @_cdecl wrapper stores it in the tuple's own layout and
+            // the read would take its reference for an opaque container. Async results are read from
+            // the same element shapes, so both are refused.
+            if (methodEnv.MethodDecl.UsesCdeclWrapper
+                && WrapperEmitter.FindUnreadableTupleExistentialElement(methodEnv.MethodDecl.CSSignature.First().SwiftTypeSpec,
+                    methodEnv.ExistentialHandler, methodEnv.TypeDatabase) is { } unreadableExistential)
+            {
+                var spelled = unreadableExistential.ToString(true);
+                ReportCollector.RecordMemberSkipped(methodEnv.MethodDecl, SkipReason.UnsupportedExistential,
+                    $"Tuple return element '{spelled}' is an existential whose layout (a class reference, an Objective-C object or an error box) no tuple read models; only an opaque existential container is read out of a tuple.");
+                UnsupportedCommentEmitter.EmitMemberSkipped(csWriter, methodEnv.MethodDecl.Name,
+                    isAccessor ? BindingItemKind.Property : BindingItemKind.Method, SkipReason.UnsupportedExistential,
+                    $"tuple return element '{spelled}' has an existential layout no tuple read models", containingDecl: methodEnv.MethodDecl.ParentDecl);
+                return;
+            }
+
             // Consumed ~Copyable hand-over is a property of the ROUTE, not of the wrapper flag: the
             // move that empties the caller's buffer lives in the @_cdecl wrapper, so a signature
             // that declines the wrapper for some OTHER reason leaves the value destroyed by the
