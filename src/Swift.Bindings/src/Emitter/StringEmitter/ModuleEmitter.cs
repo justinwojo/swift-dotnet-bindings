@@ -575,13 +575,15 @@ namespace BindingsGeneration
             {
                 // Check if the following identifier is a nested type of the collision class.
                 // If so, leave it unqualified — Foo.NestedType refers to the nested type, not a namespace member.
-                var afterDot = csOutput.Substring(match.Index + match.Length);
-                var identEnd = 0;
-                while (identEnd < afterDot.Length && (char.IsLetterOrDigit(afterDot[identEnd]) || afterDot[identEnd] == '_'))
+                // The identifier is read in place: copying the rest of the text at every match made a
+                // large module's pass quadratic.
+                var identStart = match.Index + match.Length;
+                var identEnd = identStart;
+                while (identEnd < csOutput.Length && (char.IsLetterOrDigit(csOutput[identEnd]) || csOutput[identEnd] == '_'))
                     identEnd++;
-                if (identEnd > 0)
+                if (identEnd > identStart)
                 {
-                    var nextIdent = afterDot.Substring(0, identEnd);
+                    var nextIdent = csOutput.Substring(identStart, identEnd - identStart);
                     if (nestedTypeNames.Contains(nextIdent))
                         return match.Value; // Keep unqualified
                 }

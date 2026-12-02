@@ -225,14 +225,14 @@ public class WrapperRequirementEvaluatorTests : IDisposable
         Assert.False(report.WrapperRequirement!.WrapperRequired);
     }
 
-    [Fact]
+    [SkippableFact]
     public void UnreadableWrapperSource_ReadsAsRequired()
     {
         // Failing to read the bytes says nothing about what they contain. This is a report fact the
         // SDK's severity default keys off, so the unknown answer has to be the one that keeps a
         // missing wrapper an error rather than quietly excusing it.
         if (OperatingSystem.IsWindows())
-            return; // The generator only runs on Apple hosts; permission bits are the Unix spelling.
+            throw new SkipException("Unix file modes are required");
 
         var path = Path.Combine(_outputDirectory, "TestModule.Wrapper.swift");
         File.WriteAllText(path, "import TestModule\n");

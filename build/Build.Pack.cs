@@ -265,6 +265,7 @@ partial class Build
         _ = ReadNupkgEntriesBySuffix(sdkNupkg, "Sdk/deepen-mac-framework.sh");
 
         AssertTemplatesNupkgShipsEachFileOnce(templatesNupkg);
+        AssertRuntimeNupkgShipsNoAppContent(outputDir / $"SwiftBindings.Runtime.{version}.nupkg");
 
         // Templates: template.json's sdkVersion defaultValue must be the real version, while its
         // `replaces` token stays the 0.0.0-dev sentinel (it matches the verbatim ProjectName.csproj
@@ -326,6 +327,34 @@ partial class Build
                 string.Join(System.Environment.NewLine + "  ", violations));
         Log.Information("Supplement contract gate passed: every lib/ copy of '{Nupkg}' asserts runtime contract epoch {Epoch}.",
             Path.GetFileName(appleNupkg), BindingsGeneration.RuntimeVersionRange.Epoch(version));
+    }
+
+    // The runtime's module databases are generator input. Packed as content, or embedded in an
+    // Apple-TFM assembly as bundle resources, they land in every consumer's app, which never reads
+    // them (and a package consumer got each twice, warning MT7154). Fails the pack if either returns.
+    static void AssertRuntimeNupkgShipsNoAppContent(AbsolutePath runtimeNupkg)
+    {
+        if (!File.Exists(runtimeNupkg))
+            throw new System.InvalidOperationException($"Expected produced nupkg not found: '{runtimeNupkg}'.");
+        System.Collections.Generic.IReadOnlyList<string> violations;
+        using (var archive = System.IO.Compression.ZipFile.OpenRead(runtimeNupkg))
+        {
+            violations = RuntimePackageLayout.Violations(archive.Entries.Select(e => e.FullName), entryName =>
+            {
+                using var stream = new MemoryStream();
+                using (var entry = archive.GetEntry(entryName)!.Open())
+                    entry.CopyTo(stream);
+                stream.Position = 0;
+                using var pe = new System.Reflection.PortableExecutable.PEReader(stream);
+                var metadata = System.Reflection.Metadata.PEReaderExtensions.GetMetadataReader(pe);
+                return metadata.ManifestResources.Select(h => metadata.GetString(metadata.GetManifestResource(h).Name)).ToList();
+            });
+        }
+        if (violations.Count > 0)
+            throw new System.InvalidOperationException(
+                $"Runtime nupkg '{runtimeNupkg}' hands consuming apps content they never read:" + System.Environment.NewLine + "  " +
+                string.Join(System.Environment.NewLine + "  ", violations));
+        Log.Information("Runtime package layout gate passed: '{Nupkg}' ships no app content.", Path.GetFileName(runtimeNupkg));
     }
 
     // The template engine scans the whole installed package for .template.config folders, so a

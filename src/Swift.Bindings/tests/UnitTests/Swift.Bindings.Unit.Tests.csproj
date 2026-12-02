@@ -148,6 +148,7 @@
     <!-- Link-compile the Templates pack's layout rule (each template file once, under content/) so
          the old two-folder layout is asserted red here without a project reference to _build. -->
     <Compile Include="../../../../build/Models/TemplatePackageLayout.cs" Link="Models/TemplatePackageLayout.cs" />
+    <Compile Include="../../../../build/Models/RuntimePackageLayout.cs" Link="Models/RuntimePackageLayout.cs" />
     <!-- Link-compile the Apple supplement pack's contract-epoch rule so a supplement asserting the
          development epoch (or none, or another release's) is asserted red here. -->
     <Compile Include="../../../../build/Models/SupplementContractEpoch.cs" Link="Models/SupplementContractEpoch.cs" />

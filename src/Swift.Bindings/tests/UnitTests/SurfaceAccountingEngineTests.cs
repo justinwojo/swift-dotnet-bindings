@@ -453,11 +453,11 @@ public class SurfaceAccountingEngineTests
         Assert.Contains("must be distinct", exception.Message, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [SkippableFact]
     public void RequestValidationRejectsAncestorSymlinkAliases()
     {
         if (OperatingSystem.IsWindows())
-            return;
+            throw new SkipException("symbolic links are required");
 
         using var fixture = new SurfaceAccountingTestFixture();
         var request = fixture.Request("public class Old { }", "public class Tip { }");

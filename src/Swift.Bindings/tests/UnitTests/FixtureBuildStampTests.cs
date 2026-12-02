@@ -66,11 +66,11 @@ public sealed class FixtureBuildStampTests : IDisposable
         Assert.NotNull(FixtureBuildStamp.TryReuse(empty, "key"));
     }
 
-    [Fact]
+    [SkippableFact]
     public void AnUnreadableStampOrEntryRefusesReuseInsteadOfThrowing()
     {
         if (OperatingSystem.IsWindows())
-            return;
+            throw new SkipException("Unix file modes are required");
         FixtureBuildStamp.Record(root, "key");
         var stamp = At(FixtureBuildStamp.FileName);
         var binary = At("Lib.xcframework", "ios-arm64-simulator", "Lib.framework", "Lib");
@@ -78,7 +78,7 @@ public sealed class FixtureBuildStampTests : IDisposable
         {
             File.SetUnixFileMode(binary, UnixFileMode.None);
             if (CanStillRead(binary))
-                return; // A superuser reads regardless of mode bits; nothing to exercise.
+                throw new SkipException("a superuser reads regardless of mode bits");
             Assert.NotNull(FixtureBuildStamp.TryReuse(root, "key"));
 
             File.SetUnixFileMode(binary, UnixFileMode.UserRead | UnixFileMode.UserWrite);

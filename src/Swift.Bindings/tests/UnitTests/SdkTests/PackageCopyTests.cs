@@ -355,11 +355,11 @@ public sealed class PackageCopyTests : IDisposable
         Assert.Contains(swift.Problems, p => p.Contains("carries no consumer targets", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [SkippableFact]
     public void Merge_ANewerResourcePackageThatLosesAnExport_IsRefused()
     {
         if (!OperatingSystem.IsMacOS())
-            return;
+            throw new SkipException("macOS host tools are required");
         var older = Dylib("rolder", "int kit_a(void){return 1;} int kit_b(void){return 2;}");
         var newer = Dylib("rnewer", "int kit_a(void){return 1;}");
         const string binary = "Kit.xcframework/ios-arm64/Kit.framework/Kit";
@@ -380,11 +380,11 @@ public sealed class PackageCopyTests : IDisposable
         Assert.True(accepted.Problems.IsEmpty, string.Join("\n", accepted.Problems));
     }
 
-    [Fact]
+    [SkippableFact]
     public void Merge_ResourcePackagesThatStoreAVersionedFrameworkWithSymbolicLinks_ReadEachImageOnce()
     {
         if (!OperatingSystem.IsMacOS())
-            return;
+            throw new SkipException("macOS host tools are required");
         var older = Dylib("vlolder", "int kit_a(void){return 1;} int kit_b(void){return 2;}");
         var newer = Dylib("vlnewer", "int kit_a(void){return 1;} int kit_b(void){return 2;} int kit_c(void){return 3;}");
         var lost = Dylib("vllost", "int kit_a(void){return 1;}");
@@ -434,11 +434,11 @@ public sealed class PackageCopyTests : IDisposable
         Assert.NotNull(merged.Package);
     }
 
-    [Fact]
+    [SkippableFact]
     public void Merge_ANewerCopyWhoseFrameworkLinksNameAnotherVersion_ComparesTheVersionTheyName()
     {
         if (!OperatingSystem.IsMacOS())
-            return;
+            throw new SkipException("macOS host tools are required");
         var image = Dylib("vvkept", "int kit_a(void){return 1;} int kit_b(void){return 2;}");
         var lost = Dylib("vvlost", "int kit_a(void){return 1;}");
         const string a = "net10.0-maccatalyst26.0", b = "net10.0-maccatalyst27.2";
@@ -457,7 +457,7 @@ public sealed class PackageCopyTests : IDisposable
         Assert.Contains("kit_b", problem);
     }
 
-    [Theory]
+    [SkippableTheory]
     // A copy zipped without links stores the root binary and Versions/Current/ as files of their own;
     // the other copy's links name the same images.
     [InlineData(false, true)]
@@ -465,7 +465,7 @@ public sealed class PackageCopyTests : IDisposable
     public void Merge_AResourcePackageWithLinksAndOneWithout_CompareTheSameImages(bool olderLinks, bool newerLinks)
     {
         if (!OperatingSystem.IsMacOS())
-            return;
+            throw new SkipException("macOS host tools are required");
         var image = Dylib($"vm{olderLinks}", "int kit_a(void){return 1;}");
         const string a = "net10.0-maccatalyst26.0", b = "net10.0-maccatalyst27.2";
         var merged = Merge([
@@ -508,24 +508,30 @@ public sealed class PackageCopyTests : IDisposable
         Assert.Contains($"lib/{a}/Acme.Kit.resources/{CatalystFramework}Kit is a symbolic link to '{binaryLink}'", problem);
     }
 
+    // A static framework's binary is an archive: present in every copy, with no image exports to compare.
+    static readonly byte[] EmptyStaticArchive = Encoding.ASCII.GetBytes("!<arch>\n/               0           0     0     0       8         `\n\0\0\0\0\0\0\0\0");
+
+    static (string, byte[])[] StaticFrameworkResources(string tfm) =>
+        [($"lib/{tfm}/Acme.Kit.resources.zip", Zip(("Kit.xcframework/ios-arm64/Kit.framework/Kit", EmptyStaticArchive)))];
+
     [Fact]
     public void Merge_ResourcePackagesThatCarryAStaticFramework_Merge()
     {
-        // A static framework's binary is an archive: present in every copy, with no image exports to compare.
-        var archive = Encoding.ASCII.GetBytes("!<arch>\n/               0           0     0     0       8         `\n\0\0\0\0\0\0\0\0");
-        (string, byte[])[] Resources(string tfm) =>
-            [($"lib/{tfm}/Acme.Kit.resources.zip", Zip(("Kit.xcframework/ios-arm64/Kit.framework/Kit", archive)))];
         var result = Merge([
-            Contribution("x26", ["net10.0-ios26.0"], payload: "resources", extra: Resources("net10.0-ios26.0")),
-            Contribution("x27", ["net10.0-ios27.2"], payload: "resources", extra: Resources("net10.0-ios27.2")),
+            Contribution("x26", ["net10.0-ios26.0"], payload: "resources", extra: StaticFrameworkResources("net10.0-ios26.0")),
+            Contribution("x27", ["net10.0-ios27.2"], payload: "resources", extra: StaticFrameworkResources("net10.0-ios27.2")),
         ], "net10.0-ios26.0", "net10.0-ios27.2");
         Assert.True(result.Problems.IsEmpty, string.Join("\n", result.Problems));
+    }
 
+    [SkippableFact]
+    public void Merge_AStaticFrameworkThatTurnedDynamic_IsRefused()
+    {
         // A newer copy whose framework turned dynamic where the older one's is static is no superset.
         if (!OperatingSystem.IsMacOS())
-            return;
+            throw new SkipException("macOS host tools are required");
         var changed = Merge([
-            Contribution("x26", ["net10.0-ios26.0"], payload: "resources", extra: Resources("net10.0-ios26.0")),
+            Contribution("x26", ["net10.0-ios26.0"], payload: "resources", extra: StaticFrameworkResources("net10.0-ios26.0")),
             Contribution("x27", ["net10.0-ios27.2"], payload: "resources",
                 extra: [("lib/net10.0-ios27.2/Acme.Kit.resources.zip", Zip(("Kit.xcframework/ios-arm64/Kit.framework/Kit", Dylib("rstatic", "int kit_a(void){return 1;}"))))]),
         ], "net10.0-ios26.0", "net10.0-ios27.2");
@@ -1183,11 +1189,11 @@ public sealed class PackageCopyTests : IDisposable
         Assert.Empty(Merge([ios, mac], "net10.0-ios26.0", "net10.0-macos27.2").Problems);
     }
 
-    [Fact]
+    [SkippableFact]
     public void Merge_ANewerCopyThatLosesANativeExport_IsRefused_ButTheManifestHashMayDiffer()
     {
         if (!OperatingSystem.IsMacOS())
-            return;
+            throw new SkipException("macOS host tools are required");
         var olderBinary = Dylib("older", "int kit_a(void){return 1;} int kit_b(void){return 2;} int SBTM_Kit_older(void){return 0;}");
         var newerBinary = Dylib("newer", "int kit_a(void){return 1;} int SBTM_Kit_newer(void){return 0;}");
         var fullBinary = Dylib("full", "int kit_a(void){return 1;} int kit_b(void){return 2;} int kit_c(void){return 3;} int SBTM_Kit_full(void){return 0;}");
@@ -1208,7 +1214,7 @@ public sealed class PackageCopyTests : IDisposable
         Assert.Empty(accepted.Problems);
     }
 
-    [Theory]
+    [SkippableTheory]
     // A newer build that adds an architecture names its slice for it.
     [InlineData("macos-arm64", "arm64", "macos-arm64_x86_64", "arm64,x86_64", null)]
     [InlineData("ios-arm64-simulator", "arm64", "ios-arm64_x86_64-simulator", "arm64,x86_64", null)]
@@ -1222,7 +1228,7 @@ public sealed class PackageCopyTests : IDisposable
     public void Merge_ANewerXCFrameworkSliceOfOtherArchitectures_IsComparedAsTheSameSlice(string olderSlice, string olderArches, string newerSlice, string newerArches, string? refused)
     {
         if (!OperatingSystem.IsMacOS())
-            return;
+            throw new SkipException("macOS host tools are required");
         const string source = "int kit_a(void){return 1;} int kit_b(void){return 2;}";
         var result = Merge([
             Contribution("x26", ["net10.0-ios26.0"], extra: [($"native/net10.0-ios26.0/Kit.xcframework/{olderSlice}/Kit.framework/Kit", Dylib("older", source, olderArches.Split(',')))]),
@@ -1237,11 +1243,11 @@ public sealed class PackageCopyTests : IDisposable
             Assert.Contains(result.Problems, p => p.Contains(refused, StringComparison.Ordinal));
     }
 
-    [Fact]
+    [SkippableFact]
     public void Merge_ANewerXCFrameworkSliceOfOtherArchitectures_ThatLosesAnExport_IsRefused()
     {
         if (!OperatingSystem.IsMacOS())
-            return;
+            throw new SkipException("macOS host tools are required");
         var result = Merge([
             Contribution("x26", ["net10.0-ios26.0"], extra: [("native/net10.0-ios26.0/Kit.xcframework/macos-arm64/Kit.framework/Kit", Dylib("older", "int kit_a(void){return 1;} int kit_b(void){return 2;}"))]),
             Contribution("x27", ["net10.0-ios27.2"], extra: [("native/net10.0-ios27.2/Kit.xcframework/macos-arm64_x86_64/Kit.framework/Kit", Dylib("newer", "int kit_a(void){return 1;}", "arm64", "x86_64"))]),
@@ -1251,12 +1257,12 @@ public sealed class PackageCopyTests : IDisposable
         Assert.Contains("kit_b", problem);
     }
 
-    [Fact]
+    [SkippableFact]
     public void Merge_XCFrameworkSlices_AreMatchedByTheirInfoPlist()
     {
         // The Info.plist names each slice's platform and variant whatever its directory is called.
         if (!OperatingSystem.IsMacOS())
-            return;
+            throw new SkipException("macOS host tools are required");
         static byte[] Plist(string id, string platform, string? variant) => Encoding.UTF8.GetBytes(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>AvailableLibraries</key><array><dict>"
             + $"<key>LibraryIdentifier</key><string>{id}</string><key>LibraryPath</key><string>Kit.framework</string>"
@@ -1310,13 +1316,13 @@ public sealed class PackageCopyTests : IDisposable
         return bytes;
     }
 
-    [Theory]
+    [SkippableTheory]
     [InlineData("arm64")]
     [InlineData("arm64,x86_64")]
     public void Merge_ANewerStaticArchiveThatLosesALinkableSymbol_IsRefused(string arches)
     {
         if (!OperatingSystem.IsMacOS())
-            return;
+            throw new SkipException("macOS host tools are required");
         var architectures = arches.Split(',');
         const string binary = "Kit.xcframework/ios-arm64/Kit.framework/Kit";
         var older = StaticArchive("older", ["int kit_a(void){return 1;}", "int kit_b(void){return 2;} static int kit_private(void){return 3;}"], architectures);
@@ -1340,12 +1346,12 @@ public sealed class PackageCopyTests : IDisposable
         Assert.Contains(accepted.Notes, n => n.Contains($"archive symbols {binary} (arm64): net10.0-ios26.0 2 -> net10.0-ios27.2 3 (0 missing)", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [SkippableFact]
     public void Merge_ABareStaticArchiveSliceThatLosesALinkableSymbol_IsRefused()
     {
         // A library XCFramework's slice is the archive itself (LibraryPath libKit.a).
         if (!OperatingSystem.IsMacOS())
-            return;
+            throw new SkipException("macOS host tools are required");
         const string binary = "Kit.xcframework/ios-arm64/libKit.a";
         var result = Merge([
             Contribution("x26", ["net10.0-ios26.0"], extra: [($"native/net10.0-ios26.0/{binary}", StaticArchive("bare-older", ["int kit_a(void){return 1;}", "int kit_b(void){return 2;}"]))]),
@@ -1355,13 +1361,13 @@ public sealed class PackageCopyTests : IDisposable
         Assert.Contains($"{binary} (arm64) lacks 1 linkable symbol(s) of the older copy net10.0-ios26.0 (kit_b)", problem);
     }
 
-    [Fact]
+    [SkippableFact]
     public void Merge_AStaticArchiveWithBitcodeMembers_ComparesItsMachOMembers_AndFindsTheRestInItsTableOfContents()
     {
         // A link-time-optimized member is LLVM bitcode, which has no Mach-O symbol table; the archive's
         // table of contents still names what it defines, as the linker reads it.
         if (!OperatingSystem.IsMacOS())
-            return;
+            throw new SkipException("macOS host tools are required");
         const string binary = "Kit.xcframework/ios-arm64/Kit.framework/Kit";
         const string lto = "//flto\nint kit_lto(void){return 9;}";
         var older = StaticArchive("lto-older", ["int kit_a(void){return 1;}", "int kit_b(void){return 2;}", lto]);
@@ -1419,11 +1425,11 @@ public sealed class PackageCopyTests : IDisposable
         + (variant is null ? "" : $"<key>SupportedPlatformVariant</key><string>{variant}</string>")
         + "</dict></array><key>CFBundlePackageType</key><string>XFWK</string></dict></plist>");
 
-    [Fact]
+    [SkippableFact]
     public void Merge_AnXCFrameworkSlice_IsComparedByTheLibraryItsInfoPlistLinks()
     {
         if (!OperatingSystem.IsMacOS())
-            return;
+            throw new SkipException("macOS host tools are required");
         const string root = "Kit.xcframework";
         var kit = Dylib("kit", "int kit_a(void){return 1;} int kit_b(void){return 2;}");
         // The newer slice still holds Kit.framework, but its plist links Other.framework: a build links
@@ -1448,11 +1454,11 @@ public sealed class PackageCopyTests : IDisposable
         Assert.True(stray.Problems.IsEmpty, string.Join("\n", stray.Problems));
     }
 
-    [Fact]
+    [SkippableFact]
     public void Merge_AnXCFrameworkSliceItsInfoPlistDoesNotList_IsNotLinked()
     {
         if (!OperatingSystem.IsMacOS())
-            return;
+            throw new SkipException("macOS host tools are required");
         const string root = "Kit.xcframework";
         var kit = Dylib("listed", "int kit_a(void){return 1;}");
         var leftover = Dylib("leftover", "int kit_b(void){return 2;}");
@@ -1477,14 +1483,14 @@ public sealed class PackageCopyTests : IDisposable
         Assert.Contains(unlisted.Problems, p => p.Contains($"{root}'s ios slice (ios-arm64 in the older copy)", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [SkippableFact]
     public void Merge_AnXCFrameworkWithoutAnInfoPlistListingItsSlices_LinksNothing()
     {
         // The workload resolves an XCFramework through its Info.plist alone, as the pack check does:
         // a newer copy whose XCFramework has no plist that lists its slices supplies none of the older
         // copy's, and an older one's links nothing a newer copy must keep.
         if (!OperatingSystem.IsMacOS())
-            return;
+            throw new SkipException("macOS host tools are required");
         const string binary = "Kit.xcframework/ios-arm64/Kit.framework/Kit";
         var kit = Dylib("plistless", "int kit_a(void){return 1;}");
         var other = Dylib("plistless-other", "int other_a(void){return 1;}");
@@ -1511,11 +1517,11 @@ public sealed class PackageCopyTests : IDisposable
         Assert.Equal("Kit.framework", XCFrameworkSlices.LinkedLibrary(plist, "ios-arm64"));
     }
 
-    [Fact]
+    [SkippableFact]
     public void Merge_ASliceWhoseLibraryPathIsNested_IsCompared()
     {
         if (!OperatingSystem.IsMacOS())
-            return;
+            throw new SkipException("macOS host tools are required");
         const string root = "Kit.xcframework";
         (string, byte[])[] Copy(string tfm, byte[] image) =>
             [($"native/{tfm}/{root}/Info.plist", SlicePlist("ios-arm64", "Libraries/Kit.framework", "ios", null, "arm64")),
@@ -1527,12 +1533,12 @@ public sealed class PackageCopyTests : IDisposable
         Assert.Contains("kit_b", Assert.Single(result.Problems));
     }
 
-    [Fact]
+    [SkippableFact]
     public void Merge_ASliceWhoseInfoPlistDropsAnArchitecture_IsRefused_ThoughItsBinaryKeepsIt()
     {
         // A build for x86_64 chooses its slice by the plist's SupportedArchitectures.
         if (!OperatingSystem.IsMacOS())
-            return;
+            throw new SkipException("macOS host tools are required");
         const string root = "Kit.xcframework";
         const string id = "ios-arm64_x86_64-simulator";
         var universal = Dylib("universal", "int kit_a(void){return 1;}", "arm64", "x86_64");
@@ -1551,13 +1557,13 @@ public sealed class PackageCopyTests : IDisposable
         Assert.True(kept.Problems.IsEmpty, string.Join("\n", kept.Problems));
     }
 
-    [Fact]
+    [SkippableFact]
     public void Merge_ASymbolThatMovesIntoBitcode_AndIsLostInALaterCopy_IsRefused()
     {
         // Each copy against the previous passes (the middle one's table of contents still names
         // kit_b); the newest must still define what the oldest copy's Mach-O members did.
         if (!OperatingSystem.IsMacOS())
-            return;
+            throw new SkipException("macOS host tools are required");
         const string binary = "Kit.xcframework/ios-arm64/Kit.framework/Kit";
         var older = StaticArchive("three-older", ["int kit_a(void){return 1;}", "int kit_b(void){return 2;}"]);
         var moved = StaticArchive("three-moved", ["int kit_a(void){return 1;}", "//flto\nint kit_b(void){return 2;}"]);
@@ -1572,13 +1578,13 @@ public sealed class PackageCopyTests : IDisposable
         Assert.Contains("lacks 1 linkable symbol(s) of the older copy net10.0-ios26.0 (kit_b)", problem);
     }
 
-    [Fact]
+    [SkippableFact]
     public void Merge_AThinArchiveRebuiltAsBitcodeAlone_IsComparedByItsTableOfContents()
     {
         // No member of an archive built entirely with -flto reads as Mach-O, so it names no
         // architecture; its table of contents still says what it defines.
         if (!OperatingSystem.IsMacOS())
-            return;
+            throw new SkipException("macOS host tools are required");
         const string binary = "Kit.xcframework/ios-arm64/Kit.framework/Kit";
         var older = StaticArchive("thin-older", ["int kit_a(void){return 1;}", "int kit_b(void){return 2;}"]);
         var kept = StaticArchive("thin-kept", ["//flto\nint kit_a(void){return 1;}", "//flto\nint kit_b(void){return 2;}"]);
@@ -1718,11 +1724,11 @@ public sealed class PackageCopyTests : IDisposable
         Assert.Contains(result.Problems, p => p.Contains("lacks 1 public API member(s)", StringComparison.Ordinal) && p.Contains("static", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [SkippableFact]
     public void Merge_ANewerBareDylibSliceThatLosesAnExport_IsRefused()
     {
         if (!OperatingSystem.IsMacOS())
-            return;
+            throw new SkipException("macOS host tools are required");
         const string binary = "Kit.xcframework/ios-arm64/libKit.dylib";
         var result = Merge([
             Contribution("x26", ["net10.0-ios26.0"], extra: [($"native/net10.0-ios26.0/{binary}", Dylib("bare-older", "int kit_a(void){return 1;} int kit_b(void){return 2;}"))]),

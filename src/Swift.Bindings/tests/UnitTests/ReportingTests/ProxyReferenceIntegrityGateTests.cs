@@ -195,7 +195,7 @@ public class ProxyReferenceIntegrityGateTests : IDisposable
             Path.Combine(_dir, "does-not-exist"), suppressedProxyClassNames: null, logger));
     }
 
-    [Fact]
+    [SkippableFact]
     public void UnreadableEmittedSource_FailsClosed()
     {
         // An emitted artifact the gate cannot read may carry the ONLY dangling construction. The gate
@@ -203,7 +203,7 @@ public class ProxyReferenceIntegrityGateTests : IDisposable
         // skipped. A permission error surfaces as UnauthorizedAccessException (not IOException), which
         // the former narrow catch missed entirely.
         if (OperatingSystem.IsWindows())
-            return; // Unix file-mode based; the generator targets macOS.
+            throw new SkipException("Unix file modes are required");
 
         WriteCs("Healthy.cs", "public unsafe partial class StylableProxy : IStylable { }\n");
         var locked = Path.Combine(_dir, "Locked.cs");

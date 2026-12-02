@@ -135,7 +135,6 @@ public class TypeSpecTests : IClassFixture<TypeSpecTests.TestFixture>
     {
         var tuple = new TupleTypeSpec(GetSomeTypes());
         var clos = new ClosureTypeSpec(tuple, new NamedTypeSpec("Swift.Int"));
-        Assert.True(true);
         Assert.True(clos.Arguments is TupleTypeSpec tuple1 && tuple1.Elements.Count == 3);
     }
 

@@ -3381,6 +3381,30 @@ public class ModuleHandlerTests
         Assert.Contains("global::SwiftyRSA.PublicKey", result);
     }
 
+    [Fact]
+    public void QualifyNamespaceReferences_LargeOutput_IsLinearAndExact()
+    {
+        // A colliding module's whole output passes through here, and a large one holds tens of
+        // thousands of references. A pass that copied the rest of the text at each of them took
+        // time in the product of the two; this input made it run for minutes.
+        const int lines = 60_000;
+        var input = new System.Text.StringBuilder();
+        var expected = new System.Text.StringBuilder();
+        for (int i = 0; i < lines; i++)
+        {
+            input.Append("    public Acme.PublicKey Key").Append(i).Append(" => Acme.Nested.Make(Acme.sharedInstance);\n");
+            expected.Append("    public global::Acme.PublicKey Key").Append(i).Append(" => Acme.Nested.Make(Acme.sharedInstance);\n");
+        }
+        var journal = new TextEditJournal();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+
+        var result = StringEmitter.QualifyNamespaceReferences(input.ToString(), "Acme", new HashSet<string> { "Nested" }, journal);
+
+        clock.Stop();
+        Assert.Equal(expected.ToString(), result);
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(10), $"qualifying {lines} lines took {clock.Elapsed}");
+    }
+
     #endregion
 
     #region Binding-internal references to consumer markers

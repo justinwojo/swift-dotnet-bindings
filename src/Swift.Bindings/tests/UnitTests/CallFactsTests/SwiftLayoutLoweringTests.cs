@@ -4,6 +4,7 @@
 #nullable enable
 
 using System;
+using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using BindingsGeneration.Demangling;
@@ -288,6 +289,73 @@ public class SwiftLayoutLoweringTests
         Assert.Equal(SwiftLoweringOutcome.Indirect, lowering.Lower(Type("M.Resilient")).Outcome);
         Assert.Equal(SwiftLoweringOutcome.Unknown, lowering.Lower(Type("M.Pair")).Outcome);
         Assert.Equal(SwiftLoweringOutcome.Unknown, lowering.Lower(Type("M.Missing")).Outcome);
+    }
+
+    /// <summary>
+    /// A chain of frozen enums whose every case stores the next one inline. Each enum's payloads are
+    /// judged once per case, so a walk that judges a type again every time it is reached visits
+    /// cases^levels payloads; one that judges each type once per depth stays linear in the chain.
+    /// The answer is the same either way: the top enum's payloads are not address-only, and the
+    /// model does not describe where they sit.
+    /// </summary>
+    [Fact]
+    public async System.Threading.Tasks.Task Resolver_JudgesARepeatedEnumPayloadOncePerWalk()
+    {
+        const int levels = 24, cases = 4;
+        var types = new List<TypeDecl>();
+        for (int level = 0; level <= levels; level++)
+        {
+            var payload = level == levels ? null : new NamedTypeSpec($"M.E{level + 1}");
+            types.Add(new EnumDecl
+            {
+                Name = $"E{level}",
+                ParentDecl = null,
+                ModuleDecl = null,
+                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName($"M.E{level}"),
+                MangledName = $"$s1M{($"E{level}").Length}E{level}O",
+                IsFrozen = true,
+                GenericParameters = new List<GenericArgumentDecl>(),
+                Properties = new List<PropertyDecl>(),
+                Methods = new List<MethodDecl>(),
+                Types = new List<TypeDecl>(),
+                Operators = new List<OperatorDecl>(),
+                Conformances = new List<TypeConformance>(),
+                Cases = Enumerable.Range(0, cases).Select(c => new EnumCaseDecl
+                {
+                    Name = $"c{c}",
+                    ParentDecl = null,
+                    ModuleDecl = null,
+                    MangledName = $"$s1M{($"E{level}").Length}E{level}O2c{c}",
+                    AssociatedValues = payload is null ? new List<TypeSpec>() : new List<TypeSpec> { payload },
+                }).ToList(),
+                MetadataAccessor = string.Empty,
+                AvailabilityAnnotations = null,
+            });
+        }
+        var module = new ModuleDecl
+        {
+            Name = "M",
+            Dependencies = new List<string>(),
+            Types = types,
+            Methods = new List<MethodDecl>(),
+            Properties = new List<PropertyDecl>(),
+            Protocols = new List<ProtocolDecl>(),
+            ParentDecl = null,
+            ModuleDecl = null,
+        };
+        var resolver = new SwiftLayoutResolver(new[] { module }, Db());
+
+        var walk = System.Threading.Tasks.Task.Run(() => resolver.Resolve(new NamedTypeSpec("M.E0")));
+
+        var finished = await System.Threading.Tasks.Task.WhenAny(walk, System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(30)));
+        Assert.True(finished == walk, $"resolving {levels} levels of {cases} repeated payloads did not finish");
+        var result = await walk;
+        Assert.Null(result.Layout);
+        Assert.False(result.IsIndirect);
+        Assert.Equal("'M.E0' has payload cases, whose layout this model does not describe", result.Reason);
+        // The last enum has no payloads: a one-byte tag.
+        var tag = resolver.Resolve(new NamedTypeSpec($"M.E{levels}")).Layout;
+        Assert.Equal((1, 1), (tag!.Size, tag.Alignment));
     }
 
     // ---- the representation the symbol records ----

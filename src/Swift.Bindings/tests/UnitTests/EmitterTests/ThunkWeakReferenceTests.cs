@@ -128,12 +128,12 @@ namespace BindingsGeneration.Tests
         // weak load command — the property the startup crash depends on (macOS only).
         // ─────────────────────────────────────────────────────────────────────
 
-        [Theory]
+        [SkippableTheory]
         [InlineData(ThunkArch.Arm64, "arm64-apple-macos13.0")]
         [InlineData(ThunkArch.X86_64, "x86_64-apple-macos13.0")]
         public void LinkedThunks_ImportEveryTargetWeakly_AndLoadTheLibraryWeakly(ThunkArch arch, string triple)
         {
-            if (!RuntimeInformation.IsOSPlatform(OSPlatform.OSX)) return;
+            if (!RuntimeInformation.IsOSPlatform(OSPlatform.OSX)) throw new SkipException("macOS host tools are required");
             var runner = new SystemCommandRunner();
             var target = ThunkTargetArch.For(arch);
 

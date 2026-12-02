@@ -52,8 +52,14 @@
          assembly compiles what that target writes from them, Swift/Bridges/SwiftTransitions.g.cs. -->
     <Compile Remove="Swift/Bridges/*.declarations.cs" />
   </ItemGroup>
-  <ItemGroup>
-    <Content Include="Swift/**/*.xml">
+  <!-- The built-in module databases are generator input: the generator (and its unit tests) read
+       them from Swift/ beside its own binary, which its net10.0 ProjectReference copies there, and
+       the SDK ships the generator's copies in tools/. No app reads them. On an Apple TFM a Content
+       item is embedded in the library as a bundle resource, so every consumer app carried 27 dead
+       files, and a packed Content item also reached the app as contentFiles, so a package consumer
+       got each one twice (MT7154). Kept to the platform-neutral TFM and out of the package. -->
+  <ItemGroup Condition="'$([MSBuild]::GetTargetPlatformIdentifier($(TargetFramework)))' == ''">
+    <Content Include="Swift/**/*.xml" Pack="false">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
   </ItemGroup>

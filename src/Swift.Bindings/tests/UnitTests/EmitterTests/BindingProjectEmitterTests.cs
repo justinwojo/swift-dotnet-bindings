@@ -404,7 +404,7 @@ namespace BindingsGeneration.Tests
             finally { Directory.Delete(dir, true); }
         }
 
-        [Fact]
+        [SkippableFact]
         public void Emit_RealSourceXcframework_SlicesAtGenerationTime()
         {
             // Real source xcframework (Info.plist on disk) → emitter slices it at generation
@@ -412,7 +412,7 @@ namespace BindingsGeneration.Tests
             // The local NativeReference still points at the raw source so the dev-loop
             // build can pick the right slice from the full set per the Apple workload's
             // _ExpandNativeReferences logic. Skipped on non-macOS — slicer uses ditto.
-            if (!RuntimeInformation.IsOSPlatform(OSPlatform.OSX)) return;
+            if (!RuntimeInformation.IsOSPlatform(OSPlatform.OSX)) throw new SkipException("macOS host tools are required");
 
             var dir = CreateTempDir();
             try

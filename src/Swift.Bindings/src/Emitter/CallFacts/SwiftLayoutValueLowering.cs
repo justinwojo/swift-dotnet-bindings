@@ -147,14 +147,17 @@ public sealed class SwiftLayoutResolver
     /// <summary>
     /// What a resolution knows beyond the declarations: the representation of function types
     /// spelled without a <c>@convention</c> attribute, the generic signature its <c>τ</c> names
-    /// belong to, and, inside a generic declaration, what its parameters are bound to.
+    /// belong to, and, inside a generic declaration, what its parameters are bound to. It also
+    /// carries the walk's judged declarations (<see cref="DeclarationJudgments"/>), which every scope
+    /// the walk derives shares.
     /// </summary>
     private sealed record Scope(
         SwiftFunctionRepresentation? Functions,
         SwiftGenericSignatureFacts? Generics,
         IReadOnlyDictionary<string, SwiftLayoutResult>? Bound,
         ImmutableArray<string> ObjCClasses = default,
-        IReadOnlyDictionary<string, TypeSpec>? BoundTypes = null)
+        IReadOnlyDictionary<string, TypeSpec>? BoundTypes = null,
+        DeclarationJudgments? Judged = null)
     {
         public static readonly Scope Empty = new(null, null, null);
 
@@ -223,7 +226,34 @@ public sealed class SwiftLayoutResolver
     /// </param>
     public SwiftLayoutResult Resolve(TypeSpec spec, SwiftFunctionRepresentation? functions = null, SwiftGenericSignatureFacts? generics = null,
         bool classDynamicSelf = false, ImmutableArray<string> objcClasses = default) =>
-        Resolve(spec, 0, new Scope(functions, generics, classDynamicSelf ? ClassDynamicSelf : null, objcClasses));
+        Resolve(spec, 0, new Scope(functions, generics, classDynamicSelf ? ClassDynamicSelf : null, objcClasses, Judged: new DeclarationJudgments()));
+
+    /// <summary>
+    /// The declarations one walk has already judged, by depth. A type reached again (the same enum
+    /// stored by every case of another, a struct repeated in several fields) would otherwise be
+    /// walked again each time, so a chain of such types costs the product of their fan-outs. The
+    /// judgment of a non-generic declaration named without arguments depends on nothing but the
+    /// declaration and the depth it is reached at (<see cref="MaxDepth"/> cuts a deep walk short),
+    /// so it is kept for the rest of the walk. It is not kept past the walk: the type database a
+    /// cached resolver consults can grow between walks.
+    /// </summary>
+    private sealed class DeclarationJudgments
+    {
+        private readonly Dictionary<TypeDecl, SwiftLayoutResult?[]> _byDecl = new(ReferenceEqualityComparer.Instance);
+
+        public bool TryGet(TypeDecl decl, int depth, out SwiftLayoutResult result)
+        {
+            result = _byDecl.TryGetValue(decl, out var byDepth) ? byDepth[depth]! : null!;
+            return result is not null;
+        }
+
+        public void Add(TypeDecl decl, int depth, SwiftLayoutResult result)
+        {
+            if (!_byDecl.TryGetValue(decl, out var byDepth))
+                _byDecl[decl] = byDepth = new SwiftLayoutResult?[MaxDepth + 1];
+            byDepth[depth] = result;
+        }
+    }
 
     private static readonly IReadOnlyDictionary<string, SwiftLayoutResult> ClassDynamicSelf = new Dictionary<string, SwiftLayoutResult>(StringComparer.Ordinal)
     {
@@ -367,7 +397,7 @@ public sealed class SwiftLayoutResolver
             return SwiftLayoutResult.Indirect("an Any existential is address-only");
 
         if (_types.TryGetValue(name, out var entry))
-            return ResolveDecl(entry.Decl, named, depth, scope);
+            return ResolveDeclOnce(entry.Decl, named, depth, scope);
 
         if (TryPeekRecord(name, out var record))
         {
@@ -430,6 +460,22 @@ public sealed class SwiftLayoutResolver
         };
     }
 
+    /// <summary>
+    /// <see cref="ResolveDecl"/>, judged once per walk and depth when the judgment depends on nothing
+    /// else: the declaration is not generic and is named without arguments, so neither the caller's
+    /// scope nor the spelling binds anything in it.
+    /// </summary>
+    private SwiftLayoutResult ResolveDeclOnce(TypeDecl decl, NamedTypeSpec named, int depth, Scope scope)
+    {
+        if (scope.Judged is not { } judged || decl.GenericParameters.Count > 0 || named.GenericParameters.Count > 0)
+            return ResolveDecl(decl, named, depth, scope);
+        if (judged.TryGet(decl, depth, out var known))
+            return known;
+        var result = ResolveDecl(decl, named, depth, scope);
+        judged.Add(decl, depth, result);
+        return result;
+    }
+
     private SwiftLayoutResult ResolveDecl(TypeDecl decl, NamedTypeSpec named, int depth, Scope scope)
     {
         var name = decl.SwiftTypeName.ModuleQualifiedName;
@@ -449,7 +495,7 @@ public sealed class SwiftLayoutResolver
                 if (BindArguments(s, named, depth, scope, out var bound, out var boundTypes) is { } refusal)
                     return refusal;
                 // A stored function's representation is not in the ABI descriptor, whatever the caller knows.
-                var fieldScope = new Scope(null, null, bound, default, boundTypes);
+                var fieldScope = new Scope(null, null, bound, default, boundTypes, scope.Judged);
                 var fields = new List<SwiftLeafLayout>();
                 foreach (var property in s.Properties)
                 {
@@ -504,13 +550,14 @@ public sealed class SwiftLayoutResolver
                     // address-only makes the whole enum address-only, as a field does a struct. An
                     // indirect case stores only its box's reference. The payloads are spelled in the
                     // enum's own (non-generic) context, not the caller's.
+                    var payloadScope = Scope.Empty with { Judged = scope.Judged };
                     foreach (var c in e.Cases)
                     {
                         if (e.IsIndirect || c.IsIndirect)
                             continue;
                         foreach (var value in c.AssociatedValues)
                         {
-                            var payload = ResolveStored(value, depth + 1, Scope.Empty);
+                            var payload = ResolveStored(value, depth + 1, payloadScope);
                             if (payload.IsIndirect)
                                 return SwiftLayoutResult.Indirect($"'{name}.{c.Name}' stores its payload inline: {payload.Reason}");
                         }
