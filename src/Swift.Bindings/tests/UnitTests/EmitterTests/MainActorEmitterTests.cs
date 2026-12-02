@@ -52,6 +52,44 @@ public class MainActorEmitterTests
         Assert.DoesNotContain(Attribute, cs);
     }
 
+    /// <summary>
+    /// A property accessor's backing method carries the Debug guard its isolation calls for, as a
+    /// method does: the public property calls it, so a read or write off the main thread trips the
+    /// guard instead of reaching Swift. The marker attribute and remarks stay on the public property,
+    /// which <c>PropertyHandler</c> writes.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false, false, true)]   // accessor of a @MainActor type's property
+    [InlineData(false, true, false, true)]   // accessor of a @MainActor property
+    [InlineData(true, false, true, false)]   // accessor of a nonisolated property on a @MainActor type
+    [InlineData(false, false, false, false)] // accessor of a plain property
+    public void Accessor_CarriesTheGuardItsIsolationCallsFor(bool parentIsolated, bool memberIsolated, bool memberNonisolated, bool expectGuard)
+    {
+        var cs = GenerateSyncInstanceMethodCSharp(parentIsolated, memberIsolated, memberNonisolated, isAccessor: true);
+        Assert.Equal(expectGuard, cs.Contains(GuardCall, StringComparison.Ordinal));
+        Assert.DoesNotContain(Attribute, cs);
+    }
+
+    // The parser records no isolation of a subscript's own, so a subscript accessor on a @MainActor
+    // type cannot be told apart from a `nonisolated` one, which a background caller may legally use.
+    [Fact]
+    public void SubscriptAccessor_CarriesNoGuard()
+    {
+        var cs = GenerateSyncInstanceMethodCSharp(parentIsolated: true, memberIsolated: false, memberNonisolated: false,
+            isAccessor: true, backsSubscript: true);
+        Assert.DoesNotContain(GuardCall, cs);
+    }
+
+    // The exclusion follows what the method backs, not its name: a method that happens to be named
+    // like a subscript's backing method keeps its guard.
+    [Fact]
+    public void MethodNamedLikeASubscriptAccessor_KeepsTheGuard()
+    {
+        var cs = GenerateSyncInstanceMethodCSharp(parentIsolated: true, memberIsolated: false, memberNonisolated: false,
+            name: "subscript_Get");
+        Assert.Contains(GuardCall, cs);
+    }
+
     [Fact]
     public void TypeAnnotation_MainActorType_EmitsAttributeAndRemarks()
     {
@@ -98,7 +136,8 @@ public class MainActorEmitterTests
     /// struct receiver, with the parent / member isolation flags set per the arguments. Mirrors the
     /// decl-construction in <c>AsyncSwiftWrapperTests.GenerateAsyncStructInstanceMethodCSharp</c>.
     /// </summary>
-    private static string GenerateSyncInstanceMethodCSharp(bool parentIsolated, bool memberIsolated, bool memberNonisolated)
+    private static string GenerateSyncInstanceMethodCSharp(bool parentIsolated, bool memberIsolated, bool memberNonisolated, bool isAccessor = false,
+        string name = "increment", bool backsSubscript = false)
     {
         var moduleDecl = new ModuleDecl
         {
@@ -146,7 +185,7 @@ public class MainActorEmitterTests
 
         var methodDecl = new MethodDecl
         {
-            Name = "increment",
+            Name = name,
             MangledName = "$s10TestModule0A6StructV9incrementSiyF",
             MethodType = MethodType.Instance,
             IsConstructor = false,
@@ -158,7 +197,9 @@ public class MainActorEmitterTests
             IsAsync = false,
             IsMainActorIsolated = memberIsolated,
             IsNonisolated = memberNonisolated,
-            IsSynthesizedAccessor = false
+            IsSynthesizedAccessor = isAccessor,
+            IsAccessor = isAccessor,
+            BacksSubscript = backsSubscript
         };
 
         var typeDatabase = new TypeDatabase();

@@ -203,21 +203,49 @@ public class GenericParentAsyncBridgeEmitterTests
     [Fact]
     public void Evaluate_NotOwnedShapes_AreNotCandidates()
     {
-        // Sync members, static members, constructors and members of non-generic or struct parents
-        // keep the gates that already decide them.
+        // Sync members, constructors and members of non-generic or struct parents keep the gates
+        // that already decide them.
         var (sync, db) = CreateAsyncMember(new NamedTypeSpec("Swift.Int32"));
         sync.IsAsync = false;
         Assert.False(GenericParentAsyncBridgeEmitter.Evaluate(sync, db).IsCandidate);
 
-        var (staticMember, db2) = CreateAsyncMember(new NamedTypeSpec("Swift.Int32"));
-        staticMember.MethodType = MethodType.Static;
-        Assert.False(GenericParentAsyncBridgeEmitter.Evaluate(staticMember, db2).IsCandidate);
+        var (constructor, db2) = CreateAsyncMember(new NamedTypeSpec("Swift.Int32"));
+        constructor.IsConstructor = true;
+        Assert.False(GenericParentAsyncBridgeEmitter.Evaluate(constructor, db2).IsCandidate);
 
         var (nonGeneric, db3) = CreateAsyncMember(new NamedTypeSpec("Swift.Int32"), genericParent: false);
         Assert.False(GenericParentAsyncBridgeEmitter.Evaluate(nonGeneric, db3).IsCandidate);
 
         var (structMember, db4) = CreateAsyncMember(new NamedTypeSpec("Swift.Int32"), structParent: true);
         Assert.False(GenericParentAsyncBridgeEmitter.Evaluate(structMember, db4).IsCandidate);
+    }
+
+    /// <summary>
+    /// A static member of a generic class takes the class's generic metadata in Swift's implicit
+    /// registers just as an instance member does, and has no receiver. The bridge carries it with the
+    /// metadata alone: an async static (declared async, or lifted by its global actor) binds like an
+    /// instance member and is refused for the same shapes.
+    /// </summary>
+    [Theory]
+    [InlineData("Swift.Int32")]
+    [InlineData(Generic)]
+    public void Evaluate_StaticMember_IsBridgedWithoutAReceiver(string resultType)
+    {
+        var (method, db) = CreateAsyncMember(new NamedTypeSpec(resultType), ("count", new NamedTypeSpec("Swift.Int32")));
+        method.MethodType = MethodType.Static;
+
+        var verdict = GenericParentAsyncBridgeEmitter.Evaluate(method, db);
+
+        Assert.True(verdict.IsCandidate);
+        Assert.Null(verdict.Refusal);
+        Assert.Equal(GenericParentAsyncBridgeEmitter.ResultKind.Value, verdict.Plan!.Kind);
+        Assert.True(Validate(method, db).ShouldEmit);
+
+        var (refused, db2) = CreateAsyncMember(new NamedTypeSpec(resultType), ("label", new NamedTypeSpec("Swift.String")));
+        refused.MethodType = MethodType.Static;
+        var result = Validate(refused, db2);
+        Assert.False(result.ShouldEmit);
+        Assert.Contains("'label'", result.Details);
     }
 
     [Fact]

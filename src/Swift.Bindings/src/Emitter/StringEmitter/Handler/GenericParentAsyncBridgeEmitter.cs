@@ -4,8 +4,8 @@
 namespace BindingsGeneration;
 
 /// <summary>
-/// Async instance members (methods and <c>get async</c> properties) of a generic Swift class,
-/// bridged through generic static dispatch.
+/// Async members (methods and <c>get async</c> properties, instance or static) of a generic Swift
+/// class, bridged through generic static dispatch.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -23,6 +23,12 @@ namespace BindingsGeneration;
 /// accessor, opens it as the protocol's metatype and calls the requirement, which launches the
 /// Swift task and awaits the member. The result goes back as the address of a value Swift still
 /// owns (nil for <c>Void</c> and for an <c>Optional</c>'s <c>nil</c>).
+/// </para>
+/// <para>
+/// A static member takes the same generic metadata and has no receiver: its requirement and entry
+/// point drop the receiver argument, the requirement reaches the member through <c>Self</c>, and
+/// the C# member is static. A static isolated to a global actor reaches here lifted to async like
+/// an isolated instance member.
 /// </para>
 /// <para>
 /// The C# half keys the callbacks by the call, not by the type: they live in the class's
@@ -58,7 +64,8 @@ internal static class GenericParentAsyncBridgeEmitter
         ClassDecl Parent,
         ResultKind Kind,
         string? CSharpResultType,
-        IReadOnlyList<ArgumentDecl> Arguments);
+        IReadOnlyList<ArgumentDecl> Arguments,
+        bool IsStatic);
 
     /// <summary>The verdict on one member.</summary>
     internal readonly record struct Verdict(bool IsCandidate, Plan? Plan, string? Refusal)
@@ -79,8 +86,6 @@ internal static class GenericParentAsyncBridgeEmitter
         if (!method.IsAsync || method.IsConstructor || method.IsProtocolExtensionMethod)
             return Verdict.NotCandidate;
         if (method.ParentDecl is not ClassDecl { IsGeneric: true } parent)
-            return Verdict.NotCandidate;
-        if (method.MethodType != MethodType.Instance)
             return Verdict.NotCandidate;
         if (WrapperValidation.HasMethodOwnGenericParameters(method))
             return Verdict.NotCandidate;
@@ -109,21 +114,22 @@ internal static class GenericParentAsyncBridgeEmitter
         if (WrapperValidation.IsNonCopyableType(returnSpec, typeDatabase, method.ModuleDecl))
             return Verdict.Refuse($"{what} on a generic class returns the ~Copyable {returnSpec}, which the generic-parent async bridge hands over by copy.");
 
+        var isStatic = method.MethodType == MethodType.Static;
         var genericContext = GenericContext.FromType(parent);
         var parentGenerics = new HashSet<string>(parent.GenericParameters.Select(p => p.TypeName), StringComparer.Ordinal);
         if (returnSpec.IsEmptyTuple)
-            return Verdict.Accept(new Plan(parent, ResultKind.Void, null, arguments));
+            return Verdict.Accept(new Plan(parent, ResultKind.Void, null, arguments, isStatic));
 
         if (returnSpec is NamedTypeSpec { Name: "Swift.Optional", GenericParameters.Count: 1 } optional
             && optional.GenericParameters[0] is NamedTypeSpec { GenericParameters.Count: 0, InnerType: null } wrapped
             && parentGenerics.Contains(wrapped.Name)
             && genericContext.TryResolve(wrapped.Name, out var wrappedCs))
-            return Verdict.Accept(new Plan(parent, ResultKind.OptionalGenericParameter, wrappedCs, arguments));
+            return Verdict.Accept(new Plan(parent, ResultKind.OptionalGenericParameter, wrappedCs, arguments, isStatic));
 
         var resultType = ResolveValueResultType(returnSpec, parent, parentGenerics, genericContext, method, typeDatabase, out var refusal);
         if (resultType == null)
             return Verdict.Refuse($"{what} on a generic class returns {returnSpec}: {refusal}");
-        return Verdict.Accept(new Plan(parent, ResultKind.Value, resultType, arguments));
+        return Verdict.Accept(new Plan(parent, ResultKind.Value, resultType, arguments, isStatic));
     }
 
     /// <summary>
@@ -279,9 +285,15 @@ internal static class GenericParentAsyncBridgeEmitter
         const string callbackType = "@convention(c) (Swift.UnsafeMutableRawPointer?, Swift.Int64) -> Swift.Void";
         const string errorCallbackType = "@convention(c) (Swift.UnsafeRawPointer?, Swift.Int, Swift.UnsafePointer<Swift.CChar>?, Swift.Int32, Swift.Int64, Swift.Int32) -> Swift.Void";
 
-        // Requirement parameters: receiver, the member's arguments, then the completion plumbing.
-        var requirementParams = new List<string> { "_ _self: Swift.UnsafeMutableRawPointer" };
-        var forwardArgs = new List<string> { "_self" };
+        // Requirement parameters: receiver (an instance member's), the member's arguments, then the
+        // completion plumbing.
+        var requirementParams = new List<string>();
+        var forwardArgs = new List<string>();
+        if (!plan.IsStatic)
+        {
+            requirementParams.Add("_ _self: Swift.UnsafeMutableRawPointer");
+            forwardArgs.Add("_self");
+        }
         var memberCallArgs = new List<string>();
         for (int i = 0; i < plan.Arguments.Count; i++)
         {
@@ -303,9 +315,12 @@ internal static class GenericParentAsyncBridgeEmitter
         forwardArgs.Add("_sbwTask");
         forwardArgs.Add("_sbwCancelKey");
 
+        // The requirement runs in the class's generic context: `Self` is the instantiation the entry
+        // point opened, the receiver of a static member.
+        var receiver = plan.IsStatic ? "Self" : "__self";
         var memberExpression = method.AsyncPropertyName is { } propertyName
-            ? $"__self.{NameProvider.EscapeSwiftKeyword(propertyName)}"
-            : $"__self.{NameProvider.ParserNameToSwift(method)}({string.Join(", ", memberCallArgs)})";
+            ? $"{receiver}.{NameProvider.EscapeSwiftKeyword(propertyName)}"
+            : $"{receiver}.{NameProvider.ParserNameToSwift(method)}({string.Join(", ", memberCallArgs)})";
         var awaited = (throws ? "try await " : "await ") + memberExpression;
 
         var availability = WrapperEmitterHelpers.MergeAvailability(method.AvailabilityAnnotations, parent);
@@ -342,14 +357,16 @@ internal static class GenericParentAsyncBridgeEmitter
             },
         };
 
-        var body = new List<string>
+        var body = new List<string>();
+        if (!plan.IsStatic)
+            body.Add("let __self = Swift.Unmanaged<Self>.fromOpaque(_self).takeUnretainedValue()");
+        body.AddRange(new[]
         {
-            "let __self = Swift.Unmanaged<Self>.fromOpaque(_self).takeUnretainedValue()",
             "let _entry = _SBWTaskEntry()",
             "_sbwRegisterTask(_sbwCancelKey, _entry)",
             $"let _sbwLaunchedTask = {taskOpen}",
             "    defer { _sbwUnregisterTask(_sbwCancelKey) }",
-        };
+        });
         if (throws)
         {
             body.Add("    do {");
@@ -394,7 +411,8 @@ internal static class GenericParentAsyncBridgeEmitter
             cdeclParams.Add($"_ _a{i}: {((NamedTypeSpec)plan.Arguments[i].SwiftTypeSpec).Name}");
         for (int i = 0; i < parent.GenericParameters.Count; i++)
             cdeclParams.Add($"_ _metadata{i}: Swift.UnsafeRawPointer");
-        cdeclParams.Add("_ _self: Swift.UnsafeMutableRawPointer");
+        if (!plan.IsStatic)
+            cdeclParams.Add("_ _self: Swift.UnsafeMutableRawPointer");
         var metadataArgs = string.Join(", ", Enumerable.Range(0, parent.GenericParameters.Count).Select(i => $"_metadata{i}"));
 
         swiftWriter.WriteLine();
@@ -521,7 +539,8 @@ internal static class GenericParentAsyncBridgeEmitter
         }
         for (int i = 0; i < plan.Parent.GenericParameters.Count; i++)
             pinvokeParams.Add($"global::System.IntPtr metadata{i}");
-        pinvokeParams.Add("global::System.IntPtr self_");
+        if (!plan.IsStatic)
+            pinvokeParams.Add("global::System.IntPtr self_");
 
         PInvokeEmitHelper.EmitDeclaration(w, new PInvokeEmissionInfo
         {
@@ -643,14 +662,15 @@ internal static class GenericParentAsyncBridgeEmitter
         callArgs.Add(l.CancelKey);
         callArgs.AddRange(parameterNames);
         callArgs.AddRange(metadataArgs);
-        callArgs.Add(l.SelfPtr);
+        if (!plan.IsStatic)
+            callArgs.Add(l.SelfPtr);
         var returnFromTask = plan.Kind == ResultKind.Void ? $"{l.Completion}.Task" : $"{l.Completion}.Task";
         var canceled = plan.Kind == ResultKind.Void
             ? $"global::System.Threading.Tasks.Task.FromCanceled({ctName})"
             : $"global::System.Threading.Tasks.Task.FromCanceled<{resultType}>({ctName})";
 
         csWriter.WriteLines($$"""
-            public {{taskType}} {{memberName}}({{string.Join(", ", publicParams)}})
+            public {{(plan.IsStatic ? "static " : "")}}{{taskType}} {{memberName}}({{string.Join(", ", publicParams)}})
             {
             """);
         csWriter.Indent++;
@@ -659,6 +679,16 @@ internal static class GenericParentAsyncBridgeEmitter
             unsafe
             {
                 var {{l.Completion}} = new global::Swift.Runtime.SwiftAsyncSlotCompletion<{{resultType}}>({{reader}});
+            """);
+        csWriter.Indent++;
+        if (plan.IsStatic)
+        {
+            // A static member has no receiver to retain.
+            csWriter.WriteLine($"var {l.Holder} = new global::Swift.Runtime.SwiftAsyncCallHolder {{ Tcs = {l.Completion} }};");
+        }
+        else
+        {
+            csWriter.WriteLines($$"""
                 // The receiver is retained for the whole call; the holder releases it on completion.
                 bool {{l.SelfAdded}} = false;
                 _handle.DangerousAddRef(ref {{l.SelfAdded}});
@@ -666,6 +696,10 @@ internal static class GenericParentAsyncBridgeEmitter
                 global::Swift.Runtime.Arc.UnknownObjectRetain({{l.SelfPtr}});
                 _handle.DangerousRelease();
                 var {{l.Holder}} = new global::Swift.Runtime.SwiftAsyncCallHolder { Tcs = {{l.Completion}}, SelfRetain = new global::Swift.Runtime.RetainedSelfPtr({{l.SelfPtr}}), KeepAlives = { (object)this } };
+                """);
+        }
+        csWriter.Indent--;
+        csWriter.WriteLines($$"""
                 var {{l.Handle}} = global::System.Runtime.InteropServices.GCHandle.Alloc({{l.Holder}}, global::System.Runtime.InteropServices.GCHandleType.Normal);
                 if ({{ctName}}.IsCancellationRequested)
                 {
@@ -706,8 +740,8 @@ internal static class GenericParentAsyncBridgeEmitter
 }
 
 /// <summary>
-/// Bridge adapter for <see cref="GenericParentAsyncBridgeEmitter"/>: async instance members of a
-/// generic class, which no other bridge owns.
+/// Bridge adapter for <see cref="GenericParentAsyncBridgeEmitter"/>: async members of a generic
+/// class, which no other bridge owns.
 /// </summary>
 internal sealed class GenericParentAsyncBridgeAdapter : IMethodBridgeEmitter
 {

@@ -2776,6 +2776,42 @@ public sealed class ModuleEmissionContext
     /// <summary>The members marked by <see cref="MarkApiManifestEntryNotCallable"/>.</summary>
     public IReadOnlySet<string> NotCallableMembers => _notCallableMembers;
 
+    /// <summary>
+    /// The keys of every member recorded so far, in the API manifest or the Swift declaration record,
+    /// for a caller that re-homes the members a later emission records
+    /// (<see cref="RehomeMemberRecords"/>).
+    /// </summary>
+    public HashSet<string> SnapshotMemberRecordKeys()
+        => new(_apiManifest.Keys.Concat(_swiftMemberDeclarations.Keys), StringComparer.Ordinal);
+
+    /// <summary>
+    /// Moves the member records made since <paramref name="recordedBefore"/> under
+    /// <paramref name="parent"/>'s C# path to <paramref name="ownerPath"/>. A handler keys a member by
+    /// its Swift parent's C# type; a caller that declares the members it hands that handler in another
+    /// class (an enum projected as a C# enum declares its statics on its extensions class) moves the
+    /// keys to where a consumer finds the members.
+    /// </summary>
+    public void RehomeMemberRecords(IReadOnlySet<string> recordedBefore, BaseDecl parent, ITypeDatabase? typeDatabase,
+        string ownerPath)
+    {
+        var prefix = BuildParentPath(parent, typeDatabase) + ".";
+        string Rehomed(string key) => ownerPath + "." + key[prefix.Length..];
+        bool Moves(string key) => key.StartsWith(prefix, StringComparison.Ordinal) && !recordedBefore.Contains(key);
+
+        foreach (var key in _apiManifest.Keys.Where(Moves).ToList())
+        {
+            _apiManifest[Rehomed(key)] = _apiManifest[key];
+            _apiManifest.Remove(key);
+            if (_notCallableMembers.Remove(key))
+                _notCallableMembers.Add(Rehomed(key));
+        }
+        foreach (var key in _swiftMemberDeclarations.Keys.Where(Moves).ToList())
+        {
+            _swiftMemberDeclarations[Rehomed(key)] = _swiftMemberDeclarations[key];
+            _swiftMemberDeclarations.Remove(key);
+        }
+    }
+
     /// <summary>The recorded member C# signature → Swift declaration map (see <see cref="RecordApiManifestEntry"/>).</summary>
     public IReadOnlyDictionary<string, string> SwiftMemberDeclarations => _swiftMemberDeclarations;
 

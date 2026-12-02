@@ -1908,6 +1908,18 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
     /// <param name="propertyEnv">The property environment</param>
     /// <param name="propertyDecl">The property declaration</param>
     /// <summary>
+    /// The key a property claims among its type's properties, the first emitting claimant of a key
+    /// winning. A property with an async accessor binds as a <c>Get{Name}Async</c> method, not as a
+    /// C# property, so it claims that method rather than the property name: a static and an
+    /// instance namesake collide in C# only when both bind the same way. A stream property binds as
+    /// an <c>IAsyncEnumerable</c> property whatever its accessor, so it claims the property name.
+    /// </summary>
+    internal static string PropertyNameClaim(PropertyDecl propertyDecl, string csPropertyName)
+        => propertyDecl.Accessors.Any(a => a.Method.IsAsync) && !AsyncStreamHandler.IsStreamType(propertyDecl.SwiftTypeSpec)
+            ? $"Get{csPropertyName}Async()"
+            : csPropertyName;
+
+    /// <summary>
     /// Emits async property getters as Task-returning methods.
     /// C# properties cannot be async, so async property getters are emitted as methods
     /// like <c>public Task&lt;T&gt; GetPropertyName(CancellationToken cancellationToken = default)</c>.

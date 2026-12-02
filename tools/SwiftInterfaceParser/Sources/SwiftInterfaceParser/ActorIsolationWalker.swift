@@ -17,9 +17,21 @@ import SwiftParser
 /// EXTRACTION CONTRACT:
 ///
 /// 1. **Member key shape (`actorIsolatedMembers`, `mainActorIsolatedMembers`,
-///    `nonisolatedMembers`)**: full dot-joined nested type path + `.` + printedName.
+///    `nonisolatedMembers`)**: full dot-joined nested type path + `.` + printedName,
+///    prefixed `static ` for a `static`/`class` member (never for an initializer).
 ///    For free functions: bare `printedName` only (no type prefix). Extension
 ///    declarations push the FIRST-DOT-STRIPPED qualified type path.
+///
+///    Isolation is a fact about one declaration, and overloads share a printedName. Every
+///    declaration (annotated or not) is staged under its key with its normalized parameter
+///    signature (`AvailabilityWalker.buildParamSignature`, the one the throws and signature
+///    facts use; empty for a property), and each fact set is written per family:
+///      - every declaration has the fact → the bare key;
+///      - none has it → nothing;
+///      - they disagree → the family marker `key|*`, then `key|<sig>` for a signature whose
+///        declarations all have the fact and `key|!<sig>` for one whose declarations all lack
+///        it. A signature whose declarations disagree gets neither; the reader falls back to
+///        the set's conservative default.
 ///
 /// 2. **Custom-actor short-name set**: built from `customActorTypes` qualified paths
 ///    by taking each path's last `.`-separated component. Used for:
@@ -72,6 +84,16 @@ final class ActorIsolationWalker: SyntaxVisitor {
     private var actorIsolatedMembers: Set<String> = []
     private var mainActorIsolatedMembers: Set<String> = []
     private var nonisolatedMembers: Set<String> = []
+
+    /// One declaration's isolation, staged under its member key until the walk ends, when each
+    /// family is written out (`writeFamilies`).
+    private struct StagedIsolation {
+        let signature: String
+        let isActorIsolated: Bool
+        let isMainActorIsolated: Bool
+        let isNonisolated: Bool
+    }
+    private var stagedMembers: [String: [StagedIsolation]] = [:]
     private(set) var customActorTypes: [String] = []
     private(set) var customActorIsolatorMap: [String: String] = [:]
 
@@ -130,6 +152,7 @@ final class ActorIsolationWalker: SyntaxVisitor {
         // Pass 2: full extraction with the short-name set in hand.
         let pass2 = ActorIsolationWalker(filePath: filePath, source: source, customActorShortNames: shortNames)
         pass2.walk(tree)
+        pass2.writeFamilies()
 
         return ActorIsolationResult(
             actorIsolatedMembers: Array(pass2.actorIsolatedMembers).sorted(),
@@ -233,7 +256,8 @@ final class ActorIsolationWalker: SyntaxVisitor {
 
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
         if collectCustomActorTypesOnly { return .skipChildren }
-        let kind = MemberKind.function(name: node.name.text)
+        // A keyword-named member keys by its unescaped name, as the ABI prints it.
+        let kind = MemberKind.function(name: DeclAccess.unescape(node.name.text))
         emitMember(kind: kind, attributes: node.attributes, modifiers: node.modifiers, params: node.signature.parameterClause)
         return .skipChildren
     }
@@ -253,7 +277,7 @@ final class ActorIsolationWalker: SyntaxVisitor {
               let identifier = firstBinding.pattern.as(IdentifierPatternSyntax.self) else {
             return .skipChildren
         }
-        let kind = MemberKind.property(name: identifier.identifier.text)
+        let kind = MemberKind.property(name: DeclAccess.unescape(identifier.identifier.text))
         emitMember(kind: kind, attributes: node.attributes, modifiers: node.modifiers, params: nil)
         return .skipChildren
     }
@@ -354,58 +378,87 @@ final class ActorIsolationWalker: SyntaxVisitor {
         let isAnyActor = isMainActor || isCustomActor || hasIsolatedParam
         let isNonisolated = hasNonisolatedModifier(modifiers)
 
-        if !isAnyActor && !isNonisolated {
-            return
-        }
-
         // Build the printedName according to the decl kind. For func/init, we mirror
         // ExtractPrintedName output: `name(label1:label2:)` or `name()` for zero
         // params (also the no-label / wildcard case).
-        let printedName: String?
+        let printedName: String
+        let isStatic: Bool
         switch kind {
         case .function(let name):
             printedName = buildPrintedName(funcName: name, params: params)
+            isStatic = hasStaticModifier(modifiers)
         case .initializer:
             printedName = buildPrintedName(funcName: "init", params: params)
+            isStatic = false
         case .property(let name):
             printedName = name
+            isStatic = hasStaticModifier(modifiers)
         }
-        guard let pname = printedName else { return }
-
-        let qualifiedType = scopeStack.map { $0.name }.joined(separator: ".")
+        let signature = params.map { AvailabilityWalker.buildParamSignature(params: $0) } ?? ""
 
         // Free function path: only `public`/`open` `func` qualifies (the `PublicFuncRegex`
         // shape) — no init/var/subscript at module scope, no bare/protocol-style
-        // unmodified funcs at top level.
+        // unmodified funcs at top level. `nonisolated` means nothing at module scope, so a
+        // free function never enters `nonisolatedMembers`.
         if scopeStack.isEmpty {
             guard case .function = kind,
                   let access = firstAccessModifier(modifiers),
                   access == "public" || access == "open"
             else { return }
-            if isAnyActor {
-                actorIsolatedMembers.insert(pname)
-                if isMainActor && !hasIsolatedParam {
-                    mainActorIsolatedMembers.insert(pname)
-                }
-            }
-            // NOTE: nonisolated free functions are NOT tracked — `nonisolatedMembers`
-            // requires a non-empty scope stack (at least one enclosing type). Drop
-            // nonisolated at module scope.
+            stage(key: printedName, StagedIsolation(
+                signature: signature,
+                isActorIsolated: isAnyActor,
+                isMainActorIsolated: isMainActor && !hasIsolatedParam,
+                isNonisolated: false))
             return
         }
 
-        let key = "\(qualifiedType).\(pname)"
+        let qualifiedType = scopeStack.map { $0.name }.joined(separator: ".")
+        stage(key: "\(isStatic ? "static " : "")\(qualifiedType).\(printedName)", StagedIsolation(
+            signature: signature,
+            isActorIsolated: isAnyActor,
+            isMainActorIsolated: isMainActor && !hasIsolatedParam,
+            isNonisolated: isNonisolated))
+    }
 
-        if isAnyActor {
-            actorIsolatedMembers.insert(key)
-            if isMainActor && !hasIsolatedParam {
-                mainActorIsolatedMembers.insert(key)
+    private func stage(key: String, _ isolation: StagedIsolation) {
+        stagedMembers[key, default: []].append(isolation)
+    }
+
+    /// Writes each staged family into the three fact sets (contract item 1).
+    private func writeFamilies() {
+        for (key, members) in stagedMembers {
+            writeFamily(key: key, members: members, fact: \.isActorIsolated, into: &actorIsolatedMembers)
+            writeFamily(key: key, members: members, fact: \.isMainActorIsolated, into: &mainActorIsolatedMembers)
+            writeFamily(key: key, members: members, fact: \.isNonisolated, into: &nonisolatedMembers)
+        }
+    }
+
+    private func writeFamily(key: String, members: [StagedIsolation],
+                             fact: KeyPath<StagedIsolation, Bool>, into set: inout Set<String>) {
+        let holding = members.filter { $0[keyPath: fact] }.count
+        if holding == 0 { return }
+        if holding == members.count {
+            set.insert(key)
+            return
+        }
+        set.insert("\(key)|\(ActorIsolationWalker.familyMarker)")
+        for (signature, siblings) in Dictionary(grouping: members, by: \.signature) {
+            if siblings.allSatisfy({ $0[keyPath: fact] }) {
+                set.insert("\(key)|\(signature)")
+            } else if !siblings.contains(where: { $0[keyPath: fact] }) {
+                set.insert("\(key)|!\(signature)")
             }
         }
+    }
 
-        if isNonisolated {
-            nonisolatedMembers.insert(key)
-        }
+    /// Marks a family whose declarations disagree on a fact; the reader then looks the member up
+    /// by its signature. Matches `SignatureFactsWalker`'s ambiguous-family marker.
+    static let familyMarker = "*"
+
+    /// `static` or `class`: the member belongs to the type, not to an instance.
+    private func hasStaticModifier(_ modifiers: DeclModifierListSyntax) -> Bool {
+        modifiers.contains { $0.name.text == "static" || $0.name.text == "class" }
     }
 
     /// True when any parameter carries the `isolated` specifier. The specifier sits inside the
@@ -509,17 +562,10 @@ final class ActorIsolationWalker: SyntaxVisitor {
     private func hasNonisolatedModifier(_ modifiers: DeclModifierListSyntax) -> Bool {
         for modifier in modifiers {
             // `nonisolated` plain or `nonisolated(unsafe)` — both have name == "nonisolated".
-            // SEMANTIC CLIFF: the `NonisolatedRegex` shape
-            // (`nonisolated\s+(?:public|open|final|var|let|func|static|class)`) misses
-            // `nonisolated(unsafe)` because the `(` after `nonisolated` breaks the
-            // `\s+keyword` requirement. SwiftSyntax sees both forms as the same modifier
-            // and would correctly emit them. We intentionally DROP `nonisolated(unsafe)`
-            // matches to preserve the established emission shape — this is a known
-            // semantic cliff that can be revisited when the downstream consumer is ready.
+            // `nonisolated(unsafe)` opts a stored variable out of its type's isolation exactly as
+            // `nonisolated` does (Swift only stops checking its accesses), so a caller on any
+            // thread reads and writes it synchronously, and it is recorded as nonisolated too.
             if modifier.name.text == "nonisolated" {
-                if let detail = modifier.detail, detail.detail.text == "unsafe" {
-                    continue
-                }
                 return true
             }
         }

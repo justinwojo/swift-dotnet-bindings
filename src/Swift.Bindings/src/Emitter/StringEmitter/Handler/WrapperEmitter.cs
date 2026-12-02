@@ -455,23 +455,24 @@ namespace BindingsGeneration
 
         /// <summary>
         /// True when this member maps to a Swift <c>@MainActor</c>-isolated declaration — either by
-        /// its own isolation or inherited from a <c>@MainActor</c> parent type — and is a block-bodied
-        /// member (method or constructor) the guard/attribute can be attached to. Property/subscript
-        /// accessor backing methods are excluded here: the consumer-facing attribute and remarks are
-        /// surfaced on the public property by <c>PropertyHandler</c>, and the accessor's own Debug guard
-        /// is intentionally not emitted — gating it correctly would require the property's per-member
-        /// isolation (including <c>nonisolated</c>, which the parser records only on the property, not on
-        /// its accessor methods) to be propagated onto the accessor method, and that same bit also drives
-        /// the Swift <c>@_cdecl</c> wrapper's <c>@MainActor</c> annotation, so it is out of scope for this
-        /// C#-only surfacing. A @MainActor type still carries the signal via its type-level
-        /// <c>[SwiftMainActor]</c> attribute.
+        /// its own isolation or inherited from a <c>@MainActor</c> parent type, less a
+        /// <c>nonisolated</c> opt-out. A property accessor's backing method reads the isolation the
+        /// parser applies to it from its property's facts, the same bits that make its Swift
+        /// <c>@_cdecl</c> wrapper <c>@MainActor</c>.
         /// </summary>
-        private bool NeedsMainActorSurfacing
-            => !_env.MethodDecl.IsAccessor
-               && WrapperValidation.NeedsMainActorAnnotation(
+        private bool IsMainActorMember
+            => WrapperValidation.NeedsMainActorAnnotation(
                    _env.ParentDecl,
                    _env.MethodDecl.IsMainActorIsolated,
                    _env.MethodDecl.IsNonisolated);
+
+        /// <summary>
+        /// <see cref="IsMainActorMember"/> for the consumer-facing attribute and remarks. An accessor's
+        /// backing method is private and carries neither: <c>PropertyHandler</c> writes them on the
+        /// public property.
+        /// </summary>
+        private bool NeedsMainActorSurfacing
+            => !_env.MethodDecl.IsAccessor && IsMainActorMember;
 
         /// <summary>
         /// Writes the member's doc lines: its symbol-graph doc comment and, for a
@@ -509,13 +510,15 @@ namespace BindingsGeneration
 
         /// <summary>
         /// Emits the Debug-only main-thread guard as the first statement of a <c>@MainActor</c>-isolated
-        /// member's body. Compiled out in Release (<c>[Conditional("DEBUG")]</c>), so it is purely a
-        /// development-time check and changes no release output. Must run immediately after the opening
-        /// brace.
+        /// member's body, a property accessor's backing method included: the public property calls it
+        /// on every read and write. A subscript accessor has none, since the parser records no
+        /// isolation of a subscript's own and so cannot tell a <c>nonisolated</c> one apart. Compiled
+        /// out in Release (<c>[Conditional("DEBUG")]</c>), so it is purely a development-time check
+        /// and changes no release output. Must run immediately after the opening brace.
         /// </summary>
         private void EmitMainActorGuard(CSharpWriter csWriter)
         {
-            if (!NeedsMainActorSurfacing)
+            if (!IsMainActorMember || _env.MethodDecl.BacksSubscript)
                 return;
             csWriter.WriteLine("global::Swift.Runtime.MainActorGuard.AssertMainThread();");
         }

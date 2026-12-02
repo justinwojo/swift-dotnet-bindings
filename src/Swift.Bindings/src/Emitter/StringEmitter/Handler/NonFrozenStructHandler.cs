@@ -224,7 +224,8 @@ namespace BindingsGeneration
                     // Use post-rename name for consistency with the propertyNames collision set below.
                     var csPropertyName = NameProvider.GetFinalMemberName(
                         NameProvider.GetPropertyName(propertyDecl, structDecl), propertyRenames);
-                    if (!seenPropertyNames.Add(csPropertyName))
+                    var propertyNameClaim = PropertyHandler.PropertyNameClaim(propertyDecl, csPropertyName);
+                    if (!seenPropertyNames.Add(propertyNameClaim))
                     {
                         _logger.LogInformation($"Skipping duplicate property '{structDecl.Name}.{csPropertyName}'.");
                         ReportCollector.RecordMemberSkipped(propertyDecl, SkipReason.DuplicateSignature, $"Property '{csPropertyName}' already emitted.");
@@ -259,7 +260,7 @@ namespace BindingsGeneration
                     if (propertyDecl.WasEmitted)
                         actuallyEmittedPropertyNames.Add(csPropertyName);
                     else
-                        seenPropertyNames.Remove(csPropertyName);
+                        seenPropertyNames.Remove(propertyNameClaim);
                 }
 
                 var availabilityCondition = AvailabilityAttributeEmitter.BuildIsAvailableCondition(

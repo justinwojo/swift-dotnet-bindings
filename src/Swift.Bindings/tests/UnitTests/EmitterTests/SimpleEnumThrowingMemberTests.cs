@@ -157,13 +157,13 @@ public class SimpleEnumThrowingMemberTests
         Assert.DoesNotContain("SBW_GetErrorDescription", cs);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void AsyncMethod_IsReported_NotEmittedAsAWrapperThatCannotCompile(bool isStatic)
+    // An async instance member's receiver is the enum's value, which the async bridge does not carry.
+    // An async static has no receiver and binds through that bridge (SimpleEnumAsyncStaticTests).
+    [Fact]
+    public void AsyncMethod_IsReported_NotEmittedAsAWrapperThatCannotCompile()
     {
         var (enumDecl, module) = CreateLevel();
-        var method = CreateMethod(isStatic ? Shape.StaticReturningEnum : Shape.InstanceReturningScalar, "load", enumDecl, module, throws: false);
+        var method = CreateMethod(Shape.InstanceReturningScalar, "load", enumDecl, module, throws: false);
         method.IsAsync = true;
         enumDecl.Methods.Add(method);
 
@@ -176,13 +176,11 @@ public class SimpleEnumThrowingMemberTests
         Assert.Contains("async", row.Details);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void AsyncGetter_IsReported_NotEmittedAsAWrapperThatCannotCompile(bool isStatic)
+    [Fact]
+    public void AsyncGetter_IsReported_NotEmittedAsAWrapperThatCannotCompile()
     {
         var (enumDecl, module) = CreateLevel();
-        var property = CreateGetter("rank", "Swift.Int", enumDecl, module, isStatic, throws: false);
+        var property = CreateGetter("rank", "Swift.Int", enumDecl, module, isStatic: false, throws: false);
         property.Accessors.OfType<GetAccessorDecl>().Single().Method.IsAsync = true;
         enumDecl.Properties.Add(property);
 

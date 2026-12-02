@@ -125,3 +125,178 @@ public final class MainActorAttributedStatics {
         return mainTally
     }
 }
+
+// MARK: - Isolation of a member told apart from its namesakes
+//
+// Whether a member is isolated is a fact about one declaration. A static and an instance member may
+// share a name, and overloads share a name and their labels; only the member's static-ness and its
+// parameter types tell their declarations apart, so the isolation of one must not reach the other.
+
+/// An isolated instance property beside a plain static one of the same name, and an isolated static
+/// method beside a plain instance method of the same name. Only the isolated one of each pair awaits.
+public final class GlobalActorStaticNamesakes {
+    @BindingsTestGlobalActor public var level: Int32 = 3
+    public static var level: Int32 = 9
+
+    public init() {}
+
+    @BindingsTestGlobalActor public static func origin() -> Bool {
+        Thread.isMainThread
+    }
+
+    public func origin() -> String {
+        "instance"
+    }
+}
+
+/// Overloads that share their labels and differ in their isolation: the class's actor isolates the
+/// `Bool` overload, and the `Int32` one opts out of it.
+@BindingsTestGlobalActor
+public final class GlobalActorOverloadIsolation {
+    public static func probe(_ marker: Bool) -> Bool {
+        Thread.isMainThread == marker
+    }
+
+    nonisolated public static func probe(_ value: Int32) -> Int32 {
+        value * 3
+    }
+}
+
+/// Instance overloads on a type with no isolation of its own: only the attributed one is isolated.
+public final class GlobalActorInstanceOverloads {
+    public init() {}
+
+    @BindingsTestGlobalActor public func probe(_ marker: Bool) -> Bool {
+        Thread.isMainThread == marker
+    }
+
+    public func probe(_ value: Int32) -> Int32 {
+        value * 3
+    }
+}
+
+// MARK: - Isolated statics of a generic class
+//
+// A generic class's static member takes the class's generic metadata in Swift's implicit registers,
+// which the generic-parent async bridge passes as ordinary arguments. Its statics are bound through
+// that bridge like its instance members: an isolated static awaits the actor, and a declared-async
+// static of a generic class with no isolation binds the same way.
+
+@BindingsTestGlobalActor
+public final class GlobalActorGenericBox<Value> {
+    public let value: Value
+
+    nonisolated public init(_ value: Value) {
+        self.value = value
+    }
+
+    /// A computed static property: a generic type has no stored statics.
+    public static var capacity: Int32 {
+        Thread.isMainThread ? 4 : -1
+    }
+
+    public static func runsOnActorExecutor() -> Bool {
+        Thread.isMainThread
+    }
+
+    public static func doubled(_ value: Int32) -> Int32 {
+        value * 2
+    }
+
+    /// Reads the instantiation's own generic metadata.
+    public static func valueTypeName() -> String {
+        String(describing: Value.self)
+    }
+
+    public static func validated(_ value: Int32) throws -> Int32 {
+        if value < 0 { throw AsyncGenericSourceError.requested }
+        return value
+    }
+}
+
+/// A generic class with no isolation whose statics are declared `async`.
+public final class GenericAsyncStatics<Element> {
+    public static func echo(_ value: Int32) async -> Int32 {
+        await Task.yield()
+        return value
+    }
+
+    public static func elementTypeName() async -> String {
+        await Task.yield()
+        return String(describing: Element.self)
+    }
+}
+
+// MARK: - Module-level functions isolated to a global actor
+//
+// A free function isolated to a global actor takes an `await` from another module like an isolated
+// member does, so it binds as an async function that runs on the actor; an overload Swift does not
+// isolate stays synchronous.
+
+@BindingsTestGlobalActor public func globalActorFreeRunsOnExecutor() -> Bool {
+    Thread.isMainThread
+}
+
+@BindingsTestGlobalActor public func globalActorFreeProbe(_ marker: Bool) -> Bool {
+    Thread.isMainThread == marker
+}
+
+public func globalActorFreeProbe(_ value: Int32) -> Int32 {
+    value * 3
+}
+
+// MARK: - Isolated statics of an enum with cases
+//
+// An enum with cases binds as a C# enum, whose statics live on its extensions class. An isolated
+// static there awaits the actor as it does on any other type; a `nonisolated` one stays synchronous.
+
+@BindingsTestGlobalActor
+public enum GlobalActorCasedEnum: Int32 {
+    case first = 1
+    case second = 2
+
+    /// A computed static property, read on the actor.
+    public static var preferred: GlobalActorCasedEnum {
+        Thread.isMainThread ? .second : .first
+    }
+
+    public static var callCount: Int32 = 0
+
+    public static func runsOnActorExecutor() -> Bool {
+        callCount += 1
+        return Thread.isMainThread
+    }
+
+    public static func pick(_ raw: Int32) -> GlobalActorCasedEnum {
+        raw == 2 ? .second : .first
+    }
+
+    nonisolated public static func tripled(_ value: Int32) -> Int32 {
+        value * 3
+    }
+}
+
+// MARK: - `nonisolated(unsafe)` variables of isolated types
+//
+// `nonisolated(unsafe)` opts a stored variable out of its type's isolation: Swift lets any caller read
+// and write it synchronously. It binds as a synchronous property on a global actor's type and on an
+// actor, and carries no main-thread guard on a `@MainActor` type.
+
+@MainActor
+public final class MainActorUnsafeCounter {
+    nonisolated(unsafe) public static var hits: Int32 = 0
+}
+
+@BindingsTestGlobalActor
+public final class GlobalActorUnsafeCounter {
+    nonisolated(unsafe) public static var hits: Int32 = 0
+    nonisolated(unsafe) public var count: Int32 = 0
+
+    nonisolated public init() {}
+}
+
+public actor UnsafeTallyActor {
+    nonisolated(unsafe) public var tally: Int32 = 0
+
+    public init() {}
+}

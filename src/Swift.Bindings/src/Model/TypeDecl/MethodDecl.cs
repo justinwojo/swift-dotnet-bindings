@@ -107,6 +107,13 @@ namespace BindingsGeneration
         public bool IsSubscriptAccessor { get; set; } = false;
 
         /// <summary>
+        /// True for the getter or setter method the parser builds for a subscript, whatever name the
+        /// emitter later gives it. Unlike <see cref="IsSubscriptAccessor"/>, which only the subscript
+        /// wrapper paths set, it holds on every emission path.
+        /// </summary>
+        public bool BacksSubscript { get; init; } = false;
+
+        /// <summary>
         /// True when the library ships this member, or the property or subscript this accessor
         /// belongs to, only in its simulator slice (<c>#if targetEnvironment(simulator)</c>). One
         /// managed assembly serves both slices and the device wrapper has no symbol for it, so the C#

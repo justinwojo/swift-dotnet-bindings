@@ -76,7 +76,11 @@ namespace BindingsGeneration
         public required Dictionary<string, string> CustomActorIsolatorMap { get; init; }
 
         /// <summary>"TypeName.memberName" keys for actor-isolated members (both
-        /// <c>@MainActor</c> and custom actors).</summary>
+        /// <c>@MainActor</c> and custom actors). The three isolation sets share one key shape: a
+        /// type's own member is prefixed <c>static </c>, a free function is its bare printedName, and
+        /// an overload family whose declarations disagree is refined by parameter signature
+        /// (<c>key|*</c>, <c>key|&lt;sig&gt;</c>, <c>key|!&lt;sig&gt;</c>), read through
+        /// <c>SwiftABIParser.HasIsolationFact</c>.</summary>
         public required HashSet<string> ActorIsolatedMembers { get; init; }
 
         /// <summary>"TypeName.memberName" keys for <c>@MainActor</c>-isolated members only

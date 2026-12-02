@@ -418,52 +418,89 @@ namespace BindingsGeneration
         }
 
         /// <summary>
-        /// Sets actor isolation flags on a method declaration based on swiftinterface data.
-        /// Uses qualified type path + PrintedName (e.g., "Outer.Inner.foo(_:bar:)")
-        /// to distinguish overloads and avoid nested-type name collisions.
+        /// Sets actor isolation flags on a method declaration (an accessor included) from the
+        /// swiftinterface facts. The key is the qualified type path + printedName (e.g.
+        /// <c>"Outer.Inner.foo(_:bar:)"</c>), prefixed <c>static </c> for a type's own member, and an
+        /// overload family whose declarations disagree is told apart by <paramref name="signature"/>
+        /// (null for an accessor, whose property has no overloads). See
+        /// <see cref="HasIsolationFact"/>.
         /// </summary>
-        private void ApplyMemberActorIsolation(MethodDecl methodDecl, TypeDecl parentTypeDecl, string printedName)
+        private void ApplyMemberActorIsolation(MethodDecl methodDecl, TypeDecl parentTypeDecl, string printedName, string? signature)
         {
-            var qualifiedPath = BuildTypeQualifiedPath(parentTypeDecl);
-            var key = $"{qualifiedPath}.{printedName}";
-            var shortKey = $"{SwiftSpelledName(parentTypeDecl)}.{printedName}";
+            var isStatic = methodDecl.MethodType == MethodType.Static && !methodDecl.IsConstructor;
+            var (key, shortKey) = IsolationKeys(parentTypeDecl, printedName, isStatic);
 
-            if (_facts.ActorIsolatedMembers.Contains(key))
-                methodDecl.IsActorIsolated = true;
-            else if (shortKey != key && _facts.ActorIsolatedMembers.Contains(shortKey))
+            if (HasIsolationFact(_facts.ActorIsolatedMembers, key, shortKey, signature, whenUnplaced: true))
                 methodDecl.IsActorIsolated = true;
 
             // Set @MainActor-specific flag (subset of IsActorIsolated)
-            if (_facts.MainActorIsolatedMembers.Contains(key) ||
-                (shortKey != key && _facts.MainActorIsolatedMembers.Contains(shortKey)))
+            if (HasIsolationFact(_facts.MainActorIsolatedMembers, key, shortKey, signature, whenUnplaced: false))
                 methodDecl.IsMainActorIsolated = true;
 
-            if (_facts.NonisolatedMembers.Contains(key))
+            if (HasIsolationFact(_facts.NonisolatedMembers, key, shortKey: null, signature, whenUnplaced: false))
                 methodDecl.IsNonisolated = true;
         }
 
         /// <summary>
         /// Sets actor isolation flags on a property declaration based on swiftinterface data.
-        /// Uses qualified type path to avoid nested-type name collisions.
+        /// Uses qualified type path to avoid nested-type name collisions, and the <c>static </c>
+        /// prefix to keep a static property apart from an instance namesake.
         /// </summary>
         private void ApplyPropertyActorIsolation(PropertyDecl propertyDecl, TypeDecl parentTypeDecl)
         {
-            var qualifiedPath = BuildTypeQualifiedPath(parentTypeDecl);
-            var key = $"{qualifiedPath}.{propertyDecl.Name}";
-            var shortKey = $"{SwiftSpelledName(parentTypeDecl)}.{propertyDecl.Name}";
+            var (key, shortKey) = IsolationKeys(parentTypeDecl, propertyDecl.Name, propertyDecl.IsStatic);
 
-            if (_facts.ActorIsolatedMembers.Contains(key))
-                propertyDecl.IsActorIsolated = true;
-            else if (shortKey != key && _facts.ActorIsolatedMembers.Contains(shortKey))
+            if (HasIsolationFact(_facts.ActorIsolatedMembers, key, shortKey, signature: null, whenUnplaced: true))
                 propertyDecl.IsActorIsolated = true;
 
             // Set @MainActor-specific flag (subset of IsActorIsolated)
-            if (_facts.MainActorIsolatedMembers.Contains(key) ||
-                (shortKey != key && _facts.MainActorIsolatedMembers.Contains(shortKey)))
+            if (HasIsolationFact(_facts.MainActorIsolatedMembers, key, shortKey, signature: null, whenUnplaced: false))
                 propertyDecl.IsMainActorIsolated = true;
 
-            if (_facts.NonisolatedMembers.Contains(key))
+            if (HasIsolationFact(_facts.NonisolatedMembers, key, shortKey: null, signature: null, whenUnplaced: false))
                 propertyDecl.IsNonisolated = true;
+        }
+
+        private (string Key, string ShortKey) IsolationKeys(TypeDecl parentTypeDecl, string memberName, bool isStatic)
+        {
+            var prefix = isStatic ? "static " : "";
+            return ($"{prefix}{BuildTypeQualifiedPath(parentTypeDecl)}.{memberName}",
+                $"{prefix}{SwiftSpelledName(parentTypeDecl)}.{memberName}");
+        }
+
+        /// <summary>
+        /// Reads one actor-isolation fact for one declaration. The interface producer writes a
+        /// family's bare key when all its declarations have the fact; when they disagree it writes
+        /// the family marker <c>key|*</c>, then <c>key|&lt;sig&gt;</c> for a parameter signature whose
+        /// declarations all have it and <c>key|!&lt;sig&gt;</c> for one whose declarations all lack it.
+        /// A declaration of a disagreeing family that its signature cannot place (two of the family's
+        /// declarations share it, or the ABI's spelling normalizes to none the interface wrote) takes
+        /// <paramref name="whenUnplaced"/>: actor isolation is assumed, since an isolated member bound
+        /// synchronously races its actor while a plain one bound async costs an <c>await</c>; the
+        /// main-actor and nonisolated facts, which keep a member synchronous, are not.
+        /// </summary>
+        internal static bool HasIsolationFact(HashSet<string> facts, string key, string? shortKey, string? signature, bool whenUnplaced)
+        {
+            var verdict = ReadIsolationFact(facts, key, signature, whenUnplaced);
+            if (verdict is null && shortKey is not null && shortKey != key)
+                verdict = ReadIsolationFact(facts, shortKey, signature, whenUnplaced);
+            return verdict ?? false;
+        }
+
+        private static bool? ReadIsolationFact(HashSet<string> facts, string key, string? signature, bool whenUnplaced)
+        {
+            if (facts.Contains(key))
+                return true;
+            if (!facts.Contains($"{key}|{MemberSignatureNormalizer.AmbiguousFamilySignature}"))
+                return null;
+            if (signature is not null)
+            {
+                if (facts.Contains($"{key}|{signature}"))
+                    return true;
+                if (facts.Contains($"{key}|!{signature}"))
+                    return false;
+            }
+            return whenUnplaced;
         }
 
         /// <summary>
@@ -3709,61 +3746,16 @@ namespace BindingsGeneration
                 methodDecl.IsModuleInternal = true;
             }
 
-            // Apply member-level actor isolation from swiftinterface data
             if (parentDecl is TypeDecl parentType)
             {
-                ApplyMemberActorIsolation(methodDecl, parentType, node.PrintedName);
                 ApplyMemberPosition(methodDecl, parentType, node.PrintedName);
             }
             else if (parentDecl is ModuleDecl)
             {
-                // Free functions: check if the function itself is actor-isolated.
-                // The actorIsolatedMembers set uses bare printedName for free functions.
-                if (_facts.ActorIsolatedMembers.Contains(node.PrintedName))
-                    methodDecl.IsActorIsolated = true;
-                if (_facts.MainActorIsolatedMembers.Contains(node.PrintedName))
-                    methodDecl.IsMainActorIsolated = true;
                 // Free function position uses the same bare-printedName key the parser
                 // emitted under FreeFunctionLine.
                 if (_facts.AvailabilityAnnotationPositions.TryGetValue(node.PrintedName, out var freeFuncPos))
                     methodDecl.Position = freeFuncPos;
-            }
-
-            // Actor-isolated instance methods are effectively async from outside the actor —
-            // Swift requires `await` at the call site even for sync declarations. Route them
-            // through the async @_cdecl wrapper pipeline so the Swift wrapper emits
-            // `Task { await self.method() }` and the C# side surfaces a Task<T>-returning API.
-            // Scope: instance methods (not @MainActor — exposed as sync per Xamarin.iOS precedent;
-            // not nonisolated — opts out of isolation), and static methods isolated to a global
-            // actor, whose callers in another module `await` them just the same. An actor isolates
-            // its instances, not its type, so an actor's static method is isolated only by an
-            // attribute (or an `isolated` parameter) of its own.
-            //
-            // Constructors on @<CustomActor>-isolated types follow the same pattern: Swift 6 has
-            // no synchronous entry into a custom global actor's isolation domain, so the binding
-            // surfaces them as `static Task<T> CreateAsync(...)` factories. The Swift wrapper
-            // becomes `Task { let result = try await Type.init(...) }` — Swift inserts the actor
-            // hop implicitly at the await. Constructors on Swift `actor` types stay sync because
-            // their default inits are nonisolated from outside.
-            if (!methodDecl.IsAsync &&
-                !methodDecl.IsNonisolated &&
-                !methodDecl.IsMainActorIsolated)
-            {
-                bool parentIsActor = parentDecl is ClassDecl { IsActor: true };
-                bool parentIsCustomActorIsolated = parentDecl is TypeDecl { IsCustomActorIsolated: true };
-
-                if (!methodDecl.IsConstructor &&
-                    (methodDecl.IsActorIsolated ||
-                     (parentIsActor && methodDecl.MethodType == MethodType.Instance)))
-                {
-                    methodDecl.IsAsync = true;
-                    methodDecl.IsAsyncByIsolation = true;
-                }
-                else if (methodDecl.IsConstructor && parentIsCustomActorIsolated)
-                {
-                    methodDecl.IsAsync = true;
-                    methodDecl.IsAsyncByIsolation = true;
-                }
             }
 
             PopulateDocumentation(methodDecl, node);
@@ -3900,6 +3892,61 @@ namespace BindingsGeneration
             // parameter and an array-typed sibling print identically in the ABI descriptor, and only
             // the per-parameter variadic flag tells the two overloads' keys apart.
             var parameterSignature = ApplySignatureKeyedFacts(methodDecl, parentDecl, node);
+            // Member-level actor isolation from the swiftinterface. It waits for the parameter
+            // signature because overloads that share their labels can differ in isolation (one
+            // `nonisolated`, or one attributed to a global actor), and only the signature tells the
+            // declarations apart. ApplySignatureKeyedFacts reads only declared async, never the lift
+            // below, so running it first changes nothing it keys.
+            if (parentDecl is TypeDecl isolationParent)
+            {
+                ApplyMemberActorIsolation(methodDecl, isolationParent, node.PrintedName, parameterSignature);
+            }
+            else if (parentDecl is ModuleDecl)
+            {
+                // Free functions are keyed by their bare printedName, refined by signature like a member.
+                if (HasIsolationFact(_facts.ActorIsolatedMembers, node.PrintedName, shortKey: null, parameterSignature, whenUnplaced: true))
+                    methodDecl.IsActorIsolated = true;
+                if (HasIsolationFact(_facts.MainActorIsolatedMembers, node.PrintedName, shortKey: null, parameterSignature, whenUnplaced: false))
+                    methodDecl.IsMainActorIsolated = true;
+            }
+
+            // Actor-isolated instance methods are effectively async from outside the actor —
+            // Swift requires `await` at the call site even for sync declarations. Route them
+            // through the async @_cdecl wrapper pipeline so the Swift wrapper emits
+            // `Task { await self.method() }` and the C# side surfaces a Task<T>-returning API.
+            // Scope: instance methods (not @MainActor — exposed as sync per Xamarin.iOS precedent;
+            // not nonisolated — opts out of isolation), and static methods isolated to a global
+            // actor, whose callers in another module `await` them just the same. An actor isolates
+            // its instances, not its type, so an actor's static method is isolated only by an
+            // attribute (or an `isolated` parameter) of its own.
+            //
+            // Constructors on @<CustomActor>-isolated types follow the same pattern: Swift 6 has
+            // no synchronous entry into a custom global actor's isolation domain, so the binding
+            // surfaces them as `static Task<T> CreateAsync(...)` factories. The Swift wrapper
+            // becomes `Task { let result = try await Type.init(...) }` — Swift inserts the actor
+            // hop implicitly at the await. Constructors on Swift `actor` types stay sync because
+            // their default inits are nonisolated from outside.
+            if (!methodDecl.IsAsync &&
+                !methodDecl.IsNonisolated &&
+                !methodDecl.IsMainActorIsolated)
+            {
+                bool parentIsActor = parentDecl is ClassDecl { IsActor: true };
+                bool parentIsCustomActorIsolated = parentDecl is TypeDecl { IsCustomActorIsolated: true };
+
+                if (!methodDecl.IsConstructor &&
+                    (methodDecl.IsActorIsolated ||
+                     (parentIsActor && methodDecl.MethodType == MethodType.Instance)))
+                {
+                    methodDecl.IsAsync = true;
+                    methodDecl.IsAsyncByIsolation = true;
+                }
+                else if (methodDecl.IsConstructor && parentIsCustomActorIsolated)
+                {
+                    methodDecl.IsAsync = true;
+                    methodDecl.IsAsyncByIsolation = true;
+                }
+            }
+
             var constrainedSignature = ComputeConstrainedParamSignature(node, parentDecl, parameterSignature);
             ApplyOverloadParameterNames(methodDecl, paramScopedKey, node.PrintedName, parameterSignature, constrainedSignature);
 
@@ -4288,7 +4335,7 @@ namespace BindingsGeneration
 
             // Apply member-level actor isolation to accessor methods
             if (parentDecl is TypeDecl getParentType)
-                ApplyMemberActorIsolation(methodDecl, getParentType, fieldName);
+                ApplyMemberActorIsolation(methodDecl, getParentType, fieldName, signature: null);
 
             return new GetAccessorDecl { Method = methodDecl };
         }
@@ -4360,7 +4407,7 @@ namespace BindingsGeneration
 
             // Apply member-level actor isolation to accessor methods
             if (parentDecl is TypeDecl setParentType)
-                ApplyMemberActorIsolation(methodDecl, setParentType, fieldName);
+                ApplyMemberActorIsolation(methodDecl, setParentType, fieldName, signature: null);
 
             return new SetAccessorDecl { Method = methodDecl };
         }
@@ -4878,6 +4925,7 @@ namespace BindingsGeneration
             var methodDecl = new MethodDecl
             {
                 Name = "subscript_Get",
+                BacksSubscript = true,
                 MangledName = accessor.MangledName,
                 MethodType = accessor.@static ?? false ? MethodType.Static : MethodType.Instance,
                 IsConstructor = false,
@@ -4963,6 +5011,7 @@ namespace BindingsGeneration
             var methodDecl = new MethodDecl
             {
                 Name = "subscript_Set",
+                BacksSubscript = true,
                 MangledName = accessor.MangledName,
                 MethodType = accessor.@static ?? false ? MethodType.Static : MethodType.Instance,
                 IsConstructor = false,

@@ -150,13 +150,19 @@ internal partial class InterfaceFactsJsonContext : JsonSerializerContext
 ///   availability (<c>inout</c> and <c>async</c> marked). The ABI descriptor prints <c>init?</c> and <c>init!</c> alike, so a
 ///   v18 host, which emits no such key, would leave every <c>init!</c> read as an <c>init?</c>
 ///   with nothing to show the fact went missing.</item>
+/// <item><b>v20</b> — the actor-isolation member keys (<c>actorIsolatedMembers</c>,
+///   <c>mainActorIsolatedMembers</c>, <c>nonisolatedMembers</c>) carry a <c>static </c> prefix for a
+///   type's own members and tell overloads apart by their parameter signature (a <c>key|*</c>
+///   family marker, then <c>key|&lt;sig&gt;</c> and <c>key|!&lt;sig&gt;</c>). A v19 host keys
+///   <c>Type.member</c> alone, so an instance member's isolation lifts a plain static namesake and a
+///   <c>nonisolated</c> overload keeps its isolated sibling synchronous.</item>
 /// </list>
 /// </summary>
 internal sealed class InterfaceFactsJson
 {
     /// <summary>Bump in lockstep with <c>kSchemaVersion</c> in
     /// <c>tools/SwiftInterfaceParser/Sources/SwiftInterfaceParser/Output.swift</c>.</summary>
-    public const int ExpectedSchemaVersion = 19;
+    public const int ExpectedSchemaVersion = 20;
 
     [JsonPropertyName("schemaVersion")]
     public int SchemaVersion { get; set; }

@@ -519,8 +519,12 @@ namespace BindingsGeneration
                         moduleDecl, typeDatabase, csUnderlyingType, swiftScalarType));
             }
 
+            // An async static (isolated to a global actor, or declared async) binds through the async
+            // bridge every other type's statics take; see EmitSimpleEnumAsyncStatics.
+            var asyncStatics = AsyncStaticsOf(enumDecl, staticMethods, staticProperties);
+
             // Emit static methods directly
-            foreach (var methodDecl in staticMethods)
+            foreach (var methodDecl in staticMethods.Where(m => !asyncStatics.Contains(m)))
             {
                 // Attribute everything this method iteration writes to the MethodDecl.
                 // `using` declarations so every early-return path closes the scope without re-indent.
@@ -538,7 +542,7 @@ namespace BindingsGeneration
             }
 
             // Emit static properties
-            foreach (var propertyDecl in staticProperties)
+            foreach (var propertyDecl in staticProperties.Where(p => !asyncStatics.Contains(p)))
             {
                 // Attribute everything this property iteration writes to the PropertyDecl.
                 // `using` declarations so every early-return path closes the scope without re-indent.
@@ -554,6 +558,9 @@ namespace BindingsGeneration
                     () => EmitSimpleEnumStaticProperty(bufferWriter, swiftWriter, enumDecl, enumName, propertyDecl,
                         moduleDecl, typeDatabase, csUnderlyingType, swiftScalarType));
             }
+
+            EmitSimpleEnumAsyncStatics(bufferWriter, swiftWriter, enumDecl, asyncStatics, instanceProperties, staticProperties,
+                typeDatabase, conductor, context);
 
             // Emit CaseIterable AllCases property (pure C#, no Swift P/Invoke)
             if (hasCaseIterable)
@@ -1135,9 +1142,90 @@ namespace BindingsGeneration
         }
 
         /// <summary>
+        /// The statics of <paramref name="enumDecl"/> that are async: a static method declared
+        /// <c>async</c> or lifted by its global actor, and a static property whose getter is. None
+        /// when the enum sits inside a generic type, whose statics take the enclosing type's generic
+        /// metadata, which the extensions class, outside that type, has no instantiation to supply.
+        /// </summary>
+        private static HashSet<BaseDecl> AsyncStaticsOf(EnumDecl enumDecl, List<MethodDecl> staticMethods, List<PropertyDecl> staticProperties)
+        {
+            var asyncStatics = new HashSet<BaseDecl>(ReferenceEqualityComparer.Instance);
+            for (var ancestor = enumDecl.ParentDecl; ancestor is TypeDecl ancestorType; ancestor = ancestorType.ParentDecl)
+            {
+                if (ancestorType.IsGeneric)
+                    return asyncStatics;
+            }
+            foreach (var method in staticMethods.Where(m => m.IsAsync))
+                asyncStatics.Add(method);
+            foreach (var property in staticProperties.Where(p => p.Accessors.OfType<GetAccessorDecl>().Any(g => g.Method.IsAsync)))
+                asyncStatics.Add(property);
+            return asyncStatics;
+        }
+
+        /// <summary>
+        /// Emits the async statics of an enum projected as a C# enum onto its extensions class, through
+        /// the method and property handlers every other type's statics use: an async static has no
+        /// receiver, so the C# enum's value form changes nothing about it, and the async bridge (a
+        /// Task-returning member whose Swift wrapper awaits the member, on its actor when it is
+        /// isolated) is the one a caseless enum's statics already take. The extensions class is a
+        /// non-generic static class, so the bridge's callbacks may live in it.
+        /// </summary>
+        private void EmitSimpleEnumAsyncStatics(CSharpWriter csWriter, SwiftWriter swiftWriter, EnumDecl enumDecl,
+            HashSet<BaseDecl> asyncStatics, List<PropertyDecl> instanceProperties, List<PropertyDecl> staticProperties,
+            ITypeDatabase typeDatabase, Conductor conductor, TypeHandlerContext context)
+        {
+            if (asyncStatics.Count == 0)
+                return;
+            var propertyRenames = NameProvider.ComputePropertyRenames(enumDecl, typeDatabase);
+            var staticContext = context with { PInvokeHelperContext = null, PropertyRenames = propertyRenames };
+            // The handlers record each member under the enum's C# path; the members are declared on
+            // the extensions class, so their records move there once they are emitted.
+            var emissionContext = context.GetEmissionContext();
+            var recordedBefore = emissionContext.SnapshotMemberRecordKeys();
+
+            foreach (var propertyDecl in staticProperties.Where(asyncStatics.Contains))
+            {
+                var propOwner = FragmentOwners.ForDecl(propertyDecl);
+                using var propCsScope = csWriter.BeginFragment(propOwner);
+                using var propSwiftScope = swiftWriter.BeginFragment(propOwner);
+                var skipReason = MemberEmissionValidator.CanEmitProperty(propertyDecl, typeDatabase, out var skipDetails, out _);
+                if (skipReason != null)
+                {
+                    ReportCollector.RecordMemberSkipped(propertyDecl, skipReason.Value, skipDetails ?? "");
+                    UnsupportedCommentEmitter.EmitMemberSkipped(csWriter, propertyDecl.Name, BindingItemKind.Property,
+                        skipReason.Value, skipDetails, containingDecl: propertyDecl.ParentDecl);
+                    continue;
+                }
+                if (!conductor.TryGetPropertyHandler(propertyDecl, out var propertyHandler))
+                    continue;
+                // Contain one async static property. Escalates to the enum on a sticky fault.
+                EmissionSeam.Guard(
+                    propertyDecl,
+                    RecoveryScope.LeafApi,
+                    enumDecl,
+                    () =>
+                    {
+                        var propertyEnv = propertyHandler.Marshal(propertyDecl, typeDatabase);
+                        propertyHandler.Emit(csWriter, swiftWriter, propertyEnv, conductor, staticContext);
+                    });
+            }
+
+            // The extensions class already holds the enum's own properties; an async static method's
+            // name must not collide with one.
+            var propertyNames = new HashSet<string>(instanceProperties.Concat(staticProperties)
+                .Select(p => NameProvider.GetFinalMemberName(NameProvider.GetPropertyName(p, enumDecl), propertyRenames)));
+            base.HandleBaseDecl(csWriter, swiftWriter, enumDecl.Methods.Where(asyncStatics.Contains).ToList(),
+                conductor, typeDatabase, staticContext, propertyNames);
+
+            if (_simpleEnumExtensionsClassName is not null)
+                emissionContext.RehomeMemberRecords(recordedBefore, enumDecl, typeDatabase, _simpleEnumExtensionsClassName);
+        }
+
+        /// <summary>
         /// Refuses an <c>async</c> member with a report row. A wrapper here calls its member
-        /// synchronously, and no simple-enum member has an async bridge, so emitting one would
-        /// leave a wrapper that does not compile.
+        /// synchronously, and the async bridge carries no receiver of a C# enum's value form, so
+        /// emitting one would leave a wrapper that does not compile. Async statics take that bridge
+        /// instead (<see cref="EmitSimpleEnumAsyncStatics"/>).
         /// </summary>
         private static bool RefuseAsyncMember(MethodDecl methodDecl)
         {

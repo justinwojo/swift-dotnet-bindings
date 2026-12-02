@@ -46,7 +46,13 @@ public class AsyncStreamHandler
     /// </remarks>
     /// <param name="typeSpec">The type specification.</param>
     /// <returns><c>true</c> if the type is a supported AsyncStream/AsyncThrowingStream; otherwise, <c>false</c>.</returns>
-    public bool IsAsyncStream(TypeSpec typeSpec)
+    public bool IsAsyncStream(TypeSpec typeSpec) => IsStreamType(typeSpec);
+
+    /// <summary>
+    /// <see cref="IsAsyncStream(TypeSpec)"/> for a caller with no handler at hand: the answer reads
+    /// the type alone.
+    /// </summary>
+    internal static bool IsStreamType(TypeSpec typeSpec)
     {
         if (TryGetOpaqueAsyncSequence(typeSpec) is not null)
             return true;

@@ -1091,6 +1091,81 @@ public class TypeHandlersOutputTests
         Assert.DoesNotContain("static", keySize);
     }
 
+    // An isolated instance property binds as the method GetKeySizeAsync, not as a property, so it
+    // claims no property name: a plain static namesake binds beside it as the property KeySize.
+    [Theory]
+    [InlineData("class")]
+    [InlineData("frozen")]
+    [InlineData("nonfrozen")]
+    public void Emit_AsyncGetterInstanceProperty_LeavesThePropertyNameToItsStaticNamesake(string shape)
+    {
+        var typeDatabase = CreateTypeDatabaseWithSwiftInt();
+        typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
+        var moduleDecl = CreateModuleDecl("TestModule");
+        TypeDecl typeDecl;
+        ITypeHandler handler;
+        switch (shape)
+        {
+            case "class":
+                typeDecl = new ClassDecl
+                {
+                    Name = "Cipher",
+                    SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Cipher"),
+                    MangledName = "$s10TestModule6CipherCN",
+                    Properties = new List<PropertyDecl>(),
+                    Methods = new List<MethodDecl>(),
+                    Types = new List<TypeDecl>(),
+                    Operators = new List<OperatorDecl>(),
+                    Subscripts = new List<SubscriptDecl>(),
+                    GenericParameters = new List<GenericArgumentDecl>(),
+                    Conformances = new List<TypeConformance>(),
+                    ParentDecl = moduleDecl,
+                    ModuleDecl = moduleDecl
+                };
+                handler = new ClassHandler(new NullLogger<ClassHandler>());
+                break;
+            case "frozen":
+                typeDecl = CreateStructDecl("Vault", moduleDecl, isFrozen: true, requiresMemoryManagement: false);
+                handler = new FrozenStructHandler(new NullLogger<FrozenStructHandler>());
+                break;
+            default:
+                typeDecl = CreateStructDecl("Satchel", moduleDecl, isFrozen: false, requiresMemoryManagement: true);
+                handler = new NonFrozenStructHandler(new NullLogger<NonFrozenStructHandler>());
+                break;
+        }
+        var isolated = CreateGettableProperty("keySize", "Swift.Int", isStatic: false, typeDecl, moduleDecl);
+        var isolatedGetter = isolated.Accessors.OfType<GetAccessorDecl>().Single().Method;
+        isolatedGetter.IsAsync = true;
+        isolatedGetter.IsAsyncByIsolation = true;
+        isolatedGetter.IsActorIsolated = true;
+        typeDecl.Properties.Add(isolated);
+        typeDecl.Properties.Add(CreateGettableProperty("keySize", "Swift.Int", isStatic: true, typeDecl, moduleDecl));
+
+        var (csOutput, _) = EmitType(typeDecl, typeDatabase, handler);
+
+        Assert.Contains(" GetKeySizeAsync(", csOutput);
+        var keySize = Assert.Single(GetKeySizeDeclarationLines(csOutput));
+        Assert.Contains("static", keySize);
+    }
+
+    // An actor's stream property binds as an IAsyncEnumerable property although its isolated getter
+    // is async, so it claims the property name its static namesake would also take (CS0102 otherwise).
+    [Theory]
+    [InlineData("_Concurrency.AsyncStream", "KeySize")]
+    [InlineData("Swift.Int", "GetKeySizeAsync()")]
+    public void PropertyNameClaim_FollowsTheShapeTheAsyncPropertyBindsAs(string swiftType, string expectedClaim)
+    {
+        var moduleDecl = CreateModuleDecl("TestModule");
+        var structDecl = CreateStructDecl("Vault", moduleDecl, isFrozen: true, requiresMemoryManagement: false);
+        var spec = swiftType == "_Concurrency.AsyncStream"
+            ? new NamedTypeSpec(swiftType, new NamedTypeSpec("Swift.Int32"))
+            : new NamedTypeSpec(swiftType);
+        var property = CreateGettableProperty("keySize", spec, isStatic: false, structDecl, moduleDecl);
+        property.Accessors.OfType<GetAccessorDecl>().Single().Method.IsAsync = true;
+
+        Assert.Equal(expectedClaim, PropertyHandler.PropertyNameClaim(property, "KeySize"));
+    }
+
     /// <summary>
     /// The emitted member declaration line for <c>KeySize</c> — the public property, not the
     /// P/Invoke or the `// Unsupported:` tombstone, so a test can ask whether the member that

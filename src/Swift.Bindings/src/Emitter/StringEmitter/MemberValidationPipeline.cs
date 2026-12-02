@@ -427,8 +427,8 @@ public class MemberValidationPipeline
         // TMetadata + self explicitly (the async analog of the storedValue property
         // getter's _SBW_GSPG machinery).
         //
-        // That bridge is GenericParentAsyncBridgeEmitter, for instance members of generic
-        // classes: an accepted member passes here, a refused one is skipped with the reason
+        // That bridge is GenericParentAsyncBridgeEmitter, for instance and static members of
+        // generic classes: an accepted member passes here, a refused one is skipped with the reason
         // naming what the bridge does not carry. Other parents keep the skip.
         if (!methodDecl.IsConstructor &&
             methodDecl.IsAsync &&

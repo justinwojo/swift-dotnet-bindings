@@ -101,7 +101,11 @@ import Foundation
 // v19: `implicitlyUnwrappedInitializers` records each `init!`, keyed like availability (`inout` and `async` marked). The
 // ABI descriptor prints `init?` and `init!` alike, so a v18 host, which emits no such key, would
 // leave every `init!` read as an `init?` with nothing to show the fact went missing.
-let kSchemaVersion = 19
+// v20: the actor-isolation member keys carry a `static ` prefix for a type's own members and
+// tell overloads apart by their parameter signature (`key|*` family marker, `key|<sig>`,
+// `key|!<sig>`). A v19 host keys `Type.member` alone, so one declaration's isolation reaches a
+// static or instance namesake and its overloads.
+let kSchemaVersion = 20
 
 /// Top-level JSON document. Mirrors the .NET-side `InterfaceFactsJson` contract.
 ///
