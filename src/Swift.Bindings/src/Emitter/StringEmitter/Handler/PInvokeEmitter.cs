@@ -162,7 +162,13 @@ namespace BindingsGeneration
                     {
                         if (_env.TupleHandler.IsSupportedTuple(tupleTypeSpec) ||
                             _env.TupleHandler.IsSupportedTuple(tupleTypeSpec, _genericContext))
+                        {
                             SetReturnType(_env.TupleHandler.GetPInvokeTupleType(tupleTypeSpec, _genericContext));
+                            // A ValueTuple is laid out automatically and crosses no transition but
+                            // Mono's; the import returns the sequential struct that carries it.
+                            if (!_env.MethodDecl.IsAsync && _env.TupleHandler.GetDirectCarrierFieldTypes(tupleTypeSpec) is { } fields)
+                                _resultTupleCarrier = new DirectTupleCarrier(fields);
+                        }
                         else
                             SetReturnType(TypeDatabaseExtensions.AnyType.CSharpTypeName.FullyQualifiedName);
                         return;
@@ -662,6 +668,10 @@ namespace BindingsGeneration
                         _env.TupleHandler.IsSupportedTuple(tupleTypeSpec, _genericContext))
                     {
                         _env.TupleHandler.RecordAppleSupplementReferences(tupleTypeSpec, "PInvokeEmitter.TupleParameter");
+                        // No carrier struct here: Swift explodes a tuple parameter into one
+                        // argument per element, which a struct of them does not lower to (two
+                        // Int32 elements are two registers, a struct of them one). On the direct
+                        // lane the ValueTuple stays and its call plan withdraws the member.
                         AddParameter(_env.TupleHandler.GetPInvokeTupleType(tupleTypeSpec, _genericContext), csName);
                     }
                     else
@@ -1547,16 +1557,21 @@ namespace BindingsGeneration
                 throw new WrapperSymbolContractException(missingWrapperSymbol, pInvokeName);
             }
 
+            // A tuple the import returns by value is declared as the sequential struct that
+            // carries it, beside the import.
+            var (importReturnType, carriers) = pInvokeSignature.WithResultTupleCarrier(pInvokeName);
+
             // If we're inside a generic type, collect the P/Invoke to the helper context
             // instead of emitting it inline (to avoid CS7042: DllImport in generic type)
             if (methodEnv.PInvokeHelperContext != null)
             {
+                EmitDirectTupleCarriers(methodEnv.PInvokeHelperContext, pInvokeName, carriers);
                 var declaration = new PInvokeDeclaration
                 {
                     LibraryPath = libPath,
                     EntryPoint = entryPoint,
                     MethodName = pInvokeName,
-                    ReturnType = pInvokeSignature.ReturnType,
+                    ReturnType = importReturnType,
                     ParametersString = pInvokeSignature.PInvokeParametersString(),
                     IsAsync = methodDecl.IsAsync,
                     // Propagate the correct calling convention to the helper class P/Invoke declaration.
@@ -1600,12 +1615,13 @@ namespace BindingsGeneration
             {
                 // Emit directly (non-generic type)
                 var pInvokeParams = pInvokeSignature.PInvokeParametersString();
+                EmitDirectTupleCarriers(csWriter, carriers);
                 PInvokeEmitHelper.EmitDeclaration(csWriter, new PInvokeEmissionInfo
                 {
                     LibraryPath = libPath,
                     EntryPoint = entryPoint,
                     MethodName = pInvokeName,
-                    ReturnType = pInvokeSignature.ReturnType,
+                    ReturnType = importReturnType,
                     ParametersString = pInvokeParams,
                     IsAsync = methodDecl.IsAsync,
                     IsUnsafe = pInvokeParams.Contains("void*") || pInvokeParams.Contains("delegate*") || pInvokeParams.Contains("IntPtr*"),
@@ -1620,6 +1636,27 @@ namespace BindingsGeneration
                     Owner = ResolvePlanOwner(csWriter, methodDecl),
                 });
             }
+        }
+
+        /// <summary>Writes the carrier structs of an import declared inline, just before it.</summary>
+        internal static void EmitDirectTupleCarriers(CSharpWriter csWriter, IReadOnlyList<string> carriers)
+        {
+            foreach (var carrier in carriers)
+            {
+                foreach (var line in carrier.Split('\n'))
+                    csWriter.WriteLine(line);
+            }
+        }
+
+        /// <summary>
+        /// Collects the carrier structs of an import a generic type hoists into its helper class, once:
+        /// the helper keeps the first declaration of an import name, and its carriers with it.
+        /// </summary>
+        internal static void EmitDirectTupleCarriers(PInvokeHelperContext helper, string importName, IReadOnlyList<string> carriers)
+        {
+            if (carriers.Count == 0 || helper.Declarations.Any(d => d.MethodName == importName))
+                return;
+            helper.RawCodeBlocks.AddRange(carriers);
         }
 
         /// <summary>

@@ -222,22 +222,24 @@ public sealed class SwiftCallPlanSet
     {
         if (entry.Signature is not { } signature)
             return SwiftPlanOutcome.Refused(new SwiftPlanRefusal(SwiftPlanRefusalKind.Facts, "the transition's managed signature was not read"));
+        // Refused for missing facts, a transition is still checked for an automatically laid out
+        // carrier, which no facts could make right.
         if (facts is null)
         {
             var why = entry.Candidates is { } candidates
                 ? $"{candidates.Length} closures of different Swift types share its pointer type"
                 : entry.Reasons.IsDefaultOrEmpty ? "the transition has no facts" : string.Join("; ", entry.Reasons);
-            return SwiftPlanOutcome.Refused(new SwiftPlanRefusal(SwiftPlanRefusalKind.Facts, why));
+            return planner.WithAutoLayout(SwiftPlanOutcome.Refused(new SwiftPlanRefusal(SwiftPlanRefusalKind.Facts, why)), signature);
         }
         // The ledger's reasons cover more than the facts' own unknowns (two producers disagreeing).
         if (entry.Status != SwiftTransitionLedgerStatus.Complete)
-            return SwiftPlanOutcome.Refused(new SwiftPlanRefusal(SwiftPlanRefusalKind.Facts, string.Join("; ", entry.Reasons)));
+            return planner.WithAutoLayout(SwiftPlanOutcome.Refused(new SwiftPlanRefusal(SwiftPlanRefusalKind.Facts, string.Join("; ", entry.Reasons))), signature);
         return entry.Transition switch
         {
             SwiftTransitionKind.ForwardPInvoke => planner.PlanForward(facts, signature, entry.EntryPoint),
             SwiftTransitionKind.ForwardCalli => planner.PlanForward(facts, signature, null),
             SwiftTransitionKind.ReverseCallback => planner.PlanReverse(facts, signature),
-            _ => SwiftPlanOutcome.Refused(new SwiftPlanRefusal(SwiftPlanRefusalKind.Facts, $"a {entry.Transition} is not planned on its own")),
+            _ => planner.WithAutoLayout(SwiftPlanOutcome.Refused(new SwiftPlanRefusal(SwiftPlanRefusalKind.Facts, $"a {entry.Transition} is not planned on its own")), signature),
         };
     }
 

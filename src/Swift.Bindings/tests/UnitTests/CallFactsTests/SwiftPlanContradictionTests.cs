@@ -27,6 +27,8 @@ public class SwiftPlanContradictionTests
     [InlineData(SwiftPlanRefusalKind.ResultMismatch, true)]
     [InlineData(SwiftPlanRefusalKind.PrefixMismatch, true)]
     [InlineData(SwiftPlanRefusalKind.SpecialRegisterMismatch, true)]
+    [InlineData(SwiftPlanRefusalKind.AutoLayout, true)]
+    [InlineData(SwiftPlanRefusalKind.NonBlittable, false)]
     [InlineData(SwiftPlanRefusalKind.Lowering, false)]
     [InlineData(SwiftPlanRefusalKind.Facts, false)]
     [InlineData(SwiftPlanRefusalKind.ManagedViewDisagreement, false)]
@@ -37,6 +39,22 @@ public class SwiftPlanContradictionTests
 
         Assert.Equal(contradiction, SwiftPlanContradictions.IsContradiction(kind));
         Assert.Equal(contradiction ? 1 : 0, SwiftPlanContradictions.Find(set).Length);
+    }
+
+    [Fact]
+    public void AutoLayoutWithdrawal_SaysWhichEnginesTheCallFailsOn()
+    {
+        var entry = new SwiftPlanCoverageEntry(SwiftTransitionKind.ForwardPInvoke, Member, EntryPoint, SwiftPlanStatus.Refused)
+        {
+            Refusals = [new SwiftPlanRefusal(SwiftPlanRefusalKind.AutoLayout, "a ValueTuple's layout is automatic")],
+        };
+
+        var reason = SwiftPlanContradictions.Describe(entry);
+
+        Assert.Contains("laid out automatically", reason);
+        Assert.Contains("CoreCLR and NativeAOT", reason);
+        Assert.DoesNotContain("contradicts the callee's lowering", reason);
+        Assert.Contains("contradicts the callee's lowering", SwiftPlanContradictions.Describe(Refused(SwiftPlanRefusalKind.ResultMismatch)));
     }
 
     [Fact]

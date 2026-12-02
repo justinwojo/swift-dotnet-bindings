@@ -484,6 +484,53 @@ public class TupleHandler
         tupleTypeSpec.Elements.All(CdeclParamMapper.IsCdeclPrimitive);
 
     /// <summary>
+    /// The field types of the sequential struct that carries a tuple a direct Swift-convention import
+    /// returns by value, one per element in order, or null when the tuple has no such carrier.
+    /// <para>
+    /// A <c>ValueTuple</c> is laid out automatically, so only Mono marshals one across a native
+    /// transition: CoreCLR throws <c>MarshalDirectiveException</c> and NativeAOT compiles the import
+    /// into a throwing stub. Swift lays a tuple out like a struct of its elements, in order at their
+    /// natural alignment, and lowers a tuple result the way it lowers that struct; a sequential struct
+    /// of the same fields is what the runtime lowers the same way. Carried are tuples of integers only,
+    /// at most <see cref="WrapperValidation.AbiSizeLimits.MaxParamSize"/> bytes: the shapes a frozen
+    /// integer struct crosses the direct lane in. A float, a <c>Bool</c> or a wider tuple has no
+    /// carrier, and an import that would return its <c>ValueTuple</c> is withdrawn by its call plan
+    /// instead. A tuple parameter has no carrier at all: Swift explodes it into one argument per
+    /// element, which a struct of them does not lower to.
+    /// </para>
+    /// </summary>
+    public IReadOnlyList<string>? GetDirectCarrierFieldTypes(TupleTypeSpec tupleTypeSpec)
+    {
+        if (tupleTypeSpec.IsEmptyTuple || tupleTypeSpec.Elements.Count > MaxSupportedTupleElements)
+            return null;
+        int size = 0, alignment = 1;
+        var fields = new List<string>(tupleTypeSpec.Elements.Count);
+        foreach (var element in tupleTypeSpec.Elements)
+        {
+            if (DirectCarrierIntegerSize(element) is not { } elementSize)
+                return null;
+            size = AlignUp(size, elementSize) + elementSize;
+            alignment = Math.Max(alignment, elementSize);
+            fields.Add(TranslateElementTypeToPInvoke(element));
+        }
+        return AlignUp(size, alignment) <= WrapperValidation.AbiSizeLimits.MaxParamSize ? fields : null;
+
+        static int AlignUp(int value, int alignment) => (value + alignment - 1) / alignment * alignment;
+    }
+
+    // The byte size of a Swift integer a direct tuple carrier holds as a field (Apple targets are 64-bit).
+    private static int? DirectCarrierIntegerSize(TypeSpec typeSpec) => typeSpec is NamedTypeSpec named
+        ? named.Name switch
+        {
+            "Swift.Int8" or "Swift.UInt8" => 1,
+            "Swift.Int16" or "Swift.UInt16" => 2,
+            "Swift.Int32" or "Swift.UInt32" => 4,
+            "Swift.Int" or "Swift.UInt" or "Swift.Int64" or "Swift.UInt64" => 8,
+            _ => null,
+        }
+        : null;
+
+    /// <summary>
     /// True for a tuple element that is a SUPPORTED composition existential of two or more non-marker
     /// protocols (e.g. <c>any Nameable &amp; Ageable</c> → <c>ExistentialContainer2</c>). Such an element
     /// is marshalled through the always-borrowed <c>GetExistentialContainer()</c> path (owns == false —

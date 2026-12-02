@@ -1,5 +1,5 @@
 {
-  "git_sha": "8f22d8675",
+  "git_sha": "da79060b5",
   "entries": [
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
@@ -329,6 +329,18 @@
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
       "reason": "method \u0027DirectLaneBadgeHost.init\u0027 \u2014 closure signature not yet supported (Closure parameter returns \u0027any SwiftBindingsTestLib.DirectLaneBadge\u0027 from its callback, a result the direct callback cannot hand back to Swift.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027DirectTupleAccessorHost.halves\u0027 \u2014 EmitterFault (Withdrawn by ABI validation: its Swift call plan passes or returns a value laid out automatically, which no engine but Mono marshals across a native transition, so the call fails on CoreCLR and NativeAOT (AutoLayout: a ValueTuple\u0027s layout is automatic))",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027DirectTupleAccessorHost.sum\u0027 \u2014 EmitterFault (Withdrawn by ABI validation: its Swift call plan passes or returns a value laid out automatically, which no engine but Mono marshals across a native transition, so the call fails on CoreCLR and NativeAOT (AutoLayout: a ValueTuple\u0027s layout is automatic))",
       "count": 1
     },
     {

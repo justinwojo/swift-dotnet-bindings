@@ -18,7 +18,10 @@ namespace BindingsGeneration;
 /// engines that need a bridge. Three say it can: <see cref="SwiftPlanRefusalKind.PrefixMismatch"/>,
 /// <see cref="SwiftPlanRefusalKind.ResultMismatch"/> and <see cref="SwiftPlanRefusalKind.SpecialRegisterMismatch"/>
 /// mean the arguments or the result travel in places the callee does not use. Such an import is wrong on
-/// every engine, not only the ones a guard refuses, so it must not ship callable at all.
+/// every engine, not only the ones a guard refuses, so it must not ship callable at all. So is one that
+/// passes or returns a carrier laid out automatically (<see cref="SwiftPlanRefusalKind.AutoLayout"/>, a
+/// <c>ValueTuple</c>): no engine but Mono marshals it, and no guard can stand in front of the failure,
+/// which CoreCLR raises at the call and NativeAOT compiles into the import.
 /// </para>
 /// <para>
 /// The member that declares it is withdrawn through emission containment, the same channel an emitter
@@ -43,7 +46,8 @@ internal static class SwiftPlanContradictions
     public static bool IsContradiction(SwiftPlanRefusalKind kind) =>
         kind is SwiftPlanRefusalKind.PrefixMismatch
             or SwiftPlanRefusalKind.ResultMismatch
-            or SwiftPlanRefusalKind.SpecialRegisterMismatch;
+            or SwiftPlanRefusalKind.SpecialRegisterMismatch
+            or SwiftPlanRefusalKind.AutoLayout;
 
     /// <summary>The refused coverage entries with at least one contradiction, in coverage order.</summary>
     public static ImmutableArray<SwiftPlanCoverageEntry> Find(SwiftCallPlanSet planSet)
@@ -258,7 +262,12 @@ internal static class SwiftPlanContradictions
 
     /// <summary>The withdrawal reason a skip row carries: what the plan contradicts, per refusal.</summary>
     public static string Describe(SwiftPlanCoverageEntry entry) =>
-        (entry.Transition is SwiftTransitionKind.ReverseCallback or SwiftTransitionKind.CallbackAddress
+        (entry.Refusals.Where(r => IsContradiction(r.Kind)).All(r => r.Kind == SwiftPlanRefusalKind.AutoLayout)
+            ? "its Swift call plan " + (entry.Transition is SwiftTransitionKind.ReverseCallback or SwiftTransitionKind.CallbackAddress
+                ? "passes the closure callback a value" : "passes or returns a value") +
+              " laid out automatically, which no engine but Mono marshals across a native transition, so the call fails " +
+              "on CoreCLR and NativeAOT ("
+            : entry.Transition is SwiftTransitionKind.ReverseCallback or SwiftTransitionKind.CallbackAddress
             ? "the Swift call plan of its closure callback contradicts the closure's lowering, so Swift would call the callback " +
               "with values where it does not read them ("
             : "its Swift call plan contradicts the callee's lowering, so the import would reach native code with values " +

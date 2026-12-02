@@ -9,6 +9,11 @@
 // functions. An Optional of such a tuple is one indirect result wider than the word the direct
 // getter reserves, so it is declared as a stub that throws. The all-loadable subscript is the
 // control that stays bound.
+//
+// The direct lane returns an all-integer tuple by value, in the registers Swift lowers it to; the
+// import carries it in a sequential struct of its elements, since a ValueTuple is laid out
+// automatically and only Mono marshals one. A tuple of floats has no such carrier, and a tuple
+// parameter none at all (Swift passes each element as its own argument), so neither is bound.
 
 public struct DirectTupleAccessorHost<Failure: Error> {
     public init() {}
@@ -49,5 +54,18 @@ public struct DirectTupleAccessorHost<Failure: Error> {
 
     public subscript(pairAt index: Int32) -> (Int32, Int32) {
         (index, index * 3)
+    }
+
+    // Padded on purpose: the Int32 after the Int64 takes a word of its own.
+    public func widened(_ narrow: Int32, _ wide: Int64) -> (Int64, Int32) {
+        (wide * 2, narrow + 1)
+    }
+
+    public func sum(of pair: (Int32, Int32)) -> Int32 {
+        pair.0 + pair.1
+    }
+
+    public func halves(of value: Double) -> (Double, Double) {
+        (value / 2, value / 4)
     }
 }

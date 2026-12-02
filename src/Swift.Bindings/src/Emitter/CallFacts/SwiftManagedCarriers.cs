@@ -190,6 +190,14 @@ public enum SwiftPlanRefusalKind
     /// <summary>A field or carrier the runtime would have to marshal.</summary>
     NonBlittable,
 
+    /// <summary>
+    /// A carrier laid out automatically (a <c>ValueTuple</c>, a C# tuple, an <c>Auto</c>-layout
+    /// struct, or a struct holding one). Only Mono marshals one across a native transition: CoreCLR
+    /// throws <c>MarshalDirectiveException</c> at the call and NativeAOT compiles the import into a
+    /// stub that throws, so the import cannot run on every engine whatever the callee takes.
+    /// </summary>
+    AutoLayout,
+
     /// <summary>A carrier that spells a generic parameter whose layout is not fixed.</summary>
     UnresolvedGeneric,
 
@@ -776,9 +784,11 @@ public sealed class SwiftManagedCarrierClassifier
         if (type is NullableTypeSyntax)
             return SwiftManagedValue.Refuse(spelling, SwiftPlanRefusalKind.NonBlittable, "a Nullable<T> is not blittable");
         if (type is TupleTypeSyntax)
-            return SwiftManagedValue.Refuse(spelling, SwiftPlanRefusalKind.NonBlittable, "a ValueTuple's layout is automatic");
+            return SwiftManagedValue.Refuse(spelling, SwiftPlanRefusalKind.AutoLayout, "a ValueTuple's layout is automatic");
 
         var (name, arity) = NameOf(type);
+        if (name is "ValueTuple" or "System.ValueTuple" && arity > 0)
+            return SwiftManagedValue.Refuse(spelling, SwiftPlanRefusalKind.AutoLayout, "a ValueTuple's layout is automatic");
         foreach (var candidate in _index.Candidates(name, scope))
         {
             if ((_index.TryGetEnum(candidate, out var underlying) || SwiftManagedCarrierTable.Enums.TryGetValue(candidate, out underlying!)
@@ -837,6 +847,8 @@ public sealed class SwiftManagedCarrierClassifier
             return SwiftManagedValue.Refuse(spelling, problem.Contains("generic", StringComparison.Ordinal) ? SwiftPlanRefusalKind.UnresolvedGeneric
                 : problem.Contains("offset", StringComparison.Ordinal) ? SwiftPlanRefusalKind.ExplicitLayout
                 : SwiftPlanRefusalKind.NonBlittable, $"{declared.FullName}: {problem}");
+        if (declared.Layout == "Auto")
+            return SwiftManagedValue.Refuse(spelling, SwiftPlanRefusalKind.AutoLayout, $"{declared.FullName} has Auto layout");
         if (declared.Layout != "Sequential")
             return SwiftManagedValue.Refuse(spelling, SwiftPlanRefusalKind.ExplicitLayout, $"{declared.FullName} has {declared.Layout} layout");
         if (declared.ExplicitSize != 0)
@@ -845,11 +857,24 @@ public sealed class SwiftManagedCarrierClassifier
         var scope = new SwiftManagedScope(declared.FullName, declared.Usings);
         var leaves = ImmutableArray.CreateBuilder<SwiftLayoutLeaf>();
         int cursor = 0, alignment = 1;
-        foreach (var field in declared.Fields)
+        for (int index = 0; index < declared.Fields.Length; index++)
         {
+            var field = declared.Fields[index];
             var value = Classify(field, SwiftManagedRefKind.None, null, marshalling, scope, isReturn: false, depth + 1);
             if (value.Kind == SwiftManagedValueKind.Refused)
+            {
+                // An automatically laid out field outranks any other refusal, wherever it sits: it is
+                // the one that withdraws the member rather than leaving it to fail at the call.
+                if (value.Refusal!.Kind != SwiftPlanRefusalKind.AutoLayout)
+                {
+                    var autoLayout = declared.Fields.Skip(index + 1)
+                        .Select(later => (Field: later, Value: Classify(later, SwiftManagedRefKind.None, null, marshalling, scope, isReturn: false, depth + 1)))
+                        .FirstOrDefault(later => later.Value.Refusal?.Kind == SwiftPlanRefusalKind.AutoLayout);
+                    if (autoLayout.Value is not null)
+                        (field, value) = autoLayout;
+                }
                 return SwiftManagedValue.Refuse(spelling, value.Refusal!.Kind, $"{declared.FullName} field of type {field}: {value.Refusal.Reason}");
+            }
             if (value.Kind != SwiftManagedValueKind.Primitive && value.Kind != SwiftManagedValueKind.Aggregate)
                 return SwiftManagedValue.Refuse(spelling, SwiftPlanRefusalKind.NonBlittable, $"{declared.FullName} has a {field} field");
             var fieldLayout = value.Layout!;

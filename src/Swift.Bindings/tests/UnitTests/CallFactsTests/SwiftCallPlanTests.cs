@@ -550,7 +550,12 @@ public class SwiftCallPlanTests
     [InlineData("int[]", SwiftPlanRefusalKind.ManagedReference, "array")]
     [InlineData("Acme.Explicit", SwiftPlanRefusalKind.ExplicitLayout, "names its own offset")]
     [InlineData("Acme.Offsets", SwiftPlanRefusalKind.ExplicitLayout, "names its own offset")]
-    [InlineData("Acme.Automatic", SwiftPlanRefusalKind.ExplicitLayout, "has Auto layout")]
+    [InlineData("Acme.Automatic", SwiftPlanRefusalKind.AutoLayout, "has Auto layout")]
+    [InlineData("(int, int)", SwiftPlanRefusalKind.AutoLayout, "ValueTuple's layout is automatic")]
+    [InlineData("System.ValueTuple<int, int>", SwiftPlanRefusalKind.AutoLayout, "ValueTuple's layout is automatic")]
+    [InlineData("global::System.ValueTuple<nint, nint>", SwiftPlanRefusalKind.AutoLayout, "ValueTuple's layout is automatic")]
+    [InlineData("Acme.HoldsATuple", SwiftPlanRefusalKind.AutoLayout, "ValueTuple's layout is automatic")]
+    [InlineData("Acme.FlagThenTuple", SwiftPlanRefusalKind.AutoLayout, "ValueTuple's layout is automatic")]
     [InlineData("Acme.Sized", SwiftPlanRefusalKind.ExplicitLayout, "sets an explicit size")]
     [InlineData("Acme.Fixed", SwiftPlanRefusalKind.NonBlittable, "fixed buffer")]
     [InlineData("Acme.Flagged", SwiftPlanRefusalKind.NonBlittable, "bool field")]
@@ -571,12 +576,32 @@ public class SwiftCallPlanTests
                 public unsafe struct Fixed { public fixed byte Bytes[8]; }
                 public struct Flagged { public long A; public bool B; }
                 public struct Box<T> { public T Value; }
+                public struct HoldsATuple { public (int, int) Pair; }
+                public struct FlagThenTuple { public bool Flag; public (int, int) Pair; }
             }
             """;
 
         var refusal = Refused(Planner(source).PlanForward(Free(null, "Swift.Int"), Signature("void", type), "$s1M1f"), kind);
 
         Assert.Contains(reason, refusal.Reason);
+    }
+
+    [Fact]
+    public void AutoLayoutCarrier_IsRefused_EvenWhereThePlanStopsBeforeTheCarriers()
+    {
+        // No facts stops planning before the carriers are read; the ValueTuple is wrong regardless.
+        var noFacts = Planner().PlanForward(null, Signature("(int, int)", "int"), "$s1M1f");
+        Refused(noFacts, SwiftPlanRefusalKind.Facts);
+        Refused(noFacts, SwiftPlanRefusalKind.AutoLayout);
+
+        var asReturn = Planner().PlanForward(Free(null, "Swift.Int"), Signature("System.ValueTuple<int, int>", "nint"), "$s1M1f");
+        Assert.Single(asReturn.Refusals, r => r.Kind == SwiftPlanRefusalKind.AutoLayout);
+
+        // The plan set refuses a transition with no facts, or incomplete ones, before it asks the planner.
+        var takes = SetLedger().Entries.First(e => e.Method() == "Takes") with { Signature = Signature("(int, int)", "int") };
+        Refused(SwiftCallPlanSet.Plan(takes, null, Planner()), SwiftPlanRefusalKind.AutoLayout);
+        var incomplete = takes with { Status = SwiftTransitionLedgerStatus.Incomplete, Reasons = ["two producers disagree"] };
+        Refused(SwiftCallPlanSet.Plan(incomplete, Free(null, "Swift.Int"), Planner()), SwiftPlanRefusalKind.AutoLayout);
     }
 
     [Fact]

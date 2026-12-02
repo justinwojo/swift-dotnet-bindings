@@ -431,12 +431,20 @@ public class TupleMarshallingTests : TestBase
         foreach (var name in new[] { "TrackedLabelPair", "TaggedRefPair", "TrackedAnyPair" })
             AssertTrue(!names.Contains(name), $"{name}: a tuple property with an address-only element must not be bound");
 
-        var indexers = properties.Where(p => p.GetIndexParameters().Length == 1)
-            .Select(p => p.GetIndexParameters()[0].Name).ToHashSet();
-        foreach (var label in new[] { "labelAt", "taggedAt", "anyAt" })
-            AssertTrue(!indexers.Contains(label), $"subscript({label}:): a tuple subscript with an address-only element must not be bound");
-        AssertTrue(indexers.Contains("pairAt"), "the all-loadable subscript is bound, so the checks above read a real surface");
+        // Told apart by type, not by index name: a trimmed Release build (the NativeAOT device app)
+        // drops parameter names, so every index parameter reads back unnamed there.
+        var tupleIndexers = properties
+            .Where(p => p.GetIndexParameters().Length == 1 && IsValueTuple(p.PropertyType))
+            .ToList();
+        AssertEqual(1, tupleIndexers.Count,
+            "subscript(labelAt:), subscript(taggedAt:) and subscript(anyAt:) return a tuple with an address-only element and must not be bound; subscript(pairAt:) alone is");
+        AssertEqual(typeof((int, int)), tupleIndexers[0].PropertyType, "the bound tuple subscript is the all-loadable one");
+        AssertEqual(typeof(int), tupleIndexers[0].GetIndexParameters()[0].ParameterType, "the bound tuple subscript is indexed by Int32");
     }
+
+    // An Optional tuple is a Nullable<ValueTuple<...>>, which this leaves out.
+    private static bool IsValueTuple(System.Type type) =>
+        type.IsGenericType && type.FullName?.StartsWith("System.ValueTuple`", StringComparison.Ordinal) == true;
 
     public void TestOptionalAddressOnlyTupleAccessorsRefuseBeforeSwiftRuns()
     {
@@ -467,6 +475,37 @@ public class TupleMarshallingTests : TestBase
                 AssertEqual(SwiftTransitionFacts.SelfRegister, refusal.RefusedFacts & ~SwiftTransitionFacts.FunctionPointerSelfRegister,
                     "Mono refuses only the self register");
         }
+    }
+
+    // The direct import returns the tuple in a sequential carrier struct; a ValueTuple there is laid
+    // out automatically, which CoreCLR rejects at the call and NativeAOT when it compiles the import.
+    public void TestLoadableTupleMethodReturnsAPaddedTuple()
+    {
+        using var host = MakeAccessorHost();
+        try
+        {
+            var (wide, narrow) = host.Widened(20, 300_000_000_000L);
+            AssertEqual(600_000_000_000L, wide, "the Int64 element returns in its own register");
+            AssertEqual(21, narrow, "the Int32 element after it returns in the next register");
+        }
+        catch (SwiftTransitionUnsupportedException refusal)
+            when (IsCoreClrInterpreter || SwiftRuntimeInfo.IsMonoRuntime)
+        {
+            AssertTrue(refusal.Member.StartsWith("DirectTupleAccessorHost<TFailure>", StringComparison.Ordinal),
+                $"the refusal is the method's own, not {refusal.Member}'s");
+        }
+    }
+
+    // A trimmed build drops unreferenced members, so the absence checks bite on the untrimmed lanes
+    // (simulator, macOS); the positive control is referenced above and survives trimming.
+    public void TestTuplesWithNoCarrierAreNotBound()
+    {
+        var type = typeof(DirectTupleAccessorHost<DirectTransitionFailure>);
+        AssertTrue(type.GetMethod("Halves") is null,
+            "a tuple of floats has no sequential carrier, so its direct import is withdrawn rather than declared with a ValueTuple");
+        AssertTrue(type.GetMethod("Sum") is null,
+            "a tuple parameter is one argument per element to Swift, so its direct import is withdrawn rather than declared with a ValueTuple");
+        AssertTrue(type.GetMethod("Widened") is not null, "the all-integer result is bound, so the checks above read a real surface");
     }
 
     #endregion

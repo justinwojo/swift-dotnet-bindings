@@ -1302,6 +1302,7 @@ namespace BindingsGeneration
                 : PInvokeCallingConvention.Swift;
             string returnType;
             string parametersString;
+            IReadOnlyList<string> carriers = Array.Empty<string>();
 
             if (usesCdeclWrapper)
             {
@@ -1321,12 +1322,15 @@ namespace BindingsGeneration
             }
             else
             {
-                returnType = pInvokeSignature.ReturnType;
+                // A tuple the import returns by value is declared as the sequential struct that
+                // carries it, beside the import.
+                (returnType, carriers) = pInvokeSignature.WithResultTupleCarrier(pinvokeName);
                 parametersString = pInvokeSignature.PInvokeParametersString();
             }
 
             if (pinvokeHelperContext != null)
             {
+                PInvokeEmitter.EmitDirectTupleCarriers(pinvokeHelperContext, pinvokeName, carriers);
                 // Collect to helper context for generic types. The same callingConvention
                 // selection as the direct path applies: when the @_cdecl wrapper was NOT
                 // emitted (operator on a class / non-frozen-struct parent), the EntryPoint
@@ -1355,6 +1359,7 @@ namespace BindingsGeneration
             else
             {
                 // Emit directly for non-generic types
+                PInvokeEmitter.EmitDirectTupleCarriers(csWriter, carriers);
                 PInvokeEmitHelper.EmitDeclaration(csWriter, new PInvokeEmissionInfo
                 {
                     LibraryPath = libPath,

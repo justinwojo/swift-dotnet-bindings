@@ -380,6 +380,26 @@ public sealed class SwiftCallPlanner
         Plan(SwiftPlanKind.Reverse, facts, managed, null);
 
     private SwiftPlanOutcome Plan(SwiftPlanKind kind, SwiftCallFacts? facts, SwiftManagedSignature managed, string? target)
+        => WithAutoLayout(PlanTransition(kind, facts, managed, target), managed);
+
+    /// <summary>
+    /// <paramref name="outcome"/>, refused besides for every automatically laid out carrier of
+    /// <paramref name="managed"/>. Such a carrier is wrong whatever the callee's facts say, so it is
+    /// found even where planning stopped before the carriers were classified (no facts, incomplete
+    /// facts), and its refusal withdraws the member rather than leaving it to fail at the call.
+    /// </summary>
+    public SwiftPlanOutcome WithAutoLayout(SwiftPlanOutcome outcome, SwiftManagedSignature managed)
+    {
+        if (outcome.IsPlanned || outcome.Refusals.Any(r => r.Kind == SwiftPlanRefusalKind.AutoLayout))
+            return outcome;
+        var autoLayout = managed.Parameters.Select(p => _classifier.Classify(p, managed)).Append(_classifier.ClassifyReturn(managed))
+            .Where(v => v.Kind == SwiftManagedValueKind.Refused && v.Refusal!.Kind == SwiftPlanRefusalKind.AutoLayout)
+            .Select(v => v.Refusal!)
+            .ToList();
+        return autoLayout.Count == 0 ? outcome : outcome with { Refusals = outcome.Refusals.AddRange(autoLayout).Distinct().ToImmutableArray() };
+    }
+
+    private SwiftPlanOutcome PlanTransition(SwiftPlanKind kind, SwiftCallFacts? facts, SwiftManagedSignature managed, string? target)
     {
         if (facts is null)
             return SwiftPlanOutcome.Refused(new SwiftPlanRefusal(SwiftPlanRefusalKind.Facts, "the transition has no facts"));

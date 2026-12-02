@@ -142,6 +142,30 @@ namespace BindingsGeneration
     /// <summary>
     /// Represents a signature.
     /// </summary>
+    /// <summary>
+    /// The field types of the sequential struct that carries a tuple a direct Swift-convention import
+    /// returns by value. The struct converts implicitly to the tuple, so the wrapper that reads the
+    /// result is the same whether the import declares the tuple or its carrier.
+    /// </summary>
+    public sealed record DirectTupleCarrier(IReadOnlyList<string> FieldTypes)
+    {
+        /// <summary>The declaration of the carrier struct named <paramref name="name"/>.</summary>
+        public string Declaration(string name)
+        {
+            var items = Enumerable.Range(1, FieldTypes.Count).Select(i => $"Item{i}").ToList();
+            var tuple = $"({string.Join(", ", FieldTypes)})";
+            var text = new System.Text.StringBuilder();
+            text.AppendLine("[global::System.Runtime.InteropServices.StructLayout(global::System.Runtime.InteropServices.LayoutKind.Sequential)]");
+            text.AppendLine($"internal struct {name}");
+            text.AppendLine("{");
+            for (int i = 0; i < FieldTypes.Count; i++)
+                text.AppendLine($"    public {FieldTypes[i]} {items[i]};");
+            text.AppendLine($"    public static implicit operator {tuple}({name} carrier) => ({string.Join(", ", items.Select(item => "carrier." + item))});");
+            text.Append('}');
+            return text.ToString();
+        }
+    }
+
     /// <param name="ReturnType"></param>
     /// <param name="Parameters"></param>
     public record Signature(string ReturnType, IReadOnlyList<Parameter> Parameters)
@@ -157,6 +181,27 @@ namespace BindingsGeneration
         /// to inspect and discard a signature without unwinding emission.
         /// </summary>
         public bool HasUnbridgeableAsyncClosureParameter { get; init; }
+
+        /// <summary>
+        /// The carrier of the tuple a direct Swift-convention import returns by value (see
+        /// <see cref="TupleHandler.GetDirectCarrierFieldTypes"/>), or null. <see cref="ReturnType"/>
+        /// keeps the tuple type, which is what the wrapper reads; only the import is declared with
+        /// the carrier, by <see cref="WithResultTupleCarrier"/>.
+        /// </summary>
+        public DirectTupleCarrier? ResultTupleCarrier { get; init; }
+
+        /// <summary>
+        /// The import's return type with a tuple result carried by its struct, and the declaration of
+        /// that struct, named after <paramref name="importName"/> so that it is declared beside its own
+        /// import and no two imports share one.
+        /// </summary>
+        public (string ReturnType, IReadOnlyList<string> CarrierDeclarations) WithResultTupleCarrier(string importName)
+        {
+            if (ResultTupleCarrier is not { } carrier)
+                return (ReturnType, Array.Empty<string>());
+            var name = $"{importName}_ResultTuple";
+            return (name, new[] { carrier.Declaration(name) });
+        }
 
         public bool ContainsPlaceholder =>
         Parameters.Any(p => p.Type.ContainsAnyTypePlaceholder())
@@ -604,6 +649,12 @@ namespace BindingsGeneration
         protected bool _hasUnbridgeableAsyncClosure;
 
         /// <summary>
+        /// The carrier of the tuple a direct Swift-convention import returns. Surfaces on the built
+        /// <see cref="Signature"/>.
+        /// </summary>
+        protected DirectTupleCarrier? _resultTupleCarrier;
+
+        /// <summary>
         /// Initializes a new instance of the <see cref="SignatureBuilderBase"/> class.
         /// </summary>
         /// <param name="env">The method environment.</param>
@@ -624,7 +675,8 @@ namespace BindingsGeneration
             DeduplicateParameterNames();
             return new Signature(_returnType, _parameters.ToArray())
             {
-                HasUnbridgeableAsyncClosureParameter = _hasUnbridgeableAsyncClosure
+                HasUnbridgeableAsyncClosureParameter = _hasUnbridgeableAsyncClosure,
+                ResultTupleCarrier = _resultTupleCarrier,
             };
         }
 
