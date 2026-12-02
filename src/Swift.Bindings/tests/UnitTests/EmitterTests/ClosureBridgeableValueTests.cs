@@ -148,7 +148,7 @@ public class ClosureBridgeableValueTests
 
         Assert.Equal(expectSkip, skipped);
         if (expectSkip)
-            Assert.Contains("URLRequest", refusedShape);
+            Assert.Contains("URLRequest", refusedShape.Shape);
     }
 
     #endregion

@@ -909,10 +909,10 @@ public class MemberValidationPipeline
         // (MemberEmissionValidator.IsGetterOnlyClosureProperty), and only a property with no other
         // accessor to keep is skipped here.
         if (ClosureEmitter.HasUnmodelledDirectLaneClosureAccessorArg(
-                propertyDecl, new ClosureHandler(_typeDatabase), _typeDatabase, out var propertyDirectLaneShape)
+                propertyDecl, new ClosureHandler(_typeDatabase), _typeDatabase, out var propertyDirectLaneGap)
             && !MemberEmissionValidator.IsGetterOnlyClosureProperty(propertyDecl, _typeDatabase, out _))
             return ValidationResult.Skip(SkipReason.UnsupportedClosure,
-                MemberEmissionValidator.UnmodelledClosureSetterDetails(propertyDirectLaneShape));
+                MemberEmissionValidator.UnmodelledClosureSetterDetails(propertyDirectLaneGap));
 
         // Constrained-extension multi-specialization conflict — see
         // MemberEmissionValidator.CanEmitProperty for the full rationale. PropertyHandler.Emit
@@ -1156,10 +1156,9 @@ public class MemberValidationPipeline
         // setter, each through a reverse CallConvSwift trampoline whose loadable arguments arrive in
         // registers rather than behind an address.
         if (ClosureEmitter.HasUnmodelledDirectLaneClosureAccessorArg(
-                subscriptDecl, new ClosureHandler(_typeDatabase), out var subscriptDirectLaneShape))
+                subscriptDecl, new ClosureHandler(_typeDatabase), out var subscriptDirectLaneGap))
             return ValidationResult.Skip(SkipReason.UnsupportedClosure,
-                $"Subscript closure parameter passes '{subscriptDirectLaneShape}' by value in registers, " +
-                "a lowering the direct callback does not model.");
+                subscriptDirectLaneGap.Describe("Subscript closure parameter"));
 
         // @objc protocol existential nested in a container/tuple/closure in the element type or an
         // index parameter — the concrete-subscript mirror of the property gate above and of the

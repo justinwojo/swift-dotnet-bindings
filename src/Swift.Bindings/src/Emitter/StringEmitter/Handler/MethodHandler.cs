@@ -478,16 +478,14 @@ namespace BindingsGeneration
             // try to force one by stripping the unsupported optional closures and passing nil.
             // MUST run BEFORE SignatureHandler creation so the C# signature reflects the stripped params.
             if (!methodEnv.MethodDecl.UsesWrapperLibrary &&
-                HasCollectionContainerParams(methodEnv))
+                HasCollectionContainerParams(methodEnv.MethodDecl, methodEnv.ClosureHandler))
             {
                 // Check if the only blocking factor is unsupported optional closures.
                 // If so, strip them and force a @_cdecl wrapper that passes nil for them.
                 var closureParams = methodEnv.MethodDecl.CSSignature.Skip(1)
                     .Where(methodEnv.ClosureHandler.IsClosure).ToList();
-                bool allClosuresOptional = closureParams.Count > 0 &&
-                    closureParams.All(arg => methodEnv.ClosureHandler.IsOptionalClosure(arg.SwiftTypeSpec));
 
-                if (allClosuresOptional)
+                if (HasOnlyOptionalClosures(methodEnv.MethodDecl, methodEnv.ClosureHandler))
                 {
                     // Save full original arg list with closure positions marked, so the
                     // wrapper emitter can insert nil at the correct positions.
@@ -1018,15 +1016,15 @@ namespace BindingsGeneration
         /// only targets the three collection types with proven ABI mismatch crash vectors.
         /// Optional and Result use different marshalling paths and are not suppressed.
         /// </summary>
-        private static bool HasCollectionContainerParams(MethodEnvironment env)
+        private static bool HasCollectionContainerParams(MethodDecl method, ClosureHandler closureHandler)
         {
-            foreach (var arg in env.MethodDecl.CSSignature.Skip(1))
+            foreach (var arg in method.CSSignature.Skip(1))
             {
                 if (DefaultParameterOverloadEmitter.IsDebugParameter(arg))
                     continue;
                 if (arg.SwiftTypeSpec.IsEmptyTuple)
                     continue;
-                if (env.ClosureHandler.IsClosure(arg))
+                if (closureHandler.IsClosure(arg))
                     continue;
                 if (IsCollectionContainerType(arg.SwiftTypeSpec))
                     return true;
@@ -1034,6 +1032,31 @@ namespace BindingsGeneration
 
             return false;
         }
+
+        private static bool HasOnlyOptionalClosures(MethodDecl method, ClosureHandler closureHandler)
+        {
+            var closureParams = method.CSSignature.Skip(1).Where(closureHandler.IsClosure).ToList();
+            return closureParams.Count > 0 &&
+                closureParams.All(arg => closureHandler.IsOptionalClosure(arg.SwiftTypeSpec));
+        }
+
+        /// <summary>
+        /// True when a constructor's closures can never reach the direct Swift-convention callback:
+        /// it takes a collection, which needs the constructor <c>@_cdecl</c> wrapper, and every
+        /// closure is optional. The wrapper then either carries each closure on the
+        /// <c>@convention(c)</c> adapter or, refusing them, the constructor path strips them and has
+        /// the wrapper pass nil (the strip-and-pass-nil route in the constructor emission). A
+        /// debug-parameter constructor is excluded: its <c>@_silgen_name</c> shim claims the
+        /// initializer first and keeps the closures on a Swift-convention call, so the strip never runs.
+        /// Validation reads this so it does not refuse a closure shape the direct callback cannot
+        /// carry on a constructor whose closures never go there.
+        /// </summary>
+        internal static bool StripsUncarriedOptionalClosures(MethodDecl method, ClosureHandler closureHandler)
+            => method.IsConstructor &&
+               !method.IsAsync &&
+               !DefaultParameterOverloadEmitter.HasDebugParameters(method) &&
+               HasCollectionContainerParams(method, closureHandler) &&
+               HasOnlyOptionalClosures(method, closureHandler);
 
         /// <summary>
         /// Returns true when a constructor carries a <c>@convention(c)</c> closure AND has at least one
@@ -1789,6 +1812,9 @@ namespace BindingsGeneration
             // The same split for an address-only element that is not a bare generic parameter: a
             // resilient struct, an `any P` or an `Any` beside loadable elements is its own leading
             // indirect-result argument, which a ValueTuple-returning direct import does not pass.
+            // Accessors are refused before this point: a tuple-typed property type does not resolve,
+            // MemberValidationPipeline refuses a tuple subscript unless every element is primitive,
+            // and an Optional tuple accessor is declared as a throwing stub (NonBlittableCallConvSwift).
             if (!isAccessor && MarshallingHelpers.IsUnmodeledAddressOnlyTupleReturn(methodEnv, out var addressOnlyElement))
             {
                 ReportCollector.RecordMemberSkipped(methodEnv.MethodDecl, SkipReason.UnsupportedSignature,

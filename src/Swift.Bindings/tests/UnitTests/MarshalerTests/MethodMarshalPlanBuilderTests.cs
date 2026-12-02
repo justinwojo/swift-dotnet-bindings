@@ -1313,6 +1313,24 @@ public class MethodMarshalPlanBuilderTests
         Assert.Contains($"Arc.UnknownObjectRelease({plan.ReturnLocalName})", plan.UnreadDirectResultReleaseCode);
     }
 
+    /// <summary>
+    /// An Objective-C-rooted class's initializer returns the new instance at +1 the same way. Its
+    /// creation helper hands the instance to the base constructor only after the write-back, so a
+    /// throwing write-back must release it there too.
+    /// </summary>
+    [Fact]
+    public void UnreadResultRelease_ObjCRootedInitializer_ReleasesTheRetainedPointer()
+    {
+        var (env, wrapperSig, pInvokeSig) = CreateGenericMethodSetup(
+            isInOut: true, new NamedTypeSpec("TestModule.Container"), isConstructor: true);
+        ((ClassDecl)env.MethodDecl.ParentDecl!).IsObjCRooted = true;
+        var plan = BuildPlan(env, wrapperSig, pInvokeSig);
+
+        Assert.NotNull(plan.UnreadDirectResultReleaseCode);
+        Assert.Contains($"{plan.ReturnLocalName} != IntPtr.Zero", plan.UnreadDirectResultReleaseCode!);
+        Assert.Contains($"Arc.UnknownObjectRelease({plan.ReturnLocalName})", plan.UnreadDirectResultReleaseCode);
+    }
+
     [Fact]
     public void UnreadResultRelease_DirectFrozenStructWithMemory_DestroysTheLoweredBuffer()
     {

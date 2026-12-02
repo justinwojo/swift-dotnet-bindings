@@ -409,6 +409,109 @@ public class ClosureEmitterDirectArgAbiTests
         Assert.Equal(SkipReason.UnsupportedClosure, reason);
         Assert.NotNull(details);
         Assert.Contains("TestModule.Shape", details!);
+        // The refusal names which side the callback cannot carry.
+        if (asArgument)
+            Assert.Contains("passes 'any TestModule.Shape' by value in registers", details!);
+        else
+        {
+            Assert.Contains("returns 'any TestModule.Shape' from its callback", details!);
+            Assert.DoesNotContain("passes", details!);
+        }
+    }
+
+    [Fact]
+    public void ShouldSkipMethodEmission_DirectLaneTupleResult_IsReportedAsTheResult()
+    {
+        var typeDatabase = CreateTypeDatabase();
+        var closureSpec = new ClosureTypeSpec(
+            new NamedTypeSpec("Swift.Int32"),
+            new TupleTypeSpec(new TypeSpec[] { new NamedTypeSpec("Swift.Int32"), new NamedTypeSpec("Swift.Int32") }));
+        closureSpec.Attributes.Add(new TypeSpecAttribute("escaping"));
+
+        MemberEmissionValidator.ShouldSkipMethodEmission(CreateClosureConstructor(closureSpec), typeDatabase, out var details);
+
+        Assert.NotNull(details);
+        Assert.StartsWith("Closure parameter returns ", details!);
+    }
+
+    [Theory]
+    // A nested custom frozen struct crosses the constructor wrapper as a pointer to its bytes, so
+    // the wrapper carries the initializer and its closure takes the @convention(c) adapter.
+    [InlineData("TestModule.Frame.Origin")]
+    // A non-copyable struct named directly crosses as a pointer the wrapper borrows or consumes.
+    [InlineData("TestModule.Token")]
+    public void ShouldSkipMethodEmission_XCFrameworkCtorWithAWrapperCarriedSibling_IsNotSkipped(string sibling)
+    {
+        // (Point) -> Void is cdecl-compatible but unmodelled on the direct lane, so a skip here means
+        // validation predicted the constructor wrapper would refuse a sibling it actually carries.
+        var typeDatabase = CreateXCFrameworkTypeDatabase();
+        var closureSpec = new ClosureTypeSpec(
+            new TupleTypeSpec(new TypeSpec[] { new NamedTypeSpec("TestModule.Point") }),
+            TupleTypeSpec.Empty);
+        closureSpec.Attributes.Add(new TypeSpecAttribute("escaping"));
+        var method = WithParameter(CreateClosureConstructor(closureSpec), "origin", new NamedTypeSpec(sibling));
+
+        var reason = MemberEmissionValidator.ShouldSkipMethodEmission(method, typeDatabase, out var details);
+
+        Assert.True(reason is null, details);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("TestModule.Frame.Origin")]
+    public void ShouldSkipMethodEmission_XCFrameworkCtorWithADebugParameter_IsNotSkipped(string sibling)
+    {
+        // A #line parameter does not take the initializer off the constructor wrapper, which leaves
+        // the parameter to Swift's default and carries the closure on the @convention(c) adapter.
+        var typeDatabase = CreateXCFrameworkTypeDatabase();
+        var closureSpec = new ClosureTypeSpec(
+            new TupleTypeSpec(new TypeSpec[] { new NamedTypeSpec("TestModule.Point") }),
+            TupleTypeSpec.Empty);
+        closureSpec.Attributes.Add(new TypeSpecAttribute("escaping"));
+        var method = CreateClosureConstructor(closureSpec);
+        if (sibling != null)
+            method = WithParameter(method, "origin", new NamedTypeSpec(sibling));
+        method = WithParameter(method, "line", new NamedTypeSpec("Swift.UInt"));
+        var signature = new List<ArgumentDecl>(method.CSSignature);
+        signature[^1] = signature[^1] with { HasDefaultArg = true };
+        method = method with { CSSignature = signature };
+
+        var reason = MemberEmissionValidator.ShouldSkipMethodEmission(method, typeDatabase, out var details);
+
+        Assert.True(reason is null, details);
+    }
+
+    [Theory]
+    // The collection keeps the constructor on the wrapper whatever its closures: an optional one the
+    // wrapper cannot carry is stripped and passed as nil, so nothing reaches the direct callback.
+    [InlineData(true, true, null)]
+    // Without a collection nothing strips the closure: it reaches the direct callback.
+    [InlineData(false, true, SkipReason.UnsupportedClosure)]
+    // A non-optional closure cannot be stripped.
+    [InlineData(true, false, SkipReason.UnsupportedClosure)]
+    public void ShouldSkipMethodEmission_CtorWithCollectionStripsAnUncarriedOptionalClosure(
+        bool withCollection, bool optionalClosure, SkipReason? expected)
+    {
+        // ((any Shape)?) -> Void: an Optional class-bound existential, which neither the
+        // @convention(c) adapter nor the direct callback carries.
+        var typeDatabase = CreateXCFrameworkTypeDatabase();
+        var closureSpec = new ClosureTypeSpec(
+            new TupleTypeSpec(new TypeSpec[] { Optional(TypeSpecParser.Parse("any TestModule.Shape")!) }),
+            TupleTypeSpec.Empty);
+        closureSpec.Attributes.Add(new TypeSpecAttribute("escaping"));
+        var method = CreateClosureConstructor(closureSpec);
+        if (optionalClosure)
+        {
+            var signature = new List<ArgumentDecl>(method.CSSignature);
+            signature[1] = signature[1] with { SwiftTypeSpec = Optional(closureSpec), HasDefaultArg = true };
+            method = method with { CSSignature = signature };
+        }
+        if (withCollection)
+            method = WithParameter(method, "values", ArrayOfDouble());
+
+        var reason = MemberEmissionValidator.ShouldSkipMethodEmission(method, typeDatabase, out var details);
+
+        Assert.True(expected == reason, $"expected {expected?.ToString() ?? "emission"}, got {reason}: {details}");
     }
 
     [Fact]
@@ -503,7 +606,7 @@ public class ClosureEmitterDirectArgAbiTests
 
         Assert.True(ClosureEmitter.HasUnmodelledDirectLaneClosureAccessorArg(
             property, new ClosureHandler(typeDatabase), typeDatabase, out var shape));
-        Assert.Contains("TestModule.Point", shape);
+        Assert.Contains("TestModule.Point", shape.Shape);
         Assert.True(result.ShouldEmit, $"{result.Reason}: {result.Details}");
         Assert.True(MemberEmissionValidator.IsGetterOnlyClosureProperty(property, typeDatabase, out _));
         Assert.False(MemberEmissionValidator.IsSetterOnlyClosureProperty(property, typeDatabase));
@@ -757,7 +860,7 @@ public class ClosureEmitterDirectArgAbiTests
 
         Assert.True(result.ShouldEmit);
         Assert.True(MemberEmissionValidator.IsGetterOnlyClosureProperty(property, typeDatabase, out var shape));
-        Assert.Contains("TestModule.Point", shape);
+        Assert.Contains("TestModule.Point", shape.Shape);
     }
 
     [Fact]
@@ -1070,6 +1173,18 @@ public class ClosureEmitterDirectArgAbiTests
     }
 
     /// <summary>
+    /// Appends a parameter of <paramref name="type"/> after the closure.
+    /// </summary>
+    private static MethodDecl WithParameter(MethodDecl method, string name, TypeSpec type)
+    {
+        var csSignature = new List<ArgumentDecl>(method.CSSignature)
+        {
+            method.CSSignature[1] with { Name = name, PrivateName = name, SwiftTypeSpec = type, HasDefaultArg = false }
+        };
+        return method with { CSSignature = csSignature };
+    }
+
+    /// <summary>
     /// Appends a metatype parameter — a shape neither wrapper lane can render in the C ABI, and one
     /// the closure's own type says nothing about.
     /// </summary>
@@ -1372,6 +1487,12 @@ public class ClosureEmitterDirectArgAbiTests
         // A class-bound protocol: its existential is the two-word [instance][witness table] pair.
         Register(testModule, "TestModule.Shape", CSharpTypeName.FromNamespaceAndName("TestModule", "IShape"),
             "$s10TestModule5ShapeMp", TypeRecordFlags.ClassBound, TypeRecordKind.Protocol);
+        // A custom frozen struct nested in another type: the constructor wrapper takes it by address.
+        Register(testModule, "TestModule.Frame.Origin", CSharpTypeName.FromNamespaceAndName("TestModule", "Origin"),
+            "$s10TestModule5FrameV6OriginVMa", TypeRecordFlags.Frozen, TypeRecordKind.Struct);
+        // A non-copyable struct: the constructor wrapper borrows or consumes it through a pointer.
+        Register(testModule, "TestModule.Token", CSharpTypeName.FromNamespaceAndName("TestModule", "Token"),
+            "$s10TestModule5TokenVMa", TypeRecordFlags.Frozen | TypeRecordFlags.NonCopyable, TypeRecordKind.Struct);
         // An unconstrained protocol: its existential is the five-word opaque container.
         Register(testModule, "TestModule.Encoding", CSharpTypeName.FromNamespaceAndName("TestModule", "IEncoding"),
             "$s10TestModule8EncodingMp", TypeRecordFlags.None, TypeRecordKind.Protocol);

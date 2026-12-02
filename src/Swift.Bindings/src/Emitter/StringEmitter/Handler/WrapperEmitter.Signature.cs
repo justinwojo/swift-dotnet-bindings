@@ -41,6 +41,17 @@ namespace BindingsGeneration
         }
 
         /// <summary>
+        /// The arguments the ObjC-rooted public constructor and init factory forward to the
+        /// <c>CreateSwiftInstance_…</c> helper. The helper takes the member's own parameters, so a
+        /// <c>ref</c> or <c>out</c> parameter (a generic or String <c>inout</c>) is forwarded by
+        /// reference and Swift's write reaches the caller through the helper's write-back.
+        /// </summary>
+        private string ObjCRootedHelperArguments()
+            => string.Join(", ", _wrapperSignature.Parameters.Select(p => p.modifier.Trim() is "ref" or "out" or "in"
+                ? $"{p.modifier.Trim()} {p.Name}"
+                : p.Name));
+
+        /// <summary>
         /// Emits the constructor signature.
         /// </summary>
         /// <param name="csWriter">The IndentedTextWriter instance.</param>
@@ -71,8 +82,7 @@ namespace BindingsGeneration
                 // ObjC-rooted: static helper resolves handle BEFORE base() is called.
                 // The helper name uses the Swift init name to disambiguate overloads.
                 var helperName = $"CreateSwiftInstance_{NameProvider.GetPInvokeName(_env.EmissionSymbol, (MethodDecl)_env.MethodDecl)}";
-                var paramArgs = string.Join(", ", _wrapperSignature.Parameters.Select(p => p.Name));
-                csWriter.WriteLine($"{accessModifier} {constructorName}({_wrapperSignature.ParametersString(BuildOriginalSwiftTypeAttributes())}) : base({helperName}({paramArgs}))");
+                csWriter.WriteLine($"{accessModifier} {constructorName}({_wrapperSignature.ParametersString(BuildOriginalSwiftTypeAttributes())}) : base({helperName}({ObjCRootedHelperArguments()}))");
             }
             else
             {

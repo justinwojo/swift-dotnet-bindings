@@ -167,17 +167,15 @@ namespace BindingsGeneration
         // a plain int counter is sufficient — no disposable-scope plumbing needed.
         private int _rawBufferFixedDepth;
 
-        /// <summary>
-        /// True when the method has @_cdecl existential parameters that require heap allocation.
-        /// Used by constructor and method paths to determine if try/finally cleanup is needed.
-        /// </summary>
         string IAsyncTupleHelpers.GetPInvokeTypeForTupleElement(TypeSpec element)
             => GetPInvokeTypeForTupleElement(element);
         string IAsyncTupleHelpers.GetCSharpTypeForTupleElement(TypeSpec element, bool applyIdiomaticConversion)
             => GetCSharpTypeForTupleElement(element, applyIdiomaticConversion);
-        string? IAsyncTupleHelpers.GetTupleElementMarshalCode(TypeSpec element, string itemName, string resultName, string csharpType)
-            => GetTupleElementMarshalCode(element, itemName, resultName, csharpType);
 
+        /// <summary>
+        /// True when the method has @_cdecl existential parameters that require heap allocation.
+        /// Used by constructor and method paths to determine if try/finally cleanup is needed.
+        /// </summary>
         private bool HasExistentialHeapAllocations =>
             _env.MethodDecl.UsesCdeclWrapper &&
             _env.MethodDecl.CSSignature.Skip(1).Any(a => _env.ExistentialHandler.IsExistential(a.SwiftTypeSpec));
@@ -775,6 +773,11 @@ namespace BindingsGeneration
                 EmitConsumedNonCopyableParamCleanup(csWriter);
                 EmitInConventionOptionalCleanup(csWriter);
                 EmitObjCExistentialConformerKeepAlive(csWriter);
+                // Swift's write to a generic `inout` reaches the caller through the helper's own
+                // `ref` parameter. The instance in the buffer is still unread, so a write-back that
+                // throws releases it.
+                EmitGenericInoutWriteback(csWriter, releaseUnreadResult: true,
+                    unreadResultRelease: "if (*buf != IntPtr.Zero) global::Swift.Runtime.Arc.UnknownObjectRelease(*buf);");
                 EmitSwiftError(csWriter);
                 csWriter.WriteLine("if (*buf == IntPtr.Zero)");
                 csWriter.Indent++;
@@ -793,6 +796,9 @@ namespace BindingsGeneration
                 EmitConsumedNonCopyableParamCleanup(csWriter);
                 EmitInConventionOptionalCleanup(csWriter);
                 EmitObjCExistentialConformerKeepAlive(csWriter);
+                // The returned instance is still unread (the base constructor adopts it only after
+                // the helper returns), so a generic `inout` write-back that throws releases it.
+                EmitGenericInoutWriteback(csWriter, releaseUnreadResult: true);
                 EmitSwiftError(csWriter);
                 csWriter.WriteLine($"if ({ReturnLocalName} == IntPtr.Zero)");
                 csWriter.Indent++;

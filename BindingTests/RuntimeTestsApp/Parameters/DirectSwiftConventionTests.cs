@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Justin Wojciechowski.
 // Licensed under the MIT License.
 
+using System.Linq;
 using System.Runtime.CompilerServices;
 using RuntimeTestsApp.Infrastructure;
 using Swift.Runtime;
@@ -382,5 +383,87 @@ public class DirectSwiftConventionTests : TestBase
             using var envelope = new DirectAnyEnvelope<DirectTransitionFailure>("first");
             AssertEqual("String:first|Bool:false", envelope.Hydrate(false), "the method read self and its Any argument");
         }, usesSelfRegister: true);
+    }
+
+    // MARK: Opaque existential arguments beyond bare Any
+    //
+    // Pairs with Parameters/DirectOpaqueExistentialArguments.swift. A marker-only existential has no
+    // witness table, so it is the same four-word container as Any, and Swift takes it by address; an
+    // Any property's new value is consumed by address. An Optional<Any> and an inout Any have no
+    // direct-call carrier and are refused.
+
+    public void TestMarkerOnlyExistentialArgumentCrossesByAddress()
+    {
+        RunDirect("Functions.DirectDescribeSendable<", () =>
+        {
+            using var holder = new DirectLaneCounter(0);
+            var counter = holder;
+            AssertEqual("String:sent#3", TestLibFunctions.DirectDescribeSendable(ref counter, "sent", 3), "a small string and the tag after it");
+            var text = new string('s', 48);
+            AssertEqual($"String:{text}#4", TestLibFunctions.DirectDescribeSendable(ref counter, text, 4), "a heap string");
+            AssertEqual("Int:77#5", TestLibFunctions.DirectDescribeSendable(ref counter, 77L, 5), "a long boxes as Swift Int");
+            AssertEqual(3, counter.Steps, "Swift incremented the inout holder once per call");
+            if (!ReferenceEquals(counter, holder))
+                counter.Dispose();
+        });
+    }
+
+    public void TestMarkerOnlyExistentialArgumentReleasesTheBoxedClass()
+    {
+        int baseline = DirectLaneBox.LiveCount;
+        RunDirect("Functions.DirectDescribeSendable<", () =>
+        {
+            using var holder = new DirectLaneCounter(0);
+            var counter = holder;
+            using (var box = new DirectLaneBox(37))
+            {
+                for (int i = 0; i < 8; i++)
+                    AssertEqual($"Box:37#{i}", TestLibFunctions.DirectDescribeSendable(ref counter, box, i), $"call {i}: a class instance arrives as itself");
+                AssertEqual(baseline + 1, DirectLaneBox.LiveCount, "the borrowed container left no copy of the box behind");
+            }
+            if (!ReferenceEquals(counter, holder))
+                counter.Dispose();
+        });
+        ForceGC();
+        AssertEqual(baseline, DirectLaneBox.LiveCount, "the box is freed once its wrapper is disposed");
+    }
+
+    public void TestAnyPropertyNewValueIsConsumedOnce()
+    {
+        // The setter consumes its new value: Swift takes over the container, and the value it
+        // replaces is Swift's to destroy, so the box count moves only with the C# wrappers.
+        int baseline = DirectLaneBox.LiveCount;
+        // The closed specialization constructs through the C wrapper, which every engine calls.
+        RunDirect("DirectAnySlot<TFailure>.", () =>
+        {
+            using var slot = DirectAnySlotSwiftBindingsTestLib_DirectTransitionFailureCsmExtensions
+                .FromSwiftBindingsTestLibDirectTransitionFailure(12);
+            AssertEqual(12L, Convert.ToInt64(slot.Value), "the getter returns the seeded Int");
+            slot.Value = "stored";
+            AssertEqual("String:stored", slot.Summary, "Swift read the string the setter stored");
+            using (var box = new DirectLaneBox(53))
+            {
+                for (int i = 0; i < 8; i++)
+                {
+                    slot.Value = box;
+                    AssertEqual("Box:53", slot.Summary, $"iter {i}: Swift read the stored box");
+                }
+                AssertEqual(baseline + 1, DirectLaneBox.LiveCount, "the slot holds the box, the C# wrapper its own reference");
+                slot.Value = 0L;
+                AssertEqual("Int:0", slot.Summary, "replacing the box stores the Int");
+            }
+        }, usesSelfRegister: true);
+        ForceGC();
+        AssertEqual(baseline, DirectLaneBox.LiveCount, "the replaced box was released exactly once");
+    }
+
+    public void TestOptionalAndInOutAnyArgumentsAreNotBound()
+    {
+        var names = typeof(TestLibFunctions).GetMethods().Select(m => m.Name).ToHashSet();
+        AssertTrue(!names.Contains("DirectDescribeOptionalAny"),
+            "directDescribeOptionalAny must not be bound: an Optional<Any> beside a generic inout has no direct-call carrier");
+        AssertTrue(!names.Contains("DirectReplaceAny"),
+            "directReplaceAny must not be bound: an inout Any has no direct-call carrier");
+        AssertTrue(names.Contains("DirectDescribeSendable"), "the marker-only sibling is bound, so the checks above read a real surface");
     }
 }

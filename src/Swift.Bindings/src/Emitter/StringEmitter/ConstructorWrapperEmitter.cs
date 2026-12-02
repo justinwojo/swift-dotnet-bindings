@@ -608,8 +608,8 @@ public static class ConstructorWrapperEmitter
                 }
                 else
                 {
-                    // Skip debug/empty tuple params that don't produce callArgs entries
-                    if (DefaultParameterOverloadEmitter.IsDebugParameter(arg) || arg.SwiftTypeSpec.IsEmptyTuple)
+                    // Debug params produce no callArgs entry; a Void param does (its `()`).
+                    if (DefaultParameterOverloadEmitter.IsDebugParameter(arg))
                         continue;
                     if (keptIdx < callArgs.Count)
                         merged.Add(callArgs[keptIdx++]);

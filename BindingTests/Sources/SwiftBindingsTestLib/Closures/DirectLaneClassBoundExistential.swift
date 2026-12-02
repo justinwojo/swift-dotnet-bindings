@@ -57,3 +57,64 @@ public struct DirectLaneBadgeSlip {
         completion(DirectLaneSwiftBadge(code: badgeCode))
     }
 }
+
+/// An initializer with a collection parameter and an optional closure of a shape neither the
+/// `@convention(c)` adapter nor the direct callback carries. The binding strips the closure and has
+/// the wrapper pass nil for it, so the initializer stays bound without it.
+public class DirectLaneBadgeSink {
+    public let count: Int
+    public let notified: Bool
+
+    public init(values: [Double], onBadge: (((any DirectLaneBadge)?) -> Void)? = nil) {
+        count = values.count
+        notified = onBadge != nil
+        onBadge?(nil)
+    }
+
+    /// A `Void` parameter ahead of the collection: the wrapper forwards `()` for it, and the
+    /// arguments it passes nil between must stay in their own places.
+    public init(marker: Void, values: [Double], scale: Int, onBadge: (((any DirectLaneBadge)?) -> Void)? = nil) {
+        count = values.count * scale
+        notified = onBadge != nil
+        onBadge?(nil)
+    }
+}
+
+/// A namespace for a nested frozen struct. C names the nested struct through the wrapper's pointer
+/// carrier, so it does not keep an initializer off the constructor wrapper.
+public struct DirectLaneBadgeFrame {
+    @frozen
+    public struct Origin {
+        public var x: Int32
+        public var y: Int32
+
+        public init(x: Int32, y: Int32) {
+            self.x = x
+            self.y = y
+        }
+    }
+}
+
+/// Initializers whose sibling parameter the constructor wrapper carries through a pointer of its own
+/// (a nested frozen struct, a borrowed non-copyable value). The `@convention(c)` adapter carries
+/// their class-bound closure argument, so both are bound.
+public class DirectLaneBadgeFramed {
+    public let total: Int32
+
+    public init(origin: DirectLaneBadgeFrame.Origin, completion: @escaping (any DirectLaneBadge) -> Void) {
+        total = origin.x + origin.y
+        completion(DirectLaneSwiftBadge(code: total))
+    }
+
+    public init(resource: borrowing UniqueResource, completion: @escaping (any DirectLaneBadge) -> Void) {
+        total = resource.inspect()
+        completion(DirectLaneSwiftBadge(code: total))
+    }
+
+    // A `#line` parameter: the constructor wrapper leaves it to Swift's default and still carries
+    // the closure on the `@convention(c)` adapter.
+    public init(anchor: DirectLaneBadgeFrame.Origin, completion: @escaping (any DirectLaneBadge) -> Void, line: UInt = #line) {
+        total = anchor.x * anchor.y
+        completion(DirectLaneSwiftBadge(code: total))
+    }
+}

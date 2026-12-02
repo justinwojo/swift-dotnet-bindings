@@ -230,11 +230,11 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
             // Mirrors MemberEmissionValidator.IsGetterOnlyClosureProperty, which the pipeline above
             // consulted before letting the property through.
             if (!isSetterOnlyClosure &&
-                MemberEmissionValidator.IsGetterOnlyClosureProperty(propertyDecl, propertyEnv.TypeDatabase, out var setterShape))
+                MemberEmissionValidator.IsGetterOnlyClosureProperty(propertyDecl, propertyEnv.TypeDatabase, out var setterGap))
             {
                 isGetterOnlyClosure = true;
                 ReportCollector.RecordMemberDegraded(propertyDecl, propertyDecl.ParentDecl, SkipReason.UnsupportedClosure,
-                    "Setter not bound, getter kept: " + MemberEmissionValidator.UnmodelledClosureSetterDetails(setterShape));
+                    "Setter not bound, getter kept: " + MemberEmissionValidator.UnmodelledClosureSetterDetails(setterGap));
             }
         }
 

@@ -189,9 +189,9 @@ public static partial class ClosureEmitter
     /// the verified direct lane is left alone.
     /// </remarks>
     internal static bool HasUnmodelledDirectLaneClosureParam(
-        MethodDecl method, ClosureHandler closureHandler, ITypeDatabase typeDatabase, out string shape)
+        MethodDecl method, ClosureHandler closureHandler, ITypeDatabase typeDatabase, out DirectLaneClosureGap gap)
     {
-        shape = string.Empty;
+        gap = default;
 
         if (method.IsAsync)
             return false;
@@ -214,16 +214,24 @@ public static partial class ClosureEmitter
         if (method.IsProtocolExtensionMethod)
             return false;
 
+        // A constructor that takes a collection and only optional closures never hands a closure to
+        // the direct trampoline: its collections need the constructor wrapper, which either carries
+        // every closure on the @convention(c) adapter or, when it cannot, has them stripped and
+        // passes nil for them (ConstructorHandler's strip-and-pass-nil route). Either way the member binds,
+        // so refusing it here would only drop a constructor that works.
+        if (ConstructorHandler.StripsUncarriedOptionalClosures(method, closureHandler))
+            return false;
+
         foreach (var arg in closureArgs)
         {
             var spec = closureHandler.GetClosureTypeSpec(arg);
             if (spec == null)
                 continue;
-            if (DirectLaneClosureIsUnmodelled(spec, method.MangledName, closureArgs.Count, closureHandler, out shape))
+            if (DirectLaneClosureIsUnmodelled(spec, method.MangledName, closureArgs.Count, closureHandler, out gap))
                 return true;
         }
 
-        shape = string.Empty;
+        gap = default;
         return false;
     }
 
@@ -243,9 +251,9 @@ public static partial class ClosureEmitter
     /// xcframework mode.
     /// </remarks>
     internal static bool HasUnmodelledDirectLaneClosureAccessorArg(
-        PropertyDecl property, ClosureHandler closureHandler, ITypeDatabase typeDatabase, out string shape)
+        PropertyDecl property, ClosureHandler closureHandler, ITypeDatabase typeDatabase, out DirectLaneClosureGap gap)
     {
-        shape = string.Empty;
+        gap = default;
 
         if (!property.Accessors.OfType<SetAccessorDecl>().Any())
             return false;
@@ -311,7 +319,7 @@ public static partial class ClosureEmitter
             return false;
 
         var setterSymbol = setter.Method.MangledName;
-        return DirectLaneClosureIsUnmodelled(spec, setterSymbol, 1, closureHandler, out shape);
+        return DirectLaneClosureIsUnmodelled(spec, setterSymbol, 1, closureHandler, out gap);
     }
 
     /// <summary>
@@ -321,9 +329,9 @@ public static partial class ClosureEmitter
     /// dispatch thunk with no <c>@_cdecl</c> transport of its own, so there is no lane to exempt.
     /// </summary>
     internal static bool HasUnmodelledDirectLaneClosureAccessorArg(
-        SubscriptDecl subscript, ClosureHandler closureHandler, out string shape)
+        SubscriptDecl subscript, ClosureHandler closureHandler, out DirectLaneClosureGap gap)
     {
-        shape = string.Empty;
+        gap = default;
 
         // The @convention(c) fallback reads the containing symbol's demangled tree, which can only be
         // attributed to a specific closure when the member carries exactly one — so the count has to
@@ -338,7 +346,7 @@ public static partial class ClosureEmitter
             var indexSpec = closureHandler.GetClosureTypeSpec(indexParam);
             if (indexSpec == null)
                 continue;
-            if (DirectLaneClosureIsUnmodelled(indexSpec, subscript.MangledName, closureCount, closureHandler, out shape))
+            if (DirectLaneClosureIsUnmodelled(indexSpec, subscript.MangledName, closureCount, closureHandler, out gap))
                 return true;
         }
 
@@ -346,11 +354,11 @@ public static partial class ClosureEmitter
         {
             var elementSpec = closureHandler.GetClosureTypeSpec(subscript.ReturnTypeSpec);
             if (elementSpec != null &&
-                DirectLaneClosureIsUnmodelled(elementSpec, subscript.MangledName, closureCount, closureHandler, out shape))
+                DirectLaneClosureIsUnmodelled(elementSpec, subscript.MangledName, closureCount, closureHandler, out gap))
                 return true;
         }
 
-        shape = string.Empty;
+        gap = default;
         return false;
     }
 
@@ -398,18 +406,23 @@ public static partial class ClosureEmitter
             WrapperValidation.IsInheritedGenericContext(genericParent))
             return true;
 
-        // A nested frozen struct and a metatype have no C representation, a `_const` parameter
-        // demands a literal the wrapper cannot forward, and the remaining two shapes the wrapper
-        // names outright.
+        // A nested struct C has no name for by value and a metatype have no C representation, a
+        // `_const` parameter demands a literal the wrapper cannot forward, a buffer pointer the wrapper
+        // names outright, and a non-copyable value the mapper cannot borrow or consume through a
+        // pointer would be copied. The nested-struct question is the wrapper's own, asked of the
+        // parameter's C lowering, which needs a method environment: a declaration-only one suffices,
+        // since that lowering reads only the declaration and the type database.
+        var env = new MethodEnvironment(method, typeDatabase);
         return method.CSSignature.Skip(1).Any(a =>
-            WrapperValidation.IsNestedFrozenStructParam(a, typeDatabase) ||
+            WrapperValidation.IsByValueNestedStructParam(a, env) ||
             WrapperValidation.IsMetatypeTypeIncludingOptional(a.SwiftTypeSpec) ||
             a.IsConstLiteral ||
             a.SwiftTypeSpec is NamedTypeSpec
             {
                 Name: "Swift.UnsafeBufferPointer" or "Swift.UnsafeMutableBufferPointer"
             } ||
-            WrapperValidation.IsNonCopyableType(a.SwiftTypeSpec, typeDatabase, method.ModuleDecl));
+            (WrapperValidation.IsNonCopyableType(a.SwiftTypeSpec, typeDatabase, method.ModuleDecl) &&
+             !CdeclParamMapper.LowersNonCopyableDirectly(a.SwiftTypeSpec, typeDatabase)));
     }
 
     /// <summary>
@@ -455,9 +468,9 @@ public static partial class ClosureEmitter
     /// </summary>
     private static bool DirectLaneClosureIsUnmodelled(
         ClosureTypeSpec spec, string mangledName, int closureParamCount,
-        ClosureHandler closureHandler, out string shape)
+        ClosureHandler closureHandler, out DirectLaneClosureGap gap)
     {
-        shape = string.Empty;
+        gap = default;
 
         if (!closureHandler.IsSupportedClosure(spec) || closureHandler.IsAsyncClosure(spec))
             return false;
@@ -471,7 +484,7 @@ public static partial class ClosureEmitter
         // non-throwing callback.
         if (closureHandler.ContainsInlineObjCBridgeableValue(spec.ReturnType))
         {
-            shape = spec.ReturnType.ToString();
+            gap = DirectLaneClosureGap.Result(spec.ReturnType.ToString());
             return true;
         }
 
@@ -483,13 +496,41 @@ public static partial class ClosureEmitter
         // return, so nothing carries it.
         if (spec.ReturnType is TupleTypeSpec { IsEmptyTuple: false })
         {
-            shape = spec.ReturnType.ToString();
+            gap = DirectLaneClosureGap.Result(spec.ReturnType.ToString());
             return true;
         }
 
-        if (IsUnmodelledDirectLaneReturn(spec.ReturnType, closureHandler, out shape))
+        if (IsUnmodelledDirectLaneReturn(spec.ReturnType, closureHandler, out var resultShape))
+        {
+            gap = DirectLaneClosureGap.Result(resultShape);
             return true;
+        }
 
-        return HasUnmodelledDirectLaneArg(spec, closureHandler, out shape);
+        if (HasUnmodelledDirectLaneArg(spec, closureHandler, out var argumentShape))
+        {
+            gap = DirectLaneClosureGap.Argument(argumentShape);
+            return true;
+        }
+        return false;
     }
+}
+
+/// <summary>
+/// What a direct-lane closure callback cannot carry: one of the arguments Swift hands it, or the
+/// result Swift expects back. The refusal names which, since the two fail differently: an argument
+/// would be read from registers the callback takes for an address, a result handed back in a shape
+/// Swift does not read.
+/// </summary>
+internal readonly record struct DirectLaneClosureGap(string Shape, bool IsResult)
+{
+    public static DirectLaneClosureGap Argument(string shape) => new(shape, IsResult: false);
+    public static DirectLaneClosureGap Result(string shape) => new(shape, IsResult: true);
+
+    /// <summary>
+    /// The refusal text for <paramref name="closure"/>, which names the closure ("Closure parameter",
+    /// "Closure-typed property setter").
+    /// </summary>
+    public string Describe(string closure) => IsResult
+        ? $"{closure} returns '{Shape}' from its callback, a result the direct callback cannot hand back to Swift."
+        : $"{closure} passes '{Shape}' by value in registers, a lowering the direct callback does not model.";
 }

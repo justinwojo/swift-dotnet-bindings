@@ -16,7 +16,6 @@ namespace BindingsGeneration
     {
         string GetPInvokeTypeForTupleElement(TypeSpec element);
         string GetCSharpTypeForTupleElement(TypeSpec element, bool applyIdiomaticConversion = true);
-        string? GetTupleElementMarshalCode(TypeSpec element, string itemName, string resultName, string csharpType);
         /// <summary>
         /// The read of one element of an async tuple result, as the bridge hands it to the callback:
         /// a heap copy Swift destroys after the callback is copied out, never adopted.

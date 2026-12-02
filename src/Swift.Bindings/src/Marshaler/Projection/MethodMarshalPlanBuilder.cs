@@ -347,7 +347,7 @@ internal class MethodMarshalPlanBuilder
     /// object pointer (a Swift class or an Objective-C object, both returned at <c>+1</c> and released
     /// through the unknown-object entry point that serves either), and a frozen struct with reference
     /// fields returned in registers, whose lowered buffer is the Swift value itself and is destroyed
-    /// through its metadata. A Swift class's initializer and an Optional of a Swift class return the
+    /// through its metadata. A class's initializer (Swift or ObjC-rooted) and an Optional of a Swift class return the
     /// same retained pointer, nil as null. A String or collection returned in registers is not
     /// released here.
     /// </summary>
@@ -356,8 +356,10 @@ internal class MethodMarshalPlanBuilder
         if (!HasGenericInoutWriteback || _requiresIndirectResult || _requiresSwiftAsync)
             return null;
         var releaseObject = $"if ({returnLocalName} != IntPtr.Zero) global::Swift.Runtime.Arc.UnknownObjectRelease({returnLocalName});";
+        // A class initializer's instance comes back at +1 in the return register; the ObjC-rooted
+        // helper hands it to the base constructor only after the write-back, like the Swift class body.
         if (_env.MethodDecl.IsConstructor)
-            return _env.MethodDecl.ParentDecl is ClassDecl { IsObjCRooted: false } ? releaseObject : null;
+            return _env.MethodDecl.ParentDecl is ClassDecl ? releaseObject : null;
         var returnArg = _env.MethodDecl.CSSignature.First();
         if (!_env.MethodDecl.UsesCdeclWrapper
             && MarshallingHelpers.IsOptionalSwiftClassReference(returnArg.SwiftTypeSpec, _env.MethodDecl.ParentDecl, _env.TypeDatabase))

@@ -408,4 +408,66 @@ public class TupleMarshallingTests : TestBase
     }
 
     #endregion
+
+    #region Tuple-typed accessors on the direct Swift-convention lane
+
+    // Fixture: Tuples/TupleAccessorDirectLane.swift. The parent is generic over an `Error`, so its
+    // accessors take the direct Swift-convention getter. Swift returns an address-only tuple element
+    // through its own leading indirect-result pointer, a split a ValueTuple getter cannot express, so
+    // only the all-loadable subscript may be bound with a callable body.
+
+    private static bool IsCoreClrInterpreter =>
+        !SwiftRuntimeInfo.IsMonoRuntime && RuntimeFeature.IsDynamicCodeSupported && !RuntimeFeature.IsDynamicCodeCompiled;
+
+    // The closed specialization constructs through the C wrapper, which every engine calls.
+    private static DirectTupleAccessorHost<DirectTransitionFailure> MakeAccessorHost() =>
+        DirectTupleAccessorHostSwiftBindingsTestLib_DirectTransitionFailureCsmExtensions.FromSwiftBindingsTestLibDirectTransitionFailure();
+
+    public void TestAddressOnlyTupleAccessorsAreNotBound()
+    {
+        var type = typeof(DirectTupleAccessorHost<DirectTransitionFailure>);
+        var properties = type.GetProperties();
+        var names = properties.Select(p => p.Name).ToHashSet();
+        foreach (var name in new[] { "TrackedLabelPair", "TaggedRefPair", "TrackedAnyPair" })
+            AssertTrue(!names.Contains(name), $"{name}: a tuple property with an address-only element must not be bound");
+
+        var indexers = properties.Where(p => p.GetIndexParameters().Length == 1)
+            .Select(p => p.GetIndexParameters()[0].Name).ToHashSet();
+        foreach (var label in new[] { "labelAt", "taggedAt", "anyAt" })
+            AssertTrue(!indexers.Contains(label), $"subscript({label}:): a tuple subscript with an address-only element must not be bound");
+        AssertTrue(indexers.Contains("pairAt"), "the all-loadable subscript is bound, so the checks above read a real surface");
+    }
+
+    public void TestOptionalAddressOnlyTupleAccessorsRefuseBeforeSwiftRuns()
+    {
+        using var host = MakeAccessorHost();
+        AssertThrows<NotSupportedException>(() => _ = host.TrackedLabelPairOrNil,
+            "an Optional tuple property with an address-only element has no direct getter that can read it");
+        AssertThrows<NotSupportedException>(() => _ = host[optionalLabelAt: (nint)4],
+            "an Optional tuple subscript with an address-only element has no direct getter that can read it");
+    }
+
+    public void TestLoadableTupleSubscriptReadsBothElements()
+    {
+        using var host = MakeAccessorHost();
+        try
+        {
+            var (first, second) = host[pairAt: 5];
+            AssertEqual(5, first, "the first loadable element returns in its register");
+            AssertEqual(15, second, "the second loadable element returns in its register");
+        }
+        catch (SwiftTransitionUnsupportedException refusal)
+            when (IsCoreClrInterpreter || SwiftRuntimeInfo.IsMonoRuntime)
+        {
+            // The getter passes the generic struct in the self register, which Mono and the .NET 11
+            // interpreter refuse unless the generation routed it through a bridge.
+            AssertTrue(refusal.Member.StartsWith("DirectTupleAccessorHost<TFailure>", StringComparison.Ordinal),
+                $"the refusal is the subscript's own, not {refusal.Member}'s");
+            if (SwiftRuntimeInfo.IsMonoRuntime)
+                AssertEqual(SwiftTransitionFacts.SelfRegister, refusal.RefusedFacts & ~SwiftTransitionFacts.FunctionPointerSelfRegister,
+                    "Mono refuses only the self register");
+        }
+    }
+
+    #endregion
 }

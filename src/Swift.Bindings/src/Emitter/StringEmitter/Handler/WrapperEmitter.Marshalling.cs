@@ -2456,14 +2456,16 @@ namespace BindingsGeneration
         /// the one point every owned result passes unread. The release runs only when Swift returned
         /// normally (it wrote nothing otherwise) and clears the live flag, so the finally only frees
         /// the storage. Constructors and failable factories own their results through paths of their own.
+        /// <para><paramref name="unreadResultRelease"/> names the release for a body that holds its
+        /// result in storage of its own (the ObjC-rooted helper's buffer) rather than in the plan's.</para>
         /// </remarks>
-        private void EmitGenericInoutWriteback(CSharpWriter csWriter, bool releaseUnreadResult = false)
+        private void EmitGenericInoutWriteback(CSharpWriter csWriter, bool releaseUnreadResult = false, string? unreadResultRelease = null)
         {
             // An initializer's result buffer is the constructor's own, not the method setup's.
             var indirect = _env.MethodDecl.IsConstructor ? null : _syncPlan.IndirectResultMethod;
             var unreadRelease = !releaseUnreadResult || _syncPlan.GenericInoutWritebackLines.Count == 0
                 ? null
-                : indirect?.UnreadResultReleaseCode ?? _syncPlan.UnreadDirectResultReleaseCode;
+                : unreadResultRelease ?? indirect?.UnreadResultReleaseCode ?? _syncPlan.UnreadDirectResultReleaseCode;
             if (unreadRelease != null)
             {
                 // The flag is set from the error carrier right after the call; without one, the

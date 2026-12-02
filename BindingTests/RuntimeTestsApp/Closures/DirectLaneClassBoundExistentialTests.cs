@@ -100,4 +100,91 @@ public class DirectLaneClassBoundExistentialTests : TestBase
         // The adapter-carried sibling is bound, so the checks above read a real surface.
         AssertTrue(parameterNames.Contains("badgeCode"), "init(badgeCode:completion:) must remain bound");
     }
+
+    public void TestNestedFrozenStructInitializerDeliversTheClassBoundArgument()
+    {
+        // The constructor wrapper carries a nested frozen struct through its pointer carrier, so the
+        // adapter carries the closure and the initializer is bound.
+        int calls = 0;
+        int code = -1;
+
+        // A factory: the `anchor:` sibling has the same C# signature once its `#line` is dropped.
+        using var framed = DirectLaneBadgeFramed.CreateWithOriginCompletion(new DirectLaneBadgeFrame.Origin(3, 4), badge =>
+        {
+            calls++;
+            code = badge.GetCode();
+        });
+
+        AssertEqual(1, calls, $"Expected exactly one callback, got {calls}");
+        AssertEqual(7, code, $"Expected the badge to answer 3 + 4 through its witness table, got {code}");
+        AssertEqual(7, framed.Total, $"Expected Total 7, got {framed.Total}");
+    }
+
+    public void TestBorrowedNonCopyableInitializerDeliversTheClassBoundArgument()
+    {
+        // The constructor wrapper borrows a non-copyable value through a pointer, so the adapter
+        // carries the closure and the initializer is bound; the caller still owns the resource.
+        int calls = 0;
+        int code = -1;
+        var resource = new UniqueResource(9);
+
+        using (var framed = new DirectLaneBadgeFramed(resource, badge =>
+        {
+            calls++;
+            code = badge.GetCode();
+        }))
+        {
+            AssertEqual(1, calls, $"Expected exactly one callback, got {calls}");
+            AssertEqual(9, code, $"Expected the badge to answer 9 through its witness table, got {code}");
+            AssertEqual(9, framed.Total, $"Expected Total 9, got {framed.Total}");
+        }
+
+        AssertEqual(9, resource.GetInspect(), "the borrowed resource is still the caller's");
+        AssertEqual(9, resource.Consume(), "the caller can still consume the borrowed resource");
+    }
+
+    public void TestCollectionInitializerBindsWithoutItsUncarriedOptionalClosure()
+    {
+        // Neither callback carries `((any DirectLaneBadge)?) -> Void`, so the binding strips the
+        // optional closure and the wrapper passes nil for it; the initializer itself stays bound.
+        using var sink = new DirectLaneBadgeSink(new[] { 1.5, 2.5, 3.5 });
+
+        AssertEqual(3, sink.Count, $"Expected Count 3, got {sink.Count}");
+        AssertTrue(!sink.Notified, "Swift received nil for the withheld closure");
+
+        var parameterNames = typeof(DirectLaneBadgeSink).GetConstructors()
+            .SelectMany(c => c.GetParameters())
+            .Select(p => p.Name)
+            .ToHashSet();
+        AssertTrue(!parameterNames.Contains("onBadge"), "the withheld closure is not part of the C# constructor");
+    }
+
+    public void TestVoidParameterKeepsItsPlaceBesideTheWithheldClosure()
+    {
+        // The wrapper forwards `()` for the Void parameter and nil for the withheld closure; every
+        // other argument must still reach its own parameter.
+        using var sink = new DirectLaneBadgeSink(new[] { 1.5, 2.5 }, 3);
+
+        AssertEqual(6, sink.Count, $"Expected Count 2 * 3, got {sink.Count}");
+        AssertTrue(!sink.Notified, "Swift received nil for the withheld closure");
+    }
+
+    public void TestDebugParameterInitializerDeliversTheClassBoundArgument()
+    {
+        // A #line parameter does not take the initializer off the constructor wrapper: Swift fills
+        // the line in, and the adapter carries the closure. Its (Origin, Action) shape collides with
+        // init(origin:completion:), so it binds as a factory.
+        int calls = 0;
+        int code = -1;
+
+        using var framed = DirectLaneBadgeFramed.CreateWithAnchorCompletionLine(new DirectLaneBadgeFrame.Origin(3, 4), badge =>
+        {
+            calls++;
+            code = badge.GetCode();
+        });
+
+        AssertEqual(1, calls, $"Expected exactly one callback, got {calls}");
+        AssertEqual(12, code, $"Expected the badge to answer 3 * 4 through its witness table, got {code}");
+        AssertEqual(12, framed.Total, $"Expected Total 12, got {framed.Total}");
+    }
 }

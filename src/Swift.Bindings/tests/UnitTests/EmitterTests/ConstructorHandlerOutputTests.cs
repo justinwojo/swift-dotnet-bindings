@@ -745,6 +745,43 @@ public class ConstructorHandlerOutputTests
     }
 
     [Fact]
+    public void Emit_ObjCRootedGenericInoutConstructor_HelperWritesBackAndReleasesTheUnreadInstance()
+    {
+        // An NSObject-derived generic class's initializer that takes its parameter inout runs the
+        // Swift init in the static creation helper. The public constructor must forward the
+        // argument by reference (the helper declares it `ref`), and the helper must write Swift's
+        // value back before it returns the handle, releasing the still-unadopted instance when that
+        // write-back throws.
+        var typeDatabase = CreateTypeDatabase();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var box = CreateClassDecl("Box", moduleDecl, typeDatabase);
+        box.IsObjCRooted = true;
+        var genericParameter = new GenericArgumentDecl(
+            "τ_0_0", "T", new List<GenericParameterConformance>(), new List<GenericParameterConformance>());
+        box.GenericParameters.Add(genericParameter);
+        var value = CreateArgument("value", new NamedTypeSpec("τ_0_0"), moduleDecl);
+        value.IsInOut = true;
+        value.IsGeneric = true;
+        var constructor = CreateConstructorDeclForClass("init", box, moduleDecl,
+            parameters: new List<ArgumentDecl> { value, CreateArgument("tag", new NamedTypeSpec("Swift.Int"), moduleDecl) },
+            genericParameters: new List<GenericArgumentDecl> { genericParameter },
+            mangledName: "$s10TestModule3BoxC_3tagACyxGxz_SitcfC");
+
+        var (csOutput, _) = EmitConstructor(constructor, typeDatabase, new PInvokeHelperContext("Box_PInvoke", new[] { "TT" }));
+
+        Assert.False(csOutput.Contains("// Unsupported:", StringComparison.Ordinal), csOutput);
+        Assert.Matches(@": base\(CreateSwiftInstance_\w+\(ref value, tag\)\)", csOutput);
+        Assert.Contains("NativeHandle CreateSwiftInstance_", csOutput);
+        var helper = csOutput[csOutput.IndexOf("NativeHandle CreateSwiftInstance_", StringComparison.Ordinal)..];
+        var writeback = helper.IndexOf("SwiftMarshal.MarshalBorrowedValueFromSlot<", StringComparison.Ordinal);
+        var release = helper.IndexOf("Arc.UnknownObjectRelease(", StringComparison.Ordinal);
+        var handOver = helper.IndexOf("ObjCRuntime.NativeHandle(result)", StringComparison.Ordinal);
+        Assert.True(writeback >= 0, "the helper writes Swift's value back to the ref argument");
+        Assert.True(release > writeback, "a throwing write-back releases the unread instance");
+        Assert.True(handOver > release, "the write-back and its release run before the helper hands the instance over");
+    }
+
+    [Fact]
     public void Emit_ConventionCConstructor_FrozenStructWithConstParameter_IsSkippedWithoutAWrapper()
     {
         // A `_const` parameter needs a literal at the call site, so neither wrapper can forward it:
@@ -1717,7 +1754,8 @@ public class ConstructorHandlerOutputTests
         return typeDatabase;
     }
 
-    private static (string csOutput, string swiftOutput) EmitConstructor(MethodDecl methodDecl, TypeDatabase typeDatabase)
+    private static (string csOutput, string swiftOutput) EmitConstructor(MethodDecl methodDecl, TypeDatabase typeDatabase,
+        PInvokeHelperContext? helperContext = null)
     {
         var csOutput = new StringWriter();
         var swiftOutput = new StringWriter();
@@ -1725,7 +1763,7 @@ public class ConstructorHandlerOutputTests
         var swiftWriter = new SwiftWriter(swiftOutput);
 
         var handler = new ConstructorHandler(new NullLogger<ConstructorHandler>(), new HashSet<string>());
-        var env = new MethodEnvironment(methodDecl, typeDatabase);
+        var env = new MethodEnvironment(methodDecl, typeDatabase, pinvokeHelperContext: helperContext);
         var conductor = new Conductor(new NullLoggerFactory());
         // An explicit ModuleEmissionContext, so the dedup registries hold this test's emission only.
         var context = new TypeHandlerContext(null, new(), null, EmissionContext: new ModuleEmissionContext());

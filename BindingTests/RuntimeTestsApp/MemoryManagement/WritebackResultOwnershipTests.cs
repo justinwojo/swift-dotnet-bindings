@@ -23,9 +23,10 @@ namespace RuntimeTestsApp.MemoryManagement;
 /// here survives any number of collections. Members whose generic parameter is <c>inout</c> take
 /// the direct Swift-convention import, so the shapes are those that import returns: a result
 /// buffer a carrier adopts, a frozen struct returned in registers, a class or an Optional class
-/// returned as a retained pointer, a generic class's initializer (failable or not), a frozen generic
-/// struct's initializer writing a raw buffer, and a function with its own generic parameter. When Swift
-/// threw as well, Swift's error is what the member raises, and it holds a <c>TrackedRef</c> too.
+/// returned as a retained pointer, a generic class's initializer (failable or not, Swift- or
+/// Objective-C-rooted), a frozen generic struct's initializer writing a raw buffer, and a function
+/// with its own generic parameter. When Swift threw as well, Swift's error is what the member
+/// raises, and it holds a <c>TrackedRef</c> too.
 /// </summary>
 public class WritebackResultOwnershipTests : TestBase
 {
@@ -161,6 +162,19 @@ public class WritebackResultOwnershipTests : TestBase
     }
 
     /// <summary>
+    /// An Objective-C-rooted generic class's initializer: the instance its creation helper holds
+    /// is unread until the base constructor adopts it, after the write-back.
+    /// </summary>
+    public void TestObjCRootedInitializerResultReleasedWhenWritebackThrows()
+    {
+        AssertThrowingWritebackReleasesResult("ObjC-rooted initializer result", (carrier, i) =>
+        {
+            var value = carrier;
+            using var _ = new WritebackObjCBox<ThrowingWritebackCarrier>(ref value, i);
+        });
+    }
+
+    /// <summary>
     /// When Swift throws and the write-back after it throws too, Swift's error is the call's outcome:
     /// each initializer raises it, and the error (which holds a <c>TrackedRef</c>) is released with the
     /// exception rather than orphaned behind the write-back's own exception, as is result storage
@@ -205,6 +219,44 @@ public class WritebackResultOwnershipTests : TestBase
             DrainFinalizers();
             LifetimeTracker.AssertNoLeaks($"{label}: Swift error orphaned by a throwing write-back");
         }
+    }
+
+    /// <summary>
+    /// The Objective-C-rooted initializer with a write-back that succeeds: Swift's write to the
+    /// argument reaches the caller, an argument Swift leaves alone reads back as it was, the
+    /// instance reads back, and nothing leaks.
+    /// </summary>
+    public void TestObjCRootedInitializerWritesBack()
+    {
+        DrainFinalizers();
+        LifetimeTracker.Reset();
+
+        LifetimeTracker.RunIsolated(() =>
+        {
+            using var seed = TestLibFunctions.MakeTrackedRefStruct(3);
+            using var replacement = TestLibFunctions.MakeTrackedRefStruct(44);
+
+            var value = seed;
+            using (var box = new WritebackObjCBox<TrackedRefStruct>(ref value, replacement, 31))
+            using (var held = box.Ref)
+            {
+                AssertEqual(31, held.Tag, "ObjC-rooted initializer result");
+                AssertEqual(44, value.Value, "Swift's write to the inout argument reaches the caller");
+            }
+            value.Dispose();
+
+            value = seed;
+            using (var box = new WritebackObjCBox<TrackedRefStruct>(ref value, 32))
+            using (var held = box.Ref)
+            {
+                AssertEqual(32, held.Tag, "ObjC-rooted initializer result");
+                AssertEqual(3, value.Value, "an argument Swift leaves alone reads back as it was");
+            }
+            value.Dispose();
+        });
+
+        DrainFinalizers();
+        LifetimeTracker.AssertNoLeaks("ObjC-rooted initializer after a successful write-back");
     }
 
     /// <summary>The direct Swift-convention import: a function with its own generic parameter.</summary>
