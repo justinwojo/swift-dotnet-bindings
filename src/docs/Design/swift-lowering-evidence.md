@@ -151,10 +151,17 @@ host toolchain, so the verdict is the same under any profile. It judges:
   own module, and a routed generation's sidecar that records no scope. A sidecar of a table that
   routes nothing records none and stays unjudged.
 
-`swift-lowering-oracle` writes the record, one family per run, so it runs once under each toolchain
-profile, and once per routed platform (`--platform maccatalyst` or `--platform tvos` regenerates
-that platform's corpus first; until the record holds that corpus's receipts, its probe-route
-requests cannot be met, so that first run needs `--permissive`). The corpus evidence includes the libraries' own definition IR, which a binary framework's
+`swift-lowering-oracle` writes the record, one family per run, so it runs once under each qualified
+Xcode, selected with `DEVELOPER_DIR` (a toolchain-profile run writes no baseline back), and once per
+routed platform (`--platform maccatalyst` or `--platform tvos` regenerates that platform's corpus
+first; until the record holds that corpus's receipts, its probe-route requests cannot be met, so that
+first run needs `--permissive`). No CI job runs it. The release checks instead that the record is not
+stale for any routed corpus: the ledger cross-check fails (`(evidence)`) on a member the generation
+plans through a bridge that some family's receipt does not show on some claimed slice. The compile-only
+gate runs it on the iOS corpus, the tvOS lane on the tvOS corpus, and
+`nuke swift-lowering-evidence-coverage --platform maccatalyst` (the release's
+`catalyst-lowering-evidence` job) on the Mac Catalyst corpus, which nothing else in a release
+regenerates. The corpus evidence includes the libraries' own definition IR, which a binary framework's
 consumer never has. That is why corpus agreement qualifies the planner and the bridges, but never
 authorizes a third-party plan by itself.
 

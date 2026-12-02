@@ -121,6 +121,27 @@ extension GenericRefinedClassProtocol {
     public func refinedExtension() -> Int { 0 }
 }
 
+// ---- a refinement restating inherited requirements: each restatement owns no witness-table entry
+// and no dispatch thunk, and is reached through the thunk of the requirement it restates ----
+public protocol GenericRestatingProtocol: GenericProtocol {
+    func requirement() -> Int
+    static func staticRequirement() -> Int
+    var property: Int { get set }
+    func restatingOwnRequirement(_ x: Int32) -> Int32
+}
+
+// A restatement lowered unlike its owner: bound to classes (the owner's thunk still takes an opaque
+// self), or without the owner's throws (the owner's thunk still takes the error register).
+public protocol GenericClassRestatingProtocol: AnyObject, GenericProtocol {
+    func requirement() -> Int
+}
+public protocol GenericThrowingRequirementProtocol {
+    func mayThrow() throws -> Int
+}
+public protocol GenericNonThrowingRestatingProtocol: GenericThrowingRequirementProtocol {
+    func mayThrow() -> Int
+}
+
 // ---- a generic frozen struct whose layout does not depend on its parameter ----
 @frozen public struct GenericFixedLayout<T: GenericProtocol> {
     public var a: Int32

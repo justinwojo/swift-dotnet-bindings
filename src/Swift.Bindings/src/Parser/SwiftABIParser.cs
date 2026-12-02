@@ -4244,6 +4244,10 @@ namespace BindingsGeneration
                 IsConsuming = accessor.funcSelfKind == "Consuming",
                 IsBorrowing = accessor.funcSelfKind == "Borrowing",
                 IsSynthesizedAccessor = true,
+                // The ABI marks a protocol's accessor that restates an inherited requirement: it owns
+                // no witness-table entry, so Swift emits no dispatch thunk for it. A class property's
+                // override stays on the property: the emitter reads a method's IsOverride as C# `override`.
+                IsOverride = parentDecl is ProtocolDecl && accessor.overriding == true,
                 IsFinal = accessor.DeclAttributes?.Contains("Final") == true,
             };
 
@@ -4310,6 +4314,10 @@ namespace BindingsGeneration
                 Throws = false,
                 IsAsync = false,
                 IsSynthesizedAccessor = true,
+                // The ABI marks a protocol's accessor that restates an inherited requirement: it owns
+                // no witness-table entry, so Swift emits no dispatch thunk for it. A class property's
+                // override stays on the property: the emitter reads a method's IsOverride as C# `override`.
+                IsOverride = parentDecl is ProtocolDecl && accessor.overriding == true,
                 IsFinal = accessor.DeclAttributes?.Contains("Final") == true,
                 IsNonmutating = accessor.DeclAttributes?.Contains("NonMutating") == true,
             };
@@ -4851,6 +4859,10 @@ namespace BindingsGeneration
                 // and thunk have to hand it the caller's own storage rather than a borrowed copy.
                 IsMutating = IsMutatingAccessor(accessor),
                 IsSynthesizedAccessor = true,
+                // The ABI marks a protocol's accessor that restates an inherited requirement: it owns
+                // no witness-table entry, so Swift emits no dispatch thunk for it. A class property's
+                // override stays on the property: the emitter reads a method's IsOverride as C# `override`.
+                IsOverride = parentDecl is ProtocolDecl && accessor.overriding == true,
                 IsAccessor = true,
                 IsFinal = accessor.DeclAttributes?.Contains("Final") == true,
             };
@@ -4924,6 +4936,10 @@ namespace BindingsGeneration
                 Throws = accessor.throwing ?? false,
                 IsAsync = isAsync,
                 IsSynthesizedAccessor = true,
+                // The ABI marks a protocol's accessor that restates an inherited requirement: it owns
+                // no witness-table entry, so Swift emits no dispatch thunk for it. A class property's
+                // override stays on the property: the emitter reads a method's IsOverride as C# `override`.
+                IsOverride = parentDecl is ProtocolDecl && accessor.overriding == true,
                 IsAccessor = true,
                 IsFinal = accessor.DeclAttributes?.Contains("Final") == true,
                 IsNonmutating = accessor.DeclAttributes?.Contains("NonMutating") == true,

@@ -1579,6 +1579,21 @@ partial class Build
     // Invoked by the consolidated BindingTests target when --catalyst is set.
     // ============================================================
 
+    /// <summary>
+    /// Regenerates the Mac Catalyst corpus and gates it. Catalyst routes through bridges as iOS does,
+    /// so its output gets the same transition gates the compile-only path runs on iOS: a compile check
+    /// for the Catalyst framework, then the ledger, R3, residual-guard and lowering-evidence
+    /// cross-check over it. The Catalyst lane and <c>swift-lowering-evidence-coverage</c> share it.
+    /// </summary>
+    void RegenerateAndGateCatalystCorpus(ApplePlatform platform)
+    {
+        RunBuildXcframework(platformOverride: platform);
+        RunRegenerateMacOSBindings(strict: Strict, platformOverride: platform);
+        AssertAsyncWrapperBuilt(RunBuildAsyncWrapper(platformOverride: platform), "Mac Catalyst");
+        RunCompileCheck(platform.Name);
+        RunTransitionLedgerCrossCheck(platform.Name);
+    }
+
     void RunCatalystPlatform(ApplePlatform? platformOverride = null)
     {
             var platform = platformOverride ?? ApplePlatform.MacCatalyst;
@@ -1600,14 +1615,7 @@ partial class Build
 
             if (!EffectiveSkipRegen)
             {
-                RunBuildXcframework(platformOverride: platform);
-                RunRegenerateMacOSBindings(strict: Strict, platformOverride: platform);
-                AssertAsyncWrapperBuilt(RunBuildAsyncWrapper(platformOverride: platform), "Mac Catalyst");
-                // Catalyst routes through bridges as iOS does, so its output gets the same transition
-                // gates the compile-only path runs on iOS: a compile check for the Catalyst framework,
-                // then the ledger, R3 and residual-guard cross-check over it.
-                RunCompileCheck(platform.Name);
-                RunTransitionLedgerCrossCheck(platform.Name);
+                RegenerateAndGateCatalystCorpus(platform);
             }
             else
             {
@@ -1718,6 +1726,22 @@ partial class Build
     // Invoked by the consolidated BindingTests target when --tvos is set.
     // ============================================================
 
+    /// <summary>
+    /// Regenerates the tvOS corpus and gates it: tvOS routes through bridges as iOS does, so its
+    /// output gets the same transition gates the compile-only path runs on iOS, a compile check for
+    /// the tvOS framework, then the ledger, R3, residual-guard and lowering-evidence cross-check over
+    /// it. The tvOS lane and <c>swift-lowering-evidence-coverage</c> share it.
+    /// </summary>
+    void RegenerateAndGateTvosCorpus(ApplePlatform platform)
+    {
+        RunBuildXcframework(platformOverride: platform);
+        RunRegenerateBindings(strict: Strict, platformOverride: platform);
+        AssertAsyncWrapperBuilt(RunBuildAsyncWrapper(platformOverride: platform), "tvOS Simulator");
+        RunBuildBridge(platformOverride: platform);
+        RunCompileCheck(platform.Name);
+        RunTransitionLedgerCrossCheck(platform.Name);
+    }
+
     void RunTvOSSimulatorPlatform()
     {
             Log.Information("=========================================");
@@ -1757,18 +1781,12 @@ partial class Build
             // ASAuthorizationPublicKeyCredentialParameters is iOS/macOS only).
             //
             // tvOS routes through bridges as iOS does, so its output gets the same
-            // transition gates the compile-only path runs on iOS: a compile check
-            // for the tvOS framework, then the ledger, R3 and residual-guard
-            // cross-check over it. The dotnet build of RuntimeTestsApp.tvOS below
-            // stays the compile gate for the app itself.
+            // transition gates the compile-only path runs on iOS
+            // (RegenerateAndGateTvosCorpus). The dotnet build of RuntimeTestsApp.tvOS
+            // below stays the compile gate for the app itself.
             if (!EffectiveSkipRegen)
             {
-                RunBuildXcframework(platformOverride: platform);
-                RunRegenerateBindings(strict: Strict, platformOverride: platform);
-                AssertAsyncWrapperBuilt(RunBuildAsyncWrapper(platformOverride: platform), "tvOS Simulator");
-                RunBuildBridge(platformOverride: platform);
-                RunCompileCheck(platform.Name);
-                RunTransitionLedgerCrossCheck(platform.Name);
+                RegenerateAndGateTvosCorpus(platform);
             }
             else
             {

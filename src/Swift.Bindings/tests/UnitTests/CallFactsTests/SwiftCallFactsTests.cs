@@ -990,6 +990,310 @@ public class SwiftCallFactsTests
         }
     }
 
+    // ---- restated protocol requirements ----
+    //
+    // The shapes below are what swiftc's ABI descriptor writes for a protocol that refines another
+    // and restates a requirement: the restated accessor or method is `overriding` and carries no
+    // `reqNewWitnessTableEntry`, a newly added accessor carries the entry, and the library exports a
+    // dispatch thunk (`Tj`) only for the requirement that owns the entry.
+
+    private const string Base = "$s10TestModule4BaseP";
+    private const string Refined = "$s10TestModule7RefinedP";
+    private const string Leaf = "$s10TestModule4LeafP";
+
+    private static string Conforms(params (string Name, string Mangled, string Module)[] parents) =>
+        "\"conformances\": [" + string.Join(", ", parents.Select(p =>
+            $$"""{ "kind": "Conformance", "name": "{{p.Name}}", "printedName": "{{p.Name}}", "usr": "s:{{p.Mangled[2..]}}", "mangledName": "{{p.Mangled}}" }""")) + "]";
+
+    private static string ReqAccessor(string kind, string mangled, IEnumerable<string> children, string owner, bool overriding, bool isStatic = false, string module = M)
+    {
+        var entry = overriding ? "\"overriding\": true" : "\"reqNewWitnessTableEntry\": true";
+        var stat = isStatic ? ", \"static\": true" : "";
+        return $$"""
+        { "kind": "Accessor", "name": "{{char.ToUpperInvariant(kind[0]) + kind[1..]}}", "printedName": "{{kind}}()",
+          "children": [{{string.Join(", ", children)}}], "declKind": "Accessor", "mangledName": "{{mangled}}", "moduleName": "{{module}}",
+          "genericSig": "<τ_0_0 where τ_0_0 : {{owner}}>", "protocolReq": true, {{entry}}{{stat}}, "accessorKind": "{{kind}}" }
+        """;
+    }
+
+    /// <summary>A protocol's property requirement: the getter, and a setter when <paramref name="setterOverriding"/> is not null.</summary>
+    private static string ReqVar(string name, string mangledBase, string owner, bool getterOverriding, bool? setterOverriding, bool isStatic = false,
+        string[]? attrs = null, string module = M)
+    {
+        var z = isStatic ? "Z" : "";
+        var accessors = new List<string> { ReqAccessor("get", mangledBase + "vg" + z, new[] { Int32 }, owner, getterOverriding, isStatic, module) };
+        if (setterOverriding is { } setter)
+            accessors.Add(ReqAccessor("set", mangledBase + "vs" + z, new[] { Void, Int32 }, owner, setter, isStatic, module));
+        var overriding = getterOverriding || setterOverriding == true ? ", \"overriding\": true" : "";
+        var stat = isStatic ? ", \"static\": true" : "";
+        return $$"""
+        { "kind": "Var", "name": "{{name}}", "printedName": "{{name}}", "children": [{{Int32}}], "declKind": "Var",
+          "mangledName": "{{mangledBase}}vp{{z}}", "moduleName": "{{module}}",
+          "declAttributes": [{{string.Join(", ", (attrs ?? Array.Empty<string>()).Select(a => $"\"{a}\""))}}],
+          "protocolReq": true{{overriding}}{{stat}}, "accessors": [{{string.Join(", ", accessors)}}] }
+        """;
+    }
+
+    private static string ReqSubscript(string mangledBase, string owner, bool getterOverriding, bool? setterOverriding)
+    {
+        var accessors = new List<string> { ReqAccessor("get", mangledBase + "ig", new[] { Int32, Int32 }, owner, getterOverriding) };
+        if (setterOverriding is { } setter)
+            accessors.Add(ReqAccessor("set", mangledBase + "is", new[] { Void, Int32, Int32 }, owner, setter));
+        var overriding = getterOverriding || setterOverriding == true ? ", \"overriding\": true" : "";
+        return $$"""
+        { "kind": "Subscript", "name": "subscript", "printedName": "subscript(_:)", "children": [{{Int32}}, {{Int32}}], "declKind": "Subscript",
+          "mangledName": "{{mangledBase}}ip", "moduleName": "{{M}}", "genericSig": "<τ_0_0 where τ_0_0 : {{owner}}>",
+          "protocolReq": true{{overriding}}, "accessors": [{{string.Join(", ", accessors)}}] }
+        """;
+    }
+
+    private static string ReqFunc(string name, string mangled, string owner, bool overriding, string module = M, bool throwing = false, string? result = null) =>
+        Func(name, name + "()", mangled, new[] { result ?? Int32 }, genericSig: $"<τ_0_0 where τ_0_0 : {owner}>", module: module, throwing: throwing,
+            extra: overriding ? "\"protocolReq\": true, \"overriding\": true" : "\"protocolReq\": true, \"reqNewWitnessTableEntry\": true");
+
+    /// <summary>
+    /// <c>Base { var value { get }; static var count { get }; subscript(Int32) -> Int32 { get }; func ping() }</c>,
+    /// <c>Refined: Base</c> restating each with a setter added, and <c>Leaf: Refined</c> restating them again.
+    /// </summary>
+    private static string[] RestatedRequirementDecls() => new[]
+    {
+        TypeDecl("Protocol", "Base", Base, new[]
+        {
+            ReqVar("value", Base + "5values5Int32V", "TestModule.Base", getterOverriding: false, setterOverriding: null),
+            ReqVar("count", Base + "5counts5Int32V", "TestModule.Base", getterOverriding: false, setterOverriding: null, isStatic: true),
+            ReqSubscript(Base + "ys5Int32VADc", "TestModule.Base", getterOverriding: false, setterOverriding: null),
+            ReqFunc("ping", Base + "4pings5Int32VyF", "TestModule.Base", overriding: false),
+        }),
+        TypeDecl("Protocol", "Refined", Refined, new[]
+        {
+            ReqVar("value", Refined + "5values5Int32V", "TestModule.Refined", getterOverriding: true, setterOverriding: false),
+            ReqVar("count", Refined + "5counts5Int32V", "TestModule.Refined", getterOverriding: true, setterOverriding: false, isStatic: true),
+            ReqSubscript(Refined + "ys5Int32VADc", "TestModule.Refined", getterOverriding: true, setterOverriding: false),
+            ReqFunc("ping", Refined + "4pings5Int32VyF", "TestModule.Refined", overriding: true),
+        }, genericSig: "<τ_0_0 : TestModule.Base>", extra: Conforms(("Base", Base, M))),
+        TypeDecl("Protocol", "Leaf", Leaf, new[]
+        {
+            ReqVar("value", Leaf + "5values5Int32V", "TestModule.Leaf", getterOverriding: true, setterOverriding: true),
+        }, genericSig: "<τ_0_0 : TestModule.Refined>", extra: Conforms(("Refined", Refined, M))),
+    };
+
+    [Fact]
+    public void RestatedProtocolRequirement_HasNoDispatchThunkOfItsOwn_AndIsReachedThroughTheOwnersThunk()
+    {
+        var (_, table, _) = Parse(RestatedRequirementDecls());
+
+        // Each requirement that owns its witness-table entry has its own thunk.
+        foreach (var owner in new[] { Base + "5values5Int32Vvg", Base + "5counts5Int32VvgZ", Base + "ys5Int32VADcig", Base + "4pings5Int32VyF",
+                     Refined + "5values5Int32Vvs", Refined + "5counts5Int32VvsZ", Refined + "ys5Int32VADcis" })
+        {
+            var facts = Facts(table, owner);
+            Assert.True(facts.Target.HasDispatchThunk, owner);
+            Assert.Null(facts.Target.InheritedDispatchThunk);
+            Assert.Equal(SwiftEntryKind.DispatchThunk, Facts(table, owner + "Tj").Target.Entry);
+        }
+
+        // A restated one has none: callers dispatch through the thunk of the requirement it restates,
+        // followed up the refinement chain to the one that owns the entry.
+        var restated = new Dictionary<string, string>
+        {
+            [Refined + "5values5Int32Vvg"] = Base + "5values5Int32Vvg",
+            [Refined + "5counts5Int32VvgZ"] = Base + "5counts5Int32VvgZ",
+            [Refined + "ys5Int32VADcig"] = Base + "ys5Int32VADcig",
+            [Refined + "4pings5Int32VyF"] = Base + "4pings5Int32VyF",
+            [Leaf + "5values5Int32Vvg"] = Base + "5values5Int32Vvg",
+            [Leaf + "5values5Int32Vvs"] = Refined + "5values5Int32Vvs",
+        };
+        foreach (var (symbol, owner) in restated)
+        {
+            var facts = Facts(table, symbol);
+            Assert.False(facts.Target.HasDispatchThunk, symbol);
+            Assert.False(table.TryGet(symbol + "Tj", out _), symbol + "Tj");
+            Assert.Equal(owner + "Tj", facts.Target.InheritedDispatchThunk);
+        }
+    }
+
+    [Fact]
+    public void Parser_CarriesTheAbiOverridingBitOnEachAccessor()
+    {
+        var (module, _, _) = Parse(RestatedRequirementDecls());
+
+        var refined = module.Protocols.Single(p => p.Name == "Refined");
+        var value = refined.Properties.Single(p => p.Name == "value");
+        Assert.True(value.Accessors.OfType<GetAccessorDecl>().Single().Method.IsOverride);
+        Assert.False(value.Accessors.OfType<SetAccessorDecl>().Single().Method.IsOverride);
+        var subscript = Assert.Single(refined.Subscripts);
+        Assert.True(subscript.Accessors.OfType<GetAccessorDecl>().Single().Method.IsOverride);
+        Assert.False(subscript.Accessors.OfType<SetAccessorDecl>().Single().Method.IsOverride);
+        var baseValue = module.Protocols.Single(p => p.Name == "Base").Properties.Single(p => p.Name == "value");
+        Assert.False(baseValue.Accessors.Single().Method.IsOverride);
+    }
+
+    [Fact]
+    public void Parser_LeavesAClassPropertysOverridingAccessorsUnmarked()
+    {
+        // A class's overriding property keeps its override on the property: a method's IsOverride
+        // reads as C# `override`, which an accessor emitted as a method must not inherit.
+        const string derived = "$s10TestModule7DerivedC";
+        var getter = $$"""
+            { "kind": "Accessor", "name": "Get", "printedName": "Get()", "children": [{{Int32}}], "declKind": "Accessor",
+              "mangledName": "{{derived}}5values5Int32Vvg", "moduleName": "{{M}}", "overriding": true, "accessorKind": "get" }
+            """;
+        var value = $$"""
+            { "kind": "Var", "name": "value", "printedName": "value", "children": [{{Int32}}], "declKind": "Var",
+              "mangledName": "{{derived}}5values5Int32Vvp", "moduleName": "{{M}}", "declAttributes": ["Override"],
+              "overriding": true, "accessors": [{{getter}}] }
+            """;
+        var (module, _, _) = Parse(TypeDecl("Class", "Derived", derived, new[] { value }));
+
+        var property = Assert.Single(module.Types).Properties.Single(p => p.Name == "value");
+        Assert.False(property.Accessors.Single().Method.IsOverride);
+    }
+
+    [Fact]
+    public void RestatedRequirement_ThatDropsTheOwnersThrows_IsReachedThroughTheThrowingOwner()
+    {
+        // `Refined.ping() -> Int32` restates `Base.ping() throws -> Int32`: Swift marks it overriding and
+        // emits only Base's thunk, which a caller reaches with Base's lowering, error register and all.
+        var (_, table, _) = Parse(
+            TypeDecl("Protocol", "Base", Base, new[] { ReqFunc("ping", Base + "4pings5Int32VyKF", "TestModule.Base", overriding: false, throwing: true) }),
+            TypeDecl("Protocol", "Refined", Refined, new[] { ReqFunc("ping", Refined + "4pings5Int32VyF", "TestModule.Refined", overriding: true) },
+                genericSig: "<τ_0_0 : TestModule.Base>", extra: Conforms(("Base", Base, M))));
+
+        var facts = Facts(table, Refined + "4pings5Int32VyF");
+        Assert.False(facts.Target.HasDispatchThunk);
+        Assert.Equal(Base + "4pings5Int32VyKFTj", facts.Target.InheritedDispatchThunk);
+        Assert.False(facts.Effects.Throws);
+        Assert.True(Facts(table, Base + "4pings5Int32VyKF").Effects.Throws);
+    }
+
+    private const string AssociatedT = """
+        { "kind": "TypeNominal", "name": "DependentMember", "printedName": "τ_0_0.T",
+          "children": [ { "kind": "TypeNominal", "name": "GenericTypeParam", "printedName": "τ_0_0" } ] }
+        """;
+
+    [Fact]
+    public void RestatedRequirement_BesideARequirementOfAnotherConcreteType_IsReachedThroughTheOneSpelledTheSame()
+    {
+        // `Both: Base, Other` restates `ping() -> Int32`: Base's `ping() -> String` cannot be the one
+        // restated, so Other's owns the entry.
+        const string other = "$s10TestModule5OtherP";
+        const string both = "$s10TestModule4BothP";
+        var (_, table, _) = Parse(
+            TypeDecl("Protocol", "Base", Base, new[] { ReqFunc("ping", Base + "4pingSSyF", "TestModule.Base", overriding: false, result: StringT) }),
+            TypeDecl("Protocol", "Other", other, new[] { ReqFunc("ping", other + "4pings5Int32VyF", "TestModule.Other", overriding: false) }),
+            TypeDecl("Protocol", "Both", both, new[] { ReqFunc("ping", both + "4pings5Int32VyF", "TestModule.Both", overriding: true) },
+                extra: Conforms(("Base", Base, M), ("Other", other, M))));
+
+        Assert.Equal(other + "4pings5Int32VyFTj", Facts(table, both + "4pings5Int32VyF").Target.InheritedDispatchThunk);
+    }
+
+    [Fact]
+    public void RestatedRequirement_BesideARequirementOverAnAssociatedType_NamesNoThunk()
+    {
+        // A requirement whose type is an associated type may be the one restated, through a same-type
+        // constraint (`T == Int32`) the spellings do not show, and Swift may then dispatch through it.
+        // Whether it sits in another inherited protocol or beside a requirement spelled the same, the
+        // facts name neither.
+        const string other = "$s10TestModule5OtherP";
+        const string both = "$s10TestModule4BothP";
+        var (_, twoParents, _) = Parse(
+            TypeDecl("Protocol", "Base", Base, new[] { ReqFunc("ping", Base + "4ping1TQzyF", "TestModule.Base", overriding: false, result: AssociatedT) }),
+            TypeDecl("Protocol", "Other", other, new[] { ReqFunc("ping", other + "4pings5Int32VyF", "TestModule.Other", overriding: false) }),
+            TypeDecl("Protocol", "Both", both, new[] { ReqFunc("ping", both + "4pings5Int32VyF", "TestModule.Both", overriding: true) },
+                extra: Conforms(("Base", Base, M), ("Other", other, M))));
+        Assert.Null(Facts(twoParents, both + "4pings5Int32VyF").Target.InheritedDispatchThunk);
+
+        var (_, oneParent, _) = Parse(
+            TypeDecl("Protocol", "Base", Base, new[]
+            {
+                ReqFunc("ping", Base + "4pings5Int32VyF", "TestModule.Base", overriding: false),
+                ReqFunc("ping", Base + "4ping1TQzyF", "TestModule.Base", overriding: false, result: AssociatedT),
+            }),
+            TypeDecl("Protocol", "Refined", Refined, new[] { ReqFunc("ping", Refined + "4pings5Int32VyF", "TestModule.Refined", overriding: true) },
+                genericSig: "<τ_0_0 : TestModule.Base>", extra: Conforms(("Base", Base, M))));
+        var facts = Facts(oneParent, Refined + "4pings5Int32VyF");
+        Assert.False(facts.Target.HasDispatchThunk);
+        Assert.Null(facts.Target.InheritedDispatchThunk);
+    }
+
+    [Fact]
+    public void RestatedRequirement_OfAnotherModulesProtocol_IsReachedThroughThatModulesThunk()
+    {
+        const string depBase = "$s3Dep4BaseP";
+        var db = new TypeDatabase();
+        RegisterStandardTypes(db);
+        var (dep, _, _) = ParseInto(db, "Dep", TypeDecl("Protocol", "Base", depBase, new[]
+        {
+            ReqVar("value", depBase + "5values5Int32V", "Dep.Base", getterOverriding: false, setterOverriding: null, module: "Dep"),
+        }, module: "Dep"));
+        db.AddDependencyModuleDecl(dep);
+        var (_, table, _) = ParseInto(db, M, TypeDecl("Protocol", "Refined", Refined, new[]
+        {
+            ReqVar("value", Refined + "5values5Int32V", "TestModule.Refined", getterOverriding: true, setterOverriding: false),
+        }, genericSig: "<τ_0_0 : Dep.Base>", extra: Conforms(("Base", depBase, "Dep"))));
+
+        var getter = Facts(table, Refined + "5values5Int32Vvg");
+        Assert.False(getter.Target.HasDispatchThunk);
+        Assert.Equal(depBase + "5values5Int32VvgTj", getter.Target.InheritedDispatchThunk);
+        Assert.True(Facts(table, Refined + "5values5Int32Vvs").Target.HasDispatchThunk);
+    }
+
+    [Fact]
+    public void RestatedRequirement_WithoutASingleOwner_NamesNoThunk()
+    {
+        // Two refined protocols each own `value`: the restatement overrides both, and either entry
+        // dispatches it, so the facts name neither. A restatement whose parent is not in hand (here,
+        // not declared at all) names none either.
+        const string other = "$s10TestModule5OtherP";
+        const string both = "$s10TestModule4BothP";
+        const string orphan = "$s10TestModule6OrphanP";
+        var (_, table, _) = Parse(
+            TypeDecl("Protocol", "Base", Base, new[] { ReqVar("value", Base + "5values5Int32V", "TestModule.Base", false, null) }),
+            TypeDecl("Protocol", "Other", other, new[] { ReqVar("value", other + "5values5Int32V", "TestModule.Other", false, null) }),
+            TypeDecl("Protocol", "Both", both, new[] { ReqVar("value", both + "5values5Int32V", "TestModule.Both", true, null) },
+                extra: Conforms(("Base", Base, M), ("Other", other, M))),
+            TypeDecl("Protocol", "Orphan", orphan, new[] { ReqVar("value", orphan + "5values5Int32V", "TestModule.Orphan", true, null) },
+                extra: Conforms(("Missing", "$s10TestModule7MissingP", M))));
+
+        foreach (var symbol in new[] { both + "5values5Int32Vvg", orphan + "5values5Int32Vvg" })
+        {
+            var facts = Facts(table, symbol);
+            Assert.False(facts.Target.HasDispatchThunk, symbol);
+            Assert.Null(facts.Target.InheritedDispatchThunk);
+            Assert.False(table.TryGet(symbol + "Tj", out _), symbol + "Tj");
+        }
+    }
+
+    [Fact]
+    public void ObjCProtocolRequirement_HasNoDispatchThunk_AndANonOverrideRestatementHasItsOwn()
+    {
+        // An @objc protocol's requirements are dispatched by message send: swiftc writes their
+        // witness-table entry flag, but the library exports no dispatch thunk for them. A requirement
+        // marked @_nonoverride restates nothing, so it owns an entry and a thunk.
+        const string objc = "$s10TestModule9ObjCShapeP";
+        const string fresh = "$s10TestModule5FreshP";
+        var (_, table, _) = Parse(
+            TypeDecl("Protocol", "ObjCShape", objc, new[]
+            {
+                ReqVar("value", objc + "5values5Int32V", "TestModule.ObjCShape", false, null, attrs: new[] { "ObjC" }),
+                ReqFunc("ping", objc + "4pings5Int32VyF", "TestModule.ObjCShape", overriding: false),
+            }, attrs: new[] { "AccessControl", "ObjC" }),
+            TypeDecl("Protocol", "Base", Base, new[] { ReqVar("value", Base + "5values5Int32V", "TestModule.Base", false, null) }),
+            TypeDecl("Protocol", "Fresh", fresh, new[]
+            {
+                ReqVar("value", fresh + "5values5Int32V", "TestModule.Fresh", false, null, attrs: new[] { "NonOverride" }),
+            }, extra: Conforms(("Base", Base, M))));
+
+        foreach (var symbol in new[] { objc + "5values5Int32Vvg", objc + "4pings5Int32VyF" })
+        {
+            Assert.False(Facts(table, symbol).Target.HasDispatchThunk, symbol);
+            Assert.Null(Facts(table, symbol).Target.InheritedDispatchThunk);
+            Assert.False(table.TryGet(symbol + "Tj", out _), symbol + "Tj");
+        }
+        Assert.True(Facts(table, fresh + "5values5Int32Vvg").Target.HasDispatchThunk);
+        Assert.Null(Facts(table, fresh + "5values5Int32Vvg").Target.InheritedDispatchThunk);
+    }
+
     [Fact]
     public void BuildingFacts_RecordsNoPackageReference()
     {

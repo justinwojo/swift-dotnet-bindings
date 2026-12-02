@@ -11,7 +11,7 @@
 // (build/baselines/swift-lowering-evidence.json): one per corpus module on that platform's triples,
 // read against that platform's own plan sidecars and wrappers, and one per hand-written transition
 // table on every slice its table claims. The record holds one receipt per qualified compiler family,
-// so it is rerun under each toolchain profile, once per routed platform. The probe and fixture
+// so it is rerun unprofiled under each qualified Xcode (DEVELOPER_DIR), once per routed platform. The probe and fixture
 // modules run in the unit tests on every `nuke test`; this target adds the whole corpus.
 
 using System;

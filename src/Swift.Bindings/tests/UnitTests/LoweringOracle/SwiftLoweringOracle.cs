@@ -347,7 +347,7 @@ public static class SwiftLoweringOracle
         var carriers = ImmutableArray.CreateBuilder<SwiftOracleCarrierEntry>();
         foreach (var facts in table.All)
         {
-            var entry = Judge(facts, module.Ir, lowering);
+            var entry = Judge(facts, module.Ir, lowering, table);
             entries.Add(entry);
             if (entry is { Outcome: SwiftOracleOutcome.Refused, Actual: { } actual } && CarrierSignature(facts, lowering) is { } carrier)
                 carriers.Add(new SwiftOracleCarrierEntry(entry.Symbol, carrier, actual));
@@ -434,22 +434,33 @@ public static class SwiftLoweringOracle
         return $"{result} ({string.Join(", ", arguments)})";
     }
 
-    private static SwiftOracleEntry Judge(SwiftCallFacts facts, SwiftIrModule ir, ISwiftValueLowering lowering)
+    private static SwiftOracleEntry Judge(SwiftCallFacts facts, SwiftIrModule ir, ISwiftValueLowering lowering, SwiftCallFactsTable table)
     {
         // The implementation and, for a member dispatched through a vtable or witness table, its
         // dispatch thunk: both take the same arguments. A protocol requirement has only the thunk.
+        static string Bare(string symbol) => symbol.StartsWith("_$", StringComparison.Ordinal) ? symbol[1..] : symbol;
         var defined = new List<SwiftIrFunction>();
+        var called = facts;
         if (facts.Target.Symbol is { } symbol)
         {
-            var bare = symbol.StartsWith("_$", StringComparison.Ordinal) ? symbol[1..] : symbol;
+            var bare = Bare(symbol);
             if (ir.Functions.TryGetValue(bare, out var implementation))
                 defined.Add(implementation);
             if (facts.Target.HasDispatchThunk && ir.Functions.TryGetValue(bare + "Tj", out var thunk))
                 defined.Add(thunk);
         }
+        // A requirement that restates an inherited one has no entry of its own: a call through it is
+        // a call through the owning requirement's thunk, lowered as the owner is (the restatement may
+        // drop the owner's throws, or bind Self to a class), so it is judged as that call.
+        if (facts.Target.InheritedDispatchThunk is { } inherited
+            && ir.Functions.TryGetValue(Bare(inherited), out var owner) && table.TryGet(inherited, out var ownerFacts))
+        {
+            defined.Add(owner);
+            called = ownerFacts;
+        }
 
-        var prediction = SwiftPhysicalSignaturePredictor.Predict(facts, lowering);
-        SwiftSelfPassing? self = facts.IsComplete ? SwiftPassingClassifier.SelfConvention(facts, lowering) : null;
+        var prediction = SwiftPhysicalSignaturePredictor.Predict(called, lowering);
+        SwiftSelfPassing? self = called.IsComplete ? SwiftPassingClassifier.SelfConvention(called, lowering) : null;
         if (!prediction.IsPredicted)
             return new SwiftOracleEntry(facts, SwiftOracleOutcome.Refused, null, defined.FirstOrDefault(), prediction.Refusal, self);
         var predicted = prediction.Signature!.Normalized;

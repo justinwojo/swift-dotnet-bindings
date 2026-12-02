@@ -398,8 +398,8 @@ partial class Build
                 Log.Error("  evidence {Gap}", gap);
             if (routing.EvidenceGaps.Length > 0)
             {
-                Log.Error("  the lowering evidence is stale or contradicts these plans: rerun `swift-lowering-oracle` under each " +
-                          "toolchain profile after a compile-only regeneration, or correct the plan");
+                Log.Error("  the lowering evidence is stale or contradicts these plans: rerun `swift-lowering-oracle` for this " +
+                          "platform, unprofiled, under each qualified Xcode (DEVELOPER_DIR), or correct the plan");
                 failed.Add($"{name} (evidence)");
             }
         }

@@ -718,6 +718,50 @@ jobs:
           path: ${{ steps.toolchain.outputs.parser-cache-path }}
           key: ${{ steps.toolchain.outputs.parser-cache-key }}
 
+  # --- Lowering evidence of the Mac Catalyst corpus ---
+  # The lowering record (build/baselines/swift-lowering-evidence.json) is written only by
+  # `nuke swift-lowering-oracle`, run locally under each qualified Xcode, which no job here does.
+  # Each routed corpus is checked against the record instead: a member its generation plans
+  # through a bridge without a receipt from every qualified compiler on every slice fails the
+  # transition ledger cross-check. bindingtests' compile gate checks the iOS corpus and
+  # net11-tvos-debug the tvOS one; only this job regenerates the Mac Catalyst corpus. It needs no
+  # simulator, and its own job because it rebuilds the fixtures and output the others read.
+  catalyst-lowering-evidence:
+    name: Lowering evidence (Mac Catalyst corpus)
+    needs: [validate-branch, toolchains]
+    runs-on: ${{ fromJSON(needs.toolchains.outputs.profiles)['net10-xcode26'].runner }}
+    permissions:
+      contents: read
+    # The step limit plus provisioning and a cold parser build (the check took 17 min on an
+    # Apple-silicon host).
+    timeout-minutes: 90
+    env:
+      # Not PROFILE: Nuke binds any environment variable named after one of its parameters.
+      TOOLCHAIN_PROFILE: net10-xcode26
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Toolchain profile
+        id: toolchain
+        uses: ./.github/actions/toolchain-profile
+        with:
+          profile: net10-xcode26
+
+      - name: Check the Mac Catalyst corpus's lowering evidence
+        timeout-minutes: 50
+        run: >
+          bash build.sh --toolchain-profile "$TOOLCHAIN_PROFILE"
+          --dotnet-root "$SWIFT_BINDINGS_CI_DOTNET_ROOT" --developer-dir "$SWIFT_BINDINGS_CI_DEVELOPER_DIR"
+          -- swift-lowering-evidence-coverage --platform maccatalyst
+
+      - name: Save SwiftInterfaceParser cache
+        if: always() && steps.toolchain.outputs.parser-cache-hit != 'true' && hashFiles(steps.toolchain.outputs.parser-binary) != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.toolchain.outputs.parser-cache-path }}
+          key: ${{ steps.toolchain.outputs.parser-cache-key }}
+
   # --- Publish (gated by all validation jobs + pack) ---
 
   # Linux: every step is dotnet nuget push, git, gh or python3, none of which needs macOS, so the
@@ -732,6 +776,7 @@ jobs:
       - bindingtests
       - profile-gates
       - net11-tvos-debug
+      - catalyst-lowering-evidence
       - release-pack
     environment: nuget-publish
     timeout-minutes: 30

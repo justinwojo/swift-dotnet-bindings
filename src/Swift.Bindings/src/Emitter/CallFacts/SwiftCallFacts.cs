@@ -189,10 +189,26 @@ public sealed record SwiftCallTarget
     public ImmutableArray<SwiftAvailabilityFloor> Availability { get; init; } = ImmutableArray<SwiftAvailabilityFloor>.Empty;
 
     /// <summary>
-    /// True when the member is also reached through a dispatch thunk (<c>…Tj</c>): a protocol
-    /// requirement, or an overridable instance member of a non-final class.
+    /// True when the member has a dispatch thunk of its own (<c>Symbol + Tj</c>): a Swift protocol
+    /// requirement that owns its witness-table entry, or an overridable member of a non-final class.
+    /// A requirement that restates one its protocol inherits owns no entry and has no thunk (see
+    /// <see cref="InheritedDispatchThunk"/>); nor does an <c>@objc</c> protocol's, which is
+    /// dispatched by message send.
     /// </summary>
     public bool HasDispatchThunk { get; init; }
+
+    /// <summary>
+    /// For a protocol requirement that restates one its protocol inherits (the ABI marks it
+    /// <c>overriding</c>), the dispatch thunk of the requirement that owns the witness-table entry,
+    /// found up the refinement chain: Swift emits no thunk for the restatement, and a caller reaches
+    /// it through the owner's, lowered as the owner's facts say (the restatement may drop the owner's
+    /// <c>throws</c>, or bind <c>Self</c> to a class, and lower otherwise). Null for any other member,
+    /// and when the owner is not one requirement in hand (a refined protocol that is not declared to
+    /// the generator, two inherited requirements the restatement overrides at once, or one of the
+    /// same shape spelled with other types).
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? InheritedDispatchThunk { get; init; }
 
     /// <summary>
     /// For a <see cref="SwiftCallTargetKind.SyntheticWrapper"/>, the generator component that wrote the
@@ -222,12 +238,12 @@ public sealed record SwiftCallTarget
         && Kind == other.Kind && Accessor == other.Accessor && Entry == other.Entry
         && Symbol == other.Symbol && PointerSource == other.PointerSource && Module == other.Module
         && DeclaringType == other.DeclaringType && MemberName == other.MemberName
-        && HasDispatchThunk == other.HasDispatchThunk
+        && HasDispatchThunk == other.HasDispatchThunk && InheritedDispatchThunk == other.InheritedDispatchThunk
         && Synthesizer == other.Synthesizer && Forwards == other.Forwards
         && Availability.AsSpan().SequenceEqual(other.Availability.AsSpan());
 
     public override int GetHashCode() =>
-        HashCode.Combine(Kind, Accessor, Entry, Symbol, PointerSource, Module, DeclaringType, HashCode.Combine(MemberName, HasDispatchThunk, Synthesizer, Forwards));
+        HashCode.Combine(Kind, Accessor, Entry, Symbol, PointerSource, Module, DeclaringType, HashCode.Combine(MemberName, HasDispatchThunk, InheritedDispatchThunk, Synthesizer, Forwards));
 }
 
 /// <summary>

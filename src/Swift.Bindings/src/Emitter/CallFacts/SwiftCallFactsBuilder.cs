@@ -189,6 +189,7 @@ public sealed class SwiftCallFactsBuilder
             MemberName = context.StorageName ?? method.GetSwiftName(),
             Availability = AvailabilityOf(method.AvailabilityAnnotations, context.StorageAvailability, parent),
             HasDispatchThunk = HasDispatchThunk(method, parent, kind),
+            InheritedDispatchThunk = InheritedDispatchThunkOf(method, parent, kind, context),
             NotPublic = NotPublicOf(method, parent, context),
         };
 
@@ -503,12 +504,16 @@ public sealed class SwiftCallFactsBuilder
     }
 
     /// <summary>
-    /// Whether the member is reached through a dispatch thunk (<c>…Tj</c>): a protocol
-    /// requirement, or an overridable member of a class — an instance member or a <c>class</c>
-    /// member, not final, on a class that is not final, and not declared in an extension. The ABI
-    /// marks a class's <c>static</c> member final, so it has no vtable entry and no thunk; nor does
-    /// an initializer, which binds its own exported entry. These are the gates
+    /// Whether the member has a dispatch thunk of its own (<c>…Tj</c>): a Swift protocol requirement
+    /// that owns its witness-table entry, or an overridable member of a class — an instance member or
+    /// a <c>class</c> member, not final, on a class that is not final, and not declared in an
+    /// extension. The ABI marks a class's <c>static</c> member final, so it has no vtable entry and no
+    /// thunk; nor does an initializer, which binds its own exported entry. These are the gates
     /// <see cref="SwiftCallTargetResolver"/> applies when it binds a member through its thunk.
+    /// A protocol requirement that restates an inherited one (the ABI marks the method or the accessor
+    /// <c>overriding</c>) owns no witness-table entry, so Swift emits no thunk for it (see
+    /// <see cref="InheritedDispatchThunkOf"/>); an <c>@objc</c> protocol's requirements are
+    /// dispatched by message send and have none either.
     /// </summary>
     private bool HasDispatchThunk(MethodDecl method, TypeDecl? parent, SwiftCallTargetKind kind)
     {
@@ -516,12 +521,145 @@ public sealed class SwiftCallFactsBuilder
             return false;
         return Canonical(parent) switch
         {
-            ProtocolDecl => !method.IsExtensionMethod || method.IsProtocolRequirement,
+            ProtocolDecl p => IsSwiftRequirement(method, p) && !method.IsOverride,
             ClassDecl c => !c.IsFinal && !method.IsFinal && !method.IsExtensionMethod
                 && !method.IsConstructor,
             _ => false,
         };
     }
+
+    /// <summary>A member of a Swift (not <c>@objc</c>) protocol that is one of its requirements.</summary>
+    private static bool IsSwiftRequirement(MethodDecl method, ProtocolDecl protocol) =>
+        !protocol.IsObjC && (!method.IsExtensionMethod || method.IsProtocolRequirement);
+
+    /// <summary>
+    /// For a requirement of a Swift protocol that restates one its protocol inherits, the dispatch
+    /// thunk of the requirement that owns the witness-table entry; null for any other member. The
+    /// owner is found up the refinement chain: in each inherited protocol, the requirement with the
+    /// same selector (the same accessor of the same storage, or the same method), followed further up
+    /// while that one restates another too. A refined protocol that is not in hand leaves the owner
+    /// unknown, and so do two owners (a restatement of a requirement two refined protocols each
+    /// declare), and so does a requirement that may be the one restated without being spelled the same
+    /// (through a same-type constraint on a generic parameter): each is null, never a guess.
+    /// </summary>
+    private string? InheritedDispatchThunkOf(MethodDecl method, TypeDecl? parent, SwiftCallTargetKind kind, MemberContext context)
+    {
+        if (parent is null || !method.IsOverride || kind is not (SwiftCallTargetKind.Method or SwiftCallTargetKind.Accessor)
+            || Canonical(parent) is not ProtocolDecl protocol || !IsSwiftRequirement(method, protocol))
+            return null;
+        var requirement = new RestatedRequirement(method, context);
+        var owners = new HashSet<string>(StringComparer.Ordinal);
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        if (!CollectRequirementOwners(protocol, requirement, owners, visited) || owners.Count != 1)
+            return null;
+        return owners.Single() + ManglingProbes.DispatchThunkSuffix;
+    }
+
+    /// <summary>The selector a restated requirement shares with the requirement it restates.</summary>
+    private sealed record RestatedRequirement(MethodDecl Method, MemberContext Context);
+
+    /// <summary>
+    /// Adds to <paramref name="owners"/> the symbol of each requirement that owns the entry
+    /// <paramref name="requirement"/> restates, searching the protocols <paramref name="protocol"/>
+    /// inherits. False when a protocol on the way is not in hand, or leaves the requirement restated
+    /// undecided, so the owners may be incomplete.
+    /// </summary>
+    private bool CollectRequirementOwners(ProtocolDecl protocol, RestatedRequirement requirement, HashSet<string> owners, HashSet<string> visited)
+    {
+        if (!visited.Add(protocol.SwiftTypeName.ModuleQualifiedName))
+            return true;
+        foreach (var inherited in protocol.InheritedProtocols)
+        {
+            var name = SwiftLayoutResolver.FullNameOf(inherited);
+            if (name is "AnyObject" or "Swift.AnyObject")
+                continue;
+            // A refined protocol is named module-qualified; a bare name is the protocol's own module's.
+            if (!name.Contains('.'))
+                name = protocol.SwiftTypeName.Module + "." + name;
+            if (!_typesByName.TryGetValue(name, out var entry) || entry.Decl is not ProtocolDecl refined)
+                return false;
+            if (refined.IsObjC)
+                continue;
+            var match = FindRestatedRequirement(refined, requirement, out var undecided);
+            if (undecided)
+                return false;
+            if (match is null)
+            {
+                // The refined protocol does not declare it; one it refines in turn may.
+                if (!CollectRequirementOwners(refined, requirement, owners, visited))
+                    return false;
+                continue;
+            }
+            if (!match.IsOverride)
+            {
+                owners.Add(match.MangledName);
+                continue;
+            }
+            if (!CollectRequirementOwners(refined, requirement with { Method = match }, owners, visited))
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// The requirement of <paramref name="protocol"/> with the selector of <paramref name="requirement"/>:
+    /// for an accessor, the same kind of accessor of a property of the same name and staticness, or of
+    /// a subscript, whose signature (types and labels) is the same; for a method, a requirement of the
+    /// same name, staticness, asyncness and signature. Null when it declares none. Undecided when a
+    /// requirement of the same shape (arity, labels, inout) differs only where a type mentions a
+    /// generic parameter: a same-type constraint the spellings do not show may make it the one
+    /// restated, in place of or besides a requirement spelled the same.
+    /// </summary>
+    private static MethodDecl? FindRestatedRequirement(ProtocolDecl protocol, RestatedRequirement requirement, out bool undecided)
+    {
+        var method = requirement.Method;
+        var context = requirement.Context;
+        IEnumerable<MethodDecl> selected;
+        if (context.Accessor == SwiftAccessorKind.None)
+        {
+            selected = protocol.Methods.Where(candidate =>
+                IsSwiftRequirement(candidate, protocol) && !candidate.IsConstructor
+                && candidate.Name == method.Name && candidate.MethodType == method.MethodType
+                && candidate.IsAsync == method.IsAsync);
+        }
+        else
+        {
+            IEnumerable<AccessorDecl> accessors = context.IsSubscript
+                ? protocol.Subscripts.SelectMany(s => s.Accessors)
+                : protocol.Properties.Where(p => p.Name == context.StorageName).SelectMany(p => p.Accessors);
+            selected = accessors
+                .Where(a => AccessorOf(a) == context.Accessor)
+                .Select(a => a.Method)
+                .Where(candidate => IsSwiftRequirement(candidate, protocol) && candidate.MethodType == method.MethodType);
+        }
+        var possible = selected.Where(candidate => SameSignature(candidate, method, sameSpellingOnly: false)).ToList();
+        var match = possible.FirstOrDefault(candidate => SameSignature(candidate, method, sameSpellingOnly: true));
+        undecided = possible.Count > (match is null ? 0 : 1);
+        return undecided ? null : match;
+    }
+
+    /// <summary>
+    /// Whether two requirements have the same labels, inout-ness and types: spelled the same, or, unless
+    /// <paramref name="sameSpellingOnly"/>, differing only where either type mentions a generic parameter.
+    /// </summary>
+    private static bool SameSignature(MethodDecl candidate, MethodDecl method, bool sameSpellingOnly)
+    {
+        if (candidate.CSSignature.Count != method.CSSignature.Count)
+            return false;
+        for (int i = 0; i < method.CSSignature.Count; i++)
+        {
+            var (a, b) = (candidate.CSSignature[i], method.CSSignature[i]);
+            var (typeA, typeB) = (a.SwiftTypeSpec?.ToString(), b.SwiftTypeSpec?.ToString());
+            var sameType = typeA == typeB || (!sameSpellingOnly && (MentionsGenericParameter(typeA) || MentionsGenericParameter(typeB)));
+            if (!sameType || a.IsInOut != b.IsInOut || (i > 0 && a.GetSwiftName() != b.GetSwiftName()))
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>A protocol member's spelling of its Self (<c>τ_0_0</c>), another generic parameter, or a dependent member of one.</summary>
+    private static bool MentionsGenericParameter(string? spelling) =>
+        spelling is not null && (spelling.Contains("τ_", StringComparison.Ordinal) || spelling == "Self" || spelling.StartsWith("Self.", StringComparison.Ordinal));
 
     private SwiftSelfFacts SelfOf(MethodDecl method, TypeDecl? parent, MemberContext context, List<string> unknowns)
     {
