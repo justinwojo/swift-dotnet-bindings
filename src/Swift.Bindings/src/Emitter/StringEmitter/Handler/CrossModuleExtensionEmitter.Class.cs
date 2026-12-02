@@ -336,6 +336,11 @@ public static partial class CrossModuleExtensionEmitter
             EmitClosureCallback(csWriter, cp, closureCallbackNames[cp.Name]);
         }
 
+        // ====== Task overload for a completion handler ======
+        TryEmitCompletionTaskExtension(
+            csWriter, method, classDecl, origCSharpType, parameters, methodName, publicReturnType,
+            isStatic, currentModule, symbolName, typeDatabase, emittedSignatures, context?.GetEmissionContext());
+
         // ====== Collect P/Invoke declaration for emission in NativeMethods block ======
         var pinvokeParams = new List<string>();
         if (returnsThroughResultBuffer)
@@ -377,6 +382,131 @@ public static partial class CrossModuleExtensionEmitter
             "Emitted closure-bearing cross-module class extension trampoline {Symbol} for {Type}.{Method}",
             symbolName, classDecl.Name, method.Name);
         return true;
+    }
+
+    /// <summary>
+    /// Emits the Task overload a completion-handler member gets in the class's own body
+    /// (<see cref="MethodHandler.TryEmitCompletionHandlerOverload"/>) for a member this path binds as
+    /// an extension: <c>{Name}Async(this Receiver, …, CancellationToken)</c>, forwarding to the
+    /// primary just emitted with the same callback lambda, so a value completes the Task and an
+    /// error faults it with the exception a throwing member of the module raises for it.
+    /// </summary>
+    /// <remarks>
+    /// Every value this path's callback hands over outlives the call: a class value arrives with
+    /// its own retain and an error as an owned <c>NSError</c> (<see cref="BuildCSharpCallbackInvokeArg"/>),
+    /// so no shape it binds has to be withheld for a borrowed value. The overload yields its name to
+    /// any declared member (<see cref="ExtensionSignatureClaims.TryClaimSynthesized"/>), as the
+    /// in-body one yields to a native <c>async</c> twin.
+    /// </remarks>
+    private static void TryEmitCompletionTaskExtension(
+        CSharpWriter csWriter,
+        MethodDecl method,
+        ClassDecl classDecl,
+        string origCSharpType,
+        List<ClassTrampolineParamInfo> parameters,
+        string methodName,
+        string publicReturnType,
+        bool isStatic,
+        string currentModule,
+        string entrySymbol,
+        ITypeDatabase typeDatabase,
+        ExtensionSignatureClaims emittedSignatures,
+        ModuleEmissionContext? emissionContext)
+    {
+        if (publicReturnType != "void" || parameters.Count == 0)
+            return;
+        var completion = parameters[^1];
+        if (completion.Kind != ClassTrampolineParamKind.Closure
+            || completion.TypeSpec is not ClosureTypeSpec closureSpec
+            || parameters.Take(parameters.Count - 1).Any(p => p.Kind == ClassTrampolineParamKind.Closure)
+            || !CompletionHandlerDetector.IsCompletionHandlerClosure(closureSpec))
+            return;
+
+        var shape = CompletionHandlerDetector.GetCallbackShape(closureSpec);
+        string? resultType = shape switch
+        {
+            CompletionHandlerDetector.CallbackShape.SingleResult
+                or CompletionHandlerDetector.CallbackShape.ResultWithError => completion.ClosureArgInfos[0].CSharpType,
+            CompletionHandlerDetector.CallbackShape.VoidResult
+                or CompletionHandlerDetector.CallbackShape.ErrorOnly => null,
+            _ => "",
+        };
+        if (resultType == "")
+            return; // a Result has no arm in this path's callback classifier
+
+        var forwarded = parameters.Take(parameters.Count - 1).ToList();
+        var asyncName = methodName + "Async";
+        // The overload claims its signature in the shape a declared member of the same kind claims
+        // it (an instance member's key omits the receiver, an async one's ends in the token), so a
+        // declared `…Async` renamed onto this name is seen. Every member of the extension class is a
+        // C# static method and `this` does not tell two apart, so an instance overload also claims
+        // its full C# parameter list, receiver first, the key a static overload over the same
+        // parameters claims.
+        var forwardedTypes = forwarded.Select(p => p.PublicCSharpType).ToList();
+        string SignatureKey(string prefix, IEnumerable<string> types)
+            => $"{prefix}{asyncName}({string.Join(",", types.Append("global::System.Threading.CancellationToken"))})";
+        var keys = isStatic
+            ? new[] { SignatureKey("static:", forwardedTypes) }
+            : new[] { SignatureKey("instance:", forwardedTypes), SignatureKey("static:", forwardedTypes.Prepend(origCSharpType)) };
+        if (!emittedSignatures.TryClaimSynthesized(asyncName, keys, method))
+            return;
+
+        var receiverScope = BuildReceiverScope(forwarded.Select(p => p.Name));
+        var scope = new SyntheticNameScope(forwarded.Select(p => p.Name).Append(receiverScope.ReceiverName));
+        var ctName = scope.Reserve("cancellationToken");
+        var names = new MethodHandler.CompletionLambdaNames(
+            scope.Reserve("tcs"), scope.Reserve("result"), scope.Reserve("error"), scope.Reserve("err"),
+            scope.Reserve("success"), scope.Reserve("value"));
+        var lambda = MethodHandler.BuildCompletionLambdaBody(
+            shape, names,
+            CompletionHandlerDetector.ReportsError(shape)
+                ? CompletionErrorExceptionEmitter.UseHelper(
+                    currentModule, emissionContext, CompletionErrorExceptionEmitter.ErrorCarrier.NSError)
+                : null);
+        if (lambda == null)
+            return;
+
+        var publicParams = new List<string>();
+        if (!isStatic)
+            publicParams.Add($"this {origCSharpType} {receiverScope.ReceiverName}");
+        publicParams.AddRange(forwarded.Select(p => $"{p.PublicCSharpType} {p.Name}"));
+        publicParams.Add($"global::System.Threading.CancellationToken {ctName} = default");
+
+        var taskType = resultType != null
+            ? $"global::System.Threading.Tasks.Task<{resultType}>"
+            : "global::System.Threading.Tasks.Task";
+        var tcsType = $"global::System.Threading.Tasks.TaskCompletionSource<{resultType ?? "bool"}>";
+        // The primary is called as this class's own static method, through the class's name, with
+        // the lambda typed as its delegate, so neither a member of the receiver's class with the
+        // same name (which an extension call would lose to), nor a parameter spelled like the
+        // method, nor a sibling primary taking another delegate can bind it.
+        var callee = $"{classDecl.Name}{currentModule}Extensions.{methodName}";
+        var callArgs = string.Join(", ",
+            (isStatic ? forwarded.Select(p => p.Name) : forwarded.Select(p => p.Name).Prepend(receiverScope.ReceiverName))
+                .Append($"({completion.PublicCSharpType})({lambda})"));
+
+        csWriter.WriteLine();
+        csWriter.WriteLine("/// <summary>");
+        csWriter.WriteLine($"/// Task-returning overload for <c>{methodName}</c>.");
+        csWriter.WriteLine("/// </summary>");
+        if (!isStatic)
+            csWriter.WriteLine(XmlDocCommentEmitter.ParamTag(receiverScope.ReceiverName, $"The receiver of <c>{methodName}</c>."));
+        foreach (var p in forwarded)
+            csWriter.WriteLine(XmlDocCommentEmitter.ParamTag(p.Name, $"Passed to <c>{methodName}</c>."));
+        csWriter.WriteLine(XmlDocCommentEmitter.ParamTag(ctName, XmlDocCommentEmitter.CompletionHandlerTokenParamText));
+        XmlDocCommentEmitter.EmitCompletionHandlerTokenRemarks(csWriter);
+        RecordExtensionMember(emissionContext, classDecl, currentModule, asyncName, publicParams, method, entrySymbol, typeDatabase);
+        // The token can only stop the call before it starts; after that the completion handler is
+        // the Task's only writer (see MethodHandler.TryEmitCompletionHandlerOverload).
+        csWriter.WriteLines($$"""
+            public static async {{taskType}} {{asyncName}}({{string.Join(", ", publicParams)}})
+            {
+                {{ctName}}.ThrowIfCancellationRequested();
+                var {{names.Tcs}} = new {{tcsType}}(global::System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously);
+                {{callee}}({{callArgs}});
+                {{(resultType != null ? "return " : "")}}await {{names.Tcs}}.Task;
+            }
+            """);
     }
 
     private static void EmitClosureCallSiteReturnWithTransfer(

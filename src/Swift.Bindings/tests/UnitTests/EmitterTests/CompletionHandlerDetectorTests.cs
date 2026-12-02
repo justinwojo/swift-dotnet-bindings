@@ -320,9 +320,9 @@ public class CompletionHandlerDetectorTests
         var csOutput = GenerateMethodWithCompletionHandler(ParseClosure(printed));
 
         Assert.Contains("async Task LoadDataAsync(", csOutput);
-        // The fault carries what Swift's error describes (String(describing:), the message every
-        // other untyped Swift error carries), read while the borrowed error is still alive.
-        Assert.Contains("tcs.TrySetException(new SwiftException(err.LocalizedDescription))", csOutput);
+        // The fault is built inside the callback, while the borrowed error is still alive, by the
+        // module's helper (CompletionHandler_ErrorFault_IsTheModulesThrowingException).
+        Assert.Contains("tcs.TrySetException(global::TestModule._SbwCompletionError_TestModule.FromBorrowed(err))", csOutput);
         Assert.Contains("tcs.TrySetResult(true)", csOutput);
     }
 
@@ -335,7 +335,7 @@ public class CompletionHandlerDetectorTests
 
         Assert.Contains("async Task<", csOutput);
         Assert.Contains("LoadDataAsync(", csOutput);
-        Assert.Contains("tcs.TrySetException(new SwiftException(err.LocalizedDescription))", csOutput);
+        Assert.Contains("tcs.TrySetException(global::TestModule._SbwCompletionError_TestModule.FromBorrowed(err))", csOutput);
         Assert.Contains("tcs.TrySetResult(result)", csOutput);
     }
 
@@ -349,11 +349,150 @@ public class CompletionHandlerDetectorTests
         // (This harness's database maps Swift.Int to Int64.)
         Assert.Contains("async Task<long> LoadDataAsync(", csOutput);
         Assert.Contains("TryGetFailure(out var err)", csOutput);
-        Assert.Contains("tcs.TrySetException(new SwiftException(err.LocalizedDescription))", csOutput);
+        Assert.Contains("tcs.TrySetException(global::TestModule._SbwCompletionError_TestModule.FromBorrowed(err))", csOutput);
         Assert.Contains("tcs.TrySetResult(result.Success)", csOutput);
         // The callback owns the SwiftResult and the extracted error; both are released.
         Assert.Contains("using (result)", csOutput);
         Assert.Contains("using (err)", csOutput);
+    }
+
+    [Theory]
+    [InlineData("((any Swift.Error)?) -> ()")]
+    [InlineData("(Swift.Int?, (any Swift.Error)?) -> ()")]
+    [InlineData("(Swift.Result<Swift.Int, any Swift.Error>) -> ()")]
+    public void CompletionHandler_ErrorFault_IsTheModulesThrowingException(string printed)
+    {
+        // A Swift error faults the Task with the exception a throwing member of the module raises
+        // for it (the module's helper hands the borrowed error to the same registry, with a retain
+        // of its own), not a message-only SwiftException that loses the error's type and handle.
+        var ctx = new ModuleEmissionContext { ResolvedNamespace = "TestModule" };
+        var csOutput = GenerateMethodWithCompletionHandler(ParseClosure(printed), emissionContext: ctx);
+
+        Assert.Contains("tcs.TrySetException(global::TestModule._SbwCompletionError_TestModule.FromBorrowed(err))", csOutput);
+        Assert.DoesNotContain("LocalizedDescription", csOutput);
+        Assert.Equal(CompletionErrorExceptionEmitter.ErrorCarrier.AnyError, ctx.CompletionErrorHelperModules["TestModule"]);
+    }
+
+    [Theory]
+    [InlineData("() -> ()")]
+    [InlineData("(Swift.Int) -> ()")]
+    public void CompletionHandler_ValueOnlyShape_DoesNotAskForTheErrorHelper(string printed)
+    {
+        // A handler that cannot report an error has no fault to build; asking for the helper would
+        // emit its `AnyError` reader into a module that may not reference the Apple supplement.
+        var ctx = new ModuleEmissionContext { ResolvedNamespace = "TestModule" };
+        var csOutput = GenerateMethodWithCompletionHandler(ParseClosure(printed), emissionContext: ctx);
+
+        Assert.Contains("LoadDataAsync(", csOutput);
+        Assert.Empty(ctx.CompletionErrorHelperModules);
+    }
+
+    [Theory]
+    [InlineData(false, CompletionErrorExceptionEmitter.ErrorCarrier.AnyError)]
+    [InlineData(true, CompletionErrorExceptionEmitter.ErrorCarrier.AnyError)]
+    [InlineData(false, CompletionErrorExceptionEmitter.ErrorCarrier.NSError)]
+    [InlineData(true, CompletionErrorExceptionEmitter.ErrorCarrier.AnyError | CompletionErrorExceptionEmitter.ErrorCarrier.NSError)]
+    public void CompletionErrorHelper_BuildsTheSyncThrowException_FromItsOwnRetain(
+        bool withRegistry, CompletionErrorExceptionEmitter.ErrorCarrier carriers)
+    {
+        var ctx = new ModuleEmissionContext { ResolvedNamespace = "TestModule" };
+        if (withRegistry)
+        {
+            ctx.ErrorRegistryModuleName = "TestModule";
+            ctx.RegisterErrorTypeId("TestModule.ReviewError");
+        }
+        foreach (var carrier in new[] { CompletionErrorExceptionEmitter.ErrorCarrier.AnyError, CompletionErrorExceptionEmitter.ErrorCarrier.NSError })
+            if (carriers.HasFlag(carrier))
+                Assert.NotNull(CompletionErrorExceptionEmitter.UseHelper("TestModule", ctx, carrier));
+        var output = new StringWriter();
+
+        Assert.True(CompletionErrorExceptionEmitter.EmitCSharpIfNeeded(new CSharpWriter(output), "TestModule", "@rpath/W", ctx));
+        Assert.False(CompletionErrorExceptionEmitter.EmitCSharpIfNeeded(new CSharpWriter(new StringWriter()), "TestModule", "@rpath/W", ctx));
+
+        var cs = output.ToString();
+        Assert.Contains("internal static partial class _SbwCompletionError_TestModule", cs);
+        Assert.Contains("EntryPoint = \"SBW_GetErrorDescription_TestModule\"", cs);
+        Assert.Contains("EntryPoint = \"SBW_ReleaseError_TestModule\"", cs);
+        // The callback only lends the error: the exception owns a retain taken for it.
+        Assert.Contains("global::Swift.Runtime.Arc.UnknownObjectRetain(borrowedBox)", cs);
+        // A reader only for each carrier an overload hands it: a module whose overloads never see
+        // an AnyError must not reference one.
+        Assert.Equal(carriers.HasFlag(CompletionErrorExceptionEmitter.ErrorCarrier.AnyError),
+            cs.Contains("FromBorrowed(global::Swift.Foundation.AnyError error)", StringComparison.Ordinal));
+        Assert.Equal(carriers.HasFlag(CompletionErrorExceptionEmitter.ErrorCarrier.NSError),
+            cs.Contains("FromBorrowed(global::Foundation.NSError error)", StringComparison.Ordinal));
+        if (withRegistry)
+            Assert.Contains("global::TestModule._SbwModuleErrorRegistry_TestModule.CreateSyncException(box, SBW_GetErrorDescription(box), SBW_ReleaseError)", cs);
+        else
+            Assert.Contains("SwiftMarshal.CreateSwiftError(", cs);
+    }
+
+    [Fact]
+    public void CompletionErrorHelper_NotEmitted_WhenNoMemberAskedForIt()
+    {
+        var ctx = new ModuleEmissionContext { ResolvedNamespace = "TestModule" };
+        var output = new StringWriter();
+        Assert.False(CompletionErrorExceptionEmitter.EmitCSharpIfNeeded(new CSharpWriter(output), "TestModule", "@rpath/W", ctx));
+        Assert.Equal("", output.ToString());
+    }
+
+    [Fact]
+    public void CompletionHandler_ResultOfOptional_CompletesWithNullOrValue()
+    {
+        // `Result<Int?, Error>`: the Task carries `T?`. The success arrives as SwiftOptional<T>,
+        // whose own conversion collapses `T?` to `T` for a value type (nil would read as zero), so
+        // the overload branches on HasValue and reads an independent copy of the value.
+        var csOutput = GenerateMethodWithCompletionHandler(
+            ParseClosure("(Swift.Result<Swift.Int?, any Swift.Error>) -> ()"));
+
+        Assert.Contains("async Task<long?> LoadDataAsync(", csOutput);
+        Assert.Contains("using (var success = result.Success)", csOutput);
+        Assert.Contains("if (!success.HasValue)", csOutput);
+        Assert.Contains("tcs.TrySetResult(null)", csOutput);
+        Assert.Contains("tcs.TrySetResult(success.Some)", csOutput);
+        Assert.Contains("TryGetFailure(out var err)", csOutput);
+    }
+
+    [Theory]
+    [InlineData("Swift.SwiftResult<Swift.SwiftOptional<nint>, Swift.Foundation.AnyError>", "nint?", "Optional")]
+    [InlineData("global::Swift.SwiftResult<global::Swift.SwiftOptional<global::Swift.SwiftString>, global::Swift.Foundation.AnyError>", "string?", "OptionalString")]
+    [InlineData("global::Swift.SwiftResult<global::Swift.SwiftOptional<global::M.Ref>, global::Swift.Foundation.AnyError>", "global::M.Ref?", "Optional")]
+    [InlineData("Swift.SwiftResult<nint, Swift.Foundation.AnyError>", "nint", "Direct")]
+    [InlineData("Swift.SwiftResult<Swift.SwiftString, Swift.Foundation.AnyError>", "string", "None")]
+    [InlineData("Swift.SwiftResult<Swift.SwiftOptional<nint>, Swift.Foundation.AnyError>", "nint", "None")]
+    public void CompletionSuccessRead_ConvertsOnlyWhatItKnows(string callbackType, string taskType, string expected)
+    {
+        var carrier = MethodHandler.GetSwiftResultOfAnyErrorSuccess(callbackType);
+        Assert.NotNull(carrier);
+        Assert.Equal(expected, MethodHandler.GetCompletionSuccessReadKind(carrier!, taskType).ToString());
+    }
+
+    [Theory]
+    [InlineData("(any Swift.Error) -> ()")]
+    public void CompletionHandler_OrdinaryPathBorrowedError_GetsNoTaskOverload(string printed)
+    {
+        // A throwing member is declined by the closure bridge and emitted by the ordinary path,
+        // whose callback wraps an `any Error` non-owning over Swift's container. A Task would hand
+        // that wrapper out after Swift released the error, so the overload is withheld, as the
+        // bridge withholds it.
+        var csOutput = GenerateMethodWithCompletionHandler(ParseClosure(printed), throwing: true);
+
+        Assert.Contains("LoadData(", csOutput);
+        Assert.DoesNotContain("LoadDataAsync(", csOutput);
+    }
+
+    [Theory]
+    [InlineData("(Swift.Int) -> ()")]
+    [InlineData("((any Swift.Error)?) -> ()")]
+    [InlineData("(Any) -> ()")]
+    public void CompletionHandler_OrdinaryPathOwnedValue_KeepsItsTaskOverload(string printed)
+    {
+        // The positive controls: the same ordinary-path member with a scalar value still gets one,
+        // and so does the error-only shape, whose overload reads the error inside the callback, and
+        // an `Any`, which the callback unboxes into a plain value of its own.
+        var csOutput = GenerateMethodWithCompletionHandler(ParseClosure(printed), throwing: true);
+
+        Assert.Contains("LoadDataAsync(", csOutput);
     }
 
     [Fact]
@@ -896,7 +1035,8 @@ public class CompletionHandlerDetectorTests
     /// </summary>
     private static string GenerateMethodWithCompletionHandler(
         ClosureTypeSpec closureSpec, bool freeFunction = false, bool leadingDefaultedParam = false,
-        Func<MethodDecl, MethodDecl> nativeAsyncSibling = null)
+        Func<MethodDecl, MethodDecl> nativeAsyncSibling = null, bool throwing = false,
+        ModuleEmissionContext emissionContext = null)
     {
         // Mark as escaping (completion handlers are escaping closures)
         if (!closureSpec.IsEscaping)
@@ -959,7 +1099,7 @@ public class CompletionHandlerDetectorTests
             GenericParameters = new List<GenericArgumentDecl>(),
             ParentDecl = owner,
             ModuleDecl = moduleDecl,
-            Throws = false,
+            Throws = throwing,
             IsAsync = false,
             IsSynthesizedAccessor = false
         };
@@ -989,7 +1129,9 @@ public class CompletionHandlerDetectorTests
 
         var handler = new MethodHandler(new NullLogger<MethodHandler>());
         var env = handler.Marshal(methodDecl, typeDatabase);
-        handler.Emit(csWriter, swiftWriter, env, conductor, TypeHandlerContext.Empty);
+        handler.Emit(csWriter, swiftWriter, env, conductor, emissionContext == null
+            ? TypeHandlerContext.Empty
+            : new TypeHandlerContext(null, new(), null, EmissionContext: emissionContext));
 
         return csStringWriter.ToString();
     }

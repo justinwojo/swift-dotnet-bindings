@@ -938,6 +938,147 @@ public class CrossModuleExtensionEmitterTests
         Assert.Contains($"EntryPoint = \"{entry.Value}\"", csOutput.ToString());
     }
 
+    // A completion handler this module adds to another module's class is bound as an extension
+    // method, and gets the Task overload a member of the class's own body gets: the extension path
+    // used to emit only the callback form.
+    [Theory]
+    [InlineData("(Swift.Optional<any Swift.Error>) -> ()", "global::System.Threading.Tasks.Task ConfirmAsync(")]
+    [InlineData("(Swift.Int32) -> ()", "global::System.Threading.Tasks.Task<int> ConfirmAsync(")]
+    [InlineData("() -> ()", "global::System.Threading.Tasks.Task ConfirmAsync(")]
+    public void Emit_CompletionHandlerExtension_GetsTaskOverload(string printed, string declaration)
+    {
+        var (csWriter, swiftWriter, csOutput, _, moduleDecl, classDecl, conductor, env) = CreateSetupWithSwiftCapture();
+        classDecl.Methods.Add(CompletionMethod("confirm", printed, moduleDecl, classDecl));
+        var ctx = new ModuleEmissionContext { ResolvedNamespace = "TestModule" };
+
+        CrossModuleExtensionEmitter.Emit(csWriter, swiftWriter, classDecl, moduleDecl, conductor, env, Logger, ThreadContext(ctx));
+
+        var cs = csOutput.ToString();
+        var line = Assert.Single(cs.Split('\n'), l => l.Contains("ConfirmAsync(", StringComparison.Ordinal));
+        Assert.Contains($"public static async {declaration}this ", line);
+        Assert.EndsWith(" self, global::System.Threading.CancellationToken cancellationToken = default)", line.TrimEnd());
+        Assert.Contains("cancellationToken.ThrowIfCancellationRequested();", cs);
+        Assert.Contains("TaskCreationOptions.RunContinuationsAsynchronously", cs);
+        // The primary is this class's own static method, called through the class's name with the
+        // lambda typed as its delegate, so no member of the receiver's class, parameter or sibling
+        // primary can bind instead.
+        Assert.Contains("OrigTypeTestModuleExtensions.Confirm(self, (global::System.Action", cs);
+        Assert.Contains(ctx.ApiManifestEntries.Keys, k => k.Contains(".ConfirmAsync(", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Emit_CompletionHandlerExtension_ErrorFaultsWithTheModulesThrowingException()
+    {
+        var (csWriter, swiftWriter, csOutput, _, moduleDecl, classDecl, conductor, env) = CreateSetupWithSwiftCapture();
+        classDecl.Methods.Add(CompletionMethod("confirm", "(Swift.Optional<any Swift.Error>) -> ()", moduleDecl, classDecl));
+        var ctx = new ModuleEmissionContext { ResolvedNamespace = "TestModule" };
+
+        CrossModuleExtensionEmitter.Emit(csWriter, swiftWriter, classDecl, moduleDecl, conductor, env, Logger, ThreadContext(ctx));
+
+        Assert.Contains("tcs.TrySetException(global::TestModule._SbwCompletionError_TestModule.FromBorrowed(err))", csOutput.ToString());
+        Assert.Equal(CompletionErrorExceptionEmitter.ErrorCarrier.NSError, ctx.CompletionErrorHelperModules["TestModule"]);
+    }
+
+    [Theory]
+    [InlineData("(Swift.Int32) -> ()")]
+    [InlineData("() -> ()")]
+    public void Emit_CompletionHandlerExtension_ValueOnlyShape_DoesNotAskForTheErrorHelper(string printed)
+    {
+        var (csWriter, swiftWriter, csOutput, _, moduleDecl, classDecl, conductor, env) = CreateSetupWithSwiftCapture();
+        classDecl.Methods.Add(CompletionMethod("confirm", printed, moduleDecl, classDecl));
+        var ctx = new ModuleEmissionContext { ResolvedNamespace = "TestModule" };
+
+        CrossModuleExtensionEmitter.Emit(csWriter, swiftWriter, classDecl, moduleDecl, conductor, env, Logger, ThreadContext(ctx));
+
+        Assert.Contains("ConfirmAsync(", csOutput.ToString());
+        Assert.Empty(ctx.CompletionErrorHelperModules);
+    }
+
+    [Fact]
+    public void Emit_CompletionHandlerExtension_YieldsToADeclaredAsyncMemberRenamedOntoItsName()
+    {
+        // `foo(a:) async` keeps `FooAsync`, so `foo(b:) async` is renamed from its label onto
+        // `FooBAsync(int, CancellationToken)`, which `fooB(b:completion:)`'s overload would declare.
+        var (csWriter, swiftWriter, csOutput, _, moduleDecl, classDecl, conductor, env) = CreateSetupWithSwiftCapture();
+        foreach (var label in new[] { "a", "b" })
+        {
+            var asyncFoo = CreateMethodDecl("foo", "TestModule", classDecl, mangledName: $"$s10TestModule3foo{label}yyYaF");
+            asyncFoo.IsAsync = true;
+            asyncFoo.CSSignature.Add(Argument(label, "Swift.Int32", moduleDecl));
+            classDecl.Methods.Add(asyncFoo);
+        }
+        var fooB = CompletionMethod("fooB", "() -> ()", moduleDecl, classDecl);
+        fooB.CSSignature.Insert(1, Argument("b", "Swift.Int32", moduleDecl));
+        classDecl.Methods.Add(fooB);
+
+        CrossModuleExtensionEmitter.Emit(csWriter, swiftWriter, classDecl, moduleDecl, conductor, env, Logger,
+            ThreadContext(new ModuleEmissionContext { ResolvedNamespace = "TestModule" }));
+
+        var cs = csOutput.ToString();
+        Assert.True(cs.Contains(" FooBAsync(", StringComparison.Ordinal), cs);
+        Assert.Single(cs.Split('\n'), l => l.Contains(" FooBAsync(", StringComparison.Ordinal) && l.Contains("public static", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Emit_CompletionHandlerExtension_StaticAndInstanceOverloads_ClaimOneCSharpSignature()
+    {
+        // Both are static methods of the extension class: the instance `load(completion:)` is
+        // `LoadAsync(this OrigType, CancellationToken)` and the static `load(target: OrigType,
+        // completion:)` would be `LoadAsync(OrigType, CancellationToken)`, one C# signature.
+        var (csWriter, swiftWriter, csOutput, _, moduleDecl, classDecl, conductor, env) = CreateSetupWithSwiftCapture();
+        classDecl.Methods.Add(CompletionMethod("load", "() -> ()", moduleDecl, classDecl));
+        var staticLoad = CompletionMethod("load", "(Swift.Int32) -> ()", moduleDecl, classDecl);
+        staticLoad.MethodType = MethodType.Static;
+        staticLoad.CSSignature.Insert(1, Argument("target", "OrigModule.OrigType", moduleDecl));
+        classDecl.Methods.Add(staticLoad);
+        var ctx = new ModuleEmissionContext { ResolvedNamespace = "TestModule" };
+
+        CrossModuleExtensionEmitter.Emit(csWriter, swiftWriter, classDecl, moduleDecl, conductor, env, Logger, ThreadContext(ctx));
+
+        var cs = csOutput.ToString();
+        Assert.True(2 == cs.Split('\n').Count(l => l.Contains(" Load(", StringComparison.Ordinal) && l.Contains("public static", StringComparison.Ordinal)), cs);
+        Assert.Single(cs.Split('\n'), l => l.Contains(" LoadAsync(", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Emit_CompletionHandlerExtension_YieldsTheNameToADeclaredMember()
+    {
+        // `func confirmAsync(...)` declared beside the completion handler owns `ConfirmAsync`.
+        var (csWriter, swiftWriter, csOutput, _, moduleDecl, classDecl, conductor, env) = CreateSetupWithSwiftCapture();
+        classDecl.Methods.Add(CompletionMethod("confirm", "() -> ()", moduleDecl, classDecl));
+        classDecl.Methods.Add(CreateMethodDecl("confirmAsync", "TestModule", classDecl));
+        var ctx = new ModuleEmissionContext { ResolvedNamespace = "TestModule" };
+
+        CrossModuleExtensionEmitter.Emit(csWriter, swiftWriter, classDecl, moduleDecl, conductor, env, Logger, ThreadContext(ctx));
+
+        var cs = csOutput.ToString();
+        Assert.Contains("void Confirm(this", cs);
+        Assert.DoesNotContain("async global::System.Threading.Tasks.Task ConfirmAsync(", cs);
+    }
+
+    [Fact]
+    public void Emit_NonEscapingClosureExtension_GetsNoTaskOverload()
+    {
+        var (csWriter, swiftWriter, csOutput, _, moduleDecl, classDecl, conductor, env) = CreateSetupWithSwiftCapture();
+        classDecl.Methods.Add(CompletionMethod("confirm", "() -> ()", moduleDecl, classDecl, escaping: false));
+
+        CrossModuleExtensionEmitter.Emit(csWriter, swiftWriter, classDecl, moduleDecl, conductor, env, Logger,
+            ThreadContext(new ModuleEmissionContext()));
+
+        Assert.DoesNotContain("ConfirmAsync(", csOutput.ToString());
+    }
+
+    private static MethodDecl CompletionMethod(string name, string printedClosure, ModuleDecl moduleDecl, ClassDecl owner,
+        bool escaping = true)
+    {
+        var closure = Assert.IsType<ClosureTypeSpec>(TypeSpecParser.Parse(printedClosure));
+        if (escaping)
+            closure.Attributes.Add(new TypeSpecAttribute("escaping"));
+        var method = CreateMethodDecl(name, "TestModule", owner);
+        method.CSSignature.Add(Argument("outcome", "Swift.Int32", moduleDecl) with { Name = "completion", PrivateName = "completion", SwiftTypeSpec = closure });
+        return method;
+    }
+
     private static TypeHandlerContext ThreadContext(ModuleEmissionContext emissionContext) =>
         new(PInvokeHelperContext: null,
             DeferredPInvokeHelperContexts: new List<PInvokeHelperContext>(),

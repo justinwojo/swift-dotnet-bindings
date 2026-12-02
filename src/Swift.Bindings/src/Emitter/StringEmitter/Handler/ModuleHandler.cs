@@ -509,6 +509,10 @@ namespace BindingsGeneration
                     csWriter, moduleDecl.Name, errorRegistryWrapperLibPath, errorRegistryEmissionCtx, env.TypeDatabase);
                 ErrorRegistryHelperEmitter.EmitSwiftCascadeIfNeeded(
                     swiftWriter, moduleDecl.Name, errorRegistryEmissionCtx, env.TypeDatabase);
+                // After the registry, which it names: the exception a completion handler's error
+                // faults its Task with, built as a throwing member's is.
+                CompletionErrorExceptionEmitter.EmitCSharpIfNeeded(
+                    csWriter, moduleDecl.Name, errorRegistryWrapperLibPath, errorRegistryEmissionCtx);
             }
 
             // Every member is emitted by now, so the object-pointer types the module's collections

@@ -126,6 +126,10 @@ public class ClosureEmitterDirectArgAbiTests
     [InlineData("Swift.Optional<TestModule.Outcome>", null)]
     // Optional inherits the unmodelled four-register slice payload.
     [InlineData("Swift.Optional<Swift.ArraySlice<Swift.Double>>", null)]
+    // A boxed error is one reference to Swift's error box, not the five-word container the
+    // callback would declare (or the address the Optional reader would dereference).
+    [InlineData("any Swift.Error", "Swift.Error")]
+    [InlineData("Swift.Optional<any Swift.Error>", "Swift.Error")]
     public void ClassifyDirectClosureArg_RefusesShapesWithNoMatchingCarrier(string type, string diagnostic)
     {
         var lowering = new ClosureHandler(CreateTypeDatabase())

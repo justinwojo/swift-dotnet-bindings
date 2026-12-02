@@ -137,12 +137,11 @@ public final class DependencyLoader {
         self.entries = entries
     }
 
-    /// Completion-handler method: the generated binding grows a Task-returning convenience
-    /// overload beside the callback signature. Both the overload's own parameter list (the
-    /// non-closure `fallback`) and its `Task<…>` result type are projected separately from the
-    /// primary — and the result type is additionally string-compared against the callback's
-    /// projected type, so a disagreement there drops the overload silently rather than failing
-    /// to compile.
+    /// Completion-handler method whose value is a cross-module existential: the callback form
+    /// projects the existential in both its own parameter list (the non-closure `fallback`) and the
+    /// callback's argument. It gets no Task-returning overload: Swift lends the existential to
+    /// the handler for the call only, so a `Task` result outliving the callback would hold a value
+    /// Swift may already have released.
     public func loadDependency(
         tag: Int32,
         fallback: any DependencyProtocol,

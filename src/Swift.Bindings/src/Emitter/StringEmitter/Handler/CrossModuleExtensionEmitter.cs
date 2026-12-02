@@ -597,6 +597,22 @@ public static partial class CrossModuleExtensionEmitter
         public void Reserve(string key, BaseDecl member) => _holders.TryAdd(key, member);
 
         /// <summary>
+        /// Claims every one of <paramref name="keys"/>, the signatures a member this path synthesizes
+        /// beside a declaration (a completion handler's Task overload) occupies, when none is held
+        /// and no method of the class emits under <paramref name="name"/> by its own name (a native
+        /// <c>async</c> twin is <c>FooAsync</c>). The synthesized member yields to every declared
+        /// one, which owns its name.
+        /// </summary>
+        public bool TryClaimSynthesized(string name, IReadOnlyList<string> keys, BaseDecl member)
+        {
+            if (_naturalNameOwners.ContainsKey(name) || keys.Any(_holders.ContainsKey))
+                return false;
+            foreach (var key in keys)
+                _holders.Add(key, member);
+            return true;
+        }
+
+        /// <summary>
         /// Whether <paramref name="member"/> was withheld for a signature another member holds, and
         /// which.
         /// </summary>

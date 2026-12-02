@@ -173,6 +173,16 @@ public partial class ClosureHandler
             return new DirectClosureArgLowering(
                 DirectClosureArgAbi.Unmodelled, Array.Empty<string>(), typeSpec.ToString());
 
+        // `any Error` is one reference to Swift's error box, and `(any Error)?` is that reference or
+        // zero. This lane declares the first as a five-word container (which the callback receives
+        // as the address of a copy) and reads the second as the address of the value, so either
+        // compiles and then hands AnyError the box's own header words. The @_cdecl adapter (the
+        // optional form) and the method closure bridge (the bare form) hand over the box
+        // correctly; here the member is failed closed.
+        if (IsBoxedErrorArg(typeSpec))
+            return new DirectClosureArgLowering(
+                DirectClosureArgAbi.Unmodelled, Array.Empty<string>(), typeSpec.ToString());
+
         // Anything the P/Invoke translation already declares as a concrete blittable type
         // (primitive, Bool, supported existential container) is passed in the shape the
         // declaration says, so the register content already matches. No-payload enums are the one
@@ -429,6 +439,20 @@ public partial class ClosureHandler
             return ContainsInlineSimpleEnum(successPayload);
 
         return false;
+    }
+
+    /// <summary>
+    /// True for <c>any Error</c> and <c>(any Error)?</c>, which Swift passes as one boxed-error
+    /// reference (zero for <c>.none</c>).
+    /// </summary>
+    private bool IsBoxedErrorArg(TypeSpec typeSpec)
+    {
+        if (ExistentialHandler.IsOptionalAnyErrorSpec(typeSpec))
+            return true;
+        if (!_existentialHandler.IsExistential(typeSpec))
+            return false;
+        var protocolList = _existentialHandler.ToProtocolListTypeSpec(typeSpec);
+        return protocolList != null && ExistentialHandler.IsBoxedErrorExistential(protocolList);
     }
 
     /// <summary>

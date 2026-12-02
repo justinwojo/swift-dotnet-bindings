@@ -919,14 +919,12 @@ public class CrossModuleTests : TestBase
     }
 
     // The members below are reached through a SECOND emitter that writes a convenience overload
-    // beside the primary signature — a Task-returning form of a completion-handler method, a
-    // machine-width `int` form of an `nint` method, a simplified `Func` form of a throwing-closure
-    // method, and the callback body of an async container return. Each builds its own projection,
-    // so each can drop the owning module's namespace independently of the primary. Calling the
-    // overload (rather than only compiling it) proves the qualified interface is the type the
-    // marshalling actually uses; the Task overload additionally has to EXIST — a disagreement
-    // between its result type and the callback's projected type drops it silently, so the call
-    // itself is the assertion.
+    // beside the primary signature — a machine-width `int` form of an `nint` method, a simplified
+    // `Func` form of a throwing-closure method, and the callback body of an async container return.
+    // Each builds its own projection, so each can drop the owning module's namespace independently
+    // of the primary. Calling the overload (rather than only compiling it) proves the qualified
+    // interface is the type the marshalling actually uses. The completion callback below has no
+    // Task form: its existential is lent for the call only, so a Task could not keep it.
 
     public void TestCrossModuleExistentialCompletionCallback()
     {
@@ -939,18 +937,6 @@ public class CrossModuleTests : TestBase
 
         AssertEqual("CS[s]: stored", seen,
             "Completion callback delivered the cross-module existential projected and dispatchable");
-    }
-
-    public void TestCrossModuleExistentialCompletionTaskOverload()
-    {
-        var stored = new CSharpDependencyConformer("stored", "s");
-        var fallback = new CSharpDependencyConformer("fallback", "f");
-        using var loader = new DependencyLoader(new[] { (IDependencyProtocol)stored });
-
-        var result = loader.LoadDependencyAsync(1, fallback).GetAwaiter().GetResult();
-
-        AssertEqual("CS[s]: stored", result.GetDescribe(),
-            "Task-returning convenience overload was emitted and its existential result dispatches into C#");
     }
 
     public void TestCrossModuleExistentialMachineWidthOverload()

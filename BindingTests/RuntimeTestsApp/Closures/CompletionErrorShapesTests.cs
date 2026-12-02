@@ -14,9 +14,11 @@ namespace RuntimeTestsApp.Closures;
 /// <c>(T?, Error?) -&gt; Void</c>, <c>(Result&lt;T, Error&gt;) -&gt; Void</c> — gets a Task overload, and
 /// that overload settles as Swift's importer reads the same handler:
 /// <list type="bullet">
-/// <item>a non-nil error faults the Task with a <see cref="SwiftException"/> carrying what the
-/// Swift error describes, whatever else was delivered (a value delivered beside it is not the
-/// overload's to release: it can be the caller's own object);</item>
+/// <item>a non-nil error faults the Task with the exception a throwing member raises for the same
+/// Swift error (<see cref="SwiftException{TError}"/> for a registered error type, carrying the
+/// error's case and its live <see cref="SwiftException.ErrorHandle"/>), whatever else was delivered
+/// (a value delivered beside it is not the overload's to release: it can be the caller's own
+/// object);</item>
 /// <item>otherwise the value completes the Task;</item>
 /// <item>nil value and nil error complete it with null (with nothing, for the error-only shape).</item>
 /// </list>
@@ -148,6 +150,83 @@ public class CompletionErrorShapesTests : TestBase
         await AssertFaultsWith(shapes.LoadResultAsync(Error), "completion refused: 52", "(Result<Int, Error>)");
     }
 
+    // MARK: (Result<T?, Error>) -> Void
+
+    public async Task TestResultOfOptional_ValueNilAndFailure()
+    {
+        using var shapes = new CompletionErrorShapes();
+        AssertEqual((nint?)53, await WithTimeout(shapes.LoadOptionalResultAsync(Value), DefaultAsyncTimeout),
+            "a .success(value) completes Task<nint?> with the value");
+        AssertTrue(await WithTimeout(shapes.LoadOptionalResultAsync(Neither), DefaultAsyncTimeout) is null,
+            "a .success(nil) completes Task<nint?> with null, not zero");
+        await AssertFaultsWith(shapes.LoadOptionalResultAsync(Error), "completion refused: 54", "(Result<Int?, Error>)");
+
+        AssertEqual("optional-name", await WithTimeout(shapes.LoadOptionalNameResultAsync(Value), DefaultAsyncTimeout),
+            "a .success(string) completes Task<string?> with it");
+        AssertTrue(await WithTimeout(shapes.LoadOptionalNameResultAsync(Neither), DefaultAsyncTimeout) is null,
+            "a .success(nil) completes Task<string?> with null");
+        await AssertFaultsWith(shapes.LoadOptionalNameResultAsync(Error), "completion refused: 55", "(Result<String?, Error>)");
+    }
+
+    public async Task TestResultOfOptionalClass_ReleasesEveryObject()
+    {
+        LifetimeTracker.Reset();
+        using (var shapes = new CompletionErrorShapes())
+        {
+            using (var tracked = await WithTimeout(shapes.LoadOptionalTrackedResultAsync(Value, 66), DefaultAsyncTimeout))
+            {
+                AssertTrue(tracked is not null, "a .success(object) completes the Task with it");
+                AssertEqual(66, tracked!.Tag, "the class value round-trips");
+            }
+            AssertTrue(await WithTimeout(shapes.LoadOptionalTrackedResultAsync(Neither, 67), DefaultAsyncTimeout) is null,
+                "a .success(nil) completes the class Task with null");
+            await AssertFaultsWith(shapes.LoadOptionalTrackedResultAsync(Error, 68), "completion refused: 56",
+                "(Result<TrackedRef?, Error>)");
+        }
+        LifetimeTracker.AssertNoLeaks("the class value a Result delivered is released exactly once, by its caller");
+    }
+
+    // MARK: The fault is the exception a throwing member raises
+
+    public async Task TestFault_IsTheExceptionSyncThrowsRaises()
+    {
+        using var shapes = new CompletionErrorShapes();
+        await AssertFaultsLikeSyncThrow(shapes, shapes.SaveAsync(Error), 11, "(Error?)");
+        await AssertFaultsLikeSyncThrow(shapes, shapes.CommitAsync(Error), 12, "(Swift.Error?)");
+        await AssertFaultsLikeSyncThrow(shapes, shapes.LoadCountAsync(Error), 21, "(Int?, Error?)");
+        await AssertFaultsLikeSyncThrow(shapes, shapes.LoadNameAsync(Both), 33, "(String?, (any Error)?) value and error");
+        await AssertFaultsLikeSyncThrow(shapes, shapes.LoadResultAsync(Error), 52, "(Result<Int, Error>)");
+        await AssertFaultsLikeSyncThrow(shapes, shapes.LoadOptionalResultAsync(Error), 54, "(Result<Int?, Error>)");
+    }
+
+    public async Task TestFault_CatchableByErrorTypeAndCase()
+    {
+        // What a caller writes around a throwing member catches the Task's fault the same way.
+        using var shapes = new CompletionErrorShapes();
+        int? caught = null;
+        try
+        {
+            await WithTimeout(shapes.LoadResultAsync(Error), DefaultAsyncTimeout);
+        }
+        catch (SwiftException<CompletionShapeError> ex) when (ex.Error is { } error && error.TryGetRefused(out var code))
+        {
+            caught = code;
+        }
+        AssertEqual((int?)52, caught, "catch (SwiftException<CompletionShapeError>) matched the fault and read its case payload");
+    }
+
+    // MARK: Members the closure bridge declines (the ordinary emission path)
+
+    public async Task TestOrdinaryPath_ErrorShapes_FaultLikeSyncThrows()
+    {
+        using var shapes = new CompletionOrdinaryShapes();
+        using var twin = new CompletionErrorShapes();
+        await WithTimeout(shapes.SaveAsync(null), DefaultAsyncTimeout);
+        AssertEqual((nint?)93, await WithTimeout(shapes.LoadAsync(null), DefaultAsyncTimeout), "no error completes with the value");
+        await AssertFaultsLikeSyncThrow(twin, shapes.SaveAsync(94), 94, "ordinary (Error?)");
+        await AssertFaultsLikeSyncThrow(twin, shapes.LoadAsync(95), 95, "ordinary (Int?, Error?)");
+    }
+
     // MARK: Cancellation (the completion-handler token contract)
 
     public async Task TestPreCancelledToken_NeverCallsSwift()
@@ -215,6 +294,31 @@ public class CompletionErrorShapesTests : TestBase
     }
 
     // MARK: Helpers
+
+    /// <summary>
+    /// The Task faults with the exception <c>failSync(code:)</c> throws for the same Swift error:
+    /// the same type, message and case payload, with a live error handle of its own.
+    /// </summary>
+    private async Task AssertFaultsLikeSyncThrow(CompletionErrorShapes twin, Task task, int code, string context)
+    {
+        Exception? sync = null;
+        try { twin.FailSync(code); }
+        catch (Exception ex) { sync = ex; }
+        AssertTrue(sync is SwiftException<CompletionShapeError>,
+            $"{context}: the synchronous twin throws the typed exception (was {sync?.GetType().FullName ?? "nothing"})");
+
+        await SettleAsync(task);
+        AssertEqual(TaskStatus.Faulted, task.Status, $"{context}: a Swift error faults the Task");
+        var fault = task.Exception!.InnerException!;
+        AssertEqual(sync!.GetType(), fault.GetType(), $"{context}: the Task faults with the synchronous throw's exception type");
+        AssertEqual(sync.Message, fault.Message, $"{context}: and its message");
+        var typed = (SwiftException<CompletionShapeError>)fault;
+        AssertTrue(typed.Error is { } error && error.Tag == CompletionShapeError.CaseTag.Refused
+            && error.TryGetRefused(out var payload) && payload == code,
+            $"{context}: the fault carries the Swift error's case and payload");
+        AssertTrue(typed.ErrorHandle != IntPtr.Zero, $"{context}: the fault holds the Swift error box, as a synchronous throw does");
+        AssertTrue(((SwiftException)sync).ErrorHandle != IntPtr.Zero, $"{context}: (the synchronous throw holds its box)");
+    }
 
     private async Task AssertFaultsWith(Task task, string expectedMessage, string context)
     {

@@ -1249,6 +1249,16 @@ public sealed class ModuleEmissionContext
     /// </summary>
     public bool ErrorRegistryHelperEmittedCSharp { get; set; }
 
+    /// <summary>
+    /// Modules a completion-handler Task overload faults through
+    /// <see cref="CompletionErrorExceptionEmitter"/>'s helper, each with the error carriers its
+    /// overloads hand it, and the modules it has been emitted for.
+    /// </summary>
+    public Dictionary<string, CompletionErrorExceptionEmitter.ErrorCarrier> CompletionErrorHelperModules { get; } = new(StringComparer.Ordinal);
+
+    /// <inheritdoc cref="CompletionErrorHelperModules"/>
+    public HashSet<string> CompletionErrorHelperEmitted { get; } = new(StringComparer.Ordinal);
+
     // ==================== Swift Error Mint Helper ====================
     // Shared by the generic-closure bridge and the standard throwing-closure callback
     // path: both emit the same per-module SBW_CreateError_{module} symbol (see

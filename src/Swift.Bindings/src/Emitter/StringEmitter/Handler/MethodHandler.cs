@@ -2177,10 +2177,6 @@ namespace BindingsGeneration
         }
 
         /// <summary>
-        /// Emits a Task-returning overload for methods with completion handler closures.
-        /// The overload calls the original method with a TCS-based lambda and returns the Task.
-        /// </summary>
-        /// <summary>
         /// Projected-C# key for the Task-returning completion-handler overload: the primary method's
         /// parameter list minus the trailing completion closure, plus the trailing CancellationToken
         /// every async member carries. The PARAMETER portion comes from the single projected-key core
@@ -2223,6 +2219,10 @@ namespace BindingsGeneration
             IReadOnlyList<(ArgumentDecl Arg, string CsType)> ForwardedParameters,
             Func<TypeSpec, string> CallbackArgType);
 
+        /// <summary>
+        /// Emits a Task-returning overload for methods with completion handler closures.
+        /// The overload calls the original method with a TCS-based lambda and returns the Task.
+        /// </summary>
         internal static void TryEmitCompletionHandlerOverload(
             CSharpWriter csWriter, MethodEnvironment methodEnv, CompletionPrimaryShape? primaryShape = null)
         {
@@ -2265,18 +2265,38 @@ namespace BindingsGeneration
             // the TCS result type. The closure handler resolves types to wrapper forms (SwiftOptional<T>,
             // SwiftArray<T>) while GetResultTypeName uses idiomatic types (T?, IEnumerable<T>).
             // If they differ and no implicit conversion exists, the lambda can't pass through.
+            // A Result arrives as the runtime's SwiftResult over the success carrier and the boxed
+            // error; the overload reads both out of it, converting the carrier to the Task's type.
+            string? resultSuccessCarrier = null;
             if (resultTypeName != null)
             {
                 var resultArg = closureSpec.GetArgument(0);
                 var closureArgType = primaryShape != null
                     ? primaryShape.CallbackArgType(resultArg)
                     : methodEnv.ClosureHandler.TranslateTypeSpecToCSharp(resultArg);
-                // A Result arrives as the runtime's SwiftResult over the success type the Task
-                // carries and the boxed error; the overload reads both out of it.
-                bool compatible = shape == CompletionHandlerDetector.CallbackShape.ResultOrError
-                    ? IsSwiftResultOfAnyError(closureArgType, resultTypeName)
-                    : IsCompletionResultCompatible(closureArgType, resultTypeName);
+                bool compatible;
+                if (shape == CompletionHandlerDetector.CallbackShape.ResultOrError)
+                {
+                    resultSuccessCarrier = GetSwiftResultOfAnyErrorSuccess(closureArgType);
+                    compatible = resultSuccessCarrier != null
+                        && GetCompletionSuccessReadKind(resultSuccessCarrier, resultTypeName) != CompletionSuccessRead.None;
+                }
+                else
+                    compatible = IsCompletionResultCompatible(closureArgType, resultTypeName);
                 if (!compatible)
+                    return;
+
+                // The ordinary path's callback lends an existential argument (a protocol proxy, an
+                // `any Error`) over Swift's own container for the duration of the call: the wrapper
+                // it builds owns nothing. A Task keeps its value after the callback returns, by
+                // which time Swift has released what the wrapper points at, so such a value has no
+                // honest Task projection. The closure bridge withholds the same shapes
+                // (MethodClosureBridge.CompletionValueOutlivesCallback); the primary keeps the
+                // callback form, where the value is read while it is alive.
+                if (primaryShape == null
+                    && shape is CompletionHandlerDetector.CallbackShape.SingleResult
+                        or CompletionHandlerDetector.CallbackShape.ResultWithError
+                    && IsBorrowedExistentialCallbackValue(resultArg, methodEnv))
                     return;
             }
 
@@ -2348,66 +2368,23 @@ namespace BindingsGeneration
             // The error shapes follow Swift's own reading of an `(Error?)` / `(T?, Error?)` handler
             // (the one its importer uses to make such a method `async throws`): a non-nil error
             // faults the Task whatever else was delivered, and otherwise the value (nil included)
-            // completes it. The fault is the SwiftException every untyped Swift error becomes,
-            // carrying the error's String(describing:); it is read inside the callback, while the
-            // borrowed error is alive. A value delivered beside an error reaches no caller; the
-            // callback does not dispose it, because a class value can arrive as an object the caller
-            // still holds (its own managed peer, handed back by Swift), so a wrapper made for the
-            // call is left to its finalizer like any other unreferenced wrapper.
-            string lambdaBody;
-            switch (shape)
-            {
-                case CompletionHandlerDetector.CallbackShape.VoidResult:
-                    lambdaBody = $"() => {tcsName}.TrySetResult(true)";
-                    break;
-                case CompletionHandlerDetector.CallbackShape.SingleResult:
-                    lambdaBody = $"{callbackResultName} => {tcsName}.TrySetResult({callbackResultName})";
-                    break;
-                case CompletionHandlerDetector.CallbackShape.ErrorOnly:
-                    lambdaBody = $$"""
-                        {{callbackErrorName}} =>
-                                {
-                                    if ({{callbackErrorName}} is { } {{callbackErrName}})
-                                        {{tcsName}}.TrySetException(new SwiftException({{callbackErrName}}.LocalizedDescription));
-                                    else
-                                        {{tcsName}}.TrySetResult(true);
-                                }
-                        """;
-                    break;
-                case CompletionHandlerDetector.CallbackShape.ResultWithError:
-                    lambdaBody = $$"""
-                        ({{callbackResultName}}, {{callbackErrorName}}) =>
-                                {
-                                    if ({{callbackErrorName}} is { } {{callbackErrName}})
-                                        {{tcsName}}.TrySetException(new SwiftException({{callbackErrName}}.LocalizedDescription));
-                                    else
-                                        {{tcsName}}.TrySetResult({{callbackResultName}});
-                                }
-                        """;
-                    break;
-                case CompletionHandlerDetector.CallbackShape.ResultOrError:
-                    // The callback owns the SwiftResult it is handed (a copy of Swift's) and the
-                    // Task never exposes it, so the callback disposes it once it has read it out:
-                    // the success value is an independent copy, the error is read and released.
-                    lambdaBody = $$"""
-                        {{callbackResultName}} =>
-                                {
-                                    using ({{callbackResultName}})
-                                    {
-                                        if ({{callbackResultName}}.TryGetFailure(out var {{callbackErrName}}))
-                                        {
-                                            using ({{callbackErrName}})
-                                                {{tcsName}}.TrySetException(new SwiftException({{callbackErrName}}.LocalizedDescription));
-                                        }
-                                        else
-                                            {{tcsName}}.TrySetResult({{callbackResultName}}.Success);
-                                    }
-                                }
-                        """;
-                    break;
-                default:
-                    return;
-            }
+            // completes it. The fault is the exception a throwing member of the module raises for
+            // the same error (CompletionErrorExceptionEmitter), built inside the callback while the
+            // borrowed error is alive.
+            var callbackSuccessName = overloadScope.Reserve("success");
+            var callbackValueName = overloadScope.Reserve("value");
+            var lambdaBody = BuildCompletionLambdaBody(
+                shape,
+                new CompletionLambdaNames(tcsName, callbackResultName, callbackErrorName, callbackErrName,
+                    callbackSuccessName, callbackValueName),
+                CompletionHandlerDetector.ReportsError(shape)
+                    ? CompletionErrorExceptionEmitter.UseHelper(
+                        methodEnv.ExistentialHandler.CurrentModuleName ?? methodDecl.ModuleDecl?.Name,
+                        methodEnv.EmissionContext, CompletionErrorExceptionEmitter.ErrorCarrier.AnyError)
+                    : null,
+                resultSuccessCarrier, resultTypeName);
+            if (lambdaBody == null)
+                return;
 
             // Reserve the overload's projected signature LAST — every eligibility guard above has now
             // had its chance to bail. Reserving it up front (as this lane used to) let a method that
@@ -2604,16 +2581,201 @@ namespace BindingsGeneration
                 $"UrlFormat = \"https://github.com/justinwojo/swift-dotnet-bindings/wiki/Troubleshooting\")]";
         }
 
-        /// <summary>
-        /// True when the callback hands over the runtime's <c>SwiftResult</c> of exactly the Task's
-        /// success type and the boxed error, so <c>.Success</c> is a <paramref name="successType"/>.
-        /// Spellings are compared without their <c>global::</c> qualifiers, which only some
-        /// producers write.
-        /// </summary>
-        private static bool IsSwiftResultOfAnyError(string closureType, string successType)
+        /// <summary>The names a completion overload's callback lambda declares and uses.</summary>
+        internal readonly record struct CompletionLambdaNames(
+            string Tcs, string Result, string Error, string Err, string Success, string Value);
+
+        /// <summary>How a <c>Result</c> completion's success carrier becomes the Task's value.</summary>
+        internal enum CompletionSuccessRead
         {
-            static string Bare(string type) => type.Replace("global::", "", StringComparison.Ordinal);
-            return Bare(closureType) == $"Swift.SwiftResult<{Bare(successType)}, Swift.Foundation.AnyError>";
+            /// <summary>No conversion this overload knows; it is not emitted.</summary>
+            None,
+            /// <summary>The carrier is the Task's type.</summary>
+            Direct,
+            /// <summary><c>SwiftOptional&lt;T&gt;</c> to <c>T?</c>: nil completes with null.</summary>
+            Optional,
+            /// <summary><c>SwiftOptional&lt;SwiftString&gt;</c> to <c>string?</c>.</summary>
+            OptionalString,
+        }
+
+        private static string BareTypeName(string type) => type.Replace("global::", "", StringComparison.Ordinal);
+
+        /// <summary>
+        /// The success carrier of a callback argument that is the runtime's <c>SwiftResult</c> over the
+        /// boxed error, without <c>global::</c> qualifiers, which only some producers write; null for
+        /// any other type.
+        /// </summary>
+        internal static string? GetSwiftResultOfAnyErrorSuccess(string closureType)
+        {
+            const string prefix = "Swift.SwiftResult<";
+            const string suffix = ", Swift.Foundation.AnyError>";
+            var bare = BareTypeName(closureType);
+            return bare.StartsWith(prefix, StringComparison.Ordinal) && bare.EndsWith(suffix, StringComparison.Ordinal)
+                ? bare.Substring(prefix.Length, bare.Length - prefix.Length - suffix.Length)
+                : null;
+        }
+
+        /// <summary>
+        /// How the success carrier of a <c>Result</c> completion becomes a value of the Task's type.
+        /// An optional success arrives as <c>SwiftOptional&lt;T&gt;</c> while the Task carries the
+        /// idiomatic <c>T?</c>, which no implicit conversion reaches for a value type (the runtime's
+        /// conversion collapses <c>T?</c> to <c>T</c> there, so nil would read as zero).
+        /// </summary>
+        internal static CompletionSuccessRead GetCompletionSuccessReadKind(string carrier, string taskType)
+        {
+            const string optionalPrefix = "Swift.SwiftOptional<";
+            var bareCarrier = BareTypeName(carrier);
+            var bareTask = BareTypeName(taskType);
+            if (bareCarrier == bareTask)
+                return CompletionSuccessRead.Direct;
+            if (bareTask.EndsWith('?') && bareCarrier.StartsWith(optionalPrefix, StringComparison.Ordinal)
+                && bareCarrier.EndsWith('>'))
+            {
+                var inner = bareCarrier.Substring(optionalPrefix.Length, bareCarrier.Length - optionalPrefix.Length - 1);
+                var taskInner = bareTask[..^1];
+                if (inner == taskInner)
+                    return CompletionSuccessRead.Optional;
+                if (inner == "Swift.SwiftString" && taskInner == "string")
+                    return CompletionSuccessRead.OptionalString;
+            }
+            return CompletionSuccessRead.None;
+        }
+
+        /// <summary>
+        /// Whether a completion handler's value argument, optional or not, is an existential the
+        /// ordinary closure path hands its delegate as a wrapper over Swift's own container: a
+        /// well-known protocol type (<c>AnyError</c>) or a protocol proxy, each built non-owning for
+        /// the call (ClosureEmitter's existential argument read). An existential it reads into an
+        /// owning box, or unboxes into a plain value (<c>Any</c>), outlives the callback, and an
+        /// Objective-C protocol existential arrives as an object whose managed peer holds its own
+        /// reference.
+        /// </summary>
+        private static bool IsBorrowedExistentialCallbackValue(TypeSpec value, MethodEnvironment methodEnv)
+        {
+            var inner = value is NamedTypeSpec { Name: "Swift.Optional", GenericParameters.Count: 1 } optional
+                ? optional.GenericParameters[0]
+                : value;
+            if (ExistentialHandler.IsObjCProtocolExistentialSpec(inner, methodEnv.TypeDatabase))
+                return false;
+            return methodEnv.ClosureHandler.NeedsWellKnownProtocolWrapping(inner, out _)
+                || methodEnv.ClosureHandler.NeedsProxyWrapping(inner, out _);
+        }
+
+        /// <summary>
+        /// The callback lambda a completion overload hands its primary: it settles the Task from what
+        /// Swift delivers, faulting it with <paramref name="errorHelper"/>'s exception for an error
+        /// (the one a throwing member of the module raises; with no helper, a message-only
+        /// <c>SwiftException</c>). For <see cref="CompletionHandlerDetector.CallbackShape.ResultOrError"/>,
+        /// <paramref name="resultSuccessCarrier"/> and <paramref name="resultTypeName"/> say how the
+        /// success value is read; null when the shape has no lambda here.
+        /// </summary>
+        /// <remarks>
+        /// A value delivered beside an error reaches no caller; the callback does not dispose it,
+        /// because a class value can arrive as an object the caller still holds (its own managed peer,
+        /// handed back by Swift), so a wrapper made for the call is left to its finalizer like any
+        /// other unreferenced wrapper. A <c>SwiftResult</c> is the callback's own copy, which the Task
+        /// never exposes, so the callback disposes it once read: the success value is an independent
+        /// copy and the error is read and released.
+        /// </remarks>
+        internal static string? BuildCompletionLambdaBody(
+            CompletionHandlerDetector.CallbackShape shape, CompletionLambdaNames n, string? errorHelper,
+            string? resultSuccessCarrier = null, string? resultTypeName = null)
+        {
+            string Fault(string err) => errorHelper != null
+                ? $"{errorHelper}.FromBorrowed({err})"
+                : $"new global::Swift.Runtime.SwiftException({err}.LocalizedDescription)";
+
+            switch (shape)
+            {
+                case CompletionHandlerDetector.CallbackShape.VoidResult:
+                    return $"() => {n.Tcs}.TrySetResult(true)";
+                case CompletionHandlerDetector.CallbackShape.SingleResult:
+                    return $"{n.Result} => {n.Tcs}.TrySetResult({n.Result})";
+                case CompletionHandlerDetector.CallbackShape.ErrorOnly:
+                    return $$"""
+                        {{n.Error}} =>
+                                {
+                                    if ({{n.Error}} is { } {{n.Err}})
+                                        {{n.Tcs}}.TrySetException({{Fault(n.Err)}});
+                                    else
+                                        {{n.Tcs}}.TrySetResult(true);
+                                }
+                        """;
+                case CompletionHandlerDetector.CallbackShape.ResultWithError:
+                    return $$"""
+                        ({{n.Result}}, {{n.Error}}) =>
+                                {
+                                    if ({{n.Error}} is { } {{n.Err}})
+                                        {{n.Tcs}}.TrySetException({{Fault(n.Err)}});
+                                    else
+                                        {{n.Tcs}}.TrySetResult({{n.Result}});
+                                }
+                        """;
+                case CompletionHandlerDetector.CallbackShape.ResultOrError:
+                {
+                    if (resultSuccessCarrier == null || resultTypeName == null)
+                        return null;
+                    string success;
+                    switch (GetCompletionSuccessReadKind(resultSuccessCarrier, resultTypeName))
+                    {
+                        case CompletionSuccessRead.Direct:
+                            success = $$"""
+                                                else
+                                                    {{n.Tcs}}.TrySetResult({{n.Result}}.Success);
+                                """;
+                            break;
+                        case CompletionSuccessRead.Optional:
+                            success = $$"""
+                                                else
+                                                {
+                                                    using (var {{n.Success}} = {{n.Result}}.Success)
+                                                    {
+                                                        if (!{{n.Success}}.HasValue)
+                                                            {{n.Tcs}}.TrySetResult(null);
+                                                        else
+                                                            {{n.Tcs}}.TrySetResult({{n.Success}}.Some);
+                                                    }
+                                                }
+                                """;
+                            break;
+                        case CompletionSuccessRead.OptionalString:
+                            success = $$"""
+                                                else
+                                                {
+                                                    using (var {{n.Success}} = {{n.Result}}.Success)
+                                                    {
+                                                        if (!{{n.Success}}.HasValue)
+                                                            {{n.Tcs}}.TrySetResult(null);
+                                                        else
+                                                        {
+                                                            using (var {{n.Value}} = {{n.Success}}.Some)
+                                                                {{n.Tcs}}.TrySetResult({{n.Value}}.ToString());
+                                                        }
+                                                    }
+                                                }
+                                """;
+                            break;
+                        default:
+                            return null;
+                    }
+                    return $$"""
+                        {{n.Result}} =>
+                                {
+                                    using ({{n.Result}})
+                                    {
+                                        if ({{n.Result}}.TryGetFailure(out var {{n.Err}}))
+                                        {
+                                            using ({{n.Err}})
+                                                {{n.Tcs}}.TrySetException({{Fault(n.Err)}});
+                                        }
+                        {{success}}
+                                    }
+                                }
+                        """;
+                }
+                default:
+                    return null;
+            }
         }
 
         /// <summary>

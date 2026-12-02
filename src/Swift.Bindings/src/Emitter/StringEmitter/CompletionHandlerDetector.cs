@@ -64,18 +64,7 @@ public static class CompletionHandlerDetector
         if (closureSpec == null)
             return false;
 
-        // Non-escaping closures execute synchronously (builder/DSL pattern).
-        // They are NOT completion handlers and should not get Task overloads.
-        if (!closureSpec.IsEscaping)
-            return false;
-
-        // Closure must return Void
-        if (closureSpec.HasReturn())
-            return false;
-
-        // Throwing closures project to Func<SwiftResult<T, SwiftError>> which has non-void
-        // return in the C# delegate — the TCS lambda pattern doesn't work for these.
-        if (closureSpec.Throws)
+        if (!IsCompletionHandlerClosure(closureSpec))
             return false;
 
         // Must be trailing (last parameter)
@@ -87,12 +76,28 @@ public static class CompletionHandlerDetector
 
         // Single closure parameter only (v1 limitation)
         int closureCount = parameters.Count(p => closureHandler.IsClosure(p));
-        if (closureCount > 1)
-            return false;
-
-        // Must have a recognized callback shape
-        return GetCallbackShape(closureSpec) != CallbackShape.Unsupported;
+        return closureCount <= 1;
     }
+
+    /// <summary>
+    /// Whether a handler of <paramref name="shape"/> can report a Swift error, which faults its
+    /// Task overload.
+    /// </summary>
+    public static bool ReportsError(CallbackShape shape) => shape is CallbackShape.ErrorOnly
+        or CallbackShape.ResultWithError or CallbackShape.ResultOrError;
+
+    /// <summary>
+    /// Whether a closure, wherever it sits, has a completion handler's own shape: escaping (a
+    /// non-escaping closure runs synchronously, the builder/DSL pattern), returning nothing,
+    /// non-throwing (a throwing closure projects to a delegate with a non-void return the Task's
+    /// lambda cannot be) and delivering a recognized callback shape. The member-level conditions
+    /// (Void return, trailing, the only closure) are the caller's.
+    /// </summary>
+    public static bool IsCompletionHandlerClosure(ClosureTypeSpec closureSpec)
+        => closureSpec.IsEscaping
+            && !closureSpec.HasReturn()
+            && !closureSpec.Throws
+            && GetCallbackShape(closureSpec) != CallbackShape.Unsupported;
 
     /// <summary>
     /// Determines the callback shape of a completion handler closure.
