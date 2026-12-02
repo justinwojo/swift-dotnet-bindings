@@ -150,7 +150,7 @@ public class ForwardOnlyProxyConsumeDegradeTests : IDisposable
         var protocolDecl = BuildProtocol("Boxable", withInitRequirement: true);
         var (cs, ctx) = EmitModule(protocolDecl, "BoxHost", "subscript", ParameterShape.SettableSubscript, wrapperLibrary);
 
-        Assert.True(ctx.IsReadOnlyProxy("Boxable"));
+        Assert.True(ctx.IsReadOnlyProxy("TestModule.Boxable"));
         // Positive control: the indexer and its setter were emitted, so the setter's consume path ran.
         Assert.Contains("this[", cs);
         Assert.Contains("subscript_Set", cs);
