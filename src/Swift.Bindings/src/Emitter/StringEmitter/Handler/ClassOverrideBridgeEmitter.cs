@@ -124,16 +124,18 @@ internal static class ClassOverrideBridgeEmitter
                     if (plan.BridgeSlots.Count < MaxSlots)
                         plan.BridgeSlots.Add(new Slot(c, method, csName));
                 }
-                var members = c.Methods
-                    .Concat(c.Properties.Where(p => !p.IsStatic).SelectMany(p => p.Accessors.Select(a => a.Method)));
-                foreach (var method in members)
+                // A class property's override is marked on the property, not on its accessors.
+                var members = c.Methods.Select(m => (Method: m, IsOverride: m.IsOverride))
+                    .Concat(c.Properties.Where(p => !p.IsStatic)
+                        .SelectMany(p => p.Accessors.Select(a => (Method: a.Method, IsOverride: p.IsOverride || a.Method.IsOverride))));
+                foreach (var (method, isOverride) in members)
                 {
                     if (method.IsConstructor || method.MethodType != MethodType.Instance)
                         continue;
                     // Only an override redeclares an inherited slot. A new member whose key
                     // matches one (an async or inout overload, or one differing only in its result)
                     // is a member of its own, and the inherited slot stays reachable.
-                    var key = method.IsOverride ? TryOverrideKey(method) : null;
+                    var key = isOverride ? TryOverrideKey(method) : null;
                     if (key != null && !hookedKeys.Contains(key))
                         unhookedBelow.Add(key);
                     // An override can also widen a parameter's type (to an Optional or a
@@ -142,7 +144,7 @@ internal static class ClassOverrideBridgeEmitter
                     // name and labels, hooked or not: the bridge cannot override the member it
                     // replaced a second time. One that matches an ancestor's overload exactly
                     // overrides only that overload.
-                    if (method.IsOverride && !DeclaredAbove(c, ExactKey(method)))
+                    if (isOverride && !DeclaredAbove(c, ExactKey(method)))
                         unhookedBelow.Add(NameKey(method));
                 }
             }

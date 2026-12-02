@@ -486,6 +486,36 @@ public class ClassOverrideBridgeTests
     }
 
     [Fact]
+    public void Module_PropertyRedeclaredWithoutAHookBelowIt_IsNotDispatched()
+    {
+        // Derived overrides Root's open property with a `public` or `final` override, which a class
+        // in another module cannot override again. The ABI marks the override on the property, not
+        // on its accessors, so the property must still close the inherited slot: a bridge that
+        // declared `override var level` over Derived would not compile.
+        var (module, typeDb) = CreateEnvironment();
+        var root = CreateClass("Root", module);
+        var derived = CreateClass("Derived", module, root);
+        RegisterClass(typeDb, root);
+        RegisterClass(typeDb, derived);
+        var level = AddProperty(root, "level", "Swift.Int32", settable: true);
+        var redeclared = AddProperty(derived, "level", "Swift.Int32", settable: true);
+        redeclared.IsOverride = true;
+        redeclared.IsOpen = false;
+        foreach (var accessor in redeclared.Accessors)
+            accessor.Method.IsOpen = false;
+        var adjust = AddMethod(root, "adjust", "Swift.Int32", ("_", "x", "Swift.Int32"));
+        var derivedInit = AddInit(derived);
+
+        var (_, swift) = Emit(module, typeDb,
+            Hook(root, level.Accessors[0].Method, "Level_Get"), Hook(root, level.Accessors[1].Method, "Level_Set"),
+            Hook(root, adjust, "Adjust"), Hook(derived, derivedInit));
+
+        var derivedBridge = Regex.Match(swift, @"final class __SBOverride_Derived_\w+:[^\n]*\{[\s\S]*?\n}\n").Value;
+        Assert.Contains("override func adjust(", derivedBridge);
+        Assert.DoesNotContain("override var level", derivedBridge);
+    }
+
+    [Fact]
     public void Module_SlotOfAnAncestor_IsCalledAndNamedThroughTheClassDeclaringIt()
     {
         // Middle declares a different member under Root's C# name `Tally(int)` (C# `new`), so a

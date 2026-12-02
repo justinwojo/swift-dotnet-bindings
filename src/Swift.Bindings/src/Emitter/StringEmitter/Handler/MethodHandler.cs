@@ -2605,12 +2605,6 @@ namespace BindingsGeneration
         }
 
         /// <summary>
-        /// Checks if the closure handler's callback argument type is compatible with the TCS result type.
-        /// The lambda parameter type is determined by the closure handler (e.g., SwiftOptional&lt;SwiftString&gt;),
-        /// while the TCS type is the idiomatic C# type (e.g., string?). SwiftArray&lt;T&gt; implements
-        /// IReadOnlyList&lt;T&gt; and IEnumerable&lt;T&gt;, so those conversions are compatible when element types match.
-        /// </summary>
-        /// <summary>
         /// True when the callback hands over the runtime's <c>SwiftResult</c> of exactly the Task's
         /// success type and the boxed error, so <c>.Success</c> is a <paramref name="successType"/>.
         /// Spellings are compared without their <c>global::</c> qualifiers, which only some
@@ -2622,6 +2616,12 @@ namespace BindingsGeneration
             return Bare(closureType) == $"Swift.SwiftResult<{Bare(successType)}, Swift.Foundation.AnyError>";
         }
 
+        /// <summary>
+        /// Checks if the closure handler's callback argument type is compatible with the TCS result type.
+        /// The lambda parameter type is determined by the closure handler (e.g., SwiftOptional&lt;SwiftString&gt;),
+        /// while the TCS type is the idiomatic C# type (e.g., string?). SwiftArray&lt;T&gt; implements
+        /// IReadOnlyList&lt;T&gt; and IEnumerable&lt;T&gt;, so those conversions are compatible when element types match.
+        /// </summary>
         private static bool IsCompletionResultCompatible(string closureType, string tcsType)
         {
             if (closureType == tcsType)

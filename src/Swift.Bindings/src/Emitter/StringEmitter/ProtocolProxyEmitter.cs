@@ -96,16 +96,6 @@ public partial class ProtocolProxyEmitter
     private bool _refusesCSharpImplementation;
 
     /// <summary>
-    /// Whether <paramref name="protocolDecl"/> refines <c>Swift.Encodable</c> or <c>Swift.Decodable</c>,
-    /// itself or through an ancestor declared in <paramref name="moduleProtocols"/> (the module's own
-    /// protocols and its dependencies'). A C# implementation
-    /// of such a protocol has nothing to supply for <c>encode(to:)</c> or <c>init(from:)</c> — their
-    /// interfaces are the runtime's member-free markers, and the encoder and decoder existentials have no
-    /// C# form — so the carrier that would stand for it in Swift could only answer with stubs: an
-    /// <c>encode(to:)</c> that writes nothing and an <c>init(from:)</c> that builds an empty carrier.
-    /// Swift would accept that carrier and encode it as <c>{}</c>, a silent wrong result.
-    /// </summary>
-    /// <summary>
     /// The protocols an ancestor walk can resolve: the module's own first, then those of every
     /// <c>--framework-dependency</c> module (a local protocol can refine a dependency's, whose carrier
     /// conformance the module's EveryProtocol also synthesizes).
@@ -115,6 +105,16 @@ public partial class ProtocolProxyEmitter
             ? []
             : moduleDecl.Protocols.Concat(moduleDecl.DependencyProtocols.Values.SelectMany(protocols => protocols)).ToList();
 
+    /// <summary>
+    /// Whether <paramref name="protocolDecl"/> refines <c>Swift.Encodable</c> or <c>Swift.Decodable</c>,
+    /// itself or through an ancestor declared in <paramref name="moduleProtocols"/> (the module's own
+    /// protocols and its dependencies'). A C# implementation
+    /// of such a protocol has nothing to supply for <c>encode(to:)</c> or <c>init(from:)</c> — their
+    /// interfaces are the runtime's member-free markers, and the encoder and decoder existentials have no
+    /// C# form — so the carrier that would stand for it in Swift could only answer with stubs: an
+    /// <c>encode(to:)</c> that writes nothing and an <c>init(from:)</c> that builds an empty carrier.
+    /// Swift would accept that carrier and encode it as <c>{}</c>, a silent wrong result.
+    /// </summary>
     internal static bool RefinesStdlibCodingProtocol(ProtocolDecl protocolDecl, IReadOnlyList<ProtocolDecl> moduleProtocols)
     {
         var visited = new HashSet<ProtocolDecl>(ReferenceEqualityComparer.Instance);

@@ -625,8 +625,7 @@ namespace BindingsGeneration
             EmitConsumedNonCopyableParamCleanup(csWriter);
             EmitInConventionOptionalCleanup(csWriter);
             EmitObjCExistentialConformerKeepAlive(csWriter);
-            EmitGenericInoutWriteback(csWriter, releaseUnreadResult: true);
-            EmitSwiftError(csWriter, releaseUninitializedResult: true);
+            EmitGenericInoutWritebackThenSwiftError(csWriter, releaseUnreadResult: true, releaseUninitializedResult: true);
             EmitReturnConstructor(csWriter);
             EmitUnwrittenPayloadGuardEnd(csWriter, payloadWrittenFlag);
             EmitRawBufferFixedEnd(csWriter);
@@ -1073,8 +1072,7 @@ namespace BindingsGeneration
             EmitConsumedNonCopyableSelfCleanup(csWriter);
             EmitInConventionOptionalCleanup(csWriter);
             EmitObjCExistentialConformerKeepAlive(csWriter);
-            EmitGenericInoutWriteback(csWriter, releaseUnreadResult: true);
-            EmitSwiftError(csWriter);
+            EmitGenericInoutWritebackThenSwiftError(csWriter, releaseUnreadResult: true);
             EmitReturnMethod(csWriter);
             EmitRawBufferFixedEnd(csWriter);
 
@@ -1695,6 +1693,68 @@ namespace BindingsGeneration
             csWriter.Indent--;
             csWriter.Indent--;
             csWriter.WriteLine("}");
+        }
+
+        /// <summary>
+        /// The generic <c>inout</c> write-back, then the Swift error check. The write-back runs first so
+        /// a value Swift wrote into the argument reaches the caller even when Swift threw, and it can
+        /// itself throw (the argument's carrier fails to read back). When that follows a Swift error,
+        /// Swift's error stays the call's outcome and is raised from the write-back's exit: raising it
+        /// is what releases the error Swift handed over (and, for an initializer, the result storage
+        /// Swift never wrote), which rethrowing the write-back's exception would orphan. When Swift
+        /// returned normally, an initializer's result in a raw buffer is still unowned there (the return
+        /// adopts it), so that exit destroys and frees it.
+        /// </summary>
+        private void EmitGenericInoutWritebackThenSwiftError(CSharpWriter csWriter, bool releaseUnreadResult,
+            bool releaseUninitializedResult = false)
+        {
+            var unreadConstructorResult = releaseUninitializedResult ? UnreadRawConstructorResultRelease() : null;
+            bool guardsWriteback = _syncPlan.GenericInoutWritebackLines.Count > 0
+                && (_syncPlan.SwiftError != null || unreadConstructorResult != null);
+            if (guardsWriteback)
+            {
+                csWriter.WriteLine("try");
+                csWriter.WriteLine("{");
+                csWriter.Indent++;
+            }
+            EmitGenericInoutWriteback(csWriter, releaseUnreadResult);
+            if (guardsWriteback)
+            {
+                csWriter.Indent--;
+                csWriter.WriteLine("}");
+                csWriter.WriteLine("catch");
+                csWriter.WriteLine("{");
+                csWriter.Indent++;
+                if (unreadConstructorResult != null)
+                {
+                    if (_syncPlan.SwiftError?.SuccessCondition is { } written)
+                        csWriter.WriteLine($"if ({written})");
+                    csWriter.Indent++;
+                    csWriter.WriteLine(unreadConstructorResult);
+                    csWriter.Indent--;
+                }
+                EmitSwiftError(csWriter, releaseUninitializedResult);
+                csWriter.WriteLine("throw;");
+                csWriter.Indent--;
+                csWriter.WriteLine("}");
+            }
+            EmitSwiftError(csWriter, releaseUninitializedResult);
+        }
+
+        /// <summary>
+        /// Destroys and frees an initializer's result that Swift wrote into the raw buffer a constructor
+        /// or init factory allocates before the call (a frozen struct the binding projects as a class),
+        /// or null for every other result: a payload handle already owns its buffer, and a class
+        /// instance is released by the write-back's own unread-result release.
+        /// </summary>
+        private string? UnreadRawConstructorResultRelease()
+        {
+            if (!_env.MethodDecl.IsConstructor
+                || _syncPlan.IndirectResultConstructor?.AllocationCode is not { } allocation
+                || !allocation.TrimStart().StartsWith($"IntPtr {BufferPtrName} = (IntPtr)NativeMemory.Alloc(", StringComparison.Ordinal))
+                return null;
+            var typeName = _emittingInitFactory ? GetInitFactoryReturnTypeName() : GetResolvedConstructedTypeName();
+            return $"new SwiftSafeHandle<{typeName}>({BufferPtrName}).Dispose();";
         }
 
         /// <summary>

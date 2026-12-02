@@ -1246,7 +1246,8 @@ public class MethodHandlerOutputTests
         // owned as well.
         // No proxy wrapping — bare Any has no protocols, so no proxy class.
         Assert.Matches(@"ExistentialContainer0\.Unbox\(\w+\)", csOutput);
-        Assert.Contains("DestroyWireBufferRetains((IntPtr)_cdeclBuf, TypeMetadata.GetExistentialTypeMetadata(0))", csOutput);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(csOutput,
+            System.Text.RegularExpressions.Regex.Escape("DestroyWireBufferRetains((IntPtr)_cdeclBuf, TypeMetadata.GetExistentialTypeMetadata(0))")));
         Assert.DoesNotContain("UnboxOwned", csOutput);
         Assert.DoesNotContain("Proxy(result)", csOutput);
     }

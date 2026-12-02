@@ -1,5 +1,5 @@
 {
-  "git_sha": "045cbbdff",
+  "git_sha": "1c27e516e",
   "platforms": {
     "simulator": {
       "pass_count": 4616,
@@ -123,7 +123,7 @@
       "known_fails": []
     },
     "device": {
-      "pass_count": 4517,
+      "pass_count": 4621,
       "skips": [
         {
           "class": "AsyncClosureTests",
@@ -229,7 +229,7 @@
       "known_fails": []
     },
     "device_monoaot": {
-      "pass_count": 4514,
+      "pass_count": 4618,
       "skips": [
         {
           "class": "AsyncClosureTests",
@@ -350,7 +350,7 @@
       "known_fails": []
     },
     "macos": {
-      "pass_count": 3627,
+      "pass_count": 3681,
       "skips": [
         {
           "class": "AsyncClosureTests",
@@ -431,7 +431,7 @@
       "known_fails": []
     },
     "maccatalyst": {
-      "pass_count": 3646,
+      "pass_count": 3700,
       "skips": [
         {
           "class": "AsyncClosureTests",
@@ -532,7 +532,7 @@
       "known_fails": []
     },
     "tvos_simulator": {
-      "pass_count": 3690,
+      "pass_count": 3744,
       "skips": [
         {
           "class": "AsyncClosureTests",

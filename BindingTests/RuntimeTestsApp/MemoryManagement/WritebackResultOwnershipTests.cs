@@ -23,8 +23,9 @@ namespace RuntimeTestsApp.MemoryManagement;
 /// here survives any number of collections. Members whose generic parameter is <c>inout</c> take
 /// the direct Swift-convention import, so the shapes are those that import returns: a result
 /// buffer a carrier adopts, a frozen struct returned in registers, a class or an Optional class
-/// returned as a retained pointer, a generic class's initializer (failable or not), and a function with its own
-/// generic parameter.
+/// returned as a retained pointer, a generic class's initializer (failable or not), a frozen generic
+/// struct's initializer writing a raw buffer, and a function with its own generic parameter. When Swift
+/// threw as well, Swift's error is what the member raises, and it holds a <c>TrackedRef</c> too.
 /// </summary>
 public class WritebackResultOwnershipTests : TestBase
 {
@@ -146,6 +147,66 @@ public class WritebackResultOwnershipTests : TestBase
         });
     }
 
+    /// <summary>
+    /// A frozen generic struct holding a reference: its initializer writes into a raw buffer the
+    /// constructor allocated, which nothing owns until the constructor adopts it.
+    /// </summary>
+    public void TestFrozenInitializerResultReleasedWhenWritebackThrows()
+    {
+        AssertThrowingWritebackReleasesResult("frozen initializer result", (carrier, i) =>
+        {
+            var value = carrier;
+            using var _ = new WritebackThrowingFrozenBox<ThrowingWritebackCarrier>(ref value, i);
+        });
+    }
+
+    /// <summary>
+    /// When Swift throws and the write-back after it throws too, Swift's error is the call's outcome:
+    /// each initializer raises it, and the error (which holds a <c>TrackedRef</c>) is released with the
+    /// exception rather than orphaned behind the write-back's own exception, as is result storage
+    /// Swift never wrote.
+    /// </summary>
+    public void TestSwiftErrorRaisedWhenWritebackAlsoThrows()
+    {
+        RegisterCarrier();
+        var members = new (string Label, Action<ThrowingWritebackCarrier, int> Call)[]
+        {
+            ("struct initializer", (carrier, tag) => { var value = carrier; using var _ = new WritebackThrowingStructBox<ThrowingWritebackCarrier>(ref value, tag); }),
+            ("frozen struct initializer", (carrier, tag) => { var value = carrier; using var _ = new WritebackThrowingFrozenBox<ThrowingWritebackCarrier>(ref value, tag); }),
+            ("class initializer", (carrier, tag) => { var value = carrier; using var _ = new WritebackThrowingClassBox<ThrowingWritebackCarrier>(ref value, tag); }),
+        };
+
+        foreach (var (label, call) in members)
+        {
+            DrainFinalizers();
+            LifetimeTracker.Reset();
+            int readBacks = ThrowingWritebackCarrier.ReadBackAttempts;
+            int raised = LifetimeTracker.RunIsolated(() =>
+            {
+                int count = 0;
+                for (int i = 0; i < Calls; i++)
+                {
+                    try
+                    {
+                        call(new ThrowingWritebackCarrier(2000 + i), -1 - i);
+                    }
+                    catch (SwiftException)
+                    {
+                        count++;
+                    }
+                    catch (InvalidOperationException ex) when (ex.Message == ThrowingWritebackCarrier.Failure)
+                    {
+                    }
+                }
+                return count;
+            });
+            AssertEqual(Calls, raised, $"{label}: Swift's error is raised, not the write-back's exception");
+            AssertEqual(Calls, ThrowingWritebackCarrier.ReadBackAttempts - readBacks, $"{label}: the write-back ran before Swift's error was raised");
+            DrainFinalizers();
+            LifetimeTracker.AssertNoLeaks($"{label}: Swift error orphaned by a throwing write-back");
+        }
+    }
+
     /// <summary>The direct Swift-convention import: a function with its own generic parameter.</summary>
     public void TestDirectConventionResultReleasedWhenWritebackThrows()
     {
@@ -228,6 +289,15 @@ public class WritebackResultOwnershipTests : TestBase
             AssertFalse(WritebackResultBox<TrackedRefStruct>.TryCreateWithFailableTag(ref value, -1, out _),
                 "failable initializer reports nil");
             value.Dispose();
+            value = seed;
+            using (var frozenBox = new WritebackThrowingFrozenBox<TrackedRefStruct>(ref value, 31))
+            using (var held = frozenBox.Ref)
+                AssertEqual(31, held.Tag, "frozen initializer result");
+            value.Dispose();
+            value = seed;
+            AssertThrows<SwiftException>(() => new WritebackThrowingFrozenBox<TrackedRefStruct>(ref value, -1),
+                "frozen initializer raises Swift's error");
+            value.Dispose();
         });
 
         DrainFinalizers();
@@ -243,13 +313,20 @@ public class WritebackResultOwnershipTests : TestBase
     {
         public const string Failure = "Injected write-back failure";
 
+        /// <summary>How many write-backs have tried to read a carrier back.</summary>
+        public static int ReadBackAttempts;
+
         private readonly long value;
         public ThrowingWritebackCarrier(long value) => this.value = value;
 
         public void Dispose() { }
         public static TypeMetadata GetTypeMetadata() => TypeMetadata.GetTypeMetadataOrThrow<long>();
         public static PayloadConstructionSemantics PayloadConstructionSemantics => PayloadConstructionSemantics.Copy;
-        public static ISwiftObject NewFromPayload(IntPtr payload) => throw new InvalidOperationException(Failure);
+        public static ISwiftObject NewFromPayload(IntPtr payload)
+        {
+            System.Threading.Interlocked.Increment(ref ReadBackAttempts);
+            throw new InvalidOperationException(Failure);
+        }
         public int MarshalToSwift(ref Span<byte> destination)
         {
             MemoryMarshal.Write(destination, in value);
