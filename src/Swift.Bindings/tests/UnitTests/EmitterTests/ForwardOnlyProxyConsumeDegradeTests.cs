@@ -138,7 +138,31 @@ public class ForwardOnlyProxyConsumeDegradeTests : IDisposable
         Assert.Contains("BoxableProxy", row.Details);
     }
 
-    public enum ParameterShape { Scalar, Array }
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ForwardOnlyProxy_ScalarSubscriptSetter_RecordsOneConsumeDegradedRow(bool wrapperLibrary)
+    {
+        // A settable `subscript(_:) -> any P` consumes its scalar value through the setter accessor
+        // method's own `newValue` parameter, whose consume gate records the degrade, exactly as a scalar
+        // property setter's does. The indexer's own projection walk must not record the same value a
+        // second time as a subscript row: one member, one row.
+        var protocolDecl = BuildProtocol("Boxable", withInitRequirement: true);
+        var (cs, ctx) = EmitModule(protocolDecl, "BoxHost", "subscript", ParameterShape.SettableSubscript, wrapperLibrary);
+
+        Assert.True(ctx.IsReadOnlyProxy("Boxable"));
+        // Positive control: the indexer and its setter were emitted, so the setter's consume path ran.
+        Assert.Contains("this[", cs);
+        Assert.Contains("subscript_Set", cs);
+
+        // The surviving row is the setter accessor method's, as for a scalar property setter.
+        var row = Assert.Single(ConsumeDegradedRows());
+        Assert.Equal(BindingItemKind.Method, row.Kind);
+        Assert.Equal("subscript_Set", row.Name);
+        Assert.Contains("BoxableProxy", row.Details);
+    }
+
+    public enum ParameterShape { Scalar, Array, SettableSubscript }
 
     private List<SkippedItem> _rows = new();
 
@@ -262,6 +286,11 @@ public class ForwardOnlyProxyConsumeDegradeTests : IDisposable
             ModuleDecl = owner
         };
         TypeSpec existential = new NamedTypeSpec($"{owner.Name}.{protocolName}") { IsAny = true };
+        if (shape == ParameterShape.SettableSubscript)
+        {
+            consumer.Subscripts.Add(BuildSettableSubscript(consumer, owner, existential, protocolName));
+            return consumer;
+        }
         TypeSpec paramType = shape == ParameterShape.Scalar
             ? existential
             : new NamedTypeSpec("Swift.Array", existential);
@@ -293,6 +322,60 @@ public class ForwardOnlyProxyConsumeDegradeTests : IDisposable
             IsSynthesizedAccessor = false
         });
         return consumer;
+    }
+
+    // `subscript(index: Int) -> any P { get set }`, shaped as the ABI parser builds it: the getter
+    // returns the value after its index, the setter takes `newValue` and then the index.
+    private static SubscriptDecl BuildSettableSubscript(ClassDecl consumer, ModuleDecl owner, TypeSpec value, string protocolName)
+    {
+        ArgumentDecl Index() => new()
+        {
+            Name = "index",
+            SwiftTypeSpec = new NamedTypeSpec("Swift.Int"),
+            PrivateName = "index",
+            IsInOut = false,
+            IsGeneric = false,
+            ParentDecl = consumer,
+            ModuleDecl = owner
+        };
+        var stem = $"$s10{owner.Name}{consumer.Name.Length}{consumer.Name}CyAA{protocolName.Length}{protocolName}_pSici";
+        MethodDecl Accessor(string name, string mangled, List<ArgumentDecl> signature) => new()
+        {
+            Name = name,
+            MangledName = mangled,
+            MethodType = MethodType.Instance,
+            IsConstructor = false,
+            CSSignature = signature,
+            GenericParameters = new List<GenericArgumentDecl>(),
+            ParentDecl = consumer,
+            ModuleDecl = owner,
+            Throws = false,
+            IsAsync = false,
+            IsSynthesizedAccessor = true,
+            IsAccessor = true
+        };
+        var getter = Accessor("subscript_Get", stem + "g", new List<ArgumentDecl>
+        {
+            new() { Name = "", SwiftTypeSpec = value, PrivateName = "", IsInOut = false, IsGeneric = false, ParentDecl = consumer, ModuleDecl = owner },
+            Index()
+        });
+        var setter = Accessor("subscript_Set", stem + "s", new List<ArgumentDecl>
+        {
+            VoidReturn(),
+            new() { Name = "newValue", SwiftTypeSpec = value, PrivateName = "", IsInOut = false, IsGeneric = false, ParentDecl = consumer, ModuleDecl = owner },
+            Index()
+        });
+        return new SubscriptDecl
+        {
+            Name = "subscript",
+            ReturnTypeSpec = value,
+            IndexParameters = new List<ArgumentDecl> { Index() },
+            IsStatic = false,
+            Accessors = new List<AccessorDecl> { new GetAccessorDecl { Method = getter }, new SetAccessorDecl { Method = setter } },
+            MangledName = stem,
+            ParentDecl = consumer,
+            ModuleDecl = owner
+        };
     }
 
     private static TypeDatabase BuildTypeDatabase(string protocolName, string consumerType, string? extraProtocol = null)

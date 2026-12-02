@@ -2938,6 +2938,26 @@ namespace BindingsGeneration
                 || wrapperArchitectures == "all";
         }
 
+        /// <summary>
+        /// The warning an xcframework generation raises when it will compile no wrapper library, now or
+        /// in a deferred pass, and names none: it then binds in direct mode, which carries only what the
+        /// module's own symbols can and refuses (and reports) every member that needs a <c>@_cdecl</c>
+        /// wrapper. Only a device-slice resolution with the default <c>simulator</c> wrapper architecture
+        /// lands here, without asking for it. Null when a wrapper will exist or one was named (the
+        /// mode check is <see cref="ITypeDatabase.GenerationMode"/>'s: any non-empty library name).
+        /// </summary>
+        internal static string? DirectModeFallbackWarning(bool wouldCompileWrapper, string? asyncLibrary)
+        {
+            if (wouldCompileWrapper || !string.IsNullOrEmpty(asyncLibrary))
+                return null;
+            // `all` would need a simulator slice this resolution does not have; `device` builds from
+            // the device slice alone.
+            return "No Swift wrapper library will be compiled: the metadata comes from a device slice and "
+                + "--wrapper-architectures is 'simulator'. Generating in direct mode, which refuses every "
+                + "member that needs a wrapper. Pass --wrapper-architectures device to compile the wrapper "
+                + "from the device slice, or --async-library to bind against one you build yourself.";
+        }
+
         private const string WrapperContextFileName = "wrapper-context.json";
 
         /// <summary>

@@ -425,6 +425,34 @@ namespace BindingsGeneration.Tests
             Assert.False(BindingsGenerator.ShouldCompileWrapper(
                 isSimulatorSlice: false, wrapperArchitectures: "simulator", platformInfo: pi));
         }
+
+        [Fact]
+        public void DirectModeFallback_DeviceSliceDefaultArchNoLibrary_Warns()
+        {
+            // The accidental direct-mode cell: device-slice metadata, the default simulator wrapper
+            // architecture, no --async-library. The warning names the cause and both remedies.
+            var pi = PlatformInfoFactory.Create(ApplePlatform.iOS);
+            var wouldCompile = BindingsGenerator.ShouldCompileWrapper(
+                isSimulatorSlice: false, wrapperArchitectures: "simulator", platformInfo: pi);
+
+            var warning = BindingsGenerator.DirectModeFallbackWarning(wouldCompile, asyncLibrary: null);
+
+            Assert.NotNull(warning);
+            Assert.Contains("direct mode", warning);
+            Assert.Contains("--wrapper-architectures device", warning);
+            Assert.Contains("--async-library", warning);
+            // `all` needs a simulator slice this resolution lacks, so it is not offered as a remedy.
+            Assert.DoesNotContain("or all", warning);
+            Assert.DoesNotContain("architectures all", warning);
+        }
+
+        [Theory]
+        [InlineData(true, null)]          // a wrapper will be compiled (now, or by the SDK's deferred pass)
+        [InlineData(false, "FooBindings")] // no wrapper compiled here, but the caller names one
+        public void DirectModeFallback_WrapperCompiledOrNamed_DoesNotWarn(bool wouldCompileWrapper, string? asyncLibrary)
+        {
+            Assert.Null(BindingsGenerator.DirectModeFallbackWarning(wouldCompileWrapper, asyncLibrary));
+        }
     }
 
     /// <summary>

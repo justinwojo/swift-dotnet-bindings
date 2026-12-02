@@ -1188,7 +1188,12 @@ namespace BindingsGeneration
             // of the PropertyHandler container-setter gate. Recorded here, BEFORE the string-index early
             // return below: the fixed-block setter path (EmitCdeclSetterWithFixedBlock) still applies
             // retProjection and drops the same fallback, so it must not skip the report row.
-            if (retProjection != null)
+            // A SCALAR existential value is the accessor method's own `newValue` parameter, whose consume
+            // gate (PInvokeEmitter / WrapperEmitter.Marshalling) already recorded this degrade against the
+            // accessor method, as it does for a scalar property setter: one member, one row.
+            bool scalarValueRecordedByAccessor = retProjection is ExistentialProjection
+                && emissionContext?.WasConsumeDegradedMember(setter.Method) == true;
+            if (retProjection != null && !scalarValueRecordedByAccessor)
                 foreach (var proxyName in SuppressedProxyProjectionWalk.CollectConsumeDegradedProxyNames(retProjection))
                     SuppressedProxyReporting.Record(subscriptDecl, SuppressedProxyReporting.Site.ConsumeDegraded, proxyName, AccessorKind.SubscriptSetter);
 

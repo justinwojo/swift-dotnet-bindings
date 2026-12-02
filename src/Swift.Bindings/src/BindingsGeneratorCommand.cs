@@ -963,19 +963,26 @@ public static class BindingsGeneratorCommand
             // - device: can compile with just a device slice
             // - If the primary resolution is device-only and architectures is 'simulator', skip
             var wrapperArchEarly = wrapperArchitectures?.ToLowerInvariant() ?? "simulator";
-            shouldCompileWrapper = !skipWrapperCompilation &&
-                BindingsGenerator.ShouldCompileWrapper(resolution.IsSimulatorSlice, wrapperArchEarly, platformInfo);
-            if (!shouldCompileWrapper)
+            wouldCompileWrapper = BindingsGenerator.ShouldCompileWrapper(resolution.IsSimulatorSlice, wrapperArchEarly, platformInfo);
+            shouldCompileWrapper = !skipWrapperCompilation && wouldCompileWrapper;
+            if (BindingsGenerator.DirectModeFallbackWarning(wouldCompileWrapper, asyncLibrary) is { } directModeWarning)
             {
+                // No wrapper now or later, and none named: generation falls back to direct mode without
+                // the caller asking for it (a device-slice resolution with the default simulator wrapper
+                // architecture), so it is a warning rather than an informational line.
+                logger.LogWarning("{Warning}", directModeWarning);
+            }
+            else if (!wouldCompileWrapper)
+            {
+                // The caller named the wrapper library it builds itself: bind against it, compile none.
                 logger.LogInformation(
-                    "Swift wrapper compilation requires a simulator slice or --wrapper-architectures device/all. " +
-                    "Pass --async-library manually for device-only builds without wrapper compilation.");
+                    "Swift wrapper compilation skipped (device-slice metadata, --wrapper-architectures simulator); " +
+                    "binding against --async-library '{Library}'.", asyncLibrary);
             }
 
             // Auto-set --async-library whenever wrapper will be compiled (now or deferred).
             // When --skip-wrapper-compilation is used, the wrapper is compiled later by
             // _CompileSwiftWrapper, but C# generation still needs the module name for DllImport.
-            wouldCompileWrapper = BindingsGenerator.ShouldCompileWrapper(resolution.IsSimulatorSlice, wrapperArchEarly, platformInfo);
             if (wouldCompileWrapper && string.IsNullOrWhiteSpace(asyncLibrary))
             {
                 var wrapperModuleName = $"{resolution.ModuleName}SwiftBindings";
