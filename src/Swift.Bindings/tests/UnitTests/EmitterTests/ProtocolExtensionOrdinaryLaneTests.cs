@@ -130,6 +130,20 @@ public class ProtocolExtensionOrdinaryLaneTests
     }
 
     [Fact]
+    public void ParameterNamedLikeTheReceiverLocal_ReachesTheCallUnshadowed()
+    {
+        const string parameterName = "__sbwSelf";
+        var (_, wrappers) = BindOnClass("blend", $"public func blend({parameterName}: Swift.Int32) -> Swift.Int32");
+
+        // The receiver local keeps its name and the argument travels under its own binding, so the
+        // call passes the argument rather than the conformer the local holds.
+        Assert.Contains("let __sbwSelf = ", wrappers);
+        var call = wrappers.Split('\n').Single(l => l.Contains(".blend("));
+        Assert.DoesNotContain($"{parameterName}: {parameterName})", call);
+        Assert.Matches($@"__sbwSelf\.blend\({parameterName}: [A-Za-z_][A-Za-z0-9_]*\)", call);
+    }
+
+    [Fact]
     public void InoutParameter_IsWrittenBack()
     {
         var (method, wrappers) = BindOnClass("bump", "public func bump(_ value: inout Swift.Int32)");

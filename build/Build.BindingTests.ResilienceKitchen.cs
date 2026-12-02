@@ -744,7 +744,7 @@ partial class Build
                     var suffix = field["func_".Length..];
                     if (!managed.Contains($"Func_{suffix} = &Receive_{suffix}", StringComparison.Ordinal) ||
                         !managed.Contains($"{field} = (global::System.IntPtr)_localVTable.Func_{suffix}", StringComparison.Ordinal) ||
-                        !swift.Contains($".{field}!(", StringComparison.Ordinal))
+                        !SwiftDispatchesThroughGuardedSlot(swift, field))
                         throw new Exception($"resilience-kitchen: {label} {protocol}.{field} has no matching callback wiring.");
                 }
                 if (!swift.Contains($"extension EveryProtocol: {ResilienceModule}.{protocol}", StringComparison.Ordinal) ||
@@ -761,6 +761,73 @@ partial class Build
                 throw new Exception($"resilience-kitchen: {label} lost the retained reverse-capability dependent.");
         }
         Log.Information("  ✓ concrete conformance withdrawal agrees with report; both reverse layouts, callbacks, shared carrier and retained dependent survive.");
+    }
+
+    /// <summary>
+    /// True when the wrapper calls the vtable slot from a witness body and never unwraps it unchecked:
+    /// a single-branch body tests the slot against nil (stopping with a refusal) before it calls it,
+    /// and a sibling fan-out binds it with <c>if let</c>. Any call shape passes; an unguarded unwrap
+    /// fails.
+    /// </summary>
+    static bool SwiftDispatchesThroughGuardedSlot(string swift, string field)
+    {
+        var escaped = System.Text.RegularExpressions.Regex.Escape(field);
+        var unwraps = System.Text.RegularExpressions.Regex.Matches(swift, $@"(?<slot>\b\w+_vtable\.{escaped})!\(");
+        foreach (System.Text.RegularExpressions.Match unwrap in unwraps)
+        {
+            var slot = unwrap.Groups["slot"].Value;
+            var guardAt = swift.LastIndexOf($"guard {slot} != nil else {{", unwrap.Index, StringComparison.Ordinal);
+            if (guardAt < 0)
+                return false;
+            var stopAt = swift.IndexOf("Swift.fatalError(", guardAt, StringComparison.Ordinal);
+            if (stopAt < 0 || stopAt > unwrap.Index)
+                return false;
+            // The guard must sit in the same body as the unwrap, not in an earlier witness: no brace
+            // between them closes at a shallower indent than the guard's own line.
+            if (LeavesGuardBody(swift, guardAt, unwrap.Index))
+                return false;
+        }
+        // A fan-out branch binds the slot with `if let fn =` and must call it inside that branch.
+        var bindings = System.Text.RegularExpressions.Regex.Matches(swift, $@"let fn = \w+_vtable\.{escaped}\b");
+        foreach (System.Text.RegularExpressions.Match binding in bindings)
+        {
+            if (!BranchCallsBoundSlot(swift, binding.Index))
+                return false;
+        }
+        return unwraps.Count > 0 || bindings.Count > 0;
+    }
+
+    // The lines after the binding up to the brace that closes its branch (at the binding line's
+    // indent or shallower) call `fn(`.
+    static bool BranchCallsBoundSlot(string swift, int bindingAt)
+    {
+        var lineStart = swift.LastIndexOf('\n', bindingAt) + 1;
+        var indent = swift.Length - lineStart - swift[lineStart..].TrimStart(' ').Length;
+        var lineEnd = swift.IndexOf('\n', bindingAt);
+        if (lineEnd < 0)
+            return false;
+        foreach (var line in swift[(lineEnd + 1)..].Split('\n'))
+        {
+            var trimmed = line.TrimStart(' ');
+            if (trimmed.StartsWith('}') && line.Length - trimmed.Length <= indent)
+                return false;
+            if (System.Text.RegularExpressions.Regex.IsMatch(line, @"\bfn\("))
+                return true;
+        }
+        return false;
+    }
+
+    static bool LeavesGuardBody(string swift, int guardAt, int end)
+    {
+        var lineStart = swift.LastIndexOf('\n', guardAt) + 1;
+        var guardIndent = guardAt - lineStart;
+        foreach (var line in swift[guardAt..end].Split('\n').Skip(1))
+        {
+            var trimmed = line.TrimStart(' ');
+            if (trimmed.StartsWith('}') && line.Length - trimmed.Length < guardIndent)
+                return true;
+        }
+        return false;
     }
 
     static bool IsResilienceConformanceWithdrawalRow(string name, string containingType, string details)

@@ -133,7 +133,7 @@ public class ProtocolProxyEmitterTests
         // be suppressed for read-only proxies.
         var protocolDecl = CreateSimpleProtocol("EntityGestureRecognizer");
         var ctx = new ModuleEmissionContext();
-        ctx.MarkReadOnlyProxy(protocolDecl.Name);
+        ctx.MarkReadOnlyProxy(protocolDecl);
 
         var output = EmitProxyClassWithContext(protocolDecl, ctx);
 
@@ -157,7 +157,7 @@ public class ProtocolProxyEmitterTests
         // accessor the wrapper never exported.
         var protocolDecl = CreateSimpleProtocol("EntityGestureRecognizer");
         var ctx = new ModuleEmissionContext();
-        ctx.MarkReadOnlyProxy(protocolDecl.Name);
+        ctx.MarkReadOnlyProxy(protocolDecl);
 
         var output = EmitProxyClassWithContext(protocolDecl, ctx);
 
@@ -177,7 +177,7 @@ public class ProtocolProxyEmitterTests
         // opaque EntryPointNotFoundException. The forward-read container ctor must still exist.
         var protocolDecl = CreateSimpleProtocol("EntityGestureRecognizer");
         var ctx = new ModuleEmissionContext();
-        ctx.MarkReadOnlyProxy(protocolDecl.Name);
+        ctx.MarkReadOnlyProxy(protocolDecl);
 
         var output = EmitProxyClassWithContext(protocolDecl, ctx);
 
@@ -2554,7 +2554,7 @@ public class ProtocolProxyEmitterTests
         // WITH the read-only marking, no cross-module parent scaffolding is emitted at all — the
         // parent member name is entirely absent, so there is no dangling Set{Parent}_vtable call.
         var ctx = new ModuleEmissionContext();
-        ctx.MarkReadOnlyProxy(child.Name);
+        ctx.MarkReadOnlyProxy(child);
         var readOnly = EmitProxyClassWithContext(child, ctx);
         Assert.DoesNotContain("crossModulePing", readOnly);
     }

@@ -240,6 +240,27 @@ public class StringByValueFastPathEmitterTests
     }
 
     [Fact]
+    public void CdeclMethodWrapper_ParameterNamedLikeTheReceiverLocal_IsForwardedUnderItsOwnBinding()
+    {
+        var typeDatabase = CreateTypeDatabase();
+        var moduleDecl = CreateModuleDecl("TestModule");
+        var parentDecl = CreateClassDecl("Loader", moduleDecl);
+
+        var method = CreateMethod("greet", parentDecl, moduleDecl);
+        method.CSSignature.Add(CreateArg("obj", new NamedTypeSpec("Swift.Int"), moduleDecl));
+        method.UsesCdeclMethodWrapper = true;
+
+        var (_, swiftOutput) = EmitMethod(method, typeDatabase);
+
+        // The wrapper rebuilds the receiver into `obj`; the argument must not be read through that
+        // local, or the call either fails to compile or passes the receiver for the argument.
+        Assert.Contains("let obj = Swift.Unmanaged<", swiftOutput);
+        var call = swiftOutput.Split('\n').Single(l => l.Contains("obj.greet("));
+        Assert.Matches(@"obj\.greet\(obj: [A-Za-z_][A-Za-z0-9_]*\)", call);
+        Assert.DoesNotContain("obj.greet(obj: obj)", call);
+    }
+
+    [Fact]
     public void CdeclConstructorWrapper_StringParam_UsesEphemeralStackBuffer()
     {
         var typeDatabase = CreateTypeDatabase();

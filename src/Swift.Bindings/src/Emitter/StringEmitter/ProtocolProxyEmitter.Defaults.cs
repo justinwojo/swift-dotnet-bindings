@@ -48,7 +48,7 @@ public partial class ProtocolProxyEmitter
     /// </summary>
     internal static bool DeclaresDefaultsRefusal(ProtocolDecl protocolDecl, ITypeDatabase typeDatabase, ModuleEmissionContext ctx) =>
         !ctx.IsImplicitFallback
-        && !ctx.IsReadOnlyProxy(protocolDecl.Name)
+        && !ctx.IsReadOnlyProxy(protocolDecl)
         && RegistersOwnVtable(protocolDecl, ctx)
         && !ReverseDispatchDefaults.Build(protocolDecl, typeDatabase, ctx.ExtensionDefaultsIndex).IsEmpty;
 

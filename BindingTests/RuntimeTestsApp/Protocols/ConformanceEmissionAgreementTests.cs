@@ -74,7 +74,9 @@ public class ConformanceEmissionAgreementTests : TestBase
         AssertEqual(99, tag, "GenericTagBox async witness round-trips through the generic-parent bridge");
 
         IAsyncTagProvider asInterface = genericBox;
+#pragma warning disable SB0003 // a concrete conformer: the interface call reaches its own implementation; SB0003 concerns Swift-vended values
         var viaInterface = await WithTimeout(asInterface.GetCurrentTagAsync(), DefaultAsyncTimeout);
+#pragma warning restore SB0003
         AssertEqual(99, viaInterface, "GenericTagBox async witness via IAsyncTagProvider");
     }
 

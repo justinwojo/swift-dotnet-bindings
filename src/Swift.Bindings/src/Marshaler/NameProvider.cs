@@ -2864,7 +2864,10 @@ public static class NameProvider
     /// (<c>hasValuePtr</c>, <c>hasValue</c>), the enum discriminator (<c>tag</c>), the collection
     /// parent metadata (<c>parentMetaPtr</c>), the setter value (<c>newValue</c>), the key-path
     /// applicator (<c>_by</c>), the closure-bridge locals (<c>cdecl</c>, <c>innerError</c>), and the
-    /// async-trampoline completion pair (<c>completionFn</c>, <c>completionCtx</c>).
+    /// async-trampoline completion pair (<c>completionFn</c>, <c>completionCtx</c>), and the
+    /// rebuilt receiver locals (<c>obj</c> on the ordinary member lanes, <c>__sbwSelf</c> on the
+    /// protocol-extension lane): a body local of that name shadows a parameter of the same name, so
+    /// the forwarded call would read the receiver for the argument.
     /// </para>
     /// <para>
     /// Over-reserving is output-safe: <see cref="EscapeReservedSwiftWrapperLabel"/> only renames a
@@ -2888,6 +2891,7 @@ public static class NameProvider
             "_by",
             "cdecl", "innerError",
             "completionFn", "completionCtx",
+            "obj", "__sbwSelf",
         };
 
     /// <summary>

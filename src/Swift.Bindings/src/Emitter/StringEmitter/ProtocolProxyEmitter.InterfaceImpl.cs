@@ -2304,12 +2304,14 @@ public partial class ProtocolProxyEmitter
         var objCExistential = GetObjCExistentialReturn(existentialHandler, protocolList!);
 
         // Reverse-dispatch proxy property getter returning `any P` whose proxy class was suppressed
-        // (its EveryProtocol conformance was not emitted) — mirrors EmitExistentialReturnMethodBody.
+        // (its EveryProtocol conformance was not emitted) or is never emitted (a Self/AT protocol, or a
+        // nested protocol whose simple name a top-level protocol's proxy takes) — mirrors
+        // EmitExistentialReturnMethodBody.
         // Emit a self-contained throwing getter to keep the interface member present (retired-CoGater
         // public-member parity); local check-and-branch (no checkpoint here — Hazard D). A protocol
         // declared in Objective-C never constructs a proxy.
         if (objCExistential?.NativeInterface == null &&
-            existentialHandler.IsProxyReferenceSuppressed(protocolList!, _emissionContext))
+            existentialHandler.IsProxyReferenceUnavailable(protocolList!, _emissionContext))
         {
             writer.WriteLines($$"""
                 get
@@ -2391,14 +2393,16 @@ public partial class ProtocolProxyEmitter
         var objCExistential = GetObjCExistentialReturn(existentialHandler, protocolList!);
 
         // Reverse-dispatch proxy member returning `any P` whose proxy class was suppressed (its
-        // EveryProtocol conformance was not emitted): this proxy cannot construct the existential
+        // EveryProtocol conformance was not emitted) or is never emitted (a Self/AT protocol, or a
+        // nested protocol whose simple name a top-level protocol's proxy takes): this proxy cannot
+        // construct the existential
         // return value. The C# interface still declares the member, so emit a throwing body to keep
         // the member present — matching the retired CoGater's public-member rewrite. The caller has
         // already written the signature + opening brace + disposed check and closes the brace; this
         // is a local check-and-branch (no member-body checkpoint exists here — Hazard D). A protocol
         // declared in Objective-C never constructs a proxy.
         if (objCExistential?.NativeInterface == null &&
-            existentialHandler.IsProxyReferenceSuppressed(protocolList!, _emissionContext))
+            existentialHandler.IsProxyReferenceUnavailable(protocolList!, _emissionContext))
         {
             writer.WriteLine($"throw new NotSupportedException(\"{WrapperEmitter.ProxySuppressedMessage}\");");
             return;

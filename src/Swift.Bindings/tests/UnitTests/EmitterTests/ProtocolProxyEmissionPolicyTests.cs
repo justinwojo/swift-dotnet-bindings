@@ -65,7 +65,7 @@ public class ProtocolProxyEmissionPolicyTests
         // table and never calls the carrier factory, so it is emitted even with no carrier.
         var p = SimpleProtocol("ForwardOnly");
         var ctx = new ModuleEmissionContext();
-        ctx.MarkReadOnlyProxy(p.Name);
+        ctx.MarkReadOnlyProxy(p);
 
         Assert.Equal(ProxyEmissionDecision.Emit, Decide(p, ctx));
     }
@@ -108,7 +108,7 @@ public class ProtocolProxyEmissionPolicyTests
         var ctx = new ModuleEmissionContext();
         ctx.MarkEveryProtocolCarrierEmitted();
         ctx.RecordConformanceDecision(QualifiedKey(p), emitted: false, "class-superclass");
-        ctx.MarkReadOnlyProxy(p.Name);
+        ctx.MarkReadOnlyProxy(p);
 
         Assert.Equal(ProxyEmissionDecision.Emit, Decide(p, ctx));
     }

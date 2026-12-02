@@ -2255,7 +2255,7 @@ public class ModuleHandlerTests
         var protocolDecl = BuildForwardSafeHiddenRequirementProtocol("MaterialFunction");
         var emissionCtx = EmitModuleWithProtocolReturningContext("TestModule", protocolDecl);
 
-        Assert.True(emissionCtx.IsReadOnlyProxy("MaterialFunction"),
+        Assert.True(emissionCtx.IsReadOnlyProxy("TestModule.MaterialFunction"),
             "A hidden-requirement forward-safe protocol should be admitted as a forward-only (read-only) proxy.");
     }
 
@@ -2271,7 +2271,7 @@ public class ModuleHandlerTests
         protocolDecl.HasUnsatisfiedHiddenRequirements = false;
         var emissionCtx = EmitModuleWithProtocolReturningContext("TestModule", protocolDecl);
 
-        Assert.False(emissionCtx.IsReadOnlyProxy("MaterialFunction"),
+        Assert.False(emissionCtx.IsReadOnlyProxy("TestModule.MaterialFunction"),
             "A protocol with a synthesizable reverse conformance must not be marked read-only.");
     }
 

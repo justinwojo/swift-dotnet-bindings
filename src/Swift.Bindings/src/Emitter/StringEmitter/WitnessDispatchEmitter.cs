@@ -178,8 +178,8 @@ public class WitnessDispatchEmitter
         // class), yet its witness-dispatch accessors ARE emitted — they reconstruct `any P` via
         // the static type (`containerPtr.load(as: (any P).self)`) and dispatch through the
         // existential's OWN witness table, which needs no EveryProtocol conformance.
-        // Conformance marker is keyed on the module-qualified name (matching the recorder);
-        // protocolName stays the simple name for IsReadOnlyProxy / logging below.
+        // The conformance marker and the read-only mark are keyed on the module-qualified name
+        // (matching their recorders); protocolName stays the simple name for logging below.
         //
         // Unlike the proxy-emission policy, carrier existence is deliberately NOT the signal here: a
         // read-only proxy emits its witness-dispatch accessors WITHOUT any EveryProtocol carrier (they
@@ -189,7 +189,7 @@ public class WitnessDispatchEmitter
         // the carrier is absent, so the count gate has no dangling-symbol hole to close.
         if (_emissionContext.ConformanceDecisions.Count > 0
             && !_emissionContext.WasConformanceEmitted(protocolDecl.SwiftTypeName?.ModuleQualifiedName ?? protocolName)
-            && !_emissionContext.IsReadOnlyProxy(protocolName))
+            && !_emissionContext.IsReadOnlyProxy(protocolDecl))
         {
             _logger.LogDebug("Skipping witness dispatch for {Protocol}: conformance was not emitted", protocolName);
             return;

@@ -48,6 +48,29 @@ public class ClosedConstrainedClosureEmitterTests
         Assert.Contains("onSuccess: _adapted_onSuccess, onReady: _adapted_onReady())", call);
     }
 
+    [Theory]
+    [InlineData("obj")]
+    [InlineData("self_")]
+    public void Emit_ScalarNamedLikeTheReceiver_IsForwardedUnderItsOwnBinding(string scalarName)
+    {
+        // The wrapper rebuilds the receiver into `obj` from `self_`; a scalar spelled either must
+        // reach the call as itself, not be shadowed by (or redeclare) the receiver binding.
+        var (method, db) = BuildEligibleMethod(scalarName: scalarName);
+        var swiftOutput = new StringWriter();
+
+        ClosedConstrainedClosureEmitter.EmitClosedConstrainedClosures(
+            new CSharpWriter(new StringWriter()), new SwiftWriter(swiftOutput),
+            (TypeDecl)method.ParentDecl!, method.ModuleDecl!, db, new ModuleEmissionContext(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+
+        var swift = swiftOutput.ToString();
+        var call = swift.Split('\n').Single(line => line.Contains("obj.loadPixels("));
+        var binding = System.Text.RegularExpressions.Regex.Match(call, $@"{scalarName}: ([A-Za-z_][A-Za-z0-9_]*)").Groups[1].Value;
+        Assert.NotEqual("obj", binding);
+        Assert.NotEqual("self_", binding);
+        Assert.Contains($"_ {binding}: Swift.Int32", swift);
+    }
+
     /// <summary>
     /// The extension reads <c>self</c>'s handle for the call, which is then its last use: <c>self</c>
     /// is held in the finally, past the call.
@@ -192,7 +215,8 @@ public class ClosedConstrainedClosureEmitterTests
         bool includeClosure = true,
         string? extraSlotConstraint = null,
         TypeRecordKind anchorKind = TypeRecordKind.Class,
-        string? extraAutoclosure = null)
+        string? extraAutoclosure = null,
+        string scalarName = "scaleBy")
     {
         parentGenericParams ??= new[] { "Base" };
 
@@ -285,7 +309,7 @@ public class ClosedConstrainedClosureEmitterTests
         var args = new List<ArgumentDecl>
         {
             MakeArg(string.Empty, TupleTypeSpec.Empty, moduleDecl, isInOut: false),
-            MakeArg("scaleBy", new NamedTypeSpec("Swift.Int32"), moduleDecl, isInOut: scalarInOut),
+            MakeArg(scalarName, new NamedTypeSpec("Swift.Int32"), moduleDecl, isInOut: scalarInOut),
         };
         if (includeClosure)
         {

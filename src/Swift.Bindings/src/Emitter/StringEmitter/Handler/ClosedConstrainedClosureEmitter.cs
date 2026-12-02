@@ -368,6 +368,16 @@ public static class ClosedConstrainedClosureEmitter
         ModuleEmissionContext emissionContext,
         string moduleName)
     {
+        // A scalar travels under its own Swift binding, escaped away from the wrapper's synthetic
+        // names: the body rebuilds the receiver into `obj` and takes `self_`, so a parameter spelled
+        // either would otherwise be shadowed by the receiver in the forwarded call.
+        var scalarIdentifiers = new HashSet<string>(
+            plan.Params.Where(p => !p.IsClosure).Select(p => p.Identifier), StringComparer.Ordinal);
+        var scalarBindings = new Dictionary<PlanParam, string>();
+        foreach (var p in plan.Params.Where(p => !p.IsClosure))
+            scalarBindings[p] = NameProvider.EscapeReservedSwiftWrapperLabel(
+                p.Identifier, CdeclParamMapper.ExcludeSelf(scalarIdentifiers, p.Identifier));
+
         var swiftParams = new List<string>();
         foreach (var p in plan.Params)
         {
@@ -378,7 +388,7 @@ public static class ClosedConstrainedClosureEmitter
             }
             else
             {
-                swiftParams.Add($"_ {p.Identifier}: {p.SwiftScalar}");
+                swiftParams.Add($"_ {scalarBindings[p]}: {p.SwiftScalar}");
             }
         }
         swiftParams.Add("_ self_: Swift.UnsafeMutableRawPointer");
@@ -405,7 +415,7 @@ public static class ClosedConstrainedClosureEmitter
         {
             var value = p.IsClosure
                 ? SwiftClosureArgument.Render($"_adapted_{p.Identifier}", p.Closure)
-                : p.Identifier;
+                : scalarBindings[p];
             callArgs.Add(p.CallLabel == null ? value : $"{p.CallLabel}: {value}");
         }
         var swiftCallName = NameProvider.ParserNameToSwift(plan.Method);

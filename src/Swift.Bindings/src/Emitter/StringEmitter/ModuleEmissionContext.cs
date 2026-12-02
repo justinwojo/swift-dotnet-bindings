@@ -1903,10 +1903,37 @@ public sealed class ModuleEmissionContext
     /// <summary>Adds a proxy class source block for deferred emission.</summary>
     public void AddDeferredProxyClass(string proxySource) => _deferredProxyClasses.Add(proxySource);
 
-    /// <summary>Records a proxy class name that was suppressed because its EveryProtocol conformance was not emitted.</summary>
-    public void RecordSuppressedProxy(string proxyClassName) => _suppressedProxyClassNames.Add(proxyClassName);
+    private readonly HashSet<string> _emittedProxyClassNames = new(StringComparer.Ordinal);
 
-    /// <summary>Set of proxy class names suppressed due to missing EveryProtocol conformance.</summary>
+    /// <summary>
+    /// Records a proxy class name that was suppressed because its EveryProtocol conformance was not
+    /// emitted. A name another protocol of the module emits (<see cref="RecordEmittedProxy"/>) is not
+    /// recorded: that class exists.
+    /// </summary>
+    public void RecordSuppressedProxy(string proxyClassName)
+    {
+        if (!_emittedProxyClassNames.Contains(proxyClassName))
+            _suppressedProxyClassNames.Add(proxyClassName);
+    }
+
+    /// <summary>
+    /// Records a proxy class name some protocol of the module emits. Two protocols can share a proxy
+    /// class name (a top-level protocol and a nested one with its simple name): the nested one is
+    /// suppressed, the top-level one emits, and the class exists. The suppressed-name set describes
+    /// classes that do not exist, so an emitted name leaves it, whichever protocol was recorded
+    /// first; references to the suppressed protocol are told apart by
+    /// <see cref="ExistentialHandler.IsProxyStructurallyNeverEmitted"/>.
+    /// </summary>
+    public void RecordEmittedProxy(string proxyClassName)
+    {
+        _emittedProxyClassNames.Add(proxyClassName);
+        _suppressedProxyClassNames.Remove(proxyClassName);
+    }
+
+    /// <summary>
+    /// The proxy class names no protocol of the module emits although a protocol asked for them
+    /// (its EveryProtocol conformance was not emitted, or it references an unsupported module).
+    /// </summary>
     public IReadOnlySet<string> SuppressedProxyClassNames => _suppressedProxyClassNames;
 
     // ==================== Deferred Enum Extension Classes ====================
@@ -3613,6 +3640,27 @@ public sealed class ModuleEmissionContext
     /// </summary>
     public bool WasWitnessTableGetterEmitted(string protocolKey) => _witnessTableGetterEmitted.Contains(protocolKey);
 
+    private readonly Dictionary<string, int> _carrierLanes = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Records the carrier lane of a protocol's plain EveryProtocol conformance: lane 0 is
+    /// <c>EveryProtocol</c>, lane k is <c>EveryProtocol{k+1}</c> (see
+    /// <c>ModuleHandler.AssignCarrierLanes</c>). <paramref name="protocolKey"/> is
+    /// <see cref="ProtocolKey"/>. Set before any carrier or proxy is emitted.
+    /// </summary>
+    public void SetCarrierLane(string protocolKey, int lane)
+    {
+        _carrierLanes[protocolKey] = lane;
+        if (lane + 1 > CarrierLaneCount)
+            CarrierLaneCount = lane + 1;
+    }
+
+    /// <summary>The carrier lane recorded for a protocol, or 0 when none was recorded.</summary>
+    public int GetCarrierLane(string protocolKey) => _carrierLanes.TryGetValue(protocolKey, out var lane) ? lane : 0;
+
+    /// <summary>How many plain carrier classes the module emits (at least one).</summary>
+    public int CarrierLaneCount { get; private set; } = 1;
+
     private readonly HashSet<string> _objCBaseProtocols = new();
 
     /// <summary>
@@ -3687,14 +3735,28 @@ public sealed class ModuleEmissionContext
     /// <c>ProtocolHandler</c> can distinguish "no proxy at all" from "Swift-vended proxy,
     /// no C# implementation auto-wrap". Such protocols are NOT recorded as suppressed
     /// proxies — their existential-return projection lambdas stay intact.
+    /// Keyed on the protocol's module-qualified name (<see cref="ProtocolKey"/>): a nested protocol
+    /// may share its simple name with a top-level one, and the mark belongs to one of them only.
     /// </summary>
-    public void MarkReadOnlyProxy(string protocolName) => _readOnlyProxyProtocols.Add(protocolName);
+    public void MarkReadOnlyProxy(ProtocolDecl protocolDecl) => _readOnlyProxyProtocols.Add(ProtocolKey(protocolDecl));
+
+    /// <summary>Marks a protocol by its key (<see cref="ProtocolKey"/>). See <see cref="MarkReadOnlyProxy(ProtocolDecl)"/>.</summary>
+    public void MarkReadOnlyProxy(string protocolKey) => _readOnlyProxyProtocols.Add(protocolKey);
 
     /// <summary>
     /// Returns true when the given protocol gets a read-only (Swift-vended-only) proxy
-    /// rather than a full EveryProtocol-backed proxy. See <see cref="MarkReadOnlyProxy"/>.
+    /// rather than a full EveryProtocol-backed proxy. See <see cref="MarkReadOnlyProxy(ProtocolDecl)"/>.
     /// </summary>
-    public bool IsReadOnlyProxy(string protocolName) => _readOnlyProxyProtocols.Contains(protocolName);
+    public bool IsReadOnlyProxy(ProtocolDecl protocolDecl) => _readOnlyProxyProtocols.Contains(ProtocolKey(protocolDecl));
+
+    /// <summary>The same, by the protocol's module-qualified name (<see cref="ProtocolKey"/>).</summary>
+    public bool IsReadOnlyProxy(string protocolKey) => _readOnlyProxyProtocols.Contains(protocolKey);
+
+    /// <summary>
+    /// The key per-protocol emission state is recorded under: the module-qualified Swift name, or the
+    /// simple name for a declaration that carries none (unit-test decls).
+    /// </summary>
+    public static string ProtocolKey(ProtocolDecl protocolDecl) => protocolDecl.SwiftTypeName?.ModuleQualifiedName ?? protocolDecl.Name;
 
     // ==================== Escaping-Closure Context Owner Token ====================
 

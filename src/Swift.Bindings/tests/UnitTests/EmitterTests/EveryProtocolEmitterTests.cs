@@ -231,6 +231,87 @@ public partial class EveryProtocolEmitterTests
             "the slot is checked, with the branded stop, before the call unwraps it");
     }
 
+    /// <summary>
+    /// Every single-branch witness body unwraps one vtable slot. Whatever the member's shape, an
+    /// empty slot must stop with the branded refusal naming the requirement and its protocol, and
+    /// nothing may unwrap a slot no guard has checked.
+    /// </summary>
+    [Theory]
+    [InlineData("setter", "the setter of 'progress'")]
+    [InlineData("subscript", "the setter of subscript 0")]
+    [InlineData("method", "method 'refresh'")]
+    [InlineData("valueMethod", "method 'measure'")]
+    [InlineData("closureMethod", "method 'handlerFactory'")]
+    [InlineData("closureParamMethod", "method 'register'")]
+    [InlineData("closureProperty", "the setter of 'onChange'")]
+    public void EmitProtocolExtension_SingleBranchSlot_IsGuardedBeforeItIsUnwrapped(string shape, string requirement)
+    {
+        var protocolDecl = CreateSimpleProtocol("TestProtocol");
+        switch (shape)
+        {
+            case "setter":
+                protocolDecl = CreateProtocolWithProperty("TestProtocol", "progress", hasGetter: true, hasSetter: true);
+                break;
+            case "subscript":
+                protocolDecl = CreateProtocolWithSubscript("TestProtocol");
+                protocolDecl.Subscripts[0] = protocolDecl.Subscripts[0] with
+                {
+                    Accessors = new List<AccessorDecl>
+                    {
+                        new GetAccessorDecl { Method = CreateMethodDecl("subscript_get") },
+                        new SetAccessorDecl { Method = CreateMethodDecl("subscript_set") }
+                    }
+                };
+                break;
+            case "method":
+                protocolDecl.Methods.Add(CreateMethodDecl("refresh"));
+                break;
+            case "valueMethod":
+                protocolDecl.Methods.Add(CreateMethodReturning("measure", "Swift.Int"));
+                break;
+            case "closureMethod":
+                var factory = CreateMethodDecl("handlerFactory");
+                factory.CSSignature[0].SwiftTypeSpec = CreateEscapingClosure();
+                protocolDecl.Methods.Add(factory);
+                break;
+            case "closureParamMethod":
+                protocolDecl.Methods.Add(CreateMethodWithClosureParam("register", "handler"));
+                break;
+            case "closureProperty":
+                protocolDecl.Properties.Add(new PropertyDecl
+                {
+                    Name = "onChange",
+                    SwiftTypeSpec = CreateEscapingClosure(),
+                    IsStatic = false,
+                    HasStorage = false,
+                    Accessors = new List<AccessorDecl>
+                    {
+                        new GetAccessorDecl { Method = CreateMethodDecl("onChange_get") },
+                        new SetAccessorDecl { Method = CreateMethodDecl("onChange_set") }
+                    },
+                    ParentDecl = null,
+                    ModuleDecl = null
+                });
+                break;
+        }
+
+        var output = EmitProtocolExtension(protocolDecl);
+
+        Assert.Contains(
+            $"[SwiftBindings] EveryProtocol: no C# callback is registered for {requirement} on TestModule.TestProtocol; the binding does not project this requirement to C#",
+            output);
+        var unwraps = System.Text.RegularExpressions.Regex.Matches(output, @"(_\w+_vtable\.\w+)!\(");
+        Assert.NotEmpty(unwraps);
+        foreach (System.Text.RegularExpressions.Match unwrap in unwraps)
+        {
+            var slot = unwrap.Groups[1].Value;
+            var guardAt = output.LastIndexOf($"guard {slot} != nil else {{", unwrap.Index, StringComparison.Ordinal);
+            Assert.True(guardAt >= 0, $"'{slot}' is unwrapped with no guard before it:\n{output}");
+            var stopAt = output.IndexOf("Swift.fatalError(\"[SwiftBindings] EveryProtocol: no C# callback is registered for ", guardAt, StringComparison.Ordinal);
+            Assert.True(stopAt > guardAt && stopAt < unwrap.Index, $"the guard on '{slot}' does not stop with the branded refusal:\n{output}");
+        }
+    }
+
     [Fact]
     public void EmitProtocolExtension_EscapesSwiftKeywordMethodName()
     {

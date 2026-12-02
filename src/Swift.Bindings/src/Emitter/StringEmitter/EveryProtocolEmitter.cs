@@ -145,7 +145,24 @@ public partial class EveryProtocolEmitter
     /// </summary>
     private string BaseClassName => _useEntityBase
         ? "EveryEntityProtocol"
-        : (_useObjCBase ? "EveryObjCProtocol" : "EveryProtocol");
+        : (_useObjCBase ? "EveryObjCProtocol" : _plainCarrierName);
+
+    /// <summary>
+    /// The plain carrier class of the protocol whose conformance is being emitted: <c>EveryProtocol</c>,
+    /// or <c>EveryProtocol{k+1}</c> on carrier lane k (<see cref="PlainCarrierClassName"/>).
+    /// </summary>
+    private string _plainCarrierName = PlainCarrierClassName(0);
+
+    /// <summary>
+    /// The plain carrier class of carrier lane <paramref name="lane"/>. Lane 0 is <c>EveryProtocol</c>;
+    /// lane k is <c>EveryProtocol{k+1}</c>, a class of the same shape with its own factory symbols,
+    /// which hosts the protocols whose requirements clash with lane 0's (see
+    /// <c>ModuleHandler.AssignCarrierLanes</c>).
+    /// </summary>
+    internal static string PlainCarrierClassName(int lane) => lane == 0 ? "EveryProtocol" : $"EveryProtocol{lane + 1}";
+
+    private int CarrierLaneOf(ProtocolDecl protocolDecl) =>
+        _emissionContext?.GetCarrierLane(ModuleEmissionContext.ProtocolKey(protocolDecl)) ?? 0;
 
     /// <summary>
     /// Separator joining a carrier-class name to a member's signature in the emission-plan and
@@ -201,7 +218,7 @@ public partial class EveryProtocolEmitter
         if (IsClassBoundProtocol(protocolDecl, _allProtocols)
             && IsNSObjectProtocolOnly(protocolDecl, _allProtocols))
             return "EveryObjCProtocol";
-        return "EveryProtocol";
+        return PlainCarrierClassName(CarrierLaneOf(protocolDecl));
     }
 
     /// <summary>
@@ -296,10 +313,23 @@ public partial class EveryProtocolEmitter
 
         // No module-qualified match: the reference is unqualified (simpleName == qualifiedName), or
         // the candidate carries no module metadata. Resolve by simple name — an unqualified Swift
-        // reference is only well-formed when exactly one protocol of that name is in scope.
-        bool MatchesSimple(ProtocolDecl p) => p.Name == simpleName;
+        // reference is only well-formed when exactly one protocol of that name is in scope. A
+        // qualified reference never names a protocol of another known module (`Swift.Error` is not a
+        // local `Error`).
+        var firstDot = qualifiedName.IndexOf('.');
+        var referenceModule = firstDot >= 0 ? qualifiedName[..firstDot] : null;
+        bool MatchesSimple(ProtocolDecl p) => p.Name == simpleName
+            && (referenceModule == null || KnownModuleOf(p) is not { } module || module == referenceModule);
         return _allProtocols?.FirstOrDefault(MatchesSimple)
             ?? _crossModuleParents?.FirstOrDefault(MatchesSimple);
+    }
+
+    private static string? KnownModuleOf(ProtocolDecl protocolDecl)
+    {
+        var module = protocolDecl.SwiftTypeName?.Module;
+        if (string.IsNullOrEmpty(module))
+            module = protocolDecl.ModuleDecl?.Name;
+        return string.IsNullOrEmpty(module) ? null : module;
     }
 
     /// <summary>
@@ -542,6 +572,11 @@ public partial class EveryProtocolEmitter
 
             """);
 
+        // One more plain carrier per extra carrier lane (ModuleHandler.AssignCarrierLanes): the
+        // protocols whose requirements clash with lane 0's conform to their own class.
+        for (int lane = 1; lane < (_emissionContext?.CarrierLaneCount ?? 1); lane++)
+            EmitPlainCarrierLaneClass(writer, PlainCarrierClassName(lane), deinitCallback, deinitContext);
+
         if (emitEntityBase)
         {
             // EveryEntityProtocol is the RealityFoundation.Entity-rooted twin of
@@ -613,8 +648,16 @@ public partial class EveryProtocolEmitter
     /// when any suitable protocol inherits from them. Without these stubs, Swift rejects
     /// `extension EveryProtocol: SomeProtocol` when SomeProtocol inherits Decodable/Encodable/Error.
     /// The stubs are no-ops since actual encoding/decoding happens on the C# side.
+    /// Each plain carrier lane gets the stubs its own protocols need.
     /// </summary>
     public void EmitCodableStubsIfNeeded(SwiftWriter writer, IReadOnlyList<ProtocolDecl> suitableProtocols,
+        IReadOnlyList<ProtocolDecl> allProtocols, ITypeDatabase typeDatabase)
+    {
+        foreach (var lane in suitableProtocols.GroupBy(CarrierLaneOf).OrderBy(g => g.Key))
+            EmitCodableStubsIfNeeded(writer, PlainCarrierClassName(lane.Key), lane.ToList(), allProtocols, typeDatabase);
+    }
+
+    private void EmitCodableStubsIfNeeded(SwiftWriter writer, string carrier, IReadOnlyList<ProtocolDecl> suitableProtocols,
         IReadOnlyList<ProtocolDecl> allProtocols, ITypeDatabase typeDatabase)
     {
         bool needsDecodable = false;
@@ -643,10 +686,10 @@ public partial class EveryProtocolEmitter
 
         if (needsDecodable)
         {
-            writer.WriteLines("""
-                // Stub Decodable conformance for EveryProtocol.
+            writer.WriteLines($$"""
+                // Stub Decodable conformance for {{carrier}}.
                 // Actual decoding happens on the C# side via vtable dispatch.
-                extension EveryProtocol: Decodable {
+                extension {{carrier}}: Decodable {
                     public convenience init(from decoder: Decoder) throws {
                         self.init()
                     }
@@ -657,10 +700,10 @@ public partial class EveryProtocolEmitter
 
         if (needsEncodable)
         {
-            writer.WriteLines("""
-                // Stub Encodable conformance for EveryProtocol.
+            writer.WriteLines($$"""
+                // Stub Encodable conformance for {{carrier}}.
                 // Actual encoding happens on the C# side via vtable dispatch.
-                extension EveryProtocol: Encodable {
+                extension {{carrier}}: Encodable {
                     public func encode(to encoder: Encoder) throws {
                         // no-op — encoding is handled by C# proxy
                     }
@@ -671,10 +714,10 @@ public partial class EveryProtocolEmitter
 
         if (needsError)
         {
-            writer.WriteLines("""
-                // Stub Error conformance for EveryProtocol.
+            writer.WriteLines($$"""
+                // Stub Error conformance for {{carrier}}.
                 // Error handling is managed by the C# proxy via vtable dispatch.
-                extension EveryProtocol: Swift.Error {}
+                extension {{carrier}}: Swift.Error {}
 
                 """);
         }
@@ -1697,7 +1740,8 @@ public partial class EveryProtocolEmitter
             }
             else if (globalEmittedSignatures != null)
             {
-                var swiftSignature = $"var_{property.Name}";
+                // Carrier-prefixed: each carrier class declares its own members.
+                var swiftSignature = $"{GetCarrierClassName(protocolDecl)}{CarrierKeySeparator}var_{property.Name}";
                 if (!globalEmittedSignatures.Add(swiftSignature))
                 {
                     _logger.LogDebug($"Skipping property '{property.Name}' in {protocolDecl.Name}: conflicts with already-emitted property");
@@ -1775,7 +1819,8 @@ public partial class EveryProtocolEmitter
                     continue;
                 }
             }
-            else if (globalEmittedSignatures != null && !globalEmittedSignatures.Add(swiftSignature))
+            else if (globalEmittedSignatures != null
+                && !globalEmittedSignatures.Add($"{GetCarrierClassName(protocolDecl)}{CarrierKeySeparator}{swiftSignature}"))
             {
                 _logger.LogDebug($"Skipping subscript in {protocolDecl.Name}: conflicts with already-emitted subscript");
                 subscriptIndex++;
@@ -1886,7 +1931,7 @@ public partial class EveryProtocolEmitter
             // Carrier-prefixed to match the partition in ComputeMethodEmissionPlans, whose plans dict
             // is keyed by the carrier-prefixed group key: a method shared across umbrella carriers has
             // a distinct owner/plan per carrier. (witnessGroupKey stays bare for the per-extension body
-            // dedup and the legacy globalEmittedSignatures fallback, both carrier-constant.)
+            // dedup; the legacy globalEmittedSignatures fallback prefixes the carrier itself.)
             var methodPlanLookupKey = $"{GetCarrierClassName(protocolDecl)}{CarrierKeySeparator}{witnessGroupKey}";
             if (methodPlans != null && methodPlans.TryGetValue((protoQNameForMethods, methodPlanLookupKey), out methodPlan))
             {
@@ -1900,7 +1945,8 @@ public partial class EveryProtocolEmitter
                 }
             }
             // Legacy first-seen-wins dedup for callers that don't supply method plans.
-            else if (globalEmittedSignatures != null && !globalEmittedSignatures.Add(witnessDeclarationKey))
+            else if (globalEmittedSignatures != null
+                && !globalEmittedSignatures.Add($"{GetCarrierClassName(protocolDecl)}{CarrierKeySeparator}{witnessDeclarationKey}"))
             {
                 _logger.LogDebug($"Skipping method '{method.Name}' in {protocolDecl.Name}: conflicts with already-emitted method");
                 continue;
@@ -2180,6 +2226,60 @@ public partial class EveryProtocolEmitter
             {{availPrefix}}@_cdecl("{{mangledSizeName}}")
             public func {{sizeFunctionName}}() -> Swift.Int {
                 return Swift.MemoryLayout<any {{protocolName}}>.size
+            }
+
+            """);
+    }
+
+    /// <summary>
+    /// Emits the plain carrier class of an extra carrier lane, named <paramref name="carrier"/>
+    /// (<c>EveryProtocol2</c>, ...), with the three factory symbols the proxies of its protocols call:
+    /// <c>SBW_Create{carrier}</c>, <c>SBW_GetMetadata_{carrier}</c> and
+    /// <c>SBW_Set{carrier}DeinitCallback</c>. Same shape and lifetime contract as <c>EveryProtocol</c>;
+    /// no proxy calls <c>SBW_ReleaseEveryProtocol</c>, so a lane exports no release symbol.
+    /// </summary>
+    private void EmitPlainCarrierLaneClass(SwiftWriter writer, string carrier, string deinitCallback, string deinitContext)
+    {
+        _emissionContext?.TryAddMethodWrapperSymbol($"SBW_Create{carrier}");
+        _emissionContext?.TryAddMethodWrapperSymbol($"SBW_GetMetadata_{carrier}");
+        _emissionContext?.TryAddMethodWrapperSymbol($"SBW_Set{carrier}DeinitCallback");
+        writer.WriteLines($$"""
+            // {{carrier}} is an EveryProtocol twin for protocols whose requirements clash with another
+            // carrier's (a property and a same-named method, or one property name with two types).
+            public final class {{carrier}}: @unchecked Swift.Sendable {
+                fileprivate var {{deinitCallback}}: (@convention(c) (Swift.UnsafeRawPointer) -> Swift.Void)?
+                fileprivate var {{deinitContext}}: Swift.UnsafeRawPointer?
+
+                public init() {
+                }
+
+                deinit {
+                    if let cb = {{deinitCallback}}, let ctx = {{deinitContext}} {
+                        cb(ctx)
+                    }
+                }
+            }
+
+            @_cdecl("SBW_Create{{carrier}}")
+            public func _sbw_create{{carrier}}() -> Swift.UnsafeMutableRawPointer {
+                let instance = {{carrier}}()
+                return Swift.Unmanaged.passRetained(instance).toOpaque()
+            }
+
+            @_cdecl("SBW_GetMetadata_{{carrier}}")
+            public func _sbw_get{{carrier}}Metadata() -> Swift.UnsafeRawPointer {
+                return Swift.unsafeBitCast({{carrier}}.self, to: Swift.UnsafeRawPointer.self)
+            }
+
+            @_cdecl("SBW_Set{{carrier}}DeinitCallback")
+            public func _sbw_set{{carrier}}DeinitCallback(
+                _ instance: Swift.UnsafeMutableRawPointer,
+                _ callback: @convention(c) (Swift.UnsafeRawPointer) -> Swift.Void,
+                _ context: Swift.UnsafeRawPointer
+            ) {
+                let ep = Swift.Unmanaged<{{carrier}}>.fromOpaque(instance).takeUnretainedValue()
+                ep.{{deinitCallback}} = callback
+                ep.{{deinitContext}} = context
             }
 
             """);
@@ -2563,6 +2663,7 @@ public partial class EveryProtocolEmitter
         // Entity-rooted protocols (Failure B).
         _useObjCBase = false;
         _useEntityBase = false;
+        _plainCarrierName = PlainCarrierClassName(CarrierLaneOf(protocolDecl));
 
         // Helper to record a skip decision and track the protocol for genericSig constraint checks
         void RecordSkip(string reason)
@@ -3272,11 +3373,7 @@ public partial class EveryProtocolEmitter
         {
             var soloVtable = GetVtableInstanceName(branches[0]);
             var soloProtoName = branches[0].SwiftTypeName.ModuleQualifiedName;
-            writer.WriteLine($"guard {soloVtable}.func_{property.Name}_get != nil else {{");
-            writer.Indent++;
-            writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] EveryProtocol: no C# callback is registered for the getter of '{property.Name}' on {soloProtoName}; the binding does not project this requirement to C#\")");
-            writer.Indent--;
-            writer.WriteLine("}");
+            EmitEmptySlotGuard(writer, $"{soloVtable}.func_{property.Name}_get", $"the getter of '{property.Name}'", soloProtoName);
             writer.WriteLine($"var selfProto: {soloProtoName} = self");
             writer.WriteLine($"let resultPtr = {soloVtable}.func_{property.Name}_get!(");
             writer.WriteLine($"    {soloVtable}.csVTHandle, &selfProto)");
@@ -3368,6 +3465,21 @@ public partial class EveryProtocolEmitter
     /// carries a setter; the get-only-plus-get+set sibling case keeps the single-branch
     /// shape because only the owner could ever have its setter vtable populated.
     /// </summary>
+    /// <summary>
+    /// Stops a single-branch witness body before it force-unwraps an empty vtable slot. The managed
+    /// side leaves a slot unfilled when it has no projection for the requirement while the
+    /// conformance must still provide a witness, so the body refuses with a branded message naming
+    /// the requirement and its protocol instead of trapping on a bare nil unwrap.
+    /// </summary>
+    internal static void EmitEmptySlotGuard(SwiftWriter writer, string slotExpr, string requirement, string protocolName)
+    {
+        writer.WriteLine($"guard {slotExpr} != nil else {{");
+        writer.Indent++;
+        writer.WriteLine($"Swift.fatalError(\"[SwiftBindings] EveryProtocol: no C# callback is registered for {requirement} on {protocolName}; the binding does not project this requirement to C#\")");
+        writer.Indent--;
+        writer.WriteLine("}");
+    }
+
     private void EmitPropertySetterBody(SwiftWriter writer, PropertyDecl property,
         IReadOnlyList<ProtocolDecl> branches,
         IReadOnlyList<AvailabilityAnnotation>? extensionAvailability = null,
@@ -3385,10 +3497,11 @@ public partial class EveryProtocolEmitter
 
         if (branches.Count == 1 && !forceSafeFanOut)
         {
-            // Single-branch shape: keep the historical `vtable.func_X_set!(...)` force-unwrap
-            // path so generated output stays byte-identical for the non-sibling case.
+            // Single-branch shape: the slot is guarded, then called through a force-unwrap.
             var branch = branches[0];
             var branchVtable = GetVtableInstanceName(branch);
+            EmitEmptySlotGuard(writer, $"{branchVtable}.func_{property.Name}_set", $"the setter of '{property.Name}'",
+                branch.SwiftTypeName.ModuleQualifiedName);
             EmitSetterCallSite(writer, property, branch,
                 fnExpr: $"{branchVtable}.func_{property.Name}_set!",
                 branchVtableExpr: $"{branchVtable}.csVTHandle",
@@ -3583,6 +3696,7 @@ public partial class EveryProtocolEmitter
             var (soloProto, soloIndex) = branches[0];
             var soloVtable = GetVtableInstanceName(soloProto);
             var soloProtoName = soloProto.SwiftTypeName.ModuleQualifiedName;
+            EmitEmptySlotGuard(writer, $"{soloVtable}.func_subscript_{soloIndex}_get", $"the getter of subscript {soloIndex}", soloProtoName);
             writer.WriteLine($"var selfProto: {soloProtoName} = self");
             EmitSubscriptArgCopies(writer, subscript.IndexParameters);
             writer.WriteLine($"let resultPtr = {soloVtable}.func_subscript_{soloIndex}_get!(");
@@ -3680,6 +3794,7 @@ public partial class EveryProtocolEmitter
             var (soloProto, soloIndex) = branches[0];
             var soloVtable = GetVtableInstanceName(soloProto);
             var soloProtoName = soloProto.SwiftTypeName.ModuleQualifiedName;
+            EmitEmptySlotGuard(writer, $"{soloVtable}.func_subscript_{soloIndex}_set", $"the setter of subscript {soloIndex}", soloProtoName);
             writer.WriteLine($"var selfProto: {soloProtoName} = self");
             var soloNewValueRef = EmitSubscriptSetterValueSetup(writer, subscript.ReturnTypeSpec);
             EmitSubscriptArgCopies(writer, subscript.IndexParameters);
@@ -3962,11 +4077,11 @@ public partial class EveryProtocolEmitter
                         var suffix = named.Name.Substring(dotIdx);
                         // .Type is metatype, not an associated type
                         if (suffix == ".Type")
-                            return "EveryProtocol.Type";
+                            return $"{_plainCarrierName}.Type";
                         // Dependent member types (associated types) → Any
                         return "Any";
                     }
-                    return "EveryProtocol";
+                    return _plainCarrierName;
                 }
                 if (!TypeSpecHelpers.IsGenericTypeParameter(named.Name))
                 {
@@ -4112,10 +4227,10 @@ public partial class EveryProtocolEmitter
                     {
                         var suffix = named.Name.Substring(dotIdx);
                         if (suffix == ".Type")
-                            return "EveryProtocol.Type";
+                            return $"{_plainCarrierName}.Type";
                         return "Any";
                     }
-                    return "EveryProtocol";
+                    return _plainCarrierName;
                 }
                 // Non-generic types: use standard renderer
                 if (!TypeSpecHelpers.IsGenericTypeParameter(named.Name))
@@ -4838,6 +4953,8 @@ public partial class EveryProtocolEmitter
 
         if (branches.Count == 1 && !forceSafeFanOut)
         {
+            EmitEmptySlotGuard(writer, $"{vtableInstanceName}.{fieldName}", $"method '{method.Name}'",
+                protocolDecl.SwiftTypeName.ModuleQualifiedName);
             if (hasReturn)
             {
                 if (isStringMethodReturn)
@@ -5124,6 +5241,10 @@ public partial class EveryProtocolEmitter
             EmitDefaultedMethodPrologue(writer, method, protocolDecl, internalNames, allowBoxed: true);
         else
             NoteSharedDefaultsWitness(method);
+
+        // An empty slot is refused before any call state exists, so nothing is left retained.
+        if (branches.Count == 1 && !forceSafeFanOut)
+            EmitEmptySlotGuard(writer, $"{vtableInstanceName}.{fieldName}", $"method '{method.Name}'", protocolName);
 
         // The call state outlives the suspension: C# holds a retained reference until it resumes the
         // call, and the witness releases the cancellation source C# registered once the call is over.
@@ -5592,6 +5713,10 @@ public partial class EveryProtocolEmitter
             : new[] { (protocolDecl, index) };
         bool forceSafeFanOut = plan?.HasFilteredPeers == true;
 
+        if (branches.Count == 1 && !forceSafeFanOut)
+            EmitEmptySlotGuard(writer, $"{vtableInstanceName}.{fieldName}", $"method '{method.Name}'",
+                protocolDecl.SwiftTypeName.ModuleQualifiedName);
+
         // `selfProto` box and the closure (fnPtr, ctx) extraction reference only `self` and the
         // function arguments — both handle-independent — so emit them once before the branch chain.
         writer.WriteLine($"var selfProto: {protocolDecl.SwiftTypeName.ModuleQualifiedName} = self");
@@ -5731,6 +5856,7 @@ public partial class EveryProtocolEmitter
             {
                 var soloProto = getterBranches[0].SwiftTypeName.ModuleQualifiedName;
                 var soloVtable = GetVtableInstanceName(getterBranches[0]);
+                EmitEmptySlotGuard(writer, $"{soloVtable}.func_{property.Name}_get", $"the getter of '{property.Name}'", soloProto);
                 writer.WriteLine($"var selfProto: {soloProto} = self");
                 writer.WriteLine($"let resultPtr = {soloVtable}.func_{property.Name}_get!(");
                 writer.WriteLine($"    {soloVtable}.csVTHandle, &selfProto)");
@@ -5781,6 +5907,9 @@ public partial class EveryProtocolEmitter
             writer.WriteLine("set {");
             writer.Indent++;
             WrapperEmitterHelpers.EmitRuntimeSupportFloorGuard(writer, extensionAvailability, $"{property.ParentDecl?.Name}.{property.Name}");
+            if (setterBranches.Count == 1 && !forceSafeFanOut)
+                EmitEmptySlotGuard(writer, $"{GetVtableInstanceName(setterBranches[0])}.func_{property.Name}_set",
+                    $"the setter of '{property.Name}'", setterBranches[0].SwiftTypeName.ModuleQualifiedName);
             writer.WriteLines("""
                 var newValueLocal = newValue
                 let (_fnPtr, _ctxPtr): (Swift.UnsafeRawPointer?, Swift.UnsafeRawPointer?) = Swift.withUnsafeBytes(of: &newValueLocal) { _bytes in
@@ -5859,6 +5988,8 @@ public partial class EveryProtocolEmitter
         WrapperEmitterHelpers.EmitRuntimeSupportFloorGuard(writer, extensionAvailability, $"{method.ParentDecl?.Name}.{method.Name}");
         if (branches.Count == 1 && !forceSafeFanOut)
         {
+            EmitEmptySlotGuard(writer, $"{vtableInstanceName}.{GetMethodVtableFieldName(method, methodIdx)}",
+                $"method '{method.Name}'", protocolName);
             writer.WriteLines($$"""
                 var selfProto: {{protocolName}} = self
                 let resultPtr = {{vtableInstanceName}}.{{GetMethodVtableFieldName(method, methodIdx)}}!(
@@ -6994,14 +7125,14 @@ public partial class EveryProtocolEmitter
             case NamedTypeSpec namedType:
                 // τ_0_0 (Self) → EveryProtocol
                 if (TypeSpecHelpers.IsProtocolLevelGenericParam(namedType.Name))
-                    return "EveryProtocol";
+                    return _plainCarrierName;
                 // Metatype of Self: τ_0_0.Type → EveryProtocol.Type
                 // Associated types: τ_0_0.SomeName → Any (EveryProtocol doesn't have associated types)
                 if (namedType.Name.StartsWith("τ_0_") && namedType.Name.Contains('.'))
                 {
                     var suffix = namedType.Name.Substring(namedType.Name.IndexOf('.'));
                     if (suffix == ".Type")
-                        return "EveryProtocol.Type";
+                        return $"{_plainCarrierName}.Type";
                     return "Any";
                 }
                 // Self.X — Self metatype or associated type reference. EveryProtocol has no
@@ -7009,7 +7140,7 @@ public partial class EveryProtocolEmitter
                 // Self.Type maps to EveryProtocol.Type.
                 if (namedType.Name.StartsWith("Self.", StringComparison.Ordinal))
                 {
-                    return namedType.Name == "Self.Type" ? "EveryProtocol.Type" : "Any";
+                    return namedType.Name == "Self.Type" ? $"{_plainCarrierName}.Type" : "Any";
                 }
                 // Method-level generic associated types like S.Element / T.RawValue come in
                 // as a NamedTypeSpec whose literal Name is "S.Element" (TypeSpecParser keeps
@@ -7021,7 +7152,7 @@ public partial class EveryProtocolEmitter
                 if (dotIndex > 0 &&
                     TypeSpecHelpers.IsGenericTypeParameter(namedType.Name.Substring(0, dotIndex)))
                 {
-                    return namedType.Name.Substring(dotIndex) == ".Type" ? "EveryProtocol.Type" : "Any";
+                    return namedType.Name.Substring(dotIndex) == ".Type" ? $"{_plainCarrierName}.Type" : "Any";
                 }
                 // Non-generic types: recurse into generic params
                 if (!TypeSpecHelpers.IsGenericTypeParameter(namedType.Name))

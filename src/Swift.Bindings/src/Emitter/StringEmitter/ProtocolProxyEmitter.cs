@@ -84,7 +84,7 @@ public partial class ProtocolProxyEmitter
     /// missing symbol and throws <see cref="TypeInitializationException"/> on first proxy use,
     /// even on the wrap path) and <c>GetTypeMetadata()</c> must fail clean instead of reading it —
     /// the wrap path never needs the helper metadata (it reads the existential's own metadata word).
-    /// Keyed on the simple name to match <c>ModuleHandler.MarkReadOnlyProxy(p.Name)</c>.
+    /// Keyed on the module-qualified name, as <c>ModuleHandler</c> marks it.
     /// </summary>
     private bool _isReadOnlyProxy;
 
@@ -164,35 +164,41 @@ public partial class ProtocolProxyEmitter
     /// </summary>
     private bool UsesEveryProtocolCarrier => !_isReadOnlyProxy;
 
+    /// <summary>
+    /// The plain carrier class this protocol's conformance lives on: <c>EveryProtocol</c>, or
+    /// <c>EveryProtocol{k+1}</c> on carrier lane k (<c>ModuleHandler.AssignCarrierLanes</c>).
+    /// </summary>
+    private string _plainCarrier = EveryProtocolEmitter.PlainCarrierClassName(0);
+
     /// <summary>Name of the C# Swift-side factory P/Invoke used to allocate the helper instance.</summary>
     private string CreateHelperMethodName => _useEntityBase
         ? "CreateEveryEntityProtocol"
-        : (_useObjCBase ? "CreateEveryObjCProtocol" : "CreateEveryProtocol");
+        : (_useObjCBase ? "CreateEveryObjCProtocol" : $"Create{_plainCarrier}");
 
     /// <summary>Symbol name of the Swift @_cdecl factory for the helper instance.</summary>
     private string CreateHelperEntryPoint => _useEntityBase
         ? "SBW_CreateEveryEntityProtocol"
-        : (_useObjCBase ? "SBW_CreateEveryObjCProtocol" : "SBW_CreateEveryProtocol");
+        : (_useObjCBase ? "SBW_CreateEveryObjCProtocol" : $"SBW_Create{_plainCarrier}");
 
     /// <summary>C# method name for the metadata accessor of the helper class.</summary>
     private string GetMetadataMethodName => _useEntityBase
         ? "GetEveryEntityProtocolMetadata"
-        : (_useObjCBase ? "GetEveryObjCProtocolMetadata" : "GetEveryProtocolMetadata");
+        : (_useObjCBase ? "GetEveryObjCProtocolMetadata" : $"Get{_plainCarrier}Metadata");
 
     /// <summary>Symbol name of the metadata accessor for the helper class.</summary>
     private string GetMetadataEntryPoint => _useEntityBase
         ? "SBW_GetMetadata_EveryEntityProtocol"
-        : (_useObjCBase ? "SBW_GetMetadata_EveryObjCProtocol" : "SBW_GetMetadata_EveryProtocol");
+        : (_useObjCBase ? "SBW_GetMetadata_EveryObjCProtocol" : $"SBW_GetMetadata_{_plainCarrier}");
 
     /// <summary>C# method name for the deinit-callback setter of the helper class.</summary>
     private string SetDeinitCallbackMethodName => _useEntityBase
         ? "SetEveryEntityProtocolDeinitCallback"
-        : (_useObjCBase ? "SetEveryObjCProtocolDeinitCallback" : "SetEveryProtocolDeinitCallback");
+        : (_useObjCBase ? "SetEveryObjCProtocolDeinitCallback" : $"Set{_plainCarrier}DeinitCallback");
 
     /// <summary>Symbol name of the deinit-callback setter for the helper class.</summary>
     private string SetDeinitCallbackEntryPoint => _useEntityBase
         ? "SBW_SetEveryEntityProtocolDeinitCallback"
-        : (_useObjCBase ? "SBW_SetEveryObjCProtocolDeinitCallback" : "SBW_SetEveryProtocolDeinitCallback");
+        : (_useObjCBase ? "SBW_SetEveryObjCProtocolDeinitCallback" : $"SBW_Set{_plainCarrier}DeinitCallback");
 
     /// <summary>
     /// Whether this protocol's proxy will call <c>Set{Protocol}_vtable</c> at all — i.e. whether
@@ -330,12 +336,14 @@ public partial class ProtocolProxyEmitter
             && _emissionContext.UsesObjCBase(protocolDecl.SwiftTypeName?.ModuleQualifiedName ?? protocolDecl.Name);
         _useEntityBase = !_emissionContext.IsImplicitFallback
             && _emissionContext.UsesEntityBase(protocolDecl.SwiftTypeName?.ModuleQualifiedName ?? protocolDecl.Name);
+        _plainCarrier = EveryProtocolEmitter.PlainCarrierClassName(
+            _emissionContext.IsImplicitFallback ? 0 : _emissionContext.GetCarrierLane(ModuleEmissionContext.ProtocolKey(protocolDecl)));
         // Read-only (Swift-vended-only) proxy: no synthesizable EveryProtocol conformance, and the
-        // module may export no EveryProtocol metadata accessor at all. Keyed on the SIMPLE name to
-        // match ModuleHandler.MarkReadOnlyProxy(p.Name). The unit-test path (no ModuleEmissionContext)
+        // module may export no EveryProtocol metadata accessor at all. Keyed on the module-qualified
+        // name, as ModuleHandler marks it. The unit-test path (no ModuleEmissionContext)
         // keeps the legacy non-read-only behaviour so existing proxy tests stay green.
         _isReadOnlyProxy = !_emissionContext.IsImplicitFallback
-            && _emissionContext.IsReadOnlyProxy(protocolDecl.Name);
+            && _emissionContext.IsReadOnlyProxy(protocolDecl);
         _refusesCSharpImplementation = !_isReadOnlyProxy
             && RefinesStdlibCodingProtocol(protocolDecl, AncestorCandidates(protocolDecl.ModuleDecl));
         PrepareDefaultsState(protocolDecl);

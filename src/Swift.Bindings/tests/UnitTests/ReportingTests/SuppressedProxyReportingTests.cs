@@ -482,7 +482,7 @@ public class SuppressedProxyTypeSpecWalkTests
     public void ForwardOnlyProxy_YieldsName()
     {
         var ctx = new ModuleEmissionContext();
-        ctx.MarkReadOnlyProxy("Boxable");
+        ctx.MarkReadOnlyProxy("SwiftBindingsTestLib.Boxable");
         Assert.Equal(new[] { "BoxableProxy" },
             Walk(new NamedTypeSpec("Swift.Array", AnyBoxable()), ctx));
     }

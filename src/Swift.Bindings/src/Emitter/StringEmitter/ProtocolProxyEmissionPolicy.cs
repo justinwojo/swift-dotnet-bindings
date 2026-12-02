@@ -82,11 +82,11 @@ internal static class ProtocolProxyEmissionPolicy
 
         // A read-only (Swift-vended-only) proxy reads `any P` through the existential's own witness
         // table and never calls the EveryProtocol carrier, so it emits regardless of carrier state.
-        if (ctx != null && !ctx.IsReadOnlyProxy(protocolDecl.Name))
+        if (ctx != null && !ctx.IsReadOnlyProxy(protocolDecl))
         {
-            // Conformance marker is keyed on the module-qualified name (matching the recorder);
-            // IsReadOnlyProxy stays simple-name-keyed (its own family).
-            var qualifiedKey = protocolDecl.SwiftTypeName?.ModuleQualifiedName ?? protocolDecl.Name;
+            // Both the read-only mark and the conformance marker are keyed on the module-qualified
+            // name, so a nested protocol sharing a top-level one's simple name reads its own state.
+            var qualifiedKey = ModuleEmissionContext.ProtocolKey(protocolDecl);
 
             // A FULL (reverse-dispatch) proxy calls the EveryProtocol carrier factory
             // (SBW_CreateEveryProtocol). When the module emitted no carrier — its suitable-protocol set
@@ -135,8 +135,14 @@ internal static class SuppressedProxyPrecomputer
             // downgraded — the completeness invariant. Recording only SuppressedByConformance let a
             // quarantine-suppressed (SkippedUnsupportedModule) proxy's retained consumer ship a dangling
             // `new {P}Proxy(…)` (the SwiftRichString StyleProtocol CS0246).
+            //
+            // Emitted names are recorded too: a nested protocol and a top-level one can share a proxy
+            // class name, and the top-level one's class exists even though the nested one's is
+            // suppressed, so references to the top-level protocol must keep it.
             if (ProtocolProxyEmissionPolicy.Decide(protocolDecl, typeDatabase, emissionContext) != ProxyEmissionDecision.Emit)
                 emissionContext.RecordSuppressedProxy(ProtocolProxyEmissionPolicy.ProxyClassName(protocolDecl));
+            else
+                emissionContext.RecordEmittedProxy(ProtocolProxyEmissionPolicy.ProxyClassName(protocolDecl));
         }
     }
 

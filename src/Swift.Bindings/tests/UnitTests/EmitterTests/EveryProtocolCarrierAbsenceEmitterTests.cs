@@ -323,12 +323,12 @@ public class EveryProtocolCarrierAbsenceEmitterTests : IDisposable
 
         var conductor = new Conductor(new NullLoggerFactory());
         var emissionCtx = new ModuleEmissionContext();
-        // Mirror ModuleHandler.MarkReadOnlyProxy(p.Name) for the read-only cell. The marking
+        // Mirror ModuleHandler.MarkReadOnlyProxy(p) for the read-only cell. The marking
         // DECISION (superclass-constrained, non-Entity-rooted) is pinned by
         // ProtocolProxyEmissionPolicyTests; pre-marking here targets what the proxy emitter does
         // once that decision is already made.
         if (markReadOnlyProxy)
-            emissionCtx.MarkReadOnlyProxy(protocolDecl.Name);
+            emissionCtx.MarkReadOnlyProxy(protocolDecl);
         var context = new TypeHandlerContext(null, new(), null, EmissionContext: emissionCtx);
         handler.Emit(csWriter, swiftWriter, env, conductor, context);
 

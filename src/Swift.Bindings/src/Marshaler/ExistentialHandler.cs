@@ -1999,9 +1999,10 @@ public class ExistentialHandler
     /// True when <paramref name="protocolList"/> names this module's forward-only (read-only) proxy —
     /// one <c>ModuleHandler</c> marked through <see cref="ModuleEmissionContext.MarkReadOnlyProxy"/>
     /// because its reverse conformance cannot be synthesized for a forward-safe reason. The read-only
-    /// set covers the current module only and is keyed on the protocol's simple name, so a reference
-    /// that qualifies to another module never matches it (a dependency's forward-only set is not
-    /// persisted in its module database).
+    /// set covers the current module only and is keyed on the protocol's module-qualified name, so a
+    /// nested protocol never reads a top-level namesake's mark, and a reference that qualifies to
+    /// another module never matches it (a dependency's forward-only set is not persisted in its
+    /// module database).
     /// </summary>
     public bool IsForwardOnlyProxyReference(ProtocolListTypeSpec protocolList, ModuleEmissionContext? ctx)
     {
@@ -2010,7 +2011,21 @@ public class ExistentialHandler
         var bareName = GetProxyClassName(protocolList);
         if (!string.Equals(QualifyProxyClassName(bareName, protocolList), bareName, StringComparison.Ordinal))
             return false;
-        return NonMarkerProtocols(protocolList).Any(p => ctx.IsReadOnlyProxy(LeafName(p.NameWithoutModule)));
+        return NonMarkerProtocols(protocolList).Any(p => ctx.IsReadOnlyProxy(ProtocolKey(p)));
+    }
+
+    // The module-qualified name the emission context keys per-protocol state on
+    // (ModuleEmissionContext.ProtocolKey); a name without a module keys as written.
+    private static string ProtocolKey(NamedTypeSpec protocol)
+    {
+        try
+        {
+            return SwiftTypeName.FromTypeSpec(protocol).ModuleQualifiedName;
+        }
+        catch
+        {
+            return protocol.Name;
+        }
     }
 
     /// <summary>
@@ -2025,6 +2040,15 @@ public class ExistentialHandler
     /// to <c>object</c> — so the <c>publicType != "object"</c> gates pass — yet the precompute pass
     /// (which only visits ProtocolDecls) never records the proxy as suppressed. Always sound to degrade
     /// on: the class provably does not exist, so this can only remove a dangling reference.
+    /// <para>
+    /// The second structural reason is a nested protocol sharing its simple name with a top-level
+    /// protocol of its module (<c>Host.Twin</c> beside <c>Twin</c>). Proxy classes are named by the
+    /// simple name, so the nested protocol never gets one (<c>ModuleHandler.CollectEveryProtocolCandidates</c>
+    /// keeps it out of the carrier) while the top-level protocol's <c>TwinProxy</c> does exist. The
+    /// suppressed-name set cannot say which of the two a <c>TwinProxy</c> reference means, so it keeps
+    /// the name for the top-level protocol and this rule withdraws it from the nested one. Two nested
+    /// namesakes with no top-level one both stay suppressed by name.
+    /// </para>
     /// </summary>
     public bool IsProxyStructurallyNeverEmitted(ProtocolListTypeSpec protocolList)
     {
@@ -2044,6 +2068,8 @@ public class ExistentialHandler
                 // existentials, which C# cannot implement, so there is no C# conformer to wrap.
                 if (TypeDatabaseExtensions.IsStdlibCodingProtocol(swiftTypeName.ModuleQualifiedName))
                     return true;
+                if (IsNestedProtocolShadowedByTopLevelNamesake(swiftTypeName))
+                    return true;
             }
             catch
             {
@@ -2052,6 +2078,20 @@ public class ExistentialHandler
             }
         }
         return false;
+    }
+
+    // A nested protocol (`Module.Host.Twin`) whose simple name is also a top-level protocol of its
+    // module (`Module.Twin`): the proxy class name belongs to the top-level protocol.
+    private bool IsNestedProtocolShadowedByTopLevelNamesake(SwiftTypeName protocolName)
+    {
+        var qualified = protocolName.ModuleQualifiedName;
+        var leafStart = qualified.LastIndexOf('.') + 1;
+        var moduleEnd = qualified.IndexOf('.');
+        if (moduleEnd < 0 || leafStart - 1 == moduleEnd)
+            return false;
+        return SwiftTypeName.TryFromModuleQualifiedName($"{qualified[..moduleEnd]}.{qualified[leafStart..]}", out var topLevelName)
+            && _typeDatabase.TryGetTypeRecord(topLevelName, out var topLevelRecord)
+            && topLevelRecord.Kind == TypeRecordKind.Protocol;
     }
 
     /// <summary>

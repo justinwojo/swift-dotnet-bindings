@@ -409,11 +409,10 @@ public protocol CrossModuleConflictingPropertyParent: AnyObject {
 // Same shape as bug 3 (var label / func label() rejected by swiftc on the
 // same nominal type) but with the property living in the dependency module
 // and a `func` of the same base name living on an unrelated local protocol.
-// Without the union-aware member-kind gate in
-// ModuleHandler.EmitEveryProtocolConformances, the local's `func crossModuleLabel()`
-// and this parent's `var crossModuleLabel` would both emit on EveryProtocol
-// and swiftc would reject. The gate drops the function-side protocol from
-// whichever list (local or parent) carries it.
+// On one carrier class the local's `func crossModuleLabel()` and this parent's
+// `var crossModuleLabel` would both emit and swiftc would reject, so the
+// unrelated local conforms on a separate carrier class (EveryProtocol2) while
+// the parent's family stays on EveryProtocol; neither is dropped.
 public protocol CrossModuleMemberKindPropertyParent: AnyObject {
     var crossModuleLabel: Int32 { get }
     func crossModuleMemberKindParentNotify(value: Int32)
@@ -421,18 +420,15 @@ public protocol CrossModuleMemberKindPropertyParent: AnyObject {
 
 // MARK: - Cross-Module Inverse Member-Kind (dep func vs local var) + Same-Module-Hop Cascade
 //
-// Inverse direction of the gate above: the cross-module parent contributes the
+// Inverse direction of the clash above: the cross-module parent contributes the
 // METHOD side (`func crossModuleInverseLabel() -> Int32`) and an unrelated local
 // protocol contributes the PROPERTY side (`var crossModuleInverseLabel: Int32`).
-// The member-kind gate drops the parent (function side); the cascade-drop step
-// must then walk same-module-hop chains so a local grandchild whose only path
-// to the dropped parent goes through a same-module intermediate is also
-// removed from `suitableProtocols`. Without the same-module-hop walk in
-// `TransitivelyInheritsCrossModuleParent`, only direct local children would
-// be caught, and a `LocalGrandchild : LocalChild : DepInverseParent` chain
-// would emit an `extension EveryProtocol: LocalGrandchild` whose inherited
-// witness body has been removed — same C#/Swift-surface mismatch the property
-// cascade prevents.
+// The carriers split the same way: the parent's family, including a local
+// grandchild that reaches the parent only through a same-module intermediate
+// (`LocalGrandchild : LocalChild : DepInverseParent`), shares one carrier class,
+// and the unrelated local conforms on another. A grandchild placed apart from
+// its parent would conform to a protocol whose inherited witness bodies live on
+// a different class.
 public protocol CrossModuleInverseMemberKindParent: AnyObject {
     func crossModuleInverseLabel() -> Int32
     func crossModuleInverseParentNotify(value: Int32)

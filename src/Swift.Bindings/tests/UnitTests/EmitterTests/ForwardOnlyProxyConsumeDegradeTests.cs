@@ -39,7 +39,7 @@ public class ForwardOnlyProxyConsumeDegradeTests : IDisposable
 
         // Positive control: the real ModuleHandler admitted the protocol as forward-only and emitted
         // its proxy class, so this is the forward-only cell, not the suppressed one.
-        Assert.True(ctx.IsReadOnlyProxy("Boxable"));
+        Assert.True(ctx.IsReadOnlyProxy("TestModule.Boxable"));
         Assert.Contains("class BoxableProxy", cs);
 
         var row = Assert.Single(ConsumeDegradedRows(), r => r.Name.Contains("apply"));
@@ -57,7 +57,7 @@ public class ForwardOnlyProxyConsumeDegradeTests : IDisposable
         var protocolDecl = BuildProtocol("Boxable", withInitRequirement: true);
         var (cs, ctx) = EmitModule(protocolDecl, "BoxHost", "applyAll", ParameterShape.Array, wrapperLibrary: true);
 
-        Assert.True(ctx.IsReadOnlyProxy("Boxable"));
+        Assert.True(ctx.IsReadOnlyProxy("TestModule.Boxable"));
         Assert.True(MemberCarriesConsumeDegradeMarker(cs, "ApplyAll"),
             "a member consuming [any P] for a forward-only proxy must carry the SB0008 marker");
     }
@@ -74,7 +74,7 @@ public class ForwardOnlyProxyConsumeDegradeTests : IDisposable
         var swiftMember = shape == ParameterShape.Scalar ? "apply" : "applyAll";
         var (cs, ctx) = EmitModule(protocolDecl, "BoxHost", swiftMember, shape, wrapperLibrary);
 
-        Assert.False(ctx.IsReadOnlyProxy("Boxable"));
+        Assert.False(ctx.IsReadOnlyProxy("TestModule.Boxable"));
         Assert.Contains("class BoxableProxy", cs);
         Assert.False(MemberCarriesConsumeDegradeMarker(cs, csMember));
         Assert.Empty(ConsumeDegradedRows());
@@ -131,8 +131,8 @@ public class ForwardOnlyProxyConsumeDegradeTests : IDisposable
         });
         var (cs, ctx) = EmitModule(boxable, "BoxHost", "apply", ParameterShape.Scalar, wrapperLibrary: true, extraProtocol: vending);
 
-        Assert.True(ctx.IsReadOnlyProxy("Boxable"));
-        Assert.False(ctx.IsReadOnlyProxy("BoxVending"));
+        Assert.True(ctx.IsReadOnlyProxy("TestModule.Boxable"));
+        Assert.False(ctx.IsReadOnlyProxy("TestModule.BoxVending"));
         Assert.Contains("class BoxVendingProxy", cs);
         var row = Assert.Single(ConsumeDegradedRows(), r => r.Name.Contains("vend"));
         Assert.Contains("BoxableProxy", row.Details);

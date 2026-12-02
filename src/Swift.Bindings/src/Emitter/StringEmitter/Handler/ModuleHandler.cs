@@ -45,7 +45,7 @@ namespace BindingsGeneration
     /// <summary>
     /// Handler class for module declarations.
     /// </summary>
-    public class ModuleHandler : BaseHandler, IModuleHandler
+    public partial class ModuleHandler : BaseHandler, IModuleHandler
     {
         /// <summary>
         /// Runtime-dispatch contract <em>epoch</em> for the generator's baked default runtime
@@ -1906,170 +1906,34 @@ namespace BindingsGeneration
             // entries, both emit bodies, and Swift rejects the redeclared var.
             var crossModuleParents = CollectCrossModuleParentDecls(suitableProtocols, moduleDecl);
 
-            // Global dedup of EveryProtocol stubs is keyed by property name, so two protocols
-            // that each require a property with the SAME name but DIFFERENT types produce one
-            // successful conformance and one whose required member gets skipped (breaking the
-            // extension with "type 'EveryProtocol' does not conform"). Pre-scan to find such
-            // conflicting names and drop every protocol that participates, so the remaining
-            // conformances compile cleanly. Example: MusicKit.LibraryAlbumFilter.artistName is
-            // `String` while MusicKit.LibraryMusicVideoFilter.artistName is `String?`.
-            // Only protocol *requirements* contribute witnesses to EveryProtocol's conformance —
-            // default implementations from same-protocol extensions are extension methods on the
-            // existential, not witness-table entries. Including them in the conflict scan turned
-            // RealityFoundation umbrella-prefixed protocols (e.g. RealityKit.Material's
-            // `name: String?` extension default) into false positives that dropped the canonical
-            // BlendTreeNode/AnimationDefinition/MaterialFunction protocols whose `name: String`
-            // is genuinely required.
-            //
-            // Scans the union of local protocols + cross-module parents — both contribute
-            // EveryProtocol conformances and must agree on the property type or both get
-            // dropped from their respective lists.
-            var propertyTypeCounts = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
-            foreach (var p in suitableProtocols.Concat(crossModuleParents))
-            {
-                foreach (var prop in p.Properties)
-                {
-                    if (prop.IsStatic || prop.IsObjCOptional || !prop.IsProtocolRequirement)
-                        continue;
-                    if (!propertyTypeCounts.TryGetValue(prop.Name, out var types))
-                    {
-                        types = new HashSet<string>(StringComparer.Ordinal);
-                        propertyTypeCounts[prop.Name] = types;
-                    }
-                    types.Add(prop.SwiftTypeSpec.ToString());
-                }
-            }
-            var conflictingPropertyNames = propertyTypeCounts
-                .Where(kvp => kvp.Value.Count > 1)
-                .Select(kvp => kvp.Key)
-                .ToHashSet(StringComparer.Ordinal);
-            if (conflictingPropertyNames.Count > 0)
-            {
-                bool ContributesConflict(ProtocolDecl p) => p.Properties.Any(prop =>
-                    !prop.IsStatic && !prop.IsObjCOptional && prop.IsProtocolRequirement &&
-                    conflictingPropertyNames.Contains(prop.Name));
-                // Drop conflicting locals first. This typically resolves the union conflict
-                // (one side gone), so cross-module parents stay intact — any other local
-                // protocol that inherits from a parent keeps its inherited witness body.
-                suitableProtocols = suitableProtocols.Where(p => !ContributesConflict(p)).ToList();
-                // Residual conflicts after the local-drop pass mean two or more cross-module
-                // parents collide with each other (different dependency modules contributing
-                // the same property name with different types). Drop those parents too — any
-                // local protocol that inherited from them will fail conformance at swiftc
-                // time and be removed by the strip-salvage path, same as before this gate
-                // existed for the local case.
-                var postLocalTypes = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
-                foreach (var p in suitableProtocols.Concat(crossModuleParents))
-                {
-                    foreach (var prop in p.Properties)
-                    {
-                        if (prop.IsStatic || prop.IsObjCOptional || !prop.IsProtocolRequirement)
-                            continue;
-                        if (!postLocalTypes.TryGetValue(prop.Name, out var types))
-                        {
-                            types = new HashSet<string>(StringComparer.Ordinal);
-                            postLocalTypes[prop.Name] = types;
-                        }
-                        types.Add(prop.SwiftTypeSpec.ToString());
-                    }
-                }
-                var residualConflictNames = postLocalTypes
-                    .Where(kvp => kvp.Value.Count > 1)
-                    .Select(kvp => kvp.Key)
-                    .ToHashSet(StringComparer.Ordinal);
-                if (residualConflictNames.Count > 0)
-                {
-                    bool ContributesResidual(ProtocolDecl p) => p.Properties.Any(prop =>
-                        !prop.IsStatic && !prop.IsObjCOptional && prop.IsProtocolRequirement &&
-                        residualConflictNames.Contains(prop.Name));
-                    var droppedParents = crossModuleParents.Where(ContributesResidual).ToList();
-                    crossModuleParents = crossModuleParents.Where(p => !ContributesResidual(p)).ToList();
-                    if (droppedParents.Count > 0)
-                    {
-                        // Cascade-drop any local whose inheritance chain reaches a dropped parent.
-                        // Without this, the local's `extension EveryProtocol: L` would emit but the
-                        // parent body it depends on for the inherited witness would not — leaving
-                        // strip-salvage to clean up the wrapper, which can leave the C# proxy and
-                        // P/Invoke surface out of sync with the stripped Swift.
-                        var droppedParentKeys = droppedParents
-                            .Select(p => $"{p.ModuleDecl?.Name}.{p.Name}")
-                            .ToHashSet(StringComparer.Ordinal);
-                        suitableProtocols = suitableProtocols
-                            .Where(local => !TransitivelyInheritsCrossModuleParent(local, moduleDecl, droppedParentKeys))
-                            .ToList();
-                    }
-                }
-            }
-
-            // Accessor-set conflict is no longer resolved by dropping protocols. Instead the
-            // emitter computes a property-emission-ownership map below (over the union of
-            // local + cross-module-parent protocols) — the protocol with the fattest accessor
-            // set owns the body, siblings emit empty extensions, and Swift's cross-extension
-            // witness resolution stitches them together.
-            //
-            // See EveryProtocolEmitter.ComputePropertyEmissionPlans and the matching property
-            // dedup + fan-out branches in EmitProtocolExtension / EmitPropertyImplementation.
-
-            // Member-kind conflict: protocol A requires `var label: T { get }` while protocol B
-            // requires `func label() -> T`. Swift rejects `var label` and `func label()` on the
-            // same class as "invalid redeclaration of 'label()'". Drop the function-side
-            // protocols (property-side keeps the more common shape).
-            //
-            // Scans the union of local protocols + cross-module parents. Property names
-            // contributed by EITHER side preempt method names on EITHER side — a parent
-            // declaring `var label` plus a local declaring `func label() -> T` (or the
-            // inverse) would otherwise emit both shapes on EveryProtocol and trigger the
-            // same swiftc redeclaration. Drop the method-side protocol from whichever
-            // list (`suitableProtocols` or `crossModuleParents`) it lives in.
-            var propertyNamesAsRequirements = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var p in suitableProtocols.Concat(crossModuleParents))
-            {
-                foreach (var prop in p.Properties)
-                {
-                    if (prop.IsStatic || prop.IsObjCOptional || !prop.IsProtocolRequirement)
-                        continue;
-                    propertyNamesAsRequirements.Add(prop.Name);
-                }
-            }
+            // Two protocols that require one member name in two shapes (`var label` and
+            // `func label()`, or `var label: Int` and `var label: String`) cannot both be witnessed
+            // by one carrier class. Protocols linked by refinement or composition must share a
+            // carrier, but unrelated ones need not: AssignCarrierLanes puts each refinement
+            // component on the first carrier lane (EveryProtocol, EveryProtocol2, ...) where it
+            // clashes with nothing, so unrelated protocols keep their conformances. The conflict
+            // scan then runs per lane and drops only what still clashes on its own carrier: a
+            // component whose protocols disagree among themselves (a protocol refining both sides).
+            var conflictingPropertyNames = new HashSet<string>(StringComparer.Ordinal);
             var methodNamesCollidingWithProperties = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var p in suitableProtocols.Concat(crossModuleParents))
+            var carrierLanes = AssignCarrierLanes(suitableProtocols, crossModuleParents, protocols, typeDatabase);
+            var keptSuitable = new HashSet<ProtocolDecl>(ReferenceEqualityComparer.Instance);
+            var keptParents = new HashSet<ProtocolDecl>(ReferenceEqualityComparer.Instance);
+            foreach (var lane in carrierLanes.Values.Distinct().OrderBy(l => l))
             {
-                foreach (var m in p.Methods)
-                {
-                    if (m.IsConstructor || m.MethodType == MethodType.Static || m.IsObjCOptional)
-                        continue;
-                    // Only zero-parameter methods can collide with a property base name.
-                    if (m.CSSignature.Count > 1)
-                        continue;
-                    if (propertyNamesAsRequirements.Contains(m.Name))
-                        methodNamesCollidingWithProperties.Add(m.Name);
-                }
+                var (laneSuitable, laneParents) = DropCarrierMemberConflicts(
+                    suitableProtocols.Where(p => carrierLanes[p] == lane).ToList(),
+                    crossModuleParents.Where(p => carrierLanes[p] == lane).ToList(),
+                    moduleDecl, conflictingPropertyNames, methodNamesCollidingWithProperties);
+                keptSuitable.UnionWith(laneSuitable);
+                keptParents.UnionWith(laneParents);
             }
-            if (methodNamesCollidingWithProperties.Count > 0)
+            suitableProtocols = suitableProtocols.Where(keptSuitable.Contains).ToList();
+            crossModuleParents = crossModuleParents.Where(keptParents.Contains).ToList();
+            if (emissionCtx != null)
             {
-                bool ContributesMemberKindConflict(ProtocolDecl p) => p.Methods.Any(m =>
-                    !m.IsConstructor && m.MethodType != MethodType.Static && !m.IsObjCOptional &&
-                    m.CSSignature.Count == 1 &&
-                    methodNamesCollidingWithProperties.Contains(m.Name));
-                var droppedMemberKindParents = crossModuleParents.Where(ContributesMemberKindConflict).ToList();
-                suitableProtocols = suitableProtocols.Where(p => !ContributesMemberKindConflict(p)).ToList();
-                crossModuleParents = crossModuleParents.Where(p => !ContributesMemberKindConflict(p)).ToList();
-                if (droppedMemberKindParents.Count > 0)
-                {
-                    // Cascade-drop locals that inherit a method-side cross-module parent we just
-                    // dropped. Mirrors the property-type-count residual cascade above — without
-                    // it, the local's `extension EveryProtocol: L` would emit, swiftc would
-                    // accept it (the parent body is no longer there to redeclare), but the
-                    // inherited witness body the local depends on for dispatch is gone, leaving
-                    // strip-salvage to clean up the wrapper while the C# proxy/P/Invoke surface
-                    // remains out of sync.
-                    var droppedMemberKindParentKeys = droppedMemberKindParents
-                        .Select(p => $"{p.ModuleDecl?.Name}.{p.Name}")
-                        .ToHashSet(StringComparer.Ordinal);
-                    suitableProtocols = suitableProtocols
-                        .Where(local => !TransitivelyInheritsCrossModuleParent(local, moduleDecl, droppedMemberKindParentKeys))
-                        .ToList();
-                }
+                foreach (var p in suitableProtocols.Concat(crossModuleParents))
+                    emissionCtx.SetCarrierLane(ModuleEmissionContext.ProtocolKey(p), carrierLanes[p]);
             }
 
             // Read-only (Swift-vended-only) proxy protocols: those whose reverse EveryProtocol
@@ -2136,7 +2000,7 @@ namespace BindingsGeneration
                 .Where(p => !suitableNames.Contains(p.Name))
                 .ToList();
             foreach (var p in readOnlyProxyProtocols)
-                emissionCtx?.MarkReadOnlyProxy(p.Name);
+                emissionCtx?.MarkReadOnlyProxy(p);
 
             // Attribute every protocol dropped from EveryProtocol candidacy (mechanism D:
             // "dropped-candidacy"). Such a protocol left `suitableProtocols` via one of the .Where
